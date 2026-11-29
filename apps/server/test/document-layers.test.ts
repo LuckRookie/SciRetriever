@@ -258,15 +258,13 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       text: "original",
       state: "complete",
       machine_written: true,
-      prompt_version: "reading-layers-v4",
+      prompt_version: "reading-layers-v5",
     });
     expect(overview).not.toHaveProperty("machine_translation");
-    // The authors list no keywords: the model's are kept and read.
-    expect(whole).toContain("Keywords: the authors list none; write them.");
-    expect(overview.keywords).toEqual({
-      source: "machine",
-      items: ["synthetic spectra", "aqueous samples", "spectroscopy"],
-    });
+    // The authors list no keywords and the model writes none (2026-11-30):
+    // there are none.
+    expect(whole).not.toMatch(/keyword/iu);
+    expect(overview.keywords).toEqual({ source: null, items: [] });
     expect(overview.summary).toEqual({
       text: "A synthetic study of spectra measured in water. It records each sample and concludes that the spectra are stable.",
       key_terms: ["synthetic study"],
@@ -467,49 +465,20 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       key_terms: [],
       places: [],
     });
-    // The machine keywords' versions, by index (spec 10.5).
+    // No keywords are asked for in the translation part (v8).
     expect(
       e.calls.find((c) => c.kind === "translation-document")!.input,
     ).toMatchObject({
       write: {
-        keywords: [
-          { id: "K1", text: "synthetic spectra" },
-          { id: "K2", text: "aqueous samples" },
-          { id: "K3", text: "spectroscopy" },
-        ],
         // The data rows go as the names of what is measured (v7).
         data: [{ id: "Q1", name: "Spectrum of the first sample" }],
       },
     });
-    expect(
-      e.calls.find((c) => c.kind === "translation-document")!.input,
-    ).not.toHaveProperty("write.advice");
-    expect(both.keywords).toEqual({
-      source: "machine",
-      items: ["synthetic spectra", "aqueous samples", "spectroscopy"],
-      translation: [
-        "译文：synthetic spectra",
-        "译文：aqueous samples",
-        "译文：spectroscopy",
-      ],
-    });
-    expect(
-      (
-        await layers(e, {
-          document_version_id,
-          part: "overview",
-          text: "translation",
-        })
-      ).keywords,
-    ).toEqual({
-      source: "machine",
-      items: [
-        "译文：synthetic spectra",
-        "译文：aqueous samples",
-        "译文：spectroscopy",
-      ],
-      translated: true,
-    });
+    for (const key of ["write.advice", "write.keywords"])
+      expect(
+        e.calls.find((c) => c.kind === "translation-document")!.input,
+      ).not.toHaveProperty(key);
+    expect(both.keywords).toEqual({ source: null, items: [], translation: [] });
     // The quantity has a version; the value never has.
     expect(both.data[0]).toMatchObject({
       value: "401 nm",
@@ -539,17 +508,17 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
     for (const heading of ["## 提要", "## 数据", "## 局限"])
       expect(markdown.markdown).toContain(heading);
     expect(markdown.markdown).not.toContain("精读建议");
-    // The keywords right after the title, the machine's marked.
-    expect(markdown.markdown).toMatch(
-      /^# .*\n\n关键词（机器写）：synthetic spectra · aqueous samples · spectroscopy\n\n## 提要\n/mu,
-    );
+    // No keywords line without the authors' keywords.
+    expect(markdown.markdown).toMatch(/^# .*\n\n## 提要\n/mu);
+    expect(markdown.markdown).not.toContain("关键词");
     expect(markdown.markdown).toContain(
       "| Spectrum of the first sample | 401 nm | ¶2 |",
     );
-    // The limits are marked as the model's judgment.
+    // The limits the authors state, with no judgment line.
     expect(markdown.markdown).toContain(
-      "## 局限\n\n*评判：通读全文后所写，非作者所述。*\n\n- Only water was used as the medium.（¶2）",
+      "## 局限\n\n- Only water was used as the medium.（¶2）",
     );
+    expect(markdown.markdown).not.toContain("评判");
     expect(markdown.markdown).toContain(
       "## Introduction\n\n*节旨：The Introduction section establishes stable spectra.*\n\n**¶4** ● 〔结果〕The introduction sample 10 showed a stable synthetic spectrum near 410 nm in water. The introduction sample 11 showed",
     );
@@ -606,7 +575,7 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
   }
 }, 0);
 
-it("writes no keywords when the authors list some; reads theirs, one unit each and the lead-in left out, in three texts", async () => {
+it("reads the authors' keywords, one unit each and the lead-in left out, in three texts; the file holds none", async () => {
   const text = LONG_TEXT.replace(
     "\n\n# Introduction",
     "\n\n# Keywords\n\nKey words:\n\nperovskite films\n\nhole transport;\n\n# Introduction",
@@ -617,22 +586,16 @@ it("writes no keywords when the authors list some; reads theirs, one unit each a
     expect((await step(e))!.output.layers).toMatchObject({
       status: "complete",
     });
-    // The authors' keywords are no paragraphs; the document call is told they exist.
+    // The authors' keywords are no paragraphs and are not sent.
     expect(e.count("section", "Keywords")).toBe(0);
     const whole = e.calls.find((c) => c.kind === "document")!.input as string;
-    expect(whole).toContain(
-      "Keywords: the authors list keywords; give keywords as an empty list.",
-    );
     expect(whole).not.toContain("perovskite films");
-    // The model gave three anyway: none is stored.
+    // The file holds no keywords: they are read from the text.
     const stored = await new DocumentLayersStore(
       e.app.database,
       e.app.files,
     ).load((await layersRow(e))!);
     expect(stored.digest.keywords).toEqual([]);
-    expect(
-      e.calls.find((c) => c.kind === "translation-document")!.input,
-    ).toMatchObject({ write: { keywords: [] } });
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, { document_version_id, part: "overview" });
     expect(overview.keywords).toEqual({
@@ -1423,15 +1386,27 @@ async function republishLayers(
   return key;
 }
 
-it("reads a version 4 file written before keywords: no keywords, everything else as stored", async () => {
-  const e = await fixture();
-  try {
-    await e.submit("layers-current");
-    const key = await republishLayers(e, (file) => {
+it("reads a version 4 file without keywords, and one of 2026-11-29 with machine keywords, as having none; everything else as stored", async () => {
+  for (const edit of [
+    (file: Loose) => {
       delete file.digest.keywords;
       delete file.translation.digest.keywords;
       return file;
-    });
+    },
+    // Machine keywords written 2026-11-29 are never read.
+    (file: Loose) => {
+      file.digest.keywords = ["synthetic spectra", "spectroscopy"];
+      file.translation.digest.keywords = ["合成光谱", "光谱学"];
+      return file;
+    },
+  ])
+    await readsWithoutKeywords(edit);
+}, 0);
+async function readsWithoutKeywords(edit: (file: Loose) => unknown) {
+  const e = await fixture();
+  try {
+    await e.submit("layers-current");
+    const key = await republishLayers(e, edit);
     expect(await describe(e, key.document_version_id)).toMatchObject({
       state: "complete",
       points: 9,
@@ -1454,7 +1429,7 @@ it("reads a version 4 file written before keywords: no keywords, everything else
   } finally {
     await e.close();
   }
-}, 0);
+}
 
 it("reads a version 3 file as stale and redoes the layers on the next archive", async () => {
   const e = await fixture();

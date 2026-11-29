@@ -1262,12 +1262,7 @@ export class DocumentLayersService {
     const points = file.points.map((p) => notes.get(p.unit_id) ?? null);
     const sections = file.sections.map((s) => lines.get(s.section_id) ?? null);
     // The advice is no longer translated (spec 10.5): not a digest text here.
-    const digestTexts = [
-      digest.summary.text,
-      ...digest.keywords,
-      ...digest.limits,
-      ...data,
-    ];
+    const digestTexts = [digest.summary.text, ...digest.limits, ...data];
     const translatedPoints = points.filter((p) => p !== null).length,
       translatedSections = sections.filter((s) => s !== null).length,
       translatedDigest = digestTexts.filter((t) => t !== null).length;

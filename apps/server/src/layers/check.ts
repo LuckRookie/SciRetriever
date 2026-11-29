@@ -5,8 +5,6 @@ import {
   LAYERS_EVIDENCE_QUOTES,
   LAYERS_KEY_TERM_MAX,
   LAYERS_KEY_TERMS_PER_ITEM,
-  LAYERS_KEYWORD_MAX,
-  LAYERS_KEYWORDS_MAX,
   LAYERS_LIMIT_TEXT_MAX,
   LAYERS_LIMITS_MAX,
   LAYERS_PART_CODE_POINTS,
@@ -123,12 +121,6 @@ export interface LayersPlan {
   readonly groups: readonly LayersGroup[];
   readonly body_code_points: number;
   readonly annotatable: number;
-  /**
-   * Whether the authors list keywords: a unit with structure role
-   * `keywords` that is more than the lead-in label (spec 10.2). Then the
-   * whole-document call writes none.
-   */
-  readonly author_keywords: boolean;
 }
 
 /** A figure group's captions as one line of text. */
@@ -247,18 +239,11 @@ export function layersPlan(
     | { at: number; heading: Omit<LayersHeading, "short"> }
     | { at: number; paragraph: Omit<LayersParagraph, "short"> };
   const items: Item[] = [];
-  let body = 0,
-    authorKeywords = false;
+  let body = 0;
   const abstractParts: string[] = [];
   for (const u of units) {
     const found = u.segment_ids.map((id) => segments.get(id)!);
     const first = found[0]!;
-    if (
-      (roles.get(u.unit_id) ?? roles.get(first.segment_id)) === "keywords" &&
-      first.kind !== "heading" &&
-      authorKeyword(u.source) !== null
-    )
-      authorKeywords = true;
     // Keywords and end matter (acknowledgements, declarations, funding,
     // supplementary notices) are no part of the argument: no notes, no line.
     // Table notes are shown under their table and get no note either.
@@ -358,7 +343,6 @@ export function layersPlan(
     groups: sectionGroups,
     body_code_points: body,
     annotatable: [...paragraphs.values()].filter((p) => p.annotatable).length,
-    author_keywords: authorKeywords,
   };
 }
 
@@ -707,10 +691,6 @@ export function documentInput(
   const out = [
     `Title: ${plan.title ?? "(none)"}`,
     "",
-    plan.author_keywords
-      ? "Keywords: the authors list keywords; give keywords as an empty list."
-      : "Keywords: the authors list none; write them.",
-    "",
     "Abstract:",
     plan.abstract || "(none)",
     "",
@@ -810,29 +790,23 @@ export function checkDocumentAnswer(
       dropped.limits++;
       continue;
     }
-    limits.push({ text, units: unitsOf(l.units) });
-  }
-  // Keywords only when the authors list none (spec 10.2); repeats and
-  // overlong ones dropped.
-  const keywords: string[] = [];
-  if (!plan.author_keywords)
-    for (const raw of strings(d.keywords)) {
-      const k = raw.trim();
-      if (
-        k &&
-        codePoints(k) <= LAYERS_KEYWORD_MAX &&
-        keywords.length < LAYERS_KEYWORDS_MAX &&
-        !keywords.some((x) => layersKeywordKey(x) === layersKeywordKey(k))
-      )
-        keywords.push(k);
+    // A limit is the authors' own (spec 10.2): without the paragraphs that
+    // state it, it is dropped.
+    const units = unitsOf(l.units);
+    if (!units.length) {
+      dropped.limits++;
+      continue;
     }
+    limits.push({ text, units });
+  }
   const digest: LayersDigest = {
     summary: {
       text: summaryOk ? summaryText : "",
       units: unitsOf(summaryRaw.units),
       key_terms: termsOf(summaryOk ? summaryText : null, summaryRaw.key_terms),
     },
-    keywords,
+    // The model writes no keywords since 2026-11-30: only the authors' are read.
+    keywords: [],
     limits,
     // No reading advice since 2026-11-29: the structure stays, empty.
     advice: {
@@ -1089,13 +1063,12 @@ export function translationDocumentInput(
     }[];
   }[],
 ): string {
-  const { summary, keywords, limits } = file.digest;
+  const { summary, limits } = file.digest;
   return JSON.stringify({
     title: plan.title,
     sections,
     write: {
       summary: summary.text,
-      keywords: keywords.map((k, i) => ({ id: `K${i + 1}`, text: k })),
       limits: limits.map((l, i) => ({ id: `L${i + 1}`, text: l.text })),
       data: file.data.map((d, i) => ({
         id: `Q${i + 1}`,
@@ -1126,16 +1099,13 @@ export function checkTranslationDocumentAnswer(
     ? keepTerms(summaryText, strings(value.summary.key_terms))
     : { kept: [], dropped: strings(value.summary.key_terms).length };
   dropped.key_terms += summaryTerms.dropped;
-  const keywords = byId(value.keywords, "text");
   const limits = byId(value.limits, "text");
   const data = byId(value.data, "name");
   return {
     digest: {
       summary: { text: summaryText, key_terms: summaryTerms.kept },
-      keywords: file.digest.keywords.map((_, i) => {
-        const k = text(keywords.get(`K${i + 1}`));
-        return k && codePoints(k) <= LAYERS_KEYWORD_MAX ? k : null;
-      }),
+      // Machine keywords of a 2026-11-29 file are not read: no versions.
+      keywords: file.digest.keywords.map(() => null),
       limits: file.digest.limits.map((_, i) => text(limits.get(`L${i + 1}`))),
       // The advice is no longer written; an earlier file's is not rewritten.
       advice: {

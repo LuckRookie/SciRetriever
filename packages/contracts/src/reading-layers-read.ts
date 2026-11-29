@@ -78,13 +78,12 @@ export interface LayersReadSummary {
   };
 }
 /**
- * The keywords under the title (spec 10.7): the authors' (one unit with
- * structure role `keywords` each, the lead-in label left out) or, when the
- * authors list none, the layers' machine-written ones; `source` null and no
- * items when there are neither. `text: translation` gives the authors'
- * units' stored translations or the machine keywords' versions where there
- * are some (`translated` when every item is); `bilingual` adds
- * `translation` by index.
+ * The keywords under the title (spec 10.7): the authors' only (one unit with
+ * structure role `keywords` each, the lead-in label left out); `source` null
+ * and no items when the authors list none. `text: translation` gives the
+ * units' stored translations (`translated` when every item has one);
+ * `bilingual` adds `translation` by index. `machine` is no longer given
+ * since 2026-11-30; the parser still accepts it from a server of 2026-11-29.
  */
 export interface LayersReadKeywords {
   readonly source: "author" | "machine" | null;

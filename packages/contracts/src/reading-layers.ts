@@ -16,11 +16,11 @@ import {
  * counts only. Notes, lines, digest and data rows are machine-written and
  * never evidence; the evidence they cite are positions in the original.
  */
-export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v4";
+export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v5";
 export const READING_LAYERS_SECTION_PROMPT_VERSION =
   "reading-layers-section-v6";
 export const READING_LAYERS_TRANSLATION_PROMPT_VERSION =
-  "reading-layers-translation-v7";
+  "reading-layers-translation-v8";
 /**
  * The file layout. Version 4 is ADR 0074's (spec 10.2): evidence is quoted
  * by the model and located by the program. A stored file of another version
@@ -185,14 +185,15 @@ export interface LayersDigest {
     readonly key_terms: readonly string[];
   };
   /**
-   * Written by the model only when the authors list no keywords (spec
-   * 10.2); otherwise empty, and a read gives the authors' (spec 10.7). A
-   * version 4 file written before has none and reads as empty.
+   * Always empty since 2026-11-30 (spec 10.2): a read gives the authors'
+   * keywords from the text (spec 10.7). Files written 2026-11-29 may hold
+   * machine keywords, which no read uses; earlier version 4 files have
+   * none and read as empty.
    */
   readonly keywords: readonly string[];
   /**
-   * 0 to 5 limitations: the model's judgment after reading every note,
-   * author-stated limits included (spec 10.2).
+   * 0 to 5 limitations and open questions the authors state, each with
+   * the paragraphs that state it (spec 10.2).
    */
   readonly limits: readonly {
     readonly text: string;
@@ -277,7 +278,7 @@ export interface LayersTranslationPart {
   readonly prompt_version: string;
   readonly digest: {
     readonly summary: LayersTranslatedText;
-    /** The machine-written keywords by index; empty when there are none. */
+    /** Versions of the keywords by index; null where none (never read). */
     readonly keywords: readonly (string | null)[];
     readonly limits: readonly (string | null)[];
     readonly advice: LayersTranslatedText & {

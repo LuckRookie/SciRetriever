@@ -24,8 +24,6 @@ import {
 import { authorKeyword, figureCaption, unitSentences } from "./check.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
-/** What the Markdown says under 局限 (spec 10.7, reading experience 3.2). */
-export const LAYERS_LIMITS_NOTE = "评判：通读全文后所写，非作者所述。";
 const BLOCK_LABELS = { figure: "图", scheme: "示意图", table: "表" } as const;
 /** Chinese names of the kinds and relation words, for the Markdown export. */
 export const LAYERS_KIND_LABELS: Readonly<Record<LayersPointKind, string>> = {
@@ -151,9 +149,9 @@ export class LayersReader {
     return (keys ?? []).filter((k): k is string => k !== null);
   }
   /**
-   * The keywords under the title (spec 10.7): the authors' when the
-   * structure has units with role `keywords`, one unit each and the lead-in
-   * label left out; otherwise the machine-written ones of the layers file.
+   * The keywords under the title (spec 10.7): the authors' only, from the
+   * units with role `keywords`, one unit each and the lead-in label left
+   * out. Machine keywords in files written 2026-11-29 are not read.
    */
   keywords(): LayersReadKeywords {
     const author = this.c.structure.segments.flatMap((s) => {
@@ -164,12 +162,8 @@ export class LayersReader {
       const t = this.unitTranslations.get(s.segment_id);
       return [{ item, translation: t ? authorKeyword(t) : null }];
     });
-    const machine = this.c.file.digest.keywords.map((item, i) => ({
-      item,
-      translation: this.part?.digest.keywords[i] ?? null,
-    }));
-    const found = author.length ? author : machine;
-    const source = author.length ? "author" : machine.length ? "machine" : null;
+    const found = author;
+    const source = author.length ? ("author" as const) : null;
     const items = found.map((k) => k.item);
     if (this.c.mode === "original") return { source, items };
     const missing = found.filter((k) => k.translation === null).length;
@@ -500,8 +494,8 @@ const cell = (text: string) =>
 
 /**
  * The Markdown header (spec 10.7): the machine note, the title, a line of
- * keywords (machine-written ones marked), the summary, the key data and the
- * limits marked as judgment. The reading advice is no longer exported.
+ * the authors' keywords, the summary, the key data and the limits the
+ * authors state. The reading advice is no longer exported.
  */
 export function layersMarkdownHeader(
   title: string | null,
@@ -515,8 +509,7 @@ export function layersMarkdownHeader(
   if (title) out.push(`# ${flat(title)}`, "");
   const keywords = reader.keywords();
   if (keywords.items.length) {
-    const lead = keywords.source === "machine" ? "关键词（机器写）" : "关键词";
-    out.push(`${lead}：${keywords.items.map(flat).join(" · ")}`, "");
+    out.push(`关键词：${keywords.items.map(flat).join(" · ")}`, "");
     const translated = (keywords.translation ?? []).filter(
       (k): k is string => k !== null,
     );
@@ -534,10 +527,10 @@ export function layersMarkdownHeader(
       );
     out.push("");
   }
-  // The limits are the model's judgment, not the authors' (spec 10.2); none, no block.
+  // The limits the authors state (spec 10.2); none, no block.
   const limits = reader.limits();
   if (limits.length) {
-    out.push("## 局限", "", `*${LAYERS_LIMITS_NOTE}*`, "");
+    out.push("## 局限", "");
     for (const l of limits) {
       out.push(`- ${l.text}${units(l.units)}`);
       if (l.translation?.text) out.push(`  ${l.translation.text}`);

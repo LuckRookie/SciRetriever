@@ -69,11 +69,6 @@ export interface LayersTranslationDocumentInput {
   }[];
   readonly write: {
     readonly summary: string;
-    /** The machine-written keywords `K1`…; none when the authors list some. */
-    readonly keywords: readonly {
-      readonly id: string;
-      readonly text: string;
-    }[];
     readonly limits: readonly { readonly id: string; readonly text: string }[];
     readonly data: readonly {
       readonly id: string;
@@ -131,7 +126,7 @@ const words = (s: string, n: number) =>
  * context, the rest results. A section line names the section. The
  * whole-document call: the first three notes are the trunk, each later note
  * follows the one before it, one data row quotes the first note's
- * wavelength, three keywords are given whether or not the authors list some.
+ * wavelength.
  */
 export function defaultLayersReply(call: LayersCall): unknown {
   if (call.kind === "section") {
@@ -183,9 +178,6 @@ export function defaultLayersReply(call: LayersCall): unknown {
           units: [first],
           key_terms: ["synthetic study"],
         },
-        // Given whatever the input says: the check keeps them only when
-        // the authors list none.
-        keywords: ["synthetic spectra", "aqueous samples", "spectroscopy"],
         limits: [
           { text: "Only water was used as the medium.", units: [first] },
         ],
@@ -207,7 +199,7 @@ export function defaultLayersReply(call: LayersCall): unknown {
  * The translation part written from the stored translation: a note is its
  * paragraph's first translated sentence, its reason the second, its label
  * the note's first three tokens; every evidence quotes the note. The digest,
- * keywords, limits and quantities are the original's prefixed.
+ * limits and quantities are the original's prefixed.
  */
 export function defaultLayersTranslationReply(call: LayersCall): unknown {
   if (call.kind === "translation-section") {
@@ -241,10 +233,6 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
         text: `译文：${write.summary}`,
         key_terms: ["synthetic study"],
       },
-      keywords: write.keywords.map((k) => ({
-        id: k.id,
-        text: `译文：${k.text}`,
-      })),
       limits: write.limits.map((l) => ({ id: l.id, text: `译文：${l.text}` })),
       data: write.data.map((d) => ({
         id: d.id,

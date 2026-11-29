@@ -106,7 +106,6 @@ const PLAN: LayersPlan = {
   groups: [GROUP],
   body_code_points: 4000,
   annotatable: 4,
-  author_keywords: false,
 };
 const unit = (n: number, extra: Record<string, unknown> = {}) => ({
   id: `p${n}`,
@@ -463,7 +462,7 @@ it("drops a data row whose digits are not in its source or whose quantity is its
         keywords: [],
         limits: [
           { text: "Only water.", units: ["p1"] },
-          { text: "y".repeat(201), units: [] },
+          { text: "y".repeat(201), units: ["p1"] },
         ],
         // A model that still gives advice: it is not stored (2026-11-29).
         advice: {
@@ -509,95 +508,72 @@ it("drops a data row whose digits are not in its source or whose quantity is its
   );
 });
 
-it("keeps machine keywords only when the authors list none, without repeats or overlong ones; the input says which", () => {
-  const asked = [
-    "perovskite solar cells",
-    "Perovskite  Solar Cells",
-    "k".repeat(41),
-    "",
-    "hole transport",
-    "stability",
-    "interfaces",
-    "defects",
-    "passivation",
-    "one too many",
-  ];
-  const none = document(
-    digest({
-      digest: { ...digest().digest, keywords: asked },
-    }),
-  );
-  expect(none.digest.keywords).toEqual([
-    "perovskite solar cells",
-    "hole transport",
-    "stability",
-    "interfaces",
-    "defects",
-    "passivation",
-  ]);
-  const listed: LayersPlan = { ...PLAN, author_keywords: true };
-  const given = document(
-    digest({ digest: { ...digest().digest, keywords: asked } }),
-    new Map(),
-    listed,
-  );
-  expect(given.digest.keywords).toEqual([]);
-  // Keywords absent from the answer are none.
-  const { summary } = digest().digest;
-  expect(
-    document(digest({ digest: { summary, limits: [] } })).digest.keywords,
-  ).toEqual([]);
-  expect(documentInput(PLAN, new Map(), new Map())).toContain(
-    "Keywords: the authors list none; write them.",
-  );
-  expect(documentInput(listed, new Map(), new Map())).toContain(
-    "Keywords: the authors list keywords; give keywords as an empty list.",
-  );
-});
-
-it("asks the translation part for the machine keywords by id and keeps each version by index; no advice", () => {
-  const original = document(
+it("stores no keywords whatever the model gives, and keeps only limits with the paragraphs that state them", () => {
+  const out = document(
     digest({
       digest: {
         ...digest().digest,
-        keywords: ["perovskite films", "hole transport", "stability"],
+        // A model that still writes keywords (2026-11-30: none is stored).
+        keywords: ["perovskite solar cells", "hole transport"],
+        limits: [
+          { text: "Only water was studied.", units: ["p1", "p9"] },
+          // No paragraph, or none that exists: not the authors' statement.
+          { text: "Long-term ageing is open.", units: [] },
+          { text: "Scale-up was not tried.", units: ["p99"] },
+        ],
       },
     }),
   );
-  const file = { digest: original.digest, data: original.data };
+  expect(out.digest.keywords).toEqual([]);
+  expect(out.digest.limits).toEqual([
+    { text: "Only water was studied.", units: ["u1"] },
+  ]);
+  expect(out.dropped).toMatchObject({ limits: 2 });
+  // The call is no longer told about keywords, nor asked for them.
+  expect(documentInput(PLAN, new Map(), new Map())).not.toMatch(/keyword/iu);
+  for (const asked of [LAYERS_DOCUMENT_SYSTEM, LAYERS_DOCUMENT_SCHEMA])
+    expect(JSON.stringify(asked)).not.toMatch(/keyword/iu);
+  expect(LAYERS_DOCUMENT_SYSTEM).toContain(
+    "limitations and open questions that the authors themselves state",
+  );
+});
+
+it("asks the translation part for no keywords; a 2026-11-29 file's machine keywords get no version; no advice", () => {
+  const original = document(digest());
+  // A file written 2026-11-29 may hold machine keywords.
+  const file = {
+    digest: { ...original.digest, keywords: ["perovskite films", "stability"] },
+    data: original.data,
+  };
   const input = JSON.parse(translationDocumentInput(PLAN, file, [])) as {
     write: Record<string, unknown>;
   };
-  expect(input.write.keywords).toEqual([
-    { id: "K1", text: "perovskite films" },
-    { id: "K2", text: "hole transport" },
-    { id: "K3", text: "stability" },
-  ]);
+  expect(input.write).not.toHaveProperty("keywords");
   expect(input.write).not.toHaveProperty("advice");
-  const dropped = {
-    points: 0,
-    sections: 0,
-    reasons: 0,
-    labels: 0,
-    key_terms: 0,
-    evidence: 0,
-    places: 0,
-  };
+  for (const asked of [
+    layersTranslationDocumentSystem("zh-Hans"),
+    LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
+  ])
+    expect(JSON.stringify(asked)).not.toMatch(/keyword/iu);
   const out = checkTranslationDocumentAnswer(
     {
       summary: { text: "四个样品。", key_terms: [] },
-      keywords: [
-        { id: "K2", text: "空穴传输" },
-        { id: "K1", text: "钙钛矿薄膜" },
-        { id: "K3", text: "稳".repeat(41) },
-      ],
+      keywords: [{ id: "K1", text: "钙钛矿薄膜" }],
       limits: [],
       data: [],
     },
     file,
-    dropped,
+    {
+      points: 0,
+      sections: 0,
+      reasons: 0,
+      labels: 0,
+      key_terms: 0,
+      evidence: 0,
+      places: 0,
+    },
   );
-  expect(out.digest.keywords).toEqual(["钙钛矿薄膜", "空穴传输", null]);
+  expect(out.digest.keywords).toEqual([null, null]);
   expect(out.digest.advice).toEqual({ text: null, key_terms: [], places: [] });
 });
 
@@ -660,7 +636,7 @@ it("sends the data rows' quantities as names and keeps a translated name only wh
   ]);
 });
 
-it("knows the authors' keywords from units of role keywords, not from their lead-in label alone", () => {
+it("takes an author keyword from a unit of role keywords, not from its lead-in label alone", () => {
   for (const [text, keyword] of [
     ["Keywords", null],
     ["**Key words:**", null],
@@ -690,21 +666,16 @@ it("knows the authors' keywords from units of role keywords, not from their lead
     source: t,
     source_sha256: createHash("sha256").update(t, "utf8").digest("hex"),
   }));
-  const plan = (roles: [string, string][]) =>
-    layersPlan(
-      units as never,
-      { segments, sections: [] },
-      Buffer.from(markdown),
-      new Map(roles),
-      "Synthetic",
-    );
-  expect(plan([]).author_keywords).toBe(false);
-  expect(plan([["s0", "keywords"]]).author_keywords).toBe(false);
-  const listed = plan([
-    ["s0", "keywords"],
-    ["s1", "keywords"],
-  ]);
-  expect(listed.author_keywords).toBe(true);
+  const listed = layersPlan(
+    units as never,
+    { segments, sections: [] },
+    Buffer.from(markdown),
+    new Map([
+      ["s0", "keywords"],
+      ["s1", "keywords"],
+    ]),
+    "Synthetic",
+  );
   // Keyword units are no paragraphs.
   expect([...listed.paragraphs.values()].map((p) => p.unit_id)).toEqual(["s2"]);
 });
