@@ -186,6 +186,10 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(await page.locator(`${sheet} .rl-reason`).count()).toBe(
       LAYERS_POINTS.length,
     );
+    // The head is the overview's: the same keywords under the title.
+    expect(
+      await page.locator(`${sheet} .rl-kw .rl-kw-w`).allTextContents(),
+    ).toEqual(LAYERS_KEYWORDS.author.map(([en]) => en));
     const lines = await page.locator(`${sheet} .rl-sline`).allTextContents();
     expect(lines).toEqual(
       Object.values(LAYERS_SECTIONS).map((s) => s.statement),
@@ -261,6 +265,14 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(leafText).not.toContain("精读建议");
     expect(leafText).not.toContain("纲目");
     expect(await page.locator(`${sheet} .rl-leaf table`).count()).toBe(0);
+    // One rule under the head, above 提要; the next before the tail.
+    expect(
+      await page
+        .locator(`${sheet} .rl-col > :is(.rl-title-end, .rl-orule)`)
+        .evaluateAll((rs) =>
+          rs.map((r) => r.nextElementSibling?.className ?? ""),
+        ),
+    ).toEqual(["rl-osec", "rl-osec"]);
     // The authors' keywords, printed text, a faint “·” between them.
     const keywords = page.locator(`${sheet} .rl-kw`);
     expect(await keywords.locator(".rl-kw-h").textContent()).toBe("关键词");

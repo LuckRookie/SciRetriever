@@ -5,7 +5,6 @@ import type {
   LayersReadUnitRef,
 } from "@sciretriever/contracts";
 import type { DocumentTextMode } from "../contract.js";
-import type { OverviewKeyword, OverviewKeywords } from "./contract.js";
 import {
   KIND_NAMES,
   RELATION_NAMES,
@@ -534,7 +533,7 @@ export function outlineLeaf(
   inMargin = false,
   items: readonly OutlineItem[] = outlineItems(model, port, mode, () => null),
 ): Leaf {
-  let column = titleHTML(port),
+  let column = titleHTML(port, keywordsHTML(model, mode)),
     side = rulesHTML();
   const figures = new Set<string>();
   for (const item of items) {
@@ -589,45 +588,19 @@ export function outlineLeaf(
   return { column: column + endHTML(model, figures.size), side };
 }
 
-/** A lead-in that only says what follows (“关键词：”, “Keywords”). */
-const KEYWORD_LEAD =
-  /^\s*(?:关键词|关键字|key\s*words?|index\s+terms)\s*[:：.。]?\s*/iu;
 /**
- * The authors' keywords as the full text has them, when the read does not
- * give the overview's: the blocks of the sections whose structure role is
- * `keywords`, one keyword a unit, without a heading or a lead-in that is
- * only a label.
+ * The keywords under the title (reading-experience 3.2, 3.3), one head for
+ * 概览 and 脉络: a small “关键词”, then the words with a faint “·” between
+ * them. The authors' are printed text, in the reading shown (in 对照 the
+ * original's line and the translation's); the model's are in its hand,
+ * translated when they can be. Not links.
  */
-function keywordsOfText(port: LayersPort): OverviewKeywords | null {
-  const items: OverviewKeyword[] = [];
-  const clean = (s: string | null | undefined) =>
-    (s ?? "").replace(KEYWORD_LEAD, "").replace(/\s+/gu, " ").trim();
-  for (const block of port.keywordBlocks?.() ?? []) {
-    if (own(block, "h1, h2, h3, h4, h5, h6")) continue;
-    const text = clean(blockCopy(block, "original").textContent);
-    if (!text) continue;
-    const translated = block.querySelector(":scope > .reading-translation")
-      ? clean(blockCopy(block, "translation").textContent)
-      : "";
-    items.push({ text, translation: translated || null });
-  }
-  return items.length ? { source: "author", items } : null;
-}
-/**
- * The keywords under the title (reading-experience 3.2): a small “关键词”,
- * then the words with a faint “·” between them. The authors' are printed
- * text, in the reading shown (in 对照 the original's line and the
- * translation's); the model's are in its hand, translated when they can be.
- * Not links.
- */
-function keywordsHTML(
+export function keywordsHTML(
   model: LayersModel,
-  port: LayersPort,
   mode: DocumentTextMode,
 ): string {
-  const k =
-    model.keywords === undefined ? keywordsOfText(port) : model.keywords;
-  if (!k) return "";
+  const k = model.overview.keywords;
+  if (!k?.source || !k.items.length) return "";
   const machine = k.source === "machine";
   const line = (texts: readonly string[], cls = "") =>
     `<p${cls ? ` class="${cls}"` : ""}>${texts
@@ -636,14 +609,14 @@ function keywordsHTML(
           `<span class="rl-kw-w" lang="${langOf(t)}">${richHTML(t)}</span>`,
       )
       .join("")}</p>`;
-  const original = k.items.map((i) => i.text),
-    translated = k.items.map((i) => i.translation ?? i.text);
+  const beside = k.translation ?? [];
+  const translated = k.items.map((t, i) => beside[i] ?? t);
   const lines =
-    mode === "original" || !k.items.some((i) => i.translation)
-      ? line(original)
+    mode === "original" || !beside.some((t) => t)
+      ? line(k.items)
       : mode === "translation" || machine
         ? line(translated)
-        : line(original) + line(translated, "rl-kw-tr");
+        : line(k.items) + line(translated, "rl-kw-tr");
   return `<div class="rl-kw${machine ? " rl-kw-m" : ""}"><span class="rl-kw-h">关键词</span><div class="rl-kw-l">${lines}</div></div>`;
 }
 
@@ -735,7 +708,7 @@ export function overviewLeaf(
   const labelled = (name: string, body: string) =>
     `<section class="rl-osec"><h3 class="rl-oh">${name}</h3>${body}</section>`;
   const rule = `<div class="rl-orule"></div>`;
-  let column = titleHTML(port, keywordsHTML(model, port, mode)),
+  let column = titleHTML(port, keywordsHTML(model, mode)),
     side = rulesHTML();
   const summary = words(
     mode,
@@ -743,11 +716,10 @@ export function overviewLeaf(
     ov.summary.key_terms,
     ov.summary.translation,
   );
-  column +=
-    labelled(
-      "提要",
-      `<p class="rl-ti" lang="${langOf(summary.text)}">${richHTML(summary.text, summary.terms)}</p>`,
-    ) + rule;
+  column += labelled(
+    "提要",
+    `<p class="rl-ti" lang="${langOf(summary.text)}">${richHTML(summary.text, summary.terms)}</p>`,
+  );
 
   const trunk = [...model.primary].sort((a, b) => a.number - b.number);
   const shown = new Set(trunk.map((p) => p.number));

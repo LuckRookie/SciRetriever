@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { overviewKeywords } from "../src/reading/layers/contract.js";
 import { outlineLeaf, overviewLeaf } from "../src/reading/layers/leaf.js";
 import {
   captionParts,
@@ -241,15 +240,18 @@ const folded = {
       },
     ],
     advice: { text: "Read 2. Results.", not_given: null, places: [] },
-  },
-  keywords: {
-    source: "author",
-    items: [
-      { text: "triazole salts", translation: "三唑盐" },
-      { text: "thermal stability", translation: "热稳定性" },
-    ],
+    keywords: {
+      source: "author",
+      items: ["triazole salts", "thermal stability"],
+      translation: ["三唑盐", "热稳定性"],
+    },
   },
 } as unknown as LayersModel;
+const withKeywords = (keywords: unknown) =>
+  ({
+    ...folded,
+    overview: { ...folded.overview, keywords },
+  }) as unknown as LayersModel;
 const levels = new Map(sections.map(([id, , level]) => [id, level]));
 const foldedPort = {
   ...port,
@@ -322,6 +324,12 @@ it("writes the keywords under the title: the authors' in the reading shown, the 
     /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(
       overviewLeaf(m, foldedPort, mode, () => null).column,
     )?.[0];
+  // One head for 概览 and 脉络: the same line under the title.
+  expect(
+    /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(
+      outlineLeaf(folded, foldedPort, "original").column,
+    )?.[0],
+  ).toBe(kw(folded, "original"));
   expect(kw(folded, "original")).toBe(
     '<div class="rl-kw"><span class="rl-kw-h">关键词</span><div class="rl-kw-l"><p><span class="rl-kw-w" lang="en">triazole salts</span><span class="rl-kw-w" lang="en">thermal stability</span></p></div></div>',
   );
@@ -329,41 +337,17 @@ it("writes the keywords under the title: the authors' in the reading shown, the 
   expect(kw(folded, "bilingual")).toContain(
     '<p class="rl-kw-tr"><span class="rl-kw-w" lang="zh-Hans">三唑盐</span><span class="rl-kw-w" lang="zh-Hans">热稳定性</span></p>',
   );
-  const machine = {
-    ...folded,
-    keywords: { ...folded.keywords!, source: "machine" },
-  } as LayersModel;
+  const machine = withKeywords({
+    ...folded.overview.keywords,
+    source: "machine",
+  });
   expect(kw(machine, "bilingual")).toBe(
     '<div class="rl-kw rl-kw-m"><span class="rl-kw-h">关键词</span><div class="rl-kw-l"><p><span class="rl-kw-w" lang="zh-Hans">三唑盐</span><span class="rl-kw-w" lang="zh-Hans">热稳定性</span></p></div></div>',
   );
-  // None given, none from the text: no line.
-  expect(kw({ ...folded, keywords: null } as LayersModel, "original")).toBe(
+  // None: no line.
+  expect(kw(withKeywords({ source: null, items: [] }), "original")).toBe(
     undefined,
   );
-});
-
-it("reads the overview's keywords loosely while the field is new", () => {
-  expect(overviewKeywords(undefined)).toBeUndefined();
-  expect(overviewKeywords({ source: null, items: [] })).toBeNull();
-  expect(
-    overviewKeywords({
-      source: "author",
-      items: ["a", " ", "b"],
-      translation: ["甲", null],
-    }),
-  ).toEqual({
-    source: "author",
-    items: [
-      { text: "a", translation: "甲" },
-      { text: "b", translation: null },
-    ],
-  });
-  expect(
-    overviewKeywords({
-      source: "machine",
-      items: [{ text: "c", translation: { text: "丙" } }],
-    }),
-  ).toEqual({ source: "machine", items: [{ text: "c", translation: "丙" }] });
 });
 
 // The layers name a figure by its caption's own lead (reading-experience 3.3:

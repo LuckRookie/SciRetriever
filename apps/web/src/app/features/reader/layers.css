@@ -624,9 +624,6 @@
     margin: 26px 0;
     background: var(--line2);
   }
-  .rl-col .rl-orule + .rl-h {
-    margin-top: 0;
-  }
   .rl-osec {
     position: relative;
     margin: 0;

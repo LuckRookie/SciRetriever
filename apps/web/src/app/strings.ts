@@ -356,12 +356,6 @@ export const layerStrings = {
     level === "draft" ? "基于未校对的全文" : "基于已校对的全文",
   points: (count: number) => `要点 ${count} 项`,
   digest: "提要",
-  digestKinds: {
-    nature: "这是一份什么资料",
-    limits: "局限与未决事项",
-    advice: "精读建议",
-  },
-  notGiven: "原文未给出",
   folded: (lines: number) => `${lines} 行`,
   expand: "展开这一段",
   collapse: "收起",

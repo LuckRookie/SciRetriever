@@ -12,7 +12,6 @@ import {
 import type { DocumentTextMode } from "../contract.js";
 import { escape } from "../dom.js";
 import { markdown } from "../markdown.js";
-import type { OverviewKeywords } from "./contract.js";
 import type { ReadLayers, ReadLayersPoint } from "./read.js";
 
 /**
@@ -85,8 +84,6 @@ export interface LayersPort {
     role?: string | null;
     translation: string | null;
   } | null;
-  /** The blocks of the sections whose structure role is `keywords`, in text order. */
-  keywordBlocks?(): readonly HTMLElement[];
   figure(segmentId: string): LayerFigure | null;
   /**
    * A unit's Markdown as the full text has it, where it starts, and whether
@@ -124,8 +121,6 @@ export interface LayersModel {
   readonly sections: readonly LayersModelSection[];
   /** Whether the layers carry a translation part. */
   readonly translated: boolean;
-  /** The overview's keywords; absent when the read does not give them. */
-  readonly keywords?: OverviewKeywords | null;
   /**
    * The paragraph number a note is named by (“¶41”, ADR 0073), keyed by the
    * note's number: the one the full text shows beside its paragraph, else
@@ -151,7 +146,6 @@ export function layersModel(
       numbers: points.map((p) => p.number),
     })),
     translated: data.text === "bilingual",
-    ...(data.keywords === undefined ? {} : { keywords: data.keywords }),
     ...(shown
       ? { paragraphs: new Map(data.points.map((p) => [p.number, shown(p)])) }
       : {}),
