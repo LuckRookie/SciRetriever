@@ -1250,6 +1250,7 @@ export class DocumentLayersService {
     }
     const digest: LayersTranslationPart["digest"] = document?.digest ?? {
       summary: { text: null, key_terms: [] },
+      keywords: file.digest.keywords.map(() => null),
       limits: file.digest.limits.map(() => null),
       advice: {
         text: null,
@@ -1260,10 +1261,11 @@ export class DocumentLayersService {
     const data = document?.data ?? file.data.map(() => null);
     const points = file.points.map((p) => notes.get(p.unit_id) ?? null);
     const sections = file.sections.map((s) => lines.get(s.section_id) ?? null);
+    // The advice is no longer translated (spec 10.5): not a digest text here.
     const digestTexts = [
       digest.summary.text,
+      ...digest.keywords,
       ...digest.limits,
-      ...(file.digest.advice.text === null ? [] : [digest.advice.text]),
       ...data,
     ];
     const translatedPoints = points.filter((p) => p !== null).length,

@@ -67,6 +67,8 @@ export function archiveChatReply(wire: {
     const text = b.text;
     if (/abstract/iu.test(text) && /^\s*#|^abstract/iu.test(text))
       role = "abstract";
+    // Only a heading starts the keywords (reading layers 10.7).
+    else if (/^\s*(?:#+\s*)?key\s*words\s*$/iu.test(text)) role = "keywords";
     else if (/introduction/iu.test(text) && /^\s*#|^introduction/iu.test(text))
       role = "introduction";
     else if (/conclusion/iu.test(text) && /^\s*#|^conclusion/iu.test(text))

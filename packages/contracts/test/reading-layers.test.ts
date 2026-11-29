@@ -345,6 +345,67 @@ it("parses a version 4 layers file: one note per paragraph, its basis its first 
   ).toThrow();
 });
 
+it("reads keywords: absent in an earlier version 4 file, never repeated or overlong; the translation part's by index", () => {
+  const digest = (keywords?: unknown) => ({
+    ...file().digest,
+    ...(keywords === undefined ? {} : { keywords }),
+  });
+  // Written before 2026-11-29: no keywords, read as none.
+  expect(parseDocumentLayersFile(file()).digest.keywords).toEqual([]);
+  expect(
+    parseDocumentLayersFile(
+      file({ digest: digest(["perovskite films", "hole transport"]) }),
+    ).digest.keywords,
+  ).toEqual(["perovskite films", "hole transport"]);
+  for (const bad of [
+    ["Hole  transport", "hole transport"],
+    ["k".repeat(41)],
+    [""],
+    Array.from({ length: 7 }, (_, i) => `keyword ${i}`),
+  ])
+    expect(() =>
+      parseDocumentLayersFile(file({ digest: digest(bad) })),
+    ).toThrow();
+  const part = (keywords?: unknown) => ({
+    target_language: "zh-Hans",
+    translation_sha256: D,
+    model: "fixture/model",
+    prompt_version: "reading-layers-translation-v6",
+    digest: {
+      summary: { text: null, key_terms: [] },
+      ...(keywords === undefined ? {} : { keywords }),
+      limits: [],
+      advice: { text: null, key_terms: [], places: [] },
+    },
+    sections: [null],
+    points: [null, null, null, null],
+    data: [],
+    dropped: {
+      points: 0,
+      sections: 0,
+      reasons: 0,
+      labels: 0,
+      key_terms: 0,
+      evidence: 0,
+      places: 0,
+    },
+  });
+  const two = digest(["perovskite films", "hole transport"]);
+  expect(
+    parseDocumentLayersFile(
+      file({ digest: two, translation: part(["钙钛矿薄膜", null]) }),
+    ).translation!.digest.keywords,
+  ).toEqual(["钙钛矿薄膜", null]);
+  // A translation part without keywords has none for each.
+  expect(
+    parseDocumentLayersFile(file({ digest: two, translation: part() }))
+      .translation!.digest.keywords,
+  ).toEqual([null, null]);
+  expect(() =>
+    parseDocumentLayersFile(file({ digest: two, translation: part(["一"]) })),
+  ).toThrow();
+});
+
 it("measures notes, reasons and labels by CJK characters or words, and finds a label in its statement", () => {
   expect(layersStatementFits("图".repeat(40))).toBe(true);
   expect(layersStatementFits("图".repeat(41))).toBe(false);

@@ -12,6 +12,7 @@ import {
   type LayersReadBasis,
   type LayersReadBlockRef,
   type LayersReadDataRow,
+  type LayersReadKeywords,
   type LayersReadEvidence,
   type LayersReadLimit,
   type LayersReadPoint,
@@ -20,9 +21,11 @@ import {
   type LayersReadUnitRef,
   type LayersRelationWord,
 } from "@sciretriever/contracts";
-import { figureCaption, unitSentences } from "./check.js";
+import { authorKeyword, figureCaption, unitSentences } from "./check.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
+/** What the Markdown says under 局限 (spec 10.7, reading experience 3.2). */
+export const LAYERS_LIMITS_NOTE = "评判：通读全文后所写，非作者所述。";
 const BLOCK_LABELS = { figure: "图", scheme: "示意图", table: "表" } as const;
 /** Chinese names of the kinds and relation words, for the Markdown export. */
 export const LAYERS_KIND_LABELS: Readonly<Record<LayersPointKind, string>> = {
@@ -64,6 +67,8 @@ export interface LayersReadContext {
     readonly layout?: DocumentLayout;
   };
   readonly file: DocumentLayersFile;
+  /** Structure roles by segment id, from the version's current annotation. */
+  readonly roles: ReadonlyMap<string, string>;
   /** The stored translation in the translation part's language, for evidence. */
   readonly translation: DocumentTranslationFile | null;
   /** Whether the part's evidence positions rest on that translation file. */
@@ -144,6 +149,38 @@ export class LayersReader {
   }
   private terms(keys: readonly (string | null)[] | undefined) {
     return (keys ?? []).filter((k): k is string => k !== null);
+  }
+  /**
+   * The keywords under the title (spec 10.7): the authors' when the
+   * structure has units with role `keywords`, one unit each and the lead-in
+   * label left out; otherwise the machine-written ones of the layers file.
+   */
+  keywords(): LayersReadKeywords {
+    const author = this.c.structure.segments.flatMap((s) => {
+      if (s.kind === "heading" || this.c.roles.get(s.segment_id) !== "keywords")
+        return [];
+      const item = authorKeyword(this.text(s.start_utf8, s.end_utf8));
+      if (item === null) return [];
+      const t = this.unitTranslations.get(s.segment_id);
+      return [{ item, translation: t ? authorKeyword(t) : null }];
+    });
+    const machine = this.c.file.digest.keywords.map((item, i) => ({
+      item,
+      translation: this.part?.digest.keywords[i] ?? null,
+    }));
+    const found = author.length ? author : machine;
+    const source = author.length ? "author" : machine.length ? "machine" : null;
+    const items = found.map((k) => k.item);
+    if (this.c.mode === "original") return { source, items };
+    const missing = found.filter((k) => k.translation === null).length;
+    this.untranslated += missing;
+    if (this.c.mode === "translation")
+      return {
+        source,
+        items: found.map((k) => k.translation ?? k.item),
+        translated: found.length > 0 && missing === 0,
+      };
+    return { source, items, translation: found.map((k) => k.translation) };
   }
   summary(): LayersReadSummary {
     const s = this.c.file.digest.summary,
@@ -462,8 +499,9 @@ const cell = (text: string) =>
   text.replace(/\|/gu, "\\|").replace(/\s+/gu, " ");
 
 /**
- * The Markdown header (spec 10.7): the machine note, the title and the
- * digest (summary, limits, advice) with the key data.
+ * The Markdown header (spec 10.7): the machine note, the title, a line of
+ * keywords (machine-written ones marked), the summary, the key data and the
+ * limits marked as judgment. The reading advice is no longer exported.
  */
 export function layersMarkdownHeader(
   title: string | null,
@@ -475,6 +513,15 @@ export function layersMarkdownHeader(
     "",
   ];
   if (title) out.push(`# ${flat(title)}`, "");
+  const keywords = reader.keywords();
+  if (keywords.items.length) {
+    const lead = keywords.source === "machine" ? "关键词（机器写）" : "关键词";
+    out.push(`${lead}：${keywords.items.map(flat).join(" · ")}`, "");
+    const translated = (keywords.translation ?? []).filter(
+      (k): k is string => k !== null,
+    );
+    if (translated.length) out.push(translated.map(flat).join(" · "), "");
+  }
   const summary = reader.summary();
   out.push("## 提要", "", `${summary.text}${units(summary.units)}`, "");
   if (summary.translation?.text) out.push(summary.translation.text, "");
@@ -487,25 +534,15 @@ export function layersMarkdownHeader(
       );
     out.push("");
   }
-  out.push("## 局限", "");
+  // The limits are the model's judgment, not the authors' (spec 10.2); none, no block.
   const limits = reader.limits();
-  if (!limits.length) out.push("原文未给出。", "");
-  for (const l of limits) {
-    out.push(`- ${l.text}${units(l.units)}`);
-    if (l.translation?.text) out.push(`  ${l.translation.text}`);
-  }
-  if (limits.length) out.push("");
-  out.push("## 精读建议", "");
-  const advice = reader.advice();
-  if (advice.text === null)
-    out.push(`原文未给出。${advice.not_given ?? ""}`.trim(), "");
-  else {
-    const places = advice.places
-      .map((p) => `${p.text} → ¶${p.target.paragraph}`)
-      .join("；");
-    out.push(`${advice.text}${units(advice.units)}`, "");
-    if (places) out.push(`去处：${places}`, "");
-    if (advice.translation?.text) out.push(advice.translation.text, "");
+  if (limits.length) {
+    out.push("## 局限", "", `*${LAYERS_LIMITS_NOTE}*`, "");
+    for (const l of limits) {
+      out.push(`- ${l.text}${units(l.units)}`);
+      if (l.translation?.text) out.push(`  ${l.translation.text}`);
+    }
+    out.push("");
   }
   return out.join("\n") + "\n";
 }

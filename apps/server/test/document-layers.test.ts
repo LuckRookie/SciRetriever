@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { canonicalJsonBytes, parseArtifactRef } from "@sciretriever/contracts";
+import {
+  canonicalJsonBytes,
+  parseArtifactRef,
+  parseDocumentLayersRequest,
+  parseDocumentLayersResult,
+} from "@sciretriever/contracts";
 import { DocumentLayersStore } from "../src/layers/document.js";
 import {
   archiveLayersKeyBeforeTranslateLast,
@@ -253,9 +258,15 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       text: "original",
       state: "complete",
       machine_written: true,
-      prompt_version: "reading-layers-v3",
+      prompt_version: "reading-layers-v4",
     });
     expect(overview).not.toHaveProperty("machine_translation");
+    // The authors list no keywords: the model's are kept and read.
+    expect(whole).toContain("Keywords: the authors list none; write them.");
+    expect(overview.keywords).toEqual({
+      source: "machine",
+      items: ["synthetic spectra", "aqueous samples", "spectroscopy"],
+    });
     expect(overview.summary).toEqual({
       text: "A synthetic study of spectra measured in water. It records each sample and concludes that the spectra are stable.",
       key_terms: ["synthetic study"],
@@ -267,14 +278,16 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
         units: [{ unit_id: expect.any(String), paragraph: 2 }],
       },
     ]);
-    expect(overview.advice).toMatchObject({
-      text: "Read Results for the spectra.",
-      places: [
-        {
-          text: "Results",
-          target: { kind: "section", title: "Results", paragraph: 9 },
-        },
-      ],
+    // The reading advice is no longer asked for; the item stays, empty.
+    expect(e.calls.find((c) => c.kind === "document")!.input).not.toMatch(
+      /advice/iu,
+    );
+    expect(overview.advice).toEqual({
+      text: null,
+      not_given: null,
+      key_terms: [],
+      units: [],
+      places: [],
     });
     expect(overview.data).toEqual([
       {
@@ -450,9 +463,50 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       text: "译文：Only water was used as the medium.",
     });
     expect(both.advice.translation).toEqual({
-      text: "译文：Read Results for the spectra.",
-      key_terms: ["spectra"],
-      places: ["Results"],
+      text: null,
+      key_terms: [],
+      places: [],
+    });
+    // The machine keywords' versions, by index (spec 10.5).
+    expect(
+      e.calls.find((c) => c.kind === "translation-document")!.input,
+    ).toMatchObject({
+      write: {
+        keywords: [
+          { id: "K1", text: "synthetic spectra" },
+          { id: "K2", text: "aqueous samples" },
+          { id: "K3", text: "spectroscopy" },
+        ],
+      },
+    });
+    expect(
+      e.calls.find((c) => c.kind === "translation-document")!.input,
+    ).not.toHaveProperty("write.advice");
+    expect(both.keywords).toEqual({
+      source: "machine",
+      items: ["synthetic spectra", "aqueous samples", "spectroscopy"],
+      translation: [
+        "译文：synthetic spectra",
+        "译文：aqueous samples",
+        "译文：spectroscopy",
+      ],
+    });
+    expect(
+      (
+        await layers(e, {
+          document_version_id,
+          part: "overview",
+          text: "translation",
+        })
+      ).keywords,
+    ).toEqual({
+      source: "machine",
+      items: [
+        "译文：synthetic spectra",
+        "译文：aqueous samples",
+        "译文：spectroscopy",
+      ],
+      translated: true,
     });
     // The quantity has a version; the value never has.
     expect(both.data[0]).toMatchObject({
@@ -480,15 +534,20 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
     expect(markdown.markdown.split("\n")[0]).toBe(
       "> 批语与提要由机器写成，不是证据；依据是原文里的句子与图表。",
     );
-    for (const heading of ["## 提要", "## 数据", "## 局限", "## 精读建议"])
+    for (const heading of ["## 提要", "## 数据", "## 局限"])
       expect(markdown.markdown).toContain(heading);
+    expect(markdown.markdown).not.toContain("精读建议");
+    // The keywords right after the title, the machine's marked.
+    expect(markdown.markdown).toMatch(
+      /^# .*\n\n关键词（机器写）：synthetic spectra · aqueous samples · spectroscopy\n\n## 提要\n/mu,
+    );
     expect(markdown.markdown).toContain(
       "| Spectrum of the first sample | 401 nm | ¶2 |",
     );
+    // The limits are marked as the model's judgment.
     expect(markdown.markdown).toContain(
-      "- Only water was used as the medium.（¶2）",
+      "## 局限\n\n*评判：通读全文后所写，非作者所述。*\n\n- Only water was used as the medium.（¶2）",
     );
-    expect(markdown.markdown).toContain("去处：Results → ¶9");
     expect(markdown.markdown).toContain(
       "## Introduction\n\n*节旨：The Introduction section establishes stable spectra.*\n\n**¶4** ● 〔结果〕The introduction sample 10 showed a stable synthetic spectrum near 410 nm in water. The introduction sample 11 showed",
     );
@@ -540,6 +599,89 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
     await e.submit("layers-again");
     expect(e.modelCalls).toBe(calls);
     expect((await step(e))!.output.usage).toMatchObject({ calls: 0 });
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("writes no keywords when the authors list some; reads theirs, one unit each and the lead-in left out, in three texts", async () => {
+  const text = LONG_TEXT.replace(
+    "\n\n# Introduction",
+    "\n\n# Keywords\n\nKey words:\n\nperovskite films\n\nhole transport;\n\n# Introduction",
+  );
+  const e = await fixture({}, text);
+  try {
+    await e.submit("layers-keywords");
+    expect((await step(e))!.output.layers).toMatchObject({
+      status: "complete",
+    });
+    // The authors' keywords are no paragraphs; the document call is told they exist.
+    expect(e.count("section", "Keywords")).toBe(0);
+    const whole = e.calls.find((c) => c.kind === "document")!.input as string;
+    expect(whole).toContain(
+      "Keywords: the authors list keywords; give keywords as an empty list.",
+    );
+    expect(whole).not.toContain("perovskite films");
+    // The model gave three anyway: none is stored.
+    const stored = await new DocumentLayersStore(
+      e.app.database,
+      e.app.files,
+    ).load((await layersRow(e))!);
+    expect(stored.digest.keywords).toEqual([]);
+    expect(
+      e.calls.find((c) => c.kind === "translation-document")!.input,
+    ).toMatchObject({ write: { keywords: [] } });
+    const document_version_id = (await main(e)).document_version_id!;
+    const overview = await layers(e, { document_version_id, part: "overview" });
+    expect(overview.keywords).toEqual({
+      source: "author",
+      items: ["perovskite films", "hole transport"],
+    });
+    const translated = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "translation",
+    });
+    expect(translated.keywords).toEqual({
+      source: "author",
+      items: ["译文：perovskite films", "译文：hole transport"],
+      translated: true,
+    });
+    expect(translated.untranslated).toBe(0);
+    const both = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "bilingual",
+    });
+    expect(both.keywords).toEqual({
+      source: "author",
+      items: ["perovskite films", "hole transport"],
+      translation: ["译文：perovskite films", "译文：hole transport"],
+    });
+    // The contract the web and other clients parse with accepts each.
+    for (const [text, result] of [
+      ["original", overview],
+      ["translation", translated],
+      ["bilingual", both],
+    ] as const) {
+      const request = parseDocumentLayersRequest({
+        document_version_id,
+        part: "overview",
+        text,
+      });
+      expect(
+        parseDocumentLayersResult(JSON.parse(JSON.stringify(result)), request),
+      ).toMatchObject({ keywords: result.keywords });
+    }
+    const markdown = await layers(e, {
+      document_version_id,
+      part: "overview",
+      format: "markdown",
+      text: "bilingual",
+    });
+    expect(markdown.markdown).toContain(
+      "关键词：perovskite films · hole transport\n\n译文：perovskite films · 译文：hole transport\n\n## 提要",
+    );
   } finally {
     await e.close();
   }
@@ -1233,45 +1375,94 @@ function pagesPdf(count: number) {
   );
 }
 
+/**
+ * Replaces the registered layers file with `edit` of it, as an earlier
+ * release would have written it; returns the registration key.
+ */
+async function republishLayers(
+  e: Fixture,
+  edit: (file: Loose) => unknown,
+): Promise<{ document_version_id: string }> {
+  const part = await main(e);
+  const store = new DocumentLayersStore(e.app.database, e.app.files);
+  const key = {
+    literature_id: e.id,
+    asset_id: part.asset_id,
+    document_version_id: part.document_version_id!,
+    content_version: part.content_version!,
+  };
+  const row = (await store.row(key))!;
+  const bytes = canonicalJsonBytes(
+    edit(JSON.parse(JSON.stringify(await store.load(row))) as Loose),
+  );
+  const ref = parseArtifactRef({
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    byte_size: bytes.length,
+    media_type: "application/json",
+  });
+  await e.app.files.withWrite(async () => {
+    const reference = artifactReference("document-layers", ref);
+    const stage = await e.app.files.stage({ maxBytes: bytes.length });
+    try {
+      await stage.write(bytes);
+      await e.app.files.publish(stage, reference);
+    } finally {
+      await stage.discard();
+    }
+    await e.app.database.archive("layers-publish", {
+      row: {
+        ...row,
+        artifact_reference: reference,
+        sha256: ref.sha256,
+        byte_size: ref.byte_size,
+      },
+    });
+  });
+  return key;
+}
+
+it("reads a version 4 file written before keywords: no keywords, everything else as stored", async () => {
+  const e = await fixture();
+  try {
+    await e.submit("layers-current");
+    const key = await republishLayers(e, (file) => {
+      delete file.digest.keywords;
+      delete file.translation.digest.keywords;
+      return file;
+    });
+    expect(await describe(e, key.document_version_id)).toMatchObject({
+      state: "complete",
+      points: 9,
+    });
+    for (const text of ["original", "translation", "bilingual"]) {
+      const overview = await layers(e, {
+        document_version_id: key.document_version_id,
+        part: "overview",
+        text,
+      });
+      expect(overview.keywords).toMatchObject({ source: null, items: [] });
+      expect(overview.summary.text).toMatch(/A synthetic study/u);
+    }
+    const markdown = await layers(e, {
+      document_version_id: key.document_version_id,
+      part: "overview",
+      format: "markdown",
+    });
+    expect(markdown.markdown).not.toContain("关键词");
+  } finally {
+    await e.close();
+  }
+}, 0);
+
 it("reads a version 3 file as stale and redoes the layers on the next archive", async () => {
   const e = await fixture();
   try {
     await e.submit("layers-current");
-    const part = await main(e);
-    const store = new DocumentLayersStore(e.app.database, e.app.files);
-    const key = {
-      literature_id: e.id,
-      asset_id: part.asset_id,
-      document_version_id: part.document_version_id!,
-      content_version: part.content_version!,
-    };
-    const row = (await store.row(key))!;
     // A file as the earlier release wrote it: only its version differs here.
-    const old = { ...(await store.load(row)), schema_version: 3 };
-    const bytes = canonicalJsonBytes(old);
-    const ref = parseArtifactRef({
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      byte_size: bytes.length,
-      media_type: "application/json",
-    });
-    await e.app.files.withWrite(async () => {
-      const reference = artifactReference("document-layers", ref);
-      const stage = await e.app.files.stage({ maxBytes: bytes.length });
-      try {
-        await stage.write(bytes);
-        await e.app.files.publish(stage, reference);
-      } finally {
-        await stage.discard();
-      }
-      await e.app.database.archive("layers-publish", {
-        row: {
-          ...row,
-          artifact_reference: reference,
-          sha256: ref.sha256,
-          byte_size: ref.byte_size,
-        },
-      });
-    });
+    const key = await republishLayers(e, (file) => ({
+      ...file,
+      schema_version: 3,
+    }));
     expect(await describe(e, key.document_version_id)).toEqual({
       state: "stale",
       points: 0,

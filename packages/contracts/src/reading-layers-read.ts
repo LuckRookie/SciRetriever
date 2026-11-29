@@ -77,6 +77,21 @@ export interface LayersReadSummary {
     readonly key_terms: readonly string[];
   };
 }
+/**
+ * The keywords under the title (spec 10.7): the authors' (one unit with
+ * structure role `keywords` each, the lead-in label left out) or, when the
+ * authors list none, the layers' machine-written ones; `source` null and no
+ * items when there are neither. `text: translation` gives the authors'
+ * units' stored translations or the machine keywords' versions where there
+ * are some (`translated` when every item is); `bilingual` adds
+ * `translation` by index.
+ */
+export interface LayersReadKeywords {
+  readonly source: "author" | "machine" | null;
+  readonly items: readonly string[];
+  readonly translated?: boolean;
+  readonly translation?: readonly (string | null)[];
+}
 export interface LayersReadLimit {
   readonly text: string;
   readonly units: readonly LayersReadUnitRef[];
@@ -241,6 +256,7 @@ export interface DocumentLayersOverviewResult extends LayersReadCommon {
   readonly part: "overview";
   readonly format: "json";
   readonly title: string | null;
+  readonly keywords: LayersReadKeywords;
   readonly summary: LayersReadSummary;
   /** The 3 to 5 primary points, each with what it rests on. */
   readonly primary: readonly (LayersReadPoint & {
@@ -573,6 +589,7 @@ function overviewParts(r: Record<string, unknown>, mode: DocumentSliceText) {
     ...modeKeys(mode, ["translation"]),
   ]);
   return {
+    keywords: readKeywords(r.keywords, mode),
     summary: {
       text: string(s.text),
       key_terms: strings(s.key_terms),
@@ -670,6 +687,31 @@ function overviewParts(r: Record<string, unknown>, mode: DocumentSliceText) {
     ),
   };
 }
+function readKeywords(v: unknown, mode: DocumentSliceText): LayersReadKeywords {
+  const extra =
+    mode === "translation"
+      ? { translated: false }
+      : mode === "bilingual"
+        ? { translation: [] }
+        : {};
+  // A result from a server without keywords has none.
+  if (v === undefined) return { source: null, items: [], ...extra };
+  const r = exact(v, ["source", "items", ...modeKeys(mode, ["translation"])]);
+  if (r.source !== null && r.source !== "author" && r.source !== "machine")
+    fail();
+  const items = strings(r.items);
+  if ((r.source === null) !== (items.length === 0)) fail();
+  if (mode === "translation") {
+    if (typeof r.translated !== "boolean") fail();
+    return { source: r.source, items, translated: r.translated };
+  }
+  if (mode === "bilingual") {
+    const translation = list(r.translation, nullableString);
+    if (translation.length !== items.length) fail();
+    return { source: r.source, items, translation };
+  }
+  return { source: r.source, items };
+}
 function readEvidence(v: unknown, mode: DocumentSliceText): LayersReadEvidence {
   const kind = record(v).kind;
   if (kind === "block") {
@@ -756,6 +798,7 @@ export function parseDocumentLayersResult(
     const r = exact(value, [
       ...keys,
       "title",
+      ...(r0.keywords === undefined ? [] : ["keywords"]),
       "summary",
       "primary",
       "data",

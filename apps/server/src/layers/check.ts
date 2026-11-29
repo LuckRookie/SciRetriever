@@ -1,18 +1,16 @@
 import {
-  LAYERS_ADVICE_MAX,
   LAYERS_DATA_MAX,
   LAYERS_DIGEST_UNITS,
   LAYERS_EVIDENCE_QUOTE_MAX,
   LAYERS_EVIDENCE_QUOTES,
   LAYERS_KEY_TERM_MAX,
   LAYERS_KEY_TERMS_PER_ITEM,
+  LAYERS_KEYWORD_MAX,
+  LAYERS_KEYWORDS_MAX,
   LAYERS_LIMIT_TEXT_MAX,
   LAYERS_LIMITS_MAX,
-  LAYERS_NOT_GIVEN_MAX,
   LAYERS_PART_CODE_POINTS,
   LAYERS_PART_UNITS,
-  LAYERS_PLACE_TEXT_MAX,
-  LAYERS_PLACES_MAX,
   LAYERS_POINT_KINDS,
   LAYERS_PRIMARY_MAX,
   LAYERS_QUANTITY_MAX,
@@ -25,6 +23,7 @@ import {
   LAYERS_SUMMARY_MAX,
   LAYERS_TRANSLATION_TEXT_MAX,
   LAYERS_VALUE_MAX,
+  layersKeywordKey,
   layersLabelFits,
   layersLabelInStatement,
   layersReasonFits,
@@ -37,7 +36,6 @@ import {
   type LayersDataRow,
   type LayersDigest,
   type LayersEvidence,
-  type LayersPlace,
   type LayersPoint,
   type LayersPointKind,
   type LayersRelation,
@@ -125,6 +123,12 @@ export interface LayersPlan {
   readonly groups: readonly LayersGroup[];
   readonly body_code_points: number;
   readonly annotatable: number;
+  /**
+   * Whether the authors list keywords: a unit with structure role
+   * `keywords` that is more than the lead-in label (spec 10.2). Then the
+   * whole-document call writes none.
+   */
+  readonly author_keywords: boolean;
 }
 
 /** A figure group's captions as one line of text. */
@@ -243,11 +247,18 @@ export function layersPlan(
     | { at: number; heading: Omit<LayersHeading, "short"> }
     | { at: number; paragraph: Omit<LayersParagraph, "short"> };
   const items: Item[] = [];
-  let body = 0;
+  let body = 0,
+    authorKeywords = false;
   const abstractParts: string[] = [];
   for (const u of units) {
     const found = u.segment_ids.map((id) => segments.get(id)!);
     const first = found[0]!;
+    if (
+      (roles.get(u.unit_id) ?? roles.get(first.segment_id)) === "keywords" &&
+      first.kind !== "heading" &&
+      authorKeyword(u.source) !== null
+    )
+      authorKeywords = true;
     // Keywords and end matter (acknowledgements, declarations, funding,
     // supplementary notices) are no part of the argument: no notes, no line.
     // Table notes are shown under their table and get no note either.
@@ -347,7 +358,29 @@ export function layersPlan(
     groups: sectionGroups,
     body_code_points: body,
     annotatable: [...paragraphs.values()].filter((p) => p.annotatable).length,
+    author_keywords: authorKeywords,
   };
+}
+
+/**
+ * A lead-in label of the authors' keywords ("Keywords", "Key words:",
+ * "关键词：" and the like), with Markdown emphasis around it.
+ */
+const KEYWORDS_LEAD_IN =
+  /^(?:\*\*|__|\*|_)?\s*(?:key\s*-?\s*words?|index\s+terms|关键词|关键字|關鍵詞|關鍵字|キーワード|키워드|주제어)(?![\p{L}\p{N}-])\s*(?:\*\*|__|\*|_)?\s*[:：.．]?\s*(?:\*\*|__|\*|_)?\s*/iu;
+/**
+ * One author keyword from the text of a unit with structure role
+ * `keywords` (spec 10.7): a lead-in label, a list marker and closing
+ * separators left out; null when nothing is left, that is the unit is
+ * only the label.
+ */
+export function authorKeyword(text: string): string | null {
+  const t = flat(text)
+    .replace(/^(?:[-*+]|\d+[.)])\s+/u, "")
+    .replace(KEYWORDS_LEAD_IN, "")
+    .replace(/[\s;；,，、.。]+$/u, "")
+    .trim();
+  return t || null;
 }
 
 /** The headings, indented by level below the highest one. */
@@ -674,6 +707,10 @@ export function documentInput(
   const out = [
     `Title: ${plan.title ?? "(none)"}`,
     "",
+    plan.author_keywords
+      ? "Keywords: the authors list keywords; give keywords as an empty list."
+      : "Keywords: the authors list none; write them.",
+    "",
     "Abstract:",
     plan.abstract || "(none)",
     "",
@@ -775,56 +812,35 @@ export function checkDocumentAnswer(
     }
     limits.push({ text, units: unitsOf(l.units) });
   }
-  const adviceRaw = isRecord(d.advice) ? d.advice : {};
-  const adviceAsked = trimmed(adviceRaw.text);
-  // An overlong advice is left empty, not a failure.
-  const adviceText =
-    adviceAsked && codePoints(adviceAsked) <= LAYERS_ADVICE_MAX
-      ? adviceAsked
-      : null;
-  const notGiven = trimmed(adviceRaw.not_given);
-  const places: LayersPlace[] = [];
-  for (const p of records(adviceRaw.places)) {
-    const text = trimmed(p.text);
-    const target = trimmed(p.target).toLowerCase();
-    const heading = plan.headings.get(target),
-      figure = plan.figures.get(target);
-    if (
-      !adviceText ||
-      !text ||
-      codePoints(text) > LAYERS_PLACE_TEXT_MAX ||
-      !adviceText.includes(text) ||
-      (!heading && !figure) ||
-      places.length >= LAYERS_PLACES_MAX
-    ) {
-      dropped.places++;
-      continue;
+  // Keywords only when the authors list none (spec 10.2); repeats and
+  // overlong ones dropped.
+  const keywords: string[] = [];
+  if (!plan.author_keywords)
+    for (const raw of strings(d.keywords)) {
+      const k = raw.trim();
+      if (
+        k &&
+        codePoints(k) <= LAYERS_KEYWORD_MAX &&
+        keywords.length < LAYERS_KEYWORDS_MAX &&
+        !keywords.some((x) => layersKeywordKey(x) === layersKeywordKey(k))
+      )
+        keywords.push(k);
     }
-    places.push({
-      text,
-      target: heading
-        ? { kind: "section", segment_id: heading.segment_id }
-        : { kind: "block", segment_id: figure!.segment_id },
-    });
-  }
   const digest: LayersDigest = {
     summary: {
       text: summaryOk ? summaryText : "",
       units: unitsOf(summaryRaw.units),
       key_terms: termsOf(summaryOk ? summaryText : null, summaryRaw.key_terms),
     },
+    keywords,
     limits,
+    // No reading advice since 2026-11-29: the structure stays, empty.
     advice: {
-      text: adviceText,
-      not_given:
-        adviceText === null &&
-        notGiven &&
-        codePoints(notGiven) <= LAYERS_NOT_GIVEN_MAX
-          ? notGiven
-          : null,
-      units: adviceText === null ? [] : unitsOf(adviceRaw.units),
-      key_terms: termsOf(adviceText, adviceRaw.key_terms),
-      places,
+      text: null,
+      not_given: null,
+      units: [],
+      key_terms: [],
+      places: [],
     },
   };
   // Data rows: a value's numbers must appear in its source's text.
@@ -840,6 +856,8 @@ export function checkDocumentAnswer(
       !quantity ||
       codePoints(quantity) > LAYERS_QUANTITY_MAX ||
       !v ||
+      // A quantity names what is measured, never only its value (spec 10.2).
+      layersKeywordKey(quantity) === layersKeywordKey(v) ||
       codePoints(v) > LAYERS_VALUE_MAX ||
       text === null ||
       !numbersFound(v, text) ||
@@ -1071,23 +1089,14 @@ export function translationDocumentInput(
     }[];
   }[],
 ): string {
-  const { summary, limits, advice } = file.digest;
+  const { summary, keywords, limits } = file.digest;
   return JSON.stringify({
     title: plan.title,
     sections,
     write: {
       summary: summary.text,
+      keywords: keywords.map((k, i) => ({ id: `K${i + 1}`, text: k })),
       limits: limits.map((l, i) => ({ id: `L${i + 1}`, text: l.text })),
-      advice:
-        advice.text === null
-          ? null
-          : {
-              text: advice.text,
-              places: advice.places.map((p, i) => ({
-                id: `P${i + 1}`,
-                text: p.text,
-              })),
-            },
       data: file.data.map((d, i) => ({
         id: `Q${i + 1}`,
         quantity: d.quantity,
@@ -1117,36 +1126,22 @@ export function checkTranslationDocumentAnswer(
     ? keepTerms(summaryText, strings(value.summary.key_terms))
     : { kept: [], dropped: strings(value.summary.key_terms).length };
   dropped.key_terms += summaryTerms.dropped;
+  const keywords = byId(value.keywords, "text");
   const limits = byId(value.limits, "text");
-  const adviceRaw = isRecord(value.advice) ? value.advice : {};
-  const adviceText =
-    file.digest.advice.text === null ? null : text(adviceRaw.text);
-  const adviceTerms = adviceText
-    ? keepTerms(adviceText, strings(adviceRaw.key_terms))
-    : { kept: [], dropped: 0 };
-  dropped.key_terms += adviceTerms.dropped;
-  const places = byId(adviceRaw.places, "text");
   const data = byId(value.data, "quantity");
   return {
     digest: {
       summary: { text: summaryText, key_terms: summaryTerms.kept },
+      keywords: file.digest.keywords.map((_, i) => {
+        const k = text(keywords.get(`K${i + 1}`));
+        return k && codePoints(k) <= LAYERS_KEYWORD_MAX ? k : null;
+      }),
       limits: file.digest.limits.map((_, i) => text(limits.get(`L${i + 1}`))),
+      // The advice is no longer written; an earlier file's is not rewritten.
       advice: {
-        text: adviceText,
-        key_terms: adviceTerms.kept,
-        // A place's words count only when they are in the advice's version.
-        places: file.digest.advice.places.map((_, i) => {
-          const words = text(places.get(`P${i + 1}`));
-          if (
-            adviceText &&
-            words &&
-            codePoints(words) <= LAYERS_PLACE_TEXT_MAX * 2 &&
-            adviceText.includes(words)
-          )
-            return words;
-          dropped.places++;
-          return null;
-        }),
+        text: null,
+        key_terms: [],
+        places: file.digest.advice.places.map(() => null),
       },
     },
     data: file.data.map((_, i) => text(data.get(`Q${i + 1}`))),

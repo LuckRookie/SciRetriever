@@ -3,21 +3,31 @@ import { expect, it } from "vitest";
 import { layersTextFits } from "@sciretriever/contracts";
 import {
   LayersAnswerError,
+  authorKeyword,
   checkDocumentAnswer,
+  documentInput,
   checkLineAnswer,
   checkSectionAnswer,
+  checkTranslationDocumentAnswer,
   checkTranslationSectionAnswer,
   emptyDropped,
   layersParts,
   layersPlan,
   numberedPoints,
   sectionInput,
+  translationDocumentInput,
   type LayersFigure,
   type LayersGroup,
   type LayersParagraph,
   type LayersPlan,
 } from "../src/layers/check.js";
 import { locateQuote, locateQuotes } from "../src/layers/locate.js";
+import {
+  LAYERS_DOCUMENT_SCHEMA,
+  LAYERS_DOCUMENT_SYSTEM,
+  LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
+  layersTranslationDocumentSystem,
+} from "../src/layers/prompt.js";
 
 // Spec 10.3, ADR 0073 §7 and ADR 0074 §4: each check of the paragraph-by-paragraph layers, on a synthetic input.
 const PARAGRAPHS = [
@@ -96,6 +106,7 @@ const PLAN: LayersPlan = {
   groups: [GROUP],
   body_code_points: 4000,
   annotatable: 4,
+  author_keywords: false,
 };
 const unit = (n: number, extra: Record<string, unknown> = {}) => ({
   id: `p${n}`,
@@ -381,24 +392,22 @@ const digest = (extra: Record<string, unknown> = {}) => ({
       units: ["p1", "p9"],
       key_terms: [],
     },
+    keywords: [],
     limits: [],
-    advice: {
-      text: null,
-      not_given: "Nothing to add.",
-      units: [],
-      key_terms: [],
-      places: [],
-    },
   },
   primary: ["p1", "p2", "p3"],
   relations: [],
   data: [],
   ...extra,
 });
-const document = (value: unknown, see = new Map<number, number>()) => {
+const document = (
+  value: unknown,
+  see = new Map<number, number>(),
+  plan: LayersPlan = PLAN,
+) => {
   const dropped = emptyDropped();
   return {
-    ...checkDocumentAnswer(value, PLAN, NUMBERS, see, dropped),
+    ...checkDocumentAnswer(value, plan, NUMBERS, see, dropped),
     dropped,
   };
 };
@@ -446,48 +455,199 @@ it("drops a relation with a fixed word missing, a target that is no note or itse
   expect(out.dropped.relations).toBe(6);
 });
 
-it("drops a data row whose digits are not in its source, a place not in the advice, an overlong limitation and summary", () => {
+it("drops a data row whose digits are not in its source or whose quantity is its value, an overlong limitation and summary; stores no advice", () => {
   const out = document(
     digest({
       digest: {
         summary: { text: "x".repeat(401), units: [], key_terms: [] },
+        keywords: [],
         limits: [
           { text: "Only water.", units: ["p1"] },
           { text: "y".repeat(201), units: [] },
         ],
+        // A model that still gives advice: it is not stored (2026-11-29).
         advice: {
           text: "Read Results and f2.",
           not_given: null,
-          units: [],
-          key_terms: [],
-          places: [
-            { text: "Results", target: "s1" },
-            { text: "f2", target: "f2" },
-            { text: "Methods", target: "s1" },
-            { text: "Results", target: "s9" },
-          ],
+          units: ["p1"],
+          key_terms: ["Results"],
+          places: [{ text: "Results", target: "s1" }],
         },
       },
       data: [
-        { quantity: "Peak", value: "401 nm", source: "p1" },
-        { quantity: "Yield", value: "85 %", source: "f2" },
+        { quantity: "Peak of sample 1", value: "401 nm", source: "p1" },
+        { quantity: "Yield of sample 2", value: "85 %", source: "f2" },
         { quantity: "Mass", value: "3.1 g", source: "f2" },
         { quantity: "Peak", value: "40 nm", source: "p1" },
         { quantity: "Figure value", value: "1", source: "f1" },
+        // A quantity that is only its value names nothing.
+        { quantity: "402  NM", value: "402 nm", source: "p2" },
       ],
     }),
   );
   expect(out.summary_missing).toBe(true);
   expect(out.digest.limits.map((l) => l.text)).toEqual(["Only water."]);
-  expect(out.digest.advice.places.map((p) => p.text)).toEqual([
-    "Results",
-    "f2",
-  ]);
+  expect(out.digest.advice).toEqual({
+    text: null,
+    not_given: null,
+    units: [],
+    key_terms: [],
+    places: [],
+  });
   expect(out.data.map((d) => d.value)).toEqual(["401 nm", "85 %"]);
-  expect(out.dropped).toMatchObject({ limits: 1, places: 2, data: 3 });
+  expect(out.dropped).toMatchObject({ limits: 1, places: 0, data: 4 });
+  // The advice is asked for by neither call any more.
+  for (const asked of [
+    LAYERS_DOCUMENT_SYSTEM,
+    LAYERS_DOCUMENT_SCHEMA,
+    layersTranslationDocumentSystem("zh-Hans"),
+    LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
+  ])
+    expect(JSON.stringify(asked)).not.toMatch(/advice/iu);
   expect(() => document({ digest: { summary: "none" } })).toThrow(
     LayersAnswerError,
   );
+});
+
+it("keeps machine keywords only when the authors list none, without repeats or overlong ones; the input says which", () => {
+  const asked = [
+    "perovskite solar cells",
+    "Perovskite  Solar Cells",
+    "k".repeat(41),
+    "",
+    "hole transport",
+    "stability",
+    "interfaces",
+    "defects",
+    "passivation",
+    "one too many",
+  ];
+  const none = document(
+    digest({
+      digest: { ...digest().digest, keywords: asked },
+    }),
+  );
+  expect(none.digest.keywords).toEqual([
+    "perovskite solar cells",
+    "hole transport",
+    "stability",
+    "interfaces",
+    "defects",
+    "passivation",
+  ]);
+  const listed: LayersPlan = { ...PLAN, author_keywords: true };
+  const given = document(
+    digest({ digest: { ...digest().digest, keywords: asked } }),
+    new Map(),
+    listed,
+  );
+  expect(given.digest.keywords).toEqual([]);
+  // Keywords absent from the answer are none.
+  const { summary } = digest().digest;
+  expect(
+    document(digest({ digest: { summary, limits: [] } })).digest.keywords,
+  ).toEqual([]);
+  expect(documentInput(PLAN, new Map(), new Map())).toContain(
+    "Keywords: the authors list none; write them.",
+  );
+  expect(documentInput(listed, new Map(), new Map())).toContain(
+    "Keywords: the authors list keywords; give keywords as an empty list.",
+  );
+});
+
+it("asks the translation part for the machine keywords by id and keeps each version by index; no advice", () => {
+  const original = document(
+    digest({
+      digest: {
+        ...digest().digest,
+        keywords: ["perovskite films", "hole transport", "stability"],
+      },
+    }),
+  );
+  const file = { digest: original.digest, data: original.data };
+  const input = JSON.parse(translationDocumentInput(PLAN, file, [])) as {
+    write: Record<string, unknown>;
+  };
+  expect(input.write.keywords).toEqual([
+    { id: "K1", text: "perovskite films" },
+    { id: "K2", text: "hole transport" },
+    { id: "K3", text: "stability" },
+  ]);
+  expect(input.write).not.toHaveProperty("advice");
+  const dropped = {
+    points: 0,
+    sections: 0,
+    reasons: 0,
+    labels: 0,
+    key_terms: 0,
+    evidence: 0,
+    places: 0,
+  };
+  const out = checkTranslationDocumentAnswer(
+    {
+      summary: { text: "四个样品。", key_terms: [] },
+      keywords: [
+        { id: "K2", text: "空穴传输" },
+        { id: "K1", text: "钙钛矿薄膜" },
+        { id: "K3", text: "稳".repeat(41) },
+      ],
+      limits: [],
+      data: [],
+    },
+    file,
+    dropped,
+  );
+  expect(out.digest.keywords).toEqual(["钙钛矿薄膜", "空穴传输", null]);
+  expect(out.digest.advice).toEqual({ text: null, key_terms: [], places: [] });
+});
+
+it("knows the authors' keywords from units of role keywords, not from their lead-in label alone", () => {
+  for (const [text, keyword] of [
+    ["Keywords", null],
+    ["**Key words:**", null],
+    ["关键词：", null],
+    ["Keywords: perovskite; stability", "perovskite; stability"],
+    ["- hole transport;", "hole transport"],
+    ["Keyword-based search", "Keyword-based search"],
+    ["钙钛矿", "钙钛矿"],
+  ] as const)
+    expect(authorKeyword(text)).toBe(keyword);
+  const texts = ["Keywords", "perovskite", "A body paragraph."];
+  let markdown = "";
+  const segments = texts.map((t, i) => {
+    const start_utf8 = Buffer.byteLength(markdown);
+    markdown += t + "\n\n";
+    return {
+      segment_id: `s${i}`,
+      kind: "text",
+      start_utf8,
+      end_utf8: start_utf8 + Buffer.byteLength(t),
+      section_id: null,
+    };
+  });
+  const units = texts.map((t, i) => ({
+    unit_id: `s${i}`,
+    segment_ids: [`s${i}`],
+    source: t,
+    source_sha256: createHash("sha256").update(t, "utf8").digest("hex"),
+  }));
+  const plan = (roles: [string, string][]) =>
+    layersPlan(
+      units as never,
+      { segments, sections: [] },
+      Buffer.from(markdown),
+      new Map(roles),
+      "Synthetic",
+    );
+  expect(plan([]).author_keywords).toBe(false);
+  expect(plan([["s0", "keywords"]]).author_keywords).toBe(false);
+  const listed = plan([
+    ["s0", "keywords"],
+    ["s1", "keywords"],
+  ]);
+  expect(listed.author_keywords).toBe(true);
+  // Keyword units are no paragraphs.
+  expect([...listed.paragraphs.values()].map((p) => p.unit_id)).toEqual(["s2"]);
 });
 
 it("locates translated evidence in the unit's translation, or leaves its position empty", () => {

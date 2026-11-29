@@ -1110,6 +1110,11 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
   - 回执 `output.layers`：完成时 `{status, reason, redone, annotatable, points, sections, primary, dropped, sha256}`（`redone` 为 `all`，或这一内容版本已有当前文件版本的完整阅读层、照样保留时为 `none`；译文部分的回执在 `translate` 一步，10.5），失败时另有 `annotated` 与 `summary_missing`；`stats` 记 `pages`、`units`（段数）、`annotatable`、`sections`、`figures`、`body_code_points` 与 `requested`。
 - **失败不挡全文**：这一步失败不中断后面的步骤，产生的问题不影响文献是否就绪，与翻译一步相同。问题进入需处理；恢复建档时重做这一步。
 - **用量**：各次调用的调用数与 token 记入这一步的尝试记录；用量估算多出 `layers` 一项。它与其他步骤共用全进程的模型名额，不另加名额。
+- 实现时定下的细节：
+  - “作者列了关键词”指：有一个角色为 `keywords`、不是标题、去掉引导之后（10.7 的规则）还有文字的单元。全篇调用的输入在题名之后一行写明，作者列了时为 `Keywords: the authors list keywords; give keywords as an empty list.`，没有时为 `Keywords: the authors list none; write them.`。
+  - 作者列了关键词时，回答里的 `keywords` 整个不用。没有列时，空的、超过 40 个码点的、与前面某个相同的（按 NFKC、连续空白算一个、拉丁字母不分大小写比）与第 7 个起的丢掉；`dropped` 不另设一项计它们。
+  - 数据一行的 `quantity` 与 `value` 按同样的比法相同时丢掉，计入 `dropped.data`。
+  - 回答里仍带的 `advice` 不用：新写的文件里它总是空的（10.2）。
 
 ### 10.4 存放
 
@@ -1161,7 +1166,8 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - 导出：`layers` 操作加 `format: "markdown"` 时返回一份 Markdown（`outline` 与 JSON 用同一组 `limit` 与 `cursor`，第一页带题名与提要）：题名、提要、各章节标题与节旨、每段的批语与理由（前写段号）与其下以引用块排出的依据。文首一行写明批语与提要是机器写的。`text` 三种取值同样适用。
 - 实现时定下的细节：
   - `overview.sections` 列出有批语或有节旨的每一节，次序取它标题片段的位置（没有标题时取它第一段的位置）；没有节旨的节 `statement` 与 `label` 为 null。`outline` 每页的 `sections` 是这一页的批语所属各节的节旨，形状相同。节旨在 `translation` 下换成译文、在 `bilingual` 下另给 `translation: {statement, label}`，没有译文的计入 `untranslated`。
-  - Markdown 文首依次是机器说明、题名、一行关键词（机器写的标明）、`## 提要`、`## 数据`、`## 局限`（标明是评判），不另列主干；各节是 `## 标题` 与一行 `*节旨：…*`；每条批语一段 `**¶段号** ● 〔类别〕批语 理由`（● 只在主干上），关系写成 `（承接 ¶41；见 图 ¶12）`，图表以它的类别与段号指出。机器说明为“批语与提要由机器写成，不是证据；依据是原文里的句子与图表。”
+  - 作者的关键词按片段取：角色为 `keywords`、不是标题的每个片段一个词，去掉开头的列表记号、引导（“Keywords”“Key words”“Index terms”“关键词”“关键字”“キーワード”“키워드”等，连同它前后的强调记号与冒号）与末尾的分隔号（`;`、`,`、`、`、句号）；什么也不剩的是引导，不算一个词。`translation` 下作者的词是这一片段在库里的译文按同样规则去掉之后的文字。`keywords` 在 `translation` 下另带 `translated`（每个词都有译文时为 true，没有词时为 false），在 `bilingual` 下另带 `translation`，按下标给各个词的译文，没有的为 null；没有译文的词计入 `untranslated`。早于关键词的结果没有这一项时，contracts 按 `{source: null, items: []}` 读。
+  - Markdown 文首依次是机器说明、题名、一行关键词（机器写的标明）、`## 提要`、`## 数据`、`## 局限`（标明是评判），不另列主干。关键词一行写成 `关键词：词 · 词`，机器写的写成 `关键词（机器写）：…`，`bilingual` 下另起一行写译文；没有关键词时没有这一行。局限一块的标题下先写一行 `*评判：通读全文后所写，非作者所述。*`；没有数据或没有局限时那一块不排（阅读体验 3.2）。精读建议不再导出。各节是 `## 标题` 与一行 `*节旨：…*`；每条批语一段 `**¶段号** ● 〔类别〕批语 理由`（● 只在主干上），关系写成 `（承接 ¶41；见 图 ¶12）`，图表以它的类别与段号指出。机器说明为“批语与提要由机器写成，不是证据；依据是原文里的句子与图表。”
 - 重点词标在哪几个字上，由规则 `key-term-match-v1` 在显示时算出，这条规则只有一份实现，放在 contracts 包里供服务端与网页共用：拉丁文字不分大小写、从词的开头匹配，词尾允许多一个 `s` 或 `es`；中日韩文字逐字匹配。
 
 ### 10.8 验证

@@ -16,11 +16,11 @@ import {
  * counts only. Notes, lines, digest and data rows are machine-written and
  * never evidence; the evidence they cite are positions in the original.
  */
-export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v3";
+export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v4";
 export const READING_LAYERS_SECTION_PROMPT_VERSION =
-  "reading-layers-section-v5";
+  "reading-layers-section-v6";
 export const READING_LAYERS_TRANSLATION_PROMPT_VERSION =
-  "reading-layers-translation-v5";
+  "reading-layers-translation-v6";
 /**
  * The file layout. Version 4 is ADR 0074's (spec 10.2): evidence is quoted
  * by the model and located by the program. A stored file of another version
@@ -66,6 +66,13 @@ export const LAYERS_PRIMARY_MAX = 5;
 export const LAYERS_RELATIONS_PER_POINT = 3;
 export const LAYERS_RELATION_TARGETS = 5;
 export const LAYERS_SUMMARY_MAX = 400;
+/**
+ * Keywords the model writes when the authors list none (spec 10.2): 3 to 6
+ * noun phrases, each at most 40 code points.
+ */
+export const LAYERS_KEYWORDS_MIN = 3;
+export const LAYERS_KEYWORDS_MAX = 6;
+export const LAYERS_KEYWORD_MAX = 40;
 export const LAYERS_LIMITS_MAX = 5;
 export const LAYERS_LIMIT_TEXT_MAX = 200;
 export const LAYERS_ADVICE_MAX = 300;
@@ -177,12 +184,24 @@ export interface LayersDigest {
     readonly units: readonly string[];
     readonly key_terms: readonly string[];
   };
-  /** 0 to 5 limitations the authors state. */
+  /**
+   * Written by the model only when the authors list no keywords (spec
+   * 10.2); otherwise empty, and a read gives the authors' (spec 10.7). A
+   * version 4 file written before has none and reads as empty.
+   */
+  readonly keywords: readonly string[];
+  /**
+   * 0 to 5 limitations: the model's judgment after reading every note,
+   * author-stated limits included (spec 10.2).
+   */
   readonly limits: readonly {
     readonly text: string;
     readonly units: readonly string[];
   }[];
-  /** null when the document gives nothing for it, with `not_given`. */
+  /**
+   * No longer written (Owner 2026-11-29): new files have `text` and
+   * `not_given` null and empty lists; earlier files keep theirs.
+   */
   readonly advice: {
     readonly text: string | null;
     readonly not_given: string | null;
@@ -258,6 +277,8 @@ export interface LayersTranslationPart {
   readonly prompt_version: string;
   readonly digest: {
     readonly summary: LayersTranslatedText;
+    /** The machine-written keywords by index; empty when there are none. */
+    readonly keywords: readonly (string | null)[];
     readonly limits: readonly (string | null)[];
     readonly advice: LayersTranslatedText & {
       /** Each place's words, found in the advice's version. */
@@ -516,7 +537,15 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
     !SENTENCE_SPLIT_RULES.includes(r.sentence_rule as SentenceSplitRule)
   )
     fail();
-  const d = exact(r.digest, ["summary", "limits", "advice"]);
+  // A version 4 file written before 2026-11-29 has no keywords.
+  const d = exact(r.digest, [
+    "summary",
+    "limits",
+    "advice",
+    ...(isRecord(r.digest) && Object.hasOwn(r.digest, "keywords")
+      ? ["keywords"]
+      : []),
+  ]);
   const s = exact(d.summary, ["text", "units", "key_terms"]);
   const a = exact(d.advice, [
     "text",
@@ -531,6 +560,7 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
       units: units(s.units),
       key_terms: terms(s.key_terms),
     }),
+    keywords: Object.freeze(keywords(d.keywords ?? [])),
     limits: Object.freeze(
       list(d.limits, LAYERS_LIMITS_MAX, (x) => {
         const l = exact(x, ["text", "units"]);
@@ -715,7 +745,14 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
       "dropped",
     ]);
     if (!isTranslationLanguage(t.target_language)) fail();
-    const td = exact(t.digest, ["summary", "limits", "advice"]);
+    const td = exact(t.digest, [
+      "summary",
+      "limits",
+      "advice",
+      ...(isRecord(t.digest) && Object.hasOwn(t.digest, "keywords")
+        ? ["keywords"]
+        : []),
+    ]);
     const ts = exact(td.summary, ["text", "key_terms"]);
     const ta = exact(td.advice, ["text", "key_terms", "places"]);
     const summary = {
@@ -742,6 +779,14 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
       prompt_version: text(t.prompt_version, 128, false) as string,
       digest: Object.freeze({
         summary: Object.freeze(summary),
+        keywords:
+          td.keywords === undefined
+            ? Object.freeze(digestValue.keywords.map(() => null))
+            : nullableTexts(
+                td.keywords,
+                digestValue.keywords.length,
+                LAYERS_TRANSLATION_TEXT_MAX,
+              ),
         limits: nullableTexts(
           td.limits,
           digestValue.limits.length,
@@ -826,9 +871,25 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
   });
 }
 function record(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) fail();
+  return value;
 }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+/** Keywords as stored: noun phrases, none empty, overlong or repeated. */
+function keywords(v: unknown): string[] {
+  const out = list(
+    v,
+    LAYERS_KEYWORDS_MAX,
+    (x) => text(x, LAYERS_KEYWORD_MAX, false) as string,
+  );
+  if (new Set(out.map(layersKeywordKey)).size !== out.length) fail();
+  return out;
+}
+/** Two keywords are the same when they differ only in whitespace and Latin case. */
+export const layersKeywordKey = (keyword: string) =>
+  keyword.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
 
 const LAYERS_STATES: readonly DocumentLayersState[] = [
   "none",

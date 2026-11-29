@@ -896,6 +896,12 @@ export class DocumentReadService {
             markdown: bytes,
             structure: structure as never,
             file,
+            roles: new Map(
+              (annotation?.segment_roles ?? []).map((s) => [
+                s.segment_id,
+                String(s.role),
+              ]),
+            ),
             translation: translated?.file ?? null,
             aligned: translated?.aligned ?? false,
           });
@@ -944,6 +950,7 @@ export class DocumentReadService {
               ...common,
               format: "json" as const,
               title,
+              keywords: reader.keywords(),
               summary: reader.summary(),
               primary: reader.primary(),
               data: reader.data(),
