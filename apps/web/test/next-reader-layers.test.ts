@@ -354,19 +354,19 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(await tail.nth(1).locator(".rl-ti").textContent()).toMatch(
       /^Onset temperature 196–248 °C¶\d+; Decomposition enthalpy 1\.9–2\.6 kJ·g⁻¹¶\d+; Impact sensitivity 8 to >40 J¶\d+\.$/u,
     );
-    // The limits: the model's judgment, said in the margin.
+    // The limits the authors write, each with its ¶n; beside them their
+    // kind, as beside a note.
     const limits = tail.nth(2).locator(".rl-ti");
     expect(await limits.textContent()).toMatch(
-      /^通读全文后所写，非作者所述。Only six salts with one anion were studied¶\d+\. Long-term ageing was not measured¶\d+\.$/u,
+      /^Only six salts with one anion were studied¶\d+\. Long-term ageing was not measured¶\d+\.$/u,
     );
-    expect(await limits.locator(".rl-who").isVisible()).toBe(false);
     expect(
       await page
         .locator(`${sheet} .rl-side .rl-pi[data-beside="limits"]`)
         .textContent(),
-    ).toBe("评判通读全文后所写，非作者所述");
-    // Each trunk note's kind and relations stand beside it, the judgment
-    // beside the limits, once the layer has changed.
+    ).toBe("局限");
+    // Each trunk note's kind and relations stand beside it, the limits'
+    // kind beside the limits, once the layer has changed.
     const beside = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>(".rl-side .rl-pi")].map(
         (a) => {
@@ -578,19 +578,15 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
     expect(
       await page.locator(`${sheet} .rl-col > .rl-sline`).first().textContent(),
     ).toBe(LAYERS_SECTIONS["1. Salts and their structures"].zh);
-    // The model's keywords, in its hand, in the translation.
-    expect(await page.locator(`${sheet} .rl-kw`).getAttribute("class")).toBe(
-      "rl-kw rl-kw-m",
-    );
-    expect(
-      await page.locator(`${sheet} .rl-kw .rl-kw-w`).allTextContents(),
-    ).toEqual(LAYERS_KEYWORDS.machine.map(([, zh]) => zh));
+    // Keywords the model wrote are not the paper's: no line (Owner
+    // 2026-11-30, the machine restates the paper, never adds to it).
+    expect(await page.locator(`${sheet} .rl-kw`).count()).toBe(0);
     const tail = page.locator(`${sheet} .rl-osec .rl-ti`);
     expect(await tail.nth(1).textContent()).toMatch(
       /^起始温度 196–248 °C¶\d+；分解焓 1\.9–2\.6 kJ·g⁻¹¶\d+；撞击感度 8 to >40 J¶\d+。$/u,
     );
     expect(await tail.nth(2).textContent()).toMatch(
-      /^通读全文后所写，非作者所述。只研究了阴离子相同的六种盐¶\d+。没有测长期老化¶\d+。$/u,
+      /^只研究了阴离子相同的六种盐¶\d+。没有测长期老化¶\d+。$/u,
     );
     expect(
       await page
@@ -666,16 +662,15 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await shows(page, "outline");
     await settled(page);
     await shot(page, "11-narrow-outline");
-    // 概览 without a margin: the judgment is said at the limits' start.
+    // 概览 without a margin.
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);
-    expect(await page.locator(`${sheet} .rl-who`).isVisible()).toBe(true);
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, "11-narrow-overview-390");
     await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
     await shot(page, "11-narrow-overview-390-trunk");
-    await page.locator(`${sheet} .rl-who`).scrollIntoViewIfNeeded();
+    await page.locator(`${sheet} .rl-osec`).last().scrollIntoViewIfNeeded();
     await shot(page, "11-narrow-overview-390-tail");
   } finally {
     await w.close();

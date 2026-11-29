@@ -608,9 +608,6 @@
     font: 400 0.8em / 1.75 var(--serif);
     color: var(--fg);
   }
-  .rl-kw.rl-kw-m .rl-kw-l > p {
-    font-family: var(--kai);
-  }
   .rl-kw-l > p.rl-kw-tr {
     color: var(--fg2);
   }
@@ -661,15 +658,6 @@
   }
   .rl-ti:lang(en) {
     line-height: 1.6;
-  }
-  /* Said in the margin beside the limits; on a sheet without one, here. */
-  .rl-who {
-    margin-right: 0.6em;
-    font: 400 12.5px / 1 var(--sans);
-    color: var(--fg3);
-  }
-  .reading-scroll[data-sheet="wide"] .rl-who {
-    display: none;
   }
   .rl-src {
     margin-left: 0.25em;

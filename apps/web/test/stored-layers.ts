@@ -345,8 +345,9 @@ const ADVICE = {
   ],
 };
 /**
- * The overview's keywords (technical 04 §10.7, reading-experience 3.2): the
- * authors' when they list them, else the model's.
+ * The overview's keywords (technical 04 §10.7): the authors'; and, as a
+ * file written before 2026-11-30 may give, the model's, which the page
+ * does not show (reading-experience 3.2).
  */
 export const LAYERS_KEYWORDS = {
   author: [

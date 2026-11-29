@@ -655,17 +655,16 @@ export function outlineLeaf(
 /**
  * The keywords under the title (reading-experience 3.2, 3.3), one head for
  * 概览 and 脉络: a small “关键词”, then the words with a faint “·” between
- * them. The authors' are printed text, in the reading shown (in 对照 the
- * original's line and the translation's); the model's are in its hand,
- * translated when they can be. Not links.
+ * them. Only the authors' (the machine restates the paper, never adds to
+ * it): printed text, in the reading shown (in 对照 the original's line and
+ * the translation's). Not links.
  */
 export function keywordsHTML(
   model: LayersModel,
   mode: DocumentTextMode,
 ): string {
   const k = model.overview.keywords;
-  if (!k?.source || !k.items.length) return "";
-  const machine = k.source === "machine";
+  if (k?.source !== "author" || !k.items.length) return "";
   const line = (texts: readonly string[], cls = "") =>
     `<p${cls ? ` class="${cls}"` : ""}>${texts
       .map(
@@ -678,10 +677,10 @@ export function keywordsHTML(
   const lines =
     mode === "original" || !beside.some((t) => t)
       ? line(k.items)
-      : mode === "translation" || machine
+      : mode === "translation"
         ? line(translated)
         : line(k.items) + line(translated, "rl-kw-tr");
-  return `<div class="rl-kw${machine ? " rl-kw-m" : ""}"><span class="rl-kw-h">关键词</span><div class="rl-kw-l">${lines}</div></div>`;
+  return `<div class="rl-kw"><span class="rl-kw-h">关键词</span><div class="rl-kw-l">${lines}</div></div>`;
 }
 
 /** 概览's sections: each top-level one with the ones under it, whose headings fold away. */
@@ -942,21 +941,19 @@ export function overviewLeaf(
       (l) => (mode !== "original" && l.translation?.text) || l.text,
     );
     const zh = langOf(limits.join("")) === "zh-Hans";
-    // The machine's judgment, not the authors' (technical 04 §10.2): said
-    // in the margin, or at the paragraph's start on a sheet without one.
+    // What the authors write of their own limits; its kind in the margin,
+    // as a note's.
     tail.push(
       labelled(
         "局限",
-        `<p class="rl-ti rl-lim" data-beside="limits" lang="${zh ? "zh-Hans" : "en"}"><span class="rl-who" lang="zh-Hans">通读全文后所写，非作者所述。</span>${limits
+        `<p class="rl-ti rl-lim" data-beside="limits" lang="${zh ? "zh-Hans" : "en"}">${limits
           .map((text, i) =>
             beforeStop(text, sources(ov.limits[i]!.units.map(unitSource)), zh),
           )
           .join(zh ? "" : " ")}</p>`,
       ),
     );
-    side +=
-      `<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">评判</span></div>` +
-      `<p class="rl-pi-x">通读全文后所写，非作者所述</p></aside>`;
+    side += `<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">${KIND_NAMES.limit}</span></div></aside>`;
   }
   if (tail.length) column += rule + tail.join("");
   return { column: column + endHTML(model, 0), side };

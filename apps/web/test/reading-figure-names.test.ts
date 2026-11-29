@@ -309,11 +309,9 @@ it("folds 脉络 to its trunk in 概览: top-level sections, one line each, the 
   expect(column).toContain(
     '只比较了三种给体<span class="rl-src"><a data-start="20">¶2</a></span>。没有讨论效率差距的来源<span class="rl-src"><a data-start="30">¶3</a> <a data-start="40">¶4</a></span>。',
   );
-  expect(column).toContain(
-    '<span class="rl-who" lang="zh-Hans">通读全文后所写，非作者所述。</span>',
-  );
+  expect(column).not.toContain("非作者所述");
   expect(side).toContain(
-    '<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">评判</span></div><p class="rl-pi-x">通读全文后所写，非作者所述</p></aside>',
+    '<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">局限</span></div></aside>',
   );
   expect(column).not.toContain("Read 2. Results.");
   expect(column).not.toContain("<table");
@@ -415,7 +413,7 @@ it("folds subsections under a top-level heading that has no paragraph of its own
   );
 });
 
-it("writes the keywords under the title: the authors' in the reading shown, the model's in its hand", () => {
+it("writes the keywords under the title: only the authors', in the reading shown", () => {
   const kw = (m: LayersModel, mode: "original" | "translation" | "bilingual") =>
     /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(
       overviewLeaf(m, foldedPort, mode, () => null).column,
@@ -437,9 +435,9 @@ it("writes the keywords under the title: the authors' in the reading shown, the 
     ...folded.overview.keywords,
     source: "machine",
   });
-  expect(kw(machine, "bilingual")).toBe(
-    '<div class="rl-kw rl-kw-m"><span class="rl-kw-h">关键词</span><div class="rl-kw-l"><p><span class="rl-kw-w" lang="zh-Hans">三唑盐</span><span class="rl-kw-w" lang="zh-Hans">热稳定性</span></p></div></div>',
-  );
+  // The model's keywords are not the paper's: no line.
+  expect(kw(machine, "bilingual")).toBe(undefined);
+  expect(kw(machine, "original")).toBe(undefined);
   // None: no line.
   expect(kw(withKeywords({ source: null, items: [] }), "original")).toBe(
     undefined,
