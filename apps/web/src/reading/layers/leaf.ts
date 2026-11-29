@@ -350,6 +350,41 @@ const isParagraph = (b: HTMLElement) =>
   ) &&
   !b.querySelector("[data-resource], table") &&
   (b.dataset.paragraph !== undefined || !!own(b, "ul, ol"));
+/** A heading's own number (“2.1”), when it has one. */
+const NUMBERED = /^\s*(\d+(?:\.\d+)*)\.?\s/u;
+/** A section the layers do not list, as its heading alone: no line, no notes. */
+const bareSection = (id: string, title: string): LayersModelSection => ({
+  section_id: id,
+  title,
+  line: { section_id: id, title, statement: null, label: null },
+  numbers: [],
+});
+type Heading = NonNullable<
+  ReturnType<NonNullable<LayersPort["headings"]>>
+>[number];
+/** Whether `b` is a section under `a`: by their numbers when both have one, else by level. */
+function inside(a: Heading, b: Heading): boolean {
+  const x = NUMBERED.exec(a.title ?? ""),
+    y = NUMBERED.exec(b.title ?? "");
+  return x && y ? y[1]!.startsWith(`${x[1]!}.`) : b.level > a.level;
+}
+/**
+ * The document's headings the layers do not list though a section under
+ * them is listed (reading-experience 3.3: the author's headings in their
+ * order): a heading with no paragraph of its own above its subsections.
+ */
+function parentHeadings(model: LayersModel, port: LayersPort): Heading[] {
+  const all = port.headings?.() ?? [];
+  const listed = new Set(model.sections.map((s) => s.section_id));
+  return all.filter((h, i) => {
+    if (listed.has(h.section_id)) return false;
+    for (const next of all.slice(i + 1)) {
+      if (!inside(h, next)) return false;
+      if (listed.has(next.section_id)) return true;
+    }
+    return false;
+  });
+}
 /**
  * Walks the full text's blocks (reading-experience 3.3): each listed
  * section's heading, each note at its paragraph, and the paragraphs without
@@ -369,7 +404,27 @@ export function outlineItems(
   if (untitled && sectionLine(untitled.line, mode))
     items.push({ item: { kind: "line", section: untitled }, section: null });
   if (!blocks.length) {
+    // The headings the layers do not list stand before the first listed
+    // section under them.
+    const parents = parentHeadings(model, port);
+    const all = port.headings?.() ?? [];
+    const set = new Set<string>();
     for (const s of model.sections) {
+      const at = all.findIndex((h) => h.section_id === s.section_id);
+      for (const h of parents)
+        if (
+          !set.has(h.section_id) &&
+          all.findIndex((x) => x.section_id === h.section_id) < at
+        ) {
+          set.add(h.section_id);
+          items.push({
+            item: {
+              kind: "heading",
+              section: bareSection(h.section_id, h.title ?? ""),
+            },
+            section: null,
+          });
+        }
       if (s.title !== null)
         items.push({ item: { kind: "heading", section: s }, section: null });
       for (const number of s.numbers)
@@ -382,6 +437,15 @@ export function outlineItems(
     const info = s.section_id && s.title !== null && port.section(s.section_id);
     const block = info ? port.blockAt(info.start) : undefined;
     if (block) headings.set(block, s);
+  }
+  // A heading without a paragraph of its own (“3. Results and discussion”
+  // before its 3.1) is not listed, but the sections under it are: it is
+  // set, with no line under it.
+  for (const h of parentHeadings(model, port)) {
+    const info = port.section(h.section_id);
+    const block = info ? port.blockAt(info.start) : undefined;
+    if (block && !headings.has(block))
+      headings.set(block, bareSection(h.section_id, h.title ?? ""));
   }
   const notes = new Map<HTMLElement, number[]>();
   const placed = new Set<number>();
@@ -632,8 +696,6 @@ interface Fold {
   readonly skip: boolean;
 }
 const ABSTRACT = /^\s*(?:abstract|summary|摘\s*要)\s*[.。:：]?\s*$/iu;
-/** A heading's own number (“2.1”), when it has one. */
-const NUMBERED = /^\s*(\d+(?:\.\d+)*)\.?\s/u;
 /**
  * The sections in their top-level folds, by the document's headings (the
  * engine's, every titled section; else the ones the layers list): a
@@ -692,17 +754,7 @@ function folds(model: LayersModel, port: LayersPort): Fold[] {
     if (!current || !under(h)) {
       const title = s?.title ?? h.title ?? "";
       current = {
-        head: s ?? {
-          section_id: h.section_id,
-          title,
-          line: {
-            section_id: h.section_id,
-            title,
-            statement: null,
-            label: null,
-          },
-          numbers: [],
-        },
+        head: s ?? bareSection(h.section_id, title),
         parts: [],
         ids: new Set(),
         skip: h.role === "abstract" || ABSTRACT.test(title),

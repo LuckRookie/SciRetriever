@@ -401,6 +401,18 @@ it("folds subsections under a top-level heading that has no paragraph of its own
     line: "Networks set the onset. Networks lower the sensitivity.",
     trunk: ["2"],
   });
+  // 脉络 sets the author's headings in order, that one too, without a
+  // line; the same `data-f` lets the layer change move it. References,
+  // with nothing listed under them, are left out.
+  const outline = outlineLeaf(model, withHeadings, "original").column;
+  expect(
+    [...outline.matchAll(/<h[23] class="rl-h" data-f="([^"]*)"/gu)].map(
+      (m) => m[1],
+    ),
+  ).toEqual(["sec:s2", "sec:s21", "sec:s3", "sec:s31", "sec:s32"]);
+  expect(outline).toMatch(
+    /<h2 class="rl-h" data-f="sec:s3"[^>]*>.*?<\/h2><h3 class="rl-h" data-f="sec:s31"/u,
+  );
 });
 
 it("writes the keywords under the title: the authors' in the reading shown, the model's in its hand", () => {
