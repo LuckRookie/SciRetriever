@@ -77,7 +77,8 @@ export interface LayersTranslationDocumentInput {
     readonly limits: readonly { readonly id: string; readonly text: string }[];
     readonly data: readonly {
       readonly id: string;
-      readonly quantity: string;
+      /** The name of the measured thing (the row's quantity), never its value. */
+      readonly name: string;
     }[];
   };
 }
@@ -247,7 +248,7 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
       limits: write.limits.map((l) => ({ id: l.id, text: `译文：${l.text}` })),
       data: write.data.map((d) => ({
         id: d.id,
-        quantity: `译文：${d.quantity}`,
+        name: `译文：${d.name}`,
       })),
     };
   }

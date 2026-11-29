@@ -1099,7 +1099,7 @@ export function translationDocumentInput(
       limits: limits.map((l, i) => ({ id: `L${i + 1}`, text: l.text })),
       data: file.data.map((d, i) => ({
         id: `Q${i + 1}`,
-        quantity: d.quantity,
+        name: d.quantity,
       })),
     },
   });
@@ -1128,7 +1128,7 @@ export function checkTranslationDocumentAnswer(
   dropped.key_terms += summaryTerms.dropped;
   const keywords = byId(value.keywords, "text");
   const limits = byId(value.limits, "text");
-  const data = byId(value.data, "quantity");
+  const data = byId(value.data, "name");
   return {
     digest: {
       summary: { text: summaryText, key_terms: summaryTerms.kept },
@@ -1144,7 +1144,30 @@ export function checkTranslationDocumentAnswer(
         places: file.digest.advice.places.map(() => null),
       },
     },
-    data: file.data.map((_, i) => text(data.get(`Q${i + 1}`))),
+    data: file.data.map((row, i) =>
+      translatedQuantity(text(data.get(`Q${i + 1}`)), row),
+    ),
   };
+}
+const numbersOf = (s: string): string[] => [
+  ...(s.match(/\d+(?:[.,]\d+)*/gu) ?? []),
+];
+/**
+ * A translated quantity is a name (spec 10.5): dropped (null) when it is the
+ * row's value, has no letters once TeX commands are left out (only digits,
+ * symbols or TeX), or carries a number of the value that the original
+ * quantity does not have.
+ */
+function translatedQuantity(
+  t: string | null,
+  row: LayersDataRow,
+): string | null {
+  if (t === null || layersKeywordKey(t) === layersKeywordKey(row.value))
+    return null;
+  if (!/\p{L}/u.test(t.replace(/\\[A-Za-z]+/gu, ""))) return null;
+  const own = new Set(numbersOf(row.quantity));
+  if (numbersOf(row.value).some((n) => !own.has(n) && numbersOf(t).includes(n)))
+    return null;
+  return t;
 }
 export type { LayersSectionLine };

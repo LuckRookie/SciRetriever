@@ -477,6 +477,8 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
           { id: "K2", text: "aqueous samples" },
           { id: "K3", text: "spectroscopy" },
         ],
+        // The data rows go as the names of what is measured (v7).
+        data: [{ id: "Q1", name: "Spectrum of the first sample" }],
       },
     });
     expect(

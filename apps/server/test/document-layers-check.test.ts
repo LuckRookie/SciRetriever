@@ -601,6 +601,65 @@ it("asks the translation part for the machine keywords by id and keeps each vers
   expect(out.digest.advice).toEqual({ text: null, key_terms: [], places: [] });
 });
 
+it("sends the data rows' quantities as names and keeps a translated name only when it is one", () => {
+  const rows = [
+    ["PCE of C1-sensitized DSSC", "5.01 %"],
+    ["Band gap of C3", "2.1 eV"],
+    ["Absorption of C2", "39 % at 450 nm"],
+    ["Yield of step 2", "85 %"],
+    ["Onset temperature of salt 3", "248 °C"],
+    ["Peak of sample 1", "401 nm"],
+  ].map(([quantity, value]) => ({
+    quantity: quantity!,
+    value: value!,
+    source: { kind: "unit" as const, unit_id: "u1" },
+  }));
+  const file = { digest: document(digest()).digest, data: rows };
+  const input = JSON.parse(translationDocumentInput(PLAN, file, [])) as {
+    write: { data: unknown[] };
+  };
+  expect(input.write.data[0]).toEqual({
+    id: "Q1",
+    name: "PCE of C1-sensitized DSSC",
+  });
+  const out = checkTranslationDocumentAnswer(
+    {
+      summary: { text: "四个样品。", key_terms: [] },
+      keywords: [],
+      limits: [],
+      data: [
+        { id: "Q1", name: "C1 敏化 DSSC 的光电转换效率" },
+        // Only digits, symbols and TeX.
+        { id: "Q2", name: "$2.1~\\mathrm{eV}$" },
+        // A value written where the name belongs.
+        { id: "Q3", name: "在 $450~\\mathrm{nm}$ 处为 $39\\%$" },
+        // The row's value itself.
+        { id: "Q4", name: "85 %" },
+        // A number of its own name is kept.
+        { id: "Q5", name: "盐 3 的起始分解温度" },
+      ],
+    },
+    file,
+    {
+      points: 0,
+      sections: 0,
+      reasons: 0,
+      labels: 0,
+      key_terms: 0,
+      evidence: 0,
+      places: 0,
+    },
+  );
+  expect(out.data).toEqual([
+    "C1 敏化 DSSC 的光电转换效率",
+    null,
+    null,
+    null,
+    "盐 3 的起始分解温度",
+    null,
+  ]);
+});
+
 it("knows the authors' keywords from units of role keywords, not from their lead-in label alone", () => {
   for (const [text, keyword] of [
     ["Keywords", null],
