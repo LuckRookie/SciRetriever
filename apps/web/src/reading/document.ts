@@ -334,6 +334,18 @@ export async function renderDocument(
     }
     return low;
   };
+  /**
+   * The index of the first segment a block covers, or -1. A block's
+   * paragraph number is that segment's place in the version, from 1
+   * (technical 04 §3.5), as the reads number it: a paragraph joined from
+   * several segments counts each, an empty object segment counts, and the
+   * blocks one segment's Markdown makes share its number.
+   */
+  const segmentIn = (start: number, end: number) => {
+    let i = segmentFrom(start);
+    if (i > 0 && segments[i - 1]!.end_utf8 > start) i--;
+    return i < segments.length && segments[i]!.start_utf8 < end ? i : -1;
+  };
   /** The translation units a block holds: those whose first segment starts in it. */
   const unitsOf = (el: HTMLElement): Unit[] => {
     if (!units) return [];
@@ -713,11 +725,15 @@ export async function renderDocument(
     ratio: number,
   ): ReadingAnchor => {
     const el = rendered[at]?.element;
+    // The block's paragraph number, as the reads count it (technical 04 §3.5).
+    const no = el
+      ? segmentIn(Number(el.dataset.byteStart), Number(el.dataset.byteEnd))
+      : -1;
     return {
       kind: "doc",
       start,
       ratio,
-      label: at >= 0 ? `¶${at + 1}` : "",
+      label: no >= 0 ? `¶${no + 1}` : "",
       page: el?.dataset.page ? Number(el.dataset.page) : null,
       region: regionOf(el),
       text: el ? blockSourceText(el, false).slice(0, 240) : "",
@@ -941,12 +957,19 @@ export async function renderDocument(
       el.innerHTML = html;
       decorate(el, block.start, block.end);
       typeset(el);
-      // Spec 3.4: a paragraph's number in the left margin, as “↩ 回到 ¶n” counts.
-      if (el.firstElementChild?.tagName === "P" && !el.classList.length)
-        el.dataset.paragraph = String(index + 1);
-      const segment = segments.find(
-        (s) => s.start_utf8 < block.end && s.end_utf8 > block.start,
-      );
+      const at = segmentIn(block.start, block.end);
+      const segment = at < 0 ? undefined : segments[at];
+      // Spec 3.4: a paragraph's number in the left margin, the number of
+      // its first segment; a later block of the same segment does not
+      // write it again.
+      if (
+        at >= 0 &&
+        el.firstElementChild?.tagName === "P" &&
+        !el.classList.length
+      ) {
+        el.dataset.paragraph = String(at + 1);
+        if (segment!.start_utf8 < block.start) el.dataset.continues = "";
+      }
       // The segment's one-based PDF page (the reader's public page, as read)
       // and region: where marks and the reading position find it in the PDF.
       if (segment && typeof segment.page === "number") {

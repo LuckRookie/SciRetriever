@@ -1893,7 +1893,15 @@
   .react-reader [data-origin="machine"] {
     font-family: var(--sans);
   }
-  /* Spec 1.1, 4.8: the paragraph's number in the left margin, “¶n”. */
+  /* Spec 1.1, 4.8: the paragraph's number in the left margin, “¶n”: its
+     first segment's (technical 04 §3.5), written once for the blocks of
+     one segment. */
+  .react-reader
+    .reader-view[data-view="doc"]
+    .reading-article
+    section[data-paragraph][data-continues]::before {
+    content: none;
+  }
   .react-reader
     .reader-view[data-view="doc"]
     .reading-article
