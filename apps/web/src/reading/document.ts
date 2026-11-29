@@ -1327,7 +1327,7 @@ export async function renderDocument(
   await load();
   const sectionPlaces = new Map<
     string,
-    { start: number; level: number; role: string | null }
+    { title: string | null; start: number; level: number; role: string | null }
   >();
   do {
     const page: DocumentReadResultMap["outline"] = await readDocument(
@@ -1358,6 +1358,7 @@ export async function renderDocument(
       }
       if (section.section_id)
         sectionPlaces.set(section.section_id, {
+          title: section.title,
           start: section.start_utf8,
           level: section.level,
           role: section.role ?? null,
@@ -1592,12 +1593,21 @@ export async function renderDocument(
       loadAll: async () => {
         while (!finished && !ctx.signal.aborted) await load();
       },
+      headings: () =>
+        [...sectionPlaces].map(([section_id, s]) => ({
+          section_id,
+          title: s.title,
+          level: s.level,
+          role: s.role,
+        })),
       section: (id) => {
         const found = sectionPlaces.get(id);
         if (!found) return null;
         const heading = segments[segmentFrom(found.start)];
         return {
-          ...found,
+          start: found.start,
+          level: found.level,
+          role: found.role,
           translation:
             (heading && units?.get(heading.segment_id)?.translation) || null,
         };

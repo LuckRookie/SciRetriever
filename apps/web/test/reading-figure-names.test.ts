@@ -319,6 +319,90 @@ it("folds 脉络 to its trunk in 概览: top-level sections, one line each, the 
   expect(column).not.toContain("<table");
 });
 
+// A top-level heading without a paragraph of its own has no line and is not
+// among the sections the layers list; its subsections still fold under it,
+// not under the section before (reading-experience 3.2).
+it("folds subsections under a top-level heading that has no paragraph of its own", () => {
+  const listed = [
+    ["s2", "2. Experimental", "How the salts were made."],
+    ["s21", "2.1 Materials", "From commercial precursors."],
+    ["s31", "3.1 Thermal behaviour", "Networks set the onset."],
+    ["s32", "3.2 Impact", "Networks lower the sensitivity."],
+  ] as const;
+  const trunk = [note(1, "s21", true), note(2, "s32", true)];
+  const model = {
+    ...folded,
+    points: trunk,
+    primary: trunk,
+    byNumber: new Map(trunk.map((p) => [p.number, p])),
+    sections: listed.map(([id, title, statement]) => ({
+      section_id: id,
+      title,
+      line: { section_id: id, title, statement, label: null },
+      numbers: trunk.filter((p) => p.section_id === id).map((p) => p.number),
+    })),
+  } as unknown as LayersModel;
+  const headings = [
+    ["s2", "2. Experimental", 1],
+    ["s21", "2.1 Materials", 2],
+    ["s3", "3. Results and discussion", 1],
+    ["s31", "3.1 Thermal behaviour", 2],
+    ["s32", "3.2 Impact", 2],
+    ["s4", "References", 1],
+  ] as const;
+  const withHeadings = {
+    ...port,
+    headings: () =>
+      headings.map(([section_id, title, level]) => ({
+        section_id,
+        title,
+        level,
+        role: null,
+      })),
+    section: (id: string) => ({
+      start: 0,
+      level: headings.find((h) => h[0] === id)?.[2] ?? 1,
+      role: null,
+      translation: null,
+    }),
+  } as unknown as LayersPort;
+  const { column } = overviewLeaf(
+    model,
+    withHeadings,
+    "original",
+    () => null,
+    true,
+  );
+  const blocks = column
+    .split(/(?=<h[23] class="rl-h")/u)
+    .slice(1)
+    .map((b) => ({
+      head: /data-part="([^"]*)"/u.exec(b)![1],
+      line: /<p class="rl-sline"[^>]*>(.*?)<\/p>/u.exec(b)?.[1] ?? null,
+      trunk: [
+        ...b.matchAll(/class="rl-gang rl-main" data-point="(\d+)"/gu),
+      ].map((m) => m[1]),
+    }));
+  expect(blocks.map((b) => b.head)).toEqual([
+    "2. Experimental",
+    "3. Results and discussion",
+  ]);
+  expect(blocks[0]).toEqual({
+    head: "2. Experimental",
+    line: "How the salts were made. From commercial precursors.",
+    trunk: ["1"],
+  });
+  // Its number and title as 脉络 writes a heading, its subsections' lines.
+  expect(column).toContain(
+    '<h2 class="rl-h" data-f="sec:s3" data-part="3. Results and discussion" lang="en"><span class="rl-hno">3</span>Results and discussion</h2>',
+  );
+  expect(blocks[1]).toEqual({
+    head: "3. Results and discussion",
+    line: "Networks set the onset. Networks lower the sensitivity.",
+    trunk: ["2"],
+  });
+});
+
 it("writes the keywords under the title: the authors' in the reading shown, the model's in its hand", () => {
   const kw = (m: LayersModel, mode: "original" | "translation" | "bilingual") =>
     /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(

@@ -622,8 +622,12 @@ export function keywordsHTML(
 
 /** 概览's sections: each top-level one with the ones under it, whose headings fold away. */
 interface Fold {
+  /** The top-level section; without a line or a note of its own, its heading alone. */
   readonly head: LayersModelSection | null;
+  /** The sections in it that the layers list (a line or a note), in text order. */
   readonly parts: readonly LayersModelSection[];
+  /** Every section in it, listed or not: its trunk notes are theirs. */
+  readonly ids: ReadonlySet<string | null>;
   /** The abstract: the 提要 already says it. */
   readonly skip: boolean;
 }
@@ -631,43 +635,90 @@ const ABSTRACT = /^\s*(?:abstract|summary|摘\s*要)\s*[.。:：]?\s*$/iu;
 /** A heading's own number (“2.1”), when it has one. */
 const NUMBERED = /^\s*(\d+(?:\.\d+)*)\.?\s/u;
 /**
- * The sections in their top-level folds. A numbered heading is under
- * another when its number has more than one part (“2.1”); an unnumbered
- * one when its level is below the highest.
+ * The sections in their top-level folds, by the document's headings (the
+ * engine's, every titled section; else the ones the layers list): a
+ * top-level heading without a paragraph of its own (“3. Results and
+ * discussion” before its “3.1”) still begins its fold. A numbered heading
+ * is under another when its number has more than one part (“2.1”); an
+ * unnumbered one when its level is below the highest.
  */
 function folds(model: LayersModel, port: LayersPort): Fold[] {
-  const info = (s: LayersModelSection) =>
-    s.section_id ? port.section(s.section_id) : null;
-  const levels = model.sections.flatMap((s) => {
-    const level = s.title === null ? undefined : info(s)?.level;
-    return level === undefined ? [] : [level];
-  });
+  const listed = new Map(
+    model.sections.flatMap((s) =>
+      s.section_id && s.title !== null ? [[s.section_id, s] as const] : [],
+    ),
+  );
+  const doc = port.headings?.() ?? [];
+  const headings = doc.length
+    ? doc
+    : [...listed.values()].map((s) => {
+        const info = port.section(s.section_id!);
+        return {
+          section_id: s.section_id!,
+          title: s.title,
+          level: info?.level ?? null,
+          role: info?.role ?? null,
+        };
+      });
+  // The highest level of the text's own headings: the front matter (the
+  // title set as a heading, say) folds nothing under it.
+  const levels = headings.flatMap((h) =>
+    h.level === null || h.role === "front-matter" ? [] : [h.level],
+  );
   const top = levels.length ? Math.min(...levels) : 1;
-  const under = (s: LayersModelSection) => {
-    const n = NUMBERED.exec(s.title ?? "");
-    return n ? n[1]!.includes(".") : (info(s)?.level ?? top) > top;
+  const under = (h: (typeof headings)[number]) => {
+    const n = NUMBERED.exec(h.title ?? "");
+    return n ? n[1]!.includes(".") : (h.level ?? top) > top;
   };
-  const out: {
+  type Open = {
     head: LayersModelSection | null;
     parts: LayersModelSection[];
+    ids: Set<string | null>;
     skip: boolean;
-  }[] = [];
-  let current: (typeof out)[number] | null = null;
-  for (const s of model.sections) {
-    if (s.title === null) {
-      out.push({ head: null, parts: [s], skip: false });
-      current = null;
-      continue;
-    }
-    if (!current || !under(s)) {
+  };
+  // Without headings, the whole text's one line.
+  const out: Open[] = model.sections
+    .filter((s) => s.title === null)
+    .map((s) => ({
+      head: null,
+      parts: [s],
+      ids: new Set([s.section_id]),
+      skip: false,
+    }));
+  const placed = new Set<string>();
+  let current: Open | null = null;
+  for (const h of headings) {
+    const s = listed.get(h.section_id);
+    if (!current || !under(h)) {
+      const title = s?.title ?? h.title ?? "";
       current = {
-        head: s,
-        parts: [s],
-        skip: info(s)?.role === "abstract" || ABSTRACT.test(s.title),
+        head: s ?? {
+          section_id: h.section_id,
+          title,
+          line: {
+            section_id: h.section_id,
+            title,
+            statement: null,
+            label: null,
+          },
+          numbers: [],
+        },
+        parts: [],
+        ids: new Set(),
+        skip: h.role === "abstract" || ABSTRACT.test(title),
       };
       out.push(current);
-    } else current.parts.push(s);
+    }
+    current.ids.add(h.section_id);
+    if (s) {
+      current.parts.push(s);
+      placed.add(h.section_id);
+    }
   }
+  // A listed section the headings do not know stands as its own.
+  for (const [id, s] of listed)
+    if (!placed.has(id))
+      out.push({ head: s, parts: [s], ids: new Set([id]), skip: false });
   return out;
 }
 /** Lines joined into one paragraph: no space after a Chinese stop. */
@@ -779,8 +830,7 @@ export function overviewLeaf(
     return note.column;
   };
   for (const f of folds(model, port)) {
-    const ids = new Set(f.parts.map((s) => s.section_id));
-    const main = trunk.filter((p) => ids.has(p.section_id));
+    const main = trunk.filter((p) => f.ids.has(p.section_id));
     if (f.skip) {
       for (const p of main) set.add(p.number);
       continue;

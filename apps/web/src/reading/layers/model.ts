@@ -77,6 +77,17 @@ export interface LayersPort {
   blockAt(offset: number): HTMLElement | undefined;
   /** Reads the text up to the end, so every block is there. */
   loadAll(): Promise<void>;
+  /**
+   * The document's titled sections in text order, every one, with or
+   * without a line or a note: 概览 folds the sections under their top-level
+   * headings (reading-experience 3.2).
+   */
+  headings?(): readonly {
+    section_id: string;
+    title: string | null;
+    level: number;
+    role: string | null;
+  }[];
   /** A titled section: its heading's place, level, structure role and translation. */
   section(id: string): {
     start: number;
