@@ -344,6 +344,22 @@ const ADVICE = {
     { text: HEADINGS[2], zh: "3. 结论", heading: HEADINGS[2] },
   ],
 };
+/**
+ * The overview's keywords (technical 04 §10.7, reading-experience 3.2): the
+ * authors' when they list them, else the model's.
+ */
+export const LAYERS_KEYWORDS = {
+  author: [
+    ["triazole salts", "三唑盐"],
+    ["thermal stability", "热稳定性"],
+    ["hydrogen bonding", "氢键"],
+  ],
+  machine: [
+    ["energetic salts", "含能盐"],
+    ["decomposition enthalpy", "分解焓"],
+    ["impact sensitivity", "撞击感度"],
+  ],
+} as const;
 const DATA = [
   {
     quantity: "Onset temperature",
@@ -400,12 +416,15 @@ export interface LayersOptions {
   reason?: "long-document" | "too-short" | null;
   /** The layers have their translation part, and the text a translation. */
   translated?: boolean;
+  /** Whose keywords the overview gives; without it, the read has no `keywords` field. */
+  keywords?: keyof typeof LAYERS_KEYWORDS | "none";
 }
 export async function storedLayers(page: Page, options: LayersOptions = {}) {
   const fake = {
     state: options.state ?? "complete",
     reason: options.reason ?? null,
     translated: options.translated ?? true,
+    keywords: options.keywords,
     /** The `text` of every `document-layers` request. */
     asked: [] as string[],
   };
@@ -793,6 +812,29 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
                   },
                 ];
               }),
+              ...(fake.keywords === undefined
+                ? {}
+                : {
+                    keywords:
+                      fake.keywords === "none"
+                        ? { source: null, items: [] }
+                        : {
+                            source: fake.keywords,
+                            items: LAYERS_KEYWORDS[fake.keywords].map(
+                              ([en, zh]) => (tr ? zh : en),
+                            ),
+                            // Bilingual: the translations beside the items, in order.
+                            ...(tr
+                              ? { translated: true }
+                              : both
+                                ? {
+                                    translation: LAYERS_KEYWORDS[
+                                      fake.keywords
+                                    ].map(([, zh]) => zh),
+                                  }
+                                : {}),
+                          },
+                  }),
               data: DATA.map((row) => ({
                 quantity: tr ? row.zh : row.quantity,
                 value: row.value,

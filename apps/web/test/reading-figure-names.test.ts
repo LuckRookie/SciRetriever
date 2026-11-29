@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { overviewKeywords } from "../src/reading/layers/contract.js";
 import { outlineLeaf, overviewLeaf } from "../src/reading/layers/leaf.js";
 import {
   captionParts,
@@ -131,16 +132,238 @@ it("sets the figures a note points to under it in 脉络, each once", () => {
   expect(column).toContain("图表 2 件");
 });
 
-// 概览 sets a main note's figures in the margin beside it (reading-experience 3.2).
-it("sets the figures a main note points to in the margin in 概览, each once", () => {
-  const { column, side } = overviewLeaf(model, port, "original", () => null);
+// 概览 sets a trunk note's figures as 脉络 does, in the margin beside it
+// (reading-experience 3.2).
+it("sets the figures a trunk note points to in its margin in 概览, each once", () => {
+  const { column, side } = overviewLeaf(
+    model,
+    port,
+    "original",
+    () => null,
+    true,
+  );
   expect(column).not.toContain("rl-plate");
-  const plates = side.split('<figure class="rl-oplate"').slice(1);
-  expect(plates).toHaveLength(1);
-  expect(plates[0]).toContain('data-point="1" data-fig="fig-8"');
-  expect(plates[0]).toContain('data-image="fig-8b"');
-  expect(plates[0]).toContain("<b>Fig. 8</b>");
-  expect(side).not.toContain("table-3");
+  const notes = side.split('<aside class="rl-pi rl-rel"').slice(1);
+  expect(notes).toHaveLength(2);
+  expect(notes[0]).toContain('<figure class="rl-mplate" data-fig="fig-8">');
+  expect(notes[0]).toContain('data-image="fig-8b"');
+  expect(notes[0]).toContain(
+    "<figcaption><b>Fig. 8</b>Its caption.</figcaption>",
+  );
+  expect(notes[1]).not.toContain("rl-mplate");
+  expect(notes[1]).toContain('<a data-fig="fig-8">Fig. 8</a>');
+  expect(notes[1]).toContain('<a data-fig="table-3">Table 3</a>');
+});
+
+// 概览 is 脉络 folded to its trunk (reading-experience 3.2): a top-level
+// section's line takes its subsections' after it, their headings fold away;
+// the abstract is not set; relations name only the trunk.
+const note = (
+  number: number,
+  section: string,
+  primary: boolean,
+  relations: { word: string; to: number }[] = [],
+) => ({
+  number,
+  unit_id: `u${number}`,
+  paragraph: number,
+  section_id: section,
+  section_title: section,
+  primary,
+  kind: "result",
+  statement: `Note ${number}.`,
+  reason: `Reason ${number}.`,
+  label: null,
+  key_terms: [],
+  evidence: [],
+  basis: {
+    kind: "sentence",
+    text: `Quote ${number}.`,
+    start_utf8: null,
+    paragraph: number,
+  },
+  relations: relations.map((r) => ({
+    word: r.word,
+    targets: [{ kind: "point", number: r.to, paragraph: r.to }],
+  })),
+});
+const sections = [
+  ["s-abs", "Abstract", 1, "The abstract's line."],
+  ["s1", "1. Introduction", 1, "Why the salts are compared."],
+  ["s2", "2. Results", 1, "What the measurements show."],
+  ["s21", "2.1 Thermal behaviour", 2, "Networks set the onset."],
+  ["s22", "2.2 Impact", 2, null],
+  ["s3", "3. Conclusions", 1, null],
+] as const;
+const notes = [
+  note(1, "s-abs", true),
+  note(2, "s21", true, [
+    { word: "follows", to: 3 },
+    { word: "see", to: 4 },
+  ]),
+  note(3, "s21", false),
+  note(4, "s22", true),
+];
+const folded = {
+  points: notes,
+  primary: notes.filter((p) => p.primary),
+  byNumber: new Map(notes.map((p) => [p.number, p])),
+  sections: sections.map(([id, title, , statement]) => ({
+    section_id: id,
+    title,
+    line: { section_id: id, title, statement, label: null },
+    numbers: notes.filter((p) => p.section_id === id).map((p) => p.number),
+  })),
+  overview: {
+    summary: { text: "Summary.", key_terms: [] },
+    data: [
+      {
+        quantity: "C1 的光电转换效率",
+        value: "5.01%",
+        source: { kind: "unit", unit_id: "u2", paragraph: 2 },
+        translation: { quantity: "C1 的光电转换效率" },
+      },
+      {
+        quantity: "IPCE 最高值",
+        value: "39%",
+        source: { kind: "unit", unit_id: "u4", paragraph: 4 },
+        translation: { quantity: "IPCE 最高值" },
+      },
+    ],
+    limits: [
+      { text: "只比较了三种给体。", units: [{ unit_id: "u2", paragraph: 2 }] },
+      {
+        text: "没有讨论效率差距的来源",
+        units: [
+          { unit_id: "u3", paragraph: 3 },
+          { unit_id: "u4", paragraph: 4 },
+        ],
+      },
+    ],
+    advice: { text: "Read 2. Results.", not_given: null, places: [] },
+  },
+  keywords: {
+    source: "author",
+    items: [
+      { text: "triazole salts", translation: "三唑盐" },
+      { text: "thermal stability", translation: "热稳定性" },
+    ],
+  },
+} as unknown as LayersModel;
+const levels = new Map(sections.map(([id, , level]) => [id, level]));
+const foldedPort = {
+  ...port,
+  section: (id: string) => ({
+    start: 0,
+    level: levels.get(id as never) ?? 1,
+    role: id === "s-abs" ? "abstract" : null,
+    translation: null,
+  }),
+} as unknown as LayersPort;
+
+it("folds 脉络 to its trunk in 概览: top-level sections, one line each, the trunk's relations", () => {
+  const { column, side } = overviewLeaf(
+    folded,
+    foldedPort,
+    "original",
+    (id) => Number(id.slice(1)) * 10,
+    true,
+  );
+  const heads = [...column.matchAll(/<h2 class="rl-h"[^>]*>(.*?)<\/h2>/gu)].map(
+    (m) => m[1],
+  );
+  expect(heads).toEqual([
+    '<span class="rl-hno">1</span>Introduction',
+    '<span class="rl-hno">2</span>Results',
+  ]);
+  expect(column).not.toContain('<h3 class="rl-h"');
+  expect(column).not.toContain("Thermal behaviour");
+  expect(column).not.toContain("The abstract's line.");
+  expect(column).toContain(
+    '<p class="rl-sline" data-f="sline:s2" lang="en">What the measurements show. Networks set the onset.</p>',
+  );
+  // The trunk only, in text order, each with its reason and one line.
+  expect(
+    [
+      ...column.matchAll(
+        /<section class="rl-gang rl-main" data-point="(\d+)"/gu,
+      ),
+    ].map((m) => m[1]),
+  ).toEqual(["2", "4"]);
+  expect(column).toContain(
+    '<span class="rl-reason" lang="en">Reason 2.</span>',
+  );
+  // ¶2 follows ¶3 (not on this leaf) and points to ¶4 (trunk).
+  const beside = side.split('<aside class="rl-pi rl-rel" data-point="2">')[1]!;
+  expect(beside.split("</aside>")[0]).toContain(
+    '<span>见 <a data-point="4">¶4</a></span>',
+  );
+  expect(beside.split("</aside>")[0]).not.toContain("承接");
+  // The tail: the data and the limits as one paragraph each, sources
+  // before the stops; the judgment said in the margin.
+  expect(column).toContain(
+    'C1 的光电转换效率 5.01%<span class="rl-src"><a data-start="20">¶2</a></span>；IPCE 最高值 39%<span class="rl-src"><a data-start="40">¶4</a></span>。',
+  );
+  expect(column).toContain(
+    '只比较了三种给体<span class="rl-src"><a data-start="20">¶2</a></span>。没有讨论效率差距的来源<span class="rl-src"><a data-start="30">¶3</a> <a data-start="40">¶4</a></span>。',
+  );
+  expect(column).toContain(
+    '<span class="rl-who" lang="zh-Hans">通读全文后所写，非作者所述。</span>',
+  );
+  expect(side).toContain(
+    '<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">评判</span></div><p class="rl-pi-x">通读全文后所写，非作者所述</p></aside>',
+  );
+  expect(column).not.toContain("Read 2. Results.");
+  expect(column).not.toContain("<table");
+});
+
+it("writes the keywords under the title: the authors' in the reading shown, the model's in its hand", () => {
+  const kw = (m: LayersModel, mode: "original" | "translation" | "bilingual") =>
+    /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(
+      overviewLeaf(m, foldedPort, mode, () => null).column,
+    )?.[0];
+  expect(kw(folded, "original")).toBe(
+    '<div class="rl-kw"><span class="rl-kw-h">关键词</span><div class="rl-kw-l"><p><span class="rl-kw-w" lang="en">triazole salts</span><span class="rl-kw-w" lang="en">thermal stability</span></p></div></div>',
+  );
+  // 对照: the original's line, then the translation's.
+  expect(kw(folded, "bilingual")).toContain(
+    '<p class="rl-kw-tr"><span class="rl-kw-w" lang="zh-Hans">三唑盐</span><span class="rl-kw-w" lang="zh-Hans">热稳定性</span></p>',
+  );
+  const machine = {
+    ...folded,
+    keywords: { ...folded.keywords!, source: "machine" },
+  } as LayersModel;
+  expect(kw(machine, "bilingual")).toBe(
+    '<div class="rl-kw rl-kw-m"><span class="rl-kw-h">关键词</span><div class="rl-kw-l"><p><span class="rl-kw-w" lang="zh-Hans">三唑盐</span><span class="rl-kw-w" lang="zh-Hans">热稳定性</span></p></div></div>',
+  );
+  // None given, none from the text: no line.
+  expect(kw({ ...folded, keywords: null } as LayersModel, "original")).toBe(
+    undefined,
+  );
+});
+
+it("reads the overview's keywords loosely while the field is new", () => {
+  expect(overviewKeywords(undefined)).toBeUndefined();
+  expect(overviewKeywords({ source: null, items: [] })).toBeNull();
+  expect(
+    overviewKeywords({
+      source: "author",
+      items: ["a", " ", "b"],
+      translation: ["甲", null],
+    }),
+  ).toEqual({
+    source: "author",
+    items: [
+      { text: "a", translation: "甲" },
+      { text: "b", translation: null },
+    ],
+  });
+  expect(
+    overviewKeywords({
+      source: "machine",
+      items: [{ text: "c", translation: { text: "丙" } }],
+    }),
+  ).toEqual({ source: "machine", items: [{ text: "c", translation: "丙" }] });
 });
 
 // The layers name a figure by its caption's own lead (reading-experience 3.3:

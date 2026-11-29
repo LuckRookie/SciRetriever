@@ -148,7 +148,7 @@ export function attachLayers(
       // A picture not kept leaves its figure's other pictures; a figure
       // with none left is taken away.
       const drop = () => {
-        const plate = img.closest(".rl-plate, .rl-oplate, .rl-mplate");
+        const plate = img.closest(".rl-plate, .rl-mplate");
         img.remove();
         if (plate && !plate.querySelector("img")) plate.remove();
         place();
@@ -206,7 +206,7 @@ export function attachLayers(
             margin(),
             outlineItems(model, port, mode, unitStart),
           )
-        : overviewLeaf(model, port, mode, options.offsetOf);
+        : overviewLeaf(model, port, mode, options.offsetOf, margin());
     column.innerHTML = made.column;
     side.innerHTML = margin() ? made.side : "";
     fillImages(leaf);
@@ -286,18 +286,17 @@ export function attachLayers(
     rule.style.height = `${Math.round(columnBox.height)}px`;
     const rules = side.querySelector<HTMLElement>(".rl-rules");
     if (rules) rules.style.top = `${Math.round(columnBox.top - top0 + 4)}px`;
-    const notes = [...side.querySelectorAll<HTMLElement>(".rl-pi, .rl-oplate")]
+    const notes = [...side.querySelectorAll<HTMLElement>(".rl-pi")]
       .map((n) => {
         const key = n.dataset.point ?? "";
         let y = 0;
         if (layer === "full") y = first.get(key) ?? 0;
         else {
-          const gang = column.querySelector(`.rl-gang[data-point="${key}"]`);
-          y = gang
-            ? gang.getBoundingClientRect().top -
-              top0 +
-              (n.matches(".rl-oplate") ? 6 : 8)
-            : 0;
+          // A note beside its 纲; 概览's judgment beside its limits.
+          const at = n.dataset.beside
+            ? column.querySelector(`[data-beside="${n.dataset.beside}"]`)
+            : column.querySelector(`.rl-gang[data-point="${key}"]`);
+          y = at ? at.getBoundingClientRect().top - top0 + 8 : 0;
         }
         return { n, y: y + 2 };
       })
@@ -319,7 +318,7 @@ export function attachLayers(
   /** A note, its sentences, its strokes and its numbers answer the pointer together. */
   const light = (number: string | null) => {
     for (const node of sheet.querySelectorAll<HTMLElement>(
-      ".rl-ev, .rl-pi, .rl-stroke, .rl-gang, .rl-oplate, .reading-article > section[data-point]",
+      ".rl-ev, .rl-pi, .rl-stroke, .rl-gang, .reading-article > section[data-point]",
     ))
       node.classList.toggle(
         "rl-lit",
@@ -691,7 +690,7 @@ export function attachLayers(
     const h = window.innerHeight;
     return [
       ...column.querySelectorAll<HTMLElement>(
-        ":scope > :not(.rl-gang, .rl-osec), .rl-osec > :not(.rl-gang, table), .rl-dt tr, .rl-gang > :not(.rl-mu), .rl-mu > *",
+        ":scope > :not(.rl-gang, .rl-osec), .rl-osec > *, .rl-gang > :not(.rl-mu), .rl-mu > *",
       ),
       ...side.querySelectorAll<HTMLElement>(":scope > *"),
     ].filter((el) => {
@@ -813,10 +812,8 @@ export function attachLayers(
       line.classList.remove("rl-open");
       if (line.parentElement === box) first ??= line;
     }
-    const row = para.closest(".rl-para-row");
-    const host = row?.previousElementSibling ?? null;
-    (row ?? para).remove();
-    return first ?? host;
+    para.remove();
+    return first;
   };
   /** A paragraph about to close: read while the page is as it was. */
   type Closing = {
@@ -918,34 +915,21 @@ export function attachLayers(
     return c ? commitClose(c) : null;
   };
 
-  /** 概览: a ¶n after a datum or a limit opens that paragraph under it. */
+  /** 概览: a ¶n in the data or the limits opens that paragraph under the block. */
   const toggleSource = (a: HTMLElement): Element | null => {
     const start = Number(a.dataset.start);
-    const row = a.closest("tr"),
-      item = row ?? a.closest("li, p");
+    const item = a.closest(".rl-osec");
     if (!item || !Number.isFinite(start)) return null;
-    const open = row
-      ? row.nextElementSibling?.matches(`.rl-para-row[data-at="${start}"]`)
-        ? row.nextElementSibling.querySelector<HTMLElement>(".rl-para")
-        : null
-      : item.querySelector<HTMLElement>(
-          `:scope > .rl-para[data-at="${start}"]`,
-        );
+    const open = item.querySelector<HTMLElement>(
+      `:scope > .rl-para[data-at="${start}"]:not([data-closing])`,
+    );
     if (open) {
       closePara(open);
-      return item;
+      return a;
     }
     const para = paragraph(start, []);
     if (!para) return null;
-    if (row) {
-      const tr = el("tr", "rl-para-row");
-      tr.dataset.at = String(start);
-      const td = el("td", "") as HTMLTableCellElement;
-      td.colSpan = row.children.length;
-      td.append(para);
-      tr.append(td);
-      row.after(tr);
-    } else item.append(para);
+    item.append(para);
     para.dataset.at = String(start);
     fillImages(para);
     if (!port.reducedMotion()) {
@@ -965,7 +949,7 @@ export function attachLayers(
         },
       });
     }
-    return item;
+    return a;
   };
   /**
    * A note pressed: in 脉络 all its sentences open (or close) to their
@@ -1132,6 +1116,9 @@ export function attachLayers(
           ),
         done: (ended) => {
           change = null;
+          // The margin is set on the leaf as it stands at rest: while the
+          // change ran, the sheet's size changing did not set it again.
+          place();
           if (ended && point != null) light(String(point));
           options.onLayer(layer);
         },
@@ -1161,8 +1148,6 @@ export function attachLayers(
   const click = (event: MouseEvent) => {
     if (layer === "map" || change) return;
     const t = event.target as Element;
-    const go = t.closest<HTMLElement>("[data-layer-go]");
-    if (go) return setLayer(go.dataset.layerGo as ReadingLayer);
     const zoom = t.closest<HTMLElement>("[data-zoom]");
     if (zoom) return enlarge(zoom.dataset.zoom!);
     const selecting = !!getSelection()?.toString();
@@ -1171,13 +1156,6 @@ export function attachLayers(
     if (para && !t.closest("a")) {
       if (!selecting) keepPlace(para, () => closePara(para));
       return;
-    }
-    // 精读建议: a figure enlarges; a section is where to begin reading, in 全文.
-    const where = t.closest<HTMLElement>("[data-place]");
-    if (where) {
-      const [, id] = where.dataset.place!.split(/:(.*)/su) as [string, string];
-      if (port.figure(id)) return enlarge(id);
-      return setLayer("full", { point: null, start: options.offsetOf(id) });
     }
     // 概览: a datum's or a limit's ¶n opens its paragraph under it.
     const source = t.closest<HTMLElement>("a[data-start]");
@@ -1305,6 +1283,9 @@ export function attachLayers(
             ),
           done: (ended) => {
             change = null;
+            // The margin is set on the leaf as it stands at rest: while the
+            // change ran, the sheet's size changing did not set it again.
+            place();
             if (ended && point != null) light(String(point));
             options.onLayer(layer);
           },

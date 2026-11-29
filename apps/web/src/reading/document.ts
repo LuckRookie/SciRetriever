@@ -1302,7 +1302,12 @@ export async function renderDocument(
     article.dataset.textMode = textMode;
   }
   await load();
-  const sectionPlaces = new Map<string, { start: number; level: number }>();
+  const sectionPlaces = new Map<
+    string,
+    { start: number; level: number; role: string | null }
+  >();
+  /** The sections whose structure role is `keywords` (the overview's keywords, reading-experience 3.2). */
+  const keywordRanges: { start: number; end: number }[] = [];
   do {
     const page: DocumentReadResultMap["outline"] = await readDocument(
       ctx,
@@ -1330,10 +1335,16 @@ export async function renderDocument(
               .trim() || "middle";
         });
       }
+      if (section.role === "keywords")
+        keywordRanges.push({
+          start: section.start_utf8,
+          end: section.end_utf8,
+        });
       if (section.section_id)
         sectionPlaces.set(section.section_id, {
           start: section.start_utf8,
           level: section.level,
+          role: section.role ?? null,
         });
       const activate = async () => {
         frame.beforeJump?.();
@@ -1575,6 +1586,11 @@ export async function renderDocument(
             (heading && units?.get(heading.segment_id)?.translation) || null,
         };
       },
+      keywordBlocks: () =>
+        blocks().filter((block) => {
+          const at = Number(block.dataset.byteStart);
+          return keywordRanges.some((r) => at >= r.start && at < r.end);
+        }),
       figure: (id) => figures.get(id) ?? null,
       unit: (id) => {
         const s = segmentsById.get(id);

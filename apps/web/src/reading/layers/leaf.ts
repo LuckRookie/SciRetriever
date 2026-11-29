@@ -5,6 +5,7 @@ import type {
   LayersReadUnitRef,
 } from "@sciretriever/contracts";
 import type { DocumentTextMode } from "../contract.js";
+import type { OverviewKeyword, OverviewKeywords } from "./contract.js";
 import {
   KIND_NAMES,
   RELATION_NAMES,
@@ -59,19 +60,26 @@ export function paragraphOf(
     start === null ? undefined : port.blockAt(start)?.dataset.paragraph;
   return shown ? Number(shown) : fallback;
 }
-/** A note's relations: to another paragraph's note by its number (“承接 ¶41”), to a figure by its name. */
+/**
+ * A note's relations: to another paragraph's note by its number (“承接 ¶41”),
+ * to a figure by its name. `drawn` figures stand beside the note instead;
+ * with `shown`, only the notes on the leaf are named (概览: the trunk).
+ */
 export const relationsHTML = (
   model: LayersModel,
   p: LayersReadPoint,
   port: LayersPort,
   mode: DocumentTextMode,
   drawn: ReadonlySet<string> = new Set(),
+  shown?: ReadonlySet<number>,
 ) =>
   p.relations
     .map((r) => ({
       word: r.word,
-      targets: r.targets.filter(
-        (t) => t.kind === "point" || !drawn.has(t.segment_id),
+      targets: r.targets.filter((t) =>
+        t.kind === "point"
+          ? !shown || shown.has(t.number)
+          : !drawn.has(t.segment_id),
       ),
     }))
     .filter((r) => r.targets.length > 0)
@@ -88,9 +96,14 @@ export const relationsHTML = (
           .join("、")}</span>`,
     )
     .join("");
-export const titleHTML = (port: LayersPort) =>
-  port.title
-    ? `<h1 class="rl-title" data-f="title" lang="${langOf(port.title)}">${richHTML(port.title)}</h1><div class="rl-title-end"></div>`
+/** The title and the rule under it; `under` stands between them (概览: the keywords). */
+export const titleHTML = (port: LayersPort, under = "") =>
+  port.title || under
+    ? (port.title
+        ? `<h1 class="rl-title" data-f="title" lang="${langOf(port.title)}">${richHTML(port.title)}</h1>`
+        : "") +
+      under +
+      `<div class="rl-title-end"></div>`
     : "";
 export const rulesHTML = () =>
   `<div class="rl-rules" data-f="rules"><h3>凡例</h3><dl>` +
@@ -447,6 +460,73 @@ export function outlineItems(
  * sets them under the sentences. Each figure once, beside the first note
  * that names it.
  */
+/** A section's line (节旨) under its heading; `line` in place of its own (概览 joins its subsections'). */
+function sectionLineHTML(
+  s: LayersModelSection,
+  mode: DocumentTextMode,
+  line: string | null = sectionLine(s.line, mode),
+): string {
+  return line
+    ? `<p class="rl-sline" data-f="sline:${escape(s.section_id ?? "")}" lang="${langOf(line)}">${richHTML(line)}</p>`
+    : "";
+}
+/** A section's heading as the author wrote it, in the reading shown (脉络, 概览). */
+function sectionHeadingHTML(
+  s: LayersModelSection,
+  port: LayersPort,
+  mode: DocumentTextMode,
+  top = 1,
+): string {
+  const info = s.section_id ? port.section(s.section_id) : null;
+  const title = (mode !== "original" && info?.translation) || s.title || "";
+  const tag = (info?.level ?? top) <= top ? "h2" : "h3";
+  return `<${tag} class="rl-h" data-f="sec:${escape(s.section_id ?? "")}" data-part="${escape(title)}" lang="${langOf(title)}">${headingHTML(title)}</${tag}>`;
+}
+/**
+ * A note set as the text (脉络, and 概览 for the trunk): its 纲 with `body`
+ * under it, and beside it in the margin its kind, its relations and the
+ * figures it stands on (`ground`) or points to, each figure once on the
+ * leaf (`figures`). On a sheet without a margin the figures stand under
+ * `body`.
+ */
+function noteHTML(
+  model: LayersModel,
+  p: LayersReadPoint,
+  port: LayersPort,
+  mode: DocumentTextMode,
+  inMargin: boolean,
+  figures: Set<string>,
+  body: string,
+  ground: Parameters<typeof namedFigures>[1],
+  shown?: ReadonlySet<number>,
+): { column: string; side: string } {
+  let plates = "";
+  const drawn = new Set<string>();
+  for (const n of namedFigures(p, ground)) {
+    if (figures.has(n.id)) continue;
+    const f = port.figure(n.id);
+    if (inMargin && n.kind !== "table") {
+      plates += marginPlateHTML(f, n, mode, "rl-mplate", "", "");
+      drawn.add(n.id);
+    } else if (!n.pointed || !inMargin)
+      // A table the note stands on keeps its line under the sentences;
+      // one it only points to stays a name among its relations.
+      body += figureHTML(f, n.id, n.kind, n.caption, mode, true);
+    else continue;
+    figures.add(n.id);
+  }
+  const rel = relationsHTML(model, p, port, mode, drawn, shown);
+  return {
+    column: gangHTML(model, p, mode, body),
+    side:
+      `<aside class="rl-pi rl-rel" data-point="${p.number}"><div class="rl-pi-h">` +
+      (p.kind
+        ? `<span class="rl-pi-kind" data-f="kind:${p.number}">${KIND_NAMES[p.kind]}</span>`
+        : "") +
+      `</div>${rel ? `<p class="rl-pi-x" data-f="rel:${p.number}">${rel}</p>` : ""}${plates}</aside>`,
+  };
+}
+
 export function outlineLeaf(
   model: LayersModel,
   port: LayersPort,
@@ -457,26 +537,15 @@ export function outlineLeaf(
   let column = titleHTML(port),
     side = rulesHTML();
   const figures = new Set<string>();
-  const lineHTML = (s: LayersModelSection) => {
-    const line = sectionLine(s.line, mode);
-    return line
-      ? `<p class="rl-sline" data-f="sline:${escape(s.section_id ?? "")}" lang="${langOf(line)}">${richHTML(line)}</p>`
-      : "";
-  };
   for (const item of items) {
     if (item.kind === "line") {
-      column += lineHTML(item.section);
+      column += sectionLineHTML(item.section, mode);
       continue;
     }
     if (item.kind === "heading") {
-      const section = item.section;
-      const info = section.section_id ? port.section(section.section_id) : null;
-      const title =
-        (mode !== "original" && info?.translation) || section.title || "";
-      const tag = (info?.level ?? 1) <= 1 ? "h2" : "h3";
       column +=
-        `<${tag} class="rl-h" data-f="sec:${escape(section.section_id ?? "")}" data-part="${escape(title)}" lang="${langOf(title)}">${headingHTML(title)}</${tag}>` +
-        lineHTML(section);
+        sectionHeadingHTML(item.section, port, mode) +
+        sectionLineHTML(item.section, mode);
       continue;
     }
     if (item.kind === "plain") {
@@ -491,8 +560,7 @@ export function outlineLeaf(
     const p = model.byNumber.get(item.number);
     if (!p) continue;
     const own = paragraphNo(model, p.number);
-    let body = "",
-      plates = "";
+    let body = "";
     p.evidence.forEach((e, i) => {
       if (e.kind === "sentence")
         body += sentenceHTML(
@@ -505,99 +573,169 @@ export function outlineLeaf(
           gapBefore(port, p.evidence[i - 1], e, mode),
         );
     });
-    const drawn = new Set<string>();
-    for (const n of namedFigures(
+    const note = noteHTML(
+      model,
       p,
+      port,
+      mode,
+      inMargin,
+      figures,
+      body,
       p.evidence.flatMap((e) => (e.kind === "block" ? [e] : [])),
-    )) {
-      if (figures.has(n.id)) continue;
-      const f = port.figure(n.id);
-      if (inMargin && n.kind !== "table") {
-        plates += marginPlateHTML(f, n, mode, "rl-mplate", "", "");
-        drawn.add(n.id);
-      } else if (!n.pointed || !inMargin)
-        // A table the note stands on keeps its line under the sentences;
-        // one it only points to stays a name among its relations.
-        body += figureHTML(f, n.id, n.kind, n.caption, mode, true);
-      else continue;
-      figures.add(n.id);
-    }
-    column += gangHTML(model, p, mode, body);
-    const rel = relationsHTML(model, p, port, mode, drawn);
-    side +=
-      `<aside class="rl-pi rl-rel" data-point="${p.number}"><div class="rl-pi-h">` +
-      (p.kind
-        ? `<span class="rl-pi-kind" data-f="kind:${p.number}">${KIND_NAMES[p.kind]}</span>`
-        : "") +
-      `</div>${rel ? `<p class="rl-pi-x" data-f="rel:${p.number}">${rel}</p>` : ""}${plates}</aside>`;
+    );
+    column += note.column;
+    side += note.side;
   }
   return { column: column + endHTML(model, figures.size), side };
 }
 
-const sourceHTML = (
-  units: readonly LayersReadUnitRef[],
+/** A lead-in that only says what follows (“关键词：”, “Keywords”). */
+const KEYWORD_LEAD =
+  /^\s*(?:关键词|关键字|key\s*words?|index\s+terms)\s*[:：.。]?\s*/iu;
+/**
+ * The authors' keywords as the full text has them, when the read does not
+ * give the overview's: the blocks of the sections whose structure role is
+ * `keywords`, one keyword a unit, without a heading or a lead-in that is
+ * only a label.
+ */
+function keywordsOfText(port: LayersPort): OverviewKeywords | null {
+  const items: OverviewKeyword[] = [];
+  const clean = (s: string | null | undefined) =>
+    (s ?? "").replace(KEYWORD_LEAD, "").replace(/\s+/gu, " ").trim();
+  for (const block of port.keywordBlocks?.() ?? []) {
+    if (own(block, "h1, h2, h3, h4, h5, h6")) continue;
+    const text = clean(blockCopy(block, "original").textContent);
+    if (!text) continue;
+    const translated = block.querySelector(":scope > .reading-translation")
+      ? clean(blockCopy(block, "translation").textContent)
+      : "";
+    items.push({ text, translation: translated || null });
+  }
+  return items.length ? { source: "author", items } : null;
+}
+/**
+ * The keywords under the title (reading-experience 3.2): a small “关键词”,
+ * then the words with a faint “·” between them. The authors' are printed
+ * text, in the reading shown (in 对照 the original's line and the
+ * translation's); the model's are in its hand, translated when they can be.
+ * Not links.
+ */
+function keywordsHTML(
+  model: LayersModel,
   port: LayersPort,
-  offsetOf: (unitId: string) => number | null,
-) =>
-  units.length
-    ? `<span class="rl-src">${units
-        .map((u) => {
-          const start = offsetOf(u.unit_id);
-          return `<a data-start="${start ?? ""}">¶${paragraphOf(port, start, u.paragraph)}</a>`;
-        })
-        .join(" ")}</span>`
-    : "";
-/** The advice with the places it names made into links. */
-function adviceHTML(
-  text: string,
-  places: readonly { text: string | null; target: string }[],
+  mode: DocumentTextMode,
 ): string {
-  const hits: { start: number; end: number; target: string }[] = [];
-  for (const place of places) {
-    if (!place.text) continue;
-    let from = 0;
-    for (;;) {
-      const at = text.indexOf(place.text, from);
-      if (at < 0) break;
-      if (!hits.some((h) => h.start < at + place.text!.length && at < h.end)) {
-        hits.push({
-          start: at,
-          end: at + place.text.length,
-          target: place.target,
-        });
-        break;
-      }
-      from = at + 1;
+  const k =
+    model.keywords === undefined ? keywordsOfText(port) : model.keywords;
+  if (!k) return "";
+  const machine = k.source === "machine";
+  const line = (texts: readonly string[], cls = "") =>
+    `<p${cls ? ` class="${cls}"` : ""}>${texts
+      .map(
+        (t) =>
+          `<span class="rl-kw-w" lang="${langOf(t)}">${richHTML(t)}</span>`,
+      )
+      .join("")}</p>`;
+  const original = k.items.map((i) => i.text),
+    translated = k.items.map((i) => i.translation ?? i.text);
+  const lines =
+    mode === "original" || !k.items.some((i) => i.translation)
+      ? line(original)
+      : mode === "translation" || machine
+        ? line(translated)
+        : line(original) + line(translated, "rl-kw-tr");
+  return `<div class="rl-kw${machine ? " rl-kw-m" : ""}"><span class="rl-kw-h">关键词</span><div class="rl-kw-l">${lines}</div></div>`;
+}
+
+/** 概览's sections: each top-level one with the ones under it, whose headings fold away. */
+interface Fold {
+  readonly head: LayersModelSection | null;
+  readonly parts: readonly LayersModelSection[];
+  /** The abstract: the 提要 already says it. */
+  readonly skip: boolean;
+}
+const ABSTRACT = /^\s*(?:abstract|summary|摘\s*要)\s*[.。:：]?\s*$/iu;
+/** A heading's own number (“2.1”), when it has one. */
+const NUMBERED = /^\s*(\d+(?:\.\d+)*)\.?\s/u;
+/**
+ * The sections in their top-level folds. A numbered heading is under
+ * another when its number has more than one part (“2.1”); an unnumbered
+ * one when its level is below the highest.
+ */
+function folds(model: LayersModel, port: LayersPort): Fold[] {
+  const info = (s: LayersModelSection) =>
+    s.section_id ? port.section(s.section_id) : null;
+  const levels = model.sections.flatMap((s) => {
+    const level = s.title === null ? undefined : info(s)?.level;
+    return level === undefined ? [] : [level];
+  });
+  const top = levels.length ? Math.min(...levels) : 1;
+  const under = (s: LayersModelSection) => {
+    const n = NUMBERED.exec(s.title ?? "");
+    return n ? n[1]!.includes(".") : (info(s)?.level ?? top) > top;
+  };
+  const out: {
+    head: LayersModelSection | null;
+    parts: LayersModelSection[];
+    skip: boolean;
+  }[] = [];
+  let current: (typeof out)[number] | null = null;
+  for (const s of model.sections) {
+    if (s.title === null) {
+      out.push({ head: null, parts: [s], skip: false });
+      current = null;
+      continue;
     }
+    if (!current || !under(s)) {
+      current = {
+        head: s,
+        parts: [s],
+        skip: info(s)?.role === "abstract" || ABSTRACT.test(s.title),
+      };
+      out.push(current);
+    } else current.parts.push(s);
   }
-  hits.sort((a, b) => a.start - b.start);
-  let out = "",
-    at = 0;
-  for (const h of hits) {
-    out += `${richHTML(text.slice(at, h.start))}<a data-place="${escape(h.target)}">${escape(text.slice(h.start, h.end))}</a>`;
-    at = h.end;
-  }
-  return out + richHTML(text.slice(at));
+  return out;
+}
+/** Lines joined into one paragraph: no space after a Chinese stop. */
+const joinLines = (lines: readonly string[]) =>
+  lines.reduce(
+    (all, l) =>
+      !all ? l : `${all}${/[。！？；」』”）]$/u.test(all) ? "" : " "}${l}`,
+    "",
+  );
+/** A sentence's closing stop apart from its words, so the sources stand before it. */
+const STOP = /[。．.!！?？;；]+$/u;
+function beforeStop(text: string, sources: string, zh: boolean): string {
+  const t = text.trimEnd();
+  const stop = STOP.exec(t)?.[0] ?? "";
+  return `${richHTML(t.slice(0, t.length - stop.length))}${sources}${
+    stop ? escape(stop) : zh ? "。" : "."
+  }`;
 }
 
 /**
- * 概览: the 提要; the 纲目, each section with its line and its main notes,
- * each note with the line or the plate it stands on (plates in the margin);
- * the figures the text gives, what the notes hold back, and where to begin
- * reading.
+ * 概览 (reading-experience 3.2): 脉络 folded to its trunk, with a head and a
+ * tail, on the same page and in the same writing. The head: the title, the
+ * keywords and the 提要. Then each top-level section: its heading as 脉络
+ * sets it, one paragraph of its line and its subsections' lines in text
+ * order, and its trunk notes as 脉络 sets them, each with only the first
+ * line it rests on; their relations name only the other trunk notes. The
+ * abstract is not set. The tail: the data and the limits, each one
+ * paragraph with its sources (“¶13”), which open their paragraph under it.
  */
 export function overviewLeaf(
   model: LayersModel,
   port: LayersPort,
   mode: DocumentTextMode,
   offsetOf: (segmentId: string) => number | null,
+  inMargin = false,
 ): Leaf {
   const ov = model.overview;
-  const section = (name: string, body: string) =>
+  const labelled = (name: string, body: string) =>
     `<section class="rl-osec"><h3 class="rl-oh">${name}</h3>${body}</section>`;
-  const none = (what: string) =>
-    `<p class="rl-none">原文未给出${what ? `：${escape(what)}` : ""}</p>`;
-  let column = titleHTML(port),
+  const rule = `<div class="rl-orule"></div>`;
+  let column = titleHTML(port, keywordsHTML(model, port, mode)),
     side = rulesHTML();
   const summary = words(
     mode,
@@ -605,18 +743,23 @@ export function overviewLeaf(
     ov.summary.key_terms,
     ov.summary.translation,
   );
-  column += section(
-    "提要",
-    `<p class="rl-ti" lang="${langOf(summary.text)}">${richHTML(summary.text, summary.terms)}</p>`,
-  );
-  const plates = new Set<string>();
-  const primaryHTML = (p: (typeof model.primary)[number]) => {
-    let body = "";
+  column +=
+    labelled(
+      "提要",
+      `<p class="rl-ti" lang="${langOf(summary.text)}">${richHTML(summary.text, summary.terms)}</p>`,
+    ) + rule;
+
+  const trunk = [...model.primary].sort((a, b) => a.number - b.number);
+  const shown = new Set(trunk.map((p) => p.number));
+  const figures = new Set<string>();
+  const set = new Set<number>();
+  /** A trunk note as 脉络's 纲, with the first line it rests on (ADR 0074). */
+  const trunkHTML = (p: (typeof trunk)[number]) => {
+    set.add(p.number);
     const own = paragraphNo(model, p.number);
     const basis = p.basis;
-    // The line is the note's first evidence (ADR 0074): in a translated
-    // reading its translated quote, the same evidence among the note's own
-    // carrying it; without a translation, the original's quote.
+    // In a translated reading the line is the translated quote: the same
+    // evidence among the note's own carries it.
     const evidence = model.byNumber.get(p.number)?.evidence ?? [];
     const same =
       basis.kind === "sentence" && mode !== "original"
@@ -629,128 +772,118 @@ export function overviewLeaf(
           )
         : -1;
     const sentence = evidence[same];
-    if (sentence?.kind === "sentence")
-      body = sentenceHTML(
-        sentence,
-        `${p.number}:${same}`,
-        termsOf(p),
-        port,
-        mode,
-        own,
-      );
-    else if (basis.kind === "sentence")
-      body = sentenceHTML(
-        basis,
-        `${p.number}:basis`,
-        termsOf(p),
-        port,
-        "original",
-        own,
-      );
-    else {
-      const f = port.figure(basis.segment_id);
-      body = figureHTML(
-        f,
-        basis.segment_id,
-        basis.block_kind,
-        basis.caption,
-        mode,
-        false,
-      );
-    }
-    // The figures the note stands on and the ones it points to (“见 图 8”)
-    // stand in the margin beside it, each figure once, whole.
-    for (const n of namedFigures(p, basis.kind === "sentence" ? [] : [basis])) {
-      if (n.kind === "table" || plates.has(n.id)) continue;
-      plates.add(n.id);
-      side += marginPlateHTML(
-        port.figure(n.id),
-        n,
-        mode,
-        "rl-oplate",
-        ` data-point="${p.number}"`,
-        numberHTML(p, own, "rl-gang-no"),
-      );
-    }
-    return gangHTML(model, p, mode, body, false);
+    const body =
+      sentence?.kind === "sentence"
+        ? sentenceHTML(
+            sentence,
+            `${p.number}:${same}`,
+            termsOf(p),
+            port,
+            mode,
+            own,
+          )
+        : basis.kind === "sentence"
+          ? sentenceHTML(
+              basis,
+              `${p.number}:basis`,
+              termsOf(p),
+              port,
+              "original",
+              own,
+            )
+          : "";
+    const note = noteHTML(
+      model,
+      p,
+      port,
+      mode,
+      inMargin,
+      figures,
+      body,
+      basis.kind === "block" ? [basis] : [],
+      shown,
+    );
+    side += note.side;
+    return note.column;
   };
-  // 纲目 (ADR 0073): each section's number, title and line, its main notes under it.
-  let notes = `<p class="rl-onote">全文 ${model.points.length} 段，每段一条批语；主干 ${model.primary.length} 段。<a data-layer-go="outline">看全部</a></p>`;
-  const shown = new Set<number>();
-  for (const s of model.sections) {
-    const main = model.primary.filter((p) => p.section_id === s.section_id);
-    const info = s.section_id ? port.section(s.section_id) : null;
-    const title = (mode !== "original" && info?.translation) || s.title;
-    const line = sectionLine(s.line, mode);
-    if (!title && !line && !main.length) continue;
-    notes +=
-      `<p class="rl-osl">` +
-      (title
-        ? `<span class="rl-osl-h" lang="${langOf(title)}">${headingHTML(title)}</span>`
-        : "") +
-      (line
-        ? `<span class="rl-osl-t" lang="${langOf(line)}">${richHTML(line)}</span>`
-        : "") +
-      `</p>`;
-    for (const p of main) {
-      notes += primaryHTML(p);
-      shown.add(p.number);
+  for (const f of folds(model, port)) {
+    const ids = new Set(f.parts.map((s) => s.section_id));
+    const main = trunk.filter((p) => ids.has(p.section_id));
+    if (f.skip) {
+      for (const p of main) set.add(p.number);
+      continue;
     }
+    const line = joinLines(
+      f.parts.flatMap((s) => sectionLine(s.line, mode) ?? []),
+    );
+    if (!line && !main.length) continue;
+    column +=
+      (f.head ? sectionHeadingHTML(f.head, port, mode) : "") +
+      sectionLineHTML(f.head ?? f.parts[0]!, mode, line || null) +
+      main.map(trunkHTML).join("");
   }
-  for (const p of model.primary)
-    if (!shown.has(p.number)) notes += primaryHTML(p);
-  column += section("纲目", notes);
-  column += section(
-    "数据",
-    ov.data.length
-      ? `<table class="rl-dt"><thead><tr><th>量</th><th>数值</th><th>出处</th></tr></thead><tbody>${ov.data
-          .map((row) => {
-            const quantity =
-              (mode !== "original" && row.translation?.quantity) ||
-              row.quantity;
-            const source =
-              row.source.kind === "unit"
-                ? (() => {
-                    const start = offsetOf(row.source.unit_id);
-                    return `<a data-start="${start ?? ""}">¶${paragraphOf(port, start, row.source.paragraph)}</a>`;
-                  })()
-                : `<a data-fig="${escape(row.source.segment_id)}">${escape(
-                    figureName(
-                      port.figure(row.source.segment_id),
-                      row.source.block_kind,
-                      mode,
-                    ),
-                  )}</a>`;
-            return `<tr><td lang="${langOf(quantity)}">${richHTML(quantity)}</td><td class="rl-v">${richHTML(row.value)}</td><td class="rl-s">${source}</td></tr>`;
-          })
-          .join("")}</tbody></table>`
-      : none(""),
-  );
-  column += section(
-    "局限",
-    ov.limits.length
-      ? `<ul class="rl-ol">${ov.limits
-          .map((l) => {
-            const text = (mode !== "original" && l.translation?.text) || l.text;
-            return `<li lang="${langOf(text)}">${richHTML(text)}${sourceHTML(l.units, port, offsetOf)}</li>`;
-          })
-          .join("")}</ul>`
-      : none(""),
-  );
-  const advice = ov.advice;
-  if (advice.text === null)
-    column += section("精读建议", none(advice.not_given ?? ""));
-  else {
-    const translated = mode !== "original" && !!advice.translation?.text;
-    const text = translated ? advice.translation!.text! : advice.text;
-    const places = advice.places.map((place, i) => ({
-      text: translated ? (advice.translation!.places[i] ?? null) : place.text,
-      target: `${place.target.kind}:${place.target.segment_id}`,
-    }));
-    column += section(
-      "精读建议",
-      `<p class="rl-ti" lang="${langOf(text)}">${adviceHTML(text, places)}</p>`,
+  // A trunk note whose section is not listed stands at the end.
+  for (const p of trunk) if (!set.has(p.number)) column += trunkHTML(p);
+
+  // The tail: each source a small “¶n” that opens its paragraph here.
+  const source = (start: number | null, name: string) =>
+    `<a data-start="${start ?? ""}">${escape(name)}</a>`;
+  const unitSource = (u: LayersReadUnitRef) => {
+    const start = offsetOf(u.unit_id);
+    return source(start, `¶${paragraphOf(port, start, u.paragraph)}`);
+  };
+  const sources = (links: readonly string[]) =>
+    links.length ? `<span class="rl-src">${links.join(" ")}</span>` : "";
+  const tail: string[] = [];
+  if (ov.data.length) {
+    const rows = ov.data.map((row) => {
+      const quantity =
+        (mode !== "original" && row.translation?.quantity) || row.quantity;
+      const f =
+        row.source.kind === "unit" ? null : port.figure(row.source.segment_id);
+      const from =
+        row.source.kind === "unit"
+          ? unitSource(row.source)
+          : source(
+              f?.start ?? offsetOf(row.source.segment_id),
+              figureName(f, row.source.block_kind, mode),
+            );
+      return {
+        text: `${quantity} ${row.value}`,
+        html: `${richHTML(quantity)} ${richHTML(row.value)}${sources([from])}`,
+      };
+    });
+    const zh = langOf(rows.map((r) => r.text).join("")) === "zh-Hans";
+    tail.push(
+      labelled(
+        "数据",
+        `<p class="rl-ti" lang="${zh ? "zh-Hans" : "en"}">${rows
+          .map((r) => r.html)
+          .join(zh ? "；" : "; ")}${zh ? "。" : "."}</p>`,
+      ),
     );
   }
+  if (ov.limits.length) {
+    const limits = ov.limits.map(
+      (l) => (mode !== "original" && l.translation?.text) || l.text,
+    );
+    const zh = langOf(limits.join("")) === "zh-Hans";
+    // The machine's judgment, not the authors' (technical 04 §10.2): said
+    // in the margin, or at the paragraph's start on a sheet without one.
+    tail.push(
+      labelled(
+        "局限",
+        `<p class="rl-ti rl-lim" data-beside="limits" lang="${zh ? "zh-Hans" : "en"}"><span class="rl-who" lang="zh-Hans">通读全文后所写，非作者所述。</span>${limits
+          .map((text, i) =>
+            beforeStop(text, sources(ov.limits[i]!.units.map(unitSource)), zh),
+          )
+          .join(zh ? "" : " ")}</p>`,
+      ),
+    );
+    side +=
+      `<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">评判</span></div>` +
+      `<p class="rl-pi-x">通读全文后所写，非作者所述</p></aside>`;
+  }
+  if (tail.length) column += rule + tail.join("");
   return { column: column + endHTML(model, 0), side };
 }

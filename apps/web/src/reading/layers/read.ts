@@ -5,11 +5,14 @@ import {
   parseDocumentLayersResult,
   type DocumentLayersOutlineResult,
   type DocumentLayersOverviewResult,
+  type DocumentLayersRequest,
+  type DocumentLayersResult,
   type DocumentLayersSummary,
   type DocumentSliceText,
   type LayersPart,
 } from "@sciretriever/contracts";
 import type { ReadingContext } from "../contract.js";
+import { overviewKeywords, type OverviewKeywords } from "./contract.js";
 
 /** A point with its evidence, as the outline part gives it. */
 export type ReadLayersPoint = DocumentLayersOutlineResult["points"][number];
@@ -20,6 +23,35 @@ export interface ReadLayers {
   readonly text: DocumentSliceText;
   readonly overview: DocumentLayersOverviewResult;
   readonly points: readonly ReadLayersPoint[];
+  /** The overview's keywords; absent when the read does not give the field. */
+  readonly keywords?: OverviewKeywords | null;
+}
+/**
+ * Parses a read. The overview's `keywords` (technical 04 §10.7) is new: a
+ * contracts parser that does not know it yet refuses the reply, so it is
+ * then read without it and the field is taken here.
+ */
+function parsed(
+  value: unknown,
+  request: DocumentLayersRequest,
+): { result: DocumentLayersResult; keywords?: OverviewKeywords | null } {
+  const raw =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : null;
+  const keywords = overviewKeywords(raw?.keywords);
+  try {
+    const result = parseDocumentLayersResult(value, request);
+    return keywords === undefined ? { result } : { result, keywords };
+  } catch (error) {
+    if (!raw || !("keywords" in raw)) throw error;
+    const { keywords: _taken, ...rest } = raw;
+    void _taken;
+    return {
+      result: parseDocumentLayersResult(rest, request),
+      keywords: keywords ?? null,
+    };
+  }
 }
 /** Kept for the session (spec 5.1): a version's layers never change. */
 const kept = new Map<string, Promise<ReadLayers>>();
@@ -59,18 +91,18 @@ export function readLayers(
           ? { target_language: summary.target_language }
           : {}),
       });
-      return parseDocumentLayersResult(
+      return parsed(
         (await ctx.api.query("document-layers", request, ctx.signal)).result,
         request,
       );
     };
-    const overview = await ask("overview", null);
+    const { result: overview, keywords } = await ask("overview", null);
     if (overview.format !== "json" || overview.part !== "overview")
       throw new Error("阅读层回执无效：overview");
     const points: ReadLayersPoint[] = [];
     let cursor: string | null = null;
     do {
-      const page = await ask("outline", cursor);
+      const { result: page } = await ask("outline", cursor);
       if (page.format !== "json" || page.part !== "outline")
         throw new Error("阅读层回执无效：outline");
       points.push(...page.points);
@@ -79,7 +111,13 @@ export function readLayers(
         throw new Error("阅读层的要点超过上限");
     } while (cursor);
     points.sort((a, b) => a.number - b.number);
-    return { versionId, text, overview, points };
+    return {
+      versionId,
+      text,
+      overview,
+      points,
+      ...(keywords === undefined ? {} : { keywords }),
+    };
   })();
   kept.set(key, read);
   read.catch(() => kept.delete(key));

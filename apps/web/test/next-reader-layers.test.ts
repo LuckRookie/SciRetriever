@@ -5,6 +5,7 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerToLibrary, reopenPaper } from "./reader-controls.js";
 import {
   LAYERS_PARAGRAPHS,
+  LAYERS_KEYWORDS,
   LAYERS_POINTS,
   LAYERS_SECTIONS,
   LAYERS_TABLE_NOTE,
@@ -54,7 +55,7 @@ it("shows the notes beside the full text and the other layers of an annotated co
     page.on("console", (m) => {
       if (m.type() === "error") console.log("CONSOLE", m.text());
     });
-    await storedLayers(page, { translated: false });
+    await storedLayers(page, { translated: false, keywords: "author" });
     await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await shows(page, "full");
@@ -240,39 +241,60 @@ it("shows the notes beside the full text and the other layers of an annotated co
       .first()
       .scrollIntoViewIfNeeded();
     await shot(page, "02-outline-gap");
-    // 概览: the summary; 纲目, each section with its line and its main
-    // notes, each with the line it rests on; the data.
+    // 概览 (reading-experience 3.2): 脉络 folded to its trunk, with a head
+    // and a tail. The title, the authors' keywords, the 提要; each section's
+    // heading and line, its trunk notes as 脉络's 纲, each with the line it
+    // rests on; the data and the limits as paragraphs.
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);
     expect(await page.locator(`${sheet} .rl-gang`).count()).toBe(primary);
     expect(await page.locator(`${sheet} .rl-oh`).allTextContents()).toEqual([
       "提要",
-      "纲目",
       "数据",
       "局限",
-      "精读建议",
     ]);
-    expect(await page.locator(`${sheet} .rl-onote`).textContent()).toBe(
-      `全文 ${LAYERS_POINTS.length} 段，每段一条批语；主干 ${primary} 段。看全部`,
+    const leafText =
+      (await page.locator(`${sheet} .rl-leaf:not([hidden])`).textContent()) ??
+      "";
+    expect(leafText).not.toContain("看全部");
+    expect(leafText).not.toContain("精读建议");
+    expect(leafText).not.toContain("纲目");
+    expect(await page.locator(`${sheet} .rl-leaf table`).count()).toBe(0);
+    // The authors' keywords, printed text, a faint “·” between them.
+    const keywords = page.locator(`${sheet} .rl-kw`);
+    expect(await keywords.locator(".rl-kw-h").textContent()).toBe("关键词");
+    expect(await keywords.locator(".rl-kw-w").allTextContents()).toEqual(
+      LAYERS_KEYWORDS.author.map(([en]) => en),
     );
-    const outlineRows = await page
-      .locator(`${sheet} .rl-osl`)
+    expect(await keywords.getAttribute("class")).toBe("rl-kw");
+    expect(
+      await keywords
+        .locator(".rl-kw-w")
+        .nth(1)
+        .evaluate((w) => getComputedStyle(w, "::before").content),
+    ).toBe('"·"');
+    // Each section: its heading as 脉络 writes it, its line under it.
+    const heads = await page
+      .locator(`${sheet} .rl-col > .rl-h`)
       .allTextContents();
-    expect(outlineRows).toHaveLength(3);
-    Object.values(LAYERS_SECTIONS).forEach((s, i) =>
-      expect(outlineRows[i]).toContain(s.statement),
-    );
-    expect(outlineRows[1]).toContain("Thermal behaviour");
-    // Under “2. Thermal behaviour”, its two primary notes, each with its line.
+    expect(heads).toHaveLength(3);
+    expect(heads[1]).toContain("Thermal behaviour");
+    expect(
+      await page
+        .locator(`${sheet} .rl-col > .rl-h + .rl-sline`)
+        .allTextContents(),
+    ).toEqual(Object.values(LAYERS_SECTIONS).map((s) => s.statement));
+    // Under “2. Thermal behaviour”, its two trunk notes, each with one line
+    // and its reason, as in 脉络.
     const second = await page
-      .locator(`${sheet} .rl-osl`)
+      .locator(`${sheet} .rl-col > .rl-h`)
       .nth(1)
       .evaluate((row) => {
         const out: string[] = [];
         for (
           let n = row.nextElementSibling;
-          n && !n.matches(".rl-osl");
+          n && !n.matches(".rl-h");
           n = n.nextElementSibling
         )
           if (n.matches(".rl-gang"))
@@ -284,7 +306,24 @@ it("shows the notes beside the full text and the other layers of an annotated co
         return out;
       });
     expect(second).toEqual(["1:4", "1:5"]);
-    // The line a main note rests on is its first quote, cut the same way.
+    expect(await page.locator(`${sheet} .rl-gang .rl-reason`).count()).toBe(
+      primary,
+    );
+    // Beside each trunk note its kind and only the relations to the trunk:
+    // ¶4 rests on a note that is not on this leaf, ¶6 sums up ¶4 and ¶5.
+    const besides = await page
+      .locator(`${sheet} .rl-side .rl-pi[data-point]`)
+      .evaluateAll((ns) =>
+        Object.fromEntries(
+          ns.map((n) => [(n as HTMLElement).dataset.point, n.textContent]),
+        ),
+      );
+    expect(Object.keys(besides).sort()).toEqual(["2", "4", "5", "6"]);
+    expect(besides["4"]).toBe("结果");
+    expect(besides["5"]).not.toContain("承接");
+    expect(besides["6"]).toMatch(/^结论总结 ¶\d+、¶\d+解释 ¶\d+$/u);
+    // The line a main note rests on is its first quote, cut the same way,
+    // and set flush, not stretched to the measure.
     expect(await cut('.rl-gang[data-point="4"] .rl-mu-s')).toEqual(both);
     expect(await cut('.rl-gang[data-point="5"] .rl-mu-s')).toEqual(before);
     expect(await cut('.rl-gang[data-point="2"] .rl-mu-s')).toEqual(none);
@@ -293,8 +332,59 @@ it("shows the notes beside the full text and the other layers of an annotated co
         .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
         .textContent(),
     ).toBe(part.text);
-    expect(await page.locator(`${sheet} .rl-dt tbody tr`).count()).toBe(3);
+    expect(
+      await page
+        .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
+        .evaluate((l) => getComputedStyle(l).textAlign),
+    ).toBe("start");
+    // The data: one paragraph, each quantity and value with its ¶n.
+    const tail = page.locator(`${sheet} .rl-osec`);
+    expect(await tail.nth(1).locator(".rl-ti").textContent()).toMatch(
+      /^Onset temperature 196–248 °C¶\d+; Decomposition enthalpy 1\.9–2\.6 kJ·g⁻¹¶\d+; Impact sensitivity 8 to >40 J¶\d+\.$/u,
+    );
+    // The limits: the model's judgment, said in the margin.
+    const limits = tail.nth(2).locator(".rl-ti");
+    expect(await limits.textContent()).toMatch(
+      /^通读全文后所写，非作者所述。Only six salts with one anion were studied¶\d+\. Long-term ageing was not measured¶\d+\.$/u,
+    );
+    expect(await limits.locator(".rl-who").isVisible()).toBe(false);
+    expect(
+      await page
+        .locator(`${sheet} .rl-side .rl-pi[data-beside="limits"]`)
+        .textContent(),
+    ).toBe("评判通读全文后所写，非作者所述");
+    // Each trunk note's kind and relations stand beside it, the judgment
+    // beside the limits, once the layer has changed.
+    const beside = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>(".rl-side .rl-pi")].map(
+        (a) => {
+          const at = document.querySelector(
+            a.dataset.beside
+              ? `.rl-col [data-beside="${a.dataset.beside}"]`
+              : `.rl-col .rl-gang[data-point="${a.dataset.point}"]`,
+          )!;
+          return a.getBoundingClientRect().top - at.getBoundingClientRect().top;
+        },
+      ),
+    );
+    expect(beside).toHaveLength(primary + 1);
+    expect(beside.every((d) => d > 0 && d < 16)).toBe(true);
+    await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
     await shot(page, "03-overview");
+    await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
+    await shot(page, "03-overview-trunk");
+    // A ¶n opens its paragraph under its block, in place.
+    await tail.nth(1).locator(".rl-src a").first().click();
+    await tail.nth(1).locator(":scope > .rl-para").waitFor();
+    expect(page.url()).toContain("layer=overview");
+    expect(
+      await tail.nth(1).locator(":scope > .rl-para").textContent(),
+    ).toContain("Thermogravimetric analysis showed");
+    await shot(page, "03-overview-source");
+    await tail.nth(1).locator(".rl-src a").first().click();
+    await expect
+      .poll(() => tail.nth(1).locator(":scope > .rl-para").count())
+      .toBe(0);
     // A click opens more in place (reading-experience 3.2, 3.3): a main note
     // to its sentences or its paragraph, and the reader stays on 概览.
     const opened = `${sheet} :is(.rl-para, .rl-more)`;
@@ -434,7 +524,10 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
         "translation",
       ),
     );
-    const fake = await storedLayers(page, { translated: true });
+    const fake = await storedLayers(page, {
+      translated: true,
+      keywords: "machine",
+    });
     await page.goto(`${w.origin}/?literature=${id}&reader=doc&layer=outline`);
     await shows(page, "outline");
     expect(fake.asked).toContain("bilingual");
@@ -471,8 +564,22 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
     await shows(page, "overview");
     await settled(page);
     expect(
-      await page.locator(`${sheet} .rl-osl`).first().textContent(),
-    ).toContain(LAYERS_SECTIONS["1. Salts and their structures"].zh);
+      await page.locator(`${sheet} .rl-col > .rl-sline`).first().textContent(),
+    ).toBe(LAYERS_SECTIONS["1. Salts and their structures"].zh);
+    // The model's keywords, in its hand, in the translation.
+    expect(await page.locator(`${sheet} .rl-kw`).getAttribute("class")).toBe(
+      "rl-kw rl-kw-m",
+    );
+    expect(
+      await page.locator(`${sheet} .rl-kw .rl-kw-w`).allTextContents(),
+    ).toEqual(LAYERS_KEYWORDS.machine.map(([, zh]) => zh));
+    const tail = page.locator(`${sheet} .rl-osec .rl-ti`);
+    expect(await tail.nth(1).textContent()).toMatch(
+      /^起始温度 196–248 °C¶\d+；分解焓 1\.9–2\.6 kJ·g⁻¹¶\d+；撞击感度 8 to >40 J¶\d+。$/u,
+    );
+    expect(await tail.nth(2).textContent()).toMatch(
+      /^通读全文后所写，非作者所述。只研究了阴离子相同的六种盐¶\d+。没有测长期老化¶\d+。$/u,
+    );
     expect(
       await page
         .locator(`${sheet} .rl-gang[data-point="4"] .rl-mu-s`)
@@ -547,6 +654,17 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await shows(page, "outline");
     await settled(page);
     await shot(page, "11-narrow-outline");
+    // 概览 without a margin: the judgment is said at the limits' start.
+    await view(page, "概览").click();
+    await shows(page, "overview");
+    await settled(page);
+    expect(await page.locator(`${sheet} .rl-who`).isVisible()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "11-narrow-overview-390");
+    await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
+    await shot(page, "11-narrow-overview-390-trunk");
+    await page.locator(`${sheet} .rl-who`).scrollIntoViewIfNeeded();
+    await shot(page, "11-narrow-overview-390-tail");
   } finally {
     await w.close();
   }

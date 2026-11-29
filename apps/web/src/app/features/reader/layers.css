@@ -422,7 +422,6 @@
   }
   .rl-mu-s:has(> [lang="zh-Hans"]) {
     line-height: 1.85;
-    text-align: justify;
     letter-spacing: 0.01em;
   }
   .rl-mu-tr {
@@ -479,7 +478,6 @@
     border-radius: 3px;
     background: color-mix(in srgb, var(--fg) 3.5%, var(--reader-sheet));
     line-height: 1.7;
-    text-align: justify;
     color: var(--fg2);
     overflow-wrap: break-word;
     cursor: pointer;
@@ -514,14 +512,6 @@
   .rl-para:has(.reading-translation) {
     line-height: 1.85;
     letter-spacing: 0.01em;
-  }
-  .rl-para-row > td {
-    padding: 0.2em 0 0.7em;
-    border: 0;
-  }
-  /* Under a datum or a limit its ¶n is already written. */
-  :is(.rl-para-row, li) .rl-para .rl-pn {
-    display: none;
   }
   .rl-mu-s.rl-fig {
     display: flex;
@@ -563,7 +553,6 @@
     cursor: zoom-in;
   }
   .rl-plate img:not([src]),
-  .rl-oplate img:not([src]),
   .rl-mplate img:not([src]),
   .rl-ms-plate img:not([src]) {
     min-height: 80px;
@@ -580,7 +569,6 @@
     overflow: hidden;
   }
   .rl-cap b,
-  .rl-oplate figcaption b,
   .rl-mplate figcaption b,
   .rl-ms-plate figcaption b {
     font-weight: 650;
@@ -589,40 +577,73 @@
   }
   /* A plate is printed on the same paper: its white takes the paper's colour. */
   :root:not([data-theme="dark"], [data-theme="candle"])
-    :is(.rl-plate, .rl-oplate, .rl-mplate, .rl-ms-plate)
+    :is(.rl-plate, .rl-mplate, .rl-ms-plate)
     img {
     mix-blend-mode: multiply;
   }
   :root:is([data-theme="dark"], [data-theme="candle"])
-    :is(.rl-plate, .rl-oplate, .rl-mplate, .rl-ms-plate)
+    :is(.rl-plate, .rl-mplate, .rl-ms-plate)
     img {
     filter: brightness(0.86) contrast(1.04);
   }
-  /* 概览 */
+  /* 概览 (reading-experience 3.2): 脉络 folded to its trunk, with a head
+     and a tail on the same page. A block of the head or the tail has its
+     name in the left margin, where a paragraph has its ¶n. */
+  .rl-kw {
+    display: flex;
+    gap: 0 1em;
+    align-items: baseline;
+    margin: 0.75em 0 0;
+  }
+  .rl-kw-h {
+    flex: none;
+    font: 400 12.5px / 1 var(--sans);
+    color: var(--fg3);
+  }
+  .rl-kw-l {
+    min-width: 0;
+  }
+  .rl-kw-l > p {
+    margin: 0;
+    font: 400 0.8em / 1.75 var(--serif);
+    color: var(--fg);
+  }
+  .rl-kw.rl-kw-m .rl-kw-l > p {
+    font-family: var(--kai);
+  }
+  .rl-kw-l > p.rl-kw-tr {
+    color: var(--fg2);
+  }
+  .rl-kw-w + .rl-kw-w::before {
+    content: "·";
+    margin: 0 0.6em;
+    color: var(--fg-quiet);
+  }
+  .rl-orule {
+    height: 1px;
+    margin: 26px 0;
+    background: var(--line2);
+  }
+  .rl-col .rl-orule + .rl-h {
+    margin-top: 0;
+  }
   .rl-osec {
     position: relative;
     margin: 0;
-    padding: 22px 0 6px;
-  }
-  .rl-title-end + .rl-osec {
-    padding-top: 0;
-  }
-  .rl-title-end + .rl-osec .rl-oh {
-    top: 3px;
   }
   .rl-osec + .rl-osec {
-    margin-top: 20px;
-    border-top: 1px solid var(--line2);
+    margin-top: 0.8em;
   }
   .rl-oh {
     position: absolute;
     right: calc(100% + 22px);
-    top: 25px;
+    /* On the first line of the block's text (1.03 em at 1.85). */
+    top: calc(var(--reading-font-size, 20px) * 0.953 - 10.8px);
     width: max-content;
     max-width: calc(var(--sheet-margin-left) - 30px);
     margin: 0;
     text-align: right;
-    font: 650 13.5px / 1.6 var(--serif);
+    font: 400 13.5px / 1.6 var(--serif);
     letter-spacing: 0.12em;
     color: var(--fg2);
   }
@@ -638,150 +659,58 @@
     color: var(--fg);
     text-wrap: pretty;
   }
-  .rl-ti:lang(en),
-  .rl-ol li:lang(en) {
+  .rl-ti.rl-lim {
+    font-size: 0.97em;
+  }
+  .rl-ti:lang(en) {
     line-height: 1.6;
   }
-  .rl-ti a {
-    color: inherit;
-    text-decoration: underline;
-    text-decoration-color: var(--line3);
-    text-underline-offset: 0.22em;
-    cursor: pointer;
-  }
-  .rl-ti a:hover {
-    color: var(--zhu);
-    text-decoration-color: var(--zhu);
-  }
-  .rl-none {
-    margin: 0;
-    font: 400 0.9em / 1.7 var(--serif);
+  /* Said in the margin beside the limits; on a sheet without one, here. */
+  .rl-who {
+    margin-right: 0.6em;
+    font: 400 12.5px / 1 var(--sans);
     color: var(--fg3);
   }
-  .rl-onote {
-    margin: 2px 0 0;
-    font: 400 13.5px / 1.7 var(--serif);
-    color: var(--fg3);
-  }
-  .rl-onote a {
-    color: var(--fg2);
-    border-bottom: 1px solid var(--line3);
-    cursor: pointer;
-  }
-  .rl-onote a:hover {
-    color: var(--zhu);
-    border-color: var(--zhu);
-  }
-  .rl-osec .rl-gang {
-    margin-top: 0.75em;
-  }
-  /* 纲目: a section's number and title, then its line; its primary notes under it. */
-  .rl-osl {
-    margin: 1.5em 0 0;
-    font: 400 1em / 1.75 var(--kai);
-    color: var(--fg);
-    text-wrap: pretty;
-  }
-  .rl-osl:lang(en),
-  .rl-osl:has(> .rl-osl-t:lang(en)) {
-    line-height: 1.55;
-  }
-  .rl-osec .rl-onote + .rl-osl {
-    margin-top: 0.9em;
-  }
-  .rl-osl-h {
-    margin-right: 0.7em;
-    font: 650 0.86em / 1 var(--serif);
-    letter-spacing: 0.02em;
-  }
-  .rl-osl-h .rl-hno {
-    margin-right: 0.4em;
-  }
-  .rl-osl-t:lang(en) {
-    font-size: 0.94em;
-  }
-  .rl-ol {
-    margin: 0;
-    padding: 0 0 0 1.2em;
-    font: 400 0.97em / 1.8 var(--kai);
-    color: var(--fg);
-  }
-  .rl-ol li {
-    margin: 0 0 0.2em;
-  }
-  .rl-ol li::marker {
-    color: var(--fg3);
+  .reading-scroll[data-sheet="wide"] .rl-who {
+    display: none;
   }
   .rl-src {
-    margin-left: 0.5em;
+    margin-left: 0.25em;
     font: 400 12px / 1 var(--sans);
     color: var(--fg3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .rl-src a,
-  .rl-dt .rl-s a {
+  .rl-src a {
     color: inherit;
+    border-bottom: 1px solid var(--line2);
     cursor: pointer;
   }
-  .rl-src a:hover,
-  .rl-dt .rl-s a:hover {
+  .rl-src a:hover {
     color: var(--zhu);
+    border-color: var(--zhu);
   }
   .rl-src a + a {
     margin-left: 0.4em;
   }
-  .rl-dt {
-    width: 100%;
-    border-collapse: collapse;
-    border-top: 1.5px solid var(--fg);
-    border-bottom: 1.5px solid var(--fg);
-    font-size: 0.86em;
-    line-height: 1.6;
+  /* The paragraph a ¶n opens, under its block: its ¶n is already written. */
+  .rl-osec > .rl-para {
+    margin-top: 0.6em;
   }
-  .rl-dt th {
-    padding: 5px 14px 5px 0;
-    border-bottom: 1px solid var(--fg2);
-    font: 400 13px / 1.5 var(--serif);
-    color: var(--fg2);
-    text-align: left;
-    letter-spacing: 0.1em;
-  }
-  .rl-dt td {
-    padding: 6px 14px 6px 0;
-    vertical-align: baseline;
-  }
-  .rl-dt tr + tr td {
-    border-top: 1px solid var(--line);
-  }
-  .rl-dt td.rl-v {
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .rl-dt td.rl-s {
-    font: 400 12px / 1.5 var(--sans);
-    color: var(--fg3);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .rl-oplate {
-    position: absolute;
-    left: 0;
-    right: 0;
-    margin: 0;
+  .rl-osec > .rl-para > .rl-pn {
+    display: none;
   }
   /* In the narrow margin a figure is a small plate beside its note: its
      pictures side by side, none taller than 200 px, each drawn whole
      inside its box (a tall structure drawing stays narrow). Click enlarges. */
-  /* 脉络: a note's figure in its margin, under its kind and relations. */
+  /* 脉络, 概览: a note's figure in its margin, under its kind and relations. */
   .rl-mplate {
     margin: 8px 0 0;
   }
-  :is(.rl-oplate, .rl-mplate) .rl-panels {
+  .rl-mplate .rl-panels {
     gap: 6px;
   }
-  :is(.rl-oplate, .rl-mplate) img {
+  .rl-mplate img {
     display: block;
     flex: 1 1 0;
     min-width: 0;
@@ -792,7 +721,6 @@
     object-position: left bottom;
     cursor: zoom-in;
   }
-  .rl-oplate figcaption,
   .rl-mplate figcaption,
   .rl-ms-plate figcaption {
     margin: 6px 0 0;
@@ -803,15 +731,6 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
-  }
-  .rl-oplate figcaption .rl-gang-no {
-    margin-right: 6px;
-    font-size: 11px;
-    vertical-align: 1px;
-  }
-  .rl-oplate.rl-lit img {
-    outline: 1px solid var(--zhu);
-    outline-offset: 3px;
   }
   /* 导图: a fold-out leaf as wide as the desk. */
   .react-reader .reader-view[data-view="doc"][data-layer="map"] {
