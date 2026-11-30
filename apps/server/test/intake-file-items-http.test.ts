@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1741,3 +1741,226 @@ it("does not automatically admit concurrent similar page saves before a duplicat
     await f.close();
   }
 }, 30000);
+
+it("supplements an existing PDF-less literature via a single-file batch when DOI and title match, refuses overwriting an existing primary PDF, and flags boundary cases", async () => {
+  const f = await fixture();
+  try {
+    const title = "Synthetic tetrazole salt library paper";
+    const doi = "10.5555/synth.supplement-batch";
+    const imported = await f.app.importSessions.importBibliography(
+      Buffer.from(
+        `TY  - JOUR\nTI  - ${title}\nDO  - ${doi}\nPY  - 2024\nER  - \n`,
+      ),
+      "ris",
+      null,
+      "cli",
+    );
+    const existingId = imported.items[0]!.literature_id!;
+    expect((await f.app.library.detail(existingId)).primary_pdf).toBeNull();
+
+    // 1 & 2: Single-file batch with matching DOI and title recognizes the
+    // existing paper (without external sources) and attaches the PDF as primary.
+    const pdf1 = recognitionPdf({
+      pages: [[{ text: `${title} doi:${doi}` }]],
+    });
+    const sha1 = createHash("sha256").update(pdf1).digest("hex");
+    const first = await f.batch("file");
+    expect(
+      (await f.upload(`batches/${first}/file-items`, pdf1, "paper.pdf")).status,
+    ).toBe(200);
+    await f.ready(first);
+    const preview1 = await f.post(`batches/${first}/preview`);
+    expect(preview1.result.summary.records).toMatchObject({
+      matched: 1,
+      created: 0,
+      possible_duplicates: 0,
+    });
+    const item1 = (await f.post(`batches/${first}/items`)).result.items[0];
+    expect(item1.recognition).toMatchObject({
+      state: "recognized",
+      step: 2,
+      literature_id: existingId,
+    });
+    expect(item1.possible_duplicates).toEqual([]);
+    expect(item1.needs_decision).toBe(false);
+    const report1 = await f.finish(first);
+    expect(report1.result.batch.result).toBe("completed");
+    expect(report1.result.items[0]).toMatchObject({
+      literature_id: existingId,
+      disposition: "matched",
+    });
+    expect(
+      (await f.post(`batches/${first}/files`, { pending: false })).result
+        .items[0],
+    ).toMatchObject({
+      literature_id: existingId,
+      status: "uploaded",
+      sha256: sha1,
+      reason: null,
+    });
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(f.sql("SELECT * FROM literature_needs_metadata")).toEqual([]);
+    expect(await f.app.library.detail(existingId)).toMatchObject({
+      primary_pdf: {
+        asset: { sha256: sha1 },
+        article_identity_status: "unverified",
+      },
+    });
+    expect(
+      f.sql(
+        `SELECT role FROM literature_assets WHERE literature_id='${existingId}'`,
+      ),
+    ).toEqual([{ role: "primary-pdf" }]);
+
+    // 3a: Existing primary PDF with identical bytes settles as existing.
+    const same = await f.batch("file");
+    expect(
+      (await f.upload(`batches/${same}/file-items`, pdf1, "paper.pdf")).status,
+    ).toBe(200);
+    await f.ready(same);
+    const reportSame = await f.finish(same);
+    expect(reportSame.result.batch.result).toBe("completed");
+    expect(reportSame.result.summary.records.matched).toBe(1);
+    expect(reportSame.result.summary.files).toMatchObject({
+      existing: 1,
+      uploaded: 0,
+      conflicts: 0,
+    });
+    expect(
+      (await f.post(`batches/${same}/files`, { pending: false })).result
+        .items[0],
+    ).toMatchObject({
+      literature_id: existingId,
+      status: "existing",
+      sha256: sha1,
+      reason: null,
+    });
+
+    // 3b: Existing primary PDF with different bytes reports a file conflict,
+    // keeps the original primary PDF untouched, and adds no second part.
+    const pdf2 = recognitionPdf({
+      pages: [[{ text: `${title} doi:${doi} second edition` }]],
+    });
+    const sha2 = createHash("sha256").update(pdf2).digest("hex");
+    expect(sha2).not.toBe(sha1);
+    const diff = await f.batch("file");
+    expect(
+      (await f.upload(`batches/${diff}/file-items`, pdf2, "paper-v2.pdf"))
+        .status,
+    ).toBe(200);
+    await f.ready(diff);
+    expect(
+      (await f.post(`batches/${diff}/preview`)).result.summary.records,
+    ).toMatchObject({
+      matched: 1,
+      created: 0,
+      possible_duplicates: 0,
+    });
+    const reportDiff = await f.finish(diff);
+    expect(reportDiff.result.batch.result).toBe("partial");
+    expect(reportDiff.result.summary.files).toMatchObject({
+      conflicts: 1,
+      uploaded: 0,
+      existing: 0,
+    });
+    expect(
+      (await f.post(`batches/${diff}/files`, { pending: false })).result
+        .items[0],
+    ).toMatchObject({
+      literature_id: existingId,
+      status: "conflict",
+      sha256: sha2,
+      reason: "intake-file-conflict",
+    });
+    expect(
+      (await f.app.library.detail(existingId)).primary_pdf!.asset.sha256,
+    ).toBe(sha1);
+    expect(
+      f.sql(
+        `SELECT role FROM literature_assets WHERE literature_id='${existingId}'`,
+      ),
+    ).toEqual([{ role: "primary-pdf" }]);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+
+    // Boundary A: Scanned/image-only PDF carrying only DOI in metadata without
+    // readable title text fails title corroboration and creates a new paper.
+    const scannedTarget = await f.app.importSessions.importBibliography(
+      Buffer.from(
+        "TY  - JOUR\nTI  - Synthetic scanned target paper\nDO  - 10.5555/synth.scanned-target\nPY  - 2024\nER  - \n",
+      ),
+      "ris",
+      null,
+      "cli",
+    );
+    const scannedId = scannedTarget.items[0]!.literature_id!;
+    const scannedBatch = await f.batch("file");
+    expect(
+      (
+        await f.upload(
+          `batches/${scannedBatch}/file-items`,
+          recognitionPdf({
+            info: { subject: "10.5555/synth.scanned-target" },
+            pages: [[]],
+          }),
+          "scan.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    await f.ready(scannedBatch);
+    expect(
+      (await f.post(`batches/${scannedBatch}/preview`)).result.summary.records,
+    ).toMatchObject({
+      created: 1,
+      matched: 0,
+      possible_duplicates: 0,
+    });
+    const scannedReport = await f.finish(scannedBatch);
+    expect(scannedReport.result.items[0]).toMatchObject({
+      disposition: "created",
+    });
+    expect(scannedReport.result.items[0].literature_id).not.toBe(scannedId);
+    expect((await f.app.library.detail(scannedId)).primary_pdf).toBeNull();
+
+    // Boundary B: Existing DOI-less paper + PDF without DOI having matching
+    // title is flagged as a possible duplicate (needs decision), not matched.
+    const noDoiTitle = "Synthetic monograph without stable identifier";
+    const noDoi = await f.app.importSessions.importBibliography(
+      Buffer.from(
+        `TY  - JOUR\nTI  - ${noDoiTitle}\nAU  - Doe, Jane\nPY  - 2024\nER  - \n`,
+      ),
+      "ris",
+      null,
+      "cli",
+    );
+    const noDoiId = noDoi.items[0]!.literature_id!;
+    const noDoiBatch = await f.batch("file");
+    expect(
+      (
+        await f.upload(
+          `batches/${noDoiBatch}/file-items`,
+          recognitionPdf({
+            info: { title: noDoiTitle },
+            pages: [[{ text: noDoiTitle }]],
+          }),
+          "monograph.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    await f.ready(noDoiBatch);
+    expect(
+      (await f.post(`batches/${noDoiBatch}/preview`)).result.summary.records,
+    ).toMatchObject({
+      matched: 0,
+      created: 0,
+      possible_duplicates: 1,
+    });
+    const noDoiItem = (await f.post(`batches/${noDoiBatch}/items`)).result
+      .items[0];
+    expect(noDoiItem.needs_decision).toBe(true);
+    expect(noDoiItem.possible_duplicates).toMatchObject([
+      { literature_id: noDoiId },
+    ]);
+  } finally {
+    await f.close();
+  }
+}, 60000);
