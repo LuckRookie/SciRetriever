@@ -361,7 +361,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 - “移出文献库”的 request 与“加入文献库”相同，校验、取消与按 `QuerySelector` 展开的做法也相同：任一 ID 不存在、已撤回或在最近删除里时整批返回 `literature-not-found`，`QuerySelector` 本来就不含它们。一个写入事务里删去这些文献的标记与加入时间，并删去它们的全部文件夹成员关系（文件夹计数与排序投影随之更新），快照不动；书目、来源记录、文件、全文、批注、标签、阅读记录、加工结果与批次成员关系都保留。结果为 `{target_count, removed, folder_members_removed}`：`removed` 是这次真正移出的篇数，原本就是候选的不算；`folder_members_removed` 是去掉的文件夹成员行数。移出之后它是候选，照常出现在搜索、批次与引用关系里；再次加入时取那一次的时间，原来的文件夹归属不恢复。耗时只与这一批的篇数和它们的文件夹成员数有关。“是否在文献库里”还在由历史证据回填时（`library_state_progress.collection_ready=0`），删行不会生效，请求返回 409 `library-collection-pending`，什么都不改。其余错误码同“加入文献库”。
 - `marks export` 不带 `--json` 时直接打印导出的文档，可以重定向成文件。
 - CLI 的读操作使用只读的 QueryApplication，写操作使用完整 Application。
-- Web 的操作步骤见 [Web 指南](../../guides/web-workbench.md#批注)；Agent 的调用示例见 [Agent 接口指南](../../guides/agent-interface.md#库组织与阅读记录)。CLI 的 `--help` 当前没有列出 `folders` 与 `literature open`。
+- Web 的操作步骤见 [Web 指南](../../guides/web-workbench.md#批注)；Agent 的调用示例见 [Agent 接口指南](../../guides/agent-interface.md#库组织与阅读记录)。
 
 ## 8. 验证
 

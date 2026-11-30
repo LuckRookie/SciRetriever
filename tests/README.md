@@ -2,14 +2,14 @@
 
 `tests/` 保存随 Git 分发的、可复用的离线测试材料。当前主要是 `fixtures/`：自动化回归依赖的合成输入，不能将整个 `tests/` 忽略或移出 Git。
 
-| 位置 | 用途 | Git 管理 |
-| --- | --- | --- |
-| `apps/*/test/`、`packages/*/test/` | 可重复执行的 TypeScript 回归测试（Vitest），使用 fake、合成输入或 loopback 服务 | 是 |
-| [`tests/fixtures/`](fixtures/) | 供回归测试共享的合成响应、兼容样本和协议输入 | 是 |
-| `sandbox/cases/` | 本机真实测试场景、手工步骤和一次性脚本 | 否 |
-| `sandbox/runs/` | 每轮测试的输入、原始日志、截图、下载/解析产物及隔离测试库 | 否 |
-| `sandbox/reports/` | 本机阶段测试、故障诊断和验收报告 | 否 |
-| 系统临时目录 `sciretriever-*` | 自动化回归的临时 home、合成数据库及短期工具中间文件 | 否 |
+| 位置                               | 用途                                                                            | Git 管理 |
+| ---------------------------------- | ------------------------------------------------------------------------------- | -------- |
+| `apps/*/test/`、`packages/*/test/` | 可重复执行的 TypeScript 回归测试（Vitest），使用 fake、合成输入或 loopback 服务 | 是       |
+| [`tests/fixtures/`](fixtures/)     | 供回归测试共享的合成响应、兼容样本和协议输入                                    | 是       |
+| `sandbox/cases/`                   | 本机真实测试场景、手工步骤和一次性脚本                                          | 否       |
+| `sandbox/runs/`                    | 每轮测试的输入、原始日志、截图、下载/解析产物及隔离测试库                       | 否       |
+| `sandbox/reports/`                 | 本机阶段测试、故障诊断和验收报告                                                | 否       |
+| 系统临时目录 `sciretriever-*`      | 自动化回归的临时 home、合成数据库及短期工具中间文件                             | 否       |
 
 ## 本地真实测试
 
@@ -38,6 +38,8 @@ mkdir -p sandbox/cases sandbox/runs sandbox/reports
 - **期限或取消本身就是行为**：网络期限、租约失效、取消、断开后的释放和迟到回执等仍按各自合同验证；能用可控时钟或事件就用它们。这些操作级限制不随流程总时限取消而移除。
 
 总超时首先是诊断线索，不自动证明性能缺陷。应核对当前步骤、响应/事件是否到达、进程是否推进，再区分真实阻塞、错误等待条件和机器负载；不能仅不断加大数字或反复重跑 Full。取消某些已核查流程的总时限不等于全局关闭所有测试保护，也不意味着挂起测试应无人检查地持续运行。主动终止的运行必须记录为未完成，不能计通过。
+
+万篇机制检查（`apps/server/test/scale-collection.test.ts`，规则见[任务技术篇 9.4](../docs/architecture/technical/02-task-coordination.md#94-万篇机制检查)）在 `pnpm build` 之后显式运行：`SCIRETRIEVER_SCALE_RECORDS=10000 SCIRETRIEVER_SCALE_REPORT=/absolute/path/sandbox/runs/<新目录> node --experimental-strip-types apps/server/test/scale-supervisor.ts`，没有设 `SCIRETRIEVER_SCALE_RECORDS` 时普通测试与 Full 把它报告为跳过；何时运行按 [HARNESS](../HARNESS.md#6-测试验证与语义审查) 第 6 节对耗时测试的安排。
 
 ## 子目录导航
 

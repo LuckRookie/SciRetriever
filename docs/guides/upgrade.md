@@ -79,11 +79,11 @@ node scripts/migrate-user-organization-v18.mjs /absolute/path/to/offline-copy.sq
 node scripts/migrate-citation-limits-v19.mjs /absolute/path/to/offline-copy.sqlite
 ```
 
-17 → 18 加入保存的筛选、批注的重新定位与设备连接的类型；18 → 19 让引用扩展的结果上限与扫描上限可以不填，已有上限原样保留。布局见[存储技术合同](../architecture/technical/07-versioned-storage.md#41-当前-schema-与显式转换)。
+17 → 18 加入保存的筛选、批注的重新定位与设备连接的类型；18 → 19 让引用扩展的结果上限与扫描上限可以不填，已有上限原样保留。迁移出的 19 库还没有结构追加，接着按下一节逐项执行，之后当前程序才能打开。17 → 18 之后，旧版只存在浏览器里的保存的筛选不会自动搬进库，要由使用者在 Web 文献库的“筛选”菜单里导入（[Web 指南](web-workbench.md#文献库)）。布局见[存储技术合同](../architecture/technical/07-versioned-storage.md#41-当前-schema-与显式转换)。
 
 ## 结构追加
 
-新版本有时只给当前结构追加索引或表，不改已有数据。这类变化不走整库转换，而是一条显式命令。库里缺少新版本需要的追加时，启动和 `storage schema-inspect` 会以 `catalog-addition-required` 拒绝，并写出缺的那一项的名字。处理办法：停掉 Web 服务和其他写入，然后执行
+新版本有时只给当前结构追加索引或表，不改已有数据。这类变化不走整库转换，而是一条显式命令。库里缺少新版本需要的追加时，启动和 `storage schema-inspect` 会以 `catalog-addition-required` 拒绝，并写出缺的那一项的名字。处理办法：先保存一致性备份，然后执行（可以在服务运行时执行，读取不受影响；命令不等待写许可，正好有写入时会立刻失败，稍后重试即可）
 
 ```bash
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition <名字>
@@ -92,6 +92,8 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-addition-already-applied` 拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是 `document-translations`，它重建了一张表，要先停服再执行，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
 
 `document-layers` 为概览与脉络新建一张登记表，是普通追加，不停服：先执行追加，再换上新版本（新版本在没有这张表的库上拒绝启动）。
+
+当前版本需要五项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部五项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
 
 缺几项时，按 `catalog-addition-required` 报出的名字逐项执行，每次一项。`library-trash` 加入文献的“最近删除”（一张空表、一个索引和九个触发器，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）：
 

@@ -78,3 +78,11 @@ await reader.close();
 `literature search/show/references/cited-by` 和 `export metadata/pdf/content` 使用查询组装。未初始化或不可用库返回明确错误；需要新增事实时另行导入或维护。导出按显式目标写出副本，不修改库内原件。查询结果、任务完成标志与模型科学质量是不同事实。
 
 入库批次与范围词频也走 JSON 请求：`library batches` 列出批次或读取单个批次，`library batch-rename` 改名或恢复默认名，`library facets` 统计一组筛选结果里最常见的作者关键词和主题词。MCP 对应 `intake_batches`、`intake_batch_rename`、`library_facets`；改名需要维护模式，其余在默认只读模式即可用。筛选条件 `intake_batch_ids`、`subject_terms` 与其它 `LibraryQuery` 字段一起使用，见 [technical/06 §2.1.1](../architecture/technical/06-retrieval-context.md#211-libraryquery)。
+
+## 按保存的筛选查询
+
+保存的筛选存在文献库里，是一组名称、条件（`LibraryQuery`）与排序（`LibrarySort`），不保存成员名单，每次按当前库重新查询。Web 在文献库“筛选”菜单里应用；CLI 先用 `filters list`（MCP `filters_query` 的 `list`，HTTP `/api/v1/query/filters`）读出这一项，再把它的 `query` 与 `sort` 原样放进 `literature search --request`（`{query,sort,limit,cursor}`）或 `literature counts --request`（`{query}`）。条件里的文件夹已删除时，这一项带 `missing_folder_id`，按它查询命中零篇。保存、更新、导入与导出见 [Agent 接口](agent-interface.md#库组织与阅读记录)，规则见[用户整理 4](../architecture/technical/09-user-organization.md#4-保存的筛选)。
+
+## 全文取得情况
+
+“这个范围里多少篇已经有全文、多少还没有、其中多少自动途径已经试完”用文献库计数读：`literature counts --request FILE|-`（MCP `library_counts`，HTTP `/api/v1/query/library-counts`）的 `full_text` 给出 `total`、`obtained`、`missing`、`exhausted`。它按论文计，一篇论文的几个版本只算一次，有一个版本有主 PDF 即算已取得（排除的也算）；同一结果里的 statuses 与 with_primary_pdf 按版本计，与列表的条数对应。范围是请求的 `query`：空 `query` 是文献库（加 `collection_scope:"all"` 连同候选），`{query:{intake_batch_ids:["批次 ID"]}}` 是一个批次，按某次筛选补过 PDF 就用那次的条件；其中 `statuses` 与 `needs_manual_pdf` 不起作用。“还可以再试”是 `missing − exhausted`。超过 10,000 个命中版本时带 `count_truncated`，准确数用 `literature exact-count`（`kind:"counts"`）。计数只读，不联网、不建任务。要列出还没有主 PDF 的文献，在 `literature search` 的 `query` 里加 `has_primary_pdf:false`（按版本）。Web 在批次页的报告里按同样的口径显示这一批的数（见 [Web 指南](web-workbench.md#找文献检索与综合)）。口径见[查询技术篇 2.1.8](../architecture/technical/06-retrieval-context.md#218-文献库计数与全文取得情况)。

@@ -108,6 +108,7 @@ DOI、arXiv ID或标题；有效文件正常发布并标为文章身份未验证
 - 点名的文献全部处理，已有 PDF 的会重新获取。
 - 提交前用 `acquire-pdf preview --request FILE|-`（MCP `acquire_pdf_preview`）读出处理与跳过篇数；Web 的“获取 PDF”对话框显示同一组数字。
 - 成员在任务创建时固定，任务详情写明这次的范围与篇数。合同见 [technical/06 §2.1.6](../architecture/technical/06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
+- 补完之后看这个范围的全文取得情况：从批次发起的，打开批次页，报告第一行写“全文已取得 n / 总数 m，未取得 k（其中自动途径已试完 j）”；按筛选发起的，用同一组条件读 `literature counts --request`（MCP `library_counts`）的 `full_text`。两处都按论文计、读取时现算，读法见[独立文献库阅读](library-query.md#全文取得情况)。任务详情的“拿到 n 篇 PDF”只说这一次任务的结果，不是范围的现状。
 
 通过全库、查询、历史发现或 MetaLiterature 范围补全时，系统按版本组处理：先检查同组是否已有版本
 达到目标，再按完成度和版本优先级选择候选。因此，查询只命中了预印本，而同组正式发表版已经有主
