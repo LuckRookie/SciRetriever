@@ -26,24 +26,24 @@ const settled = (page: Page) =>
 /** Selects `words` in the first element under `root` holding them, as a person would. */
 const select = (page: Page, root: string, words: string) =>
   page.evaluate(
-    ([root, words]) => {
+    ({ root, words }: { root: string; words: string }) => {
       const host = [...document.querySelectorAll<HTMLElement>(root)].find(
-        (el) => (el.textContent ?? "").includes(words!),
+        (el) => (el.textContent ?? "").includes(words),
       )!;
       const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
       let text = walker.nextNode() as Text | null;
-      while (text && !text.data.includes(words!))
+      while (text && !text.data.includes(words))
         text = walker.nextNode() as Text | null;
-      const at = text!.data.indexOf(words!);
+      const at = text!.data.indexOf(words);
       const range = document.createRange();
       range.setStart(text!, at);
-      range.setEnd(text!, at + words!.length);
+      range.setEnd(text!, at + words.length);
       getSelection()!.removeAllRanges();
       getSelection()!.addRange(range);
       host.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     },
-    [root, words],
+    { root, words },
   );
 /** The words each drawn mark covers, and whether it lies on 概览's or 脉络's page. */
 const drawn = (page: Page) =>
