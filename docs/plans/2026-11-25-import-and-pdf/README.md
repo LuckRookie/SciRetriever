@@ -65,7 +65,7 @@ Owner 同日提出五点，并同意按下面的顺序做（原话：“可以�
 | [03](03-one-pdf-tool.md)                                 | PDF 工具合一：下载验收改用 MuPDF，去掉 `pdfinfo`、`pdftotext`      | 后端                 | —                                        | Done，已部署                                            |
 | [04](04-agent-entries.md)                                | Agent 的入口：通读 MCP 与 Skill，补上缺口                          | 总设计师、后端       | 01 的接口                                | In progress                                             |
 | [05](05-parse-throughput.md)                             | 解析全文的耗时：量出瓶颈，定并发的默认值与入口                     | 总设计师、后端       | G-parse                                  | In progress                                             |
-| [06](06-bibliography-formats.md)                         | 书目文件的格式：EndNote、NoteExpress、知网的导出                   | 后端                 | 没有真实的导出文件                       | In progress（规格已写，实现排在 17 之后）               |
+| [06](06-bibliography-formats.md)                         | 书目文件的格式：EndNote、NoteExpress、知网的导出                   | 后端                 | 没有真实的导出文件                       | 离线完成；等真实导出文件核对                            |
 | [07](07-zotero-import-program.md)                        | Zotero 导入程序与 Skill：Agent 这条路，先做                        | 后端、总设计师       | G-zotero（真实试用）                     | 离线完成，等 G-zotero                                   |
 | [08](08-stored-translation.md)                           | 全文的译文：解析时翻好，存进文献库；阅读页“全文”的原文、译文、对照 | 后端、前端、总设计师 | G-parse（实测）；库结构追加须 Owner 同意 | 已部署，实测等 G-parse                                  |
 | [09](../../archive/2026-11-25-layered-reading/README.md) | 分层阅读：一篇文献读成几层，层与层之间连续切换；先设计与决定       | 总设计师；实现另派   | —                                        | Done，2026-11-30 归档；余项搬到 04.4、23.11、24.2、24.7 |
