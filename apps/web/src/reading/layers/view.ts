@@ -3,6 +3,7 @@ import { changeLayer, type LayerChange } from "./change.js";
 import {
   outlineItems,
   outlineLeaf,
+  overviewHeads,
   overviewLeaf,
   paragraphOf,
   relationsHTML,
@@ -27,6 +28,7 @@ import {
   type PlacedEvidence,
 } from "./notes.js";
 import type { ReadLayers, ReadLayersPoint } from "./read.js";
+import type { MarkOnText } from "../marks.js";
 import { canon } from "../mark-locate.js";
 
 /**
@@ -58,7 +60,36 @@ export interface LayersView {
   readingStart(): number | null;
   /** Closes what clicks opened in 概览 or 脉络; false when nothing was open. */
   fold(): boolean;
+  /**
+   * The reader's marks on the text and what holds each where it is drawn
+   * (3.3.6): on 概览 and 脉络 those whose words are not shown are counted in
+   * the margin.
+   */
+  setMarks(marks: readonly MarkOnText[]): void;
+  /**
+   * 概览, 脉络 (3.3.6): finds in the full text's words; null while another
+   * layer shows. `from`: go to the first match at or after this place.
+   */
+  find(
+    query: string,
+    stay: boolean,
+    from?: number | null,
+    onChange?: () => void,
+  ): LayerFind | null;
   destroy(): void;
+}
+/** What a find on 概览 or 脉络 found (reading-experience 3.3.6). */
+export interface LayerFind {
+  /** Matches this layer shows or opens to in place. */
+  readonly here: number;
+  /** Matches in paragraphs this layer does not set (概览: not trunk notes). */
+  readonly away: number;
+  /** Where the first of those is in the text. */
+  readonly awayStart: number | null;
+  /** The next (1) or the one before (−1); null without matches here. */
+  readonly next: ((step?: 1 | -1) => void) | null;
+  /** The match shown, from 0; −1 before the first. */
+  current(): number;
 }
 export interface LayersViewOptions {
   layer: ReadingLayer;
@@ -76,6 +107,8 @@ export interface LayersViewOptions {
   onPick?(start: number): boolean;
   /** 概览, 脉络: the note being read moved; where its paragraph starts. */
   onPosition?(start: number): void;
+  /** The place a fixed source opened the text at (its evidence, 3.3.6). */
+  evidence?: { start: number; end: number } | null;
 }
 
 const GAP = 18;
@@ -199,6 +232,8 @@ export function attachLayers(
     if (notify) port.repainted();
   };
   const renderLeaf = () => {
+    // Marks take the original only (reading-experience 9).
+    column.dataset.textMode = mode;
     const made =
       layer === "outline"
         ? outlineLeaf(
@@ -244,6 +279,9 @@ export function attachLayers(
     }
     place();
     reportPosition();
+    paintCounts();
+    // The marks find their places on the copies now shown.
+    if (leafShowing()) port.repainted();
   };
 
   /** Where things go that depend on the lines: the strokes, and what stands in the margin. */
@@ -444,9 +482,15 @@ export function attachLayers(
     });
     const para = el("div", "rl-para");
     para.dataset.start = block.dataset.byteStart ?? String(start);
+    if (block.classList.contains("reading-evidence"))
+      para.classList.add("rl-evidence");
     const number = el("span", "rl-pn");
     number.innerHTML = `<i>¶${escape(block.dataset.paragraph ?? "")}</i>`;
     const text = el("div", "rl-para-t");
+    // A copy of the block's words: marks and find work on it (3.3.6).
+    text.dataset.copy = "";
+    text.dataset.byteStart = block.dataset.byteStart ?? "";
+    text.dataset.byteEnd = block.dataset.byteEnd ?? "";
     text.append(...copy.childNodes);
     para.append(number, text);
     return para;
@@ -930,10 +974,20 @@ export function attachLayers(
       closePara(open);
       return a;
     }
+    return openUnder(item, start) ? a : null;
+  };
+  /** Opens a paragraph at the end of `item`, fading in (no words to move); false when it is open or not there. */
+  const openUnder = (item: Element, start: number): HTMLElement | null => {
+    const block = port.blockAt(start);
+    const at = block?.dataset.byteStart ?? String(start);
+    const open = item.querySelector<HTMLElement>(
+      `:scope > .rl-para[data-at="${at}"]:not([data-closing])`,
+    );
+    if (open) return open;
     const para = paragraph(start, []);
     if (!para) return null;
     item.append(para);
-    para.dataset.at = String(start);
+    para.dataset.at = at;
     fillImages(para);
     if (!port.reducedMotion()) {
       let whole = 0;
@@ -952,7 +1006,7 @@ export function attachLayers(
         },
       });
     }
-    return a;
+    return para;
   };
   /**
    * A note pressed: in 脉络 all its sentences open (or close) to their
@@ -1035,6 +1089,8 @@ export function attachLayers(
         );
     }
     port.body.style.overflowAnchor = anchoring;
+    // Marks find their places in what opened or closed (3.3.6).
+    port.repainted();
   };
   /** The opened paragraph nearest the reading line: where 全文 opens from here. */
   const openedStart = (): number | null => {
@@ -1142,6 +1198,354 @@ export function attachLayers(
     options.onLayer(layer);
   }
 
+  // ── marks and evidence on 概览 and 脉络 (reading-experience 3.3.6): drawn
+  //    where their words show; the rest counted beside their note, or on
+  //    概览 beside the heading of the block that holds their paragraph. ──
+  let marksOnText: readonly MarkOnText[] = [];
+  const leafShowing = () => layer === "overview" || layer === "outline";
+  /** The note of each paragraph, by its block. */
+  const notesByBlock = () => {
+    const out = new Map<HTMLElement, ReadLayersPoint>();
+    for (const p of model.points) {
+      const start = unitStart(p);
+      const block = start === null ? undefined : port.blockAt(start);
+      if (block) out.set(block, p);
+    }
+    return out;
+  };
+  /** The section a paragraph without a note lies in: the note's before it. */
+  const sectionBefore = (block: HTMLElement): string | null => {
+    const at = Number(block.dataset.byteStart);
+    let found: string | null = null;
+    for (const p of model.points) {
+      const start = unitStart(p);
+      if (start !== null && start <= at) found = p.section_id;
+    }
+    return found;
+  };
+  /** Where this layer counts what a paragraph holds unshown; null: nowhere. */
+  const countedAt = (
+    block: HTMLElement,
+    notes: ReadonlyMap<HTMLElement, ReadLayersPoint>,
+    heads: ReadonlyMap<string | null, string>,
+  ): string | null => {
+    const p = notes.get(block);
+    if (layer === "outline") return p ? `point:${p.number}` : null;
+    if (p?.primary) return `point:${p.number}`;
+    const head = heads.get(p ? p.section_id : sectionBefore(block));
+    return head ? `sec:${head}` : null;
+  };
+  const paintCounts = () => {
+    for (const n of side.querySelectorAll(".rl-pi-n, .rl-pi-sec")) n.remove();
+    if (!leafShowing() || !margin()) return;
+    const notes = notesByBlock(),
+      heads = layer === "overview" ? overviewHeads(model, port) : new Map();
+    const tally = new Map<
+      string,
+      { marks: number; evidence: number; starts: Set<number> }
+    >();
+    const add = (block: HTMLElement, kind: "marks" | "evidence") => {
+      const at = countedAt(block, notes, heads);
+      if (!at) return;
+      const t = tally.get(at) ?? { marks: 0, evidence: 0, starts: new Set() };
+      t[kind]++;
+      t.starts.add(Number(block.dataset.byteStart));
+      tally.set(at, t);
+    };
+    const plain = (s: string) => s.replace(/\s+/gu, " ").trim();
+    for (const m of marksOnText) {
+      // Shown when this layer's own lines hold its words (opened or not):
+      // what an opened paragraph adds still counts, so the count does not
+      // change under the reader.
+      const block = port.blockAt(m.start);
+      if (!block) continue;
+      const quote = plain(m.quote);
+      const shown = [
+        ...column.querySelectorAll<HTMLElement>(
+          `[data-copy][data-byte-start="${block.dataset.byteStart}"]`,
+        ),
+      ].some(
+        (c) =>
+          !c.closest(".rl-para") && plain(c.textContent ?? "").includes(quote),
+      );
+      if (!shown) add(block, "marks");
+    }
+    const evidence = options.evidence;
+    const at = evidence ? port.blockAt(evidence.start) : undefined;
+    if (at) add(at, "evidence");
+    const line = (t: {
+      marks: number;
+      evidence: number;
+      starts: Set<number>;
+    }) =>
+      `<p class="rl-pi-n">` +
+      (["marks", "evidence"] as const)
+        .filter((k) => t[k])
+        .map(
+          (k) =>
+            `<button type="button" class="rl-pi-c" data-kind="${k}" data-open="${[...t.starts].join(" ")}">${k === "marks" ? "批注" : "证据"} ${t[k]}</button>`,
+        )
+        .join("") +
+      `</p>`;
+    for (const [key, t] of tally) {
+      if (key.startsWith("point:")) {
+        const aside = side.querySelector<HTMLElement>(
+          `.rl-pi[data-point="${key.slice(6)}"]`,
+        );
+        const after =
+          aside?.querySelector(":scope > .rl-pi-x") ??
+          aside?.querySelector(":scope > .rl-pi-h");
+        after?.insertAdjacentHTML("afterend", line(t));
+      } else if (column.querySelector(`[data-beside="${CSS.escape(key)}"]`))
+        side.insertAdjacentHTML(
+          "beforeend",
+          `<aside class="rl-pi rl-rel rl-pi-sec" data-beside="${escape(key)}">${line(t)}</aside>`,
+        );
+    }
+    place();
+  };
+  /** A count pressed: its paragraphs open in place, under the note or the heading. */
+  const openCounted = (button: HTMLElement) => {
+    const starts = (button.dataset.open ?? "")
+      .split(" ")
+      .map(Number)
+      .filter(Number.isFinite);
+    const aside = button.closest<HTMLElement>(".rl-pi");
+    if (!aside || !starts.length) return;
+    if (aside.dataset.point) {
+      const gang = column.querySelector<HTMLElement>(
+        `.rl-gang[data-point="${aside.dataset.point}"]`,
+      );
+      const box = gang?.querySelector<HTMLElement>(":scope > .rl-mu");
+      if (!gang || !box) return;
+      keepPlace(gang, () => {
+        for (const start of starts) {
+          const block = port.blockAt(start);
+          const line = [
+            ...box.querySelectorAll<HTMLElement>(
+              ":scope > .rl-mu-s[data-ev]:not(.rl-open)",
+            ),
+          ].find((l) => {
+            const s = lineSentence(l);
+            return !!s && port.blockAt(s.e.start_utf8) === block;
+          });
+          if (line) openLine(line);
+          else openUnder(box, start);
+        }
+      });
+      return;
+    }
+    const heading = column.querySelector<HTMLElement>(
+      `[data-beside="${CSS.escape(aside.dataset.beside ?? "")}"]`,
+    );
+    if (!heading) return;
+    keepPlace(heading, () => {
+      const after = heading.nextElementSibling?.matches(".rl-sline")
+        ? heading.nextElementSibling
+        : heading;
+      let box = after.nextElementSibling;
+      if (!box?.matches(".rl-opened")) {
+        box = el("div", "rl-opened");
+        after.after(box);
+      }
+      for (const start of starts) openUnder(box, start);
+    });
+  };
+
+  // ── find on 概览 and 脉络 (reading-experience 3.3.6): the full text's words
+  //    in the reading shown. A match this layer shows is marked; one in a
+  //    paragraph with a note here opens it in place when it is next; one in
+  //    a paragraph this layer does not set is counted, not gone to. ──
+  const findRegistry =
+    typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights : null;
+  /** The words of an element as find reads them, with where each text node starts. */
+  const readable = (root: Element, full: boolean) => {
+    const translated = root.matches("[data-translation='done']");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        const parent = node.parentElement;
+        if (
+          parent?.closest(
+            ".reading-block-source, .reading-doubt, .katex-mathml, .reading-margin-note, .reading-untranslated, .reading-translation-marks, .rl-pn",
+          )
+        )
+          return NodeFilter.FILTER_REJECT;
+        if (!full) return NodeFilter.FILTER_ACCEPT;
+        const inTranslation = !!parent?.closest(".reading-translation");
+        return mode === "translation" && translated !== inTranslation
+          ? NodeFilter.FILTER_REJECT
+          : mode === "original" && inTranslation
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes: { node: Text; at: number }[] = [];
+    let text = "";
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      nodes.push({ node: n as Text, at: text.length });
+      text += n.textContent ?? "";
+    }
+    return { nodes, text: text.toLocaleLowerCase() };
+  };
+  const occurrences = (text: string, needle: string) => {
+    const out: number[] = [];
+    for (
+      let at = text.indexOf(needle);
+      at >= 0;
+      at = text.indexOf(needle, at + needle.length)
+    )
+      out.push(at);
+    return out;
+  };
+  type Stop =
+    | { kind: "range"; range: Range; start: number }
+    | { kind: "open"; block: HTMLElement; start: number };
+  /** The find shown on this layer: its stops in text order, and which is current. */
+  let found: {
+    query: string;
+    stops: Stop[];
+    index: number;
+    here: number;
+    away: number;
+    awayStart: number | null;
+    onChange: () => void;
+  } | null = null;
+  /** Finds on the leaf as it stands now. */
+  const search = (query: string) => {
+    const needle = query.toLocaleLowerCase();
+    const notes = notesByBlock();
+    // The matches this layer shows: in its copies of the author's words.
+    const shownBy = new Map<number, Range[]>();
+    for (const copy of column.querySelectorAll<HTMLElement>(
+      "[data-copy][data-byte-start]",
+    )) {
+      if (!copy.getClientRects().length) continue;
+      const { nodes, text } = readable(copy, false);
+      const point = (offset: number) => {
+        let i = nodes.length - 1;
+        while (i > 0 && nodes[i]!.at > offset) i--;
+        return { node: nodes[i]!.node, offset: offset - nodes[i]!.at };
+      };
+      const block = Number(copy.dataset.byteStart);
+      for (const at of nodes.length ? occurrences(text, needle) : []) {
+        const range = document.createRange(),
+          a = point(at),
+          b = point(at + needle.length);
+        range.setStart(a.node, a.offset);
+        range.setEnd(b.node, b.offset);
+        shownBy.set(block, [...(shownBy.get(block) ?? []), range]);
+      }
+    }
+    // Every match in the full text, paragraph by paragraph.
+    const stops: Stop[] = [];
+    let here = 0,
+      away = 0,
+      awayStart: number | null = null;
+    for (const block of port.blocks()) {
+      const start = Number(block.dataset.byteStart);
+      const all = occurrences(readable(block, true).text, needle).length;
+      const shown = shownBy.get(start) ?? [];
+      for (const range of shown) stops.push({ kind: "range", range, start });
+      here += shown.length;
+      const unshown = all - shown.length;
+      if (unshown <= 0) continue;
+      const p = notes.get(block);
+      if (p && (layer === "outline" || p.primary)) {
+        stops.push({ kind: "open", block, start });
+        here += unshown;
+      } else {
+        away += unshown;
+        awayStart ??= start;
+      }
+    }
+    const ranges = stops.flatMap((s) => (s.kind === "range" ? [s.range] : []));
+    if (ranges.length) findRegistry?.set("find-hit", new Highlight(...ranges));
+    else findRegistry?.delete("find-hit");
+    findRegistry?.delete("find-current");
+    return { stops, here, away, awayStart };
+  };
+  const showStop = (range: Range) => {
+    findRegistry?.set("find-current", new Highlight(range));
+    const r = range.getBoundingClientRect();
+    if (r.height) scrollBy(r.top - third(), !port.reducedMotion());
+  };
+  /** Goes to the stop at `index`: a match shown, or a paragraph opened in place and found again. */
+  const goTo = (index: number) => {
+    if (!found) return;
+    found.index = index;
+    const stop = found.stops[index];
+    if (!stop) return;
+    if (stop.kind === "range") {
+      showStop(stop.range);
+      found.onChange();
+      return;
+    }
+    const p = notesByBlock().get(stop.block);
+    const gang =
+      p &&
+      column.querySelector<HTMLElement>(`.rl-gang[data-point="${p.number}"]`);
+    const box = gang?.querySelector<HTMLElement>(":scope > .rl-mu");
+    if (!gang || !box) return;
+    keepPlace(gang, () => {
+      const line = [
+        ...box.querySelectorAll<HTMLElement>(
+          ":scope > .rl-mu-s[data-ev]:not(.rl-open)",
+        ),
+      ].find((l) => {
+        const s = lineSentence(l);
+        return !!s && port.blockAt(s.e.start_utf8) === stop.block;
+      });
+      if (line) openLine(line);
+      else openUnder(box, stop.start);
+    });
+    // The paragraph is shown now: find again, and stand on its first match.
+    requestAnimationFrame(() => {
+      if (!found || destroyed) return;
+      const again = search(found.query);
+      Object.assign(found, again);
+      const first = found.stops.findIndex(
+        (s) => s.start === stop.start && s.kind === "range",
+      );
+      if (first >= 0) goTo(first);
+      else found.onChange();
+    });
+  };
+  const step = (to: 1 | -1 = 1) => {
+    if (!found?.stops.length) return;
+    const n = found.stops.length;
+    goTo((found.index + to + n) % n);
+  };
+  const find = (
+    query: string,
+    stay: boolean,
+    from: number | null = null,
+    onChange: () => void = () => {},
+  ): LayerFind | null => {
+    findRegistry?.delete("find-hit");
+    findRegistry?.delete("find-current");
+    found = null;
+    if (!leafShowing() || !query) return null;
+    found = { query, index: -1, onChange, ...search(query) };
+    if (from !== null) {
+      const first = found.stops.findIndex((s) => s.start >= from);
+      if (first >= 0) goTo(first);
+    } else if (!stay && found.stops.length) goTo(0);
+    const current = found;
+    return {
+      get here() {
+        return current.here;
+      },
+      get away() {
+        return current.away;
+      },
+      get awayStart() {
+        return current.awayStart;
+      },
+      next: current.stops.length ? step : null,
+      current: () => current.index,
+    };
+  };
+
   // ── the pointer ──
   const over = (event: Event) => {
     if (layer === "map") return;
@@ -1151,6 +1555,8 @@ export function attachLayers(
   const click = (event: MouseEvent) => {
     if (layer === "map" || change) return;
     const t = event.target as Element;
+    const counted = t.closest<HTMLElement>(".rl-pi-c");
+    if (counted) return openCounted(counted);
     const zoom = t.closest<HTMLElement>("[data-zoom]");
     if (zoom) return enlarge(zoom.dataset.zoom!);
     const selecting = !!getSelection()?.toString();
@@ -1323,6 +1729,11 @@ export function attachLayers(
       return point === null ? null : firstStart(point);
     },
     fold,
+    setMarks(next) {
+      marksOnText = next;
+      paintCounts();
+    },
+    find,
     destroy() {
       destroyed = true;
       change?.finish();

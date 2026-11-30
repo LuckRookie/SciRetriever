@@ -57,6 +57,13 @@ export interface MarkSurfaceEvents {
   /** Marks this view shows, and those only approximately placed. */
   placed?(placed: ReadonlySet<string>, approximate: ReadonlySet<string>): void;
 }
+export interface MarkOnText {
+  readonly id: string;
+  readonly quote: string;
+  readonly start: number;
+  readonly end: number;
+  readonly holder: HTMLElement | null;
+}
 export interface MarkSurface {
   setMarks(marks: readonly ReadingMark[]): void;
   setHot(id: string | null): void;
@@ -71,6 +78,13 @@ export interface MarkSurface {
   clearSelection(): void;
   /** Where each placed mark sits along the scroll height, 0-1. */
   positions(): { id: string; color: MarkColor; at: number }[];
+  /**
+   * The highlights on this version (reading-experience 3.3.6): the byte
+   * range of the blocks each lies in, and what holds it where it is drawn
+   * (a block, or a copy of its words on 概览 and 脉络); null when it is not
+   * drawn (its words are not shown).
+   */
+  onText?(): MarkOnText[];
   /** Copies a region from its drawn page into `target`; false while the page is not drawn. */
   drawThumbnail(id: string, target: HTMLCanvasElement): boolean;
   pdfPage(view: PdfPageView): void;
@@ -736,6 +750,15 @@ export function createPdfMarkSurface(
   };
 }
 
+/**
+ * What holds the author's words with their place in the full text: a block
+ * of the text, or a copy of its words on 概览 and 脉络 (a quote line, an
+ * opened paragraph, a paragraph set as it is) carrying its block's range
+ * (reading-experience 3.3.6). Only those on screen are marked.
+ */
+const HOLDER = "section[data-byte-start], [data-copy][data-byte-start]";
+/** What a copy on 概览 and 脉络 adds that is not the author's words. */
+const LEAF_ADDED = ".rl-pn, .rl-mu-tr";
 const COLORS: readonly MarkColor[] = [
   "yellow",
   "blue",
@@ -758,16 +781,17 @@ export function createDocumentMarkSurface(
   const missed = new Set<string>();
   const registry =
     typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights : null;
-  const sections = () => [
-    ...body.querySelectorAll<HTMLElement>("section[data-byte-start]"),
-  ];
+  const sections = () =>
+    [...body.querySelectorAll<HTMLElement>(HOLDER)].filter(
+      (el) => el.getClientRects().length > 0,
+    );
   const indexed = new WeakMap<
     HTMLElement,
     { content: string; index: ReturnType<typeof indexText> }
   >();
   const skip = (node: Text) =>
     !!node.parentElement?.closest(
-      `.reading-block-source, .reading-margin-note, ${TRANSLATED}`,
+      `.reading-block-source, .reading-margin-note, ${TRANSLATED}, ${LEAF_ADDED}`,
     );
   /**
    * The highlights this surface painted. The registry is the document's, so a
@@ -951,22 +975,24 @@ export function createDocumentMarkSurface(
     const range = selection.getRangeAt(0);
     const el = (n: Node) =>
       n.nodeType === 1 ? (n as Element) : n.parentElement;
-    const first = el(range.startContainer)?.closest<HTMLElement>(
-        "section[data-byte-start]",
-      ),
-      last = el(range.endContainer)?.closest<HTMLElement>(
-        "section[data-byte-start]",
-      );
+    const first = el(range.startContainer)?.closest<HTMLElement>(HOLDER),
+      last = el(range.endContainer)?.closest<HTMLElement>(HOLDER);
     const quote = norm(selection.toString()).slice(0, 4000);
     const anchor = range.getClientRects()[0];
     if (!first || !last || !body.contains(first) || !quote || !anchor)
       return null;
-    const article = first.closest<HTMLElement>("article") ?? body;
+    // A copy on 概览 or 脉络 is its own context; the full text its article.
+    const article =
+      first.closest(".rl-leaf") && first === last
+        ? first
+        : (first.closest<HTMLElement>("article") ?? body);
+    const reading =
+      first.closest<HTMLElement>("[data-text-mode]")?.dataset.textMode;
     // Reading-experience 9: marks lie on the original only. The translation
     // reading takes none; in 对照 a translated paragraph is only copied.
-    if (article.dataset.textMode === "translation") return null;
+    if (reading === "translation") return null;
     if (
-      [...article.querySelectorAll(TRANSLATED)].some((el) =>
+      [...article.querySelectorAll(`${TRANSLATED}, .rl-mu-tr`)].some((el) =>
         range.intersectsNode(el),
       )
     )
@@ -1047,7 +1073,7 @@ export function createDocumentMarkSurface(
     blockOf: (id) => {
       const node = ranges.get(id)?.startContainer;
       const el = node instanceof Element ? node : node?.parentElement;
-      return el?.closest<HTMLElement>("section[data-byte-start]") ?? null;
+      return el?.closest<HTMLElement>(HOLDER) ?? null;
     },
     markAt: (event) => hitTest(event),
     reveal(id) {
@@ -1081,6 +1107,26 @@ export function createDocumentMarkSurface(
     },
     positions() {
       return [];
+    },
+    onText() {
+      return marks.flatMap((m) => {
+        if (
+          m.kind !== "highlight" ||
+          m.document?.document_version_id !== documentVersionId
+        )
+          return [];
+        const node = ranges.get(m.mark_id)?.startContainer;
+        const el = node instanceof Element ? node : node?.parentElement;
+        return [
+          {
+            id: m.mark_id,
+            quote: m.quote,
+            start: m.document.start_utf8,
+            end: m.document.end_utf8,
+            holder: el?.closest<HTMLElement>(HOLDER) ?? null,
+          },
+        ];
+      });
     },
     drawThumbnail() {
       return false;

@@ -128,6 +128,11 @@ export interface ReaderFrame {
   translationOf?: (block: HTMLElement) => Promise<string | null>;
   /** Set by the full-text engine: how many marks each block holds, by its UTF-8 start. */
   markBlocks?: (counts: ReadonlyMap<number, number>) => void;
+  /**
+   * Set by the engine: the reader's marks on this text and what holds each
+   * where it is drawn (null: not drawn), for 概览 and 脉络 (3.3.6).
+   */
+  layerMarks?: (marks: readonly import("./marks.js").MarkOnText[]) => void;
   /** Words the full-text engine writes in the margins of a translation. */
   textLabels?: {
     untranslated: string;

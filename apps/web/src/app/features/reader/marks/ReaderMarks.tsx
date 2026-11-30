@@ -813,6 +813,13 @@ export function useReaderMarks({
     }
     return counts;
   }, [placed.all]);
+  /** The marks on this text and where each is drawn, for 概览 and 脉络 (3.3.6). */
+  const onText = useCallback(
+    () => surface.current?.onText?.() ?? [],
+    // Asked again whenever the marks placed change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [placed.all],
+  );
   return {
     attach,
     commands,
@@ -835,5 +842,6 @@ export function useReaderMarks({
      * translation reading's signs in the margin (reading-experience 9).
      */
     blockCounts,
+    onText,
   };
 }

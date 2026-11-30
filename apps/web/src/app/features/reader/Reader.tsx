@@ -1656,6 +1656,13 @@ export default function Reader() {
       readingText === "translation" ? blockCounts() : new Map(),
     );
   }, [mode, readingText, blockCounts, ready, viewToken]);
+  // 概览 and 脉络 (reading-experience 3.3.6): the marks whose words they do
+  // not show are counted in the margin.
+  const marksOnText = marks.onText;
+  useEffect(() => {
+    if (mode !== "doc") return;
+    frame.current?.layerMarks?.(marksOnText());
+  }, [mode, marksOnText, ready, viewToken]);
   // The left page's translated pages, from the same read as the PDF view's.
   useEffect(() => {
     if (!showPair) return;

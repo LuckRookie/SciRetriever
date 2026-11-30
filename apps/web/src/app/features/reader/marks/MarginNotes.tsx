@@ -77,7 +77,10 @@ export function MarginNotes({
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
   useLayoutEffect(() => {
     const sheet = body?.querySelector<HTMLElement>(SHEET);
-    const article = sheet?.querySelector<HTMLElement>(".reading-article");
+    // The column shown: 概览's and 脉络's while one of them shows (3.3.6).
+    const article =
+      sheet?.querySelector<HTMLElement>(".rl-leaf:not([hidden]) .rl-col") ??
+      sheet?.querySelector<HTMLElement>(".reading-article");
     if (!body || !sheet || !article || !noted.length) return setLayout(null);
     let frame = 0;
     const measure = () => {

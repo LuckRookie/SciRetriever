@@ -36,6 +36,7 @@ import {
 
 import { blockSourceText } from "./block-text.js";
 import { colophonHTML, colophonText, type Colophon } from "./colophon.js";
+import type { MarkOnText } from "./marks.js";
 import {
   captionParts,
   figureNameIn,
@@ -852,6 +853,12 @@ export async function renderDocument(
     );
     return found.length ? found.join("\n\n") : null;
   };
+  /** The reader's marks on this text, for 概览 and 脉络 (3.3.6). */
+  let layerMarks: readonly MarkOnText[] = [];
+  frame.layerMarks = (marks) => {
+    layerMarks = marks;
+    layersView?.setMarks(marks);
+  };
   frame.markBlocks = (counts) => {
     markCounts = counts;
     for (const block of blocks()) decorateMarks(block);
@@ -1482,8 +1489,61 @@ export async function renderDocument(
    */
   const findRegistry =
     typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights : null;
+  /** The query in the find bar, found again on another layer (3.3.6). */
+  let findQuery = "";
+  /**
+   * Find on 概览 and 脉络 (reading-experience 3.3.6): the layers find; the
+   * count says how many this layer shows and how many lie in paragraphs it
+   * does not set, the second half a button to the layer that sets them.
+   */
+  const findOnLayer = (
+    query: string,
+    stay: boolean,
+    from: number | null = null,
+  ): boolean => {
+    const view = layersView;
+    const shown = view?.layer();
+    if (!view || (shown !== "overview" && shown !== "outline")) return false;
+    let status = () => {};
+    const found = view.find(query, stay, from, () => status());
+    if (!found) {
+      frame.findStatus.textContent = query ? "没有匹配" : "";
+      return true;
+    }
+    frame.onFindHits?.([]);
+    status = () => {
+      const i = found.current();
+      frame.findStatus.textContent =
+        !found.here && !found.away
+          ? "没有匹配"
+          : `本层 ${i >= 0 ? `第 ${i + 1} / ` : ""}${found.here} 处`;
+      if (found.away && found.awayStart !== null) {
+        const where = shown === "overview" ? "脉络与全文" : "全文";
+        frame.findStatus.append(
+          "，",
+          button(`另 ${found.away} 处在${where}里`, () => {
+            const start = found.awayStart!;
+            pendingFrom = start;
+            view.setLayer(shown === "overview" ? "outline" : "full", {
+              point: null,
+              start,
+            });
+          }),
+        );
+      }
+    };
+    status();
+    const step = found.next;
+    if (frame.onFindNext) frame.onFindNext(step);
+    else if (step) frame.findStatus.append(button("下一处命中", () => step()));
+    return true;
+  };
+  /** Where the next find on a new layer begins (the count's button). */
+  let pendingFrom: number | null = null;
   frame.onFind = (query, stay = false) => {
+    findQuery = query;
     frame.onFindNext?.(null);
+    if (findOnLayer(query, stay)) return;
     const needle = query.toLocaleLowerCase();
     const hits: { block: HTMLElement; range: Range }[] = [];
     if (needle)
@@ -1699,12 +1759,26 @@ export async function renderDocument(
       layer: frame.readingLayer ?? "full",
       text: textMode,
       keyTerms: frame.keyTerms ?? true,
-      onLayer: (shown) => frame.onLayer?.(shown),
+      onLayer: (shown) => {
+        frame.onLayer?.(shown);
+        // The find bar keeps its query and finds again on the new layer.
+        const from = pendingFrom;
+        pendingFrom = null;
+        if (!findQuery) return;
+        if (shown === "full") frame.onFind(findQuery, from === null);
+        else findOnLayer(findQuery, from === null, from);
+        if (shown === "full" && from !== null) go(from, 0, true);
+      },
+      evidence:
+        source?.kind === "document"
+          ? { start: source.start_utf8, end: source.end_utf8 }
+          : null,
       offsetOf: (id) => starts.get(id) ?? null,
       onPick: (start) => frame.onPick?.(start) ?? false,
       onPosition: (start) => frame.onPosition?.(start, headAt(start)),
     });
     layersView = view;
+    view.setMarks(layerMarks);
     layerNotes = data.points.length;
     paintEnd();
     frame.setLayer = (next, target) => view.setLayer(next, target);

@@ -1,0 +1,199 @@
+import { join } from "node:path";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { nextWorkspace } from "./next-workspace-fixture.js";
+import { LAYERS_TEXT, storedLayers } from "./stored-layers.js";
+
+/**
+ * Reading-experience 3.3.6: the reader's marks and find on 概览 and 脉络.
+ * Marks are drawn on the author's words a layer shows, made there at the
+ * full text's place, and counted in the margin where the words are not
+ * shown; find looks in the whole text and never leaves 概览 by itself.
+ */
+const SHOTS = process.env.SCIRETRIEVER_LAYERS_SHOTS;
+const shot = async (page: Page, name: string) => {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+};
+const sheet = ".reader-view:not([hidden])[data-view='doc']";
+const view = (page: Page, name: string) =>
+  page
+    .getByRole("tablist", { name: "读到多细" })
+    .getByRole("tab", { name, exact: true });
+const shows = (page: Page, layer: string) =>
+  page.locator(`${sheet}[data-layer="${layer}"]`).waitFor();
+const settled = (page: Page) =>
+  page.waitForFunction(() => !document.querySelector(".rl-stage > *"));
+/** Selects `words` in the first element under `root` holding them, as a person would. */
+const select = (page: Page, root: string, words: string) =>
+  page.evaluate(
+    ([root, words]) => {
+      const host = [...document.querySelectorAll<HTMLElement>(root)].find(
+        (el) => (el.textContent ?? "").includes(words!),
+      )!;
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode() as Text | null;
+      while (text && !text.data.includes(words!))
+        text = walker.nextNode() as Text | null;
+      const at = text!.data.indexOf(words!);
+      const range = document.createRange();
+      range.setStart(text!, at);
+      range.setEnd(text!, at + words!.length);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      host.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      host.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    },
+    [root, words],
+  );
+/** The words each drawn mark covers, and whether it lies on 概览's or 脉络's page. */
+const drawn = (page: Page) =>
+  page.evaluate(() =>
+    [...CSS.highlights.keys()]
+      .filter((k) => /^mark-(?!hot|flash|preview)/u.test(k))
+      .flatMap((k) =>
+        [...CSS.highlights.get(k)!].map((r) => {
+          const range = r as Range;
+          const el =
+            range.startContainer instanceof Element
+              ? range.startContainer
+              : range.startContainer.parentElement;
+          return {
+            text: range.toString(),
+            leaf: !!el?.closest(".rl-leaf"),
+          };
+        }),
+      ),
+  );
+
+it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experience 3.3.6)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(LAYERS_TEXT),
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await storedLayers(page, { translated: false });
+    await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
+    await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    await shows(page, "full");
+    await expect
+      .poll(() => page.locator(`${sheet} .rl-side .rl-pi`).count())
+      .toBeGreaterThan(0);
+    // Two marks in the full text, in the first paragraph: one on the words
+    // its note rests on (脉络 shows them), one on words it does not show.
+    const bar = page.getByRole("toolbar", { name: "选中文字" });
+    await select(
+      page,
+      `${sheet} article > section[data-byte-start]`,
+      "Earlier reports measured only",
+    );
+    await bar.waitFor();
+    await page.keyboard.press("3");
+    await expect.poll(async () => (await drawn(page)).length).toBe(1);
+    await select(
+      page,
+      `${sheet} article > section[data-byte-start]`,
+      "prepared in two steps",
+    );
+    await bar.waitFor();
+    await page.keyboard.press("3");
+    await expect.poll(async () => (await drawn(page)).length).toBe(2);
+
+    // 脉络: the first is drawn on its quote line; the second is counted
+    // beside the paragraph's note, and a press opens the paragraph in place.
+    await view(page, "脉络").click();
+    await shows(page, "outline");
+    await settled(page);
+    await expect
+      .poll(async () => (await drawn(page)).filter((d) => d.leaf))
+      .toEqual([{ text: "Earlier reports measured only", leaf: true }]);
+    const count = page.locator(
+      `${sheet} .rl-side .rl-pi[data-point="1"] .rl-pi-c`,
+    );
+    await expect.poll(() => count.textContent()).toBe("批注 1");
+    await shot(page, "B-outline-marks");
+    await count.click();
+    const opened = page.locator(`${sheet} .rl-gang[data-point="1"] .rl-para`);
+    await opened.first().waitFor();
+    await expect
+      .poll(async () =>
+        (await drawn(page))
+          .filter((d) => d.leaf)
+          .map((d) => d.text)
+          .sort(),
+      )
+      .toEqual(["Earlier reports measured only", "prepared in two steps"]);
+    // The count stays while the paragraph is open.
+    expect(await count.textContent()).toBe("批注 1");
+    await shot(page, "B-outline-opened");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => opened.count()).toBe(0);
+
+    // A mark made on 脉络's quote line is the full text's mark.
+    await select(
+      page,
+      `${sheet} .rl-mu-s[data-ev="2:0"]`,
+      "can be raised together",
+    );
+    await bar.waitFor();
+    await page.keyboard.press("3");
+    await expect
+      .poll(async () => (await drawn(page)).map((d) => d.text))
+      .toContain("can be raised together");
+
+    // 概览: the first paragraph is not a trunk note: its two marks count
+    // beside the heading of its block.
+    await view(page, "概览").click();
+    await shows(page, "overview");
+    await settled(page);
+    const head = page.locator(`${sheet} .rl-side .rl-pi-sec .rl-pi-c`).first();
+    await expect.poll(() => head.textContent()).toBe("批注 2");
+    await shot(page, "B-overview-marks");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "B-overview-390");
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Find: the whole text's words. On 概览 a match in a paragraph it does
+    // not set is counted and offered on 脉络, not gone to.
+    await page.getByRole("button", { name: "查找…", exact: true }).click();
+    const search = page.getByRole("searchbox", { name: "查找…", exact: true });
+    await search.fill("onset temperature");
+    await search.press("Enter");
+    const status = page.locator(".reader-find [role=status]");
+    await expect
+      .poll(() => status.textContent())
+      .toMatch(/^本层 .*处，另 \d+ 处在脉络与全文里$/u);
+    expect(page.url()).toContain("layer=overview");
+    await shot(page, "B-overview-find");
+    await status.getByRole("button").click();
+    await shows(page, "outline");
+    await settled(page);
+    await expect.poll(() => status.textContent()).toMatch(/^本层 .*\d+ 处/u);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...(CSS.highlights.get("find-hit") ?? [])].map((r) =>
+            (r as Range).toString().toLowerCase(),
+          ),
+        ),
+      )
+      .toContain("onset temperature");
+    await shot(page, "B-outline-find");
+    // The mark made on 脉络 lies in the full text, at its place.
+    await view(page, "全文").click();
+    await shows(page, "full");
+    await settled(page);
+    await expect
+      .poll(async () =>
+        (await drawn(page)).filter((d) => !d.leaf).map((d) => d.text),
+      )
+      .toContain("can be raised together");
+    expect(errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180_000);

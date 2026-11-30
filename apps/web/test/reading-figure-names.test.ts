@@ -400,7 +400,7 @@ it("folds subsections under a top-level heading that has no paragraph of its own
   });
   // Its number and title as 脉络 writes a heading, its subsections' lines.
   expect(column).toContain(
-    '<h2 class="rl-h" data-f="sec:s3" data-part="3. Results and discussion" lang="en"><span class="rl-hno">3</span>Results and discussion</h2>',
+    '<h2 class="rl-h" data-f="sec:s3" data-beside="sec:s3" data-part="3. Results and discussion" lang="en"><span class="rl-hno">3</span>Results and discussion</h2>',
   );
   expect(blocks[1]).toEqual({
     head: "3. Results and discussion",

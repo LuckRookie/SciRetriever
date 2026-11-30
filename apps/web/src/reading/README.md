@@ -16,6 +16,8 @@ PDF 页码输入保留尚未提交的编辑值，滚动通知不回写覆盖；�
 
 全文的三种读法（ADR 0068）：`document.ts` 在原文的块上挂库里的译文，`setTextMode` 切换读法并在同一帧保持锚点；`transport.ts` 的 `readDocumentTranslation` 逐页读 `document-translation`，不进会话缓存（译文在版本之后发布），带 `text` 的 `slice` 同样不缓存。`block-text.ts` 取块里作者写的文字，引用、翻译本段与位置核对都用它。
 
+`marks.ts` 的全文标记面画在屏幕上显示的作者文字上：全文的块，或概览与脉络里带 `data-copy` 的副本（阅读体验 3.3.6），`onText` 报出每条批注画在哪里（没有画出的为 null）。
+
 书眉与卷末（阅读体验 3.1）：`document.ts` 在阅读位置变化时经 `onPosition` 报出书眉所需的当前一级章节（按当前读法）与那一块的 PDF 页码，概览与脉络里由阅读层报出正在读的那条批语的位置；`colophon.ts` 写卷末的一行（文本等级、批语条数、图表件数），全文末尾与概览、脉络的卷末共用。
 
 [上级源码目录](../README.md)

@@ -213,6 +213,51 @@
   .rl-pi.rl-rel .rl-pi-h {
     color: var(--zhu);
   }
+  /* 概览, 脉络 (reading-experience 3.3.6): the reader's marks and the
+     evidence a paragraph holds where its words are not shown, under the
+     note's kind and relations; a press opens the paragraph in place. */
+  .rl-pi-n {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin: 4px 0 0;
+  }
+  .rl-pi-c {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--reader-pen);
+    font: 500 11.5px / 1.6 var(--sans);
+    cursor: pointer;
+  }
+  .rl-pi-c::before {
+    content: "";
+    width: 3px;
+    height: 12px;
+    border-radius: 1px;
+    background: currentColor;
+  }
+  .rl-pi-c[data-kind="evidence"] {
+    color: var(--fg2);
+  }
+  .rl-pi-c[data-kind="evidence"]::before {
+    background: var(--reader-tick-evidence);
+  }
+  .rl-pi-c:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .rl-pi.rl-pi-sec {
+    pointer-events: auto;
+  }
+  /* The evidence a fixed source opened the text at, in its opened copy. */
+  .rl-para.rl-evidence .rl-para-t {
+    background: var(--hl);
+    box-shadow: 0 0 0 3px var(--hl);
+  }
   /* A narrow sheet: the note under the paragraph of its first sentence. */
   .rl-pi.rl-below {
     position: static;

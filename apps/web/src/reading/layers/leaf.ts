@@ -179,8 +179,19 @@ function sentenceHTML(
         : original;
   return (
     `<p class="rl-mu-s${gap ? " rl-gap" : ""}" data-ev="${key}" data-f="ev:${key}" ` +
-    `data-start="${e.start_utf8}">${n === own ? "" : `<span class="rl-pn"><i>¶${n}</i></span>`}${body}</p>`
+    `data-start="${e.start_utf8}"${copyOf(port, e.start_utf8)}>${n === own ? "" : `<span class="rl-pn"><i>¶${n}</i></span>`}${body}</p>`
   );
+}
+/**
+ * A copy of the author's words on 概览 or 脉络 says which block of the full
+ * text it is from (reading-experience 3.3.6): its reader's marks are drawn
+ * and made there, at the full text's place, and find looks in it.
+ */
+export function copyOf(port: LayersPort, start: number | null): string {
+  const block = start === null ? undefined : port.blockAt(start);
+  return block
+    ? ` data-copy data-byte-start="${block.dataset.byteStart}" data-byte-end="${block.dataset.byteEnd}"`
+    : "";
 }
 /** Whether a sentence evidence follows the one before it in its paragraph. */
 const follows = (
@@ -564,7 +575,7 @@ function sectionHeadingHTML(
   const info = s.section_id ? port.section(s.section_id) : null;
   const title = (mode !== "original" && info?.translation) || s.title || "";
   const tag = (info?.level ?? top) <= top ? "h2" : "h3";
-  return `<${tag} class="rl-h" data-f="sec:${escape(s.section_id ?? "")}" data-part="${escape(title)}" lang="${langOf(title)}">${headingHTML(title)}</${tag}>`;
+  return `<${tag} class="rl-h" data-f="sec:${escape(s.section_id ?? "")}" data-beside="sec:${escape(s.section_id ?? "")}" data-part="${escape(title)}" lang="${langOf(title)}">${headingHTML(title)}</${tag}>`;
 }
 /**
  * A note set as the text (脉络, and 概览 for the trunk): its 纲 with `body`
@@ -638,7 +649,7 @@ export function outlineLeaf(
         (item.paragraph
           ? `<span class="rl-pn"><i>¶${item.paragraph}</i></span>`
           : "") +
-        `<div class="rl-plain-t">${item.html}</div></div>`;
+        `<div class="rl-plain-t"${copyOf(port, item.start)}>${item.html}</div></div>`;
       continue;
     }
     const p = model.byNumber.get(item.number);
@@ -789,6 +800,20 @@ function folds(model: LayersModel, port: LayersPort): Fold[] {
   for (const [id, s] of listed)
     if (!placed.has(id))
       out.push({ head: s, parts: [s], ids: new Set([id]), skip: false });
+  return out;
+}
+/**
+ * 概览's blocks: each section the layers list, by the top-level section
+ * whose block shows it (its heading's id). The abstract's are not set.
+ */
+export function overviewHeads(
+  model: LayersModel,
+  port: LayersPort,
+): Map<string | null, string> {
+  const out = new Map<string | null, string>();
+  for (const f of folds(model, port))
+    if (!f.skip && f.head?.section_id)
+      for (const id of f.ids) out.set(id, f.head.section_id);
   return out;
 }
 /** Lines joined into one paragraph: no space after a Chinese stop. */
