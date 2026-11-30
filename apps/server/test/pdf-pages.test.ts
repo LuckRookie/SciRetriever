@@ -213,6 +213,22 @@ it("renders page images with the bundled mutool at the same size as PDF.js", asy
 it("uses a MuPDF bundle only when its manifest names the pinned version and executable digest", async () => {
   expect(mupdfBundleCandidates("relative/bundle")).toEqual([]);
   expect(mupdfBundleCandidates("/opt/mupdf")).toEqual(["/opt/mupdf"]);
+  expect(
+    mupdfBundleCandidates(
+      undefined,
+      new URL(
+        "file:///opt/sciretriever/app/node_modules/.pnpm/file+sciretriever-server-0.1.0.tgz/node_modules/@sciretriever/server/",
+      ),
+    )[0],
+  ).toBe("/opt/sciretriever/runtime/mupdf");
+  expect(
+    mupdfBundleCandidates(
+      undefined,
+      new URL(
+        "file:///opt/sciretriever/app/node_modules/@sciretriever/server/",
+      ),
+    )[0],
+  ).toBe("/opt/sciretriever/runtime/mupdf");
   const runtime = await resolveMupdfRuntime();
   if (!runtime)
     throw new Error("MuPDF bundle missing: run pnpm vendor:mupdf first");

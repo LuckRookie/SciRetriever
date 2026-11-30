@@ -30,13 +30,22 @@ const serverRoot = new URL("../../", import.meta.url);
  */
 export function mupdfBundleCandidates(
   environment = process.env.SCIRETRIEVER_MUPDF,
+  root: URL = serverRoot,
 ): readonly string[] {
   if (environment !== undefined)
     return environment.startsWith("/") ? [environment] : [];
-  return [
-    fileURLToPath(new URL("../../../../runtime/mupdf/", serverRoot)),
-    fileURLToPath(new URL(`../../build/vendor/mupdf/${platform}/`, serverRoot)),
+  // In a portable package Node resolves @sciretriever/server through pnpm's
+  // store (<portable>/app/node_modules/.pnpm/.../node_modules/@sciretriever/server),
+  // which is deeper than four levels below <portable>/runtime/mupdf.
+  const rootPath = fileURLToPath(root);
+  const portable = /^(.*)[/\\]app[/\\]node_modules[/\\]/u.exec(rootPath);
+  const candidates = [
+    portable
+      ? join(portable[1] || "/", "runtime", "mupdf")
+      : fileURLToPath(new URL("../../../../runtime/mupdf/", root)),
+    fileURLToPath(new URL(`../../build/vendor/mupdf/${platform}/`, root)),
   ];
+  return [...new Set(candidates)];
 }
 
 /** Returns the first bundle whose manifest, version and executable digest all agree. */
