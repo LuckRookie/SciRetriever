@@ -23,7 +23,7 @@ Agent 能代使用者走通每一条导入途径和与 PDF 有关的操作；Ski
 - [x] 4.1 清点（总设计师）：列一张表，行是每条途径与操作（书目文件、只导入 PDF、Zotero、网页收藏、主题搜索、引用扩展、按 DOI 或标题添加、识别书目、加入与移出文献库、列出候选、获取 PDF、解析全文），列是页面、CLI、MCP、Skill，写明有、没有、过时。表放在本块。
 - [x] 4.2 定缺口的处理（总设计师）：每个“没有”是补上，还是写明不提供及理由。
 - [ ] 4.3 后端：补 4.2 定下要补的 MCP 与 CLI。
-- [ ] 4.4 Skill：补缺的章节，改过时的说法（包括 2026-11-25 改的用词与规则：文献库与候选、解析全文、识别书目）。
+- [ ] 4.4 Skill：补缺的章节（含原 09 块 9.6 的阅读层：`document layers` 的概览、脉络与 Markdown 导出），改过时的说法（包括 2026-11-25 改的用词与规则：文献库与候选、解析全文、识别书目）。
   - [x] 三节已写进 `skills/sciretriever/use.md`（2026-11-26）：文献库与候选、搜索与扩展、整理文献库、获取 PDF 与解析全文；`SKILL.md` 的索引与描述同步。工具名与行为对过 `apps/server/src/mcp/tools.ts`，没有用 Agent 实际走过（4.5）。
   - [x] 只导入 PDF（2026-11-26）：新增固定程序 `skills/sciretriever/scripts/import_pdfs.py`（建只有文件的批次、交文件、等认篇、打印摘要后停下，默认不确认；重跑续传），`import.md` 增一节。被拒绝的文件条目现在带原因（`IntakeBatchItem.reason`）。Python 测试 5 条，另对真实服务端走通过一次。
   - [x] Zotero：见 [07](07-zotero-import-program.md)，`source-zotero.md` 已重写。

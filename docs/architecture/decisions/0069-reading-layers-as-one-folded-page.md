@@ -24,7 +24,7 @@
 
     > 接受（2026-11-26，对本 ADR）
 
-  - 四版样稿与每一版的试用记录：[计划 28 的 09 块](../../plans/2026-11-25-import-and-pdf/09-layered-reading.md)。第四版在 `sandbox/reports/design-samples/2026-11-26-layered-reading-themes/`。
+  - 四版样稿与每一版的试用记录：[计划 28 的 09 块](../../archive/2026-11-25-layered-reading/README.md)。第四版在 `sandbox/reports/design-samples/2026-11-26-layered-reading-themes/`。
   - 正式库里解析全文的历史用量（2026-11-26 只读查看）：逐页校订 107 次调用，合计输入 194 万、输出 21 万 token。
 
 - 部分取代 [ADR 0061](0061-reading-first-reader-and-layered-reading.md) 第 5 节：

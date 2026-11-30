@@ -28,7 +28,7 @@
 
     > 接受（2026-11-26，对本 ADR）
 
-  - 样稿与每一步的记录：[计划 28 的 09 块](../../plans/2026-11-25-import-and-pdf/09-layered-reading.md)。书本样稿在 `sandbox/reports/design-samples/2026-11-26-annotated-leaf/`，外壳样稿在 `sandbox/reports/design-samples/2026-11-26-book-shell/`。
+  - 样稿与每一步的记录：[计划 28 的 09 块](../../archive/2026-11-25-layered-reading/README.md)。书本样稿在 `sandbox/reports/design-samples/2026-11-26-annotated-leaf/`，外壳样稿在 `sandbox/reports/design-samples/2026-11-26-book-shell/`。
 
 - 部分取代 [ADR 0069](0069-reading-layers-as-one-folded-page.md)：
   - 第 3 节里各层的样子：概览的“纲目就是思维导图”、提要的三项、“字体与颜色沿用 ADR 0061 第 4 节”，改为本决定第 2、3 节。要点按全文顺序挂在章节下、依据只有原句与图表、核对不上的不进入结果，这些不变。
