@@ -269,6 +269,10 @@ it("shows the notes beside the full text and the other layers of an annotated co
     ).toBe(primary);
     expect(page.url()).toContain("layer=outline");
     await shot(page, "02-outline");
+    await expect
+      .poll(() => page.locator(`${sheet} .reader-page-header-view`).innerText())
+      .toBe(`脉络 · 批语 ${LAYERS_POINTS.length} 条 · 基于已校对的全文`);
+    await shot(page, "E-outline-head");
     await page
       .locator(`${sheet} .rl-mu-s.rl-gap`)
       .first()
@@ -412,6 +416,11 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(beside.every((d) => d > 0 && d < 16)).toBe(true);
     await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
     await shot(page, "03-overview");
+    // The running head says the layer and what it rests on (spec 1.2).
+    await expect
+      .poll(() => page.locator(`${sheet} .reader-page-header-view`).innerText())
+      .toBe("概览 · 基于已校对的全文");
+    await shot(page, "E-overview-head");
     // The same 卷末 closes 概览; the running head follows the note read.
     expect(
       await page.locator(`${sheet} .rl-col .reading-colophon`).textContent(),
@@ -637,6 +646,9 @@ it("reads an annotated copy in translation (reading-experience 3.3.2, 9)", async
         .textContent(),
     ).toBe(part.zh);
     await shot(page, "07-overview-translation");
+    await expect
+      .poll(() => page.locator(`${sheet} .reader-page-header-view`).innerText())
+      .toBe("概览 · 基于已校对的全文 · 译文（机器翻译）");
     await view(page, "全文").click();
     await shows(page, "full");
     await settled(page);
@@ -715,6 +727,34 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await shows(page, "full");
     await settled(page);
     await shot(page, "A-full-390");
+    // A narrow sheet (1.1): a note's paragraph has its ¶n in a line above
+    // it, inside the paper; another paragraph's number is not shown.
+    const numbered = await page
+      .locator(`${sheet} article > section[data-paragraph]`)
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const b = getComputedStyle(el, "::before");
+          return {
+            note: el.hasAttribute("data-point"),
+            content: b.content,
+            position: b.position,
+          };
+        }),
+      );
+    expect(numbered.filter((n) => n.note).length).toBeGreaterThan(0);
+    for (const n of numbered)
+      if (n.note)
+        expect([n.content.startsWith('"¶'), n.position]).toEqual([
+          true,
+          "static",
+        ]);
+      else expect(n.content).toBe("none");
+    const trunk = page
+      .locator(`${sheet} article > section[data-rl-main]`)
+      .first();
+    await trunk.scrollIntoViewIfNeeded();
+    expect((await trunk.boundingBox())!.x).toBeGreaterThanOrEqual(0);
+    await shot(page, "E-full-390");
     // 脉络 on a narrow sheet (1.1): a note's number stands in a line above
     // it, a trunk note's in its filled ring.
     await view(page, "脉络").click();
@@ -742,6 +782,8 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
         .evaluateAll((hs) => hs.map((h) => h.tagName)),
     ).toEqual(["H2", "H2", "H2"]);
     await shot(page, "D-outline-390");
+    await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
+    await shot(page, "E-outline-head-390");
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);

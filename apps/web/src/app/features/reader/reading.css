@@ -1468,7 +1468,10 @@
      with 3 px between (文武线). */
   .react-reader .reader-view[data-view="doc"] .reader-page-header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr) auto;
+    /* What shows never wraps: the source and the section give way. */
+    grid-template-columns:
+      minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr)
+      auto;
     border-bottom: 0;
     background:
       linear-gradient(var(--fg), var(--fg)) left bottom 4px / 100% 2px no-repeat,
@@ -1493,6 +1496,7 @@
   .react-reader .reader-view[data-view="doc"] .reader-page-header-view {
     grid-column: 3;
     justify-self: end;
+    white-space: nowrap;
   }
   .react-reader .reader-page-header-folio {
     grid-column: 4;
@@ -1957,6 +1961,26 @@
     color: var(--fg3);
     font: 400 12px / 1.45 var(--sans);
     font-variant-numeric: tabular-nums;
+  }
+  /* A left margin narrower than 96 px (spec 1.1): a note's paragraph has
+     its number in a line above it, a trunk paragraph's in its ring, as on
+     概览 and 脉络; another paragraph's number is not shown. */
+  .react-reader
+    :is([data-sheet="narrow"], [data-sheet="full"])
+    .reader-view[data-view="doc"]
+    .reading-article
+    section[data-paragraph]::before {
+    content: none;
+  }
+  .react-reader
+    :is([data-sheet="narrow"], [data-sheet="full"])
+    .reader-view[data-view="doc"]
+    .reading-article
+    section[data-paragraph][data-point]:not([data-continues])::before {
+    content: "¶" attr(data-paragraph);
+    position: static;
+    display: table;
+    margin: 0 0 0.35em;
   }
   /* The find bar's matches: only the words (spec 2.5). */
   ::highlight(find-hit) {

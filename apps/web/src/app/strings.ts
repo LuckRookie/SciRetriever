@@ -337,7 +337,7 @@ export const layerStrings = {
   /** What the page header says the layer rests on (spec 1.2). */
   basis: (level: "draft" | "proofread" | null) =>
     level === "draft" ? "基于未校对的全文" : "基于已校对的全文",
-  points: (count: number) => `要点 ${count} 项`,
+  points: (count: number) => `批语 ${count} 条`,
   keys: "标出重点词",
   /** The information panel's “概览与脉络” row (spec 1.4, 3.9). */
   material: "概览与脉络",

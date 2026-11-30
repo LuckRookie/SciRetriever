@@ -3119,6 +3119,19 @@ export default function Reader() {
                     }
                     pageEdit={pageEdit}
                     head={shown.kind === "doc" ? readingHead : null}
+                    layer={
+                      shown.kind === "doc" && annotated && layer !== "map"
+                        ? {
+                            index:
+                              layer === "overview"
+                                ? 0
+                                : layer === "outline"
+                                  ? 1
+                                  : 2,
+                            points: layersSummary?.points ?? 0,
+                          }
+                        : null
+                    }
                   />,
                   headerHost,
                 )
