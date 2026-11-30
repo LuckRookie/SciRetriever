@@ -645,7 +645,9 @@ export default function Reader() {
   );
   const fullTextLayer = useRef<FullTextLayer | null>(null),
     fullTextMode = useRef(fullText.mode),
-    marksOpen = useRef(marks.open);
+    marksOpen = useRef(marks.open),
+    /** A mark to show on the original page once the translated pages make way (spec 3.5). */
+    markAfterOriginal = useRef<string | null>(null);
   marksOpen.current = marks.open;
   // Bumped whenever another view becomes active, so its twin layer catches up.
   const [viewToken, setViewToken] = useState(0);
@@ -668,6 +670,14 @@ export default function Reader() {
     current.pdfColumns = fullText.mode === "pair" ? 2 : 1;
     layer.setMode(fullText.mode);
     requestAnimationFrame(restore);
+    const markId = markAfterOriginal.current;
+    if (markId && fullText.mode !== "only") {
+      markAfterOriginal.current = null;
+      // After the place is kept: two frames, then the mark's own place.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => marksOpen.current(markId)),
+      );
+    }
   }, [fullText.mode, ready, viewToken]);
   // The page's live engines (spec 5.1): one per material, the current tab's
   // and the previous tab's. Switching views only hides one layer and shows
@@ -792,7 +802,13 @@ export default function Reader() {
       marksActive: () => marksActive.current,
       attachMarks: (host, material, onJump) =>
         marksAttach.current(host, material, onJump),
-      openMark: (markId) => marksOpen.current(markId),
+      // “在原文里看” on the translated page (spec 3.5): beside the original
+      // the place is shown at once; over it, the original comes back first.
+      openMark: (markId) => {
+        if (fullTextMode.current !== "only") return marksOpen.current(markId);
+        markAfterOriginal.current = markId;
+        textModeChoice.set("original");
+      },
       image: (src, alt) => setZoomImage({ src, alt }),
       documentLink: (preview) => {
         linkAnchor.current = preview.anchor;

@@ -260,28 +260,88 @@
   .ft-block .katex {
     font-size: 1em;
   }
-  .ft-block[data-color="blue"] {
+  :is(.ft-block, .ft-bar, .ft-mark-note)[data-color="blue"] {
     --mark-c: 84 178 212;
   }
-  .ft-block[data-color="green"] {
+  :is(.ft-block, .ft-bar, .ft-mark-note)[data-color="green"] {
     --mark-c: 104 190 128;
   }
-  .ft-block[data-color="red"] {
+  :is(.ft-block, .ft-bar, .ft-mark-note)[data-color="red"] {
     --mark-c: 238 122 108;
   }
-  .ft-block[data-color="purple"] {
+  :is(.ft-block, .ft-bar, .ft-mark-note)[data-color="purple"] {
     --mark-c: 166 134 222;
   }
-  .ft-block[data-marks] {
-    background:
-      linear-gradient(rgb(var(--mark-c) / 0.24), rgb(var(--mark-c) / 0.24)),
-      white;
-    box-shadow: inset 3px 0 0 rgb(var(--mark-c));
+  /* Spec 3.5 (Owner 2026-11-30: “只画色线”): a block holding marked words
+     keeps its white ground; beside its left edge, a 3 px bar per mark in
+     the mark's colour, as tall as the block, 2 px apart. */
+  .ft-bars {
+    position: absolute;
+    z-index: 1;
+    display: flex;
+    flex-direction: row-reverse;
+    gap: 2px;
+  }
+  .ft-bar {
+    --mark-c: 247 203 45;
+    position: relative;
+    width: 3px;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: rgb(var(--mark-c));
     cursor: pointer;
   }
-  .ft-block[data-marks]:focus-visible {
+  /* A wider place to press than the bar shows. */
+  .ft-bar::before {
+    content: "";
+    position: absolute;
+    inset: 0 -3px;
+  }
+  .ft-bar:focus-visible {
     outline: 2px solid var(--focus);
-    outline-offset: 1px;
+    outline-offset: 2px;
+  }
+  /* The popover of a block's marks: each note with its colour, and the way
+     to its place in the original. */
+  .ft-mark-pop {
+    position: fixed;
+    inset: auto;
+    width: max-content;
+    max-width: min(320px, calc(100vw - 24px));
+    margin: 0;
+    border: 0;
+    padding: var(--space-2) var(--space-3);
+    font: 400 var(--text-control) / 1.55 var(--sans);
+  }
+  .ft-mark-note {
+    --mark-c: 247 203 45;
+    padding: var(--space-2) 0 var(--space-2) var(--space-3);
+    box-shadow: inset 3px 0 0 rgb(var(--mark-c));
+  }
+  .ft-mark-note + .ft-mark-note {
+    margin-top: var(--space-1);
+  }
+  .ft-mark-note p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .ft-mark-note p[data-quote] {
+    color: var(--fg2);
+  }
+  .ft-mark-go {
+    margin-top: var(--space-1);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue);
+    font: inherit;
+    font-size: var(--text-secondary);
+    cursor: pointer;
+  }
+  .ft-mark-go:hover {
+    text-decoration: underline;
   }
   .ft-region-mark {
     background: none;

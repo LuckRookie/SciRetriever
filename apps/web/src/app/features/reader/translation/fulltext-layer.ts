@@ -178,6 +178,89 @@ function fit(el: HTMLElement, start: number, min: number) {
   if (!fits()) el.dataset.overflow = "true";
 }
 
+/** What a mark says in its popover: its note, else its words. */
+const said = (m: ReadingMark) => m.note.trim() || `“${m.quote.trim()}”`;
+/**
+ * The marks on a block of the translated page (reading-experience 3.5,
+ * Owner 2026-11-30: “只画色线”): a 3 px bar in each mark's colour just
+ * outside the block's left edge, as tall as the block, side by side 2 px
+ * apart. A bar opens a popover with these marks' notes; “在原文里看” goes
+ * to the mark's place on the original page.
+ */
+function bars(
+  region: Region,
+  inside: readonly ReadingMark[],
+  onMark: (markId: string) => void,
+) {
+  const [x0, y0, , y1] = region,
+    box = document.createElement("div");
+  box.className = "ft-bars";
+  Object.assign(box.style, {
+    right: `calc(${100 - x0 / 10}% + 2px)`,
+    top: `${y0 / 10}%`,
+    height: `${(y1 - y0) / 10}%`,
+  });
+  for (const m of inside) {
+    const bar = document.createElement("button");
+    bar.type = "button";
+    bar.className = "ft-bar";
+    bar.dataset.color = m.color;
+    bar.dataset.markId = m.mark_id;
+    bar.setAttribute("aria-label", `批注：${said(m).slice(0, 60)}`);
+    bar.setAttribute("aria-haspopup", "dialog");
+    bar.onclick = () => notes(bar, inside, onMark);
+    box.append(bar);
+  }
+  return box;
+}
+/** The popover of a block's marks, beside the bar pressed; it goes when it closes. */
+function notes(
+  bar: HTMLElement,
+  inside: readonly ReadingMark[],
+  onMark: (markId: string) => void,
+) {
+  document.querySelector(".ft-mark-pop")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "ui-popover ft-mark-pop";
+  pop.popover = "auto";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", `这段的 ${inside.length} 条批注`);
+  for (const m of inside) {
+    const item = document.createElement("div");
+    item.className = "ft-mark-note";
+    item.dataset.color = m.color;
+    const text = document.createElement("p");
+    text.textContent = said(m);
+    if (!m.note.trim()) text.dataset.quote = "";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "ft-mark-go";
+    go.textContent = "在原文里看";
+    go.onclick = () => {
+      pop.hidePopover();
+      onMark(m.mark_id);
+    };
+    item.append(text, go);
+    pop.append(item);
+  }
+  pop.addEventListener("toggle", (event) => {
+    if ((event as ToggleEvent).newState === "closed") {
+      pop.remove();
+      if (document.activeElement === document.body && bar.isConnected)
+        bar.focus();
+    }
+  });
+  document.body.append(pop);
+  pop.showPopover();
+  // Beside the bar: to its left when there is room, else to its right.
+  const at = bar.getBoundingClientRect(),
+    size = pop.getBoundingClientRect();
+  const left =
+    at.left - size.width - 8 >= 8 ? at.left - size.width - 8 : at.right + 8;
+  pop.style.left = `${Math.min(left, innerWidth - size.width - 8)}px`;
+  pop.style.top = `${Math.max(8, Math.min(at.top, innerHeight - size.height - 8))}px`;
+  pop.querySelector<HTMLElement>(".ft-mark-go")?.focus();
+}
 /**
  * The translated page beside each PDF page (ADR 0051): a copy of the page
  * drawing with every translated block covered and written over in place.
@@ -225,7 +308,7 @@ export function createFullTextLayer(
       canvas.height = source.height;
       canvas.getContext("2d")?.drawImage(source, 0, 0);
     }
-    for (const el of twin.querySelectorAll(".ft-block, .ft-unplaced"))
+    for (const el of twin.querySelectorAll(".ft-block, .ft-bars, .ft-unplaced"))
       el.remove();
     const page = data.get(n);
     twin.dataset.state = page ? "ready" : "pending";
@@ -274,24 +357,8 @@ export function createFullTextLayer(
       el.title = translation;
       const inside = marked[index]!;
       if (inside.length) {
-        const latest = inside.reduce((a, b) =>
-          a.updated_at > b.updated_at ? a : b,
-        );
-        el.dataset.color = latest.color;
         el.dataset.marks = String(inside.length);
-        el.tabIndex = 0;
-        el.setAttribute("role", "button");
-        el.setAttribute(
-          "aria-label",
-          `这段有 ${inside.length} 条批注，点按在原文中查看`,
-        );
-        el.onclick = () => onMark(latest.mark_id);
-        el.onkeydown = (event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            onMark(latest.mark_id);
-          }
-        };
+        twin.append(bars(region, inside, onMark));
       }
       twin.append(el);
       fitting.push({ el, start: block.type === "title" ? TITLE_PT : START_PT });
