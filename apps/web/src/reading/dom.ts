@@ -101,3 +101,19 @@ export function findStatus(
   }
   host.append(line);
 }
+
+/**
+ * The words of the control each checked segment carries (“对照 PDF 自带的
+ * 文字”…), by its basis; none of them is the author's.
+ */
+export const BLOCK_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  "text-layer": "对照 PDF 自带的文字",
+  "image-only": "原图核对",
+  manual: "人工核对",
+  // A draft's three (technical 04 §8.3).
+  "text-layer-match": "和 PDF 自带的文字一致",
+  "text-layer-differs": "和 PDF 自带的文字不一样",
+  "no-text-layer": "没有 PDF 自带的文字可以对照",
+};
+export const BLOCK_SOURCE_FALLBACK = "查看来源",
+  BLOCK_SOURCE_PAGE_ONLY = " · 仅页级定位";

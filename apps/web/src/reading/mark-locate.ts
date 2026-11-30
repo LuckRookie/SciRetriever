@@ -11,7 +11,10 @@ function canonChar(ch: string): string {
   if (DASH.test(c)) return "-";
   if (/[‘’‚′`]/u.test(c)) return "'";
   if (/[“”„″]/u.test(c)) return '"';
-  if (/\s/u.test(c) || /[*#$\\{}^_~|]/u.test(c)) return "";
+  // Zero-width characters (a formula's drawing puts some between its
+  // parts) are no words either.
+  if (/\s/u.test(c) || /[*#$\\{}^_~|\u200b-\u200d\u2060\ufeff]/u.test(c))
+    return "";
   return c;
 }
 export function canon(text: string): string {

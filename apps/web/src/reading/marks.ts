@@ -17,6 +17,12 @@ import {
   rangeOf,
 } from "./mark-locate.js";
 import { ADDED as TRANSLATED } from "./block-text.js";
+import {
+  BLOCK_SOURCE_FALLBACK,
+  BLOCK_SOURCE_LABELS,
+  BLOCK_SOURCE_PAGE_ONLY,
+} from "./dom.js";
+import { markdown } from "./markdown.js";
 
 /**
  * Draws a paper's reading marks on the reader engines and turns pointer
@@ -76,6 +82,11 @@ export interface MarkSurface {
   markAt(event: MouseEvent): string | null;
   anchorRect(id: string): DOMRect | null;
   clearSelection(): void;
+  /**
+   * What marks with a full-text place are also looked for by when their
+   * saved quote is not found here: the clean words of that place.
+   */
+  setAlternates?(alternates: ReadonlyMap<string, MarkAlternate>): void;
   /** Where each placed mark sits along the scroll height, 0-1. */
   positions(): { id: string; color: MarkColor; at: number }[];
   /**
@@ -93,6 +104,100 @@ export interface MarkSurface {
 }
 
 const norm = (s: string) => s.replace(/\s+/gu, " ").trim();
+/**
+ * What the page puts among the author's words that is none of them: a
+ * formula's MathML (KaTeX draws its visible HTML beside it), the source
+ * control and the doubt mark of a checked segment, margin notes, a
+ * translation and what 概览 and 脉络 add. A quote, the words around it and
+ * the text a mark is found in all leave these out, in every view.
+ */
+const NOT_AUTHOR = [
+  ".katex-mathml",
+  ".reading-block-source",
+  ".reading-doubt",
+  ".reading-margin-note",
+  ".reading-margin-note-below",
+  ".rl-pi",
+  ".rl-pn",
+  ".rl-mu-tr",
+  TRANSLATED,
+].join(", ");
+const notAuthor = (node: Node) =>
+  !!(node instanceof Element ? node : node.parentElement)?.closest(NOT_AUTHOR);
+/** The author's words of a range: the text nodes it covers, less what the page adds. */
+export function authorWords(range: Range): string {
+  const root = range.commonAncestorContainer;
+  if (root.nodeType === Node.TEXT_NODE)
+    return notAuthor(root)
+      ? ""
+      : (root as Text).data.slice(range.startOffset, range.endOffset);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      !range.intersectsNode(node) || notAuthor(node)
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
+  });
+  let out = "";
+  for (let n = walker.nextNode() as Text | null; n; ) {
+    const from = n === range.startContainer ? range.startOffset : 0,
+      to = n === range.endContainer ? range.endOffset : n.data.length;
+    out += n.data.slice(from, to);
+    n = walker.nextNode() as Text | null;
+  }
+  return out;
+}
+const UI_WORDS = [
+  ...Object.values(BLOCK_SOURCE_LABELS),
+  BLOCK_SOURCE_FALLBACK,
+  BLOCK_SOURCE_PAGE_ONLY.trim(),
+];
+/**
+ * A quote saved before the page's own words were left out (the source
+ * control's “对照 PDF 自带的文字”…) without them. Kept marks are never
+ * rewritten; this is only what they are looked for by.
+ */
+export function withoutUiWords(text: string): string {
+  let out = text;
+  for (const words of UI_WORDS) out = out.split(words).join(" ");
+  return norm(out);
+}
+/** The author's words of Markdown as the page shows them (a formula once, as drawn). */
+export function visibleText(source: string): string {
+  const box = document.createElement("div");
+  box.innerHTML = markdown.parse(source, { async: false }) as string;
+  for (const x of box.querySelectorAll(NOT_AUTHOR)) x.remove();
+  return norm(box.textContent ?? "");
+}
+/**
+ * What a mark kept with a full-text place is looked for by when its saved
+ * quote is not found (a quote saved with a formula's MathML in it): the
+ * same words in the clean text of its place, canonical. Null when they are
+ * not there.
+ */
+export function cleanQuote(quote: string, clean: string): string | null {
+  const text = canon(clean),
+    words = canon(withoutUiWords(quote)),
+    hit = locate(words, text);
+  if (!hit || hit.sim < APPROXIMATE) return null;
+  // A near match's ends are approximate: its first and last words, found
+  // exactly near them, set them.
+  const head = words.slice(0, 8),
+    tail = words.slice(-8);
+  let start = text.indexOf(head, Math.max(0, hit.start - 8));
+  if (start < 0 || start > hit.start + 16) start = hit.start;
+  let end = text.lastIndexOf(tail, hit.end + 8);
+  end =
+    end < start || end + tail.length < hit.end - 16
+      ? hit.end
+      : end + tail.length;
+  return text.slice(start, end);
+}
+/** What a mark is looked for by besides its own saved words. */
+export interface MarkAlternate {
+  readonly quote: string;
+  readonly prefix: string;
+  readonly suffix: string;
+}
 const reduced = () =>
   document.documentElement.dataset.reducedMotion === "true" ||
   matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -163,18 +268,7 @@ function contextSkipping(range: Range, root: Node, skip: string) {
   };
 }
 function context(range: Range, root: Node) {
-  if (root instanceof Element && root.querySelector(TRANSLATED))
-    return contextSkipping(range, root, TRANSLATED);
-  const before = document.createRange(),
-    after = document.createRange();
-  before.setStart(root, 0);
-  before.setEnd(range.startContainer, range.startOffset);
-  after.setStart(range.endContainer, range.endOffset);
-  after.setEnd(root, root.childNodes.length);
-  return {
-    prefix: norm(before.toString()).slice(-80),
-    suffix: norm(after.toString()).slice(0, 80),
-  };
+  return contextSkipping(range, root, NOT_AUTHOR);
 }
 /** Pointer moves are read once per frame; selection and clicks after the press settles. */
 function pointerTracking(
@@ -232,6 +326,7 @@ export function createPdfMarkSurface(
     pendingFlash: string | null = null;
   const pages = new Map<number, PdfPageView>();
   const tried = new Set<string>();
+  let alternates: ReadonlyMap<string, MarkAlternate> = new Map();
   /**
    * Where each mark is on this PDF (user organization 9.4): its own anchor;
    * else the place recorded for this file; else where this session found
@@ -380,10 +475,26 @@ export function createPdfMarkSurface(
     for (const m of missing) {
       tried.add(key(m));
       if (!m.pdf) {
-        const hit = locate(canon(m.quote), index.text, {
-          prefix: m.quote_prefix,
-          suffix: m.quote_suffix,
-        });
+        // The saved quote; else without the page's own words; else the
+        // clean words of its full-text place (a formula once, as drawn).
+        const alternate = alternates.get(m.mark_id);
+        let hit: ReturnType<typeof locate> = null;
+        for (const look of [
+          { quote: m.quote, prefix: m.quote_prefix, suffix: m.quote_suffix },
+          {
+            quote: withoutUiWords(m.quote),
+            prefix: withoutUiWords(m.quote_prefix),
+            suffix: withoutUiWords(m.quote_suffix),
+          },
+          ...(alternate ? [alternate] : []),
+        ]) {
+          const at = locate(canon(look.quote), index.text, {
+            prefix: look.prefix,
+            suffix: look.suffix,
+          });
+          if (at && (!hit || at.sim > hit.sim)) hit = at;
+          if (hit && hit.sim >= PLACE) break;
+        }
         if (!hit || hit.sim < PLACE) continue;
         const range = rangeOf(index, hit.start, hit.end);
         if (!range) continue;
@@ -636,6 +747,13 @@ export function createPdfMarkSurface(
       for (const view of pages.values()) placeMissing(view);
       report();
     },
+    setAlternates(next) {
+      alternates = next;
+      // What was not found before is looked for again by these words.
+      for (const id of next.keys())
+        for (const n of pages.keys()) tried.delete(`${id}:${n}`);
+      for (const view of pages.values()) placeMissing(view);
+    },
     setHot,
     setTool(next) {
       tool = next;
@@ -757,8 +875,6 @@ export function createPdfMarkSurface(
  * (reading-experience 3.3.6). Only those on screen are marked.
  */
 const HOLDER = "section[data-byte-start], [data-copy][data-byte-start]";
-/** What a copy on 概览 and 脉络 adds that is not the author's words. */
-const LEAF_ADDED = ".rl-pn, .rl-mu-tr";
 const COLORS: readonly MarkColor[] = [
   "yellow",
   "blue",
@@ -789,10 +905,8 @@ export function createDocumentMarkSurface(
     HTMLElement,
     { content: string; index: ReturnType<typeof indexText> }
   >();
-  const skip = (node: Text) =>
-    !!node.parentElement?.closest(
-      `.reading-block-source, .reading-margin-note, ${TRANSLATED}, ${LEAF_ADDED}`,
-    );
+  const skip = (node: Text) => notAuthor(node);
+  let alternates: ReadonlyMap<string, MarkAlternate> = new Map();
   /**
    * The highlights this surface painted. The registry is the document's, so a
    * surface going away removes only its own: a newer surface's marks stay.
@@ -896,14 +1010,35 @@ export function createDocumentMarkSurface(
         );
         if (near.length) candidates = near;
       }
+      // The saved quote; else without the page's own words a quote saved
+      // before they were left out may hold; else the clean words of its
+      // place (3.3.6: a formula once, as drawn).
+      const alternate = alternates.get(m.mark_id);
+      const looks = [
+        { quote: m.quote, prefix: m.quote_prefix, suffix: m.quote_suffix },
+        {
+          quote: withoutUiWords(m.quote),
+          prefix: withoutUiWords(m.quote_prefix),
+          suffix: withoutUiWords(m.quote_suffix),
+        },
+        ...(alternate ? [alternate] : []),
+      ];
       const tryIn = (list: typeof spans) => {
         if (!list.length) return null;
         const joined = searchIn(list);
-        const hit = locate(canon(m.quote), joined.text, {
-          prefix: m.quote_prefix,
-          suffix: m.quote_suffix,
-        });
-        return hit ? { hit, joined } : null;
+        let best: {
+          hit: NonNullable<ReturnType<typeof locate>>;
+          joined: typeof joined;
+        } | null = null;
+        for (const look of looks) {
+          const hit = locate(canon(look.quote), joined.text, {
+            prefix: look.prefix,
+            suffix: look.suffix,
+          });
+          if (hit && (!best || hit.sim > best.hit.sim)) best = { hit, joined };
+          if (best && best.hit.sim >= PLACE) break;
+        }
+        return best;
       };
       let found = tryIn(candidates);
       if ((!found || found.hit.sim < APPROXIMATE) && candidates !== spans)
@@ -977,7 +1112,7 @@ export function createDocumentMarkSurface(
       n.nodeType === 1 ? (n as Element) : n.parentElement;
     const first = el(range.startContainer)?.closest<HTMLElement>(HOLDER),
       last = el(range.endContainer)?.closest<HTMLElement>(HOLDER);
-    const quote = norm(selection.toString()).slice(0, 4000);
+    const quote = norm(authorWords(range)).slice(0, 4000);
     const anchor = range.getClientRects()[0];
     if (!first || !last || !body.contains(first) || !quote || !anchor)
       return null;
@@ -1054,6 +1189,10 @@ export function createDocumentMarkSurface(
   return {
     setMarks(next) {
       marks = next;
+      place();
+    },
+    setAlternates(next) {
+      alternates = next;
       place();
     },
     setHot,

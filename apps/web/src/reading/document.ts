@@ -8,7 +8,14 @@ import {
 } from "@sciretriever/contracts";
 import type { DocumentTextMode, ReadingContext } from "./contract.js";
 import type { FixedSource } from "./source.js";
-import { button, findStatus, readerErrorMessage } from "./dom.js";
+import {
+  BLOCK_SOURCE_FALLBACK,
+  BLOCK_SOURCE_LABELS,
+  BLOCK_SOURCE_PAGE_ONLY,
+  button,
+  findStatus,
+  readerErrorMessage,
+} from "./dom.js";
 import type { ReaderFrame, ReadingAnchor } from "./contract.js";
 import type { ReadingPosition } from "./state.js";
 import {
@@ -1048,18 +1055,9 @@ export async function renderDocument(
         source.className = "reading-block-source";
         source.type = "button";
         source.textContent =
-          (
-            {
-              "text-layer": "对照 PDF 自带的文字",
-              "image-only": "原图核对",
-              manual: "人工核对",
-              // A draft's three (technical 04 §8.3).
-              "text-layer-match": "和 PDF 自带的文字一致",
-              "text-layer-differs": "和 PDF 自带的文字不一样",
-              "no-text-layer": "没有 PDF 自带的文字可以对照",
-            } as Record<string, string>
-          )[segment.basis ?? ""] ?? "查看来源";
-        if (segment.locate === "page") source.textContent += " · 仅页级定位";
+          BLOCK_SOURCE_LABELS[segment.basis ?? ""] ?? BLOCK_SOURCE_FALLBACK;
+        if (segment.locate === "page")
+          source.textContent += BLOCK_SOURCE_PAGE_ONLY;
         source.setAttribute(
           "aria-label",
           `查看区块来源：${source.textContent}`,

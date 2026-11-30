@@ -19,6 +19,10 @@ import { copyText } from "../../../../browser-platform.js";
 import {
   createDocumentMarkSurface,
   createPdfMarkSurface,
+  cleanQuote,
+  visibleText,
+  withoutUiWords,
+  type MarkAlternate,
   type MarkSurface,
   type MarkSurfaceEvents,
   type MarkTool,
@@ -127,6 +131,67 @@ export function useReaderMarks({
     const value = described[index]?.data;
     if (value) levels.set(version, value.text_level ?? "proofread");
   });
+  // Marks made on the full text and not yet placed on the PDF: the clean
+  // words of their place (a formula once, as drawn; none of the page's own
+  // controls), which they are also looked for by. Kept marks stay as saved.
+  const fullTextOnly = useMemo(
+    () =>
+      store.marks.filter(
+        (m) => m.kind === "highlight" && !!m.document && !m.pdf,
+      ),
+    [store.marks],
+  );
+  const cleanTexts = useQueries({
+    queries: fullTextOnly.map((m) => ({
+      queryKey: [
+        "document",
+        "clean-text",
+        m.document!.document_version_id,
+        m.document!.start_utf8,
+        m.document!.end_utf8,
+      ],
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        visibleText(
+          (
+            await readDocument(
+              { api, signal, root: document.body, refresh: () => {} },
+              "slice",
+              {
+                document_version_id: m.document!.document_version_id,
+                selector: {
+                  kind: "range",
+                  start_utf8: m.document!.start_utf8,
+                  end_utf8: m.document!.end_utf8,
+                },
+                max_bytes: 65536,
+                continuation: null,
+              },
+            )
+          ).text,
+        ),
+      staleTime: Infinity,
+      retry: false,
+    })),
+  });
+  const cleanKey = cleanTexts.map((r) => r.dataUpdatedAt).join(" ");
+  const alternates = useMemo(() => {
+    const out = new Map<string, MarkAlternate>();
+    fullTextOnly.forEach((m, i) => {
+      const text = cleanTexts[i]?.data;
+      const quote = text ? cleanQuote(m.quote, text) : null;
+      if (quote)
+        out.set(m.mark_id, {
+          quote,
+          prefix: withoutUiWords(m.quote_prefix),
+          suffix: withoutUiWords(m.quote_suffix),
+        });
+    });
+    return out;
+    // `cleanTexts` is a new array each render; what it read is the key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullTextOnly, cleanKey]);
+  const alternatesNow = useRef(alternates);
+  alternatesNow.current = alternates;
   const toast = useToast();
   const surface = useRef<MarkSurface | null>(null),
     body = useRef<HTMLElement | null>(null);
@@ -330,6 +395,7 @@ export function useReaderMarks({
           : createDocumentMarkSurface(host, material.version, events);
       created.setTool(latest.current.tool);
       created.setMarks(latest.current.marks);
+      created.setAlternates?.(alternatesNow.current);
       surface.current = created;
       const wrapped: MarkSurface = {
         ...created,
@@ -365,6 +431,7 @@ export function useReaderMarks({
       });
       created.setTool("select");
       created.setMarks(latest.current.marks);
+      created.setAlternates?.(alternatesNow.current);
       beside.current = created;
       return {
         ...created,
@@ -380,6 +447,10 @@ export function useReaderMarks({
     surface.current?.setMarks(store.marks);
     beside.current?.setMarks(store.marks);
   }, [store.marks]);
+  useEffect(() => {
+    surface.current?.setAlternates?.(alternates);
+    beside.current?.setAlternates?.(alternates);
+  }, [alternates]);
   useEffect(() => {
     surface.current?.setHot(hot);
     beside.current?.setHot(hot);

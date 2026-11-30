@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -15,6 +16,10 @@ const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
 const sheet = ".reader-view:not([hidden])[data-view='doc']";
+const PDF_MARK = "00000000-0000-4000-8000-0000000000c1";
+/** ¶8's last sentence as the PDF's text layer gives it: the formula as plain words. */
+const PDF_WORDS =
+  "Kissinger analysis gave Ea = 138 to 171 kJ mol−1 at four heating rates.";
 const view = (page: Page, name: string) =>
   page
     .getByRole("tablist", { name: "读到多细" })
@@ -68,7 +73,41 @@ const drawn = (page: Page) =>
 it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experience 3.3.6)", async () => {
   const w = await nextWorkspace({
     ready: "body",
-    setup: async (env) => env.setText(LAYERS_TEXT),
+    setup: async (env) => {
+      env.setText(LAYERS_TEXT);
+      // A mark made on the PDF in a paragraph with a formula (¶8): the PDF's
+      // words, a PDF place only (2.5, 3.3.6).
+      const db = new DatabaseSync(join(env.home, "catalog.sqlite"));
+      try {
+        const paper = env.parseRequest.literature_id;
+        const pdf = db
+          .prepare(
+            "SELECT a.sha256 FROM literature_assets la JOIN assets a USING(asset_id) WHERE la.literature_id=? AND la.role='primary-pdf'",
+          )
+          .get(paper) as { sha256: string };
+        const now = new Date().toISOString();
+        db.prepare(
+          "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,?)",
+        ).run(
+          PDF_MARK,
+          paper,
+          "highlight",
+          "blue",
+          "",
+          PDF_WORDS,
+          "",
+          "",
+          pdf.sha256,
+          1,
+          "[[10,20,200,12]]",
+          now,
+          now,
+          "test",
+        );
+      } finally {
+        db.close();
+      }
+    },
   });
   try {
     const page = w.page,
@@ -93,7 +132,11 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     );
     await bar.waitFor();
     await page.keyboard.press("3");
-    await expect.poll(async () => (await drawn(page)).length).toBe(1);
+    // The mark made on the PDF is drawn on its paragraph, over the formula.
+    await expect
+      .poll(async () => (await drawn(page)).map((d) => d.text).join(" "))
+      .toContain("Kissinger analysis gave");
+    await expect.poll(async () => (await drawn(page)).length).toBe(2);
     await select(
       page,
       `${sheet} article > section[data-byte-start]`,
@@ -101,16 +144,23 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     );
     await bar.waitFor();
     await page.keyboard.press("3");
-    await expect.poll(async () => (await drawn(page)).length).toBe(2);
+    await expect.poll(async () => (await drawn(page)).length).toBe(3);
 
     // 脉络: the first is drawn on its quote line; the second is counted
     // beside the paragraph's note, and a press opens the paragraph in place.
     await view(page, "脉络").click();
     await shows(page, "outline");
     await settled(page);
+    // The words on 脉络's lines: the first mark, and the PDF's mark on ¶8's
+    // quote line with its formula.
+    const onLeaf = async () =>
+      (await drawn(page))
+        .filter((d) => d.leaf)
+        .map((d) => (d.text.startsWith("Kissinger") ? "Kissinger" : d.text))
+        .sort();
     await expect
-      .poll(async () => (await drawn(page)).filter((d) => d.leaf))
-      .toEqual([{ text: "Earlier reports measured only", leaf: true }]);
+      .poll(onLeaf)
+      .toEqual(["Earlier reports measured only", "Kissinger"]);
     const count = page.locator(
       `${sheet} .rl-side .rl-pi[data-point="1"] .rl-pi-c`,
     );
@@ -120,13 +170,12 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     const opened = page.locator(`${sheet} .rl-gang[data-point="1"] .rl-para`);
     await opened.first().waitFor();
     await expect
-      .poll(async () =>
-        (await drawn(page))
-          .filter((d) => d.leaf)
-          .map((d) => d.text)
-          .sort(),
-      )
-      .toEqual(["Earlier reports measured only", "prepared in two steps"]);
+      .poll(onLeaf)
+      .toEqual([
+        "Earlier reports measured only",
+        "Kissinger",
+        "prepared in two steps",
+      ]);
     // The count stays while the paragraph is open.
     expect(await count.textContent()).toBe("批注 1");
     await shot(page, "B-outline-opened");
@@ -152,6 +201,14 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     await settled(page);
     const head = page.locator(`${sheet} .rl-side .rl-pi-sec .rl-pi-c`).first();
     await expect.poll(() => head.textContent()).toBe("批注 2");
+    // ¶8, a trunk note's paragraph: the PDF's mark counted beside it.
+    await expect
+      .poll(() =>
+        page
+          .locator(`${sheet} .rl-side .rl-pi[data-point="4"] .rl-pi-c`)
+          .textContent(),
+      )
+      .toBe("批注 1");
     await shot(page, "B-overview-marks");
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, "B-overview-390");
