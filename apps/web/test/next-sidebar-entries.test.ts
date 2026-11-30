@@ -310,10 +310,12 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       "更多",
     ]);
     expect(await primary()).toEqual(["获取 PDF 1"]);
-    // “更多”: 导出…, 删除, then 扩展引用…, 核验文章身份 and the “加工” group.
+    // “更多”: 导出…, 移出文献库 (ADR 0067), 删除, then 扩展引用…, 核验文章身份
+    // and the “加工” group.
     await bar.getByRole("button", { name: "更多", exact: true }).click();
     expect(await menuContent(page)).toEqual([
       "导出…",
+      "移出文献库 1…",
       "删除 1 篇…",
       "扩展引用…",
       "核验文章身份",
@@ -343,6 +345,7 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       "打开阅读",
       "移动…",
       "导出…",
+      "移出文献库…",
       "删除",
       "获取 PDF",
       "解析全文",
