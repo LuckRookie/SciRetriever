@@ -179,11 +179,14 @@ export async function userOrganizationFixture() {
         const list =
           (sql.startsWith("CREATE VIRTUAL TABLE ") ? "rowid," : "") +
           columns.join(",");
-        // V18 ownership may include literature, which frozen 17 cannot store.
+        // V18 ownership may include literature, and post-v19 additions add
+        // translate/layers archive steps, neither of which frozen 17 can store.
         const where =
           table === "intake_batch_objects"
             ? " WHERE object_kind<>'literature'"
-            : "";
+            : table === "archive_steps"
+              ? " WHERE step NOT IN ('translate','layers')"
+              : "";
         db.exec(
           `INSERT INTO ${table}(${list}) SELECT ${list} FROM fixture_source.${table}${where}`,
         );

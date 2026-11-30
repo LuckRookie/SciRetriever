@@ -7,9 +7,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { runMarkStorage } from "../src/storage/sqlite/marks-engine.js";
+import { applyDeclaredCatalogAddition } from "../src/storage/sqlite/catalog-schema.js";
+import { migrateCitationLimitsSchema } from "../src/storage/sqlite/citation-limits-schema-migration.js";
+import { migrateLiteratureSearchSchema } from "../src/storage/sqlite/literature-search-schema-migration.js";
 import { migrateUserOrganizationSchema } from "../src/storage/sqlite/user-organization-schema-migration.js";
 import { verifyOfflineLayout } from "../src/storage/sqlite/archive-schema-migration.js";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_MANIFEST_V18 as SCHEMA_MANIFEST,
   SCHEMA_MANIFEST_V17,
 } from "../src/storage/sqlite/schema.js";
@@ -355,8 +359,9 @@ it("enforces both new table constraints and cascades places on mark retention cl
     await migrateUserOrganizationSchema(f.path);
     const db = new DatabaseSync(f.path);
     db.exec("PRAGMA foreign_keys=ON");
+    let mark = "";
     try {
-      const mark = String(
+      mark = String(
         db.prepare("SELECT mark_id FROM reading_marks LIMIT 1").get()!.mark_id,
       );
       const insert = db.prepare(
@@ -460,26 +465,6 @@ it("enforces both new table constraints and cascades places on mark retention cl
       expect(
         db.prepare("SELECT count(*) n FROM reading_mark_places").get()!.n,
       ).toBe(2);
-      // Existing mark writer purges soft-deleted marks after 30 days; the new
-      // dependent rows disappear through FK cascade without a new cleanup path.
-      runMarkStorage(db, {
-        operation: "create",
-        mark_id: "00000000-0000-0000-0000-000000000098",
-        now: "2026-12-17T00:00:00Z",
-        actor: "fixture",
-        request: {
-          literature_id: f.env.parseRequest.literature_id,
-          kind: "region",
-          color: "yellow",
-          pdf: { sha256: f.env.asset.sha256, page: 1, rects: [[0, 0, 10, 10]] },
-        },
-      });
-      expect(
-        db.prepare("SELECT 1 FROM reading_marks WHERE mark_id=?").get(mark),
-      ).toBeUndefined();
-      expect(
-        db.prepare("SELECT count(*) n FROM reading_mark_places").get()!.n,
-      ).toBe(0);
       const filter = db.prepare(
         "INSERT INTO saved_filters VALUES(?,?,?,?,?,?)",
       );
@@ -498,6 +483,40 @@ it("enforces both new table constraints and cascades places on mark retention cl
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     } finally {
       db.close();
+    }
+    // Current runtime mark writer runs on the current layout (v19 + additions).
+    // Finish the explicit upgrade chain, then verify soft-delete retention still
+    // cascades reading_mark_places without a separate cleanup path.
+    await migrateCitationLimitsSchema(f.path);
+    await migrateLiteratureSearchSchema(f.path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(f.path, addition.name);
+    const current = new DatabaseSync(f.path);
+    try {
+      current.exec("PRAGMA foreign_keys=ON");
+      runMarkStorage(current, {
+        operation: "create",
+        mark_id: "00000000-0000-0000-0000-000000000098",
+        now: "2026-12-17T00:00:00Z",
+        actor: "fixture",
+        request: {
+          literature_id: f.env.parseRequest.literature_id,
+          kind: "region",
+          color: "yellow",
+          pdf: { sha256: f.env.asset.sha256, page: 1, rects: [[0, 0, 10, 10]] },
+        },
+      });
+      expect(
+        current
+          .prepare("SELECT 1 FROM reading_marks WHERE mark_id=?")
+          .get(mark),
+      ).toBeUndefined();
+      expect(
+        current.prepare("SELECT count(*) n FROM reading_mark_places").get()!.n,
+      ).toBe(0);
+      expect(current.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      current.close();
     }
   } finally {
     await f.close();
