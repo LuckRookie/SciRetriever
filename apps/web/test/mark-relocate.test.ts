@@ -1,7 +1,7 @@
 /** User organization 9.4: finding a mark again on another PDF or text version. */
 import { describe, expect, it } from "vitest";
 import { MARK_LOCATE_METHOD, type ReadingMark } from "@sciretriever/contracts";
-import { canon } from "../src/reading/mark-locate.js";
+import { canon, locate } from "../src/reading/mark-locate.js";
 import {
   grade,
   partOf,
@@ -245,5 +245,23 @@ describe("when to look (9.4)", () => {
     ).toEqual({
       document: { document_version_id: "v2", start_utf8: 5, end_utf8: 9 },
     });
+  });
+});
+
+describe("a near match's bounds (reading-experience 2.5)", () => {
+  // The Owner's abstract, 2026-11-30: the PDF prints “D–A–π–A”, the full
+  // text writes the formula with fewer letters; the paragraph follows the
+  // heading “ABSTRACT” with nothing between them once spaces are left out.
+  it("begins at the quote's first word, not in the heading before a shorter match", () => {
+    const quote = canon(
+      "Three structurally simple metal-free organic dyes with D–A–𝜋π–A structure were investigated.",
+    );
+    const text = canon(
+      "ABSTRACT Three structurally simple metal-free organic dyes with D-A-π-A structure were investigated. The dyes absorb strongly.",
+    );
+    const hit = locate(quote, text)!;
+    expect(hit.sim).toBeGreaterThan(0.85);
+    expect(text.slice(hit.start, hit.start + 5)).toBe("three");
+    expect(text.slice(hit.end - 13, hit.end)).toBe("investigated.");
   });
 });

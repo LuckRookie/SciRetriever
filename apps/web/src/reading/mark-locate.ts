@@ -86,6 +86,18 @@ function sellers(p: string, t: string): { dist: number; end: number } {
   }
   return { dist: best, end };
 }
+const reverse = (s: string) => [...s].reverse().join("");
+/**
+ * Where a near match ending at `end` begins: the same search run backwards
+ * from its end. The text matched may be shorter than the pattern (a formula
+ * written with fewer letters than the PDF prints), so its start is not
+ * `end - p.length`: that would take in the letters before it, the end of
+ * the heading above a paragraph.
+ */
+function startOf(p: string, t: string, from: number, end: number) {
+  const back = sellers(reverse(p), reverse(t.slice(from, end)));
+  return end - back.end;
+}
 const Q = 6;
 export interface Located {
   readonly start: number;
@@ -162,7 +174,7 @@ export function locate(
     const r = sellers(p, t.slice(a, b)),
       sim = 1 - r.dist / p.length;
     if (!best || sim > best.sim)
-      best = { start: Math.max(a, a + r.end - p.length), end: a + r.end, sim };
+      best = { start: startOf(p, t, a, a + r.end), end: a + r.end, sim };
   }
   return best;
 }

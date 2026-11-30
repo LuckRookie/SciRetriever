@@ -825,6 +825,21 @@ export async function renderPdf(
     capture();
     updateStatus();
     visible();
+    // Pages kept drawn while hidden are not drawn again: the layers made
+    // anew when the view returns (its marks, its translated pages) are
+    // given them here, or a highlight made before would not show.
+    for (const [n, r] of rendered) {
+      const element = placeholders[n - 1],
+        size = sizes.get(n);
+      if (element?.dataset.rendered === "true" && size)
+        frame.onPdfPage?.({
+          page: n,
+          element,
+          text: r.text,
+          width: size.width,
+          height: size.height,
+        });
+    }
   };
   /** Spec 4.3: confirm a place from the full text by its words on the drawn page. */
   function settle(layer: HTMLElement) {
