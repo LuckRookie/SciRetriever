@@ -616,6 +616,15 @@ export default function Reader() {
     id,
     api.kind === "workspace" && (mode === "pdf" || mode === "doc"),
   );
+  /** The left page's marks surface (set once the marks hook is made). */
+  const besideMarks = useRef<
+    (
+      host: HTMLElement,
+      sha256: string,
+    ) => import("../../../reading/marks.js").MarkSurface
+  >(() => {
+    throw new Error("marks are not ready");
+  });
   const marks = useReaderMarks({
     detail: detail.data,
     mode,
@@ -676,6 +685,9 @@ export default function Reader() {
   const [shown, setShown] = useState<ViewUi["shown"]>(null),
     [prepared, setPrepared] = useState(false),
     [headerHost, setHeaderHost] = useState<HTMLElement | null>(null),
+    // The left page's own header and PDF controls (reading-experience 1.9).
+    [besideHeader, setBesideHeader] = useState<HTMLElement | null>(null),
+    [besidePdf, setBesidePdf] = useState<PdfControls | null>(null),
     // The top bar is narrower than 640 px: the page header shows the title (spec 1.2).
     [narrowTop, setNarrowTop] = useState(false);
   // The first drawn screen lets the shell warm the other pages (cold open).
@@ -699,7 +711,7 @@ export default function Reader() {
       root: () => root.current,
       findHost: () => null,
       set: {
-        pdf: none,
+        pdf: setBesidePdf,
         pdfUrl: none,
         outline: none,
         outlineNote: none,
@@ -714,16 +726,18 @@ export default function Reader() {
         resources: none,
         shown: none,
         prepared: none,
-        header: none,
+        header: setBesideHeader,
       },
       frame: companionFrame,
       twins: companionTwins,
       appliedMode: companionApplied.current,
       fullTextMode: () =>
         companionApplied.current.get(companionTwins.current!) ?? "off",
-      marksActive: () => false,
-      attachMarks: () => {
-        throw new Error("no marks beside the reading copy");
+      marksActive: () => marksActive.current,
+      attachMarks: (host, material) => {
+        if (material.kind !== "pdf")
+          throw new Error("the page beside the reading copy is a PDF");
+        return besideMarks.current(host, material.sha256);
       },
       openMark: none,
       image: (src, alt) => setZoomImage({ src, alt }),
@@ -1486,6 +1500,43 @@ export default function Reader() {
   useEffect(() => {
     if (!showPair) companion.destroy();
   }, [showPair, companion]);
+  // Reading-experience 1.9: pairing slides the new page in from the right
+  // while the page that was there moves over to its place (--dur-3,
+  // --ease-out); reduced motion puts them there at once.
+  const pairedBefore = useRef(false),
+    modeBeforePair = useRef(mode);
+  useLayoutEffect(() => {
+    const was = pairedBefore.current,
+      from = modeBeforePair.current;
+    pairedBefore.current = showPair;
+    if (!showPair) modeBeforePair.current = mode;
+    const left = companionBody.current,
+      right = body.current;
+    if (!showPair || was || reduced || !left || !right) return;
+    // The page shown before stood across the desk; the other one is new.
+    const old = from === "pdf" ? left : right,
+      added = old === left ? right : left;
+    const desk = old.parentElement?.getBoundingClientRect();
+    const box = old.getBoundingClientRect();
+    const shift = desk
+      ? desk.left + desk.width / 2 - (box.left + box.width / 2)
+      : 0;
+    const timing = {
+      duration: duration("--dur-3", 280),
+      easing: easing("--ease-out", "ease-out"),
+    };
+    old.animate(
+      [{ transform: `translateX(${shift}px)` }, { transform: "none" }],
+      timing,
+    );
+    added.animate(
+      [
+        { transform: "translateX(40%)", opacity: 0 },
+        { transform: "none", opacity: 1 },
+      ],
+      timing,
+    );
+  }, [showPair, mode, reduced]);
   // Each page follows the other: the one the reader works in leads.
   useEffect(() => {
     const main = body.current,
@@ -1518,9 +1569,7 @@ export default function Reader() {
           label: "",
         });
       } else {
-        // 概览 and 脉络 keep their own order; only 全文 follows the pages.
-        if (text.layerStart?.() !== null && text.layerStart?.() !== undefined)
-          return;
+        // On 概览 and 脉络 the note nearest the page's reading line comes to it.
         const anchor = pdf.anchor?.();
         if (!anchor || anchor.kind !== "pdf") return;
         const key = `${anchor.page}:${anchor.ratio.toFixed(2)}`;
@@ -1658,6 +1707,7 @@ export default function Reader() {
   }, [mode, readingText, blockCounts, ready, viewToken]);
   // 概览 and 脉络 (reading-experience 3.3.6): the marks whose words they do
   // not show are counted in the margin.
+  besideMarks.current = marks.attachBeside;
   const marksOnText = marks.onText;
   useEffect(() => {
     if (mode !== "doc") return;
@@ -2546,6 +2596,11 @@ export default function Reader() {
       if (zoomImage) return (void setZoomImage(null), true);
       // What clicks opened in 概览 or 脉络 (reading-experience 3.2, 3.3).
       if (mode === "doc" && frame.current?.foldLayers?.()) return true;
+      // 导图 closes back to where it was opened from (3.3.4, 1.8.6).
+      if (mapOn) {
+        toggleMap();
+        return true;
+      }
       if (layoutPosition.outline && mode !== "results" && mode !== "edit") {
         toggleOutline();
         return true;
@@ -3066,6 +3121,22 @@ export default function Reader() {
                     head={shown.kind === "doc" ? readingHead : null}
                   />,
                   headerHost,
+                )
+              : null}
+            {/* The left page beside the reading copy has its own header (1.9). */}
+            {showPair && besideHeader && detail.data
+              ? createPortal(
+                  <ReaderPageHeader
+                    kind="pdf"
+                    paper={detail.data}
+                    narrow={false}
+                    pdf={besidePdf}
+                    level={null}
+                    back={null}
+                    line={null}
+                    scroller={companionBody.current}
+                  />,
+                  besideHeader,
                 )
               : null}
             {skeleton}

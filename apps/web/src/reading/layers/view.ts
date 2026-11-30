@@ -66,6 +66,8 @@ export interface LayersView {
    * the margin.
    */
   setMarks(marks: readonly MarkOnText[]): void;
+  /** 概览, 脉络 beside the PDF: the note nearest a place of the text comes to the reading line. */
+  follow(start: number): void;
   /**
    * 概览, 脉络 (3.3.6): finds in the full text's words; null while another
    * layer shows. `from`: go to the first match at or after this place.
@@ -1732,6 +1734,28 @@ export function attachLayers(
     setMarks(next) {
       marksOnText = next;
       paintCounts();
+    },
+    follow(start) {
+      if (!leafShowing() || change) return;
+      let best: HTMLElement | null = null,
+        distance = Infinity;
+      for (const gang of column.querySelectorAll<HTMLElement>(
+        ".rl-gang[data-point]",
+      )) {
+        const p = model.byNumber.get(Number(gang.dataset.point));
+        const at = p ? unitStart(p) : null;
+        if (at === null) continue;
+        // The note at or before the place, else the first after it.
+        const d = at <= start ? start - at : (at - start) * 4;
+        if (d < distance) {
+          distance = d;
+          best = gang;
+        }
+      }
+      if (best) {
+        reveal(best);
+        light(best.dataset.point ?? null);
+      }
     },
     find,
     destroy() {

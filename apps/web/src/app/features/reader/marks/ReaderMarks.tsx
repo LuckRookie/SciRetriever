@@ -347,11 +347,42 @@ export function useReaderMarks({
     },
     [events],
   );
+  /**
+   * The PDF beside the reading copy (reading-experience 1.9): its marks are
+   * drawn and open as on the PDF; the page beside makes none (its pages
+   * stand for the reading copy, where marks are made).
+   */
+  const beside = useRef<MarkSurface | null>(null);
+  const attachBeside = useCallback(
+    (host: HTMLElement, sha256: string): MarkSurface => {
+      const created = createPdfMarkSurface(host, sha256, {
+        hot: events.hot,
+        activate: events.activate,
+        ...(events.peek ? { peek: events.peek } : {}),
+        selection: () => {},
+        region: () => {},
+        place: () => {},
+      });
+      created.setTool("select");
+      created.setMarks(latest.current.marks);
+      beside.current = created;
+      return {
+        ...created,
+        destroy() {
+          created.destroy();
+          if (beside.current === created) beside.current = null;
+        },
+      };
+    },
+    [events],
+  );
   useEffect(() => {
     surface.current?.setMarks(store.marks);
+    beside.current?.setMarks(store.marks);
   }, [store.marks]);
   useEffect(() => {
     surface.current?.setHot(hot);
+    beside.current?.setHot(hot);
   }, [hot]);
   useEffect(() => {
     surface.current?.setTool(tool);
@@ -843,5 +874,6 @@ export function useReaderMarks({
      */
     blockCounts,
     onText,
+    attachBeside,
   };
 }

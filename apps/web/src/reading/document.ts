@@ -1309,6 +1309,25 @@ export async function renderDocument(
     void prefetch();
   };
   /** Spec 4.3, PDF → full text: the block of that page and place, else the nearest one before it. */
+  /** Where a PDF place is in the text: the segment at the page's reading line. */
+  const pdfPlace = async (pageNumber: number, ratio: number) => {
+    while (
+      !finished &&
+      !segments.some((segment) => (segment.page ?? 0) > pageNumber) &&
+      !ctx.signal.aborted
+    )
+      await load();
+    const found = pdfToText(
+      segments.map((segment) => ({
+        start: segment.start_utf8,
+        page: typeof segment.page === "number" ? segment.page : null,
+        region: segment.region ?? null,
+      })),
+      pageNumber,
+      ratio,
+    );
+    return found ? segments[found.index]!.start_utf8 : null;
+  };
   const followPdf = async (pageNumber: number, ratio: number) => {
     const blocksOf = (): TextBlock[] =>
       segments.map((segment) => ({
@@ -1358,6 +1377,17 @@ export async function renderDocument(
       return new Promise<void>((done) => {
         pendingFollow = { anchor, done };
       });
+    // 概览 and 脉络 beside the PDF (reading-experience 1.9): the note
+    // nearest the page's reading line comes to the reading line.
+    const shown = layersView?.layer();
+    if (layerAway && !jumped && (shown === "overview" || shown === "outline")) {
+      const start =
+        anchor.kind === "doc"
+          ? anchor.start
+          : await pdfPlace(anchor.page, anchor.ratio);
+      if (start !== null) layersView?.follow(start);
+      return;
+    }
     if (layerAway && jumped)
       layersView?.setLayer("full", { point: null, instant: true });
     if (anchor.kind === "doc") place(anchor.start, anchor.ratio, jumped);

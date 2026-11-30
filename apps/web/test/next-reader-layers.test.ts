@@ -552,6 +552,11 @@ it("shows the notes beside the full text and the other layers of an annotated co
     await view(page, "全文").click();
     await shows(page, "full");
     await settled(page);
+    // Esc closes 导图 back to where it was opened (3.3.4, 1.8.6).
+    await mapButton(page).click();
+    await shows(page, "map");
+    await page.keyboard.press("Escape");
+    await shows(page, "full");
     expect(page.url()).not.toContain("layer=");
     expect(errors).toEqual([]);
   } finally {
@@ -792,10 +797,29 @@ it("puts the PDF beside the reading copy with a double click on 读, each page f
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await expect.poll(() => ball(page, "read").textContent()).toBe("读");
+    // What moves when the pages pair (1.9: the new page slides in).
+    await page.evaluate(() => {
+      const moved: string[] = [];
+      (window as unknown as { moved: string[] }).moved = moved;
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) {
+        moved.push((this as Element).className);
+        return animate.apply(this, args);
+      };
+    });
     // A double click: the PDF on the left, the reading copy on the right.
     await ball(page, "read").dblclick();
     const left = page.locator(".reader-surface[data-paired] > .reader-beside");
     await left.waitFor();
+    const moved = await page.evaluate(
+      () => (window as unknown as { moved: string[] }).moved,
+    );
+    expect(moved.some((c) => c.includes("reader-beside"))).toBe(true);
+    expect(
+      moved.some(
+        (c) => c.includes("reader-engine-body") && !c.includes("reader-beside"),
+      ),
+    ).toBe(true);
     await left
       .locator('.reading-pdf-page[data-rendered="true"]')
       .first()
@@ -810,11 +834,36 @@ it("puts the PDF beside the reading copy with a double click on 读, each page f
       .boundingBox();
     expect(leftBox!.width).toBeGreaterThan(500);
     expect(rightBox!.x).toBeGreaterThan(leftBox!.x + leftBox!.width - 1);
+    // The left page has its own header (1.9).
+    await expect
+      .poll(() => left.locator(".reader-page-header").first().textContent())
+      .toMatch(/PDF · 第 \d+ \/ \d+ 页/u);
     // The depth bar stands under the reading copy.
     await view(page, "脉络").click();
     await shows(page, "outline");
     await settled(page);
     await shot(page, "14-pair-outline");
+    await shot(page, "C-pair-outline");
+    // On 脉络 the reading copy follows the PDF: its note nearest the page's
+    // reading line comes to the reading line (1.9).
+    const main = page.locator(
+      ".reader-surface[data-paired] > .reader-engine-body:not(.reader-beside)",
+    );
+    const before = await main.evaluate((el) => el.scrollTop);
+    await left.dispatchEvent("wheel");
+    await left.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect
+      .poll(() => main.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(before);
+    await shows(page, "outline");
+    await left.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await main.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     // Pressing a sentence shows its place on the PDF; the reading copy stays.
     await page.locator(`${sheet} .rl-mu-s`).first().click();
     await page.locator(".reader-beside .reading-pdf-locator").waitFor();
