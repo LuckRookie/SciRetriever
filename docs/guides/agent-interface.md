@@ -81,7 +81,7 @@ Browser 获取在一篇文章内保留模型工具历史、人工指导和真实
 
 全文的译文：`describe` 的 `translation.state` 说明这一版全文有没有译文（`none`、`complete`、`partial`、`same-language`、`stale`）；`slice` 加 `text: "translation"` 或 `"bilingual"` 读译文或原文译文对照的 Markdown，范围仍用原文的位置；`translation` 操作按段返回译文。译文是机器翻译，结果带 `machine_translation`，不能用来定位证据，引用一律回到原文。没有译文时这两种读法返回 `translation-unavailable`。
 
-概览与脉络：`describe` 的 `layers.state` 说明这一版全文有没有阅读层（`none`、`complete`、`stale`、`not-applicable`）。`layers` 操作取它：`part: "overview"` 给提要三项与按章节分组的要点；`part: "outline"` 按要点分页，每个要点带依据（全文里的原句或图表，附证据定位，可以照常解析回原文）。先取概览，需要时取脉络，再取全文。`text` 同样可取 `translation` 或 `bilingual`；`format: "markdown"` 导出。要点与提要是机器写的（结果带 `machine_written`），引用一律用依据的原句。没有阅读层时返回 `layers-unavailable`，不触发任何加工。
+概览与脉络：`describe` 的 `layers.state` 说明这一版全文有没有阅读层（`none`、`complete`、`stale`、`not-applicable`）。`layers` 操作取它：`part: "overview"` 给题名、作者列的关键词（`keywords`，作者没有列时为空）、提要、主干批语（各带所据的原文）、数据、作者自己写出的局限，以及按章节分组的节旨与批语；`part: "outline"` 按批语分页，正文每一段一条，每条带依据（这一段原文里的摘录或图表，附证据定位，可以照常解析回原文）。先取概览，需要时取脉络，再取全文。`text` 同样可取 `translation` 或 `bilingual`；`format: "markdown"` 导出。批语与提要是机器写的（结果带 `machine_written`），只复述原文，不含模型自己的评判；引用一律用依据里的原文。旧结果里可能还有 `advice`（精读建议），已不再写，不要使用。没有阅读层时返回 `layers-unavailable`，不触发任何加工。
 
 文档读取（describe、outline、segments、slice、resources、evidence）、文献库条目、建档状态与查找命中都带 `text_level`（`draft` 或 `proofread`），取自所读的固定版本。初稿的 describe 另有 `draft_summary`，片段位置的 `basis` 是初稿的三种取值；按章节角色读初稿时返回整篇并带 `coverage_note`。初稿与文字层的差异经 `document_read` 的 `draft-differences` 分段读取，收齐后再解析。设备连接经 HTTP 版 MCP 读取，用途为 `read`。字段见[文档与证据 8.4](../architecture/technical/04-document-evidence.md#84-文本等级的标注)与[查询技术篇 2.1.7](../architecture/technical/06-retrieval-context.md#217-文本等级与选择校订范围的事实)。
 
