@@ -23,11 +23,11 @@ Agent 能代使用者走通每一条导入途径和与 PDF 有关的操作；Ski
 - [x] 4.1 清点（总设计师）：列一张表，行是每条途径与操作（书目文件、只导入 PDF、Zotero、网页收藏、主题搜索、引用扩展、按 DOI 或标题添加、识别书目、加入与移出文献库、列出候选、获取 PDF、解析全文），列是页面、CLI、MCP、Skill，写明有、没有、过时。表放在本块。
 - [x] 4.2 定缺口的处理（总设计师）：每个“没有”是补上，还是写明不提供及理由。
 - [ ] 4.3 后端：补 4.2 定下要补的 MCP 与 CLI。
-- [ ] 4.4 Skill：补缺的章节（原 09 块 9.6 的阅读层一段 2026-11-30 已改，`dd862bcb`），改过时的说法（包括 2026-11-25 改的用词与规则：文献库与候选、解析全文、识别书目）。
+- [x] 4.4 Skill：补缺的章节（原 09 块 9.6 的阅读层一段 2026-11-30 已改，`dd862bcb`；同日补“批注”一节：`marks_query` 读、`marks_manage` 写），改过时的说法（包括 2026-11-25 改的用词与规则：文献库与候选、解析全文、识别书目）。
   - [x] 三节已写进 `skills/sciretriever/use.md`（2026-11-26）：文献库与候选、搜索与扩展、整理文献库、获取 PDF 与解析全文；`SKILL.md` 的索引与描述同步。工具名与行为对过 `apps/server/src/mcp/tools.ts`，没有用 Agent 实际走过（4.5）。
   - [x] 只导入 PDF（2026-11-26）：新增固定程序 `skills/sciretriever/scripts/import_pdfs.py`（建只有文件的批次、交文件、等认篇、打印摘要后停下，默认不确认；重跑续传），`import.md` 增一节。被拒绝的文件条目现在带原因（`IntakeBatchItem.reason`）。Python 测试 5 条，另对真实服务端走通过一次。
   - [x] Zotero：见 [07](07-zotero-import-program.md)，`source-zotero.md` 已重写。
-- [ ] 4.5 核对：按 Skill 的写法，用一个 Agent 在样例库上各走一遍，记录走不通的地方并修正。
+- [x] 4.5 核对（离线部分完成；要来源、模型或解析服务的部分归 23 块的实测）：按 Skill 的写法，用一个 Agent 在样例库上各走一遍，记录走不通的地方并修正。
   - 2026-11-26 走了一遍（临时库，没有书目来源、模型与解析服务；只按 `skills/sciretriever/` 的文件操作）。走通：换令牌、书目文件（BibTeX 带附件、RIS、知网式 EndNote 与 NoteExpress）、点名几篇、只导入 PDF、MCP 的读与整理、Zotero 程序在没有 Zotero 时的表现。没走到：有来源、模型或解析服务时的效果；解析之后的阅读（译文、概览与脉络）。
   - 已改 Skill 的文字（同日）：`.xml` 的认法、`import_bibliography` 只在 stdio 版、`partial` 的含义、`--collection` 的写法、怎样判断没有全文、MCP 会话的上限、获取 PDF 预览的范围。
   - 交后端修（2026-11-26 已合入）：`import_pdfs.py` 摘要重复计数；接口说明里 `scope` 没写取值、缺“决定”的请求形状；MCP 会话 429 的重试时间与原因；没有书目来源时认篇没有原因；文件认篇不先对本库已有的标识。
@@ -64,8 +64,8 @@ Agent 能代使用者走通每一条导入途径和与 PDF 有关的操作；Ski
 - [x] [代理接口指南](../../guides/agent-interface.md)里三处：使用说明与 skill 的地址、接口说明的地址与页面名称、MCP 上传“单文件不超过 16 MiB”。2026-11-25 已改。
 - [x] [导入指南](../../guides/importing.md)的 Zotero 步骤、Skill 的 `SKILL.md`、`import.md`、`source-zotero.md`：都说 Zotero 在扩展里导入，实际尚未开放。2026-11-25 已改为现状。
 - [x] [配置手册](../../guides/configuration.md)里 `max_concurrency` 的说明不全。2026-11-25 已改。
-- [ ] `apps/server/src/mcp/tools.ts` 里 `archive_manage` 的说明写着“需要已有的原始解析，从不调用 MinerU”，实际 `full` 模式缺解析时会先解析。改代码里的说明，交后端。
-- [ ] 页面“找文献 → Zotero”标签页说在扩展里选库与分组，扩展里尚未开放。改页面文字，交前端。
+- [x] （2026-11-30 核对已改好：说明现写“mode full 缺原始解析时先经 MinerU 解析”）`apps/server/src/mcp/tools.ts` 里 `archive_manage` 的说明写着“需要已有的原始解析，从不调用 MinerU”，实际 `full` 模式缺解析时会先解析。改代码里的说明，交后端。
+- [x] （2026-11-30 核对已改好：现写“运行 Zotero 导入程序”）页面“找文献 → Zotero”标签页说在扩展里选库与分组，扩展里尚未开放。改页面文字，交前端。
 - 没有核实、暂不改：导入指南说引用扩展要先配置模型；代理接口指南里上传缓冲“总计 32 MiB”。
 
 ## 4.2 的决定（总设计师，2026-11-25）

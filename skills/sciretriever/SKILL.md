@@ -18,6 +18,7 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 | 检索、阅读                 | [use.md](use.md)                            |
 | 主题搜索、引用扩展         | [use.md](use.md#搜索与扩展)                 |
 | 加入、移出、删除、识别书目 | [use.md](use.md#整理文献库)                 |
+| 读写批注（划线、笔记）     | [use.md](use.md#批注)                       |
 | 获取 PDF、解析全文         | [use.md](use.md#获取-pdf-与解析全文)        |
 | 请求失败、中断后继续       | [recovery.md](recovery.md)                  |
 
