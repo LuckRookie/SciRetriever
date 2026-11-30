@@ -439,8 +439,8 @@ it("keeps the text readable on a reader's mark wash in all seven themes (spec 2.
     return (a! + 0.05) / (b! + 0.05);
   };
   const low: string[] = [];
+  // At night the words under a mark are painted in ink (marks.css).
   for (const theme of themes)
-    // At night the words under a mark are painted in ink (marks.css).
     for (const colour of ["yellow", "blue", "green", "red", "purple"])
       for (const ink of theme === "dark" || theme === "candle"
         ? ["--fg"]
