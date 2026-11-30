@@ -70,6 +70,18 @@ python3 "$SKILL_DIR/scripts/import_pdfs.py" --config-dir "$CONFIG_DIR" "$FILES_D
 
 入库后还没认出的文献，可以用 [use.md](use.md#整理文献库) 的“识别书目”再认一次。
 
+## 给库里已有的文献补 PDF
+
+库里已经有某篇文献（已知它的 `literature_id`），使用者要把手里的一个 PDF 补给这一篇时，不要用单文件批次去猜认篇，直接指明 `literature_id` 补交（需要连接具备 `intake` 用途）：
+
+- **经 HTTP 版 MCP（推荐）**：按顺序调用 `begin_pdf_upload({ literature_id, sha256, byte_size, file_name? })` → 分块调用 `append_pdf_upload({ upload_id, offset, bytes_base64 })`（每块不超过返回的 `max_chunk_bytes`，默认 192 KiB；放弃时调 `discard_pdf_upload`）→ 调用 `supplement_pdf_upload({ upload_id })`。
+- **经入库 HTTP 接口**：也可以直接向 `POST /api/v1/intake/literatures/<literature_id>/pdf` 流式发送 PDF 字节（头带 `Content-Type: application/pdf`、`X-Sciretriever-Protocol-Version: 1`、`X-Sciretriever-File-Name` 百分号编码文件名），大文件不必做 base64 分块。
+
+两条路共用同一套通道与当天的开放批次，返回 `{ batch_id, file }`：
+
+- 原先没有主 PDF：`file.status` 为 `uploaded`，该 PDF 成为这篇文献的主 PDF；若这篇文献原先是候选，补上 PDF 后会进入文献库。
+- 原先已有主 PDF：不会覆盖。逐字节相同时 `file.status` 为 `existing`；内容不同时 `file.status` 为 `conflict`（`reason: "intake-file-conflict"`），把冲突如实转告使用者。
+
 ## 确认后读进度
 
 ```bash

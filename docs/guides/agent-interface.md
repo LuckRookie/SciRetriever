@@ -93,7 +93,7 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 
 1. `begin_pdf_upload`：传入 `literature_id`、完整文件 `sha256` 和 `byte_size`。返回 `upload_id`、`max_chunk_bytes` 和过期时间。
 2. `append_pdf_upload`：传入 `upload_id`、`offset` 和规范 `bytes_base64`，每块最多 192 KiB。offset 必须连续；已经收到的相同字节可重试，跳跃或不一致的重放会拒绝。
-3. `commit_pdf_upload`：只传 `upload_id`，完整大小和 hash 匹配后消费缓冲并调用 Web/CLI 共用的 PDF 接纳服务。已存在主 PDF 时拒绝覆盖，接纳不等于文章身份已核验。
+3. `commit_pdf_upload`（仅 stdio）或 `supplement_pdf_upload`（stdio 与 HTTP 版 MCP 均提供，HTTP 版要求 `intake` 用途）：只传 `upload_id`，完整大小和 hash 匹配后消费暂存并调用共用的补 PDF 通道。`commit_pdf_upload` 保留旧 receipt 响应并在已有主 PDF 时拒绝；`supplement_pdf_upload` 返回 `{batch_id, file}`（`uploaded`、`existing` 或 `conflict`，已有主 PDF 时不覆盖，候选文献补上 PDF 后进入文献库）。接纳不等于文章身份已核验。
 4. 放弃时调用 `discard_pdf_upload`。上传暂存到本机磁盘且只属于当前 MCP 连接，最长存在十分钟；最多四个在途句柄（含正在提交的），不设单文件或总字节上限（追加时要求暂存目录所在磁盘至少保留 256 MiB 可用空间），断开清理。完整性校验前失败可继续补传；开始接纳后句柄已消费，遇到结果不明应先读文献事实，不盲目再次提交。
 
 这些工具不接收服务器文件路径；调用方选择和读取自己的输入文件。`read_artifact_chunk` / `literature artifact-chunk` 使用：
@@ -118,7 +118,7 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 
 1. 在 Web“设置 → 设备连接 → 连接 Agent”勾选用途（导入、读取，必要时操作），生成连接码，把“复制给 Agent 的话”整段交给 Agent。
 2. Agent 用连接码换得令牌，存在只有本人可读的文件里，之后下载文献库自带的使用说明（`GET /api/v1/intake/agent-guide`）或完整 skill（`GET /api/v1/intake/skill`，源文件在仓库 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）。
-3. 导入经入库批次的 HTTP 接口完成：建批次、交数据、预览、确认、交文件、结束。数据在 Zotero 里时，Agent 在装 Zotero 的电脑上运行 skill 自带的 `scripts/zotero_import.py`（`probe`、`libraries`、`import`、`files`），由它读 Zotero 的本地接口并交给批次，见 skill 的 `source-zotero.md`。只有 PDF、没有书目文件时，运行 `scripts/import_pdfs.py`：它把 PDF 交给一个只有文件的批次，等认篇结束后打印摘要并停下，由用户在网页上确认，见 skill 的 `import.md`。接口说明由文献库在 `GET /api/v1/intake/instructions` 给出；批次在 Web“找文献”页的批次记录里实时可见，用户可以在那里确认或取消。
+3. 导入经入库批次的 HTTP 接口完成：建批次、交数据、预览、确认、交文件、结束。给库里已有文献补 PDF 可直接走 `POST /api/v1/intake/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（均需 `intake` 用途，已有主 PDF 时不覆盖）。数据在 Zotero 里时，Agent 在装 Zotero 的电脑上运行 skill 自带的 `scripts/zotero_import.py`（`probe`、`libraries`、`import`、`files`），由它读 Zotero 的本地接口并交给批次，见 skill 的 `source-zotero.md`。只有 PDF、没有书目文件时，运行 `scripts/import_pdfs.py`：它把 PDF 交给一个只有文件的批次，等认篇结束后打印摘要并停下，由用户在网页上确认，见 skill 的 `import.md`。接口说明由文献库在 `GET /api/v1/intake/instructions` 给出；批次在 Web“找文献”页的批次记录里实时可见，用户可以在那里确认或取消。
 4. 检索、阅读与发起任务经同一地址的 HTTP 版 MCP（`/mcp`，Streamable HTTP，请求头带令牌）；工具按连接的用途给出，与 stdio 版同一套。
 
 设备令牌不能登录 Web，不能读写配置与凭据，也不能管理设备连接；撤销后立即失效。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。

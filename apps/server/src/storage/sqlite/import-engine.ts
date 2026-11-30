@@ -179,6 +179,7 @@ export type ImportWrite =
       op: "supplement";
       batch: IntakeBatch;
       day: string;
+      opener?: string;
       item_id: string;
       file: ImportFileStatus;
       title: string | null;
@@ -808,7 +809,7 @@ export function writeImportStorage(
         ).run(r.now, r.now, summaryJson(r.summary), r.batch_id);
       }
     } else if (r.op === "supplement") {
-      const opener = `supplement:${r.batch.origin}`;
+      const opener = r.opener ?? `supplement:${r.batch.origin}`;
       const open = db
         .prepare(
           "SELECT batch_id FROM intake_open_batches WHERE opener=? AND day=?",

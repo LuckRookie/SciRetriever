@@ -3195,7 +3195,7 @@ export class ImportSessionService extends ImportSessionReadService {
   supplementPdf(
     literatureId: string,
     chunks: AsyncIterable<Uint8Array>,
-    origin: "web" | "cli" | "mcp",
+    originOrActor: "web" | "cli" | "mcp" | ImportActor,
     signal?: AbortSignal,
     cancelSource?: () => void,
     onAccepted?: (
@@ -3210,11 +3210,29 @@ export class ImportSessionService extends ImportSessionReadService {
     return this.tracked(async () => {
       const facts = await this.database.currentFacts(literatureId);
       if (!facts) throw new ImportSessionError("intake-literature-missing");
+      const actor: ImportActor =
+        typeof originOrActor === "string"
+          ? { kind: "local", origin: originOrActor }
+          : originOrActor;
+      const origin = actor.kind === "device" ? "web" : actor.origin;
+      const initiatedBy =
+        actor.kind === "device"
+          ? `device:${actor.connection_id}`
+          : `local:${actor.origin}`;
+      const opener =
+        actor.kind === "device"
+          ? `device:supplement:${actor.connection_id}`
+          : `supplement:${actor.origin}`;
       const at = new Date(this.now()),
         day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
       const fileId = randomUUID(),
         itemId = randomUUID();
-      const base = this.createBatchProjection(origin, at.toISOString(), day);
+      const base = this.createBatchProjection(
+        origin,
+        initiatedBy,
+        at.toISOString(),
+        day,
+      );
       const file: ImportFileStatus = {
         file_id: fileId,
         external_id: fileId,
@@ -3233,6 +3251,7 @@ export class ImportSessionService extends ImportSessionReadService {
           op: "supplement",
           batch: base,
           day,
+          opener,
           item_id: itemId,
           file,
           title: facts.literature.metadata.title,
@@ -3253,6 +3272,7 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   private createBatchProjection(
     origin: "web" | "cli" | "mcp",
+    initiatedBy: string,
     at: string,
     day: string,
   ): IntakeBatch {
@@ -3269,7 +3289,7 @@ export class ImportSessionService extends ImportSessionReadService {
       result: null,
       confirmation: "per-item",
       confirmed_at: at,
-      initiated_by: `local:${origin}`,
+      initiated_by: initiatedBy,
       source: {
         system: "file",
         library_id: "",

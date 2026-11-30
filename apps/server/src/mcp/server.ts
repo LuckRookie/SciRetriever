@@ -72,6 +72,7 @@ export interface McpOptions {
   readonly deviceAccess?: {
     readonly purposes: readonly DevicePurpose[];
     readonly actor: string;
+    readonly connectionId?: string;
     readonly authorize?: () => Promise<readonly DevicePurpose[]>;
   };
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
@@ -209,6 +210,7 @@ export function createMcpServer(options: McpOptions = {}) {
         "begin_pdf_upload",
         "append_pdf_upload",
         "commit_pdf_upload",
+        "supplement_pdf_upload",
         "discard_pdf_upload",
       ].includes(name)
     ) {
@@ -220,6 +222,18 @@ export function createMcpServer(options: McpOptions = {}) {
           return uploads.append(args);
         case "commit_pdf_upload":
           return uploads.commit(args, application, signal);
+        case "supplement_pdf_upload":
+          return uploads.supplement(
+            args,
+            application,
+            options.deviceAccess?.connectionId
+              ? {
+                  kind: "device",
+                  connection_id: options.deviceAccess.connectionId,
+                }
+              : { kind: "local", origin: "mcp" },
+            signal,
+          );
         case "discard_pdf_upload":
           return uploads.discard(args);
       }

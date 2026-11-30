@@ -1228,16 +1228,20 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "begin_pdf_upload",
-    "Reserve a connection-local disk-spooled PDF upload without a file-size ceiling. Expires after 10 minutes or disconnect; no file paths. Supply full byte size/hash before bounded chunks. Does not publish literature.",
-    object({
-      literature_id: id,
-      sha256: hash,
-      byte_size: {
-        type: "integer",
-        minimum: 1,
-        maximum: Number.MAX_SAFE_INTEGER,
+    "Reserve a connection-local disk-spooled PDF upload without a file-size ceiling. Expires after 10 minutes or disconnect; no file paths. Supply full byte size/hash and optional file_name before bounded chunks. Does not publish literature.",
+    object(
+      {
+        literature_id: id,
+        sha256: hash,
+        byte_size: {
+          type: "integer",
+          minimum: 1,
+          maximum: Number.MAX_SAFE_INTEGER,
+        },
+        file_name: nullable({ type: "string", minLength: 1, maxLength: 1024 }),
       },
-    }),
+      ["literature_id", "sha256", "byte_size"],
+    ),
     false,
   ),
   tool(
@@ -1252,7 +1256,13 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "commit_pdf_upload",
-    "Explicitly consume a complete hash-verified upload and accept it through the same PDF owner as Web/CLI. PDF validation and primary-asset conflicts still apply. Inspect literature after ambiguous publication failure; the upload handle is consumed.",
+    "Explicitly consume a complete hash-verified upload and accept it through the legacy manual-PDF receipt owner (stdio only). PDF validation and primary-asset conflicts still apply. Inspect literature after ambiguous publication failure; the upload handle is consumed.",
+    object({ upload_id: id }),
+    false,
+  ),
+  tool(
+    "supplement_pdf_upload",
+    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or conflict (intake-file-conflict) when different without overwriting. Moves a candidate literature into the library. Available on HTTP MCP under intake purpose and on stdio MCP --maintenance.",
     object({ upload_id: id }),
     false,
   ),
@@ -1590,12 +1600,15 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 export const HTTP_MCP_EXCLUDED_TOOLS = [
   "import_bibliography",
   "add_literatures",
+  "commit_pdf_upload",
+] as const;
+const HTTP_MCP_INTAKE_TOOLS = [
   "begin_pdf_upload",
   "append_pdf_upload",
-  "commit_pdf_upload",
+  "supplement_pdf_upload",
   "discard_pdf_upload",
 ] as const;
-export function httpMcpPurpose(name: string): "read" | "operate" | null {
+export function httpMcpPurpose(name: string): DevicePurpose | null {
   if (
     name.startsWith("configuration_") ||
     name.startsWith("device_") ||
@@ -1604,6 +1617,7 @@ export function httpMcpPurpose(name: string): "read" | "operate" | null {
     HTTP_MCP_EXCLUDED_TOOLS.some((n) => n === name)
   )
     return null;
+  if (HTTP_MCP_INTAKE_TOOLS.some((n) => n === name)) return "intake";
   if (QUERY_TOOLS.some((t) => t.name === name)) return "read";
   if (MAINTENANCE_TOOLS.some((t) => t.name === name)) return "operate";
   return null;

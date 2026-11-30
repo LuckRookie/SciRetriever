@@ -356,7 +356,7 @@ export async function handleDeviceRequest(
     if (request.method === "POST")
       assertRequestContentType(
         request,
-        /\/(?:bytes|file-items)$/u.test(registered.route.path)
+        /\/(?:bytes|file-items|pdf)$/u.test(registered.route.path)
           ? "bytes"
           : "json",
       );

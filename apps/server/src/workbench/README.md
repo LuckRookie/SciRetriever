@@ -66,7 +66,7 @@ HTTP 关闭先取消并排空正在处理的请求；生产组装随后停止 du
 
 `POST /api/v1/query/intake-batches` 的 `list-summary` 操作为工作台提供批次摘要页，使用现有版本 1 查询封套和 `list` 游标。每项是省去 `full_text` 与 `estimates` 的 `IntakeBatch`。`list` 和 `get` 继续返回完整字段。
 
-`POST /api/v1/intake/literatures/:literature_id/pdf` 只接受登录 Web，注册表没有为它授予设备用途。正文为 PDF/八位字节流，文件名头 X-Sciretriever-File-Name 是百分号编码 UTF-8 的 basename；回应 result 包含 batch_id 和 file。它复用同一流式文件通道与按入口每日开放批次，没有 16 MiB 限制。原维护 PDF 地址保留 receipt 响应，生产组装同样传入流式接纳方法。
+`POST /api/v1/intake/literatures/:literature_id/pdf` 接受登录 Web 与带 `intake` 用途的设备令牌。正文为 PDF/八位字节流，文件名头 X-Sciretriever-File-Name 是百分号编码 UTF-8 的 basename；回应 result 包含 batch_id 和 file。它复用同一流式文件通道与按本地入口或按设备连接的每日开放批次（设备撤销时中断上传），没有 16 MiB 限制。原维护 PDF 地址保留 receipt 响应，生产组装同样传入流式接纳方法。
 
 `POST /api/v1/intake/folders` 通过入库用途或原网页登录准入后只读调用文件夹服务的 list，返回完整文件夹树，不受批次归属限制；read/operate 不能代替 intake。批次、报告含按论文的 full_text；批次 estimates 对应按批次筛选创建获取 PDF/解析任务的预估。既有 `/api/tasks` 接受 acquire-pdf 与 parse-documents 两种范围任务，创建不启动执行。
 

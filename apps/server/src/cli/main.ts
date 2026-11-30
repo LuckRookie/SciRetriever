@@ -179,7 +179,7 @@ function usage(options: CliOptions): CliResult {
     "  literature counts --request FILE|-  # full_text counts papers (MetaLiterature); statuses and with_primary_pdf count versions; read-only\n" +
     "  literature exact-count --request FILE|-  # kind=counts|facets|search-total, query, limit for facets; one read snapshot\n" +
     "    --needs-metadata | --no-needs-metadata filters the independent bibliographic recognition mark\n" +
-    "  import metadata [FORMAT] SOURCE (bibtex|biblatex|ris|csl-json|endnote-tagged|endnote-xml|noteexpress; recognized from .enw/.net/.txt/.xml when omitted) | import pdf ID SOURCE\n" +
+    "  import metadata [FORMAT] SOURCE (bibtex|biblatex|ris|csl-json|endnote-tagged|endnote-xml|noteexpress; recognized from .enw/.net/.txt/.xml when omitted) | import pdf ID SOURCE | import supplement-pdf ID SOURCE\n" +
     "  document parse --literature-id ID --asset-id ID --asset-sha256 SHA256 [--profiles pipeline,vlm-engine] [--force] (default: deployment profile)\n" +
     "  export metadata FORMAT OUTPUT | export pdf ID --path PATH\n" +
     "  config [--theme auto|dark|light|mono] | config status [--json] [--theme ...] | config test ...\n" +
@@ -1876,6 +1876,36 @@ async function execute(
         format,
         path === "-" ? null : (path.split("/").at(-1) ?? format),
         "cli",
+      );
+    });
+    return output(value, options);
+  }
+  if (group === "import" && command === "supplement-pdf") {
+    const literatureId = parseLiteratureId(args[2]);
+    const path = args[3] ?? argument(args, "--path");
+    if (!path) invalidInput();
+    const value = await withApplication(options, async (app) => {
+      const source =
+        path === "-"
+          ? (options.stdin ?? process.stdin)
+          : (async function* () {
+              const file = createReadStream(path);
+              try {
+                for await (const chunk of file) yield chunk as Uint8Array;
+              } finally {
+                file.destroy();
+              }
+            })();
+      return app.importSessions.supplementPdf(
+        literatureId,
+        source,
+        { kind: "local", origin: "cli" },
+        options.signal,
+        undefined,
+        undefined,
+        {
+          file_name: path === "-" ? "document.pdf" : path.split("/").at(-1)!,
+        },
       );
     });
     return output(value, options);

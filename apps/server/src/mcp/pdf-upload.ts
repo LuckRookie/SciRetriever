@@ -13,15 +13,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ContractValidationError,
+  parseIntakeFileName,
   parseLiteratureId,
 } from "@sciretriever/contracts";
 import type { Application } from "../bootstrap/application.js";
+import type { ImportActor } from "../entry/import-sessions.js";
 import { operationRecord } from "../entry/query-operations.js";
 
 const CHUNK_LIMIT = 192 * 1024;
 const TTL = 10 * 60 * 1000;
 interface Upload {
   literature_id: string;
+  file_name: string;
   sha256: string;
   size: number;
   received: number;
@@ -63,8 +66,16 @@ export class PdfUploads {
       }
   }
   begin(value: unknown) {
-    const r = operationRecord(value, ["literature_id", "sha256", "byte_size"]);
+    const r = operationRecord(
+      value,
+      ["literature_id", "sha256", "byte_size"],
+      ["file_name"],
+    );
     const literature_id = parseLiteratureId(r.literature_id);
+    const file_name =
+      r.file_name === undefined || r.file_name === null
+        ? "document.pdf"
+        : parseIntakeFileName(r.file_name);
     if (
       typeof r.sha256 !== "string" ||
       !/^[0-9a-f]{64}$/u.test(r.sha256) ||
@@ -85,6 +96,7 @@ export class PdfUploads {
       const fd = openSync(path, "wx+", 0o600);
       this.pending.set(upload_id, {
         literature_id,
+        file_name,
         sha256: r.sha256,
         size: r.byte_size as number,
         received: 0,
@@ -160,11 +172,17 @@ export class PdfUploads {
     u.received += chunk.length;
     return { received_bytes: u.received };
   }
-  async commit(
+  private async consume<T>(
     value: unknown,
     application: () => Promise<Application>,
     signal: AbortSignal,
-  ) {
+    deliver: (
+      app: Application,
+      upload: Upload,
+      chunks: AsyncIterable<Uint8Array>,
+      active: AbortSignal,
+    ) => Promise<T>,
+  ): Promise<T> {
     const r = operationRecord(value, ["upload_id"]),
       u = this.get(r.upload_id);
     if (u.received !== u.size || u.hash.copy().digest("hex") !== u.sha256)
@@ -177,7 +195,6 @@ export class PdfUploads {
     const active = AbortSignal.any([signal, this.stop.signal]);
     try {
       const app = await application();
-      if (!app.maintenance) throw new PdfUploadError("upload-unavailable");
       active.throwIfAborted();
       const chunks = (async function* () {
         const stream = createReadStream(u.path, {
@@ -190,19 +207,57 @@ export class PdfUploads {
           stream.destroy();
         }
       })();
-      return await app.maintenance.ingestPdfStream(
-        {
-          literature_id: u.literature_id,
-          chunks,
-          size_bytes: u.size,
-          sha256: u.sha256,
-        },
-        active,
-      );
+      return await deliver(app, u, chunks, active);
     } finally {
       this.dispose(u);
       this.committingCount--;
     }
+  }
+  commit(
+    value: unknown,
+    application: () => Promise<Application>,
+    signal: AbortSignal,
+  ) {
+    return this.consume(
+      value,
+      application,
+      signal,
+      (app, u, chunks, active) => {
+        if (!app.maintenance) throw new PdfUploadError("upload-unavailable");
+        return app.maintenance.ingestPdfStream(
+          {
+            literature_id: u.literature_id,
+            chunks,
+            file_name: u.file_name,
+            size_bytes: u.size,
+            sha256: u.sha256,
+          },
+          active,
+        );
+      },
+    );
+  }
+  supplement(
+    value: unknown,
+    application: () => Promise<Application>,
+    actor: ImportActor,
+    signal: AbortSignal,
+  ) {
+    return this.consume(value, application, signal, (app, u, chunks, active) =>
+      app.importSessions.supplementPdf(
+        u.literature_id,
+        chunks,
+        actor,
+        active,
+        undefined,
+        undefined,
+        {
+          file_name: u.file_name,
+          size_bytes: u.size,
+          sha256: u.sha256,
+        },
+      ),
+    );
   }
   discard(value: unknown) {
     const r = operationRecord(value, ["upload_id"]);

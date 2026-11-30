@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
 import {
   parseDeviceConnectionCode,
+  parseLiterature,
   type DevicePurpose,
 } from "@sciretriever/contracts";
 import {
@@ -30,6 +32,10 @@ import {
 import { DeviceRouteRegistry } from "../src/workbench/device-http.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
+import {
+  FIXTURE_LITERATURE,
+  workbenchPdf,
+} from "../src/workbench/synthetic-fixture.js";
 import { workbenchTestAccess } from "./workbench-auth-fixture.js";
 
 async function fixture(
@@ -234,21 +240,47 @@ it("keeps draft preview in read and creation in operate without registering eith
         });
       }
     }
-    const intake = await f.token(["intake"]);
-    expect(
-      (
-        await f.rpc(intake.token, {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: {
-            protocolVersion: "2025-03-26",
-            capabilities: {},
-            clientInfo: { name: "synthetic-intake", version: "1" },
+    const intake = await f.token(["intake"]),
+      intakeRemote = await f.connect(intake.token);
+    const intakeNames = (await intakeRemote.client.listTools()).tools.map(
+      (t) => t.name,
+    );
+    expect(intakeNames).not.toContain("form_drafts_preview");
+    expect(intakeNames).not.toContain("form_drafts");
+    for (const [name, args] of [
+      [
+        "form_drafts_preview",
+        {
+          selector: {
+            kind: "query",
+            query: {},
+            sort: "title-asc",
+            limit: null,
           },
-        })
-      ).status,
-    ).toBe(403);
+        },
+      ],
+      [
+        "form_drafts",
+        {
+          selector: {
+            kind: "query",
+            query: {},
+            sort: "title-asc",
+            limit: null,
+          },
+          idempotency_key: "draft-purpose-intake",
+        },
+      ],
+    ] as const) {
+      const denied = await intakeRemote.client.callTool({
+        name,
+        arguments: args,
+      });
+      expect(denied.isError).toBe(true);
+      expect(structured(denied)).toMatchObject({
+        result: { failure: { code: "device-purpose-forbidden" } },
+      });
+    }
   } finally {
     await f.close();
   }
@@ -507,10 +539,27 @@ it("refuses missing/invalid/purpose-only credentials and every forbidden tool on
     };
     for (const secret of [null, "invalid"])
       expect((await f.rpc(secret, init)).status).toBe(401);
-    for (const purpose of ["intake"] as const) {
-      const paired = await f.token([purpose]);
-      expect((await f.rpc(paired.token, init)).status).toBe(403);
+    const intakeOnly = await f.token(["intake"]);
+    const intakeRemote = await f.connect(intakeOnly.token);
+    expect(
+      (await intakeRemote.client.listTools()).tools.map((t) => t.name).sort(),
+    ).toEqual([
+      "append_pdf_upload",
+      "begin_pdf_upload",
+      "discard_pdf_upload",
+      "supplement_pdf_upload",
+    ]);
+    for (const deniedName of ["status", "marks_manage", "commit_pdf_upload"]) {
+      const r = await intakeRemote.client.callTool({
+        name: deniedName,
+        arguments: {},
+      });
+      expect(r.isError).toBe(true);
+      expect(structured(r)).toMatchObject({
+        result: { failure: { code: "device-purpose-forbidden" } },
+      });
     }
+    await intakeRemote.client.close();
     const paired = await f.token(["read", "operate"]),
       remote = await f.connect(paired.token);
     const forbidden = [
@@ -525,6 +574,7 @@ it("refuses missing/invalid/purpose-only credentials and every forbidden tool on
         "begin_pdf_upload",
         "append_pdf_upload",
         "commit_pdf_upload",
+        "supplement_pdf_upload",
         "discard_pdf_upload",
         "device_connections",
         "device_revoke",
@@ -854,6 +904,110 @@ it("runs an operate discovery through the existing task owner with MCP/device at
       result: "completed",
       initiated_by: `device:${paired.connection.connection_id}`,
     });
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("supplements a candidate literature's primary PDF over HTTP MCP under intake purpose without overwriting", async () => {
+  const f = await fixture();
+  try {
+    const litId = randomUUID();
+    await f.app.database.putLiterature(
+      parseLiterature({
+        ...FIXTURE_LITERATURE,
+        literature_id: litId,
+        meta_literature_id: randomUUID(),
+        metadata: {
+          ...FIXTURE_LITERATURE.metadata,
+          identifiers: [{ namespace: "doi", value: "10.5555/mcp-supplement" }],
+        },
+      }),
+    );
+    expect((await f.app.library.detail(litId)).collected).toBe(false);
+    const paired = await f.token(["intake"]),
+      remote = await f.connect(paired.token);
+    const uploadViaMcp = async (pdf: Buffer, name: string) => {
+      const sha = createHash("sha256").update(pdf).digest("hex");
+      const begin = await remote.client.callTool({
+        name: "begin_pdf_upload",
+        arguments: {
+          literature_id: litId,
+          sha256: sha,
+          byte_size: pdf.length,
+          file_name: name,
+        },
+      });
+      expect(begin.isError, JSON.stringify(begin)).not.toBe(true);
+      const { upload_id, max_chunk_bytes } = (
+        structured(begin) as {
+          result: { upload_id: string; max_chunk_bytes: number };
+        }
+      ).result;
+      for (let offset = 0; offset < pdf.length; offset += max_chunk_bytes) {
+        const part = await remote.client.callTool({
+          name: "append_pdf_upload",
+          arguments: {
+            upload_id,
+            offset,
+            bytes_base64: pdf
+              .subarray(offset, offset + max_chunk_bytes)
+              .toString("base64"),
+          },
+        });
+        expect(part.isError, JSON.stringify(part)).not.toBe(true);
+      }
+      const done = await remote.client.callTool({
+        name: "supplement_pdf_upload",
+        arguments: { upload_id },
+      });
+      expect(done.isError, JSON.stringify(done)).not.toBe(true);
+      return (
+        structured(done) as {
+          result: {
+            batch_id: string;
+            file: {
+              literature_id: string;
+              status: string;
+              sha256: string;
+              reason: string | null;
+            };
+          };
+        }
+      ).result;
+    };
+    const pdf1 = Buffer.from(workbenchPdf("10.5555/mcp-supplement-1"));
+    const pdf2 = Buffer.from(workbenchPdf("10.5555/mcp-supplement-2"));
+    const first = await uploadViaMcp(pdf1, "paper.pdf");
+    expect(first.file).toMatchObject({
+      literature_id: litId,
+      status: "uploaded",
+      reason: null,
+    });
+    expect((await f.app.library.detail(litId)).collected).toBe(true);
+    expect(
+      await f.app.library.intakeBatches({
+        operation: "get",
+        request: { batch_id: first.batch_id },
+      }),
+    ).toMatchObject({
+      confirmation: "per-item",
+      initiated_by: `device:${paired.connection.connection_id}`,
+    });
+    const same = await uploadViaMcp(pdf1, "paper.pdf");
+    expect(same).toMatchObject({
+      batch_id: first.batch_id,
+      file: { status: "existing", sha256: first.file.sha256, reason: null },
+    });
+    const conflict = await uploadViaMcp(pdf2, "paper-v2.pdf");
+    expect(conflict).toMatchObject({
+      batch_id: first.batch_id,
+      file: { status: "conflict", reason: "intake-file-conflict" },
+    });
+    expect((await f.app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
+      first.file.sha256,
+    );
+    await remote.client.close();
   } finally {
     await f.close();
   }

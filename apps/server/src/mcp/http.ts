@@ -212,7 +212,7 @@ export class McpHttpService {
     return (["GET", "POST", "DELETE"] as const).map((method) => ({
       method,
       path: "/mcp",
-      purposes: ["read", "operate"],
+      purposes: ["read", "operate", "intake"],
       handle: (req, res, connection) => this.handle(req, res, connection),
     }));
   }
@@ -252,7 +252,7 @@ export class McpHttpService {
     connection = (
       await this.app.deviceConnections.requireActive(connection.connection_id)
     ).connection;
-    requireDevicePurpose(connection, ["read", "operate"]);
+    requireDevicePurpose(connection, ["read", "operate", "intake"]);
     const header = req.headers["mcp-session-id"];
     let session =
       typeof header === "string" ? this.sessions.get(header) : undefined;
@@ -295,6 +295,7 @@ export class McpHttpService {
         deviceAccess: {
           purposes: connection.purposes,
           actor: `mcp:device:${connection.connection_id}`,
+          connectionId: connection.connection_id,
           authorize: async () =>
             (
               await this.app.deviceConnections.requireActive(

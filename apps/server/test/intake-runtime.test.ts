@@ -12,6 +12,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   EMPTY_METADATA,
   parseLiterature,
+  parseLiteratureId,
   parseDeviceConnectionCode,
   type IntakeBatch,
   type IntakeFileStatus,
@@ -149,11 +150,13 @@ async function fixture(initialNow = new Date(2026, 10, 15, 12).getTime()) {
     );
     return batch.batch_id;
   };
-  const pair = async () => {
+  const pair = async (
+    purposes: readonly ("intake" | "read" | "operate")[] = ["intake"],
+  ) => {
     const p = await app.deviceConnections.create({
       address: server.origin,
       name: "Synthetic importer",
-      purposes: ["intake"],
+      purposes: [...purposes],
     });
     return app.deviceConnections.exchange(
       {
@@ -908,12 +911,17 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
         })
       ).status,
     ).toBe(400);
-    const device = await f.pair();
+    const readDevice = await f.pair(["read"]);
     expect(
       (
-        await fetch(f.url(path, device.token), {
+        await fetch(f.url(path, readDevice.token), {
           method: "POST",
-          headers: { ...headers, Authorization: `Bearer ${device.token}` },
+          headers: {
+            ...f.headers(readDevice.token),
+            "Content-Type": "application/pdf",
+            "X-Sciretriever-Protocol-Version": "1",
+            "X-Sciretriever-File-Name": encodeURIComponent("Synthetic.pdf"),
+          },
           body: new Uint8Array(workbenchPdf()),
         })
       ).status,
@@ -1150,3 +1158,116 @@ it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 
     await f.close();
   }
 }, 90_000);
+
+it("aborts a device PDF supplement upload with 401 when revoked mid-stream and supports CLI import supplement-pdf", async () => {
+  const f = await fixture();
+  let req: ReturnType<typeof request> | undefined;
+  try {
+    await f.app.database.putLiterature(parseLiterature(FIXTURE_LITERATURE));
+    const device = await f.pair(["intake"]);
+    const path = `/api/v1/intake/literatures/${FIXTURE_LITERATURE.literature_id}/pdf`;
+    const pdf = Buffer.from(workbenchPdf("10.5555/revoke-supplement"));
+    const half = Math.floor(pdf.length / 2);
+    const responsePromise = new Promise<{ status: number; body: string }>(
+      (resolve, reject) => {
+        req = request(
+          f.url(path, device.token),
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${device.token}`,
+              "Content-Type": "application/pdf",
+              "X-Sciretriever-Protocol-Version": "1",
+              "X-Sciretriever-File-Name": encodeURIComponent("revoked.pdf"),
+              "Content-Length": String(pdf.length),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.once("end", () =>
+              resolve({
+                status: res.statusCode!,
+                body: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+            res.once("error", reject);
+          },
+        );
+        req.once("error", () => {});
+        req.write(pdf.subarray(0, half));
+      },
+    );
+    await delay(100);
+    await f.api("/api/v1/device-connections/revoke", {
+      connection_id: device.connection.connection_id,
+    });
+    const outcome = await responsePromise;
+    expect(outcome.status).toBe(401);
+    expect(JSON.parse(outcome.body)).toMatchObject({ code: "device-revoked" });
+    expect(
+      (await f.app.database.currentFacts(FIXTURE_LITERATURE.literature_id))!
+        .primary_asset,
+    ).toBeNull();
+
+    // CLI import supplement-pdf returns unified {batch_id, file} semantics
+    // (uploaded / existing / conflict) and collects a candidate literature.
+    const candidateId = parseLiteratureId(
+      "00000000-0000-0000-0000-000000000777",
+    );
+    await f.app.database.putLiterature(
+      parseLiterature({
+        ...FIXTURE_LITERATURE,
+        literature_id: candidateId,
+        meta_literature_id: "00000000-0000-0000-0000-000000000778",
+        metadata: {
+          ...FIXTURE_LITERATURE.metadata,
+          title: "CLI Supplement Candidate",
+          identifiers: [],
+        },
+      }),
+    );
+    expect((await f.app.library.detail(candidateId)).collected).toBe(false);
+    const filePath = join(f.home, "supplement.pdf");
+    const otherPath = join(f.home, "supplement-other.pdf");
+    await writeFile(filePath, pdf);
+    await writeFile(otherPath, Buffer.from(workbenchPdf("10.5555/other-cli")));
+    const first = await runCli(
+      ["import", "supplement-pdf", candidateId, filePath],
+      {
+        home: f.home,
+        json: true,
+        stdout: () => undefined,
+      },
+    );
+    expect(first.code).toBe(0);
+    expect(first.value).toMatchObject({
+      file: { literature_id: candidateId, status: "uploaded", reason: null },
+    });
+    expect((await f.app.library.detail(candidateId)).collected).toBe(true);
+    const repeat = await runCli(
+      ["import", "supplement-pdf", candidateId, filePath],
+      { home: f.home, json: true, stdout: () => undefined },
+    );
+    expect(repeat.code).toBe(0);
+    expect(repeat.value).toMatchObject({
+      batch_id: (first.value as { batch_id: string }).batch_id,
+      file: { literature_id: candidateId, status: "existing", reason: null },
+    });
+    const conflict = await runCli(
+      ["import", "supplement-pdf", candidateId, otherPath],
+      { home: f.home, json: true, stdout: () => undefined },
+    );
+    expect(conflict.code).toBe(0);
+    expect(conflict.value).toMatchObject({
+      file: {
+        literature_id: candidateId,
+        status: "conflict",
+        reason: "intake-file-conflict",
+      },
+    });
+  } finally {
+    req?.destroy();
+    await f.close();
+  }
+}, 40_000);

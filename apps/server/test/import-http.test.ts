@@ -629,3 +629,130 @@ it("shares the exact import handlers between authenticated Web and import-purpos
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);
+
+it("opens literature PDF supplement to intake devices, collects candidates, enforces ownership and refuses other purposes", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-supplement-http-"));
+  const app = await createApplication(home, { indexRefreshIntervalMs: null });
+  const session = new ProductionWorkbenchSession(null, undefined);
+  const routes = deviceBusinessRoutes(app);
+  const server = await startWorkbenchHttp({
+    session,
+    access: workbenchTestAccess,
+    assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
+    devices: { service: app.deviceConnections, routes },
+  });
+  const pair = async (purposes: DevicePurpose[]) => {
+    const p = await app.deviceConnections.create({
+      address: server.origin,
+      name: `Device ${purposes.join(",")}`,
+      purposes,
+    });
+    return app.deviceConnections.exchange(
+      {
+        pairing_code: parseDeviceConnectionCode(p.connection_code).pairing_code,
+      },
+      randomUUID(),
+    );
+  };
+  try {
+    await app.database.putLiterature(FIXTURE_LITERATURE);
+    const litId = FIXTURE_LITERATURE.literature_id;
+    expect((await app.library.detail(litId)).collected).toBe(false);
+    const supplementPath = `/api/v1/intake/literatures/${litId}/pdf`;
+    expect(routes.find("POST", supplementPath)?.route.purposes).toEqual([
+      "intake",
+    ]);
+    const pdf1 = Buffer.from(workbenchPdf("10.5555/device-supplement-1"));
+    const pdf2 = Buffer.from(workbenchPdf("10.5555/device-supplement-2"));
+    const upload = (tokenValue: string, bytes: Buffer, name = "paper.pdf") =>
+      fetch(server.origin + supplementPath, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenValue}`,
+          "Content-Type": "application/pdf",
+          "X-Sciretriever-Protocol-Version": "1",
+          "X-Sciretriever-File-Name": encodeURIComponent(name),
+        },
+        body: bytes,
+      });
+
+    for (const purpose of ["read", "operate"] as const) {
+      const denied = await upload((await pair([purpose])).token, pdf1);
+      expect(denied.status).toBe(403);
+      expect((await denied.json()).code).toBe("device-purpose-forbidden");
+    }
+
+    const importer = await pair(["intake"]);
+    const first = await upload(importer.token, pdf1, "中文论文.pdf");
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()).result as {
+      batch_id: string;
+      file: { status: string; sha256: string; reason: string | null };
+    };
+    expect(firstBody.file).toMatchObject({ status: "uploaded", reason: null });
+    expect((await app.library.detail(litId)).collected).toBe(true);
+    expect((await app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
+      firstBody.file.sha256,
+    );
+
+    const status = await fetch(
+      server.origin + `/api/v1/intake/batches/${firstBody.batch_id}/status`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${importer.token}`,
+          "Content-Type": "application/json",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: JSON.stringify({ protocol_version: 1, request: {} }),
+      },
+    );
+    expect(status.status).toBe(200);
+    expect((await status.json()).result.batch).toMatchObject({
+      batch_id: firstBody.batch_id,
+      confirmation: "per-item",
+      initiated_by: `device:${importer.connection.connection_id}`,
+    });
+
+    const other = await pair(["intake"]);
+    const foreign = await fetch(
+      server.origin + `/api/v1/intake/batches/${firstBody.batch_id}/status`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${other.token}`,
+          "Content-Type": "application/json",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: JSON.stringify({ protocol_version: 1, request: {} }),
+      },
+    );
+    expect(foreign.status).toBe(404);
+
+    const same = await upload(importer.token, pdf1);
+    expect(same.status).toBe(200);
+    expect((await same.json()).result).toMatchObject({
+      batch_id: firstBody.batch_id,
+      file: {
+        status: "existing",
+        sha256: firstBody.file.sha256,
+        reason: null,
+      },
+    });
+
+    const conflict = await upload(importer.token, pdf2);
+    expect(conflict.status).toBe(200);
+    expect((await conflict.json()).result).toMatchObject({
+      batch_id: firstBody.batch_id,
+      file: { status: "conflict", reason: "intake-file-conflict" },
+    });
+    expect((await app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
+      firstBody.file.sha256,
+    );
+  } finally {
+    await server.close();
+    await session.close();
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);

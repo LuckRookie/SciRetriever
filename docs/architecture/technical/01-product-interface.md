@@ -154,11 +154,11 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 用途为 `intake`、`read`、`operate`，非空，彼此不隐含。旧值 `capture`、`import` 不再接受；已经是 schema 16 的开发库与测试库不提供转换，重新建库。
 
-| 用途      | 能调用                                                                                                                                  |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `intake`  | [入库 HTTP](#242-入库-http)中除撤回、恢复与补 PDF 以外的全部路由，以及 `/instructions`、`/agent-guide`、`/skill`、`/extension` 四个下载 |
-| `read`    | [HTTP 版 MCP](#http-版-mcp) 的读取工具                                                                                                  |
-| `operate` | HTTP 版 MCP 的操作工具                                                                                                                  |
+| 用途      | 能调用                                                                                                                                                                                    |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intake`  | [入库 HTTP](#242-入库-http)中除撤回与恢复以外的全部路由（含补 PDF），`/instructions`、`/agent-guide`、`/skill`、`/extension` 四个下载，以及 [HTTP 版 MCP](#http-版-mcp) 的补 PDF 上传工具 |
+| `read`    | [HTTP 版 MCP](#http-版-mcp) 的读取工具                                                                                                                                                    |
+| `operate` | HTTP 版 MCP 的操作工具                                                                                                                                                                    |
 
 - 唯一登记点 `bootstrap/device-routes.ts::deviceBusinessRoutes(application)` 返回用途与路由的对应表。`DeviceRouteRegistry` 只允许 `/api/v1/intake/` 命名空间与 `/mcp`；每个精确方法/路径（允许受限 `:id`）列出可接受的用途。
 - MCP 同时在列出和调用工具处检查用途，见 [HTTP 版 MCP](#http-版-mcp)。
@@ -342,7 +342,7 @@ IntakePageResult
 
 **补 PDF**
 
-`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口当天的开放批次，规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict。
+`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与带 `intake` 用途的设备令牌，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或该设备当天的开放批次（设备侧 `initiated_by` 为 `device:<connection_id>`，设备撤销时中断上传），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict；候选文献补上 PDF 后进入文献库。
 
 **撤销时中断上传**
 
@@ -561,7 +561,7 @@ sciretriever config test --all
 - `complete` 接收一个类型化范围和 `pdf`/`content` 目标，分别映射到 `ASSET_READY`/`CONTENT_READY`，不再按 Acquisition、Parsing 和 Analysis 拆成用户命令；
 - `literature search/show/references/cited-by` 只读取本地文献数据库，整个 `literature` 组保持只读；
 - `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与确认，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
-- `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`discard_pdf_upload` 同样是它的包装，结果格式不变。这些命令与工具的说明文字称“入库”，不称“导入会话”；
+- `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
 - `export metadata` 按已接受的导出范围与格式原子发布书目文件；
 - `export pdf` 和 `export content` 从一个具体 LiteratureDetail 取得当前主 PDF 或规范轻结构化 Markdown 引用，再按 artifact 导出规则写入用户目标。
 - 所有正常命令都经 Configuration 读取固定的 `~/.sciretriever/config.toml`；Entry 不读取配置路径
@@ -1460,14 +1460,14 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和令牌；会�
 
 工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 规则由 `httpMcpPurpose/httpMcpAllowed` 定义，并在 tools/list 和 tools/call 两处执行：
 
-| 设备用途       | 工具                                                                         |
-| -------------- | ---------------------------------------------------------------------------- |
-| read           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告 |
-| operate        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具               |
-| read + operate | 上述并集；两种用途互不隐含                                                   |
-| intake         | 不授予 MCP 权限；入库继续走[入库 HTTP](#242-入库-http)                       |
+| 设备用途       | 工具                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| read           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                         |
+| operate        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                       |
+| read + operate | 上述并集；两种用途互不隐含                                                                                                                           |
+| intake         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)） |
 
-HTTP 不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`discard_pdf_upload`。入库的数据与文件不经 HTTP 版 MCP；stdio 的这些既有能力及 `--workbench-url` 保持，其中书目导入与 PDF 上传是入库接口的包装（[3.1.2](#312-文献操作-cli-与-operator-入口)）。未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。
+HTTP 不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`add_literatures` 与旧 receipt 形式的 `commit_pdf_upload`。书目导入与批次数据仍经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（均要求 `intake` 用途，归入本设备当天的开放批次）。stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。
 
 两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200。`read` 用途可以读到全部批次，不受 [2.4.2](#242-入库-http) 中 `intake` 用途的归属限制，但只读。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
 

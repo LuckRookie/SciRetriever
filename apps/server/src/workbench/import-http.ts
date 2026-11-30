@@ -127,7 +127,7 @@ export function importInterface(formats: readonly string[]) {
       "Possible duplicates have no identifiers or source library ID and did not match strict identity. Items list up to three possible_duplicates. Submit merge with a listed literature_id or new to items/:item_id/decide; no choice means pending-decision and no admission. Choices can change before confirmation; finished batches accept only retained pending decisions, updating their original report and members. Decisions record web/cli/mcp or device:<connection_id> and time.",
       "pages/preview returns duplicate candidates. pages/save requires duplicate_decision when candidates exist (409 intake-decision-required); a merge outside the listed candidates is 400 intake-decision-invalid. A duplicate first discovered from PDF bytes is refused before admission; submit a new request_id with an explicit decision and resend from byte zero.",
       "Batch confirmation returns running with progress immediately; the service resumes checkpoints and expires batches. Local CLI/stdio bibliography imports finish synchronously without recovering unrelated batches.",
-      "The literature PDF supplement endpoint is Web-only, requires the percent-encoded UTF-8 X-Sciretriever-File-Name header and returns {batch_id,file}; devices are not granted this route. It shares the streaming file channel and a per-entry daily open batch.",
+      "The literature PDF supplement endpoint accepts Web login or a device token with intake purpose, requires the percent-encoded UTF-8 X-Sciretriever-File-Name header and returns {batch_id,file}. It shares the streaming file channel and a per-entry (or per-device) daily open batch; an existing primary PDF is never overwritten (same sha256 settles as existing, different sha256 as conflict).",
       "One active batch per source library. Repeating a sequence with identical data is idempotent; different data is rejected with intake-data-conflict, without replacing the staged part.",
       "Global source library IDs are independent of device; local library IDs are scoped to device connection. source=null creates an isolated one-off source; it cannot resume a source namespace and uses bibliographic-import semantics, except web-page fields retain user/web-capture provenance.",
       "Import adds observations, folders/members and missing primary PDFs. Web-only withdrawal preview, saved withdrawal read, restore preview, withdraw and restore accept no device purpose and have no CLI/MCP operations. Withdrawal marks eligible objects without deleting immutable facts or files. registered=false means this batch predates ownership registration; folders and marks are outside its withdrawal scope. Re-import restores the original literature and reports restored.",
@@ -388,12 +388,13 @@ export function importHttpRoutes(
                   service.supplementPdf(
                     parseLiteratureId(parameters.literature_id),
                     chunks,
-                    "web",
+                    actor,
                     signal,
                     cancel,
                     undefined,
                     { file_name: name },
                   ),
+                stop.signal,
               );
           } else
             result = {
@@ -529,7 +530,6 @@ export function importHttpRoutes(
       method,
       path,
       purposes: [
-        "supplement",
         "withdrawal-read",
         "restore-preview",
         "withdrawal-preview",
