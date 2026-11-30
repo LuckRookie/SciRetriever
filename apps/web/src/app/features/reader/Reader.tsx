@@ -1217,22 +1217,43 @@ export default function Reader() {
   const [findPlace, setFindPlace] = useState<CSSProperties | null>(null);
   useLayoutEffect(() => {
     if (!findOpen) return;
+    let frameId = 0;
     const measure = () => {
+      frameId = 0;
       const icon = findTrigger.current,
         bar = moreTrigger.current;
       const box = (icon ?? bar)?.getBoundingClientRect();
       if (!box) return setFindPlace(null);
-      const top = box.bottom + 6;
-      setFindPlace(
-        icon
+      // Below the page header's rules where the page has one: nothing it
+      // holds (the page number, the way back) is covered; else under the bar.
+      const header = [
+        ...(root.current?.querySelectorAll<HTMLElement>(
+          ".reader-engine:not([hidden]) .reader-page-header",
+        ) ?? []),
+      ]
+        .map((h) => h.getBoundingClientRect())
+        .find((r) => r.height > 0 && r.bottom > box.bottom);
+      const top = Math.round((header?.bottom ?? box.bottom) + 6);
+      setFindPlace((was) => {
+        const next: CSSProperties = icon
           ? { top, right: Math.max(8, window.innerWidth - box.right) }
-          : { top, left: 16, right: 16 },
-      );
+          : { top, left: 16, right: 16 };
+        return JSON.stringify(was) === JSON.stringify(next) ? was : next;
+      });
+    };
+    const later = () => {
+      if (!frameId) frameId = requestAnimationFrame(measure);
     };
     measure();
-    addEventListener("resize", measure);
-    return () => removeEventListener("resize", measure);
-  }, [findOpen, shell.readerBarWidth]);
+    addEventListener("resize", later);
+    // The header moves with the page until it sticks at the top.
+    addEventListener("scroll", later, true);
+    return () => {
+      cancelAnimationFrame(frameId);
+      removeEventListener("resize", later);
+      removeEventListener("scroll", later, true);
+    };
+  }, [findOpen, shell.readerBarWidth, mode]);
   // The term last looked for: Enter again goes on to the next match (spec 1.8.5).
   const findAsked = useRef("");
   // A tab or view switch closes the context menu without acting (spec 1.8.2).

@@ -662,8 +662,20 @@ it("keeps a 100-page PDF bounded over ten React reader switches and releases its
       .press("Enter");
     await expect.poll(pageIs).toBe("89");
     timings.find = Date.now() - start;
-    // The find layer floats over the page header's right end: closed first.
-    await w.page.getByRole("button", { name: "关闭查找", exact: true }).click();
+    // The find layer stands below the page header: the page number is free.
+    const pageButton = w.page.locator(
+      ".reader-engine:not([hidden]) .reader-view:not([hidden]) .reader-page-header-page",
+    );
+    const free = await pageButton.evaluate((button) => {
+      const r = button.getBoundingClientRect();
+      const top = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2,
+      );
+      return !!top && button.contains(top);
+    });
+    expect(free).toBe(true);
+    expect(await w.page.locator(".reader-find").isVisible()).toBe(true);
     await readerGoToPage(w.page, 50);
     await w.page
       .locator('[data-pdf-page="50"][data-rendered="true"]')

@@ -172,6 +172,13 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     expect(await layer.evaluate((el) => getComputedStyle(el).position)).toBe(
       "fixed",
     );
+    // It stands below the running head: nothing there is covered.
+    const headBottom = await page
+      .locator(`${sheet} .reader-page-header`)
+      .evaluate((h) => h.getBoundingClientRect().bottom);
+    await expect
+      .poll(() => layer.evaluate((el) => el.getBoundingClientRect().top))
+      .toBeGreaterThanOrEqual(headBottom);
     expect(
       await page
         .getByRole("button", { name: "查找…", exact: true })
