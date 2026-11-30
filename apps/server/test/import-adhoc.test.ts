@@ -90,14 +90,35 @@ it("preserves UTF-16 and malformed-record receipts through the thin bibliography
       { record_index: 0, disposition: "created" },
       { record_index: 1, disposition: "rejected", reason: "malformed-record" },
     ]);
+    // Text bibliography formats fall back from UTF-8 to GB18030 (spec 6.4.14);
+    // bytes invalid in both reject as malformed-document, and csl-json rejects
+    // non-UTF-8 GB18030 bytes as well.
     const invalidEncoding = await f.app.importSessions.importBibliography(
-      Buffer.from([0xc0, 0x80]),
+      Buffer.from([0xff, 0xff]),
       "bibtex",
       "invalid.bib",
       "cli",
     );
     expect(invalidEncoding).toEqual({
       format: "bibtex",
+      items: [
+        {
+          record_index: 0,
+          disposition: "rejected",
+          literature_id: null,
+          meta_literature_id: null,
+          reason: "malformed-document",
+        },
+      ],
+    });
+    const invalidJsonEncoding = await f.app.importSessions.importBibliography(
+      Buffer.from([0xc0, 0x80]),
+      "csl-json",
+      "invalid.json",
+      "cli",
+    );
+    expect(invalidJsonEncoding).toEqual({
+      format: "csl-json",
       items: [
         {
           record_index: 0,
