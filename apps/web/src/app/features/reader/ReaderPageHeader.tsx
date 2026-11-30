@@ -52,6 +52,20 @@ export function paperSource(paper: LiteratureSearchItem): string {
 }
 
 /**
+ * The running head's book (reading-experience 3.1): a journal and its year,
+ * volume and issue, “Journal 2024, 89(8)”, set in italic; anything else its
+ * source as the page header writes it. Null when there is no journal.
+ */
+export function runningJournal(paper: LiteratureSearchItem): string | null {
+  const m = paper.literature.metadata;
+  if (!m.venue) return null;
+  const issue = m.issue ? `(${m.issue})` : "",
+    volume = m.volume ? `${m.volume}${issue}` : issue;
+  const when = [m.publication_year, volume].filter(Boolean).join(", ");
+  return when ? `${m.venue} ${when}` : m.venue;
+}
+
+/**
  * What shows and on which text (spec 1.2): the text's grade (初稿, 校订稿)
  * comes with plan 21's 10.3; no version number is written. In the PDF the
  * page number is a text button: pressed, it becomes a field, and the page
@@ -187,6 +201,7 @@ export function ReaderPageHeader({
   pageEdit = 0,
   reading = "original",
   layer = null,
+  head = null,
 }: {
   kind: "doc" | "pdf";
   /** The full text's level, once read (reading-experience 1.2, 3.4). */
@@ -206,6 +221,11 @@ export function ReaderPageHeader({
   reading?: DocumentTextMode;
   /** The reading layer, for a paper with layers (spec 1.2). */
   layer?: HeaderLayer | null;
+  /**
+   * The running head of the reading copy (reading-experience 3.1): the
+   * section at the reading place, centred, and its PDF page, at the right.
+   */
+  head?: { section: string | null; page: number | null } | null;
 }) {
   const [faded, setFaded] = useState<HeaderLine | null>(null);
   useEffect(() => {
@@ -229,12 +249,25 @@ export function ReaderPageHeader({
     };
   }, [line, scroller]);
   const shown = line && faded !== line ? line : null;
-  const left = narrow ? paperTitle(paper) : paperSource(paper);
+  const journal = kind === "doc" && !narrow ? runningJournal(paper) : null;
+  const left = narrow ? paperTitle(paper) : (journal ?? paperSource(paper));
   return (
     <>
-      <span className="reader-page-header-source" title={left}>
+      <span
+        className="reader-page-header-source"
+        title={left}
+        data-journal={journal ? true : undefined}
+      >
         {left}
       </span>
+      {kind === "doc" ? (
+        <span
+          className="reader-page-header-section"
+          title={head?.section ?? undefined}
+        >
+          {head?.section ?? ""}
+        </span>
+      ) : null}
       <span className="reader-page-header-view">
         {back ? (
           <button
@@ -257,6 +290,11 @@ export function ReaderPageHeader({
           layer={layer}
         />
       </span>
+      {kind === "doc" ? (
+        <span className="reader-page-header-folio">
+          {head?.page ? `第 ${head.page} 页` : ""}
+        </span>
+      ) : null}
       {shown ? (
         <p
           className="reader-page-header-line"

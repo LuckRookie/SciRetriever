@@ -64,6 +64,8 @@ export interface ViewUi {
   outline: ReaderOutlineEntry[];
   outlineNote: string;
   readingOffset: number | null;
+  /** The running head at the reading place (reading-experience 3.1). */
+  readingHead: { section: string | null; page: number | null } | null;
   nextMatch: ((step?: 1 | -1) => void) | null;
   /** Where the find bar's matches are (spec 1.5): byte starts, or pages. */
   findHits: readonly number[];
@@ -135,6 +137,7 @@ export const emptyUi = (): ViewUi => ({
   outline: [],
   outlineNote: "",
   readingOffset: null,
+  readingHead: null,
   nextMatch: null,
   findHits: [],
   issue: null,
@@ -751,14 +754,16 @@ function build(
           update(view, { outline: [...view.ui.outline, entry] });
       },
       onOutlineEmpty: (note) => update(view, { outlineNote: note }),
-      onPosition: (offset) => {
+      onPosition: (offset, head) => {
         view.ui.readingOffset = offset;
+        if (head) view.ui.readingHead = head;
         // Scroll reports arrive per frame; the outline needs at most one update each.
         if (controller.signal.aborted || !shows(view) || positionFrame) return;
         positionFrame = requestAnimationFrame(() => {
           positionFrame = 0;
           if (!controller.signal.aborted && shows(view))
             b.set.readingOffset(view.ui.readingOffset);
+          b.set.readingHead(view.ui.readingHead);
         });
       },
       onFindHits: (value) => {

@@ -111,8 +111,8 @@ export const rulesHTML = () =>
   `<dt class="rl-zhu"><span class="rl-nm rl-ring">¶8</span></dt><dd>实心朱圈里的段号是全篇主干</dd>` +
   `<dt><b class="rl-kt">朱字</b></dt><dd>被批句子里的要紧字词</dd>` +
   `<dt class="rl-lan">蓝字</dt><dd>读者自己的批注</dd></dl></div>`;
-export const endHTML = (model: LayersModel, figures: number) =>
-  `<div class="rl-end"><p>批语 ${model.points.length} 条${figures ? `\u3000图表 ${figures} 件` : ""}</p></div>`;
+/** 卷末: the full text's own (reading-experience 3.1). */
+export const endHTML = (port: LayersPort) => port.colophon?.() ?? "";
 /**
  * A note as a 纲 (ADR 0073): its paragraph's number in the left margin (in a
  * filled ring for a primary one), the note, and in 脉络 its reason after it
@@ -670,7 +670,7 @@ export function outlineLeaf(
     column += note.column;
     side += note.side;
   }
-  return { column: column + endHTML(model, figures.size), side };
+  return { column: column + endHTML(port), side };
 }
 
 /**
@@ -975,5 +975,5 @@ export function overviewLeaf(
     side += `<aside class="rl-pi rl-rel" data-beside="limits"><div class="rl-pi-h"><span class="rl-pi-kind">${KIND_NAMES.limit}</span></div></aside>`;
   }
   if (tail.length) column += rule + tail.join("");
-  return { column: column + endHTML(model, 0), side };
+  return { column: column + endHTML(port), side };
 }

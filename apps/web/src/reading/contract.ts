@@ -222,7 +222,15 @@ export interface ReaderFrame {
   onDocumentPaint?: () => void;
   onOutline?: (entry: ReaderOutlineEntry) => void;
   /** The full text's first visible block moved to this UTF-8 offset. */
-  onPosition?: (offset: number) => void;
+  /**
+   * The reading place moved: its UTF-8 offset, and what the running head
+   * says there (reading-experience 3.1): the top-level section, in the
+   * reading shown, and the PDF page.
+   */
+  onPosition?: (
+    offset: number,
+    head?: { section: string | null; page: number | null },
+  ) => void;
   onOutlineEmpty?: (message: string) => void;
   /** Where the matches are, for the spine (spec 1.5): byte starts, or PDF pages. */
   onFindHits?: (units: readonly number[]) => void;

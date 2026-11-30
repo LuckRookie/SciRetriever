@@ -217,6 +217,10 @@ export default function Reader() {
     [outline, setOutline] = useState<ReaderOutlineEntry[]>([]),
     [outlineNote, setOutlineNote] = useState(""),
     [readingOffset, setReadingOffset] = useState<number | null>(null),
+    [readingHead, setReadingHead] = useState<{
+      section: string | null;
+      page: number | null;
+    } | null>(null),
     [nextMatch, setNextMatch] = useState<((step?: 1 | -1) => void) | null>(
       null,
     ),
@@ -700,6 +704,7 @@ export default function Reader() {
         outline: none,
         outlineNote: none,
         readingOffset: none,
+        readingHead: none,
         nextMatch: none,
         findHits: none,
         issue: none,
@@ -755,6 +760,7 @@ export default function Reader() {
         outline: setOutline,
         outlineNote: setOutlineNote,
         readingOffset: setReadingOffset,
+        readingHead: setReadingHead,
         nextMatch: (value) => setNextMatch(() => value),
         findHits: setFindHits,
         issue: setIssue,
@@ -3050,6 +3056,7 @@ export default function Reader() {
                         : null
                     }
                     pageEdit={pageEdit}
+                    head={shown.kind === "doc" ? readingHead : null}
                   />,
                   headerHost,
                 )

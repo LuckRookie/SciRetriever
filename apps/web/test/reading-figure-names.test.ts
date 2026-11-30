@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { colophonText } from "../src/reading/colophon.js";
 import { outlineLeaf, overviewLeaf } from "../src/reading/layers/leaf.js";
 import {
   captionParts,
@@ -128,7 +129,14 @@ it("sets the figures a note points to under it in 脉络, each once", () => {
     'data-image="fig-8" data-zoom="fig-8" data-f="fig:fig-8"',
   );
   expect(gangs[0]).toContain('data-image="fig-8b"');
-  expect(column).toContain("图表 2 件");
+  // The 卷末 is the full text's own, from the engine.
+  expect(
+    outlineLeaf(
+      model,
+      { ...port, colophon: () => "<div>卷末</div>" } as unknown as LayersPort,
+      "original",
+    ).column.endsWith("<div>卷末</div>"),
+  ).toBe(true);
 });
 
 // 概览 sets a trunk note's figures as 脉络 does, in the margin beside it
@@ -660,4 +668,14 @@ it("finds where a quote begins or ends inside its sentence", () => {
     before: true,
     after: true,
   });
+});
+
+// 卷末 (reading-experience 3.1): the level, the notes, the figures.
+it("writes the 卷末's one line", () => {
+  expect(colophonText({ level: "proofread", notes: 24, figures: 8 })).toBe(
+    "全文 · 已校对 · 批语 24 条 · 图表 8 件",
+  );
+  expect(colophonText({ level: "draft", notes: null, figures: 0 })).toBe(
+    "全文 · 未校对",
+  );
 });

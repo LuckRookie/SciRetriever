@@ -96,6 +96,8 @@ export interface LayersPort {
     translation: string | null;
   } | null;
   figure(segmentId: string): LayerFigure | null;
+  /** 卷末 (reading-experience 3.1), the same as the full text's. */
+  colophon?(): string;
   /**
    * A unit's Markdown as the full text has it, where it starts, and whether
    * it is one sentence whole (a caption): where a quote falls in its

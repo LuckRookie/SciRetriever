@@ -166,6 +166,35 @@ it("shows the notes beside the full text and the other layers of an annotated co
       ),
     ).toBe(true);
     await shot(page, "01-full");
+    // 书眉 (reading-experience 3.1): the section being read in the middle,
+    // its PDF page at the right, two rules under it; 卷末 under the text.
+    const head = page.locator(`${sheet} .reader-page-header`);
+    await expect
+      .poll(() => head.locator(".reader-page-header-section").textContent())
+      .toBe("1. Salts and their structures");
+    const paged = await page
+      .locator(`${sheet} article > section[data-page]`)
+      .count();
+    if (paged)
+      expect(
+        await head.locator(".reader-page-header-folio").textContent(),
+      ).toMatch(/^第 \d+ 页$/u);
+    expect(
+      await head.evaluate((h) => getComputedStyle(h).backgroundImage),
+    ).toContain("linear-gradient");
+    const end = page.locator(`${sheet} > .reading-colophon`);
+    await end.scrollIntoViewIfNeeded();
+    expect(await end.textContent()).toBe(
+      `全文 · 已校对 · 批语 ${LAYERS_POINTS.length} 条 · 图表 1 件`,
+    );
+    await expect
+      .poll(() => head.locator(".reader-page-header-section").textContent())
+      .toBe("3. Conclusions");
+    await shot(page, "A-full-end");
+    await page
+      .locator(`${sheet} article > section`)
+      .first()
+      .scrollIntoViewIfNeeded();
     // 脉络: every body paragraph, as its 纲 (with its reason) and 目, or as
     // it is; every section's line under its heading.
     await view(page, "脉络").click();
@@ -383,6 +412,15 @@ it("shows the notes beside the full text and the other layers of an annotated co
     expect(beside.every((d) => d > 0 && d < 16)).toBe(true);
     await page.locator(`${sheet} .rl-title`).scrollIntoViewIfNeeded();
     await shot(page, "03-overview");
+    // The same 卷末 closes 概览; the running head follows the note read.
+    expect(
+      await page.locator(`${sheet} .rl-col .reading-colophon`).textContent(),
+    ).toBe(`全文 · 已校对 · 批语 ${LAYERS_POINTS.length} 条 · 图表 1 件`);
+    await expect
+      .poll(() =>
+        page.locator(`${sheet} .reader-page-header-section`).textContent(),
+      )
+      .toBe("1. Salts and their structures");
     await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
     await shot(page, "03-overview-trunk");
     // A ¶n opens its paragraph under its block, in place.
@@ -668,6 +706,13 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await settled(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, "11-narrow-overview-390");
+    await view(page, "全文").click();
+    await shows(page, "full");
+    await settled(page);
+    await shot(page, "A-full-390");
+    await view(page, "概览").click();
+    await shows(page, "overview");
+    await settled(page);
     await page.locator(`${sheet} .rl-gang`).last().scrollIntoViewIfNeeded();
     await shot(page, "11-narrow-overview-390-trunk");
     await page.locator(`${sheet} .rl-osec`).last().scrollIntoViewIfNeeded();

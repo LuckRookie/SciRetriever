@@ -1462,6 +1462,44 @@
     margin: 0 calc(-1 * var(--sheet-margin-right)) 0
       calc(-1 * var(--sheet-margin-left));
   }
+  /* 书眉 (reading-experience 3.1): the book and its year, volume and issue
+     at the left in italic, the section being read in the middle, the page
+     at the right; under it a heavy and a hair rule of ink, 2 px and 1 px
+     with 3 px between (文武线). */
+  .react-reader .reader-view[data-view="doc"] .reader-page-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr) auto;
+    border-bottom: 0;
+    background:
+      linear-gradient(var(--fg), var(--fg)) left bottom 4px / 100% 2px no-repeat,
+      linear-gradient(var(--fg), var(--fg)) left bottom / 100% 1px no-repeat,
+      var(--reader-sheet);
+  }
+  .react-reader
+    .reader-view[data-view="doc"]
+    .reader-page-header-source[data-journal] {
+    font-family: var(--serif);
+    font-style: italic;
+    font-size: 13.5px;
+  }
+  .react-reader .reader-page-header-section {
+    max-width: 28em;
+    overflow: hidden;
+    color: var(--fg2);
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .react-reader .reader-view[data-view="doc"] .reader-page-header-view {
+    grid-column: 3;
+    justify-self: end;
+  }
+  .react-reader .reader-page-header-folio {
+    grid-column: 4;
+    color: var(--fg3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
   /* At the top of the page column, on the first page: no desk between. */
   .react-reader .reading-pdf-pages > .reader-page-header {
     width: var(--pdf-page-width, 100%);
@@ -2042,8 +2080,15 @@
     container-type: inline-size;
   }
   @container (max-width: 419px) {
-    .react-reader .reader-page-header-source {
+    .react-reader .reader-page-header-source,
+    .react-reader .reader-page-header-section {
       display: none;
+    }
+  }
+  /* A narrow sheet's running head keeps the section to the space left. */
+  @container (max-width: 639px) {
+    .react-reader .reader-page-header-section {
+      max-width: 12em;
     }
   }
 

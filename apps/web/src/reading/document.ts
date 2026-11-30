@@ -35,6 +35,7 @@ import {
 } from "./markdown.js";
 
 import { blockSourceText } from "./block-text.js";
+import { colophonHTML, colophonText, type Colophon } from "./colophon.js";
 import {
   captionParts,
   figureNameIn,
@@ -346,6 +347,44 @@ export async function renderDocument(
     if (i > 0 && segments[i - 1]!.end_utf8 > start) i--;
     return i < segments.length && segments[i]!.start_utf8 < end ? i : -1;
   };
+  /** The titled sections, in text order, as the outline read gives them. */
+  const sectionPlaces = new Map<
+    string,
+    { title: string | null; start: number; level: number; role: string | null }
+  >();
+  /**
+   * The running head at a place (reading-experience 3.1): the top-level
+   * section it lies in, in the reading shown, and its PDF page. A numbered
+   * heading is top-level when its number has one part (“2.”); an unnumbered
+   * one at the highest level. Not the paper's title set as a heading, nor
+   * the front matter.
+   */
+  const headAt = (
+    offset: number,
+  ): { section: string | null; page: number | null } => {
+    const own = [...sectionPlaces.values()].filter(
+      (s) =>
+        s.role !== "front-matter" &&
+        !blockAt(s.start)?.querySelector(".reading-document-title"),
+    );
+    const top = Math.min(...own.map((s) => s.level));
+    let at: (typeof own)[number] | undefined;
+    for (const s of own) {
+      if (s.start > offset) break;
+      const n = /^\s*(\d+(?:\.\d+)*)\.?\s/u.exec(s.title ?? "");
+      if (n ? !n[1]!.includes(".") : s.level <= top) at = s;
+    }
+    const heading = at ? segments[segmentFrom(at.start)] : undefined;
+    const translated =
+      textMode !== "original" && heading
+        ? units?.get(heading.segment_id)?.translation
+        : null;
+    const page = blockAt(offset)?.dataset.page;
+    return {
+      section: (translated || at?.title) ?? null,
+      page: page ? Number(page) : null,
+    };
+  };
   /** The translation units a block holds: those whose first segment starts in it. */
   const unitsOf = (el: HTMLElement): Unit[] => {
     if (!units) return [];
@@ -601,7 +640,7 @@ export async function renderDocument(
     }
     state.loadedEnd = end;
     state.scroll = frame.body.scrollTop;
-    if (block) frame.onPosition?.(state.textOffset);
+    if (block) frame.onPosition?.(state.textOffset, headAt(state.textOffset));
     frame.onAnchor?.();
   };
   /**
@@ -852,6 +891,24 @@ export async function renderDocument(
   more.id = "reader-load-more";
   more.hidden = true;
   layer.append(tail, more);
+  // 卷末 (reading-experience 3.1): once the whole text is read.
+  const endLeaf = document.createElement("div");
+  endLeaf.className = "reading-colophon";
+  endLeaf.hidden = true;
+  tail.before(endLeaf);
+  /** The notes of the reading layers, once read (the 卷末 counts them). */
+  let layerNotes: number | null = null;
+  const colophon = (): Colophon => ({
+    level,
+    notes: layerNotes,
+    figures: layout?.figure_groups.length ?? 0,
+  });
+  const paintEnd = () => {
+    endLeaf.hidden = !finished;
+    const line = document.createElement("p");
+    line.textContent = colophonText(colophon());
+    endLeaf.replaceChildren(...(finished ? [line] : []));
+  };
   const wireDocumentLinks = () => {
     // Only an explicit fragment link resolving to a rendered Markdown heading
     // is navigable. Bare reference numbers and unverified PDF page maps stay text.
@@ -1108,6 +1165,7 @@ export async function renderDocument(
     more.hidden = true;
     tail.hidden = finished;
     tail.textContent = finished ? "" : "继续向下阅读，正文将自动加载";
+    paintEnd();
     frame.onIssue?.(null);
     ctx.root.dataset.readingReady = "true";
     layersView?.painted();
@@ -1325,10 +1383,6 @@ export async function renderDocument(
     article.dataset.textMode = textMode;
   }
   await load();
-  const sectionPlaces = new Map<
-    string,
-    { title: string | null; start: number; level: number; role: string | null }
-  >();
   do {
     const page: DocumentReadResultMap["outline"] = await readDocument(
       ctx,
@@ -1613,6 +1667,7 @@ export async function renderDocument(
             (heading && units?.get(heading.segment_id)?.translation) || null,
         };
       },
+      colophon: () => colophonHTML(colophon()),
       figure: (id) => figures.get(id) ?? null,
       unit: (id) => {
         const s = segmentsById.get(id);
@@ -1647,8 +1702,11 @@ export async function renderDocument(
       onLayer: (shown) => frame.onLayer?.(shown),
       offsetOf: (id) => starts.get(id) ?? null,
       onPick: (start) => frame.onPick?.(start) ?? false,
+      onPosition: (start) => frame.onPosition?.(start, headAt(start)),
     });
     layersView = view;
+    layerNotes = data.points.length;
+    paintEnd();
     frame.setLayer = (next, target) => view.setLayer(next, target);
     frame.layerWheel = (deltaY) => view.wheel(deltaY);
     frame.setKeyTerms = (on) => view.setKeyTerms(on);

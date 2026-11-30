@@ -74,6 +74,8 @@ export interface LayersViewOptions {
    * copy then stays where it is.
    */
   onPick?(start: number): boolean;
+  /** 概览, 脉络: the note being read moved; where its paragraph starts. */
+  onPosition?(start: number): void;
 }
 
 const GAP = 18;
@@ -241,6 +243,7 @@ export function attachLayers(
       renderLeaf();
     }
     place();
+    reportPosition();
   };
 
   /** Where things go that depend on the lines: the strokes, and what stands in the margin. */
@@ -1223,6 +1226,21 @@ export function attachLayers(
   };
   sheet.addEventListener("mouseover", over);
   sheet.addEventListener("click", click);
+  // 概览, 脉络: where the reading is, for the running head (reading-
+  // experience 3.1): the note being read, at most once a frame.
+  let positionFrame = 0;
+  const leafShown = () => layer === "overview" || layer === "outline";
+  const reportPosition = () => {
+    if (!leafShown() || positionFrame) return;
+    positionFrame = requestAnimationFrame(() => {
+      positionFrame = 0;
+      if (destroyed || change || !leafShown()) return;
+      const point = reading() ?? model.points[0]?.number ?? null;
+      const start = point === null ? null : firstStart(point);
+      if (start !== null) options.onPosition?.(start);
+    });
+  };
+  port.body.addEventListener("scroll", reportPosition, { passive: true });
   const resized = new ResizeObserver(() => {
     if (change) return;
     // A margin that came or went (the desk's width) sets the notes again.
@@ -1310,6 +1328,8 @@ export function attachLayers(
       change?.finish();
       clearTimeout(rest);
       resized.disconnect();
+      cancelAnimationFrame(positionFrame);
+      port.body.removeEventListener("scroll", reportPosition);
       sheet.removeEventListener("mouseover", over);
       sheet.removeEventListener("click", click);
       map?.destroy();

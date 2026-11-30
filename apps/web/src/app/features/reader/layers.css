@@ -22,6 +22,7 @@
     > :is(
       .reading-article,
       .reading-continuation,
+      .reading-colophon,
       #reader-load-more,
       .reading-margin-notes
     ) {
@@ -284,10 +285,19 @@
     margin: 26px 0;
     background: var(--line2);
   }
-  .rl-end {
+  /* 卷末 (reading-experience 3.1), the same under 全文, 脉络 and 概览: a
+     hair rule and a heavy one, and one small line. */
+  .reading-colophon {
     margin: 64px 0 0;
   }
-  .rl-end::before {
+  .react-reader .reader-view[data-view="doc"] > .reading-colophon {
+    width: var(--sheet-column);
+    padding-bottom: var(--space-6);
+  }
+  .reading-colophon[hidden] {
+    display: none;
+  }
+  .reading-colophon::before {
     content: "";
     display: block;
     height: 5px;
@@ -295,7 +305,7 @@
     border-bottom: 2px solid var(--fg);
     opacity: 0.82;
   }
-  .rl-end p {
+  .reading-colophon p {
     margin: 14px 0 0;
     font: 400 13px / 1.6 var(--serif);
     color: var(--fg3);
