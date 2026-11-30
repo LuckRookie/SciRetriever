@@ -25,7 +25,11 @@ import { startQueryOnlyWorkbench } from "../src/bootstrap/workbench.js";
 import { TypeScriptParserArtifactRules } from "../src/parsing/artifact-rules.js";
 import type { ParserBackend } from "./parser-fixture-types.js";
 import { DocumentReadError } from "../src/document/read.js";
-import { readerPanel, readerTool } from "../../web/test/reader-controls.js";
+import {
+  readerBall,
+  readerPanel,
+  readerTool,
+} from "../../web/test/reader-controls.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { CatalogWriteAdmission } from "../src/storage/write-admission.js";
 import {
@@ -1327,6 +1331,10 @@ describe("bounded document and material reading", () => {
       expect(await page.locator(".reader-information").innerText()).toContain(
         receipt.document.document_version_id,
       );
+      // Below 1440 px the panel floats over the desk (reading-experience
+      // 1.4), over the 读 ball too: it is closed before the views are switched.
+      await page.getByRole("button", { name: "收起信息", exact: true }).click();
+      await page.locator(".reader-information").waitFor({ state: "hidden" });
       const gate = new Promise<void>((resolve) => {
         releaseDelayedRead = resolve;
       });
@@ -1344,7 +1352,9 @@ describe("bounded document and material reading", () => {
       await page.reload();
       await delayedRequest;
       await expect.poll(() => delayed).toBe(true);
-      await page.getByRole("tab", { name: "PDF", exact: true }).click();
+      // The 读 ball (ADR 0071): on the reading copy it says 看, the way to the PDF.
+      await expect.poll(() => readerBall(page, "read").innerText()).toBe("看");
+      await readerBall(page, "read").click();
       releaseDelayedRead!();
       await page.unroute("**/document-slice");
       await page
@@ -1367,7 +1377,9 @@ describe("bounded document and material reading", () => {
       // The resident full-text view already holds the late valid read, so a
       // fresh page is needed for the next read to receive the mismatch.
       await page.reload();
-      await page.getByRole("tab", { name: "原文", exact: true }).click();
+      // On the PDF the ball says 读, the way to the reading copy.
+      await expect.poll(() => readerBall(page, "read").innerText()).toBe("读");
+      await readerBall(page, "read").click();
       await (await mismatchedSlice).finished();
       // The reader page has no status bar: the rejection is in its error notice.
       await expect
