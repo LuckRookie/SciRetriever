@@ -632,12 +632,27 @@ async function anchorMove(page: Page, change: () => Promise<void>) {
 const within = (move: number | null, limit: number) =>
   move !== null && move <= limit;
 /** A choice in one of the top bar's menus (reading-experience 1.3), e.g. “排版” → “24 px”. */
-const viewTab = (page: Page, name: "PDF" | "全文") =>
-  page.getByRole("tab", { name, exact: true });
+/**
+ * The 读 ball that switches the PDF and the reading copy (ADR 0071): it says
+ * where a press goes, 看 on the reading copy, 读 on the PDF. Ready once the
+ * last press is far enough back not to make a double press (the pair).
+ */
+async function viewBall(page: Page, to: "pdf" | "doc") {
+  const ball = page.locator('.reader-ball-row[data-ball="read"] .reader-ball');
+  await ball.waitFor();
+  const last = Number((await ball.getAttribute("data-pressed")) ?? 0);
+  const wait = last + 450 - (await page.evaluate(() => performance.now()));
+  if (wait > 0) await page.waitForTimeout(wait);
+  const says = (await ball.innerText()).trim();
+  if (says !== (to === "pdf" ? "看" : "读"))
+    throw new Error(`the 读 ball says ${says}, not the way to ${to}`);
+  return ball;
+}
 /** Switch the view with per-frame sampling: blank frames and input-to-paint time. */
 async function sampledSwitch(page: Page, id: string, to: "pdf" | "doc") {
+  const ball = await viewBall(page, to);
   await page.evaluate((mode) => rs().sample(mode), to);
-  await viewTab(page, to === "pdf" ? "PDF" : "全文").click();
+  await ball.click();
   await ready(page, id, to);
   await still(page);
   const [frames, input] = await page.evaluate(
@@ -1248,7 +1263,7 @@ it("no repeated downloads (5.1)", async () => {
     // The tab loop ends on the long document; switch its views ten times.
     for (let n = 0; n < 10; n++) {
       const to = n % 2 ? "pdf" : "doc";
-      await viewTab(r.page, to === "pdf" ? "PDF" : "全文").click();
+      await (await viewBall(r.page, to)).click();
       await ready(r.page, papers[1]!, to);
       peakCanvases = Math.max(
         peakCanvases,
@@ -1506,10 +1521,11 @@ it("transitions (6.1)", async () => {
       // The side panel starts closed (spec 1.4): open it, then close it.
       const open = await panel("显示信息");
       const close = await panel("收起信息");
+      const toPdf = await viewBall(r.page, "pdf");
       await r.page.evaluate(() => rs().sample());
-      await viewTab(r.page, "PDF").click();
+      await toPdf.click();
       await ready(r.page, id, "pdf");
-      await viewTab(r.page, "全文").click();
+      await (await viewBall(r.page, "doc")).click();
       await ready(r.page, id, "doc");
       for (const f of await r.page.evaluate(() => rs().stop()))
         for (const a of f.animations) animations.add(a);
