@@ -564,35 +564,19 @@ async function installedBrowserJourney(
     await expect
       .poll(() => ui.locator(".reader-information .reader-steps").innerText())
       .toContain("尚未核对这份 PDF 是否就是这篇文章");
-    const readerTools = ui.locator(".reader-topbar-tools");
-    const pdfTab = readerTools.getByRole("tab", { name: "PDF", exact: true });
-    const viewMenu = readerTools.getByRole("button", { name: /^视图：/u });
-    const pdfView = readerTools.getByRole("button", {
-      name: "视图：PDF",
-      exact: true,
-    });
-    await pdfTab.or(viewMenu).waitFor();
-    // Reading experience 6.4: a PDF and no full text open the PDF by
-    // themselves, before anyone picks it, in the wide and the narrow layout.
+    // Reading experience 6.4 (and ADR 0071, which removed the topbar view tabs):
+    // a PDF and no full text open the PDF view by themselves, in both wide and
+    // narrow layouts.
     const readerView = () => new URL(ui.url()).searchParams.get("reader");
-    const showsPdf = async () =>
-      ((await pdfTab.isVisible()) &&
-        (await pdfTab.getAttribute("aria-selected")) === "true") ||
-      (await pdfView.isVisible());
+    const pdfView = ui.locator('.reader-view[data-view="pdf"]:not([hidden])');
     const wide = ui.viewportSize()!;
     for (const width of [wide.width, 600]) {
       await ui.setViewportSize({ width, height: wide.height });
       await expect.poll(readerView).toBe("pdf");
-      await expect.poll(showsPdf).toBe(true);
+      await expect.poll(() => pdfView.isVisible()).toBe(true);
     }
     await ui.setViewportSize(wide);
-    await pdfTab.or(viewMenu).waitFor();
-    if (await pdfTab.isVisible()) await pdfTab.click();
-    else if (!(await pdfView.isVisible())) {
-      await viewMenu.click();
-      await ui.getByRole("menuitem", { name: "PDF", exact: true }).click();
-    }
-    const pdfPage = ui
+    const pdfPage = pdfView
       .locator('.reading-pdf-page[data-rendered="true"]')
       .first();
     await pdfPage.waitFor();
