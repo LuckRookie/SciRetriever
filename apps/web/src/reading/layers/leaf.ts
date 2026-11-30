@@ -574,7 +574,16 @@ function sectionHeadingHTML(
 ): string {
   const info = s.section_id ? port.section(s.section_id) : null;
   const title = (mode !== "original" && info?.translation) || s.title || "";
-  const tag = (info?.level ?? top) <= top ? "h2" : "h3";
+  // A numbered heading's level is its number's (“2.” and “3.” alike, “2.1”
+  // below them), whatever level the structure reports; else the level.
+  const n = NUMBERED.exec(s.title ?? title);
+  const tag = n
+    ? n[1]!.includes(".")
+      ? "h3"
+      : "h2"
+    : (info?.level ?? top) <= top
+      ? "h2"
+      : "h3";
   return `<${tag} class="rl-h" data-f="sec:${escape(s.section_id ?? "")}" data-beside="sec:${escape(s.section_id ?? "")}" data-part="${escape(title)}" lang="${langOf(title)}">${headingHTML(title)}</${tag}>`;
 }
 /**

@@ -679,3 +679,46 @@ it("writes the 卷末's one line", () => {
     "全文 · 未校对",
   );
 });
+
+// A numbered heading's level is its number's (“2.” as “1.”, “2.1” below),
+// whatever level the structure reports, on 脉络 and 概览 alike.
+it("sets numbered headings by their numbers on 脉络 and 概览", () => {
+  const titles = [
+    ["n1", "1. Salts", 1],
+    ["n2", "2. Thermal behaviour", 2],
+    ["n21", "2.1 Onset", 1],
+  ] as const;
+  const model = {
+    ...folded,
+    points: [],
+    primary: [],
+    byNumber: new Map(),
+    sections: titles.map(([id, title]) => ({
+      section_id: id,
+      title,
+      line: { section_id: id, title, statement: `Line ${id}.`, label: null },
+      numbers: [],
+    })),
+  } as unknown as LayersModel;
+  const levelled = {
+    ...port,
+    section: (id: string) => ({
+      start: 0,
+      level: titles.find((t) => t[0] === id)?.[2] ?? 1,
+      role: null,
+      translation: null,
+    }),
+  } as unknown as LayersPort;
+  const tags = (column: string) =>
+    [...column.matchAll(/<(h[23]) class="rl-h" data-f="sec:(\w+)"/gu)].map(
+      (m) => `${m[2]}:${m[1]}`,
+    );
+  expect(tags(outlineLeaf(model, levelled, "original").column)).toEqual([
+    "n1:h2",
+    "n2:h2",
+    "n21:h3",
+  ]);
+  expect(
+    tags(overviewLeaf(model, levelled, "original", () => null).column),
+  ).toEqual(["n1:h2", "n2:h2"]);
+});

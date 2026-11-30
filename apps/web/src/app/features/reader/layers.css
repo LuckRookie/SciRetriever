@@ -396,6 +396,21 @@
   .rl-gang > .rl-gang-no.rl-ring {
     top: 0.58em;
   }
+  /* A left margin narrower than 96 px (reading-experience 1.1): a note's
+     number, a trunk note's in its ring, stands in a line above it; a
+     paragraph's number is not shown. */
+  .reading-scroll:is([data-sheet="narrow"], [data-sheet="full"])
+    .rl-gang
+    > .rl-gang-no {
+    position: static;
+    display: table;
+    margin: 0 0 0.35em;
+  }
+  .reading-scroll:is([data-sheet="narrow"], [data-sheet="full"])
+    .rl-leaf
+    .rl-pn {
+    display: none;
+  }
   /* 节旨: under its heading, in the commentator's hand, the text's size. */
   .rl-sline {
     margin: -0.25em 0 1.1em;

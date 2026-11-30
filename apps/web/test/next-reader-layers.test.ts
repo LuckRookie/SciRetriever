@@ -715,6 +715,33 @@ it("moves between layers by hand with Alt and the wheel, and puts notes under th
     await shows(page, "full");
     await settled(page);
     await shot(page, "A-full-390");
+    // 脉络 on a narrow sheet (1.1): a note's number stands in a line above
+    // it, a trunk note's in its filled ring.
+    await view(page, "脉络").click();
+    await shows(page, "outline");
+    await settled(page);
+    const ring = page
+      .locator(`${sheet} .rl-gang > .rl-gang-no.rl-ring`)
+      .first();
+    await ring.scrollIntoViewIfNeeded();
+    expect(await ring.isVisible()).toBe(true);
+    expect(await ring.evaluate((r) => getComputedStyle(r).position)).toBe(
+      "static",
+    );
+    const ringBox = (await ring.boundingBox())!;
+    const noteBox = (await page
+      .locator(`${sheet} .rl-gang.rl-main .rl-gang-t`)
+      .first()
+      .boundingBox())!;
+    expect(ringBox.x).toBeGreaterThanOrEqual(0);
+    expect(ringBox.y + ringBox.height).toBeLessThanOrEqual(noteBox.y + 1);
+    // Numbered headings are set by their number: “2.” as “1.”.
+    expect(
+      await page
+        .locator(`${sheet} .rl-col > .rl-h`)
+        .evaluateAll((hs) => hs.map((h) => h.tagName)),
+    ).toEqual(["H2", "H2", "H2"]);
+    await shot(page, "D-outline-390");
     await view(page, "概览").click();
     await shows(page, "overview");
     await settled(page);

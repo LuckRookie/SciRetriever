@@ -73,20 +73,12 @@ export const archiveStrings = {
     manual: "人工",
     backfill: "标签回溯",
   },
-  title: "需处理",
-  description:
-    "按需处理影响阅读与加工的问题。解析 PDF、解析全文和总结都由你分别启动。",
   metadata: "字段与来源",
   continue: "继续解析全文",
-  retry: "重新解析全文",
   empty: "没有需要处理的问题",
   stats: "解析全文的用量",
   snapshot: "快照",
   createSnapshot: "从当前筛选生成快照",
-  vocabulary: "标签词表",
-  sources: "显示来源",
-  compare: "区块对照",
-  stale: "已过时",
   outcomes: {
     with_result: "有结果",
     empty: "结果为空",
@@ -296,7 +288,6 @@ export function translationLanguageName(code: string): string {
  */
 export const fullTextStrings = {
   view: "全文",
-  readings: "全文读法",
   reading: {
     original: "原文",
     translation: "译文",
@@ -312,7 +303,6 @@ export const fullTextStrings = {
   marks: (count: number) => `批注 ${count}`,
   marksAction: (count: number) =>
     `这段有 ${count} 条批注，切到对照并定位到这一段`,
-  loading: "正在读取译文…",
   loadFailed: "译文没有读到，按原文显示。",
   download: "下载全文",
   downloadAs: {
@@ -327,17 +317,10 @@ export const fullTextStrings = {
     "没有配置翻译服务，划词翻译不可用。段落上右键“翻译本段”显示库中的译文。",
   storedPlaceholder: "库中的译文会显示在这里。",
   noStored: "这一段没有库中的译文。",
-  pdfOpen: "对照翻译",
   pdfReading: (done: number, total: number) =>
     `正在读取译文 ${done} / ${total} 页`,
   pdfFailed: (count: number) => `${count} 页的译文没有读到`,
-  pdfPartial: "部分段落没有译文，显示原文。",
-  pdfClose: "关闭译文",
-  pdfStop: "停止",
   pdfRetry: "重试",
-  pdfMode: "译文显示",
-  pdfPair: "对照",
-  pdfOnly: "只看译文",
   settingsTitle: "翻译",
   settingsDescription:
     "解析全文的“翻译”一步把校订好的全文逐段译成这种语言，存进文献库；阅读页的“译文”“对照”与 PDF 的对照翻译读的都是它。",
@@ -355,49 +338,11 @@ export const layerStrings = {
   basis: (level: "draft" | "proofread" | null) =>
     level === "draft" ? "基于未校对的全文" : "基于已校对的全文",
   points: (count: number) => `要点 ${count} 项`,
-  digest: "提要",
-  folded: (lines: number) => `${lines} 行`,
-  expand: "展开这一段",
-  collapse: "收起",
-  marks: (count: number) => `批注 ${count}`,
-  evidence: (count: number) => `证据 ${count}`,
-  farther: "远一层",
-  nearer: "近一层",
-  view: (name: string) => `切换到${name}`,
   keys: "标出重点词",
-  /** The view switch's group, for assistive technology. */
-  group: "阅读层",
   /** The information panel's “概览与脉络” row (spec 1.4, 3.9). */
   material: "概览与脉络",
   present: "有",
-  /** One line under the page header when the layers belong to an older text (spec 3.1). */
-  staleLine: "全文改过，概览与脉络还没有更新；再解析一次全文即可更新。",
-  ready: "概览与脉络已可用。",
-  /** 译文 and 对照 in a paper whose layers have no translation part (spec 3.4.1). */
-  noTranslation: "这篇的概览与脉络没有译文；再解析一次全文即可补上",
-  readFailed: "概览与脉络没有读到，按全文显示。",
 } as const;
-/**
- * Why a paper has no 概览 and 脉络 (reading-experience 3.9, 3.8): before
- * the full text is parsed or while it is a draft; a proofread text parsed
- * before layering was a step (or the step failed); the text edited since; a
- * long document; too short. Null when there are layers to read.
- */
-export function layersUnavailable(
-  state: "none" | "complete" | "stale" | "not-applicable" | null,
-  reason: "long-document" | "too-short" | null,
-  level: TextLevel | null,
-): string | null {
-  if (state === "complete") return null;
-  if (state === "stale") return "全文改过，概览与脉络还没有更新";
-  if (state === "not-applicable")
-    return reason === "too-short"
-      ? "这篇太短，不提供概览与脉络"
-      : "长文档暂不提供概览与脉络";
-  if (level === "proofread")
-    return "这篇解析全文时还没有产生概览与脉络；再解析一次全文即可补上";
-  return "概览与脉络在解析全文时产生";
-}
 /**
  * Why “译文” and “对照” cannot be chosen (reading-experience 9): no
  * translation yet — before the full text is parsed, or for a proofread text
