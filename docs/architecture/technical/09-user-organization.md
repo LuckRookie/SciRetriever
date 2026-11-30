@@ -191,6 +191,7 @@
 | `note`                                                            | 纯文本，最多 20,000 字符                                                               |
 | `quote`、`quote_prefix`、`quote_suffix`                           | 原文最多 4,000 字符，前后文各最多 200 字符                                             |
 | `pdf_sha256`、`pdf_page`、`pdf_rects_json`                        | PDF 锚点，三项同时有或同时没有                                                         |
+| `pdf_continued_json`                                              | 可空 JSON，由增补集 `reading-marks-continued` 加入；存高亮跨到下一页的 `{page, rects}` |
 | `document_version_id`、`document_start_utf8`、`document_end_utf8` | 全文锚点，三项同时有或同时没有；结束位置大于开始位置                                   |
 | `created_at`、`updated_at`、`deleted_at`、`actor`                 | `deleted_at` 非空表示已删除                                                            |
 
@@ -200,10 +201,10 @@
 
 ### 5.2 锚点
 
-- **PDF 锚点**：PDF 的 sha256、页码（从 1 起）、1–400 个矩形。矩形为 `[x, y, 宽, 高]`，PDF 页面单位、缩放为 1、原点在左上，保留两位小数，宽高必须大于 0。
+- **PDF 锚点**：PDF 的 sha256、页码（从 1 起）、1–400 个矩形。矩形为 `[x, y, 宽, 高]`，PDF 页面单位、缩放为 1、原点在左上，保留两位小数，宽高必须大于 0。高亮跨到紧接着的下一页时，可带可选字段 `continued: {page, rects}`，要求 `continued.page === page + 1`，矩形规则与主页相同；未跨页时不带此字段。框选只属于单页，不得带 `continued`。
 - **全文锚点**：文档版本号，加这一版 Markdown 里的 UTF-8 字节范围。
 - **只能指向自己的材料**：PDF 锚点的 sha256 必须是这篇文献的某个 PDF 资产；全文锚点的文档版本必须属于这篇文献，范围不能超出这一版的字节长度。否则返回 `mark-anchor-invalid`。
-- **高亮**必须有原文，并且至少有一个锚点；**框选**必须有 PDF 锚点，不能只有全文锚点。
+- **高亮**必须有原文，并且至少有一个锚点；**框选**必须有单页 PDF 锚点，不能只有全文锚点，也不能带 `continued`。
 
 ### 5.3 两种材料之间对位
 
@@ -237,7 +238,7 @@
 
 - `list {literature_id}`：按阅读顺序返回——先按页码，再按页内从上到下，只在全文上的排在最后，最后按创建时间。
 - `export {literature_id, format}`：
-  - `markdown`：标题、作者等书目一行，然后按页分组；每条写颜色含义和原文，框选写“框选区域（第 n 页）”，笔记缩进写在下面。
+  - `markdown`：标题、作者等书目一行，然后按起始页分组；每条写颜色含义和原文，跨页高亮注明两页页码（`（第 n–n+1 页）`），框选写“框选区域（第 n 页）”，笔记缩进写在下面。
   - `json`：`{items}`，字段与 `list` 相同。
 - 导出按单篇进行。导出不写库，不改变批注。
 
@@ -258,11 +259,11 @@
 
 **记录。**
 
-- 批注自己的锚点从不改写。找到的位置另行保存，按“批注 × 目标材料”一条：目标是一份 PDF（sha256）或一个文档版本；PDF 目标存页码与矩形，文档目标存 UTF-8 范围，形式同 [5.2](#52-锚点)；另存相似度（0.7 至 1）与方法版本（当前为 `mark-locate-v1`）。
+- 批注自己的锚点从不改写。找到的位置另行保存，按“批注 × 目标材料”一条：目标是一份 PDF（sha256）或一个文档版本；PDF 目标存页码、矩形与可选的下一页 `continued`，文档目标存 UTF-8 范围，形式同 [5.2](#52-锚点)；另存相似度（0.7 至 1）与方法版本（当前为 `mark-locate-v1`）。
 - 它是缓存：可以由批注的原文、前后文与目标材料重新算出；批注被清除时一起删除；方法版本改变时不再使用，按新方法重新查找后覆盖。
-- 写入时机：阅读器在某个目标上定位成功（相似度不低于 0.7）后在后台写入，不移动正文（[阅读体验 5.2](../web/reading-experience.md#52-后台刷新)）。写入的校验同 [5.2](#52-锚点)：目标必须是这篇文献、同一部分的 PDF 或文档版本，范围不超出。
+- 写入时机：阅读器在某个目标上定位成功（相似度不低于 0.7）后在后台写入，不移动正文（[阅读体验 5.2](../web/reading-experience.md#52-后台刷新)）。写入的校验同 [5.2](#52-锚点)：目标必须是这篇文献、同一部分的 PDF 或文档版本，页码（含 `continued.page`）与范围不超出。
 - 下次打开时直接使用记下的位置，不再查找。在一个目标上没有找到的批注，同一次会话里只查找一次，不记下“没有找到”。
-- 记录的写入是 `MarkOperation` 的 `place`：`{mark_id, target, similarity, method}`，`target` 为 `{pdf: {sha256, page, rects}}` 或 `{document: {document_version_id, start_utf8, end_utf8}}`；同一批注、同一目标再写入时替换。已删除的批注不能写入（`mark-deleted`）。它与其它写操作一样记进操作记录，设备用途 `operate`。
+- 记录的写入是 `MarkOperation` 的 `place`：`{mark_id, target, similarity, method}`，`target` 为 `{pdf: {sha256, page, rects, continued?}}` 或 `{document: {document_version_id, start_utf8, end_utf8}}`；同一批注、同一目标再写入时替换。已删除的批注不能写入（`mark-deleted`），框选不能带 `continued`。它与其它写操作一样记进操作记录，设备用途 `operate`。
 - `list` 的每条批注带 `places`：当前方法版本下记下的位置，各带目标、位置、相似度与方法版本。`export` 的 JSON 字段与 `list` 相同；Markdown 导出不变。
 - 表结构见[存储第 7 节](07-versioned-storage.md#7-运行审查存储)的 `reading_mark_places`。
 
@@ -288,6 +289,7 @@
 - 每次写入是一个事务；失败时整体回滚。
 - 打开旧库不自动加表。`reading_marks` 由 13→14 的离线迁移脚本加入，见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)。
 - `saved_filters` 与 `reading_mark_places` 由 17→18 的离线迁移加入。
+- `reading_marks.pdf_continued_json` 与 `reading_mark_places.pdf_continued_json` 由普通结构追加 `reading-marks-continued` 加入（见[⑦ 第 4.4 节](07-versioned-storage.md#44-只加的结构变化不停服)）。
 
 ### 6.3 Agent 的同等授权
 

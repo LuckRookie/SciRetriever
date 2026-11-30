@@ -453,7 +453,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在库里，同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（计划 26 的 04–07 合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在库里，同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（计划 26 的 04–07 合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
 - **应用。** 增补集由显式命令应用，可以在服务运行时执行：取写许可，在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。启动不自动应用。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，让行给前台写入，记录进度，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。
 - **新版本打开。** 缺少本版本需要的增补集时拒绝打开并给出明确原因；增补集已应用、回填未完成时照常打开。
@@ -516,7 +516,7 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 | 表                  | 字段与约束                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | saved_filters       | filter_id TEXT PK（随机 UUID）；name 非空、UNIQUE；query_json 合法 JSON（解析后的规范 `LibraryQuery`）；sort 非空；created_at、updated_at（TEXT NOT NULL，由服务写入 UTC ISO 8601 时间，不设 SQL 默认值，同 folders）。不保存操作人，同 folders；不进入 `LIBRARY_STATE_INPUT_TABLES`                                                                                                                          |
-| reading_mark_places | PK(mark_id,target_kind,target_id)；mark_id FK→reading_marks，ON DELETE CASCADE；target_kind 为 pdf 或 document；target_id 为 PDF sha256（64 字符）或 document_version_id；pdf_page、pdf_rects_json 与 document_start_utf8、document_end_utf8 两组按 target_kind 恰好一组非空；similarity 在 0.7–1；method 非空；located_at（TEXT NOT NULL，写法同上）。是可重建的缓存，不设对文档版本的外键，同 reading_marks |
+| reading_mark_places | PK(mark_id,target_kind,target_id)；mark_id FK→reading_marks，ON DELETE CASCADE；target_kind 为 pdf 或 document；target_id 为 PDF sha256（64 字符）或 document_version_id；pdf_page、pdf_rects_json 与 document_start_utf8、document_end_utf8 两组按 target_kind 恰好一组非空；增补集 `reading-marks-continued` 追加可空 `pdf_continued_json`（合法 JSON，与 `reading_marks` 同名列）；similarity 在 0.7–1；method 非空；located_at（TEXT NOT NULL，写法同上）。是可重建的缓存，不设对文档版本的外键，同 reading_marks |
 
 两表都只由离线迁移加入，启动不自动加表；它们不推进文献状态或检索 source revision。
 

@@ -11,6 +11,7 @@ import {
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
+  READING_MARKS_CONTINUED_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { withoutDocumentLayers } from "./document-layers-fixture.js";
@@ -97,6 +98,24 @@ it("upgrades an archived catalog without the layers table by the plain document-
     } finally {
       check.close();
     }
+    // The reading-marks-continued addition that follows is applied next.
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: READING_MARKS_CONTINUED_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          READING_MARKS_CONTINUED_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
     await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
       status: "ready",
     });

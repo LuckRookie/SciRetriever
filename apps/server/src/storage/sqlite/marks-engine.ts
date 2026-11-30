@@ -59,6 +59,13 @@ function present(db: DatabaseSync, row: Record<string, unknown>): ReadingMark {
             sha256: row.pdf_sha256,
             page: Number(row.pdf_page),
             rects: JSON.parse(String(row.pdf_rects_json)) as unknown,
+            ...(row.pdf_continued_json === null
+              ? {}
+              : {
+                  continued: JSON.parse(
+                    String(row.pdf_continued_json),
+                  ) as unknown,
+                }),
           },
     document:
       row.document_version_id === null
@@ -73,7 +80,7 @@ function present(db: DatabaseSync, row: Record<string, unknown>): ReadingMark {
     deleted_at: row.deleted_at,
     places: db
       .prepare(
-        "SELECT mark_id,target_kind,target_id,pdf_page,pdf_rects_json,document_start_utf8,document_end_utf8,similarity,method,located_at FROM reading_mark_places WHERE mark_id=? AND method=? ORDER BY target_kind,target_id",
+        "SELECT mark_id,target_kind,target_id,pdf_page,pdf_rects_json,pdf_continued_json,document_start_utf8,document_end_utf8,similarity,method,located_at FROM reading_mark_places WHERE mark_id=? AND method=? ORDER BY target_kind,target_id",
       )
       .all(String(row.mark_id), MARK_LOCATE_METHOD)
       .map((place) => ({
@@ -84,6 +91,11 @@ function present(db: DatabaseSync, row: Record<string, unknown>): ReadingMark {
                   sha256: place.target_id,
                   page: place.pdf_page,
                   rects: JSON.parse(String(place.pdf_rects_json)),
+                  ...(place.pdf_continued_json === null
+                    ? {}
+                    : {
+                        continued: JSON.parse(String(place.pdf_continued_json)),
+                      }),
                 },
               }
             : {
@@ -102,7 +114,7 @@ function present(db: DatabaseSync, row: Record<string, unknown>): ReadingMark {
 function mark(db: DatabaseSync, id: string) {
   const row = db
     .prepare(
-      "SELECT mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor FROM reading_marks WHERE mark_id=?",
+      "SELECT mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,pdf_continued_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor FROM reading_marks WHERE mark_id=?",
     )
     .get(id);
   if (
@@ -199,7 +211,10 @@ function placeTarget(
     return null;
   }
   checkPdf(db, literature, target.pdf);
-  if (old.kind === "region" && old.pdf_sha256 !== target.pdf.sha256)
+  if (
+    old.kind === "region" &&
+    (old.pdf_sha256 !== target.pdf.sha256 || target.pdf.continued !== undefined)
+  )
     fail("mark-anchor-invalid");
   const asset = db
     .prepare(
@@ -249,7 +264,7 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
         items: sortMarks(
           db
             .prepare(
-              `SELECT mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor FROM reading_marks WHERE literature_id=? AND deleted_at IS NULL AND ${visibleObjectSql("mark", "mark_id")} ORDER BY created_at,mark_id`,
+              `SELECT mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,pdf_continued_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor FROM reading_marks WHERE literature_id=? AND deleted_at IS NULL AND ${visibleObjectSql("mark", "mark_id")} ORDER BY created_at,mark_id`,
             )
             .all(op.request.literature_id)
             .map((row) => present(db, row)),
@@ -276,7 +291,7 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
         if (q.pdf) checkPdf(db, q.literature_id, q.pdf);
         if (q.document) checkDocument(db, q.literature_id, q.document);
         db.prepare(
-          "INSERT INTO reading_marks(mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+          "INSERT INTO reading_marks(mark_id,literature_id,kind,color,note,quote,quote_prefix,quote_suffix,pdf_sha256,pdf_page,pdf_rects_json,pdf_continued_json,document_version_id,document_start_utf8,document_end_utf8,created_at,updated_at,deleted_at,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
         ).run(
           id,
           q.literature_id,
@@ -289,6 +304,7 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
           q.pdf?.sha256 ?? null,
           q.pdf?.page ?? null,
           q.pdf ? JSON.stringify(q.pdf.rects) : null,
+          q.pdf?.continued ? JSON.stringify(q.pdf.continued) : null,
           q.document?.document_version_id ?? null,
           q.document?.start_utf8 ?? null,
           q.document?.end_utf8 ?? null,
@@ -306,19 +322,21 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
           placeTarget(db, old, q.target);
           const pdf = "pdf" in q.target ? q.target.pdf : null;
           const document = "document" in q.target ? q.target.document : null;
+          const maxPage = pdf ? (pdf.continued?.page ?? pdf.page) : null;
           if (
-            pdf &&
-            (!Number.isSafeInteger(r.page_count) || r.page_count! < pdf.page)
+            maxPage !== null &&
+            (!Number.isSafeInteger(r.page_count) || r.page_count! < maxPage)
           )
             fail("mark-anchor-invalid");
           db.prepare(
-            "INSERT INTO reading_mark_places(mark_id,target_kind,target_id,pdf_page,pdf_rects_json,document_start_utf8,document_end_utf8,similarity,method,located_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(mark_id,target_kind,target_id) DO UPDATE SET pdf_page=excluded.pdf_page,pdf_rects_json=excluded.pdf_rects_json,document_start_utf8=excluded.document_start_utf8,document_end_utf8=excluded.document_end_utf8,similarity=excluded.similarity,method=excluded.method,located_at=excluded.located_at",
+            "INSERT INTO reading_mark_places(mark_id,target_kind,target_id,pdf_page,pdf_rects_json,pdf_continued_json,document_start_utf8,document_end_utf8,similarity,method,located_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(mark_id,target_kind,target_id) DO UPDATE SET pdf_page=excluded.pdf_page,pdf_rects_json=excluded.pdf_rects_json,pdf_continued_json=excluded.pdf_continued_json,document_start_utf8=excluded.document_start_utf8,document_end_utf8=excluded.document_end_utf8,similarity=excluded.similarity,method=excluded.method,located_at=excluded.located_at",
           ).run(
             q.mark_id,
             pdf ? "pdf" : "document",
             pdf?.sha256 ?? document!.document_version_id,
             pdf?.page ?? null,
             pdf ? JSON.stringify(pdf.rects) : null,
+            pdf?.continued ? JSON.stringify(pdf.continued) : null,
             document?.start_utf8 ?? null,
             document?.end_utf8 ?? null,
             q.similarity,
@@ -330,10 +348,14 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
           const q = op.request;
           if (q.pdf) checkPdf(db, literatureId, q.pdf);
           if (q.document) checkDocument(db, literatureId, q.document);
-          if (q.pdf === undefined && old.kind === "region" && q.document)
+          if (
+            old.kind === "region" &&
+            ((q.pdf === undefined && q.document) ||
+              q.pdf?.continued !== undefined)
+          )
             fail("mark-anchor-invalid");
           db.prepare(
-            "UPDATE reading_marks SET color=?,note=?,pdf_sha256=?,pdf_page=?,pdf_rects_json=?,document_version_id=?,document_start_utf8=?,document_end_utf8=?,updated_at=? WHERE mark_id=?",
+            "UPDATE reading_marks SET color=?,note=?,pdf_sha256=?,pdf_page=?,pdf_rects_json=?,pdf_continued_json=?,document_version_id=?,document_start_utf8=?,document_end_utf8=?,updated_at=? WHERE mark_id=?",
           ).run(
             q.color ?? String(old.color),
             q.note ?? String(old.note),
@@ -342,6 +364,11 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
             q.pdf
               ? JSON.stringify(q.pdf.rects)
               : (old.pdf_rects_json as string | null),
+            q.pdf
+              ? q.pdf.continued
+                ? JSON.stringify(q.pdf.continued)
+                : null
+              : (old.pdf_continued_json as string | null),
             q.document
               ? q.document.document_version_id
               : (old.document_version_id as string | null),

@@ -793,7 +793,6 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
       },
       "synthetic-peer",
     );
-    if (purposes[0] === "intake") return { paired, client: null };
     const transport = new StreamableHTTPClientTransport(
         new URL("/mcp", web.origin),
         {
@@ -948,27 +947,21 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
     }
     expect((await post("maintenance", envelope, "invalid")).status).toBe(403);
     const intake = await connect(["intake"]);
-    expect(
-      (
-        await fetch(web.origin + "/mcp", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${intake.paired.token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "initialize",
-            params: {
-              protocolVersion: "2025-03-26",
-              capabilities: {},
-              clientInfo: { name: "fixture", version: "1" },
-            },
-          }),
-        })
-      ).status,
-    ).toBe(403);
+    const intakeTools = (await intake.client!.listTools()).tools.map(
+      (t) => t.name,
+    );
+    expect(intakeTools).not.toContain("marks_query");
+    expect(intakeTools).not.toContain("marks_manage");
+    for (const [name, args] of [
+      ["marks_query", { operation: "list", request: { literature_id: paper } }],
+      ["marks_manage", textEnvelope],
+    ] as const) {
+      const denied = await intake.client!.callTool({ name, arguments: args });
+      expect(denied.isError).toBe(true);
+      expect(denied.structuredContent).toMatchObject({
+        result: { failure: { code: "device-purpose-forbidden" } },
+      });
+    }
     for (const kind of ["query", "maintenance"]) {
       const response = await fetch(`${web.origin}/api/v1/${kind}/marks`, {
         method: "POST",
@@ -994,3 +987,281 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
     await e.close();
   }
 }, 90000);
+
+function twoPagePdf(identifier = "10.5555/two-page-marks"): Uint8Array {
+  const content1 = `BT /F1 14 Tf 40 740 Td (Two Page Paper) Tj 0 -24 Td (DOI: ${identifier}) Tj 0 -24 Td (Page 1 ending text) Tj ET`;
+  const content2 = `BT /F1 14 Tf 40 740 Td (Page 2 continuation text) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(content1)} >>\nstream\n${content1}\nendstream`,
+    `<< /Length ${Buffer.byteLength(content2)} >>\nstream\n${content2}\nendstream`,
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(body, "utf8"));
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(body, "utf8");
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1))
+    body += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(body, "utf8"));
+}
+
+it("persists and exports cross-page PDF continued anchors and places across CLI, HTTP and MCP", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-marks-continued-"));
+  const app = await createApplication(home, { indexRefreshIntervalMs: null });
+  const q = await createQueryApplication(home);
+  const screen = new ProductionWorkbenchSession(null, undefined);
+  const web = await startWorkbenchHttp({
+    session: screen,
+    access: workbenchTestAccess,
+    assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
+    query: {
+      application: q,
+      maintenance: app.maintenance!,
+      archiveOperation: (op, value, signal) =>
+        executeMaintenance(app, op, value, signal),
+    },
+    devices: {
+      service: app.deviceConnections,
+      routes: deviceBusinessRoutes(app, q),
+    },
+  });
+  const mcpServer = createMcpServer({ home, maintenance: true });
+  const mcpClient = new Client({ name: "continued-marks", version: "1" });
+  try {
+    await app.database.putLiterature(parseLiterature(FIXTURE_LITERATURE));
+    const pdf = twoPagePdf();
+    await app.maintenance!.ingestPdf({ literature_id: paper, bytes: pdf });
+    const digest = await sha256(pdf);
+    const login = await workbenchLogin(web.origin),
+      landing = await fetch(web.origin, { headers: { Cookie: login } }),
+      cookies = `${login}; ${landing.headers.get("set-cookie")!.split(";")[0]!}`;
+    const grant = await fetch(web.origin + "/api/clients", {
+      method: "POST",
+      headers: {
+        Cookie: cookies,
+        Origin: web.origin,
+        "Content-Type": "application/json",
+        "X-Workbench-Init": "1",
+      },
+      body: "{}",
+    });
+    const access = (await grant.json()) as { client_id: string; csrf: string };
+    const post = (kind: "query" | "maintenance", request: unknown) =>
+      fetch(
+        `${web.origin}/api/v1/${kind}/marks?client_id=${access.client_id}`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: cookies,
+            Origin: web.origin,
+            "Content-Type": "application/json",
+            "X-Workbench-CSRF": access.csrf,
+            "X-SciRetriever-Protocol-Version": "1",
+          },
+          body: JSON.stringify({ protocol_version: 1, request }),
+        },
+      );
+
+    const continuedAnchor = {
+      sha256: digest,
+      page: 1,
+      rects: [[72, 740, 420, 12]],
+      continued: { page: 2, rects: [[72, 48, 210, 12]] },
+    };
+    const createdHttp = await post("maintenance", {
+      operation: "create",
+      request: {
+        literature_id: paper,
+        kind: "highlight",
+        color: "green",
+        quote: "Sentence starting on page 1 and finishing on page 2.",
+        note: "跨页笔记 #跨页",
+        pdf: continuedAnchor,
+      },
+    });
+    expect(createdHttp.status).toBe(200);
+    const created = parseReadingMark((await createdHttp.json()).result);
+    expect(created.pdf).toEqual(continuedAnchor);
+
+    // Updating only note preserves continued; updating pdf can clear or change continued.
+    const noteUpdated = await app.marks.manage({
+      operation: "update",
+      request: { mark_id: created.mark_id, note: "更新笔记 #跨页" },
+    });
+    expect(noteUpdated.pdf).toEqual(continuedAnchor);
+
+    const cleared = await app.marks.manage({
+      operation: "update",
+      request: {
+        mark_id: created.mark_id,
+        pdf: { sha256: digest, page: 1, rects: [[72, 740, 420, 12]] },
+      },
+    });
+    expect("continued" in cleared.pdf!).toBe(false);
+
+    const restored = await app.marks.manage({
+      operation: "update",
+      request: { mark_id: created.mark_id, pdf: continuedAnchor },
+    });
+    expect(restored.pdf).toEqual(continuedAnchor);
+
+    // Region marks cannot receive continued via create, update or place.
+    const region = await app.marks.manage({
+      operation: "create",
+      request: {
+        literature_id: paper,
+        kind: "region",
+        color: "purple",
+        pdf: { sha256: digest, page: 1, rects: [[40, 100, 120, 80]] },
+      },
+    });
+    await expect(
+      app.marks.manage({
+        operation: "update",
+        request: { mark_id: region.mark_id, pdf: continuedAnchor },
+      }),
+    ).rejects.toMatchObject({ code: "mark-anchor-invalid" });
+    await expect(
+      app.marks.manage({
+        operation: "place",
+        request: {
+          mark_id: region.mark_id,
+          target: { pdf: continuedAnchor },
+          similarity: 0.95,
+          method: MARK_LOCATE_METHOD,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "mark-anchor-invalid" });
+
+    // Place checks continued.page against actual PDF page_count (2).
+    const placedTarget = {
+      sha256: digest,
+      page: 1,
+      rects: [[74, 742, 416, 12]],
+      continued: { page: 2, rects: [[74, 50, 206, 12]] },
+    };
+    const placed = await app.marks.manage({
+      operation: "place",
+      request: {
+        mark_id: created.mark_id,
+        target: { pdf: placedTarget },
+        similarity: 0.91,
+        method: MARK_LOCATE_METHOD,
+      },
+    });
+    expect(placed.places).toEqual([
+      {
+        target: { pdf: placedTarget },
+        similarity: 0.91,
+        method: MARK_LOCATE_METHOD,
+        located_at: expect.any(String),
+      },
+    ]);
+    await expect(
+      app.marks.manage({
+        operation: "place",
+        request: {
+          mark_id: created.mark_id,
+          target: {
+            pdf: {
+              sha256: digest,
+              page: 2,
+              rects: [[72, 740, 200, 12]],
+              continued: { page: 3, rects: [[72, 48, 120, 12]] },
+            },
+          },
+          similarity: 0.9,
+          method: MARK_LOCATE_METHOD,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "mark-anchor-invalid" });
+
+    // HTTP, CLI and MCP return identical list, JSON export and Markdown export.
+    const listedHttp = (
+      await (
+        await post("query", {
+          operation: "list",
+          request: { literature_id: paper },
+        })
+      ).json()
+    ).result as { items: ReadingMark[] };
+    const found = listedHttp.items.find((m) => m.mark_id === created.mark_id)!;
+    expect(found.pdf).toEqual(continuedAnchor);
+    expect(found.places[0]!.target).toEqual({ pdf: placedTarget });
+
+    const reqFile = join(home, "req.json");
+    await writeFile(
+      reqFile,
+      JSON.stringify({ literature_id: paper, format: "json" }),
+    );
+    const cliJson = await runCli(
+      ["marks", "export", "--request", reqFile, "--json"],
+      { home, stdout: () => {}, stderr: () => {} },
+    );
+    expect(cliJson.code).toBe(0);
+    expect(
+      JSON.parse((cliJson.value as { content: string }).content).items,
+    ).toEqual(listedHttp.items);
+
+    await writeFile(
+      reqFile,
+      JSON.stringify({ literature_id: paper, format: "markdown" }),
+    );
+    const mdOut: string[] = [];
+    const cliMd = await runCli(["marks", "export", "--request", reqFile], {
+      home,
+      stdout: (text) => mdOut.push(text),
+      stderr: () => {},
+    });
+    expect(cliMd.code).toBe(0);
+    expect(mdOut.join("")).toContain(
+      "- **结论**（第 1–2 页） > Sentence starting on page 1 and finishing on page 2.",
+    );
+
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await mcpServer.connect(a);
+    await mcpClient.connect(b);
+    const mcpCreated = await mcpClient.callTool({
+      name: "marks_manage",
+      arguments: {
+        operation: "create",
+        request: {
+          literature_id: paper,
+          kind: "highlight",
+          color: "blue",
+          quote: "MCP cross-page highlight.",
+          pdf: continuedAnchor,
+        },
+      },
+    });
+    expect(mcpCreated.isError, JSON.stringify(mcpCreated)).not.toBe(true);
+    expect(mcpCreated.structuredContent).toMatchObject({
+      result: { pdf: continuedAnchor },
+    });
+    const mcpList = await mcpClient.callTool({
+      name: "marks_query",
+      arguments: { operation: "list", request: { literature_id: paper } },
+    });
+    expect(mcpList.isError, JSON.stringify(mcpList)).not.toBe(true);
+    expect(
+      (mcpList.structuredContent as { result: { items: ReadingMark[] } }).result
+        .items,
+    ).toHaveLength(3);
+  } finally {
+    await mcpClient.close();
+    await web.close();
+    await screen.close();
+    await q.close();
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 40_000);

@@ -93,7 +93,13 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 
 `document-layers` 为概览与脉络新建一张登记表，是普通追加，不停服：先执行追加，再换上新版本（新版本在没有这张表的库上拒绝启动）。
 
-当前版本需要五项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部五项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
+`reading-marks-continued` 为 `reading_marks` 与 `reading_mark_places` 各追加一列可空的 `pdf_continued_json`（存放跨页 PDF 批注的下一页位置），是普通追加，不停服，也不重建表：先执行追加，再换上新版本（新版本在缺少该项的库上以 `catalog-addition-required` 拒绝启动；旧版本照常读写该库，忽略新增列）：
+
+```bash
+sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition reading-marks-continued
+```
+
+当前版本需要六项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部六项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
 
 缺几项时，按 `catalog-addition-required` 报出的名字逐项执行，每次一项。`library-trash` 加入文献的“最近删除”（一张空表、一个索引和九个触发器，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）：
 

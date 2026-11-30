@@ -38,10 +38,16 @@ export const MARK_LIMITS = Object.freeze({
 });
 /** Page-relative rectangles in PDF units at scale 1, top-left origin: [x, y, width, height]. */
 export type MarkRect = readonly [number, number, number, number];
+/** Continuation on the immediately following PDF page (`page === anchor.page + 1`). */
+export interface MarkPdfContinuation {
+  readonly page: number;
+  readonly rects: readonly MarkRect[];
+}
 export interface MarkPdfAnchor {
   readonly sha256: string;
   readonly page: number;
   readonly rects: readonly MarkRect[];
+  readonly continued?: MarkPdfContinuation;
 }
 export interface MarkDocumentAnchor {
   readonly document_version_id: string;
@@ -161,32 +167,53 @@ function coordinate(value: unknown, min: number): number {
     fail();
   return Math.round(value * 100) / 100;
 }
-export function parseMarkPdfAnchor(value: unknown): MarkPdfAnchor {
-  const r = tagRecord(value, ["sha256", "page", "rects"]);
+function parseMarkRects(value: unknown): readonly MarkRect[] {
   if (
-    !Array.isArray(r.rects) ||
-    !r.rects.length ||
-    r.rects.length > MARK_LIMITS.rects
+    !Array.isArray(value) ||
+    !value.length ||
+    value.length > MARK_LIMITS.rects
   )
     fail();
+  return Object.freeze(
+    value.map((rect: unknown) => {
+      if (!Array.isArray(rect) || rect.length !== 4) fail();
+      const [x, y, w, h] = rect as unknown[];
+      const width = coordinate(w, 0),
+        height = coordinate(h, 0);
+      if (width <= 0 || height <= 0) fail();
+      return Object.freeze([
+        coordinate(x, -10),
+        coordinate(y, -10),
+        width,
+        height,
+      ] as const);
+    }),
+  );
+}
+export function parseMarkPdfAnchor(value: unknown): MarkPdfAnchor {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
+  const r = value as Record<string, unknown>;
+  optional(r, ["sha256", "page", "rects", "continued"]);
+  if (!("sha256" in r) || !("page" in r) || !("rects" in r)) fail();
+  const page = tagInteger(r.page, 1);
+  const rects = parseMarkRects(r.rects);
+  if (r.continued === undefined)
+    return Object.freeze({
+      sha256: sha256(r.sha256),
+      page,
+      rects,
+    });
+  const next = tagRecord(r.continued, ["page", "rects"]);
+  const nextPage = tagInteger(next.page, 1);
+  if (nextPage !== page + 1) fail();
   return Object.freeze({
     sha256: sha256(r.sha256),
-    page: tagInteger(r.page, 1),
-    rects: Object.freeze(
-      r.rects.map((rect: unknown) => {
-        if (!Array.isArray(rect) || rect.length !== 4) fail();
-        const [x, y, w, h] = rect as unknown[];
-        const width = coordinate(w, 0),
-          height = coordinate(h, 0);
-        if (width <= 0 || height <= 0) fail();
-        return Object.freeze([
-          coordinate(x, -10),
-          coordinate(y, -10),
-          width,
-          height,
-        ] as const);
-      }),
-    ),
+    page,
+    rects,
+    continued: Object.freeze({
+      page: nextPage,
+      rects: parseMarkRects(next.rects),
+    }),
   });
 }
 export function parseMarkDocumentAnchor(value: unknown): MarkDocumentAnchor {
@@ -296,8 +323,12 @@ export function parseMarkOperation(value: unknown): MarkOperation {
       document =
         r.document == null ? null : parseMarkDocumentAnchor(r.document),
       quote = text(r.quote ?? "", MARK_LIMITS.quote);
-    // A region lives on a PDF page; a highlight needs its words and a place.
-    if (markKind === "region" ? !pdf : !quote.trim() || (!pdf && !document))
+    // A region lives on a single PDF page; a highlight needs its words and a place.
+    if (
+      markKind === "region"
+        ? !pdf || pdf.continued !== undefined
+        : !quote.trim() || (!pdf && !document)
+    )
       fail();
     return {
       operation: op,
@@ -360,17 +391,20 @@ export function parseReadingMark(value: unknown): ReadingMark {
     JSON.stringify(r.tags) !== JSON.stringify(markTags(note))
   )
     fail();
+  const markKind = kind(r.kind);
+  const pdf = r.pdf === null ? null : parseMarkPdfAnchor(r.pdf);
+  if (markKind === "region" && pdf?.continued !== undefined) fail();
   return Object.freeze({
     mark_id: parseMarkId(r.mark_id),
     literature_id: parseLiteratureId(r.literature_id),
-    kind: kind(r.kind),
+    kind: markKind,
     color: color(r.color),
     note,
     tags: Object.freeze(markTags(note)),
     quote: text(r.quote, MARK_LIMITS.quote),
     quote_prefix: text(r.quote_prefix, MARK_LIMITS.context),
     quote_suffix: text(r.quote_suffix, MARK_LIMITS.context),
-    pdf: r.pdf === null ? null : parseMarkPdfAnchor(r.pdf),
+    pdf,
     document: r.document === null ? null : parseMarkDocumentAnchor(r.document),
     created_at: parseUtcTimestamp(r.created_at),
     updated_at: parseUtcTimestamp(r.updated_at),
@@ -407,10 +441,13 @@ export function marksMarkdown(
       lines.push("", `## ${heading}`, "");
     }
     const label = MARK_COLOR_LABELS[mark.color];
+    const pages = mark.pdf?.continued
+      ? `（第 ${mark.pdf.page}–${mark.pdf.continued.page} 页）`
+      : "";
     lines.push(
       mark.kind === "region"
         ? `- **${label}** 框选区域${mark.pdf ? `（第 ${mark.pdf.page} 页）` : ""}`
-        : `- **${label}** > ${mark.quote.replace(/\s+/gu, " ").trim()}`,
+        : `- **${label}**${pages} > ${mark.quote.replace(/\s+/gu, " ").trim()}`,
     );
     for (const line of mark.note.trim() ? mark.note.trim().split("\n") : [])
       lines.push(`  ${line}`);

@@ -1313,12 +1313,42 @@ export const DOCUMENT_LAYERS_ADDITION = defineCatalogAddition(
   [DOCUMENT_LAYERS_TABLE_SQL, ...DOCUMENT_LAYERS_INDEX_SQL],
 );
 
+/**
+ * Optional next-page continuation on a PDF reading mark or relocated PDF place
+ * (user-organization spec 5.1/5.2/5.7). A plain additive change (storage spec
+ * 4.4): two nullable JSON columns, no rebuild, no trigger; the service keeps
+ * running and older releases ignore the appended columns.
+ */
+const READING_MARKS_CONTINUED_COLUMN =
+  "pdf_continued_json TEXT CHECK(pdf_continued_json IS NULL OR json_valid(pdf_continued_json))";
+const READING_MARKS_CONTINUED_STATEMENTS = [
+  `ALTER TABLE reading_marks ADD COLUMN ${READING_MARKS_CONTINUED_COLUMN}`,
+  `ALTER TABLE reading_mark_places ADD COLUMN ${READING_MARKS_CONTINUED_COLUMN}`,
+] as const;
+export const READING_MARKS_CONTINUED_TABLE_SQL = withColumns(
+  baseTable("reading_marks"),
+  ",CHECK((pdf_sha256 IS NULL)=",
+  [READING_MARKS_CONTINUED_COLUMN],
+);
+export const READING_MARK_PLACES_CONTINUED_TABLE_SQL = withColumns(
+  baseTable("reading_mark_places"),
+  ",PRIMARY KEY(mark_id,target_kind,target_id)",
+  [READING_MARKS_CONTINUED_COLUMN],
+);
+export const READING_MARKS_CONTINUED_ADDITION = defineCatalogAddition(
+  "reading-marks-continued",
+  READING_MARKS_CONTINUED_STATEMENTS,
+  [],
+  [READING_MARKS_CONTINUED_TABLE_SQL, READING_MARK_PLACES_CONTINUED_TABLE_SQL],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
   LIBRARY_TRASH_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
+  READING_MARKS_CONTINUED_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

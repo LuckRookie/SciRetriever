@@ -113,7 +113,7 @@ metadata_only 仅存 intake_batches.request_json，不增加列；import-engine 
 
 `intake-items.ts` 还保存首次预览物化的数据条目、可能重复候选、决定审计与三十天保留期限。`lookup-stage` 在确认之前暂存 `lookup` 分段的每一行：行号、原文或原因变了的行与不再出现的行删去重建，其余保留认篇结果与决定；确认后不再改动。普通条目和批次成员写入仍检查原状态；结束后的决定与文件结算走专用受限操作。`import-engine.ts` 在同一事务里替换待决定回执并更新原批次成员与结果，过期清理保留 `decision-expired` 报告原因，不重开批次、不改变身份规则或表结构。
 
-`marks-engine.ts` 在 `reading_mark_places` 按批注与目标替换位置，读取仅给当前定位方法，随批注物理清除级联；定位不改 `reading_marks` 原锚点或文献状态。`place` 的 PDF 校验先只读检查，再带页数进入写事务重判；原 `create`/`update` 锚点规则保持。
+`marks-engine.ts` 在 `reading_mark_places` 按批注与目标替换位置，读取仅给当前定位方法，随批注物理清除级联；定位不改 `reading_marks` 原锚点或文献状态。增补集 `reading-marks-continued` 为两表各追加可空列 `pdf_continued_json`（普通追加，不重建表）以保存跨到下一页的 PDF 高亮矩形；`place` 的 PDF 校验先只读检查，再带页数进入写事务重判（同时校验 `continued.page` 不超页数）；框选不允许带 `continued`，原 `create`/`update` 锚点规则保持。
 
 [intake-objects.ts](intake-objects.ts) 在文献、文件夹、成员、资产关系与批注的创建事务中登记批次归属；文献登记与 created 成员在同一事务完成，保留条目的延迟决定沿用原保留校验进入身份发布事务。[intake-withdrawal-engine.ts](intake-withdrawal-engine.ts) 在单个事务中重判八种保留原因、检查忙碌任务、撤回或恢复并保存报告。撤回记录读回与恢复预估复用已有记录和剩余标记；与批次状态在同一个只读快照返回，恢复执行重新读取剩余标记。旧批次没有登记时，有任何文件夹成员或批注都保留；不推断历史归属。共享文件字节与来源事实保留。
 
