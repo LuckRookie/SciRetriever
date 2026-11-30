@@ -355,9 +355,10 @@ it("keeps the latest outline target, text settings and reading position across a
     });
     await search.fill("Paragraph 300");
     await search.press("Enter");
+    // Only part of the text is read: the layer's second line says so.
     expect(
       await w.page.locator(".reader-find [role=status]").textContent(),
-    ).toContain("已加载范围");
+    ).toContain("只查了已加载的部分");
     // Only the words are marked (spec 2.5): the match's own text.
     expect(
       await w.page.evaluate(() =>

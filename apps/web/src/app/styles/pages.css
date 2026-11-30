@@ -543,8 +543,14 @@
     color: var(--fg);
   }
   .reader-type-trigger,
-  .reader-more-trigger {
+  .reader-more-trigger,
+  .reader-find-trigger {
     display: inline-flex;
+  }
+  /* 查找 shows selected while its layer is open (reading-experience 1.8.5). */
+  .reader-topbar-tools .reader-find-toggle[aria-expanded="true"] {
+    background: var(--sel);
+    color: var(--fg);
   }
   .reader-type-icon {
     font-family: var(--serif);

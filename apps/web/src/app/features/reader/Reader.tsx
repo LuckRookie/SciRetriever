@@ -48,7 +48,6 @@ import {
   Icon,
   IconButton,
   Menu,
-  SearchField,
   SegmentedControl,
   Tabs,
   Skeleton,
@@ -1208,7 +1207,32 @@ export default function Reader() {
   // “排版” (block 30): a panel from its button, or from “更多” when folded.
   const [typeOpen, setTypeOpen] = useState(false);
   const typeTrigger = useRef<HTMLSpanElement>(null),
-    moreTrigger = useRef<HTMLSpanElement>(null);
+    moreTrigger = useRef<HTMLSpanElement>(null),
+    findTrigger = useRef<HTMLSpanElement>(null);
+  /**
+   * Where the find layer stands (spec 1.8.5), measured while it is open:
+   * under the 查找 icon, its right edge at the icon's; where the bar keeps
+   * 查找 in “更多”, under the bar, 16 px from each side.
+   */
+  const [findPlace, setFindPlace] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    if (!findOpen) return;
+    const measure = () => {
+      const icon = findTrigger.current,
+        bar = moreTrigger.current;
+      const box = (icon ?? bar)?.getBoundingClientRect();
+      if (!box) return setFindPlace(null);
+      const top = box.bottom + 6;
+      setFindPlace(
+        icon
+          ? { top, right: Math.max(8, window.innerWidth - box.right) }
+          : { top, left: 16, right: 16 },
+      );
+    };
+    measure();
+    addEventListener("resize", measure);
+    return () => removeEventListener("resize", measure);
+  }, [findOpen, shell.readerBarWidth]);
   // The term last looked for: Enter again goes on to the next match (spec 1.8.5).
   const findAsked = useRef("");
   // A tab or view switch closes the context menu without acting (spec 1.8.2).
@@ -1929,6 +1953,11 @@ export default function Reader() {
         ];
   const findDisabled = mode === "results" || (mode !== "know" && !ready);
   const toggleFind = () => setFindOpen((value) => !value);
+  /** Closes the find layer; the keys go back to the reading area (spec 1.8.4, 1.8.5). */
+  const closeFind = () => {
+    setFindOpen(false);
+    (document.activeElement as HTMLElement | null)?.blur();
+  };
   const toggleOutline = () =>
     changeLayout(() => {
       layoutPosition.outline = !layoutPosition.outline;
@@ -2707,16 +2736,19 @@ export default function Reader() {
             ? null
             : tool("outline", "outline", { tip: "目录" })}
           {bibliographyPage ? null : (
-            <IconButton
-              aria-label="查找…"
-              tip="查找"
-              shortcut={commandKeys("find")}
-              isDisabled={findDisabled}
-              aria-expanded={findOpen}
-              onPress={toggleFind}
-            >
-              <Icon name="search" />
-            </IconButton>
+            <span ref={findTrigger} className="reader-find-trigger">
+              <IconButton
+                aria-label="查找…"
+                tip="查找"
+                shortcut={commandKeys("find")}
+                isDisabled={findDisabled}
+                aria-expanded={findOpen}
+                className="reader-find-toggle"
+                onPress={toggleFind}
+              >
+                <Icon name="search" />
+              </IconButton>
+            </span>
           )}
           {marking ? (
             <Menu
@@ -2831,47 +2863,81 @@ export default function Reader() {
           <span>正在查看固定来源，阅读不会修改材料。</span>
         </div>
       ) : null}
+      {/* Spec 1.8.5: a floating layer under the 查找 icon, the 排版 panel's
+          kind; it covers the desk and moves neither the paper nor the
+          reading place. One row: the term, the count, back and on, close;
+          a second muted line only when there is more to say. */}
       <div
         className="reader-find"
+        role="dialog"
+        aria-label="查找"
         hidden={!findOpen || mode === "results"}
-        // Spec 1.8.5: Enter goes on, Shift+Enter back; Esc closes the bar and
-        // leaves the place at the current match.
+        data-compact={findPlace && "left" in findPlace ? true : undefined}
+        style={findPlace ?? undefined}
+        // Enter goes on, Shift+Enter back; Esc closes the layer and leaves
+        // the place at the current match.
         onKeyDownCapture={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            setFindOpen(false);
-            // Keys go back to the reading area: they need no click (spec 1.8.4).
-            (event.target as HTMLElement).blur();
+            closeFind();
             return;
           }
-          if (event.key !== "Enter" || !nextMatch) return;
-          const field = event.target as HTMLInputElement;
-          if (event.shiftKey) {
-            event.preventDefault();
-            nextMatch(-1);
-          } else if (field.value === findAsked.current) {
-            event.preventDefault();
-            nextMatch(1);
-          }
+          if (event.key !== "Enter") return;
+          const field = event.target as HTMLElement;
+          if (!(field instanceof HTMLInputElement)) return;
+          event.preventDefault();
+          if (event.shiftKey) nextMatch?.(-1);
+          else if (field.value === findAsked.current && nextMatch) nextMatch(1);
+          else findText(field.value);
         }}
       >
-        <SearchField
-          label="查找…"
+        <Icon name="search" className="reader-find-glass" />
+        <input
+          className="reader-find-field"
+          type="search"
+          aria-label="查找…"
+          placeholder="查找"
+          autoComplete="off"
+          spellCheck={false}
           value={search}
-          onChange={(value) => {
-            setSearch(value);
-            position.query = value;
+          onChange={(event) => {
+            setSearch(event.target.value);
+            position.query = event.target.value;
           }}
-          onSubmit={findText}
         />
-        <span ref={findStatus} role="status" />
-        {nextMatch && (
-          <>
-            <Button onPress={() => nextMatch(-1)}>上一处命中</Button>
-            <Button onPress={() => nextMatch(1)}>下一处命中</Button>
-          </>
-        )}
+        <span ref={findStatus} role="status" className="reader-find-status" />
+        <IconButton
+          aria-label="上一处"
+          shortcut="Shift+Enter"
+          variant="text"
+          size="compact"
+          className="reader-find-previous"
+          isDisabled={!nextMatch}
+          onPress={() => nextMatch?.(-1)}
+        >
+          <Icon name="chevron" />
+        </IconButton>
+        <IconButton
+          aria-label="下一处"
+          shortcut="Enter"
+          variant="text"
+          size="compact"
+          isDisabled={!nextMatch}
+          onPress={() => nextMatch?.(1)}
+        >
+          <Icon name="chevron" />
+        </IconButton>
+        <span className="reader-find-rule" aria-hidden="true" />
+        <IconButton
+          aria-label="关闭查找"
+          shortcut="Esc"
+          variant="text"
+          size="compact"
+          onPress={closeFind}
+        >
+          <Icon name="close" />
+        </IconButton>
       </div>
       <span className="ui-visually-hidden" role="status">
         {scale.spoken}

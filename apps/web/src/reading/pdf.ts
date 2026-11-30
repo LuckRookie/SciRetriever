@@ -7,7 +7,7 @@ import {
   type RenderTask,
   type PDFPageProxy,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { button, node } from "./dom.js";
+import { button, findStatus, node } from "./dom.js";
 import type { ReadingContext } from "./contract.js";
 import type { ReadingPosition } from "./state.js";
 import { readerProblem } from "./dom.js";
@@ -1056,8 +1056,7 @@ export async function renderPdf(
     };
     if (outline) appendOutline(outline);
     const status = () => {
-      const pages = new Set(hits.map((hit) => hit.page)).size;
-      frame.findStatus.textContent = `第 ${current + 1} / ${hits.length} 处 · ${pages} 页`;
+      findStatus(frame.findStatus, `${current + 1} / ${hits.length}`);
     };
     const show = (index: number) => {
       current = index;
@@ -1080,7 +1079,7 @@ export async function renderPdf(
       hits = [];
       current = -1;
       frame.onFindNext?.(null);
-      frame.findStatus.textContent = "正在查找 PDF 自带的文字…";
+      findStatus(frame.findStatus, "", { text: "正在查找 PDF 自带的文字…" });
       for (let n = 1; pdf && n <= pdf.numPages; n++) {
         if (closed || revision !== searchRevision) return;
         const page = await pdf.getPage(n),
@@ -1106,9 +1105,13 @@ export async function renderPdf(
       frame.onFindHits?.([...new Set(found.map((hit) => hit.page))]);
       if (hits.length) show(0);
       else {
-        frame.findStatus.textContent = hasText
-          ? "未找到匹配关键词。"
-          : "此 PDF 没有自带的文字可以检索，可能是扫描文件。";
+        findStatus(
+          frame.findStatus,
+          "无结果",
+          hasText
+            ? undefined
+            : { text: "此 PDF 没有自带的文字可以检索，可能是扫描文件。" },
+        );
         for (const [n, entry] of rendered) highlight(entry.text, n);
       }
     };

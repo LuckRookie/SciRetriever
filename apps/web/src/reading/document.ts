@@ -8,7 +8,7 @@ import {
 } from "@sciretriever/contracts";
 import type { DocumentTextMode, ReadingContext } from "./contract.js";
 import type { FixedSource } from "./source.js";
-import { button, readerErrorMessage } from "./dom.js";
+import { button, findStatus, readerErrorMessage } from "./dom.js";
 import type { ReaderFrame, ReadingAnchor } from "./contract.js";
 import type { ReadingPosition } from "./state.js";
 import {
@@ -1537,30 +1537,33 @@ export async function renderDocument(
     let status = () => {};
     const found = view.find(query, stay, from, () => status());
     if (!found) {
-      frame.findStatus.textContent = query ? "没有匹配" : "";
+      findStatus(frame.findStatus, query ? "无结果" : "");
       return true;
     }
     frame.onFindHits?.([]);
     status = () => {
       const i = found.current();
-      frame.findStatus.textContent =
-        !found.here && !found.away
-          ? "没有匹配"
-          : `本层 ${i >= 0 ? `第 ${i + 1} / ` : ""}${found.here} 处`;
-      if (found.away && found.awayStart !== null) {
-        const where = shown === "overview" ? "脉络与全文" : "全文";
-        frame.findStatus.append(
-          "，",
-          button(`另 ${found.away} 处在${where}里`, () => {
-            const start = found.awayStart!;
-            pendingFrom = start;
-            view.setLayer(shown === "overview" ? "outline" : "full", {
-              point: null,
-              start,
-            });
-          }),
-        );
-      }
+      // The count is this layer's; the rest are offered on the next layer.
+      findStatus(
+        frame.findStatus,
+        found.here ? `${i >= 0 ? i + 1 : "–"} / ${found.here}` : "无结果",
+        found.away && found.awayStart !== null
+          ? {
+              text: `另 ${found.away} 处在不排进${shown === "overview" ? "概览" : "脉络"}的段里，`,
+              action: {
+                label: shown === "overview" ? "到脉络里看" : "到全文里看",
+                run: () => {
+                  const start = found.awayStart!;
+                  pendingFrom = start;
+                  view.setLayer(shown === "overview" ? "outline" : "full", {
+                    point: null,
+                    start,
+                  });
+                },
+              },
+            }
+          : undefined,
+      );
     };
     status();
     const step = found.next;
@@ -1631,13 +1634,13 @@ export async function renderDocument(
     frame.onFindHits?.(blocksHit.map((b) => Number(b.dataset.byteStart)));
     let index = -1;
     const status = () => {
-      frame.findStatus.textContent = `${finished ? "全文" : "已加载范围"}：${
+      findStatus(
+        frame.findStatus,
         !hits.length
-          ? "没有匹配"
-          : index < 0
-            ? `共 ${hits.length} 处 · ${blocksHit.length} 段`
-            : `第 ${index + 1} / ${hits.length} 处 · ${blocksHit.length} 段`
-      }${finished ? "" : "；可继续加载后查找"}`;
+          ? "无结果"
+          : `${index < 0 ? "–" : index + 1} / ${hits.length}`,
+        finished ? undefined : { text: "只查了已加载的部分" },
+      );
     };
     status();
     const jump = (step: 1 | -1 = 1) => {

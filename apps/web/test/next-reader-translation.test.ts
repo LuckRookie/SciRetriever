@@ -197,10 +197,10 @@ it("reads the full text in 原文, 译文 and 对照, keeps the place and the ch
     await field.fill("段落译文");
     await field.press("Enter");
     const status = page.locator(".reader-find [role='status']").first();
-    await expect.poll(() => status.innerText()).toMatch(/第 1 \/ \d+ 处/u);
+    await expect.poll(() => status.innerText()).toMatch(/^1 \/ \d+$/u);
     await readerLanguage(page, "original");
     await shows(page, "original");
-    await expect.poll(() => status.innerText()).toContain("没有匹配");
+    await expect.poll(() => status.innerText()).toContain("无结果");
     await page.getByRole("button", { name: "查找…", exact: true }).click();
 
     // A marked paragraph read in translation: “批注 1” in its margin, and

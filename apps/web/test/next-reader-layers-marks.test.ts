@@ -166,13 +166,27 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     const status = page.locator(".reader-find [role=status]");
     await expect
       .poll(() => status.textContent())
-      .toMatch(/^本层 .*处，另 \d+ 处在脉络与全文里$/u);
+      .toMatch(/^\d+ \/ \d+另 \d+ 处在不排进概览的段里，到脉络里看$/u);
+    // A floating layer: the paper is not pushed down.
+    const layer = page.locator(".reader-find");
+    expect(await layer.evaluate((el) => getComputedStyle(el).position)).toBe(
+      "fixed",
+    );
+    expect(
+      await page
+        .getByRole("button", { name: "查找…", exact: true })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
     expect(page.url()).toContain("layer=overview");
     await shot(page, "B-overview-find");
-    await status.getByRole("button").click();
+    await shot(page, "F-overview-find");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "F-overview-find-390");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await status.getByRole("button", { name: "到脉络里看" }).click();
     await shows(page, "outline");
     await settled(page);
-    await expect.poll(() => status.textContent()).toMatch(/^本层 .*\d+ 处/u);
+    await expect.poll(() => status.textContent()).toMatch(/^\d+ \/ \d+$/u);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -192,6 +206,32 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
         (await drawn(page)).filter((d) => !d.leaf).map((d) => d.text),
       )
       .toContain("can be raised together");
+    // 全文 finds again with the same term; the count stands alone.
+    await expect.poll(() => status.textContent()).toMatch(/^(–|\d+) \/ \d+$/u);
+    await shot(page, "F-full-find");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, "F-full-find-390");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Esc in the layer closes it; the place stays.
+    await search.focus();
+    const place = await page
+      .locator(
+        ".reader-view:not([hidden]) .reading-scroll, .reader-engine-body:not(.reader-beside)",
+      )
+      .first()
+      .evaluate((el) => el.scrollTop);
+    await search.press("Escape");
+    await expect
+      .poll(() => page.locator(".reader-find").isVisible())
+      .toBe(false);
+    expect(
+      await page
+        .locator(
+          ".reader-view:not([hidden]) .reading-scroll, .reader-engine-body:not(.reader-beside)",
+        )
+        .first()
+        .evaluate((el) => el.scrollTop),
+    ).toBe(place);
     expect(errors).toEqual([]);
   } finally {
     await w.close();

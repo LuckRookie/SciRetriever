@@ -71,3 +71,33 @@ export function readerProblem(
   frame.body.append(note);
   if (retry) note.append(button("重试", retry));
 }
+
+/**
+ * The find layer's status (reading-experience 1.8.5): the count on its own
+ * (“1 / 3”, “无结果”), and, when needed, a second line of muted words that
+ * may end in a text button (“到脉络里看”).
+ */
+export function findStatus(
+  host: HTMLElement,
+  count: string,
+  note?: { text: string; action?: { label: string; run(): void } },
+): void {
+  const counted = document.createElement("span");
+  counted.className = "reader-find-count";
+  counted.textContent = count;
+  host.replaceChildren(counted);
+  if (!note) return;
+  const line = document.createElement("span");
+  line.className = "reader-find-note";
+  line.textContent = note.text;
+  if (note.action) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "reader-find-go";
+    go.textContent = note.action.label;
+    const run = note.action.run;
+    go.onclick = () => run();
+    line.append(go);
+  }
+  host.append(line);
+}

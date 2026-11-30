@@ -266,6 +266,13 @@
     border-left: 2px solid color-mix(in srgb, var(--zhu) 70%, transparent);
     font-size: var(--reading-font-size, 20px);
   }
+  /* The machine's words are not set flush to both edges (the paragraph
+     they stand under is): no wide gaps in a narrow column. */
+  .react-reader .reading-article .rl-pi.rl-below,
+  .react-reader .reading-article .rl-pi.rl-below * {
+    text-align: start;
+    text-indent: 0;
+  }
   /* 凡例: how to read the marks, said once, at the front. */
   .rl-rules {
     position: absolute;
