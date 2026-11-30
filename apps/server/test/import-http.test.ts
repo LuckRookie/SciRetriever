@@ -673,7 +673,7 @@ it("opens literature PDF supplement to intake devices, collects candidates, enfo
           "X-Sciretriever-Protocol-Version": "1",
           "X-Sciretriever-File-Name": encodeURIComponent(name),
         },
-        body: bytes,
+        body: new Uint8Array(bytes),
       });
 
     for (const purpose of ["read", "operate"] as const) {

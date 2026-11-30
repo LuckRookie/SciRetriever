@@ -169,8 +169,11 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
     expect("continued" in listedBefore[0]!.pdf!).toBe(false);
     expect(
       "continued" in
-        (listedBefore[0]!.places[0]!.target as { pdf: Record<string, unknown> })
-          .pdf,
+        (
+          listedBefore[0]!.places[0]!.target as unknown as {
+            pdf: Record<string, unknown>;
+          }
+        ).pdf,
     ).toBe(false);
 
     const crossPage = await app.marks.manage({
