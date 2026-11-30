@@ -94,7 +94,7 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 1. `begin_pdf_upload`：传入 `literature_id`、完整文件 `sha256` 和 `byte_size`。返回 `upload_id`、`max_chunk_bytes` 和过期时间。
 2. `append_pdf_upload`：传入 `upload_id`、`offset` 和规范 `bytes_base64`，每块最多 192 KiB。offset 必须连续；已经收到的相同字节可重试，跳跃或不一致的重放会拒绝。
 3. `commit_pdf_upload`：只传 `upload_id`，完整大小和 hash 匹配后消费缓冲并调用 Web/CLI 共用的 PDF 接纳服务。已存在主 PDF 时拒绝覆盖，接纳不等于文章身份已核验。
-4. 放弃时调用 `discard_pdf_upload`。上传缓冲只属于当前 MCP 连接，最长存在十分钟；最多四个、总计 32 MiB（含正在提交的缓冲），断开清理。完整性校验前失败可继续补传；开始接纳后句柄已消费，遇到结果不明应先读文献事实，不盲目再次提交。
+4. 放弃时调用 `discard_pdf_upload`。上传暂存到本机磁盘且只属于当前 MCP 连接，最长存在十分钟；最多四个在途句柄（含正在提交的），不设单文件或总字节上限（追加时要求暂存目录所在磁盘至少保留 256 MiB 可用空间），断开清理。完整性校验前失败可继续补传；开始接纳后句柄已消费，遇到结果不明应先读文献事实，不盲目再次提交。
 
 这些工具不接收服务器文件路径；调用方选择和读取自己的输入文件。`read_artifact_chunk` / `literature artifact-chunk` 使用：
 
