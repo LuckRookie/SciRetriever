@@ -1332,9 +1332,35 @@ describe("bounded document and material reading", () => {
         receipt.document.document_version_id,
       );
       // Below 1440 px the panel floats over the desk (reading-experience
-      // 1.4), over the 读 ball too: it is closed before the views are switched.
-      await page.getByRole("button", { name: "收起信息", exact: true }).click();
-      await page.locator(".reader-information").waitFor({ state: "hidden" });
+      // 1.4); the balls stand 16 px left of it, never under it (1.9), and
+      // the depth bar, when there is one, ends before it.
+      const clear = await page.evaluate(() => {
+        const panel = document
+            .querySelector(".reader-information-floating")!
+            .getBoundingClientRect(),
+          balls = [
+            ...document.querySelectorAll<HTMLElement>(
+              ".reader-ball-row .reader-ball",
+            ),
+          ].map((ball) => {
+            const r = ball.getBoundingClientRect();
+            return {
+              gap: Math.round(panel.left - r.right),
+              reachable:
+                document
+                  .elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+                  ?.closest(".reader-ball") === ball,
+            };
+          }),
+          bar = document
+            .querySelector(".reader-depth")
+            ?.getBoundingClientRect();
+        return { balls, bar: bar ? bar.right <= panel.left - 15 : null };
+      });
+      expect(clear.balls.length).toBeGreaterThan(0);
+      for (const ball of clear.balls)
+        expect(ball).toEqual({ gap: 16, reachable: true });
+      expect(clear.bar).not.toBe(false);
       const gate = new Promise<void>((resolve) => {
         releaseDelayedRead = resolve;
       });

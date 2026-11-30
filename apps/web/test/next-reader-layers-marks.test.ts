@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { readerPanel } from "./reader-controls.js";
 import { LAYERS_TEXT, storedLayers } from "./stored-layers.js";
 
 /**
@@ -345,6 +346,43 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
         .first()
         .evaluate((el) => el.scrollTop),
     ).toBe(place);
+
+    // Below 1440 px the right panel floats over the desk (1.4): the balls
+    // stand 16 px left of it and the depth bar ends before it (1.9), both
+    // reachable with the panel open.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await readerPanel(page);
+    await page.locator(".reader-information-floating").waitFor();
+    await page.waitForTimeout(400);
+    const clear = await page.evaluate(() => {
+      const panel = document
+        .querySelector(".reader-information-floating")!
+        .getBoundingClientRect();
+      const at = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return {
+          gap: Math.round(panel.left - r.right),
+          reachable: el.contains(
+            document.elementFromPoint(
+              r.left + r.width / 2,
+              r.top + r.height / 2,
+            ),
+          ),
+        };
+      };
+      return {
+        balls: [
+          ...document.querySelectorAll(".reader-ball-row .reader-ball"),
+        ].map(at),
+        bar: at(document.querySelector(".reader-depth")!),
+      };
+    });
+    expect(clear.balls.length).toBeGreaterThan(0);
+    for (const ball of clear.balls)
+      expect(ball).toEqual({ gap: 16, reachable: true });
+    expect(clear.bar.gap).toBeGreaterThanOrEqual(16);
+    expect(clear.bar.reachable).toBe(true);
+    await shot(page, "panel-floating-1280");
     expect(errors).toEqual([]);
   } finally {
     await w.close();

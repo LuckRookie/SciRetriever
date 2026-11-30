@@ -135,6 +135,9 @@
     min-width: 0;
     min-height: 0;
     flex: 1;
+    /* Its controls are placed in its own width (cqw): the depth bar keeps
+       clear of a floating panel (reading-experience 1.9). */
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     overflow: hidden;

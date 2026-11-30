@@ -3030,7 +3030,10 @@ export default function Reader() {
             data-paired={showPair ? "true" : undefined}
             style={
               showPair
-                ? ({ "--pair-left": `${pairLeft}%` } as CSSProperties)
+                ? ({
+                    "--pair-left": `${pairLeft}%`,
+                    "--pair-at": pairLeft,
+                  } as CSSProperties)
                 : undefined
             }
           >

@@ -1268,7 +1268,8 @@
     position: absolute;
     right: 16px;
     bottom: 16px;
-    z-index: 5;
+    /* Above the outline floating by the spine (6), below a floating panel. */
+    z-index: 7;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -1348,13 +1349,34 @@
     cursor: pointer;
   }
   .reader-depth {
+    /* The middle of the reading copy, in the desk's own units. */
+    --depth-x: calc(var(--sheet-left) + var(--sheet-width) / 2);
     position: absolute;
-    left: calc(var(--sheet-left) + var(--sheet-width) / 2);
+    left: var(--depth-x);
     bottom: 16px;
     z-index: 5;
     transform: translateX(-50%);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-1);
+  }
+  /*
+   * The right panel floating over the desk (a window narrower than 1440 px,
+   * reading-experience 1.9): no control goes under it. The balls stand
+   * 16 px left of the panel; the depth bar keeps under the reading copy
+   * unless that would put it under the panel, then it ends 16 px before it.
+   */
+  .react-reader.reader-panel-floating:not(.reader-without-information)
+    .reader-balls {
+    right: calc(var(--panel-width, 352px) + 16px);
+  }
+  .react-reader.reader-panel-floating:not(.reader-without-information)
+    .reader-depth {
+    transform: translateX(
+      min(
+        -50%,
+        calc(100cqw - var(--panel-width, 352px) - 16px - var(--depth-x) - 100%)
+      )
+    );
   }
   /* The last lines can be read above the bar. */
   .reader-surface[data-depth-bar] .reading-scroll {
@@ -1402,8 +1424,9 @@
     outline: none;
   }
   .reader-surface[data-paired] .reader-depth {
-    left: calc(
-      var(--pair-left, 50%) + 8px + var(--sheet-left) + var(--sheet-width) / 2
+    --depth-x: calc(
+      var(--pair-at, 50) * 1cqw + 8px + var(--sheet-left) + var(--sheet-width) /
+        2
     );
   }
   /*
@@ -1429,11 +1452,18 @@
       border-radius: 18px;
       font-size: 14px;
     }
-    .reader-depth {
+    .reader-depth,
+    .react-reader.reader-panel-floating:not(.reader-without-information)
+      .reader-depth {
       left: 16px;
       right: 16px;
       bottom: 8px;
       transform: none;
+    }
+    /* A floating panel over a narrow desk: the bar ends before it. */
+    .react-reader.reader-panel-floating:not(.reader-without-information)
+      .reader-depth {
+      right: calc(var(--panel-width, 352px) + 16px);
     }
   }
   .react-reader .reader-map-button[aria-pressed="true"] {
