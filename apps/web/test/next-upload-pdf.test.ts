@@ -19,12 +19,32 @@ function uploads(page: Page) {
   });
   return sent;
 }
-/** Over the 16 MiB the page used to refuse: a valid PDF with padding after it. */
-const large = () =>
-  Buffer.concat([
-    Buffer.from(workbenchPdf("10.5555/upload-large")),
-    Buffer.alloc(17 * 1024 * 1024, 0x0a),
-  ]);
+/**
+ * Over the 16 MiB the page used to refuse: a valid PDF with a long comment
+ * after its header, its cross-reference moved to match. (Padding after
+ * %%EOF hides `startxref` from MuPDF, which then repairs the file, and a
+ * repaired file is refused like an interrupted download.)
+ */
+const large = () => {
+  const base = Buffer.from(workbenchPdf("10.5555/upload-large")).toString(
+      "latin1",
+    ),
+    header = "%PDF-1.4\n",
+    pad = `%${"x".repeat(17 * 1024 * 1024)}\n`;
+  if (!base.startsWith(header)) throw new Error("unexpected fixture header");
+  const rest = base
+    .slice(header.length)
+    .replace(
+      /^(\d{10}) 00000 n /gmu,
+      (_, at: string) =>
+        `${String(Number(at) + pad.length).padStart(10, "0")} 00000 n `,
+    )
+    .replace(
+      /startxref\n(\d+)/u,
+      (_, at: string) => `startxref\n${Number(at) + pad.length}`,
+    );
+  return Buffer.from(header + pad + rest, "latin1");
+};
 
 it("uploads a PDF from the reader's “更多” through intake: streamed, over 16 MiB, into the day's supplement batch, never the old route (product interface 2.4.2)", async () => {
   const w = await nextWorkspace();
