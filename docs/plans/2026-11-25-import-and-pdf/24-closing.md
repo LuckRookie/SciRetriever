@@ -42,7 +42,7 @@
   - [文献库查询](../../guides/library-query.md)：按保存的筛选查询；全文取得情况。
   - [PDF 获取](../../guides/pdf-acquisition.md)：按范围补全文之后怎样看全文取得情况。
   - [初始化与恢复](../../guides/upgrade.md)：schema 18 的离线迁移步骤；增补集 `document-layers`。
-  - 阅读层（原 09 块的 9.6）：Web 指南里的概览、脉络、导图与换层；Agent 调用里 `document layers` 的读取与 Markdown 导出；建档指南里的 `layers` 一步与翻译一步写阅读层的译文部分。
+  - 阅读层（原 09 块的 9.6）：2026-11-30 已改（`dd862bcb`）：Web 指南的阅读页一节按 ADR 0071 与三层重写；Agent 调用与 Skill 里概览、脉络的说法；建档指南里分层一步的内容与升级后怎样重写。
   - 开发入口或 [tests/README](../../../tests/README.md)：万篇机制检查的运行方法，只写一句并链接 HARNESS。
   - 按[文档影响映射](../../development/documentation-map.md)检查其余影响。
   - 2026-11-19：Web 指南按新界面改写（侧栏、文献库、阅读页、排版面板与主题、上传 PDF、入库、全文检索、算子、任务状态、设置分区）；文献建档指南的界面用词；初始化与恢复补上 schema 18、19 的离线迁移。扩展、Agent、查询与 PDF 获取指南待 14–17 之后核对。
