@@ -6,7 +6,7 @@ import {
   nextWorkspace,
   libraryStatus,
 } from "../../web/test/next-workspace-fixture.js";
-import { readerMore } from "../../web/test/reader-controls.js";
+import { readerMore, readerView } from "../../web/test/reader-controls.js";
 
 it(
   "connects intake navigation, filtering, reading, correction, the four-step operator, visible DSH and named snapshots",
@@ -52,23 +52,23 @@ it(
       await page.locator(`[data-literature-id="${id}"]`).waitFor();
       await capture("library-filter");
       await page.locator(`[data-literature-id="${id}"] .paper-open`).dblclick();
-      // A paper with text opens its full text (reading-experience 6.4); the
-      // views are the top bar's 原文 and PDF, the rest are in “更多” (1.3).
-      await page.locator(".reading-article").waitFor();
-      await page.getByRole("tab", { name: "PDF", exact: true }).click();
+      // A paper opens on its PDF (ADR 0071); the 读 ball goes to the reading
+      // copy and back, the rest is in “更多” (1.3).
+      await readerView(page, "pdf");
       await page
         .locator('.reading-pdf-page[data-rendered="true"]')
         .first()
         .waitFor();
       await capture("reader-pdf");
-      await page.getByRole("tab", { name: "原文", exact: true }).click();
+      await readerView(page, "全文");
       await page.locator(".reading-article").waitFor();
       await capture("reader-text");
       await readerMore(page, "加工结果");
       await page
         .getByRole("region", { name: "文献参与的全部结果", exact: true })
         .waitFor();
-      await page.getByRole("tab", { name: "原文", exact: true }).click();
+      // The results close by their tag in the top bar; back to the reading copy.
+      await readerView(page, "全文");
       // “修改全文” is in “更多”, group “这篇文献” (reading-experience 9.0).
       await readerMore(page, "修改全文");
       const editor = page.getByRole("region", {
