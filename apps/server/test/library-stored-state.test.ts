@@ -133,7 +133,7 @@ it("resumes a bounded backfill, serves the current snapshot, and repairs writes 
   }
 });
 
-it("keeps folder and reading selections, records import and satisfied acquisition, and keeps discovery searchable", async () => {
+it("keeps folder selections without collecting on reading open, records import and satisfied acquisition, and keeps discovery searchable", async () => {
   const f = await libraryFullTextFixture();
   try {
     const query = { query: {}, limit: 30 };
@@ -185,11 +185,12 @@ it("keeps folder and reading selections, records import and satisfied acquisitio
       },
       goal: "ASSET_READY",
     });
+    // ADR 0067 §3: opening a candidate to read does not collect it into the library.
     expect(new Set(await listIds())).toEqual(
-      new Set([1, 2, 3, 5, 6, 7, 8].map(id)),
+      new Set([1, 2, 3, 5, 7, 8].map(id)),
     );
     expect(await executeQuery(f.reader, "library-search", query)).toMatchObject(
-      { total_count: 7 },
+      { total_count: 6 },
     );
     const readCli = (args: string[]) =>
       runCli(["literature", "search", "--json", ...args], {
@@ -198,7 +199,7 @@ it("keeps folder and reading selections, records import and satisfied acquisitio
       });
     expect(await readCli([])).toMatchObject({
       code: 0,
-      value: { total_count: 7 },
+      value: { total_count: 6 },
     });
     expect(await readCli(["--collection-scope", "all"])).toMatchObject({
       code: 0,
