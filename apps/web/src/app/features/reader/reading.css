@@ -1574,7 +1574,7 @@
   .react-reader
     .reader-view[data-view="doc"]
     .reader-page-header-source[data-journal] {
-    font-family: var(--serif);
+    /* The running head is the 辅助 level, sans (spec 1.2): italic only. */
     font-style: italic;
     font-size: 13.5px;
   }

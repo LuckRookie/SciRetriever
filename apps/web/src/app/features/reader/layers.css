@@ -357,9 +357,10 @@
     border-bottom: 2px solid var(--fg);
     opacity: 0.82;
   }
+  /* The 卷末 line is the reader's own words: sans, as all machine text. */
   .reading-colophon p {
     margin: 14px 0 0;
-    font: 400 13px / 1.6 var(--serif);
+    font: 400 13px / 1.6 var(--sans);
     color: var(--fg3);
     text-align: center;
     letter-spacing: 0.12em;
