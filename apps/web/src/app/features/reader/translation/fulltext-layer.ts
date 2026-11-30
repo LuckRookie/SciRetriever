@@ -317,7 +317,16 @@ export function createFullTextLayer(
     const scale = view.element.clientWidth / view.width,
       unplaced: FullTextBlock[] = [];
     twin.style.setProperty("--ft-scale", String(scale));
-    const pageMarks = marks.filter((m) => m.pdf?.page === n);
+    // A mark running on to the next page marks the blocks there too: each
+    // page reads the mark's line boxes on that page.
+    const pageMarks = marks.flatMap((m): ReadingMark[] => {
+      if (!m.pdf) return [];
+      if (m.pdf.page === n) return [m];
+      const next = m.pdf.continued;
+      return next?.page === n && m.kind !== "region"
+        ? [{ ...m, pdf: { sha256: m.pdf.sha256, page: n, rects: next.rects } }]
+        : [];
+    });
     // Every place is read before anything is written, so the text layer is
     // measured once rather than after each block.
     const placed: {

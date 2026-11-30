@@ -87,7 +87,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
           .get(paper) as { sha256: string };
         const now = new Date().toISOString();
         db.prepare(
-          "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,?)",
+          "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,?,NULL)",
         ).run(
           PDF_MARK,
           paper,

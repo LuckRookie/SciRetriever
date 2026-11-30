@@ -2,6 +2,7 @@ import type {
   MarkColor,
   MarkDocumentAnchor,
   MarkPdfAnchor,
+  MarkPdfContinuation,
   MarkRect,
   MarkTarget,
   ReadingMark,
@@ -203,6 +204,35 @@ const reduced = () =>
   document.documentElement.dataset.reducedMotion === "true" ||
   matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Where a mark lies on one PDF here: its page, and the next one it may run on to. */
+interface Placed {
+  readonly page: number;
+  readonly rects: readonly MarkRect[];
+  readonly sim: number;
+  readonly continued?: MarkPdfContinuation;
+}
+/** The part of `range` inside `root`'s contents; null when they do not meet. */
+function within(range: Range, root: Node): Range | null {
+  const r = document.createRange();
+  r.selectNodeContents(root);
+  if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0)
+    r.setStart(range.startContainer, range.startOffset);
+  if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0)
+    r.setEnd(range.endContainer, range.endOffset);
+  return r.collapsed ? null : r;
+}
+/** Two pages' text as one, and where the second begins. */
+function joinIndex(
+  a: ReturnType<typeof indexText>,
+  b: ReturnType<typeof indexText>,
+) {
+  return {
+    text: a.text + b.text,
+    nodes: [...a.nodes, ...b.nodes],
+    offsets: [...a.offsets, ...b.offsets],
+    split: a.text.length,
+  };
+}
 /**
  * The range without the white space at its ends. A PDF's text layer prints
  * the space after a heading as its own glyph: a range that starts there
@@ -369,24 +399,39 @@ export function createPdfMarkSurface(
    * else the place recorded for this file; else where this session found
    * it. Marks of another file found nowhere here are not drawn.
    */
-  const found = new Map<
-    string,
-    { page: number; rects: MarkRect[]; sim: number }
-  >();
-  const anchorOf = (m: ReadingMark) => {
+  const found = new Map<string, Placed>();
+  const anchorOf = (m: ReadingMark): Placed | null => {
     if (m.pdf?.sha256 === sha256)
-      return { page: m.pdf.page, rects: m.pdf.rects, sim: 1 };
+      return {
+        page: m.pdf.page,
+        rects: m.pdf.rects,
+        sim: 1,
+        ...(m.pdf.continued ? { continued: m.pdf.continued } : {}),
+      };
     const recorded = recordedPlace(m, { kind: "pdf", sha256 });
     if (recorded && "pdf" in recorded.target)
       return {
         page: recorded.target.pdf.page,
         rects: recorded.target.pdf.rects,
         sim: recorded.similarity,
+        ...(recorded.target.pdf.continued
+          ? { continued: recorded.target.pdf.continued }
+          : {}),
       };
     return found.get(m.mark_id) ?? null;
   };
   const pdfOf = (m: ReadingMark) => anchorOf(m)!;
   const onPage = (m: ReadingMark) => !!anchorOf(m);
+  /** A mark's line boxes page by page: its page, and the next one it runs on to. */
+  const partsOf = (m: ReadingMark): MarkPdfContinuation[] => {
+    const a = anchorOf(m);
+    if (!a) return [];
+    return a.continued
+      ? [{ page: a.page, rects: a.rects }, a.continued]
+      : [{ page: a.page, rects: a.rects }];
+  };
+  const rectsOn = (m: ReadingMark, n: number) =>
+    partsOf(m).find((part) => part.page === n)?.rects ?? null;
   const layers = (view: PdfPageView) => {
     let under = view.element.querySelector<HTMLElement>(":scope > .mark-under"),
       over = view.element.querySelector<HTMLElement>(":scope > .mark-over");
@@ -418,9 +463,13 @@ export function createPdfMarkSurface(
     over.replaceChildren();
     let note = 0;
     for (const m of marks) {
-      if (!onPage(m) || pdfOf(m).page !== n) continue;
-      const first = pdfOf(m).rects[0]!;
+      const here = onPage(m) ? rectsOn(m, n) : null;
+      if (!here) continue;
+      // The note's dot and a region stand on the mark's first page only.
+      const own = pdfOf(m).page === n,
+        first = here[0]!;
       if (m.kind === "region") {
+        if (!own) continue;
         const region = document.createElement("div");
         region.className = "mark-region";
         region.dataset.color = m.color;
@@ -429,7 +478,7 @@ export function createPdfMarkSurface(
         Object.assign(region.style, box(view, first));
         over.append(region);
       } else
-        pdfOf(m).rects.forEach((rect, i) => {
+        here.forEach((rect, i) => {
           const hl = document.createElement("div");
           hl.className = "mark-highlight";
           // Found on this file only approximately (9.4, 5.3): a dashed line.
@@ -444,7 +493,7 @@ export function createPdfMarkSurface(
           Object.assign(hl.style, box(view, rect));
           under.append(hl);
         });
-      if (m.note.trim()) {
+      if (own && m.note.trim()) {
         const marker = document.createElement("button");
         marker.type = "button";
         marker.className = "mark-note";
@@ -508,54 +557,121 @@ export function createPdfMarkSurface(
     );
     if (!missing.length) return;
     const index = indexText(view.text);
+    /** The text of this page with its neighbour's, for words across the break. */
+    const pairs = [view.page - 1, view.page + 1]
+      .map((k) => pages.get(k))
+      .filter((v): v is PdfPageView => !!v && v.element.isConnected)
+      .map((other) => {
+        const [a, b] = other.page < view.page ? [other, view] : [view, other];
+        return { a, b, index: joinIndex(indexText(a.text), indexText(b.text)) };
+      });
+    /** The best place of `m` in `text`, by its own words and those it is also looked for by. */
+    const search = (m: ReadingMark, text: string) => {
+      if (m.pdf) {
+        const hit = relocate(m, text);
+        return hit
+          ? { start: hit.start, end: hit.end, sim: hit.similarity }
+          : null;
+      }
+      // The saved quote; else without the page's own words; else the
+      // clean words of its full-text place (a formula once, as drawn).
+      const alternate = alternates.get(m.mark_id);
+      let hit: ReturnType<typeof locate> = null;
+      for (const look of [
+        { quote: m.quote, prefix: m.quote_prefix, suffix: m.quote_suffix },
+        {
+          quote: withoutUiWords(m.quote),
+          prefix: withoutUiWords(m.quote_prefix),
+          suffix: withoutUiWords(m.quote_suffix),
+        },
+        ...(alternate ? [alternate] : []),
+      ]) {
+        const at = locate(canon(look.quote), text, {
+          prefix: look.prefix,
+          suffix: look.suffix,
+        });
+        if (at && (!hit || at.sim > hit.sim)) hit = at;
+        if (hit && hit.sim >= PLACE) break;
+      }
+      return hit && hit.sim >= PLACE ? hit : null;
+    };
+    /** Where a hit lies, page by page: this page alone, or two pages across the break. */
+    const placeOf = (
+      m: ReadingMark,
+    ): { anchor: MarkPdfAnchor; sim: number } | null => {
+      const alone = search(m, index.text);
+      if (alone && alone.sim >= PLACE) {
+        const range = rangeOf(index, alone.start, alone.end),
+          rects = range ? lineRects(range, view.element, scaleOf(view)) : [];
+        if (rects.length)
+          return {
+            anchor: { sha256, page: view.page, rects },
+            sim: alone.sim,
+          };
+      }
+      let best: { anchor: MarkPdfAnchor; sim: number } | null = null;
+      for (const pair of pairs) {
+        const pairKey = `${m.mark_id}:${pair.a.page}+${pair.b.page}`;
+        if (tried.has(pairKey)) continue;
+        tried.add(pairKey);
+        const hit = search(m, pair.index.text);
+        const cut = pair.index.split;
+        if (!hit || hit.start >= cut || hit.end <= cut) continue;
+        if (best && hit.sim <= best.sim) continue;
+        const first = rangeOf(pair.index, hit.start, cut),
+          second = rangeOf(pair.index, cut, hit.end);
+        const rects = first
+            ? lineRects(first, pair.a.element, scaleOf(pair.a))
+            : [],
+          more = second
+            ? lineRects(second, pair.b.element, scaleOf(pair.b))
+            : [];
+        if (!rects.length || !more.length) continue;
+        best = {
+          anchor: {
+            sha256,
+            page: pair.a.page,
+            rects,
+            continued: { page: pair.b.page, rects: more },
+          },
+          sim: hit.sim,
+        };
+      }
+      if (best) return best;
+      // Approximately on this page alone (9.4: a dashed line).
+      if (alone) {
+        const range = rangeOf(index, alone.start, alone.end),
+          rects = range ? lineRects(range, view.element, scaleOf(view)) : [];
+        if (rects.length)
+          return { anchor: { sha256, page: view.page, rects }, sim: alone.sim };
+      }
+      return null;
+    };
     let drew = false;
     for (const m of missing) {
       tried.add(key(m));
+      const at = placeOf(m);
+      if (!at) continue;
+      const { anchor, sim } = at;
       if (!m.pdf) {
-        // The saved quote; else without the page's own words; else the
-        // clean words of its full-text place (a formula once, as drawn).
-        const alternate = alternates.get(m.mark_id);
-        let hit: ReturnType<typeof locate> = null;
-        for (const look of [
-          { quote: m.quote, prefix: m.quote_prefix, suffix: m.quote_suffix },
-          {
-            quote: withoutUiWords(m.quote),
-            prefix: withoutUiWords(m.quote_prefix),
-            suffix: withoutUiWords(m.quote_suffix),
-          },
-          ...(alternate ? [alternate] : []),
-        ]) {
-          const at = locate(canon(look.quote), index.text, {
-            prefix: look.prefix,
-            suffix: look.suffix,
-          });
-          if (at && (!hit || at.sim > hit.sim)) hit = at;
-          if (hit && hit.sim >= PLACE) break;
-        }
-        if (!hit || hit.sim < PLACE) continue;
-        const range = rangeOf(index, hit.start, hit.end);
-        if (!range) continue;
-        const rects = lineRects(range, view.element, scaleOf(view));
-        if (rects.length)
-          events.place(m.mark_id, { pdf: { sha256, page: view.page, rects } });
+        events.place(m.mark_id, { pdf: anchor });
         continue;
       }
-      const hit = relocate(m, index.text);
-      if (!hit) continue;
-      const range = rangeOf(index, hit.start, hit.end);
-      if (!range) continue;
-      const rects = lineRects(range, view.element, scaleOf(view));
-      if (!rects.length) continue;
-      found.set(m.mark_id, { page: view.page, rects, sim: hit.similarity });
+      found.set(m.mark_id, {
+        page: anchor.page,
+        rects: anchor.rects,
+        sim,
+        ...(anchor.continued ? { continued: anchor.continued } : {}),
+      });
       drew = true;
       // Recorded once (9.4): the next opening reads it, not looking again.
-      events.record?.(
-        m.mark_id,
-        { pdf: { sha256, page: view.page, rects } },
-        hit.similarity,
-      );
+      events.record?.(m.mark_id, { pdf: anchor }, sim);
     }
     if (drew) {
+      for (const n of new Set(
+        missing.flatMap((m) => partsOf(m).map((part) => part.page)),
+      ))
+        draw(n);
       draw(view.page);
       report();
     }
@@ -584,9 +700,10 @@ export function createPdfMarkSurface(
       y = (event.clientY - r.top) / s;
     let found: string | null = null;
     for (const m of marks) {
-      if (!onPage(m) || pdfOf(m).page !== n) continue;
+      const here = onPage(m) ? rectsOn(m, n) : null;
+      if (!here) continue;
       if (
-        pdfOf(m).rects.some(
+        here.some(
           ([rx, ry, rw, rh]) =>
             x >= rx - 1 && x <= rx + rw + 1 && y >= ry - 1 && y <= ry + rh + 1,
         )
@@ -625,13 +742,26 @@ export function createPdfMarkSurface(
       view = pages.get(n);
     const quote = norm(selection.toString()).slice(0, 4000);
     if (!view || !quote) return null;
-    const rects = lineRects(range, page, scaleOf(view));
+    const own = within(range, layer);
+    const rects = own ? lineRects(own, page, scaleOf(view)) : [];
     const first = range.getClientRects()[0];
     if (!rects.length || !first) return null;
+    // Run on to the next page (a paragraph across the page break): the
+    // part there is the mark's continuation; a third page is not kept.
+    const next = pages.get(n + 1),
+      nextLayer = next?.element.querySelector<HTMLElement>(".textLayer"),
+      onward = nextLayer ? within(range, nextLayer) : null,
+      more =
+        onward && next ? lineRects(onward, next.element, scaleOf(next)) : [];
     return {
       quote,
       ...context(range, layer),
-      pdf: { sha256, page: n, rects },
+      pdf: {
+        sha256,
+        page: n,
+        rects,
+        ...(more.length ? { continued: { page: n + 1, rects: more } } : {}),
+      },
       document: null,
       anchor: first,
     };
@@ -764,16 +894,19 @@ export function createPdfMarkSurface(
   };
   const flash = (id: string) => {
     const m = marks.find((x) => x.mark_id === id);
-    const view = m && onPage(m) ? pages.get(pdfOf(m).page) : undefined;
-    if (!m || !view) return;
-    const { over } = layers(view);
-    for (const rect of pdfOf(m).rects) {
-      const f = document.createElement("div");
-      f.className = "mark-flash";
-      f.dataset.color = m.color;
-      Object.assign(f.style, box(view, rect));
-      over.append(f);
-      setTimeout(() => f.remove(), 1000);
+    if (!m) return;
+    for (const part of partsOf(m)) {
+      const view = pages.get(part.page);
+      if (!view) continue;
+      const { over } = layers(view);
+      for (const rect of part.rects) {
+        const f = document.createElement("div");
+        f.className = "mark-flash";
+        f.dataset.color = m.color;
+        Object.assign(f.style, box(view, rect));
+        over.append(f);
+        setTimeout(() => f.remove(), 1000);
+      }
     }
   };
   let previewing: HTMLElement[] = [];
@@ -801,17 +934,23 @@ export function createPdfMarkSurface(
       previewing = [];
       body.classList.toggle("marks-previewing", !!color);
       if (!color || !draft?.pdf) return;
-      const view = pages.get(draft.pdf.page);
-      if (!view) return;
-      const { under } = layers(view);
-      previewing = draft.pdf.rects.map((rect) => {
-        const el = document.createElement("div");
-        el.className = "mark-highlight";
-        el.dataset.color = color;
-        el.dataset.preview = "";
-        Object.assign(el.style, box(view, rect));
-        under.append(el);
-        return el;
+      const pdf = draft.pdf;
+      previewing = [
+        { page: pdf.page, rects: pdf.rects },
+        ...(pdf.continued ? [pdf.continued] : []),
+      ].flatMap((part) => {
+        const view = pages.get(part.page);
+        if (!view) return [];
+        const { under } = layers(view);
+        return part.rects.map((rect) => {
+          const el = document.createElement("div");
+          el.className = "mark-highlight";
+          el.dataset.color = color;
+          el.dataset.preview = "";
+          Object.assign(el.style, box(view, rect));
+          under.append(el);
+          return el;
+        });
       });
     },
     markAt: (event) => hitTest(event),

@@ -277,7 +277,7 @@ it("finds marks of another PDF again, records the place once, and never looks fo
         const now = new Date().toISOString(),
           paper = env.parseRequest.literature_id;
         const insert = db.prepare(
-          "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,?)",
+          "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,NULL,?,NULL)",
         );
         insert.run(
           highlightId,
@@ -319,7 +319,7 @@ it("finds marks of another PDF again, records the place once, and never looks fo
           )
           .get(paper) as { sha256: string };
         db.prepare(
-          "INSERT INTO reading_mark_places VALUES(?,?,?,?,?,NULL,NULL,?,?,?)",
+          "INSERT INTO reading_mark_places VALUES(?,?,?,?,?,NULL,NULL,?,?,?,NULL)",
         ).run(
           highlightId,
           "pdf",

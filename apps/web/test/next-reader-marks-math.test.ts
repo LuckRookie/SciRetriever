@@ -72,7 +72,7 @@ it("keeps a mark's words clean across 全文 and the PDF through inline math (re
       ).document_version_id;
       const now = new Date().toISOString();
       db.prepare(
-        "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,?,?,?,NULL,?)",
+        "INSERT INTO reading_marks VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,?,?,?,NULL,?,NULL)",
       ).run(
         noisyId,
         paper,
