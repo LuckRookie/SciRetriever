@@ -74,20 +74,81 @@ function locate(
     to(y1, page.top, page.height),
   ];
 }
-/** A mark sits in a block when one of its line boxes ([x, y, w, h] in page points) centres inside it. */
-function marksIn(
-  region: readonly [number, number, number, number],
-  marks: readonly ReadingMark[],
-  view: PdfPageView,
-) {
-  const [x0, y0, x1, y1] = region;
-  return marks.filter((m) =>
-    m.pdf?.rects.some(([rx, ry, rw, rh]) => {
-      const cx = ((rx + rw / 2) * 1000) / view.width,
-        cy = ((ry + rh / 2) * 1000) / view.height;
-      return cx >= x0 - 4 && cx <= x1 + 4 && cy >= y0 - 4 && cy <= y1 + 4;
-    }),
+type Region = readonly [number, number, number, number];
+/** Whether a block's text and a mark's words overlap: one holds the other's head or tail. */
+function shares(source: string, quote: string) {
+  if (!source || !quote) return true;
+  const k = (t: string) => Math.min(16, t.length);
+  return (
+    source.includes(quote.slice(0, k(quote))) ||
+    source.includes(quote.slice(-k(quote))) ||
+    quote.includes(source.slice(0, k(source))) ||
+    quote.includes(source.slice(-k(source)))
   );
+}
+/**
+ * The marks drawn on each block of a translated page (ADR 0051: per block,
+ * no word alignment), by index of `blocks` (regions in 0–1000 page
+ * coordinates). Only a block that holds some of a mark's words is marked:
+ * - each line box of the mark ([x, y, w, h] in page points) belongs to one
+ *   block: of the blocks its centre lies in (4 ‰ of slack), the one it
+ *   covers most, on a tie the one the whole mark covers most;
+ * - such a block is kept when its text shares words with the mark's quote,
+ *   so a stray box (the space after a heading, saved with older marks)
+ *   does not mark the heading. When no block's text agrees (the parser and
+ *   the PDF spell a formula apart), the boxes alone decide.
+ */
+export function marksByBlock(
+  blocks: readonly { readonly region: Region; readonly source: string }[],
+  marks: readonly ReadingMark[],
+  page: { readonly width: number; readonly height: number },
+): ReadingMark[][] {
+  const out = blocks.map((): ReadingMark[] => []),
+    sources = blocks.map((b) => words(b.source));
+  for (const m of marks) {
+    const boxes = (m.pdf?.rects ?? []).map(
+      ([rx, ry, rw, rh]) =>
+        [
+          (rx * 1000) / page.width,
+          (ry * 1000) / page.height,
+          ((rx + rw) * 1000) / page.width,
+          ((ry + rh) * 1000) / page.height,
+        ] as const,
+    );
+    const holds = (box: Region, [x0, y0, x1, y1]: Region) => {
+      const cx = (box[0] + box[2]) / 2,
+        cy = (box[1] + box[3]) / 2;
+      return cx >= x0 - 4 && cx <= x1 + 4 && cy >= y0 - 4 && cy <= y1 + 4;
+    };
+    const covers = (box: Region, r: Region) =>
+      Math.max(0, Math.min(box[2], r[2]) - Math.max(box[0], r[0])) *
+      Math.max(0, Math.min(box[3], r[3]) - Math.max(box[1], r[1]));
+    const total = blocks.map(({ region }) =>
+      boxes.reduce(
+        (sum, b) => sum + (holds(b, region) ? covers(b, region) : 0),
+        0,
+      ),
+    );
+    const owners = new Set<number>();
+    for (const box of boxes) {
+      let best = -1;
+      blocks.forEach(({ region }, i) => {
+        if (!holds(box, region)) return;
+        const here = covers(box, region);
+        if (best < 0) best = i;
+        else {
+          const there = covers(box, blocks[best]!.region);
+          if (here > there || (here === there && total[i]! > total[best]!))
+            best = i;
+        }
+      });
+      if (best >= 0) owners.add(best);
+    }
+    const quote = m.kind === "region" ? "" : words(m.quote);
+    const agreed = [...owners].filter((i) => shares(sources[i]!, quote));
+    for (const i of agreed.length ? agreed : owners) out[i]!.push(m);
+  }
+  return out;
 }
 /**
  * The largest type, in page points, at which the translation fits its block,
@@ -190,7 +251,12 @@ export function createFullTextLayer(
       else unplaced.push(block);
     }
     const fitting: { el: HTMLElement; start: number }[] = [];
-    for (const { block, translation, region } of placed) {
+    const marked = marksByBlock(
+      placed.map((p) => ({ region: p.region, source: p.block.source })),
+      pageMarks,
+      view,
+    );
+    for (const [index, { block, translation, region }] of placed.entries()) {
       const [x0, y0, x1, y1] = region,
         el = document.createElement("div");
       el.className = "ft-block";
@@ -206,7 +272,7 @@ export function createFullTextLayer(
         async: false,
       }) as string;
       el.title = translation;
-      const inside = marksIn(region, pageMarks, view);
+      const inside = marked[index]!;
       if (inside.length) {
         const latest = inside.reduce((a, b) =>
           a.updated_at > b.updated_at ? a : b,

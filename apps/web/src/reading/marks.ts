@@ -202,10 +202,46 @@ const reduced = () =>
   document.documentElement.dataset.reducedMotion === "true" ||
   matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/**
+ * The range without the white space at its ends. A PDF's text layer prints
+ * the space after a heading as its own glyph: a range that starts there
+ * would draw a box on the heading's line, which holds none of its words.
+ */
+function inkRange(range: Range): Range {
+  const r = range.cloneRange(),
+    root = r.commonAncestorContainer;
+  const walker = document.createTreeWalker(
+    root.nodeType === Node.TEXT_NODE ? root.parentNode! : root,
+    NodeFilter.SHOW_TEXT,
+  );
+  const texts: Text[] = [];
+  for (let t = walker.nextNode(); t; t = walker.nextNode())
+    if (r.intersectsNode(t)) texts.push(t as Text);
+  const span = (t: Text) =>
+    [
+      t === r.startContainer ? r.startOffset : 0,
+      t === r.endContainer ? r.endOffset : t.data.length,
+    ] as const;
+  for (const t of texts) {
+    const [from, to] = span(t),
+      at = t.data.slice(from, to).search(/\S/u);
+    if (at < 0) continue;
+    r.setStart(t, from + at);
+    break;
+  }
+  for (const t of texts.reverse()) {
+    const [from, to] = span(t),
+      last = /\S\s*$/u.exec(t.data.slice(from, to));
+    if (!last) continue;
+    r.setEnd(t, from + last.index + 1);
+    break;
+  }
+  return r;
+}
 /** Merge the browser's per-fragment rectangles into one per line and column, in page units. */
 function lineRects(range: Range, page: HTMLElement, scale: number): MarkRect[] {
   const box = page.getBoundingClientRect();
-  const raw = [...range.getClientRects()]
+  const raw = [...inkRange(range).getClientRects()]
     .filter((r) => r.width > 0.5 && r.height > 3)
     .filter((r) => {
       const x = r.left + r.width / 2,
