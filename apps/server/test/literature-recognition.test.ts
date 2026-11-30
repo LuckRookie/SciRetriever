@@ -11,7 +11,9 @@ import {
 import { createApplication } from "../src/bootstrap/application.js";
 import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { FileClueReader } from "../src/literature/file-clues.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
+import { resolveMupdfRuntime } from "../src/proofread/mupdf.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
@@ -140,10 +142,16 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
         : [];
     },
   });
+  let cluesEnabled = false;
   const home = await mkdtemp(join(tmpdir(), "sciretriever-file-recognition-"));
   const app = await createApplication(home, {
     indexRefreshIntervalMs: null,
-    importSessions: { recognition },
+    importSessions: {
+      recognition,
+      clueReader: new FileClueReader(() =>
+        cluesEnabled ? resolveMupdfRuntime() : Promise.resolve(undefined),
+      ),
+    },
     metadata: { lookup_ports: [], topic_search_ports: [] },
   });
   const session = new ProductionWorkbenchSession(null, undefined);
@@ -190,7 +198,7 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
     });
     return response.status;
   };
-  const restore = await withoutMupdf();
+  let restore: (() => Promise<void>) | undefined;
   try {
     const created = await post("batches", {
       format: "file",
@@ -222,6 +230,22 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
       }),
       "delta-scan.pdf": recognitionPdf({ pages: [[]] }),
     };
+    // ADR 0066: without MuPDF, PDF acceptance refuses uploads with 503 rather
+    // than degrading to unread ingestion.
+    restore = await withoutMupdf();
+    expect(
+      await upload(
+        `batches/${id}/file-items`,
+        files["alpha-recognized.pdf"],
+        "alpha-recognized.pdf",
+      ),
+    ).toBe(503);
+    await restore();
+    restore = undefined;
+    vi.unstubAllEnvs();
+
+    // With MuPDF present for PDF acceptance, simulate unread file clues so the
+    // saved PDFs enter as needs_metadata and can be re-recognized later.
     for (const [name, pdf] of Object.entries(files))
       expect(await upload(`batches/${id}/file-items`, pdf, name)).toBe(200);
     await vi.waitFor(
@@ -276,6 +300,7 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
     expect(Object.values(imported).every((p) => p.needs)).toBe(true);
 
     // Without a reader the task is refused, not queued to fail.
+    restore = await withoutMupdf();
     const jobs = (await app.jobs!.listJobs(100)).length;
     await expect(
       executeMaintenance(app, "literature-recognize", {
@@ -296,7 +321,9 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
     expect(await app.jobs!.listJobs(100)).toHaveLength(jobs);
 
     await restore();
+    restore = undefined;
     vi.unstubAllEnvs();
+    cluesEnabled = true;
     const job = (await executeMaintenance(app, "literature-recognize", {
       selector: { kind: "needs-metadata" },
     })) as { job_id: string; status: string };
@@ -374,7 +401,7 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
         .literature_recognition?.skipped,
     ).toMatchObject({ total: 1, by_reason: { "not-marked": 1 } });
   } finally {
-    await restore();
+    await restore?.();
     await server.close();
     await session.close();
     await app.close();
