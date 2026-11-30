@@ -392,3 +392,63 @@ it("keeps --reader-check-fail readable on the sheet in all seven themes (spec 8.
     expect((a! + 0.05) / (b! + 0.05), theme).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+// Spec 2.5 (Owner 2026-11-30: “改成淡色底”): a reader's mark is a light wash
+// of its colour's label ground; the text on it stays readable in all seven
+// themes: the ink and the commentator's red of the stressed words.
+it("keeps the text readable on a reader's mark wash in all seven themes (spec 2.5)", async () => {
+  const tokens = await readFile(
+    new URL("../src/app/styles/tokens.css", import.meta.url),
+    "utf8",
+  );
+  const blockAt = (selector: string) => {
+    const at = tokens.indexOf(selector);
+    expect(at, selector).toBeGreaterThan(0);
+    return tokens.slice(at, tokens.indexOf("}", at));
+  };
+  const root = blockAt(":root {"),
+    night = blockAt(':root:is([data-theme="dark"], [data-theme="candle"]) {');
+  const own = (css: string, name: string) =>
+    new RegExp(`\\s${name}:\\s*([^;]+);`, "u").exec(css)?.[1]?.trim();
+  /** A token in a theme: its own block, then the night block, then :root; var() followed. */
+  const resolve = (theme: string, name: string, depth = 0): string => {
+    const blocks = [
+      blockAt(`[data-theme-preview="${theme}"] {`),
+      ...(theme === "dark" || theme === "candle" ? [night] : []),
+      root,
+    ];
+    const raw = blocks.map((b) => own(b, name)).find(Boolean);
+    expect(raw, `${theme} ${name}`).toBeDefined();
+    const ref = /^var\((--[\w-]+)\)$/u.exec(raw!);
+    return ref && depth < 8 ? resolve(theme, ref[1]!, depth + 1) : raw!;
+  };
+  const hex = (color: string) => {
+    const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(color);
+    if (!m) throw new Error(`not a hex colour: ${color}`);
+    const digits =
+      m[1]!.length === 3 ? [...m[1]!].map((d) => d + d).join("") : m[1]!;
+    return [0, 2, 4].map((i) => parseInt(digits.slice(i, i + 2), 16));
+  };
+  const lum = (rgb: number[]) =>
+    rgb
+      .map((v) => v / 255)
+      .map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+  const ratio = (x: string, y: string) => {
+    const [a, b] = [lum(hex(x)), lum(hex(y))].sort((p, q) => q - p);
+    return (a! + 0.05) / (b! + 0.05);
+  };
+  const low: string[] = [];
+  for (const theme of themes)
+    // At night the words under a mark are painted in ink (marks.css).
+    for (const colour of ["yellow", "blue", "green", "red", "purple"])
+      for (const ink of theme === "dark" || theme === "candle"
+        ? ["--fg"]
+        : ["--fg", "--zhu"]) {
+        const wash = resolve(theme, `--t-${colour}-bg`),
+          text = resolve(theme, ink);
+        const r = ratio(text, wash);
+        if (r < 4.5) low.push(`${theme} ${colour} ${ink} ${r.toFixed(2)}`);
+      }
+  expect(low).toEqual([]);
+});

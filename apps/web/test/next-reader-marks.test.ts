@@ -128,7 +128,7 @@ it(
   },
 );
 
-it("draws a full-text mark as its colour's pen line, its note in the right margin with a leader, below the paragraph when narrow (spec 2.5)", async () => {
+it("draws a full-text mark as a light wash of its colour, its note in the right margin with a leader, below the paragraph when narrow (spec 2.5)", async () => {
   const w = await nextWorkspace({
     ready: "body",
     setup: async (env) =>
@@ -191,7 +191,7 @@ it("draws a full-text mark as its colour's pen line, its note in the right margi
     const field = page.getByRole("textbox", { name: "笔记" });
     await field.fill("Check the conditions.");
     await field.press("Control+Enter");
-    // The pen line: an underline in --t-blue, never a fill.
+    // The wash: the blue label ground, never an underline (Owner 2026-11-30).
     const rule = await page.evaluate(() => {
       for (const sheet of document.styleSheets)
         for (const r of sheet.cssRules) {
@@ -200,18 +200,18 @@ it("draws a full-text mark as its colour's pen line, its note in the right margi
             if (
               x instanceof CSSStyleRule &&
               x.selectorText.includes("::highlight(mark-blue)") &&
-              x.style.textDecorationColor.startsWith("var(")
+              x.style.backgroundColor.startsWith("var(")
             )
               return {
-                color: x.style.textDecorationColor,
                 fill: x.style.backgroundColor,
+                line: x.style.textDecorationLine,
               };
         }
       return null;
     });
-    expect(rule).toEqual({ color: "var(--t-blue)", fill: "" });
+    expect(rule).toEqual({ fill: "var(--t-blue-bg)", line: "" });
     // Placed in the text (its note shows beside it), then painted as a blue
-    // pen line; the failure message lists what is painted.
+    // wash; the failure message lists what is painted.
     await page.locator(".reading-margin-notes .reading-margin-note").waitFor();
     // Now the save answers, without the note.
     noted();

@@ -2088,8 +2088,12 @@
   ::highlight(find-hit) {
     background-color: var(--hl);
   }
+  /* The current match has its line besides the brighter ground: it stays
+     apart from a yellow reader's mark (spec 2.5). */
   ::highlight(find-current) {
     background-color: var(--hl-current);
+    text-decoration: underline solid 2px var(--hl-current-line);
+    text-underline-offset: 3px;
   }
 }
 
