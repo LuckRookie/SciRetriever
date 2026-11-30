@@ -16,8 +16,12 @@ import {
 } from "../src/storage/sqlite/library-state-previous-layout.js";
 import { migrateLibraryStateSchema } from "../src/storage/sqlite/library-state-schema-migration.js";
 import { migrateReadingMarksSchema } from "../src/storage/sqlite/reading-marks-schema-migration.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js";
+import { CATALOG_ADDITIONS } from "../src/storage/sqlite/schema.js";
 import { LibraryStateCache } from "./legacy-library-state-cache.js";
 
 function previous(path: string) {
@@ -99,6 +103,8 @@ it("migrates the exact 12 layout to 13 offline, preserves every old table count 
       foreign_key_violations: 0,
     });
     await migrateLiteratureSearchSchema(path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(path, addition.name);
     expect(await inspectCatalogSchema(path)).toMatchObject({
       status: "ready",
       schema_version: 19,

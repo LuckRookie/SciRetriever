@@ -15,12 +15,11 @@ import {
   registerCatalogAddition,
 } from "./catalog-ddl.js";
 import { readCatalogIdentity } from "./catalog-identity.js";
-import { CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
+import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
 import { libraryPagingReady } from "./library-paging-state.js";
 import { RetrievalStorageEngine } from "./retrieval-engine.js";
 import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
 import {
-  CATALOG_ADDITIONS,
   SCHEMA_FINGERPRINT,
   SCHEMA_FINGERPRINT_V19,
   SCHEMA_FINGERPRINT_V19_COUNTS,
@@ -28,7 +27,6 @@ import {
   SCHEMA_FINGERPRINT_V19_INTAKE_LOOKUPS,
   SCHEMA_FINGERPRINT_V19_RETRIEVAL_CHANGES,
   SCHEMA_FINGERPRINT_V19_STORED_STATES,
-  SCHEMA_MANIFEST,
   SCHEMA_MANIFEST_V19,
   SCHEMA_MANIFEST_V19_COUNTS,
   SCHEMA_MANIFEST_V19_COMBINED,
@@ -70,7 +68,9 @@ const legacyConfig = {
     CURRENT_CATALOG_CONFIG.execution_runtime_schema_fingerprint,
 };
 
-/** Explicit, additive upgrade from earlier layout 19 fingerprints. */
+const targetConfig = catalogConfigFor([LIBRARY_SCALE_ADDITION]);
+
+/** Explicit, additive upgrade from earlier layout 19 fingerprints to `library-scale-04-07`. */
 export async function migrateLiteratureSearchSchema(path: string) {
   await schemaTargetPath(path);
   if (!(await schemaTargetFile(path))) refuse();
@@ -108,7 +108,7 @@ export async function migrateLiteratureSearchSchema(path: string) {
         }),
       );
       const target = new Map(
-        SCHEMA_MANIFEST.map((sql) => {
+        targetConfig.schema_manifest.map((sql) => {
           const object = manifestObject(sql);
           return [objectKey(object), sql];
         }),
@@ -131,7 +131,7 @@ export async function migrateLiteratureSearchSchema(path: string) {
       });
       for (const trigger of recreate) db.exec(`DROP TRIGGER ${trigger.name}`);
       for (const trigger of recreate) db.exec(trigger.sql);
-      for (const sql of SCHEMA_MANIFEST) {
+      for (const sql of targetConfig.schema_manifest) {
         const object = manifestObject(sql);
         const before = existing.get(objectKey(object));
         if (!before) db.exec(sql);
@@ -158,21 +158,19 @@ export async function migrateLiteratureSearchSchema(path: string) {
           )
           .get() &&
         libraryPagingReady(db);
-      const appliedAt = new Date().toISOString();
-      for (const addition of CATALOG_ADDITIONS)
-        registerCatalogAddition(
-          db,
-          addition,
-          appliedAt,
-          addition === LIBRARY_SCALE_ADDITION && backfilled,
-        );
+      registerCatalogAddition(
+        db,
+        LIBRARY_SCALE_ADDITION,
+        new Date().toISOString(),
+        backfilled,
+      );
       db.prepare(
         "UPDATE schema_identity SET schema_fingerprint=? WHERE singleton=1",
       ).run(SCHEMA_FINGERPRINT);
       // Check the exact new layout under the same lock. Full catalog verify is
       // explicit and can run separately on a read snapshot after the commit.
-      verifySchemaObjects(db, CURRENT_CATALOG_CONFIG.schema_manifest, refuse);
-      if (!readCatalogIdentity(db, CURRENT_CATALOG_CONFIG)) refuse();
+      verifySchemaObjects(db, targetConfig.schema_manifest, refuse);
+      if (!readCatalogIdentity(db, targetConfig)) refuse();
       db.exec("COMMIT");
       return {
         from_version: SCHEMA_VERSION,

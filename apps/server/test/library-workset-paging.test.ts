@@ -9,12 +9,14 @@ import {
   initializeCurrentCatalog,
   CURRENT_CATALOG_CONFIG,
 } from "../src/storage/sqlite/catalog-layout.js";
+import { applyDeclaredCatalogAddition } from "../src/storage/sqlite/catalog-schema.js";
 import { migrateLiteratureSearchSchema } from "../src/storage/sqlite/literature-search-schema-migration.js";
 import {
   refreshDiscoveryIntegrity,
   refreshDiscoveryMembers,
 } from "../src/storage/sqlite/library-paging-schema.js";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_FINGERPRINT_V19_COUNTS,
   SCHEMA_MANIFEST_V19_COUNTS,
   SCHEMA_VERSION,
@@ -122,6 +124,8 @@ it("migrates the first selection timestamp from the earliest evidence, preserves
     db.prepare("INSERT INTO library_collected VALUES(?,?)").run(id(3), day(3));
     db.exec("COMMIT");
     await migrateLiteratureSearchSchema(path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(path, addition.name);
     await worker.configureLibraryState(6, "vlm-engine");
     const request = {
       query: { collection_scope: "collected" },

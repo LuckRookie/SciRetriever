@@ -8,12 +8,16 @@ import { createApplication } from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
 import { RetrievalIndexService } from "../src/retrieval/index.js";
 import { verifyOfflineLayout } from "../src/storage/sqlite/archive-schema-migration.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import {
   manifestObject,
   nameCatalogInsertColumns,
   objectKey,
 } from "../src/storage/sqlite/catalog-ddl.js";
+import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import {
   EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
   EXECUTION_RUNTIME_SCHEMA_VERSION,
@@ -27,6 +31,7 @@ import {
 import { RetrievalStorageClient } from "../src/storage/sqlite/retrieval-client.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
+  CATALOG_ADDITIONS,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   SCHEMA_FINGERPRINT,
@@ -36,7 +41,6 @@ import {
   SCHEMA_FINGERPRINT_V19_INTAKE_LOOKUPS,
   SCHEMA_FINGERPRINT_V19_RETRIEVAL_CHANGES,
   SCHEMA_FINGERPRINT_V19_STORED_STATES,
-  SCHEMA_MANIFEST,
   SCHEMA_MANIFEST_V19,
   SCHEMA_MANIFEST_V19_COUNTS,
   SCHEMA_MANIFEST_V19_COMBINED,
@@ -46,16 +50,36 @@ import {
 } from "../src/storage/sqlite/schema.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
+import { withoutDocumentTranslations } from "./document-translations-fixture.js";
+
+const scaleManifest = catalogConfigFor([
+  LIBRARY_SCALE_ADDITION,
+]).schema_manifest;
+
+async function applyRemainingAdditions(path: string) {
+  for (const addition of CATALOG_ADDITIONS.slice(1))
+    await applyDeclaredCatalogAddition(path, addition.name);
+}
 
 function restoreLegacyLayout(
   db: DatabaseSync,
   manifest: readonly string[],
   fingerprint: string,
 ) {
+  withoutDocumentTranslations(db);
+  for (const sql of [...LIBRARY_TRASH_ADDITION.statements].reverse()) {
+    const object = manifestObject(sql);
+    db.exec(`DROP ${object.type.toUpperCase()} ${object.name}`);
+  }
+  db.exec("DROP INDEX archive_issues_unresolved");
+  db.prepare("DELETE FROM catalog_schema_additions WHERE name IN (?,?)").run(
+    ARCHIVE_ISSUES_ADDITION.name,
+    LIBRARY_TRASH_ADDITION.name,
+  );
   const legacy = new Map(
     manifest.map((sql) => [objectKey(manifestObject(sql)), sql]),
   );
-  for (const sql of [...SCHEMA_MANIFEST].reverse()) {
+  for (const sql of [...scaleManifest].reverse()) {
     const object = manifestObject(sql);
     const expected = legacy.get(objectKey(object));
     if (expected === sql) continue;
@@ -155,7 +179,7 @@ it.each([
           if (row.name === "archive_current_parts")
             return {
               ...row,
-              sql: SCHEMA_MANIFEST.find((sql) =>
+              sql: scaleManifest.find((sql) =>
                 sql.startsWith("CREATE VIEW archive_current_parts "),
               ),
             };
@@ -166,9 +190,9 @@ it.each([
       expect(archivePlan()).not.toContain("SCAN dd");
       const added = after.filter((row) => !oldNames.has(row.name));
       expect(added.map((row) => row.sql).sort()).toEqual(
-        SCHEMA_MANIFEST.filter(
-          (sql) => !oldNames.has(manifestObject(sql).name),
-        ).sort(),
+        scaleManifest
+          .filter((sql) => !oldNames.has(manifestObject(sql).name))
+          .sort(),
       );
       expect(db.prepare("SELECT * FROM library_state_progress").all()).toEqual(
         [],
@@ -219,35 +243,28 @@ it.each([
         { integrity_check: "ok" },
       ]);
       expect(match()).toEqual(found);
-      verifyOfflineLayout(db, SCHEMA_MANIFEST);
-      await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
-        status: "ready",
-        schema_fingerprint: SCHEMA_FINGERPRINT,
-        additions: [
-          {
-            name: ARCHIVE_ISSUES_ADDITION.name,
-            ddl_fingerprint: ARCHIVE_ISSUES_ADDITION.ddl_fingerprint,
-            backfill_step: 0,
-            backfill_cursor: null,
-          },
-          {
-            name: LIBRARY_SCALE_ADDITION.name,
-            ddl_fingerprint: LIBRARY_SCALE_ADDITION.ddl_fingerprint,
-            backfill_step: 0,
-            backfill_cursor: null,
-          },
-          {
-            name: LIBRARY_TRASH_ADDITION.name,
-            ddl_fingerprint: LIBRARY_TRASH_ADDITION.ddl_fingerprint,
-            backfill_step: 0,
-            backfill_cursor: null,
-          },
-        ],
+      verifyOfflineLayout(db, scaleManifest);
+      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+        reason: "catalog-addition-required",
+        addition: ARCHIVE_ISSUES_ADDITION.name,
       });
       await expect(migrateLiteratureSearchSchema(path)).rejects.toMatchObject({
         code: "literature-search-schema-migration-refused",
       });
       expect(schema()).toEqual(after);
+      await applyRemainingAdditions(path);
+      await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
+        status: "ready",
+        schema_fingerprint: SCHEMA_FINGERPRINT,
+        additions: [...CATALOG_ADDITIONS]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((addition) => ({
+            name: addition.name,
+            ddl_fingerprint: addition.ddl_fingerprint,
+            backfill_step: 0,
+            backfill_cursor: null,
+          })),
+      });
     } finally {
       db.close();
       await rm(home, { recursive: true, force: true });
@@ -315,16 +332,23 @@ it("registers a completed legacy combined catalog through schema-apply without r
         },
       });
       expect(snapshot()).toEqual(before);
+      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+        reason: "catalog-addition-required",
+        addition: ARCHIVE_ISSUES_ADDITION.name,
+      });
+      await applyRemainingAdditions(path);
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
-        additions: [
-          { name: ARCHIVE_ISSUES_ADDITION.name, backfill_step: 0 },
-          {
-            name: LIBRARY_SCALE_ADDITION.name,
-            backfill_step: LIBRARY_SCALE_ADDITION.backfill_steps.length,
-            backfill_cursor: null,
-          },
-          { name: LIBRARY_TRASH_ADDITION.name, backfill_step: 0 },
-        ],
+        additions: [...CATALOG_ADDITIONS]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((addition) =>
+            addition === LIBRARY_SCALE_ADDITION
+              ? {
+                  name: LIBRARY_SCALE_ADDITION.name,
+                  backfill_step: LIBRARY_SCALE_ADDITION.backfill_steps.length,
+                  backfill_cursor: null,
+                }
+              : { name: addition.name, backfill_step: 0 },
+          ),
       });
     } finally {
       db.close();
@@ -364,6 +388,7 @@ it("reconciles unlogged legacy writes explicitly and retains post-migration SQL 
     }
 
     await migrateLiteratureSearchSchema(path);
+    await applyRemainingAdditions(path);
     app = await createApplication(f.home, {
       indexRefreshIntervalMs: null,
       metadata: {},

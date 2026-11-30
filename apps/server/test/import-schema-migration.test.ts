@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_MANIFEST_V15,
   SCHEMA_FINGERPRINT_V15,
   SCHEMA_VERSION,
@@ -16,7 +17,10 @@ import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js"
 import { migrateImportSchema } from "../src/storage/sqlite/import-schema-migration.js";
 import { migrateDraftTextSchema } from "../src/storage/sqlite/draft-text-schema-migration.js";
 import { migrateUserOrganizationSchema } from "../src/storage/sqlite/user-organization-schema-migration.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import {
   createApplication,
   createQueryApplication,
@@ -241,6 +245,8 @@ it("migrates exact schema 15 to 16 atomically, preserves all facts and enables d
       foreign_key_violations: 0,
     });
     await migrateLiteratureSearchSchema(path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(path, addition.name);
     expect((await inspectCatalogSchema(path)).schema_version).toBe(
       SCHEMA_VERSION,
     );

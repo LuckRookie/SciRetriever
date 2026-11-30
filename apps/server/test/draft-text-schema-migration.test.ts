@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_MANIFEST_V17 as SCHEMA_MANIFEST,
   SCHEMA_MANIFEST_V16,
   SCHEMA_FINGERPRINT_V16,
@@ -16,7 +17,10 @@ import {
 import { verifyOfflineLayout } from "../src/storage/sqlite/archive-schema-migration.js";
 import { migrateDraftTextSchema } from "../src/storage/sqlite/draft-text-schema-migration.js";
 import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import { migrateUserOrganizationSchema } from "../src/storage/sqlite/user-organization-schema-migration.js";
 import { draftMigrationFixture } from "./draft-text-schema-fixture.js";
 
@@ -223,6 +227,8 @@ it("migrates a populated exact 16 without rewriting corrected documents, content
       foreign_key_violations: 0,
     });
     await migrateLiteratureSearchSchema(f.path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(f.path, addition.name);
     await copyFile(f.path, join(f.env.home, "catalog.sqlite"));
     await f.env.reopen();
     expect(

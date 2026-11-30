@@ -18,10 +18,12 @@ import {
   deleteLiteratureSearchRows,
   INSERT_LITERATURE_SEARCH_ROW,
 } from "../dist/storage/sqlite/literature-search-rows.js";
+import { applyDeclaredCatalogAddition } from "../dist/storage/sqlite/catalog-schema.js";
 import {
   migrateLiteratureSearchSchema,
   reconcileLiteratureSearchSchema,
 } from "../dist/storage/sqlite/literature-search-schema-migration.js";
+import { CATALOG_ADDITIONS } from "../dist/storage/sqlite/schema.js";
 import { SqliteWorker } from "../dist/storage/sqlite/worker.js";
 
 const [scale, requested] = process.argv.slice(2);
@@ -398,7 +400,11 @@ await stage("workset", () => {
     db.close();
   }
 });
-await stage("migration", () => migrateLiteratureSearchSchema(catalog));
+await stage("migration", async () => {
+  await migrateLiteratureSearchSchema(catalog);
+  for (const addition of CATALOG_ADDITIONS.slice(1))
+    await applyDeclaredCatalogAddition(catalog, addition.name);
+});
 stop.signal.throwIfAborted();
 await stage("reconcile", () => reconcileLiteratureSearchSchema(catalog));
 stop.signal.throwIfAborted();

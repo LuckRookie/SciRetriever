@@ -14,14 +14,20 @@ import {
   ARCHIVE_PREVIOUS_FINGERPRINT,
   migrateArchiveSchema,
 } from "../src/storage/sqlite/archive-schema-migration.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import {
   EXECUTION_SCHEMA_VERSION,
   EXECUTION_SCHEMA_FINGERPRINT,
   EXECUTION_RUNTIME_SCHEMA_VERSION,
   EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
 } from "../src/storage/sqlite/execution-schema.js";
-import { SCHEMA_FINGERPRINT } from "../src/storage/sqlite/schema.js";
+import {
+  CATALOG_ADDITIONS,
+  SCHEMA_FINGERPRINT,
+} from "../src/storage/sqlite/schema.js";
 import { migrateLibraryStateSchema } from "../src/storage/sqlite/library-state-schema-migration.js";
 import { migrateReadingMarksSchema } from "../src/storage/sqlite/reading-marks-schema-migration.js";
 
@@ -108,17 +114,21 @@ it("explicitly migrates 11 to 12 without changing row counts, keys or historical
       foreign_key_violations: 0,
     });
     await migrateLiteratureSearchSchema(path);
+    const scaled = new DatabaseSync(path, { readOnly: true });
+    expect(
+      scaled
+        .prepare("SELECT sql FROM sqlite_master WHERE name='archive_steps'")
+        .get()!.sql,
+    ).toContain("'arrange','proofread','render'");
+    scaled.close();
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(path, addition.name);
     expect(await inspectCatalogSchema(path)).toMatchObject({
       status: "ready",
       schema_version: 19,
       schema_fingerprint: SCHEMA_FINGERPRINT,
     });
     const next = new DatabaseSync(path, { readOnly: true });
-    expect(
-      next
-        .prepare("SELECT sql FROM sqlite_master WHERE name='archive_steps'")
-        .get()!.sql,
-    ).toContain("'arrange','proofread','render'");
     expect(
       next
         .prepare(

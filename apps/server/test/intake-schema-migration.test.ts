@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_MANIFEST_V14,
   SCHEMA_FINGERPRINT_V14,
   SCHEMA_VERSION,
@@ -16,7 +17,10 @@ import { migrateIntakeSchema } from "../src/storage/sqlite/intake-schema-migrati
 import { migrateImportSchema } from "../src/storage/sqlite/import-schema-migration.js";
 import { migrateDraftTextSchema } from "../src/storage/sqlite/draft-text-schema-migration.js";
 import { migrateUserOrganizationSchema } from "../src/storage/sqlite/user-organization-schema-migration.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { parseIntakeBatchPage } from "@sciretriever/contracts";
 function v14(path: string) {
@@ -153,6 +157,8 @@ it("migrates 14 to 15 with legacy and discovery cohorts, correct keyword layers,
       SCHEMA_VERSION,
     );
     await migrateLiteratureSearchSchema(path);
+    for (const addition of CATALOG_ADDITIONS.slice(1))
+      await applyDeclaredCatalogAddition(path, addition.name);
     const app = await createQueryApplication(home);
     try {
       const page = parseIntakeBatchPage(

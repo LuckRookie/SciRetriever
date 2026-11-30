@@ -10,6 +10,7 @@ import { migrateCitationLimitsSchema } from "../src/storage/sqlite/citation-limi
 import { migrateLiteratureSearchSchema } from "../src/storage/sqlite/literature-search-schema-migration.js";
 import { verifyOfflineLayout } from "../src/storage/sqlite/archive-schema-migration.js";
 import {
+  CATALOG_ADDITIONS,
   SCHEMA_MANIFEST_V19,
   SCHEMA_FINGERPRINT_V19,
   SCHEMA_MANIFEST_V18,
@@ -317,9 +318,8 @@ it(
       await expect(
         run(process.execPath, [script, "relative.sqlite"]),
       ).rejects.toThrow();
-      const { inspectCatalogSchema } = await import(
-        "../src/storage/sqlite/catalog-schema.js"
-      );
+      const { applyDeclaredCatalogAddition, inspectCatalogSchema } =
+        await import("../src/storage/sqlite/catalog-schema.js");
       await expect(inspectCatalogSchema(path)).rejects.toThrow();
       const result = await run(process.execPath, [script, path], {
         timeout: 30000,
@@ -333,6 +333,8 @@ it(
         reason: "catalog-layout-not-current",
       });
       await migrateLiteratureSearchSchema(path);
+      for (const addition of CATALOG_ADDITIONS.slice(1))
+        await applyDeclaredCatalogAddition(path, addition.name);
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
         schema_version: 19,
       });
