@@ -335,11 +335,34 @@ export const langOf = (text: string) =>
  */
 export function richHTML(text: string, terms: readonly string[] = []): string {
   const html = markdown.parseInline(text, { async: false }) as string;
-  if (!terms.length) return html;
+  const formula = html.includes('class="katex"');
+  if (!terms.length && !formula) return html;
   const box = document.createElement("span");
   box.innerHTML = html;
-  markTerms(box, terms);
+  if (terms.length) markTerms(box, terms);
+  if (formula) keepStops(box);
   return box.innerHTML;
+}
+/** Closing punctuation that may not begin a line. */
+const STOPS = /^[。，、；：！？）」』”’》】〕…,.;:!?)\]]+/u;
+/**
+ * A formula and the closing punctuation right after it stay on one line
+ * (“$5.49\%$。” never leaves the “。” alone at a line's start): both go in
+ * a span that does not break.
+ */
+function keepStops(root: HTMLElement): void {
+  for (const formula of root.querySelectorAll<HTMLElement>(".katex")) {
+    if (formula.parentElement?.closest(".katex")) continue;
+    const next = formula.nextSibling;
+    if (!(next instanceof Text)) continue;
+    const stop = STOPS.exec(next.data)?.[0];
+    if (!stop) continue;
+    next.splitText(stop.length);
+    const keep = document.createElement("span");
+    keep.className = "rl-nobr";
+    formula.before(keep);
+    keep.append(formula, next);
+  }
 }
 /** Wraps each key term found in the text nodes under `root` (rule key-term-match-v1). */
 export function markTerms(

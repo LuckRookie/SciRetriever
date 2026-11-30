@@ -1593,13 +1593,14 @@ export async function renderDocument(
       loadAll: async () => {
         while (!finished && !ctx.signal.aborted) await load();
       },
+      // The text's own headings: not the paper's title set as its first
+      // heading (front matter, printed once in the title's place).
       headings: () =>
-        [...sectionPlaces].map(([section_id, s]) => ({
-          section_id,
-          title: s.title,
-          level: s.level,
-          role: s.role,
-        })),
+        [...sectionPlaces].flatMap(([section_id, s]) =>
+          blockAt(s.start)?.querySelector(".reading-document-title")
+            ? []
+            : [{ section_id, title: s.title, level: s.level, role: s.role }],
+        ),
       section: (id) => {
         const found = sectionPlaces.get(id);
         if (!found) return null;

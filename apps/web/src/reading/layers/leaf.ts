@@ -359,6 +359,27 @@ const bareSection = (id: string, title: string): LayersModelSection => ({
   line: { section_id: id, title, statement: null, label: null },
   numbers: [],
 });
+/** A heading's words compared as the title is (NFKC, spaces, a final stop, case). */
+const plainTitle = (text: string | null) =>
+  (text ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/[.。:：]$/u, "")
+    .toLowerCase();
+/**
+ * The document's headings in text order, the text's own: not the front
+ * matter, nor the paper's title set as a heading.
+ */
+function docHeadings(port: LayersPort): Heading[] {
+  const title = plainTitle(port.title);
+  return (port.headings?.() ?? []).filter(
+    (h) =>
+      h.role !== "front-matter" && !(title && plainTitle(h.title) === title),
+  );
+}
+const isAbstract = (h: { title: string | null; role: string | null }) =>
+  h.role === "abstract" || ABSTRACT.test(h.title ?? "");
 type Heading = NonNullable<
   ReturnType<NonNullable<LayersPort["headings"]>>
 >[number];
@@ -374,7 +395,7 @@ function inside(a: Heading, b: Heading): boolean {
  * order): a heading with no paragraph of its own above its subsections.
  */
 function parentHeadings(model: LayersModel, port: LayersPort): Heading[] {
-  const all = port.headings?.() ?? [];
+  const all = docHeadings(port);
   const listed = new Set(model.sections.map((s) => s.section_id));
   return all.filter((h, i) => {
     if (listed.has(h.section_id)) return false;
@@ -407,7 +428,7 @@ export function outlineItems(
     // The headings the layers do not list stand before the first listed
     // section under them.
     const parents = parentHeadings(model, port);
-    const all = port.headings?.() ?? [];
+    const all = docHeadings(port);
     const set = new Set<string>();
     for (const s of model.sections) {
       const at = all.findIndex((h) => h.section_id === s.section_id);
@@ -709,7 +730,7 @@ function folds(model: LayersModel, port: LayersPort): Fold[] {
       s.section_id && s.title !== null ? [[s.section_id, s] as const] : [],
     ),
   );
-  const doc = port.headings?.() ?? [];
+  const doc = docHeadings(port);
   const headings = doc.length
     ? doc
     : [...listed.values()].map((s) => {
@@ -723,9 +744,7 @@ function folds(model: LayersModel, port: LayersPort): Fold[] {
       });
   // The highest level of the text's own headings: the front matter (the
   // title set as a heading, say) folds nothing under it.
-  const levels = headings.flatMap((h) =>
-    h.level === null || h.role === "front-matter" ? [] : [h.level],
-  );
+  const levels = headings.flatMap((h) => (h.level === null ? [] : [h.level]));
   const top = levels.length ? Math.min(...levels) : 1;
   const under = (h: (typeof headings)[number]) => {
     const n = NUMBERED.exec(h.title ?? "");
@@ -750,13 +769,13 @@ function folds(model: LayersModel, port: LayersPort): Fold[] {
   let current: Open | null = null;
   for (const h of headings) {
     const s = listed.get(h.section_id);
-    if (!current || !under(h)) {
+    if (!current || !under(h) || isAbstract(h) || current.skip) {
       const title = s?.title ?? h.title ?? "";
       current = {
         head: s ?? bareSection(h.section_id, title),
         parts: [],
         ids: new Set(),
-        skip: h.role === "abstract" || ABSTRACT.test(title),
+        skip: isAbstract({ title, role: h.role }),
       };
       out.push(current);
     }

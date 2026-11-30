@@ -71,6 +71,10 @@
   .reader-view[data-layer="map"] > :is(.rl-rule, .rl-strokes, .rl-side) {
     display: none;
   }
+  /* A formula and the closing punctuation after it stay on one line. */
+  .rl-nobr {
+    white-space: nowrap;
+  }
   /* The commentator's marks in the text. */
   .rl-kt {
     color: var(--zhu);

@@ -413,6 +413,69 @@ it("folds subsections under a top-level heading that has no paragraph of its own
   );
 });
 
+// The paper's title set as the text's first heading is no section, and the
+// abstract under it is not set in 概览 (reading-experience 3.2); 脉络 sets
+// the abstract's heading as before, never the title.
+it("sets no block for the paper's title heading and skips the abstract under it", () => {
+  const listed = [
+    ["s-abs", "ABSTRACT", "Three dyes are compared."],
+    ["s1", "1. Introduction", "Why the dyes are compared."],
+    ["s2", "2. Results", "C1 and C2 together work best."],
+  ] as const;
+  const trunk = [note(1, "s-abs", false), note(2, "s2", true)];
+  const model = {
+    ...folded,
+    points: trunk,
+    primary: trunk.filter((p) => p.primary),
+    byNumber: new Map(trunk.map((p) => [p.number, p])),
+    sections: listed.map(([id, title, statement]) => ({
+      section_id: id,
+      title,
+      line: { section_id: id, title, statement, label: null },
+      numbers: trunk.filter((p) => p.section_id === id).map((p) => p.number),
+    })),
+  } as unknown as LayersModel;
+  const headings = [
+    ["s-title", "Effect of electron donor groups on dyes", 1],
+    ["s-abs", "ABSTRACT", 2],
+    ["s1", "1. Introduction", 2],
+    ["s2", "2. Results", 2],
+  ] as const;
+  const titled = {
+    ...port,
+    title: "Effect of electron donor groups on dyes.",
+    headings: () =>
+      headings.map(([section_id, title, level]) => ({
+        section_id,
+        title,
+        level,
+        role: null,
+      })),
+    section: (id: string) => ({
+      start: 0,
+      level: headings.find((h) => h[0] === id)?.[2] ?? 1,
+      role: null,
+      translation: null,
+    }),
+  } as unknown as LayersPort;
+  const keys = (column: string) =>
+    [...column.matchAll(/<h[23] class="rl-h" data-f="([^"]*)"/gu)].map(
+      (m) => m[1],
+    );
+  const overview = overviewLeaf(
+    model,
+    titled,
+    "original",
+    () => null,
+    true,
+  ).column;
+  expect(keys(overview)).toEqual(["sec:s1", "sec:s2"]);
+  expect(overview).not.toContain("Three dyes are compared.");
+  expect(overview).toContain("C1 and C2 together work best.");
+  const outline = outlineLeaf(model, titled, "original").column;
+  expect(keys(outline)).toEqual(["sec:s-abs", "sec:s1", "sec:s2"]);
+});
+
 it("writes the keywords under the title: only the authors', in the reading shown", () => {
   const kw = (m: LayersModel, mode: "original" | "translation" | "bilingual") =>
     /<div class="rl-kw[^"]*">.*?<\/div><\/div>/u.exec(
@@ -472,6 +535,53 @@ it("names a figure as its caption writes it, in the reading shown", () => {
   // Without the figure, a name by kind.
   expect(figureName(null, "table", "original")).toBe("表");
 });
+
+// A formula and the closing stop after it break as one: “…达 $5.49\%$。”
+// never leaves the “。” alone at the start of a line.
+it("keeps a formula with the closing punctuation after it", async () => {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("playwright");
+  const script = await build({
+    stdin: {
+      contents:
+        'export { richHTML } from "./apps/web/src/reading/layers/model.ts";',
+      resolveDir: process.cwd(),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "iife",
+    globalName: "Layers",
+    platform: "browser",
+  });
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--no-sandbox"],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.addScriptTag({ content: script.outputFiles[0]!.text });
+    const html = await page.evaluate(() => {
+      const { richHTML } = (
+        window as unknown as {
+          Layers: { richHTML(text: string, terms?: string[]): string };
+        }
+      ).Layers;
+      return [
+        richHTML("C1 与 C2 共敏化效率达 $5.49\\%$。其后"),
+        richHTML("效率 $5.49\\%$，与 $x$ 相同", ["效率"]),
+      ];
+    });
+    expect(html[0]).toMatch(
+      /^C1 与 C2 共敏化效率达 <span class="rl-nobr"><span class="katex">.*<\/span>。<\/span>其后$/u,
+    );
+    expect(html[1]).toMatch(
+      /^<b class="rl-kt">效率<\/b> <span class="rl-nobr"><span class="katex">.*<\/span>，<\/span>与 <span class="katex">.*<\/span> 相同$/u,
+    );
+  } finally {
+    await browser.close();
+  }
+}, 30_000);
 
 it("reads a block's own words without the source control it carries", async () => {
   const { build } = await import("esbuild");
