@@ -22,15 +22,20 @@ import {
   catalogConfigFor,
   initializeCurrentCatalog,
 } from "../src/storage/sqlite/catalog-layout.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  applyDeclaredCatalogAddition,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import { runLibraryTrashStorage } from "../src/storage/sqlite/library-trash-engine.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
+  CATALOG_ADDITIONS,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   SCHEMA_FINGERPRINT,
 } from "../src/storage/sqlite/schema.js";
 import { startQueryOnlyHttp } from "../src/workbench/http.js";
+import { withoutDocumentTranslations } from "./document-translations-fixture.js";
 import {
   withdrawalFixture,
   withdrawalRecord as record,
@@ -447,6 +452,7 @@ it("requires the library-trash addition, applies it explicitly and leaves older 
   const db = new DatabaseSync(path);
   try {
     initializeCurrentCatalog(db);
+    withoutDocumentTranslations(db);
     for (const sql of [...LIBRARY_TRASH_ADDITION.statements].reverse()) {
       const object = manifestObject(sql);
       db.exec(`DROP ${object.type.toUpperCase()} ${object.name}`);
@@ -496,6 +502,11 @@ it("requires the library-trash addition, applies it explicitly and leaves older 
         .map((sql) => manifestObject(sql).name)
         .sort(),
     );
+    const later = CATALOG_ADDITIONS.slice(
+      CATALOG_ADDITIONS.indexOf(LIBRARY_TRASH_ADDITION) + 1,
+    );
+    for (const addition of later)
+      await applyDeclaredCatalogAddition(path, addition.name);
     await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
       status: "ready",
       schema_fingerprint: SCHEMA_FINGERPRINT,
