@@ -24,7 +24,7 @@
 
     > 接受（2026-11-26，对本 ADR）
 
-  - 四版样稿与每一版的试用记录：[计划 28 的 09 块](../../archive/2026-11-25-layered-reading/README.md)。第四版在 `sandbox/reports/design-samples/2026-11-26-layered-reading-themes/`。
+  - 四版样稿与每一版的试用记录：计划 28 的 09 块。第四版在 `sandbox/reports/design-samples/2026-11-26-layered-reading-themes/`。
   - 正式库里解析全文的历史用量（2026-11-26 只读查看）：逐页校订 107 次调用，合计输入 194 万、输出 21 万 token。
 
 - 部分取代 [ADR 0061](0061-reading-first-reader-and-layered-reading.md) 第 5 节：
@@ -141,7 +141,7 @@ Owner 现在的判断是这个归类错了。概览与脉络是读一篇文献�
 
 - 库结构要加表，正式库执行时须经 Owner 同意。
 - 解析全文的花费与耗时再增加一步。
-- 知识加工的规格里“阅读层”一节（内置规范 `key-points`、汇总的两种概览模式、命名组合 `reading-layers`）撤销；[知识加工提案](../../proposals/2026-11-16-knowledge-processing/README.md)里的 `14-reading-layers.md` 与 `reader-13`、`reader-14`、`reader-17` 不再按原样实现，其中仍然适用的内容改写进文档与证据、阅读体验两份规格。
+- 知识加工的规格里“阅读层”一节（内置规范 `key-points`、汇总的两种概览模式、命名组合 `reading-layers`）撤销；知识加工提案里的 `14-reading-layers.md` 与 `reader-13`、`reader-14`、`reader-17` 不再按原样实现，其中仍然适用的内容改写进文档与证据、阅读体验两份规格。
 - [文档与证据](../technical/04-document-evidence.md)、[阅读体验](../web/reading-experience.md)、[页面规格](../web/page-specs.md)、[设计内核](../web/design-core.md)、建档指南与代理接口指南随实现更新。
 - 对使用者的承诺与 ADR 0061 相同：每一条依据都查得到出处；不承诺任何资料都整理得恰到好处。
 

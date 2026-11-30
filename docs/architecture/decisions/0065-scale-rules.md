@@ -23,7 +23,7 @@
 
   > 照建议定（2026-11-23，有全文的工作集里的相关度：先做高频词捷径与预算内部分打分，自带 SQLite 扩展取词频的做法在 14.3 之后另行审批）
 
-- 现场诊断：`sandbox/reports/2026-11-21-web-performance-at-188k/README.md`；各处原因见[计划 26](../../plans/2026-11-21-library-scale/README.md) 的“现状的共同问题”。
+- 现场诊断：`sandbox/reports/2026-11-21-web-performance-at-188k/README.md`；各处原因见计划 26 的“现状的共同问题”。
 - [产品需求](../requirements.md)的收4（规模与持续积累）。
 - Related：[ADR 0011](0011-literature-database-centered-incremental-maintenance.md) 统一的文献数据库；[ADR 0064](0064-citation-expansion-bounded-by-depth.md) 不设上限的引用扩展。
 

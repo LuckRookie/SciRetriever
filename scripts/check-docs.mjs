@@ -304,6 +304,17 @@ export async function checkDocuments(root) {
         }
       }
       const targetPath = posix(relative(root, destination));
+      // ADRs link only to what does not change: other ADRs, requirements,
+      // design and technical docs, web design docs and guides (decisions README).
+      if (
+        path.startsWith("docs/architecture/decisions/") &&
+        (targetPath.startsWith("docs/plans/") ||
+          targetPath.startsWith("docs/proposals/") ||
+          targetPath.startsWith("sandbox/") ||
+          (targetPath.startsWith("docs/archive/") &&
+            !targetPath.startsWith("docs/archive/decisions/")))
+      )
+        issue("adr-links-transient", line, link.target);
       const start = Math.max(
         text.lastIndexOf("\n\n", link.offset) + 2,
         ...["。", "；"].map((p) => text.lastIndexOf(p, link.offset) + 1),

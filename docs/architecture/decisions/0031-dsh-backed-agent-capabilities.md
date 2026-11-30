@@ -7,7 +7,7 @@
 - Date: 2026-10-13
 - Last amended: 2026-10-19（Owner 要求移除旧 Agents 兼容入口，单篇/长文与综合交由 DSH 持续阅读）
 - Amends: [ADR 0017](0017-shared-agents-and-controlled-browser-agent.md)、[ADR 0019](0019-agent-operable-application-and-sdk-model-runtime.md)、[ADR 0023](0023-generic-browser-agent-executor.md)、[ADR 0026](0026-agent-knowledge-and-human-collaboration.md)
-- Related: [ADR 0021](0021-provider-model-registry-and-direct-task-selection.md)、[ADR 0027](0027-extraction-capabilities-and-caller-defined-records.md)、[ADR 0030](0030-browser-transport-and-progress.md)、[接入提案](../../archive/2026-10-13-dsh-agent-backend/proposal.md)、[实施计划](../../archive/2026-10-13-dsh-agent-backend/README.md)
+- Related: [ADR 0021](0021-provider-model-registry-and-direct-task-selection.md)、[ADR 0027](0027-extraction-capabilities-and-caller-defined-records.md)、[ADR 0030](0030-browser-transport-and-progress.md)、接入提案、实施计划
 
 ## 背景与授权依据
 
@@ -15,7 +15,7 @@ Browser 当前使用自有循环，每次重建模型请求并提供近期动作
 
 Owner 要求把 Agent 能力工具化：工作流通过明确输入、结果与必要执行控制来调用能力，不必逐轮操作其内部对话；同时继续由软件掌握业务事实、Browser 控制和文件发布。
 
-比较 Pi 与 DeepSeek Harness 后，Owner 明确指出 DSH 基于 Cordis，各服务和插件可以按需组合。源码调查确认，循环、会话、工具、模型与压缩可在进程内独立组装，默认 CLI/Web、个人配置和 SDK 子进程均不是必要条件。[选型讨论归档](../../archive/2026-10-13-agent-runtime-options/README.md)保留证据与取舍。
+比较 Pi 与 DeepSeek Harness 后，Owner 明确指出 DSH 基于 Cordis，各服务和插件可以按需组合。源码调查确认，循环、会话、工具、模型与压缩可在进程内独立组装，默认 CLI/Web、个人配置和 SDK 子进程均不是必要条件。选型讨论归档保留证据与取舍。
 
 2026-10-13 Owner 决定：“就用 DSH，放弃 pi agents”，并要求先记录决定、编写提案和计划，批准后再实施。本 ADR 接受后端方向与以下边界，不把设计文档编写视为代码实施授权。
 
@@ -85,7 +85,7 @@ Browser 是首个替换目标。模型接收当前文章目标、当前稳定观
 
 以下内容属于实施方案，不因本 ADR 自动冻结：精确包版本及依赖闭包、中性接口形状、按篇或跨篇对话策略、图像与会话保留方式、压缩触发与调度映射、测试样本与切换顺序。
 
-[提案](../../archive/2026-10-13-dsh-agent-backend/proposal.md)说明建议方案；[计划](../../archive/2026-10-13-dsh-agent-backend/README.md)提供具体任务、验证和恢复点。该方案现已获 Owner 批准且首期实施完成，具体完成范围与限制见计划；最初批准前仅允许文档工作的约束作为授权历史保留。Git、发布、真实数据迁移与系统配置仍按会话授权处理。
+提案说明建议方案；计划提供具体任务、验证和恢复点。该方案现已获 Owner 批准且首期实施完成，具体完成范围与限制见计划；最初批准前仅允许文档工作的约束作为授权历史保留。Git、发布、真实数据迁移与系统配置仍按会话授权处理。
 
 ## 对旧决定的精确修订
 

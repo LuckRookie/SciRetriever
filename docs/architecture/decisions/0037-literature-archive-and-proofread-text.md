@@ -2,14 +2,14 @@
 
 类型：决策（ADR）
 负责：建档、校订稿与算子输入
-状态：Accepted（2026-10-20，Owner 在[实施计划](../../archive/2026-10-20-literature-archive/README.md)的 GA 确认）；第二版修订（2026-10-20，按真实样本结果重写第 2、3、5、8、10 节）同日经 Owner 确认；第二版代码已实现，验收边界见末节；术语表四行与第 3、5、6、8 节的相应部分被 [ADR 0041](0041-arrange-then-per-page-proofread.md)（建档先整理、再逐页校订保留内容）取代；部分被 [ADR 0044](0044-knowledge-processing-platform.md) 取代：第 9 节对读取元数据或标签的算子、第 10 节的输入门槛、分块、复用键、快照与多篇产出；部分被 [ADR 0060](0060-two-level-full-text.md) 取代：第 1 节解析后形成可阅读的初稿、第 7 节“主要化合物”改为“主要研究对象”、第 10 节算子可以读取初稿
+状态：Accepted（2026-10-20，Owner 在实施计划的 GA 确认）；第二版修订（2026-10-20，按真实样本结果重写第 2、3、5、8、10 节）同日经 Owner 确认；第二版代码已实现，验收边界见末节；术语表四行与第 3、5、6、8 节的相应部分被 [ADR 0041](0041-arrange-then-per-page-proofread.md)（建档先整理、再逐页校订保留内容）取代；部分被 [ADR 0044](0044-knowledge-processing-platform.md) 取代：第 9 节对读取元数据或标签的算子、第 10 节的输入门槛、分块、复用键、快照与多篇产出；部分被 [ADR 0060](0060-two-level-full-text.md) 取代：第 1 节解析后形成可阅读的初稿、第 7 节“主要化合物”改为“主要研究对象”、第 10 节算子可以读取初稿
 
 - Date: 2026-10-20
-- Last amended: 2026-10-22（第三版修订：取消“存疑”，用时核对改为六种可客观判断的状态，单篇结果按值量化，算子按结构分块；修订第 3、8、10 节。Owner 于 2026-10-22 在[计划 13 第二轮](../../archive/2026-10-20-literature-archive/13-web-review-and-audit.md)确定，实现见该计划 13.22–13.24）
+- Last amended: 2026-10-22（第三版修订：取消“存疑”，用时核对改为六种可客观判断的状态，单篇结果按值量化，算子按结构分块；修订第 3、8、10 节。Owner 于 2026-10-22 在计划 13 第二轮确定，实现见该计划 13.22–13.24）
 - Amended 2026-10-30（Owner 决定，不另立 ADR：“不用写ADR，先改吧。写进相关ADR就行”）：第 1 节“获取 PDF、解析、建档是三个独立阶段”“建档步骤从不调用解析服务”不再适用于解析与建档：建档以解析为第一步。完整建档时，某个部分还没有部署 profile 的原始解析，就先调用解析服务；已有解析直接复用，重新建档不重新解析。解析失败时记为整理步骤的问题并停下，可重新建档。Web 不再提供单独的“解析 PDF”，“待解析”并入“待建档”；CLI/MCP 的单独解析操作与维护页的单篇解析保留，用于排查。获取 PDF 仍是独立操作。
 - Supersedes: [ADR 0008](../../archive/decisions/0008-summarized-markdown-literature-content.md)、[ADR 0010](../../archive/decisions/0010-parser-neutral-markdown-current-result.md)
 - Amends: [ADR 0001](0001-sciretriever-scope-and-boundary.md)、[ADR 0002](0002-literature-identity-and-incremental-processing.md)、[ADR 0003](0003-operator-managed-mineru-service.md)、[ADR 0007](0007-reference-resolution-and-authoritative-relations.md)、[ADR 0011](0011-literature-database-centered-incremental-maintenance.md)、[ADR 0013](0013-decoupled-discovery-and-database-maintenance.md)、[ADR 0019](0019-agent-operable-application-and-sdk-model-runtime.md)、[ADR 0026](0026-agent-knowledge-and-human-collaboration.md)、[ADR 0028](0028-query-and-expansion-separation.md)、[ADR 0032](0032-library-centered-web-workspace.md)、[ADR 0034](0034-unified-processors-and-results.md)
-- Related: [提案](../../archive/2026-10-20-literature-archive-proposal/proposal.md)、[ADR 0028](0028-query-and-expansion-separation.md)、[ADR 0029](0029-unverified-pdf-acquisition.md)、[ADR 0033](0033-machine-interfaces-cover-web-capabilities.md)、[文献与材料](../technical/03-literature-materials.md)、[文档与证据](../technical/04-document-evidence.md)、[知识加工](../technical/05-knowledge-processing.md)、[版本化存储](../technical/07-versioned-storage.md)
+- Related: 提案、[ADR 0028](0028-query-and-expansion-separation.md)、[ADR 0029](0029-unverified-pdf-acquisition.md)、[ADR 0033](0033-machine-interfaces-cover-web-capabilities.md)、[文献与材料](../technical/03-literature-materials.md)、[文档与证据](../technical/04-document-evidence.md)、[知识加工](../technical/05-knowledge-processing.md)、[版本化存储](../technical/07-versioned-storage.md)
 
 > 本 ADR 记录已接受的目标架构。第二版代码已经接入并通过工程验收；真实库切换与样本质量边界见末节及实施计划，不代表全库文献已经完成建档。
 
@@ -20,7 +20,7 @@
 1. 处理器读到的文本本身不可信；
 2. 文献在进入处理器之前处于什么状态，没有明确定义。
 
-2026-07-24 的解析对比测试覆盖 4 篇论文、49 页，结果见[提案 1.2](../../archive/2026-10-20-literature-archive-proposal/proposal.md#12-解析结果不能直接作为可信源头)。MinerU 的每种模式单独使用都会出错，例如：把温度单位识别成百分号、丢失下标、照搬过期的文字层、把连字输出成私用区字符。
+2026-07-24 的解析对比测试覆盖 4 篇论文、49 页，结果见提案 1.2。MinerU 的每种模式单独使用都会出错，例如：把温度单位识别成百分号、丢失下标、照搬过期的文字层、把连字输出成私用区字符。
 
 本 ADR 第一版据此采用“两种解析逐块对齐、分歧交给仲裁、全部区块通过才就绪”。2026-10-20 用 4 篇真实 PDF（19 页）实测后，这条路线的前提不成立：
 
@@ -317,7 +317,7 @@ Owner 明确要求合并全部数据库版本，不再保留历史 schema 定义
   4. Owner 或其明确委托的执行者抽看若干 `image-only` 页、表格和公式，判断是否在可接受范围内。
 - 矫正与用时核对使用的模型与预算由 Owner 另行决定（计划中的 GQ）。
 - 验证结论如果否定本版的某项前提（例如库内扫描页占比很高、文字层普遍不可用），必须先修订本 ADR 再实施。
-- 本 ADR 被 Accepted 不代表已经实现。代码、迁移和真实验收见[实施计划](../../archive/2026-10-20-literature-archive/README.md)。
+- 本 ADR 被 Accepted 不代表已经实现。代码、迁移和真实验收见实施计划。
 
 [ADR 索引](README.md)
 
