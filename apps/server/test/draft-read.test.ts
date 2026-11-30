@@ -895,24 +895,35 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     expect(denied.structuredContent).toMatchObject({
       result: { failure: { code: "device-purpose-forbidden" } },
     });
-    const intakeCall = await fetch(http.origin + "/mcp", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${intake.token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
+    const intakeClient = new Client({
+      name: "draft-read-intake",
+      version: "1",
+    });
+    const intakeTransport = new StreamableHTTPClientTransport(
+      new URL("/mcp", http.origin),
+      {
+        requestInit: { headers: { Authorization: `Bearer ${intake.token}` } },
       },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "document_read", arguments: args },
-      }),
-    });
-    expect(intakeCall.status).toBe(403);
-    expect(await intakeCall.json()).toMatchObject({
-      code: "device-purpose-forbidden",
-    });
+    );
+    try {
+      await intakeClient.connect(new SdkTransportAdapter(intakeTransport));
+      expect(
+        (await intakeClient.listTools()).tools.some(
+          (tool) => tool.name === "document_read",
+        ),
+      ).toBe(false);
+      const intakeDenied = await intakeClient.callTool({
+        name: "document_read",
+        arguments: args,
+      });
+      expect(intakeDenied.isError).toBe(true);
+      expect(intakeDenied.structuredContent).toMatchObject({
+        result: { failure: { code: "device-purpose-forbidden" } },
+      });
+    } finally {
+      await intakeClient.close();
+      await intakeTransport.close();
+    }
     expect(f.modelCalls).toBe(0);
     expect(f.parseCalls).toBe(1);
   } finally {
