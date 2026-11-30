@@ -326,6 +326,7 @@ const CONFIGURATION_ROOT_KEYS = [
   "models",
   "analyze",
   "proofread",
+  "translation",
   "tags",
   "browser",
   "execution",
@@ -2282,11 +2283,13 @@ export async function startWorkbenchHttp(
           invalidInput();
         object(
           command.configuration,
-          command.configuration &&
-            typeof command.configuration === "object" &&
-            !Object.hasOwn(command.configuration, "network")
-            ? CONFIGURATION_ROOT_KEYS.filter((key) => key !== "network")
-            : CONFIGURATION_ROOT_KEYS,
+          CONFIGURATION_ROOT_KEYS.filter(
+            (key) =>
+              (key !== "network" && key !== "translation") ||
+              (command.configuration !== null &&
+                typeof command.configuration === "object" &&
+                Object.hasOwn(command.configuration, key)),
+          ),
         );
         const snapshot = await options.configuration.publishConfiguration(
           command.configuration,
