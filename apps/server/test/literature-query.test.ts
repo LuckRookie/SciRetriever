@@ -184,7 +184,8 @@ it("searches authoritative metadata with Unicode/AND filters and stable versione
       "ada lovelace jr.",
     );
     expect(normalizeQueryText("  Straße\u0085ΟΣ İ  ")).toBe("strasse οσ i̇");
-    expect(ftsIndexText("Straße OR 你好 — İ")).toBe("strasse 你好 i̇");
+    // cjk-char-v1 spaces CJK ideographs into single-character FTS tokens.
+    expect(ftsIndexText("Straße OR 你好 — İ")).toBe("strasse 你 好 i̇");
     await app.observations.publish({
       source_type: null,
       source_type_mapping_version: null,
