@@ -210,8 +210,57 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
       )
       .toBe("批注 1");
     await shot(page, "B-overview-marks");
+    // No right margin: the counts stand in the small line above the note,
+    // after its number (a section's under its heading); a press opens the
+    // paragraph in place.
     await page.setViewportSize({ width: 390, height: 844 });
+    const inLine = page.locator(
+      `${sheet} .rl-gang[data-point="4"] > .rl-pi-n-in .rl-pi-c`,
+    );
+    await expect.poll(() => inLine.textContent()).toBe("批注 1");
+    await expect
+      .poll(() =>
+        page
+          .locator(`${sheet} .rl-pi-n-in[data-count-beside] .rl-pi-c`)
+          .first()
+          .textContent(),
+      )
+      .toBe("批注 2");
+    const sameLine = await page
+      .locator(`${sheet} .rl-gang[data-point="4"]`)
+      .evaluate((gang) => {
+        const no = gang
+            .querySelector(":scope > .rl-gang-no")!
+            .getBoundingClientRect(),
+          count = gang
+            .querySelector(":scope > .rl-pi-n-in")!
+            .getBoundingClientRect(),
+          note = gang
+            .querySelector(":scope > .rl-gang-t")!
+            .getBoundingClientRect();
+        return {
+          beside: count.left > no.right,
+          line:
+            Math.abs(count.top + count.height / 2 - (no.top + no.height / 2)) <
+            6,
+          above: count.bottom <= note.top + 1,
+        };
+      });
+    expect(sameLine).toEqual({ beside: true, line: true, above: true });
+    await page
+      .locator(`${sheet} .rl-pi-n-in[data-count-beside]`)
+      .first()
+      .scrollIntoViewIfNeeded();
+    await shot(page, "B-overview-390-section");
+    await inLine.scrollIntoViewIfNeeded();
     await shot(page, "B-overview-390");
+    await inLine.click();
+    await page
+      .locator(`${sheet} .rl-gang[data-point="4"] .rl-para`)
+      .first()
+      .waitFor();
+    await shot(page, "B-overview-390-opened");
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 900 });
 
     // Find: the whole text's words. On 概览 a match in a paragraph it does

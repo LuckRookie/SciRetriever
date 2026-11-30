@@ -419,6 +419,23 @@
     .rl-pn {
     display: none;
   }
+  /* No right margin (reading-experience 3.3.6): “批注 n”“证据 n” stand in
+     that small line, after the note's number; a section's under its
+     heading. */
+  .reading-scroll:is([data-sheet="narrow"], [data-sheet="full"])
+    .rl-gang
+    > .rl-gang-no:has(+ .rl-pi-n-in) {
+    display: inline-block;
+    margin-right: 12px;
+    vertical-align: baseline;
+  }
+  .rl-pi-n.rl-pi-n-in {
+    margin: 0 0 0.35em;
+  }
+  .rl-gang > .rl-pi-n-in {
+    display: inline-flex;
+    vertical-align: baseline;
+  }
   /* 节旨: under its heading, in the commentator's hand, the text's size. */
   .rl-sline {
     margin: -0.25em 0 1.1em;

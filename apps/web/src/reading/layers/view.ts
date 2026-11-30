@@ -1239,7 +1239,9 @@ export function attachLayers(
   };
   const paintCounts = () => {
     for (const n of side.querySelectorAll(".rl-pi-n, .rl-pi-sec")) n.remove();
-    if (!leafShowing() || !margin()) return;
+    for (const n of column.querySelectorAll(".rl-pi-n-in")) n.remove();
+    if (!leafShowing()) return;
+    const wide = margin();
     const notes = notesByBlock(),
       heads = layer === "overview" ? overviewHeads(model, port) : new Map();
     const tally = new Map<
@@ -1275,12 +1277,17 @@ export function attachLayers(
     const evidence = options.evidence;
     const at = evidence ? port.blockAt(evidence.start) : undefined;
     if (at) add(at, "evidence");
-    const line = (t: {
-      marks: number;
-      evidence: number;
-      starts: Set<number>;
-    }) =>
-      `<p class="rl-pi-n">` +
+    const line = (
+      t: {
+        marks: number;
+        evidence: number;
+        starts: Set<number>;
+      },
+      inColumn = "",
+    ) =>
+      (inColumn
+        ? `<p class="rl-pi-n rl-pi-n-in"${inColumn}>`
+        : `<p class="rl-pi-n">`) +
       (["marks", "evidence"] as const)
         .filter((k) => t[k])
         .map(
@@ -1290,6 +1297,31 @@ export function attachLayers(
         .join("") +
       `</p>`;
     for (const [key, t] of tally) {
+      // A narrow sheet has no margin (reading-experience 3.3.6): the counts
+      // stand in the small line above the note, beside its number; a
+      // section's, under its heading.
+      if (!wide) {
+        if (key.startsWith("point:")) {
+          const gang = column.querySelector<HTMLElement>(
+            `.rl-gang[data-point="${key.slice(6)}"]`,
+          );
+          const no = gang?.querySelector(":scope > .rl-gang-no");
+          if (no) no.insertAdjacentHTML("afterend", line(t, " data-in"));
+          else gang?.insertAdjacentHTML("afterbegin", line(t, " data-in"));
+        } else {
+          const heading = column.querySelector<HTMLElement>(
+            `[data-beside="${CSS.escape(key)}"]`,
+          );
+          const after = heading?.nextElementSibling?.matches(".rl-sline")
+            ? heading.nextElementSibling
+            : heading;
+          after?.insertAdjacentHTML(
+            "afterend",
+            line(t, ` data-count-beside="${escape(key)}"`),
+          );
+        }
+        continue;
+      }
       if (key.startsWith("point:")) {
         const aside = side.querySelector<HTMLElement>(
           `.rl-pi[data-point="${key.slice(6)}"]`,
@@ -1312,11 +1344,17 @@ export function attachLayers(
       .split(" ")
       .map(Number)
       .filter(Number.isFinite);
-    const aside = button.closest<HTMLElement>(".rl-pi");
-    if (!aside || !starts.length) return;
-    if (aside.dataset.point) {
+    // In the margin, its note's aside; on a narrow sheet, the note itself
+    // or the line under a section's heading.
+    const holder = button.closest<HTMLElement>(
+      ".rl-pi, .rl-gang, [data-count-beside]",
+    );
+    if (!holder || !starts.length) return;
+    const point = holder.dataset.point,
+      beside = holder.dataset.beside ?? holder.dataset.countBeside;
+    if (point) {
       const gang = column.querySelector<HTMLElement>(
-        `.rl-gang[data-point="${aside.dataset.point}"]`,
+        `.rl-gang[data-point="${point}"]`,
       );
       const box = gang?.querySelector<HTMLElement>(":scope > .rl-mu");
       if (!gang || !box) return;
@@ -1338,7 +1376,7 @@ export function attachLayers(
       return;
     }
     const heading = column.querySelector<HTMLElement>(
-      `[data-beside="${CSS.escape(aside.dataset.beside ?? "")}"]`,
+      `[data-beside="${CSS.escape(beside ?? "")}"]`,
     );
     if (!heading) return;
     keepPlace(heading, () => {

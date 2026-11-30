@@ -118,6 +118,7 @@ const NOT_AUTHOR = [
   ".reading-margin-note",
   ".reading-margin-note-below",
   ".rl-pi",
+  ".rl-pi-n",
   ".rl-pn",
   ".rl-mu-tr",
   TRANSLATED,
