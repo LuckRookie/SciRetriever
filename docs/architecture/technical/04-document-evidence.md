@@ -151,9 +151,9 @@ ParserResult 的执行器与发布器已删除。仅 `parsing/legacy-raw.ts` 可
 
 `RawParsingService` 复核 PDF hash/页数与返回绑定，按 asset/profile 互斥，逐 profile 发布或复用。两份解析可并发准备；数据库补全只把短发布操作交给提交队列。共享存储失败优先于同时发生的取消；任何失败不撤销 PDF 或其他 profile 的成功结果。
 
-`DocumentProcessingService.parseDocuments` 请求为 `{ literature_id, asset_id, asset_sha256, profiles?, force? }`；未指定 profiles 时由服务采用 `parsing.archive_profile` 一种，`force=false`。当前实现的回执只含固定 PDF 与逐 profile 的 raw ID/hash/状态/失败信息。旧 `mode`、默认文档 CAS 与 Document 回执已移除；不接受旧请求形状，不发布 ParserResult。当前实现中解析也不改变默认阅读文档；目标中同一次解析操作在 RawParse 发布后形成初稿，回执增加初稿结果，见 [8.2](#82-初稿的形成)。
+`DocumentProcessingService.parseDocuments` 请求为 `{ literature_id, asset_id, asset_sha256, profiles?, force? }`；未指定 profiles 时由服务采用 `parsing.archive_profile` 一种，`force=false`。回执含固定 PDF、逐 profile 的 raw ID/hash/状态/失败信息，以及初稿结果 `draft`。旧 `mode`、默认文档 CAS 与 Document 回执已移除；不接受旧请求形状，不发布 ParserResult。同一次解析操作在 RawParse 发布后另行提交初稿，见 [8.2](#82-初稿的形成)。
 
-缺 PDF 或原始输入变化返回明确失败。解析不获取 PDF、不建档、不总结；用户显式发起的 `complete parser` 是允许先获取 PDF 的维护操作，仍停在 raw 边界（目标中包括形成初稿）。校订稿及其默认版本更新由独立校订文档发布操作负责；初稿何时成为默认文本见 [8.5](#85-默认文本内容版本与证据)。原始 PDF 与旧证据继续固定到原始 ID/hash，不能跟随 current 重定向。
+缺 PDF 或原始输入变化返回明确失败。解析不获取 PDF、不建档、不总结；用户显式发起的 `complete parser` 是允许先获取 PDF 的维护操作，止于 RawParse 与初稿，不建档。校订稿及其默认版本更新由独立校订文档发布操作负责；初稿何时成为默认文本见 [8.5](#85-默认文本内容版本与证据)。原始 PDF 与旧证据继续固定到原始 ID/hash，不能跟随 current 重定向。
 
 ### 2.13 Parsing 准备与发布
 
@@ -320,7 +320,7 @@ EvidenceRef 固定材料或文档表示和片段 hash；定位必须在固定版
 
 ### 5.1 使用示例与验证
 
-用户已有论文 P 的 PDF M1，未配置任何内部模型。调用原材料读取即可取得 M1，并创建文件级证据；要求表格第 3 行时若尚无可靠定位，返回能力缺口。用户明确启动解析后，程序形成初稿 D1，等级为初稿（目标行为，见第 8 节；当前实现要先建档，得到校订稿后才有可读文档）。外部程序读取 D1 中表 2 的表头、目标行和脚注，再将 EvidenceRef 与提取字段绑定；每个片段带核对依据，表 2 所在页如果是扫描页，片段标为“没有文字层可以核对”。
+用户已有论文 P 的 PDF M1，未配置任何内部模型。调用原材料读取即可取得 M1，并创建文件级证据；要求表格第 3 行时若尚无可靠定位，返回能力缺口。用户明确启动解析后，程序形成初稿 D1，等级为初稿（见第 8 节）。外部程序读取 D1 中表 2 的表头、目标行和脚注，再将 EvidenceRef 与提取字段绑定；每个片段带核对依据，表 2 所在页如果是扫描页，片段标为“没有文字层可以核对”。
 
 之后用户对 P 发起建档，得到校订稿 D2，默认文本改为 D2。依据 D1 的结果标为过时，它的引用仍解析到 D1 的原片段，不改指 D2。重解析得到新初稿时同样如此。若 D2 修正了 OCR，调用方可以重新提取并生成新候选，旧候选不会自动被改写。通过引用解析只说明对应内容真实存在，测量值解释与实验归属仍由下游判断。
 

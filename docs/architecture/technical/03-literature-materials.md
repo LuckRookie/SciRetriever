@@ -48,7 +48,7 @@ MetaLiterature 通过代表 Literature 和成员关系聚合同一文献的明�
 
 ### 2.4 身份收敛
 
-稳定标识符以 namespace/value 精确匹配。标识冲突或多个候选返回 identity-conflict，不做模糊合并。双方没有稳定标识符时才使用规范题名、完整作者顺序、年份、publication_form 的严格后备键；缺任一字段不参加后备匹配。一次性旧库转换重算后备索引，不能沿用 document_type 的旧哈希。没有标识、又没有命中严格后备键的条目，入库时另按 [6.4.8](#648-可能重复) 判断是否可能重复（目标，尚未实现）。
+稳定标识符以 namespace/value 精确匹配。标识冲突或多个候选返回 identity-conflict，不做模糊合并。双方没有稳定标识符时才使用规范题名、完整作者顺序、年份、publication_form 的严格后备键；缺任一字段不参加后备匹配。一次性旧库转换重算后备索引，不能沿用 document_type 的旧哈希。没有标识、又没有命中严格后备键的条目，入库时另按 [6.4.8](#648-可能重复) 判断是否可能重复。
 
 ### 2.5 元数据、来源与字段裁决
 
@@ -66,7 +66,7 @@ Reference 只连接已接纳的两个 Literature，反向被引和 MetaLiteratur
 
 ### 2.7 文献状态
 
-六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效标签；存疑和补充材料失败不阻断。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)（目标，尚未实现）。
+六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效标签；存疑和补充材料失败不阻断。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)。
 
 ### 2.8 独立读取、新知识关联与事实边界
 
@@ -945,7 +945,7 @@ persistent context 中的文章隔离/临时资源清理和本地 Chromium found
        └─ 失败：系统错误；用户原文件保持不变
 ```
 
-Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它是逐条确认的，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变。服务端、CLI 与 MCP 已是这样；网页的“上传 PDF”还经旧的维护路由，并在网页上限 16 MiB，改走补 PDF 是目标，尚未实现（计划 25 的 25 块）。
+Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它是逐条确认的，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变。工作区网页的“上传 PDF”同样走补 PDF。只有独立维护入口没有入库路由，仍经旧的维护路由，并在网页上限 16 MiB。
 
 用户文件从始至终不属于 Storage staging 或 ArtifactStore，不参加对账与回收。旧兼容清理只可能作用于内部副本；新分析不授权删除，内部副本的处置也须经过独立材料决定与依赖检查。
 
@@ -1037,13 +1037,11 @@ DOI 定位只对 doi.org 发出一次 GET。首跳响应由当前操作保存并
 
 `not-applicable`、`no-capability` 和 `http-route-unavailable` 必须由 route 明确声明。最后一种仅适用于公共 HTTP 403、无可交付 PDF 的静态页面流程、以及 Network 证明的重定向上限，且不存在 Retry-After 等限流反馈；不证明机构无版权。公共 5xx 或明确传输故障另用 `allows_independent_fallback` 表达独立后备许可，仍是未解决 failure，不冒充上述声明；普通异常、认证失败、配额或 timeout 不允许按错误码字符串猜成低风险不可用并升级 Browser；同层更早的未解决错误不能被后来的不可用声明覆盖，Browser 自身仍须独立 admitted。具体修订见 ADR 0015 §7。
 
-##### 已接受的 Browser 并行与交接目标
+##### Browser 并行与交接
 
 [ADR 0023](../decisions/0023-generic-browser-agent-executor.md) 与
 [ADR 0030](../decisions/0030-browser-transport-and-progress.md) 于 2026-10-05 接受下列修订。
-2026-10-11 再修订首次模型前入口准备，2026-10-13 将默认预算收敛为 300 秒/30 次模型调用，动作只统计而不独立设限。本节说明目标合同，当前生产接线与验收状态以
-[本轮实施计划](../../archive/2026-10-11-metadata-governance-pdf-routing/README.md)、[此前并行交接记录](../../archive/2026-10-05-browser-parallel-downloads/README.md)、源码和测试为准，
-不把配置中的默认 5 或外层 Promise 并发当作实际并行证据。
+2026-10-11 再修订首次模型前入口准备，2026-10-13 将默认预算收敛为 300 秒/30 次模型调用，动作只统计而不独立设限。生产 Browser 按下列规则运行；验收不把配置中的默认 5 或外层 Promise 并发当作实际并行证据。
 
 - 一个 Profile/process/context 内保留多个文章 session。默认会话 cap 5、允许 1，首版实际
   cap 为 `min(配置, 8)`；旧大值可读取且显示生效限制，不改写文件。worker 数为
@@ -1114,7 +1112,7 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 入库批次的过程（实现中为 `ImportSessionService`）由 Entry 编排，Literature 拥有身份和书目接纳。中性 `ImportRecord` 组合外部编号、现有 `LiteratureMetadata`、原始 source_type、组引用、用户标签、文件与批注；`ImportGroup` 表达来源分组树，`ImportFile` 表达附件编号、文件名、媒体类型、首选状态及可选大小/SHA-256。外部编号和本系统的稳定文献标识分开。精确类型在 `packages/contracts/src/import-sessions.ts`，HTTP、上限及错误见[入库 HTTP](01-product-interface.md#242-入库-http)。
 
-`literature/import-adapters.ts` 统一登记 `records`、BibTeX/BibLaTeX、RIS、CSL JSON；适配器为纯函数，原始数据进，中性记录与不导入的内容计数出，不联网、不读文件、不写库。书目格式沿用原 decoder；单条解析/最小身份不合格计 rejected，其它记录继续。外部工具原始对象、同步状态、插件字段和笔记不扩展 LiteratureMetadata；批注当前只分类计数，supported 进入 deferred，未写入阅读批注。网页、文件与 Zotero 的适配器，以及条目的最低条件，见 [6.4.1](#641-条目与格式)（目标，尚未实现）。
+`literature/import-adapters.ts` 统一登记 `records`、BibTeX/BibLaTeX、RIS、CSL JSON；适配器为纯函数，原始数据进，中性记录与不导入的内容计数出，不联网、不读文件、不写库。书目格式沿用原 decoder；单条解析/最小身份不合格计 rejected，其它记录继续。外部工具原始对象、同步状态、插件字段和笔记不扩展 LiteratureMetadata；一般书目文件中的批注只分类计数，supported 进入 deferred，不写入阅读批注；从 Zotero 导入的批注见 [6.4.13](#6413-从-zotero-导入批注)。网页、文件与 Zotero 的适配器，以及条目的最低条件，见 [6.4.1](#641-条目与格式)。
 
 书目会话从 BibTeX/BibLaTeX 的 `file` 和 RIS 的各条 `L1` 读取附件。`file` 按未转义的分号分附件，支持 `说明:路径:媒体类型`、`:路径:PDF` 与单独路径；冒号、分号、反斜杠的转义在拆分后还原，Windows 盘符属于路径。`L1` 每条为完整路径，不按冒号或分号拆分；CSL JSON 没有标准附件字段，不推断 files。媒体类型为 application/pdf、类型名为 PDF，或文件名扩展名为 .pdf（均忽略大小写）时视作 PDF；每条记录只保留第一个有效 PDF，输出 `preferred:true`、media_type=application/pdf，大小和哈希为空。其余 PDF 仅计 `additional-file`，非 PDF 仅计 `non-pdf-file`。
 
@@ -1128,11 +1126,11 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 批次的状态、两种确认方式、后台入库、开放批次与过期规则见 [6.4.2](#642-过程与状态)。同一来源最多一个活动批次。分次数据按序号替换；预览只读身份投影，不写文献、来源或文件夹。确认重新判定，形成[入库批次](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，逐条接纳并检查点保存；部分成功不回滚，重启从检查点续跑。取消停止余下工作、结算本进程在途发布，已提交事实保留。原始分段在结束时回收，结果与对应长期保存。持久化及重放边界见[导入存储](07-versioned-storage.md#9-导入会话与外部编号对应)。
 
-文件清单区分 upload（缺主 PDF）和 hash（只需 SHA-256）。已有主 PDF 不替换；同哈希记 existing，不同记 conflict。上传从磁盘 descriptor 验证可读/非加密 PDF，按 ADR 0029 标为文章身份 unverified；接纳保留上传开始时的 metadata CAS，不调用模型或 Parser。重复上传只核对哈希，不重复发布；中断从零重发。文件到齐自动结束，显式 finish 可保留逐个缺失项。预览之前交来的文件与配对见 [6.4.3](#643-只有文件的条目与配对)，按 sha256 对应见 [6.4.7](#647-文件按-sha256-对应)（目标，尚未实现）。
+文件清单区分 upload（缺主 PDF）和 hash（只需 SHA-256）。已有主 PDF 不替换；同哈希记 existing，不同记 conflict。上传从磁盘 descriptor 验证可读/非加密 PDF，按 ADR 0029 标为文章身份 unverified；接纳保留上传开始时的 metadata CAS，不调用模型或 Parser。重复上传只核对哈希，不重复发布；中断从零重发。文件到齐自动结束，显式 finish 可保留逐个缺失项。预览之前交来的文件与配对见 [6.4.3](#643-只有文件的条目与配对)，按 sha256 对应见 [6.4.7](#647-文件按-sha256-对应)。
 
 来源没有库编号时，以 `source:null` 建一次性来源的批次，Web、`intake` 用途的设备和本机入口均可使用；服务端每次生成独立的 `adhoc:<UUID>` scope。读取投影为 `{system:"file",library_id:"",identity:"adhoc",name:file_name??""}`，不把文件名、内容哈希或本地库号伪装成全局身份。同名文件可同时导入；同一批次按批次编号续传，另一个批次不能续用此来源对应，调用方也不能显式指定 adhoc 或其 scope。批次名称优先使用 file_name，未给时用格式名，沿用既有 120 字符上限。
 
-一次性来源的书目 observation 仍为 `user/bibliographic-import`，source_record_id/input/parameters hash 均为空；重复的规范化用户 observation 复用原事实，字段优先级与旧入口一致。分组与用户标签按旧文件导入行为忽略并报告计数，import_user_tags 归一为 false；不保存可续导的记录、组或文件对应，也不覆盖用户整理。中性记录中存在首选 PDF 引用时，预览、文件清单、上传/哈希、结束与报告仍走同一文件通道；不凭上传文件名推断论文归属。没有标识的条目另按 [6.4.8](#648-可能重复) 判断是否可能重复（目标，尚未实现）。
+一次性来源的书目 observation 仍为 `user/bibliographic-import`，source_record_id/input/parameters hash 均为空；重复的规范化用户 observation 复用原事实，字段优先级与旧入口一致。分组与用户标签按旧文件导入行为忽略并报告计数，import_user_tags 归一为 false；不保存可续导的记录、组或文件对应，也不覆盖用户整理。中性记录中存在首选 PDF 引用时，预览、文件清单、上传/哈希、结束与报告仍走同一文件通道；不凭上传文件名推断论文归属。没有标识的条目另按 [6.4.8](#648-可能重复) 判断是否可能重复。
 
 CLI 与 stdio MCP 的书目导入，以及旧 Web `/api/import`，内部都用同一 `source:null` 创建路径，在本进程里同步跑完；原请求、结果、编码处理和逐条拒绝语义不变。这些一步完成的入口忽略附件，不生成待交文件。失败时结算临时批次，不遗留活动批次，也不撤销已经接纳的文献。
 
