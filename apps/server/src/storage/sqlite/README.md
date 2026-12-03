@@ -27,7 +27,6 @@
 - [document-defaults.ts](document-defaults.ts)：原始解析当前切换、初稿登记与校订发布事务内按独立 CAS 重求默认文本，优先有效完整校订稿，再选有效当前初稿，否则删除默认关系。校订发布可提名刚登记的版本，仍复检当前校订内容、人工 revision 和原始解析 pin；相同校订内容的等价方法版本可以复用固定表示。没有提名时保留仍有效的默认表示。资产当前指针切换同时重求其全部文献关系；读取不重求。
 - [draft-text-schema-migration.ts](draft-text-schema-migration.ts)：独立离线 16→17；精确匹配冻结 16，原地重建文档父表、子表不改名或重建，核对全部旧表行数及校订行、内容版本、事件和结果过时状态；不形成初稿，不访问 artifact。
 - [user-organization-schema-migration.ts](user-organization-schema-migration.ts)：独立离线 17→18，精确匹配冻结 V17，一次增加筛选与批注定位缓存两表，以及设备连接的 nullable `kind` 列（旧连接为 null）；原地重建批次对象登记表以接受 literature，逐行保留原登记、索引和外键；失败回滚并保留原异常。
-- [library-state-cache.ts](library-state-cache.ts)：基于事务内输入版本的建档状态缓存。
 - [library-state-schema-migration.ts](library-state-schema-migration.ts)：显式离线安装当前按篇失效结构；[library-state-previous-layout.ts](library-state-previous-layout.ts) 只描述工具的精确旧输入，不由 catalog opener 接受。
 - [intake-engine.ts](intake-engine.ts)：入库批次及按文献去重的成员写入、改名与当前 PDF 状态读取；成员与 identity 发布共用事务。
 - [capture-engine.ts](capture-engine.ts)：单篇网页的请求 UUID/规范输入 hash 与持久回执、设备按系统时区日期唯一的开放批次。条目存在 intake_items，文件存在 import_files，身份发布与批次成员复用相同事务边界；重放从已提交成员恢复分类，不再有独立收藏表。
@@ -78,10 +77,6 @@
 [task-detail-sidecar.ts](task-detail-sidecar.ts) 把重放位置、聚合状态和去重 SQLite 放入同一个带版本和 SHA-256 校验的旁路文件。CLI 与工作台共享 home 下的 `.sciretriever/cache/task-detail/`。成功的全量重放以及累计至少 1,000 条新事件后的读取，在结束 catalog 读事务后以原子改名发布。加载验证库身份、schema、任务创建时间、前缀条数和尾事件。整个目录可删除，缺失或校验失效时全量重放。缓存保留最近写入的文件，最多 32 个、总计 512 MiB、单个 128 MiB。
 
 工作台每 10 秒在独立的 SQLite worker 检查 WAL。最近一次 WAL 修改满 15 秒后尝试 PASSIVE，只有全部帧已写回且 WAL 未继续变化才以零等待尝试 TRUNCATE。显式校验持有快照时，PASSIVE 仍可推进到该快照允许的位置。
-
-本地连接需要复用状态时，`library-state-cache.ts` 使用只读事务中的完整状态映射，键包含 catalog 文件身份、SQLite `schema_version`、标签上限和部署解析 profile。事务内触发器维护 `library_state_revision` 与按篇的 `library_state_changes`，少量已定位变更只重新读取并推导对应文献；未知归属、大批量、身份或配置变化退回全量。不同连接独立记录已消费水位，不删除其它连接仍需的提示；删除文献保留失效 tombstone。候选 Map 和水位同时发布，取消或失败不改旧 Map。
-
-状态输入包括：文献与元数据完整性、作者存在性、文献资产角色与 PDF 类型/hash、当前原始解析与 pin、校订版本/当前指针/人工 revision、固定文档与默认指针、结构注释及当前指针、建档 run 与对应 job 状态、步骤、问题处置、标签数量和描述头。完整表集合与 INSERT/UPDATE/DELETE 触发器由 `schema.ts` 的 `LIBRARY_STATE_INPUT_TABLES` 定义。获取失败记录不改变六态，仍在每次计数/筛选的同一快照中读取；阅读历史和文件夹不改变状态缓存版本。结果引用不改变六态，但会改变初稿事实：`library-state-cache.ts` 在同一快照按版本索引比较各篇 PDF 默认初稿的事实摘要，只失效事实变化的文献；不在结果发布事务或冻结结构中另加触发器。内部仅推导就绪状态时不重复聚合事实。
 
 [library-count-store.ts](library-count-store.ts) 按 MetaLiterature 保存全部文献与文献库范围的贡献，状态提交钩子在同一事务内把差额计入两个汇总行。耗尽、撤回、文献库成员和版本移组或删除通过触发器记录受影响论文。旧写入者的提交由状态维护循环按批核对。计数回填与设置重算期间，读取同一快照中的文献事实并带进度标记。最近打开按时间索引最多取 100 个当前版本。
 
