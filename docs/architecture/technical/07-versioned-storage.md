@@ -453,7 +453,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在库里，同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（计划 26 的 04–07 合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在库里，同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（计划 26 的 04–07 合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
 - **应用。** 增补集由显式命令应用，可以在服务运行时执行：取写许可，在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。启动不自动应用。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，让行给前台写入，记录进度，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。
 - **新版本打开。** 缺少本版本需要的增补集时拒绝打开并给出明确原因；增补集已应用、回填未完成时照常打开。
