@@ -126,6 +126,8 @@ export interface ReferenceEntry {
     readonly region: PageBox;
   }[];
   readonly segmentIds: readonly string[];
+  /** The DOI was read from a doi.org link laid on the entry, not parsed (sent when adding it, materials 6.4.15). */
+  readonly doiFromLink?: boolean;
 }
 /** A figure, table or scheme of the structure: its object blocks and captions. */
 export interface StructureFigure {

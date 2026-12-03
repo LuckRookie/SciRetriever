@@ -1110,8 +1110,46 @@ it("finds what a link names when every destination is the whole page: figures wi
     expect(await address.locator(".pdf-link-address").textContent()).toContain(
       "?urlappend=",
     );
-    await address.getByRole("button", { name: "加入文献库" }).waitFor();
+    // Added, the request carries the DOI read from the link (materials
+    // 6.4.15), and only then: entry 38's own DOI is the parsed one.
+    const added: unknown[] = [];
+    await page.route(
+      (url) => url.pathname === "/api/library/add-from-reference",
+      async (route) => {
+        added.push(route.request().postDataJSON());
+        await route.fulfill({
+          json: {
+            result: {
+              outcome: "in-library",
+              literature_id: paper,
+              batch_id: null,
+              title: null,
+            },
+          },
+        });
+      },
+    );
+    const box = (await address.boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 10, { steps: 4 });
+    await address.getByRole("button", { name: "加入文献库" }).click();
+    await expect
+      .poll(() => added)
+      .toEqual([
+        {
+          literature_id: paper,
+          reference_id: `${"d".repeat(64)}:3`,
+          doi: LINKED_DOI,
+        },
+      ]);
     await page.mouse.move(10, 10);
+    const b38 = (await second.boundingBox())!;
+    await page.mouse.click(b38.x + 20, b38.y + b38.height / 2, {
+      button: "right",
+    });
+    await menu.getByRole("menuitem", { name: "加入文献库" }).click();
+    await expect
+      .poll(() => added[1])
+      .toEqual({ literature_id: paper, reference_id: `${"d".repeat(64)}:1` });
 
     // 6. In the reading copy the entry is its block.
     await page.goto(`${w.origin}/?literature=${paper}&reader=doc`);

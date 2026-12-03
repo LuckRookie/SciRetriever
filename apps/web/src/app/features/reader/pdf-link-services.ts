@@ -281,6 +281,8 @@ export function pdfLinkServices(options: {
             await api.request("/api/library/add-from-reference", {
               literature_id: options.literatureId,
               reference_id: entry.referenceId,
+              // A DOI read from the entry's link, which the parse lacks.
+              ...(entry.doiFromLink && entry.doi ? { doi: entry.doi } : {}),
             })
           ).result,
           "add result",

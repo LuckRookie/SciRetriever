@@ -405,7 +405,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
       })
       .map((l) => doiOf(l.url))
       .find(Boolean);
-    return doi ? { ...entry, doi } : entry;
+    return doi ? { ...entry, doi, doiFromLink: true } : entry;
   };
   /** A page's links, read from the file when the page has not been drawn. */
   const linksOf = async (n: number): Promise<PdfLink[]> => {
