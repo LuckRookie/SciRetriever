@@ -15,9 +15,9 @@ import {
 } from "./translation.js";
 
 /**
- * The archive steps in the order they run (ADR 0074 section 5): the steps
- * before `translate` read only the original; `translate` comes last, after
- * the original-language reading layers it also translates.
+ * The archive steps in the order they run (ADR 0074 section 5, ADR 0076): the
+ * steps before `translate` read only the original; `translate` comes after the
+ * original-language reading layers it also translates, followed by `align`.
  */
 export const ARCHIVE_STEPS = [
   "arrange",
@@ -28,6 +28,7 @@ export const ARCHIVE_STEPS = [
   "references",
   "tags",
   "translate",
+  "align",
 ] as const;
 export type ArchiveStep = (typeof ARCHIVE_STEPS)[number];
 /**
@@ -61,6 +62,35 @@ export function isArchiveTranslationStep(
   step: unknown,
 ): step is ArchiveTranslationStep {
   return archiveTranslationStepLanguage(step) !== null;
+}
+/**
+ * The step record of an on-request alignment into a language other than the
+ * library default (ADR 0076, spec 9.9): `align-` and the language code in
+ * lower case (`align-ja`, `align-zh-hant`). The library default stays `align`.
+ */
+export type ArchiveAlignmentStep = `align-${string}`;
+/** The step record for aligning a translation in `language`. */
+export function archiveAlignmentStep(
+  language: TranslationLanguage,
+  libraryDefault: TranslationLanguage,
+): "align" | ArchiveAlignmentStep {
+  return language === libraryDefault
+    ? "align"
+    : `align-${language.toLowerCase()}`;
+}
+/** The language of an `align-<code>` step record, or null. */
+export function archiveAlignmentStepLanguage(
+  step: unknown,
+): TranslationLanguage | null {
+  return (
+    TRANSLATION_LANGUAGES.find((l) => step === `align-${l.code.toLowerCase()}`)
+      ?.code ?? null
+  );
+}
+export function isArchiveAlignmentStep(
+  step: unknown,
+): step is ArchiveAlignmentStep {
+  return archiveAlignmentStepLanguage(step) !== null;
 }
 export type ArchiveMode = "full" | "legacy-vlm-markdown";
 export type ArchiveStepStatus =
@@ -107,6 +137,7 @@ export interface ArchiveStepReceipt {
   readonly step:
     | ArchiveStep
     | ArchiveTranslationStep
+    | ArchiveAlignmentStep
     | "document"
     | "structure";
   readonly status: ArchiveStepStatus;
@@ -144,6 +175,7 @@ export interface ArchiveIssue {
   readonly step:
     | ArchiveStep
     | ArchiveTranslationStep
+    | ArchiveAlignmentStep
     | "document"
     | "structure";
   readonly reason: string;

@@ -100,6 +100,16 @@ export interface FullTextBlock {
   readonly source: string;
   /** null when the model did not return this block after a second request. */
   readonly translation: string | null;
+  /** Translation unit this block belongs to (ADR 0076, spec 9.9). */
+  readonly unit_id?: string;
+  /** UTF-8 byte start of this block's slice inside the unit's translation. */
+  readonly translation_start?: number;
+  /** UTF-8 byte end of this block's slice inside the unit's translation. */
+  readonly translation_end?: number;
+  /** UTF-8 byte start of this block's source text in the proofread Markdown. */
+  readonly source_start?: number;
+  /** UTF-8 byte end of this block's source text in the proofread Markdown. */
+  readonly source_end?: number;
 }
 export interface FullTextPage {
   readonly literature_id: string;
@@ -111,6 +121,10 @@ export interface FullTextPage {
   readonly blocks: readonly FullTextBlock[];
   /** The stored translation the blocks come from (ADR 0068); added, never required. */
   readonly state?: DocumentTranslationState;
+  /** Stored chunk alignments of units appearing on this page, keyed by unit_id (ADR 0076, spec 9.9). */
+  readonly alignments?: Readonly<
+    Record<string, readonly import("./alignment.js").DocumentAlignmentPair[]>
+  >;
 }
 export interface FullTextSummary {
   readonly literature_id: string;
@@ -233,6 +247,8 @@ export interface DocumentTranslationSummary {
   readonly state: DocumentTranslationState;
   readonly units: number;
   readonly translated: number;
+  /** Units with stored chunk alignment (ADR 0076, spec 9.9). Absent on older servers. */
+  readonly aligned?: number;
 }
 const DIGEST = /^[0-9a-f]{64}$/u;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;

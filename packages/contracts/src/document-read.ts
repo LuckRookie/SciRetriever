@@ -25,6 +25,12 @@ import {
   type TranslationLanguage,
 } from "./translation.js";
 import {
+  isDocumentAlignmentState,
+  parseDocumentAlignmentPair,
+  type DocumentAlignmentPair,
+  type DocumentAlignmentState,
+} from "./alignment.js";
+import {
   parseDocumentLayersSummary,
   type DocumentLayersSummary,
 } from "./reading-layers.js";
@@ -1377,10 +1383,16 @@ export interface DocumentTranslationResult {
   readonly machine_translation: true;
   readonly target_language: TranslationLanguage;
   readonly state: DocumentTranslationState;
+  /** Alignment state for this translation (ADR 0076, spec 9.9); null when none. */
+  readonly alignment_state?: DocumentAlignmentState | null;
   readonly units: readonly {
     readonly unit_id: string;
     readonly segment_ids: readonly string[];
     readonly translation: string | null;
+    /** Chunk alignment pairs for this unit (ADR 0076, spec 9.9); null when unaligned. */
+    readonly alignment?: {
+      readonly pairs: readonly DocumentAlignmentPair[];
+    } | null;
   }[];
   readonly total: number;
   readonly next_cursor: string | null;
@@ -1407,11 +1419,17 @@ export function parseDocumentTranslationResult(
   value: unknown,
   request: DocumentTranslationRequest,
 ): DocumentTranslationResult {
+  const hasAlignmentState = Boolean(
+    value &&
+      typeof value === "object" &&
+      Object.hasOwn(value, "alignment_state"),
+  );
   const r = object(value, [
     "document",
     "machine_translation",
     "target_language",
     "state",
+    ...(hasAlignmentState ? ["alignment_state"] : []),
     "units",
     "total",
     "next_cursor",
@@ -1426,13 +1444,24 @@ export function parseDocumentTranslationResult(
     (request.target_language !== undefined &&
       r.target_language !== request.target_language) ||
     !TRANSLATION_STATES.includes(r.state as DocumentTranslationState) ||
+    (hasAlignmentState &&
+      r.alignment_state !== null &&
+      !isDocumentAlignmentState(r.alignment_state)) ||
     !Array.isArray(r.units) ||
     r.units.length > request.limit ||
     (["none", "stale"].includes(String(r.state)) && r.units.length)
   )
     fail();
   const units = r.units.map((item) => {
-    const u = object(item, ["unit_id", "segment_ids", "translation"]);
+    const hasAlignment = Boolean(
+      item && typeof item === "object" && Object.hasOwn(item, "alignment"),
+    );
+    const u = object(item, [
+      "unit_id",
+      "segment_ids",
+      "translation",
+      ...(hasAlignment ? ["alignment"] : []),
+    ]);
     if (
       !Array.isArray(u.segment_ids) ||
       !u.segment_ids.length ||
@@ -1442,10 +1471,26 @@ export function parseDocumentTranslationResult(
       fail();
     const ids = u.segment_ids.map(token);
     if (token(u.unit_id) !== ids[0]) fail();
+    let alignment:
+      | { readonly pairs: readonly DocumentAlignmentPair[] }
+      | null
+      | undefined;
+    if (hasAlignment) {
+      if (u.alignment === null) {
+        alignment = null;
+      } else {
+        const a = object(u.alignment, ["pairs"]);
+        if (!Array.isArray(a.pairs) || a.pairs.length > 10_000) fail();
+        alignment = Object.freeze({
+          pairs: Object.freeze(a.pairs.map(parseDocumentAlignmentPair)),
+        });
+      }
+    }
     return Object.freeze({
       unit_id: ids[0]!,
       segment_ids: Object.freeze(ids),
       translation: u.translation as string | null,
+      ...(hasAlignment ? { alignment: alignment! } : {}),
     });
   });
   const total = nonnegative(r.total);
@@ -1458,6 +1503,9 @@ export function parseDocumentTranslationResult(
     machine_translation: true as const,
     target_language: r.target_language,
     state: r.state as DocumentTranslationState,
+    ...(hasAlignmentState
+      ? { alignment_state: r.alignment_state as DocumentAlignmentState | null }
+      : {}),
     units: Object.freeze(units),
     total,
     next_cursor: next,
@@ -1475,7 +1523,16 @@ function translationSummary(
   draft: boolean,
   requested?: TranslationLanguage,
 ): DocumentTranslationSummary {
-  const r = object(value, ["target_language", "state", "units", "translated"]);
+  const hasAligned = Boolean(
+    value && typeof value === "object" && Object.hasOwn(value, "aligned"),
+  );
+  const r = object(value, [
+    "target_language",
+    "state",
+    "units",
+    "translated",
+    ...(hasAligned ? ["aligned"] : []),
+  ]);
   if (
     !isTranslationLanguage(r.target_language) ||
     (requested !== undefined && r.target_language !== requested) ||
@@ -1486,11 +1543,15 @@ function translationSummary(
   const units = nonnegative(r.units),
     translated = nonnegative(r.translated);
   if (translated > units) fail();
+  const aligned = hasAligned ? nonnegative(r.aligned) : undefined;
+  if (aligned !== undefined && (aligned > translated || (draft && aligned > 0)))
+    fail();
   return Object.freeze({
     target_language: r.target_language,
     state: r.state as DocumentTranslationState,
     units,
     translated,
+    ...(aligned !== undefined ? { aligned } : {}),
   });
 }
 function translationLanguages(
