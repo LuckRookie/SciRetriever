@@ -1829,7 +1829,8 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 
 读者在阅读页的参考文献预览里点“加入文献库”（[阅读体验 3.5](../web/reading-experience.md#35-pdf)“链接”）。读者点名要这一篇，点击就是确认，不经预览与决定（[ADR 0067](../decisions/0067-library-and-candidates.md) 第 3 节）。
 
-- **请求**：`{literature_id, reference_id}`：正在读的文献，与它的一条参考文献（`reference_id`，参考文献一步得出）。
+- **请求**：`{literature_id, reference_id}`：正在读的文献，与它的一条参考文献。`reference_id` 取这篇默认文档当前结构注释里这条参考文献的序号（`reference_index` 写成字符串，或 `<annotation_id>:<reference_index>` 固定到某一版注释），也接受已对上库内文献的引用关系的编号。
+- **退回书目**：结构注释只存参考文献的原文与 DOI；来源取不到书目时，题名、作者、年份与期刊由程序从原文里拆出，不调用模型。
 - **只收有 DOI 的**：DOI 取这条参考文献已解析出的标识。没有 DOI 时拒绝，`reference-without-doi`（422）；页面上这时不给这个按钮。参考文献不属于这篇文献，`reference-not-found`（404）。
 - **先查本库**：按 DOI 精确匹配，与 6.4.12 有标识的条目同一个办法。
   - 已在文献库：不建批次，结果 `in-library`。
