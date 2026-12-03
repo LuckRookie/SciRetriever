@@ -7,6 +7,8 @@ import {
   archiveAlignmentStep,
   archiveAlignmentStepLanguage,
   isArchiveAlignmentStep,
+  utf8Indexer,
+  utf8RangeToIndices,
   parseDocumentAlignmentFile,
   parseDocumentReadResult,
   parseDocumentTranslationResult,
@@ -267,5 +269,34 @@ describe("alignment archive step and contracts", () => {
       { document_version_id: docId },
     );
     expect(described.translation?.aligned).toBe(1);
+  });
+});
+
+describe("UTF-8 offsets as string indices (ADR 0076, spec 9.9)", () => {
+  it("turns byte offsets of ASCII, CJK and astral text into string indices", () => {
+    // a: 1 byte, 译: 3 bytes, 😀: 4 bytes and two UTF-16 units, b: 1 byte.
+    const text = "a译😀b";
+    const at = utf8Indexer(text);
+    expect([0, 1, 4, 8, 9].map(at)).toEqual([0, 1, 2, 4, 5]);
+    // Inside a character's bytes: that character's start.
+    expect([2, 3, 5, 7].map(at)).toEqual([1, 1, 2, 2]);
+    // Out of range: the ends.
+    expect([-3, 99].map(at)).toEqual([0, 5]);
+    expect(utf8RangeToIndices(text, [1, 8])).toEqual([1, 4]);
+    expect(text.slice(...utf8RangeToIndices(text, [4, 8]))).toBe("😀");
+  });
+  it("agrees with TextEncoder on every boundary of a mixed paragraph", () => {
+    const text =
+      "染料 $\\mathrm{TiO}_2$ 在 THF 中的 UV–vis 光谱 🧪 显示 n→π*。";
+    const at = utf8Indexer(text);
+    let bytes = 0;
+    for (let i = 0; i < text.length; ) {
+      const point = text.codePointAt(i)!,
+        units = point > 0xffff ? 2 : 1;
+      expect(at(bytes)).toBe(i);
+      bytes += new TextEncoder().encode(String.fromCodePoint(point)).length;
+      i += units;
+    }
+    expect(at(bytes)).toBe(text.length);
   });
 });

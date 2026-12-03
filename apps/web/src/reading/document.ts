@@ -5,7 +5,18 @@ import {
   type DocumentReadRequestMap,
   type DocumentReadResultMap,
   type DocumentTranslationResult,
+  utf8Indexer,
 } from "@sciretriever/contracts";
+import {
+  alignedPairs,
+  followPairs,
+  indexRoots,
+  isAligned,
+  placePieces,
+  setAligned,
+  type AlignedPair,
+} from "./aligned.js";
+import { indexText } from "./mark-locate.js";
 import type { DocumentTextMode, ReadingContext } from "./contract.js";
 import type { FixedSource } from "./source.js";
 import {
@@ -409,6 +420,82 @@ export async function renderDocument(
     }
     return found;
   };
+  /** The loaded text's byte offsets as string indices, made again as it grows. */
+  let indexer: { length: number; at: (byte: number) => number } | null = null;
+  const textAt = (byte: number) => {
+    if (indexer?.length !== text.length)
+      indexer = { length: text.length, at: utf8Indexer(text) };
+    return indexer.at(byte);
+  };
+  /** What the original's chunks are not: the page's own words beside them. */
+  const NOT_SOURCE =
+    ".reading-translation, .reading-untranslated, .reading-translation-marks, .reading-block-source, .reading-doubt, .katex-mathml, .reading-margin-note, .reading-margin-note-below";
+  /**
+   * ADR 0076: a block's pairs found in its words. The original's chunks are
+   * byte ranges of the Markdown, found in the block's own text; the
+   * translation's are bytes of each unit's translation, found in that
+   * unit's elements. A pair is kept when both its sides are found.
+   */
+  const alignBlock = (el: HTMLElement, list: readonly Unit[]) => {
+    const start = Number(el.dataset.byteStart),
+      end = Number(el.dataset.byteEnd),
+      from = textAt(start),
+      base = text.slice(from, textAt(end));
+    const all = list.flatMap((unit) => unit.alignment?.pairs ?? []);
+    const pieces: [number, number][] = [],
+      owners: number[] = [];
+    all.forEach((pair, k) => {
+      for (const [a, b] of pair.source) {
+        const x = Math.max(a, start),
+          y = Math.min(b, end);
+        if (y <= x) continue;
+        pieces.push([textAt(x) - from, textAt(y) - from]);
+        owners.push(k);
+      }
+    });
+    const source = placePieces(
+      indexText(el, (n) => !!n.parentElement?.closest(NOT_SOURCE)),
+      base,
+      pieces,
+    );
+    const sides = all.map(() => ({
+      source: [] as Range[],
+      translation: [] as Range[],
+    }));
+    source.forEach((range, i) => {
+      if (range) sides[owners[i]!]!.source.push(range);
+    });
+    let k = 0;
+    for (const unit of list) {
+      const own = unit.alignment?.pairs ?? [],
+        translation = unit.translation ?? "",
+        at = utf8Indexer(translation);
+      const roots = [
+        ...el.querySelectorAll(
+          `:scope > .reading-translation [data-unit="${CSS.escape(unit.unit_id)}"]`,
+        ),
+      ];
+      const tp: [number, number][] = [],
+        to: number[] = [];
+      own.forEach((pair, j) => {
+        for (const [a, b] of pair.translation) {
+          tp.push([at(a), at(b)]);
+          to.push(k + j);
+        }
+      });
+      placePieces(
+        indexRoots(roots, (n) => !!n.parentElement?.closest(".katex-mathml")),
+        translation,
+        tp,
+      ).forEach((range, i) => {
+        if (range) sides[to[i]!]!.translation.push(range);
+      });
+      k += own.length;
+    }
+    return sides.filter(
+      (s) => s.source.length && s.translation.length,
+    ) as AlignedPair[];
+  };
   let markCounts: ReadonlyMap<number, number> = new Map();
   /**
    * Spec 9: in the translation reading a paragraph with marks shows a sign in
@@ -416,8 +503,11 @@ export async function renderDocument(
    */
   const decorateMarks = (el: HTMLElement) => {
     el.querySelector(":scope > .reading-translation-marks")?.remove();
+    // An aligned paragraph shows its marks on the translation (ADR 0076).
     const count =
-      textMode === "translation" && el.dataset.translation === "done"
+      textMode === "translation" &&
+      el.dataset.translation === "done" &&
+      !isAligned(el)
         ? (markCounts.get(Number(el.dataset.byteStart)) ?? 0)
         : 0;
     if (!count) return;
@@ -442,6 +532,7 @@ export async function renderDocument(
     ))
       old.remove();
     delete el.dataset.translation;
+    setAligned(el, null);
     if (textMode !== "original" && units) {
       const found = unitsOf(el);
       const done = found.filter((unit) => unit.translation !== null);
@@ -469,17 +560,30 @@ export async function renderDocument(
               title.innerHTML = plainMarkdown.parseInline(unit.translation!, {
                 async: false,
               }) as string;
+              title.dataset.unit = unit.unit_id;
               box.append(title);
-            } else
-              box.insertAdjacentHTML(
-                "beforeend",
-                plainMarkdown.parse(unit.translation!, {
-                  async: false,
-                }) as string,
-              );
+            } else {
+              // Each unit's own elements say whose they are: its alignment
+              // is in its own translation's bytes (ADR 0076).
+              const parsed = document.createElement("template");
+              parsed.innerHTML = plainMarkdown.parse(unit.translation!, {
+                async: false,
+              }) as string;
+              for (const child of parsed.content.children)
+                (child as HTMLElement).dataset.unit = unit.unit_id;
+              box.append(parsed.content);
+            }
           }
           el.append(box);
         }
+        // ADR 0076: every unit of the block translated and aligned.
+        setAligned(
+          el,
+          done.length === found.length &&
+            done.every((unit) => unit.alignment?.pairs.length)
+            ? () => alignBlock(el, done)
+            : null,
+        );
         if (el.dataset.translation === "missing") {
           const label = document.createElement("span");
           label.className = "reading-untranslated";
@@ -876,9 +980,17 @@ export async function renderDocument(
     void prefetch();
   };
   frame.body.addEventListener("scroll", onScroll, { passive: true });
+  // 对看 (reading-experience 3.4.1): in 对照, the pair under the pointer on
+  // both sides; the translation reading shows no original to pair with.
+  const stopPairs = followPairs(article, (target) => {
+    if (textMode !== "bilingual") return null;
+    const block = target.closest<HTMLElement>("section[data-byte-start]");
+    return block && article.contains(block) ? alignedPairs(block) : null;
+  });
   ctx.signal.addEventListener(
     "abort",
     () => {
+      stopPairs();
       capture(true);
       observer.disconnect();
       continuationObserver.disconnect();

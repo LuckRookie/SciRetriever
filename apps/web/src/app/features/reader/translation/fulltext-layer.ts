@@ -1,8 +1,26 @@
-import type {
-  FullTextBlock,
-  FullTextPage,
-  ReadingMark,
+import {
+  utf8Indexer,
+  type DocumentAlignmentPair,
+  type FullTextBlock,
+  type FullTextPage,
+  type ReadingMark,
 } from "@sciretriever/contracts";
+import {
+  alignedPairs,
+  followPairs,
+  indexRoots,
+  live,
+  pairedWith,
+  placePieces,
+  setAligned,
+  shownCanon,
+  type AlignedPair,
+} from "../../../../reading/aligned.js";
+import {
+  indexText,
+  locate as locateText,
+  PLACE,
+} from "../../../../reading/mark-locate.js";
 import type { PdfPageView } from "../../../../reading/contract.js";
 import { markdown } from "../../../../reading/markdown.js";
 import { originalPdfText } from "../../../../reading/marks.js";
@@ -288,6 +306,53 @@ export function sourceText(source: string): string {
   return (el.textContent ?? "").replace(/\s+/gu, " ").trim();
 }
 
+/** A block's pairs as stored for its unit, when the block can use them (ADR 0076). */
+function alignmentOf(
+  page: FullTextPage,
+  block: FullTextBlock,
+): readonly DocumentAlignmentPair[] | null {
+  const pairs = block.unit_id ? page.alignments?.[block.unit_id] : undefined;
+  if (
+    !pairs?.length ||
+    !block.translation ||
+    block.translation_start === undefined ||
+    block.translation_end === undefined ||
+    block.source_start === undefined ||
+    block.source_end === undefined
+  )
+    return null;
+  return pairs;
+}
+/** A mark drawn on a translated page's aligned words. */
+interface TwinMark {
+  readonly mark: ReadingMark;
+  readonly ranges: readonly Range[];
+}
+/** Every translated page's drawn marks, by layer and page; painted as one. */
+const twinMarks = new Set<Map<number, TwinMark[]>>();
+function paintTwinMarks() {
+  if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
+  const groups = new Map<string, Range[]>();
+  for (const layer of twinMarks)
+    for (const list of layer.values())
+      for (const { mark, ranges } of list) {
+        const name = `ft-mark-${mark.color}`;
+        groups.set(name, [...(groups.get(name) ?? []), ...ranges]);
+      }
+  for (const color of ["yellow", "blue", "green", "red", "purple"]) {
+    const list = groups.get(`ft-mark-${color}`);
+    if (list?.length)
+      CSS.highlights.set(`ft-mark-${color}`, new Highlight(...list));
+    else CSS.highlights.delete(`ft-mark-${color}`);
+  }
+}
+const underPoint = (ranges: readonly Range[], x: number, y: number) =>
+  ranges.some((range) =>
+    [...range.getClientRects()].some(
+      (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
+    ),
+  );
+
 /** What a mark says in its popover: its note, else its words. */
 const said = (m: ReadingMark) => m.note.trim() || `“${m.quote.trim()}”`;
 /**
@@ -472,11 +537,195 @@ export function createFullTextLayer(
     event.preventDefault();
   };
   document.addEventListener("copy", onCopy);
+  /** This layer's marks drawn on aligned translated words, by page (ADR 0076). */
+  const drawnMarks = new Map<number, TwinMark[]>();
+  twinMarks.add(drawnMarks);
+  /*
+   * ADR 0076: each page's original chunks found on its text layer. A
+   * block's text is found there first (its opening words); its chunks are
+   * then looked for in order within it. Kept per text layer: a page drawn
+   * anew has a new one.
+   */
+  const sourcePlaces = new Map<
+    number,
+    {
+      layer: Element;
+      count: number;
+      byLeaf: Map<string, Map<string, Range | null>>;
+    }
+  >();
+  const sourceChunks = (
+    n: number,
+    view: PdfPageView,
+    page: FullTextPage,
+    block: FullTextBlock,
+  ): Map<string, Range | null> => {
+    const count = view.text.childElementCount;
+    let kept = sourcePlaces.get(n);
+    if (!kept || kept.layer !== view.text || kept.count !== count) {
+      kept = { layer: view.text, count, byLeaf: new Map() };
+      sourcePlaces.set(n, kept);
+    }
+    const known = kept.byLeaf.get(block.leaf_id);
+    // The text layer drawn anew keeps its element: its words are found again.
+    if (known && [...known.values()].every((r) => !r || live(r))) return known;
+    const out = new Map<string, Range | null>();
+    kept.byLeaf.set(block.leaf_id, out);
+    const pairs = alignmentOf(page, block);
+    if (!pairs) return out;
+    const start = block.source_start!,
+      end = block.source_end!,
+      at = utf8Indexer(block.source);
+    const pieces: [number, number][] = [],
+      keys: string[] = [];
+    for (const pair of pairs)
+      for (const [a, b] of pair.source) {
+        const x = Math.max(a, start),
+          y = Math.min(b, end);
+        if (y <= x) continue;
+        pieces.push([at(x - start), at(y - start)]);
+        keys.push(`${x}|${y}`);
+      }
+    const index = indexText(view.text),
+      whole = shownCanon(block.source),
+      head = whole.slice(0, 32);
+    let from = head.length >= 8 ? index.text.indexOf(head) : -1;
+    if (from < 0 && head.length >= 8) {
+      const near = locateText(head, index.text);
+      if (near && near.sim >= PLACE) from = near.start;
+    }
+    // Not found on the text layer: its chunks are not shown (spec 3.5).
+    if (from < 0) return out;
+    const to = Math.min(
+      index.text.length,
+      from + Math.ceil(whole.length * 1.2) + 40,
+    );
+    placePieces(index, block.source, pieces, from, to).forEach((range, i) =>
+      out.set(keys[i]!, range),
+    );
+    return out;
+  };
+  /**
+   * A translated block's pairs (ADR 0076): its words in each pair found in
+   * the block, the paired original words found on the original page's text
+   * layer, in whichever block of the unit on this page holds them.
+   */
+  const alignTwinBlock = (
+    el: HTMLElement,
+    n: number,
+    page: FullTextPage,
+    block: FullTextBlock,
+  ): AlignedPair[] => {
+    const view = views.get(n),
+      pairs = alignmentOf(page, block);
+    if (!view || !pairs) return [];
+    const translation = block.translation!,
+      ts = block.translation_start!,
+      te = block.translation_end!,
+      at = utf8Indexer(translation);
+    const pieces: [number, number][] = [],
+      owners: number[] = [];
+    pairs.forEach((pair, k) => {
+      for (const [a, b] of pair.translation) {
+        const x = Math.max(a, ts),
+          y = Math.min(b, te);
+        if (y <= x) continue;
+        pieces.push([at(x - ts), at(y - ts)]);
+        owners.push(k);
+      }
+    });
+    const sides = pairs.map(() => ({
+      source: [] as Range[],
+      translation: [] as Range[],
+    }));
+    placePieces(
+      indexRoots([el], (t) => !!t.parentElement?.closest(".katex-mathml")),
+      translation,
+      pieces,
+    ).forEach((range, i) => {
+      if (range) sides[owners[i]!]!.translation.push(range);
+    });
+    const unit = page.blocks.filter(
+      (b) => b.unit_id === block.unit_id && alignmentOf(page, b),
+    );
+    sides.forEach((side, k) => {
+      if (!side.translation.length) return;
+      for (const [a, b] of pairs[k]!.source)
+        for (const other of unit) {
+          const x = Math.max(a, other.source_start!),
+            y = Math.min(b, other.source_end!);
+          if (y <= x) continue;
+          const range = sourceChunks(n, view, page, other).get(`${x}|${y}`);
+          if (range) side.source.push(range);
+        }
+    });
+    return sides.filter((s) => s.source.length && s.translation.length);
+  };
+  /** The page's aligned blocks offer their pairs again (its text layer may be new). */
+  const offerAligned = (n: number, twin: HTMLElement, page: FullTextPage) => {
+    for (const el of twin.querySelectorAll<HTMLElement>(
+      ":scope > .ft-block[data-leaf-id]",
+    )) {
+      const block = page.blocks.find((b) => b.leaf_id === el.dataset.leafId);
+      setAligned(
+        el,
+        block && alignmentOf(page, block)
+          ? () => alignTwinBlock(el, n, page, block)
+          : null,
+      );
+    }
+  };
+  // 对看 (spec 3.5): with the original and the translated page side by side,
+  // the pair under the pointer on both; over the original's words, the pairs
+  // of that page's translated blocks.
+  let stopFollow: (() => void) | null = null;
+  const follow = () => {
+    const root = container();
+    if (stopFollow || !root) return;
+    stopFollow = followPairs(root, (target) => {
+      if (mode !== "pair") return null;
+      const block = target.closest(".ft-twin .ft-block[data-leaf-id]");
+      if (block) return alignedPairs(block);
+      const twin = target
+        .closest(".textLayer")
+        ?.closest(".reading-pdf-page")
+        ?.querySelector(":scope > .ft-twin");
+      if (!twin) return null;
+      return [...twin.querySelectorAll(".ft-block[data-leaf-id]")].flatMap(
+        (b) => alignedPairs(b) ?? [],
+      );
+    });
+  };
+  // A drawn mark on the translated words opens its note (spec 3.5).
+  const clicked = (event: MouseEvent) => {
+    const root = container(),
+      target = event.target as Element | null;
+    if (mode === "off" || !root || !target?.closest) return;
+    const twin = target.closest<HTMLElement>(".ft-twin");
+    if (!twin || !root.contains(twin) || !getSelection()?.isCollapsed) return;
+    const n = Number(
+      twin.closest<HTMLElement>("[data-pdf-page]")?.dataset.pdfPage,
+    );
+    const hit = (drawnMarks.get(n) ?? []).filter((m) =>
+      underPoint(m.ranges, event.clientX, event.clientY),
+    );
+    if (!hit.length) return;
+    const anchor =
+      target.closest<HTMLElement>(".ft-block") ?? (target as HTMLElement);
+    notes(
+      anchor,
+      hit.map((m) => m.mark),
+      onMark,
+    );
+  };
+  document.addEventListener("click", clicked);
   const clear = (view: PdfPageView) => {
     view.element.querySelector(":scope > .ft-twin")?.remove();
     drawn.delete(view.page);
     built.delete(view.page);
     copied.delete(view.page);
+    sourcePlaces.delete(view.page);
+    if (drawnMarks.delete(view.page)) paintTwinMarks();
   };
   const draw = (n: number) => {
     const view = views.get(n);
@@ -515,12 +764,17 @@ export function createFullTextLayer(
     twin.dataset.state = page ? "ready" : "pending";
     drawn.set(n, page);
     twin.style.setProperty("--ft-scale", String(width / view.width));
+    follow();
     const before = built.get(n);
-    if (page && before?.page === page && before.marks === marks) return;
+    if (page && before?.page === page && before.marks === marks) {
+      offerAligned(n, twin, page);
+      return;
+    }
     for (const el of twin.querySelectorAll(".ft-block, .ft-bars, .ft-unplaced"))
       el.remove();
     if (!page) {
       built.delete(n);
+      if (drawnMarks.delete(n)) paintTwinMarks();
       return;
     }
     built.set(n, { page, marks });
@@ -566,6 +820,12 @@ export function createFullTextLayer(
       pageMarks,
       view,
     );
+    const withMarks: {
+      el: HTMLElement;
+      region: Region;
+      inside: readonly ReadingMark[];
+      block: FullTextBlock;
+    }[] = [];
     for (const [index, { block, translation, region }] of placed.entries()) {
       const [x0, y0, x1, y1] = region,
         el = document.createElement("div");
@@ -591,10 +851,7 @@ export function createFullTextLayer(
       el.innerHTML = html;
       el.title = translation;
       const inside = marked[index]!;
-      if (inside.length) {
-        el.dataset.marks = String(inside.length);
-        twin.append(bars(region, inside, onMark));
-      }
+      if (inside.length) withMarks.push({ el, region, inside, block });
       twin.append(el);
       const key = [n, block.leaf_id, translation, region.join(",")].join(
         "\u0000",
@@ -632,6 +889,44 @@ export function createFullTextLayer(
       }
     };
     fitAll();
+    offerAligned(n, twin, page);
+    // ADR 0076, spec 3.5: a mark on an aligned block is drawn under the
+    // translated words paired with the original words it covers; a mark
+    // drawn there no more has the block's bar, which stays for the rest.
+    const drawnHere: TwinMark[] = [];
+    const box = withMarks.some((w) => alignmentOf(page, w.block))
+      ? view.element.getBoundingClientRect()
+      : null;
+    const scale = box ? box.width / view.width : 1;
+    for (const { el, region, inside, block } of withMarks) {
+      const pairs = box && alignmentOf(page, block) ? alignedPairs(el) : null;
+      const rest = inside.filter((m) => {
+        if (!pairs?.length || m.kind !== "highlight" || !m.pdf) return true;
+        const rects = m.pdf.rects;
+        const covered = (source: Range) =>
+          [...source.getClientRects()].some((r) => {
+            const x = ((r.left + r.right) / 2 - box!.left) / scale,
+              y = ((r.top + r.bottom) / 2 - box!.top) / scale;
+            return rects.some(
+              ([rx, ry, rw, rh]) =>
+                x >= rx - 1 &&
+                x <= rx + rw + 1 &&
+                y >= ry - 1 &&
+                y <= ry + rh + 1,
+            );
+          });
+        const ranges = pairedWith(pairs, covered);
+        if (!ranges.length) return true;
+        drawnHere.push({ mark: m, ranges });
+        return false;
+      });
+      if (!rest.length) continue;
+      el.dataset.marks = String(rest.length);
+      el.before(bars(region, rest, onMark));
+    }
+    if (drawnHere.length) drawnMarks.set(n, drawnHere);
+    else drawnMarks.delete(n);
+    paintTwinMarks();
     // A face still on its way measures with the fallback's widths: fit again
     // once the page's fonts are in.
     if (document.fonts && document.fonts.status !== "loaded")
@@ -696,6 +991,13 @@ export function createFullTextLayer(
       for (const n of views.keys()) draw(n);
     },
     destroy() {
+      stopFollow?.();
+      stopFollow = null;
+      document.removeEventListener("click", clicked);
+      twinMarks.delete(drawnMarks);
+      drawnMarks.clear();
+      paintTwinMarks();
+      sourcePlaces.clear();
       document.removeEventListener("pointerdown", pressed, true);
       document.removeEventListener("selectionchange", keep);
       document.removeEventListener("copy", onCopy);

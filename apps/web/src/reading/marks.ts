@@ -24,6 +24,13 @@ import {
   BLOCK_SOURCE_PAGE_ONLY,
 } from "./dom.js";
 import { markdown } from "./markdown.js";
+import {
+  alignedPairs,
+  meets,
+  pairedWith,
+  sourceSpan,
+  type AlignedPair,
+} from "./aligned.js";
 
 /**
  * Draws a paper's reading marks on the reader engines and turns pointer
@@ -40,6 +47,12 @@ export interface SelectionDraft {
   readonly pdf: MarkPdfAnchor | null;
   readonly document: MarkDocumentAnchor | null;
   readonly anchor: DOMRect;
+  /**
+   * Made on an aligned translation (ADR 0076): the mark lies on the
+   * original's paired words; it is marked and noted, never quoted or
+   * translated from here.
+   */
+  readonly translated?: boolean;
 }
 export interface RegionDraft {
   readonly pdf: MarkPdfAnchor;
@@ -788,12 +801,48 @@ export function createPdfMarkSurface(
     const selection = getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount)
       return null;
-    const range = selection.getRangeAt(0),
-      start = (
-        range.startContainer.nodeType === 1
-          ? range.startContainer
-          : range.startContainer.parentElement
-      ) as Element | null;
+    const range = selection.getRangeAt(0);
+    return (
+      draftOf(range, range.getClientRects()[0], false) ?? translatedDraft(range)
+    );
+  };
+  /**
+   * A selection on the translated page (ADR 0076 §5, reading-experience
+   * 3.5): every block it touches aligned. The mark is the original from the
+   * first to the last chunk paired with the selected ones, drafted as a
+   * selection of those words on the original page.
+   */
+  const translatedDraft = (range: Range): SelectionDraft | null => {
+    const of = (n: Node) =>
+      n.nodeType === 1 ? (n as Element) : n.parentElement;
+    if (
+      !of(range.startContainer)?.closest(".ft-twin") ||
+      !of(range.endContainer)?.closest(".ft-twin")
+    )
+      return null;
+    const blocks = [
+      ...body.querySelectorAll(".ft-twin .ft-block[data-leaf-id]"),
+    ].filter((b) => range.intersectsNode(b));
+    const pairs: AlignedPair[] = [];
+    for (const block of blocks) {
+      const own = alignedPairs(block);
+      if (!own) return null;
+      pairs.push(...own);
+    }
+    const span = sourceSpan(pairs, range);
+    return span ? draftOf(span, range.getClientRects()[0], true) : null;
+  };
+  /** The draft of a range on the original's text layers. */
+  const draftOf = (
+    range: Range,
+    first: DOMRect | undefined,
+    translated: boolean,
+  ): SelectionDraft | null => {
+    const start = (
+      range.startContainer.nodeType === 1
+        ? range.startContainer
+        : range.startContainer.parentElement
+    ) as Element | null;
     const layer = start?.closest<HTMLElement>(".textLayer"),
       page = layer?.closest<HTMLElement>(".reading-pdf-page");
     if (!layer || !page || !body.contains(page)) return null;
@@ -802,7 +851,6 @@ export function createPdfMarkSurface(
     const own = view ? within(range, layer) : null;
     if (!view || !own) return null;
     const rects = lineRects(own, page, scaleOf(view));
-    const first = range.getClientRects()[0];
     if (!rects.length || !first) return null;
     // Run on to the next page (a paragraph across the page break): the
     // part there is the mark's continuation; a third page is not kept.
@@ -831,6 +879,7 @@ export function createPdfMarkSurface(
       },
       document: null,
       anchor: first,
+      ...(translated ? { translated: true } : {}),
     };
   };
   let marquee: {
@@ -1120,6 +1169,9 @@ export function createPdfMarkSurface(
  * (reading-experience 3.3.6). Only those on screen are marked.
  */
 const HOLDER = "section[data-byte-start], [data-copy][data-byte-start]";
+/** What a reading puts beside a block's words that is no word of either side. */
+const TRANSLATED_SIGNS =
+  ".reading-untranslated, .reading-translation-marks, .reading-block-source, .reading-doubt, .reading-margin-note, .reading-margin-note-below";
 const COLORS: readonly MarkColor[] = [
   "yellow",
   "blue",
@@ -1138,6 +1190,8 @@ export function createDocumentMarkSurface(
   const ranges = new Map<string, Range>(),
     approximate = new Set<string>(),
     persisted = new Set<string>();
+  /** Each mark's words in an aligned translation (ADR 0076). */
+  const paired = new Map<string, Range[]>();
   // Searches that found nothing in the text loaded so far (9.4, once a session).
   const missed = new Set<string>();
   const registry =
@@ -1169,7 +1223,11 @@ export function createDocumentMarkSurface(
       const range = ranges.get(m.mark_id);
       if (!range) continue;
       const name = `${approximate.has(m.mark_id) ? "mark-near" : "mark"}-${m.color}`;
-      groups.set(name, [...(groups.get(name) ?? []), range]);
+      groups.set(name, [
+        ...(groups.get(name) ?? []),
+        range,
+        ...(paired.get(m.mark_id) ?? []),
+      ]);
     }
     for (const [name, list] of groups) {
       const highlight = new Highlight(...list);
@@ -1178,16 +1236,37 @@ export function createDocumentMarkSurface(
     }
     const h = hot && ranges.get(hot);
     if (h) {
-      const highlight = new Highlight(h);
+      const highlight = new Highlight(h, ...(paired.get(hot!) ?? []));
       highlight.priority = 1;
       registry.set("mark-hot", highlight);
       painted.set("mark-hot", highlight);
     }
   };
   /** Find every mark in the loaded text; marks from the PDF save their place once found. */
+  /**
+   * ADR 0076, reading-experience 3.4.1: the translation chunks paired with
+   * the original chunks a mark's words cover, in the blocks it spans.
+   */
+  const onTranslation = (range: Range): Range[] => {
+    const el = (n: Node) =>
+      n.nodeType === 1 ? (n as Element) : n.parentElement;
+    const last = el(range.endContainer)?.closest(HOLDER);
+    let block: Element | null | undefined = el(range.startContainer)?.closest(
+      HOLDER,
+    );
+    const out: Range[] = [];
+    for (let i = 0; block && i < 64; i++) {
+      const pairs = alignedPairs(block);
+      if (pairs) out.push(...pairedWith(pairs, (s) => meets(s, range)));
+      if (block === last) break;
+      block = block.nextElementSibling;
+    }
+    return out;
+  };
   const place = () => {
     ranges.clear();
     approximate.clear();
+    paired.clear();
     const all = sections();
     if (!all.length) {
       paintHighlights();
@@ -1303,6 +1382,8 @@ export function createDocumentMarkSurface(
       range.setStart(sa.nodes[a.local]!, sa.offsets[a.local]!);
       range.setEnd(sb.nodes[b.local]!, sb.offsets[b.local]! + 1);
       ranges.set(m.mark_id, range);
+      const there = onTranslation(range);
+      if (there.length) paired.set(m.mark_id, there);
       if (searching) {
         missed.delete(`${m.mark_id}:${spans.length}`);
         if (!persisted.has(m.mark_id)) {
@@ -1338,15 +1419,91 @@ export function createDocumentMarkSurface(
   /** The pointer is over a mark when it is inside one of the mark's line boxes. */
   const hitTest = (event: PointerEvent | MouseEvent): string | null => {
     for (const [id, range] of ranges)
-      for (const r of range.getClientRects())
-        if (
-          event.clientX >= r.left &&
-          event.clientX <= r.right &&
-          event.clientY >= r.top &&
-          event.clientY <= r.bottom
-        )
-          return id;
+      for (const one of [range, ...(paired.get(id) ?? [])])
+        for (const r of one.getClientRects())
+          if (
+            event.clientX >= r.left &&
+            event.clientX <= r.right &&
+            event.clientY >= r.top &&
+            event.clientY <= r.bottom
+          )
+            return id;
     return null;
+  };
+  /** Where a mark shows: its words, else (the translation reading) its paired translation. */
+  const shownRange = (id: string): Range | null => {
+    const range = ranges.get(id);
+    if (range?.getClientRects().length) return range;
+    return (
+      paired.get(id)?.find((r) => r.getClientRects().length > 0) ??
+      range ??
+      null
+    );
+  };
+  /**
+   * A selection on an aligned translation (ADR 0076 §5, reading-experience
+   * 3.4.1): every block it touches aligned, and only the translation's
+   * words in it. The mark is the original from the first to the last chunk
+   * paired with the selected ones, drafted as a selection of those words.
+   */
+  const translatedDraft = (
+    range: Range,
+    article: HTMLElement,
+  ): SelectionDraft | null => {
+    const el = (n: Node) =>
+      n.nodeType === 1 ? (n as Element) : n.parentElement;
+    const first = el(range.startContainer)?.closest<HTMLElement>(HOLDER),
+      last = el(range.endContainer)?.closest<HTMLElement>(HOLDER);
+    if (!first || !last || first.closest(".rl-leaf, [data-copy]")) return null;
+    // Only the translation's words are selected: no word of the original
+    // that shows, and nothing of a block without its alignment.
+    const root = range.commonAncestorContainer;
+    const walker = document.createTreeWalker(
+      root.nodeType === Node.TEXT_NODE ? root.parentNode! : root,
+      NodeFilter.SHOW_TEXT,
+    );
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!range.intersectsNode(n) || !(n as Text).data.trim()) continue;
+      const parent = n.parentElement;
+      if (!parent || parent.closest(`${TRANSLATED_SIGNS}, .katex-mathml`))
+        continue;
+      if (parent.closest(".reading-translation")) continue;
+      if (parent.getClientRects().length) return null;
+    }
+    const pairs: AlignedPair[] = [];
+    let block: Element | null = first;
+    for (let i = 0; block && i < 64; i++) {
+      const box = block.querySelector(":scope > .reading-translation");
+      if (box && range.intersectsNode(box)) {
+        const own = alignedPairs(block);
+        if (!own) return null;
+        pairs.push(...own);
+      }
+      if (block === last) break;
+      block = block.nextElementSibling;
+    }
+    const span = sourceSpan(pairs, range);
+    const anchor = range.getClientRects()[0];
+    if (!span || !anchor) return null;
+    const from = el(span.startContainer)?.closest<HTMLElement>(HOLDER),
+      to = el(span.endContainer)?.closest<HTMLElement>(HOLDER);
+    const quote = norm(authorWords(span)).slice(0, 4000);
+    if (!from || !to || !quote) return null;
+    return {
+      quote,
+      ...context(span, article),
+      pdf: null,
+      document: {
+        document_version_id: documentVersionId,
+        start_utf8: Number(from.dataset.byteStart),
+        end_utf8: Math.max(
+          Number(to.dataset.byteEnd),
+          Number(from.dataset.byteStart) + 1,
+        ),
+      },
+      anchor,
+      translated: true,
+    };
   };
   const readSelection = (): SelectionDraft | null => {
     const selection = getSelection();
@@ -1359,8 +1516,8 @@ export function createDocumentMarkSurface(
       last = el(range.endContainer)?.closest<HTMLElement>(HOLDER);
     const quote = norm(authorWords(range)).slice(0, 4000);
     const anchor = range.getClientRects()[0];
-    if (!first || !last || !body.contains(first) || !quote || !anchor)
-      return null;
+    // Only the translation selected leaves no author's words: drafted below.
+    if (!first || !last || !body.contains(first) || !anchor) return null;
     // A copy on 概览 or 脉络 is its own context; the full text its article.
     const article =
       first.closest(".rl-leaf") && first === last
@@ -1368,15 +1525,17 @@ export function createDocumentMarkSurface(
         : (first.closest<HTMLElement>("article") ?? body);
     const reading =
       first.closest<HTMLElement>("[data-text-mode]")?.dataset.textMode;
-    // Reading-experience 9: marks lie on the original only. The translation
-    // reading takes none; in 对照 a translated paragraph is only copied.
-    if (reading === "translation") return null;
+    // Reading-experience 3.4.1: marks lie on the original only. On the
+    // translation a selection marks the original's paired words where the
+    // translation is aligned (ADR 0076); else it is only copied.
     if (
+      reading === "translation" ||
       [...article.querySelectorAll(`${TRANSLATED}, .rl-mu-tr`)].some((el) =>
         range.intersectsNode(el),
       )
     )
-      return null;
+      return translatedDraft(range, article);
+    if (!quote) return null;
     return {
       quote,
       ...context(range, article),
@@ -1418,7 +1577,7 @@ export function createDocumentMarkSurface(
       if (id)
         events.activate(
           id,
-          ranges.get(id)!.getClientRects()[0] ??
+          shownRange(id)?.getClientRects()[0] ??
             new DOMRect(event.clientX, event.clientY, 0, 0),
           false,
         );
@@ -1461,8 +1620,9 @@ export function createDocumentMarkSurface(
     },
     markAt: (event) => hitTest(event),
     reveal(id) {
-      const range = ranges.get(id);
-      // Hidden by the translation reading (spec 9): the caller shows it first.
+      // Hidden by the translation reading (spec 9): its paired translation
+      // where aligned, else the caller shows the original first.
+      const range = shownRange(id);
       if (!range || !range.getClientRects().length) return false;
       const r = range.getBoundingClientRect(),
         top = body.getBoundingClientRect().top;
@@ -1483,7 +1643,7 @@ export function createDocumentMarkSurface(
       return true;
     },
     anchorRect(id) {
-      return ranges.get(id)?.getClientRects()[0] ?? null;
+      return shownRange(id)?.getClientRects()[0] ?? null;
     },
     clearSelection() {
       draft = null;

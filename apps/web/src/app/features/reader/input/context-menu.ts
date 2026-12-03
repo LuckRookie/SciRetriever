@@ -9,7 +9,10 @@ export type MenuTarget =
       kind: "selection";
       text: string;
       rect: DOMRect | null;
-      /** On a translated page (spec 3.5): read and copied only. */
+      /**
+       * On a translation, the PDF's translated page or the reading copy's
+       * (spec 3.4.1, 3.5): marked where aligned, else copied only.
+       */
       translated?: boolean;
     }
   | { kind: "mark"; id: string }
@@ -182,6 +185,8 @@ export interface MenuAbilities {
   findable: boolean;
   /** “在原文里看” from a translated block: its original page is in this view. */
   showOriginal?: boolean;
+  /** The selection on a translation is all aligned: it marks the original (ADR 0076). */
+  alignedSelection?: boolean;
 }
 /** The three parts of spec 1.8.2: the object's, the reading part, the paper part. */
 export function menuEntries(
@@ -191,8 +196,12 @@ export function menuEntries(
   const object: MenuEntry[] = (() => {
     switch (target.kind) {
       case "selection":
-        // Spec 3.5: a translation is read and copied, never marked.
-        if (target.translated) return ["copy"];
+        // Spec 3.4.1, 3.5: a translation is copied; where it is aligned
+        // (ADR 0076) it also marks and notes the original's paired words.
+        if (target.translated)
+          return can.alignedSelection && can.canMark
+            ? ["copy", "mark-color", "note"]
+            : ["copy"];
         return [
           "copy",
           "cite",

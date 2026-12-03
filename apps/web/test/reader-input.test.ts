@@ -307,6 +307,19 @@ describe("context menu (spec 1.8.2)", () => {
         pdf,
       ),
     ).toEqual(["copy"]);
+    // On an aligned translation (ADR 0076): marked and noted, never quoted.
+    expect(
+      menuEntries(
+        { kind: "selection", text: "译文", rect: null, translated: true },
+        { ...pdf, alignedSelection: true },
+      ),
+    ).toEqual(["copy", "mark-color", "note"]);
+    expect(
+      menuEntries(
+        { kind: "selection", text: "译文", rect: null, translated: true },
+        { ...pdf, alignedSelection: true, canMark: false },
+      ),
+    ).toEqual(["copy"]);
     expect(
       menuEntries(
         { kind: "translated", element: {} as HTMLElement },

@@ -47,6 +47,8 @@ export interface MarksMenu {
     quote: string;
     pdf: { page: number } | null;
     anchor: DOMRect;
+    /** Made on an aligned translation (ADR 0076). */
+    translated?: boolean;
   } | null;
   markAt(event: MouseEvent): string | null;
   choose(markId: string): void;
@@ -476,6 +478,10 @@ export function useReaderInput() {
       ...t.abilities,
       view: t.view ?? "doc",
       findable,
+      alignedSelection:
+        target.kind === "selection" &&
+        !!target.translated &&
+        !!selection?.translated,
       // The PDF view's own translated pages; not those beside the reading copy.
       showOriginal:
         target.kind === "translated" &&
@@ -557,9 +563,9 @@ export function useReaderInput() {
       // From the original past a translated page: its text layers only (spec 3.5).
       text: originalPdfText(range) ?? selection.toString(),
       rects: [...range.getClientRects()],
-      ...(el.closest(".ft-twin") ||
-      (elementOf(range.startContainer)?.closest(".ft-twin") &&
-        elementOf(range.endContainer)?.closest(".ft-twin"))
+      ...(el.closest(TRANSLATIONS) ||
+      (elementOf(range.startContainer)?.closest(TRANSLATIONS) &&
+        elementOf(range.endContainer)?.closest(TRANSLATIONS))
         ? { translated: true }
         : {}),
     };
@@ -690,6 +696,8 @@ export function useReaderInput() {
   };
 }
 
+/** A translation as the reader shows it: the PDF's translated page, the reading copy's. */
+const TRANSLATIONS = ".ft-twin, .reading-translation";
 const elementOf = (node: Node) =>
   node instanceof Element ? node : node.parentElement;
 async function copyImage(image: HTMLImageElement) {

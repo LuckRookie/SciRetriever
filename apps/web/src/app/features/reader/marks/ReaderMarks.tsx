@@ -345,7 +345,8 @@ export function useReaderMarks({
         if (latest.current.tool === "pen") highlight(latest.current.pen, true);
         else {
           setBar({ kind: "selection" });
-          t?.selected(next.quote);
+          // A selection on the translation is not translated (ADR 0076).
+          if (!next.translated) t?.selected(next.quote);
         }
       },
       region(next) {
@@ -536,7 +537,8 @@ export function useReaderMarks({
     if (mark) setNote(mark.mark_id);
   };
   const citeSelection = () => {
-    if (!draft.current) return;
+    // A quotation is of the original the reader selected (spec 3.4.1).
+    if (!draft.current || draft.current.translated) return;
     cite(draft.current.quote, draft.current.pdf?.page ?? null);
     surface.current?.clearSelection();
     setBar(null);
@@ -608,6 +610,8 @@ export function useReaderMarks({
           id: "cite",
           enabled: !!bar,
           run: () => {
+            if (bar?.kind === "selection" && draft.current?.translated)
+              return false;
             if (bar?.kind === "selection" && draft.current) citeSelection();
             else if (bar?.kind === "mark") citeMark(bar.id);
             else return false;
@@ -761,22 +765,39 @@ export function useReaderMarks({
           >
             笔记
           </MarkBarButton>
-          <MarkBarButton
-            icon="copy"
-            label="复制为引用"
-            shortcut="C"
-            onPress={() => {
-              if (draft.current)
-                cite(draft.current.quote, draft.current.pdf?.page ?? null);
-              surface.current?.clearSelection();
-              setBar(null);
-            }}
-          >
-            引用
-          </MarkBarButton>
+          {/* On an aligned translation (spec 3.4.1): marked and noted on
+              the original, copied as it shows; never quoted or translated. */}
+          {draft.current.translated ? (
+            <MarkBarButton
+              icon="copy"
+              label="复制"
+              onPress={() => {
+                const text = getSelection()?.toString() ?? "";
+                void copyText(text)
+                  .then(() => notify("已复制"))
+                  .catch(() => notify("浏览器未允许写入剪贴板。"));
+              }}
+            >
+              复制
+            </MarkBarButton>
+          ) : (
+            <MarkBarButton
+              icon="copy"
+              label="复制为引用"
+              shortcut="C"
+              onPress={() => {
+                if (draft.current)
+                  cite(draft.current.quote, draft.current.pdf?.page ?? null);
+                surface.current?.clearSelection();
+                setBar(null);
+              }}
+            >
+              引用
+            </MarkBarButton>
+          )}
           {/* Plan 25 block 30: a translation shows only once asked for, and
               “翻译” only where translation is set up. */}
-          {translation?.available ? (
+          {translation?.available && !draft.current.translated ? (
             <MarkBarButton
               icon="translate"
               label="翻译选中文字"

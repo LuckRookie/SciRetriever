@@ -325,6 +325,37 @@ function range(value: unknown): DocumentAlignmentRange {
   return Object.freeze([start, end] as const);
 }
 
+/**
+ * A text's UTF-8 byte offsets as its string (UTF-16) indices: pairs are
+ * stored as UTF-8 ranges (ADR 0076), a reader slices strings. An offset
+ * inside a character's bytes goes to that character's start; offsets below
+ * 0 or past the end go to 0 or the text's length.
+ */
+export function utf8Indexer(text: string): (byte: number) => number {
+  const table = utf16ToUtf8Table(text);
+  return (byte) => {
+    if (!(byte > 0)) return 0;
+    // The last index whose byte offset is at or before `byte`. A low
+    // surrogate's entry equals the next index's, so it is never the last.
+    let low = 0,
+      high = text.length;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (table[mid]! <= byte) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  };
+}
+/** A UTF-8 range `[start, end)` of `text` as string indices, by `utf8Indexer`. */
+export function utf8RangeToIndices(
+  text: string,
+  range: DocumentAlignmentRange,
+  index: (byte: number) => number = utf8Indexer(text),
+): readonly [number, number] {
+  return [index(range[0]), index(range[1])];
+}
+
 export function isDocumentAlignmentState(
   value: unknown,
 ): value is DocumentAlignmentState {
