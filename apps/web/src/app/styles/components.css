@@ -858,6 +858,11 @@
   .ui-tooltip[data-exiting] {
     animation: ui-pop-out var(--dur-1) var(--ease-in) forwards;
   }
+  /* A submenu follows the pointer across its menu: it shows and goes at
+     once, never a fading layer over the page or over the next submenu. */
+  .ui-popover.ui-submenu:is([data-entering], [data-exiting]) {
+    animation: none;
+  }
   @keyframes ui-pop-in {
     from {
       opacity: 0;

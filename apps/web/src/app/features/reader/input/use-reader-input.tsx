@@ -352,6 +352,8 @@ export function useReaderInput() {
             void copyText(link.href).then(done("已复制链接地址")).catch(failed);
           return;
         // A reference entry (spec 1.8.2), as its line in the link preview does.
+        case "looking-reference":
+          return;
         case "open-reference":
           if (target.kind === "reference") target.paper?.open?.();
           return;
@@ -479,6 +481,7 @@ export function useReaderInput() {
       id: action,
       label,
       ...(keys ? { shortcut: keys } : {}),
+      ...(action === "looking-reference" ? { disabled: true } : {}),
       onAction: run,
     };
   };
@@ -573,16 +576,19 @@ export function useReaderInput() {
     }
     return items;
   };
+  const openings = useRef(0);
   const open = (
     target: MenuTarget,
     x: number,
     y: number,
     keyboard: boolean,
-  ) => {
+  ): number | null => {
     const items = itemsFor(target);
-    if (!items.length) return;
+    if (!items.length) return null;
     now.current.marks?.setMenuOpen(true);
-    setRequest({ x, y, keyboard, label: "阅读区菜单", items });
+    const opening = ++openings.current;
+    setRequest({ x, y, keyboard, label: "阅读区菜单", items, opening });
+    return opening;
   };
   /** The selection in the reading area, if any (spec 1.8.2). */
   const readSelection = () => {
@@ -626,16 +632,28 @@ export function useReaderInput() {
     event.preventDefault();
     openAt(target, event.clientX, event.clientY);
   };
-  /** Opens by the pointer; a reference entry's paper decides its first item, so it is looked up first. */
+  /**
+   * Opens by the pointer, at once (spec 1.8.2). A reference entry's paper
+   * decides its first item: “正在查…” while it is looked up, then in place
+   * “打开” or “加入文献库”, the latter after 1.5 s without an answer.
+   */
   const openAt = (target: MenuTarget, x: number, y: number) => {
-    if (target.kind === "reference" && target.entry.doi) {
-      void Promise.race([
-        target.services.paper(target.entry.doi).catch(() => null),
-        new Promise<null>((done) => setTimeout(() => done(null), 1500)),
-      ]).then((paper) => open({ ...target, paper }, x, y, false));
+    if (target.kind !== "reference" || !target.entry.doi) {
+      open(target, x, y, false);
       return;
     }
-    open(target, x, y, false);
+    const opening = open({ ...target, looking: true }, x, y, false);
+    if (opening === null) return;
+    void Promise.race([
+      target.services.paper(target.entry.doi).catch(() => null),
+      new Promise<null>((done) => setTimeout(() => done(null), 1500)),
+    ]).then((paper) => {
+      if (openings.current !== opening) return;
+      const items = itemsFor({ ...target, paper, looking: false });
+      setRequest((shown) =>
+        shown?.opening === opening ? { ...shown, items } : shown,
+      );
+    });
   };
   /** Shift+F10 or the menu key: the tab, the selection, the focused object, or the reading line. */
   const openByKeyboard = (tabs: {

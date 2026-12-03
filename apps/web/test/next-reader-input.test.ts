@@ -630,3 +630,53 @@ it("sets the full text and marks per spec 2 (plan 25 block 04 screenshots)", asy
     await w.close();
   }
 }, 300_000);
+
+it("opens a submenu to the left of its menu near the window's right edge, fully opaque (spec 1.8.2 位置)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(TEXT),
+  });
+  try {
+    await openDoc(w);
+    const page = w.page;
+    // Near the right edge: the menu itself turns left to fit.
+    const desk = (await page.locator(".reader-surface").boundingBox())!;
+    await page.mouse.click(desk.x + desk.width - 300, desk.y + 300, {
+      button: "right",
+    });
+    const menu = page.locator(".ui-context-menu");
+    await menu.getByRole("menuitem", { name: "比例" }).hover();
+    const submenu = page
+      .getByRole("menu")
+      .filter({ has: page.getByRole("menuitem", { name: /^放大/u }) });
+    await submenu.waitFor();
+    // Not see-through, from the moment it shows: the popover and its
+    // parents are opaque (a submenu does not fade in).
+    expect(
+      await submenu.evaluate((el) => {
+        let opacity = 1;
+        for (let n: Element | null = el; n; n = n.parentElement)
+          opacity *= Number(getComputedStyle(n).opacity);
+        return opacity;
+      }),
+    ).toBe(1);
+    const outer = (await menu.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    // Inside the window, left of its menu.
+    await expect
+      .poll(async () => {
+        const inner = (await submenu.boundingBox())!;
+        return (
+          inner.x >= 8 &&
+          inner.x + inner.width <= viewport.width - 8 &&
+          inner.x + inner.width <= outer.x + 8
+        );
+      })
+      .toBe(true);
+    await page.waitForTimeout(200);
+    if (process.env.SCIRETRIEVER_SUBMENU_SHOT)
+      await page.screenshot({ path: process.env.SCIRETRIEVER_SUBMENU_SHOT });
+  } finally {
+    await w.close();
+  }
+}, 120_000);

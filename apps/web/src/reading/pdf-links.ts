@@ -12,6 +12,8 @@ import type {
 import {
   coveredText,
   entryAt,
+  entryRule,
+  listLimit,
   entryNumber,
   figureBox,
   namedTarget,
@@ -357,7 +359,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
   ): ReferenceEntry | null => {
     const text = textNow.get(n);
     if (!text) return null;
-    const hit = entryAt(text, px, py);
+    const hit = entryAt(text, px, py, entryRule(text, listLimit(structure)));
     let box: PageBox | null = hit?.box ?? null;
     let entry = hit
       ? (structure.references.find((e) => e.number === hit.n) ??
@@ -437,12 +439,24 @@ export function createPdfLinks(options: PdfLinkOptions) {
       return null;
     }
     const r = host.getBoundingClientRect();
-    const entry = entryOn(
-      structure,
-      n,
-      ((x - r.left) / r.width) * 1000,
-      ((y - r.top) / r.height) * 1000,
-    );
+    // A link laid on an entry may reach past its words: its middle decides.
+    const link = linkAt(x, y);
+    const laid = link && host.contains(link) ? links.get(link) : undefined;
+    const entry =
+      entryOn(
+        structure,
+        n,
+        ((x - r.left) / r.width) * 1000,
+        ((y - r.top) / r.height) * 1000,
+      ) ??
+      (laid
+        ? entryOn(
+            structure,
+            n,
+            (laid.box[0] + laid.box[2]) / 2,
+            (laid.box[1] + laid.box[3]) / 2,
+          )
+        : null);
     return entry ? { entry, services } : null;
   });
 

@@ -1027,6 +1027,7 @@ it("finds what a link names when every destination is the whole page: figures wi
       .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
       .filter({ hasText: "onto a second line" })
       .first();
+    // Its own part only (spec 1.8.2), its first item once looked up.
     await expect
       .poll(async () => {
         await page.keyboard.press("Escape");
@@ -1035,9 +1036,10 @@ it("finds what a link names when every destination is the whole page: figures wi
           button: "right",
         });
         await menu.waitFor();
-        return (await items()).slice(0, 3);
+        return (await items()).includes("复制这一条");
       })
-      .toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+      .toBe(true);
+    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
     await page.waitForTimeout(250);
     await foundShot(page, "reference-menu");
     await menu.getByRole("menuitem", { name: "复制这一条" }).click();
@@ -1056,32 +1058,27 @@ it("finds what a link names when every destination is the whole page: figures wi
       button: "right",
     });
     await menu.waitFor();
-    expect((await items()).slice(0, 2)).toEqual([
-      "去“指定文献”核对",
-      "复制这一条",
-    ]);
+    expect(await items()).toEqual(["去“指定文献”核对", "复制这一条"]);
     await page.keyboard.press("Escape");
 
     // Entry 40 has a doi.org link on its title (with ACS's query): the
     // entry's items first, its DOI from the link without the query, then
-    // the link's own items.
+    // the link's own items. The link reaches past the entry's words; a
+    // right-click on its far end is still on the entry.
     const linked = page.locator(
       '.reading-pdf-page[data-pdf-page="3"] .pdf-link[data-link="external"]',
     );
     await linked.waitFor({ state: "attached" });
     const onTitle = (await linked.boundingBox())!;
+    await expect.poll(() => menu.count()).toBe(0);
+    await page.mouse.click(
+      onTitle.x + onTitle.width - 4,
+      onTitle.y + onTitle.height / 2,
+      { button: "right" },
+    );
+    await menu.waitFor();
     await expect
-      .poll(async () => {
-        if (await menu.count()) await page.keyboard.press("Escape");
-        await expect.poll(() => menu.count()).toBe(0);
-        await page.mouse.click(
-          onTitle.x + onTitle.width / 2,
-          onTitle.y + onTitle.height / 2,
-          { button: "right" },
-        );
-        await menu.waitFor();
-        return (await items()).slice(0, 5);
-      })
+      .poll(items)
       .toEqual([
         "加入文献库",
         "复制这一条",
@@ -1169,15 +1166,194 @@ it("finds what a link names when every destination is the whole page: figures wi
           button: "right",
         });
         await menu.waitFor();
-        return (await items()).slice(0, 3);
+        return (await items()).includes("复制这一条");
       })
-      .toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+      .toBe(true);
+    // The same menu as on the PDF: the entry's own part only.
+    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
     await menu.getByRole("menuitem", { name: "复制 DOI" }).click();
     await expect
       .poll(() =>
         page.evaluate(() => (window as unknown as { copied: string[] }).copied),
       )
       .toContain(REF38_DOI);
+  } finally {
+    await w.close();
+  }
+}, 180_000);
+
+const MENU_SHOTS = process.env.SCIRETRIEVER_PDF_LINKS4_SHOTS;
+/** The acs paper open on its reference list's page at `percent`, nothing hovered yet. */
+async function acsListAt(percent: number) {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    setup: async (env) => env.setText(`# Links\n\n${PARAGRAPHS.join("\n\n")}`),
+    core: { sourcePdf: acsPdf(), pageCount: 3 },
+  });
+  const page = w.page;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await acsStructure(page, { ms: 300 });
+  await page.goto(
+    `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=pdf`,
+  );
+  await page.locator('[data-pdf-page="1"][data-rendered="true"]').waitFor();
+  await page.mouse.move(700, 450);
+  const header = page.locator(
+    ".reader-view:not([hidden]) .reader-page-header-view",
+  );
+  await expect
+    .poll(
+      async () => {
+        const now = Number(/(\d+)%/u.exec(await header.innerText())?.[1]);
+        if (now !== percent)
+          await page.keyboard.press(
+            now < percent || !now ? "Control+Equal" : "Control+Minus",
+          );
+        return now;
+      },
+      { intervals: [150] },
+    )
+    .toBe(percent);
+  await page
+    .locator('.reading-pdf-page[data-pdf-page="3"]')
+    .evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await page
+    .locator('.reading-pdf-page[data-pdf-page="3"][data-rendered="true"]')
+    .waitFor();
+  await page
+    .locator(
+      '.reading-pdf-page[data-pdf-page="3"] .pdf-link[data-link="external"]',
+    )
+    .waitFor({ state: "attached" });
+  await page
+    .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+    .filter({ hasText: "Mastalerz" })
+    .first()
+    .waitFor();
+  const menu = page.getByRole("menu");
+  const items = () =>
+    menu
+      .getByRole("menuitem")
+      .evaluateAll((all) => all.map((m) => m.textContent?.trim()));
+  return { w, page, menu, items };
+}
+
+it("gives a reference entry its own part only, on its words and on the link laid on its title, at 160% (spec 1.8.2)", async () => {
+  const { w, page, menu, items } = await acsListAt(160);
+  try {
+    // The page drawn, its entries are known: the first right-click is the entry's.
+    const linked = page.locator(
+      '.reading-pdf-page[data-pdf-page="3"] .pdf-link[data-link="external"]',
+    );
+    const title = (await linked.boundingBox())!;
+    for (const x of [title.x + title.width / 2, title.x + title.width - 4]) {
+      await page.mouse.click(x, title.y + title.height / 2, {
+        button: "right",
+      });
+      await menu.waitFor();
+      await expect
+        .poll(items)
+        .toEqual([
+          "加入文献库",
+          "复制这一条",
+          "复制 DOI",
+          "打开链接",
+          "复制链接地址",
+        ]);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => menu.count()).toBe(0);
+    }
+    // Entry 37 has no DOI: nothing to look up, its part at once.
+    const first = (await page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "(37)" })
+      .first()
+      .boundingBox())!;
+    await page.mouse.click(first.x + 40, first.y + first.height / 2, {
+      button: "right",
+    });
+    await menu.waitFor();
+    expect(await items()).toEqual(["去“指定文献”核对", "复制这一条"]);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => menu.count()).toBe(0);
+    // Entry 38, as the shot shows it.
+    const line = (await page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "Mastalerz" })
+      .first()
+      .boundingBox())!;
+    await page.mouse.click(line.x + line.width - 30, line.y + line.height / 2, {
+      button: "right",
+    });
+    await menu.waitFor();
+    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await page.waitForTimeout(300);
+    if (MENU_SHOTS)
+      await page.screenshot({
+        path: join(MENU_SHOTS, "reference-menu-160.png"),
+      });
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180_000);
+
+it("opens a reference entry's menu at once with “正在查…” while its paper is looked up, then 加入文献库 in place, at the latest after 1.5 s (spec 1.8.2)", async () => {
+  const { w, page, menu, items } = await acsListAt(160);
+  try {
+    // The library answers late: first in 0.8 s, then in 4 s.
+    const slow = { ms: 800 };
+    await page.route(
+      (url) => url.pathname.endsWith("/search"),
+      async (route) => {
+        if (route.request().postData()?.includes('"doi"'))
+          await new Promise((done) => setTimeout(done, slow.ms));
+        await route.continue().catch(() => undefined);
+      },
+    );
+    const line = (await page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "Mastalerz" })
+      .first()
+      .boundingBox())!;
+    const open = async () => {
+      if (await menu.count()) await page.keyboard.press("Escape");
+      await expect.poll(() => menu.count()).toBe(0);
+      await page.mouse.click(line.x + 40, line.y + line.height / 2, {
+        button: "right",
+      });
+      await menu.waitFor();
+      return Date.now();
+    };
+    await open();
+    // At once: the entry's part, its first item waiting and not to be chosen.
+    expect(await items()).toEqual(["正在查…", "复制这一条", "复制 DOI"]);
+    const looking = menu.getByRole("menuitem", { name: "正在查…" });
+    expect(await looking.getAttribute("aria-disabled")).toBe("true");
+    await page.waitForTimeout(300);
+    if (MENU_SHOTS)
+      await page.screenshot({
+        path: join(MENU_SHOTS, "reference-looking.png"),
+      });
+    const before = (await menu.boundingBox())!;
+    // Found: the same item, in place; the menu has not moved.
+    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    const after = (await menu.boundingBox())!;
+    expect(after.x).toBe(before.x);
+    expect(after.y).toBe(before.y);
+
+    // No answer in 1.5 s: 加入文献库 all the same.
+    slow.ms = 4000;
+    const at = await open();
+    expect((await items())[0]).toBe("正在查…");
+    await expect
+      .poll(async () => (await items())[0], { timeout: 3000 })
+      .toBe("加入文献库");
+    const waited = Date.now() - at;
+    expect(waited).toBeGreaterThan(1200);
+    expect(waited).toBeLessThan(3500);
+    expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }

@@ -65,10 +65,48 @@ export function textTarget(
   const digits = /^[\s([]*(\d{1,4})[\s)\],;–-]*$/u.exec(text);
   return digits ? { kind: "number", n: Number(digits[1]) } : null;
 }
-/** The number a reference entry is printed with: “(38)”, “[38]”, “38.”. */
-export function entryNumber(text: string): number | null {
+type EntryStyle = "paren" | "bracket" | "dot";
+const parseEntry = (
+  text: string,
+): { readonly n: number; readonly style: EntryStyle } | null => {
   const m = /^\s*(?:\((\d{1,4})\)|\[(\d{1,4})\]|(\d{1,4})\.(?!\d))/u.exec(text);
-  return m ? Number(m[1] ?? m[2] ?? m[3]) : null;
+  if (!m) return null;
+  return m[1]
+    ? { n: Number(m[1]), style: "paren" }
+    : m[2]
+      ? { n: Number(m[2]), style: "bracket" }
+      : { n: Number(m[3]), style: "dot" };
+};
+/**
+ * How a page's entries are numbered: the style most of its numbered lines
+ * share, and the highest number the list has. A line that ends a citation
+ * (“2023, 25, 6494.”) and wraps to the column's edge is not an entry.
+ */
+export interface EntryRule {
+  readonly style: EntryStyle | null;
+  readonly limit: number;
+}
+export function entryRule(runs: readonly Run[], limit = 999): EntryRule {
+  const counts: Record<EntryStyle, number> = { paren: 0, bracket: 0, dot: 0 };
+  for (const r of runs) {
+    const e = parseEntry(r.text);
+    if (e && e.n >= 1 && e.n <= limit) counts[e.style]++;
+  }
+  const style = (
+    ["paren", "bracket", "dot"] as const
+  ).reduce<EntryStyle | null>(
+    (best, s) => (counts[s] > (best ? counts[best] : 0) ? s : best),
+    null,
+  );
+  return { style, limit };
+}
+/** The number a reference entry is printed with: “(38)”, “[38]”, “38.”. */
+export function entryNumber(text: string, rule?: EntryRule): number | null {
+  const e = parseEntry(text);
+  if (!e || e.n < 1) return null;
+  if (rule && ((rule.style && e.style !== rule.style) || e.n > rule.limit))
+    return null;
+  return e.n;
 }
 
 type Matrix = readonly number[];
@@ -124,8 +162,8 @@ export function coveredText(runs: readonly Run[], box: PageBox): string {
   }
   return parts.join(" ").replace(/\s+/gu, " ").trim();
 }
-const startsEntry = (text: string, n?: number) => {
-  const found = entryNumber(text);
+const startsEntry = (text: string, rule: EntryRule, n?: number) => {
+  const found = entryNumber(text, rule);
   return found !== null && (n === undefined || found === n);
 };
 /** The column of an entry or caption: runs that start at most this far right of it. */
@@ -136,14 +174,22 @@ const inColumn = (run: Run, left: number) =>
  * One reference entry on a page, from its printed number to the next
  * entry's (or the end of its column).
  */
-export function referenceBox(runs: readonly Run[], n: number): PageBox | null {
+export function referenceBox(
+  runs: readonly Run[],
+  n: number,
+  rule: EntryRule = entryRule(runs),
+): PageBox | null {
   const start = runs
-    .filter((r) => startsEntry(r.text, n))
+    .filter((r) => startsEntry(r.text, rule, n))
     .sort((a, b) => a.box[1] - b.box[1])[0];
   if (!start) return null;
-  return entryExtent(runs, start);
+  return entryExtent(runs, start, rule);
 }
-function entryExtent(runs: readonly Run[], start: Run): PageBox {
+function entryExtent(
+  runs: readonly Run[],
+  start: Run,
+  rule: EntryRule | null,
+): PageBox {
   const left = start.box[0],
     line = Math.max(4, start.box[3] - start.box[1]);
   const below = runs
@@ -156,7 +202,7 @@ function entryExtent(runs: readonly Run[], start: Run): PageBox {
     // The next entry begins at the column's left edge with its number.
     if (
       Math.abs(r.box[0] - left) < 8 &&
-      startsEntry(r.text) &&
+      (rule ? startsEntry(r.text, rule) : entryNumber(r.text) !== null) &&
       r.box[1] > start.box[1] + line * 0.5
     )
       break;
@@ -177,18 +223,49 @@ export function entryAt(
   runs: readonly Run[],
   x: number,
   y: number,
+  rule: EntryRule = entryRule(runs),
 ): { readonly n: number; readonly box: PageBox } | null {
   let best: { n: number; box: PageBox } | null = null;
-  for (const r of runs) {
-    const n = entryNumber(r.text);
-    // An entry above the point, in the point's column.
-    if (n === null || r.box[1] > y + 2) continue;
-    if (x < r.box[0] - 8 || x > r.box[0] + COLUMN) continue;
-    const box = entryExtent(runs, r);
+  // The entries that begin in the point's column.
+  const starts = runs.filter(
+    (r) =>
+      entryNumber(r.text, rule) !== null &&
+      x >= r.box[0] - 8 &&
+      x <= r.box[0] + COLUMN,
+  );
+  for (const r of starts) {
+    // An entry above the point.
+    if (r.box[1] > y + 2) continue;
+    const box = entryExtent(runs, r, rule);
     if (y >= box[1] && y <= box[3] && x >= box[0] && x <= box[2])
-      if (!best || box[1] > best.box[1]) best = { n, box };
+      if (!best || box[1] > best.box[1])
+        best = { n: entryNumber(r.text, rule)!, box };
   }
-  return best;
+  if (best) return best;
+  // Above the column's first entry: the one carried over from the previous
+  // column or page, numbered one less.
+  const first = starts
+    .filter((r) => r.box[1] > y)
+    .sort((a, b) => a.box[1] - b.box[1])[0];
+  const n = first ? entryNumber(first.text, rule)! - 1 : 0;
+  if (!first || n < 1) return null;
+  const left = first.box[0];
+  const above = runs.filter(
+    (r) =>
+      r.box[0] >= left - 15 &&
+      r.box[0] < left + COLUMN &&
+      r.box[3] <= first.box[1] + 1,
+  );
+  if (!above.length) return null;
+  const box: PageBox = [
+    Math.max(0, left - 15),
+    Math.max(0, Math.min(...above.map((r) => r.box[1])) - 4),
+    Math.min(1000, Math.max(...above.map((r) => r.box[2])) + 6),
+    first.box[1] - 1,
+  ];
+  return y >= box[1] && y <= box[3] && x >= box[0] && x <= box[2]
+    ? { n, box }
+    : null;
 }
 const CAPTIONS: Record<"figure" | "table" | "scheme", RegExp> = {
   figure: /^\s*(?:fig(?:ure)?\.?|图)\s*(\d{1,4})(?![\d])/iu,
@@ -283,7 +360,7 @@ export function figureBox(
 }
 /** A caption's lines, from its first run down its column. */
 function captionBlock(runs: readonly Run[], start: Run): PageBox {
-  return entryExtent(runs, start);
+  return entryExtent(runs, start, null);
 }
 /** A reference entry's place: its printed number on the page, else the structure's. */
 export function referencePlace(
@@ -299,9 +376,10 @@ export function referencePlace(
     structure.references.find((r) => r.number === n) ??
     structure.references.find((r) => r.index === n - 1) ??
     null;
+  const limit = listLimit(structure);
   for (const page of pages) {
     const runs = runsOf(page);
-    const box = runs ? referenceBox(runs, n) : null;
+    const box = runs ? referenceBox(runs, n, entryRule(runs, limit)) : null;
     if (box) return { entry, place: { page, region: box } };
   }
   // The structure's own place, when it is this entry's alone.
@@ -316,4 +394,15 @@ export function referencePlace(
       ),
   );
   return { entry, place: own ?? null };
+}
+
+/** The highest number an entry of the list can have: its length, or its own numbers. */
+export function listLimit(structure: PdfStructure): number {
+  if (!structure.references.length) return 999;
+  return (
+    Math.max(
+      structure.references.length,
+      ...structure.references.map((r) => r.number ?? 0),
+    ) + 2
+  );
 }

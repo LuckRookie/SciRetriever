@@ -24,14 +24,16 @@ export type MenuTarget =
   | { kind: "link"; element: HTMLAnchorElement; internal: boolean }
   /**
    * A reference entry (spec 1.8.2): on the PDF's page by its printed
-   * number, in the reading copy by its block; its paper looked up before
-   * the menu opens (null while unknown).
+   * number, in the reading copy by its block; its paper looked up while
+   * the menu is open (null while unknown).
    */
   | {
       kind: "reference";
       entry: ReferenceEntry;
       services: PdfLinkServices;
       paper: LibraryPaper | null;
+      /** Its paper is being looked up: the first item says “正在查…”. */
+      looking?: boolean;
       /** A link laid on the entry (ACS: a doi.org link on each title). */
       link?: HTMLAnchorElement;
     }
@@ -177,6 +179,7 @@ export type ObjectAction =
   | "jump-link"
   | "open-link"
   | "copy-link"
+  | "looking-reference"
   | "open-reference"
   | "add-reference"
   | "check-reference"
@@ -200,6 +203,7 @@ export const OBJECT_LABELS: Record<ObjectAction, string> = {
   "jump-link": "跳到此处",
   "open-link": "打开链接",
   "copy-link": "复制链接地址",
+  "looking-reference": "正在查…",
   "open-reference": "打开",
   "add-reference": "加入文献库",
   "check-reference": "去“指定文献”核对",
@@ -264,14 +268,17 @@ export function menuEntries(
       case "link":
         return target.internal ? ["jump-link"] : ["open-link", "copy-link"];
       case "reference": {
-        // Spec 1.8.2: in the library 打开; with a DOI 加入文献库; else 核对.
+        // Spec 1.8.2: in the library 打开; with a DOI 加入文献库; else 核对;
+        // “正在查…” while its paper is looked up.
         const { entry, paper } = target;
         return [
-          paper?.state === "collected" && paper.open
-            ? "open-reference"
-            : entry.doi
-              ? "add-reference"
-              : "check-reference",
+          target.looking
+            ? "looking-reference"
+            : paper?.state === "collected" && paper.open
+              ? "open-reference"
+              : entry.doi
+                ? "add-reference"
+                : "check-reference",
           "copy-reference",
           ...(entry.doi ? (["copy-doi"] as const) : []),
           ...(target.link
@@ -307,11 +314,12 @@ export function menuEntries(
         return [];
     }
   })();
-  // Selected text, marks and links have their own part only.
+  // Selected text, marks, links and reference entries have their own part only.
   if (
     target.kind === "selection" ||
     target.kind === "mark" ||
-    target.kind === "link"
+    target.kind === "link" ||
+    target.kind === "reference"
   )
     return object;
   const reading: MenuEntry[] = [

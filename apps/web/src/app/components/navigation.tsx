@@ -323,6 +323,19 @@ export function MenuItems({
   items: readonly MenuOption[];
   autoFocus?: boolean | "first";
 }) {
+  // A submenu opens on the side of its item that has room for it: to the
+  // right, else to the left, inside the window (spec 1.8.2 “位置”). Chosen
+  // from the item's place as the pointer or focus reaches it, before it
+  // opens; the popover's own flip stays as a second check.
+  const [side, setSide] = useState<"end top" | "start top">("end top");
+  const choose = (target: Element) => {
+    const r = target.getBoundingClientRect();
+    setSide(
+      r.right + Math.max(r.width, 200) + 12 > window.innerWidth
+        ? "start top"
+        : "end top",
+    );
+  };
   const row = (item: MenuOption) => {
     const content = (
       <MenuItem
@@ -335,7 +348,12 @@ export function MenuItems({
         textValue={item.label}
         isDisabled={!!item.disabled}
         {...(item.keepOpen ? { shouldCloseOnSelect: false } : {})}
-        {...(item.submenu ? {} : { onAction: item.onAction })}
+        {...(item.submenu
+          ? {
+              onHoverStart: (e: { target: Element }) => choose(e.target),
+              onFocus: (e: { target: Element }) => choose(e.target),
+            }
+          : { onAction: item.onAction })}
       >
         <Text slot="label">{item.label}</Text>
         {item.submenu ? (
@@ -353,7 +371,11 @@ export function MenuItems({
     return item.submenu ? (
       <SubmenuTrigger key={item.id}>
         {content}
-        <AriaPopover className="ui-popover" placement="end top">
+        <AriaPopover
+          className="ui-popover ui-submenu"
+          placement={side}
+          containerPadding={8}
+        >
           <MenuItems label={item.label} items={item.submenu} />
         </AriaPopover>
       </SubmenuTrigger>

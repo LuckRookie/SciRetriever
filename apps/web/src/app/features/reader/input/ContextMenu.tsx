@@ -15,6 +15,12 @@ export interface ContextMenuRequest {
   items: readonly MenuOption[];
   /** Opened by the keyboard: focus goes to the first item. */
   keyboard: boolean;
+  /**
+   * The opening this request belongs to: a request with the same `opening`
+   * changes the open menu's items in place, where it stands (“正在查…”
+   * becoming “打开”); any other builds the menu anew.
+   */
+  opening?: number;
 }
 /**
  * One context menu (reading-experience 1.8.2), with the look of every menu:
@@ -43,7 +49,13 @@ export function ContextMenu({
     retarget = useRef(onRetarget);
   close.current = onClose;
   retarget.current = onRetarget;
-  useLayoutEffect(() => setPlace(null), [request]);
+  const shown = useRef<ContextMenuRequest | null>(null);
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = request;
+    if (request?.opening === undefined || before?.opening !== request.opening)
+      setPlace(null);
+  }, [request]);
   // Measured once its items are drawn (the popover and the menu's items
   // arrive over a frame or two), then placed by spec 1.8.2's rules.
   useLayoutEffect(() => {
