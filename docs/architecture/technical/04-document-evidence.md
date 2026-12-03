@@ -450,7 +450,7 @@ EvidenceRef 固定材料或文档表示和片段 hash；定位必须在固定版
 
 ### 6.5 生产编排、发布与历史读取
 
-新建档固定执行 `arrange → proofread → render → layers → metadata → references → tags → translate`（[ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md) 第 5 节）；整理、校订或渲染没有完成时整篇停下，后面的步骤因文章性质被排除或没有完成而停下时，`translate` 仍执行，它只依赖全文与阅读层。`layers` 与 `translate` 只在主 PDF 上执行，规则见[第 10 节](#10-阅读层概览与脉络)与[第 9 节](#9-全文的译文)。整理和逐页校订都绑定 `proofreading` 角色。`archive/text-pipeline.ts` 组装 source、整理、逐页校订与接纳清单；检查点和页缓存继续使用现有不可变 artifact、校订版本和 raw pin，不另建业务库。新的写入请求为 schema 2；旧步骤与旧写请求返回 `archive-contract-obsolete`，不把 document/structure 当作新步骤别名。
+新建档固定执行 `arrange → proofread → render → layers → metadata → references → tags → translate → align`（[ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md) 第 5 节）；整理、校订或渲染没有完成时整篇停下，后面的步骤因文章性质被排除或没有完成而停下时，`translate` 仍执行，它只依赖全文与阅读层。`layers`、`translate` 与 `align` 只在主 PDF 上执行，规则见[第 10 节](#10-阅读层概览与脉络)、[第 9 节](#9-全文的译文)与 [9.9](#99-译文与原文的对应)；`align` 只依赖译文。整理和逐页校订都绑定 `proofreading` 角色。`archive/text-pipeline.ts` 组装 source、整理、逐页校订与接纳清单；检查点和页缓存继续使用现有不可变 artifact、校订版本和 raw pin，不另建业务库。新的写入请求为 schema 2；旧步骤与旧写请求返回 `archive-contract-obsolete`，不把 document/structure 当作新步骤别名。
 
 render 从保留叶块及已记录 correct 确定性生成普通 Markdown、DocumentStructureV2 和叶块 UTF-8 source map。新建档及显式重新发布采用 `source-order-leaves-v4`：公式叶块有非空 LaTeX 时只输出 LaTeX，不再同时输出该叶块截图或将未使用截图加入资源闭包；LaTeX 为空时保留截图兜底。有表注的整理采用 `source-order-leaves-v6`（普通与长文档共用，其余排版同 v4/v5）。历史 `source-order-leaves-v3` 保留公式图片与文字并列的原行为，`arranged-leaves-v2` 保留原骨架渲染算法；固定旧版本读取与 hash 校验按记录的 builder 逐字节重建。同一 proofread 的派生 Markdown 按 builder 与内容 hash 分别登记，文档发布核对实际资源 hash/path，不覆盖旧排版资源。保留 payload 恰好出现一次，标题标记、公式分隔符、合并接缝、资源语法和段落分隔单独记录；不插自定义指令、HTML 注释或固定角色标题。原文顺序决定章节顺序，同角色可分多段，原文没有标题的章节 title=null。
 
@@ -1017,10 +1017,10 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - **库的默认语言**：`[translation].target_language` 是库的默认语言：建档的 `translate` 一步翻译成它，读取不指明语言时读它。
 - **读取时指明语言**：`describe`、`translation`、`slice`（`text` 为 `translation` 或 `bilingual` 时）、`layers`（`text` 为 `translation` 或 `bilingual` 时）与 PDF 的两个译文接口（`/api/translation/fulltext`、`/fulltext/page`）都接受可选的 `target_language`（九种之一），不给时用库的默认语言。结果里的 `target_language` 是实际读的那一种。`describe` 的 `translation` 按请求的语言给出；另加一项 `translation_languages`：这一版内容已有译文的语言（`complete`、`partial`、`same-language` 的那些），按语言代码排序。
 - **阅读层**：阅读层的译文部分只有一种语言（10.5）。请求的语言与它不同时，`layers` 的 `translation`、`bilingual` 返回 `translation-unavailable`，阅读页改读原文的阅读层。
-- **当场翻译**：新增一种操作“把一篇文献翻译成某种语言”：请求 `{literature_id, target_language}`。它只执行 9.3 的 `translate` 一步，用指定的语言、这篇文献当前的校订稿内容版本，作为任务运行，与建档共用模型名额；输入、沿用、分批、重试、结果、发布与问题都按 9.3、9.4。已经有这种语言的完整译文时这一步跳过。没有已校对的全文时不能发起，返回原因。预估用量同建档的翻译一步。HTTP、CLI 与 MCP 都有；需要维护权限。
+- **当场翻译**：新增一种操作“把一篇文献翻译成某种语言”：请求 `{literature_id, target_language}`。它执行 9.3 的 `translate` 与 9.9 的 `align` 两步，用指定的语言、这篇文献当前的校订稿内容版本，作为任务运行，与建档共用模型名额；输入、沿用、分批、重试、结果、发布与问题都按 9.3、9.4。已经有这种语言的完整译文时这一步跳过。没有已校对的全文时不能发起，返回原因。预估用量同建档的翻译一步。HTTP、CLI 与 MCP 都有；需要维护权限。
 - **入口**：维护操作 `document-translate`（HTTP `POST /api/v1/maintenance/document-translate`，CLI `archive translate <文献> --target-language <语言>`，MCP `translate_document`）。结果是 `{literature_id, target_language, outcome, state, job}`：`outcome` 为 `queued`（建了任务）或 `skipped`（这种语言已有完整译文，或原文就是这种语言，不建任务）。没有已校对的全文返回 `translation-needs-proofread`（422），正在建档返回 `archive-busy`（409）。任务是一个只含翻译一步的建档任务（请求里 `translate_only` 写语言），进度与问题的看法和建档相同；运行期间文献的状态是 `ARCHIVING`。
 - **预估**：`usage-estimate` 的 `kind: "document-translate"`，请求同上，只算翻译一步，按主 PDF 的页数与翻译一步的历史（当场翻译的历史也算样本）；另给 `refusal` 与这种语言已有译文的 `state`。
-- **步骤记录按语言分开**：翻译成库默认语言的记在 `translate`；当场翻译成别的语言的记在 `translate-<语言代码的小写>`（如 `translate-ja`、`translate-zh-hant`）。因此再建档时 `translate` 不受当场翻译影响；建档预估不因当场翻译把这篇算作待翻译；各语言的问题各自关闭。
+- **步骤记录按语言分开**：翻译成库默认语言的记在 `translate`；当场翻译成别的语言的记在 `translate-<语言代码的小写>`（如 `translate-ja`、`translate-zh-hant`）。对应同样分开，记在 `align` 与 `align-<语言代码的小写>`。因此再建档时 `translate` 不受当场翻译影响；建档预估不因当场翻译把这篇算作待翻译；各语言的问题各自关闭。
 - **库结构**：不变。登记表本来按语言分行；步骤记录的步骤名只检查格式（9.4）。
 
 ### 9.7 检索
@@ -1040,6 +1040,39 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - 读取：`translation` 操作、`slice` 的三种取值、`stale` 与 `none` 各一条；译文文本不能解析证据一条。
 - 检索：用译文语言命中并回到原文单元一条；两个汉字的词能命中一条。
 - 真实文献上的质量、花费与耗时见计划 28 的 8.8。
+
+### 9.9 译文与原文的对应
+
+依据 [ADR 0076](../decisions/0076-translation-aligned-by-chunk.md)；决定的理由与实测见那份 ADR。
+
+- **步骤**：`align` 排在 `translate` 之后，每次建档默认执行，只在主 PDF 上执行，绑定 `translation` 角色（与翻译同一个模型）。当场翻译（9.6.1）的任务在 `translate-<语言>` 之后同样执行 `align-<语言>`。
+- **输入**：这一版内容在这种语言下的译文文件 sha256。上次完成时相同，这一步跳过。没有译文（`none`、`stale`）或 `same-language` 时直接完成，结果记 `no-translation` 或 `same-language`。译文只有一部分（`partial`）时，对已译的单元照做。`from_step` 取 `align` 时强制重做全部单元；取更早的步骤时照常沿用。提示词版本、切块规则与模型的变化不触发重做。
+- **切块**：合同包的一条规则，版本 `align-chunk-v1`，原文与译文各按自己的语言切：
+  - 用 `Intl.Segmenter(语言, {granularity: "word"})` 分词；公式（`$…$` 与 `$$…$$`，读法与 `sentence-split` 相同：`\` 转义、行内公式不跨空行、落单的 `$` 算文字）整个算一个词。
+  - 在标点处切开，标点不进块：英文的 `, ; : ( ) [ ] ! ?`；句点也切，但缩写（Fig.、Figs.、Eq.、Ref.、et al.、e.g.、i.e.、vs.、ca.、No.、Tab.、Sec.、cf.、resp.）与两数字之间的点不切；中文的全角与半角标点。两数字之间的逗号与冒号不切（如“2,6,10-”“1:1”）。
+  - 在功能词之前切开：词表按语言列在规则里，首版有英文（介词、连词、关系词、系动词与 thus、however 这类连接词）与简体中文（“在、与、和、对、以、由、为、被、从、通过、到、相比、因此、由于”这类）。中文另在“的”“等”之后切（块已有 6 个字符以上时），在以“了”“过”结尾的词之后切（块已有 4 个字符以上时）。没有词表的语言只按标点切。
+  - 空白不成块。块是单元文字里的一段位置。
+- **请求**：分批、并发、用量记录、截断时对半拆批按 9.3；一批的码点数按原文与译文合计。每个单元送 `{id, original, translation}`，两边都是“`[1]`块`[2]`块……”的写法；回答是 `{units: [{id, pairs}]}`，`pairs` 的每一项写作 `E|C`，两边是块号，用 `,` 连接，`a-b` 表示连续的一串（如 `13-16|9,10`）。提示词 `translation-alignment-v1` 要求：每对尽量小，一块单独能对上就不并；允许语序调换；每块至多用一次，一块里含有另一边几块的意思时，把这几块放进同一对；没有对应的块不写。原文与译文都只有一块的单元不请求模型，直接配成一对。
+- **校验**：写法不对或块号不存在的一对丢掉；一块出现在两对里时，保留先出现的一对。单元没有回答时，随这一批再请求一次；仍没有，这个单元记为没有对应。
+- **结果**：
+  - 有译文的单元都有了对应，或不需要对应：`done`。
+  - 有单元没有对应：`failed`，原因 `alignment-incomplete`（带已对上与没对上的单元数）；模型不可用：`alignment-unavailable`。已对上的单元照常发布。
+  - 这一步失败不中断后面的步骤，不影响文献是否就绪，问题进入需处理，与 `translate` 相同。恢复建档时只补没有对应的单元。
+  - 步骤输出另记两边的块数与配上的块数，作为质量的量度。
+- **不缓存**：对应不进翻译缓存；进程中断后重做这一步没完成的单元。
+- **存放**：
+  - 一份对应是一个不可变的文件，放进 ArtifactStore。文件内容：`schema_version`、文献与主 PDF 的编号、所依据的校订稿内容版本、`target_language`、所依据的译文文件 sha256、`chunk_rule`、`prompt_version`、`model`，以及按文中顺序排列的单元：`unit_id`、`source_sha256`、`translation_sha256`（单元译文文字的 sha256）、`pairs`（没有对应为 null）。
+  - `pairs` 的每一对是 `{source: [[start, end], …], translation: [[start, end], …]}`。`source` 是校订稿 Markdown 里的 UTF-8 位置，与证据、批注所用的位置相同；`translation` 是这个单元译文里的 UTF-8 位置。一边相邻的块之间只隔着空白或标点时并成一段；原文一段跨过合并段的接缝（单元由几个叶块接成）时，在接缝处分成两段，各落在自己的叶块里。
+  - 登记：`document_translations` 加两列，`alignment_sha256` 与 `alignment_state`（`complete`、`partial`，没有对应文件为 null）。由增补集 `document-alignments` 加列，属于只加的结构变化，不停服（[存储 4.4](07-versioned-storage.md#44-只加的结构变化不停服)）。
+  - **沿用**：取这篇文献这种语言最近一份对应，`source_sha256` 与 `translation_sha256` 都相同的单元沿用它的 `pairs`；内容版本变了时，原文位置按新旧两版这个单元的片段位置换算。只把其余单元交给模型。
+- **读取**（HTTP、CLI 与 MCP 相同）：
+  - `translation` 操作的每个单元多一项 `alignment`：`{pairs}` 或 null；结果多一项 `alignment_state`。一页 64 KiB 的上限只算译文。
+  - `describe` 的 `translation` 多一项 `aligned`：有对应的单元数。
+  - PDF 译文页的接口 `/api/translation/fulltext/page`：每块多三项可选字段 `unit_id`、`translation_start`、`translation_end`（这一块译文在单元译文里的 UTF-8 位置）与 `source_start`、`source_end`（这一块原文在校订稿 Markdown 里的 UTF-8 位置）；结果多一项 `alignments`：这一页出现的单元各自的 `pairs`。
+- **验证**：
+  - 切块规则：公式整块、缩写与小数不切、数字间逗号不切、中文功能词与“的”“了”的切法，各一条合同包测试。
+  - 假模型下各一条服务端测试：全部对上；块号不对与一块两用的丢弃规则；单元没回答时重试后记为没有对应、步骤 `failed` 而文献照常就绪；单块单元不请求模型；沿用（含内容版本变了后的位置换算）；跨接缝的一对分成两段；没有译文与 `same-language` 直接完成；`from_step: align` 不重翻。
+  - 读取：`translation` 操作与 PDF 译文页接口带出对应各一条；旧库（没有新列）打开与读取一条。
 
 ## 10. 阅读层：概览与脉络
 
