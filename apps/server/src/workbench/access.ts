@@ -1,5 +1,6 @@
 import {
   createHash,
+  createHmac,
   randomBytes,
   randomUUID,
   scrypt,
@@ -83,6 +84,9 @@ export class WorkbenchAccess {
   readonly apiKey: string | undefined;
   private readonly salt = randomBytes(16);
   private passwordHash: Buffer | undefined;
+  /** HMAC (per-process random key) of a secret already verified by scrypt; lets repeated MCP requests skip scrypt. */
+  private readonly verifiedKey = randomBytes(32);
+  private verifiedMac: Buffer | undefined;
   private readonly cookieName = `sr_auth_${randomBytes(8).toString("hex")}`;
   private readonly sessions = new Map<
     string,
@@ -249,6 +253,16 @@ export class WorkbenchAccess {
   ): Promise<WorkbenchSecretCheck> {
     if (this.closed || !this.passwordHash) return "invalid";
     if (!this.loginBucket(address)) return "rate-limited";
+    if (
+      this.verifiedMac &&
+      typeof secret === "string" &&
+      Buffer.byteLength(secret) <= 1024
+    ) {
+      const mac = this.mac(secret);
+      const ok = timingSafeEqual(mac, this.verifiedMac);
+      mac.fill(0);
+      if (ok) return "ok";
+    }
     if (this.activeLogins >= 2) {
       if (this.loginWaiters.length >= 16) return "rate-limited";
       await new Promise<void>((resolve) => this.loginWaiters.push(resolve));
@@ -275,12 +289,16 @@ export class WorkbenchAccess {
         this.recordFailedAttempt(address);
         return "invalid";
       }
+      this.verifiedMac ??= this.mac(secret);
       return "ok";
     } finally {
       candidate?.fill(0);
       this.activeLogins--;
       this.loginWaiters.shift()?.();
     }
+  }
+  private mac(secret: string): Buffer {
+    return createHmac("sha256", this.verifiedKey).update(secret).digest();
   }
   private cookie(token: string, maxAge: number): string {
     return `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
@@ -447,5 +465,8 @@ export class WorkbenchAccess {
     this.sessions.clear();
     this.attempts.clear();
     this.passwordHash?.fill(0);
+    this.verifiedMac?.fill(0);
+    this.verifiedMac = undefined;
+    this.verifiedKey.fill(0);
   }
 }

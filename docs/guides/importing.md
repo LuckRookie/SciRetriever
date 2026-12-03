@@ -87,7 +87,7 @@ pnpm sciretriever discover topic "your topic"
 
 完整的命令和参数用 `pnpm sciretriever --help` 查看。
 
-自己电脑上的 Agent 经“设置 → 设备连接 → 连接 Agent”连上后，可以替你整理本地的 PDF 和书目并导入；它发起的导入同样是一个批次，你可以在“找文献”页实时看到，并在那里确认或取消。见 [Agent 接口](agent-interface.md#从自己的电脑连接设备连接与-skill)。
+自己电脑上的 Agent 经“设置 → 设备连接 → 连接 Agent”连上后，可以替你整理本地的 PDF 和书目并导入；它发起的导入同样是一个批次，你可以在“找文献”页实时看到，并在那里确认或取消。见 [Agent 接口](agent-interface.md#设备连接与-skill受限权限可单独撤销)。
 
 ## 导入之后
 
