@@ -331,6 +331,16 @@ function Workspace({ api }: { api: ApiClient }) {
     );
   }, []);
   const takeCitationSeeds = useCallback(() => setCitationSeeds(null), []);
+  // Words handed from the reader to 指定文献, page state only.
+  const [lookupText, setLookupText] = useState<string | null>(null);
+  const lookUp = useCallback((text: string) => {
+    setLookupText(text);
+    navigate(
+      { view: "disc", literature: null, session: null, results: null },
+      { clearSource: true },
+    );
+  }, []);
+  const takeLookupText = useCallback(() => setLookupText(null), []);
   const [width, setWidth] = useState(() => {
     const value = preferences.read("sciretriever:panel:navigation:v1");
     return value && /^\d+px$/.test(value)
@@ -1039,6 +1049,9 @@ function Workspace({ api }: { api: ApiClient }) {
         citationSeeds,
         expandCitations,
         takeCitationSeeds,
+        lookupText,
+        lookUp,
+        takeLookupText,
         readerBar: readerPage ? readerBar : null,
         readerBarWidth: readerPage ? readerBarWidth : 0,
         readerFocus: readerPage && readerFocus,

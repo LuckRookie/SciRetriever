@@ -2,7 +2,12 @@ import type {
   PDFDocumentProxy,
   PDFPageProxy,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
-import type { LibraryPaper, PageBox, PdfLinkServices } from "./contract.js";
+import type {
+  LibraryPaper,
+  PageBox,
+  PdfLinkServices,
+  ReferenceEntry,
+} from "./contract.js";
 
 /**
  * Links on the original PDF page (reading-experience 3.5 “链接”): the
@@ -324,52 +329,77 @@ export function createPdfLinks(options: PdfLinkOptions) {
     await p.render({ canvas, viewport }).promise;
     return canvas;
   };
-  /** A reference entry's line: its DOI, and the paper in the library or the way to add it. */
-  const paperLine = (
+  /** A text button of a preview's line. */
+  const lineButton = (
+    label: string,
+    press: (button: HTMLButtonElement) => void,
+  ) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = () => press(button);
+    return button;
+  };
+  /** A line's part that opens a paper in the library: “打开”. */
+  const opener = (part: HTMLElement, open: () => void) =>
+    part.append(
+      lineButton("打开", () => {
+        hide(true);
+        open();
+      }),
+    );
+  /**
+   * A reference entry's part of its line (spec 3.5): in the library
+   * “打开”; else with a DOI “加入文献库”, added in one step; without one
+   * “去‘指定文献’核对”.
+   */
+  const entryLine = (
     line: HTMLElement,
+    entry: ReferenceEntry,
     paper: LibraryPaper | null,
-    doi: string,
-    known: boolean,
   ) => {
     line.querySelector(".pdf-link-paper")?.remove();
+    const services = options.services();
+    if (!services) return;
     const part = document.createElement("span");
     part.className = "pdf-link-paper";
-    if (paper?.state === "collected" && paper.open) {
-      if (known) part.append("库里有这篇 · ");
-      const open = document.createElement("button");
-      open.type = "button";
-      open.textContent = "打开";
-      open.onclick = () => {
-        hide(true);
-        paper.open?.();
-      };
-      part.append(open);
-    } else if (!known && paper) {
-      const add = document.createElement("button");
-      add.type = "button";
-      add.textContent = "加入文献库";
-      add.onclick = () => {
-        add.disabled = true;
-        void paper.add().then(
-          async (result) => {
-            if (result === "submitted") {
-              part.textContent = "已交给“指定文献”，在那一批里确认入库";
-              return;
-            }
-            const now = await options
-              .services()
-              ?.paper(doi)
-              .catch(() => null);
-            paperLine(line, now ?? null, doi, false);
-          },
-          () => {
-            add.disabled = false;
-            options.notify("没有加入文献库，可以再试一次。");
-          },
-        );
-      };
-      part.append(add);
-    } else return;
+    if (!entry.doi)
+      part.append(
+        lineButton("去‘指定文献’核对", () => {
+          hide(true);
+          services.check(entry);
+        }),
+      );
+    else if (paper?.state === "collected" && paper.open)
+      opener(part, paper.open);
+    else if (paper)
+      part.append(
+        lineButton("加入文献库", (add) => {
+          add.disabled = true;
+          add.textContent = "正在加入…";
+          // Withdrawn from the prompt: the line offers it again.
+          const undone = () => {
+            if (line.isConnected)
+              entryLine(line, entry, { state: "absent", open: null });
+          };
+          services.add(entry, undone).then(
+            (open) => {
+              if (!line.isConnected) return;
+              line.querySelector(".pdf-link-paper")?.remove();
+              const done = document.createElement("span");
+              done.className = "pdf-link-paper";
+              opener(done, open);
+              line.append(done);
+            },
+            () => {
+              // The reason is in the prompt; the button can be pressed again.
+              add.disabled = false;
+              add.textContent = "加入文献库";
+            },
+          );
+        }),
+      );
+    else return;
     line.append(part);
   };
   const show = async (a: HTMLAnchorElement) => {
@@ -408,10 +438,19 @@ export function createPdfLinks(options: PdfLinkOptions) {
           .paper(doi)
           .catch(() => null)
           .then((paper) => {
-            if (mine !== revision || paper?.state !== "collected") return;
+            if (
+              mine !== revision ||
+              paper?.state !== "collected" ||
+              !paper.open
+            )
+              return;
             const more = document.createElement("p");
             more.className = "pdf-link-line";
-            paperLine(more, paper, doi, true);
+            const part = document.createElement("span");
+            part.className = "pdf-link-paper";
+            part.append("库里有这篇 · ");
+            opener(part, paper.open);
+            more.append(part);
             box.append(more);
           });
     } else {
@@ -435,18 +474,22 @@ export function createPdfLinks(options: PdfLinkOptions) {
           .reference(block.segmentId)
           .catch(() => null)
           .then(async (entry) => {
-            if (mine !== revision || !entry?.doi) return;
+            if (mine !== revision || !entry) return;
             const line = document.createElement("p");
             line.className = "pdf-link-line";
+            box.append(line);
+            if (!entry.doi) {
+              entryLine(line, entry, null);
+              return;
+            }
             const doi = document.createElement("a");
             doi.href = `https://doi.org/${entry.doi}`;
             doi.target = "_blank";
             doi.rel = "noopener noreferrer";
             doi.textContent = entry.doi;
             line.append(doi);
-            box.append(line);
             const paper = await services.paper(entry.doi).catch(() => null);
-            if (mine === revision) paperLine(line, paper, entry.doi, false);
+            if (mine === revision) entryLine(line, entry, paper);
           });
     }
     if (mine !== revision || hovered !== a) return;

@@ -39,7 +39,7 @@ import { record } from "../../data/wire.js";
 import type { ReaderMode } from "../../data/url.js";
 import { errorMessage, fullTextStrings } from "../../strings.js";
 import { pageColumn } from "./geometry.js";
-import { pdfLinkServices } from "./pdf-link-services.js";
+import { pdfLinkServices, type ReferenceAdded } from "./pdf-link-services.js";
 import {
   createFullTextLayer,
   type FullTextLayer,
@@ -193,6 +193,10 @@ export interface ReaderBindings {
   }): void;
   openPaper(id: string, mode: ReaderMode, source: Record<string, string>): void;
   notify(message: string): void;
+  /** A reference added from the PDF's preview: the prompt with its actions (spec 3.5). */
+  referenceAdded(added: ReferenceAdded, undone: () => void): void;
+  /** Opens 找文献 → 指定文献 filled with these words. */
+  lookUp(text: string): void;
   retry(): void;
   /** Another view or engine became current. */
   viewChanged(): void;
@@ -797,7 +801,11 @@ function build(
         api,
         ctx,
         document: material.document ?? null,
+        literatureId: id,
         open: (paper) => b.openPaper(paper, "pdf", {}),
+        added: (added, undone) => b.referenceAdded(added, undone),
+        notify: (message) => b.notify(message),
+        lookUp: (text) => b.lookUp(text),
       });
       // The translated twin pages live as long as this PDF document (ADR 0051).
       const twins = createFullTextLayer(

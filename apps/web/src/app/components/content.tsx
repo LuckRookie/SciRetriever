@@ -421,6 +421,8 @@ export function TechDetails({
 export interface ToastMessage {
   message: string;
   action?: { label: string; onPress: () => void };
+  /** Further actions after `action`, for a prompt that offers more than one. */
+  actions?: readonly { label: string; onPress: () => void }[];
   /** A newer toast with the same key replaces the shown and queued ones, so its undo always means the latest change. */
   replace?: string;
 }
@@ -471,18 +473,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 onBlur={() => setPaused(false)}
               >
                 <span>{current.message}</span>
-                {current.action ? (
+                {[
+                  ...(current.action ? [current.action] : []),
+                  ...(current.actions ?? []),
+                ].map((action) => (
                   <Button
+                    key={action.label}
                     variant="text"
                     size="compact"
                     onPress={() => {
-                      current.action?.onPress();
+                      action.onPress();
                       remove();
                     }}
                   >
-                    {current.action.label}
+                    {action.label}
                   </Button>
-                ) : null}
+                ))}
                 <IconButton
                   aria-label="关闭提示"
                   variant="text"

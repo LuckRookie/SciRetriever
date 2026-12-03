@@ -1,8 +1,9 @@
 import "../processing/processing.css";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { EmptyState, PageHeader, Tabs } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { useUrlState } from "../../data/url.js";
+import { useShell } from "../../shell/context.js";
 import { IntakeRecords } from "./IntakeRecords.js";
 import { BatchPage } from "./Batch.js";
 import { Discovery } from "./Discovery.js";
@@ -17,12 +18,18 @@ import { Lookup } from "./Lookup.js";
  */
 export default function Intake() {
   const api = useApi(),
+    shell = useShell(),
     batch = useUrlState().parameters.get("session");
-  const [tab, setTab] = useState("search"),
+  // Words handed from the reader open 指定文献 (reading-experience 3.5).
+  const handed = shell.lookupText !== null;
+  const [tab, setTab] = useState(handed ? "lookup" : "search"),
     [run, setRun] = useState<{ running: boolean; batch: string | null }>({
       running: false,
       batch: null,
     });
+  useEffect(() => {
+    if (handed && !run.running) setTab("lookup");
+  }, [handed, run.running]);
   if (api.kind !== "workspace")
     return (
       <EmptyState

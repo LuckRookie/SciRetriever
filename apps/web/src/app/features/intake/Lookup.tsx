@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, ErrorNotice, TextArea } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { navigate } from "../../data/url.js";
+import { useShell } from "../../shell/context.js";
 import {
   LOOKUP_LINE_LIMIT,
   lookupLineCount,
@@ -25,7 +26,17 @@ const TOO_MANY = `一次最多 ${LOOKUP_LINE_LIMIT} 行，请分批`;
 export function Lookup() {
   const api = useApi(),
     queries = useQueryClient();
-  const [text, setText] = useState("");
+  const shell = useShell(),
+    handed = shell.lookupText;
+  // A reference handed from the reader (reading-experience 3.5), to check.
+  const [text, setText] = useState(handed ?? "");
+  useEffect(() => {
+    if (handed === null) return;
+    // Taken once: coming back to this tab later starts empty again.
+    shell.takeLookupText();
+    setText(handed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handed]);
   const lines = lookupLineCount(text),
     over = lines > LOOKUP_LINE_LIMIT;
   const submit = useMutation({

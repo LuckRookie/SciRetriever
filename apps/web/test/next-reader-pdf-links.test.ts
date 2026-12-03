@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { parseFolderNode } from "@sciretriever/contracts";
 import { expect, it } from "vitest";
 import {
   FIXTURE_DOI,
@@ -71,7 +72,10 @@ function linkedPdf(): Uint8Array {
  * page 2, and a reading of the reference list names it with its DOI: the
  * reads a parsed paper with a references step returns.
  */
-async function referenceList(page: Page) {
+async function referenceList(
+  page: Page,
+  entryDoi: { doi: string | null } = { doi: REFERENCE_DOI },
+) {
   let entry: string | null = null;
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-segments",
@@ -132,7 +136,7 @@ async function referenceList(page: Page) {
                 reference_index: 0,
                 text: ENTRY,
                 segment_ids: [entry],
-                doi: REFERENCE_DOI,
+                doi: entryDoi.doi,
               },
             ]
           : [],
@@ -372,6 +376,228 @@ it("lays the PDF's own links over the original page: previews, jumps and opens t
     await page.waitForTimeout(450);
     expect(await page.locator(".pdf-link-preview").count()).toBe(0);
     await page.keyboard.press("r");
+  } finally {
+    await w.close();
+  }
+}, 120_000);
+
+/** What the reader asks of the library around adding a reference. */
+const ADD_SHOTS = process.env.SCIRETRIEVER_ADD_REFERENCE_SHOTS;
+const addShot = async (page: Page, name: string) => {
+  if (ADD_SHOTS)
+    await page.screenshot({ path: join(ADD_SHOTS, `${name}.png`) });
+};
+
+it("adds a reference entry from the preview in one step, with its prompt, and checks one without a DOI in 指定文献 (spec 3.5, materials 6.4.15)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: { sourcePdf: linkedPdf(), pageCount: 2 },
+  });
+  try {
+    const page = w.page,
+      paper = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const entryDoi: { doi: string | null } = { doi: REFERENCE_DOI };
+    await referenceList(page, entryDoi);
+    // The paper read is in one folder: the prompt offers to put it there.
+    const folder = parseFolderNode(
+      await w.env.app.folders.manage({
+        operation: "create",
+        request: { name: "含能材料" },
+      }),
+    ).folder_id;
+    await w.env.app.folders.manage({
+      operation: "add",
+      request: { folder_id: folder, literature_ids: [paper] },
+    });
+    // The service's side of 6.4.15, answered here one reply at a time.
+    const asked: { path: string; body: unknown }[] = [];
+    const replies: { status: number; json: unknown }[] = [];
+    let release: () => void = () => {};
+    await page.route(
+      (url) => url.pathname === "/api/library/add-from-reference",
+      async (route) => {
+        asked.push({
+          path: "add",
+          body: route.request().postDataJSON() as unknown,
+        });
+        // The press is seen waiting before the reply comes.
+        await new Promise<void>((done) => (release = done));
+        const reply = replies.shift()!;
+        await route.fulfill({ status: reply.status, json: reply.json });
+      },
+    );
+    await page.route(
+      (url) =>
+        /^\/api\/v1\/intake\/batches\/[^/]+\/withdraw$/u.test(url.pathname) ||
+        url.pathname === "/api/v1/maintenance/library-uncollect",
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        asked.push({ path, body: route.request().postDataJSON() as unknown });
+        await route.fulfill({
+          json: {
+            protocol_version: 1,
+            result: path.endsWith("library-uncollect")
+              ? { target_count: 1, removed: 1, folder_members_removed: 0 }
+              : { batch_id: "batch-1" },
+          },
+        });
+      },
+    );
+    const result = (outcome: string, batch: string | null) => ({
+      status: 200,
+      json: {
+        result: {
+          outcome,
+          literature_id: paper,
+          batch_id: batch,
+          title: "A reference title",
+        },
+      },
+    });
+    await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
+    await linkOf(page, "internal").waitFor({ state: "attached" });
+    const preview = page.locator('.pdf-link-preview[data-link="internal"]');
+    const hover = async () => {
+      await page.mouse.move(10, 10);
+      await expect.poll(() => preview.count()).toBe(0);
+      const at = await centre(page, "internal");
+      await page.mouse.move(at.x, at.y);
+      await preview.locator(".pdf-link-line button").waitFor();
+      // Into the preview, where it stays.
+      const box = (await preview.boundingBox())!;
+      await page.mouse.move(box.x + 20, box.y + 10, { steps: 4 });
+    };
+    const toast = page.locator(".ui-toast");
+    const add = preview.locator(".pdf-link-line button");
+
+    // 1. Refused: the button comes back, the prompt says why.
+    await hover();
+    replies.push({ status: 404, json: { code: "reference-not-found" } });
+    await add.click();
+    await expect.poll(() => add.textContent()).toBe("正在加入…");
+    expect(await add.isDisabled()).toBe(true);
+    await addShot(page, "adding");
+    release();
+    await expect
+      .poll(() => toast.textContent())
+      .toContain("没有加入文献库：这篇的参考文献已经变了");
+    await expect.poll(() => add.textContent()).toBe("加入文献库");
+    expect(await add.isDisabled()).toBe(false);
+    await toast.getByRole("button", { name: "关闭提示" }).click();
+    await hover();
+    expect(asked[0]).toEqual({
+      path: "add",
+      body: {
+        literature_id: paper,
+        reference_id: `${"a".repeat(64)}:0`,
+      },
+    });
+
+    // 2. Added: the line opens it; the prompt offers 撤回, the folder of the
+    // paper read and 获取 PDF; 撤回 withdraws the batch.
+    replies.push(result("added", "batch-1"));
+    await add.click();
+    release();
+    await expect.poll(() => add.textContent()).toBe("打开");
+    await expect
+      .poll(() => toast.locator("span").first().textContent())
+      .toBe("已加入《A reference title》");
+    expect(
+      await toast
+        .getByRole("button")
+        .evaluateAll((all) => all.map((b) => b.textContent?.trim())),
+    ).toEqual(["撤回", "放进《含能材料》", "获取 PDF", ""]);
+    await addShot(page, "added");
+    await toast.getByRole("button", { name: "撤回" }).click();
+    await expect
+      .poll(() => asked.at(-1))
+      .toEqual({
+        path: "/api/v1/intake/batches/batch-1/withdraw",
+        body: { protocol_version: 1, request: {} },
+      });
+    await expect
+      .poll(() => toast.locator("span").first().textContent())
+      .toBe("已撤回《A reference title》");
+    // The line offers it again.
+    await hover();
+    await expect.poll(() => add.textContent()).toBe("加入文献库");
+
+    // 3. A candidate collected: 撤回 takes it out of the library again.
+    replies.push(result("collected", null));
+    await add.click();
+    release();
+    await expect.poll(() => add.textContent()).toBe("打开");
+    await toast.getByRole("button", { name: "撤回" }).click();
+    await expect
+      .poll(() => asked.at(-1))
+      .toEqual({
+        path: "/api/v1/maintenance/library-uncollect",
+        body: {
+          protocol_version: 1,
+          request: {
+            selector: { kind: "literatures", literature_ids: [paper] },
+          },
+        },
+      });
+
+    // Into the folder of the paper read, with the folders' own write; and
+    // 获取 PDF opens the library's dialog for the added paper.
+    await hover();
+    replies.push(result("collected", null));
+    await add.click();
+    release();
+    await expect.poll(() => add.textContent()).toBe("打开");
+    const into = page.waitForRequest(
+      (r) =>
+        r.url().includes("/api/v1/maintenance/folders") &&
+        (r.postData() ?? "").includes('"operation":"add"'),
+    );
+    await toast.getByRole("button", { name: "放进《含能材料》" }).click();
+    expect(
+      (
+        (await into).postDataJSON() as {
+          request: { request: Record<string, unknown> };
+        }
+      ).request.request,
+    ).toEqual({ folder_id: folder, literature_ids: [paper] });
+    await expect
+      .poll(() => toast.locator("span").first().textContent())
+      .toBe("已把《A reference title》放进《含能材料》");
+    await hover();
+    replies.push(result("collected", null));
+    await add.click();
+    release();
+    await expect.poll(() => add.textContent()).toBe("打开");
+    await toast.getByRole("button", { name: "获取 PDF" }).click();
+    await page.getByRole("dialog", { name: "获取 PDF" }).waitFor();
+    await addShot(page, "acquire");
+    await page
+      .getByRole("dialog", { name: "获取 PDF" })
+      .getByRole("button", { name: "关闭对话框" })
+      .click();
+    await expect
+      .poll(() => page.getByRole("dialog", { name: "获取 PDF" }).count())
+      .toBe(0);
+
+    // 4. Without a DOI: “去‘指定文献’核对” opens 指定文献 with the entry filled in.
+    entryDoi.doi = null;
+    await page.reload();
+    await linkOf(page, "internal").waitFor({ state: "attached" });
+    await hover();
+    expect(await preview.locator(".pdf-link-line a").count()).toBe(0);
+    await expect.poll(() => add.textContent()).toBe("去‘指定文献’核对");
+    await addShot(page, "no-doi");
+    await add.click();
+    const box = page.getByRole("textbox", {
+      name: "每行一篇：DOI、文献的网址，或完整的标题。",
+    });
+    await expect.poll(() => box.inputValue()).toBe(ENTRY.replace("[1] ", ""));
+    expect(
+      await page.getByRole("tab", { name: "指定文献", selected: true }).count(),
+    ).toBe(1);
+    await addShot(page, "lookup-filled");
   } finally {
     await w.close();
   }

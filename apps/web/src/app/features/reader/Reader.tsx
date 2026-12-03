@@ -91,6 +91,7 @@ import {
   translationLanguage,
 } from "./input/translation-language.js";
 import { TranslateDialog } from "./translation/TranslateDialog.js";
+import { useReferenceAdded } from "./ReferenceAdded.js";
 import {
   TRANSLATION_LANGUAGES,
   type TranslationLanguage,
@@ -290,6 +291,10 @@ export default function Reader() {
     // task row, the Browser page) may predate its PDF or its full text.
     refetchOnMount: "always",
   });
+  // A reference added from the PDF's preview (spec 3.5): its prompt.
+  const referenceAdded = useReferenceAdded(detail.data?.folder_ids ?? []);
+  const referenceAddedRef = useRef(referenceAdded.added);
+  referenceAddedRef.current = referenceAdded.added;
   // Opening a paper does not add it to the library (ADR 0067 section 4):
   // “更多” says which side it is on and moves it across.
   const queries = useQueryClient();
@@ -771,6 +776,9 @@ export default function Reader() {
       openPaper: (paper, value, parameters) =>
         readerActions.current.openPaper(paper, value, parameters),
       notify: (message) => readerActions.current.notify(message),
+      referenceAdded: (added, undone) =>
+        referenceAddedRef.current(added, undone),
+      lookUp: (text) => readerActions.current.lookUp(text),
       retry: none,
       viewChanged: () => setCompanionToken((value) => value + 1),
       offer: none,
@@ -838,6 +846,9 @@ export default function Reader() {
       openPaper: (paper, value, parameters) =>
         readerActions.current.openPaper(paper, value, parameters),
       notify: (message) => readerActions.current.notify(message),
+      referenceAdded: (added, undone) =>
+        referenceAddedRef.current(added, undone),
+      lookUp: (text) => readerActions.current.lookUp(text),
       retry: () => retry((value) => value + 1),
       viewChanged: () => setViewToken((value) => value + 1),
       offer: setUpdate,
@@ -3400,6 +3411,7 @@ export default function Reader() {
           }}
         />
       ) : null}
+      {referenceAdded.dialogs}
       {operation && (
         <OperationDialog
           kind={operation}

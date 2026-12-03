@@ -104,17 +104,24 @@ export type DocumentTextMode = "original" | "translation" | "bilingual";
 export type PageBox = readonly [number, number, number, number];
 /** A paper of the library found by its DOI (reading-experience 3.5 “链接”). */
 export interface LibraryPaper {
-  /** In the library; else a candidate it can be added from, or nothing yet. */
+  /** In the library; else a candidate, or not in the library at all. */
   readonly state: "collected" | "candidate" | "absent";
   /** Opens its reading page in a paper tab; null while it is not collected. */
   readonly open: (() => void) | null;
-  /** Adds it: the candidate collected, else its DOI looked up (bibliography only). */
-  readonly add: () => Promise<"collected" | "submitted">;
+}
+/** A reference entry of the paper being read, as its structure reads it. */
+export interface ReferenceEntry {
+  /** Its `reference_id` for adding it (materials 6.4.15): `<annotation_id>:<reference_index>`. */
+  readonly referenceId: string;
+  readonly doi: string | null;
+  /** Its original text. */
+  readonly text: string;
 }
 /**
  * What the PDF's links read from the library (reading-experience 3.5
  * “链接”): the structure's leaf block at a point of a page, the reference
- * entry a segment is, and a DOI's paper. Absent where there is no library.
+ * entry a segment is, and a DOI's paper; and what a reference entry's line
+ * does. Absent where there is no library.
  */
 export interface PdfLinkServices {
   blockAt(
@@ -122,8 +129,17 @@ export interface PdfLinkServices {
     x: number,
     y: number,
   ): Promise<{ readonly region: PageBox; readonly segmentId: string } | null>;
-  reference(segmentId: string): Promise<{ readonly doi: string | null } | null>;
+  reference(segmentId: string): Promise<ReferenceEntry | null>;
   paper(doi: string): Promise<LibraryPaper | null>;
+  /**
+   * Adds the entry to the library in one step (materials 6.4.15), the
+   * prompt after it with its actions shown by the reader. Resolves with the
+   * way to open the paper; rejects, its reason already shown, when it was
+   * not added. `undone` runs when the addition is withdrawn.
+   */
+  add(entry: ReferenceEntry, undone: () => void): Promise<() => void>;
+  /** An entry without a DOI: 找文献 → 指定文献, filled with it. */
+  check(entry: ReferenceEntry): void;
 }
 export interface ReaderFrame {
   /** Set by the reader for the PDF engine: the library's side of its links. */
