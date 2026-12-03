@@ -113,6 +113,7 @@ it("translates every unit, reads the original, the translation and both, and nev
       state: "complete",
       units: total,
       translated: total,
+      aligned: total,
     });
     // References and their heading keep the print; a merged paragraph is one unit.
     expect(read.units.state).toBe("complete");
@@ -240,7 +241,8 @@ it("keeps the full text ready when a unit is missing and resumes with that unit 
     const calls = e.modelCalls,
       asked = e.requests.length;
     await e.submit("translate-resume");
-    expect(e.modelCalls - calls).toBe(1);
+    // One call for the missing translation unit, plus one for aligning it.
+    expect(e.modelCalls - calls).toBe(2);
     expect(e.requests.slice(asked)).toEqual([["A complete synthetic study."]]);
     expect((await step(e))!.output.translation).toMatchObject({
       status: "complete",
@@ -383,6 +385,7 @@ it("reads stale after the text changes, then translates only the changed unit", 
       state: "stale",
       units: 0,
       translated: 0,
+      aligned: 0,
     });
     expect(stale.units).toMatchObject({ state: "stale", units: [] });
     expect(stale.translation).toMatchObject({
@@ -462,6 +465,7 @@ it("has no translation for a draft and never resolves evidence from translated t
       state: "none",
       units: 0,
       translated: 0,
+      aligned: 0,
     });
     expect(none.units).toMatchObject({ state: "none", units: [] });
     expect(none.translation).toMatchObject({ code: "translation-unavailable" });

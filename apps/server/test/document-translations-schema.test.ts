@@ -7,6 +7,7 @@ import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
+  DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
@@ -115,6 +116,23 @@ it("upgrades an archived catalog to the document-translations addition with ever
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),
     ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: DOCUMENT_ALIGNMENTS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          DOCUMENT_ALIGNMENTS_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
     await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
       status: "ready",
     });
@@ -169,16 +187,20 @@ it("upgrades an archived catalog to the document-translations addition with ever
     expect(state.parts[0]!.steps.map((s) => s.step)).not.toContain(
       "future-step",
     );
-    // The new step is accepted again. Its units come back from the
-    // translation cache, so archiving again asks no model at all.
+    // The new steps are accepted again: translate units come back from the
+    // translation cache (0 calls), while align runs once since it never caches.
     const calls = e.modelCalls;
     await e.submit("after-translation-addition");
-    expect(e.modelCalls).toBe(calls);
-    expect(
-      (await e.app.archive.status(e.id)).parts[0]!.steps.find(
-        (s) => s.step === "translate",
-      ),
-    ).toMatchObject({ status: "done" });
+    expect(e.modelCalls).toBe(calls + 1);
+    const rebuiltSteps = (await e.app.archive.status(e.id)).parts[0]!.steps;
+    expect(rebuiltSteps.find((s) => s.step === "translate")).toMatchObject({
+      status: "done",
+      calls: 0,
+    });
+    expect(rebuiltSteps.find((s) => s.step === "align")).toMatchObject({
+      status: "done",
+      calls: 1,
+    });
   } finally {
     await e.close();
   }

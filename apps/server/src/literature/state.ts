@@ -1,4 +1,5 @@
 import {
+  isArchiveAlignmentStep,
   isArchiveTranslationStep,
   type ArchiveState,
   type LiteratureStatus,
@@ -47,19 +48,23 @@ export function deriveCurrentState(
     )
   )
     return { status: "EXCLUDED", missing_step: null };
-  // A translation or reading-layers issue never affects readiness (spec 9.3, 10.3).
+  // A translation, alignment or reading-layers issue never affects readiness (spec 9.3, 9.9, 10.3).
   const failure = facts.issues.find(
     (i) =>
       i.affects_readiness &&
       i.resolution !== "continue" &&
       i.step !== "translate" &&
       !isArchiveTranslationStep(i.step) &&
+      i.step !== "align" &&
+      !isArchiveAlignmentStep(i.step) &&
       i.step !== "layers",
   );
   if (
     failure &&
     failure.step !== "translate" &&
     !isArchiveTranslationStep(failure.step) &&
+    failure.step !== "align" &&
+    !isArchiveAlignmentStep(failure.step) &&
     failure.step !== "layers"
   )
     return { status: "ARCHIVE_FAILED", missing_step: failure.step };

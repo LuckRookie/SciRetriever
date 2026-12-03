@@ -16,6 +16,7 @@ import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
+  DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
@@ -114,8 +115,10 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
         ddl_fingerprint: READING_MARKS_CONTINUED_ADDITION.ddl_fingerprint,
       },
     });
-    await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
-      status: "ready",
+    // Applying reading-marks-continued brings the catalog up to the next addition (document-alignments).
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: DOCUMENT_ALIGNMENTS_ADDITION.name,
     });
 
     // Previous releases still open the upgraded catalog cleanly (only nullable appended columns).
@@ -155,6 +158,24 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
       { home, stdout: () => {}, stderr: () => {} },
     );
     expect(again.code).not.toBe(0);
+
+    // Apply document-alignments so the current release can reopen the catalog.
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          DOCUMENT_ALIGNMENTS_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
+      status: "ready",
+    });
 
     // Reopen: old single-page row reads back identically without a continued key,
     // and new cross-page marks can be written and read back.

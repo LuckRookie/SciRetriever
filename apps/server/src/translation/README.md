@@ -5,8 +5,9 @@
 - `service.ts`：内置提示词与 `TranslationService`。划词翻译用 `translationSystem`（版本 `TRANSLATION_PROMPT_VERSION`）、`normalizeTranslationText` 与 `translationKey`，每次一次结构化请求，返回 `{translation}`；模型取请求所带的、服务启动时已登记的模型，未指定时用 `analyze.model`。全文译文用 `documentTranslationSystem`（版本 `DOCUMENT_TRANSLATION_PROMPT_VERSION`，v2 起规定图、表、方案编号按合同包 `TRANSLATION_FIGURE_WORDS` 的写法）、`normalizeUnitText` 与 `documentUnitKey`，由 `translateUnits` 一批一次请求。
 - `TranslationService.structured`：用全文译文的模型选择（默认模型、角色 `translation`）发一次结构化请求，不读写缓存；模型不可用在请求前抛 `translation-model-unavailable`，取消抛 `translation-cancelled`，其余失败作为 `truncated` 或 `failed` 返回，调用计一次、token 未知。阅读层一步（`layers/`）用它，不另设模型配置。
 - `cache.ts`：`TranslationCache`，一个独立的 SQLite 文件 `~/.sciretriever/cache/translations.sqlite`，最多 `TRANSLATION_CACHE_LIMIT`（20,000）条，满了删除最久没有用到的一条。键为“提示词版本、目标语言、规范化原文”的 SHA-256，不含模型；每条记录所用模型。划词与全文共用这一个文件，提示词版本不同，键互不相交。
-- `document.ts`：建档的 `translate` 一步（`DocumentTranslationService`）与译文的登记和文件（`DocumentTranslationStore`）。这一步先译全文，再交给 `layers/` 的 `DocumentLayersService.translate` 写阅读层的译文部分。
-- `fulltext.ts`、`source.ts`：PDF 视图的对照翻译，读库里的译文，不请求模型。
+- `document.ts`：建档的 `translate` 一步（`DocumentTranslationService`）与译文/对齐的登记和文件（`DocumentTranslationStore`）。这一步先译全文，再交给 `layers/` 的 `DocumentLayersService.translate` 写阅读层的译文部分。
+- `alignment.ts`：建档的 `align` 一步（`DocumentAlignmentService`），把已存全文译文与校订稿 Markdown 按小块对齐，产出每对原文与译文的 UTF-8 字节范围。
+- `fulltext.ts`、`source.ts`：PDF 视图的对照翻译，读库里的译文与块级对齐，不请求模型。
 
 ## 划词翻译
 
@@ -31,9 +32,17 @@ HTTP 由 `workbench/http.ts` 提供：`GET /api/translation` 返回可选模型�
 
 **读取**（`DocumentTranslationStore.lookup`）：初稿或没有结构注释的版本为 `none`；该版本内容版本有译文时取其状态；没有而这篇文献同语言有别的译文时为 `stale`，否则 `none`。文档读取的 `describe`、`translation`、`slice` 的 `text` 选项见 `document/README.md`。
 
+## 全文的译文对齐（建档的 `align` 一步）
+
+- **位置**：排在 `translate` 之后，只在主 PDF 上执行，默认建档和当场翻译成别的语言（`align-<小写语言代码>`）都会运行。输入键为“主 PDF、校订稿内容版本、译文语言、当前译文文件 sha256”；相同且上次完成时跳过。译文状态为 `none`、`stale` 或 `same-language` 时不调用模型直接结束（`no-translation`、`same-language`）；`partial` 只对齐已译单元。
+- **分块与请求**：原文和译文分别按合同包的 `alignChunks`（`align-chunk-v1`）切成带编号的小块；原文和译文各只有一块的单元直接配成一对、不发给模型。其余按文中顺序分批（每批最多 60 个单元且原文加译文不超过 6,000 码点），经 `TranslationService.structured` 用翻译角色和提示词 `translation-alignment-v1` 请求模型返回每单元的 `"E|C"` 对应对；不进翻译缓存。并发取 `[proofread].max_concurrent_pages`。截断时对半拆分批次，单个单元仍截断则标记未对齐。
+- **校验与位置换算**：格式不对、块号超界或复用已有块的对应对丢弃（保留先出现的一对）；模型未回答或全部丢弃的单元随批重问一次，仍未答的记 `pairs: null`。命中的同边相邻块合并为 UTF-8 字节范围；原文落到校订稿 Markdown 字节位置，合并单元里跨过叶块段缝的一对按叶块拆成多段；译文落到本单元译文字节位置。
+- **复用与重跑**：同一文献同一语言最近一份对齐文件里，`source_sha256` 与 `translation_sha256` 都相同的单元直接复用 `pairs`（内容版本变了时按新旧单元的叶块位置平移原文偏移）。`from_step: align` 强制重做全部单元且不重译；换提示词、换分块规则或换模型不触发重做。
+- **结果与存放**：不可变 JSON 文件（`DocumentAlignmentFile`）写入 ArtifactStore 的 `parsed/alignments/`，并在 `document_translations` 的 `alignment_sha256`、`alignment_state` 两列登记。全部已译单元对齐为 `done`（`complete`）；有未对齐单元为 `failed`、`alignment-incomplete`（`partial`，仍发布已对齐单元）；模型不可用为 `failed`、`alignment-unavailable`。失败不阻断后续步骤与 `READY`，也不阻断当场翻译的成功；产出记已对齐/未对齐单元数与原文/译文总块数、有对应块数。
+
 ## PDF 视图的对照翻译
 
-`GET /api/translation/fulltext?literature_id&target_language` 与 `POST /api/translation/fulltext/page` 的请求与返回字段不变，另加 `state`。两者读主 PDF 默认版本在所请求语言下的已存译文，不请求模型；`force` 照收，不再触发翻译。
+`GET /api/translation/fulltext?literature_id&target_language` 与 `POST /api/translation/fulltext/page` 的请求与返回字段不变，另加 `state`；`fulltext/page` 每块另带 `unit_id`、`translation_start`、`translation_end`、`source_start`、`source_end`，结果另带 `alignments`（本页出现单元的 `pairs`，按 `unit_id` 索引）。两者读主 PDF 默认版本在所请求语言下的已存译文与对齐，不请求模型；`force` 照收，不再触发翻译。
 
 - `source.ts` 经 document 模块核验并读取主 PDF 的固定默认版本，给出各叶块的类型、角色、区域与校订后文字。默认文本是初稿时没有译文。主 PDF 没有默认文本时返回 409 `translation-not-archived`。
 - 有译文文件时，页上列出的块是属于译文单元的叶块（文章信息因此不再列出）；没有时照旧按类型与角色列出，译文为 null。一个单元跨几个叶块（几个页面区域）时，`splitTranslation` 按各叶块原文的字数比例切分译文，切点落在比例位置前后最近的标点或空白处，附近没有就落在比例位置。

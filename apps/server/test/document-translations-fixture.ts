@@ -24,7 +24,7 @@ export function withoutDocumentTranslations(db: DatabaseSync) {
   for (const object of dependents)
     db.exec(`DROP ${object.type.toUpperCase()} ${object.name}`);
   db.exec(
-    "CREATE TEMP TABLE older_steps AS SELECT * FROM archive_steps WHERE step NOT IN ('translate','layers')",
+    "CREATE TEMP TABLE older_steps AS SELECT * FROM archive_steps WHERE step NOT IN ('translate','align','layers')",
   );
   db.exec("DROP TABLE archive_steps");
   db.exec(base);

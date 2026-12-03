@@ -7,8 +7,11 @@ import {
   archiveContentVersion,
   canonicalJsonBytes,
   parseArtifactRef,
+  parseDocumentAlignmentFile,
   parseDocumentTranslationFile,
   type ArchiveTextBundleV2,
+  type DocumentAlignmentFile,
+  type DocumentAlignmentState,
   type DocumentRef,
   type DocumentTranslationFile,
   type DocumentTranslationState,
@@ -427,6 +430,106 @@ export class DocumentTranslationStore {
       signal,
     );
     return { state: other ? "stale" : "none", row: null };
+  }
+  /** The most recent stored translation row of the literature in a language with an alignment file. */
+  async latestAlignment(
+    literature_id: string,
+    target_language: TranslationLanguage = this.language,
+    signal?: AbortSignal,
+  ): Promise<DocumentTranslationRow | null> {
+    try {
+      return await this.database.archive<DocumentTranslationRow | null>(
+        "alignment-latest",
+        { literature_id, target_language },
+        signal,
+      );
+    } catch {
+      return null;
+    }
+  }
+  /** Read and verify the stored alignment file registered on a translation row, or null. */
+  async loadAlignment(
+    row: DocumentTranslationRow,
+    signal?: AbortSignal,
+  ): Promise<DocumentAlignmentFile | null> {
+    if (!row.alignment_sha256) return null;
+    if (!row.alignment_reference || row.alignment_byte_size === null)
+      throw new Error("alignment-integrity");
+    const ref = parseArtifactRef({
+      sha256: row.alignment_sha256,
+      byte_size: row.alignment_byte_size,
+      media_type: "application/json",
+    });
+    const bytes = await this.files.withVerified(
+      row.alignment_reference,
+      ref,
+      async (chunks) => {
+        const all: Uint8Array[] = [];
+        for await (const b of chunks) {
+          signal?.throwIfAborted();
+          all.push(b);
+        }
+        return Buffer.concat(all);
+      },
+      { maxBytes: row.alignment_byte_size, ...(signal ? { signal } : {}) },
+    );
+    const file = parseDocumentAlignmentFile(JSON.parse(decoder.decode(bytes)));
+    if (
+      file.literature_id !== row.literature_id ||
+      file.asset_id !== row.asset_id ||
+      file.content_version !== row.content_version ||
+      file.document_version_id !== row.document_version_id ||
+      file.target_language !== row.target_language ||
+      file.translation_sha256 !== row.sha256
+    )
+      throw new Error("alignment-integrity");
+    return file;
+  }
+  /** Write an immutable alignment file and register its sha256 and state on the translation row. */
+  async publishAlignment(
+    file: DocumentAlignmentFile,
+    state: DocumentAlignmentState,
+    signal?: AbortSignal,
+  ): Promise<DocumentTranslationRow> {
+    const bytes = canonicalJsonBytes(parseDocumentAlignmentFile(file));
+    const ref = parseArtifactRef({
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      byte_size: bytes.length,
+      media_type: "application/json",
+    });
+    return this.files.withWrite(async () => {
+      signal?.throwIfAborted();
+      const reference =
+        (await this.database.locateArtifact(ref))?.reference ??
+        artifactReference("document-alignment", ref);
+      const stage = await this.files.stage({ maxBytes: bytes.length });
+      try {
+        await stage.write(bytes);
+        const saved = await this.files.publish(stage, reference);
+        if (saved.sha256 !== ref.sha256) throw new Error("alignment-integrity");
+      } finally {
+        await stage.discard();
+      }
+      return this.database.archive<DocumentTranslationRow>(
+        "alignment-publish",
+        {
+          row: {
+            literature_id: file.literature_id,
+            asset_id: file.asset_id,
+            content_version: file.content_version,
+            target_language: file.target_language,
+            document_version_id: file.document_version_id,
+            translation_sha256: file.translation_sha256,
+            alignment_sha256: ref.sha256,
+            alignment_state: state,
+            artifact_reference: reference,
+            byte_size: ref.byte_size,
+            media_type: "application/json",
+          },
+        },
+        signal,
+      );
+    }, signal);
   }
 }
 

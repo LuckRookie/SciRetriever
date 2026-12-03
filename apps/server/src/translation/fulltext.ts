@@ -3,6 +3,8 @@ import {
   TranslationInputError,
   isTranslationLanguage,
   parseFullTextPageRequest,
+  type DocumentAlignmentFile,
+  type DocumentAlignmentPair,
   type DocumentRef,
   type DocumentTranslationFile,
   type DocumentTranslationState,
@@ -100,7 +102,7 @@ export function splitTranslation(
   parts.push(chars.slice(at).join(""));
   return parts;
 }
-/** Where the stored translation of a default version is read (ADR 0068). */
+/** Where the stored translation of a default version is read (ADR 0068, ADR 0076). */
 export type StoredTranslation = (
   document: DocumentRef,
   language: TranslationLanguage,
@@ -108,6 +110,7 @@ export type StoredTranslation = (
 ) => Promise<{
   readonly state: DocumentTranslationState;
   readonly file: DocumentTranslationFile | null;
+  readonly alignment?: DocumentAlignmentFile | null;
 }>;
 /**
  * The PDF view's in-place translation (ADR 0051 §3, ADR 0068 §1): blocks of
@@ -147,24 +150,59 @@ export class FullTextTranslation {
   ) {
     const found = source.document
       ? await this.options.stored(source.document, language, signal)
-      : { state: "none" as const, file: null };
+      : { state: "none" as const, file: null, alignment: null };
     const pieces = new Map<string, string | null>(),
+      meta = new Map<
+        string,
+        {
+          readonly unit_id: string;
+          readonly translation_start?: number;
+          readonly translation_end?: number;
+        }
+      >(),
       model = found.file?.units.find((u) => u.model)?.model ?? null;
     if (found.file) {
       const text = new Map(source.blocks.map((b) => [b.leaf_id, b.source]));
       for (const unit of found.file.units) {
         if (unit.translation === null) {
-          for (const id of unit.segment_ids) pieces.set(id, null);
+          for (const id of unit.segment_ids) {
+            pieces.set(id, null);
+            meta.set(id, { unit_id: unit.unit_id });
+          }
           continue;
         }
         const split = splitTranslation(
           unit.translation,
           unit.segment_ids.map((id) => [...(text.get(id) ?? "")].length),
         );
-        unit.segment_ids.forEach((id, i) => pieces.set(id, split[i] ?? ""));
+        let byteOffset = 0;
+        unit.segment_ids.forEach((id, i) => {
+          const piece = split[i] ?? "";
+          const len = Buffer.byteLength(piece);
+          pieces.set(id, piece);
+          meta.set(id, {
+            unit_id: unit.unit_id,
+            translation_start: byteOffset,
+            translation_end: byteOffset + len,
+          });
+          byteOffset += len;
+        });
       }
     }
-    return { state: found.state, file: found.file, pieces, model };
+    const alignments = new Map<string, readonly DocumentAlignmentPair[]>();
+    if (found.alignment) {
+      for (const u of found.alignment.units) {
+        if (u.pairs !== null) alignments.set(u.unit_id, u.pairs);
+      }
+    }
+    return {
+      state: found.state,
+      file: found.file,
+      pieces,
+      meta,
+      alignments,
+      model,
+    };
   }
   private blocks(
     source: FullTextSource,
@@ -221,25 +259,52 @@ export class FullTextTranslation {
     );
     const stored = await this.pieces(source, language, signal),
       blocks = this.blocks(source, request.page_index, stored);
+    const pageAlignments: Record<string, readonly DocumentAlignmentPair[]> = {};
+    for (const b of blocks) {
+      const unitId = stored.meta.get(b.leaf_id)?.unit_id;
+      if (unitId && !(unitId in pageAlignments)) {
+        const pairs = stored.alignments.get(unitId);
+        if (pairs) pageAlignments[unitId] = pairs;
+      }
+    }
     return {
       literature_id: request.literature_id,
       page_index: request.page_index,
       target_language: language,
       model: stored.model,
       saved: blocks.every((b) => stored.pieces.get(b.leaf_id) != null),
-      blocks: blocks.map((b) => ({
-        leaf_id: b.leaf_id,
-        type: b.type,
-        role: b.role,
-        region: b.region,
-        source: b.source,
-        placement:
-          b.region && !kept.some((f) => covered(b.region!, f) > 0.5)
-            ? ("region" as const)
-            : ("text-layer" as const),
-        translation: stored.pieces.get(b.leaf_id) ?? null,
-      })),
+      blocks: blocks.map((b) => {
+        const unitMeta = stored.meta.get(b.leaf_id);
+        return {
+          leaf_id: b.leaf_id,
+          type: b.type,
+          role: b.role,
+          region: b.region,
+          source: b.source,
+          placement:
+            b.region && !kept.some((f) => covered(b.region!, f) > 0.5)
+              ? ("region" as const)
+              : ("text-layer" as const),
+          translation: stored.pieces.get(b.leaf_id) ?? null,
+          ...(unitMeta?.unit_id !== undefined
+            ? { unit_id: unitMeta.unit_id }
+            : {}),
+          ...(unitMeta?.translation_start !== undefined
+            ? {
+                translation_start: unitMeta.translation_start,
+                translation_end: unitMeta.translation_end,
+              }
+            : {}),
+          ...(b.source_start !== undefined && b.source_end !== undefined
+            ? {
+                source_start: b.source_start,
+                source_end: b.source_end,
+              }
+            : {}),
+        };
+      }),
       state: stored.state,
+      alignments: pageAlignments,
     };
   }
 }

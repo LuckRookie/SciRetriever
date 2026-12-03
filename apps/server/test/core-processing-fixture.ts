@@ -319,6 +319,31 @@ export async function coreProcessingFixture(
       translation: `译文：${u.text}`,
     })),
   });
+  /** Archive alignment (ADR 0076): pair numbered chunks in order for every unit. */
+  let alignmentReply: (input: {
+    readonly units: readonly {
+      readonly id: string;
+      readonly original: string;
+      readonly translation: string;
+    }[];
+  }) => unknown = (input) => {
+    const count = (labeled: string) =>
+      [...labeled.matchAll(/\[(\d+)\]/gu)].length;
+    return {
+      units: input.units.map((u) => {
+        const e = count(u.original);
+        const c = count(u.translation);
+        if (e === 0 || c === 0) return { id: u.id, pairs: [] };
+        const pairs: string[] = [];
+        const common = Math.min(e, c);
+        for (let i = 1; i < common; i++) pairs.push(`${i}|${i}`);
+        const eTail = common === e ? `${e}` : `${common}-${e}`;
+        const cTail = common === c ? `${c}` : `${common}-${c}`;
+        pairs.push(`${eTail}|${cTail}`);
+        return { id: u.id, pairs };
+      }),
+    };
+  };
   /** Reading layers (ADR 0073): the section, section-line and whole-document calls. */
   let layersReply: (call: LayersCall) => unknown = defaultLayersReply;
   /** The layers translation part (spec 10.5): its section and whole-document calls. */
@@ -509,10 +534,14 @@ export async function coreProcessingFixture(
           ? translationReply(
               JSON.parse(userText) as Parameters<typeof translationReply>[0],
             )
-          : await modelReply(
-              JSON.parse(userText) as ModelInput,
-              request.signal,
-            );
+          : systemText.startsWith("You align a scientific paper's paragraphs")
+            ? alignmentReply(
+                JSON.parse(userText) as Parameters<typeof alignmentReply>[0],
+              )
+            : await modelReply(
+                JSON.parse(userText) as ModelInput,
+                request.signal,
+              );
       return {
         status: 200,
         headers: [],
@@ -589,6 +618,9 @@ export async function coreProcessingFixture(
       },
       setTranslation: (reply: typeof translationReply) => {
         translationReply = reply;
+      },
+      setAlignment: (reply: typeof alignmentReply) => {
+        alignmentReply = reply;
       },
       setLayers: (reply: typeof layersReply) => {
         layersReply = reply;

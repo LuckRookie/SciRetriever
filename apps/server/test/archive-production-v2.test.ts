@@ -74,6 +74,7 @@ it("publishes the six-step X workflow, excludes dropped text from fixed document
       part = state.parts[0]!;
     expect(state.status).toBe("READY");
     expect(part.steps.map((s) => s.step).sort()).toEqual([
+      "align",
       "arrange",
       "layers",
       "metadata",
@@ -134,8 +135,8 @@ it("publishes the six-step X workflow, excludes dropped text from fixed document
           v.kind === "archive-progress" &&
           (v.payload as { phase: string }).phase === "completed",
       ),
-      // Six archive steps, translate (ADR 0068) and layers (ADR 0069).
-    ).toHaveLength(8);
+      // Six archive steps, layers (ADR 0069), translate (ADR 0068) and align (ADR 0076).
+    ).toHaveLength(9);
     expect(
       events.filter(
         (v) =>
@@ -166,6 +167,7 @@ it("publishes the six-step X workflow, excludes dropped text from fixed document
       references: "done",
       tags: "done",
       translate: "done",
+      align: "done",
     });
     expect(steps.some((s) => s.source_map !== undefined)).toBe(false);
   } finally {

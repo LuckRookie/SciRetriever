@@ -122,6 +122,46 @@ export class ArchiveReusePreview {
       (await this.layers.translationCurrent(key, signal))
     );
   }
+  /**
+   * The main PDF still needs the align step for its current content and stored
+   * translation (ADR 0076, spec 9.9).
+   */
+  async alignPending(
+    part: ArchivePart,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (this.language === null || part.part !== "main") return false;
+    const before = part.steps.find((s) => s.step === "align");
+    if (
+      before?.status !== "done" ||
+      !part.document_version_id ||
+      !part.content_version
+    )
+      return true;
+    const row = await this.db.archive<{ sha256: string } | null>(
+      "translation",
+      {
+        document_version_id: part.document_version_id,
+        content_version: part.content_version,
+        target_language: this.language,
+      },
+      signal,
+    );
+    return (
+      before.input_sha256 !==
+      (await archiveStepKey(
+        this.method,
+        "full",
+        part,
+        "align",
+        null,
+        null,
+        this.language,
+        null,
+        row?.sha256 ?? null,
+      ))
+    );
+  }
   private textMethod() {
     return {
       arrange: ARRANGEMENT_WORKFLOW,
@@ -230,6 +270,7 @@ export class ArchiveReusePreview {
         if (await this.layersPending(part, signal)) return false;
         if (await this.translationPending(state.literature_id, part, signal))
           return false;
+        if (await this.alignPending(part, signal)) return false;
       }
     }
     return true;

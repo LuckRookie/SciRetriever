@@ -44,6 +44,8 @@ import {
   type DocumentResource,
   type DocumentStructure,
   type EvidenceRef,
+  type DocumentAlignmentFile,
+  type DocumentAlignmentPair,
   type DocumentTranslationFile,
   type DocumentTranslationSummary,
   type DocumentTranslationResult,
@@ -355,11 +357,23 @@ export class DocumentReadService {
         throw new DocumentReadError("document-integrity", { cause: error });
       }
     }
+    let alignment: DocumentAlignmentFile | null = null;
+    if (found.row?.alignment_sha256) {
+      try {
+        alignment = await this.translations.loadAlignment(found.row, signal);
+      } catch (error) {
+        throw new DocumentReadError("document-integrity", { cause: error });
+      }
+    }
+    const aligned = alignment
+      ? alignment.units.filter((u) => u.pairs !== null).length
+      : 0;
     const summary: DocumentTranslationSummary = {
       target_language: language,
       state: found.state,
       units: found.row?.unit_count ?? 0,
       translated: found.row?.translated_count ?? 0,
+      aligned,
     };
     // Languages of this content version that have a translation (spec 9.6.1);
     // only describe lists them.
@@ -374,7 +388,13 @@ export class DocumentReadService {
             signal,
           )
         : [];
-    return { summary, file, languages };
+    return {
+      summary,
+      file,
+      alignment,
+      alignmentState: found.row?.alignment_state ?? null,
+      languages,
+    };
   }
 
   close(): Promise<void> {
@@ -784,16 +804,22 @@ export class DocumentReadService {
             0,
             units.length + 1,
           );
+          const alignedByUnit = new Map<
+            string,
+            readonly DocumentAlignmentPair[] | null
+          >(found.alignment?.units.map((u) => [u.unit_id, u.pairs]) ?? []);
           const page: DocumentTranslationResult["units"][number][] = [];
           let size = 0;
           for (const u of units.slice(start, start + r.limit)) {
             const n = Buffer.byteLength(u.translation ?? "");
             if (page.length && size + n > DOCUMENT_READ_MAX_BYTES) break;
             size += n;
+            const pairs = alignedByUnit.get(u.unit_id) ?? null;
             page.push({
               unit_id: u.unit_id,
               segment_ids: u.segment_ids,
               translation: u.translation,
+              alignment: pairs !== null ? { pairs } : null,
             });
           }
           const next = start + page.length;
@@ -803,6 +829,7 @@ export class DocumentReadService {
             machine_translation: true as const,
             target_language: found.summary.target_language,
             state: found.summary.state,
+            alignment_state: found.alignmentState,
             units: page,
             total: units.length,
             next_cursor:

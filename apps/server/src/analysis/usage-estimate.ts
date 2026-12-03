@@ -12,6 +12,7 @@ import {
   type ProcessorObject,
   ARCHIVE_STEPS,
   parseDocumentTranslateRequest,
+  isArchiveAlignmentStep,
   isArchiveTranslationStep,
   type ArchiveState,
   type ArchiveEstimateComponent,
@@ -94,6 +95,11 @@ export class UsageEstimator {
       part: import("@sciretriever/contracts").ArchivePart,
       signal: AbortSignal,
     ) => Promise<boolean>,
+    /** The main PDF still needs the align step (ADR 0076). */
+    private readonly archiveAlignPending?: (
+      part: import("@sciretriever/contracts").ArchivePart,
+      signal: AbortSignal,
+    ) => Promise<boolean>,
   ) {}
   /**
    * One archive step's estimate from matching history: the per-unit median
@@ -112,9 +118,10 @@ export class UsageEstimator {
     const samples = history
       .filter(
         (s) =>
-          // On-request translations into another language cost the same per page.
+          // On-request translations and alignments into another language cost the same per page.
           (s.step === step ||
-            (step === "translate" && isArchiveTranslationStep(s.step))) &&
+            (step === "translate" && isArchiveTranslationStep(s.step)) ||
+            (step === "align" && isArchiveAlignmentStep(s.step))) &&
           s.stats.workflow === "arranged-v2" &&
           s.stats.status === "done" &&
           s.stats.usage_complete === true &&
@@ -122,15 +129,18 @@ export class UsageEstimator {
           s.stats.method_sha256 === this.archiveMethod,
       )
       .flatMap((s) => {
-        // Translation history counts per page of papers that asked the model.
-        if (step === "translate" && !Number(s.stats.requested_units ?? 0))
+        // Translation and alignment history count per page of papers that asked the model.
+        if (
+          (step === "translate" || step === "align") &&
+          !Number(s.stats.requested_units ?? 0)
+        )
           return [];
         // Layers history counts per paper that asked the model.
         if (step === "layers" && s.stats.requested !== true) return [];
         const n =
           step === "proofread"
             ? Number(s.stats.executed_pages ?? 0)
-            : step === "translate"
+            : step === "translate" || step === "align"
               ? Number(s.stats.pages ?? 0)
               : 1;
         return n > 0
@@ -269,8 +279,8 @@ export class UsageEstimator {
       );
     }
     if (r.kind === "document-translate") {
-      // Translate one paper on request (ADR 0072, spec 9.6.1): the translate
-      // step alone, by the main PDF's pages and the same history.
+      // Translate one paper on request (ADR 0072, spec 9.6.1, ADR 0076):
+      // translate plus align, by the main PDF's pages and the same history.
       const request = parseDocumentTranslateRequest(r.request);
       const state = await this.planner.archiveSource.archive.status(
           request.literature_id,
@@ -278,21 +288,28 @@ export class UsageEstimator {
         ),
         main = state.parts.find((p) => p.part === "main"),
         refusal = translationRefusal(state);
-      const existing =
+      const row =
         !refusal && main
-          ? ((
-              await this.db.archive<{ status: string } | null>(
-                "translation",
-                {
-                  document_version_id: main.document_version_id,
-                  content_version: main.content_version,
-                  target_language: request.target_language,
-                },
-                stop,
-              )
-            )?.status ?? null)
+          ? await this.db.archive<{
+              status: string;
+              alignment_state?: string | null;
+            } | null>(
+              "translation",
+              {
+                document_version_id: main.document_version_id,
+                content_version: main.content_version,
+                target_language: request.target_language,
+              },
+              stop,
+            )
           : null;
-      const skipped = existing === "complete" || existing === "same-language",
+      const existing = row?.status ?? null,
+        translateSkipped =
+          existing === "complete" || existing === "same-language",
+        alignSkipped =
+          existing === "same-language" ||
+          (existing === "complete" && row?.alignment_state === "complete"),
+        skipped = translateSkipped && alignSkipped,
         work =
           main && this.archiveTextWork
             ? await this.archiveTextWork(main, stop)
@@ -301,12 +318,28 @@ export class UsageEstimator {
       const history = await this.db.review<
         (Usage & { step: string; stats: Record<string, unknown> })[]
       >("usage-history", { kind: "archive" });
-      const component = this.archiveComponent(
+      const translateComponent = this.archiveComponent(
         "translate",
         "page",
-        refusal || skipped ? 0 : pdfPages,
+        refusal || translateSkipped ? 0 : pdfPages,
         history,
       );
+      const alignComponent = this.archiveComponent(
+        "align",
+        "page",
+        refusal || alignSkipped ? 0 : pdfPages,
+        history,
+      );
+      const components = [translateComponent, alignComponent];
+      const total = (
+        key: "calls" | "input_tokens" | "output_tokens",
+      ): EstimateRange | null =>
+        components.some((c) => c[key] === null)
+          ? null
+          : {
+              median: components.reduce((n, c) => n + c[key]!.median, 0),
+              p90: components.reduce((n, c) => n + c[key]!.p90, 0),
+            };
       return {
         schema_version: 2,
         kind: "document-translate",
@@ -317,14 +350,14 @@ export class UsageEstimator {
         count: 1,
         reused_count: skipped ? 1 : 0,
         total_pdf_pages: pdfPages,
-        components: [component],
+        components,
         total: {
-          calls: component.calls,
-          input_tokens: component.input_tokens,
-          output_tokens: component.output_tokens,
+          calls: total("calls"),
+          input_tokens: total("input_tokens"),
+          output_tokens: total("output_tokens"),
         },
         estimate_method: "archive-v2-matched-success-per-unit-v1",
-        available: component.input_tokens !== null,
+        available: components.every((c) => c.input_tokens !== null),
         no_hard_limit: true,
       };
     }
@@ -413,6 +446,8 @@ export class UsageEstimator {
         workParts = 0,
         translatePages = 0,
         translateUnknown = 0,
+        alignPages = 0,
+        alignUnknown = 0,
         layersParts = 0,
         acceptedBasis = true;
       for (const id of ids) {
@@ -429,6 +464,11 @@ export class UsageEstimator {
             if (await this.archiveTranslationPending?.(id, part, stop)) {
               if (work.total_pdf_pages === null) translateUnknown++;
               else translatePages += work.total_pdf_pages;
+            }
+            // Alignment is counted by the main PDF's pages, reused or not.
+            if (await this.archiveAlignPending?.(part, stop)) {
+              if (work.total_pdf_pages === null) alignUnknown++;
+              else alignPages += work.total_pdf_pages;
             }
             // Reading layers are counted per main PDF, reused or not.
             if (await this.archiveLayersPending?.(part, stop)) layersParts++;
@@ -458,7 +498,7 @@ export class UsageEstimator {
       const components = ARCHIVE_STEPS.map(
         (step): ArchiveEstimateComponent & { kind: string } => {
           const unit =
-            step === "proofread" || step === "translate"
+            step === "proofread" || step === "translate" || step === "align"
               ? ("page" as const)
               : step === "arrange"
                 ? ("part" as const)
@@ -472,11 +512,15 @@ export class UsageEstimator {
                 ? translateUnknown
                   ? null
                   : translatePages
-                : step === "layers"
-                  ? layersParts
-                  : step === "arrange"
-                    ? workParts
-                    : ids.length - reused;
+                : step === "align"
+                  ? alignUnknown
+                    ? null
+                    : alignPages
+                  : step === "layers"
+                    ? layersParts
+                    : step === "arrange"
+                      ? workParts
+                      : ids.length - reused;
           return this.archiveComponent(step, unit, units, history);
         },
       );

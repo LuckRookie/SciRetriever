@@ -21,6 +21,11 @@ export function archiveStepKey(
    * or null when there are none.
    */
   layers: string | null = null,
+  /**
+   * `align`: the sha256 of the stored translation file for this content
+   * version and language, or null when there is no translation.
+   */
+  translationSha256: string | null = null,
 ) {
   // Reading layers depend on the content version and the file layout only
   // (spec 10.3): prompt and model changes do not redo them, and the
@@ -48,6 +53,19 @@ export function archiveStepKey(
         content: part.content_version,
         language,
         ...(layers === null ? {} : { layers }),
+      }),
+    );
+  // Alignment depends on the stored translation file sha256 for this content
+  // version and language only (ADR 0076, spec 9.9): prompt, chunk-rule and
+  // model changes do not trigger a redo.
+  if (step === "align")
+    return sha256(
+      canonicalJsonBytes({
+        step,
+        asset: part.asset_id,
+        content: part.content_version,
+        language,
+        translation: translationSha256,
       }),
     );
   return sha256(
@@ -127,6 +145,7 @@ export function archiveStepForced(
   step: ArchiveStep,
   fromStep: ArchiveStep | null,
 ): boolean {
+  if (step === "align") return fromStep === "align";
   if (step === "translate") {
     const forced = archiveTranslationForced(fromStep);
     return forced.text || forced.layers;
@@ -136,6 +155,7 @@ export function archiveStepForced(
     fromStep !== null &&
     fromStep !== "translate" &&
     fromStep !== "layers" &&
+    fromStep !== "align" &&
     ARCHIVE_STEPS.indexOf(step) >= ARCHIVE_STEPS.indexOf(fromStep)
   );
 }

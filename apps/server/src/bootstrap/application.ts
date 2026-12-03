@@ -65,6 +65,7 @@ import {
   DocumentTranslationStore,
   currentDocumentTranslation,
 } from "../translation/document.js";
+import { DocumentAlignmentService } from "../translation/alignment.js";
 import { fullTextSource } from "../translation/source.js";
 import {
   DocumentLayersService,
@@ -283,6 +284,8 @@ export interface Application {
   readonly archiveMetadata: ArchiveMetadataService;
   /** The archive step `translate` (ADR 0068). */
   readonly archiveTranslation: DocumentTranslationService;
+  /** The archive step `align` (ADR 0076). */
+  readonly archiveAlignment: DocumentAlignmentService;
   /** The archive step `layers` (ADR 0069). */
   readonly archiveLayers: DocumentLayersService;
   readonly archiveReferences: ArchiveReferenceService;
@@ -1929,8 +1932,21 @@ async function createApplicationOwned(
         return { title: metadata.title, language: metadata.language };
       },
     });
+    const archiveAlignment = new DocumentAlignmentService({
+      database,
+      files,
+      store: translationStore,
+      translation,
+      concurrency: configuration.proofread.max_concurrent_pages,
+      metadata: async (literatureId, signal) => {
+        const { metadata } = (await metadataFields.read(literatureId, signal))
+          .literature;
+        return { language: metadata.language };
+      },
+    });
     const archiveOrchestrator = new ArchiveOrchestrator(database, {
       translate: archiveTranslation,
+      align: archiveAlignment,
       layers: archiveLayers,
       ...(archiveText ? { text: archiveText } : {}),
       archiveProfile: configuration.parsing.archive_profile,
@@ -2276,6 +2292,9 @@ async function createApplicationOwned(
             file: found.row
               ? await translationStore.load(found.row, signal)
               : null,
+            alignment: found.row?.alignment_sha256
+              ? await translationStore.loadAlignment(found.row, signal)
+              : null,
           };
         },
         source: fullTextSource({
@@ -2303,6 +2322,7 @@ async function createApplicationOwned(
       archiveReferences,
       archiveMetadata,
       archiveTranslation,
+      archiveAlignment,
       archiveLayers,
       bootId,
       metadata,
@@ -2789,6 +2809,7 @@ export async function createQueryApplication(
       (literatureId, part, signal) =>
         archiveReuse.translationPending(literatureId, part, signal),
       (part, signal) => archiveReuse.layersPending(part, signal),
+      (part, signal) => archiveReuse.alignPending(part, signal),
     );
     return {
       importSessions,

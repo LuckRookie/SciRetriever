@@ -5,8 +5,8 @@ import {
   archiveTranslationForced,
 } from "../src/archive/input-key.js";
 
-// ADR 0074 section 5: translation comes last, after the original-language layers.
-it("runs the steps in the order of ADR 0074, translation last", () => {
+// ADR 0074 section 5 & ADR 0076: translation after layers, followed by align.
+it("runs the steps in the order of ADR 0074 and ADR 0076, align last", () => {
   expect(ARCHIVE_STEPS).toEqual([
     "arrange",
     "proofread",
@@ -16,6 +16,7 @@ it("runs the steps in the order of ADR 0074, translation last", () => {
     "references",
     "tags",
     "translate",
+    "align",
   ]);
 });
 
@@ -52,7 +53,22 @@ it("forces the steps a from_step's step feeds, and leaves metadata alone after t
   expect(archiveStepForced("metadata", "proofread")).toBe(true);
   expect(archiveStepForced("tags", "metadata")).toBe(true);
   expect(archiveStepForced("arrange", "proofread")).toBe(false);
-  // Translation and layers are forced only when named.
+  // Translation, layers and align are forced only when named.
+  expect(archiveStepForced("align", "align")).toBe(true);
+  expect(archiveStepForced("translate", "align")).toBe(false);
+  expect(archiveStepForced("layers", "align")).toBe(false);
+  for (const later of ["metadata", "references", "tags"] as const)
+    expect(archiveStepForced(later, "align")).toBe(false);
+  for (const from of [
+    "arrange",
+    "proofread",
+    "render",
+    "metadata",
+    "tags",
+    "translate",
+  ] as const) {
+    expect(archiveStepForced("align", from)).toBe(false);
+  }
   for (const from of [
     "arrange",
     "proofread",

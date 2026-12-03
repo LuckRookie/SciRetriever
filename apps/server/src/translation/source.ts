@@ -39,7 +39,7 @@ export function fullTextSource(options: {
     if (!current.default) return null;
     return options.documents.withVerifiedTextVersion(
       current.default.document_version_id,
-      async (version, _bytes, structure) => {
+      async (version, bytes, structure) => {
         if (
           version.source_material_ref.asset_id !== asset.asset_id ||
           version.source_material_ref.asset_sha256 !== asset.sha256 ||
@@ -80,23 +80,57 @@ export function fullTextSource(options: {
             signal,
           );
           if (!output) throw new Error("Translation corrected source missing");
+          const decoder = new TextDecoder("utf-8", { fatal: true });
+          const segments = new Map(
+            structure.segments.map((s) => [s.segment_id, s]),
+          );
           return {
             document: version,
             page_count: output.bundle.page_count,
-            blocks: output.bundle.leaves.flatMap((leaf) =>
-              leaf.destination.kind === "assigned"
-                ? [
-                    {
-                      leaf_id: leaf.leaf.leaf_id,
-                      type: leaf.leaf.type,
-                      role: leaf.destination.target.role,
-                      region: leaf.leaf.region,
-                      page_index: leaf.leaf.page_index,
-                      source: leaf.corrected_text ?? leaf.leaf.original_text,
-                    },
-                  ]
-                : [],
-            ),
+            blocks: output.bundle.leaves.flatMap((leaf) => {
+              if (leaf.destination.kind !== "assigned") return [];
+              const text = leaf.corrected_text ?? leaf.leaf.original_text;
+              const seg = segments.get(leaf.leaf.leaf_id);
+              let sourceRange: {
+                readonly source_start: number;
+                readonly source_end: number;
+              } | null = null;
+              if (seg && seg.end_utf8 > seg.start_utf8) {
+                try {
+                  const raw = decoder.decode(
+                    bytes.subarray(seg.start_utf8, seg.end_utf8),
+                  );
+                  if (raw === text) {
+                    sourceRange = {
+                      source_start: seg.start_utf8,
+                      source_end: seg.end_utf8,
+                    };
+                  } else {
+                    const marker = /^#{1,6} /u.exec(raw);
+                    if (marker && raw.slice(marker[0].length) === text) {
+                      sourceRange = {
+                        source_start:
+                          seg.start_utf8 + Buffer.byteLength(marker[0]),
+                        source_end: seg.end_utf8,
+                      };
+                    }
+                  }
+                } catch {
+                  // Ignore malformed ranges; source offsets stay omitted.
+                }
+              }
+              return [
+                {
+                  leaf_id: leaf.leaf.leaf_id,
+                  type: leaf.leaf.type,
+                  role: leaf.destination.target.role,
+                  region: leaf.leaf.region,
+                  page_index: leaf.leaf.page_index,
+                  source: text,
+                  ...(sourceRange ?? {}),
+                },
+              ];
+            }),
           };
         }
         const source = await options.legacy.documentSource(

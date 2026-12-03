@@ -228,7 +228,10 @@ export class ArchiveService extends ArchiveReader {
       literature_id: r.literature_id,
       target_language: r.target_language,
     };
-    if (row?.status === "complete" || row?.status === "same-language")
+    if (
+      row?.status === "same-language" ||
+      (row?.status === "complete" && row.alignment_state === "complete")
+    )
       return { ...base, outcome: "skipped", state: row.status, job: null };
     if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     const job = await this.tasks.submit({

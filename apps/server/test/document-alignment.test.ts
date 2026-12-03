@@ -1,0 +1,678 @@
+import { createHash } from "node:crypto";
+import { expect, it } from "vitest";
+import {
+  alignChunks,
+  type ArchiveStepReceipt,
+  type DocumentAlignmentPair,
+} from "@sciretriever/contracts";
+import { createQueryApplication } from "../src/bootstrap/application.js";
+import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { executeQuery } from "../src/entry/query-operations.js";
+import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
+import {
+  remapAlignmentPairs,
+  resolveUnitPairs,
+  unitLeafSpans,
+  type LeafByteSpan,
+} from "../src/translation/alignment.js";
+import { archiveFixture } from "./archive-fixture.js";
+
+// Spec 9.9 (ADR 0076): chunk-level alignment archive step, reads and on-request translation.
+// Fake models only.
+const SAMPLE_TEXT =
+  "# Abstract\n\n" +
+  "We measured the optical absorption spectrum of gold nanoparticles in water using ultraviolet spectroscopy.\n\n" +
+  "# Introduction\n\n" +
+  "Gold nanoparticles exhibit strong surface plasmon resonance when illuminated by visible light.\n\n" +
+  "# Conclusion\n\n" +
+  "The method provides reproducible spectral shifts across all tested samples.\n\n" +
+  "# References\n\n" +
+  "[1] Synthetic reference.\n";
+
+type Fixture = Awaited<ReturnType<typeof archiveFixture>>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Loose = Record<string, any>;
+
+const countChunks = (labeled: string) =>
+  [...labeled.matchAll(/\[(\d+)\]/gu)].length;
+
+function pairAll(u: { id: string; original: string; translation: string }) {
+  const e = countChunks(u.original);
+  const c = countChunks(u.translation);
+  const pairs: string[] = [];
+  const common = Math.min(e, c);
+  for (let i = 1; i < common; i++) pairs.push(`${i}|${i}`);
+  if (common > 0) {
+    pairs.push(
+      `${common === e ? e : `${common}-${e}`}|${common === c ? c : `${common}-${c}`}`,
+    );
+  }
+  return { id: u.id, pairs };
+}
+
+async function query(e: Fixture, operation: string, request: unknown) {
+  const q = await createQueryApplication(e.home);
+  try {
+    return (await executeQuery(q, operation as never, request)) as Loose;
+  } finally {
+    await q.close();
+  }
+}
+
+it("aligns all units, skips single-chunk units, and serves alignments through describe, translation, and fulltext/page", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    // Keep headings single-chunk ("摘要", "引言", "结论") and body paragraphs multi-chunk.
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => {
+        if (u.text === "Abstract") return { id: u.id, translation: "摘要" };
+        if (u.text === "Introduction") return { id: u.id, translation: "引言" };
+        if (u.text === "Conclusion") return { id: u.id, translation: "结论" };
+        return {
+          id: u.id,
+          translation: `我们在水溶液中通过光谱法研究了样品的稳定响应，结果显著提高了实验重现性。(${u.text.slice(0, 12)})`,
+        };
+      }),
+    }));
+    const askedOriginals: string[] = [];
+    e.setAlignment((input) => {
+      for (const u of input.units) askedOriginals.push(u.original);
+      return { units: input.units.map(pairAll) };
+    });
+
+    await e.submit("align-all");
+    const status = await e.app.archive.status(e.id);
+    expect(status.status).toBe("READY");
+    const main = status.parts.find((p) => p.part === "main")!;
+    const alignStep = main.steps.find(
+      (s) => s.step === "align",
+    ) as ArchiveStepReceipt;
+    expect(alignStep).toMatchObject({
+      status: "done",
+      reason: null,
+    });
+    const summary = alignStep.output.alignment as Loose;
+    expect(summary.status).toBe("complete");
+    expect(summary.aligned).toBe(summary.units);
+    expect(summary.unaligned).toBe(0);
+    // Single-chunk headings skipped the model.
+    expect(summary.direct).toBeGreaterThanOrEqual(3);
+    expect(askedOriginals.some((o) => o === "[1]Abstract")).toBe(false);
+    expect(askedOriginals.some((o) => o === "[1]Introduction")).toBe(false);
+    expect(askedOriginals.some((o) => o === "[1]Conclusion")).toBe(false);
+    // Chunk totals and matched counts are recorded for audit.
+    expect(summary.source_chunks).toBeGreaterThan(0);
+    expect(summary.translation_chunks).toBeGreaterThan(0);
+    expect(summary.matched_source_chunks).toBe(summary.source_chunks);
+    expect(summary.matched_translation_chunks).toBe(summary.translation_chunks);
+
+    const docId = main.document_version_id!;
+    // describe.translation includes aligned count.
+    const described = await query(e, "document-describe", {
+      document_version_id: docId,
+    });
+    expect(described.translation).toMatchObject({
+      target_language: "zh-Hans",
+      state: "complete",
+      units: summary.units,
+      translated: summary.units,
+      aligned: summary.units,
+    });
+
+    // document-translation includes alignment_state and per-unit pairs matching UTF-8 bytes.
+    const tr = await query(e, "document-translation", {
+      document_version_id: docId,
+      section_id: null,
+      limit: 50,
+      cursor: null,
+    });
+    expect(tr.alignment_state).toBe("complete");
+    expect(tr.units.length).toBe(summary.units);
+    const mdBytes = Buffer.from(
+      await e.app.documentRead.withVerifiedVersion(
+        docId,
+        async (_v, bytes) => bytes,
+      ),
+    );
+    for (const u of tr.units as {
+      unit_id: string;
+      translation: string;
+      alignment: { pairs: DocumentAlignmentPair[] } | null;
+    }[]) {
+      expect(u.alignment).not.toBeNull();
+      expect(u.alignment!.pairs.length).toBeGreaterThan(0);
+      const trBytes = Buffer.from(u.translation, "utf8");
+      for (const p of u.alignment!.pairs) {
+        for (const [a, b] of p.source) {
+          expect(a).toBeGreaterThanOrEqual(0);
+          expect(b).toBeGreaterThan(a);
+          expect(b).toBeLessThanOrEqual(mdBytes.length);
+          expect(
+            mdBytes.subarray(a, b).toString("utf8").trim().length,
+          ).toBeGreaterThan(0);
+        }
+        for (const [a, b] of p.translation) {
+          expect(a).toBeGreaterThanOrEqual(0);
+          expect(b).toBeGreaterThan(a);
+          expect(b).toBeLessThanOrEqual(trBytes.length);
+          expect(
+            trBytes.subarray(a, b).toString("utf8").trim().length,
+          ).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // /api/translation/fulltext/page returns unit_id, translation_start/end, source_start/end and alignments.
+    const page = await e.app.fullTextTranslation.page({
+      literature_id: e.id,
+      page_index: 0,
+      model: null,
+      force: false,
+    });
+    expect(page.alignments).toBeDefined();
+    expect(Object.keys(page.alignments!).length).toBe(page.blocks.length);
+    for (const block of page.blocks) {
+      expect(block.unit_id).toBeTruthy();
+      expect(block.translation_start).toBe(0);
+      expect(block.translation_end).toBe(
+        Buffer.byteLength(block.translation ?? ""),
+      );
+      expect(block.source_start).toBeTypeOf("number");
+      expect(block.source_end).toBeTypeOf("number");
+      expect(
+        mdBytes
+          .subarray(block.source_start!, block.source_end!)
+          .toString("utf8"),
+      ).toBe(block.source);
+      const pairs = page.alignments![block.unit_id!];
+      expect(pairs?.length).toBeGreaterThan(0);
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("drops malformed, out-of-range, and chunk-reusing pairs while keeping the first valid pair", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => ({
+        id: u.id,
+        translation: `我们在水溶液中通过光谱法研究了样品的稳定响应。(${u.text.slice(0, 8)})`,
+      })),
+    }));
+    e.setAlignment((input) => ({
+      units: input.units.map((u) => ({
+        id: u.id,
+        pairs: [
+          "1|1",
+          "999|1", // out of range
+          "0|1", // 0 is invalid (1-based)
+          "1|2", // reuses source chunk 1 -> dropped
+          "2|1", // reuses translation chunk 1 -> dropped
+          "not-a-pair",
+          "2|2", // valid second pair
+        ],
+      })),
+    }));
+
+    await e.submit("drop-bad-pairs");
+    const main = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    expect(main.steps.find((s) => s.step === "align")?.status).toBe("done");
+    const tr = await query(e, "document-translation", {
+      document_version_id: main.document_version_id!,
+      section_id: null,
+      limit: 50,
+      cursor: null,
+    });
+    const multi = (tr.units as Loose[]).find(
+      (u) => u.alignment && u.alignment.pairs.length >= 2,
+    );
+    expect(multi).toBeDefined();
+    // Only "1|1" and "2|2" survived from the 7 returned strings.
+    expect(multi.alignment.pairs).toHaveLength(2);
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("retries unanswered units once, marks partial alignment non-blocking for READY, and resumes only unaligned units", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => ({
+        id: u.id,
+        translation: `我们在水溶液中通过光谱法研究了样品的稳定响应，并观察到明显峰位。(${u.text.slice(0, 12)})`,
+      })),
+    }));
+    const calls: string[][] = [];
+    e.setAlignment((input) => {
+      calls.push(input.units.map((u) => u.original));
+      // Omit the Conclusion paragraph on both the first call and the retry.
+      return {
+        units: input.units
+          .filter((u) => !u.original.includes("reproducible"))
+          .map(pairAll),
+      };
+    });
+
+    await e.submit("partial-align");
+    // 1 initial batch + 1 retry containing only the unanswered unit.
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toHaveLength(1);
+    expect(calls[1]![0]).toContain("reproducible");
+
+    const status = await e.app.archive.status(e.id);
+    // Alignment failure never blocks READY.
+    expect(status.status).toBe("READY");
+    const issue = status.issues.find(
+      (i) => i.step === "align" && i.resolution === null,
+    );
+    expect(issue).toMatchObject({
+      reason: "alignment-incomplete",
+      affects_readiness: false,
+    });
+    const main = status.parts.find((p) => p.part === "main")!;
+    expect(main.steps.find((s) => s.step === "align")).toMatchObject({
+      status: "failed",
+      reason: "alignment-incomplete",
+      output: {
+        alignment: {
+          status: "partial",
+          unaligned: 1,
+        },
+      },
+    });
+    const docId = main.document_version_id!;
+    const described = await query(e, "document-describe", {
+      document_version_id: docId,
+    });
+    expect(described.translation.aligned).toBe(
+      described.translation.translated - 1,
+    );
+    const tr = await query(e, "document-translation", {
+      document_version_id: docId,
+      section_id: null,
+      limit: 50,
+      cursor: null,
+    });
+    expect(tr.alignment_state).toBe("partial");
+    expect(
+      (tr.units as Loose[]).filter((u) => u.alignment === null),
+    ).toHaveLength(1);
+
+    // Resume: only the previously unaligned unit is asked; all others are reused.
+    const resumeCalls: string[][] = [];
+    e.setAlignment((input) => {
+      resumeCalls.push(input.units.map((u) => u.original));
+      return { units: input.units.map(pairAll) };
+    });
+    await e.submit("resume-align");
+    expect(resumeCalls).toHaveLength(1);
+    expect(resumeCalls[0]).toHaveLength(1);
+    expect(resumeCalls[0]![0]).toContain("reproducible");
+
+    const after = await e.app.archive.status(e.id);
+    expect(after.issues.find((i) => i.step === "align")?.resolution).toBe(
+      "continue",
+    );
+    expect(
+      after.parts
+        .find((p) => p.part === "main")!
+        .steps.find((s) => s.step === "align"),
+    ).toMatchObject({
+      status: "done",
+      output: {
+        alignment: {
+          status: "complete",
+          unaligned: 0,
+        },
+      },
+    });
+    const trAfter = await query(e, "document-translation", {
+      document_version_id: docId,
+      section_id: null,
+      limit: 50,
+      cursor: null,
+    });
+    expect(trAfter.alignment_state).toBe("complete");
+    expect((trAfter.units as Loose[]).every((u) => u.alignment !== null)).toBe(
+      true,
+    );
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("forces full re-alignment on from_step=align without re-translating, and remaps offsets on reuse across content versions", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    let translateCalls = 0;
+    let alignCalls = 0;
+    const alignAskedUnits: string[][] = [];
+    e.setTranslation((input) => {
+      translateCalls++;
+      return {
+        translations: input.units.map((u) => ({
+          id: u.id,
+          translation: `我们在水溶液中通过光谱法研究了样品响应。(${u.text.slice(0, 12)})`,
+        })),
+      };
+    });
+    e.setAlignment((input) => {
+      alignCalls++;
+      alignAskedUnits.push(input.units.map((u) => u.original));
+      return { units: input.units.map(pairAll) };
+    });
+
+    await e.submit("initial-build");
+    const trAfterInitial = translateCalls;
+    const alignAfterInitial = alignCalls;
+    expect(trAfterInitial).toBeGreaterThan(0);
+    expect(alignAfterInitial).toBe(1);
+
+    // Second build with unchanged inputs skips both translate and align.
+    await e.submit("noop-build");
+    expect(translateCalls).toBe(trAfterInitial);
+    expect(alignCalls).toBe(alignAfterInitial);
+
+    // from_step: "align" redoes all alignment units without re-translating.
+    await e.submit("force-align-only", undefined, "align");
+    expect(translateCalls).toBe(trAfterInitial);
+    expect(alignCalls).toBe(alignAfterInitial + 1);
+    expect(alignAskedUnits.at(-1)!.length).toBe(alignAskedUnits[0]!.length);
+
+    // Edit one paragraph so content_version and Markdown byte offsets shift;
+    // unchanged paragraphs reuse their alignments with remapped Markdown offsets.
+    const mainBefore = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    const loaded = (await new SqliteArchiveTextStorage(
+      e.app.database,
+      e.app.files,
+    ).load(mainBefore.proofread_id!))!;
+    const editor = await e.app.proofreading!.editor({
+      asset_id: mainBefore.asset_id,
+    });
+    const editedText =
+      "Gold nanoparticles exhibit very strong localized surface plasmon resonance when illuminated by visible light in aqueous solution.";
+    await e.app.archiveArrangement.save(
+      {
+        schema_version: 2,
+        literature_id: e.id,
+        asset_id: e.asset.asset_id,
+        proofread_id: loaded.version.proofread_id,
+        expected_arrangement_id: loaded.version.arrangement_id,
+        expected_manual_revision: 0,
+        markdown: editor.text.replace(
+          "Gold nanoparticles exhibit strong surface plasmon resonance when illuminated by visible light.",
+          editedText,
+        ),
+        actor: "tester",
+      },
+      "tester",
+    );
+
+    const alignBeforeShift = alignCalls;
+    await e.submit("after-text-edit");
+    expect(alignCalls).toBe(alignBeforeShift + 1);
+    // Only the edited paragraph was sent to the alignment model; Conclusion was reused!
+    const askedAfterEdit = alignAskedUnits.at(-1)!;
+    expect(askedAfterEdit).toHaveLength(1);
+    expect(askedAfterEdit[0]).toContain("localized");
+
+    const mainAfter = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    expect(mainAfter.document_version_id).not.toBe(
+      mainBefore.document_version_id,
+    );
+    const mdAfter = Buffer.from(
+      await e.app.documentRead.withVerifiedVersion(
+        mainAfter.document_version_id!,
+        async (_v, bytes) => bytes,
+      ),
+    );
+    const trAfter = await query(e, "document-translation", {
+      document_version_id: mainAfter.document_version_id!,
+      section_id: null,
+      limit: 50,
+      cursor: null,
+    });
+    const conclusionUnit = (trAfter.units as Loose[]).find((u) =>
+      String(u.translation).includes("The method p"),
+    );
+    expect(conclusionUnit?.alignment?.pairs.length).toBeGreaterThan(0);
+    // Every remapped source range points to the shifted text inside the new Markdown.
+    const reconstructed = (
+      conclusionUnit.alignment.pairs as DocumentAlignmentPair[]
+    )
+      .flatMap((p) => p.source)
+      .map(([a, b]) => mdAfter.subarray(a, b).toString("utf8"))
+      .join(" ");
+    expect(reconstructed).toContain("reproducible");
+    expect(reconstructed).toContain("samples");
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("splits a pair crossing a merge seam between leaves into separate source ranges", () => {
+  // Simulate a merged paragraph whose two leaves are separated by an intervening block in Markdown.
+  const leafA = "The reaction rate increased";
+  const intervening = "\n\n![Figure 1](parsed/images/fig1.png)\n\n";
+  const leafB = "under mild aqueous conditions.";
+  const markdownStr = `${leafA}${intervening}${leafB}`;
+  const markdown = Buffer.from(markdownStr, "utf8");
+  const segA = { start_utf8: 0, end_utf8: Buffer.byteLength(leafA) };
+  const segBStart = Buffer.byteLength(leafA + intervening);
+  const segB = {
+    start_utf8: segBStart,
+    end_utf8: segBStart + Buffer.byteLength(leafB),
+  };
+  const unitSource = `${leafA} ${leafB}`;
+  const sourceSha = createHash("sha256")
+    .update(unitSource, "utf8")
+    .digest("hex");
+
+  const resolved = unitLeafSpans(markdown, [segA, segB], sourceSha);
+  expect(resolved).not.toBeNull();
+  expect(resolved!.leaves).toHaveLength(2);
+
+  const eChunks = alignChunks(resolved!.source, "en");
+  const translation = "在温和的水相条件下反应速率提高。";
+  const cChunks = alignChunks(translation, "zh-Hans");
+  // Ask for a single pair covering all source chunks (spanning leafA + leafB seam).
+  const out = resolveUnitPairs(
+    [`1-${eChunks.length}|1-${cChunks.length}`],
+    eChunks,
+    cChunks,
+    resolved!.leaves,
+  );
+  expect(out.pairs).toHaveLength(1);
+  // Must be split into 2 source ranges: one inside segA, one inside segB (excluding intervening figure!).
+  expect(out.pairs[0]!.source).toHaveLength(2);
+  const [r0, r1] = out.pairs[0]!.source;
+  expect(r0![0]).toBeGreaterThanOrEqual(segA.start_utf8);
+  expect(r0![1]).toBeLessThanOrEqual(segA.end_utf8);
+  expect(r1![0]).toBeGreaterThanOrEqual(segB.start_utf8);
+  expect(r1![1]).toBeLessThanOrEqual(segB.end_utf8);
+  expect(markdown.subarray(r0![0], r0![1]).toString("utf8")).toBe(leafA);
+  expect(markdown.subarray(r1![0], r1![1]).toString("utf8")).toBe(
+    "under mild aqueous conditions",
+  );
+
+  // Also verify remapAlignmentPairs shifts both segments accurately when Markdown offsets shift by +100.
+  const shiftedLeaves: LeafByteSpan[] = resolved!.leaves.map((l) => ({
+    ...l,
+    mdStart: l.mdStart + 100,
+    mdEnd: l.mdEnd + 100,
+  }));
+  const remapped = remapAlignmentPairs(
+    out.pairs,
+    resolved!.leaves,
+    shiftedLeaves,
+  );
+  expect(remapped).toEqual([
+    {
+      source: [
+        [r0![0] + 100, r0![1] + 100],
+        [r1![0] + 100, r1![1] + 100],
+      ],
+      translation: out.pairs[0]!.translation,
+    },
+  ]);
+});
+
+it("finishes directly without calling a model for same-language and no-translation documents", async () => {
+  // 1) same-language document (English source with target_language="en").
+  const eSame = await archiveFixture({
+    offline: true,
+    configurationText: '[translation]\ntarget_language="en"\n',
+  });
+  try {
+    eSame.setText(SAMPLE_TEXT);
+    let alignCalls = 0;
+    eSame.setAlignment(() => {
+      alignCalls++;
+      return { units: [] };
+    });
+    await eSame.submit("same-lang");
+    expect(alignCalls).toBe(0);
+    const main = (await eSame.app.archive.status(eSame.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    expect(main.steps.find((s) => s.step === "translate")).toMatchObject({
+      status: "done",
+      output: { translation: { status: "same-language" } },
+    });
+    expect(main.steps.find((s) => s.step === "align")).toMatchObject({
+      status: "done",
+      calls: 0,
+      output: { alignment: { status: "same-language" } },
+    });
+  } finally {
+    await eSame.close();
+  }
+
+  // 2) no-translation (translation fails completely leaving no translation file).
+  const eNone = await archiveFixture({ offline: true });
+  try {
+    eNone.setText(SAMPLE_TEXT);
+    eNone.setTranslation(() => ({ translations: [] }));
+    let alignCalls = 0;
+    eNone.setAlignment(() => {
+      alignCalls++;
+      return { units: [] };
+    });
+    await eNone.submit("no-trans");
+    expect(alignCalls).toBe(0);
+    const status = await eNone.app.archive.status(eNone.id);
+    expect(status.status).toBe("READY");
+    const main = status.parts.find((p) => p.part === "main")!;
+    expect(main.steps.find((s) => s.step === "translate")?.status).toBe(
+      "failed",
+    );
+    expect(main.steps.find((s) => s.step === "align")).toMatchObject({
+      status: "done",
+      calls: 0,
+      output: { alignment: { status: "no-translation" } },
+    });
+  } finally {
+    await eNone.close();
+  }
+}, 30_000);
+
+it("runs align-<lang> during on-request translation without failing translation on alignment failure, and includes align in usage-estimate", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => ({
+        id: u.id,
+        translation: `我们在水溶液中通过光谱法研究了样品的稳定响应。(${u.text.slice(0, 10)})`,
+      })),
+    }));
+    await e.submit("base-zh");
+
+    // Estimate for on-request Japanese translation includes both translate and align.
+    const est = await query(e, "usage-estimate", {
+      kind: "document-translate",
+      request: { literature_id: e.id, target_language: "ja" },
+    });
+    expect(est.components.map((c: Loose) => c.step)).toEqual([
+      "translate",
+      "align",
+    ]);
+    expect(est.available).toBe(true);
+
+    // Run on-request Japanese translation while alignment drops one unit.
+    let jaTranslateCalls = 0;
+    e.setTranslation((input) => {
+      jaTranslateCalls++;
+      return {
+        translations: input.units.map((u) => ({
+          id: u.id,
+          translation: `水溶液中の金ナノ粒子の吸収スペクトルを測定した。(${u.text.slice(0, 10)})`,
+        })),
+      };
+    });
+    e.setAlignment((input) => ({
+      units: input.units
+        .filter((u) => !u.original.includes("reproducible"))
+        .map(pairAll),
+    }));
+
+    const queued = (await executeMaintenance(e.app, "document-translate", {
+      literature_id: e.id,
+      target_language: "ja",
+    })) as Loose;
+    expect(queued.outcome).toBe("queued");
+    await e.app.processingTasks!.run(queued.job.job_id);
+    const job = (await e.app.processingTasks!.read(queued.job.job_id)) as Loose;
+    // Translation succeeded even though align-ja failed with an issue.
+    expect(JSON.stringify(job)).toContain('"outcome":"translated"');
+
+    const st = await e.app.archive.status(e.id);
+    expect(st.status).toBe("READY");
+    const main = st.parts.find((p) => p.part === "main")!;
+    expect(main.steps.find((s) => s.step === "translate-ja")?.status).toBe(
+      "done",
+    );
+    expect(main.steps.find((s) => s.step === "align-ja")).toMatchObject({
+      status: "failed",
+      reason: "alignment-incomplete",
+    });
+    expect(
+      st.issues.find((i) => i.step === "align-ja" && i.resolution === null),
+    ).toMatchObject({
+      reason: "alignment-incomplete",
+      affects_readiness: false,
+    });
+
+    // Running document-translate again completes align-ja without re-translating, then skips.
+    const callsBeforeRetry = jaTranslateCalls;
+    e.setAlignment((input) => ({ units: input.units.map(pairAll) }));
+    const retry = (await executeMaintenance(e.app, "document-translate", {
+      literature_id: e.id,
+      target_language: "ja",
+    })) as Loose;
+    expect(retry.outcome).toBe("queued");
+    await e.app.processingTasks!.run(retry.job.job_id);
+    expect(jaTranslateCalls).toBe(callsBeforeRetry);
+
+    const skipped = (await executeMaintenance(e.app, "document-translate", {
+      literature_id: e.id,
+      target_language: "ja",
+    })) as Loose;
+    expect(skipped).toMatchObject({ outcome: "skipped", state: "complete" });
+  } finally {
+    await e.close();
+  }
+}, 30_000);

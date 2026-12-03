@@ -1342,6 +1342,32 @@ export const READING_MARKS_CONTINUED_ADDITION = defineCatalogAddition(
   [READING_MARKS_CONTINUED_TABLE_SQL, READING_MARK_PLACES_CONTINUED_TABLE_SQL],
 );
 
+/**
+ * Chunk-level alignment of stored full-text translations (ADR 0076, document
+ * spec 9.9). A plain additive change (storage spec 4.4): two nullable columns
+ * on `document_translations`, no rebuild, no trigger; the service keeps running
+ * and older releases ignore the appended columns.
+ */
+const DOCUMENT_ALIGNMENTS_COLUMNS = [
+  "alignment_sha256 TEXT CHECK(alignment_sha256 IS NULL OR (length(alignment_sha256)=64 AND alignment_sha256 NOT GLOB '*[^0-9a-f]*'))",
+  "alignment_state TEXT CHECK(alignment_state IS NULL OR alignment_state IN ('complete','partial'))",
+] as const;
+const DOCUMENT_ALIGNMENTS_STATEMENTS = [
+  `ALTER TABLE document_translations ADD COLUMN ${DOCUMENT_ALIGNMENTS_COLUMNS[0]}`,
+  `ALTER TABLE document_translations ADD COLUMN ${DOCUMENT_ALIGNMENTS_COLUMNS[1]}`,
+] as const;
+export const DOCUMENT_TRANSLATIONS_ALIGNED_TABLE_SQL = withColumns(
+  DOCUMENT_TRANSLATIONS_TABLE_SQL,
+  ",PRIMARY KEY(literature_id,asset_id,content_version,target_language)",
+  [...DOCUMENT_ALIGNMENTS_COLUMNS],
+);
+export const DOCUMENT_ALIGNMENTS_ADDITION = defineCatalogAddition(
+  "document-alignments",
+  DOCUMENT_ALIGNMENTS_STATEMENTS,
+  [],
+  [DOCUMENT_TRANSLATIONS_ALIGNED_TABLE_SQL],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1349,6 +1375,7 @@ export const CATALOG_ADDITIONS = [
   DOCUMENT_TRANSLATIONS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
+  DOCUMENT_ALIGNMENTS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

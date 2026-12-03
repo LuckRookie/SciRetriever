@@ -7,6 +7,7 @@ import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
+  DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
@@ -112,6 +113,23 @@ it("upgrades an archived catalog without the layers table by the plain document-
           path,
           "--addition",
           READING_MARKS_CONTINUED_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: DOCUMENT_ALIGNMENTS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          DOCUMENT_ALIGNMENTS_ADDITION.name,
         ],
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),

@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   ARCHIVE_STEPS,
+  isArchiveAlignmentStep,
   isArchiveTranslationStep,
   parseLongDocumentInfo,
   type LongDocumentInfo,
@@ -52,9 +53,11 @@ const { readDefaultTextFacts }: typeof DraftFacts = await import(
   ).href
 );
 const {
+  publishDocumentAlignment,
   publishDocumentTranslation,
   readDocumentTranslation,
   readDocumentTranslationLanguages,
+  readLatestDocumentAlignment,
   readLatestDocumentTranslation,
 }: typeof import("./document-translation-engine.js") = await import(
   new URL(
@@ -101,6 +104,8 @@ export type ArchiveStorageAction =
   | "translation-latest"
   | "translation-languages"
   | "translation-publish"
+  | "alignment-latest"
+  | "alignment-publish"
   | "layers"
   | "layers-latest"
   | "layers-publish";
@@ -114,6 +119,7 @@ export const ARCHIVE_READ_ACTIONS: readonly ArchiveStorageAction[] = [
   "translation",
   "translation-latest",
   "translation-languages",
+  "alignment-latest",
   "layers",
   "layers-latest",
 ];
@@ -125,10 +131,11 @@ const version = (v: unknown): string | null =>
   typeof v === "string" ? hash(JSON.parse(v)) : null;
 const rows = (db: DatabaseSync, sql: string, ...args: SQLInputValue[]) =>
   db.prepare(sql).all(...args);
-/** A pipeline step, or an on-request translation's own record (spec 9.6.1). */
+/** A pipeline step, or an on-request translation/alignment record (spec 9.6.1, 9.9). */
 const currentStep = (step: unknown) =>
   (ARCHIVE_STEPS as readonly unknown[]).includes(step) ||
-  isArchiveTranslationStep(step);
+  isArchiveTranslationStep(step) ||
+  isArchiveAlignmentStep(step);
 function fail(code: string): never {
   throw Object.assign(new Error("archive storage refused"), { code });
 }
@@ -164,6 +171,8 @@ function projectArchiveIssue(
       step !== "references" &&
       step !== "translate" &&
       !isArchiveTranslationStep(step) &&
+      step !== "align" &&
+      !isArchiveAlignmentStep(step) &&
       step !== "layers" &&
       reason !== "page-content-missing" &&
       !(arranged && (step === "document" || step === "structure")),
@@ -545,6 +554,9 @@ export function runArchiveStorage(
       return readDocumentTranslationLanguages(db, r);
     if (action === "translation-publish")
       return publishDocumentTranslation(db, r);
+    if (action === "alignment-latest")
+      return readLatestDocumentAlignment(db, r);
+    if (action === "alignment-publish") return publishDocumentAlignment(db, r);
     if (action === "layers") return readDocumentLayers(db, r);
     if (action === "layers-latest") return readLatestDocumentLayers(db, r);
     if (action === "layers-publish") return publishDocumentLayers(db, r);
@@ -741,7 +753,8 @@ export function runArchiveStorage(
       // The table checks only the form of a name; the valid names are here.
       if (
         !ARCHIVE_STEPS.includes(s.step as (typeof ARCHIVE_STEPS)[number]) &&
-        !isArchiveTranslationStep(s.step)
+        !isArchiveTranslationStep(s.step) &&
+        !isArchiveAlignmentStep(s.step)
       )
         fail("archive-step-invalid");
       if (

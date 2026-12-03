@@ -8,6 +8,7 @@ import { activityContext, withActivity } from "../logging/activity.js";
 import { randomUUID } from "node:crypto";
 import {
   ARCHIVE_STEPS,
+  archiveAlignmentStep,
   archiveTranslationStep,
   parseArchiveBuildRequest,
   type ArchiveBuildRequest,
@@ -56,6 +57,15 @@ export interface ArchiveRuntime {
   readonly translate?: Pick<
     import("../translation/document.js").DocumentTranslationService,
     "build" | "language" | "existing"
+  >;
+  /**
+   * The `align` step (ADR 0076, spec 9.9), right after `translate`: chunk-level
+   * alignment of the stored full-text translation. A runtime without it leaves
+   * the step out.
+   */
+  readonly align?: Pick<
+    import("../translation/alignment.js").DocumentAlignmentService,
+    "build" | "language" | "translationSha256"
   >;
   /**
    * The `layers` step (ADR 0069), original language only. A runtime
@@ -250,14 +260,20 @@ export class ArchiveOrchestrator {
         for (const step of ARCHIVE_STEPS) {
           if (
             part.part !== "main" &&
-            ["translate", "layers", "metadata", "references", "tags"].includes(
-              step,
-            )
+            [
+              "translate",
+              "align",
+              "layers",
+              "metadata",
+              "references",
+              "tags",
+            ].includes(step)
           )
             continue;
           if (step === "translate" && !this.runtime.translate) continue;
+          if (step === "align" && !this.runtime.align) continue;
           if (step === "layers" && !this.runtime.layers) continue;
-          if (stopped && step !== "translate") continue;
+          if (stopped && step !== "translate" && step !== "align") continue;
           try {
             await withActivity(
               { operation: `archive-${step}`, literature_id: id },
@@ -301,9 +317,10 @@ export class ArchiveOrchestrator {
                 true,
               );
             }
-            // Missing references, translation or reading layers are visible
-            // but block neither the later steps nor readiness (spec 9.3, 10.3).
-            if (["references", "translate", "layers"].includes(step)) continue;
+            // Missing references, translation, alignment or reading layers are
+            // visible but block neither the later steps nor readiness (spec 9.3, 9.9, 10.3).
+            if (["references", "translate", "align", "layers"].includes(step))
+              continue;
             // Without a rendered text nothing later can run.
             if (["arrange", "proofread", "render"].includes(step)) break;
             stopped = true;
@@ -362,13 +379,24 @@ export class ArchiveOrchestrator {
       base = { literature_id: id, target_language: language };
     const refusal = translationRefusal(state);
     if (refusal || !main) return { ...base, outcome: refusal };
-    const existing = await translate.existing(
-      main.document_version_id!,
-      main.content_version!,
-      language,
+    const row = await this.database.archive<
+      | import("../storage/sqlite/document-translation-engine.js").DocumentTranslationRow
+      | null
+    >(
+      "translation",
+      {
+        document_version_id: main.document_version_id!,
+        content_version: main.content_version!,
+        target_language: language,
+      },
       signal,
     );
-    if (existing === "complete" || existing === "same-language")
+    const existing = row?.status ?? null;
+    if (
+      existing === "same-language" ||
+      (existing === "complete" &&
+        (!this.runtime.align || row?.alignment_state === "complete"))
+    )
       return { ...base, outcome: "skipped", state: existing };
     const runId = randomUUID();
     await this.database.archive(
@@ -395,24 +423,48 @@ export class ArchiveOrchestrator {
         throw error;
       }
       failed = true;
-    } finally {
-      await this.database.archive("finish", {
-        literature_id: id,
-        run_id: runId,
-        interrupted,
-      });
     }
+    if (!interrupted && this.runtime.align) {
+      try {
+        await withActivity(
+          { operation: "archive-align", literature_id: id },
+          () => this.step(runId, request, main, "align", signal, language),
+        );
+      } catch (error) {
+        if (signal?.aborted) {
+          interrupted = true;
+          await this.database.archive("finish", {
+            literature_id: id,
+            run_id: runId,
+            interrupted,
+          });
+          throw error;
+        }
+        // Alignment failure is recorded in archive_issues without failing the translation itself (spec 9.9).
+      }
+    }
+    await this.database.archive("finish", {
+      literature_id: id,
+      run_id: runId,
+      interrupted,
+    });
     const record = archiveTranslationStep(language, translate.language),
+      alignRecord = archiveAlignmentStep(language, translate.language),
       after = await this.status(id),
-      receipt = after.parts
-        .find((p) => p.asset_id === main.asset_id)
-        ?.steps.find((s) => s.step === record);
+      mainSteps = after.parts.find((p) => p.asset_id === main.asset_id)?.steps,
+      receipt = mainSteps?.find((s) => s.step === record),
+      alignReceipt = mainSteps?.find((s) => s.step === alignRecord);
     return {
       ...base,
       outcome: failed ? "failed" : "translated",
       translation: receipt?.output.translation ?? null,
+      ...(alignReceipt
+        ? { alignment: alignReceipt.output.alignment ?? null }
+        : {}),
       issues: after.issues.filter(
-        (i) => i.step === record && i.resolution === null,
+        (i) =>
+          (i.step === record || i.step === alignRecord) &&
+          i.resolution === null,
       ),
     };
   }
@@ -435,8 +487,12 @@ export class ArchiveOrchestrator {
         ? await this.runtime.tags.assignment(request.literature_id, signal)
         : null;
     const layers = this.runtime.layers ?? null,
-      library = this.runtime.translate?.language ?? null,
-      translateLanguage = step === "translate" ? (language ?? library) : null,
+      library =
+        this.runtime.translate?.language ??
+        this.runtime.align?.language ??
+        null,
+      stepLanguage =
+        step === "translate" || step === "align" ? (language ?? library) : null,
       fixed =
         current.document_version_id && current.content_version
           ? {
@@ -444,6 +500,15 @@ export class ArchiveOrchestrator {
               content_version: current.content_version,
             }
           : null;
+    const alignTranslationSha256 =
+      step === "align" && fixed && stepLanguage && this.runtime.align
+        ? await this.runtime.align.translationSha256(
+            fixed.document_version_id,
+            fixed.content_version,
+            stepLanguage,
+            signal,
+          )
+        : null;
     const key = (layersSha256: string | null) =>
       archiveStepKey(
         this.runtime.method_sha256,
@@ -452,8 +517,9 @@ export class ArchiveOrchestrator {
         step,
         metadata,
         assignment?.assignment_sha256 ?? null,
-        translateLanguage,
+        stepLanguage,
         layersSha256,
+        alignTranslationSha256,
       );
     const layersKey =
       layers && fixed
@@ -466,10 +532,7 @@ export class ArchiveOrchestrator {
     // Only the library language writes the layers' translation part
     // (spec 9.6.1, 10.5).
     const original =
-      step === "translate" &&
-      layers &&
-      layersKey &&
-      translateLanguage === library
+      step === "translate" && layers && layersKey && stepLanguage === library
         ? await layers.originalSha256(layersKey, signal)
         : null;
     return {
@@ -515,19 +578,26 @@ export class ArchiveOrchestrator {
     if (signal?.aborted) throw new ArchiveError("archive-cancelled");
     const id = request.literature_id,
       input = await this.input(request, part, step, signal, language),
-      // An on-request translation into another language keeps its own record (spec 9.6.1).
+      // An on-request translation/alignment into another language keeps its own record (spec 9.6.1, 9.9).
       record =
         step === "translate" && language && this.runtime.translate
           ? archiveTranslationStep(language, this.runtime.translate.language)
-          : step,
+          : step === "align" && language && this.runtime.align
+            ? archiveAlignmentStep(language, this.runtime.align.language)
+            : step,
       prior = input.current.steps.find((s) => s.step === record),
       force = archiveStepForced(step, request.from_step);
     // Early stages validate their method/manual inputs in the existing publication services.
     if (
       !force &&
-      ["translate", "layers", "metadata", "references", "tags"].includes(
-        step,
-      ) &&
+      [
+        "translate",
+        "align",
+        "layers",
+        "metadata",
+        "references",
+        "tags",
+      ].includes(step) &&
       prior?.status === "done" &&
       (prior.input_sha256 === input.sha256 ||
         // A result recorded under the earlier key is kept and recorded
@@ -646,6 +716,20 @@ export class ArchiveOrchestrator {
               signal,
             )),
           };
+        } else if (step === "align") {
+          output = {
+            ...(await this.runtime.align!.build(
+              {
+                literature_id: id,
+                asset_id: part.asset_id,
+                document_version_id: reference.document_version_id,
+                annotation_id: reference.annotation_id,
+                force,
+                ...(language ? { target_language: language } : {}),
+              },
+              signal,
+            )),
+          };
         } else if (step === "layers") {
           output = {
             ...(await this.runtime.layers!.build(
@@ -732,11 +816,15 @@ export class ArchiveOrchestrator {
               // The layers' translation part is the translate step's (ADR 0074 section 5).
               originalCode !== "layers-translation-incomplete"
             ? "translation-unavailable"
-            : step === "layers" &&
+            : step === "align" &&
                 !signal?.aborted &&
-                originalCode !== "layers-incomplete"
-              ? "layers-unavailable"
-              : originalCode;
+                originalCode !== "alignment-incomplete"
+              ? "alignment-unavailable"
+              : step === "layers" &&
+                  !signal?.aborted &&
+                  originalCode !== "layers-incomplete"
+                ? "layers-unavailable"
+                : originalCode;
       if (!output.stop)
         output = {
           ...output,

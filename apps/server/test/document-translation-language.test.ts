@@ -81,7 +81,10 @@ it("refuses a paper without a proofread full text, with the reason, and estimate
     expect(await estimate(e, "ja")).toMatchObject({
       kind: "document-translate",
       refusal: "translation-needs-proofread",
-      components: [{ step: "translate", units: 0 }],
+      components: [
+        { step: "translate", units: 0 },
+        { step: "align", units: 0 },
+      ],
     });
     // Only a known language is accepted.
     await expect(translate(e, "xx")).rejects.toMatchObject({
@@ -120,6 +123,7 @@ it("reads the language asked for, translates a paper into another on request, th
       state: "none",
       units: 0,
       translated: 0,
+      aligned: 0,
     });
     expect(ja.translation_languages).toEqual(["zh-Hans"]);
     const units = (language?: string) =>
@@ -224,20 +228,29 @@ it("reads the language asked for, translates a paper into another on request, th
       reused_count: 0,
       available: true,
     });
-    expect(before.components).toHaveLength(1);
+    expect(before.components).toHaveLength(2);
     expect(before.components[0]).toMatchObject({
       step: "translate",
       unit: "page",
       basis: "matching-history",
     });
+    expect(before.components[1]).toMatchObject({
+      step: "align",
+      unit: "page",
+      basis: "matching-history",
+    });
     expect(before.components[0].units).toBeGreaterThan(0);
+    expect(before.components[1].units).toBeGreaterThan(0);
     expect(before.total.input_tokens.median).toBeGreaterThan(0);
     expect(await estimate(e, "zh-Hans")).toMatchObject({
       state: "complete",
       reused_count: 1,
-      components: [{ units: 0, input_tokens: { median: 0, p90: 0 } }],
+      components: [
+        { units: 0, input_tokens: { median: 0, p90: 0 } },
+        { units: 0, input_tokens: { median: 0, p90: 0 } },
+      ],
     });
-    // Translate into Japanese on request: a task running the translate step only.
+    // Translate into Japanese on request: a task running translate-ja and align-ja.
     prefix(e, "訳：");
     const calls = e.modelCalls;
     const queued = await translate(e, "ja");
@@ -251,8 +264,8 @@ it("reads the language asked for, translates a paper into another on request, th
     const job = (await e.app.processingTasks!.read(queued.job.job_id)) as Loose;
     expect(job.failures).toEqual([]);
     expect(JSON.stringify(job)).toContain('"outcome":"translated"');
-    // One request for the units; no other step called the model.
-    expect(e.modelCalls - calls).toBe(1);
+    // One request for translate-ja and two batches for align-ja (original + translation > 6000 code points).
+    expect(e.modelCalls - calls).toBe(3);
     const state = await e.app.archive.status(e.id);
     expect(state.status).toBe("READY");
     // The Japanese translation keeps its own record; the default's is untouched.
@@ -335,7 +348,7 @@ it("reads the language asked for, translates a paper into another on request, th
       state: "complete",
       reused_count: 1,
     });
-    expect(e.modelCalls - calls).toBe(1);
+    expect(e.modelCalls - calls).toBe(3);
   } finally {
     await e.close();
   }
