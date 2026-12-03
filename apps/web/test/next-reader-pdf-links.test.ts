@@ -627,7 +627,9 @@ const PARAGRAPHS = [
   "Paragraph five is reference thirty-seven.",
   "Paragraph six is reference thirty-eight.",
   "Paragraph seven is reference thirty-nine.",
+  "Paragraph eight is reference forty.",
 ];
+const LINKED_DOI = "10.5555/linked.title";
 const REF38 = "(38) Mastalerz, M. A test entry that wraps",
   REF38_DOI = "10.5555/reference.thirtyeight";
 /**
@@ -662,6 +664,7 @@ function acsPdf(): Uint8Array {
     text(40, 120, REF38),
     text(52, 134, "onto a second line. J. Test 2020, 1."),
     text(40, 154, "(39) Later, B. An entry without a DOI."),
+    text(40, 174, "(40) Doi, C. A linked title on the entry."),
   ].join(" ");
   const link = (rect: string, dest: string) =>
     `<< /Type /Annot /Subtype /Link /Rect [${rect}] /Border [0 0 0] /Dest (${dest}) >>`;
@@ -676,7 +679,7 @@ function acsPdf(): Uint8Array {
     `<< /Length ${Buffer.byteLength(first)} >>\nstream\n${first}\nendstream`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>",
     `<< /Length ${Buffer.byteLength(second)} >>\nstream\n${second}\nendstream`,
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R /Annots [16 0 R] >>",
     `<< /Length ${Buffer.byteLength(third)} >>\nstream\n${third}\nendstream`,
     `<< /Names [(mk:fig1) ${whole(6)} (mk:fig2) ${whole(6)} (mk:ref38) ${whole(8)} (x7) ${whole(6)} (zz9) [8 0 R /XYZ null 792 null]] >>`,
     link(box(40, 80, 50), "mk:fig1"),
@@ -684,6 +687,8 @@ function acsPdf(): Uint8Array {
     link(box(100, 156, 10), "mk:ref38"),
     link(box(40, 200, 34), "x7"),
     link(box(100, 236, 10), "zz9"),
+    // As ACS lays one on each entry's title: a doi.org link with a query.
+    `<< /Type /Annot /Subtype /Link /Rect [${box(110, 174, 200)}] /Border [0 0 0] /A << /S /URI /URI (https://doi.org/${LINKED_DOI}?urlappend=%3Fref%3DPDF&jav=VoR&rel=cite-as) >> >>`,
   ];
   let body = "%PDF-1.4\n";
   const offsets: number[] = [];
@@ -714,6 +719,7 @@ async function acsStructure(page: Page, delay: { ms: number }) {
     5: { page: 3, region: [50, 50, 950, 300] },
     6: { page: 3, region: [50, 50, 950, 300] },
     7: { page: 3, region: [50, 50, 950, 300] },
+    8: { page: 3, region: [50, 50, 950, 300] },
   };
   await page.route(
     (url) => url.pathname === "/api/v1/query/document-segments",
@@ -753,7 +759,7 @@ async function acsStructure(page: Page, delay: { ms: number }) {
         request: { document_version_id: string };
       };
       const hex = (c: string) => c.repeat(64);
-      const [, f1, c1, f2, c2, r37, r38, r39] = ids;
+      const [, f1, c1, f2, c2, r37, r38, r39, r40] = ids;
       const annotation = {
         schema_version: 2,
         annotation_id: hex("d"),
@@ -784,7 +790,7 @@ async function acsStructure(page: Page, delay: { ms: number }) {
             section_id: "body",
             role: "results-discussion",
           })),
-          ...[r37, r38, r39].map((id) => ({
+          ...[r37, r38, r39, r40].map((id) => ({
             segment_id: id,
             section_id: "references",
             role: "references",
@@ -825,6 +831,12 @@ async function acsStructure(page: Page, delay: { ms: number }) {
             reference_index: 2,
             text: "(39) Later, B. An entry without a DOI.",
             segment_ids: [r39],
+            doi: null,
+          },
+          {
+            reference_index: 3,
+            text: "(40) Doi, C. A linked title on the entry.",
+            segment_ids: [r40],
             doi: null,
           },
         ],
@@ -1049,6 +1061,57 @@ it("finds what a link names when every destination is the whole page: figures wi
       "复制这一条",
     ]);
     await page.keyboard.press("Escape");
+
+    // Entry 40 has a doi.org link on its title (with ACS's query): the
+    // entry's items first, its DOI from the link without the query, then
+    // the link's own items.
+    const linked = page.locator(
+      '.reading-pdf-page[data-pdf-page="3"] .pdf-link[data-link="external"]',
+    );
+    await linked.waitFor({ state: "attached" });
+    const onTitle = (await linked.boundingBox())!;
+    await expect
+      .poll(async () => {
+        if (await menu.count()) await page.keyboard.press("Escape");
+        await expect.poll(() => menu.count()).toBe(0);
+        await page.mouse.click(
+          onTitle.x + onTitle.width / 2,
+          onTitle.y + onTitle.height / 2,
+          { button: "right" },
+        );
+        await menu.waitFor();
+        return (await items()).slice(0, 5);
+      })
+      .toEqual([
+        "加入文献库",
+        "复制这一条",
+        "复制 DOI",
+        "打开链接",
+        "复制链接地址",
+      ]);
+    await page.waitForTimeout(250);
+    await foundShot(page, "reference-under-link-menu");
+    await menu.getByRole("menuitem", { name: "复制 DOI" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copied: string[] }).copied),
+      )
+      .toContain(LINKED_DOI);
+    // Hovered, the link's preview gives the entry's line under its address.
+    await page.mouse.move(10, 10);
+    await page.mouse.move(
+      onTitle.x + onTitle.width / 2,
+      onTitle.y + onTitle.height / 2,
+    );
+    const address = page.locator('.pdf-link-preview[data-link="external"]');
+    await expect
+      .poll(() => address.locator(".pdf-link-line a").textContent())
+      .toBe(LINKED_DOI);
+    expect(await address.locator(".pdf-link-address").textContent()).toContain(
+      "?urlappend=",
+    );
+    await address.getByRole("button", { name: "加入文献库" }).waitFor();
+    await page.mouse.move(10, 10);
 
     // 6. In the reading copy the entry is its block.
     await page.goto(`${w.origin}/?literature=${paper}&reader=doc`);

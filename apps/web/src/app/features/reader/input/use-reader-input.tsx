@@ -318,6 +318,13 @@ export function useReaderInput() {
     const t = now.current;
     const done = (message: string) => () => t.notify(message);
     const failed = () => t.notify("浏览器未允许写入剪贴板。");
+    // The link right-clicked, or the one laid on a reference entry (spec 1.8.2).
+    const link =
+      target.kind === "link"
+        ? target.element
+        : target.kind === "reference"
+          ? (target.link ?? null)
+          : null;
     const run = (): void => {
       switch (action) {
         case "copy":
@@ -332,20 +339,17 @@ export function useReaderInput() {
           if (target.kind === "selection") t.find(target.text);
           return;
         case "jump-link":
-          if (target.kind === "link") target.element.click();
+          link?.click();
           return;
         case "open-link":
-          if (target.kind !== "link") return;
+          if (!link) return;
           // A mail address goes to the system's mail program (spec 3.5).
-          if (target.element.protocol === "mailto:") target.element.click();
-          else
-            window.open(target.element.href, "_blank", "noopener,noreferrer");
+          if (link.protocol === "mailto:") link.click();
+          else window.open(link.href, "_blank", "noopener,noreferrer");
           return;
         case "copy-link":
-          if (target.kind === "link")
-            void copyText(target.element.href)
-              .then(done("已复制链接地址"))
-              .catch(failed);
+          if (link)
+            void copyText(link.href).then(done("已复制链接地址")).catch(failed);
           return;
         // A reference entry (spec 1.8.2), as its line in the link preview does.
         case "open-reference":

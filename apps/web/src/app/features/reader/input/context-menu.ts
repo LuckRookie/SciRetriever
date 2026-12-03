@@ -32,6 +32,8 @@ export type MenuTarget =
       entry: ReferenceEntry;
       services: PdfLinkServices;
       paper: LibraryPaper | null;
+      /** A link laid on the entry (ACS: a doi.org link on each title). */
+      link?: HTMLAnchorElement;
     }
   | { kind: "figure"; element: HTMLImageElement }
   | { kind: "table"; element: HTMLTableElement }
@@ -125,14 +127,22 @@ export function menuTarget(probe: TargetProbe): MenuTarget | null {
   if (mark) return { kind: "mark", id: mark };
   const link =
     el.closest<HTMLAnchorElement>(LINK) ?? probe.linkAt?.(probe.x, probe.y);
+  // A reference entry before a link: some publishers lay a link on every
+  // entry's title; the link's own items follow the entry's.
+  const reference = probe.referenceAt?.(el, probe.x, probe.y);
+  if (reference)
+    return {
+      kind: "reference",
+      ...reference,
+      paper: null,
+      ...(link ? { link } : {}),
+    };
   if (link)
     return {
       kind: "link",
       element: link,
       internal: link.hasAttribute("data-reading-fragment"),
     };
-  const reference = probe.referenceAt?.(el, probe.x, probe.y);
-  if (reference) return { kind: "reference", ...reference, paper: null };
   const figure =
     el.tagName === "IMG"
       ? el
@@ -264,6 +274,11 @@ export function menuEntries(
               : "check-reference",
           "copy-reference",
           ...(entry.doi ? (["copy-doi"] as const) : []),
+          ...(target.link
+            ? target.link.hasAttribute("data-reading-fragment")
+              ? (["-", "jump-link"] as const)
+              : (["-", "open-link", "copy-link"] as const)
+            : []),
         ];
       }
       case "figure":

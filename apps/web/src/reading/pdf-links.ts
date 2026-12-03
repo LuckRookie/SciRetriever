@@ -237,6 +237,7 @@ const NOWHERE = "这个链接在 PDF 里没有可定位的位置";
 export function createPdfLinks(options: PdfLinkOptions) {
   const { body } = options;
   const known = new Map<number, Promise<PdfLink[]>>(),
+    linksNow = new Map<number, PdfLink[]>(),
     links = new WeakMap<HTMLAnchorElement, PdfLink>();
   // The pages' text, read once a page needs it: what links cover, captions
   // and reference entries.
@@ -265,7 +266,12 @@ export function createPdfLinks(options: PdfLinkOptions) {
   const page = (n: number, element: HTMLElement, proxy: PDFPageProxy) => {
     let found = known.get(n);
     if (!found) {
-      found = pageLinks(proxy).catch(() => []);
+      found = pageLinks(proxy)
+        .catch(() => [])
+        .then((list) => {
+          linksNow.set(n, list);
+          return list;
+        });
       known.set(n, found);
     }
     // A page of the reference list: its text is ready for the menu.
@@ -337,6 +343,82 @@ export function createPdfLinks(options: PdfLinkOptions) {
   const registered = { linkAt };
   layers.add(registered);
   /** The reference entry under a point of an original page (spec 1.8.2). */
+  /**
+   * The reference entry at a point of a page of the list (spec 1.8.2): by
+   * its printed number on the page, else the structure's place where it is
+   * the entry's alone. Its DOI is the parsed one, else that of a doi.org
+   * link laid on it, without its query (ACS lays one on every title).
+   */
+  const entryOn = (
+    structure: PdfStructure,
+    n: number,
+    px: number,
+    py: number,
+  ): ReferenceEntry | null => {
+    const text = textNow.get(n);
+    if (!text) return null;
+    const hit = entryAt(text, px, py);
+    let box: PageBox | null = hit?.box ?? null;
+    let entry = hit
+      ? (structure.references.find((e) => e.number === hit.n) ??
+        structure.references.find((e) => e.index === hit.n - 1))
+      : undefined;
+    if (!hit)
+      for (const e of structure.references) {
+        const own = e.places.find(
+          (p) =>
+            p.page === n &&
+            px >= p.region[0] &&
+            px <= p.region[2] &&
+            py >= p.region[1] &&
+            py <= p.region[3] &&
+            !structure.references.some(
+              (o) =>
+                o !== e &&
+                o.places.some(
+                  (q) => q.page === n && q.region.join() === p.region.join(),
+                ),
+            ),
+        );
+        if (own) {
+          entry = e;
+          box = own.region;
+          break;
+        }
+      }
+    if (!entry) return null;
+    return box ? withLinkDoi(entry, n, box) : entry;
+  };
+  /** An entry without a parsed DOI takes that of a doi.org link laid on it. */
+  const withLinkDoi = (
+    entry: ReferenceEntry,
+    n: number,
+    box: PageBox,
+  ): ReferenceEntry => {
+    if (entry.doi) return entry;
+    const doi = (linksNow.get(n) ?? [])
+      .filter((l): l is PdfLink & { kind: "external" } => l.kind === "external")
+      .filter((l) => {
+        const cx = (l.box[0] + l.box[2]) / 2,
+          cy = (l.box[1] + l.box[3]) / 2;
+        return cx >= box[0] && cx <= box[2] && cy >= box[1] && cy <= box[3];
+      })
+      .map((l) => doiOf(l.url))
+      .find(Boolean);
+    return doi ? { ...entry, doi } : entry;
+  };
+  /** A page's links, read from the file when the page has not been drawn. */
+  const linksOf = async (n: number): Promise<PdfLink[]> => {
+    if (linksNow.has(n)) return linksNow.get(n)!;
+    const pdf = options.pdf();
+    if (!pdf || n < 1 || n > pdf.numPages) return [];
+    const list = await pdf
+      .getPage(n)
+      .then(pageLinks)
+      .catch(() => []);
+    linksNow.set(n, list);
+    return list;
+  };
   const removeSource = addReferenceSource((element, x, y) => {
     const services = options.services();
     const host = element.closest<HTMLElement>(".reading-pdf-page");
@@ -350,36 +432,17 @@ export function createPdfLinks(options: PdfLinkOptions) {
     const structure = services.structureNow(),
       n = Number(host.dataset.pdfPage);
     if (!structure || !structure.referencePages.has(n)) return null;
-    const r = host.getBoundingClientRect(),
-      px = ((x - r.left) / r.width) * 1000,
-      py = ((y - r.top) / r.height) * 1000;
-    const text = textNow.get(n);
-    if (!text) {
+    if (!textNow.has(n)) {
       void runs(n);
       return null;
     }
-    const hit = entryAt(text, px, py);
-    const entry = hit
-      ? (structure.references.find((e) => e.number === hit.n) ??
-        structure.references.find((e) => e.index === hit.n - 1))
-      : // The structure's place, where it is one entry's alone.
-        structure.references.find((e) =>
-          e.places.some(
-            (p) =>
-              p.page === n &&
-              px >= p.region[0] &&
-              px <= p.region[2] &&
-              py >= p.region[1] &&
-              py <= p.region[3] &&
-              !structure.references.some(
-                (o) =>
-                  o !== e &&
-                  o.places.some(
-                    (q) => q.page === n && q.region.join() === p.region.join(),
-                  ),
-              ),
-          ),
-        );
+    const r = host.getBoundingClientRect();
+    const entry = entryOn(
+      structure,
+      n,
+      ((x - r.left) / r.width) * 1000,
+      ((y - r.top) / r.height) * 1000,
+    );
     return entry ? { entry, services } : null;
   });
 
@@ -449,13 +512,17 @@ export function createPdfLinks(options: PdfLinkOptions) {
           named.n,
         );
       }
-      if (found.place)
+      if (found.place) {
+        await linksOf(found.place.page);
         return {
           page: found.place.page,
           region: found.place.region,
           kind: "reference",
-          entry: found.entry,
+          entry: found.entry
+            ? withLinkDoi(found.entry, found.place.page, found.place.region)
+            : null,
         };
+      }
     } else if (named && named.kind !== "equation") {
       const kind = named.kind;
       await runs(at.page);
@@ -730,6 +797,27 @@ export function createPdfLinks(options: PdfLinkOptions) {
       }
       box.append(line);
       const doi = doiOf(link.url);
+      // On a reference entry: the entry's line, as a link inside the file
+      // shows it (spec 3.5 “外部链接”).
+      const structure = services
+        ? await services.structure().catch(() => null)
+        : null;
+      if (mine !== revision) return;
+      if (structure?.referencePages.has(link.page)) {
+        await runs(link.page);
+        if (mine !== revision) return;
+        const entry = entryOn(
+          structure,
+          link.page,
+          (link.box[0] + link.box[2]) / 2,
+          (link.box[1] + link.box[3]) / 2,
+        );
+        if (entry) {
+          void referenceLine(box, entry, mine);
+          attach();
+          return;
+        }
+      }
       if (doi && services)
         void services
           .paper(doi)
