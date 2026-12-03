@@ -8,6 +8,7 @@ import {
   type PDFPageProxy,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { button, findStatus, node } from "./dom.js";
+import { createPdfLinks } from "./pdf-links.js";
 import type { ReadingContext } from "./contract.js";
 import type { ReadingPosition } from "./state.js";
 import { readerProblem } from "./dom.js";
@@ -366,10 +367,12 @@ export async function renderPdf(
     updateStatus();
     visible();
   }
+  let links: ReturnType<typeof createPdfLinks> | null = null;
   const dispose = () => {
     if (closed) return;
     capture();
     closed = true;
+    links?.destroy();
     searchRevision++;
     cancelAnimationFrame(raf);
     clearTimeout(sharpTimer);
@@ -608,6 +611,7 @@ export async function renderPdf(
         width: base.width,
         height: base.height,
       });
+      links?.page(n, placeholder, p);
       ctx.root.dataset.readingReady = "true";
       // A page is on screen: the rest of the file and its check follow.
       source.complete();
@@ -909,6 +913,15 @@ export async function renderPdf(
     place(page, Math.max(0, region[1]) / 1000);
     locator(page, region);
   };
+  // Spec 3.5 “链接”: the file's own links over the original pages.
+  links = createPdfLinks({
+    body: frame.body,
+    pdf: () => (closed ? null : pdf),
+    services: () => frame.pdfLinks,
+    beforeJump: () => frame.beforeJump?.(),
+    show: (page, region) => frame.showPdfRegion?.(page, region),
+    notify: (message) => frame.onNote?.(message),
+  });
   frame.anchor = () => {
     return {
       kind: "pdf",

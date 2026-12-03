@@ -39,6 +39,7 @@ import {
 } from "./context-menu.js";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.js";
 import { sourceText, translatedBlock } from "../translation/fulltext-layer.js";
+import { pdfLinkAt } from "../../../../reading/pdf-links.js";
 import { ShortcutsDialog } from "./ShortcutsDialog.js";
 
 /** The marks' side of the context menu (`useReaderMarks().menu`). */
@@ -333,7 +334,10 @@ export function useReaderInput() {
           if (target.kind === "link") target.element.click();
           return;
         case "open-link":
-          if (target.kind === "link")
+          if (target.kind !== "link") return;
+          // A mail address goes to the system's mail program (spec 3.5).
+          if (target.element.protocol === "mailto:") target.element.click();
+          else
             window.open(target.element.href, "_blank", "noopener,noreferrer");
           return;
         case "copy-link":
@@ -578,6 +582,7 @@ export function useReaderInput() {
       y: event.clientY,
       selection: readSelection(),
       markAt: () => t.marks?.markAt(event) ?? null,
+      linkAt: pdfLinkAt,
     });
     if (target?.kind === "mark") t.marks?.choose(target.id);
     return target;

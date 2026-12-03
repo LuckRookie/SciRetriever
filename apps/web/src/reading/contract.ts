@@ -100,7 +100,34 @@ export interface LoadProgress {
 }
 /** The full text read as written, as its stored translation, or both (reading-experience 9). */
 export type DocumentTextMode = "original" | "translation" | "bilingual";
+/** A page region in 0–1000 page coordinates [x0, y0, x1, y1]. */
+export type PageBox = readonly [number, number, number, number];
+/** A paper of the library found by its DOI (reading-experience 3.5 “链接”). */
+export interface LibraryPaper {
+  /** In the library; else a candidate it can be added from, or nothing yet. */
+  readonly state: "collected" | "candidate" | "absent";
+  /** Opens its reading page in a paper tab; null while it is not collected. */
+  readonly open: (() => void) | null;
+  /** Adds it: the candidate collected, else its DOI looked up (bibliography only). */
+  readonly add: () => Promise<"collected" | "submitted">;
+}
+/**
+ * What the PDF's links read from the library (reading-experience 3.5
+ * “链接”): the structure's leaf block at a point of a page, the reference
+ * entry a segment is, and a DOI's paper. Absent where there is no library.
+ */
+export interface PdfLinkServices {
+  blockAt(
+    page: number,
+    x: number,
+    y: number,
+  ): Promise<{ readonly region: PageBox; readonly segmentId: string } | null>;
+  reference(segmentId: string): Promise<{ readonly doi: string | null } | null>;
+  paper(doi: string): Promise<LibraryPaper | null>;
+}
 export interface ReaderFrame {
+  /** Set by the reader for the PDF engine: the library's side of its links. */
+  pdfLinks?: PdfLinkServices;
   /**
    * The sheet's page header (spec 1.2): the engine puts it at the top of its
    * content; the reader page fills it. The reading line is measured below it.

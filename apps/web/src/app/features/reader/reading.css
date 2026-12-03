@@ -521,6 +521,89 @@
     inset: 0;
     z-index: 1;
   }
+  /* Spec 3.5 “链接”: the file's own links, transparent areas over the
+     words. They take no pointer (pdf-links.ts reads the point), so words
+     under them select as ever; the hand shows over one. */
+  .react-reader .reading-pdf-page > .pdf-links {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .react-reader .pdf-link {
+    position: absolute;
+  }
+  .react-reader .reading-pdf-page[data-link-hover],
+  .react-reader .reading-pdf-page[data-link-hover] .textLayer :is(span, br) {
+    cursor: pointer;
+  }
+  /* The preview under a link: a picture of the target's block, at most
+     480 px wide, scrolled within when tall; or a web link's one line. */
+  .pdf-link-preview {
+    position: fixed;
+    max-width: min(496px, calc(100vw - 24px));
+    padding: var(--space-2);
+    font: 400 var(--text-control) / 1.5 var(--sans);
+  }
+  .pdf-link-shot {
+    max-width: 480px;
+    max-height: min(320px, 50vh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: white;
+    border-radius: var(--radius-sm);
+  }
+  .pdf-link-shot canvas {
+    display: block;
+  }
+  .pdf-link-address {
+    margin: 0;
+    padding: 0 var(--space-1);
+    font: 400 var(--text-secondary) / 1.5 var(--mono);
+    color: var(--fg3);
+    overflow-wrap: anywhere;
+  }
+  .pdf-link-address b {
+    font-weight: 400;
+    color: var(--fg);
+  }
+  .pdf-link-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-3);
+    margin: var(--space-2) 0 0;
+    padding: 0 var(--space-1);
+    font-size: var(--text-secondary);
+    color: var(--fg3);
+  }
+  .pdf-link-preview[data-link="external"] .pdf-link-line {
+    margin-top: var(--space-1);
+  }
+  .pdf-link-line a {
+    color: var(--blue);
+    font-family: var(--mono);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+  .pdf-link-line a:hover {
+    text-decoration: underline;
+  }
+  .pdf-link-paper button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue);
+    font: inherit;
+    cursor: pointer;
+  }
+  .pdf-link-paper button:hover {
+    text-decoration: underline;
+  }
+  .pdf-link-paper button:disabled {
+    color: var(--fg3);
+    cursor: default;
+  }
   /* The text layer is invisible; a translucent tint lets the rendered page show through. */
   .react-reader .textLayer mark.pdf-search-hit {
     color: transparent;

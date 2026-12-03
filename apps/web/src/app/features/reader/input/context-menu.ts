@@ -51,6 +51,11 @@ export interface TargetProbe {
   } | null;
   /** The mark drawn under this point, if any. */
   markAt: (x: number, y: number) => string | null;
+  /**
+   * The link under this point that takes no pointer itself: an original
+   * PDF page's link areas lie over its words (spec 3.5).
+   */
+  linkAt?: (x: number, y: number) => HTMLAnchorElement | null;
 }
 const inside = (rect: DOMRect, x: number, y: number) =>
   x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
@@ -96,7 +101,8 @@ export function menuTarget(probe: TargetProbe): MenuTarget | null {
   );
   const mark = markElement?.dataset.id ?? probe.markAt(probe.x, probe.y);
   if (mark) return { kind: "mark", id: mark };
-  const link = el.closest<HTMLAnchorElement>(LINK);
+  const link =
+    el.closest<HTMLAnchorElement>(LINK) ?? probe.linkAt?.(probe.x, probe.y);
   if (link)
     return {
       kind: "link",

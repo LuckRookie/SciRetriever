@@ -39,6 +39,7 @@ import { record } from "../../data/wire.js";
 import type { ReaderMode } from "../../data/url.js";
 import { errorMessage, fullTextStrings } from "../../strings.js";
 import { pageColumn } from "./geometry.js";
+import { pdfLinkServices } from "./pdf-link-services.js";
 import {
   createFullTextLayer,
   type FullTextLayer,
@@ -791,6 +792,13 @@ function build(
     frame.pageColumn = (desk, pageWidth, columns) =>
       pageColumn(desk, b.fontSize(), pageWidth, columns);
     if (kind === "pdf") {
+      // Spec 3.5 “链接”: the links' places, reference entries and papers.
+      frame.pdfLinks = pdfLinkServices({
+        api,
+        ctx,
+        document: material.document ?? null,
+        open: (paper) => b.openPaper(paper, "pdf", {}),
+      });
       // The translated twin pages live as long as this PDF document (ADR 0051).
       const twins = createFullTextLayer(
         () => layer.querySelector<HTMLElement>(".reading-pdf-pages"),
