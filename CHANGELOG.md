@@ -38,6 +38,7 @@
 - 解析全文多一步“分层”，排在翻译之后：为全文写出概览与脉络——提要（研究对象、方法、结论）、局限、精读建议及其去处、关键数据（量、数值、出处）和按全文顺序、挂在作者章节标题下的要点，每个要点带 1 到 3 条依据（全文里的原句或图表）、至多两个重点词、短标签、类别与指向别的要点或图表的关系；其中三到五个是全篇主干，各带一段所据。要点用文献自己的语言写，另有译文语言的版本，依据的译文取自库里的全文译文。每条依据都由程序核对在全文里的位置，对不上的依据、没有依据的要点、在要点里找不到的重点词不进入结果；剩下的要点太少时这一步算失败。长文档和正文不足 3,000 字的文献不做，记为“不适用”。分层失败不影响全文：文献照常就绪，问题进“需处理”，再解析全文时重做这一步；只有译文变了时只重做译文部分。用量估算多出“分层”一项，按篇估。网页的概览与脉络另行发布。
 - 读取全文可以取概览与脉络：`describe` 多 `layers`（状态、要点数、译文语言、不适用的原因）；新读取 `layers` 取 `overview`（提要与按章节分组的要点）或 `outline`（按要点分页，每个要点带依据的原文、字节位置与“¶段·句”编号，证据引用可以照常解析），`text` 可取 `translation` 或 `bilingual`，`format: "markdown"` 导出一份 Markdown，文首写明要点与提要是机器写的。没有阅读层时返回 `layers-unavailable` 并说明状态。HTTP 为 `/api/v1/query/document-layers`，CLI 为 `document layers`，MCP 为 `document_read` 的 `layers`。
 - 只列候选：文献查询的 `collection_scope` 可以取 `candidates`，列出不在文献库里的文献，可与搜索、批次、状态等条件组合，也能用来整批加入文献库。CLI 为 `literature search --collection-scope candidates`，MCP 为 `search_library`。
+- 全文译文与原文按小块对应：建档在翻译之后多一步“对应”（`align`），程序把原文和译文切成小块，由翻译的模型配对。阅读页的对照与 PDF 原件页、译文页并排时，指针停在一块上，两边对应的地方一起标出；在有对应的译文上可以划线、写笔记，批注落在原文上；原文上的批注也画在对应的译文下面。读取接口的 `translation` 带出各单元的对应。
 
 **行为变化**
 
@@ -77,6 +78,14 @@ pnpm sciretriever storage schema-apply --catalog ~/.sciretriever/catalog.sqlite 
 ```
 
 不改已有数据。要先执行上面的 `document-translations`。
+
+这一版还给全文译文的登记表追加了两列，记译文与原文的对应。这是普通的追加，不必停服；执行一次：
+
+```bash
+pnpm sciretriever storage schema-apply --catalog ~/.sciretriever/catalog.sqlite --addition document-alignments
+```
+
+已有的译文这时还没有对应：对有译文的文献从“对应”一步（`align`）重新建档即可补上，会调用翻译的模型，不重翻。
 
 ## 0.1.0（2026-11-25）
 

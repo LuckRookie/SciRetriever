@@ -99,7 +99,15 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition reading-marks-continued
 ```
 
-当前版本需要六项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部六项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
+`document-alignments` 为 `document_translations` 追加两列可空的 `alignment_sha256` 与 `alignment_state`（译文与原文的对应，见[文档与证据 9.9](../architecture/technical/04-document-evidence.md#99-译文与原文的对应)），同样是普通追加，不停服：
+
+```bash
+sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition document-alignments
+```
+
+换上新版本之后，已有译文还没有对应；对每篇有译文的文献从 `align` 一步重新建档即可补上（会调用翻译的模型，不重翻）。
+
+当前版本需要七项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部七项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
 
 缺几项时，按 `catalog-addition-required` 报出的名字逐项执行，每次一项。`library-trash` 加入文献的“最近删除”（一张空表、一个索引和九个触发器，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）：
 
