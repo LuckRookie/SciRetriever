@@ -1825,6 +1825,22 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - **附件**：只取文件名，供同时拖入的 PDF 配对（6.4.3）。`endnote-xml` 的 `internal-pdf://<目录>/<文件名>` 取“目录/文件名”，按“编号/文件名”的方式比较。同一批里两条记录引用同一个“目录/文件名”时，第一条保留这个引用，后面的记录不带它。不读、不上传路径所指的文件。
 - **不导入的**：导师（`%Y`、`{Tertiary Author}`）、作者单位、数据库名、馆藏号、笔记。不计数。
 
+#### 6.4.15 从参考文献加入一篇
+
+读者在阅读页的参考文献预览里点“加入文献库”（[阅读体验 3.5](../web/reading-experience.md#35-pdf)“链接”）。读者点名要这一篇，点击就是确认，不经预览与决定（[ADR 0067](../decisions/0067-library-and-candidates.md) 第 3 节）。
+
+- **请求**：`{literature_id, reference_id}`：正在读的文献，与它的一条参考文献（`reference_id`，参考文献一步得出）。
+- **只收有 DOI 的**：DOI 取这条参考文献已解析出的标识。没有 DOI 时拒绝，`reference-without-doi`（422）；页面上这时不给这个按钮。参考文献不属于这篇文献，`reference-not-found`（404）。
+- **先查本库**：按 DOI 精确匹配，与 6.4.12 有标识的条目同一个办法。
+  - 已在文献库：不建批次，结果 `in-library`。
+  - 是候选（不在文献库里）：收入文献库，与“收入”操作相同，结果 `collected`。
+  - 库里没有：建一个只有这一条的 `lookup` 批次，类型是导入。认篇照 6.4.12 有标识的条目，用 DOI 向来源取书目；认出就直接入库，结果 `added`。来源都取不到书目时，以这条参考文献解析出的题名、作者、年份、期刊与 DOI 入库，标为书目待补（[8.4](#84-书目待补)），结果同样是 `added`。
+- **来源**：批次与条目记下来源 `{kind: "reference", literature_id, reference_id}`；批次名为“《正在读的这篇的题名》的参考文献”。两篇之间的引用关系由参考文献一步记下，这里不另记。
+- **不做的**：不获取 PDF，不放进文件夹，不对其他参考文献做任何事。
+- **结果**：`{outcome: "in-library" | "collected" | "added", literature_id, batch_id, title}`，`batch_id` 只在 `added` 时有值。请求等书目取完才返回，不建任务；网络与来源的预算同 6.4.12。
+- **撤回**：`added` 的按 6.4.11 撤回这个批次；`collected` 的移出文献库，回到候选。
+- **入口**：HTTP `POST /api/library/add-from-reference`；MCP `add_literatures` 接受 `from_reference: {literature_id, reference_id}`，与逐行的标识二选一；CLI `literature add --from-reference <文献> <参考文献>`。三处的结果相同。
+
 ## 7. 材料与文献验证
 
 ### 7.1 验收
