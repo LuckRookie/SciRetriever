@@ -92,6 +92,7 @@ import { useIntakeBatch } from "../../data/intake-batches.js";
 import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
 import { useShell } from "../../shell/context.js";
+import { LibraryDrop } from "./LibraryDrop.js";
 import {
   archiveQuery,
   archiveWrite,
@@ -2262,201 +2263,208 @@ export default function Library() {
             onRetry={() => void next.refetch()}
           />
         )}
-        <LibraryList
-          key={display}
-          display={display}
-          items={items}
-          total={total}
-          sort={route.sort}
-          onSort={(sort) => updateQuery(route.query, sort)}
-          sortDisabled={sortLimited ? SORT_LIMIT_REASON : undefined}
-          unrankedFrom={sectioned ? null : relevanceScored}
-          candidatesFrom={candidatesFrom}
-          candidatesOnly={route.query.collection_scope === "candidates"}
-          libraryHead={
-            sectioned && libraryHits.data && libraryHits.data.items.length ? (
-              <>
-                <b>文献库里</b>
-                <span>
-                  {libraryCount(
-                    libraryHits.data.total,
-                    libraryHits.data.truncated,
-                    "篇",
-                  )}
-                </span>
-                {libraryHits.data.total > libraryHits.data.items.length ? (
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={() =>
-                      updateQuery(inScope(route.query, "collected"))
-                    }
-                  >
-                    只看文献库里的
-                  </Button>
-                ) : null}
-              </>
-            ) : null
+        <LibraryDrop
+          folder={
+            folder ? { id: folder.id, label: folderLabel ?? "文件夹" } : null
           }
-          candidatesHead={
-            sectioned ? (
-              <>
-                <b>候选</b>
-                <span>
-                  {lowerBound ? "至少 " : ""}
-                  {libraryCount(
-                    Math.max(0, total - (libraryHits.data?.total ?? 0)),
-                    truncated,
-                    "篇",
-                  )}
-                </span>
-                <span className="paper-section-note">
-                  发现任务找到、还没有加入文献库的文献
-                </span>
-              </>
-            ) : null
-          }
-          selectAll={selectAll(false)}
-          empty={
-            sortRefused ? (
-              // The same words as the menu, and the one sort that works.
-              <div className="library-sort-limit" role="status">
-                <p>{SORT_LIMIT_REASON}</p>
-                <Button onPress={() => updateQuery(route.query, allowedSort)}>
-                  改按{SORT_LABELS[allowedSort]}
-                </Button>
-              </div>
-            ) : scanIncomplete && continueWindow && windowPhrase ? (
-              // Nothing in this window is not nothing in the library.
-              <EmptyState
-                title={`${windowPhrase}里没有，更早的还没查`}
-                action={
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={continueWindow}
-                  >
-                    {continueLabel}
-                  </Button>
-                }
-              />
-            ) : view === "collected" && !narrowed ? (
-              <EmptyState
-                title="文献库里还没有文献"
-                {...((libraryTotals.data?.collection_counts?.discovered_only ??
-                  0) > 0
-                  ? { description: "在上方搜索，也会列出候选" }
-                  : {})}
-                action={
-                  mutable ? (
+        >
+          <LibraryList
+            key={display}
+            display={display}
+            items={items}
+            total={total}
+            sort={route.sort}
+            onSort={(sort) => updateQuery(route.query, sort)}
+            sortDisabled={sortLimited ? SORT_LIMIT_REASON : undefined}
+            unrankedFrom={sectioned ? null : relevanceScored}
+            candidatesFrom={candidatesFrom}
+            candidatesOnly={route.query.collection_scope === "candidates"}
+            libraryHead={
+              sectioned && libraryHits.data && libraryHits.data.items.length ? (
+                <>
+                  <b>文献库里</b>
+                  <span>
+                    {libraryCount(
+                      libraryHits.data.total,
+                      libraryHits.data.truncated,
+                      "篇",
+                    )}
+                  </span>
+                  {libraryHits.data.total > libraryHits.data.items.length ? (
                     <Button
                       variant="text"
                       size="compact"
                       onPress={() =>
-                        navigate(
-                          { view: "disc", literature: null },
-                          { clearSource: true },
-                        )
+                        updateQuery(inScope(route.query, "collected"))
                       }
                     >
-                      去找文献
+                      只看文献库里的
                     </Button>
-                  ) : undefined
-                }
-              />
-            ) : (
-              <EmptyState
-                title="没有符合条件的文献"
-                action={
-                  narrowed || view === "search" ? (
+                  ) : null}
+                </>
+              ) : null
+            }
+            candidatesHead={
+              sectioned ? (
+                <>
+                  <b>候选</b>
+                  <span>
+                    {lowerBound ? "至少 " : ""}
+                    {libraryCount(
+                      Math.max(0, total - (libraryHits.data?.total ?? 0)),
+                      truncated,
+                      "篇",
+                    )}
+                  </span>
+                  <span className="paper-section-note">
+                    发现任务找到、还没有加入文献库的文献
+                  </span>
+                </>
+              ) : null
+            }
+            selectAll={selectAll(false)}
+            empty={
+              sortRefused ? (
+                // The same words as the menu, and the one sort that works.
+                <div className="library-sort-limit" role="status">
+                  <p>{SORT_LIMIT_REASON}</p>
+                  <Button onPress={() => updateQuery(route.query, allowedSort)}>
+                    改按{SORT_LABELS[allowedSort]}
+                  </Button>
+                </div>
+              ) : scanIncomplete && continueWindow && windowPhrase ? (
+                // Nothing in this window is not nothing in the library.
+                <EmptyState
+                  title={`${windowPhrase}里没有，更早的还没查`}
+                  action={
                     <Button
                       variant="text"
                       size="compact"
-                      onPress={() => clearConditions(true)}
+                      onPress={continueWindow}
                     >
-                      清除条件
+                      {continueLabel}
                     </Button>
-                  ) : undefined
-                }
-              />
-            )
-          }
-          footer={
-            <>
-              {firstPage?.relevanceLimit &&
-              route.sort === "relevance" &&
-              !next.hasNextPage &&
-              items.length >= firstPage.relevanceLimit ? (
-                <p className="library-relevance-end" role="status">
-                  相关度排序只显示前 {firstPage.relevanceLimit.toLocaleString()}{" "}
-                  条；加条件或换个检索词可以看到其余的
-                </p>
-              ) : null}
-              {/* The library has hits and this window of the index has no
+                  }
+                />
+              ) : view === "collected" && !narrowed ? (
+                <EmptyState
+                  title="文献库里还没有文献"
+                  {...((libraryTotals.data?.collection_counts
+                    ?.discovered_only ?? 0) > 0
+                    ? { description: "在上方搜索，也会列出候选" }
+                    : {})}
+                  action={
+                    mutable ? (
+                      <Button
+                        variant="text"
+                        size="compact"
+                        onPress={() =>
+                          navigate(
+                            { view: "disc", literature: null },
+                            { clearSource: true },
+                          )
+                        }
+                      >
+                        去找文献
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="没有符合条件的文献"
+                  action={
+                    narrowed || view === "search" ? (
+                      <Button
+                        variant="text"
+                        size="compact"
+                        onPress={() => clearConditions(true)}
+                      >
+                        清除条件
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )
+            }
+            footer={
+              <>
+                {firstPage?.relevanceLimit &&
+                route.sort === "relevance" &&
+                !next.hasNextPage &&
+                items.length >= firstPage.relevanceLimit ? (
+                  <p className="library-relevance-end" role="status">
+                    相关度排序只显示前{" "}
+                    {firstPage.relevanceLimit.toLocaleString()}{" "}
+                    条；加条件或换个检索词可以看到其余的
+                  </p>
+                ) : null}
+                {/* The library has hits and this window of the index has no
                   candidate: said where the candidates would begin, above the
                   way on to the earlier hits. */}
-              {candidatesFrom !== null &&
-              items.length === candidatesFrom &&
-              scanIncomplete &&
-              windowPhrase ? (
-                <p className="library-candidates-none" role="status">
-                  <b>候选</b>
-                  {windowPhrase}里没有，更早的还没查
-                </p>
-              ) : null}
-              {/* At the end of a window, the way on to the earlier hits. */}
-              {continueWindow ? (
-                <p className="library-window-end">
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={continueWindow}
-                  >
-                    {continueLabel}
-                  </Button>
-                </p>
-              ) : null}
-            </>
-          }
-          collectedNow={collectedNow}
-          onCollect={mutable ? collect : undefined}
-          selected={shell.selected}
-          mutable={mutable}
-          scrollKey={scrollKey}
-          positions={positions}
-          measurements={measurements}
-          pending={next.isPending}
-          fetching={next.isFetching}
-          failed={next.isError}
-          placeholder={next.isPlaceholderData}
-          hasNextPage={next.hasNextPage}
-          fetchingNextPage={next.isFetchingNextPage}
-          nextPageFailed={next.isFetchNextPageError}
-          loadNextPage={next.fetchNextPage}
-          onToggle={toggle}
-          onCheckPointerDown={range.onPointerDown}
-          onRowPointerDown={range.onRowPointerDown}
-          onCheckClickCapture={range.onClickCapture}
-          selectingRange={range.dragging}
-          onOpen={(...args) => {
-            if (text.trim() !== (route.query.text ?? ""))
-              updateQuery({ ...route.query, text: text.trim() || null });
-            // Coming back, the right column shows the paper that was read.
-            currents.set(scopeKey, args[0]);
-            shell.openPaper(...args);
-          }}
-          peek={current}
-          onPreview={setPeek}
-          onPeek={(id) => {
-            setPeek(id);
-            setOverlay(true);
-          }}
-          onFile={onFile}
-          onRowAction={onRowAction}
-          rowFolder={folder ? (folderLabel ?? "文件夹") : null}
-          onRowMenu={mutable ? onRowMenu : undefined}
-          onDragRow={onDragRow}
-        />
+                {candidatesFrom !== null &&
+                items.length === candidatesFrom &&
+                scanIncomplete &&
+                windowPhrase ? (
+                  <p className="library-candidates-none" role="status">
+                    <b>候选</b>
+                    {windowPhrase}里没有，更早的还没查
+                  </p>
+                ) : null}
+                {/* At the end of a window, the way on to the earlier hits. */}
+                {continueWindow ? (
+                  <p className="library-window-end">
+                    <Button
+                      variant="text"
+                      size="compact"
+                      onPress={continueWindow}
+                    >
+                      {continueLabel}
+                    </Button>
+                  </p>
+                ) : null}
+              </>
+            }
+            collectedNow={collectedNow}
+            onCollect={mutable ? collect : undefined}
+            selected={shell.selected}
+            mutable={mutable}
+            scrollKey={scrollKey}
+            positions={positions}
+            measurements={measurements}
+            pending={next.isPending}
+            fetching={next.isFetching}
+            failed={next.isError}
+            placeholder={next.isPlaceholderData}
+            hasNextPage={next.hasNextPage}
+            fetchingNextPage={next.isFetchingNextPage}
+            nextPageFailed={next.isFetchNextPageError}
+            loadNextPage={next.fetchNextPage}
+            onToggle={toggle}
+            onCheckPointerDown={range.onPointerDown}
+            onRowPointerDown={range.onRowPointerDown}
+            onCheckClickCapture={range.onClickCapture}
+            selectingRange={range.dragging}
+            onOpen={(...args) => {
+              if (text.trim() !== (route.query.text ?? ""))
+                updateQuery({ ...route.query, text: text.trim() || null });
+              // Coming back, the right column shows the paper that was read.
+              currents.set(scopeKey, args[0]);
+              shell.openPaper(...args);
+            }}
+            peek={current}
+            onPreview={setPeek}
+            onPeek={(id) => {
+              setPeek(id);
+              setOverlay(true);
+            }}
+            onFile={onFile}
+            onRowAction={onRowAction}
+            rowFolder={folder ? (folderLabel ?? "文件夹") : null}
+            onRowMenu={mutable ? onRowMenu : undefined}
+            onDragRow={onDragRow}
+          />
+        </LibraryDrop>
       </LayoutGroup>
       <Presence>
         {shell.selected.size > 0 && (
