@@ -475,6 +475,56 @@ describe("add-from-reference (spec 6.4.15)", () => {
         ),
       ).rejects.toMatchObject({ code: "reference-without-doi" });
 
+      // 5b. Reference with parsed DOI ignores optional request doi
+      const resParsedWins = await f.e.app.importSessions.addFromReference(
+        {
+          literature_id: f.reading.literature_id,
+          reference_id: "0",
+          doi: "https://doi.org/10.5555/ignored-override",
+        },
+        "web",
+      );
+      expect(resParsedWins).toEqual({
+        outcome: "in-library",
+        literature_id: f.inLibrary.literature_id,
+        batch_id: null,
+        title: "Already Collected Paper",
+      });
+
+      // 5c. Reference without parsed DOI accepts request doi (normalized) and adds paper
+      const linkOnlyObs = syntheticObservation(
+        "ACS Link Only Paper",
+        "10.5555/acs-link-only",
+        "J. Phys. Chem. A",
+        2025,
+      );
+      const fLink = await referenceFixture({
+        external: new Map([["10.5555/acs-link-only", linkOnlyObs]]),
+      });
+      try {
+        const resFromLinkDoi =
+          await fLink.e.app.importSessions.addFromReference(
+            {
+              literature_id: fLink.reading.literature_id,
+              reference_id: "4",
+              doi: "https://doi.org/10.5555/ACS-LINK-ONLY",
+            },
+            "web",
+          );
+        expect(resFromLinkDoi.outcome).toBe("added");
+        expect(resFromLinkDoi.batch_id).not.toBeNull();
+        expect(resFromLinkDoi.title).toBe("ACS Link Only Paper");
+        expect(fLink.lookups).toEqual(["10.5555/acs-link-only"]);
+        const detail = await fLink.e.app.library.detail(
+          resFromLinkDoi.literature_id,
+        );
+        expect(detail.literature.metadata.identifiers).toEqual([
+          { namespace: "doi", value: "10.5555/acs-link-only" },
+        ]);
+      } finally {
+        await fLink.e.close();
+      }
+
       // 6. Reference not belonging to literature_id -> rejected with reference-not-found
       await expect(
         f.e.app.importSessions.addFromReference(
@@ -619,6 +669,56 @@ describe("add-from-reference (spec 6.4.15)", () => {
       });
       expect(noDoi.status).toBe(422);
       expect(await noDoi.json()).toEqual({ code: "reference-without-doi" });
+
+      // 400 invalid-command when request doi is invalid
+      const badDoi = await postLibrary({
+        literature_id: f.reading.literature_id,
+        reference_id: "4",
+        doi: "not-a-valid-doi",
+      });
+      expect(badDoi.status).toBe(400);
+      expect(await badDoi.json()).toEqual({ code: "invalid-command" });
+
+      // 200 added when parsed DOI is absent and request carries valid link DOI
+      const fromRequestDoi = await postLibrary({
+        literature_id: f.reading.literature_id,
+        reference_id: "4",
+        doi: "https://doi.org/10.5555/HTTP-LINK-DOI",
+      });
+      expect(fromRequestDoi.status).toBe(200);
+      const fromRequestDoiBody = (await fromRequestDoi.json()) as {
+        result: {
+          outcome: string;
+          literature_id: string;
+          batch_id: string | null;
+          title: string | null;
+        };
+      };
+      expect(fromRequestDoiBody.result.outcome).toBe("added");
+      expect(fromRequestDoiBody.result.batch_id).not.toBeNull();
+      expect(f.needsMetadata(fromRequestDoiBody.result.literature_id)).toBe(
+        true,
+      );
+      expect(
+        (await f.e.app.library.detail(fromRequestDoiBody.result.literature_id))
+          .literature.metadata.identifiers,
+      ).toEqual([{ namespace: "doi", value: "10.5555/http-link-doi" }]);
+
+      // 200 parsed DOI wins when both parsed DOI and request doi are present
+      const parsedWinsHttp = await postLibrary({
+        literature_id: f.reading.literature_id,
+        reference_id: "0",
+        doi: "10.5555/should-be-ignored",
+      });
+      expect(parsedWinsHttp.status).toBe(200);
+      expect(await parsedWinsHttp.json()).toEqual({
+        result: {
+          outcome: "in-library",
+          literature_id: f.inLibrary.literature_id,
+          batch_id: null,
+          title: "Already Collected Paper",
+        },
+      });
 
       // 404 reference-not-found
       const missing = await postLibrary({
@@ -798,6 +898,23 @@ describe("add-from-reference (spec 6.4.15)", () => {
         "reference-without-doi",
       );
 
+      // MCP from_reference with optional doi on reference without parsed DOI
+      const mcpFromLinkDoi = await client.callTool({
+        name: "add_literatures",
+        arguments: {
+          from_reference: {
+            literature_id: f.reading.literature_id,
+            reference_id: "4",
+            doi: "10.5555/remote-known",
+          },
+        },
+      });
+      expect(mcpFromLinkDoi.isError).not.toBe(true);
+      expect(
+        (mcpFromLinkDoi.structuredContent as { result: { outcome: string } })
+          .result.outcome,
+      ).toBe("in-library");
+
       // Also verify executeMaintenance directly matches for linked literature_references UUID
       await f.e.app.archiveReferences.build({
         literature_id: f.reading.literature_id,
@@ -919,6 +1036,56 @@ describe("add-from-reference (spec 6.4.15)", () => {
       expect(JSON.parse(stderr)).toMatchObject({
         code: "reference-without-doi",
       });
+
+      // CLI: reference without DOI + valid --doi -> added with normalized DOI
+      stdout = "";
+      stderr = "";
+      const cliWithDoi = await runCli(
+        [
+          "literature",
+          "add",
+          "--from-reference",
+          readingId,
+          "4",
+          "--doi",
+          "https://doi.org/10.5555/CLI-LINK-DOI",
+          "--json",
+        ],
+        {
+          home,
+          stdout: (t) => {
+            stdout += t;
+          },
+          stderr: (t) => {
+            stderr += t;
+          },
+        },
+      );
+      expect(cliWithDoi.code).toBe(0);
+      expect(stderr).toBe("");
+      const cliWithDoiBody = JSON.parse(stdout) as {
+        result: { outcome: string; batch_id: string | null };
+      };
+      expect(cliWithDoiBody.result.outcome).toBe("added");
+      expect(cliWithDoiBody.result.batch_id).not.toBeNull();
+
+      // CLI: invalid --doi -> exit 2
+      const cliInvalidDoi = await runCli(
+        [
+          "literature",
+          "add",
+          "--from-reference",
+          readingId,
+          "4",
+          "--doi",
+          "not-a-doi",
+        ],
+        {
+          home,
+          stderr: vi.fn(),
+        },
+      );
+      expect(cliInvalidDoi.code).toBe(2);
 
       // CLI: invalid arguments -> exit 2
       const cliBadArgs = await runCli(

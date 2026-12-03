@@ -3576,6 +3576,7 @@ export class ImportSessionService extends ImportSessionReadService {
   private async resolveReferenceForIntake(
     literatureId: string,
     referenceId: string,
+    fallbackDoi: string | undefined,
     signal?: AbortSignal,
   ): Promise<{
     readonly readingTitle: string | null;
@@ -3586,6 +3587,9 @@ export class ImportSessionService extends ImportSessionReadService {
     if (!snapshot) throw new ImportSessionError("reference-not-found");
     const detail = await parseLiteratureDetail(snapshot.detail);
     const readingTitle = detail.literature.metadata.title?.trim() ?? null;
+    const requestDoi = fallbackDoi
+      ? parseIdentifier({ namespace: "doi", value: fallbackDoi })
+      : null;
     if (detail.primary_pdf) {
       const defaultDoc = await this.database.documentDefault(
         literatureId,
@@ -3625,14 +3629,19 @@ export class ImportSessionService extends ImportSessionReadService {
           }
         }
         if (entry) {
-          if (entry.doi === null)
-            throw new ImportSessionError("reference-without-doi");
-          let doi: Identifier;
-          try {
-            doi = parseIdentifier({ namespace: "doi", value: entry.doi });
-          } catch {
-            throw new ImportSessionError("reference-without-doi");
+          let parsedDoi: Identifier | null = null;
+          if (entry.doi !== null) {
+            try {
+              parsedDoi = parseIdentifier({
+                namespace: "doi",
+                value: entry.doi,
+              });
+            } catch {
+              parsedDoi = null;
+            }
           }
+          const doi = parsedDoi ?? requestDoi;
+          if (!doi) throw new ImportSessionError("reference-without-doi");
           return {
             readingTitle,
             doi,
@@ -3653,9 +3662,11 @@ export class ImportSessionService extends ImportSessionReadService {
       });
       const row = rows?.length === 1 ? rows[0]! : null;
       if (row && row.reference.source_literature_id === literatureId) {
-        const doi = row.target.literature.metadata.identifiers.find(
-          (identifier) => identifier.namespace === "doi",
-        );
+        const parsedDoi =
+          row.target.literature.metadata.identifiers.find(
+            (identifier) => identifier.namespace === "doi",
+          ) ?? null;
+        const doi = parsedDoi ?? requestDoi;
         if (!doi) throw new ImportSessionError("reference-without-doi");
         return {
           readingTitle,
@@ -3685,6 +3696,7 @@ export class ImportSessionService extends ImportSessionReadService {
       const resolved = await this.resolveReferenceForIntake(
         request.literature_id,
         request.reference_id,
+        request.doi,
         signal,
       );
       if (signal?.aborted) throw new ImportSessionError("operation-cancelled");

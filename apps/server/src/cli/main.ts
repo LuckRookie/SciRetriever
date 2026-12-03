@@ -196,7 +196,7 @@ function usage(options: CliOptions): CliResult {
     "  context search|knowledge --request FILE|-; analysis prepare --request FILE|-; extraction prepare --request FILE|-\n" +
     "  literature status; literature search|read|references|reference|identity|artifact-chunk|bibliography --request FILE|-\n" +
     "  literature collect|uncollect --request FILE|-\n" +
-    "  literature add --from-reference ID REFERENCE_ID  # add one paper from a parsed reference with a DOI\n" +
+    "  literature add --from-reference ID REFERENCE_ID [--doi DOI]  # add one paper from a parsed reference with a DOI\n" +
     "  literature recognize --request FILE|-  # re-read saved PDFs of needs-metadata papers; no model; waits for its durable task\n" +
     "  jobs list|inspect|create-request|resolve --request FILE|- (create-request only saves)\n" +
     "  library batches|facets|batch-rename --request FILE|-; acquire-pdf preview --request FILE|-\n" +
@@ -862,20 +862,31 @@ async function execute(
     return output({ protocol_version: 1, result }, options);
   }
   if (group === "literature" && command === "add") {
-    if (
-      args.length !== 5 ||
-      args[2] !== "--from-reference" ||
-      !args[3] ||
-      !args[4]
-    )
-      invalidInput();
+    let literatureId: string | undefined;
+    let referenceId: string | undefined;
+    let doi: string | undefined;
+    for (let index = 2; index < args.length; ) {
+      const token = args[index];
+      if (token === "--from-reference") {
+        if (literatureId !== undefined || index + 2 >= args.length)
+          invalidInput();
+        literatureId = args[index + 1];
+        referenceId = args[index + 2];
+        index += 3;
+      } else if (token === "--doi") {
+        if (doi !== undefined || index + 1 >= args.length) invalidInput();
+        doi = args[index + 1];
+        index += 2;
+      } else invalidInput();
+    }
+    if (!literatureId || !referenceId) invalidInput();
+    const request = {
+      literature_id: literatureId,
+      reference_id: referenceId,
+      ...(doi === undefined ? {} : { doi }),
+    };
     const result = await withApplication(options, (app) =>
-      executeMaintenance(
-        app,
-        "add-from-reference",
-        { literature_id: args[3], reference_id: args[4] },
-        options.signal,
-      ),
+      executeMaintenance(app, "add-from-reference", request, options.signal),
     );
     return output({ protocol_version: 1, result }, options);
   }

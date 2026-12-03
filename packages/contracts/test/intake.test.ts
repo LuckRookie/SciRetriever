@@ -494,6 +494,45 @@ it("parses add-from-reference requests, results, and batch request reference sou
   expect(
     parseAddFromReferenceRequest({ literature_id: litId, reference_id: "2" }),
   ).toEqual({ literature_id: litId, reference_id: "2" });
+  expect(
+    parseAddFromReferenceRequest({
+      literature_id: litId,
+      reference_id: "2",
+      doi: "https://doi.org/10.1021/ACS.JPCA.1C00001",
+    }),
+  ).toEqual({
+    literature_id: litId,
+    reference_id: "2",
+    doi: "10.1021/acs.jpca.1c00001",
+  });
+  expect(
+    parseAddFromReferenceRequest({
+      literature_id: litId,
+      reference_id: "2",
+      doi: "doi: 10.5555/Example.DOI",
+    }),
+  ).toEqual({
+    literature_id: litId,
+    reference_id: "2",
+    doi: "10.5555/example.doi",
+  });
+  for (const badDoi of [
+    "",
+    "   ",
+    "not-a-doi",
+    "https://example.com/article",
+    "hello 10.5555/example",
+    "foo10.5555/example",
+    null,
+    123,
+  ])
+    expect(() =>
+      parseAddFromReferenceRequest({
+        literature_id: litId,
+        reference_id: "2",
+        doi: badDoi,
+      }),
+    ).toThrow();
   expect(() =>
     parseAddFromReferenceRequest({ literature_id: litId }),
   ).toThrow();

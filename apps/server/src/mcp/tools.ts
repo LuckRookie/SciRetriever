@@ -1355,7 +1355,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "add_literatures",
-    "Explicitly add papers the user names, one DOI, DOI or publisher address, arXiv ID, PMID or title per line (at most 200 non-empty lines; more is intake-lookup-too-many), or add one paper from a parsed reference with from_reference ({literature_id, reference_id}). Pass exactly one of text, lines, or from_reference. With text or lines, an identifier already in this library is matched there without any source query; other lines are recognized with the configured metadata sources (no model, no PDF download) and recognized papers are added synchronously, while lines matching several works or none are listed in not_added with reason and candidates. With from_reference, only references with a parsed DOI are accepted (else reference-without-doi; missing literature or reference is reference-not-found); a paper already in the library returns outcome=in-library, a candidate is collected with outcome=collected (both without creating a batch), and an absent paper is added synchronously in a single-item lookup batch with outcome=added (falling back to the reference's parsed metadata marked needs_metadata when no source answers), returning {outcome, literature_id, batch_id, title}.",
+    "Explicitly add papers the user names, one DOI, DOI or publisher address, arXiv ID, PMID or title per line (at most 200 non-empty lines; more is intake-lookup-too-many), or add one paper from a parsed reference with from_reference ({literature_id, reference_id, doi?}). Pass exactly one of text, lines, or from_reference. With text or lines, an identifier already in this library is matched there without any source query; other lines are recognized with the configured metadata sources (no model, no PDF download) and recognized papers are added synchronously, while lines matching several works or none are listed in not_added with reason and candidates. With from_reference, the parsed reference DOI is used when present (ignoring optional doi); otherwise optional doi (must be a valid DOI) is used, and when neither exists it fails with reference-without-doi (missing literature or reference is reference-not-found); a paper already in the library returns outcome=in-library, a candidate is collected with outcome=collected (both without creating a batch), and an absent paper is added synchronously in a single-item lookup batch with outcome=added (falling back to the reference's parsed metadata marked needs_metadata when no source answers), returning {outcome, literature_id, batch_id, title}.",
     object(
       {
         text: { type: "string", minLength: 1, maxLength: 786432 },
@@ -1365,10 +1365,14 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
           maxItems: 10000,
           items: { type: "string", maxLength: 8192 },
         },
-        from_reference: object({
-          literature_id: id,
-          reference_id: text,
-        }),
+        from_reference: object(
+          {
+            literature_id: id,
+            reference_id: text,
+            doi: text,
+          },
+          ["literature_id", "reference_id"],
+        ),
       },
       [],
     ),

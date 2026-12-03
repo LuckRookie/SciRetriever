@@ -1,11 +1,13 @@
 import {
   ContractValidationError,
   parseAssetId,
+  parseIdentifier,
   parseLibrarySearchRequest,
   parseOptionalLibraryWindowCursor,
   parseLiteratureId,
   parseUtcTimestamp,
   parseLiteratureMetadata,
+  type Identifier,
   type LiteratureMetadata,
   type LibraryQuery,
   type LibrarySort,
@@ -69,6 +71,7 @@ export type AddFromReferenceOutcome = "in-library" | "collected" | "added";
 export interface AddFromReferenceRequest {
   readonly literature_id: LiteratureId;
   readonly reference_id: string;
+  readonly doi?: string;
 }
 export interface AddFromReferenceResult {
   readonly outcome: AddFromReferenceOutcome;
@@ -335,13 +338,59 @@ export function parseIntakeReferenceSource(
     reference_id: text(r.reference_id, 256),
   };
 }
+function decodeUriSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+/**
+ * Extract canonical DOIs from text or URLs (shared by 6.4.6 PDF clues,
+ * 6.4.12 lookup lines, and 6.4.15 reference-request DOI validation).
+ */
+export function extractDois(value: string): readonly Identifier[] {
+  const seen = new Map<string, Identifier>();
+  for (const match of decodeUriSafe(value)
+    .normalize("NFKC")
+    .matchAll(/(?<!\d)10\.\d{4,9}\/[^\s"'<>]+/giu)) {
+    try {
+      const id = parseIdentifier({
+        namespace: "doi",
+        value: match[0]
+          .replace(/[.,;:)\]}]+$/u, "")
+          .replace(/\/(?:full|abstract|pdf|epdf|html)$/iu, "")
+          .replace(/\.pdf$/iu, ""),
+      });
+      seen.set(id.value, id);
+    } catch (error) {
+      if (!(error instanceof ContractValidationError)) throw error;
+    }
+  }
+  return [...seen.values()];
+}
 export function parseAddFromReferenceRequest(
   value: unknown,
 ): AddFromReferenceRequest {
-  const r = tagRecord(value, ["literature_id", "reference_id"]);
+  const r = tagRecord(value, ["literature_id", "reference_id"], ["doi"]);
+  let doi: string | undefined;
+  if (r.doi !== undefined) {
+    const raw = text(r.doi, 512);
+    const decoded = decodeUriSafe(raw).normalize("NFKC");
+    const body = decoded.replace(/^doi:\s*/iu, "");
+    if (
+      /\s/u.test(body) ||
+      !/^(?:https?:\/\/|doi:\s*|10\.\d{4,9}\/)/iu.test(decoded)
+    )
+      fail();
+    const found = extractDois(raw);
+    if (found.length !== 1) fail();
+    doi = found[0]!.value;
+  }
   return {
     literature_id: parseLiteratureId(r.literature_id),
     reference_id: text(r.reference_id, 256),
+    ...(doi === undefined ? {} : { doi }),
   };
 }
 export function parseAddFromReferenceResult(

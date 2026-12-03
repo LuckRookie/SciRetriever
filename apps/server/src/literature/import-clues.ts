@@ -1,5 +1,5 @@
 import {
-  ContractValidationError,
+  extractDois,
   parseIdentifier,
   type Identifier,
 } from "@sciretriever/contracts";
@@ -28,28 +28,7 @@ function decoded(value: string) {
   }
 }
 export function clueDois(value: string): readonly Identifier[] {
-  return uniqueIdentifiers(
-    [
-      ...decoded(value)
-        .normalize("NFKC")
-        .matchAll(/(?<!\d)10\.\d{4,9}\/[^\s"'<>]+/giu),
-    ].flatMap((match) => {
-      try {
-        return [
-          parseIdentifier({
-            namespace: "doi",
-            value: match[0]
-              .replace(/[.,;:)\]}]+$/u, "")
-              .replace(/\/(?:full|abstract|pdf|epdf|html)$/iu, "")
-              .replace(/\.pdf$/iu, ""),
-          }),
-        ];
-      } catch (error) {
-        if (error instanceof ContractValidationError) return [];
-        throw error;
-      }
-    }),
-  );
+  return extractDois(value);
 }
 export function clueArxiv(value: string): readonly Identifier[] {
   const source = decoded(value).normalize("NFKC"),
