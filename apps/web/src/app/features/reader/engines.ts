@@ -40,6 +40,7 @@ import type { ReaderMode } from "../../data/url.js";
 import { errorMessage, fullTextStrings } from "../../strings.js";
 import { pageColumn } from "./geometry.js";
 import { pdfLinkServices, type ReferenceAdded } from "./pdf-link-services.js";
+import { addReferenceSource } from "../../../reading/reference-targets.js";
 import {
   createFullTextLayer,
   type FullTextLayer,
@@ -197,6 +198,8 @@ export interface ReaderBindings {
   referenceAdded(added: ReferenceAdded, undone: () => void): void;
   /** Opens 找文献 → 指定文献 filled with these words. */
   lookUp(text: string): void;
+  /** A link in the PDF jumped: “已跳到第 n 页” with “返回” (spec 3.5 “反馈”). */
+  jumped(page: number): void;
   retry(): void;
   /** Another view or engine became current. */
   viewChanged(): void;
@@ -795,18 +798,33 @@ function build(
     view.frame = frame;
     frame.pageColumn = (desk, pageWidth, columns) =>
       pageColumn(desk, b.fontSize(), pageWidth, columns);
-    if (kind === "pdf") {
-      // Spec 3.5 “链接”: the links' places, reference entries and papers.
-      frame.pdfLinks = pdfLinkServices({
-        api,
-        ctx,
-        document: material.document ?? null,
-        literatureId: id,
-        open: (paper) => b.openPaper(paper, "pdf", {}),
-        added: (added, undone) => b.referenceAdded(added, undone),
-        notify: (message) => b.notify(message),
-        lookUp: (text) => b.lookUp(text),
+    // Spec 3.5 “链接”, 1.8.2 “参考文献条目”: the links' targets, the
+    // reference entries and their papers.
+    const links = pdfLinkServices({
+      api,
+      ctx,
+      document: material.document ?? null,
+      literatureId: id,
+      open: (paper) => b.openPaper(paper, "pdf", {}),
+      added: (added, undone) => b.referenceAdded(added, undone),
+      notify: (message) => b.notify(message),
+      lookUp: (text) => b.lookUp(text),
+      jumped: (page) => b.jumped(page),
+    });
+    if (kind === "doc" && material.document) {
+      // The reading copy's reference list: an entry is its block.
+      const off = addReferenceSource((element) => {
+        if (!layer.contains(element)) return null;
+        const block = element.closest<HTMLElement>("[data-byte-start]");
+        if (!block) return null;
+        const entry = links.entryAtByte(Number(block.dataset.byteStart));
+        return entry ? { entry, services: links } : null;
       });
+      controller.signal.addEventListener("abort", off, { once: true });
+      void links.structure();
+    }
+    if (kind === "pdf") {
+      frame.pdfLinks = links;
       // The translated twin pages live as long as this PDF document (ADR 0051).
       const twins = createFullTextLayer(
         () => layer.querySelector<HTMLElement>(".reading-pdf-pages"),

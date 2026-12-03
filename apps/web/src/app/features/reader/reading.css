@@ -532,13 +532,27 @@
   }
   .react-reader .pdf-link {
     position: absolute;
+    border-radius: 2px;
   }
+  /* Spec 3.5 “反馈”: over a link the hand at once and a light ground in
+     the pair's tint; pressed, the tint one step deeper (laid twice). The
+     hand wins over the text layer's own cursor under the pointer. */
   .react-reader .reading-pdf-page[data-link-hover],
-  .react-reader .reading-pdf-page[data-link-hover] .textLayer :is(span, br) {
-    cursor: pointer;
+  .react-reader .reading-pdf-page[data-link-hover] * {
+    cursor: pointer !important;
   }
-  /* The preview under a link: a picture of the target's block, at most
-     480 px wide, scrolled within when tall; or a web link's one line. */
+  .react-reader .pdf-link[data-hover] {
+    background: var(--reader-pair);
+  }
+  .react-reader .pdf-link[data-pressed] {
+    background:
+      linear-gradient(var(--reader-pair), var(--reader-pair)),
+      var(--reader-pair);
+  }
+  /* The preview under a link: the target's whole block, at most 480 px
+     wide and 60% of the window high, made smaller to fit, never cut or
+     scrolled; while it is drawn, “正在取…” at its size. Or a web link's
+     one line. */
   .pdf-link-preview {
     position: fixed;
     max-width: min(496px, calc(100vw - 24px));
@@ -546,15 +560,26 @@
     font: 400 var(--text-control) / 1.5 var(--sans);
   }
   .pdf-link-shot {
-    max-width: 480px;
-    max-height: min(320px, 50vh);
-    overflow: auto;
-    overscroll-behavior: contain;
     background: white;
     border-radius: var(--radius-sm);
+    overflow: hidden;
   }
   .pdf-link-shot canvas {
     display: block;
+  }
+  .pdf-link-loading {
+    box-sizing: border-box;
+    min-width: 160px;
+    min-height: 48px;
+    display: grid;
+    place-items: center;
+    padding: var(--space-2) var(--space-3);
+    color: var(--fg3);
+    font-size: var(--text-secondary);
+  }
+  .pdf-link-loading[data-done] {
+    min-height: 0;
+    place-items: start;
   }
   .pdf-link-address {
     margin: 0;

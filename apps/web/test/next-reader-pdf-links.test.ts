@@ -612,3 +612,472 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     await w.close();
   }
 }, 120_000);
+
+/** Shots of the targets found by name and words (plan of 2026-12-03, round 2). */
+const FOUND_SHOTS = process.env.SCIRETRIEVER_PDF_LINKS2_SHOTS;
+const foundShot = async (page: Page, name: string) => {
+  if (FOUND_SHOTS)
+    await page.screenshot({ path: join(FOUND_SHOTS, `${name}.png`) });
+};
+const PARAGRAPHS = [
+  "Paragraph one stands for the first figure.",
+  "Paragraph two stands for its caption.",
+  "Paragraph three stands for the second figure.",
+  "Paragraph four stands for its caption.",
+  "Paragraph five is reference thirty-seven.",
+  "Paragraph six is reference thirty-eight.",
+  "Paragraph seven is reference thirty-nine.",
+];
+const REF38 = "(38) Mastalerz, M. A test entry that wraps",
+  REF38_DOI = "10.5555/reference.thirtyeight";
+/**
+ * As ACS writes them: every destination the whole page (FitR), named
+ * `mk:fig1`, `mk:fig2`, `mk:ref38`; two more found by their words, “Fig. 2”
+ * and a bare “39” whose destination points at the top of the reference
+ * list's page. Page 2 has two figures with captions under them, page 3 the
+ * reference list.
+ */
+function acsPdf(): Uint8Array {
+  const text = (x: number, top: number, words: string, size = 12) =>
+    `BT /F1 ${size} Tf ${x} ${792 - top} Td (${words.replaceAll("(", "\\(").replaceAll(")", "\\)")}) Tj ET`;
+  const first = [
+    text(40, 80, "Figure 1"),
+    text(40, 120, "Figure 2"),
+    text(40, 160, "Results"),
+    text(100, 156, "38", 8),
+    text(40, 200, "Fig. 2"),
+    text(40, 240, "Entries"),
+    text(100, 236, "39", 8),
+  ].join(" ");
+  const second = [
+    "0.75 0.82 0.95 rg 49 492 514 237 re f",
+    "0 0 0 rg",
+    text(49, 318, "Figure 1. First figure of the test."),
+    "0.95 0.8 0.75 rg 49 112 514 268 re f",
+    "0 0 0 rg",
+    text(49, 700, "Figure 2. Second figure of the test."),
+  ].join(" ");
+  const third = [
+    text(40, 100, "(37) Earlier, A. An earlier entry. J. Test 2019."),
+    text(40, 120, REF38),
+    text(52, 134, "onto a second line. J. Test 2020, 1."),
+    text(40, 154, "(39) Later, B. An entry without a DOI."),
+  ].join(" ");
+  const link = (rect: string, dest: string) =>
+    `<< /Type /Annot /Subtype /Link /Rect [${rect}] /Border [0 0 0] /Dest (${dest}) >>`;
+  const box = (x: number, top: number, w: number) =>
+    `${x - 2} ${792 - top - 4} ${x + w} ${792 - top + 12}`;
+  const whole = (page: number) => `[${page} 0 R /FitR 0 0 612 792]`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 10 0 R >> >>",
+    "<< /Type /Pages /Kids [3 0 R 6 0 R 8 0 R] /Count 3 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [11 0 R 12 0 R 13 0 R 14 0 R 15 0 R] >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(first)} >>\nstream\n${first}\nendstream`,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>",
+    `<< /Length ${Buffer.byteLength(second)} >>\nstream\n${second}\nendstream`,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>",
+    `<< /Length ${Buffer.byteLength(third)} >>\nstream\n${third}\nendstream`,
+    `<< /Names [(mk:fig1) ${whole(6)} (mk:fig2) ${whole(6)} (mk:ref38) ${whole(8)} (x7) ${whole(6)} (zz9) [8 0 R /XYZ null 792 null]] >>`,
+    link(box(40, 80, 50), "mk:fig1"),
+    link(box(40, 120, 50), "mk:fig2"),
+    link(box(100, 156, 10), "mk:ref38"),
+    link(box(40, 200, 34), "x7"),
+    link(box(100, 236, 10), "zz9"),
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const [i, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(body));
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
+    .map((o) => `${String(o).padStart(10, "0")} 00000 n `)
+    .join(
+      "\n",
+    )}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(body));
+}
+/**
+ * The structure as a parse of such a paper gives it: the figures' blocks
+ * (the second one's region running over its caption), and the three
+ * entries sharing one imprecise region, as on the real paper.
+ */
+async function acsStructure(page: Page, delay: { ms: number }) {
+  const ids: string[] = [];
+  const places: Record<number, { page: number; region: number[] }> = {
+    1: { page: 2, region: [80, 80, 920, 380] },
+    2: { page: 2, region: [80, 80, 920, 380] },
+    3: { page: 2, region: [80, 520, 920, 900] },
+    4: { page: 2, region: [80, 520, 920, 900] },
+    5: { page: 3, region: [50, 50, 950, 300] },
+    6: { page: 3, region: [50, 50, 950, 300] },
+    7: { page: 3, region: [50, 50, 950, 300] },
+  };
+  await page.route(
+    (url) => url.pathname === "/api/v1/query/document-segments",
+    async (route) => {
+      const response = await route.fetch();
+      const value = await response.json();
+      const segments = value.result.segments as Record<string, unknown>[];
+      const asked = (
+        route.request().postDataJSON() as {
+          request: { section_id: string | null; cursor: string | null };
+        }
+      ).request;
+      // The heading and the paragraphs open the version, as the whole list
+      // gives them; a section's own read keeps the same places.
+      if (!ids.length && asked.section_id === null && asked.cursor === null)
+        segments.forEach((s, at) => {
+          if (at <= PARAGRAPHS.length) ids[at] = String(s.segment_id);
+        });
+      segments.forEach((s) => {
+        const i = ids.indexOf(String(s.segment_id));
+        const place = places[i];
+        if (place)
+          Object.assign(s, {
+            ...place,
+            locate: "region",
+            continuation_regions: [],
+          });
+      });
+      await route.fulfill({ response, json: value });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === "/api/v1/query/document-annotation",
+    async (route) => {
+      await new Promise((done) => setTimeout(done, delay.ms));
+      const request = route.request().postDataJSON() as {
+        request: { document_version_id: string };
+      };
+      const hex = (c: string) => c.repeat(64);
+      const [, f1, c1, f2, c2, r37, r38, r39] = ids;
+      const annotation = {
+        schema_version: 2,
+        annotation_id: hex("d"),
+        document_version_id: request.request.document_version_id,
+        part: "main",
+        arrangement_id: hex("e"),
+        method: { generator: "arrangement-v1", method_sha256: hex("f") },
+        manual_revision: 0,
+        sections: [
+          {
+            section_id: "body",
+            role: "results-discussion",
+            role_source: "arrangement",
+            source_leaf_ids: [],
+            locked: false,
+          },
+          {
+            section_id: "references",
+            role: "references",
+            role_source: "arrangement",
+            source_leaf_ids: [],
+            locked: false,
+          },
+        ],
+        segment_roles: [
+          ...[f1, c1, f2, c2].map((id) => ({
+            segment_id: id,
+            section_id: "body",
+            role: "results-discussion",
+          })),
+          ...[r37, r38, r39].map((id) => ({
+            segment_id: id,
+            section_id: "references",
+            role: "references",
+          })),
+        ],
+        figures: [
+          {
+            object_segment_id: f1,
+            caption_segment_id: c1,
+            caption_segment_ids: [c1],
+            kind: "figure",
+            label: null,
+            page: 1,
+          },
+          {
+            object_segment_id: f2,
+            caption_segment_id: c2,
+            caption_segment_ids: [c2],
+            kind: "figure",
+            label: null,
+            page: 1,
+          },
+        ],
+        references: [
+          {
+            reference_index: 0,
+            text: "(37) Earlier, A. An earlier entry. J. Test 2019.",
+            segment_ids: [r37],
+            doi: null,
+          },
+          {
+            reference_index: 1,
+            text: `${REF38} onto a second line. J. Test 2020, 1.`,
+            segment_ids: [r38],
+            doi: REF38_DOI,
+          },
+          {
+            reference_index: 2,
+            text: "(39) Later, B. An entry without a DOI.",
+            segment_ids: [r39],
+            doi: null,
+          },
+        ],
+        body_content_leaf_ids: [],
+      };
+      await route.fulfill({
+        json: {
+          protocol_version: 1,
+          result: {
+            annotation_id: hex("d"),
+            text: JSON.stringify(annotation),
+            continuation: null,
+          },
+        },
+      });
+    },
+  );
+}
+/** The preview's picture: what it shows, where. */
+const pictured = (page: Page) =>
+  page.locator(".pdf-link-preview .pdf-link-shot").evaluate((el) => ({
+    kind: (el as HTMLElement).dataset.kind,
+    page: Number((el as HTMLElement).dataset.page),
+    region: (el as HTMLElement).dataset.region!.split(",").map(Number),
+    width: el.querySelector("canvas")!.getBoundingClientRect().width,
+    height: el.querySelector("canvas")!.getBoundingClientRect().height,
+  }));
+
+it("finds what a link names when every destination is the whole page: figures without captions, one reference entry; feedback, and the reference entry's menu (spec 3.5, 1.8.2)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    setup: async (env) => env.setText(`# Links\n\n${PARAGRAPHS.join("\n\n")}`),
+    core: { sourcePdf: acsPdf(), pageCount: 3 },
+  });
+  try {
+    const page = w.page,
+      paper = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => {
+      const copied: string[] = [];
+      Object.assign(window, { copied });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (text: string) => {
+            copied.push(text);
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+    // The structure comes late the first time: the preview says it is fetching.
+    const delay = { ms: 1500 };
+    await acsStructure(page, delay);
+    await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
+    const internal = page.locator(
+      '.reading-pdf-page[data-pdf-page="1"] .pdf-link[data-link="internal"]',
+    );
+    await internal.first().waitFor({ state: "attached" });
+    expect(await internal.count()).toBe(5);
+    const hover = async (i: number) => {
+      await page.mouse.move(10, 10);
+      await expect
+        .poll(() => page.locator(".pdf-link-preview").count())
+        .toBe(0);
+      const box = (await internal.nth(i).boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      return box;
+    };
+
+    // 1. Feedback: the hand and the tint at once, under the pointer itself;
+    // the preview says “正在取…” until its picture is drawn.
+    const fig1 = await hover(0);
+    await expect
+      .poll(() => internal.nth(0).getAttribute("data-hover"))
+      .toBe("");
+    expect(
+      await page.evaluate(
+        ({ x, y }) => getComputedStyle(document.elementFromPoint(x, y)!).cursor,
+        { x: fig1.x + fig1.width / 2, y: fig1.y + fig1.height / 2 },
+      ),
+    ).toBe("pointer");
+    expect(
+      await internal
+        .nth(0)
+        .evaluate((a) => getComputedStyle(a).backgroundColor),
+    ).not.toBe("rgba(0, 0, 0, 0)");
+    const loading = page.locator(".pdf-link-preview .pdf-link-loading");
+    await expect.poll(() => loading.textContent()).toBe("正在取…");
+    await foundShot(page, "loading");
+    delay.ms = 0;
+
+    // 2. `mk:fig1` on a whole-page FitR: the first figure, without its caption.
+    const one = await pictured(page);
+    expect(one.kind).toBe("figure");
+    expect(one.page).toBe(2);
+    expect(one.region).toEqual([80, 80, 920, 380]);
+    expect(one.width).toBeLessThanOrEqual(480);
+    expect(one.height).toBeLessThanOrEqual(900 * 0.6);
+    await foundShot(page, "figure-1");
+
+    // `mk:fig2`: the second figure, cut where its caption begins.
+    await hover(1);
+    const two = await pictured(page);
+    expect(two.kind).toBe("figure");
+    expect(two.region[1]).toBe(520);
+    expect(two.region[3]).toBeGreaterThan(840);
+    expect(two.region[3]).toBeLessThan(872);
+    await foundShot(page, "figure-2");
+    // “Fig. 2” under an unknown name: found by its words.
+    await hover(3);
+    expect((await pictured(page)).region).toEqual(two.region);
+
+    // 3. `mk:ref38`: entry 38 alone, from its number to the next entry's.
+    await hover(2);
+    const ref = await pictured(page);
+    expect(ref.kind).toBe("reference");
+    expect(ref.page).toBe(3);
+    // (38) starts at 120 pt, (39) at 154 pt from the top of 792.
+    expect(ref.region[1]).toBeGreaterThan(130);
+    expect(ref.region[1]).toBeLessThan(145);
+    expect(ref.region[3]).toBeGreaterThan(165);
+    expect(ref.region[3]).toBeLessThan(185);
+    await expect
+      .poll(() =>
+        page.locator(".pdf-link-preview .pdf-link-line a").textContent(),
+      )
+      .toBe(REF38_DOI);
+    await page
+      .locator(".pdf-link-preview")
+      .getByRole("button", { name: "加入文献库" })
+      .waitFor();
+    await foundShot(page, "reference-38");
+    // A bare “39” whose destination is the top of the list's page: entry 39.
+    await hover(4);
+    const ref39 = await pictured(page);
+    expect(ref39.kind).toBe("reference");
+    expect(ref39.region[1]).toBeGreaterThan(175);
+    await page
+      .locator(".pdf-link-preview")
+      .getByRole("button", { name: "去‘指定文献’核对" })
+      .waitFor();
+
+    // 4. Pressed, the tint one step deeper; the jump says where, with 返回.
+    const at = await hover(1);
+    const before = at.y;
+    await page.mouse.down();
+    expect(await internal.nth(1).getAttribute("data-pressed")).toBe("");
+    await page.mouse.up();
+    const toast = page.locator(".ui-toast");
+    await expect
+      .poll(() => toast.locator("span").first().textContent())
+      .toBe("已跳到第 2 页");
+    await page
+      .locator('.reading-pdf-page[data-pdf-page="2"] .reading-pdf-locator')
+      .first()
+      .waitFor();
+    await foundShot(page, "jumped");
+    await toast.getByRole("button", { name: "返回" }).click();
+    await expect
+      .poll(
+        async () => Math.abs((await internal.nth(1).boundingBox())!.y - before),
+        { timeout: 5000 },
+      )
+      .toBeLessThan(40);
+
+    // 5. Right-click a reference entry on the PDF: its own menu.
+    await page.mouse.move(10, 10);
+    const entry38 = page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "Mastalerz" })
+      .first();
+    await page
+      .locator('.reading-pdf-page[data-pdf-page="3"]')
+      .evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await page
+      .locator('.reading-pdf-page[data-pdf-page="3"][data-rendered="true"]')
+      .waitFor();
+    await entry38.waitFor();
+    const menu = page.getByRole("menu");
+    const items = () =>
+      menu
+        .getByRole("menuitem")
+        .evaluateAll((all) => all.map((m) => m.textContent?.trim()));
+    // The second line of entry 38 belongs to it as well.
+    const second = page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "onto a second line" })
+      .first();
+    await expect
+      .poll(async () => {
+        await page.keyboard.press("Escape");
+        const b = (await second.boundingBox())!;
+        await page.mouse.click(b.x + 20, b.y + b.height / 2, {
+          button: "right",
+        });
+        await menu.waitFor();
+        return (await items()).slice(0, 3);
+      })
+      .toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await page.waitForTimeout(250);
+    await foundShot(page, "reference-menu");
+    await menu.getByRole("menuitem", { name: "复制这一条" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copied: string[] }).copied),
+      )
+      .toEqual([`${REF38} onto a second line. J. Test 2020, 1.`]);
+    // Entry 39 has no DOI: 核对 in 指定文献, no DOI to copy.
+    const later = page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "(39)" })
+      .first();
+    const b39 = (await later.boundingBox())!;
+    await page.mouse.click(b39.x + 30, b39.y + b39.height / 2, {
+      button: "right",
+    });
+    await menu.waitFor();
+    expect((await items()).slice(0, 2)).toEqual([
+      "去‘指定文献’核对",
+      "复制这一条",
+    ]);
+    await page.keyboard.press("Escape");
+
+    // 6. In the reading copy the entry is its block.
+    await page.goto(`${w.origin}/?literature=${paper}&reader=doc`);
+    // The paragraph's first copy is the entry's segment.
+    const block = page
+      .locator(".reader-view:not([hidden]) [data-byte-start]:visible")
+      .filter({ hasText: PARAGRAPHS[5]! })
+      .first();
+    await block.waitFor();
+    await block.scrollIntoViewIfNeeded();
+    await expect
+      .poll(async () => {
+        if (await menu.count()) await page.keyboard.press("Escape");
+        await expect.poll(() => menu.count()).toBe(0);
+        const b = (await block.boundingBox())!;
+        await page.mouse.click(b.x + 30, b.y + b.height / 2, {
+          button: "right",
+        });
+        await menu.waitFor();
+        return (await items()).slice(0, 3);
+      })
+      .toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await menu.getByRole("menuitem", { name: "复制 DOI" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copied: string[] }).copied),
+      )
+      .toContain(REF38_DOI);
+  } finally {
+    await w.close();
+  }
+}, 180_000);

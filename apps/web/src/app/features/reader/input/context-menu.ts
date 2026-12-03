@@ -1,3 +1,8 @@
+import type {
+  LibraryPaper,
+  PdfLinkServices,
+  ReferenceEntry,
+} from "../../../../reading/contract.js";
 import type { CommandId } from "./commands.js";
 
 /**
@@ -17,6 +22,17 @@ export type MenuTarget =
     }
   | { kind: "mark"; id: string }
   | { kind: "link"; element: HTMLAnchorElement; internal: boolean }
+  /**
+   * A reference entry (spec 1.8.2): on the PDF's page by its printed
+   * number, in the reading copy by its block; its paper looked up before
+   * the menu opens (null while unknown).
+   */
+  | {
+      kind: "reference";
+      entry: ReferenceEntry;
+      services: PdfLinkServices;
+      paper: LibraryPaper | null;
+    }
   | { kind: "figure"; element: HTMLImageElement }
   | { kind: "table"; element: HTMLTableElement }
   | { kind: "formula"; element: HTMLElement; tex: string }
@@ -56,6 +72,12 @@ export interface TargetProbe {
    * PDF page's link areas lie over its words (spec 3.5).
    */
   linkAt?: (x: number, y: number) => HTMLAnchorElement | null;
+  /** The reference entry at this element and point (spec 1.8.2). */
+  referenceAt?: (
+    element: Element,
+    x: number,
+    y: number,
+  ) => { entry: ReferenceEntry; services: PdfLinkServices } | null;
 }
 const inside = (rect: DOMRect, x: number, y: number) =>
   x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
@@ -109,6 +131,8 @@ export function menuTarget(probe: TargetProbe): MenuTarget | null {
       element: link,
       internal: link.hasAttribute("data-reading-fragment"),
     };
+  const reference = probe.referenceAt?.(el, probe.x, probe.y);
+  if (reference) return { kind: "reference", ...reference, paper: null };
   const figure =
     el.tagName === "IMG"
       ? el
@@ -143,6 +167,11 @@ export type ObjectAction =
   | "jump-link"
   | "open-link"
   | "copy-link"
+  | "open-reference"
+  | "add-reference"
+  | "check-reference"
+  | "copy-reference"
+  | "copy-doi"
   | "copy-block"
   | "cite-block"
   | "translate-block"
@@ -161,6 +190,11 @@ export const OBJECT_LABELS: Record<ObjectAction, string> = {
   "jump-link": "跳到此处",
   "open-link": "打开链接",
   "copy-link": "复制链接地址",
+  "open-reference": "打开",
+  "add-reference": "加入文献库",
+  "check-reference": "去‘指定文献’核对",
+  "copy-reference": "复制这一条",
+  "copy-doi": "复制 DOI",
   "copy-block": "复制本段",
   "cite-block": "复制本段为引用",
   "translate-block": "翻译本段",
@@ -219,6 +253,19 @@ export function menuEntries(
         return ["note", "mark-color", "cite", "mark-delete"];
       case "link":
         return target.internal ? ["jump-link"] : ["open-link", "copy-link"];
+      case "reference": {
+        // Spec 1.8.2: in the library 打开; with a DOI 加入文献库; else 核对.
+        const { entry, paper } = target;
+        return [
+          paper?.state === "collected" && paper.open
+            ? "open-reference"
+            : entry.doi
+              ? "add-reference"
+              : "check-reference",
+          "copy-reference",
+          ...(entry.doi ? (["copy-doi"] as const) : []),
+        ];
+      }
       case "figure":
         return ["zoom-image", "copy-image", "save-image"];
       case "table":

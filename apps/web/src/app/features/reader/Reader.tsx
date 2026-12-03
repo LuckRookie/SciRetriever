@@ -54,6 +54,7 @@ import {
   SplitPane,
   TechDetails,
   RichTitle,
+  useToast,
   type MenuOption,
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
@@ -295,6 +296,15 @@ export default function Reader() {
   const referenceAdded = useReferenceAdded(detail.data?.folder_ids ?? []);
   const referenceAddedRef = useRef(referenceAdded.added);
   referenceAddedRef.current = referenceAdded.added;
+  // After a link in the PDF jumped: where to, and the way back (spec 3.5 “反馈”).
+  const toast = useToast();
+  const jumpedRef = useRef((page: number, back: () => void) =>
+    toast({
+      message: `已跳到第 ${page} 页`,
+      replace: "pdf-link-jump",
+      action: { label: "返回", onPress: back },
+    }),
+  );
   // Opening a paper does not add it to the library (ADR 0067 section 4):
   // “更多” says which side it is on and moves it across.
   const queries = useQueryClient();
@@ -779,6 +789,7 @@ export default function Reader() {
       referenceAdded: (added, undone) =>
         referenceAddedRef.current(added, undone),
       lookUp: (text) => readerActions.current.lookUp(text),
+      jumped: (page) => jumpedRef.current(page, () => companion.back()),
       retry: none,
       viewChanged: () => setCompanionToken((value) => value + 1),
       offer: none,
@@ -849,6 +860,7 @@ export default function Reader() {
       referenceAdded: (added, undone) =>
         referenceAddedRef.current(added, undone),
       lookUp: (text) => readerActions.current.lookUp(text),
+      jumped: (page) => jumpedRef.current(page, () => engines.back()),
       retry: () => retry((value) => value + 1),
       viewChanged: () => setViewToken((value) => value + 1),
       offer: setUpdate,

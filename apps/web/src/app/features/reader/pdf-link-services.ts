@@ -2,15 +2,18 @@ import {
   parseStructureAnnotation,
   type DocumentReadingRef,
   type DocumentReadResultMap,
-  type StructureReference,
+  type StructureAnnotation,
 } from "@sciretriever/contracts";
 import type {
   LibraryPaper,
   PageBox,
   PdfLinkServices,
+  PdfStructure,
   ReadingContext,
   ReferenceEntry,
+  StructureFigure,
 } from "../../../reading/contract.js";
+import { entryNumber } from "../../../reading/pdf-targets.js";
 import { readDocument } from "../../../reading/transport.js";
 import type { ApiClient } from "../../data/api.js";
 import { archiveQuery } from "../../data/archive.js";
@@ -63,6 +66,8 @@ export function pdfLinkServices(options: {
   readonly notify: (message: string) => void;
   /** Opens 找文献 → 指定文献 filled with these words. */
   readonly lookUp: (text: string) => void;
+  /** After a jump in the PDF: the prompt with its way back. */
+  readonly jumped: (page: number) => void;
 }): PdfLinkServices {
   const { api, ctx, document } = options;
   let segments: Promise<readonly Segment[]> | null = null;
@@ -90,12 +95,9 @@ export function pdfLinkServices(options: {
       segments = null;
       return [];
     }));
-  let references: Promise<{
-    readonly annotationId: string;
-    readonly list: readonly StructureReference[];
-  } | null> | null = null;
-  const allReferences = () =>
-    (references ??= (async () => {
+  let annotationRead: Promise<StructureAnnotation | null> | null = null;
+  const readAnnotation = () =>
+    (annotationRead ??= (async () => {
       if (!document) return null;
       let continuation: string | null = null,
         annotation: string | null = null,
@@ -125,10 +127,88 @@ export function pdfLinkServices(options: {
         continuation =
           typeof r.continuation === "string" ? r.continuation : null;
       } while (continuation);
-      const parsed = parseStructureAnnotation(JSON.parse(text));
-      return { annotationId: parsed.annotation_id, list: parsed.references };
+      return parseStructureAnnotation(JSON.parse(text));
     })().catch(() => {
-      references = null;
+      annotationRead = null;
+      return null;
+    }));
+  /** The figures and the reference list with their places (spec 3.5 “认出目标”). */
+  let structureRead: Promise<PdfStructure | null> | null = null,
+    structureNow: PdfStructure | null = null,
+    byteEntries: { start: number; end: number; entry: ReferenceEntry }[] = [];
+  const structure = () =>
+    (structureRead ??= (async () => {
+      const [annotation, list] = await Promise.all([
+        readAnnotation(),
+        allSegments(),
+      ]);
+      if (!annotation) return null;
+      const byId = new Map(list.map((s) => [s.segment_id, s]));
+      const places = (ids: readonly string[]) =>
+        ids.flatMap((id) => {
+          const s = byId.get(id);
+          if (!s) return [];
+          return [
+            ...(s.region && s.page ? [{ page: s.page, region: s.region }] : []),
+            ...(s.continuation_regions ?? []),
+          ];
+        });
+      // A figure's panels share its caption: one figure, its objects together.
+      const groups = new Map<
+        string,
+        StructureFigure & { objects: PageBox[] }
+      >();
+      for (const f of annotation.figures) {
+        const captionIds =
+          "caption_segment_ids" in f
+            ? f.caption_segment_ids
+            : f.caption_segment_id
+              ? [f.caption_segment_id]
+              : [];
+        const key = captionIds.length
+          ? `${f.kind}:${captionIds.join(",")}`
+          : `${f.kind}:${f.object_segment_id}`;
+        const object = byId.get(f.object_segment_id);
+        const group = groups.get(key) ?? {
+          kind: f.kind,
+          page: object?.page ?? f.page + 1,
+          objects: [],
+          captions: places(captionIds).map((c) => c.region),
+          captioned: captionIds.length > 0,
+        };
+        if (object?.region && object.page === group.page)
+          group.objects.push(object.region);
+        groups.set(key, group);
+      }
+      const references: ReferenceEntry[] = annotation.references.map((r) => ({
+        referenceId: `${annotation.annotation_id}:${r.reference_index}`,
+        doi: r.doi,
+        text: r.text,
+        index: r.reference_index,
+        number: entryNumber(r.text),
+        places: places(r.segment_ids),
+        segmentIds: r.segment_ids,
+      }));
+      const referencePages = new Set<number>();
+      for (const r of annotation.references)
+        for (const id of r.segment_ids) {
+          const page = byId.get(id)?.page;
+          if (page) referencePages.add(page);
+        }
+      byteEntries = references.flatMap((entry) =>
+        entry.segmentIds.flatMap((id) => {
+          const s = byId.get(id);
+          return s ? [{ start: s.start_utf8, end: s.end_utf8, entry }] : [];
+        }),
+      );
+      structureNow = {
+        figures: [...groups.values()],
+        references,
+        referencePages,
+      };
+      return structureNow;
+    })().catch(() => {
+      structureRead = null;
       return null;
     }));
   return {
@@ -150,16 +230,24 @@ export function pdfLinkServices(options: {
       return best;
     },
     async reference(segmentId): Promise<ReferenceEntry | null> {
-      const read = await allReferences();
-      const entry = read?.list.find((r) => r.segment_ids.includes(segmentId));
-      return read && entry
-        ? {
-            referenceId: `${read.annotationId}:${entry.reference_index}`,
-            doi: entry.doi,
-            text: entry.text,
-          }
-        : null;
+      const read = await structure();
+      return (
+        read?.references.find((r) => r.segmentIds.includes(segmentId)) ?? null
+      );
     },
+    structure,
+    structureNow() {
+      if (!structureNow) void structure();
+      return structureNow;
+    },
+    entryAtByte(start) {
+      if (!structureNow) void structure();
+      return (
+        byteEntries.find((e) => start >= e.start && start < e.end)?.entry ??
+        null
+      );
+    },
+    jumped: (page) => options.jumped(page),
     async paper(doi) {
       const found = await searchLibrary(
         api,

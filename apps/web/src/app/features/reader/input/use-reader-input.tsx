@@ -40,6 +40,7 @@ import {
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.js";
 import { sourceText, translatedBlock } from "../translation/fulltext-layer.js";
 import { pdfLinkAt } from "../../../../reading/pdf-links.js";
+import { referenceAt } from "../../../../reading/reference-targets.js";
 import { ShortcutsDialog } from "./ShortcutsDialog.js";
 
 /** The marks' side of the context menu (`useReaderMarks().menu`). */
@@ -346,6 +347,31 @@ export function useReaderInput() {
               .then(done("已复制链接地址"))
               .catch(failed);
           return;
+        // A reference entry (spec 1.8.2), as its line in the link preview does.
+        case "open-reference":
+          if (target.kind === "reference") target.paper?.open?.();
+          return;
+        case "add-reference":
+          if (target.kind === "reference")
+            void target.services
+              .add(target.entry, () => {})
+              .catch(() => undefined);
+          return;
+        case "check-reference":
+          if (target.kind === "reference") target.services.check(target.entry);
+          return;
+        case "copy-reference":
+          if (target.kind === "reference")
+            void copyText(target.entry.text)
+              .then(done("已复制这一条"))
+              .catch(failed);
+          return;
+        case "copy-doi":
+          if (target.kind === "reference" && target.entry.doi)
+            void copyText(target.entry.doi)
+              .then(done("已复制 DOI"))
+              .catch(failed);
+          return;
         case "copy-block":
         case "cite-block":
         case "translate-block": {
@@ -583,6 +609,7 @@ export function useReaderInput() {
       selection: readSelection(),
       markAt: () => t.marks?.markAt(event) ?? null,
       linkAt: pdfLinkAt,
+      referenceAt,
     });
     if (target?.kind === "mark") t.marks?.choose(target.id);
     return target;
@@ -593,7 +620,18 @@ export function useReaderInput() {
     const target = probe(event.nativeEvent, event.target as Element);
     if (!target) return;
     event.preventDefault();
-    open(target, event.clientX, event.clientY, false);
+    openAt(target, event.clientX, event.clientY);
+  };
+  /** Opens by the pointer; a reference entry's paper decides its first item, so it is looked up first. */
+  const openAt = (target: MenuTarget, x: number, y: number) => {
+    if (target.kind === "reference" && target.entry.doi) {
+      void Promise.race([
+        target.services.paper(target.entry.doi).catch(() => null),
+        new Promise<null>((done) => setTimeout(() => done(null), 1500)),
+      ]).then((paper) => open({ ...target, paper }, x, y, false));
+      return;
+    }
+    open(target, x, y, false);
   };
   /** Shift+F10 or the menu key: the tab, the selection, the focused object, or the reading line. */
   const openByKeyboard = (tabs: {
@@ -670,7 +708,7 @@ export function useReaderInput() {
       onRetarget={(event, element) => {
         const target = probe(event, element);
         if (!target) return close();
-        open(target, event.clientX, event.clientY, false);
+        openAt(target, event.clientX, event.clientY);
       }}
     />
   );

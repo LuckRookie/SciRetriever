@@ -6,8 +6,28 @@ import type {
   LibraryPaper,
   PageBox,
   PdfLinkServices,
+  PdfStructure,
   ReferenceEntry,
 } from "./contract.js";
+import {
+  coveredText,
+  entryAt,
+  entryNumber,
+  figureBox,
+  namedTarget,
+  pageRuns,
+  referencePlace,
+  textTarget,
+  type Run,
+  type TargetKind,
+} from "./pdf-targets.js";
+import { addReferenceSource } from "./reference-targets.js";
+
+const EMPTY_STRUCTURE: PdfStructure = {
+  figures: [],
+  references: [],
+  referencePages: new Set(),
+};
 
 /**
  * Links on the original PDF page (reading-experience 3.5 “链接”): the
@@ -20,8 +40,18 @@ import type {
 
 /** A link of a page: where it is (0–1000 page coordinates) and what it opens. */
 export type PdfLink =
-  | { readonly kind: "internal"; readonly box: PageBox; readonly dest: unknown }
-  | { readonly kind: "external"; readonly box: PageBox; readonly url: string };
+  | {
+      readonly kind: "internal";
+      readonly page: number;
+      readonly box: PageBox;
+      readonly dest: unknown;
+    }
+  | {
+      readonly kind: "external";
+      readonly page: number;
+      readonly box: PageBox;
+      readonly url: string;
+    };
 /** Spec 3.5: only these are links; `file:`, `javascript:` and others are page. */
 export function webLink(url: unknown): string | null {
   if (typeof url !== "string" || !url.trim()) return null;
@@ -79,17 +109,18 @@ export async function pageLinks(page: PDFPageProxy): Promise<PdfLink[]> {
     ];
     if (box[2] - box[0] < 0.5 || box[3] - box[1] < 0.5) continue;
     const url = webLink(a.url ?? a.unsafeUrl);
-    if (url) out.push({ kind: "external", box, url });
+    const at = page.pageNumber;
+    if (url) out.push({ kind: "external", page: at, box, url });
     else if (a.dest && !(a.url ?? a.unsafeUrl))
-      out.push({ kind: "internal", box, dest: a.dest });
+      out.push({ kind: "internal", page: at, box, dest: a.dest });
   }
   return out;
 }
-/** Where a destination points: its one-based page and point (0–1000). */
+/** Where a destination points: its one-based page and point (0–1000), and whether the point can be trusted. */
 export async function resolveDest(
   pdf: PDFDocumentProxy,
   dest: unknown,
-): Promise<{ page: number; x: number; y: number } | null> {
+): Promise<{ page: number; x: number; y: number; trusted: boolean } | null> {
   const explicit = (
     typeof dest === "string" ? await pdf.getDestination(dest) : dest
   ) as unknown[] | null;
@@ -127,11 +158,25 @@ export async function resolveDest(
     top ?? (view.viewBox[3] as number),
   ) as [number, number];
   const clamp = (v: number) => Math.max(0, Math.min(1000, v));
-  return {
-    page: index + 1,
-    x: left === null ? 0 : clamp((vx / view.width) * 1000),
-    y: top === null ? 0 : clamp((vy / view.height) * 1000),
-  };
+  const x = left === null ? 0 : clamp((vx / view.width) * 1000),
+    y = top === null ? 0 : clamp((vy / view.height) * 1000);
+  // Spec 3.5 “认出目标” 3: a position is used only where it points at a
+  // small part of the page — not the whole page, not the page's top.
+  let trusted = top !== null && y > 30;
+  if (kind === "FitR") {
+    const r = [2, 3, 4, 5].map((i) => num(explicit[i]));
+    if (r.some((v) => v === null)) trusted = false;
+    else {
+      const [x0, y0, x1, y1] = r as number[];
+      const [vw, vh] = [
+        view.viewBox[2]! - view.viewBox[0]!,
+        view.viewBox[3]! - view.viewBox[1]!,
+      ];
+      if (Math.abs(x1! - x0!) > vw * 0.8 && Math.abs(y1! - y0!) > vh * 0.8)
+        trusted = false;
+    }
+  }
+  return { page: index + 1, x, y, trusted };
 }
 
 /** A target without a block of its own: a strip of the page from the point. */
@@ -144,6 +189,13 @@ const strip = (x: number, y: number): PageBox => [
 const HOVER_MS = 300,
   LEAVE_MS = 200,
   PREVIEW_WIDTH = 480;
+/** Spec 3.5 “预览截什么”: the whole block, at most 480 px wide and 60% of the window high. */
+const fitScale = (w: number, h: number) =>
+  Math.min(
+    2,
+    PREVIEW_WIDTH / Math.max(1, w),
+    (innerHeight * 0.6) / Math.max(1, h),
+  );
 
 /** Every live link layer, for the context menu's “what is under the point”. */
 const layers = new Set<{
@@ -168,6 +220,16 @@ export interface PdfLinkOptions {
   readonly show: (page: number, region: PageBox) => void;
   readonly notify: (message: string) => void;
 }
+/** What a link inside the file was found to point at (spec 3.5 “认出目标”). */
+export interface LinkTarget {
+  readonly page: number;
+  /** The block to show; null where only the page is known. */
+  readonly region: PageBox | null;
+  readonly kind: TargetKind | null;
+  /** The reference entry, when it is one. */
+  readonly entry: ReferenceEntry | null;
+}
+const NOWHERE = "这个链接在 PDF 里没有可定位的位置";
 /**
  * The PDF's links for one mount: each drawn page gets its layer; the
  * pointer over the pages is read for the link under it.
@@ -176,6 +238,29 @@ export function createPdfLinks(options: PdfLinkOptions) {
   const { body } = options;
   const known = new Map<number, Promise<PdfLink[]>>(),
     links = new WeakMap<HTMLAnchorElement, PdfLink>();
+  // The pages' text, read once a page needs it: what links cover, captions
+  // and reference entries.
+  const textOf = new Map<number, Promise<Run[]>>(),
+    textNow = new Map<number, Run[]>();
+  const runs = (n: number): Promise<Run[]> => {
+    let found = textOf.get(n);
+    if (!found) {
+      const pdf = options.pdf();
+      found =
+        pdf && n >= 1 && n <= pdf.numPages
+          ? pdf
+              .getPage(n)
+              .then(pageRuns)
+              .then((list) => {
+                textNow.set(n, list);
+                return list;
+              })
+              .catch(() => [])
+          : Promise.resolve([]);
+      textOf.set(n, found);
+    }
+    return found;
+  };
   /** A drawn page's links, laid over it once their annotations are read. */
   const page = (n: number, element: HTMLElement, proxy: PDFPageProxy) => {
     let found = known.get(n);
@@ -183,6 +268,14 @@ export function createPdfLinks(options: PdfLinkOptions) {
       found = pageLinks(proxy).catch(() => []);
       known.set(n, found);
     }
+    // A page of the reference list: its text is ready for the menu.
+    void options
+      .services()
+      ?.structure()
+      .then((s) => {
+        if (s?.referencePages.has(n)) void runs(n);
+      })
+      .catch(() => undefined);
     void found.then((list) => {
       if (!element.isConnected) return;
       element.querySelector(":scope > .pdf-links")?.remove();
@@ -243,28 +336,188 @@ export function createPdfLinks(options: PdfLinkOptions) {
   };
   const registered = { linkAt };
   layers.add(registered);
+  /** The reference entry under a point of an original page (spec 1.8.2). */
+  const removeSource = addReferenceSource((element, x, y) => {
+    const services = options.services();
+    const host = element.closest<HTMLElement>(".reading-pdf-page");
+    if (
+      !services ||
+      !host ||
+      !body.contains(host) ||
+      element.closest(".ft-twin")
+    )
+      return null;
+    const structure = services.structureNow(),
+      n = Number(host.dataset.pdfPage);
+    if (!structure || !structure.referencePages.has(n)) return null;
+    const r = host.getBoundingClientRect(),
+      px = ((x - r.left) / r.width) * 1000,
+      py = ((y - r.top) / r.height) * 1000;
+    const text = textNow.get(n);
+    if (!text) {
+      void runs(n);
+      return null;
+    }
+    const hit = entryAt(text, px, py);
+    const entry = hit
+      ? (structure.references.find((e) => e.number === hit.n) ??
+        structure.references.find((e) => e.index === hit.n - 1))
+      : // The structure's place, where it is one entry's alone.
+        structure.references.find((e) =>
+          e.places.some(
+            (p) =>
+              p.page === n &&
+              px >= p.region[0] &&
+              px <= p.region[2] &&
+              py >= p.region[1] &&
+              py <= p.region[3] &&
+              !structure.references.some(
+                (o) =>
+                  o !== e &&
+                  o.places.some(
+                    (q) => q.page === n && q.region.join() === p.region.join(),
+                  ),
+              ),
+          ),
+        );
+    return entry ? { entry, services } : null;
+  });
+
+  /**
+   * What an internal link points at (spec 3.5 “认出目标”): its name, then
+   * the words it covers, give a kind and number found on the page's text
+   * and in the structure; else a position that can be trusted; else the page.
+   */
+  const targets = new WeakMap<HTMLAnchorElement, Promise<LinkTarget | null>>();
+  const locate = (a: HTMLAnchorElement): Promise<LinkTarget | null> => {
+    let found = targets.get(a);
+    if (!found) {
+      found = find(a).catch(() => null);
+      targets.set(a, found);
+      // A failed read may succeed later.
+      void found.then((t) => {
+        if (!t) targets.delete(a);
+      });
+    }
+    return found;
+  };
+  const find = async (a: HTMLAnchorElement): Promise<LinkTarget | null> => {
+    const link = links.get(a),
+      pdf = options.pdf();
+    if (!link || link.kind !== "internal" || !pdf) return null;
+    const at = await resolveDest(pdf, link.dest);
+    if (!at) return null;
+    const services = options.services();
+    const structure =
+      (await services?.structure().catch(() => null)) ?? EMPTY_STRUCTURE;
+    let named = namedTarget(link.dest);
+    if (!named) {
+      const covered = textTarget(coveredText(await runs(link.page), link.box));
+      if (covered?.kind === "number") {
+        // Bare digits: a reference where the target page is the list's.
+        const words = await runs(at.page);
+        if (
+          structure.referencePages.has(at.page) ||
+          words.filter((r) => entryNumber(r.text) !== null).length >= 3
+        )
+          named = { kind: "reference", n: covered.n };
+      } else if (covered) named = covered;
+    }
+    if (named?.kind === "reference") {
+      const pages = [
+        ...new Set([
+          at.page,
+          ...[...structure.referencePages].sort((x, y) => x - y),
+          at.page + 1,
+          at.page - 1,
+        ]),
+      ].filter((p) => p >= 1 && p <= pdf.numPages);
+      // The target page first; the others only when it is not there.
+      await runs(at.page);
+      let found = referencePlace(
+        structure,
+        (p) => textNow.get(p) ?? null,
+        [at.page],
+        named.n,
+      );
+      if (!found.place) {
+        await Promise.all(pages.map(runs));
+        found = referencePlace(
+          structure,
+          (p) => textNow.get(p) ?? null,
+          pages,
+          named.n,
+        );
+      }
+      if (found.place)
+        return {
+          page: found.place.page,
+          region: found.place.region,
+          kind: "reference",
+          entry: found.entry,
+        };
+    } else if (named && named.kind !== "equation") {
+      const kind = named.kind;
+      await runs(at.page);
+      let found = figureBox(
+        structure,
+        (p) => textNow.get(p) ?? null,
+        at.page,
+        kind,
+        named.n,
+      );
+      if (found && !textNow.has(found.page)) {
+        await runs(found.page);
+        found = figureBox(
+          structure,
+          (p) => textNow.get(p) ?? null,
+          at.page,
+          kind,
+          named.n,
+        );
+      }
+      if (found)
+        return { page: found.page, region: found.region, kind, entry: null };
+    }
+    if (at.trusted) {
+      const block = await services
+        ?.blockAt(at.page, at.x, at.y)
+        .catch(() => null);
+      const entry = block
+        ? await services?.reference(block.segmentId).catch(() => null)
+        : null;
+      return {
+        page: at.page,
+        region: block?.region ?? strip(at.x, at.y),
+        kind: named?.kind ?? null,
+        entry: entry ?? null,
+      };
+    }
+    return {
+      page: at.page,
+      region: null,
+      kind: named?.kind ?? null,
+      entry: null,
+    };
+  };
 
   /** Goes to a link's place: its block on the reading line, the line left of it. */
-  const jump = async (link: PdfLink & { kind: "internal" }) => {
-    const pdf = options.pdf();
-    if (!pdf) return;
-    const at = await resolveDest(pdf, link.dest);
-    if (!at) {
-      options.notify("这个链接在 PDF 里没有可定位的位置。");
+  const jump = async (a: HTMLAnchorElement) => {
+    const target = await locate(a);
+    if (!target) {
+      options.notify(`${NOWHERE}。`);
       return;
     }
-    const block = await options
-      .services()
-      ?.blockAt(at.page, at.x, at.y)
-      .catch(() => null);
     options.beforeJump();
-    options.show(at.page, block?.region ?? strip(at.x, at.y));
+    options.show(target.page, target.region ?? [60, 0, 940, 0]);
+    // “已跳到第 n 页 · 返回” (spec 3.5 “反馈”).
+    options.services()?.jumped(target.page);
   };
   const activate = async (a: HTMLAnchorElement) => {
     const link = links.get(a);
     if (!link) return;
     hide(true);
-    if (link.kind === "internal") return jump(link);
+    if (link.kind === "internal") return jump(a);
     if (link.url.startsWith("mailto:")) {
       // The system's mail program takes it.
       const mail = document.createElement("a");
@@ -303,7 +556,21 @@ export function createPdfLinks(options: PdfLinkOptions) {
     box.style.left = `${left}px`;
     box.style.top = `${top}px`;
   };
-  /** The block at a link's target, drawn as the page draws it. */
+  /** The size a block is drawn at in the preview, in CSS pixels. */
+  const sizeOf = async (pdf: PDFDocumentProxy, n: number, region: PageBox) => {
+    const base = (await pdf.getPage(n)).getViewport({ scale: 1 });
+    const w = ((region[2] - region[0]) / 1000) * base.width,
+      h = ((region[3] - region[1]) / 1000) * base.height,
+      scale = fitScale(w, h);
+    return {
+      w,
+      h,
+      scale,
+      width: Math.ceil(w * scale),
+      height: Math.ceil(h * scale),
+    };
+  };
+  /** The block at a link's target, drawn as the page draws it, whole. */
   const picture = async (
     pdf: PDFDocumentProxy,
     n: number,
@@ -311,21 +578,18 @@ export function createPdfLinks(options: PdfLinkOptions) {
   ): Promise<HTMLCanvasElement> => {
     const p = await pdf.getPage(n),
       base = p.getViewport({ scale: 1 });
-    const [x0, y0, x1, y1] = region,
-      w = ((x1 - x0) / 1000) * base.width,
-      h = ((y1 - y0) / 1000) * base.height;
-    const scale = Math.min(2, PREVIEW_WIDTH / Math.max(1, w)),
+    const { w, h, scale, width, height } = await sizeOf(pdf, n, region),
       ratio = Math.min(devicePixelRatio || 1, 2);
     const viewport = p.getViewport({
       scale: scale * ratio,
-      offsetX: -((x0 / 1000) * base.width) * scale * ratio,
-      offsetY: -((y0 / 1000) * base.height) * scale * ratio,
+      offsetX: -((region[0] / 1000) * base.width) * scale * ratio,
+      offsetY: -((region[1] / 1000) * base.height) * scale * ratio,
     });
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.ceil(w * scale * ratio));
     canvas.height = Math.max(1, Math.ceil(h * scale * ratio));
-    canvas.style.width = `${Math.ceil(w * scale)}px`;
-    canvas.style.height = `${Math.ceil(h * scale)}px`;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
     await p.render({ canvas, viewport }).promise;
     return canvas;
   };
@@ -402,6 +666,30 @@ export function createPdfLinks(options: PdfLinkOptions) {
     else return;
     line.append(part);
   };
+  /** A reference entry's line under its picture: its DOI and the library's part. */
+  const referenceLine = async (
+    box: HTMLElement,
+    entry: ReferenceEntry,
+    mine: number,
+  ) => {
+    const services = options.services();
+    if (!services) return;
+    const line = document.createElement("p");
+    line.className = "pdf-link-line";
+    box.append(line);
+    if (!entry.doi) {
+      entryLine(line, entry, null);
+      return;
+    }
+    const doi = document.createElement("a");
+    doi.href = `https://doi.org/${entry.doi}`;
+    doi.target = "_blank";
+    doi.rel = "noopener noreferrer";
+    doi.textContent = entry.doi;
+    line.append(doi);
+    const paper = await services.paper(entry.doi).catch(() => null);
+    if (mine === revision) entryLine(line, entry, paper);
+  };
   const show = async (a: HTMLAnchorElement) => {
     const link = links.get(a),
       pdf = options.pdf();
@@ -414,6 +702,15 @@ export function createPdfLinks(options: PdfLinkOptions) {
     box.addEventListener("pointerenter", () => clearTimeout(hideTimer));
     box.addEventListener("pointerleave", () => hide());
     const services = options.services();
+    const attach = () => {
+      if (mine !== revision || hovered !== a) return false;
+      preview?.remove();
+      preview = box;
+      previewFor = a;
+      document.body.append(box);
+      place(box, a.getBoundingClientRect());
+      return true;
+    };
     if (link.kind === "external") {
       const line = document.createElement("p");
       line.className = "pdf-link-address";
@@ -453,61 +750,69 @@ export function createPdfLinks(options: PdfLinkOptions) {
             more.append(part);
             box.append(more);
           });
-    } else {
-      const at = await resolveDest(pdf, link.dest).catch(() => null);
-      if (mine !== revision) return;
-      if (!at) return;
-      const block = await services
-        ?.blockAt(at.page, at.x, at.y)
-        .catch(() => null);
-      if (mine !== revision) return;
-      const shot = document.createElement("div");
-      shot.className = "pdf-link-shot";
-      shot.append(
-        await picture(pdf, at.page, block?.region ?? strip(at.x, at.y)),
-      );
-      if (mine !== revision) return;
-      box.append(shot);
-      // A reference entry: its DOI and the paper in the library (spec 3.5).
-      if (block && services)
-        void services
-          .reference(block.segmentId)
-          .catch(() => null)
-          .then(async (entry) => {
-            if (mine !== revision || !entry) return;
-            const line = document.createElement("p");
-            line.className = "pdf-link-line";
-            box.append(line);
-            if (!entry.doi) {
-              entryLine(line, entry, null);
-              return;
-            }
-            const doi = document.createElement("a");
-            doi.href = `https://doi.org/${entry.doi}`;
-            doi.target = "_blank";
-            doi.rel = "noopener noreferrer";
-            doi.textContent = entry.doi;
-            line.append(doi);
-            const paper = await services.paper(entry.doi).catch(() => null);
-            if (mine === revision) entryLine(line, entry, paper);
-          });
+      attach();
+      return;
     }
-    if (mine !== revision || hovered !== a) return;
-    preview?.remove();
-    preview = box;
-    previewFor = a;
-    document.body.append(box);
+    // At once “正在取…”, at the target's size once known; the picture then
+    // takes its place (spec 3.5 “反馈”).
+    const waiting = document.createElement("div");
+    waiting.className = "pdf-link-loading";
+    waiting.textContent = "正在取…";
+    box.append(waiting);
+    if (!attach()) return;
+    const target = await locate(a);
+    if (mine !== revision) return;
+    if (!target) {
+      waiting.textContent = NOWHERE;
+      waiting.dataset.done = "";
+      return;
+    }
+    if (!target.region) {
+      waiting.textContent = `跳到第 ${target.page} 页`;
+      waiting.dataset.done = "";
+      return;
+    }
+    const size = await sizeOf(pdf, target.page, target.region);
+    if (mine !== revision) return;
+    waiting.style.width = `${size.width}px`;
+    waiting.style.height = `${size.height}px`;
     place(box, a.getBoundingClientRect());
+    const canvas = await picture(pdf, target.page, target.region).catch(
+      () => null,
+    );
+    if (mine !== revision) return;
+    if (!canvas) {
+      waiting.textContent = `跳到第 ${target.page} 页`;
+      waiting.dataset.done = "";
+      return;
+    }
+    const shot = document.createElement("div");
+    shot.className = "pdf-link-shot";
+    shot.dataset.kind = target.kind ?? "place";
+    shot.dataset.page = String(target.page);
+    shot.dataset.region = target.region.map((v) => Math.round(v)).join(",");
+    shot.append(canvas);
+    waiting.replaceWith(shot);
+    // A reference entry: its DOI and the paper in the library (spec 3.5).
+    if (target.entry) void referenceLine(box, target.entry, mine);
   };
 
-  // --- The pointer over the pages.
+  // --- The pointer over the pages: the hand and the tint at once (spec 3.5 “反馈”).
   let frame = 0,
     last: PointerEvent | null = null,
     down: { x: number; y: number } | null = null;
+  const unpress = () => {
+    for (const p of body.querySelectorAll<HTMLElement>(
+      ".pdf-link[data-pressed]",
+    ))
+      delete p.dataset.pressed;
+  };
   const setHovered = (a: HTMLAnchorElement | null) => {
     if (a === hovered) return;
     const was = hovered?.closest<HTMLElement>(".reading-pdf-page");
     if (was) delete was.dataset.linkHover;
+    if (hovered) delete hovered.dataset.hover;
+    unpress();
     hovered = a;
     clearTimeout(showTimer);
     if (!a) {
@@ -515,6 +820,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
       return;
     }
     a.closest<HTMLElement>(".reading-pdf-page")!.dataset.linkHover = "";
+    a.dataset.hover = "";
     clearTimeout(hideTimer);
     if (previewFor === a) return;
     showTimer = setTimeout(() => {
@@ -525,12 +831,19 @@ export function createPdfLinks(options: PdfLinkOptions) {
     frame = 0;
     const event = last;
     if (!event) return;
-    if (
-      event.buttons ||
-      marking() ||
-      (event.target as Element | null)?.closest?.(".pdf-link-preview")
-    ) {
-      if (!(event.target as Element | null)?.closest?.(".pdf-link-preview"))
+    const inPreview = (event.target as Element | null)?.closest?.(
+      ".pdf-link-preview",
+    );
+    if (marking() || inPreview) {
+      if (!inPreview) setHovered(null);
+      return;
+    }
+    // A drag from a link selects words: the link lets go.
+    if (event.buttons) {
+      if (
+        down &&
+        Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4
+      )
         setHovered(null);
       return;
     }
@@ -546,7 +859,15 @@ export function createPdfLinks(options: PdfLinkOptions) {
   };
   const press = (event: PointerEvent) => {
     down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+    if (!down || marking()) return;
+    // Pressed: the tint one step deeper.
+    const a = linkAt(event.clientX, event.clientY);
+    if (a) {
+      if (a !== hovered) setHovered(a);
+      a.dataset.pressed = "";
+    }
   };
+  const release = () => unpress();
   /** A press anywhere outside the preview, the prompt below included, closes it. */
   const outside = (event: PointerEvent) => {
     if (preview && !(event.target as Element).closest?.(".pdf-link-preview"))
@@ -584,23 +905,32 @@ export function createPdfLinks(options: PdfLinkOptions) {
   body.addEventListener("pointermove", move, { passive: true });
   body.addEventListener("pointerleave", leave);
   body.addEventListener("pointerdown", press, true);
+  addEventListener("pointerup", release, true);
+  addEventListener("pointercancel", release, true);
   body.addEventListener("click", click);
   addEventListener("pointerdown", outside, true);
   addEventListener("keydown", keys, true);
   return {
     page,
+    /** What a link points at, for tests and the reader (spec 3.5 “认出目标”). */
+    locate,
     destroy() {
       cancelAnimationFrame(frame);
       hide(true);
       setHovered(null);
       layers.delete(registered);
+      removeSource();
       body.removeEventListener("pointermove", move);
       body.removeEventListener("pointerleave", leave);
       body.removeEventListener("pointerdown", press, true);
+      removeEventListener("pointerup", release, true);
+      removeEventListener("pointercancel", release, true);
       body.removeEventListener("click", click);
       removeEventListener("pointerdown", outside, true);
       removeEventListener("keydown", keys, true);
       known.clear();
+      textOf.clear();
+      textNow.clear();
     },
   };
 }

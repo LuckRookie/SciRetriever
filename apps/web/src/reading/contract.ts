@@ -116,11 +116,37 @@ export interface ReferenceEntry {
   readonly doi: string | null;
   /** Its original text. */
   readonly text: string;
+  /** Its place in the list, from 0. */
+  readonly index: number;
+  /** The number it is printed with (“(38)”, “[38]”, “38.”), if any. */
+  readonly number: number | null;
+  /** Its segments' places: one-based page and region, where the structure has them. */
+  readonly places: readonly {
+    readonly page: number;
+    readonly region: PageBox;
+  }[];
+  readonly segmentIds: readonly string[];
+}
+/** A figure, table or scheme of the structure: its object blocks and captions. */
+export interface StructureFigure {
+  readonly kind: "figure" | "table" | "scheme";
+  /** One-based page of its first object. */
+  readonly page: number;
+  readonly objects: readonly PageBox[];
+  readonly captions: readonly PageBox[];
+  readonly captioned: boolean;
+}
+/** What the links read of the paper's structure (reading-experience 3.5 “认出目标”). */
+export interface PdfStructure {
+  readonly figures: readonly StructureFigure[];
+  readonly references: readonly ReferenceEntry[];
+  /** One-based pages that hold reference entries. */
+  readonly referencePages: ReadonlySet<number>;
 }
 /**
  * What the PDF's links read from the library (reading-experience 3.5
- * “链接”): the structure's leaf block at a point of a page, the reference
- * entry a segment is, and a DOI's paper; and what a reference entry's line
+ * “链接”): the structure's leaf block at a point of a page, the figures and
+ * reference entries, and a DOI's paper; and what a reference entry's line
  * does. Absent where there is no library.
  */
 export interface PdfLinkServices {
@@ -130,7 +156,15 @@ export interface PdfLinkServices {
     y: number,
   ): Promise<{ readonly region: PageBox; readonly segmentId: string } | null>;
   reference(segmentId: string): Promise<ReferenceEntry | null>;
+  /** The structure, read once; null without one. */
+  structure(): Promise<PdfStructure | null>;
+  /** The structure once read, else null (and its reading started). */
+  structureNow(): PdfStructure | null;
+  /** The entry a reading-copy block starting at this byte is, once read. */
+  entryAtByte(start: number): ReferenceEntry | null;
   paper(doi: string): Promise<LibraryPaper | null>;
+  /** After a jump: “已跳到第 n 页” with its way back (spec 3.5 “反馈”). */
+  jumped(page: number): void;
   /**
    * Adds the entry to the library in one step (materials 6.4.15), the
    * prompt after it with its actions shown by the reader. Resolves with the
