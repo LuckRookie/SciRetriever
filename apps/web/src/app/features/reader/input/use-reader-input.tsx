@@ -37,6 +37,7 @@ import {
   type ObjectAction,
 } from "./context-menu.js";
 import { ContextMenu, type ContextMenuRequest } from "./ContextMenu.js";
+import { sourceText, translatedBlock } from "../translation/fulltext-layer.js";
 import { ShortcutsDialog } from "./ShortcutsDialog.js";
 
 /** The marks' side of the context menu (`useReaderMarks().menu`). */
@@ -86,6 +87,14 @@ export interface ReaderInputBindings {
   zoomImage(src: string, alt: string): void;
   /** Shows the other view at this point (spec 4.3), not a jump. */
   otherView(): void;
+  /**
+   * “在原文里看” from a translated block (spec 3.5): its original region on
+   * the original page, with the line a place from the full text gets.
+   */
+  showOriginal(
+    page: number,
+    region: readonly [number, number, number, number],
+  ): void;
   animate(): boolean;
 }
 
@@ -333,6 +342,18 @@ export function useReaderInput() {
         case "copy-block":
         case "cite-block":
         case "translate-block": {
+          if (target.kind === "translated") {
+            // Spec 3.5: the translation as it shows; a quotation is of the
+            // original paragraph, as the reading copy quotes it.
+            const found = translatedBlock(target.element);
+            if (action === "copy-block")
+              void copyText((target.element.innerText || "").trim())
+                .then(done("已复制本段"))
+                .catch(failed);
+            else if (action === "cite-block" && found)
+              t.cite(sourceText(found.block.source), found.block.page);
+            return;
+          }
           if (target.kind !== "block") return;
           const page = Number(target.element.dataset.page) || null;
           // What shows is copied; a quotation and a translation always start
@@ -378,6 +399,14 @@ export function useReaderInput() {
           placeAtLine(target);
           t.otherView();
           return;
+        case "show-original": {
+          const found =
+            target.kind === "translated"
+              ? translatedBlock(target.element)
+              : null;
+          if (found) t.showOriginal(found.block.page, found.block.region);
+          return;
+        }
         case "scale":
           return;
       }
@@ -446,6 +475,11 @@ export function useReaderInput() {
       ...t.abilities,
       view: t.view ?? "doc",
       findable,
+      // The PDF view's own translated pages; not those beside the reading copy.
+      showOriginal:
+        target.kind === "translated" &&
+        t.view === "pdf" &&
+        !!t.body?.contains(target.element),
     });
     const items: MenuOption[] = [];
     let divider = false;
@@ -521,6 +555,11 @@ export function useReaderInput() {
     return {
       text: selection.toString(),
       rects: [...range.getClientRects()],
+      ...(el.closest(".ft-twin") ||
+      (elementOf(range.startContainer)?.closest(".ft-twin") &&
+        elementOf(range.endContainer)?.closest(".ft-twin"))
+        ? { translated: true }
+        : {}),
     };
   };
   const probe = (event: MouseEvent, element: Element | null) => {
@@ -558,7 +597,12 @@ export function useReaderInput() {
     if (selection?.rects.length) {
       const last = selection.rects.at(-1)!;
       open(
-        { kind: "selection", text: selection.text, rect: last },
+        {
+          kind: "selection",
+          text: selection.text,
+          rect: last,
+          ...(selection.translated ? { translated: true } : {}),
+        },
         last.left,
         last.bottom + 4,
         true,
@@ -644,6 +688,8 @@ export function useReaderInput() {
   };
 }
 
+const elementOf = (node: Node) =>
+  node instanceof Element ? node : node.parentElement;
 async function copyImage(image: HTMLImageElement) {
   // The verified picture already shown: its object URL, not a new download.
   const blob = await (await fetch(image.src)).blob();

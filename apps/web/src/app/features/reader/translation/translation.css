@@ -217,6 +217,17 @@
     background: white;
     color: #1d1d1b;
     box-shadow: var(--shadow-1);
+    /* Spec 3.5: the region tool's crosshair is the original page's only. */
+    cursor: auto;
+  }
+  /* Spec 3.5: the translation can be selected and copied, but a selection
+     stays on the translated pages or off them: pressed on a translated
+     page, the original's text layers are out of reach; pressed elsewhere,
+     the translated pages are. */
+  .reading-pdf-pages:not([data-select-in="twin"]) .ft-twin,
+  .reading-pdf-pages[data-select-in="twin"] .textLayer,
+  .ft-bars,
+  .ft-twin canvas {
     user-select: none;
   }
   [data-fulltext="only"] .ft-twin {

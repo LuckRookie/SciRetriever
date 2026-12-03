@@ -780,7 +780,9 @@ export function createPdfMarkSurface(
       const page = (event.target as Element).closest<HTMLElement>(
         ".reading-pdf-page",
       );
-      if (!page || (event.target as Element).closest(".mark-note")) return;
+      // The translated page beside or over it makes no marks (spec 3.5).
+      if (!page || (event.target as Element).closest(".mark-note, .ft-twin"))
+        return;
       if (!(tool === "region" || event.altKey)) return;
       const view = pages.get(Number(page.dataset.pdfPage));
       if (!view) return;

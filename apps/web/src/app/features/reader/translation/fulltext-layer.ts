@@ -252,6 +252,41 @@ interface Fitted {
   readonly overflow: boolean;
 }
 
+/** A block of a translated page as the context menu reads it (reading-experience 3.5). */
+export interface TranslatedBlock {
+  readonly page: number;
+  readonly leafId: string;
+  /** Where the block and its original stand on the page, 0–1000 page coordinates. */
+  readonly region: Region;
+  /** The original paragraph, as the parser wrote it. */
+  readonly source: string;
+}
+const blockInfo = new WeakMap<Element, TranslatedBlock>();
+/** The text a selection may begin in on the PDF: a translated page, or an original's text layer. */
+const TEXT = ".ft-twin, .textLayer";
+const elementOf = (node: Node) =>
+  node instanceof Element ? node : node.parentElement;
+/** The translated block an element of the page lies in, if any. */
+export function translatedBlock(el: Element | null): {
+  element: HTMLElement;
+  block: TranslatedBlock;
+} | null {
+  const element = el?.closest<HTMLElement>(".ft-twin .ft-block[data-leaf-id]");
+  const block = element ? blockInfo.get(element) : undefined;
+  return element && block ? { element, block } : null;
+}
+/**
+ * The original paragraph's words, for a quotation: the parser's text drawn
+ * as the reading copy draws it (formulas by KaTeX), read without the
+ * formulas' MathML.
+ */
+export function sourceText(source: string): string {
+  const el = document.createElement("div");
+  el.innerHTML = markdown.parseInline(source, { async: false }) as string;
+  for (const m of el.querySelectorAll(".katex-mathml")) m.remove();
+  return (el.textContent ?? "").replace(/\s+/gu, " ").trim();
+}
+
 /** What a mark says in its popover: its note, else its words. */
 const said = (m: ReadingMark) => m.note.trim() || `“${m.quote.trim()}”`;
 /**
@@ -367,6 +402,60 @@ export function createFullTextLayer(
     copied = new Map<number, HTMLCanvasElement>(),
     fitted = new Map<string, Fitted>(),
     located = new Map<string, Region | null>();
+  /*
+   * Spec 3.5: a selection stays on the translated pages or off them. Where
+   * the press falls decides which text can be selected until the next
+   * press: the translated blocks, or the original's text layers.
+   */
+  const pressed = (event: PointerEvent) => {
+    const root = container(),
+      target = event.target as Element | null;
+    if (!root || !target?.closest || !root.contains(target)) return;
+    const twin = !!target.closest(".ft-twin");
+    if (twin === (root.dataset.selectIn === "twin")) return;
+    if (twin) root.dataset.selectIn = "twin";
+    else delete root.dataset.selectIn;
+  };
+  document.addEventListener("pointerdown", pressed, true);
+  /*
+   * Text that cannot be selected still lies inside a range that passes it:
+   * dragged from an original page over its translated page, the browser
+   * puts the selection's end past the page (in the spine), the translation
+   * inside it. So the end is kept where it may be: on the kind of text the
+   * selection began on (translated pages, or text layers), else at the edge
+   * of the block of text it began in.
+   */
+  const keep = () => {
+    const root = container(),
+      s = getSelection();
+    if (mode === "off" || !root || !s?.anchorNode || !s.focusNode) return;
+    if (s.isCollapsed) return;
+    const from = elementOf(s.anchorNode);
+    const own = from && root.contains(from) && from.closest(TEXT);
+    if (!own) return;
+    const kind = own.classList.contains("ft-twin") ? ".ft-twin" : ".textLayer";
+    const to = elementOf(s.focusNode);
+    if (to && root.contains(to) && to.closest(kind)) return;
+    const start = document.createRange();
+    start.setStart(s.anchorNode, s.anchorOffset);
+    const forward = start.comparePoint(s.focusNode, s.focusOffset) >= 0;
+    // A translated page's text is its blocks; not its count of blocks left out.
+    const blocks =
+      kind === ".ft-twin"
+        ? own.querySelectorAll(".ft-block[data-leaf-id]")
+        : null;
+    const edge = document.createRange();
+    edge.selectNodeContents(
+      blocks?.length ? blocks[forward ? blocks.length - 1 : 0]! : own,
+    );
+    s.setBaseAndExtent(
+      s.anchorNode,
+      s.anchorOffset,
+      forward ? edge.endContainer : edge.startContainer,
+      forward ? edge.endOffset : edge.startOffset,
+    );
+  };
+  document.addEventListener("selectionchange", keep);
   const clear = (view: PdfPageView) => {
     view.element.querySelector(":scope > .ft-twin")?.remove();
     drawn.delete(view.page);
@@ -465,6 +554,13 @@ export function createFullTextLayer(
       const [x0, y0, x1, y1] = region,
         el = document.createElement("div");
       el.className = "ft-block";
+      el.dataset.leafId = block.leaf_id;
+      blockInfo.set(el, {
+        page: n,
+        leafId: block.leaf_id,
+        region,
+        source: block.source,
+      });
       el.dataset.type = block.type;
       el.dataset.role = block.role;
       Object.assign(el.style, {
@@ -584,6 +680,8 @@ export function createFullTextLayer(
       for (const n of views.keys()) draw(n);
     },
     destroy() {
+      document.removeEventListener("pointerdown", pressed, true);
+      document.removeEventListener("selectionchange", keep);
       for (const view of views.values()) clear(view);
       views.clear();
       data.clear();
@@ -591,7 +689,10 @@ export function createFullTextLayer(
       fitted.clear();
       located.clear();
       const root = container();
-      if (root) delete root.dataset.fulltext;
+      if (root) {
+        delete root.dataset.fulltext;
+        delete root.dataset.selectIn;
+      }
     },
   };
 }

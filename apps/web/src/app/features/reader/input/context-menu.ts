@@ -5,13 +5,21 @@ import type { CommandId } from "./commands.js";
  * right-clicked, which operations its menu lists, and where it opens.
  */
 export type MenuTarget =
-  | { kind: "selection"; text: string; rect: DOMRect | null }
+  | {
+      kind: "selection";
+      text: string;
+      rect: DOMRect | null;
+      /** On a translated page (spec 3.5): read and copied only. */
+      translated?: boolean;
+    }
   | { kind: "mark"; id: string }
   | { kind: "link"; element: HTMLAnchorElement; internal: boolean }
   | { kind: "figure"; element: HTMLImageElement }
   | { kind: "table"; element: HTMLTableElement }
   | { kind: "formula"; element: HTMLElement; tex: string }
   | { kind: "block"; element: HTMLElement }
+  /** A block of a translated PDF page (spec 3.5). */
+  | { kind: "translated"; element: HTMLElement }
   | { kind: "pdf-page"; page: number; element: HTMLElement }
   | { kind: "blank" };
 
@@ -22,6 +30,9 @@ const FIELDS =
 export const DESK = ".reader-surface";
 const LINK = "a[href]";
 const BLOCK = "[data-byte-start]";
+/** A translated PDF page, and a block on it (spec 3.5). */
+const TWIN = ".ft-twin";
+const TWIN_BLOCK = ".ft-block[data-leaf-id]";
 
 export interface TargetProbe {
   /** The element under the pointer, or the focused one for the keyboard. */
@@ -29,7 +40,12 @@ export interface TargetProbe {
   x: number;
   y: number;
   /** The selection's rectangles, when it lies in the reading area. */
-  selection: { text: string; rects: readonly DOMRect[] } | null;
+  selection: {
+    text: string;
+    rects: readonly DOMRect[];
+    /** It lies on a translated page. */
+    translated?: boolean;
+  } | null;
   /** The mark drawn under this point, if any. */
   markAt: (x: number, y: number) => string | null;
 }
@@ -60,7 +76,18 @@ export function menuTarget(probe: TargetProbe): MenuTarget | null {
       kind: "selection",
       text: probe.selection.text,
       rect: probe.selection.rects.at(-1) ?? null,
+      ...(probe.selection.translated ? { translated: true } : {}),
     };
+  // A translated page holds no marks, links or pictures of its own: a
+  // block on it, else the page (spec 3.5).
+  if (el.closest(TWIN)) {
+    const block = el.closest<HTMLElement>(TWIN_BLOCK);
+    if (block) return { kind: "translated", element: block };
+    const page = el.closest<HTMLElement>("[data-pdf-page]");
+    return page
+      ? { kind: "pdf-page", page: Number(page.dataset.pdfPage), element: page }
+      : { kind: "blank" };
+  }
   const markElement = el.closest<HTMLElement>(
     ".mark-note[data-id], .mark-region[data-id], .mark-highlight[data-id]",
   );
@@ -116,6 +143,7 @@ export type ObjectAction =
   | "copy-table"
   | "copy-latex"
   | "other-view"
+  | "show-original"
   | "scale";
 export const OBJECT_LABELS: Record<ObjectAction, string> = {
   copy: "复制",
@@ -133,6 +161,7 @@ export const OBJECT_LABELS: Record<ObjectAction, string> = {
   "copy-table": "复制表格",
   "copy-latex": "复制 LaTeX",
   "other-view": "在 PDF 中查看此处",
+  "show-original": "在原文里看",
   scale: "比例",
 };
 /** Keys written beside an object's operation, as the browser has them. */
@@ -151,6 +180,8 @@ export interface MenuAbilities {
   otherView: boolean;
   /** The selection lies in one block and is at most 80 characters. */
   findable: boolean;
+  /** “在原文里看” from a translated block: its original page is in this view. */
+  showOriginal?: boolean;
 }
 /** The three parts of spec 1.8.2: the object's, the reading part, the paper part. */
 export function menuEntries(
@@ -160,6 +191,8 @@ export function menuEntries(
   const object: MenuEntry[] = (() => {
     switch (target.kind) {
       case "selection":
+        // Spec 3.5: a translation is read and copied, never marked.
+        if (target.translated) return ["copy"];
         return [
           "copy",
           "cite",
@@ -184,6 +217,12 @@ export function menuEntries(
           ...((can.canTranslateBlock ?? can.canTranslate)
             ? (["translate-block"] as const)
             : []),
+        ];
+      case "translated":
+        return [
+          "copy-block",
+          "cite-block",
+          ...(can.showOriginal ? (["show-original"] as const) : []),
         ];
       case "pdf-page":
         return ["go-page", ...(can.canMark ? (["tool-region"] as const) : [])];

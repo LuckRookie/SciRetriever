@@ -185,6 +185,15 @@ export interface ReaderFrame {
    * (`jumped`: as a jump back, spec 4.4); the other kind is followed (spec 4.3).
    */
   follow?: (anchor: ReadingAnchor, jumped?: boolean) => void | Promise<void>;
+  /**
+   * Set by the PDF engine (reading-experience 3.5, “在原文里看” on the
+   * translated page): the region (0–1000 page coordinates) on the reading
+   * line, with the 2 px line left of it that a place from the full text gets.
+   */
+  showPdfRegion?: (
+    page: number,
+    region: readonly [number, number, number, number],
+  ) => void;
   /** A follow asked before the engine set `follow`; the engine takes it over. */
   queuedFollow?: { anchor: ReadingAnchor; done: () => void };
   /**

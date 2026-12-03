@@ -647,7 +647,12 @@ export default function Reader() {
     fullTextMode = useRef(fullText.mode),
     marksOpen = useRef(marks.open),
     /** A mark to show on the original page once the translated pages make way (spec 3.5). */
-    markAfterOriginal = useRef<string | null>(null);
+    markAfterOriginal = useRef<string | null>(null),
+    /** A translated block's original region, shown likewise (spec 3.5). */
+    regionAfterOriginal = useRef<{
+      page: number;
+      region: readonly [number, number, number, number];
+    } | null>(null);
   marksOpen.current = marks.open;
   // Bumped whenever another view becomes active, so its twin layer catches up.
   const [viewToken, setViewToken] = useState(0);
@@ -676,6 +681,15 @@ export default function Reader() {
       // After the place is kept: two frames, then the mark's own place.
       requestAnimationFrame(() =>
         requestAnimationFrame(() => marksOpen.current(markId)),
+      );
+    }
+    const place = regionAfterOriginal.current;
+    if (place && fullText.mode !== "only") {
+      regionAfterOriginal.current = null;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          frame.current?.showPdfRegion?.(place.page, place.region),
+        ),
       );
     }
   }, [fullText.mode, ready, viewToken]);
@@ -2708,6 +2722,15 @@ export default function Reader() {
     find: findText,
     zoomImage: (src, alt) => setZoomImage({ src, alt }),
     otherView: () => changeMode(viewKind === "doc" ? "pdf" : "doc"),
+    // Spec 3.5: beside the original the place is shown at once; over it,
+    // the original comes back first, as for a mark.
+    showOriginal: (page, region) => {
+      frame.current?.beforeJump?.();
+      if (fullTextMode.current !== "only")
+        return frame.current?.showPdfRegion?.(page, region);
+      regionAfterOriginal.current = { page, region };
+      textModeChoice.set("original");
+    },
     animate: () => !reduced,
   });
   /** A tool of the top bar: its operation's name, and its keys in the hint. */

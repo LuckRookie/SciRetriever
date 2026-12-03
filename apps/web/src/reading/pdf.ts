@@ -904,6 +904,11 @@ export async function renderPdf(
       },
     };
   };
+  frame.showPdfRegion = (page, region) => {
+    if (!placeholders[page - 1]) return;
+    place(page, Math.max(0, region[1]) / 1000);
+    locator(page, region);
+  };
   frame.anchor = () => {
     return {
       kind: "pdf",

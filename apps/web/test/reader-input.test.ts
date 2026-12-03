@@ -269,6 +269,62 @@ describe("context menu (spec 1.8.2)", () => {
       ),
     ).toEqual(["open-link", "copy-link"]);
   });
+  it("reads a translated PDF page as copy only: its selection, its blocks, its page (spec 3.5)", () => {
+    const rect = { left: 0, right: 20, top: 0, bottom: 20 } as DOMRect;
+    const block = { dataset: { leafId: "b1" } };
+    const onTwin = fake({
+      ...desk,
+      ".ft-twin": {},
+      ".ft-block[data-leaf-id]": block,
+      "[data-pdf-page]": { dataset: { pdfPage: "4" } },
+    });
+    // The selection first, marked as on the translated page.
+    expect(
+      probe(onTwin, {
+        selection: { text: "译文", rects: [rect], translated: true },
+      }),
+    ).toMatchObject({ kind: "selection", translated: true });
+    // A block of it, even where the original below holds a mark.
+    expect(probe(onTwin, { markAt: () => "m1" })).toEqual({
+      kind: "translated",
+      element: block,
+    });
+    // Off its blocks: the page, never the original's mark.
+    expect(
+      probe(
+        fake({
+          ...desk,
+          ".ft-twin": {},
+          "[data-pdf-page]": { dataset: { pdfPage: "4" } },
+        }),
+        { markAt: () => "m1" },
+      ),
+    ).toMatchObject({ kind: "pdf-page", page: 4 });
+    const pdf = { ...can, view: "pdf" as const };
+    expect(
+      menuEntries(
+        { kind: "selection", text: "译文", rect: null, translated: true },
+        pdf,
+      ),
+    ).toEqual(["copy"]);
+    expect(
+      menuEntries(
+        { kind: "translated", element: {} as HTMLElement },
+        { ...pdf, showOriginal: true },
+      ),
+    ).toEqual([
+      "copy-block",
+      "cite-block",
+      "show-original",
+      "-",
+      ...reading,
+      ...paper,
+    ]);
+    // Beside the reading copy its original is not in that view.
+    expect(
+      menuEntries({ kind: "translated", element: {} as HTMLElement }, pdf),
+    ).not.toContain("show-original");
+  });
   it("leaves out what the paper or the deployment lacks (M13, M14)", () => {
     const lacking = {
       ...can,
