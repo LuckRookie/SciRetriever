@@ -414,7 +414,14 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     // The service's side of 6.4.15, answered here one reply at a time.
     const asked: { path: string; body: unknown }[] = [];
     const replies: { status: number; json: unknown }[] = [];
-    let release: () => void = () => {};
+    // Each reply waits for its release, whichever comes first.
+    let released = 0,
+      served = 0;
+    const waiting: (() => void)[] = [];
+    const release = () => {
+      released++;
+      waiting.shift()?.();
+    };
     await page.route(
       (url) => url.pathname === "/api/library/add-from-reference",
       async (route) => {
@@ -423,7 +430,9 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
           body: route.request().postDataJSON() as unknown,
         });
         // The press is seen waiting before the reply comes.
-        await new Promise<void>((done) => (release = done));
+        if (released <= served)
+          await new Promise<void>((done) => waiting.push(done));
+        served++;
         const reply = replies.shift()!;
         await route.fulfill({ status: reply.status, json: reply.json });
       },
@@ -573,13 +582,14 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     await toast.getByRole("button", { name: "获取 PDF" }).click();
     await page.getByRole("dialog", { name: "获取 PDF" }).waitFor();
     await addShot(page, "acquire");
-    await page
-      .getByRole("dialog", { name: "获取 PDF" })
-      .getByRole("button", { name: "关闭对话框" })
-      .click();
+    // The press on the prompt closed the preview; Esc closes the dialog
+    // alone, right away (spec 1.8.6).
+    expect(await preview.count()).toBe(0);
+    await page.keyboard.press("Escape");
     await expect
       .poll(() => page.getByRole("dialog", { name: "获取 PDF" }).count())
       .toBe(0);
+    expect(await page.locator(".reading-pdf-page").count()).toBeGreaterThan(0);
 
     // 4. Without a DOI: “去‘指定文献’核对” opens 指定文献 with the entry filled in.
     entryDoi.doi = null;

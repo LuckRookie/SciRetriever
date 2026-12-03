@@ -546,6 +546,9 @@ export function createPdfLinks(options: PdfLinkOptions) {
   };
   const press = (event: PointerEvent) => {
     down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+  };
+  /** A press anywhere outside the preview, the prompt below included, closes it. */
+  const outside = (event: PointerEvent) => {
     if (preview && !(event.target as Element).closest?.(".pdf-link-preview"))
       hide(true);
   };
@@ -565,8 +568,15 @@ export function createPdfLinks(options: PdfLinkOptions) {
   };
   const keys = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !preview) return;
-    // Menus and popovers above it close first (spec 1.8.6).
-    if (document.querySelector(".ui-context-menu")) return;
+    // Menus, popovers and dialogs above it close first (spec 1.8.6): a
+    // dialog opened from the preview's prompt takes its own Esc.
+    if (
+      document.querySelector(".ui-context-menu, .ui-overlay") ||
+      (event.target as Element | null)?.closest?.(
+        "[role='dialog'], [role='menu'], .ui-popover:not(.pdf-link-preview)",
+      )
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
     hide(true);
@@ -575,6 +585,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
   body.addEventListener("pointerleave", leave);
   body.addEventListener("pointerdown", press, true);
   body.addEventListener("click", click);
+  addEventListener("pointerdown", outside, true);
   addEventListener("keydown", keys, true);
   return {
     page,
@@ -587,6 +598,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
       body.removeEventListener("pointerleave", leave);
       body.removeEventListener("pointerdown", press, true);
       body.removeEventListener("click", click);
+      removeEventListener("pointerdown", outside, true);
       removeEventListener("keydown", keys, true);
       known.clear();
     },

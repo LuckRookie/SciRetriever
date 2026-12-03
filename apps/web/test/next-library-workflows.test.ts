@@ -78,7 +78,13 @@ it("opens keyboard search and the task page without starting work, and preserves
     await page.keyboard.press("Escape");
     await bar.getByRole("button", { name: "获取 PDF 1", exact: true }).click();
     await page.getByRole("dialog", { name: "获取 PDF", exact: true }).waitFor();
+    // Esc closes the dialog, as from the reader's prompt.
     await page.keyboard.press("Escape");
+    await expect
+      .poll(() =>
+        page.getByRole("dialog", { name: "获取 PDF", exact: true }).count(),
+      )
+      .toBe(0);
     expect(await w.env.app.jobs!.listJobs(10)).toHaveLength(0);
     const job = await w.env.app.jobService!.create({
       target_kind: "selector",
