@@ -108,7 +108,7 @@ it("imports PDFs dropped on the library list through a file batch, into the fold
       .poll(() => card.locator(".library-drop-line").textContent(), {
         timeout: 30_000,
       })
-      .toMatch(/^认出 2 篇，其中 0 篇已在文献库；0 篇需要你决定$/u);
+      .toMatch(/^认出 2 篇$/u);
     await card.getByRole("button", { name: "打开批次", exact: true }).waitFor();
     await shot(page, "library-drop-card");
     await card.getByRole("button", { name: "确认入库", exact: true }).click();

@@ -308,7 +308,7 @@ function DropCard({
         : stage.kind === "recognizing"
           ? "正在认篇…"
           : stage.kind === "recognized"
-            ? `认出 ${stage.found.toLocaleString()} 篇，其中 ${stage.inLibrary.toLocaleString()} 篇已在文献库；${stage.deciding.toLocaleString()} 篇需要你决定`
+            ? `认出 ${stage.found.toLocaleString()} 篇${stage.inLibrary ? `，其中 ${stage.inLibrary.toLocaleString()} 篇已在文献库` : ""}${stage.deciding ? `；${stage.deciding.toLocaleString()} 篇需要你决定` : ""}`
             : stage.kind === "confirming"
               ? "正在入库…"
               : stage.kind === "done"
