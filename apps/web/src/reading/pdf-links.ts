@@ -629,7 +629,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
     part.className = "pdf-link-paper";
     if (!entry.doi)
       part.append(
-        lineButton("去‘指定文献’核对", () => {
+        lineButton("去“指定文献”核对", () => {
           hide(true);
           services.check(entry);
         }),

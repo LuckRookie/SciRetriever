@@ -192,7 +192,7 @@ export const OBJECT_LABELS: Record<ObjectAction, string> = {
   "copy-link": "复制链接地址",
   "open-reference": "打开",
   "add-reference": "加入文献库",
-  "check-reference": "去‘指定文献’核对",
+  "check-reference": "去“指定文献”核对",
   "copy-reference": "复制这一条",
   "copy-doi": "复制 DOI",
   "copy-block": "复制本段",

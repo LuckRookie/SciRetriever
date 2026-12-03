@@ -597,7 +597,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     await linkOf(page, "internal").waitFor({ state: "attached" });
     await hover();
     expect(await preview.locator(".pdf-link-line a").count()).toBe(0);
-    await expect.poll(() => add.textContent()).toBe("去‘指定文献’核对");
+    await expect.poll(() => add.textContent()).toBe("去“指定文献”核对");
     await addShot(page, "no-doi");
     await add.click();
     const box = page.getByRole("textbox", {
@@ -966,7 +966,7 @@ it("finds what a link names when every destination is the whole page: figures wi
     expect(ref39.region[1]).toBeGreaterThan(175);
     await page
       .locator(".pdf-link-preview")
-      .getByRole("button", { name: "去‘指定文献’核对" })
+      .getByRole("button", { name: "去“指定文献”核对" })
       .waitFor();
 
     // 4. Pressed, the tint one step deeper; the jump says where, with 返回.
@@ -1045,7 +1045,7 @@ it("finds what a link names when every destination is the whole page: figures wi
     });
     await menu.waitFor();
     expect((await items()).slice(0, 2)).toEqual([
-      "去‘指定文献’核对",
+      "去“指定文献”核对",
       "复制这一条",
     ]);
     await page.keyboard.press("Escape");
