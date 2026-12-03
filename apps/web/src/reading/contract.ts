@@ -158,7 +158,7 @@ export interface PdfLinkServices {
     y: number,
   ): Promise<{ readonly region: PageBox; readonly segmentId: string } | null>;
   reference(segmentId: string): Promise<ReferenceEntry | null>;
-  /** The structure, read once; null without one. */
+  /** The structure, kept once read; null without one; rejects while it cannot be read (read again later). */
   structure(): Promise<PdfStructure | null>;
   /** The structure once read, else null (and its reading started). */
   structureNow(): PdfStructure | null;

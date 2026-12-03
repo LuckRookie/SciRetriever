@@ -821,7 +821,7 @@ function build(
         return entry ? { entry, services: links } : null;
       });
       controller.signal.addEventListener("abort", off, { once: true });
-      void links.structure();
+      void links.structure().catch(() => undefined);
     }
     if (kind === "pdf") {
       frame.pdfLinks = links;

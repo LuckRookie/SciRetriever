@@ -15,7 +15,8 @@ import type {
 } from "../../../reading/contract.js";
 import { entryNumber } from "../../../reading/pdf-targets.js";
 import { readDocument } from "../../../reading/transport.js";
-import type { ApiClient } from "../../data/api.js";
+import { keptRead } from "../../../reading/session-cache.js";
+import { ApiError, type ApiClient } from "../../data/api.js";
 import { archiveQuery } from "../../data/archive.js";
 import { emptyQuery, searchLibrary } from "../../data/library.js";
 import { record } from "../../data/wire.js";
@@ -70,54 +71,62 @@ export function pdfLinkServices(options: {
   readonly jumped: (page: number) => void;
 }): PdfLinkServices {
   const { api, ctx, document } = options;
-  let segments: Promise<readonly Segment[]> | null = null;
-  const allSegments = () =>
-    (segments ??= (async () => {
-      if (!document) return [];
-      const out: Segment[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: DocumentReadResultMap["segments"] = await readDocument(
-          ctx,
-          "segments",
-          {
-            document_version_id: document.document_version_id,
-            section_id: null,
-            limit: 200,
-            cursor,
-          },
-        );
-        out.push(...page.segments);
-        cursor = page.next_cursor;
-      } while (cursor);
-      return out;
-    })().catch(() => {
-      segments = null;
-      return [];
-    }));
-  let annotationRead: Promise<StructureAnnotation | null> | null = null;
-  const readAnnotation = () =>
-    (annotationRead ??= (async () => {
+  // Each read is kept once it succeeds; a failed one is read again on the
+  // next use, after a pause, never kept as “nothing there”.
+  const allSegments = keptRead(async (): Promise<readonly Segment[]> => {
+    if (!document) return [];
+    const out: Segment[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: DocumentReadResultMap["segments"] = await readDocument(
+        ctx,
+        "segments",
+        {
+          document_version_id: document.document_version_id,
+          section_id: null,
+          limit: 200,
+          cursor,
+        },
+      );
+      out.push(...page.segments);
+      cursor = page.next_cursor;
+    } while (cursor);
+    return out;
+  });
+  /** “No annotation” and “not a usable one” are answers; anything else is a failure. */
+  const noAnnotation = (error: unknown) =>
+    error instanceof ApiError &&
+    error.kind === "business" &&
+    /annotation-(?:missing|invalid)/u.test(`${error.code} ${error.message}`);
+  /**
+   * The structure annotation: null when the paper has none (or one that
+   * cannot be used), an answer kept like any other; a failure to reach it
+   * rejects and is read again later.
+   */
+  const readAnnotation = keptRead(
+    async (): Promise<StructureAnnotation | null> => {
       if (!document) return null;
       let continuation: string | null = null,
         annotation: string | null = null,
         text = "";
       do {
-        const r = record(
-          await archiveQuery(
-            api,
-            "document-annotation",
-            {
-              document_version_id: document.document_version_id,
-              annotation_id: annotation,
-              field: "all",
-              max_bytes: 65536,
-              continuation,
-            },
-            ctx.signal,
-          ),
-          "annotation",
-        );
+        const reply: unknown = await archiveQuery(
+          api,
+          "document-annotation",
+          {
+            document_version_id: document.document_version_id,
+            annotation_id: annotation,
+            field: "all",
+            max_bytes: 65536,
+            continuation,
+          },
+          ctx.signal,
+        ).catch((error: unknown) => {
+          if (noAnnotation(error)) return null;
+          throw error;
+        });
+        if (reply === null) return null;
+        const r = record(reply, "annotation");
         if (typeof r.text !== "string" || typeof r.annotation_id !== "string")
           return null;
         if (annotation && annotation !== r.annotation_id) return null;
@@ -127,90 +136,84 @@ export function pdfLinkServices(options: {
         continuation =
           typeof r.continuation === "string" ? r.continuation : null;
       } while (continuation);
-      return parseStructureAnnotation(JSON.parse(text));
-    })().catch(() => {
-      annotationRead = null;
-      return null;
-    }));
-  /** The figures and the reference list with their places (spec 3.5 “认出目标”). */
-  let structureRead: Promise<PdfStructure | null> | null = null,
-    structureNow: PdfStructure | null = null,
-    byteEntries: { start: number; end: number; entry: ReferenceEntry }[] = [];
-  const structure = () =>
-    (structureRead ??= (async () => {
-      const [annotation, list] = await Promise.all([
-        readAnnotation(),
-        allSegments(),
-      ]);
-      if (!annotation) return null;
-      const byId = new Map(list.map((s) => [s.segment_id, s]));
-      const places = (ids: readonly string[]) =>
-        ids.flatMap((id) => {
-          const s = byId.get(id);
-          if (!s) return [];
-          return [
-            ...(s.region && s.page ? [{ page: s.page, region: s.region }] : []),
-            ...(s.continuation_regions ?? []),
-          ];
-        });
-      // A figure's panels share its caption: one figure, its objects together.
-      const groups = new Map<
-        string,
-        StructureFigure & { objects: PageBox[] }
-      >();
-      for (const f of annotation.figures) {
-        const captionIds =
-          "caption_segment_ids" in f
-            ? f.caption_segment_ids
-            : f.caption_segment_id
-              ? [f.caption_segment_id]
-              : [];
-        const key = captionIds.length
-          ? `${f.kind}:${captionIds.join(",")}`
-          : `${f.kind}:${f.object_segment_id}`;
-        const object = byId.get(f.object_segment_id);
-        const group = groups.get(key) ?? {
-          kind: f.kind,
-          page: object?.page ?? f.page + 1,
-          objects: [],
-          captions: places(captionIds).map((c) => c.region),
-          captioned: captionIds.length > 0,
-        };
-        if (object?.region && object.page === group.page)
-          group.objects.push(object.region);
-        groups.set(key, group);
+      try {
+        return parseStructureAnnotation(JSON.parse(text));
+      } catch {
+        return null;
       }
-      const references: ReferenceEntry[] = annotation.references.map((r) => ({
-        referenceId: `${annotation.annotation_id}:${r.reference_index}`,
-        doi: r.doi,
-        text: r.text,
-        index: r.reference_index,
-        number: entryNumber(r.text),
-        places: places(r.segment_ids),
-        segmentIds: r.segment_ids,
-      }));
-      const referencePages = new Set<number>();
-      for (const r of annotation.references)
-        for (const id of r.segment_ids) {
-          const page = byId.get(id)?.page;
-          if (page) referencePages.add(page);
-        }
-      byteEntries = references.flatMap((entry) =>
-        entry.segmentIds.flatMap((id) => {
-          const s = byId.get(id);
-          return s ? [{ start: s.start_utf8, end: s.end_utf8, entry }] : [];
-        }),
-      );
-      structureNow = {
-        figures: [...groups.values()],
-        references,
-        referencePages,
+    },
+  );
+  /** The figures and the reference list with their places (spec 3.5 “认出目标”). */
+  let structureNow: PdfStructure | null = null,
+    byteEntries: { start: number; end: number; entry: ReferenceEntry }[] = [];
+  const structure = keptRead(async (): Promise<PdfStructure | null> => {
+    const [annotation, list] = await Promise.all([
+      readAnnotation(),
+      allSegments(),
+    ]);
+    if (!annotation) return null;
+    const byId = new Map(list.map((s) => [s.segment_id, s]));
+    const places = (ids: readonly string[]) =>
+      ids.flatMap((id) => {
+        const s = byId.get(id);
+        if (!s) return [];
+        return [
+          ...(s.region && s.page ? [{ page: s.page, region: s.region }] : []),
+          ...(s.continuation_regions ?? []),
+        ];
+      });
+    // A figure's panels share its caption: one figure, its objects together.
+    const groups = new Map<string, StructureFigure & { objects: PageBox[] }>();
+    for (const f of annotation.figures) {
+      const captionIds =
+        "caption_segment_ids" in f
+          ? f.caption_segment_ids
+          : f.caption_segment_id
+            ? [f.caption_segment_id]
+            : [];
+      const key = captionIds.length
+        ? `${f.kind}:${captionIds.join(",")}`
+        : `${f.kind}:${f.object_segment_id}`;
+      const object = byId.get(f.object_segment_id);
+      const group = groups.get(key) ?? {
+        kind: f.kind,
+        page: object?.page ?? f.page + 1,
+        objects: [],
+        captions: places(captionIds).map((c) => c.region),
+        captioned: captionIds.length > 0,
       };
-      return structureNow;
-    })().catch(() => {
-      structureRead = null;
-      return null;
+      if (object?.region && object.page === group.page)
+        group.objects.push(object.region);
+      groups.set(key, group);
+    }
+    const references: ReferenceEntry[] = annotation.references.map((r) => ({
+      referenceId: `${annotation.annotation_id}:${r.reference_index}`,
+      doi: r.doi,
+      text: r.text,
+      index: r.reference_index,
+      number: entryNumber(r.text),
+      places: places(r.segment_ids),
+      segmentIds: r.segment_ids,
     }));
+    const referencePages = new Set<number>();
+    for (const r of annotation.references)
+      for (const id of r.segment_ids) {
+        const page = byId.get(id)?.page;
+        if (page) referencePages.add(page);
+      }
+    byteEntries = references.flatMap((entry) =>
+      entry.segmentIds.flatMap((id) => {
+        const s = byId.get(id);
+        return s ? [{ start: s.start_utf8, end: s.end_utf8, entry }] : [];
+      }),
+    );
+    structureNow = {
+      figures: [...groups.values()],
+      references,
+      referencePages,
+    };
+    return structureNow;
+  });
   return {
     async blockAt(page, x, y) {
       // The smallest leaf block holding the point, on its page or the part
@@ -237,11 +240,11 @@ export function pdfLinkServices(options: {
     },
     structure,
     structureNow() {
-      if (!structureNow) void structure();
+      if (!structureNow) void structure().catch(() => undefined);
       return structureNow;
     },
     entryAtByte(start) {
-      if (!structureNow) void structure();
+      if (!structureNow) void structure().catch(() => undefined);
       return (
         byteEntries.find((e) => start >= e.start && start < e.end)?.entry ??
         null

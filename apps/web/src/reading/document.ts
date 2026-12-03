@@ -36,6 +36,7 @@ import {
   readResourceBytes,
 } from "./transport.js";
 import { READER_PROBE, probeCount } from "./probe.js";
+import { keptRead } from "./session-cache.js";
 import {
   anchorRatio,
   placeDelta,
@@ -311,38 +312,41 @@ export async function renderDocument(
   const blocks = () => rendered.map((r) => r.element);
   type Unit = DocumentTranslationResult["units"][number];
   /** The stored translation by every segment it covers; null until read. */
-  let units: Map<string, Unit> | null = null,
-    unitsLoading: Promise<boolean> | null = null;
+  let units: Map<string, Unit> | null = null;
   const labels = frame.textLabels ?? {
     untranslated: "未译",
     marks: (count: number) => `批注 ${count}`,
     marksAction: (count: number) => `这段有 ${count} 条批注`,
     loadFailed: "译文没有读到，按原文显示。",
   };
-  /** Reads the version's translation once; false when it could not be read. */
-  const ensureUnits = () => {
-    if (units) return Promise.resolve(true);
-    unitsLoading ??= readDocumentTranslation(
+  /**
+   * Reads the version's translation, kept once read; false when it could
+   * not be read. A failure is read again on a later use, after a pause
+   * (`keptRead`), and said once.
+   */
+  const readUnits = keptRead(async () => {
+    const list = await readDocumentTranslation(
       ctx,
       docId,
       undefined,
       askedLanguage,
-    ).then(
-      (list) => {
-        const map = new Map<string, Unit>();
-        for (const unit of list)
-          for (const id of unit.segment_ids) map.set(id, unit);
-        units = map;
-        return true;
-      },
-      () => {
-        unitsLoading = null;
-        if (!ctx.signal.aborted) frame.onNote?.(labels.loadFailed);
-        return false;
-      },
     );
-    return unitsLoading;
-  };
+    const map = new Map<string, Unit>();
+    for (const unit of list)
+      for (const id of unit.segment_ids) map.set(id, unit);
+    units = map;
+    return true;
+  });
+  let unitsFailure: unknown = null;
+  const ensureUnits = () =>
+    units
+      ? Promise.resolve(true)
+      : readUnits().catch((error: unknown) => {
+          if (!ctx.signal.aborted && error !== unitsFailure)
+            frame.onNote?.(labels.loadFailed);
+          unitsFailure = error;
+          return false;
+        });
   /** The first segment starting at or after `offset` (segments are in text order). */
   const segmentFrom = (offset: number) => {
     let low = 0,

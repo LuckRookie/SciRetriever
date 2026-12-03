@@ -24,6 +24,7 @@ import {
   type TargetKind,
 } from "./pdf-targets.js";
 import { addReferenceSource } from "./reference-targets.js";
+import { keptRead } from "./session-cache.js";
 
 const EMPTY_STRUCTURE: PdfStructure = {
   figures: [],
@@ -238,44 +239,47 @@ const NOWHERE = "这个链接在 PDF 里没有可定位的位置";
  */
 export function createPdfLinks(options: PdfLinkOptions) {
   const { body } = options;
-  const known = new Map<number, Promise<PdfLink[]>>(),
+  // A page's links and its text, each read once it is needed and kept once
+  // read; a failed read is not kept as “none”, it is read again on a later
+  // use after a pause (`keptRead`).
+  const linksRead = new Map<number, () => Promise<PdfLink[]>>(),
     linksNow = new Map<number, PdfLink[]>(),
     links = new WeakMap<HTMLAnchorElement, PdfLink>();
-  // The pages' text, read once a page needs it: what links cover, captions
-  // and reference entries.
-  const textOf = new Map<number, Promise<Run[]>>(),
+  const textOf = new Map<number, () => Promise<Run[]>>(),
     textNow = new Map<number, Run[]>();
-  const runs = (n: number): Promise<Run[]> => {
-    let found = textOf.get(n);
+  const pageRead = <T>(
+    reads: Map<number, () => Promise<T>>,
+    now: Map<number, T>,
+    n: number,
+    read: (proxy: PDFPageProxy) => Promise<T>,
+    proxy?: PDFPageProxy,
+  ): Promise<T> | null => {
+    let found = reads.get(n);
     if (!found) {
-      const pdf = options.pdf();
-      found =
-        pdf && n >= 1 && n <= pdf.numPages
-          ? pdf
-              .getPage(n)
-              .then(pageRuns)
-              .then((list) => {
-                textNow.set(n, list);
-                return list;
-              })
-              .catch(() => [])
-          : Promise.resolve([]);
-      textOf.set(n, found);
+      // The page asked for afresh on each try: a drawn page's proxy may be
+      // gone by a later one.
+      let first = proxy;
+      found = keptRead(async () => {
+        const at = first ?? (await options.pdf()!.getPage(n));
+        first = undefined;
+        const value = await read(at);
+        now.set(n, value);
+        return value;
+      });
+      reads.set(n, found);
     }
-    return found;
+    const pdf = options.pdf();
+    return proxy || (pdf && n >= 1 && n <= pdf.numPages) ? found() : null;
   };
+  /** A page's text: what links cover, captions and reference entries. */
+  const runs = (n: number): Promise<Run[]> =>
+    pageRead(textOf, textNow, n, pageRuns)?.catch(() => []) ??
+    Promise.resolve([]);
   /** A drawn page's links, laid over it once their annotations are read. */
   const page = (n: number, element: HTMLElement, proxy: PDFPageProxy) => {
-    let found = known.get(n);
-    if (!found) {
-      found = pageLinks(proxy)
-        .catch(() => [])
-        .then((list) => {
-          linksNow.set(n, list);
-          return list;
-        });
-      known.set(n, found);
-    }
+    const found = pageRead(linksRead, linksNow, n, pageLinks, proxy)!.catch(
+      () => [] as PdfLink[],
+    );
     // A page of the reference list: its text is ready for the menu.
     void options
       .services()
@@ -410,17 +414,10 @@ export function createPdfLinks(options: PdfLinkOptions) {
     return doi ? { ...entry, doi, doiFromLink: true } : entry;
   };
   /** A page's links, read from the file when the page has not been drawn. */
-  const linksOf = async (n: number): Promise<PdfLink[]> => {
-    if (linksNow.has(n)) return linksNow.get(n)!;
-    const pdf = options.pdf();
-    if (!pdf || n < 1 || n > pdf.numPages) return [];
-    const list = await pdf
-      .getPage(n)
-      .then(pageLinks)
-      .catch(() => []);
-    linksNow.set(n, list);
-    return list;
-  };
+  const linksOf = async (n: number): Promise<PdfLink[]> =>
+    linksNow.get(n) ??
+    (await pageRead(linksRead, linksNow, n, pageLinks)?.catch(() => [])) ??
+    [];
   const removeSource = addReferenceSource((element, x, y) => {
     const services = options.services();
     const host = element.closest<HTMLElement>(".reading-pdf-page");
@@ -469,16 +466,30 @@ export function createPdfLinks(options: PdfLinkOptions) {
   const locate = (a: HTMLAnchorElement): Promise<LinkTarget | null> => {
     let found = targets.get(a);
     if (!found) {
-      found = find(a).catch(() => null);
+      const whole = { read: true };
+      found = find(a, whole).catch(() => null);
       targets.set(a, found);
-      // A failed read may succeed later.
+      // An answer missing a failed read is shown, not kept: a later use
+      // reads again (the reads themselves pause after a failure).
       void found.then((t) => {
-        if (!t) targets.delete(a);
+        if (!t || !whole.read) targets.delete(a);
       });
     }
     return found;
   };
-  const find = async (a: HTMLAnchorElement): Promise<LinkTarget | null> => {
+  const find = async (
+    a: HTMLAnchorElement,
+    whole: { read: boolean },
+  ): Promise<LinkTarget | null> => {
+    const failed = () => {
+      whole.read = false;
+      return null;
+    };
+    const read = async (p: number) => {
+      const list = await runs(p);
+      if (!textNow.has(p)) whole.read = false;
+      return list;
+    };
     const link = links.get(a),
       pdf = options.pdf();
     if (!link || link.kind !== "internal" || !pdf) return null;
@@ -486,13 +497,13 @@ export function createPdfLinks(options: PdfLinkOptions) {
     if (!at) return null;
     const services = options.services();
     const structure =
-      (await services?.structure().catch(() => null)) ?? EMPTY_STRUCTURE;
+      (await services?.structure().catch(failed)) ?? EMPTY_STRUCTURE;
     let named = namedTarget(link.dest);
     if (!named) {
-      const covered = textTarget(coveredText(await runs(link.page), link.box));
+      const covered = textTarget(coveredText(await read(link.page), link.box));
       if (covered?.kind === "number") {
         // Bare digits: a reference where the target page is the list's.
-        const words = await runs(at.page);
+        const words = await read(at.page);
         if (
           structure.referencePages.has(at.page) ||
           words.filter((r) => entryNumber(r.text) !== null).length >= 3
@@ -510,7 +521,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
         ]),
       ].filter((p) => p >= 1 && p <= pdf.numPages);
       // The target page first; the others only when it is not there.
-      await runs(at.page);
+      await read(at.page);
       let found = referencePlace(
         structure,
         (p) => textNow.get(p) ?? null,
@@ -518,7 +529,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
         named.n,
       );
       if (!found.place) {
-        await Promise.all(pages.map(runs));
+        await Promise.all(pages.map(read));
         found = referencePlace(
           structure,
           (p) => textNow.get(p) ?? null,
@@ -539,7 +550,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
       }
     } else if (named && named.kind !== "equation") {
       const kind = named.kind;
-      await runs(at.page);
+      await read(at.page);
       let found = figureBox(
         structure,
         (p) => textNow.get(p) ?? null,
@@ -548,7 +559,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
         named.n,
       );
       if (found && !textNow.has(found.page)) {
-        await runs(found.page);
+        await read(found.page);
         found = figureBox(
           structure,
           (p) => textNow.get(p) ?? null,
@@ -561,11 +572,9 @@ export function createPdfLinks(options: PdfLinkOptions) {
         return { page: found.page, region: found.region, kind, entry: null };
     }
     if (at.trusted) {
-      const block = await services
-        ?.blockAt(at.page, at.x, at.y)
-        .catch(() => null);
+      const block = await services?.blockAt(at.page, at.x, at.y).catch(failed);
       const entry = block
-        ? await services?.reference(block.segmentId).catch(() => null)
+        ? await services?.reference(block.segmentId).catch(failed)
         : null;
       return {
         page: at.page,
@@ -1030,7 +1039,8 @@ export function createPdfLinks(options: PdfLinkOptions) {
       body.removeEventListener("click", click);
       removeEventListener("pointerdown", outside, true);
       removeEventListener("keydown", keys, true);
-      known.clear();
+      linksRead.clear();
+      linksNow.clear();
       textOf.clear();
       textNow.clear();
     },

@@ -1184,7 +1184,10 @@ it("finds what a link names when every destination is the whole page: figures wi
 
 const MENU_SHOTS = process.env.SCIRETRIEVER_PDF_LINKS4_SHOTS;
 /** The acs paper open on its reference list's page at `percent`, nothing hovered yet. */
-async function acsListAt(percent: number) {
+async function acsListAt(
+  percent: number,
+  before?: (page: Page) => Promise<void>,
+) {
   const w = await nextWorkspace({
     ready: "body",
     translation: false,
@@ -1194,6 +1197,7 @@ async function acsListAt(percent: number) {
   const page = w.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await acsStructure(page, { ms: 300 });
+  await before?.(page);
   await page.goto(
     `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=pdf`,
   );
@@ -1354,6 +1358,81 @@ it("opens a reference entry's menu at once with “正在查…” while its pap
     expect(waited).toBeGreaterThan(1200);
     expect(waited).toBeLessThan(3500);
     expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180_000);
+
+it("reads the structure again after a failed read, after a pause and one request at a time, then finds the entries (spec 1.8.2)", async () => {
+  // The reader's own read of the annotation (not the 结构 panel's, which
+  // has its own retries) fails the first time; the next ones answer.
+  const asked: number[] = [];
+  const { w, page, menu, items } = await acsListAt(160, async (page) => {
+    await page.addInitScript(() => {
+      const fetch = window.fetch;
+      window.fetch = function (input, init) {
+        const url = String(input);
+        return fetch.call(
+          this,
+          url.includes("document-annotation") &&
+            new Error().stack?.includes("queryFn")
+            ? `${url}${url.includes("?") ? "&" : "?"}panel=1`
+            : input,
+          init,
+        );
+      } as typeof window.fetch;
+    });
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/query/document-annotation" &&
+        !url.searchParams.has("panel"),
+      async (route) => {
+        asked.push(Date.now());
+        if (asked.length === 1)
+          await route.fulfill({
+            status: 503,
+            json: { code: "unavailable", reason: "service-unavailable" },
+          });
+        else await route.fallback();
+      },
+    );
+  });
+  try {
+    await expect.poll(() => asked.length).toBeGreaterThanOrEqual(1);
+    const line = (await page
+      .locator('.reading-pdf-page[data-pdf-page="3"] .textLayer span')
+      .filter({ hasText: "Mastalerz" })
+      .first()
+      .boundingBox())!;
+    // Right-clicks while the read pauses ask nothing; once it is over, the
+    // structure is read again and entry 38 has its own menu.
+    await expect
+      .poll(
+        async () => {
+          if (await menu.count()) await page.keyboard.press("Escape");
+          await expect.poll(() => menu.count()).toBe(0);
+          await page.mouse.click(line.x + 40, line.y + line.height / 2, {
+            button: "right",
+          });
+          await menu.waitFor();
+          return (await items()).includes("复制这一条");
+        },
+        { timeout: 20_000, intervals: [400] },
+      )
+      .toBe(true);
+    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    expect(asked.length).toBe(2);
+    expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(2500);
+    // Kept once read: no further request.
+    await page.keyboard.press("Escape");
+    await page.mouse.click(line.x + 40, line.y + line.height / 2, {
+      button: "right",
+    });
+    await menu.waitFor();
+    expect(asked.length).toBe(2);
+    expect(w.errors.filter((e) => !/Failed to load resource/u.test(e))).toEqual(
+      [],
+    );
   } finally {
     await w.close();
   }
