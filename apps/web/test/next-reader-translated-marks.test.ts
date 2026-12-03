@@ -206,3 +206,71 @@ it("draws marks on the translated page as colour bars beside their block, with t
     await w.close();
   }
 }, 180000);
+
+// The Owner's paper, 2026-12-03: captions boxed over their table or figure
+// are placed by the text layer (ADR 0051 §3); one with inline math in its
+// source ("$J - V$", "$\mathrm{TiO}_2$") is found there too, not left
+// “未放置”, and nothing covers the table's box.
+it("places a caption with inline math by the text layer, never over its table's box (ADR 0051 §3)", async () => {
+  const w = await nextWorkspace({ ready: "body", translation: false });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await page.route(
+      (url) => url.pathname === "/api/translation/fulltext/page",
+      async (route) => {
+        const request = route.request().postDataJSON() as {
+          literature_id: string;
+          page_index: number;
+        };
+        await route.fulfill({
+          json: {
+            page: {
+              literature_id: request.literature_id,
+              page_index: request.page_index,
+              target_language: "zh-Hans",
+              model: null,
+              saved: true,
+              state: "complete",
+              blocks: [
+                {
+                  leaf_id: "caption",
+                  type: "caption",
+                  role: "results",
+                  // The parser's box: the whole table under the caption.
+                  region: [60, 60, 900, 600],
+                  placement: "text-layer",
+                  source: "Synthetic $\\mathrm{literature}$ workbench",
+                  translation: "合成文献工作台",
+                },
+              ],
+            },
+          },
+        });
+      },
+    );
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(".reading-pdf-page .textLayer span").first().waitFor();
+    await readerLanguage(page, "bilingual");
+    const twin = page.locator(".ft-twin[data-state='ready']").first();
+    await twin.waitFor();
+    await twin.locator(".ft-block").waitFor();
+    const placed = await twin.evaluate((t) => {
+      const box = t.getBoundingClientRect(),
+        block = t
+          .querySelector<HTMLElement>(".ft-block")!
+          .getBoundingClientRect();
+      return {
+        unplaced: !!t.querySelector(".ft-unplaced"),
+        // One line high, not the table's box.
+        line: block.height / box.height < 0.05,
+      };
+    });
+    expect(placed).toEqual({ unplaced: false, line: true });
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);

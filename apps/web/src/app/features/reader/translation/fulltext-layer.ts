@@ -14,11 +14,19 @@ const START_PT = 10,
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
 
+/**
+ * The letters and digits of a text, compared alike in the parser's source
+ * and the PDF's text layer: a formula keeps its letters ("$J - V$" is the
+ * print's "J–V", "$J_{SC}$" its "JSC") without its commands, and Greek
+ * letters are left out on both sides (the source writes "\chi", the print
+ * "χ"). Captions with inline math are then found on the text layer.
+ */
 const words = (s: string) =>
   s
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/\$[^$]*\$/gu, " ")
+    .replace(/\\[a-z]+/gu, "")
+    .replace(/[\u0370-\u03ff]/gu, "")
     .replace(/[^\p{L}\p{N}]+/gu, "");
 /**
  * Where the text layer prints a block: the longest run of consecutive spans

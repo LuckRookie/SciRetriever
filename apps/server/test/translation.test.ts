@@ -481,6 +481,40 @@ it("shows a primary default draft by raw block type with no translation, never a
   }
 }, 60_000);
 
+// The Owner's benzothiadiazole paper, 2026-12-03: the parser gave Table 2's
+// caption the table's whole box, and its translation covered the table.
+it("places a caption boxed over its table or formula by the text layer, never covering what keeps its print (ADR 0051 §1, §3)", async () => {
+  const { FullTextTranslation } = await import(
+    "../src/translation/fulltext.js"
+  );
+  const block = (
+    leaf_id: string,
+    type: string,
+    region: readonly [number, number, number, number],
+    source: string,
+  ) => ({ leaf_id, type, role: "results", region, page_index: 0, source });
+  const full = new FullTextTranslation({
+    source: async () => ({
+      page_count: 1,
+      blocks: [
+        block("table", "table", [60, 771, 485, 900], "<table></table>"),
+        block("t-cap", "caption", [60, 771, 485, 900], "Table 2 FMO energies."),
+        block("eq", "equation", [57, 66, 485, 90], "\\eta = 1"),
+        block("eq-text", "text", [57, 60, 485, 92], "where the hardness is"),
+        block("body", "text", [507, 717, 937, 742], "Considering the cluster."),
+      ],
+      document: { schema_version: 2 } as unknown as DocumentRef,
+    }),
+    stored: async () => ({ state: "none" as const, file: null }),
+  });
+  const page = await full.page(pageOf(0));
+  expect(page.blocks.map((b) => [b.leaf_id, b.placement])).toEqual([
+    ["t-cap", "text-layer"],
+    ["eq-text", "text-layer"],
+    ["body", "region"],
+  ]);
+});
+
 it("places the stored translation of a page's blocks, keeps references, authors and figures, and never asks a model", async () => {
   const file = storedFile([
     unit(["l1"], "标题"),

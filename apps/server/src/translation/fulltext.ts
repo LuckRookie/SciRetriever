@@ -207,8 +207,15 @@ export class FullTextTranslation {
     const source = await this.load(request.literature_id, signal);
     if (request.page_index >= source.page_count)
       throw new TranslationInputError();
-    const figures = source.blocks.flatMap((b) =>
-      b.page_index === request.page_index && b.type === "image" && b.region
+    // What keeps its print on this page (ADR 0051 §1, §3): figures, tables,
+    // formulas and any other untranslated block. A translated block whose
+    // region lies more than half over one of them (a caption the parser
+    // gave the table's or figure's whole box) is placed by the text layer,
+    // never covering it.
+    const kept = source.blocks.flatMap((b) =>
+      b.page_index === request.page_index &&
+      b.region &&
+      !(TRANSLATED_TYPES.has(b.type) && !KEPT_ROLES.has(b.role))
         ? [b.region]
         : [],
     );
@@ -227,7 +234,7 @@ export class FullTextTranslation {
         region: b.region,
         source: b.source,
         placement:
-          b.region && !figures.some((f) => covered(b.region!, f) > 0.5)
+          b.region && !kept.some((f) => covered(b.region!, f) > 0.5)
             ? ("region" as const)
             : ("text-layer" as const),
         translation: stored.pieces.get(b.leaf_id) ?? null,
