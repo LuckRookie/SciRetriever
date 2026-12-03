@@ -48,6 +48,8 @@ export interface IntakeItemWork {
   readonly creates_on_resolution?: boolean;
   /** A `lookup` line; `record` then holds only the given identifier or title. */
   readonly lookup?: IntakeLookupWork;
+  /** Reference origin for single-item batches created from a reading-page reference (6.4.15). */
+  readonly reference_source?: import("@sciretriever/contracts").IntakeReferenceSource;
   /**
    * `zotero-api` data items (literature materials 6.4.13): the annotations on
    * the record's file still to be imported once that file settles, and what

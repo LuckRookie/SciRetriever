@@ -28,6 +28,7 @@ import { cleanupStaging } from "../storage/files/staging.js";
 import {
   ContractValidationError,
   EXTRACTION_SUBMISSION_WIRE_MAX_BYTES,
+  INTAKE_ERROR_STATUSES,
   parseDocumentRequest,
   parseLibrarySearchRequest,
   parsePageRegion,
@@ -86,6 +87,7 @@ import {
 import {
   executeQuery,
   isQueryFailure,
+  ProductOperationError,
   type QueryOperation,
 } from "../entry/query-operations.js";
 import {
@@ -1059,28 +1061,30 @@ export async function startWorkbenchHttp(
           return;
         }
         const code =
-          error instanceof NetworkConfigurationError
+          error instanceof ProductOperationError
             ? error.code
-            : error instanceof ProcessingTaskError
+            : error instanceof NetworkConfigurationError
               ? error.code
-              : error instanceof WorkbenchSessionError
+              : error instanceof ProcessingTaskError
                 ? error.code
-                : error instanceof ManualPdfInputError ||
-                    error instanceof LiteraturePublicationError ||
-                    error instanceof CandidateAcceptanceError
+                : error instanceof WorkbenchSessionError
                   ? error.code
-                  : error instanceof PdfAcceptanceError
-                    ? "manual-pdf-invalid"
-                    : error instanceof ConfigurationOwnerError ||
-                        error instanceof SourceConfigurationError ||
-                        error instanceof RestartAdmissionError ||
-                        error instanceof ConfigurationProbeError
-                      ? error.code
-                      : error instanceof WorkbenchInputError
+                  : error instanceof ManualPdfInputError ||
+                      error instanceof LiteraturePublicationError ||
+                      error instanceof CandidateAcceptanceError
+                    ? error.code
+                    : error instanceof PdfAcceptanceError
+                      ? "manual-pdf-invalid"
+                      : error instanceof ConfigurationOwnerError ||
+                          error instanceof SourceConfigurationError ||
+                          error instanceof RestartAdmissionError ||
+                          error instanceof ConfigurationProbeError
                         ? error.code
-                        : error instanceof ContractValidationError
-                          ? "invalid-command"
-                          : "command-rejected";
+                        : error instanceof WorkbenchInputError
+                          ? error.code
+                          : error instanceof ContractValidationError
+                            ? "invalid-command"
+                            : "command-rejected";
         if (response.destroyed) return;
         if (
           error instanceof LibrarySortScopeLimitError &&
@@ -1095,34 +1099,46 @@ export async function startWorkbenchHttp(
         }
         response.removeHeader("Content-Disposition");
         const status =
-          error instanceof WorkbenchSessionError &&
-          error.code === "viewer-limit"
-            ? 429
-            : error instanceof ProcessingTaskError
-              ? error.code === "processing-not-found"
-                ? 404
-                : 409
-              : error instanceof LiteratureNotFoundError
-                ? 404
-                : error instanceof ManualPdfInputError ||
-                    error instanceof PdfAcceptanceError ||
-                    (error instanceof LiteraturePublicationError &&
-                      error.code !== "primary-asset-conflict")
+          error instanceof ProductOperationError
+            ? error.code === "reference-not-found"
+              ? 404
+              : error.code === "reference-without-doi"
+                ? 422
+                : error.code === "invalid-request"
                   ? 400
-                  : error instanceof CandidateAcceptanceError &&
-                      error.code === "literature-not-found"
-                    ? 404
-                    : error instanceof NetworkConfigurationError ||
-                        error instanceof WorkbenchInputError ||
-                        error instanceof ContractValidationError ||
-                        (error instanceof SourceConfigurationError &&
-                          error.code === "source-configuration-invalid") ||
-                        (error instanceof ConfigurationOwnerError &&
-                          error.code === "configuration-invalid") ||
-                        (error instanceof ConfigurationProbeError &&
-                          error.code === "configuration-probe-invalid")
-                      ? 400
-                      : 409;
+                  : Object.hasOwn(INTAKE_ERROR_STATUSES, error.code)
+                    ? INTAKE_ERROR_STATUSES[
+                        error.code as keyof typeof INTAKE_ERROR_STATUSES
+                      ]
+                    : 409
+            : error instanceof WorkbenchSessionError &&
+                error.code === "viewer-limit"
+              ? 429
+              : error instanceof ProcessingTaskError
+                ? error.code === "processing-not-found"
+                  ? 404
+                  : 409
+                : error instanceof LiteratureNotFoundError
+                  ? 404
+                  : error instanceof ManualPdfInputError ||
+                      error instanceof PdfAcceptanceError ||
+                      (error instanceof LiteraturePublicationError &&
+                        error.code !== "primary-asset-conflict")
+                    ? 400
+                    : error instanceof CandidateAcceptanceError &&
+                        error.code === "literature-not-found"
+                      ? 404
+                      : error instanceof NetworkConfigurationError ||
+                          error instanceof WorkbenchInputError ||
+                          error instanceof ContractValidationError ||
+                          (error instanceof SourceConfigurationError &&
+                            error.code === "source-configuration-invalid") ||
+                          (error instanceof ConfigurationOwnerError &&
+                            error.code === "configuration-invalid") ||
+                          (error instanceof ConfigurationProbeError &&
+                            error.code === "configuration-probe-invalid")
+                        ? 400
+                        : 409;
         json(response, status, {
           ...(error instanceof SourceConfigurationError
             ? {
@@ -2085,6 +2101,26 @@ export async function startWorkbenchHttp(
               ),
             });
             return;
+          case "/api/library/add-from-reference": {
+            if (!options.query?.archiveOperation) {
+              json(response, 503, { code: "operation-unavailable" });
+              return;
+            }
+            const stop = new AbortController();
+            const abort = () => stop.abort();
+            response.once("close", abort);
+            try {
+              const result = await options.query.archiveOperation(
+                "add-from-reference",
+                value,
+                AbortSignal.any([stop.signal, stopUploads.signal]),
+              );
+              if (!response.destroyed) json(response, 200, { result });
+            } finally {
+              response.off("close", abort);
+            }
+            return;
+          }
           case "/api/library/search": {
             const stop = new AbortController();
             const abort = () => stop.abort();
@@ -2596,6 +2632,7 @@ export async function startWorkbenchHttp(
 const ARCHIVE_HTTP_WRITES = [
   "form-drafts",
   "intake-batch-rename",
+  "add-from-reference",
   "archive-arrangement-edit",
   "folders",
   "filters",
@@ -3729,13 +3766,15 @@ function createQueryHttpHandler(
           else
             json(
               response,
-              /conflict|stale|busy/.test(code) ||
-                code === "pdf-reader-missing" ||
-                code === "library-collection-pending"
-                ? 409
-                : /invalid/.test(code)
-                  ? 400
-                  : 422,
+              code === "reference-not-found"
+                ? 404
+                : /conflict|stale|busy/.test(code) ||
+                    code === "pdf-reader-missing" ||
+                    code === "library-collection-pending"
+                  ? 409
+                  : /invalid/.test(code)
+                    ? 400
+                    : 422,
               { protocol_version: 1, code },
             );
           return;

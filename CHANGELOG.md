@@ -10,6 +10,7 @@
 
 **能做什么**
 
+- 从参考文献入库一篇文献：给出在读文献与一条已解析出 DOI 的参考文献，先按 DOI 查库内——已在文献库直接返回 `in-library`，原为候选则直接收入库返回 `collected`（均不建批次）；库内没有则同步建单条 `lookup` 批次按 DOI 查书目入库（批次名为 `《<在读文献题名>》的参考文献`，来源记录原文献与参考文献编号），来源都查不到时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补，返回 `added`。不自动获取 PDF、不加文件夹；新入库批次可经既有批次撤回撤销，收入库的候选可经既有移出退回候选。HTTP 为 `POST /api/library/add-from-reference`，MCP 为 `add_literatures` 的 `from_reference`，CLI 为 `literature add --from-reference <文献> <参考文献>`。
 - 导入 EndNote 与 NoteExpress 的导出文件：EndNote 的 `.enw` 与 `.xml`、NoteExpress 的 `.net`，以及知网、万方、维普导出的“EndNote”“NoteExpress”`.txt`。读题名、作者（分号分隔的拆成几位，中文姓名不拆）、期刊、年份与日期、卷期页、出版者（学位论文的学校）、DOI（网址里的也认）、ISSN/ISBN、摘要与关键词；导师、作者单位、数据库名与笔记不导入。这三种以及 RIS、BibTeX、BibLaTeX 的文件不是 UTF-8 时按 GB18030 读（CSL JSON 仍只收 UTF-8）。附件只取文件名，用来配对同时交来的 PDF；同一个附件被几条记录引用时只留给第一条。CLI `import metadata` 与 MCP `import_bibliography` 可以不给格式，按扩展名与文件开头认出；认不出的照旧拒绝。
 - 网页的“找文献 → 文件”认得 EndNote（`.enw`、`.xml`）与 NoteExpress（`.net`）的导出文件，以及知网、万方、维普导出的 `.txt`：按扩展名与文件开头认出格式，不是 UTF-8 的按 GB18030 读并在格式旁说明；认不出的 `.xml` 由使用者从格式里选，所选格式不收这种编码时（CSL JSON 只收 UTF-8）说明原因、不能继续。放置区下方列出支持的格式，并写明附件路径只用来配对同时放入的 PDF。
 - 网页的批次预览与报告里，Zotero 批次的“批注”一项写可导入（报告里已导入、等文件）的条数，下面逐条写出不导入的原因与条数；没有批注数据的批次不显示这一项。“不导入的内容”认得独立 PDF 上的批注。

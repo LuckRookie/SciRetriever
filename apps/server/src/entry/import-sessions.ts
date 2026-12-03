@@ -10,6 +10,14 @@ import {
   parseIntakeFileName,
   parseIntakeRelativePath,
   parseLiteratureId,
+  parseLiteratureDetail,
+  parseIdentifier,
+  parseReferenceId,
+  parseAddFromReferenceRequest,
+  parseAddFromReferenceResult,
+  type AddFromReferenceRequest,
+  type AddFromReferenceResult,
+  type IntakeReferenceSource,
   type IntakeDecision,
   importInteger,
   IMPORT_LIMITS,
@@ -106,6 +114,8 @@ import {
   PossibleDuplicateService,
   type PossibleDuplicatePaper,
 } from "../literature/possible-duplicates.js";
+import { parseReferenceCitationMetadata } from "../literature/reference-citation.js";
+import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 const intakeId = (value: unknown) => hash(value, "uuid");
 type Mutable<T extends readonly unknown[]> = T[number][];
 /** Reasons a record is reported as excluded rather than rejected. */
@@ -127,6 +137,8 @@ export interface ImportSessionOptions {
   readonly maintain?: boolean;
   /** The marks owner's write port for imported annotations (default: a MarkService on this database). */
   readonly marks?: Pick<MarkService, "manageForIntake">;
+  /** Structure annotation reader for add-from-reference (default: SqliteAnnotationStorage on this database/files). */
+  readonly annotations?: SqliteAnnotationStorage;
   /** Page frames of a stored PDF (default: MuPDF on the stored bytes). */
   readonly pageFrames?: (
     asset: Asset,
@@ -335,6 +347,9 @@ export class ImportSessionReadService {
             ? items.map((item) => ({
                 ...item,
                 line: { number: item.record_index + 1, text: item.external_id },
+                ...(batch.request.source
+                  ? { source: batch.request.source }
+                  : {}),
               }))
             : items,
         next_cursor,
@@ -447,6 +462,7 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   private readonly logger = createLogger("import-sessions");
   private readonly marks: Pick<MarkService, "manageForIntake">;
+  private readonly annotations: SqliteAnnotationStorage;
   private readonly pageFrames: NonNullable<ImportSessionOptions["pageFrames"]>;
   private readonly annotationRuns = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -471,6 +487,8 @@ export class ImportSessionService extends ImportSessionReadService {
         () => Promise.reject(new Error("mark-detail-unavailable")),
         null,
       );
+    this.annotations =
+      options.annotations ?? new SqliteAnnotationStorage(database, files);
     this.pageFrames =
       options.pageFrames ??
       ((asset, pages, signal) =>
@@ -564,6 +582,10 @@ export class ImportSessionService extends ImportSessionReadService {
   private async createOwned(
     r: ReturnType<typeof parseIntakeCreate>,
     actor: ImportActor,
+    overrides?: {
+      readonly label?: string;
+      readonly referenceSource?: IntakeReferenceSource;
+    },
   ) {
     if (r.source?.system === "bibliography-file")
       throw new ImportSessionError("intake-input-invalid");
@@ -597,11 +619,12 @@ export class ImportSessionService extends ImportSessionReadService {
     const now = new Date(this.now()).toISOString(),
       batchId = parseIntakeBatchId(randomUUID());
     const origin = actor.kind === "device" ? "web" : actor.origin;
-    const label = (
-      adhoc
+    const label =
+      overrides?.label ??
+      (adhoc
         ? (r.file_name ?? (r.format === "lookup" ? "指定文献" : r.format))
         : source.name
-    ).slice(0, 120);
+      ).slice(0, 120);
     const batch: IntakeBatch = {
       batch_id: batchId,
       kind: "import",
@@ -625,6 +648,9 @@ export class ImportSessionService extends ImportSessionReadService {
         format: r.format,
         file_name: r.file_name,
         metadata_only: r.metadata_only,
+        ...(overrides?.referenceSource
+          ? { source: overrides.referenceSource }
+          : {}),
       },
       counts: {
         hits: 0,
@@ -984,7 +1010,7 @@ export class ImportSessionService extends ImportSessionReadService {
     const dataItems: StoredIntakeItem[] = [];
     const lookup =
       s.format === "lookup"
-        ? await this.lookupItems.stage(s, decoded)
+        ? await this.lookupItems.stage(s, decoded, s.reference_source)
         : new Map<string, StoredIntakeItem>();
     if (s.format === "lookup")
       for (const [sequence, data] of decoded)
@@ -3539,6 +3565,269 @@ export class ImportSessionService extends ImportSessionReadService {
           added,
           not_added: notAdded,
         };
+      } catch (error) {
+        const current = await this.stored(s.batch_id).catch(() => null);
+        if (current && current.state !== "finished")
+          await this.finishOwned(s.batch_id, "cancelled");
+        throw error;
+      }
+    });
+  }
+  private async resolveReferenceForIntake(
+    literatureId: string,
+    referenceId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly readingTitle: string | null;
+    readonly doi: Identifier;
+    readonly fallbackMetadata: LiteratureMetadata;
+  }> {
+    const snapshot = await this.database.literatureDetailSnapshot(literatureId);
+    if (!snapshot) throw new ImportSessionError("reference-not-found");
+    const detail = await parseLiteratureDetail(snapshot.detail);
+    const readingTitle = detail.literature.metadata.title?.trim() ?? null;
+    if (detail.primary_pdf) {
+      const defaultDoc = await this.database.documentDefault(
+        literatureId,
+        detail.primary_pdf.asset.asset_id,
+        detail.primary_pdf.asset.sha256,
+      );
+      if (defaultDoc) {
+        let entry:
+          | {
+              readonly reference_index: number;
+              readonly text: string;
+              readonly doi: string | null;
+            }
+          | undefined;
+        if (/^(?:0|[1-9]\d*)$/u.test(referenceId)) {
+          const index = Number(referenceId);
+          const annotation = await this.annotations.current(
+            defaultDoc.document_version_id,
+            signal,
+          );
+          entry = annotation?.references.find(
+            (item) => item.reference_index === index,
+          );
+        } else {
+          const pinned = /^([a-f0-9]{64}):(0|[1-9]\d*)$/u.exec(referenceId);
+          if (pinned) {
+            const annotation = await this.annotations.byId(pinned[1]!, signal);
+            if (
+              annotation &&
+              annotation.document_version_id === defaultDoc.document_version_id
+            ) {
+              const index = Number(pinned[2]!);
+              entry = annotation.references.find(
+                (item) => item.reference_index === index,
+              );
+            }
+          }
+        }
+        if (entry) {
+          if (entry.doi === null)
+            throw new ImportSessionError("reference-without-doi");
+          let doi: Identifier;
+          try {
+            doi = parseIdentifier({ namespace: "doi", value: entry.doi });
+          } catch {
+            throw new ImportSessionError("reference-without-doi");
+          }
+          return {
+            readingTitle,
+            doi,
+            fallbackMetadata: parseReferenceCitationMetadata(entry.text, doi),
+          };
+        }
+      }
+    }
+    let parsedRefId: string | null = null;
+    try {
+      parsedRefId = parseReferenceId(referenceId);
+    } catch {
+      parsedRefId = null;
+    }
+    if (parsedRefId) {
+      const rows = await this.database.referenceQuerySnapshot({
+        reference_id: parsedRefId,
+      });
+      const row = rows?.length === 1 ? rows[0]! : null;
+      if (row && row.reference.source_literature_id === literatureId) {
+        const doi = row.target.literature.metadata.identifiers.find(
+          (identifier) => identifier.namespace === "doi",
+        );
+        if (!doi) throw new ImportSessionError("reference-without-doi");
+        return {
+          readingTitle,
+          doi,
+          fallbackMetadata: row.target.literature.metadata,
+        };
+      }
+    }
+    throw new ImportSessionError("reference-not-found");
+  }
+  /**
+   * Synchronously add one paper from a parsed reference (literature materials
+   * 6.4.15): local exact DOI lookup first (already in library -> in-library,
+   * candidate -> collect into library without creating a batch), otherwise
+   * create a single-item `lookup` batch, recognize by DOI, or fall back to
+   * parsed reference bibliography marked `needs_metadata`.
+   */
+  addFromReference(
+    input: unknown,
+    origin: "web" | "cli" | "mcp",
+    signal?: AbortSignal,
+  ): Promise<AddFromReferenceResult> {
+    const request: AddFromReferenceRequest =
+      parseAddFromReferenceRequest(input);
+    return this.tracked(async () => {
+      if (signal?.aborted) throw new ImportSessionError("operation-cancelled");
+      const resolved = await this.resolveReferenceForIntake(
+        request.literature_id,
+        request.reference_id,
+        signal,
+      );
+      if (signal?.aborted) throw new ImportSessionError("operation-cancelled");
+      const nowIso = new Date(this.now()).toISOString();
+      const probeMetadata = parseLiteratureMetadata({
+        ...EMPTY_METADATA,
+        identifiers: [resolved.doi],
+      });
+      const probeObservation = parseMetadataObservation({
+        observation_id: intakeId([
+          "reference-probe",
+          request.literature_id,
+          request.reference_id,
+          resolved.doi.value,
+          "observation",
+        ]),
+        provenance: {
+          provenance_id: intakeId([
+            "reference-probe",
+            request.literature_id,
+            request.reference_id,
+            resolved.doi.value,
+            "provenance",
+          ]),
+          source_kind: "user",
+          source_name: "bibliographic-import",
+          source_record_id: null,
+          observed_at: nowIso,
+          input_sha256: null,
+          parameters_sha256: null,
+        },
+        source_type: null,
+        source_type_mapping_version: SOURCE_TYPE_MAPPING_VERSION,
+        metadata: probeMetadata,
+        version_role: null,
+        version_links: [{ record_id: null, identifiers: [resolved.doi] }],
+        declared_keywords: [],
+        reference_texts: [],
+        reference_count: null,
+        cited_by_count: null,
+        asset_hints: [],
+      });
+      const assessed = await this.identity.preview(probeObservation);
+      if (assessed.disposition === "matched" && assessed.literature_id) {
+        const existingId = parseLiteratureId(assessed.literature_id);
+        const collected = await this.database.collectLiteratures(
+          {
+            selector: { kind: "literatures", literature_ids: [existingId] },
+            ftsQuery: null,
+          },
+          signal,
+        );
+        if (collected !== null) {
+          const facts = await this.database.currentFacts(existingId);
+          return parseAddFromReferenceResult({
+            outcome:
+              collected.newly_collected === 0 ? "in-library" : "collected",
+            literature_id: existingId,
+            batch_id: null,
+            title: facts?.literature.metadata.title ?? null,
+          });
+        }
+      }
+      if (signal?.aborted) throw new ImportSessionError("operation-cancelled");
+      const cleanTitle =
+        resolved.readingTitle
+          ?.replace(/[\p{Cc}\p{Cf}]/gu, " ")
+          .replace(/\s+/gu, " ")
+          .trim() ?? "";
+      const batchLabel = (
+        cleanTitle ? `《${cleanTitle}》的参考文献` : "参考文献"
+      ).slice(0, 8192);
+      const referenceSource: IntakeReferenceSource = {
+        kind: "reference",
+        literature_id: request.literature_id,
+        reference_id: request.reference_id,
+      };
+      const s = await this.createOwned(
+        {
+          format: "lookup",
+          source: null,
+          scope: batchLabel,
+          file_name: null,
+          import_user_tags: false,
+          metadata_only: false,
+        },
+        { kind: "local", origin },
+        { label: batchLabel, referenceSource },
+      );
+      try {
+        await this.putData(s.batch_id, 0, resolved.doi.value);
+        const onAbort = () => {
+          void this.stored(s.batch_id)
+            .then((current) => this.lookupItems.cancel(current))
+            .catch(() => undefined);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          await this.preview(s.batch_id);
+          await this.lookupItems.wait(s.batch_id);
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
+        }
+        if (signal?.aborted)
+          throw new ImportSessionError("operation-cancelled");
+        const lines = await this.lookupItems.read(s.batch_id);
+        const item = [...lines.values()][0];
+        if (!item?.work?.result)
+          throw new ImportSessionError("intake-unavailable");
+        if (item.work.result.recognition.state !== "recognized") {
+          await this.writes.run(() =>
+            this.fileItems.write({
+              kind: "update",
+              batch_id: s.batch_id,
+              item_id: item.item_id,
+              work: {
+                ...item.work!,
+                included: true,
+                result: {
+                  ...item.work!.result!,
+                  metadata: resolved.fallbackMetadata,
+                },
+              },
+              needs_decision: false,
+              now: new Date(this.now()).toISOString(),
+            }),
+          );
+        }
+        await this.confirm(s.batch_id);
+        const report = await this.report(s.batch_id, null, 10);
+        const admitted = report.items[0];
+        if (!admitted?.literature_id)
+          throw new ImportSessionError(
+            admitted?.reason ?? "intake-identity-conflict",
+          );
+        const targetId = parseLiteratureId(admitted.literature_id);
+        const finalFacts = await this.database.currentFacts(targetId);
+        return parseAddFromReferenceResult({
+          outcome: "added",
+          literature_id: targetId,
+          batch_id: parseIntakeBatchId(s.batch_id),
+          title: finalFacts?.literature.metadata.title ?? null,
+        });
       } catch (error) {
         const current = await this.stored(s.batch_id).catch(() => null);
         if (current && current.state !== "finished")

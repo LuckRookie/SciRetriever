@@ -670,6 +670,7 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 | 路由                                        | 请求                                                                                                                                                       | 成功回执                                                                     |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `POST /api/library/add-from-reference`      | `{literature_id, reference_id}`（Web 登录、client_id、同源 Origin 与 `X-Workbench-Csrf`；无解析 DOI 返回 422 `reference-without-doi`，文献或归属不符返回 404 `reference-not-found`） | HTTP 200，`{result:{outcome:"in-library"\|"collected"\|"added", literature_id, batch_id, title}}` |
 | `POST /api/v1/query/processors`             | `{protocol_version:1, operation, request}`，operation 为 list/read/results/collections/collection/search/search-collections/query/evidence/export/transfer | `{protocol_version:1, result}`                                               |
 | `POST /api/v1/maintenance/processor-submit` | `{protocol_version:1, request:ProcessorBatchRequest, start:boolean}`                                                                                       | HTTP 202，`{protocol_version:1, task}`；task 包含持久 job_id，不表示执行完成 |
 
@@ -1468,7 +1469,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和凭据；设�
 
 | 认证与权限            | 工具                                                                                                                                                                                               |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web 密钥（`full`）    | 全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures` 与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文 |
+| Web 密钥（`full`）    | 全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文 |
 | 设备 `read`           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                                                                       |
 | 设备 `operate`        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                                                                     |
 | 设备 `read + operate` | 上述并集；两种用途互不隐含                                                                                                                                                                         |

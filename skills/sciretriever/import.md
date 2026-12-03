@@ -51,6 +51,8 @@ post "/batches/$BID/preview" "$WORK_DIR/empty.json"
 - 没认出的：默认不入库。告诉使用者是哪几行，请他给出 DOI 或更完整的标题；只有他明确要求时才决定入库。
 - 没有导入的行：不支持的网址、太短或太长的标题、重复的行，按行号原样告诉使用者。
 
+使用 stdio 版或 Web 密钥 HTTP 版 MCP 时，`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id }`（与 `text`、`lines` 互斥），从一篇文献已解析的参考文献里同步入库单篇（要求该条参考文献已解析出 DOI，否则返回 `reference-without-doi`；归属不符返回 `reference-not-found`）。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹。
+
 ## 只有 PDF，没有书目文件
 
 使用者给的是一个装着 PDF 的文件夹（或几个 PDF），没有 BibTeX、RIS 之类的导出文件时，用固定的程序，不要自己逐个上传：

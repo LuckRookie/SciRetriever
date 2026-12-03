@@ -470,3 +470,100 @@ it("parses literature-recognize requests and their queued operations exactly", a
     skipped: { total: 1, by_reason: { "no-pdf": 1 } },
   });
 });
+
+it("parses add-from-reference requests, results, and batch request reference sources", async () => {
+  const {
+    parseIntakeReferenceSource,
+    parseAddFromReferenceRequest,
+    parseAddFromReferenceResult,
+  } = await import("../src/index.js");
+  const litId = "00000000-0000-4000-8000-000000000101";
+  const refSource = {
+    kind: "reference",
+    literature_id: litId,
+    reference_id: "0",
+  };
+  expect(parseIntakeReferenceSource(refSource)).toEqual(refSource);
+  expect(() =>
+    parseIntakeReferenceSource({ ...refSource, kind: "other" }),
+  ).toThrow();
+  expect(() =>
+    parseIntakeReferenceSource({ ...refSource, reference_id: "" }),
+  ).toThrow();
+
+  expect(
+    parseAddFromReferenceRequest({ literature_id: litId, reference_id: "2" }),
+  ).toEqual({ literature_id: litId, reference_id: "2" });
+  expect(() =>
+    parseAddFromReferenceRequest({ literature_id: litId }),
+  ).toThrow();
+
+  expect(
+    parseAddFromReferenceResult({
+      outcome: "in-library",
+      literature_id: litId,
+      batch_id: null,
+      title: "Already here",
+    }),
+  ).toEqual({
+    outcome: "in-library",
+    literature_id: litId,
+    batch_id: null,
+    title: "Already here",
+  });
+  expect(
+    parseAddFromReferenceResult({
+      outcome: "collected",
+      literature_id: litId,
+      batch_id: null,
+      title: null,
+    }),
+  ).toEqual({
+    outcome: "collected",
+    literature_id: litId,
+    batch_id: null,
+    title: null,
+  });
+  expect(
+    parseAddFromReferenceResult({
+      outcome: "added",
+      literature_id: litId,
+      batch_id: id,
+      title: "Newly added",
+    }),
+  ).toEqual({
+    outcome: "added",
+    literature_id: litId,
+    batch_id: id,
+    title: "Newly added",
+  });
+  for (const bad of [
+    { outcome: "added", literature_id: litId, batch_id: null, title: null },
+    { outcome: "in-library", literature_id: litId, batch_id: id, title: null },
+    { outcome: "collected", literature_id: litId, batch_id: id, title: null },
+    { outcome: "unknown", literature_id: litId, batch_id: null, title: null },
+  ])
+    expect(() => parseAddFromReferenceResult(bad)).toThrow();
+
+  const refBatch = {
+    ...batch,
+    kind: "import",
+    confirmation: "batch",
+    label: "《Reading Paper》的参考文献",
+    default_label: "《Reading Paper》的参考文献",
+    request: {
+      format: "lookup",
+      file_name: null,
+      metadata_only: false,
+      source: refSource,
+    },
+  };
+  expect(parseIntakeBatch(refBatch).request.source).toEqual(refSource);
+  expect(() =>
+    parseIntakeBatch({
+      ...batch,
+      kind: "topic",
+      request: { query: "abc", source: refSource },
+    }),
+  ).toThrow();
+});

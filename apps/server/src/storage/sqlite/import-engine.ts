@@ -18,6 +18,7 @@ import type {
   ImportFileStatus,
   ExternalObjectMapping,
   IntakeBatch,
+  IntakeReferenceSource,
 } from "@sciretriever/contracts";
 import type { IntakeWrite } from "./intake-engine.js";
 const {
@@ -75,6 +76,7 @@ export interface StoredImportSession {
   readonly pending_files: number;
   readonly origin: "web" | "cli" | "mcp";
   readonly summary: Omit<ImportSummary, "full_text"> | null;
+  readonly reference_source: IntakeReferenceSource | null;
 }
 export interface ImportReportSnapshot {
   readonly batch: IntakeBatch;
@@ -251,7 +253,7 @@ function nullable(v: SQLOutputValue | undefined): string | null {
 function row(db: DatabaseSync, id: string): Row {
   const r = db
     .prepare(
-      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
+      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
     )
     .get(id);
   if (!r) fail("intake-batch-state");
@@ -304,6 +306,10 @@ function session(db: DatabaseSync, r: Row): StoredImportSession {
       r.summary_json === null
         ? null
         : (JSON.parse(str(r.summary_json)) as ImportSummary),
+    reference_source:
+      r.reference_source_json === null || r.reference_source_json === undefined
+        ? null
+        : (JSON.parse(str(r.reference_source_json)) as IntakeReferenceSource),
   };
 }
 function parts(db: DatabaseSync, id: string): ImportPart[] {
@@ -453,7 +459,7 @@ export function readImportStorage(
   if (r.op === "active")
     return db
       .prepare(
-        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
+        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
       )
       .all()
       .map((r) => session(db, r));

@@ -59,6 +59,23 @@ export interface IntakeSource {
   readonly identity: "global" | "local" | "adhoc";
   readonly name: string;
 }
+/** Reference origin recorded on a single-item batch and item created from a reading-page reference (6.4.15). */
+export interface IntakeReferenceSource {
+  readonly kind: "reference";
+  readonly literature_id: LiteratureId;
+  readonly reference_id: string;
+}
+export type AddFromReferenceOutcome = "in-library" | "collected" | "added";
+export interface AddFromReferenceRequest {
+  readonly literature_id: LiteratureId;
+  readonly reference_id: string;
+}
+export interface AddFromReferenceResult {
+  readonly outcome: AddFromReferenceOutcome;
+  readonly literature_id: LiteratureId;
+  readonly batch_id: IntakeBatchId | null;
+  readonly title: string | null;
+}
 export interface IntakeProgress {
   readonly phase: "metadata" | "files" | "closing";
   readonly processed_items: number;
@@ -98,6 +115,7 @@ export interface IntakeBatch {
     readonly file_name?: string | null;
     readonly metadata_only?: boolean;
     readonly providers?: readonly string[];
+    readonly source?: IntakeReferenceSource;
   };
   readonly counts: {
     readonly hits: number;
@@ -305,6 +323,48 @@ function parseIntakeBatchListRequest(value: unknown): IntakeBatchListRequest {
   const cursor = r.cursor === null ? null : text(r.cursor, 512);
   if (cursor !== null && !/^[A-Za-z0-9_-]+$/u.test(cursor)) fail();
   return { limit, cursor };
+}
+export function parseIntakeReferenceSource(
+  value: unknown,
+): IntakeReferenceSource {
+  const r = tagRecord(value, ["kind", "literature_id", "reference_id"]);
+  if (r.kind !== "reference") fail();
+  return {
+    kind: "reference",
+    literature_id: parseLiteratureId(r.literature_id),
+    reference_id: text(r.reference_id, 256),
+  };
+}
+export function parseAddFromReferenceRequest(
+  value: unknown,
+): AddFromReferenceRequest {
+  const r = tagRecord(value, ["literature_id", "reference_id"]);
+  return {
+    literature_id: parseLiteratureId(r.literature_id),
+    reference_id: text(r.reference_id, 256),
+  };
+}
+export function parseAddFromReferenceResult(
+  value: unknown,
+): AddFromReferenceResult {
+  const r = tagRecord(value, ["outcome", "literature_id", "batch_id", "title"]);
+  const outcome = member(r.outcome, [
+    "in-library",
+    "collected",
+    "added",
+  ] as const);
+  const batch_id = r.batch_id === null ? null : parseIntakeBatchId(r.batch_id);
+  if (
+    (outcome === "added" && batch_id === null) ||
+    (outcome !== "added" && batch_id !== null)
+  )
+    fail();
+  return {
+    outcome,
+    literature_id: parseLiteratureId(r.literature_id),
+    batch_id,
+    title: nullableText(r.title),
+  };
 }
 export function parseIntakeBatchRename(value: unknown) {
   const r = tagRecord(value, ["batch_id", "label"]);
@@ -555,7 +615,7 @@ function parseIntakeBatchFields(
       : kind === "citation"
         ? ["seed_literature_id", "direction", "providers"]
         : kind === "import"
-          ? ["format", "file_name", "metadata_only"]
+          ? ["format", "file_name", "metadata_only", "source"]
           : [],
   );
   const request: IntakeBatch["request"] = {
@@ -578,6 +638,9 @@ function parseIntakeBatchFields(
     ...(q.file_name === undefined
       ? {}
       : { file_name: nullableText(q.file_name) }),
+    ...(q.source === undefined
+      ? {}
+      : { source: parseIntakeReferenceSource(q.source) }),
     ...(q.providers === undefined
       ? {}
       : {
@@ -831,6 +894,8 @@ export interface IntakeItemResult {
   readonly reason: string | null;
   /** `lookup` batches only: the submitted line (1-based number, trimmed text). */
   readonly line?: IntakeLookupLine;
+  /** Reference-added single-item batches only: originating paper and reference. */
+  readonly source?: IntakeReferenceSource;
 }
 export interface IntakeLookupLine {
   readonly number: number;
@@ -1615,6 +1680,8 @@ export interface IntakeBatchItem {
   readonly decided_at: string | null;
   /** Items of a `lookup` batch while it is not finished; absent otherwise. */
   readonly lookup?: IntakeLookupItem;
+  /** Reference-added single-item batches only: originating paper and reference. */
+  readonly source?: IntakeReferenceSource;
   /** A file item refused on receipt: pdf-invalid, encrypted-pdf or non-pdf-file. */
   readonly reason?: string;
 }

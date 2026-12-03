@@ -8,6 +8,7 @@ import {
   type IntakeDecision,
   type IntakeLookupItem,
   type IntakeLookupSummary,
+  type IntakeReferenceSource,
   type LiteratureMetadata,
 } from "@sciretriever/contracts";
 import type { CatalogWriteAdmission } from "../storage/write-admission.js";
@@ -201,6 +202,7 @@ export class IntakeLookupItems {
   async stage(
     s: StoredImportSession,
     decoded: ReadonlyMap<number, ImportAdapterResult>,
+    referenceSource?: IntakeReferenceSource | null,
   ) {
     const sequences = [...decoded.keys()].filter(
         (sequence) => sequence !== IMPORT_LIMITS.parts,
@@ -235,6 +237,7 @@ export class IntakeLookupItems {
             reason: null,
             source_url: null,
             ...(value.record ? { record: value.record } : {}),
+            ...(referenceSource ? { reference_source: referenceSource } : {}),
             lookup: {
               line: value.record_index + 1,
               text: value.external_id ?? "",

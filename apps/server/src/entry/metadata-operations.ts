@@ -134,11 +134,30 @@ export function createMetadataOperations(app: Application) {
         intakeOrigin(),
       );
     },
-    /** {text} or {lines}: one DOI, address or title per line (6.4.12). */
-    importLookup: async (value: unknown) => {
-      const r = inputRecord(value, [], ["text", "lines"]);
-      if (Object.hasOwn(r, "text") === Object.hasOwn(r, "lines"))
-        throw new ContractValidationError();
+    /** Add one paper from a parsed reference (6.4.15). */
+    addFromReference: async (value: unknown, signal?: AbortSignal) => {
+      try {
+        return await app.importSessions.addFromReference(
+          value,
+          intakeOrigin(),
+          signal,
+        );
+      } catch (error) {
+        if (error instanceof ImportSessionError)
+          throw new ProductOperationError(error.code, { cause: error });
+        throw error;
+      }
+    },
+    /** {text}, {lines} (6.4.12), or {from_reference} (6.4.15), mutually exclusive. */
+    importLookup: async (value: unknown, signal?: AbortSignal) => {
+      const r = inputRecord(value, [], ["text", "lines", "from_reference"]);
+      const supplied =
+        Number(Object.hasOwn(r, "text")) +
+        Number(Object.hasOwn(r, "lines")) +
+        Number(Object.hasOwn(r, "from_reference"));
+      if (supplied !== 1) throw new ContractValidationError();
+      if (Object.hasOwn(r, "from_reference"))
+        return operations.addFromReference(r.from_reference, signal);
       let text: string;
       if (Object.hasOwn(r, "text")) {
         if (typeof r.text !== "string") throw new ContractValidationError();
@@ -169,7 +188,7 @@ export function createMetadataOperations(app: Application) {
   return app.restartAdmission
     ? guardRuntimeMethods(
         operations,
-        ["discovery", "importBibliography", "importLookup"],
+        ["discovery", "importBibliography", "importLookup", "addFromReference"],
         app.restartAdmission,
       )
     : operations;

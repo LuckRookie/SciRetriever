@@ -196,6 +196,7 @@ function usage(options: CliOptions): CliResult {
     "  context search|knowledge --request FILE|-; analysis prepare --request FILE|-; extraction prepare --request FILE|-\n" +
     "  literature status; literature search|read|references|reference|identity|artifact-chunk|bibliography --request FILE|-\n" +
     "  literature collect|uncollect --request FILE|-\n" +
+    "  literature add --from-reference ID REFERENCE_ID  # add one paper from a parsed reference with a DOI\n" +
     "  literature recognize --request FILE|-  # re-read saved PDFs of needs-metadata papers; no model; waits for its durable task\n" +
     "  jobs list|inspect|create-request|resolve --request FILE|- (create-request only saves)\n" +
     "  library batches|facets|batch-rename --request FILE|-; acquire-pdf preview --request FILE|-\n" +
@@ -857,6 +858,24 @@ async function execute(
     const write = { operation, ...body };
     const result = await withApplication(options, (app) =>
       executeMaintenance(app, "library-trash", write, options.signal),
+    );
+    return output({ protocol_version: 1, result }, options);
+  }
+  if (group === "literature" && command === "add") {
+    if (
+      args.length !== 5 ||
+      args[2] !== "--from-reference" ||
+      !args[3] ||
+      !args[4]
+    )
+      invalidInput();
+    const result = await withApplication(options, (app) =>
+      executeMaintenance(
+        app,
+        "add-from-reference",
+        { literature_id: args[3], reference_id: args[4] },
+        options.signal,
+      ),
     );
     return output({ protocol_version: 1, result }, options);
   }

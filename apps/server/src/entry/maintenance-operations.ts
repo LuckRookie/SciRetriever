@@ -131,6 +131,7 @@ export const MAINTENANCE_OPERATIONS = [
   "discover",
   "import-bibliography",
   "import-lookup",
+  "add-from-reference",
   "task-create",
   "form-drafts",
   "resolve-intervention",
@@ -409,7 +410,9 @@ async function performMaintenance(
     case "import-bibliography":
       return createMetadataOperations(app).importBibliography(input);
     case "import-lookup":
-      return createMetadataOperations(app).importLookup(input);
+      return createMetadataOperations(app).importLookup(input, signal);
+    case "add-from-reference":
+      return createMetadataOperations(app).addFromReference(input, signal);
     case "task-create": {
       const tasks = createTaskOperations(app);
       if (!tasks) throw new ProductOperationError("processing-unavailable");
