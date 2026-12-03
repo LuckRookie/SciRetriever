@@ -297,9 +297,14 @@
     background-color: #e8deee;
   }
   /* 对看 (spec 3.4.1, 3.5): the pair under the pointer, both its sides; no
-     transition. Above the marks' washes. */
+     transition. Above the marks' washes, faint enough to read as “these two
+     answer each other”, not as a selection. The PDF's pages are white
+     paper in every theme: the day theme's wash there. */
   ::highlight(align-pair) {
-    background-color: var(--reader-pen-soft);
+    background-color: var(--reader-pair);
+  }
+  .react-reader .reading-pdf-pages {
+    --reader-pair: var(--reader-pair-paper);
   }
   ::highlight(mark-preview-yellow) {
     background-color: rgb(247 203 45 / 0.5);

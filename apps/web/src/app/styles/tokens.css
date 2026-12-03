@@ -63,6 +63,9 @@
     --pdfbg: var(--reader-desk);
     --reader-sheet: var(--bg);
     --reader-pen: var(--blue);
+    /* 对看 on a PDF page and its translated page: white paper in every
+       theme, so the day theme's wash. */
+    --reader-pair-paper: rgba(59, 82, 155, 0.22);
     --reader-skeleton: rgb(var(--ink-rgb) / 0.07);
     /* The spine's parts: the two lightest greys (plan 25 block 30). */
     --reader-spine-a: var(--line);
@@ -230,6 +233,8 @@
     --chart-archiving: #e2c58a;
     --chart-unavailable: #c3b2d6;
     --reader-pen-soft: rgba(59, 82, 155, 0.55);
+    /* 对看 (ADR 0076): the pair under the pointer, a faint wash of the pen. */
+    --reader-pair: rgba(59, 82, 155, 0.22);
     --reader-tick-evidence: #f0c41e;
     --reader-check-fail: #9a3a32;
     --reader-key: #8a5516;
@@ -284,6 +289,8 @@
     --chart-archiving: #d8bf8a;
     --chart-unavailable: #bfaec4;
     --reader-pen-soft: rgba(58, 79, 140, 0.55);
+    /* 对看 (ADR 0076): the pair under the pointer, a faint wash of the pen. */
+    --reader-pair: rgba(58, 79, 140, 0.22);
     --reader-tick-evidence: #d9a816;
     --reader-check-fail: #96392c;
     --reader-key: #7f4d14;
@@ -338,6 +345,8 @@
     --chart-archiving: #dcc48c;
     --chart-unavailable: #c0b0cb;
     --reader-pen-soft: rgba(42, 100, 120, 0.55);
+    /* 对看 (ADR 0076): the pair under the pointer, a faint wash of the pen. */
+    --reader-pair: rgba(42, 100, 120, 0.22);
     --reader-tick-evidence: #dca51a;
     --reader-check-fail: #a5372a;
     --reader-key: #85501a;
@@ -392,6 +401,8 @@
     --chart-archiving: #d6c58e;
     --chart-unavailable: #bdb3ca;
     --reader-pen-soft: rgba(50, 90, 140, 0.55);
+    /* 对看 (ADR 0076): the pair under the pointer, a faint wash of the pen. */
+    --reader-pair: rgba(50, 90, 140, 0.22);
     --reader-tick-evidence: #e2b81c;
     --reader-check-fail: #94392f;
     --reader-key: #8a4f1c;
@@ -446,6 +457,9 @@
     --chart-archiving: #c4c1b4;
     --chart-unavailable: #c2bfc7;
     --reader-pen-soft: rgba(44, 44, 42, 0.55);
+    /* 对看 (ADR 0076): lighter than the grey selection, which it would
+       otherwise match. */
+    --reader-pair: rgba(44, 44, 42, 0.12);
     --reader-tick-evidence: #7a7974;
     --reader-check-fail: #7d3a33;
     /* No colour: a key term is told by a dotted rule, not by its ink. */
@@ -503,6 +517,8 @@
     --chart-archiving: #8a744a;
     --chart-unavailable: #75618c;
     --reader-pen-soft: rgba(159, 176, 236, 0.6);
+    /* 对看 (ADR 0076): the pair under the pointer, a faint wash of the pen. */
+    --reader-pair: rgba(159, 176, 236, 0.22);
     --reader-tick-evidence: #e6c34a;
     --reader-check-fail: #f2726a;
     --reader-key: #d39a4e;
@@ -557,6 +573,9 @@
     --chart-archiving: #84693f;
     --chart-unavailable: #6f5a78;
     --reader-pen-soft: rgba(224, 179, 106, 0.6);
+    /* 对看 (ADR 0076): a neutral lift, not the pen's amber, which the
+       selection already is. */
+    --reader-pair: rgba(235, 222, 200, 0.14);
     --reader-tick-evidence: #c99a45;
     --reader-check-fail: #ee8070;
     --reader-key: #d08d4c;

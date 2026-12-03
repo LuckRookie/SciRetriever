@@ -272,6 +272,51 @@ it("pairs the reading copy's translation with its original, marks the original f
         ].sort(),
       );
     await page.evaluate(() => getSelection()!.removeAllRanges());
+    // The pair's ground in each of the seven themes, beside a mark and a
+    // selection, so the three are told apart.
+    if (SHOTS) {
+      const shown = await pointOf(page, translation, "富氮盐");
+      for (const theme of [
+        "light",
+        "oldbook",
+        "xuan",
+        "bean",
+        "eink",
+        "dark",
+        "candle",
+      ]) {
+        await page.evaluate((theme) => {
+          document.documentElement.dataset.theme = theme;
+          const text = [
+            ...document.querySelectorAll(
+              ".reader-view:not([hidden]) section[data-byte-start] > p",
+            ),
+          ]
+            .map((p) => p.firstChild as Text)
+            .find((t) => t?.data.includes("recorded twice"))!;
+          const at = text.data.indexOf("recorded twice");
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, at + "recorded twice".length);
+          getSelection()!.removeAllRanges();
+          getSelection()!.addRange(range);
+        }, theme);
+        await page.mouse.move(shown.x + 1, shown.y);
+        await page.mouse.move(shown.x, shown.y);
+        await expect
+          .poll(() => highlighted(page, "align-pair"))
+          .toContain("富氮盐");
+        await page.screenshot({
+          path: join(SHOTS, `tint-${theme}.png`),
+          clip: { x: 280, y: 180, width: 760, height: 240 },
+        });
+      }
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = "light";
+        getSelection()!.removeAllRanges();
+      });
+      await page.mouse.move(5, 450);
+    }
 
     // Without pairs: the translation is only copied.
     await select(page, translation, "第二段", "对应");
@@ -439,8 +484,23 @@ it("pairs the PDF's translated page with the original page, marks the original f
     await expect
       .poll(() => pairUnder(onTwin))
       .toEqual(["literature workbench", "文献工作台"].sort());
-    if (SHOTS)
+    if (SHOTS) {
       await page.screenshot({ path: join(SHOTS, "aligned-pdf-pair.png") });
+      // The PDF's pages are white paper at night too: the day's wash there.
+      await page.evaluate(
+        () => (document.documentElement.dataset.theme = "dark"),
+      );
+      await expect
+        .poll(() => pairUnder(onTwin))
+        .toEqual(["literature workbench", "文献工作台"].sort());
+      await page.screenshot({
+        path: join(SHOTS, "tint-pdf-dark.png"),
+        clip: { x: 0, y: 100, width: 1440, height: 160 },
+      });
+      await page.evaluate(
+        () => (document.documentElement.dataset.theme = "light"),
+      );
+    }
     const onOriginal = await pointOf(page, spans, "Synthetic");
     await expect
       .poll(() => pairUnder({ x: onOriginal.x - 20, y: onOriginal.y }))
