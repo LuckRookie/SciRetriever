@@ -239,6 +239,21 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "扩展引用…",
       "运行算子…",
     ]);
+    // While its menu is open the row keeps its tools shown, the pointer
+    // gone to the menu (marked on the tools, not found by `:has()`).
+    await page.mouse.move(2, 2);
+    // The menu is modal: the row is found by its element, not its role.
+    const shown = page.locator(".paper-row").filter({ hasText: ready });
+    await expect
+      .poll(() =>
+        shown
+          .locator(".paper-tools > *")
+          .evaluateAll((tools) =>
+            tools.map((t) => getComputedStyle(t).opacity),
+          ),
+      )
+      .toEqual(expect.arrayContaining(["1"]));
+    expect(await shown.locator(".paper-tools[data-menu-open]").count()).toBe(1);
     await page.keyboard.press("Escape");
     // Only a bibliography: 获取 PDF first; what needs a PDF or a full text
     // stays, disabled, and says why.

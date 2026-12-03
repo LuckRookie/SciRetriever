@@ -1011,7 +1011,10 @@
   }
   .paper-row:is(:hover, :focus-within, [data-selected])
     :is(.paper-check, .paper-tools > *),
-  .paper-tools:has([aria-expanded="true"]) > *,
+  /* Not `.paper-tools:has([aria-expanded="true"]) > *`: with that rule
+     every element added anywhere in the app (a PDF page's text layer, a
+     translated block) cost about 120 ms of style work. */
+  .paper-tools[data-menu-open] > *,
   .virtual-list:has(.paper-row[data-selected])
     .paper-row
     :is(.paper-check, .paper-collect) {

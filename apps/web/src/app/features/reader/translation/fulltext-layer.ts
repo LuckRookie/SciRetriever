@@ -158,32 +158,69 @@ export function marksByBlock(
   }
   return out;
 }
+const setSize = (el: HTMLElement, pt: number) => {
+  el.style.fontSize = `calc(${pt.toFixed(2)}px * var(--ft-scale, 1))`;
+};
 /**
- * The largest type, in page points, at which the translation fits its block,
- * between `min` and `start`. The size is written in page points times the
- * page's scale (`--ft-scale` on the twin), so a page drawn wider or narrower
- * later keeps the same lines instead of spilling out of its box. A halving
- * search: a handful of layouts per block, not one per step.
+ * Where blocks are measured: one block kept in a box of its own off screen,
+ * its words and size changed for each translation. Laid out in place, a
+ * block takes the whole page with it (its text layer, the copied picture),
+ * some 30 ms a step; a new element anywhere costs about as much again. The
+ * one kept element costs a fraction of a millisecond a step.
  */
-function fit(el: HTMLElement, start: number, min: number) {
-  const set = (pt: number) => {
-    el.style.fontSize = `calc(${pt.toFixed(2)}px * var(--ft-scale, 1))`;
+let ruler: HTMLElement | null = null;
+const rulerBlock = () => {
+  if (!ruler?.isConnected) {
+    const host = document.createElement("div");
+    host.className = "ft-ruler";
+    host.setAttribute("aria-hidden", "true");
+    ruler = document.createElement("div");
+    ruler.className = "ft-block";
+    host.append(ruler);
+    document.body.append(host);
+  }
+  return ruler;
+};
+/**
+ * The largest type, in page points, at which a translation fits its block
+ * of `width` × `height` page points, between `min` and `start`. The size is
+ * written in page points times the page's scale (`--ft-scale` on the twin),
+ * so a page drawn wider or narrower keeps the same lines. A halving search.
+ */
+function fit(
+  html: string,
+  type: string,
+  width: number,
+  height: number,
+  start: number,
+  min: number,
+): Fitted {
+  const el = rulerBlock();
+  el.dataset.type = type;
+  el.style.width = `${width}px`;
+  el.style.height = `${height}px`;
+  el.innerHTML = html;
+  const at = (pt: number) => {
+    el.style.fontSize = `${pt}px`;
+    return (
+      el.scrollHeight <= el.clientHeight + 1 &&
+      el.scrollWidth <= el.clientWidth + 1
+    );
   };
-  const fits = () =>
-    el.scrollHeight <= el.clientHeight + 1 &&
-    el.scrollWidth <= el.clientWidth + 1;
-  set(start);
-  if (fits()) return;
+  if (at(start)) return { pt: start, overflow: false };
   let low = min,
     high = start;
   for (let i = 0; i < 7 && high - low > 0.15; i++) {
     const mid = (low + high) / 2;
-    set(mid);
-    if (fits()) low = mid;
+    if (at(mid)) low = mid;
     else high = mid;
   }
-  set(low);
-  if (!fits()) el.dataset.overflow = "true";
+  return { pt: low, overflow: !at(low) };
+}
+/** A block's fitted type, in page points: the same at every scale of the page. */
+interface Fitted {
+  readonly pt: number;
+  readonly overflow: boolean;
 }
 
 /** What a mark says in its popover: its note, else its words. */
@@ -283,15 +320,36 @@ export function createFullTextLayer(
     /** The page data each twin was last laid out from. */
     drawn = new Map<number, FullTextPage | undefined>();
   let marks: readonly ReadingMark[] = [],
-    mode: FullTextMode = "off";
+    mode: FullTextMode = "off",
+    pageWidth = "";
+  /*
+   * Scrolling draws pages again and again (a page comes into view, is drawn
+   * sharp, leaves, comes back). What a page's translation needs is worked
+   * out once and kept: each block's place on the text layer, its fitted
+   * type (scale-free, in page points), and the blocks themselves while the
+   * page's data and the marks are the same. A new drawing of the page only
+   * copies its picture. Measuring a block's type lays the page out several
+   * times; doing it on every drawing made scrolling stall.
+   */
+  const built = new Map<
+      number,
+      { page: FullTextPage; marks: readonly ReadingMark[] }
+    >(),
+    copied = new Map<number, HTMLCanvasElement>(),
+    fitted = new Map<string, Fitted>(),
+    located = new Map<string, Region | null>();
   const clear = (view: PdfPageView) => {
     view.element.querySelector(":scope > .ft-twin")?.remove();
     drawn.delete(view.page);
+    built.delete(view.page);
+    copied.delete(view.page);
   };
   const draw = (n: number) => {
     const view = views.get(n);
     if (!view || !view.element.isConnected) return;
     if (mode === "off") return clear(view);
+    // Read before anything is written: no layout forced in between.
+    const width = view.element.clientWidth;
     let twin = view.element.querySelector<HTMLElement>(":scope > .ft-twin");
     if (!twin) {
       twin = document.createElement("div");
@@ -299,15 +357,17 @@ export function createFullTextLayer(
       twin.setAttribute("aria-label", `第 ${n} 页译文`);
       view.element.append(twin);
     }
-    container()?.style.setProperty(
-      "--ft-page-width",
-      `${view.element.clientWidth + GAP}px`,
-    );
-    // The page drawing underneath: figures, formulas and kept text stay visible.
+    const reserved = `${width + GAP}px`;
+    if (reserved !== pageWidth) {
+      pageWidth = reserved;
+      container()?.style.setProperty("--ft-page-width", reserved);
+    }
+    // The page drawing underneath: figures, formulas and kept text stay
+    // visible. Copied once per drawing of the page, not per change here.
     const source =
       view.element.querySelector<HTMLCanvasElement>(":scope > canvas");
     let canvas = twin.querySelector("canvas");
-    if (source && source.width) {
+    if (source && source.width && (copied.get(n) !== source || !canvas)) {
       if (!canvas) {
         canvas = document.createElement("canvas");
         twin.prepend(canvas);
@@ -315,16 +375,22 @@ export function createFullTextLayer(
       canvas.width = source.width;
       canvas.height = source.height;
       canvas.getContext("2d")?.drawImage(source, 0, 0);
+      copied.set(n, source);
     }
-    for (const el of twin.querySelectorAll(".ft-block, .ft-bars, .ft-unplaced"))
-      el.remove();
     const page = data.get(n);
     twin.dataset.state = page ? "ready" : "pending";
     drawn.set(n, page);
-    if (!page) return;
-    const scale = view.element.clientWidth / view.width,
-      unplaced: FullTextBlock[] = [];
-    twin.style.setProperty("--ft-scale", String(scale));
+    twin.style.setProperty("--ft-scale", String(width / view.width));
+    const before = built.get(n);
+    if (page && before?.page === page && before.marks === marks) return;
+    for (const el of twin.querySelectorAll(".ft-block, .ft-bars, .ft-unplaced"))
+      el.remove();
+    if (!page) {
+      built.delete(n);
+      return;
+    }
+    built.set(n, { page, marks });
+    const unplaced: FullTextBlock[] = [];
     // A mark running on to the next page marks the blocks there too: each
     // page reads the mark's line boxes on that page.
     const pageMarks = marks.flatMap((m): ReadingMark[] => {
@@ -345,12 +411,22 @@ export function createFullTextLayer(
     for (const block of page.blocks) {
       const translation = block.translation;
       if (!translation) continue;
+      const at = `${n}\u0000${block.leaf_id}`;
+      if (block.placement !== "region" && !located.has(at))
+        located.set(at, locate(block, view));
       const region =
-        block.placement === "region" ? block.region : locate(block, view);
+        block.placement === "region" ? block.region : located.get(at)!;
       if (region) placed.push({ block, translation, region });
       else unplaced.push(block);
     }
-    const fitting: { el: HTMLElement; start: number }[] = [];
+    const fitting: {
+      el: HTMLElement;
+      html: string;
+      type: string;
+      box: readonly [number, number];
+      start: number;
+      key: string;
+    }[] = [];
     const marked = marksByBlock(
       placed.map((p) => ({ region: p.region, source: p.block.source })),
       pageMarks,
@@ -368,9 +444,10 @@ export function createFullTextLayer(
         width: `${(x1 - x0) / 10}%`,
         height: `${(y1 - y0) / 10}%`,
       });
-      el.innerHTML = markdown.parseInline(translation, {
+      const html = markdown.parseInline(translation, {
         async: false,
       }) as string;
+      el.innerHTML = html;
       el.title = translation;
       const inside = marked[index]!;
       if (inside.length) {
@@ -378,19 +455,47 @@ export function createFullTextLayer(
         twin.append(bars(region, inside, onMark));
       }
       twin.append(el);
-      fitting.push({ el, start: block.type === "title" ? TITLE_PT : START_PT });
+      const key = [n, block.leaf_id, translation, region.join(",")].join(
+        "\u0000",
+      );
+      const known = fitted.get(key);
+      if (known) {
+        setSize(el, known.pt);
+        if (known.overflow) el.dataset.overflow = "true";
+      } else
+        fitting.push({
+          el,
+          html,
+          type: block.type,
+          box: [
+            ((x1 - x0) / 1000) * view.width,
+            ((y1 - y0) / 1000) * view.height,
+          ],
+          start: block.type === "title" ? TITLE_PT : START_PT,
+          key,
+        });
     }
-    for (const { el, start } of fitting) fit(el, start, MIN_PT);
+    const fitAll = () => {
+      // All measured in the ruler first, then all written: a size written on
+      // the page between two measurements would lay the page out again.
+      const sizes = fitting.map((f) =>
+        fit(f.html, f.type, f.box[0], f.box[1], f.start, MIN_PT),
+      );
+      for (const [i, f] of fitting.entries()) {
+        const got = sizes[i]!;
+        fitted.set(f.key, got);
+        if (!f.el.isConnected) continue;
+        setSize(f.el, got.pt);
+        if (got.overflow) f.el.dataset.overflow = "true";
+        else delete f.el.dataset.overflow;
+      }
+    };
+    fitAll();
     // A face still on its way measures with the fallback's widths: fit again
     // once the page's fonts are in.
     if (document.fonts && document.fonts.status !== "loaded")
       void document.fonts.ready.then(() => {
-        if (twin?.isConnected && drawn.get(n) === page)
-          for (const { el, start } of fitting)
-            if (el.isConnected) {
-              delete el.dataset.overflow;
-              fit(el, start, MIN_PT);
-            }
+        if (twin?.isConnected && drawn.get(n) === page) fitAll();
       });
     // Region marks keep their box on the translated page.
     for (const m of pageMarks)
@@ -454,6 +559,8 @@ export function createFullTextLayer(
       views.clear();
       data.clear();
       drawn.clear();
+      fitted.clear();
+      located.clear();
       const root = container();
       if (root) delete root.dataset.fulltext;
     },

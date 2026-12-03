@@ -275,6 +275,7 @@ export function Menu({
   variant,
   iconOnly = false,
   className,
+  onOpenChange,
 }: {
   label: string;
   items: readonly MenuOption[];
@@ -285,9 +286,10 @@ export function Menu({
   /** Render the trigger as a compact icon button; the label names it. */
   iconOnly?: boolean;
   className?: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <AriaMenuTrigger>
+    <AriaMenuTrigger {...(onOpenChange ? { onOpenChange } : {})}>
       {iconOnly ? (
         <IconButton
           aria-label={label}

@@ -3564,6 +3564,8 @@ const LibraryRow = memo(function LibraryRow({
   const id = item.literature.literature_id,
     title = paperTitle(item),
     table = display === "table";
+  // The row's menu open: its tools stay shown (pages.css).
+  const [menuOpen, setMenuOpen] = useState(false);
   // Only discovered: said at the end of the citation, the batch that found
   // it one press away, and “加入文献库” among the row's own actions, in the same
   // place; once pressed, “已加入” there (page specs “搜索结果”).
@@ -3600,7 +3602,11 @@ const LibraryRow = memo(function LibraryRow({
     </span>
   );
   const tools = (
-    <span className="paper-tools" {...(table ? { role: "cell" } : {})}>
+    <span
+      className="paper-tools"
+      data-menu-open={menuOpen || undefined}
+      {...(table ? { role: "cell" } : {})}
+    >
       {collectControl}
       <IconButton
         className="paper-preview"
@@ -3614,6 +3620,7 @@ const LibraryRow = memo(function LibraryRow({
         <Menu
           label="文献操作"
           iconOnly
+          onOpenChange={setMenuOpen}
           items={rowMenuItems(
             item,
             (kind) => onRowAction(id, title, kind),
