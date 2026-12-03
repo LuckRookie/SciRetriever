@@ -74,6 +74,7 @@ export interface WorkbenchAccessGrant {
   readonly sessionId: string;
   readonly actor: string;
 }
+export type WorkbenchSecretCheck = "ok" | "invalid" | "rate-limited";
 
 /** Single-user transport authentication. It owns no library or persistent facts. */
 export class WorkbenchAccess {
@@ -94,6 +95,7 @@ export class WorkbenchAccess {
   private windowStart = 0;
   private windowCount = 0;
   private activeLogins = 0;
+  private readonly loginWaiters: (() => void)[] = [];
   origin = "";
   listenAddress = "";
   urls: readonly string[] = [];
@@ -215,7 +217,9 @@ export class WorkbenchAccess {
   sweep(): void {
     for (const id of this.sessions.keys()) this.valid(id);
   }
-  private permitLogin(address: string): boolean {
+  private loginBucket(
+    address: string,
+  ): { start: number; count: number } | null {
     const now = Date.now();
     if (now - this.windowStart >= LOGIN_WINDOW_MS) {
       this.windowStart = now;
@@ -225,15 +229,58 @@ export class WorkbenchAccess {
       if (now - bucket.start >= LOGIN_WINDOW_MS) this.attempts.delete(ip);
     let bucket = this.attempts.get(address);
     if (!bucket) {
-      if (this.attempts.size >= 256) return false;
+      if (this.attempts.size >= 256) return null;
       bucket = { start: now, count: 0 };
       this.attempts.set(address, bucket);
     }
-    if (bucket.count >= 10 || this.windowCount >= 60 || this.activeLogins >= 2)
-      return false;
+    if (bucket.count >= 10 || this.windowCount >= 60) return null;
+    return bucket;
+  }
+  private recordFailedAttempt(address: string): void {
+    const bucket = this.loginBucket(address);
+    if (!bucket) return;
     bucket.count++;
     this.windowCount++;
-    return true;
+  }
+  /** Shared constant-time verification (scrypt + timingSafeEqual) and lockout for Web login and HTTP MCP. */
+  async verifySecret(
+    secret: string,
+    address: string,
+  ): Promise<WorkbenchSecretCheck> {
+    if (this.closed || !this.passwordHash) return "invalid";
+    if (!this.loginBucket(address)) return "rate-limited";
+    if (this.activeLogins >= 2) {
+      if (this.loginWaiters.length >= 16) return "rate-limited";
+      await new Promise<void>((resolve) => this.loginWaiters.push(resolve));
+      if (this.closed || !this.passwordHash) return "invalid";
+      if (!this.loginBucket(address)) return "rate-limited";
+    }
+    if (
+      typeof secret !== "string" ||
+      !secret.length ||
+      Buffer.byteLength(secret) > 1024
+    ) {
+      this.recordFailedAttempt(address);
+      return "invalid";
+    }
+    this.activeLogins++;
+    let candidate: Buffer | undefined;
+    try {
+      candidate = await derive(secret, this.salt);
+      const ok =
+        !this.closed &&
+        !!this.passwordHash &&
+        timingSafeEqual(candidate, this.passwordHash);
+      if (!ok) {
+        this.recordFailedAttempt(address);
+        return "invalid";
+      }
+      return "ok";
+    } finally {
+      candidate?.fill(0);
+      this.activeLogins--;
+      this.loginWaiters.shift()?.();
+    }
   }
   private cookie(token: string, maxAge: number): string {
     return `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
@@ -312,71 +359,71 @@ export class WorkbenchAccess {
         json(response, 200, { authenticated: false });
         return null;
       }
-      if (!this.permitLogin(request.socket.remoteAddress ?? "unknown")) {
+      const peer = request.socket.remoteAddress ?? "unknown";
+      if (!this.loginBucket(peer) || this.activeLogins >= 2) {
         response.setHeader("Retry-After", "60");
         json(response, 429, { code: "login-rate-limited" });
         return null;
       }
-      this.activeLogins++;
-      try {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of request) {
-          const bytes = Buffer.from(chunk as Uint8Array);
-          size += bytes.length;
-          if (size > LOGIN_BODY_BYTES) {
-            json(response, 413, { code: "login-input-invalid" });
-            return null;
-          }
-          chunks.push(bytes);
-        }
-        let value: Record<string, unknown>;
-        try {
-          value = parseStrictJsonObject(Buffer.concat(chunks));
-        } catch {
-          json(response, 400, { code: "login-input-invalid" });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of request) {
+        const bytes = Buffer.from(chunk as Uint8Array);
+        size += bytes.length;
+        if (size > LOGIN_BODY_BYTES) {
+          this.recordFailedAttempt(peer);
+          json(response, 413, { code: "login-input-invalid" });
           return null;
         }
-        if (
-          Object.keys(value).length !== 1 ||
-          typeof value.password !== "string" ||
-          Buffer.byteLength(value.password) > 1024
-        ) {
-          json(response, 400, { code: "login-input-invalid" });
-          return null;
-        }
-        const candidate = await derive(value.password, this.salt);
-        if (
-          this.closed ||
-          !this.passwordHash ||
-          !timingSafeEqual(candidate, this.passwordHash)
-        ) {
-          json(response, 401, { code: "login-failed" });
-          return null;
-        }
-        this.sweep();
-        if (id) {
-          this.sessions.delete(id);
-          this.revoked(id);
-        }
-        if (this.sessions.size >= SESSION_LIMIT) {
-          json(response, 429, { code: "login-session-limit" });
-          return null;
-        }
-        const token = randomBytes(32).toString("hex");
-        this.sessions.set(digest(token), {
-          expires: Date.now() + WEB_SESSION_TTL_MS,
-          actor: `web-session:${new Date().toISOString()}:${randomUUID()}`,
-        });
-        response.setHeader(
-          "Set-Cookie",
-          this.cookie(token, WEB_SESSION_TTL_MS / 1000),
-        );
-        json(response, 200, { authenticated: true });
-        return null;
-      } finally {
-        this.activeLogins--;
+        chunks.push(bytes);
       }
+      let value: Record<string, unknown>;
+      try {
+        value = parseStrictJsonObject(Buffer.concat(chunks));
+      } catch {
+        this.recordFailedAttempt(peer);
+        json(response, 400, { code: "login-input-invalid" });
+        return null;
+      }
+      if (
+        Object.keys(value).length !== 1 ||
+        typeof value.password !== "string" ||
+        Buffer.byteLength(value.password) > 1024
+      ) {
+        this.recordFailedAttempt(peer);
+        json(response, 400, { code: "login-input-invalid" });
+        return null;
+      }
+      const check = await this.verifySecret(value.password, peer);
+      if (check === "rate-limited") {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return null;
+      }
+      if (check !== "ok") {
+        json(response, 401, { code: "login-failed" });
+        return null;
+      }
+      this.sweep();
+      if (id) {
+        this.sessions.delete(id);
+        this.revoked(id);
+      }
+      if (this.sessions.size >= SESSION_LIMIT) {
+        json(response, 429, { code: "login-session-limit" });
+        return null;
+      }
+      const token = randomBytes(32).toString("hex");
+      this.sessions.set(digest(token), {
+        expires: Date.now() + WEB_SESSION_TTL_MS,
+        actor: `web-session:${new Date().toISOString()}:${randomUUID()}`,
+      });
+      response.setHeader(
+        "Set-Cookie",
+        this.cookie(token, WEB_SESSION_TTL_MS / 1000),
+      );
+      json(response, 200, { authenticated: true });
+      return null;
     }
     if (id === null) {
       if (request.method === "GET" && url.pathname === "/")
@@ -395,6 +442,7 @@ export class WorkbenchAccess {
   }
   close(): void {
     this.closed = true;
+    while (this.loginWaiters.length) this.loginWaiters.shift()!();
     for (const id of this.sessions.keys()) this.revoked(id);
     this.sessions.clear();
     this.attempts.clear();

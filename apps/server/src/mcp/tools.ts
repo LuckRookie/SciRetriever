@@ -1622,10 +1622,11 @@ export function httpMcpPurpose(name: string): DevicePurpose | null {
   if (MAINTENANCE_TOOLS.some((t) => t.name === name)) return "operate";
   return null;
 }
-export function httpMcpAllowed(
-  name: string,
-  purposes: readonly DevicePurpose[],
-): boolean {
+/** Web-key HTTP MCP gets the full declared tool set; device tokens stay purpose-scoped. */
+export type HttpMcpAccess = "full" | readonly DevicePurpose[];
+
+export function httpMcpAllowed(name: string, access: HttpMcpAccess): boolean {
+  if (access === "full") return true;
   const purpose = httpMcpPurpose(name);
-  return purpose !== null && purposes.includes(purpose);
+  return purpose !== null && access.includes(purpose);
 }

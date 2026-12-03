@@ -4,13 +4,13 @@
 
 ## 内容入口
 
-- [server.ts](server.ts)：共用 MCP 服务、工具调用、设备用途检查与对象生命周期；HTTP 连接借用 Web owner，关闭连接不关闭它。
-- [http.ts](http.ts)：设备认证后的 HTTP 协议会话、资源上限、撤销通知与关闭；不保存认证原值。
+- [server.ts](server.ts)：共用 MCP 服务、工具调用、HTTP 访问权限检查（`full` 完整权限或设备用途集）与对象生命周期；HTTP 连接借用 Web owner，关闭连接不关闭它。
+- [http.ts](http.ts)：设备令牌与 Web 密钥认证后的 HTTP 协议会话、资源上限、撤销通知与关闭；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。
-- [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 用途映射；列出和调用共用同一规则。
+- [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 权限映射（`HttpMcpAccess = "full" | readonly DevicePurpose[]`）；列出和调用共用同一规则。
 - [pdf-upload.ts](pdf-upload.ts)：当前连接的 PDF 磁盘暂存，按块增量 hash，无整文件内存分配或 16 MiB 上限；最多四个在途句柄、每块 192 KiB、十分钟过期，关闭/丢弃/提交后回收自身暂存。
 
-查询、任务投影、书目导入、提取交付与配置操作复用 `entry/*-operations.ts`。普通配置状态/预览可只读调用；配置发布、凭据变更、probe 与维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（仅 stdio）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。stdio 的书目导入与指定文献（`add_literatures`）同步完成，不启动其它批次的恢复/过期维护；两者都不在 HTTP 版提供。
+查询、任务投影、书目导入、提取交付与配置操作复用 `entry/*-operations.ts`。普通配置状态/预览可只读调用；配置发布、凭据变更、probe 与维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（stdio 与 Web 密钥 HTTP 会话提供，设备令牌不提供）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。书目导入（`import_bibliography`）与指定文献（`add_literatures`）同步完成，不启动其它批次的恢复/过期维护；在 HTTP 版仅对 Web 密钥会话开放，设备令牌不提供。
 
 `search_library` 接受完整的 LibraryQuery，包括主 PDF 默认文本的等级和初稿事实筛选、四种事实降序及分页；`read_literature` 返回主 PDF 事实与各 PDF 的 `default_text`，`archive_query` 在各部分返回同一默认版本的事实。读取这些计数只查 catalog，不形成初稿或启动校订。
 
@@ -18,9 +18,9 @@
 
 `library_counts` 的 full_text 按论文统计取得、未取得与其中已试完的数量；statuses、with_primary_pdf 按版本。它忽略 statuses、needs_manual_pdf 的当前选择，保留其它条件；has_primary_pdf 按版本筛选。全部数字来自同一只读快照。筛选计数超过一万个版本时带 `count_truncated`。用 `library_exact_count` 在长请求道计算精确聚合、分面或列表总数，响应带 `snapshot_at`。
 
-HTTP `/mcp` 每次请求重新验证设备连接，协议 session ID 绑定 connection_id。`read`、`operate` 与 `intake` 互不隐含：`intake` 用途仅开放 `begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 四个补 PDF 上传工具；配置、凭据、设备管理、Browser/runtime 控制以及书目导入不经此传输。其余入库输入走相邻的 `workbench/import-http.ts`，`intake_batch_status` 和 `intake_batch_report` 两端共用只读批次服务。HTTP 请求上下文在交 SDK 前移除认证与非协议头；操作身份为 `mcp:device:<connection_id>`。
+HTTP `/mcp` 每次请求重新核验 `Authorization: Bearer` 凭据（拒绝查询串与仅 Cookie 认证，也不签发 Web Cookie）：若符合 `srd1_` 设备令牌格式则先按设备连接核验（已撤销直接拒收），否则经 `workbench/access.ts` 与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定核验 Web 密钥。凭 Web 密钥的会话获得 `"full"` 权限，开放全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（含配置与导入工具；凭据只返回状态不返回原文），审计身份固定为 `mcp:web-key`，会话归属 `web-key`、受全库 64 会话上限约束；设备令牌会话仍绑定 `connection_id`，审计身份 `mcp:device:<connection_id>`，`read`、`operate` 与 `intake` 互不隐含（`intake` 仅开放 4 个补 PDF 工具；设备连接不开放配置、设备管理、Browser/runtime 控制以及书目导入）。协议 session ID 禁止跨设备或跨主体复用，HTTP 请求上下文在交 SDK 前移除认证与非协议头。
 
-会话有数量/空闲上限，Web 撤销立即中断连接并取消在途调用，已提交任务仍由原 owner 管理。工作台关闭先排空 MCP，再关闭共享查询和业务服务。
+会话有数量/空闲上限，Web 撤销设备连接会立即中断该设备会话并取消在途调用（不影响 Web 密钥会话），已提交任务仍由原 owner 管理。工作台关闭先排空 MCP，再关闭共享查询和业务服务。
 
 ## 放置边界
 

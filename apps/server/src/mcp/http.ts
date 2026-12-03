@@ -12,6 +12,10 @@ import {
   type Application,
   type QueryApplication,
 } from "../bootstrap/application.js";
+import type {
+  ConfigurationProbeSeams,
+  TypeScriptConfigurationOwner,
+} from "../configuration/owner.js";
 import { createLogger } from "../logging/index.js";
 import { requireDevicePurpose } from "../workbench/device-connections.js";
 import type { DeviceRoute } from "../workbench/device-http.js";
@@ -25,9 +29,13 @@ export const MCP_HTTP_LIMITS = {
   sessions_per_device: 8,
   idle_ms: 30 * 60 * 1000,
 } as const;
+export type McpHttpPrincipal =
+  | { readonly kind: "device"; readonly connection: DeviceConnection }
+  | { readonly kind: "web-key" };
 interface Session {
   readonly id: string;
-  readonly connectionId: string;
+  readonly ownerKey: string;
+  readonly connectionId: string | null;
   readonly host: ReturnType<typeof createMcpServer>;
   readonly transport: StreamableHTTPServerTransport;
   readonly responses: Set<ServerResponse>;
@@ -36,6 +44,8 @@ interface Session {
 }
 export interface McpHttpOptions {
   readonly now?: () => number;
+  readonly configurationOwner?: TypeScriptConfigurationOwner;
+  readonly probeSeams?: ConfigurationProbeSeams;
   readonly limits?: {
     readonly sessions?: number;
     readonly sessions_per_device?: number;
@@ -126,6 +136,8 @@ export class McpHttpService {
   private readonly limits;
   private readonly unsubscribe: () => void;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
+  private readonly probeSeams: ConfigurationProbeSeams | undefined;
   private readonly logger = createLogger("mcp-http");
   private ownQuery: Promise<QueryApplication> | undefined;
   private closed = false;
@@ -137,6 +149,8 @@ export class McpHttpService {
   ) {
     this.now = options.now ?? Date.now;
     this.limits = { ...MCP_HTTP_LIMITS, ...options.limits };
+    this.configurationOwner = options.configurationOwner;
+    this.probeSeams = options.probeSeams;
     this.unsubscribe = app.deviceConnections.onRevoked((id) => {
       for (const session of this.sessions.values())
         if (session.connectionId === id) this.retire(session);
@@ -213,18 +227,24 @@ export class McpHttpService {
       method,
       path: "/mcp",
       purposes: ["read", "operate", "intake"],
-      handle: (req, res, connection) => this.handle(req, res, connection),
+      handle: (req, res, connection) =>
+        this.handle(req, res, { kind: "device", connection }),
+      handleWebKey: (req, res) => this.handle(req, res, { kind: "web-key" }),
     }));
   }
   async handle(
     req: IncomingMessage,
     res: ServerResponse,
-    connection: DeviceConnection,
+    subject: DeviceConnection | McpHttpPrincipal,
   ) {
     if (this.closed) {
       failure(res, 503, "mcp-unavailable");
       return;
     }
+    const principal: McpHttpPrincipal =
+      "connection_id" in subject
+        ? { kind: "device", connection: subject }
+        : subject;
     this.sweep();
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -248,11 +268,19 @@ export class McpHttpService {
         return;
       }
     }
-    // Re-check the public owner after body collection: revocation may have happened during upload.
-    connection = (
-      await this.app.deviceConnections.requireActive(connection.connection_id)
-    ).connection;
-    requireDevicePurpose(connection, ["read", "operate", "intake"]);
+    let activeDevice: DeviceConnection | null = null;
+    if (principal.kind === "device") {
+      // Re-check the public owner after body collection: revocation may have happened during upload.
+      activeDevice = (
+        await this.app.deviceConnections.requireActive(
+          principal.connection.connection_id,
+        )
+      ).connection;
+      requireDevicePurpose(activeDevice, ["read", "operate", "intake"]);
+    }
+    const ownerKey = activeDevice
+      ? `device:${activeDevice.connection_id}`
+      : "web-key";
     const header = req.headers["mcp-session-id"];
     let session =
       typeof header === "string" ? this.sessions.get(header) : undefined;
@@ -260,7 +288,7 @@ export class McpHttpService {
       failure(res, 404, "mcp-session-missing");
       return;
     }
-    if (session && session.connectionId !== connection.connection_id) {
+    if (session && session.ownerKey !== ownerKey) {
       failure(res, 403, "device-purpose-forbidden");
       return;
     }
@@ -269,10 +297,11 @@ export class McpHttpService {
         failure(res, 400, "mcp-session-required");
         return;
       }
-      const own = [...this.sessions.values()].filter(
-        (s) => s.connectionId === connection.connection_id,
-      );
-      const device = own.length >= this.limits.sessions_per_device;
+      const own = activeDevice
+        ? [...this.sessions.values()].filter((s) => s.ownerKey === ownerKey)
+        : [];
+      const device =
+        activeDevice !== null && own.length >= this.limits.sessions_per_device;
       if (device || this.sessions.size >= this.limits.sessions) {
         failure(
           res,
@@ -288,21 +317,31 @@ export class McpHttpService {
         this.timer.unref();
       }
       const id = randomUUID();
+      const connectionId = activeDevice?.connection_id ?? null;
       const host = createMcpServer({
         home: this.app.home,
         maintenance: true,
         sharedApplications: true,
-        deviceAccess: {
-          purposes: connection.purposes,
-          actor: `mcp:device:${connection.connection_id}`,
-          connectionId: connection.connection_id,
-          authorize: async () =>
-            (
-              await this.app.deviceConnections.requireActive(
-                connection.connection_id,
-              )
-            ).connection.purposes,
-        },
+        ...(this.configurationOwner
+          ? { configurationOwner: this.configurationOwner }
+          : {}),
+        ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
+        deviceAccess: activeDevice
+          ? {
+              purposes: activeDevice.purposes,
+              actor: `mcp:device:${activeDevice.connection_id}`,
+              connectionId: activeDevice.connection_id,
+              authorize: async () =>
+                (
+                  await this.app.deviceConnections.requireActive(
+                    activeDevice.connection_id,
+                  )
+                ).connection.purposes,
+            }
+          : {
+              purposes: "full",
+              actor: "mcp:web-key",
+            },
         applicationFactory: async () => this.app,
         queryFactory: () => this.reading(),
       });
@@ -312,7 +351,8 @@ export class McpHttpService {
       });
       session = {
         id,
-        connectionId: connection.connection_id,
+        ownerKey,
+        connectionId,
         host,
         transport,
         responses: new Set(),

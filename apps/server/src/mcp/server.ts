@@ -20,7 +20,6 @@ import {
 import {
   ContractValidationError,
   parseLiteratureId,
-  type DevicePurpose,
 } from "@sciretriever/contracts";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
@@ -65,15 +64,16 @@ import {
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
   httpMcpAllowed,
+  type HttpMcpAccess,
 } from "./tools.js";
 
 export interface McpOptions {
   /** Internal HTTP admission. Never a request argument; device grants are independent. */
   readonly deviceAccess?: {
-    readonly purposes: readonly DevicePurpose[];
+    readonly purposes: HttpMcpAccess;
     readonly actor: string;
     readonly connectionId?: string;
-    readonly authorize?: () => Promise<readonly DevicePurpose[]>;
+    readonly authorize?: () => Promise<HttpMcpAccess>;
   };
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
   readonly sharedApplications?: boolean;

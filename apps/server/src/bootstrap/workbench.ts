@@ -550,7 +550,12 @@ async function startProductionWorkbenchOwned(
     http = await startWorkbenchHttp({
       devices: {
         service: app.deviceConnections,
-        routes: deviceBusinessRoutes(app, query),
+        routes: deviceBusinessRoutes(app, query, undefined, {
+          configurationOwner,
+          ...(options.configurationProbeSeams
+            ? { probeSeams: options.configurationProbeSeams }
+            : {}),
+        }),
       },
       ...(options.access ? { access: options.access } : {}),
       session,
@@ -877,7 +882,9 @@ export async function startSyntheticWorkbench(options: {
     http = await startWorkbenchHttp({
       devices: {
         service: application.deviceConnections,
-        routes: deviceBusinessRoutes(application, query),
+        routes: deviceBusinessRoutes(application, query, undefined, {
+          configurationOwner,
+        }),
       },
       ...(options.access ? { access: options.access } : {}),
       session,

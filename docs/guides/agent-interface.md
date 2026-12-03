@@ -112,14 +112,42 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 
 书目支持 BibTeX、BibLaTeX、RIS、CSL-JSON。知识、综合、上下文的结构化读取结果本身可交付或保存为 JSON，保留稳定引用与证据；无需新增产物或任务来“导出”。展示型 Markdown 可由调用方从这些结果生成。
 
-## 从自己的电脑连接：设备连接与 skill
+## 从自己的电脑连接
 
-桌面上的 Agent（Claude Code、Codex 等）不需要装本仓库，经用户在浏览器里打开文献库用的同一个地址连接（[ADR 0058](../architecture/decisions/0058-import-system-and-agent-access.md)）：
+桌面上的 Agent（Claude Code、Codex 等）不需要装本仓库，经用户在浏览器里打开文献库用的同一个地址连接 `/mcp`（Streamable HTTP）。有两种认证方式：直接用 **Web 密钥**（获得与 Web 相同的完整权力，见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)），或用**设备连接**（按用途限定权限、可单独撤销，见 [ADR 0058](../architecture/decisions/0058-import-system-and-agent-access.md)）。
+
+### 凭 Web 密钥连接（完整权限）
+
+Web 密钥是启动服务时设置的固定密码（`SCIRETRIEVER_WEB_PASSWORD`），或未设密码时启动终端显示的那串 API key。把它放进客户端所在机器的环境变量（如 `SCIRETRIEVER_WEB_KEY`），在 MCP 配置里以请求头传递，无需配对，也不在服务端登记设备连接。
+
+例如 Claude Code 的 `.mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "sciretriever": {
+      "type": "http",
+      "url": "http://<服务器地址>:4174/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SCIRETRIEVER_WEB_KEY}"
+      }
+    }
+  }
+}
+```
+
+- 将 `<服务器地址>` 替换为实际可达的 IPv4 地址或 `localhost`（通过 SSH 端口转发时如 `http://127.0.0.1:4174/mcp`）；不要把真实密钥写进提交到仓库的配置文件，也不要放进 URL 或查询串。
+- 凭 Web 密钥连接后，会话拥有完整的读取、整理、导入、任务与维护工具（含配置状态与维护工具；与 Web 一样，凭据只给状态不给原文）。凭密钥建立的会话只用于 MCP，不签发 Web 登录 Cookie。
+- **明文 HTTP 提醒**：当前 HTTP 传输不加密，Web 密钥与文献内容在网络上均为明文，与直接登录 Web 相同；请只在可信局域网、VPN 或 SSH 端口转发（如 `ssh -L 4174:localhost:4174 <服务器>`）中使用。更换固定密码或重启使自动生成的 API key 变化后，所有凭旧密钥配置的 Agent 立即失效；需要对单个 Agent 分别撤销或只给部分权限时，改用下方的设备连接。
+
+### 设备连接与 skill（受限权限、可单独撤销）
+
+若只需给某个 Agent 部分权限（如只读、只导入）、希望单独撤销某台设备，或要运行 Zotero / 本地批量 PDF 导入脚本（走入库 HTTP 接口），使用设备连接：
 
 1. 在 Web“设置 → 设备连接 → 连接 Agent”勾选用途（导入、读取，必要时操作），生成连接码，把“复制给 Agent 的话”整段交给 Agent。
 2. Agent 用连接码换得令牌，存在只有本人可读的文件里，之后下载文献库自带的使用说明（`GET /api/v1/intake/agent-guide`）或完整 skill（`GET /api/v1/intake/skill`，源文件在仓库 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）。
-3. 导入经入库批次的 HTTP 接口完成：建批次、交数据、预览、确认、交文件、结束。给库里已有文献补 PDF 可直接走 `POST /api/v1/intake/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（均需 `intake` 用途，已有主 PDF 时不覆盖）。数据在 Zotero 里时，Agent 在装 Zotero 的电脑上运行 skill 自带的 `scripts/zotero_import.py`（`probe`、`libraries`、`import`、`files`），由它读 Zotero 的本地接口并交给批次，见 skill 的 `source-zotero.md`。只有 PDF、没有书目文件时，运行 `scripts/import_pdfs.py`：它把 PDF 交给一个只有文件的批次，等认篇结束后打印摘要并停下，由用户在网页上确认，见 skill 的 `import.md`。接口说明由文献库在 `GET /api/v1/intake/instructions` 给出；批次在 Web“找文献”页的批次记录里实时可见，用户可以在那里确认或取消。
-4. 检索、阅读与发起任务经同一地址的 HTTP 版 MCP（`/mcp`，Streamable HTTP，请求头带令牌）；工具按连接的用途给出，与 stdio 版同一套。
+3. 导入经入库批次的 HTTP 接口完成：建批次、交数据、预览、确认、交文件、结束。给库里已有文献补 PDF 可直接走 `POST /api/v1/intake/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（设备连接需 `intake` 用途，已有主 PDF 时不覆盖）。数据在 Zotero 里时，Agent 在装 Zotero 的电脑上运行 skill 自带的 `scripts/zotero_import.py`（`probe`、`libraries`、`import`、`files`），由它读 Zotero 的本地接口并交给批次，见 skill 的 `source-zotero.md`。只有 PDF、没有书目文件时，运行 `scripts/import_pdfs.py`：它把 PDF 交给一个只有文件的批次，等认篇结束后打印摘要并停下，由用户在网页上确认，见 skill 的 `import.md`。接口说明由文献库在 `GET /api/v1/intake/instructions` 给出；批次在 Web“找文献”页的批次记录里实时可见，用户可以在那里确认或取消。
+4. 检索、阅读与发起任务经同一地址的 HTTP 版 MCP（`/mcp`，Streamable HTTP，请求头带设备令牌）；工具按连接的用途给出，与 stdio 版同一套。
 
 设备令牌不能登录 Web，不能读写配置与凭据，也不能管理设备连接；撤销后立即失效。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
 

@@ -149,6 +149,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - 令牌请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。未携带令牌的 Web/SDK 接口继续原认证。
 - 携带 Authorization 时，绝不回退到同一请求的 Web Cookie。
 - 令牌不能登录、取得 Web client/CSRF、访问配置/凭据、管理设备、观看 Browser WebSocket，也不能撤回入库批次。
+- 按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，`/mcp` 另接受 Web 密钥作为 Bearer 凭据，见 [HTTP 版 MCP](#http-版-mcp)；非 `/mcp` 的设备路由（如 `/api/v1/intake/*`）仍只接受设备令牌。
 
 **用途**
 
@@ -1454,26 +1455,32 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 ### HTTP 版 MCP
 
-按 ADR 0058，正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求设备 Bearer 令牌。认证沿用[设备连接](#241-设备连接与按用途准入)，不以 Cookie 或 session ID 代替令牌，也不授予原 Web/配置端点权限。
+按 [ADR 0058](../decisions/0058-import-system-and-agent-access.md) 与 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求 `Authorization: Bearer <凭据>`，不以 Cookie 或 session ID 代替请求头，也不授予原 Web 登录 Cookie、client/CSRF 或其他非 `/mcp` 端点权限。密钥与令牌一律只放在请求头里；`/mcp` 拒绝携带任何查询串（返回 400 `device-token-in-url`）。
 
-SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和令牌；会话绑定 connection_id，另一设备不能借此进入。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
+`/mcp` 接受两种 Bearer 凭据：
 
-工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 规则由 `httpMcpPurpose/httpMcpAllowed` 定义，并在 tools/list 和 tools/call 两处执行：
+- **Web 密钥（完整权限，ADR 0075）**：即 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 256 位 API key。比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual` 常数时间比较；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝，窗口过期后恢复；有效请求不消耗失败配额）。不在服务端登记成设备连接，不签发 Web Cookie，也不向日志、回执或错误中输出密钥、其长度或派生值。
+- **设备令牌（按用途受限，ADR 0058 第 2 节）**：`srd1_` 前缀的 256 位令牌，沿用[设备连接](#241-设备连接与按用途准入)。区分顺序：若 Bearer 值符合设备令牌格式，先在 `device_connections` 中核对——已撤销直接返回 401 `device-revoked`，存在则按设备连接放行；格式不符或表中未命中时再按 Web 密钥核对，失败计入 Web 登录失败并返回 401 `login-failed`。
 
-| 设备用途       | 工具                                                                                                                                                 |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| read           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                         |
-| operate        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                       |
-| read + operate | 上述并集；两种用途互不隐含                                                                                                                           |
-| intake         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)） |
+SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和凭据；设备会话绑定 `connection_id`，Web 密钥会话绑定独立主体 `web-key`，跨设备或跨主体借用 session ID 返回 403 `device-purpose-forbidden`。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
-HTTP 不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`add_literatures` 与旧 receipt 形式的 `commit_pdf_upload`。书目导入与批次数据仍经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（均要求 `intake` 用途，归入本设备当天的开放批次）。stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。
+工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 规则由 `httpMcpPurpose` / `httpMcpAllowed`（接受 `"full"` 或 `readonly DevicePurpose[]`）定义，并在 `tools/list` 和 `tools/call` 两处执行：
 
-两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200。`read` 用途可以读到全部批次，不受 [2.4.2](#242-入库-http) 中 `intake` 用途的归属限制，但只读。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
+| 认证与权限            | 工具                                                                                                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web 密钥（`full`）    | 全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures` 与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文 |
+| 设备 `read`           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                                                                       |
+| 设备 `operate`        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                                                                     |
+| 设备 `read + operate` | 上述并集；两种用途互不隐含                                                                                                                                                                         |
+| 设备 `intake`         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)）                                               |
 
-MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话最多 64、每设备 8；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭、显式 DELETE 或 Web 设备撤销会关闭连接；撤销取消在途调用，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:device:<connection_id>`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
+设备连接仍不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`add_literatures` 与旧 receipt 形式的 `commit_pdf_upload`；未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（设备令牌需 `intake` 用途，Web 密钥具备完整权限）。
 
-认证失败沿用设备错误封套。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）；跨设备 session ID 为 device-purpose-forbidden（403）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。连接状态不是授权缓存，下一次 HTTP 和工具请求继续核对 catalog 中的有效性。
+两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200。`read` 用途与 Web 密钥都可以读到全部批次，不受 [2.4.2](#242-入库-http) 中 `intake` 用途的归属限制。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
+
+MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话全库最多 64、单设备连接最多 8（Web 密钥会话受全库 64 上限约束）；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭、显式 DELETE 或 Web 设备撤销（仅影响对应设备会话，不影响 Web 密钥会话）会关闭连接；撤销取消在途调用，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:device:<connection_id>`（设备令牌）或 `mcp:web-key`（Web 密钥），不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
+
+认证失败沿用设备/Web 错误封套（`device-token-invalid` / `device-revoked` / `login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`device-token-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）；跨设备/跨主体 session ID 为 device-purpose-forbidden（403）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。设备连接状态不是授权缓存，下一次 HTTP 和工具请求继续核对 catalog 中的有效性；Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
 
 ### 显式连接现有运行时
 

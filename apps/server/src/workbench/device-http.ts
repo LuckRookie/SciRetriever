@@ -16,6 +16,7 @@ import {
   requireDevicePurpose,
   type DeviceConnectionService,
 } from "./device-connections.js";
+import type { WorkbenchSecretCheck } from "./access.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 
 export class RequestContentTypeError extends Error {
@@ -55,6 +56,12 @@ export interface DeviceRoute {
     connection: DeviceConnection,
     parameters: Readonly<Record<string, string>>,
   ): Promise<void>;
+  /** Explicit opt-in for HTTP MCP Web-key Bearer authentication (ADR 0075). */
+  handleWebKey?(
+    request: IncomingMessage,
+    response: ServerResponse,
+    parameters: Readonly<Record<string, string>>,
+  ): Promise<void>;
   /** Explicit opt-in after the ordinary Web session/client/CSRF admission. */
   handleWeb?(
     request: IncomingMessage,
@@ -88,6 +95,7 @@ export class DeviceRouteRegistry {
     for (const route of routes) {
       if (
         (!route.purposes.length && !route.handleWeb) ||
+        (route.handleWebKey && route.path !== "/mcp") ||
         route.purposes.some(
           (p) => !(DEVICE_PURPOSES as readonly string[]).includes(p),
         ) ||
@@ -211,7 +219,7 @@ export function deviceMaterialInUrl(raw: string): boolean {
   } catch {
     return true;
   }
-  return /(?:srd1_|srp1_|sr-connect1:|[?&](?:token|access_token|device_token|pairing_code|connection_code|authorization)=)/iu.test(
+  return /(?:srd1_|srp1_|sr-connect1:|[?&](?:token|access_token|device_token|pairing_code|connection_code|authorization|api_key|password)=)/iu.test(
     decoded,
   );
 }
@@ -309,17 +317,21 @@ export function intakeArtifactRoutes(
     return { method, path, purposes: ["intake"], handle, handleWeb: handle };
   });
 }
-/** Runs before Web authentication. A token never becomes a Web session/client grant. */
+export interface WebKeyVerifier {
+  verifySecret(secret: string, address: string): Promise<WorkbenchSecretCheck>;
+}
+/** Runs before Web authentication. A token or Web-key MCP call never becomes a Web Cookie/client grant. */
 export async function handleDeviceRequest(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
   options: DeviceHttpOptions | undefined,
+  access?: WebKeyVerifier,
 ): Promise<boolean> {
   const exchange = url.pathname === "/api/v1/device-connections/exchange";
+  const mcp = url.pathname === "/mcp";
   const authorization = request.headers.authorization;
-  if (!exchange && url.pathname !== "/mcp" && authorization === undefined)
-    return false;
+  if (!exchange && !mcp && authorization === undefined) return false;
   try {
     if (!options) throw new DeviceConnectionError("device-unavailable");
     if (url.search) throw new DeviceConnectionError("device-token-in-url");
@@ -344,28 +356,76 @@ export async function handleDeviceRequest(
       reply(response, 200, { protocol_version: 1, result });
       return true;
     }
+    const dispatchDevice = async (connection: DeviceConnection) => {
+      const registered = options.routes?.find(request.method, url.pathname);
+      if (!registered)
+        throw new DeviceConnectionError("device-purpose-forbidden");
+      requireDevicePurpose(connection, registered.route.purposes);
+      if (request.method === "POST")
+        assertRequestContentType(
+          request,
+          /\/(?:bytes|file-items|pdf)$/u.test(registered.route.path)
+            ? "bytes"
+            : "json",
+        );
+      await registered.route.handle(
+        request,
+        response,
+        connection,
+        registered.parameters,
+      );
+    };
+    if (mcp) {
+      const bearer = /^Bearer ([^\r\n]+)$/u.exec(authorization ?? "")?.[1];
+      if (!bearer) throw new DeviceConnectionError("device-token-invalid");
+      if (/^srd1_[A-Za-z0-9_-]{43}$/u.test(bearer)) {
+        try {
+          const { connection } = await options.service.authenticate(bearer);
+          await dispatchDevice(connection);
+          return true;
+        } catch (error) {
+          if (
+            !(error instanceof DeviceConnectionError) ||
+            error.code !== "device-token-invalid" ||
+            !access
+          )
+            throw error;
+        }
+      }
+      if (!access) throw new DeviceConnectionError("device-token-invalid");
+      const check = await access.verifySecret(
+        bearer,
+        request.socket.remoteAddress ?? "unknown",
+      );
+      if (check === "rate-limited") {
+        response.setHeader("Retry-After", "60");
+        reply(response, 429, {
+          protocol_version: 1,
+          code: "login-rate-limited",
+        });
+        return true;
+      }
+      if (check !== "ok") {
+        reply(response, 401, { protocol_version: 1, code: "login-failed" });
+        return true;
+      }
+      const registered = options.routes?.find(request.method, url.pathname);
+      if (!registered?.route.handleWebKey)
+        throw new DeviceConnectionError("device-purpose-forbidden");
+      if (request.method === "POST") assertRequestContentType(request, "json");
+      await registered.route.handleWebKey(
+        request,
+        response,
+        registered.parameters,
+      );
+      return true;
+    }
     const match = /^Bearer (srd1_[A-Za-z0-9_-]{43})$/u.exec(
       authorization ?? "",
     );
     if (!match) throw new DeviceConnectionError("device-token-invalid");
     const { connection } = await options.service.authenticate(match[1]!);
-    const registered = options.routes?.find(request.method, url.pathname);
-    if (!registered)
-      throw new DeviceConnectionError("device-purpose-forbidden");
-    requireDevicePurpose(connection, registered.route.purposes);
-    if (request.method === "POST")
-      assertRequestContentType(
-        request,
-        /\/(?:bytes|file-items|pdf)$/u.test(registered.route.path)
-          ? "bytes"
-          : "json",
-      );
-    await registered.route.handle(
-      request,
-      response,
-      connection,
-      registered.parameters,
-    );
+    await dispatchDevice(connection);
   } catch (error) {
     deviceFailure(response, error);
   }

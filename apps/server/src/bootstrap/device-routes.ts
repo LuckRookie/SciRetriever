@@ -3,7 +3,7 @@ import {
   intakeArtifactRoutes,
   type DeviceRoute,
 } from "../workbench/device-http.js";
-import { McpHttpService } from "../mcp/http.js";
+import { McpHttpService, type McpHttpOptions } from "../mcp/http.js";
 import type { Application, QueryApplication } from "./application.js";
 import { importHttpRoutes } from "../workbench/import-http.js";
 import { captureHttpRoutes } from "../workbench/capture-http.js";
@@ -15,8 +15,9 @@ export function deviceBusinessRoutes(
   application: Application,
   query?: QueryApplication,
   artifactDirectory?: URL,
+  mcpOptions?: McpHttpOptions,
 ): DeviceRouteRegistry {
-  const mcp = new McpHttpService(application, query);
+  const mcp = new McpHttpService(application, query, mcpOptions);
   const routes: DeviceRoute[] = [
     ...importHttpRoutes(
       application.importSessions,

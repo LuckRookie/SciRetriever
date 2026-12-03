@@ -36,11 +36,16 @@ import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
-import { workbenchTestAccess } from "./workbench-auth-fixture.js";
+import {
+  WORKBENCH_TEST_PASSWORD,
+  workbenchLogin,
+  workbenchTestAccess,
+} from "./workbench-auth-fixture.js";
 
 async function fixture(
   options?: McpHttpOptions,
   metadata?: import("../src/bootstrap/application.js").ApplicationOptions["metadata"],
+  access: import("../src/workbench/access.js").WorkbenchAccessOptions = workbenchTestAccess,
 ) {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-http-"));
   const app = await createApplication(home, {
@@ -56,7 +61,7 @@ async function fixture(
     : deviceBusinessRoutes(app, query);
   const http = await startWorkbenchHttp({
     session: screen,
-    access: workbenchTestAccess,
+    access,
     assets: new Map([["/", { contentType: "text/html", body: "test" }]]),
     devices: { service: app.deviceConnections, routes },
   });
@@ -1009,6 +1014,305 @@ it("supplements a candidate literature's primary PDF over HTTP MCP under intake 
     );
     await remote.client.close();
   } finally {
+    await f.close();
+  }
+}, 30000);
+
+it.each(["password", "api-key"] as const)(
+  "authenticates HTTP MCP with the Web %s, grants the full maintenance tool set, issues no Web Cookie and leaks no secret",
+  async (credentialKind) => {
+    const f = await fixture(
+      undefined,
+      undefined,
+      credentialKind === "password"
+        ? workbenchTestAccess
+        : { host: "127.0.0.1" },
+    );
+    const logs: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      logs.push(String(chunk));
+      return true;
+    });
+    const captured: string[] = [];
+    const original = StreamableHTTPServerTransport.prototype.handleRequest;
+    vi.spyOn(
+      StreamableHTTPServerTransport.prototype,
+      "handleRequest",
+    ).mockImplementation(function (
+      this: StreamableHTTPServerTransport,
+      req,
+      res,
+      body,
+    ) {
+      captured.push(
+        JSON.stringify({ headers: req.headers, rawHeaders: req.rawHeaders }),
+      );
+      return original.call(this, req, res, body);
+    });
+    try {
+      const secret =
+        credentialKind === "password"
+          ? WORKBENCH_TEST_PASSWORD
+          : f.http.apiKey!;
+      expect(secret).toBeTruthy();
+
+      // Raw initialize verifies no Set-Cookie is ever issued for Web-key MCP.
+      const initResponse = await f.rpc(secret, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: secret, version: "1" },
+        },
+      });
+      expect(initResponse.status).toBe(200);
+      expect(initResponse.headers.get("set-cookie")).toBeNull();
+      const rawSessionId = initResponse.headers.get("mcp-session-id");
+      expect(rawSessionId).toBeTruthy();
+      await fetch(f.http.origin + "/mcp", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Mcp-Session-Id": rawSessionId!,
+        },
+      });
+
+      const remote = await f.connect(secret, secret);
+      // Connecting with the Web key does not register a device connection.
+      expect(
+        (await f.app.deviceConnections.list({ cursor: null })).items,
+      ).toEqual([]);
+
+      const tools = (await remote.client.listTools()).tools;
+      expect(tools.map((t) => t.name)).toEqual(
+        [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
+      );
+      for (const expected of [
+        "status",
+        "folders_manage",
+        "verify_catalog",
+        "configuration_status",
+        "configuration_publish",
+        "configuration_credential",
+        "import_bibliography",
+        "add_literatures",
+        "begin_pdf_upload",
+        "supplement_pdf_upload",
+      ])
+        expect(
+          tools.some((t) => t.name === expected),
+          expected,
+        ).toBe(true);
+
+      // Read tool + configuration status (credentials report presence only, no raw secrets).
+      const status = await remote.client.callTool({
+        name: "status",
+        arguments: {},
+      });
+      expect(status.isError).not.toBe(true);
+      expect(structured(status)).toMatchObject({ result: { status: "ready" } });
+
+      const configStatus = await remote.client.callTool({
+        name: "configuration_status",
+        arguments: {},
+      });
+      expect(configStatus.isError).not.toBe(true);
+
+      // Maintenance/write tools succeed and multiple legitimate calls do not trip lockout.
+      const created = await remote.client.callTool({
+        name: "folders_manage",
+        arguments: {
+          operation: "create",
+          request: { name: "Web-key folder", parent_id: null },
+        },
+      });
+      expect(created.isError).not.toBe(true);
+
+      const verified = await remote.client.callTool({
+        name: "verify_catalog",
+        arguments: {},
+      });
+      expect(verified.isError).not.toBe(true);
+      expect(structured(verified)).toMatchObject({
+        result: { integrity: "ok", foreign_keys: "ok", hashes: "verified" },
+      });
+
+      for (let i = 0; i < 12; i++) {
+        const repeat = await remote.client.callTool({
+          name: "status",
+          arguments: {},
+        });
+        expect(repeat.isError).not.toBe(true);
+      }
+
+      // Web key is not accepted as Bearer on Web routes or non-MCP device routes.
+      for (const path of [
+        "/api/workspace",
+        "/api/configuration/read",
+        "/api/v1/intake/instructions",
+      ]) {
+        const denied = await fetch(f.http.origin + path, {
+          headers: { Authorization: `Bearer ${secret}` },
+        });
+        expect(denied.status, path).toBe(401);
+      }
+
+      // A Web login Cookie alone never authenticates /mcp.
+      const webCookie = await workbenchLogin(f.http.origin, secret);
+      const cookieOnly = await fetch(f.http.origin + "/mcp", {
+        method: "POST",
+        headers: {
+          Cookie: webCookie,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/list",
+        }),
+      });
+      expect(cookieOnly.status).toBe(401);
+
+      // Cross-principal session isolation: device tokens cannot use a Web-key session.
+      const paired = await f.token(["read", "operate"]);
+      const cross = await f.rpc(
+        paired.token,
+        { jsonrpc: "2.0", id: 2, method: "tools/list" },
+        remote.transport.sessionId,
+      );
+      expect(cross.status).toBe(403);
+
+      // Revoking a device connection does not disturb a Web-key session.
+      await f.app.deviceConnections.revoke({
+        connection_id: paired.connection.connection_id,
+      });
+      const stillAlive = await remote.client.callTool({
+        name: "status",
+        arguments: {},
+      });
+      expect(stillAlive.isError).not.toBe(true);
+
+      // Secret never enters SDK headers, results, audit rows or logs.
+      const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
+        readOnly: true,
+      });
+      let audit: string;
+      try {
+        audit = JSON.stringify(
+          db.prepare("SELECT * FROM operation_records").all(),
+        );
+      } finally {
+        db.close();
+      }
+      for (const value of [
+        ...captured,
+        JSON.stringify(status),
+        JSON.stringify(configStatus),
+        JSON.stringify(created),
+        audit,
+        ...logs,
+      ])
+        expect(value.includes(secret)).toBe(false);
+      for (const value of captured)
+        expect(/authorization|cookie/iu.test(value)).toBe(false);
+
+      await remote.transport.terminateSession();
+      await remote.client.close();
+    } finally {
+      vi.restoreAllMocks();
+      await f.close();
+    }
+  },
+  30000,
+);
+
+it("rejects Web key in query strings, counts failed Web-key MCP attempts toward Web login lockout, and unlocks after the window", async () => {
+  const f = await fixture();
+  try {
+    const init = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "fixture", version: "1" },
+      },
+    };
+    // Query-string secret is always rejected (with or without Authorization header).
+    for (const query of [
+      `?key=${WORKBENCH_TEST_PASSWORD}`,
+      `?api_key=${WORKBENCH_TEST_PASSWORD}`,
+      `?password=${WORKBENCH_TEST_PASSWORD}`,
+      `?token=${WORKBENCH_TEST_PASSWORD}`,
+    ]) {
+      const bare = await fetch(f.http.origin + "/mcp" + query, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(init),
+      });
+      expect(bare.status, query).toBe(400);
+      expect((await bare.json()).code).toBe("device-token-in-url");
+
+      const withHeader = await fetch(f.http.origin + "/mcp" + query, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(init),
+      });
+      expect(withHeader.status, query).toBe(400);
+    }
+
+    // 10 wrong keys -> 401 each, without leaking the wrong secret in response.
+    const wrong = "wrong-web-secret-0123456789";
+    for (let i = 0; i < 10; i++) {
+      const response = await f.rpc(wrong, init);
+      expect(response.status).toBe(401);
+      const text = await response.text();
+      expect(text).not.toContain(wrong);
+      expect(JSON.parse(text)).toMatchObject({ code: "login-failed" });
+    }
+
+    // While locked out, even the correct Web key is rejected with 429 on /mcp and /auth/login.
+    const lockedMcp = await f.rpc(WORKBENCH_TEST_PASSWORD, init);
+    expect(lockedMcp.status).toBe(429);
+    expect(lockedMcp.headers.get("retry-after")).toBe("60");
+    expect(await lockedMcp.json()).toMatchObject({
+      code: "login-rate-limited",
+    });
+
+    const lockedLogin = await fetch(f.http.origin + "/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: f.http.origin,
+        "Content-Type": "application/json",
+        "X-Workbench-Init": "1",
+      },
+      body: JSON.stringify({ password: WORKBENCH_TEST_PASSWORD }),
+    });
+    expect(lockedLogin.status).toBe(429);
+
+    // After the 60s lockout window expires, the correct Web key succeeds again.
+    const future = Date.now() + 60_001;
+    vi.spyOn(Date, "now").mockReturnValue(future);
+    const unlocked = await f.rpc(WORKBENCH_TEST_PASSWORD, init);
+    expect(unlocked.status).toBe(200);
+    const sid = unlocked.headers.get("mcp-session-id");
+    if (sid)
+      await fetch(f.http.origin + "/mcp", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Mcp-Session-Id": sid,
+        },
+      });
+  } finally {
+    vi.restoreAllMocks();
     await f.close();
   }
 }, 30000);

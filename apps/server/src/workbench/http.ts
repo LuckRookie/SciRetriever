@@ -1175,7 +1175,7 @@ export async function startWorkbenchHttp(
     }
     if (
       request.headers.authorization !== undefined ||
-      /^\/api\/v1\/device-connections\/(?:exchange|instructions|skill)(?:\?|$)/u.test(
+      /^\/(?:mcp|api\/v1\/device-connections\/(?:exchange|instructions|skill))(?:\?|$)/u.test(
         request.url ?? "",
       )
     ) {
@@ -1191,7 +1191,15 @@ export async function startWorkbenchHttp(
         json(response, 403, { code: "origin-not-allowed" });
         return;
       }
-      if (await handleDeviceRequest(request, response, url, options.devices))
+      if (
+        await handleDeviceRequest(
+          request,
+          response,
+          url,
+          options.devices,
+          access,
+        )
+      )
         return;
     }
     const authorization = await access.authorize(
