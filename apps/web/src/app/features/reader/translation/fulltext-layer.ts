@@ -13,6 +13,8 @@ const START_PT = 10,
   MIN_PT = 6;
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
+/** Letters a located run may pass over between two spans: those of skipped short spans. */
+const SKIP = 12;
 
 /**
  * The letters and digits of a text, compared alike in the parser's source
@@ -21,7 +23,7 @@ const GAP = 24;
  * letters are left out on both sides (the source writes "\chi", the print
  * "χ"). Captions with inline math are then found on the text layer.
  */
-const words = (s: string) =>
+export const words = (s: string) =>
   s
     .normalize("NFKC")
     .toLowerCase()
@@ -29,9 +31,48 @@ const words = (s: string) =>
     .replace(/[\u0370-\u03ff]/gu, "")
     .replace(/[^\p{L}\p{N}]+/gu, "");
 /**
+ * The spans (as indices) of the longest run whose letters follow one another
+ * in the target: each span found after the previous one, at most SKIP letters
+ * on; spans under three letters are passed over. Null when the run holds
+ * less than 40 % of the target's letters.
+ */
+export function locatedRun(
+  target: string,
+  pieces: readonly string[],
+): number[] | null {
+  let best: number[] = [],
+    run: number[] = [],
+    covered = 0,
+    bestCovered = 0,
+    at = 0;
+  pieces.forEach((w, i) => {
+    if (w.length < 3) return;
+    const next = run.length ? target.indexOf(w, at) : -1;
+    if (next >= 0 && next - at <= SKIP) {
+      run.push(i);
+      covered += w.length;
+      at = next + w.length;
+    } else {
+      const start = target.indexOf(w);
+      run = start >= 0 ? [i] : [];
+      covered = start >= 0 ? w.length : 0;
+      at = start >= 0 ? start + w.length : 0;
+    }
+    if (covered > bestCovered) {
+      best = [...run];
+      bestCovered = covered;
+    }
+  });
+  return bestCovered < target.length * 0.4 ? null : best;
+}
+/**
  * Where the text layer prints a block: the longest run of consecutive spans
- * whose letters all lie in the block's text, as 0–1000 page coordinates.
- * Null when that run covers less than 40 % of the block.
+ * whose letters follow one another in the block's text, as 0–1000 page
+ * coordinates. Each span must be found after the previous one, at most a
+ * few letters on (short spans and Greek letters are skipped), so a word
+ * just below the block that happens to repeat a piece of it (a table's
+ * “Dye” under “…of the dyes.”) does not extend the run. Null when that
+ * run covers less than 40 % of the block.
  */
 function locate(
   block: FullTextBlock,
@@ -42,25 +83,13 @@ function locate(
   const spans = [...view.text.querySelectorAll<HTMLElement>("span")].filter(
     (s) => !s.querySelector("span"),
   );
-  let best: HTMLElement[] = [],
-    run: HTMLElement[] = [],
-    covered = 0,
-    bestCovered = 0;
-  for (const span of spans) {
-    const w = words(span.textContent ?? "");
-    if (w.length >= 3 && target.includes(w)) {
-      run.push(span);
-      covered += w.length;
-      if (covered > bestCovered) {
-        best = [...run];
-        bestCovered = covered;
-      }
-    } else if (w.length >= 3) {
-      run = [];
-      covered = 0;
-    }
-  }
-  if (bestCovered < target.length * 0.4) return null;
+  const run = locatedRun(
+    target,
+    spans.map((span) => words(span.textContent ?? "")),
+  );
+  if (!run) return null;
+  // The short spans passed over inside the run (a “×”, an exponent) are the block's too.
+  const best = spans.slice(run[0], run[run.length - 1]! + 1);
   const page = view.element.getBoundingClientRect();
   let x0 = Infinity,
     y0 = Infinity,
