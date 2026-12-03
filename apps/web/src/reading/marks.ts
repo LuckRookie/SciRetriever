@@ -253,6 +253,33 @@ function layerText(range: Range): string {
   }
   return out;
 }
+/**
+ * What a selection begun on an original PDF page copies when it passes a
+ * translated page (spec 3.5, 对照): the original's text layers' parts of
+ * it, page after page; the translated page between them is no part of it.
+ * Null for any other selection, which copies as the browser has it.
+ */
+export function originalPdfText(range: Range): string | null {
+  const start = (
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement
+  )?.closest(".reading-pdf-page .textLayer");
+  const pages = start?.closest(".reading-pdf-pages");
+  if (!start || !pages) return null;
+  if (
+    ![...pages.querySelectorAll(".ft-twin")].some((t) =>
+      range.intersectsNode(t),
+    )
+  )
+    return null;
+  return [...pages.querySelectorAll(".textLayer")]
+    .flatMap((layer) => {
+      const part = range.intersectsNode(layer) ? within(range, layer) : null;
+      return part ? [layerText(part)] : [];
+    })
+    .join("\n");
+}
 /** Two pages' text as one, and where the second begins. */
 function joinIndex(
   a: ReturnType<typeof indexText>,

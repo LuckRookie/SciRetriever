@@ -11,6 +11,7 @@ import type { MenuOption } from "../../../components/index.js";
 import type { ReaderFrame, PdfControls } from "../../../../reading/contract.js";
 import { readingArea, readingLine } from "../../../../reading/anchor.js";
 import { blockSourceText } from "../../../../reading/block-text.js";
+import { originalPdfText } from "../../../../reading/marks.js";
 import {
   MARK_COLORS,
   MARK_COLOR_LABELS,
@@ -553,7 +554,8 @@ export function useReaderInput() {
     const el = node instanceof Element ? node : node.parentElement;
     if (!el?.closest(".reader-surface")) return null;
     return {
-      text: selection.toString(),
+      // From the original past a translated page: its text layers only (spec 3.5).
+      text: originalPdfText(range) ?? selection.toString(),
       rects: [...range.getClientRects()],
       ...(el.closest(".ft-twin") ||
       (elementOf(range.startContainer)?.closest(".ft-twin") &&

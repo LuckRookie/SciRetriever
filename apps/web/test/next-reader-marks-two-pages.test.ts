@@ -260,6 +260,20 @@ it("keeps the translated page out of a mark made across a page break beside it (
       paper = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
     const sent = writes(page);
+    // What the menu copies, read back without the system clipboard.
+    await page.addInitScript(() => {
+      const list: string[] = [];
+      (window as unknown as { copied: string[] }).copied = list;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (text: string) => {
+            list.push(text);
+            return Promise.resolve();
+          },
+        },
+      });
+    });
     await storedTranslation(page, { state: "complete" });
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext",
@@ -326,33 +340,35 @@ it("keeps the translated page out of a mark made across a page break beside it (
           `.reading-pdf-page[data-pdf-page="${n}"] > .ft-twin[data-state="ready"] .ft-block`,
         )
         .waitFor();
-    await page.evaluate(
-      ({ foot, head }) => {
-        const span = (n: number, words: string) =>
-          [
-            ...document.querySelectorAll<HTMLElement>(
-              `.reading-pdf-page[data-pdf-page="${n}"] .textLayer span`,
-            ),
-          ].find((s) => (s.textContent ?? "").includes(words))!;
-        const a = span(1, foot).firstChild as Text,
-          b = span(2, head).firstChild as Text;
-        const range = document.createRange();
-        range.setStart(a, a.data.indexOf("heated"));
-        range.setEnd(
-          b,
-          b.data.indexOf("decomposition") + "decomposition".length,
-        );
-        getSelection()!.removeAllRanges();
-        getSelection()!.addRange(range);
-        a.parentElement!.dispatchEvent(
-          new PointerEvent("pointerdown", { bubbles: true }),
-        );
-        b.parentElement!.dispatchEvent(
-          new PointerEvent("pointerup", { bubbles: true }),
-        );
-      },
-      { foot: FOOT, head: HEAD },
-    );
+    const selectAcross = () =>
+      page.evaluate(
+        ({ foot, head }) => {
+          const span = (n: number, words: string) =>
+            [
+              ...document.querySelectorAll<HTMLElement>(
+                `.reading-pdf-page[data-pdf-page="${n}"] .textLayer span`,
+              ),
+            ].find((s) => (s.textContent ?? "").includes(words))!;
+          const a = span(1, foot).firstChild as Text,
+            b = span(2, head).firstChild as Text;
+          const range = document.createRange();
+          range.setStart(a, a.data.indexOf("heated"));
+          range.setEnd(
+            b,
+            b.data.indexOf("decomposition") + "decomposition".length,
+          );
+          getSelection()!.removeAllRanges();
+          getSelection()!.addRange(range);
+          a.parentElement!.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true }),
+          );
+          b.parentElement!.dispatchEvent(
+            new PointerEvent("pointerup", { bubbles: true }),
+          );
+        },
+        { foot: FOOT, head: HEAD },
+      );
+    await selectAcross();
     // The range does pass page 1's translated page.
     expect(await page.evaluate(() => getSelection()!.toString())).toContain(
       "第1页的译文",
@@ -397,6 +413,43 @@ it("keeps the translated page out of a mark made across a page break beside it (
     await expect.poll(() => drawnOn(page, 1, "green")).toBeGreaterThan(0);
     await expect.poll(() => drawnOn(page, 2, "green")).toBeGreaterThan(0);
     expect(await page.locator(".ft-twin .mark-highlight").count()).toBe(0);
+
+    // Copied, by Ctrl+C or the menu's “复制”: the original's words only.
+    await page.evaluate(() => getSelection()!.removeAllRanges());
+    await selectAcross();
+    await page.evaluate(() => {
+      const w = window as unknown as { copiedByKey?: string };
+      addEventListener("copy", (event) => {
+        w.copiedByKey = event.clipboardData?.getData("text/plain") ?? "";
+      });
+    });
+    await page.keyboard.press("Control+c");
+    const byKey = await page.evaluate(
+      () => (window as unknown as { copiedByKey?: string }).copiedByKey,
+    );
+    expect(byKey?.replace(/\s+/gu, " ")).toBe(
+      "heated slowly and their decomposition",
+    );
+    const at = await page.evaluate(() => {
+      const r = getSelection()!.getRangeAt(0).getClientRects()[0]!;
+      return { x: r.left + 4, y: r.top + r.height / 2 };
+    });
+    await page.mouse.click(at.x, at.y, { button: "right" });
+    await page
+      .locator(".ui-context-menu")
+      .getByRole("menuitem", { name: "复制", exact: true })
+      .click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { copied: string[] }).copied.at(-1) ?? "",
+        ),
+      )
+      .toContain("decomposition");
+    const byMenu = await page.evaluate(
+      () => (window as unknown as { copied: string[] }).copied.at(-1)!,
+    );
+    expect(byMenu).toBe(byKey);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

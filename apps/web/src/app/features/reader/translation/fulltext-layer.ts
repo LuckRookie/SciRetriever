@@ -5,6 +5,7 @@ import type {
 } from "@sciretriever/contracts";
 import type { PdfPageView } from "../../../../reading/contract.js";
 import { markdown } from "../../../../reading/markdown.js";
+import { originalPdfText } from "../../../../reading/marks.js";
 
 export type FullTextMode = "off" | "pair" | "only";
 /** Translation type in page points: it scales with the page like the print does. */
@@ -456,6 +457,21 @@ export function createFullTextLayer(
     );
   };
   document.addEventListener("selectionchange", keep);
+  // Copied from the original across a page break, the translated page the
+  // selection passes stays out (spec 3.5); the menu's “复制” reads the same.
+  const onCopy = (event: ClipboardEvent) => {
+    const root = container(),
+      s = getSelection();
+    if (mode === "off" || !root || !event.clipboardData) return;
+    if (!s?.rangeCount || s.isCollapsed) return;
+    const range = s.getRangeAt(0);
+    if (!root.contains(range.startContainer)) return;
+    const text = originalPdfText(range);
+    if (text === null) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+  };
+  document.addEventListener("copy", onCopy);
   const clear = (view: PdfPageView) => {
     view.element.querySelector(":scope > .ft-twin")?.remove();
     drawn.delete(view.page);
@@ -682,6 +698,7 @@ export function createFullTextLayer(
     destroy() {
       document.removeEventListener("pointerdown", pressed, true);
       document.removeEventListener("selectionchange", keep);
+      document.removeEventListener("copy", onCopy);
       for (const view of views.values()) clear(view);
       views.clear();
       data.clear();
