@@ -6,6 +6,8 @@ import {
   FIXTURE_TITLE,
 } from "../../server/src/workbench/synthetic-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { readerLanguage } from "./reader-controls.js";
+import { storedTranslation } from "./stored-translation.js";
 
 /**
  * A highlight across a page break (plan 28 24.8): its words run from the
@@ -237,6 +239,164 @@ it("keeps one highlight across a PDF page break: made on the PDF, found from 全
           .toBeGreaterThan(0);
     if (SHOTS)
       await page.screenshot({ path: join(SHOTS, "two-pages-reload.png") });
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 240_000);
+
+// Spec 3.5: with the translated pages beside the original (对照), a range
+// from page 1's text layer to page 2's passes page 1's translated page in
+// the DOM. The mark keeps the original's words and boxes only.
+it("keeps the translated page out of a mark made across a page break beside it (reading-experience 3.5)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    setup: async (env) => env.setText(TEXT),
+    core: { sourcePdf: twoPagePdf(), pageCount: 2 },
+  });
+  try {
+    const page = w.page,
+      paper = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const sent = writes(page);
+    await storedTranslation(page, { state: "complete" });
+    await page.route(
+      (url) => url.pathname === "/api/translation/fulltext",
+      async (route) =>
+        route.fulfill({
+          json: {
+            summary: {
+              literature_id: paper,
+              target_language: "zh-Hans",
+              page_count: 2,
+              pages: [0, 1].map((i) => ({
+                page_index: i,
+                blocks: 1,
+                saved: true,
+              })),
+              state: "complete",
+            },
+          },
+        }),
+    );
+    await page.route(
+      (url) => url.pathname === "/api/translation/fulltext/page",
+      async (route) => {
+        const request = route.request().postDataJSON() as {
+          literature_id: string;
+          page_index: number;
+        };
+        const n = request.page_index + 1;
+        await route.fulfill({
+          json: {
+            page: {
+              literature_id: request.literature_id,
+              page_index: request.page_index,
+              target_language: "zh-Hans",
+              model: null,
+              saved: true,
+              state: "complete",
+              blocks: [
+                {
+                  leaf_id: `p${n}`,
+                  type: "text",
+                  role: "body",
+                  region: [50, 50, 950, 950],
+                  placement: "region",
+                  source: n === 1 ? FOOT : HEAD,
+                  translation: `第${n}页的译文`,
+                },
+              ],
+            },
+          },
+        });
+      },
+    );
+    await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
+    await page
+      .locator('.reading-pdf-page[data-pdf-page="1"] .textLayer span')
+      .first()
+      .waitFor();
+    await readerLanguage(page, "bilingual");
+    await atBreak(page);
+    for (const n of [1, 2])
+      await page
+        .locator(
+          `.reading-pdf-page[data-pdf-page="${n}"] > .ft-twin[data-state="ready"] .ft-block`,
+        )
+        .waitFor();
+    await page.evaluate(
+      ({ foot, head }) => {
+        const span = (n: number, words: string) =>
+          [
+            ...document.querySelectorAll<HTMLElement>(
+              `.reading-pdf-page[data-pdf-page="${n}"] .textLayer span`,
+            ),
+          ].find((s) => (s.textContent ?? "").includes(words))!;
+        const a = span(1, foot).firstChild as Text,
+          b = span(2, head).firstChild as Text;
+        const range = document.createRange();
+        range.setStart(a, a.data.indexOf("heated"));
+        range.setEnd(
+          b,
+          b.data.indexOf("decomposition") + "decomposition".length,
+        );
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+        a.parentElement!.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true }),
+        );
+        b.parentElement!.dispatchEvent(
+          new PointerEvent("pointerup", { bubbles: true }),
+        );
+      },
+      { foot: FOOT, head: HEAD },
+    );
+    // The range does pass page 1's translated page.
+    expect(await page.evaluate(() => getSelection()!.toString())).toContain(
+      "第1页的译文",
+    );
+    await page.getByRole("toolbar", { name: "选中文字" }).waitFor();
+    const made = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/v1/maintenance/marks") &&
+        (r.request().postData() ?? "").includes('"operation":"create"'),
+    );
+    await page.keyboard.press("3");
+    await made;
+    await expect
+      .poll(() => sent.filter((s) => s.operation === "create").length)
+      .toBe(1);
+    type Box = [number, number, number, number];
+    const mark = sent.find((s) => s.operation === "create")!.request as {
+      quote: string;
+      quote_prefix: string;
+      quote_suffix: string;
+      pdf: {
+        page: number;
+        rects: Box[];
+        continued?: { page: number; rects: Box[] };
+      };
+    };
+    expect(mark.quote).toBe("heated slowly and their decomposition");
+    for (const words of [mark.quote, mark.quote_prefix, mark.quote_suffix])
+      expect(words).not.toMatch(/译文/u);
+    expect(mark.pdf.page).toBe(1);
+    expect(mark.pdf.continued?.page).toBe(2);
+    // Every box within the original page (612 × 792 points).
+    const boxes = [...mark.pdf.rects, ...(mark.pdf.continued?.rects ?? [])];
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const [x, y, rw, rh] of boxes) {
+      expect(x).toBeGreaterThanOrEqual(-1);
+      expect(y).toBeGreaterThanOrEqual(-1);
+      expect(x + rw).toBeLessThanOrEqual(613);
+      expect(y + rh).toBeLessThanOrEqual(793);
+    }
+    // Drawn on the original pages, nothing on the translated ones.
+    await expect.poll(() => drawnOn(page, 1, "green")).toBeGreaterThan(0);
+    await expect.poll(() => drawnOn(page, 2, "green")).toBeGreaterThan(0);
+    expect(await page.locator(".ft-twin .mark-highlight").count()).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

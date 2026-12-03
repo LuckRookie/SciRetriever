@@ -221,6 +221,38 @@ function within(range: Range, root: Node): Range | null {
     r.setEnd(range.endContainer, range.endOffset);
   return r.collapsed ? null : r;
 }
+/**
+ * The words of a range inside one PDF text layer, as a selection reads
+ * them: its text, a line break where the layer ends a line (`<br>`).
+ */
+function layerText(range: Range): string {
+  const root = range.commonAncestorContainer;
+  if (root.nodeType === Node.TEXT_NODE)
+    return (root as Text).data.slice(range.startOffset, range.endOffset);
+  const walker = document.createTreeWalker(
+    root,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    {
+      acceptNode: (node) =>
+        range.intersectsNode(node) &&
+        (node.nodeType === Node.TEXT_NODE || node.nodeName === "BR")
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP,
+    },
+  );
+  let out = "";
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeName === "BR") {
+      out += "\n";
+      continue;
+    }
+    const t = n as Text,
+      from = t === range.startContainer ? range.startOffset : 0,
+      to = t === range.endContainer ? range.endOffset : t.data.length;
+    out += t.data.slice(from, to);
+  }
+  return out;
+}
 /** Two pages' text as one, and where the second begins. */
 function joinIndex(
   a: ReturnType<typeof indexText>,
@@ -740,10 +772,9 @@ export function createPdfMarkSurface(
     if (!layer || !page || !body.contains(page)) return null;
     const n = Number(page.dataset.pdfPage),
       view = pages.get(n);
-    const quote = norm(selection.toString()).slice(0, 4000);
-    if (!view || !quote) return null;
-    const own = within(range, layer);
-    const rects = own ? lineRects(own, page, scaleOf(view)) : [];
+    const own = view ? within(range, layer) : null;
+    if (!view || !own) return null;
+    const rects = lineRects(own, page, scaleOf(view));
     const first = range.getClientRects()[0];
     if (!rects.length || !first) return null;
     // Run on to the next page (a paragraph across the page break): the
@@ -753,6 +784,15 @@ export function createPdfMarkSurface(
       onward = nextLayer ? within(range, nextLayer) : null,
       more =
         onward && next ? lineRects(onward, next.element, scaleOf(next)) : [];
+    // The words are the text layers' only, as the boxes are: a range from
+    // one page to the next also passes what lies between the two layers in
+    // the page, the translated page beside it among them (spec 3.5).
+    const quote = norm(
+      [own, ...(more.length && onward ? [onward] : [])]
+        .map(layerText)
+        .join("\n"),
+    ).slice(0, 4000);
+    if (!quote) return null;
     return {
       quote,
       ...context(range, layer),
