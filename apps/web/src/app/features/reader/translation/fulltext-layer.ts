@@ -849,7 +849,6 @@ export function createFullTextLayer(
         async: false,
       }) as string;
       el.innerHTML = html;
-      el.title = translation;
       const inside = marked[index]!;
       if (inside.length) withMarks.push({ el, region, inside, block });
       twin.append(el);
