@@ -99,16 +99,23 @@ export function libraryAddress(origin = location.origin): string {
   return `${url.protocol}//${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
 }
 
-/** Text the user pastes to an Agent on their own computer (plan 20, block 06). */
+/**
+ * Text the user pastes to an Agent on their own computer (page specs
+ * “设备连接”): with it the Agent installs the skill and the MCP by itself.
+ */
 export function agentBrief(code: string, address: string): string {
   return [
-    "请连接我的 SciRetriever 文献库，之后按我的要求使用它。",
+    "请把我的 SciRetriever 文献库装到你这里，装好后告诉我。",
     "",
-    `连接码：${code}`,
+    `文献库地址：${address}`,
+    `连接码：${code}（10 分钟内有效，只能用一次）`,
     "",
-    `1. 换令牌：连接码的格式是 sr-connect1:<编码后的地址>:<配对码>，地址是 ${address}。10 分钟内、只能用一次，向 ${address}/api/v1/device-connections/exchange 发 POST，正文 {"pairing_code":"<配对码>"}。回复的 result.token 是令牌，只出现这一次。`,
-    '2. 令牌不要打印、不要显示回复的任何部分，直接写进只有我能读的文件：在 ~/.config/sciretriever/（目录权限 700）写 address（文献库地址，不带换行）和 curl.conf（权限 600，三行：header = "Authorization: Bearer <令牌>"、header = "X-Sciretriever-Protocol-Version: 1"、noproxy = "*"；文献库必须经代理才能访问时去掉最后一行）。之后的请求都用 curl --config ~/.config/sciretriever/curl.conf 带上它们。',
-    `3. 下载文献库自带的 skill：GET ${address}/api/v1/intake/skill（zip，解压后是 sciretriever/ 目录，放到你存放 skill 的位置，例如 Claude Code 的 ~/.claude/skills/），读 SKILL.md 后再开始；装不了 skill 时读 ${address}/api/v1/intake/agent-guide。`,
-    "4. 连不上时告诉我所连的地址，提醒我检查端口映射是否开着。",
+    `1. 换令牌，存进私有文件：连接码的格式是 sr-connect1:<编码后的地址>:<配对码>。向 ${address}/api/v1/device-connections/exchange 发 POST，正文 {"pairing_code":"<配对码>"}；回复的 result.token 是令牌，只出现这一次。不要打印令牌，也不要显示回复的任何部分，直接写进只有我能读的文件：在 ~/.config/sciretriever/（目录权限 700）写 address（文献库地址，不带换行）和 curl.conf（权限 600，三行：header = "Authorization: Bearer <令牌>"、header = "X-Sciretriever-Protocol-Version: 1"、noproxy = "*"；文献库必须经代理才能访问时去掉最后一行）。之后的请求都用 curl --config ~/.config/sciretriever/curl.conf 带上它们。`,
+    `2. 安装 skill：用这份 curl.conf 下载 ${address}/api/v1/intake/skill（zip，解压后是 sciretriever/ 目录），按其中 connect.md 的“安装 skill”放到你存放 skill 的目录，然后读 SKILL.md。装不了 skill 时读 ${address}/api/v1/intake/agent-guide。`,
+    `3. 接上 MCP：按 connect.md 的“接上 MCP”，把 ${address}/mcp 加进你自己的 MCP 客户端。请求头里的令牌从上面的私有文件读，不写进命令行，也不写进共享的配置文件。`,
+    "4. 确认连通：调一次 MCP 的 status，然后向我回报 skill 装在哪里、MCP 是否可用、这次连接有哪些用途。不要回报令牌。",
+    "5. 连不上时告诉我所连的地址，提醒我检查端口映射。",
+    "",
+    "之后我会直接告诉你要做什么，例如把我 Zotero 里的某个分类导进来，按 skill 去做。",
   ].join("\n");
 }
