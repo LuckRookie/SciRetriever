@@ -169,8 +169,7 @@ export type SourceKind =
   | "asset-provider"
   | "parser"
   | "analysis"
-  | "user"
-  | "document";
+  | "user";
 export type AuthorKind = "person" | "organization" | "unknown";
 export type VersionRole =
   | "published"
@@ -1150,14 +1149,7 @@ export function parseProvenance(value: unknown): Provenance {
     provenance_id: id<"ProvenanceId">(record.provenance_id, ["provenance_id"]),
     source_kind: enumeration(
       record.source_kind,
-      [
-        "metadata-provider",
-        "asset-provider",
-        "parser",
-        "analysis",
-        "user",
-        "document",
-      ],
+      ["metadata-provider", "asset-provider", "parser", "analysis", "user"],
       ["source_kind"],
     ),
     source_name: text(record.source_name, ["source_name"], true),
@@ -3823,7 +3815,7 @@ export function parseMetadataObservation(value: unknown): MetadataObservation {
     )
       fail();
   } else if (
-    provenance.source_kind === "document" &&
+    provenance.source_kind === "analysis" &&
     provenance.source_name === "original-text"
   ) {
     if (

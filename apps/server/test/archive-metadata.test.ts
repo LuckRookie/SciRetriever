@@ -302,3 +302,164 @@ it("clears needs_metadata when the archive metadata step accepts a title from pr
     await e.close();
   }
 }, 40000);
+
+it("lets proofread archive metadata replace analysis/original-text title while keeping manual locks", async () => {
+  const e = await coreProcessingFixture({ analysisModel: true });
+  try {
+    const batch = await e.app.importSessions.create(
+      { format: "file", source: null, scope: "OriginalTextProofread" },
+      { kind: "local", origin: "cli" },
+    );
+    const { recognitionPdf } = await import("./intake-recognition-fixture.js");
+    const pdfBytes = recognitionPdf({ pages: [[]] });
+    async function* stream(data: Uint8Array) {
+      yield data;
+    }
+    await e.app.importSessions.receiveFileItem(
+      batch.batch_id,
+      "original-text-paper.pdf",
+      null,
+      stream(pdfBytes),
+    );
+    let ready = false;
+    for (let i = 0; i < 100; i++) {
+      const p = await e.app.importSessions.preview(batch.batch_id);
+      if (p.recognition.state === "done") {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(ready).toBe(true);
+    await e.app.importSessions.confirm(batch.batch_id);
+    const marked = await e.app.library.search({
+      query: { needs_metadata: true },
+    });
+    const literatureId = marked.items[0]!.literature.literature_id;
+    const detail = await e.app.library.detail(literatureId);
+    const asset = detail.primary_pdf!.asset;
+
+    // Seed an analysis/original-text observation on this paper (authority source, lowest precedence).
+    const { randomUUID } = await import("node:crypto");
+    const { EMPTY_METADATA, parseMetadataObservation } = await import(
+      "@sciretriever/contracts"
+    );
+    const otObs = parseMetadataObservation({
+      observation_id: randomUUID(),
+      source_type: "journal-article",
+      source_type_mapping_version: null,
+      provenance: {
+        provenance_id: randomUUID(),
+        source_kind: "analysis",
+        source_name: "original-text",
+        source_record_id: asset.asset_id,
+        observed_at: "2026-12-04T00:00:00Z",
+        input_sha256: asset.sha256,
+        parameters_sha256: "b".repeat(64),
+      },
+      metadata: {
+        ...EMPTY_METADATA,
+        title: "Rough Original Text Title",
+        venue: "Acta Materials",
+        publication_year: 2024,
+      },
+      version_role: "published",
+      version_links: [],
+      declared_keywords: [],
+      reference_texts: [],
+      reference_count: null,
+      cited_by_count: null,
+      asset_hints: [],
+    });
+    const accepted = await e.app.identity.observe(otObs, {
+      target_literature_id: literatureId,
+    });
+    expect(accepted.disposition).toBe("accepted");
+    const beforeArchive = await e.app.metadataFields.read(literatureId);
+    expect(beforeArchive.literature.metadata.title).toBe(
+      "Rough Original Text Title",
+    );
+    expect(
+      beforeArchive.field_states.find((s) => s.field === "title")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "analysis", source_name: "original-text" },
+    });
+
+    // Lock venue manually; archive proofread should replace title but preserve locked venue.
+    await e.app.metadataFields.edit({
+      literature_id: literatureId,
+      expected_revision: beforeArchive.metadata_revision,
+      set: [{ field: "venue", value: "User Locked Venue" }],
+      unlock: [],
+    });
+
+    e.setText(
+      "# Proofread Corrected Title\n\n# Abstract\n\nA corrected synthetic abstract.\n",
+    );
+    await e.app.documentProcessing.parseDocuments({
+      literature_id: literatureId,
+      asset_id: asset.asset_id,
+      asset_sha256: asset.sha256,
+      profiles: e.rawParseRequest.profiles,
+      force: false,
+    });
+    const proof = await e.app.proofreading!.build({ asset_id: asset.asset_id });
+    const currentDefault = await e.app.database.documentDefault(
+      literatureId,
+      asset.asset_id,
+      asset.sha256,
+    );
+    const published = await e.app.proofreadDocuments.publish({
+      literature_id: literatureId,
+      asset_id: asset.asset_id,
+      proofread_id: proof.version.proofread_id,
+      expected_default_revision: currentDefault?.revision ?? null,
+    });
+    const doc = published.document;
+    const annotation = await e.app.structureAnnotations!.build({
+      document_version_id: doc.document_version_id,
+      max_prefix_characters: 128,
+    });
+    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
+    const titleSeg = (await store.byId(annotation.annotation_id))!
+      .segment_roles[0]!.segment_id;
+
+    e.setModel(() => ({
+      proposals: [
+        {
+          field: "title",
+          value: "Proofread Corrected Title",
+          fragment_ids: [titleSeg],
+        },
+        {
+          field: "venue",
+          value: "Proofread Venue Should Not Override Lock",
+          fragment_ids: [titleSeg],
+        },
+      ],
+    }));
+    const rev = (await e.app.metadataFields.read(literatureId))
+      .metadata_revision;
+    await e.app.archiveMetadata.build({
+      literature_id: literatureId,
+      document_version_id: doc.document_version_id,
+      annotation_id: annotation.annotation_id,
+      expected_revision: rev,
+    });
+    const afterArchive = await e.app.metadataFields.read(literatureId);
+    expect(afterArchive.literature.metadata.title).toBe(
+      "Proofread Corrected Title",
+    );
+    expect(
+      afterArchive.field_states.find((s) => s.field === "title")?.evidence
+        .source,
+    ).toBe("proofread");
+    expect(afterArchive.literature.metadata.venue).toBe("User Locked Venue");
+    expect(
+      afterArchive.field_states.find((s) => s.field === "venue")?.locked,
+    ).toBe(true);
+  } finally {
+    await e.close();
+  }
+}, 40000);

@@ -72,4 +72,4 @@
 
 `intake.ts` 定义统一入库批次、文件与报告、显式路由清单，以及获取 PDF/解析任务的范围计数。`library-counts.ts` 提供共用的 FullTextCounts 和关系校验；批次及文献库的 full_text 按论文，批次 estimates 与文献库状态、with_primary_pdf 按版本。LibraryQuery 的 has_primary_pdf 按版本筛选；省略或 null 不增加规范化字段。
 
-`LibraryQuery.needs_metadata` 与文献摘要/详情的同名可选字段用于书目待补；文献摘要/详情另带可选布尔字段 `bibliography_from_original_text`，表示书目仅来自 PDF 原文、尚无文献信息来源记录；省略时不增加查询序列化字段。`post-parse-recognition`、`file-recognition` 与 `original-text-recognition` 是封闭的用户来源类型，要求来源记录引用和输入 hash；`source_kind = "document"`、`source_name = "original-text"` 另要求 `parameters_sha256`，不接受任意自定义来源。
+`LibraryQuery.needs_metadata` 与文献摘要/详情的同名可选字段用于书目待补；文献摘要/详情另带可选布尔字段 `bibliography_from_original_text`，表示书目仅来自 PDF 原文、尚无文献信息来源记录；省略时不增加查询序列化字段。`post-parse-recognition`、`file-recognition` 与 `original-text-recognition` 是封闭的用户来源类型，要求来源记录引用和输入 hash；`source_kind = "analysis"`、`source_name = "original-text"` 另要求 `parameters_sha256`（字段状态复用 `source = "authority"` 并在裁决中排到最低优先级），不接受任意自定义来源。

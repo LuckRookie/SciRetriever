@@ -21,7 +21,6 @@ import {
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
-  ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import {
@@ -160,7 +159,7 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
     );
     expect(again.code).not.toBe(0);
 
-    // Apply document-alignments and original-text-bibliography so the current release can reopen the catalog.
+    // Apply document-alignments so the current release can reopen the catalog.
     expect(
       await runCli(
         [
@@ -170,19 +169,6 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
           path,
           "--addition",
           DOCUMENT_ALIGNMENTS_ADDITION.name,
-        ],
-        { home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
         ],
         { home, stdout: () => {}, stderr: () => {} },
       ),

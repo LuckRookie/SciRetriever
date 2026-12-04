@@ -46,14 +46,23 @@ export function metadataValuesEqual(
     );
   return canonical(left) === canonical(right);
 }
+export function isOriginalTextEvidence(
+  evidence: MetadataFieldCandidate["evidence"],
+): boolean {
+  return (
+    evidence.source === "authority" &&
+    evidence.provenance.source_kind === "analysis" &&
+    evidence.provenance.source_name === "original-text"
+  );
+}
 function priority(
   field: MetadataField,
-  source: MetadataFieldCandidate["evidence"]["source"],
+  evidence: MetadataFieldCandidate["evidence"],
 ) {
-  if (source === "document") return 3;
-  return source === "manual"
+  if (isOriginalTextEvidence(evidence)) return 3;
+  return evidence.source === "manual"
     ? 0
-    : (source === "proofread") === PROOFREAD_FIRST.has(field)
+    : (evidence.source === "proofread") === PROOFREAD_FIRST.has(field)
       ? 1
       : 2;
 }
@@ -105,13 +114,12 @@ export function adjudicateMetadataFields(input: {
       values.push(previous);
     // Stable sort preserves declared source precedence and never chooses by arrival timestamp.
     values.sort(
-      (a, b) =>
-        priority(field, a.evidence.source) - priority(field, b.evidence.source),
+      (a, b) => priority(field, a.evidence) - priority(field, b.evidence),
     );
     const preserve =
       (input.preserve_nonempty ?? false) &&
       !metadataFieldEmpty(metadata[field]) &&
-      previous?.evidence.source !== "document";
+      !(previous && isOriginalTextEvidence(previous.evidence));
     const selected = edit ?? (locked || preserve ? previous : values[0]);
     if (!selected) continue; // Unattributed historic fields are not assigned invented provenance.
     if (unlocked && !edit) locked = false;

@@ -164,7 +164,7 @@ LiteratureSearchItem
   missing_step: LiteratureMissingStep | None
   needs_manual_pdf: bool
   needs_metadata?: bool
-  bibliography_from_original_text?: bool      # 书目只来自原文（有 document/original-text 且无 metadata-provider 来源记录）
+  bibliography_from_original_text?: bool      # 书目只来自原文（有 analysis/original-text 且无 metadata-provider 来源记录）
   collected: bool
   discovery_origin?: DiscoveryOrigin | None   # 只在 collected=false 时出现
 

@@ -184,7 +184,7 @@ function formatAuthorDisplayName(family: string, given: string | null): string {
  * Deterministic verification of model-extracted bibliography against the PDF's
  * extracted text (literature materials 8.4). Mismatched fields are dropped and
  * counted; besides title, at least one of authors, publication_year or venue
- * must survive to adopt as `document/original-text`.
+ * must survive to adopt as `analysis/original-text`.
  */
 export function verifyOriginalTextBibliography(
   raw: unknown,
@@ -591,7 +591,7 @@ export class OriginalTextBibliographyService {
         ...dropInfo,
       };
 
-    // Adopt extracted bibliography as lowest-precedence document/original-text observation.
+    // Adopt extracted bibliography as lowest-precedence analysis/original-text observation.
     const parametersSha256 = await sha256(
       canonicalJsonBytes({
         prompt_version: ORIGINAL_TEXT_BIBLIOGRAPHY_PROMPT_VERSION,
@@ -616,7 +616,7 @@ export class OriginalTextBibliographyService {
       metadata: verified.metadata,
       provenance: {
         provenance_id: `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`,
-        source_kind: "document",
+        source_kind: "analysis",
         source_name: "original-text",
         source_record_id: asset.asset_id,
         observed_at:
@@ -639,7 +639,7 @@ export class OriginalTextBibliographyService {
     const service = new LiteratureMetadataService(this.database);
     const current = await service.read(literature_id, signal);
     const evidence = {
-      source: "document" as const,
+      source: "authority" as const,
       observation_id: observation.observation_id,
       provenance: observation.provenance,
     };

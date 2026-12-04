@@ -111,11 +111,8 @@ export async function applyCatalogAddition(
       started = performance.now();
       const db = new DatabaseSync(path);
       try {
-        // Rebuilding a parent table referenced by foreign keys follows SQLite's
-        // documented 12-step procedure: turn foreign_keys off before the
-        // transaction and verify PRAGMA foreign_key_check before COMMIT.
         db.exec(
-          `PRAGMA foreign_keys=${addition.rebuilds.length ? "OFF" : "ON"}; PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE`,
+          "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE",
         );
         const position = CATALOG_ADDITIONS.findIndex(
           (known) => known.name === addition.name,
@@ -178,13 +175,7 @@ export async function applyCatalogAddition(
             addition,
           ]),
         );
-        if (
-          addition.rebuilds.length &&
-          db.prepare("PRAGMA foreign_key_check").all().length > 0
-        )
-          throw new CatalogSchemaError("catalog-addition-not-additive");
         db.exec("COMMIT");
-        if (addition.rebuilds.length) db.exec("PRAGMA foreign_keys=ON");
         return {
           name: addition.name,
           ddl_fingerprint: addition.ddl_fingerprint,

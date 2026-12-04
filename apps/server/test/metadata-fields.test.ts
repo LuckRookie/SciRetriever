@@ -10,8 +10,9 @@ import { adjudicateMetadataFields } from "../src/literature/metadata-fields.js";
 function candidate(
   field: MetadataField,
   value: unknown,
-  source: "authority" | "proofread" | "manual" | "document" = "authority",
+  source: "authority" | "proofread" | "manual" | "original-text" = "authority",
 ): MetadataFieldCandidate {
+  const isOriginalText = source === "original-text";
   return parseMetadataFieldCandidate({
     field,
     value,
@@ -23,26 +24,26 @@ function candidate(
             fragment_ids: ["p1"],
           }
         : {
-            source,
+            source: isOriginalText ? "authority" : source,
             observation_id: `${source}-observation`,
             provenance: {
               provenance_id: "00000000-0000-4000-8000-000000000001",
               source_kind:
                 source === "manual"
                   ? "user"
-                  : source === "document"
-                    ? "document"
+                  : isOriginalText
+                    ? "analysis"
                     : "metadata-provider",
               source_name:
                 source === "manual"
                   ? "bibliographic-import"
-                  : source === "document"
+                  : isOriginalText
                     ? "original-text"
                     : "crossref",
               source_record_id: source === "manual" ? null : "record",
               observed_at: "2026-10-20T00:00:00Z",
-              input_sha256: source === "document" ? "a".repeat(64) : null,
-              parameters_sha256: source === "document" ? "b".repeat(64) : null,
+              input_sha256: isOriginalText ? "a".repeat(64) : null,
+              parameters_sha256: isOriginalText ? "b".repeat(64) : null,
             },
           },
   });
@@ -148,21 +149,57 @@ describe("field adjudication", () => {
       parseMetadataFieldCandidate({ ...candidate("title", "x"), extra: true }),
     ).toThrow();
   });
-  it("gives document (original-text) the lowest precedence below authority, proofread and manual", () => {
+  it("gives analysis/original-text the lowest precedence below metadata-provider, proofread and manual", () => {
     const initial = adjudicateMetadataFields({
       current: EMPTY_METADATA,
       states: [],
       candidates: [
-        candidate("title", "Original text title", "document"),
-        candidate("venue", "Original text journal", "document"),
+        candidate("title", "Original text title", "original-text"),
+        candidate("venue", "Original text journal", "original-text"),
+        candidate("abstract", "Original text abstract", "original-text"),
       ],
     });
     expect(initial.metadata.title).toBe("Original text title");
     expect(
-      initial.states.find((s) => s.field === "title")?.evidence.source,
-    ).toBe("document");
+      initial.states.find((s) => s.field === "title")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "analysis", source_name: "original-text" },
+    });
 
-    // Proofread replaces document even when preserve_nonempty is true.
+    // Original-text ranks after metadata-provider even when passed first.
+    const sameRoundProvider = adjudicateMetadataFields({
+      current: EMPTY_METADATA,
+      states: [],
+      candidates: [
+        candidate("title", "Original text title", "original-text"),
+        candidate("title", "Provider title", "authority"),
+      ],
+    });
+    expect(sameRoundProvider.metadata.title).toBe("Provider title");
+    expect(
+      sameRoundProvider.states.find((s) => s.field === "title")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "metadata-provider", source_name: "crossref" },
+    });
+
+    // Original-text yields to proofread even for authority-first fields like title.
+    const sameRoundProofread = adjudicateMetadataFields({
+      current: EMPTY_METADATA,
+      states: [],
+      candidates: [
+        candidate("title", "Original text title", "original-text"),
+        candidate("title", "Proofread title", "proofread"),
+      ],
+    });
+    expect(sameRoundProofread.metadata.title).toBe("Proofread title");
+    expect(
+      sameRoundProofread.states.find((s) => s.field === "title")?.evidence
+        .source,
+    ).toBe("proofread");
+
+    // Proofread replaces original-text even after READY (preserve_nonempty: true).
     const afterProofread = adjudicateMetadataFields({
       current: initial.metadata,
       states: initial.states,
@@ -174,7 +211,7 @@ describe("field adjudication", () => {
       afterProofread.states.find((s) => s.field === "title")?.evidence.source,
     ).toBe("proofread");
 
-    // Authority replaces document even when preserve_nonempty is true.
+    // Metadata-provider replaces original-text even after READY (preserve_nonempty: true).
     const afterAuthority = adjudicateMetadataFields({
       current: initial.metadata,
       states: initial.states,
@@ -183,24 +220,29 @@ describe("field adjudication", () => {
     });
     expect(afterAuthority.metadata.venue).toBe("Crossref Journal");
     expect(
-      afterAuthority.states.find((s) => s.field === "venue")?.evidence.source,
-    ).toBe("authority");
+      afterAuthority.states.find((s) => s.field === "venue")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "metadata-provider", source_name: "crossref" },
+    });
 
-    // Manual lock is never overwritten by document.
+    // Manual lock is never overwritten by original-text.
     const locked = adjudicateMetadataFields({
       current: initial.metadata,
       states: initial.states,
       candidates: [],
       manual: [candidate("title", "User Locked Title", "manual")],
     });
-    const afterDoc = adjudicateMetadataFields({
+    const afterOriginalText = adjudicateMetadataFields({
       current: locked.metadata,
       states: locked.states,
       candidates: [
-        candidate("title", "Another original text title", "document"),
+        candidate("title", "Another original text title", "original-text"),
       ],
     });
-    expect(afterDoc.metadata.title).toBe("User Locked Title");
-    expect(afterDoc.states.find((s) => s.field === "title")?.locked).toBe(true);
+    expect(afterOriginalText.metadata.title).toBe("User Locked Title");
+    expect(
+      afterOriginalText.states.find((s) => s.field === "title")?.locked,
+    ).toBe(true);
   });
 });

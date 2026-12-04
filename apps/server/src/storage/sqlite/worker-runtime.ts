@@ -990,7 +990,7 @@ function primaryDocumentTexts(ids: readonly string[]): Map<string, Dynamic> {
 function bibliographyFromOriginalText(id: Dynamic): boolean {
   return !!db
     .prepare(
-      "SELECT 1 WHERE EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='document' AND p.source_name='original-text') AND NOT EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='metadata-provider')",
+      "SELECT 1 WHERE EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='analysis' AND p.source_name='original-text') AND NOT EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='metadata-provider')",
     )
     .get(id, id);
 }
@@ -2348,7 +2348,7 @@ function publishIdentityObservation(p: Dynamic): Dynamic {
         );
       if (
         manualTitle ||
-        (observation.provenance.source_kind === "document" &&
+        (observation.provenance.source_kind === "analysis" &&
           observation.provenance.source_name === "original-text") ||
         (observation.metadata.identifiers.length &&
           (p.intake_member ||

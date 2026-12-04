@@ -31,9 +31,8 @@ import {
 } from "../src/proofread/mupdf.js";
 import { FileStore } from "../src/storage/files/store.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
-import { ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION } from "../src/storage/sqlite/schema.js";
+import { CATALOG_ADDITIONS } from "../src/storage/sqlite/schema.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
-import { withoutOriginalTextBibliography } from "./original-text-bibliography-fixture.js";
 
 async function* stream(bytes: Uint8Array) {
   yield bytes;
@@ -254,86 +253,121 @@ it("reads only the first 3 pages via MuPDF capped at 12,000 code points and repo
   }
 }, 30000);
 
-it("upgrades a pre-addition catalog with original-text-bibliography while preserving foreign keys and existing rows", async () => {
-  const home = await mkdtemp(join(tmpdir(), "sciretriever-ot-schema-"));
+it("writes and reads analysis/original-text bibliography on a fresh schema-init catalog with no new catalog addition", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-ot-schema-init-"));
   const catalogPath = join(home, "catalog.sqlite");
   let app: Awaited<ReturnType<typeof createApplication>> | undefined;
   let reopened: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
-    app = await createApplication(home, {
-      indexRefreshIntervalMs: null,
-      metadata: { lookup_ports: [], topic_search_ports: [] },
-    });
-    const { literatureId } = await importUnrecognizedPdf(
-      app,
-      recognitionPdf({ pages: [[{ text: "Existing paper", size: 16 }]] }),
-      "existing.pdf",
+    expect(CATALOG_ADDITIONS.map((a) => a.name)).not.toContain(
+      "original-text-bibliography",
     );
-    await app.close();
-    app = undefined;
-
-    const db = new DatabaseSync(catalogPath);
-    let provBefore = 0;
-    try {
-      provBefore = Number(
-        (
-          db.prepare("SELECT count(*) AS n FROM provenances").get() as {
-            n: number;
-          }
-        ).n,
-      );
-      expect(provBefore).toBeGreaterThan(0);
-      withoutOriginalTextBibliography(db);
-    } finally {
-      db.close();
-    }
-
-    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
-    });
-    const applied = await runCli(
-      [
-        "storage",
-        "schema-apply",
-        "--catalog",
-        catalogPath,
-        "--addition",
-        ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
-      ],
+    const initialized = await runCli(
+      ["storage", "schema-init", "--catalog", catalogPath, "--json"],
       { home, stdout: () => {}, stderr: () => {} },
     );
-    expect(applied).toMatchObject({
-      code: 0,
-      value: { name: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name },
-    });
+    expect(initialized).toMatchObject({ code: 0 });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
       status: "ready",
     });
 
-    const check = new DatabaseSync(catalogPath);
+    const extractor: OriginalTextBibliographyExtractor = {
+      extract: async () => ({
+        value: {
+          title: "Schema Init Original Text Paper",
+          authors: [{ family_name: "Zhao", given_name: "Min" }],
+          venue: "Journal of Electrochemistry",
+          publication_year: 2024,
+          volume: "30",
+          issue: "2",
+          pages: "45-52",
+          doi: null,
+          publication_form: "journal-article",
+          language: "en",
+        },
+        usage: { calls: 1, input_tokens: 320, output_tokens: 95 },
+        model: { provider: "fake-provider", model: "fake-model-v1" },
+      }),
+    };
+    app = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { lookup_ports: [], topic_search_ports: [] },
+      importSessions: {
+        originalTextExtractor: extractor,
+        onBatchNeedsMetadata: () => {},
+      },
+    });
+    const pdf = recognitionPdf({
+      pages: [
+        [
+          { text: "Schema Init Original Text Paper", size: 16 },
+          { text: "Min Zhao", size: 12 },
+          {
+            text: "Journal of Electrochemistry 2024 Vol 30 Issue 2 45-52",
+            size: 11,
+          },
+        ],
+      ],
+    });
+    const { literatureId } = await importUnrecognizedPdf(
+      app,
+      pdf,
+      "schema-init-paper.pdf",
+    );
+    const readOutcome = await app.originalTextBibliography!.readOne(
+      literatureId,
+      new AbortController().signal,
+    );
+    expect(readOutcome).toMatchObject({
+      literature_id: literatureId,
+      outcome: "read",
+      reason: null,
+    });
+    await app.close();
+    app = undefined;
+
+    const inspection = await inspectCatalogSchema(catalogPath);
+    expect(inspection).toMatchObject({ status: "ready" });
+    expect(inspection.additions?.map((a) => a.name) ?? []).not.toContain(
+      "original-text-bibliography",
+    );
+    const db = new DatabaseSync(catalogPath);
     try {
-      expect(
-        Number(
-          (
-            check.prepare("SELECT count(*) AS n FROM provenances").get() as {
-              n: number;
-            }
-          ).n,
-        ),
-      ).toBe(provBefore);
-      expect(check.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     } finally {
-      check.close();
+      db.close();
     }
 
     reopened = await createApplication(home, {
       indexRefreshIntervalMs: null,
       metadata: { lookup_ports: [], topic_search_ports: [] },
     });
+    const detail = await reopened.library.detail(literatureId);
+    expect(detail.needs_metadata).toBe(false);
+    expect(detail.bibliography_from_original_text).toBe(true);
+    expect(detail.literature.metadata.title).toBe(
+      "Schema Init Original Text Paper",
+    );
     expect(
-      (await reopened.library.detail(literatureId)).literature.literature_id,
-    ).toBe(literatureId);
+      detail.metadata_observations.some(
+        (o) =>
+          o.provenance.source_kind === "analysis" &&
+          o.provenance.source_name === "original-text",
+      ),
+    ).toBe(true);
+    const fields = await reopened.metadataFields.read(literatureId);
+    expect(
+      fields.field_states.find((s) => s.field === "title")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "analysis", source_name: "original-text" },
+    });
+
+    const search = await reopened.library.search({
+      query: { text: "Schema Init Original Text" },
+    });
+    expect(search.items).toHaveLength(1);
+    expect(search.items[0]?.bibliography_from_original_text).toBe(true);
   } finally {
     await app?.close();
     await reopened?.close();
@@ -439,7 +473,7 @@ it("adopts original-text bibliography, exposes bibliography_from_original_text, 
     expect(
       detail1.metadata_observations.some(
         (o) =>
-          o.provenance.source_kind === "document" &&
+          o.provenance.source_kind === "analysis" &&
           o.provenance.source_name === "original-text" &&
           o.provenance.source_record_id ===
             detail1.primary_pdf?.asset.asset_id &&
@@ -447,12 +481,19 @@ it("adopts original-text bibliography, exposes bibliography_from_original_text, 
           o.provenance.parameters_sha256 !== null,
       ),
     ).toBe(true);
+    const fields1 = await app.metadataFields.read(id1);
+    expect(
+      fields1.field_states.find((s) => s.field === "title")?.evidence,
+    ).toMatchObject({
+      source: "authority",
+      provenance: { source_kind: "analysis", source_name: "original-text" },
+    });
     const search1 = await app.library.search({
       query: { text: "Thiophosphate" },
     });
     expect(search1.items[0]?.bibliography_from_original_text).toBe(true);
 
-    // Later metadata-provider observation replaces document/original-text fields
+    // Later metadata-provider observation replaces analysis/original-text fields
     // (except manual lock) and flips bibliography_from_original_text to false!
     const providerObs1 = providerObservation(
       "crossref",

@@ -18,7 +18,6 @@ import {
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
-  ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { archiveFixture } from "./archive-fixture.js";
@@ -127,9 +126,8 @@ it("upgrades a catalog without alignment columns by the plain document-alignment
         ddl_fingerprint: DOCUMENT_ALIGNMENTS_ADDITION.ddl_fingerprint,
       },
     });
-    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
+    await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
+      status: "ready",
     });
 
     // Older releases still open the upgraded catalog cleanly (only nullable appended columns).
@@ -169,23 +167,6 @@ it("upgrades a catalog without alignment columns by the plain document-alignment
       { home: e.home, stdout: () => {}, stderr: () => {} },
     );
     expect(again.code).not.toBe(0);
-
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          catalogPath,
-          "--addition",
-          ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
-      status: "ready",
-    });
 
     // Reopen: existing translation row reads cleanly with null alignment until aligned.
     reopened = await createApplication(e.home, {

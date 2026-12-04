@@ -32,7 +32,6 @@ import { withoutDocumentTranslations } from "./document-translations-fixture.js"
 import {
   ARCHIVE_ISSUES_ADDITION,
   DOCUMENT_ALIGNMENTS_ADDITION,
-  ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   LIBRARY_SCALE_ADDITION,
@@ -432,26 +431,6 @@ it("installs the unresolved-issue index on the existing layout while old readers
         code: 0,
         value: { name: DOCUMENT_ALIGNMENTS_ADDITION.name },
       });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name },
-      });
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
         status: "ready",
         schema_fingerprint: SCHEMA_FINGERPRINT,
@@ -470,7 +449,6 @@ it("installs the unresolved-issue index on the existing layout while old readers
             backfill_step: 0,
             backfill_cursor: null,
           },
-          { name: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name },
           { name: READING_MARKS_CONTINUED_ADDITION.name },
         ],
       });
@@ -525,7 +503,6 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
         { name: LIBRARY_SCALE_ADDITION.name },
         { name: LIBRARY_TRASH_ADDITION.name },
-        { name: ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION.name },
         { name: READING_MARKS_CONTINUED_ADDITION.name },
       ]);
 

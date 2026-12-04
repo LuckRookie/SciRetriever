@@ -132,6 +132,13 @@ export function isUnrecognizedPlaceholder(item: MetadataObservation): boolean {
   );
 }
 
+export function isOriginalTextObservation(item: MetadataObservation): boolean {
+  return (
+    item.provenance.source_kind === "analysis" &&
+    item.provenance.source_name === "original-text"
+  );
+}
+
 function orderedObservations(
   observations: readonly MetadataObservation[],
   precedence: readonly string[],
@@ -157,9 +164,7 @@ function orderedObservations(
   const providers = observations.filter(
     (item) => item.provenance.source_kind === "metadata-provider",
   );
-  const documents = observations.filter(
-    (item) => item.provenance.source_kind === "document",
-  );
+  const originalText = observations.filter(isOriginalTextObservation);
   const listed = new Set(precedence);
   const orderedProviders = [
     ...precedence.flatMap((name) =>
@@ -167,17 +172,17 @@ function orderedObservations(
     ),
     ...providers.filter((item) => !listed.has(item.provenance.source_name)),
   ];
-  if (providers.length || documents.length) {
+  if (providers.length || originalText.length) {
     const realUsers = users.filter((item) => !isUnrecognizedPlaceholder(item));
     const placeholders = users.filter(isUnrecognizedPlaceholder);
     return Object.freeze([
       ...realUsers,
       ...orderedProviders,
-      ...documents,
+      ...originalText,
       ...placeholders,
     ]);
   }
-  return Object.freeze([...users, ...orderedProviders, ...documents]);
+  return Object.freeze([...users, ...orderedProviders, ...originalText]);
 }
 
 function observationKeywords(observation: MetadataObservation) {
@@ -368,12 +373,12 @@ function projectionCandidates(
   observations: readonly MetadataObservation[],
   metadata: LiteratureMetadata,
 ): readonly MetadataFieldCandidate[] {
-  const hasAuthoritativeOrDocument = observations.some(
+  const hasAuthoritativeOrOriginalText = observations.some(
     (observation) =>
       observation.provenance.source_kind === "metadata-provider" ||
-      observation.provenance.source_kind === "document",
+      isOriginalTextObservation(observation),
   );
-  const active = hasAuthoritativeOrDocument
+  const active = hasAuthoritativeOrOriginalText
     ? observations.filter(
         (observation) => !isUnrecognizedPlaceholder(observation),
       )
@@ -384,9 +389,7 @@ function projectionCandidates(
         source:
           observation.provenance.source_kind === "user"
             ? "manual"
-            : observation.provenance.source_kind === "document"
-              ? "document"
-              : "authority",
+            : "authority",
         observation_id: observation.observation_id,
         provenance: observation.provenance,
       }),
@@ -540,15 +543,15 @@ export function sameProviderObservation(
   );
 }
 
-export function sameDocumentObservation(
+export function sameOriginalTextObservation(
   leftValue: MetadataObservation,
   rightValue: MetadataObservation,
 ): boolean {
   const left = parseMetadataObservation(leftValue);
   const right = parseMetadataObservation(rightValue);
   return (
-    left.provenance.source_kind === "document" &&
-    right.provenance.source_kind === "document" &&
+    isOriginalTextObservation(left) &&
+    isOriginalTextObservation(right) &&
     equal(observationSemanticValue(left), observationSemanticValue(right))
   );
 }
@@ -609,7 +612,7 @@ export function acceptMetadataObservation(
     !(
       sameUserObservation(sameId[0]!, observation) ||
       sameProviderObservation(sameId[0]!, observation) ||
-      sameDocumentObservation(sameId[0]!, observation)
+      sameOriginalTextObservation(sameId[0]!, observation)
     )
   )
     return rejectedAcceptance("observation-id-conflict", identity);
