@@ -758,4 +758,98 @@ describe("formal MCP product adapter", () => {
       await env.close();
     }
   });
+
+  it("supports legacy search_library calls when limit or cursor are omitted", async () => {
+    const env = await coreProcessingFixture({
+      offline: true,
+      analysisModel: false,
+    });
+    const host = createMcpServer({
+      queryFactory: () => createQueryApplication(env.home),
+    });
+    const client = await connected(host);
+    try {
+      const legacyTextAndLimit = await client.callTool({
+        name: "search_library",
+        arguments: { text: "Synthetic", limit: 3 },
+      });
+      expect(
+        legacyTextAndLimit.isError,
+        JSON.stringify(legacyTextAndLimit),
+      ).not.toBe(true);
+      const structuredEquivalent = await client.callTool({
+        name: "search_library",
+        arguments: {
+          query: { text: "Synthetic" },
+          sort: "relevance",
+          limit: 3,
+        },
+      });
+      expect(structuredEquivalent.isError).not.toBe(true);
+      expect(legacyTextAndLimit.structuredContent).toEqual(
+        structuredEquivalent.structuredContent,
+      );
+      expect(legacyTextAndLimit.structuredContent).toMatchObject({
+        result: {
+          items: [
+            { literature: { literature_id: env.parseRequest.literature_id } },
+          ],
+        },
+      });
+
+      const legacyTextOnly = await client.callTool({
+        name: "search_library",
+        arguments: { text: "Synthetic" },
+      });
+      expect(legacyTextOnly.isError, JSON.stringify(legacyTextOnly)).not.toBe(
+        true,
+      );
+      expect(legacyTextOnly.structuredContent).toMatchObject({
+        result: {
+          items: [
+            { literature: { literature_id: env.parseRequest.literature_id } },
+          ],
+        },
+      });
+
+      const legacyNullText = await client.callTool({
+        name: "search_library",
+        arguments: { text: null },
+      });
+      expect(legacyNullText.isError, JSON.stringify(legacyNullText)).not.toBe(
+        true,
+      );
+
+      const legacyNullWithLimit = await client.callTool({
+        name: "search_library",
+        arguments: { text: null, limit: 3 },
+      });
+      expect(
+        legacyNullWithLimit.isError,
+        JSON.stringify(legacyNullWithLimit),
+      ).not.toBe(true);
+      const structuredNullWithLimit = await client.callTool({
+        name: "search_library",
+        arguments: { query: { text: null }, limit: 3 },
+      });
+      expect(legacyNullWithLimit.structuredContent).toEqual(
+        structuredNullWithLimit.structuredContent,
+      );
+
+      for (const bad of [{}, { limit: 3 }, { text: "Synthetic", query: {} }]) {
+        const rejected = await client.callTool({
+          name: "search_library",
+          arguments: bad,
+        });
+        expect(rejected.isError).toBe(true);
+        expect(rejected.structuredContent).toMatchObject({
+          result: { failure: { code: "invalid-request" } },
+        });
+      }
+    } finally {
+      await client.close();
+      await host.close();
+      await env.close();
+    }
+  });
 });

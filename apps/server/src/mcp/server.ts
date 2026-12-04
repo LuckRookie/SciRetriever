@@ -452,12 +452,14 @@ export function createMcpServer(options: McpOptions = {}) {
           ? args
           : {
               query: { text: args.text },
-              limit: args.limit,
-              cursor: args.cursor,
+              ...(args.limit === undefined ? {} : { limit: args.limit }),
+              ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
               ...(args.window_cursor === undefined
                 ? {}
                 : { window_cursor: args.window_cursor }),
-              ...(args.text ? { sort: "relevance" } : {}),
+              ...(typeof args.text === "string" && args.text.trim()
+                ? { sort: "relevance" }
+                : {}),
             },
         signal,
       );

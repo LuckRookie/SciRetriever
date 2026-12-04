@@ -634,7 +634,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             cursor: nullable(text),
             window_cursor: text,
           },
-          ["text", "limit", "cursor"],
+          ["text"],
         ),
         object(
           {
