@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
+import { AGENT_INSTALL_URL } from "../src/app/data/devices.js";
 
 it("hands a connection code over once, shows the device once it pairs, and renames and revokes it", async () => {
   const w = await nextWorkspace({
@@ -38,49 +39,24 @@ it("hands a connection code over once, shows the device once it pairs, and renam
     expect(code).toMatch(/^sr-connect1:/u);
     expect(decodeURIComponent(code.split(":")[1]!)).toBe(w.origin);
     await dialog.getByText(/分 \d+ 秒内有效，只能用一次/u).waitFor();
-    // The words for the Agent: it installs the skill and the MCP itself, and
-    // carries no secret but the one-time code (token only as a placeholder).
+    // The words for the Agent: one request pointing at the install page, the
+    // address and the code; the steps live only on that page.
     const brief = (await dialog
       .locator(".settings-device-brief pre")
       .textContent())!;
-    expect(brief).toContain(code);
-    expect(brief).toMatch(
-      /^请把我的 SciRetriever 文献库装到你这里，装好后告诉我。/u,
+    expect(brief).toBe(
+      [
+        `请按 ${AGENT_INSTALL_URL} 把我的 SciRetriever 文献库接到你这里，装好后告诉我。打不开 GitHub 时读 ${w.origin}/agent/install.md，是同一份。`,
+        "",
+        `文献库地址：${w.origin}`,
+        `连接码：${code}（10 分钟内有效，只能用一次）`,
+      ].join("\n"),
     );
-    expect(brief).toContain(`文献库地址：${w.origin}`);
-    expect(brief).toContain(`${w.origin}/api/v1/device-connections/exchange`);
-    expect(brief).toContain(`${w.origin}/api/v1/intake/skill`);
-    expect(brief).toContain(`把 ${w.origin}/mcp 加进你自己的 MCP 客户端`);
-    expect(brief).toContain(
-      "调一次 MCP 的 status（新加的 MCP 要开新会话才出现时，先用客户端自己的检查确认连通，见 connect.md）",
+    expect(AGENT_INSTALL_URL).toBe(
+      "https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md",
     );
-    // Step 1 as a fresh Agent needed it: the header, no proxy, only the token
-    // and the purposes taken, the purposes kept beside the token.
-    expect(brief).toContain("带请求头 Content-Type: application/json");
-    expect(brief).toContain("不经代理（例如 curl 加 --noproxy '*'）");
-    expect(brief).toContain(
-      "回复里只取两样：result.token 是令牌，只出现这一次；result.connection.purposes 是这次连接的用途。其余部分不显示",
-    );
-    expect(brief).toContain(
-      "purposes（权限 600，用途用逗号分隔，例如 intake,read）",
-    );
-    expect(brief).toContain(
-      "默认保留 noproxy 这一行，只有在文献库只能经代理访问时才去掉",
-    );
-    // The pairing code stays off command lines; the address file is private
-    // too; the skill is unpacked in a temporary directory first.
-    expect(brief).toContain(
-      "配对码不要放进命令行参数：用程序发请求，或用 curl --data @- 从标准输入传正文。",
-    );
-    expect(brief).toContain("address（权限 600，文献库地址，不带换行）");
-    expect(brief).toContain(
-      "（zip，先解压到一个临时目录，里面是 sciretriever/ 目录）",
-    );
-    expect(brief).toContain(
-      "放到你存放 skill 的目录，放好后临时目录可以删掉，",
-    );
-    expect(brief).toContain("Authorization: Bearer <令牌>");
-    expect(brief).toMatch(/按 skill 去做。$/u);
+    for (const step of ["exchange", "curl.conf", "connect.md"])
+      expect(brief).not.toContain(step);
     const pairingCode = code.split(":")[2]!;
     expect(brief.split(pairingCode)).toHaveLength(2);
     expect(brief.replace(code, "")).not.toMatch(/sr[a-z]*\d*_[\w-]{16,}/u);
