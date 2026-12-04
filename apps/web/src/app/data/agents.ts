@@ -17,8 +17,8 @@ export const AGENT_INSTALL_URL =
 /** Where the key is kept on the Agent's computer, readable by its owner only. */
 export const WEB_KEY_FILE = "~/.config/sciretriever/web-key";
 
-/** The terminal command that stores the Web key there; the key is typed, not shown. */
-export const WEB_KEY_COMMAND = `mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ${WEB_KEY_FILE} && echo)`;
+/** The terminal command that stores the Web key there; the key is typed, not shown. Works in bash and zsh. */
+export const WEB_KEY_COMMAND = `mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077; printf 'Web 密钥：'; stty -echo; IFS= read -r k; stty echo; echo; [ -n "$k" ] && printf '%s' "$k" > ${WEB_KEY_FILE})`;
 
 /**
  * The sentence the user hands to an Agent: follow the install page, for

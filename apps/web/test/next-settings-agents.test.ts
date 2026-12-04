@@ -23,7 +23,7 @@ it("hands over the Web key command and the sentence for an Agent, the extension'
     expect(await steps.count()).toBe(2);
     // 1. The command that stores the key, typed in, never shown.
     expect(WEB_KEY_COMMAND).toBe(
-      "mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' \"$k\" > ~/.config/sciretriever/web-key && echo)",
+      "mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077; printf 'Web 密钥：'; stty -echo; IFS= read -r k; stty echo; echo; [ -n \"$k\" ] && printf '%s' \"$k\" > ~/.config/sciretriever/web-key)",
     );
     expect(await steps.nth(0).locator("pre").textContent()).toBe(
       WEB_KEY_COMMAND,
