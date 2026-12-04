@@ -4,6 +4,29 @@
 
 在支持 Streamable HTTP 的客户端中配置 `<文献库地址>/mcp`，从私有文件加载连接令牌作为请求头。具体配置方式以客户端为准；不把令牌粘贴进对话或示例配置。列出工具确认连通，实际工具和字段以服务端返回的定义为准，列表随连接用途变化。下面提到的工具名在列表里找不到时，说明这个连接没有相应的用途，请使用者核对授权，不换别的办法绕过。
 
+客户端不能在会话中途添加 MCP 服务器时，用 curl 直接走 Streamable HTTP。下面的写法在 bash 与 zsh 下都能用；请求头放进数组，不要拼成一个字符串（zsh 不拆词，会拼出一个畸形的头行，服务端回无正文的 400）：
+
+```bash
+A=$(cat ~/.config/sciretriever/address)
+C=~/.config/sciretriever/curl.conf
+T=$(mktemp -d)
+H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+# 开会话：回复头里的 Mcp-Session-Id 是会话号
+curl -sS --config "$C" "${H[@]}" -D "$T/h" -o "$T/b" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent","version":"1"}}}' "$A/mcp"
+SID=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$T/h" | tr -d '\r')
+H+=(-H "Mcp-Session-Id: $SID")
+curl -sS --config "$C" "${H[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$A/mcp"
+# 列出工具；调用一个工具
+curl -sS --config "$C" "${H[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$A/mcp"
+curl -sS --config "$C" "${H[@]}" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_library","arguments":{"query":{"text":"<检索词>"}}}}' "$A/mcp"
+# 用完关闭会话
+curl -sS --config "$C" -H "Mcp-Session-Id: $SID" -X DELETE "$A/mcp"; rm -r "$T"
+```
+
+回复是一个 JSON-RPC 对象；工具的结果在 `result.structuredContent` 里。
+
 入库数据与文件使用 HTTP 入库接口，不通过 MCP 传输。完整接口说明仍在 `GET <地址>/api/v1/intake/instructions`。
 
 ## 文献库与候选
