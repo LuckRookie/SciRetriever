@@ -144,6 +144,7 @@ export class DeviceRouteRegistry {
 }
 const artifactNames = {
   "agent-guide": "agent-guide.md",
+  install: "install.md",
   skill: "skill.zip",
   extension: "browser-extension.zip",
 } as const;
@@ -282,10 +283,14 @@ export async function downloadDeviceArtifact(
     const bytes = buffer.subarray(0, size);
     response.writeHead(200, {
       "Content-Type":
-        kind === "agent-guide"
+        kind === "agent-guide" || kind === "install"
           ? "text/markdown; charset=utf-8"
           : "application/zip",
-      "Content-Disposition": `attachment; filename="sciretriever-${artifactNames[kind]}"`,
+      ...(kind === "install"
+        ? {}
+        : {
+            "Content-Disposition": `attachment; filename="sciretriever-${artifactNames[kind]}"`,
+          }),
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     });

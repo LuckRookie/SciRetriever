@@ -3,6 +3,9 @@ import {
   DRAFT_FACT_SORTS,
 } from "@sciretriever/contracts";
 import {
+  DEVICE_ARTIFACT_DIRECTORY,
+  deviceFailure,
+  downloadDeviceArtifact,
   handleDeviceRequest,
   handleWebDeviceRoute,
   manageDevices,
@@ -178,6 +181,8 @@ export interface WorkbenchWorkspace {
 }
 export interface WorkbenchHttpOptions {
   readonly devices?: DeviceHttpOptions;
+  /** Override for built agent-access artifacts (defaults to dist/agent-access). */
+  readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
   readonly session: WorkbenchSession | ProductionWorkbenchSession;
   /** Transport tuning for loopback measurements; production default is documented in Browser control. */
@@ -1187,6 +1192,35 @@ export async function startWorkbenchHttp(
     }
     if (deviceMaterialInUrl(request.url ?? "/")) {
       json(response, 400, { protocol_version: 1, code: "device-token-in-url" });
+      return;
+    }
+    const installRoute = (() => {
+      const address = access.hostAddress(request);
+      if (!address) return false;
+      let url: URL;
+      try {
+        url = new URL(request.url ?? "/", address.origin);
+      } catch {
+        return false;
+      }
+      return (
+        url.origin === address.origin && url.pathname === "/agent/install.md"
+      );
+    })();
+    if (installRoute) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      try {
+        await downloadDeviceArtifact(
+          response,
+          "install",
+          options.artifactDirectory ?? DEVICE_ARTIFACT_DIRECTORY,
+        );
+      } catch (error) {
+        deviceFailure(response, error);
+      }
       return;
     }
     if (

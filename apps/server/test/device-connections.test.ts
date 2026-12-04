@@ -1,4 +1,5 @@
 import {
+  link,
   mkdtemp,
   mkdir,
   rm,
@@ -37,6 +38,7 @@ import {
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -177,6 +179,7 @@ async function fixture() {
   const server = await startWorkbenchHttp({
     session,
     access: workbenchTestAccess,
+    artifactDirectory: pathToFileURL(artifact + "/"),
     assets: new Map([
       ["/", { contentType: "text/html", body: "fixture" }],
       ["/auth", { contentType: "text/html", body: "login" }],
@@ -971,6 +974,161 @@ it("serves the devices settings entry for navigation and rejects unknown setting
     expect(navigationBytes).toEqual(entryBytes);
     expect(navigationBytes.toString()).not.toContain(probe);
     expect(JSON.stringify([...navigation.headers])).not.toContain(probe);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("serves /agent/install.md without authentication, ignores Authorization without counting login failures, enforces artifact checks, and keeps neighbor paths protected", async () => {
+  const f = await fixture();
+  try {
+    // Missing artifact -> 503 device-artifact-unavailable (no login required).
+    const missing = await f.send("/agent/install.md");
+    expect(missing.status).toBe(503);
+    expect(missing.headers.get("cache-control")).toBe("no-store");
+    expect(missing.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await missing.json()).toEqual({
+      protocol_version: 1,
+      code: "device-artifact-unavailable",
+    });
+
+    // Artifact safety rules match /api/v1/intake/agent-guide: empty, symlink, multi-hardlink, >1 MiB -> 503.
+    const installPath = join(f.artifact, "install.md");
+    await writeFile(installPath, "");
+    expect((await f.send("/agent/install.md")).status).toBe(503);
+    await rm(installPath);
+
+    const backing = join(f.artifact, "backing.md");
+    await writeFile(backing, "# Backing\n");
+    await symlink(backing, installPath);
+    expect((await f.send("/agent/install.md")).status).toBe(503);
+    await rm(installPath);
+
+    await link(backing, installPath);
+    expect((await f.send("/agent/install.md")).status).toBe(503);
+    await rm(installPath);
+    await rm(backing);
+
+    await writeFile(installPath, Buffer.alloc(1024 * 1024 + 1, 0x61));
+    expect((await f.send("/agent/install.md")).status).toBe(503);
+    await rm(installPath);
+
+    // Valid artifact: unauthenticated GET returns 200 inline markdown, byte-identical to file.
+    const { buildAgentAccess } = (await import(
+      new URL("../../../scripts/build-agent-access.mjs", import.meta.url).href
+    )) as {
+      buildAgentAccess(source?: string, target?: string): Promise<string>;
+    };
+    await buildAgentAccess(undefined, f.artifact);
+    const expectedBytes = await readFile(installPath);
+    const repoDocBytes = await readFile(
+      new URL("../../../docs/agent/install.md", import.meta.url),
+    );
+    expect(expectedBytes.equals(repoDocBytes)).toBe(true);
+
+    const ok = await f.send("/agent/install.md");
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(ok.headers.get("content-disposition")).toBeNull();
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await ok.arrayBuffer()).equals(expectedBytes)).toBe(
+      true,
+    );
+
+    // HEAD follows Node default handling: 200 with headers and empty body.
+    const head = await fetch(f.server.origin + "/agent/install.md", {
+      method: "HEAD",
+      redirect: "manual",
+    });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-type")).toBe(
+      "text/markdown; charset=utf-8",
+    );
+    expect(head.headers.get("content-disposition")).toBeNull();
+    expect(await head.text()).toBe("");
+
+    // Other HTTP methods are rejected with 405 without touching auth.
+    for (const method of ["POST", "PUT", "DELETE"] as const) {
+      const denied = await fetch(f.server.origin + "/agent/install.md", {
+        method,
+        redirect: "manual",
+        headers: { Authorization: "Bearer wrong-secret-never-counted" },
+      });
+      expect(denied.status, method).toBe(405);
+      expect(await denied.json()).toEqual({ code: "method-not-allowed" });
+    }
+
+    // URL credential material is still rejected before route handling.
+    expect((await f.send("/agent/install.md?token=abc")).status).toBe(400);
+
+    // Requests carrying bogus Authorization (exceeding the 10-attempt lockout limit)
+    // still return 200 and NEVER increment the login failure counter.
+    for (let i = 0; i < 12; i++) {
+      const withBadAuth = await f.send("/agent/install.md", undefined, {
+        Authorization:
+          i % 2 === 0
+            ? "Bearer totally-wrong-web-password"
+            : `Bearer srd1_${"a".repeat(43)}`,
+      });
+      expect(withBadAuth.status).toBe(200);
+      expect(
+        Buffer.from(await withBadAuth.arrayBuffer()).equals(expectedBytes),
+      ).toBe(true);
+    }
+
+    // Verify failure count is still 0: 9 wrong /auth/login attempts return 401,
+    // and the 10th attempt with the real password still succeeds (200, not 429).
+    const login = (password: string) =>
+      fetch(f.server.origin + "/auth/login", {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Origin: f.server.origin,
+          "Content-Type": "application/json",
+          "X-Workbench-Init": "1",
+        },
+        body: JSON.stringify({ password }),
+      });
+    for (let i = 0; i < 9; i++) {
+      expect((await login("wrong-password-for-lockout-check")).status).toBe(
+        401,
+      );
+    }
+    expect((await login(WORKBENCH_TEST_PASSWORD)).status).toBe(200);
+
+    // One more wrong login hits the 10-failure lockout (429), yet /agent/install.md
+    // still responds 200 both with and without Authorization.
+    expect((await login("wrong-password-for-lockout-check")).status).toBe(401);
+    const locked = await login(WORKBENCH_TEST_PASSWORD);
+    expect(locked.status).toBe(429);
+    expect((await locked.json()).code).toBe("login-rate-limited");
+    expect((await f.send("/agent/install.md")).status).toBe(200);
+    expect(
+      (
+        await f.send("/agent/install.md", undefined, {
+          Authorization: "Bearer another-wrong-token",
+        })
+      ).status,
+    ).toBe(200);
+
+    // Neighbor paths under /agent/ are NOT opened: unauthenticated -> 401,
+    // bad Authorization -> 401, authenticated Web -> 404.
+    for (const neighbor of [
+      "/agent/other",
+      "/agent/",
+      "/agent/install.md/",
+      "/agent/agent-guide.md",
+    ]) {
+      const unauth = await f.send(neighbor);
+      expect(unauth.status, neighbor).toBe(401);
+      const badBearer = await f.send(neighbor, undefined, {
+        Authorization: "Bearer invalid-token",
+      });
+      expect(badBearer.status, neighbor).toBe(401);
+      const authed = await f.send(neighbor, undefined, { Cookie: f.cookie });
+      expect(authed.status, neighbor).toBe(404);
+    }
   } finally {
     await f.close();
   }
