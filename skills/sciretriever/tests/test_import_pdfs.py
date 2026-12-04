@@ -40,7 +40,7 @@ class Library:
             def do_POST(self):
                 data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.headers.get("Authorization") != "Bearer " + library.secret:
-                    return self.send_json(401, {"code": "device-token-invalid"})
+                    return self.send_json(401, {"code": "login-failed"})
                 base = "/api/v1/intake/batches/" + BATCH
                 if self.path == "/api/v1/intake/batches":
                     library.created.append(json.loads(data)["request"])

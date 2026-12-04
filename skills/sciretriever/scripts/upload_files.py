@@ -39,7 +39,7 @@ class ConnectionLost(RequestFailure):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Never forward a private device header to another address.
+        # Never forward a private Authorization header to another address.
         raise RequestFailure("redirect-refused", code)
 
 
@@ -61,7 +61,7 @@ def settings(directory):
                     raise ValueError("Invalid header")
                 headers[name.strip()] = content.strip()
         if not headers.get("Authorization", "").startswith("Bearer "):
-            raise ValueError("Missing device credential")
+            raise ValueError("Missing Web key")
         headers["X-Sciretriever-Protocol-Version"] = "1"
         return address, headers
     except (OSError, ValueError):
@@ -280,7 +280,7 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
     except ConnectionLost as error:
         stopped = error.code
         pending = None
-        print("连接已失效（" + error.code + "）；请使用新的连接码重新连接。已立即停止。", file=output)
+        print("密钥失效（" + error.code + "）；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。已立即停止。", file=output)
     except RequestFailure as error:
         stopped = error.code
         print("批次请求失败：" + error.code, file=output)
@@ -315,7 +315,7 @@ def main(argv=None):
     try:
         client = Client(directory)
     except RequestFailure as error:
-        print("连接文件不可用（" + error.code + "）；请重新连接。", file=sys.stderr)
+        print("连接文件不可用（" + error.code + "）；请重新取用密钥（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=sys.stderr)
         return 2
     return run(client, args.batch_id, args.folders)
 

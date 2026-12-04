@@ -467,7 +467,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
 - **应用。** 增补集由显式命令 `storage schema-apply --catalog PATH --addition NAME` 应用，每次一项，可以在服务运行时执行：按 [3.3](#33-写入准入与并发) 排队取写许可（最多等 10 s），在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。已登记的一项再应用返回 `catalog-addition-already-applied`。启动不自动应用。操作步骤见[初始化与恢复指南](../../guides/upgrade.md#结构追加)。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，进度与这一批的写入同事务记在登记表里，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。回填这样让行给前台写入：
   - 每批最多处理 1,024 个键；每处理 32 个键检查一次，满 40 ms 就提交这一批并留下游标。
@@ -479,7 +479,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 - **旧写入者。** 旧版本的写入不知道新增的表。凡由增补集维护的派生数据，或由触发器直接维护，或由触发器把受影响的行记成待补，再由新版本补上，不依赖应用代码在同一事务里写入。这只覆盖留下持久事实的写入；旧版本不留记录的动作（例如对已有 PDF 的文献同步请求全文，只返回报告）无从补记。
 - **触发器与新列。** 增补集的触发器只用 SQLite 内建函数，因为旧版本的连接没有注册新函数。新列必须可空或带默认值，所有写入（包括触发器里的写入）按列名写。schema 19 的存量触发器有按列位置写入的，在第一个例外中重建为按列名写入，只重建触发器，不改数据。
 - **回退。** 回退到认识基础布局的旧版本时不需要改库；旧版本运行期间，变更与待补记录照常积累，新版本回来后按记录补齐。
-- **例外。** 不能这样做的变化（改列含义、重建表、收紧约束）登记为例外，写明停服时间的估计，并经 Owner 同意。第一个增补集上线时，正在运行的 `56d843ab` 不认识增补集、会拒绝打开，所以这一次仍要停服，是第一个例外。第二个例外是增补集 `document-translations`（[文档与证据 9.4](04-document-evidence.md#94-译文的存放)）：它重建 `archive_steps`，把步骤名的取值列表换成格式检查。耗时取决于已建档的篇数，合成库上每 1 万篇约 2.5 秒，另需约两倍于这张表的空余磁盘；执行之后旧版本精确核对基础布局时会拒绝打开，换回旧版本要先恢复执行前的备份。
+- **例外。** 不能这样做的变化（改列含义、重建表、收紧约束）登记为例外，写明停服时间的估计，并经 Owner 同意。第一个增补集上线时，正在运行的 `56d843ab` 不认识增补集、会拒绝打开，所以这一次仍要停服，是第一个例外。第二个例外是增补集 `document-translations`（[文档与证据 9.4](04-document-evidence.md#94-译文的存放)）：它重建 `archive_steps`，把步骤名的取值列表换成格式检查。耗时取决于已建档的篇数，合成库上每 1 万篇约 2.5 秒，另需约两倍于这张表的空余磁盘；执行之后旧版本精确核对基础布局时会拒绝打开，换回旧版本要先恢复执行前的备份。第三个例外是增补集 `web-key-intake`（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md) 第 3 节）：它只重建 `intake_batches`、`intake_open_batches`、`intake_page_requests` 三张入库小表，为 `initiated_by` 放行 `web-key`、为 `opener` 放行 `web-key` 与 `supplement:web-key`，并去掉 `intake_page_requests` 指向 `device_connections` 的外键，保留全部既有列与旧行，不触碰 `device_*` 表与其他大表。执行前须短暂停服并先做一致性备份，执行时在同一事务内重建并在提交前跑 `PRAGMA foreign_key_check`；因为三张表体量极小（正式库合计十几行），重建本身在毫秒级完成。执行之后旧版本精确核对基础布局时会拒绝打开，回退须先恢复执行前的备份。
 
 ## 5. 存储完整性验证
 
@@ -531,9 +531,9 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 
 **用户整理的两张表。** 按[用户整理](09-user-organization.md)的保存筛选与重新定位，schema 18 增加：
 
-| 表                  | 字段与约束                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| saved_filters       | filter_id TEXT PK（随机 UUID）；name 非空、UNIQUE；query_json 合法 JSON（解析后的规范 `LibraryQuery`）；sort 非空；created_at、updated_at（TEXT NOT NULL，由服务写入 UTC ISO 8601 时间，不设 SQL 默认值，同 folders）。不保存操作人，同 folders；不进入 `LIBRARY_STATE_INPUT_TABLES`                                                                                                                          |
+| 表                  | 字段与约束                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| saved_filters       | filter_id TEXT PK（随机 UUID）；name 非空、UNIQUE；query_json 合法 JSON（解析后的规范 `LibraryQuery`）；sort 非空；created_at、updated_at（TEXT NOT NULL，由服务写入 UTC ISO 8601 时间，不设 SQL 默认值，同 folders）。不保存操作人，同 folders；不进入 `LIBRARY_STATE_INPUT_TABLES`                                                                                                                                                                                                                                  |
 | reading_mark_places | PK(mark_id,target_kind,target_id)；mark_id FK→reading_marks，ON DELETE CASCADE；target_kind 为 pdf 或 document；target_id 为 PDF sha256（64 字符）或 document_version_id；pdf_page、pdf_rects_json 与 document_start_utf8、document_end_utf8 两组按 target_kind 恰好一组非空；增补集 `reading-marks-continued` 追加可空 `pdf_continued_json`（合法 JSON，与 `reading_marks` 同名列）；similarity 在 0.7–1；method 非空；located_at（TEXT NOT NULL，写法同上）。是可重建的缓存，不设对文档版本的外键，同 reading_marks |
 
 两表都只由离线迁移加入，启动不自动加表；它们不推进文献状态或检索 source revision。
@@ -548,21 +548,21 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 
 它不进入 `LIBRARY_STATE_INPUT_TABLES`，删除与恢复不改变存储的文献状态。追加只建空表、索引和触发器，创建时没有回填。旧版本照 [4.4](#44-只加的结构变化不停服) 打开时把这些对象列为额外对象；旧版本不认识这张表，会照常显示已删除的文献。
 
-## 8. 设备认证存储
+## 8. 设备认证存储（已停用，保留结构）
 
-按 ADR 0058，Web transport 认证 owner 提交设备连接事实，Storage 仅保存派生值与生命周期。单一 schema 16 在原 15 上增加：
+按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订），设备连接整套机制已撤掉，机器接入统一凭 Web 密钥（[产品接口 2.4.1](01-product-interface.md#241-机器接入web-密钥)）。schema 16 创建、schema 18 追加 `kind` 列的三张设备认证表**已经不再读写，但表结构保持原样保留在基础布局中**（不删除、不迁移）：
 
-| 表                     | 字段与约束                                                                                                                                                                                                                                                |
+| 表                     | 保留结构（不再读写）                                                                                                                                                                                                                                      |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | device_connections     | connection_id TEXT PK；name 非空、最多 120；purposes_json 合法 JSON；kind TEXT nullable，非空时为 extension 或 agent（schema 18 加入，旧行为 null）；token_sha256 nullable UNIQUE，非空时 64 字符；created_at、nullable paired_at/last_used_at/revoked_at |
 | device_pairings        | code_sha256 TEXT PK（64 字符）；connection_id UNIQUE FK→device_connections，ON DELETE CASCADE；expires_at、nullable used_at                                                                                                                               |
 | device_exchange_limits | bucket TEXT PK；window_start INTEGER；attempts 正整数                                                                                                                                                                                                     |
 
-令牌和配对码各为 32 个随机字节（256 位），catalog 只保存 SHA-256，不保存原值；原值不跨 SQLite worker 边界，不写 artifact。用途由认证 owner 的封闭列表校验，目标值为 `intake`、`read`、`operate`（[产品接口 2.4.1](01-product-interface.md#241-设备连接与按用途准入)），旧值 `capture`、`import` 不再接受，也不转换；令牌派生值可为空以表示尚未配对。配对成功在同一事务中标记 used_at 并安装 token 派生值，失败/限流计数也提交以阻止重试绕过。每次认证直接核对已撤销状态。最近使用时间合并写入，同一个连接距上次写入不足 5 分钟时只读核对；交换限流表只保存 socket peer 地址的 hash，不再有全局桶，每个地址每 60 秒 30 次；表最多 256 行，满时淘汰 `window_start` 最早的一行，不因表满而拒绝。它们不推进文献状态或检索 source revision。
+增补集 `web-key-intake`（见 [4.4](#44-只加的结构变化不停服) 例外）已去掉 `intake_page_requests` 指向 `device_connections` 的外键，并为 `intake_batches.initiated_by` 与 `intake_open_batches.opener` 放行 `web-key` / `supplement:web-key`；历史上已写入的 `device:<connection_id>` 批次记录与页面请求行原样保留，照常可读、可续做。
 
 `schema.ts` 冻结 `SCHEMA_MANIFEST_V15` 与 fingerprint 仅供离线工具证明输入，不增加 opener 支持的布局。`scripts/migrate-import-v16.mjs` 对显式绝对路径的离线 15 库执行 15→16：catalog admission、精确输入布局及完整检查、拒绝 queued/running 任务和运行中建档、事务内 DDL 和身份替换、全部旧表行数不变、输出布局及外键检查，成功才提交。M1 的后续导入/收藏表追加到同一个 `IMPORT_SCHEMA_V16`，回填放在同一迁移事务，不自动另起版本。已有 14→15 工具固定目标仍为 15，随后须显式执行 15→16；schema 不匹配时运行入口拒绝服务，不做隐式转换。
 
-设备 HTTP 形状、错误和用途登记的唯一接口说明见[设备连接](01-product-interface.md#241-设备连接与按用途准入)。
+当前机器接入 HTTP 认证与错误说明见[产品接口 2.4.1](01-product-interface.md#241-机器接入web-密钥)。
 
 ## 9. 导入会话与外部编号对应
 

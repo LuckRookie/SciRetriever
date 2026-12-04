@@ -6,7 +6,6 @@
 
 - [index.ts](index.ts)：包公开导出与基础合同。
 - 页面、保存筛选与有序范围共用 `LibrarySort`。`parseLibrarySearchRequest(value)` 接受 `collected-desc`，页面返回的可空 `collected_at` 表示首次选用时间。`intake_at` 表示最早书目观测。`library-sort-scope-limit` 表示当前命中范围需要缩小或使用支持的排序。
-- [device-connections.ts](device-connections.ts)：设备连接、配对请求与精确键解析；可省略的显示类型在创建请求中规范为 null，读取结果始终带 nullable `kind`，用途集合独立校验。
 - [folders.ts](folders.ts) / [filters.ts](filters.ts)：分组与保存筛选的操作、版本 1 导出格式和精确键解析；分组的机器结果按成员分页，下载文件按文件夹嵌套成员。
 - [literature-summary.ts](literature-summary.ts)：文献公开批量读取的最小书目投影，只含稳定 ID、已有标识、题名与年份。
 - [library-trash.ts](library-trash.ts)：文献“最近删除”的写请求与回执（`delete`/`restore`，1–1,000 个不重复 ID），以及 `list`（每页 1–100 项，逐项为书目、删除时间与操作人）和 `count` 两个读取的精确键解析。
@@ -68,8 +67,6 @@
 
 `screencast.ts` 定义人类观看的认证握手、订阅、二进制 JPEG 封套、直接输入及控制/连接状态，包含严格边界解析；它与 Agent 的 WorkbenchObservation 分离。
 \n`document-layout.ts` 定义普通 Markdown 的文章信息、图表分组（表的分组可带表注区间）和逐条页脚注 UTF-8 区间；新文档通过 describe 返回，outline 的无原标题项以 null 表示。\n
-`device-connections.ts` 定义设备用途、无敏感值的连接投影与管理输入；连接码解析和一次性交付类型只用于认证边界，不进入普通文献事实或日志。
-
 `intake.ts` 定义统一入库批次、文件与报告、显式路由清单，以及获取 PDF/解析任务的范围计数。`library-counts.ts` 提供共用的 FullTextCounts 和关系校验；批次及文献库的 full_text 按论文，批次 estimates 与文献库状态、with_primary_pdf 按版本。LibraryQuery 的 has_primary_pdf 按版本筛选；省略或 null 不增加规范化字段。
 
 `LibraryQuery.needs_metadata` 与文献摘要/详情的同名可选字段用于书目待补；文献摘要/详情另带可选布尔字段 `bibliography_from_original_text`，表示书目仅来自 PDF 原文、尚无文献信息来源记录；省略时不增加查询序列化字段。`post-parse-recognition`、`file-recognition` 与 `original-text-recognition` 是封闭的用户来源类型，要求来源记录引用和输入 hash；`source_kind = "analysis"`、`source_name = "original-text"` 另要求 `parameters_sha256`（字段状态复用 `source = "authority"` 并在裁决中排到最低优先级），不接受任意自定义来源。

@@ -221,12 +221,12 @@ def main(argv=None, output=sys.stdout):
     try:
         client = upload.Client(config_dir)
     except upload.RequestFailure as error:
-        print("连接文件不可用（" + error.code + "）；请重新连接。", file=output)
+        print("连接文件不可用（" + error.code + "）；请重新取用密钥（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
         return 2
     try:
         return run(client, config_dir, args.paths, wait=max(0, args.wait), confirm=args.confirm, output=output)
     except upload.ConnectionLost as error:
-        print("连接已失效（" + error.code + "）；请使用新的连接码重新连接。", file=output)
+        print("密钥失效（" + error.code + "）；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
         return 2
     except upload.RequestFailure as error:
         print("批次请求失败：" + error.code + "。重跑会从服务端的当前状态继续。", file=output)

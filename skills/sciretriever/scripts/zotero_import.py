@@ -9,7 +9,7 @@ Usage:
   zotero_import.py [--config-dir DIR] [--zotero URL] files [--data-dir DIR]
 
 LIB is `user` (the personal library) or `group:<ID>`. Zotero is only read,
-never written. The library address and device credential come from the
+never written. The library address and Web key come from the
 connection files in --config-dir (default ~/.config/sciretriever), exactly as
 for upload_files.py; no token is accepted on the command line or printed.
 `import` sends the data and the standalone PDFs, starts the preview and stops:
@@ -788,7 +788,7 @@ def main(argv=None, output=sys.stdout):
         try:
             client = upload.Client(config_dir)
         except upload.RequestFailure as error:
-            print("连接文件不可用（" + error.code + "）；请重新连接。", file=output)
+            print("连接文件不可用（" + error.code + "）；请重新取用密钥（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
             return 2
         if args.command == "import":
             return import_library(client, zotero, config_dir, args.library, args.collection,
@@ -804,7 +804,7 @@ def main(argv=None, output=sys.stdout):
               file=output)
         return 3
     except upload.ConnectionLost as error:
-        print("连接已失效（" + error.code + "）；请使用新的连接码重新连接。", file=output)
+        print("密钥失效（" + error.code + "）；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
         return 2
     except upload.RequestFailure as error:
         print("批次请求失败：" + error.code + "。重新运行会从服务端的当前状态继续。", file=output)

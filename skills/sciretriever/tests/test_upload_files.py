@@ -42,7 +42,7 @@ class Library:
             def do_POST(self):
                 data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.headers.get("Authorization") != "Bearer " + library.secret:
-                    self.send_json(401, {"code": "device-token-invalid"})
+                    self.send_json(401, {"code": "login-failed"})
                     return
                 library.calls.append((self.path, data))
                 if library.on_request:
@@ -207,7 +207,7 @@ class UploadTests(unittest.TestCase):
         route = self.library.route("a")
         self.library.errors[route] = [
             (408, "request-idle-timeout", {}),
-            (429, "device-rate-limited", {"Retry-After": "2"}),
+            (429, "login-rate-limited", {"Retry-After": "2"}),
         ]
         self.assertEqual(self.run_upload()[0], 0)
         self.assertEqual(self.library.sleeps, [1, 2])
@@ -217,7 +217,7 @@ class UploadTests(unittest.TestCase):
         for key in ("a", "b"):
             self.library.add(key, key + ".pdf")
             self.file("files/" + key + ".pdf")
-        self.library.errors[self.library.route("a")] = [(429, "device-rate-limited", {})] * 4
+        self.library.errors[self.library.route("a")] = [(429, "login-rate-limited", {})] * 4
         self.assertEqual(self.run_upload()[0], 1)
         self.assertEqual(self.library.sleeps, [1, 2, 4])
         self.assertEqual(set(self.library.uploads), {"b"})
@@ -225,7 +225,7 @@ class UploadTests(unittest.TestCase):
     def test_long_retry_after_is_deferred_without_early_retry(self):
         self.library.add("a", "a.pdf")
         self.file("files/a.pdf")
-        self.library.errors[self.library.route("a")] = [(429, "device-rate-limited", {"Retry-After": "301"})]
+        self.library.errors[self.library.route("a")] = [(429, "login-rate-limited", {"Retry-After": "301"})]
         result, output = self.run_upload()
         self.assertEqual(result, 1)
         self.assertIn("retry-deferred", output)
@@ -265,16 +265,16 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.run_upload()[0], 0)
         self.assertEqual(self.library.uploads, {"a": [PDF], "b": [PDF]})
 
-    def test_device_revoked_stops_immediately_without_more_requests(self):
+    def test_login_failed_stops_immediately_without_more_requests(self):
         for key in ("a", "b"):
             self.library.add(key, key + ".pdf")
             self.file("files/" + key + ".pdf")
         route = self.library.route("a")
-        self.library.errors[route] = [(401, "device-revoked", {})]
+        self.library.errors[route] = [(401, "login-failed", {})]
         result, output = self.run_upload()
         self.assertEqual(result, 2)
-        self.assertIn("device-revoked", output)
-        self.assertIn("重新连接", output)
+        self.assertIn("login-failed", output)
+        self.assertIn("重新取用", output)
         self.assertEqual(self.library.calls[-1][0], route)
         self.assertFalse(self.library.uploads)
 
@@ -333,7 +333,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(set(self.library.uploads), {"last"})
         self.assertIn("待交：0", output)
 
-    def test_redirect_does_not_forward_device_credential(self):
+    def test_redirect_does_not_forward_web_key(self):
         self.library.add("a", "a.pdf")
         self.file("files/a.pdf")
         self.library.errors[self.library.route("a")] = [

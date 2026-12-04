@@ -119,9 +119,9 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 - 两者都是读取：不发起加工、不调用模型、不改写结果。认证与现有 query 路由相同，阅读页已有的 Web 会话即可读取；请求 wire body 沿用普通 HTTP 命令的 64 KiB 上限，严格解析封套，拒绝重复键和未知字段。
 - 能力不可用时，`material-reading` 返回 `capability-unavailable`，不返回空结果冒充“没有加工”。
-- 设备令牌不能访问这两条路由（未登记于设备路由表）；Agent 经 HTTP 版 MCP 的 `material_reading` 与 `status` 工具读取同样的内容，属于既有的 `read` 用途。
+- Bearer Web 密钥不能访问这两条路由（未登记于机器路由表，返回 403 `bearer-not-allowed`）；Agent 经 HTTP 版 MCP 的 `material_reading` 与 `status` 工具读取同样的内容。
 
-按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或将自动生成的 256 位 API key 仅返回启动调用方显示。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。设备连接是 [ADR 0058](../decisions/0058-import-system-and-agent-access.md) 规定的独立认证边界，见下节；不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
+按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或将自动生成的 256 位 API key 仅返回启动调用方显示。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。远程 Agent 与浏览器扩展使用同一 Web 密钥接入 `/mcp` 与 `/api/v1/intake/*`（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，见下节），不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
 
 #### 2.4.1 机器接入：Web 密钥
 
@@ -177,17 +177,14 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 
 **准入**
 
-- 设备以 Bearer 令牌及 `intake` 用途调用；登录 Web 用户经既有 Cookie、client_id、Origin 和 POST CSRF 规则调用同一处理函数。
-- 不带 Authorization 的请求不获得设备身份；带 Authorization 的请求不回退 Cookie。
+- 远程 Agent 与浏览器扩展以 `Authorization: Bearer <Web 密钥>` 调用（[2.4.1](#241-机器接入web-密钥)）；登录 Web 用户经既有 Cookie、client_id、Origin 和 POST CSRF 规则调用同一处理函数。
+- 不带 Authorization 的请求走 Web 登录；带 Authorization 的请求只按 Web 密钥核对，不回退 Cookie。
 
 **归属**
 
-- 凭 `intake` 令牌，只能看到和操作本连接发起的批次（`initiated_by = "device:<connection_id>"`）。
-- 访问别的连接或 Web 发起的批次，一律返回 404 `intake-batch-missing`，不区分“不存在”与“无权限”。
-- 批次列表只列本连接的批次。
-- 撤销后重新连接是一个新的连接，看不到原连接的批次。
-- 网页登录的使用者能看到和操作全部批次。
-- HTTP 版 MCP 的读取工具可以只读地读到全部批次（[HTTP 版 MCP](#http-版-mcp)）。
+- 凭 Web 密钥的请求就是登录 Web 的同一个使用者，能看到和操作全部批次，不再按发起者过滤。
+- 新批次的 `initiated_by` 为 `web-key`；以前由设备连接发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭 Web 密钥与网页登录都能续做。
+- HTTP 版 MCP 的读取工具同样能读到全部批次（[HTTP 版 MCP](#http-版-mcp)）。
 
 **封套**
 
@@ -195,7 +192,7 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 - 输入为 `{protocol_version:1,request}`，成功为 `{protocol_version:1,result}`；未知字段拒绝。
 - 请求含封套的上限：`/data` 为 8 MiB；`/pages/preview` 与 `/pages/save` 为 640 KiB；其余为 64 KiB。
 - 字节路由不带 JSON 封套，只接受 `application/pdf` 或 `application/octet-stream`，不接受压缩正文。
-- 文件名放在请求头 `X-Sciretriever-File-Name`，值为百分号编码的 UTF-8，解码后为 1–255 字节，不得含路径分隔符。从文件夹交来的文件另带请求头 `X-Sciretriever-Relative-Path`：百分号编码的 UTF-8，以 `/` 分段，解码后 1–1024 字节；不以 `/` 开头，没有空段、`.`、`..` 与反斜杠，最后一段等于文件名。它只用于[文献与材料 6.4.3](03-literature-materials.md#643-只有文件的条目与配对)的配对，不保存为来源地址；没有这个头时按文件名配对。设备请求不允许带查询串（[2.4.1](#241-设备连接与按用途准入)），所以文件名不放在地址里。
+- 文件名放在请求头 `X-Sciretriever-File-Name`，值为百分号编码的 UTF-8，解码后为 1–255 字节，不得含路径分隔符。从文件夹交来的文件另带请求头 `X-Sciretriever-Relative-Path`：百分号编码的 UTF-8，以 `/` 分段，解码后 1–1024 字节；不以 `/` 开头，没有空段、`.`、`..` 与反斜杠，最后一段等于文件名。它只用于[文献与材料 6.4.3](03-literature-materials.md#643-只有文件的条目与配对)的配对，不保存为来源地址；没有这个头时按文件名配对。Bearer 请求不允许带查询串（[2.4.1](#241-机器接入web-密钥)），所以文件名不放在地址里。
 
 **路由**
 
@@ -224,14 +221,14 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 | POST `/folders`                                 | `{}`                                                                                                                                                       | `{items:[{folder_id,parent_id,name,position}]}`        |
 | POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                       | `IntakePagePreview`                                    |
 | POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null,duplicate_decision?:{kind:"merge",literature_id}\|{kind:"new"}}`               | `IntakePageResult`                                     |
-| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；只接受网页登录与本机包装，不登记设备用途                                                                                                    | `{batch_id,file}`                                      |
+| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                     | `{batch_id,file}`                                      |
 | POST `/batches/:batch_id/withdrawal/preview`    | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalPreview}`           |
 | POST `/batches/:batch_id/withdraw`              | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalReport}`            |
 | POST `/batches/:batch_id/withdrawal`            | `{}`；只接受网页登录，不写库；读取已撤回批次的撤回记录                                                                                                     | `{batch,withdrawal:IntakeWithdrawalReport\|null}`      |
 | POST `/batches/:batch_id/restore`               | `{}`；只接受网页登录，恢复已撤回的整批                                                                                                                     | `{batch,restoration:IntakeWithdrawalReport}`           |
 | POST `/batches/:batch_id/restore/preview`       | `{}`；只接受网页登录，不写库                                                                                                                               | `{batch,restore:IntakeRestorePreview}`                 |
 
-- 撤回的预估、撤回与整批恢复只接受网页登录，不登记任何设备用途，HTTP 版 MCP 也不提供；规则与 `IntakeWithdrawalPreview`、`IntakeWithdrawalReport` 的字段见[文献与材料 6.4.11](03-literature-materials.md#6411-撤回)。
+- 撤回的预估、撤回与整批恢复只接受网页登录，不接受 Bearer（返回 403 `bearer-not-allowed`），HTTP 版 MCP 也不提供；规则与 `IntakeWithdrawalPreview`、`IntakeWithdrawalReport` 的字段见[文献与材料 6.4.11](03-literature-materials.md#6411-撤回)。
 - `source` 必填但可为 null，表示来源没有库编号（导出文件、网页、单独的文件）；返回的 `batch.source` 始终为对象。传了 global/local 对象时沿用原验证，调用方不能自行指定 adhoc 身份或命名空间。
 - `format` 取接口说明里列出的格式名。现有格式为 `records`（中性条目）、`bibtex`、`biblatex`、`ris`、`csl-json`、`lookup`（逐行给出的 DOI、网址或标题）、`zotero-api`（Zotero 接口数据，[文献与材料 6.4.9](03-literature-materials.md#649-从-zotero-导入)）。`records` 是正式的公开格式，规则见[文献与材料 6.4.1](03-literature-materials.md#641-条目与格式)。
 - `lookup` 的批次 `source` 必须为 null，`data` 是整份文本。一个批次各分段的非空行合计超过 200 时，使它超过的那一段整段拒绝，返回 413 `intake-lookup-too-many`，不截断，已经接受的分段不受影响。逐行拒绝或排除的原因：`lookup-unsupported-url`、`lookup-too-short`、`lookup-too-long`（标题规范化后超过 500 个码点）计为 rejected；`duplicate-line`、`lookup-candidates`、`lookup-unrecognized` 计为 excluded。逐行的判断、认篇与决定见[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)。
@@ -246,10 +243,10 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 
 **单篇收藏**
 
-扩展收藏当前网页只用三个请求；弹窗打开时另用 `/folders` 取文件夹树，供使用者选择放进哪个文件夹。`/folders` 只读，接受 `intake` 用途的设备令牌与网页登录，按文件夹服务的 `list` 返回全部文件夹，不受批次归属限制。单篇收藏只接受带 `intake` 用途的设备令牌：开放批次与重放幂等都以设备连接为单位。网页登录调用 `/pages/preview`、`/pages/save` 返回 403 `intake-device-required`；网页上的单篇补充走补 PDF 的路由。
+扩展收藏当前网页只用三个请求；弹窗打开时另用 `/folders` 取文件夹树，供使用者选择放进哪个文件夹。`/folders` 只读，接受 Web 密钥与网页登录，按文件夹服务的 `list` 返回全部文件夹。单篇收藏只接受凭 Web 密钥的请求：所有扩展每天共用一个开放批次，重放幂等以 `web-key` 为单位。网页登录调用 `/pages/preview`、`/pages/save` 返回 403 `intake-key-required`；网页上的单篇补充走补 PDF 的路由。
 
 1. `/pages/preview`：返回已在库或不在库、读出的书目、是否已有 PDF、页面上的 PDF 地址，以及可能重复的候选。它不建批次，不写库。
-2. `/pages/save`：追加一条并立即确认。服务端自动归入本连接当天的开放批次，客户端不必先建批次。预览给出了可能重复的候选时，请求必须带 `duplicate_decision`，否则返回 409 `intake-decision-required`。
+2. `/pages/save`：追加一条并立即确认。服务端自动归入当天共用的开放批次（`opener = "web-key"`、`initiated_by = "web-key"`），客户端不必先建批次。预览给出了可能重复的候选时，请求必须带 `duplicate_decision`，否则返回 409 `intake-decision-required`。
 3. 交文件：用返回的 `file.file_id` 调 `/batches/:batch_id/files/:file_id/bytes` 或 `/hash`。
 
 ```text
@@ -285,19 +282,13 @@ IntakePageResult
   file: IntakeFileStatus | None
 ```
 
-- `request_id` 是 UUID。同一连接内，相同 ID、相同规范化请求重放原结果；输入改变返回 409 `intake-request-conflict`。
+- `request_id` 是 UUID。在 `web-key` 范围内，相同 ID、相同规范化请求重放原结果；输入改变返回 409 `intake-request-conflict`。
 - 预览不再返回主 PDF 的 sha256。
 - `folder_ids` 最多 100 个。不存在的文件夹在 `missing_folder_ids` 中报告。
 
 **补 PDF**
 
-`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与带 `intake` 用途的设备令牌，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或该设备当天的开放批次（设备侧 `initiated_by` 为 `device:<connection_id>`，设备撤销时中断上传），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict；候选文献补上 PDF 后进入文献库。
-
-**撤销时中断上传**
-
-- 字节路由在接收期间订阅连接的撤销。
-- 撤销时立即中断接收、关闭连接；能回应时返回 401 `device-revoked`。
-- 字节已收完、还没接纳的文件丢弃，文件保持待交。已经接纳的内容不回滚。
+`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict；候选文献补上 PDF 后进入文献库。
 
 **限制**
 
@@ -316,11 +307,12 @@ IntakePageResult
 
 **错误**
 
-失败响应为 `{protocol_version:1,code}`。设备与 Web 的认证码沿用 [2.4.1](#241-设备连接与按用途准入)；传输码见 [2.4.3](#243-传输请求时长与-content-type)。入库错误合并为 `intake-*` 一套：
+失败响应为 `{protocol_version:1,code}`。机器接入与 Web 的认证码沿用 [2.4.1](#241-机器接入web-密钥)；传输码见 [2.4.3](#243-传输请求时长与-content-type)。入库错误合并为 `intake-*` 一套：
 
 | HTTP | code                                                                                                                                                                                                                                                                                                                                                   |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 400  | `intake-input-invalid`、`intake-item-empty`、`intake-format-unsupported`、`intake-local-identity-required`、`intake-data-conflict`、`intake-group-missing`、`intake-group-cycle`、`intake-group-depth`、`intake-folder-target-missing`、`intake-file-hash-mismatch`、`intake-file-size-mismatch`、`intake-upload-cancelled`、`intake-decision-invalid` |
+| 403  | `intake-key-required`                                                                                                                                                                                                                                                                                                                                  |
 | 404  | `intake-batch-missing`、`intake-item-missing`、`intake-file-missing`、`intake-literature-missing`                                                                                                                                                                                                                                                      |
 | 409  | `intake-source-busy`、`intake-batch-state`、`intake-data-changed`、`intake-recognition-pending`、`intake-metadata-pending`、`intake-file-hash-required`、`intake-file-upload-required`、`intake-file-conflict`、`intake-source-stale`、`intake-request-conflict`、`intake-identity-conflict`、`intake-decision-required`、`intake-batch-busy`          |
 | 413  | `intake-request-too-large`、`intake-batch-limit`、`intake-lookup-too-many`                                                                                                                                                                                                                                                                             |
@@ -339,7 +331,7 @@ IntakePageResult
 - 真实的 SQLite 损坏仍返回 `catalog-corrupt` 和 `maintenance_hint:"verify-catalog"`；内部异常不透传。
 - 首轮文件哈希与已有 PDF 冲突，是 HTTP 200 的 `file.status=conflict`；已结算文件的不同字节重放，才是 `intake-file-conflict` 错误。逐条原因在报告中，不把部分成功伪装成整场失败。
 
-工作台界面地址的 `setting` 白名单包含 `devices`，`/?view=set&setting=devices` 按原 Web 登录规则进入设备设置分区；未知分区仍为 `invalid-ui-location`。这不改变 API 或设备令牌的权限。
+工作台界面地址的 `setting` 白名单包含 `agents`，`/?view=set&setting=agents` 按原 Web 登录规则进入“Agent 与扩展”设置分区；未知分区仍为 `invalid-ui-location`。这不改变 API 或 Web 密钥的权限。
 
 浏览器导航到无效的工作台地址（`GET /`、`Accept` 含 `text/html`、参数不合白名单）时，服务端照常返回静态的 HTML 入口，由网页显示“找不到这个页面”（[阅读体验](../web/reading-experience.md) 9.0）；参数不回显进响应。其他请求对无效地址仍返回 400 `invalid-ui-location`，API 与静态资源的校验不变。
 
@@ -362,7 +354,6 @@ IntakePageResult
 
 - JSON 路由接受 `application/json`，可以带 `charset=utf-8`（参数名与值都不分大小写）。其他字符集或任何其他参数一律拒绝，返回 415 `content-type-unsupported`。
 - 字节路由接受 `application/pdf` 或 `application/octet-stream`，不带参数；其他值同样返回 415 `content-type-unsupported`。
-- 这条规则同样适用于设备管理与换令牌。换令牌时 Content-Type 不对，返回 415，不消耗配对次数。
 - `Content-Encoding` 一律拒绝，规则不变。
 
 ### 2.5 新请求与结果语义
@@ -1218,7 +1209,7 @@ optional-missing
 unsupported
 ```
 
-真实 Provider API key、metric、Cookie、浏览器 session、凭据文件原文和任何可以辨识这些 secret 的值、掩码、长度、hash、前后缀或 fingerprint 都不能进入普通 `packages/contracts` Model。设备配对/令牌仅在本篇 2.4.1 的专用认证交付类型中短暂存在，不成为文献事实、普通 Web 状态或审计结果。Model 也不承担读取 `~/.sciretriever/credentials.toml`、检查 owner/权限、隐藏交互、原子写入或调用 Provider；这些都是 configuration/CLI/adapter 边界行为。
+真实 Provider API key、metric、Cookie、浏览器 session、凭据文件原文和任何可以辨识这些 secret 的值、掩码、长度、hash、前后缀或 fingerprint 都不能进入普通 `packages/contracts` Model，也不得成为文献事实、普通 Web 状态或审计结果。Model 也不承担读取 `~/.sciretriever/credentials.toml`、检查 owner/权限、隐藏交互、原子写入或调用 Provider；这些都是 configuration/CLI/adapter 边界行为。
 
 若 `config status` 或 `config test` 提供 JSON，结构化结果只组合非 secret 普通配置、稳定 Provider key、capability、安全状态、统一凭据 presence/origin-match、通过/失败/跳过结果和稳定 failure code。`ConfigurationRuntimeStatus` 分组表达 Storage、MinerU 与 Analysis 本地完整性；`CoreConfigurationProbeResult` 以中性 typed details 分别表达任务 Model、精确 Model、Model Provider 目录和 MinerU health-only probe，并固定 `persisted = false`。`ConfigurationProbeSummary` 同时承载 Search Metadata 结果和 Download 的 `acquisition-probe-unavailable` 限制，不把未执行外部 Acquisition probe 解释为通过。它们不包含 secret 值或其可辨识特征、原始网络异常、响应正文、测试时间、Literature 身份、DiscoveryRun 或 Report；结果只是本次非持久化配置诊断，不成为 Entry 处理 Report 或数据库 Model。认证接受与具体文献全文 entitlement 必须分别表达，不能由 Model 字段合并成一个“可下载”布尔值。
 
@@ -1404,32 +1395,19 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 ### HTTP 版 MCP
 
-按 [ADR 0058](../decisions/0058-import-system-and-agent-access.md) 与 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求 `Authorization: Bearer <凭据>`，不以 Cookie 或 session ID 代替请求头，也不授予原 Web 登录 Cookie、client/CSRF 或其他非 `/mcp` 端点权限。密钥与令牌一律只放在请求头里；`/mcp` 拒绝携带任何查询串（返回 400 `device-token-in-url`）。
+按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订），正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求 `Authorization: Bearer <Web 密钥>`，不以 Cookie 或 session ID 代替请求头，也不授予原 Web 登录 Cookie、client/CSRF 或其他非 `/mcp` 端点权限。密钥一律只放在请求头里；`/mcp` 拒绝携带任何查询串（返回 400 `credential-in-url`）。
 
-`/mcp` 接受两种 Bearer 凭据：
+`/mcp` 只接受 Web 密钥（[2.4.1](#241-机器接入web-密钥)）：即 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 256 位 API key。比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual` 常数时间比较；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝，窗口过期后恢复；有效请求不消耗失败配额）。不在服务端登记成设备连接，不签发 Web Cookie，也不向日志、回执或错误中输出密钥、其长度或派生值；旧的 `srd1_` 令牌按 Web 密钥核对，不对，返回 401 `login-failed`。
 
-- **Web 密钥（完整权限，ADR 0075）**：即 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 256 位 API key。比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual` 常数时间比较；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝，窗口过期后恢复；有效请求不消耗失败配额）。不在服务端登记成设备连接，不签发 Web Cookie，也不向日志、回执或错误中输出密钥、其长度或派生值。
-- **设备令牌（按用途受限，ADR 0058 第 2 节）**：`srd1_` 前缀的 256 位令牌，沿用[设备连接](#241-设备连接与按用途准入)。区分顺序：若 Bearer 值符合设备令牌格式，先在 `device_connections` 中核对——已撤销直接返回 401 `device-revoked`，存在则按设备连接放行；格式不符或表中未命中时再按 Web 密钥核对，失败计入 Web 登录失败并返回 401 `login-failed`。
+SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
-SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和凭据；设备会话绑定 `connection_id`，Web 密钥会话绑定独立主体 `web-key`，跨设备或跨主体借用 session ID 返回 403 `device-purpose-forbidden`。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
+工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，开放全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
 
-工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 规则由 `httpMcpPurpose` / `httpMcpAllowed`（接受 `"full"` 或 `readonly DevicePurpose[]`）定义，并在 `tools/list` 和 `tools/call` 两处执行：
+两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200，可读到全部批次。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
 
-| 认证与权限            | 工具                                                                                                                                                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web 密钥（`full`）    | 全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文 |
-| 设备 `read`           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                                                                                                                               |
-| 设备 `operate`        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                                                                                                                             |
-| 设备 `read + operate` | 上述并集；两种用途互不隐含                                                                                                                                                                                                                                 |
-| 设备 `intake`         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)）                                                                                                       |
+MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话全库最多 64；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭或显式 DELETE 会关闭连接，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:web-key`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
 
-设备连接仍不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`add_literatures` 与旧 receipt 形式的 `commit_pdf_upload`；未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（设备令牌需 `intake` 用途，Web 密钥具备完整权限）。
-
-两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200。`read` 用途与 Web 密钥都可以读到全部批次，不受 [2.4.2](#242-入库-http) 中 `intake` 用途的归属限制。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
-
-MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话全库最多 64、单设备连接最多 8（Web 密钥会话受全库 64 上限约束）；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭、显式 DELETE 或 Web 设备撤销（仅影响对应设备会话，不影响 Web 密钥会话）会关闭连接；撤销取消在途调用，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:device:<connection_id>`（设备令牌）或 `mcp:web-key`（Web 密钥），不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
-
-认证失败沿用设备/Web 错误封套（`device-token-invalid` / `device-revoked` / `login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`device-token-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）；跨设备/跨主体 session ID 为 device-purpose-forbidden（403）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。设备连接状态不是授权缓存，下一次 HTTP 和工具请求继续核对 catalog 中的有效性；Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
+认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
 
 ### 显式连接现有运行时
 
