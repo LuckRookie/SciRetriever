@@ -6,7 +6,10 @@ import { runCli } from "../src/cli/main.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { alreadyInLanguage } from "../src/translation/document.js";
-import { splitTranslation } from "../src/translation/fulltext.js";
+import {
+  FullTextTranslation,
+  splitTranslation,
+} from "../src/translation/fulltext.js";
 import { archiveFixture } from "./archive-fixture.js";
 
 // Spec 9.8: the translate step and its reads, with the fake model only.
@@ -528,6 +531,141 @@ it("splits a unit's translation over its regions by share, at the nearest punctu
   expect(splitTranslation("一二三四五六七八", [1, 1]).join("")).toBe(
     "一二三四五六七八",
   );
+});
+
+it("never cuts inside inline $...$ or display $$...$$ formulas when splitting across regions", async () => {
+  const formula =
+    "$[\\Delta \\lambda^{\\mathrm{abs}}_{\\mathrm{max}}(4 - 1) = 41~\\mathrm{nm}]$";
+  const realSentence = `从 1 到 4 的吸收带显著红移 ${formula}，并伴随明显的荧光增强现象。`;
+  for (const weights of [
+    [1, 1],
+    [1, 3],
+    [3, 1],
+  ] as const) {
+    const parts = splitTranslation(realSentence, weights);
+    expect(parts).toHaveLength(2);
+    expect(parts.join("")).toBe(realSentence);
+    // Each piece has balanced `$` delimiters and the formula stays whole in one piece.
+    for (const part of parts) {
+      const dollars = part.match(/(?<!\\)\$/gu)?.length ?? 0;
+      expect(dollars % 2).toBe(0);
+    }
+    expect(parts.filter((part) => part.includes(formula))).toHaveLength(1);
+  }
+
+  // Proportional target landing in the middle of an inline formula moves after it.
+  expect(splitTranslation("甲乙丙丁$a + b, c; d = e$戊己庚辛", [1, 1])).toEqual(
+    ["甲乙丙丁$a + b, c; d = e$", "戊己庚辛"],
+  );
+
+  // Display math `$$...$$` follows the same rule.
+  expect(
+    splitTranslation("甲乙丙丁$$a + b, c; d = e$$戊己庚辛", [1, 1]),
+  ).toEqual(["甲乙丙丁$$a + b, c; d = e$$", "戊己庚辛"]);
+
+  // Astral characters before a formula keep UTF-16 to code-point spans aligned;
+  // escaped `\$` is plain text and does not block punctuation breaks.
+  expect(splitTranslation("🧪甲乙丙$x + y, z$丁戊己", [1, 1])).toEqual([
+    "🧪甲乙丙$x + y, z$",
+    "丁戊己",
+  ]);
+  expect(splitTranslation("价格 \\$10，随后测试。", [1, 1])).toEqual([
+    "价格 \\$10，",
+    "随后测试。",
+  ]);
+
+  // Byte offsets (`translation_start` / `translation_end`) stay exact after the cut shifts.
+  const literatureId = "00000000-0000-4000-8000-000000000099";
+  const hash = "a".repeat(64);
+  const fullText = new FullTextTranslation({
+    source: async () => ({
+      page_count: 2,
+      document: {
+        literature_id: literatureId,
+        asset_id: "asset-1",
+        document_version_id: "doc-1",
+        annotation_id: hash,
+      } as never,
+      blocks: [
+        {
+          leaf_id: "leaf-1",
+          page_index: 0,
+          type: "text",
+          role: "body",
+          region: [0, 0, 500, 100],
+          placement: "region",
+          source: "The absorption band shifts significantly",
+          source_start: 0,
+          source_end: 40,
+        },
+        {
+          leaf_id: "leaf-2",
+          page_index: 1,
+          type: "text",
+          role: "body",
+          region: [0, 0, 500, 100],
+          placement: "region",
+          source: "with enhanced fluorescence emission now.",
+          source_start: 41,
+          source_end: 81,
+        },
+      ],
+    }),
+    stored: async () => ({
+      state: "complete",
+      file: {
+        schema_version: 1,
+        literature_id: literatureId,
+        asset_id: "asset-1",
+        document_version_id: "doc-1",
+        annotation_id: hash,
+        content_version: hash,
+        target_language: "zh-Hans",
+        status: "complete",
+        units: [
+          {
+            unit_id: "leaf-1",
+            segment_ids: ["leaf-1", "leaf-2"],
+            source_sha256: hash,
+            translation: realSentence,
+            model: "fixture/model",
+            prompt_version: "document-translation-v2",
+          },
+        ],
+      },
+      alignment: null,
+    }),
+  });
+  const [p0, p1] = await Promise.all([
+    fullText.page({
+      literature_id: literatureId,
+      page_index: 0,
+      target_language: "zh-Hans",
+      model: null,
+      force: false,
+    }),
+    fullText.page({
+      literature_id: literatureId,
+      page_index: 1,
+      target_language: "zh-Hans",
+      model: null,
+      force: false,
+    }),
+  ]);
+  const b0 = p0.blocks[0]!;
+  const b1 = p1.blocks[0]!;
+  const bytes = Buffer.from(realSentence, "utf8");
+  expect(b0.translation_start).toBe(0);
+  expect(b0.translation_end).toBe(Buffer.byteLength(b0.translation!));
+  expect(b1.translation_start).toBe(b0.translation_end);
+  expect(b1.translation_end).toBe(bytes.length);
+  expect(
+    bytes.subarray(b0.translation_start!, b0.translation_end!).toString("utf8"),
+  ).toBe(b0.translation);
+  expect(
+    bytes.subarray(b1.translation_start!, b1.translation_end!).toString("utf8"),
+  ).toBe(b1.translation);
+  expect(b0.translation!.includes(formula)).toBe(true);
 });
 
 it("translates a paragraph merged across pages as one unit and places it back on both pages", async () => {

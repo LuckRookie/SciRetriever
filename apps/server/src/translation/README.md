@@ -45,7 +45,7 @@ HTTP 由 `workbench/http.ts` 提供：`GET /api/translation` 返回可选模型�
 `GET /api/translation/fulltext?literature_id&target_language` 与 `POST /api/translation/fulltext/page` 的请求与返回字段不变，另加 `state`；`fulltext/page` 每块另带 `unit_id`、`translation_start`、`translation_end`、`source_start`、`source_end`，结果另带 `alignments`（本页出现单元的 `pairs`，按 `unit_id` 索引）。两者读主 PDF 默认版本在所请求语言下的已存译文与对齐，不请求模型；`force` 照收，不再触发翻译。
 
 - `source.ts` 经 document 模块核验并读取主 PDF 的固定默认版本，给出各叶块的类型、角色、区域与校订后文字。默认文本是初稿时没有译文。主 PDF 没有默认文本时返回 409 `translation-not-archived`。
-- 有译文文件时，页上列出的块是属于译文单元的叶块（文章信息因此不再列出）；没有时照旧按类型与角色列出，译文为 null。一个单元跨几个叶块（几个页面区域）时，`splitTranslation` 按各叶块原文的字数比例切分译文，切点落在比例位置前后最近的标点或空白处，附近没有就落在比例位置。
+- 有译文文件时，页上列出的块是属于译文单元的叶块（文章信息因此不再列出）；没有时照旧按类型与角色列出，译文为 null。一个单元跨几个叶块（几个页面区域）时，`splitTranslation` 按各叶块原文的字数比例切分译文，切点落在比例位置前后最近的标点或空白处，附近没有就落在比例位置；公式（`$…$`、`$$…$$`，与合同包 `formulaSpans` 共用扫描）内的空白与标点不算切点，切点不落在公式内，按比例落在公式内时移到这个公式之后。
 - `saved` 表示这一页的块都有译文；`model` 取译文中第一个有译文的单元所记的模型。
 - 定位提示：叶块区域与同页任一图片区域的重叠超过该叶块面积一半，或没有区域时，`placement` 为 `text-layer`，由阅读页按 PDF 文字层定位；否则为 `region`。
 - ADR 0051 的按页译文文件（`~/.sciretriever/cache/fulltext/`）不再读写，应用每次启动时删除这个目录（不存在时无事）。

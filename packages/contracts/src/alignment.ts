@@ -1,4 +1,5 @@
 import { ContractValidationError } from "./index.js";
+import { formulaSpans } from "./sentence-split.js";
 import {
   isTranslationLanguage,
   type TranslationLanguage,
@@ -77,45 +78,6 @@ const OTHER_PUNCT = /^[，。；：、（）()！？,;:[\]【】]$/;
 const NUMBER_GLUE = /^[,:，]$/;
 const ZH_LE_GUO = /^.{0,3}[了过]$/u;
 
-/**
- * Same reading of `$` as sentence-split: `\` escapes, `$$…$$` is display math,
- * an inline `$…$` stops at a blank line, an unmatched `$` is text.
- */
-function alignmentMathSpans(
-  text: string,
-): readonly (readonly [number, number])[] {
-  const spans: [number, number][] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\\") {
-      i++;
-      continue;
-    }
-    if (text[i] !== "$") continue;
-    let end = -1;
-    if (text[i + 1] === "$") {
-      const k = text.indexOf("$$", i + 2);
-      if (k > 0) end = k + 2;
-    }
-    if (end < 0) {
-      for (let j = i + 1; j < text.length; j++) {
-        if (text[j] === "\\") {
-          j++;
-          continue;
-        }
-        if (text[j] === "\n" && text[j + 1] === "\n") break;
-        if (text[j] === "$") {
-          end = j + 1;
-          break;
-        }
-      }
-    }
-    if (end < 0) continue;
-    spans.push([i, end]);
-    i = end - 1;
-  }
-  return spans;
-}
-
 /** Map every UTF-16 offset `0..text.length` to its UTF-8 byte offset. */
 function utf16ToUtf8Table(text: string): Uint32Array {
   const table = new Uint32Array(text.length + 1);
@@ -172,7 +134,7 @@ export function alignChunks(
   const primary = language.trim().toLowerCase().split(/[-_]/u)[0] ?? "";
   const isEn = primary === "en";
   const isZh = primary === "zh";
-  const formulas = alignmentMathSpans(text);
+  const formulas = formulaSpans(text);
   const toks: {
     start: number;
     end: number;

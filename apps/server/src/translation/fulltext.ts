@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import {
   TranslationInputError,
+  formulaSpans,
   isTranslationLanguage,
   parseFullTextPageRequest,
   type DocumentAlignmentFile,
@@ -56,10 +57,29 @@ export function translatedBlocks(
   );
 }
 const BREAK = /[\s.,;:!?。，、；：！？）)」』]/u;
+/** Convert UTF-16 formula spans to code-point `[start, end)` indices on `chars`. */
+function formulaCodePointSpans(
+  text: string,
+  chars: readonly string[],
+): readonly (readonly [number, number])[] {
+  const utf16 = formulaSpans(text);
+  if (!utf16.length) return [];
+  const toCp = new Uint32Array(text.length + 1);
+  let u = 0;
+  for (let cp = 0; cp < chars.length; cp++) {
+    toCp[u] = cp;
+    u += chars[cp]!.length;
+  }
+  toCp[text.length] = chars.length;
+  return utf16.map(([start, end]) => [toCp[start]!, toCp[end]!] as const);
+}
 /**
  * Split a unit's translation over the page regions of its leaves (spec 9.6):
  * by each leaf's share of the source characters, at the punctuation nearest
  * to each cut; without punctuation nearby the cut falls where the share says.
+ * Whitespace and punctuation inside `$…$` / `$$…$$` formulas do not count as
+ * cut points, and a cut never lands inside a formula (a proportional cut
+ * landing inside a formula moves to right after that formula).
  */
 export function splitTranslation(
   translation: string,
@@ -67,6 +87,9 @@ export function splitTranslation(
 ): string[] {
   if (weights.length <= 1) return [translation];
   const chars = [...translation],
+    formulas = formulaCodePointSpans(translation, chars),
+    formulaAt = (pos: number) =>
+      formulas.find(([start, end]) => pos > start && pos < end),
     total = weights.reduce((a, b) => a + Math.max(0, b), 0) || 1,
     window = Math.max(1, Math.floor(chars.length / weights.length / 2));
   const parts: string[] = [];
@@ -82,6 +105,7 @@ export function splitTranslation(
       if (
         after > at &&
         after <= chars.length &&
+        !formulaAt(after) &&
         BREAK.test(chars[after - 1]!)
       ) {
         cut = after;
@@ -90,12 +114,15 @@ export function splitTranslation(
       if (
         before > at &&
         before <= chars.length &&
+        !formulaAt(before) &&
         BREAK.test(chars[before - 1]!)
       ) {
         cut = before;
         break;
       }
     }
+    const inside = formulaAt(cut);
+    if (inside) cut = inside[1];
     parts.push(chars.slice(at, cut).join(""));
     at = cut;
   }

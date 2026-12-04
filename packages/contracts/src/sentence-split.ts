@@ -103,17 +103,36 @@ const BEFORE_PERIOD = /[\p{L}\p{N})\]%$°]/u;
 const INITIAL = /(?:^|[\s(["“'‘])\p{Lu}$/u;
 const AFTER_CITATION = /[\p{Lu}\p{Lt}\p{N}$"“'‘«「『]/u;
 
-/** Inline `$…$` spans of `text` in [from, to), as [start, end). */
-function mathSpans(text: string, from: number, to: number) {
+/**
+ * Half-open UTF-16 `[start, end)` spans of inline `$…$` and display `$$…$$`
+ * formulas in `text[from..to)`: `\` escapes the next character, inline `$…$`
+ * stops at a blank line (`\n\n`), and an unmatched `$` or `$$` is plain text.
+ */
+export function formulaSpans(
+  text: string,
+  from = 0,
+  to = text.length,
+): readonly (readonly [number, number])[] {
   const spans: [number, number][] = [];
-  for (let i = from; i < to; i++) {
+  const limit = Math.min(to, text.length);
+  for (let i = Math.max(0, from); i < limit; i++) {
     if (text[i] === "\\") {
       i++;
       continue;
     }
     if (text[i] !== "$") continue;
+    if (text[i + 1] === "$" && i + 1 < limit) {
+      const k = text.indexOf("$$", i + 2);
+      if (k >= 0 && k + 2 <= limit) {
+        spans.push([i, k + 2]);
+        i = k + 1;
+      } else {
+        i++;
+      }
+      continue;
+    }
     const end = inlineMathEnd(text, i);
-    if (end < 0 || end > to) continue;
+    if (end < 0 || end > limit) continue;
     spans.push([i, end]);
     i = end - 1;
   }
@@ -123,7 +142,7 @@ function mathSpans(text: string, from: number, to: number) {
 function extraCuts(text: string, from: number, to: number): number[] {
   // Display math is a sentence of its own (v1).
   if (text.startsWith("$$", from)) return [];
-  const spans = mathSpans(text, from, to);
+  const spans = formulaSpans(text, from, to);
   const inMath = (k: number) => spans.some(([a, b]) => k > a && k < b);
   const formulaAt = (k: number) => spans.some(([a]) => a === k);
   const cuts: number[] = [];

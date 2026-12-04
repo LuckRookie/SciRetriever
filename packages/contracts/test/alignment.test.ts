@@ -6,6 +6,7 @@ import {
   alignChunks,
   archiveAlignmentStep,
   archiveAlignmentStepLanguage,
+  formulaSpans,
   isArchiveAlignmentStep,
   utf8Indexer,
   utf8RangeToIndices,
@@ -27,6 +28,12 @@ describe("align-chunk-v1 (ADR 0076, spec 9.9)", () => {
       (c) => c.text,
     );
     expect(escaped.some((c) => c.includes("$x + y$"))).toBe(true);
+    // Shared formulaSpans returns inline and display spans and skips unclosed delimiters.
+    const mixed = "a \\$1 $x + y$ b $$E = mc^2$$ c $$unclosed $d";
+    expect(formulaSpans(mixed).map(([a, b]) => mixed.slice(a, b))).toEqual([
+      "$x + y$",
+      "$$E = mc^2$$",
+    ]);
   });
 
   it("keeps English abbreviations and decimal numbers unsplit while splitting sentence periods", () => {
