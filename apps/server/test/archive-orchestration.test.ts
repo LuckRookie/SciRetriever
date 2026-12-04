@@ -314,3 +314,265 @@ it("archives a single deployment-profile parse without references and reports th
     await e.close();
   }
 }, 30_000);
+
+it("keeps running references, tags, translate and align when a preprint misses publication_form, while still blocking READY and skipping excluded papers", async () => {
+  const e = await archiveFixture();
+  try {
+    const original = (await e.app.database.getLiterature(e.id))!;
+    await e.app.database.putLiterature({
+      ...original,
+      version_role: "preprint",
+      metadata: {
+        ...original.metadata,
+        publication_form: null,
+        article_kind: null,
+      },
+    });
+    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+    const { archiveModel } = await import("./archive-fixture.js");
+    let articleKind: "research-article" | "correction-or-editorial" =
+      "research-article";
+    e.setModel((input) => {
+      if (input.method === "archive-metadata-dsh-v2") {
+        const fragments = input.fragments as { fragment_id: string }[];
+        const id = fragments[0]!.fragment_id;
+        return {
+          proposals: [
+            {
+              field: "title",
+              value: "Synthetic preprint paper",
+              fragment_ids: [id],
+            },
+            {
+              field: "authors",
+              value: [
+                {
+                  kind: "person",
+                  display_name: "Fixture Author",
+                  given_name: "Fixture",
+                  family_name: "Author",
+                  orcid: null,
+                  affiliations: [],
+                },
+              ],
+              fragment_ids: [id],
+            },
+            { field: "publication_year", value: 2026, fragment_ids: [id] },
+            { field: "article_kind", value: articleKind, fragment_ids: [id] },
+            { field: "language", value: "en", fragment_ids: [id] },
+          ],
+        };
+      }
+      return archiveModel(input);
+    });
+    await e.submit("preprint-missing-publication-form");
+    const state = await e.app.archive.status(e.id);
+    expect(state.status).toBe("ARCHIVE_FAILED");
+    const stepByName = (name: string) =>
+      state.parts[0]!.steps.find((s) => s.step === name);
+    expect(stepByName("metadata")).toMatchObject({
+      status: "failed",
+      reason: "metadata-missing:publication_form",
+    });
+    for (const step of ["references", "tags", "translate", "align"])
+      expect(stepByName(step)?.status, step).toBe("done");
+
+    // Excluded article_kind still skips references and tags when metadata fails.
+    articleKind = "correction-or-editorial";
+    const meta = await e.app.metadataFields.read(e.id);
+    await e.app.metadataFields.edit({
+      literature_id: e.id,
+      expected_revision: meta.metadata_revision,
+      set: [{ field: "article_kind", value: "correction-or-editorial" }],
+      unlock: [],
+    });
+    const excludedRun = await e.submit(
+      "excluded-after-metadata",
+      undefined,
+      "metadata",
+    );
+    const excludedDetail = (await e.app.database.review("task-run", {
+      job_id: excludedRun.job.job_id,
+    })) as { items: { steps: { step: string }[] }[] };
+    const ranSteps = excludedDetail.items[0]!.steps.map((s) => s.step);
+    expect(ranSteps).not.toContain("references");
+    expect(ranSteps).not.toContain("tags");
+    expect((await e.app.archive.status(e.id)).status).toBe("EXCLUDED");
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("records actual usage for failed tags steps and for end-of-batch consolidation across step tables, stats and estimate history", async () => {
+  const e = await archiveFixture();
+  try {
+    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+    const { archiveModel } = await import("./archive-fixture.js");
+    let forceTagFailure = true;
+    e.setModel((input) => {
+      if (forceTagFailure && input.task === "select")
+        return {
+          choices: [
+            {
+              topic_index: 0,
+              tag_id: null,
+              create: {
+                name_zh: "钴酸锂",
+                name_en: "Lithium cobalt oxide",
+                aliases: ["LiCoO2"],
+                definition: {
+                  includes: "Lithium cobalt oxide",
+                  excludes: "Other oxides",
+                },
+                parent_id: null,
+                category: null,
+                kind: "compound",
+              },
+              rejected_candidates: [],
+            },
+          ],
+        };
+      return archiveModel(input);
+    });
+    const failedRun = await e.submit("failed-tags-usage");
+    const failedDetail = (await e.app.database.review("task-run", {
+      job_id: failedRun.job.job_id,
+    })) as {
+      items: {
+        steps: {
+          step: string;
+          status: string;
+          reason: string | null;
+          calls: number;
+          input_tokens: number;
+          output_tokens: number;
+        }[];
+        archive: {
+          steps: {
+            step: string;
+            status: string;
+            usage: {
+              calls: number;
+              input_tokens: number | null;
+              output_tokens: number | null;
+              usage_complete: boolean;
+            };
+          }[];
+        };
+      }[];
+    };
+    const failedTaskStep = failedDetail.items[0]!.steps.find(
+      (s) => s.step === "tags",
+    )!;
+    expect(failedTaskStep).toMatchObject({
+      status: "failed",
+      reason: "tags-empty",
+      calls: 2,
+      input_tokens: 200,
+      output_tokens: 100,
+    });
+    const failedArchiveStep = failedDetail.items[0]!.archive.steps.find(
+      (s) => s.step === "tags",
+    )!;
+    expect(failedArchiveStep.usage).toMatchObject({
+      calls: 2,
+      input_tokens: 200,
+      output_tokens: 100,
+      usage_complete: true,
+    });
+    const statsAfterFail = (await e.app.archive.query({
+      operation: "stats",
+      request: {},
+    })) as {
+      steps: {
+        step: string;
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+      }[];
+    };
+    expect(statsAfterFail.steps.find((s) => s.step === "tags")).toMatchObject({
+      calls: 2,
+      input_tokens: 200,
+      output_tokens: 100,
+    });
+
+    // Now succeed and verify end-of-batch consolidation is recorded in steps, stats and durable history.
+    forceTagFailure = false;
+    const okRun = await e.submit("consolidate-usage");
+    const okDetail = (await e.app.database.review("task-run", {
+      job_id: okRun.job.job_id,
+    })) as {
+      batch_steps: {
+        step: string;
+        status: string;
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+      }[];
+    };
+    expect(okDetail.batch_steps).toContainEqual(
+      expect.objectContaining({
+        step: "consolidate",
+        status: "done",
+        calls: 1,
+        input_tokens: 100,
+        output_tokens: 50,
+      }),
+    );
+    const statsAfterOk = (await e.app.archive.query({
+      operation: "stats",
+      request: {},
+    })) as {
+      steps: {
+        step: string;
+        calls: number;
+        input_tokens: number;
+        output_tokens: number;
+      }[];
+    };
+    expect(
+      statsAfterOk.steps.find((s) => s.step === "consolidate"),
+    ).toMatchObject({
+      calls: 1,
+      input_tokens: 100,
+      output_tokens: 50,
+    });
+    // Even after 7-day agent_sessions cleanup, consolidate estimate history remains available.
+    const { DatabaseSync } = await import("node:sqlite");
+    const { join } = await import("node:path");
+    const { createQueryApplication } = await import(
+      "../src/bootstrap/application.js"
+    );
+    const { executeQuery } = await import("../src/entry/query-operations.js");
+    const rawDb = new DatabaseSync(join(e.home, "catalog.sqlite"));
+    try {
+      rawDb.exec("DELETE FROM agent_sessions WHERE role='tag-consolidation'");
+    } finally {
+      rawDb.close();
+    }
+    const q = await createQueryApplication(e.home);
+    try {
+      expect(
+        await executeQuery(q, "usage-estimate", {
+          kind: "tags",
+          request: { operation: "consolidate" },
+        }),
+      ).toMatchObject({
+        available: true,
+        components: [
+          {
+            kind: "consolidate",
+            sample_count: 1,
+            input_tokens: [100, 100],
+            output_tokens: [50, 50],
+          },
+        ],
+      });
+    } finally {
+      await q.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);

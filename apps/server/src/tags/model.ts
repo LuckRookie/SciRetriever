@@ -118,32 +118,68 @@ export async function dshTagModel(runtime: DshAgentRuntime): Promise<TagModel> {
         throw new TagError("tag-model-unavailable");
       const prompt = rules + " " + instructions[task],
         body = { method: "archive-tags-dsh-v1", task, input };
-      const result = await runtime.execute(
-        {
-          role,
-          messages: [
-            {
-              role: "system",
-              parts: [{ media_type: "text/plain", text: prompt }],
+      let dispatched = 0;
+      let result: Awaited<ReturnType<DshAgentRuntime["execute"]>>;
+      try {
+        result = await runtime.execute(
+          {
+            role,
+            messages: [
+              {
+                role: "system",
+                parts: [{ media_type: "text/plain", text: prompt }],
+              },
+              {
+                role: "user",
+                parts: [
+                  {
+                    media_type: "application/json",
+                    text: JSON.stringify(body),
+                  },
+                ],
+              },
+            ],
+            required_capabilities: ["structured_text"],
+            response_schema: schemas[task],
+            input_sha256: await sha256(canonicalJsonBytes({ prompt, ...body })),
+          },
+          signal,
+          {
+            onDispatched: () => {
+              dispatched++;
             },
-            {
-              role: "user",
-              parts: [
-                { media_type: "application/json", text: JSON.stringify(body) },
-              ],
-            },
-          ],
-          required_capabilities: ["structured_text"],
-          response_schema: schemas[task],
-          input_sha256: await sha256(canonicalJsonBytes({ prompt, ...body })),
-        },
-        signal,
-      );
+          },
+        );
+      } catch (error) {
+        if (dispatched > 0 && error && typeof error === "object") {
+          const existing =
+            "output" in error &&
+            error.output &&
+            typeof error.output === "object"
+              ? (error.output as Record<string, unknown>)
+              : {};
+          if (!("usage" in existing))
+            Object.assign(error, {
+              output: {
+                ...existing,
+                usage: {
+                  calls: dispatched,
+                  input_tokens: null,
+                  output_tokens: null,
+                },
+              },
+            });
+        }
+        throw error;
+      }
+      const usage = { calls: 1, ...result.provenance.usage };
       if (result.kind !== "structured")
-        throw new TagError("tag-output-invalid");
+        throw Object.assign(new TagError("tag-output-invalid"), {
+          output: { usage },
+        });
       return {
         value: result.value,
-        usage: { calls: 1, ...result.provenance.usage },
+        usage,
       };
     },
   };

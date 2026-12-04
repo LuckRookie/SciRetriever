@@ -176,20 +176,38 @@ export class ArchiveMetadataService {
       },
       signal,
     );
-    const resolved = adjudicateMetadataFields({
-      current: current.literature.metadata,
-      states: current.field_states,
-      candidates: [
-        ...metadataObservationCandidates(current.observations),
-        ...result.candidates,
-      ],
-    });
-    await this.metadata.publish(current, resolved, null, signal, {
-      literature_id: literatureId,
-      document_version_id: document,
-      default_revision: snapshot.default_revision,
-      annotation_id: annotation.annotation_id,
-    });
+    let resolved: ReturnType<typeof adjudicateMetadataFields>;
+    try {
+      resolved = adjudicateMetadataFields({
+        current: current.literature.metadata,
+        states: current.field_states,
+        candidates: [
+          ...metadataObservationCandidates(current.observations),
+          ...result.candidates,
+        ],
+      });
+      await this.metadata.publish(current, resolved, null, signal, {
+        literature_id: literatureId,
+        document_version_id: document,
+        default_revision: snapshot.default_revision,
+        annotation_id: annotation.annotation_id,
+      });
+    } catch (error) {
+      if (error && typeof error === "object") {
+        const existing =
+          "output" in error && error.output && typeof error.output === "object"
+            ? (error.output as Record<string, unknown>)
+            : {};
+        Object.assign(error, {
+          output: {
+            ...existing,
+            usage: result.usage,
+            model: result.model,
+          },
+        });
+      }
+      throw error;
+    }
     const missing = missingArchiveMetadata(resolved.metadata);
     return {
       status: missing.length ? ("failed" as const) : ("completed" as const),

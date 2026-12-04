@@ -29,36 +29,75 @@ export function dshMetadataProposer(runtime: DshAgentRuntime) {
           text,
         })),
       };
-      const result = await runtime.execute(
-        {
-          role: "analysis",
-          messages: [
-            {
-              role: "system",
-              parts: [{ media_type: "text/plain", text: prompt }],
+      let dispatched = 0;
+      let result: Awaited<ReturnType<DshAgentRuntime["execute"]>>;
+      try {
+        result = await runtime.execute(
+          {
+            role: "analysis",
+            messages: [
+              {
+                role: "system",
+                parts: [{ media_type: "text/plain", text: prompt }],
+              },
+              {
+                role: "user",
+                parts: [
+                  {
+                    media_type: "application/json",
+                    text: JSON.stringify(input),
+                  },
+                ],
+              },
+            ],
+            input_sha256: await sha256(
+              canonicalJsonBytes({ prompt, ...input }),
+            ),
+            required_capabilities: ["structured_text"],
+            response_schema: METADATA_PROPOSAL_SCHEMA,
+          },
+          signal,
+          {
+            onDispatched: () => {
+              dispatched++;
             },
-            {
-              role: "user",
-              parts: [
-                { media_type: "application/json", text: JSON.stringify(input) },
-              ],
-            },
-          ],
-          input_sha256: await sha256(canonicalJsonBytes({ prompt, ...input })),
-          required_capabilities: ["structured_text"],
-          response_schema: METADATA_PROPOSAL_SCHEMA,
-        },
-        signal,
-      );
+          },
+        );
+      } catch (error) {
+        if (dispatched > 0 && error && typeof error === "object") {
+          const existing =
+            "output" in error &&
+            error.output &&
+            typeof error.output === "object"
+              ? (error.output as Record<string, unknown>)
+              : {};
+          if (!("usage" in existing))
+            Object.assign(error, {
+              output: {
+                ...existing,
+                usage: {
+                  calls: dispatched,
+                  input_tokens: null,
+                  output_tokens: null,
+                },
+              },
+            });
+        }
+        throw error;
+      }
+      const usage = { calls: 1, ...result.provenance.usage };
+      const model = {
+        provider: result.provenance.provider,
+        model: result.provenance.model,
+      };
       if (result.kind !== "structured")
-        throw new Error("metadata-proposal-invalid");
+        throw Object.assign(new Error("metadata-proposal-invalid"), {
+          output: { usage, model },
+        });
       return {
         value: result.value,
-        usage: { calls: 1, ...result.provenance.usage },
-        model: {
-          provider: result.provenance.provider,
-          model: result.provenance.model,
-        },
+        usage,
+        model,
       };
     },
   };

@@ -27,6 +27,7 @@ import { archiveFixture } from "./archive-fixture.js";
 import {
   defaultLayersReply,
   defaultLayersTranslationReply,
+  layersParagraphs,
   type LayersCall,
 } from "./core-processing-fixture.js";
 
@@ -780,7 +781,21 @@ it("fails below two thirds of the paragraphs, keeps the full text ready, and red
       annotated: 3,
       primary: 0,
       summary_missing: true,
+      missing_annotatable: {
+        unanswered: 6,
+        empty: 0,
+        overlong: 0,
+        no_evidence: 0,
+        units_truncated: false,
+      },
     });
+    expect(
+      (
+        failed.output.layers as {
+          missing_annotatable: { units: { reason: string }[] };
+        }
+      ).missing_annotatable.units,
+    ).toHaveLength(6);
     // The whole-document call is not made for notes that cover too little.
     expect(e.count("document")).toBe(0);
     expect(state.issues).toContainEqual(
@@ -817,6 +832,102 @@ it("fails below two thirds of the paragraphs, keeps the full text ready, and red
       (await e.app.archive.status(e.id)).issues.find((i) => i.step === "layers")
         ?.resolution,
     ).toBe("continue");
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("explains every missing annotatable paragraph in a layers-incomplete receipt, including empty model statements", async () => {
+  const e = await fixture();
+  try {
+    // Every section returns a valid answer (unanswered = 0), but the model
+    // leaves 3 annotatable paragraphs with empty statements and 1 with
+    // unlocatable evidence, leaving 5/9 (< 2/3) annotated.
+    e.answer((call) => {
+      if (call.kind !== "section") return undefined;
+      if (inSection(call, "Methods")) {
+        const ps = layersParagraphs(call.input);
+        return {
+          section: { statement: "Methods summary.", label: "Methods" },
+          units: ps.map((p, idx) => ({
+            id: p.id,
+            kind: "method",
+            statement: idx === 0 ? "Method statement." : "",
+            reason: "",
+            label: "",
+            evidence: idx === 0 ? ["not present anywhere in paragraph"] : [],
+            key_terms: [],
+            see: [],
+          })),
+        };
+      }
+      if (inSection(call, "Results")) {
+        const ps = layersParagraphs(call.input);
+        return {
+          section: { statement: "Results summary.", label: "Results" },
+          units: ps.map((p) => ({
+            id: p.id,
+            kind: "result",
+            statement: "",
+            reason: "",
+            label: "",
+            evidence: [],
+            key_terms: [],
+            see: [],
+          })),
+        };
+      }
+      return undefined;
+    });
+    await e.submit("layers-empty-explain");
+    const failed = (await step(e))!;
+    expect(failed).toMatchObject({
+      status: "failed",
+      reason: "layers-incomplete",
+    });
+    const out = failed.output.layers as {
+      annotatable: number;
+      annotated: number;
+      dropped: { unanswered: number; points: number };
+      missing_annotatable: {
+        unanswered: number;
+        empty: number;
+        overlong: number;
+        no_evidence: number;
+        units: {
+          unit_id: string;
+          short: string;
+          section_id: string | null;
+          reason: string;
+        }[];
+        units_truncated: boolean;
+      };
+    };
+    expect(out).toMatchObject({
+      annotatable: 9,
+      annotated: 5,
+      dropped: { unanswered: 0, points: 1 },
+      missing_annotatable: {
+        unanswered: 0,
+        empty: 3,
+        overlong: 0,
+        no_evidence: 1,
+        units_truncated: false,
+      },
+    });
+    expect(
+      out.annotated +
+        out.missing_annotatable.unanswered +
+        out.missing_annotatable.empty +
+        out.missing_annotatable.overlong +
+        out.missing_annotatable.no_evidence,
+    ).toBe(out.annotatable);
+    expect(out.missing_annotatable.units.map((u) => u.reason)).toEqual([
+      "no-evidence",
+      "empty",
+      "empty",
+      "empty",
+    ]);
   } finally {
     await e.close();
   }

@@ -590,10 +590,24 @@ function entries(
   return out;
 }
 
+export type MissingAnnotatableReason =
+  | "unanswered"
+  | "empty"
+  | "overlong"
+  | "no-evidence";
+export interface MissingAnnotatableUnit {
+  readonly unit_id: string;
+  readonly short: string;
+  readonly section_id: string | null;
+  readonly reason: MissingAnnotatableReason;
+  readonly start_utf8: number;
+}
 export interface CheckedSection {
   readonly notes: readonly LayersNote[];
   /** The section's line; null when not given (a part) or dropped. */
   readonly line: { statement: string; label: string | null } | null;
+  /** Annotatable paragraphs in `asked` that produced no note, with their exact reason. */
+  readonly missing: readonly MissingAnnotatableUnit[];
 }
 /**
  * The check of one section call's answer (spec 10.3, ADR 0073 §7, ADR 0074
@@ -613,21 +627,41 @@ export function checkSectionAnswer(
   const found = entries(value, asked);
   const figures = new Map(group.figures.map((f) => [f.short, f]));
   const notes: LayersNote[] = [];
+  const missing: MissingAnnotatableUnit[] = [];
+  const recordMissing = (
+    p: LayersParagraph,
+    reason: MissingAnnotatableReason,
+  ) => {
+    if (p.annotatable)
+      missing.push({
+        unit_id: p.unit_id,
+        short: p.short,
+        section_id: group.section_id,
+        reason,
+        start_utf8: p.start_utf8,
+      });
+  };
   for (const p of asked) {
     const raw = found.get(p);
     if (!raw) {
       dropped.unanswered++;
+      recordMissing(p, "unanswered");
       continue;
     }
     const statement = trimmed(raw.statement);
-    if (!statement) continue;
+    if (!statement) {
+      recordMissing(p, "empty");
+      continue;
+    }
     if (!layersStatementFits(statement)) {
       dropped.points++;
+      recordMissing(p, "overlong");
       continue;
     }
     const located = quotedEvidence(raw.evidence, p, dropped);
     if (!located.length) {
       dropped.points++;
+      recordMissing(p, "no-evidence");
       continue;
     }
     const evidence: LayersEvidence[] = located.map((r) => ({
@@ -670,7 +704,7 @@ export function checkSectionAnswer(
     });
   }
   const section = isRecord(value) ? value.section : undefined;
-  return { notes, line: part ? null : lineOf(section, dropped) };
+  return { notes, line: part ? null : lineOf(section, dropped), missing };
 }
 /** The check of a section-line call's answer. Throws when not the structure. */
 export function checkLineAnswer(

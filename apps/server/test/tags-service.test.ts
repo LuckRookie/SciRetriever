@@ -552,3 +552,99 @@ it("rejects model output whose metadata input changed while the model was readin
     await e.close();
   }
 }, 30_000);
+
+it("drops an invalid compound tag with a count while keeping valid tags, and preserves usage if all are dropped", async () => {
+  const compoundDraft = {
+    ...topicDraft("Lithium cobalt oxide"),
+    name_zh: "钴酸锂",
+    aliases: ["LiCoO2"],
+    kind: "compound" as const,
+  };
+  let dropAll = false;
+  const model: TagModel = {
+    identity: "f".repeat(64),
+    async run(task, input) {
+      if (task === "topics") {
+        const v = input as { fragments: { segment_id: string }[] };
+        const seg = [v.fragments[0]!.segment_id];
+        return {
+          value: {
+            topics: dropAll
+              ? [
+                  {
+                    name: "Lithium cobalt oxide",
+                    reason: "Compound",
+                    segment_ids: seg,
+                  },
+                ]
+              : [
+                  {
+                    name: "Lithium cobalt oxide",
+                    reason: "Compound",
+                    segment_ids: seg,
+                  },
+                  {
+                    name: "Cathode materials",
+                    reason: "Main topic",
+                    segment_ids: seg,
+                  },
+                ],
+          },
+          usage,
+        };
+      }
+      return {
+        value: {
+          choices: dropAll
+            ? [
+                {
+                  topic_index: 0,
+                  tag_id: null,
+                  create: compoundDraft,
+                  rejected_candidates: [],
+                },
+              ]
+            : [
+                {
+                  topic_index: 0,
+                  tag_id: null,
+                  create: compoundDraft,
+                  rejected_candidates: [],
+                },
+                {
+                  topic_index: 1,
+                  tag_id: null,
+                  create: topicDraft("Cathode materials"),
+                  rejected_candidates: [],
+                },
+              ],
+        },
+        usage,
+      };
+    },
+  };
+  const e = await tagFixture(model);
+  try {
+    const built = await e.tags.build(e.request);
+    expect(built.created_tags).toBe(1);
+    expect(built.dropped).toEqual({
+      compound_name_invalid: 0,
+      compound_evidence_missing: 1,
+    });
+    expect(built.assignment.items).toHaveLength(1);
+    expect(built.assignment.items[0]!.rank).toBe(1);
+    const vocab = await e.tags.list({ status: "active" });
+    expect(vocab.items.map((t) => t.name_en)).toEqual(["Cathode materials"]);
+
+    dropAll = true;
+    await expect(e.tags.build(e.request)).rejects.toMatchObject({
+      code: "tags-empty",
+      output: {
+        usage: { calls: 2, input_tokens: 40, output_tokens: 20 },
+        dropped: { compound_name_invalid: 0, compound_evidence_missing: 1 },
+      },
+    });
+  } finally {
+    await e.close();
+  }
+}, 30_000);

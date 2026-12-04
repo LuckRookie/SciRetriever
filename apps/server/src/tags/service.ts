@@ -47,6 +47,63 @@ function vocabularyTag({ uses, ...tag }: TagListItem): Tag {
   void uses;
   return tag;
 }
+type TagUsageTotal = {
+  calls: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+};
+function addTagUsage(
+  total: TagUsageTotal,
+  delta: {
+    calls?: number;
+    input_tokens?: number | null;
+    output_tokens?: number | null;
+  },
+) {
+  total.calls += delta.calls ?? 0;
+  total.input_tokens =
+    total.input_tokens === null ||
+    delta.input_tokens === null ||
+    delta.input_tokens === undefined
+      ? null
+      : total.input_tokens + delta.input_tokens;
+  total.output_tokens =
+    total.output_tokens === null ||
+    delta.output_tokens === null ||
+    delta.output_tokens === undefined
+      ? null
+      : total.output_tokens + delta.output_tokens;
+}
+function attachTagFailureOutput(
+  error: unknown,
+  usage: TagUsageTotal,
+  extra: Record<string, unknown> = {},
+) {
+  if (!error || typeof error !== "object") return error;
+  const existing =
+    "output" in error && error.output && typeof error.output === "object"
+      ? (error.output as Record<string, unknown>)
+      : {};
+  const errUsage = existing.usage as
+    | {
+        calls?: number;
+        input_tokens?: number | null;
+        output_tokens?: number | null;
+      }
+    | undefined;
+  const combined: TagUsageTotal = { ...usage };
+  if (errUsage && typeof errUsage.calls === "number" && errUsage.calls > 0)
+    addTagUsage(combined, errUsage);
+  if (combined.calls > 0 || Object.keys(extra).length > 0)
+    Object.assign(error, {
+      output: {
+        ...existing,
+        ...extra,
+        ...(combined.calls > 0 ? { usage: combined } : {}),
+      },
+    });
+  return error;
+}
 export class TagService {
   constructor(
     private readonly database: SqliteWorker,
@@ -273,246 +330,277 @@ export class TagService {
     const { fragments, coverage } = selectedInput;
     if (!fragments.length) throw new TagError("tag-input-empty");
     const model = this.requireModel(),
-      usage = { calls: 0, input_tokens: 0, output_tokens: 0 };
+      usage: TagUsageTotal = { calls: 0, input_tokens: 0, output_tokens: 0 },
+      dropped = { compound_name_invalid: 0, compound_evidence_missing: 0 };
     const call = async (
       task: Parameters<TagModel["run"]>[0],
       input: unknown,
     ) => {
       const out = await model.run(task, input, signal);
-      for (const key of ["calls", "input_tokens", "output_tokens"] as const)
-        usage[key] += out.usage[key];
+      addTagUsage(usage, out.usage);
       return out.value;
     };
-    const first = tagRecord(
-      await call("topics", {
-        title: metadata.literature.metadata.title,
-        abstract: metadata.literature.metadata.abstract,
-        keywords: metadata.literature.metadata.keywords,
-        fragments,
-        coverage,
-        max: this.configuration.max_per_literature,
-      }),
-      ["topics"],
-    );
-    if (
-      !Array.isArray(first.topics) ||
-      !first.topics.length ||
-      first.topics.length > this.configuration.max_per_literature
-    )
-      throw new TagError("tags-empty");
-    const validSegments = new Set(fragments.map((s) => s.segment_id));
-    const topics = first.topics.map((v) => {
-      const t = tagRecord(v, ["name", "reason", "segment_ids"]);
+    const titleAndAbstract = [
+      metadata.literature.metadata.title,
+      metadata.literature.metadata.abstract,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const dropInvalidCompound = (
+      tag: Parameters<typeof validateCompoundName>[0],
+    ) => {
+      try {
+        validateCompoundName(tag, titleAndAbstract);
+        return false;
+      } catch (e) {
+        if (
+          e instanceof TagError &&
+          (e.code === "tag-compound-evidence-missing" ||
+            e.code === "tag-compound-name-invalid")
+        ) {
+          dropped[
+            e.code === "tag-compound-evidence-missing"
+              ? "compound_evidence_missing"
+              : "compound_name_invalid"
+          ]++;
+          return true;
+        }
+        throw e;
+      }
+    };
+    try {
+      const first = tagRecord(
+        await call("topics", {
+          title: metadata.literature.metadata.title,
+          abstract: metadata.literature.metadata.abstract,
+          keywords: metadata.literature.metadata.keywords,
+          fragments,
+          coverage,
+          max: this.configuration.max_per_literature,
+        }),
+        ["topics"],
+      );
       if (
-        !Array.isArray(t.segment_ids) ||
-        !t.segment_ids.length ||
-        t.segment_ids.length > 64 ||
-        t.segment_ids.some(
-          (s) => typeof s !== "string" || !validSegments.has(s),
-        )
+        !Array.isArray(first.topics) ||
+        !first.topics.length ||
+        first.topics.length > this.configuration.max_per_literature
       )
-        throw new TagError("tag-evidence-invalid");
-      return {
-        name: tagText(t.name),
-        reason: tagText(t.reason),
-        segment_ids: t.segment_ids as string[],
-      };
-    });
-    const candidates = await Promise.all(
-      topics.map((t) =>
-        this.list(
-          { query: t.name, limit: this.configuration.candidate_k },
-          signal,
+        throw new TagError("tags-empty");
+      const validSegments = new Set(fragments.map((s) => s.segment_id));
+      const topics = first.topics.map((v) => {
+        const t = tagRecord(v, ["name", "reason", "segment_ids"]);
+        if (
+          !Array.isArray(t.segment_ids) ||
+          !t.segment_ids.length ||
+          t.segment_ids.length > 64 ||
+          t.segment_ids.some(
+            (s) => typeof s !== "string" || !validSegments.has(s),
+          )
+        )
+          throw new TagError("tag-evidence-invalid");
+        return {
+          name: tagText(t.name),
+          reason: tagText(t.reason),
+          segment_ids: t.segment_ids as string[],
+        };
+      });
+      const candidates = await Promise.all(
+        topics.map((t) =>
+          this.list(
+            { query: t.name, limit: this.configuration.candidate_k },
+            signal,
+          ),
         ),
-      ),
-    );
-    const second = tagRecord(
-      await call("select", {
-        topics: topics.map((t, i) => ({
-          ...t,
-          topic_index: i,
-          candidates: candidates[i]!.items.map(vocabularyTag),
-        })),
-        current: before?.items ?? [],
-      }),
-      ["choices"],
-    );
-    if (
-      !Array.isArray(second.choices) ||
-      second.choices.length !== topics.length
-    )
-      throw new TagError("tags-invalid");
-    const seen = new Set<number>(),
-      items: TagAssignmentItem[] = [];
-    let created = 0;
-    for (const choice of second.choices) {
-      const c = tagRecord(choice, [
-          "topic_index",
-          "tag_id",
-          "create",
-          "rejected_candidates",
-        ]),
-        n = tagInteger(c.topic_index);
-      if (n >= topics.length || seen.has(n)) throw new TagError("tags-invalid");
-      seen.add(n);
-      const topic = topics[n]!,
-        offered = candidates[n]!.items;
-      let tag: Tag;
-      if (c.tag_id !== null) {
-        if (
-          c.create !== null ||
-          typeof c.tag_id !== "string" ||
-          !offered.some((t) => t.tag_id === c.tag_id)
-        )
+      );
+      const second = tagRecord(
+        await call("select", {
+          topics: topics.map((t, i) => ({
+            ...t,
+            topic_index: i,
+            candidates: candidates[i]!.items.map(vocabularyTag),
+          })),
+          current: before?.items ?? [],
+        }),
+        ["choices"],
+      );
+      if (
+        !Array.isArray(second.choices) ||
+        second.choices.length !== topics.length
+      )
+        throw new TagError("tags-invalid");
+      const seen = new Set<number>(),
+        items: TagAssignmentItem[] = [];
+      let created = 0;
+      for (const choice of second.choices) {
+        const c = tagRecord(choice, [
+            "topic_index",
+            "tag_id",
+            "create",
+            "rejected_candidates",
+          ]),
+          n = tagInteger(c.topic_index);
+        if (n >= topics.length || seen.has(n))
           throw new TagError("tags-invalid");
-        tag = (await this.get(
-          (await this.resolve([c.tag_id], false, signal))[0]!,
-          signal,
-        ))!.tag;
-      } else {
-        const draft = parseTagDraft(c.create);
-        if (!Array.isArray(c.rejected_candidates))
-          throw new TagError("tag-create-unjustified");
-        const rejections = c.rejected_candidates.map((v) => {
-          const x = tagRecord(v, ["tag_id", "reason"]);
-          return { tag_id: tagText(x.tag_id), reason: tagText(x.reason) };
-        });
-        if (
-          rejections.length !== offered.length ||
-          new Set(rejections.map((x) => x.tag_id)).size !== offered.length ||
-          offered.some((t) => !rejections.some((x) => x.tag_id === t.tag_id)) ||
-          (draft.parent_id !== null &&
-            !offered.some((t) => t.tag_id === draft.parent_id))
-        )
-          throw new TagError("tag-create-unjustified");
-        validateCompoundName(
-          draft,
-          [
-            metadata.literature.metadata.title,
-            metadata.literature.metadata.abstract,
-          ]
-            .filter(Boolean)
-            .join(" "),
-        );
-        let selected: Tag | undefined;
-        for (let retry = 0; retry < 8 && !selected; retry++) {
-          const existing = new Set<string>();
-          for (const name of tagNames(draft)) {
+        seen.add(n);
+        const topic = topics[n]!,
+          offered = candidates[n]!.items;
+        let tag: Tag;
+        if (c.tag_id !== null) {
+          if (
+            c.create !== null ||
+            typeof c.tag_id !== "string" ||
+            !offered.some((t) => t.tag_id === c.tag_id)
+          )
+            throw new TagError("tags-invalid");
+          tag = (await this.get(
+            (await this.resolve([c.tag_id], false, signal))[0]!,
+            signal,
+          ))!.tag;
+        } else {
+          const draft = parseTagDraft(c.create);
+          if (!Array.isArray(c.rejected_candidates))
+            throw new TagError("tag-create-unjustified");
+          const rejections = c.rejected_candidates.map((v) => {
+            const x = tagRecord(v, ["tag_id", "reason"]);
+            return { tag_id: tagText(x.tag_id), reason: tagText(x.reason) };
+          });
+          if (
+            rejections.length !== offered.length ||
+            new Set(rejections.map((x) => x.tag_id)).size !== offered.length ||
+            offered.some(
+              (t) => !rejections.some((x) => x.tag_id === t.tag_id),
+            ) ||
+            (draft.parent_id !== null &&
+              !offered.some((t) => t.tag_id === draft.parent_id))
+          )
+            throw new TagError("tag-create-unjustified");
+          if (dropInvalidCompound(draft)) continue;
+          let selected: Tag | undefined;
+          for (let retry = 0; retry < 8 && !selected; retry++) {
+            const existing = new Set<string>();
+            for (const name of tagNames(draft)) {
+              try {
+                for (const found of await this.resolve([name], false, signal))
+                  existing.add(found);
+              } catch (e) {
+                if (!(e instanceof TagError) || e.code !== "tag-unavailable")
+                  throw e;
+              }
+            }
+            if (existing.size > 1) throw new TagError("tag-name-conflict");
+            if (existing.size === 1) {
+              selected = (await this.get([...existing][0]!, signal))!.tag;
+              break;
+            }
+            const state = await this.state(signal);
             try {
-              for (const found of await this.resolve([name], false, signal))
-                existing.add(found);
+              const change = await this.change(
+                {
+                  mutation: { op: "create", tag: draft },
+                  expected_version: state.version,
+                  reason: topic.reason,
+                },
+                "tagging",
+                signal,
+              );
+              selected = (await this.get(change.inverse[0]!.tag_id, signal))!
+                .tag;
+              created++;
             } catch (e) {
-              if (!(e instanceof TagError) || e.code !== "tag-unavailable")
+              if (
+                !(e instanceof TagError) ||
+                !["tag-vocabulary-stale", "tag-name-conflict"].includes(e.code)
+              )
                 throw e;
             }
           }
-          if (existing.size > 1) throw new TagError("tag-name-conflict");
-          if (existing.size === 1) {
-            selected = (await this.get([...existing][0]!, signal))!.tag;
-            break;
-          }
-          const state = await this.state(signal);
-          try {
-            const change = await this.change(
-              {
-                mutation: { op: "create", tag: draft },
-                expected_version: state.version,
-                reason: topic.reason,
-              },
-              "tagging",
-              signal,
-            );
-            selected = (await this.get(change.inverse[0]!.tag_id, signal))!.tag;
-            created++;
-          } catch (e) {
-            if (
-              !(e instanceof TagError) ||
-              !["tag-vocabulary-stale", "tag-name-conflict"].includes(e.code)
-            )
-              throw e;
-          }
+          if (!selected) throw new TagError("tag-vocabulary-busy");
+          tag = selected;
         }
-        if (!selected) throw new TagError("tag-vocabulary-busy");
-        tag = selected;
+        if (dropInvalidCompound(tag)) continue;
+        const previous = items.find((i) => i.tag_id === tag.tag_id);
+        if (!previous)
+          items.push({
+            tag_id: tag.tag_id,
+            rank: items.length + 1,
+            reason: topic.reason,
+            evidence: [
+              { document_version_id: document, segment_ids: topic.segment_ids },
+            ],
+            origin: "auto",
+            locked: false,
+          });
       }
-      validateCompoundName(
-        tag,
-        [
-          metadata.literature.metadata.title,
-          metadata.literature.metadata.abstract,
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-      const previous = items.find((i) => i.tag_id === tag.tag_id);
-      if (!previous)
-        items.push({
-          tag_id: tag.tag_id,
-          rank: items.length + 1,
-          reason: topic.reason,
-          evidence: [
-            { document_version_id: document, segment_ids: topic.segment_ids },
-          ],
-          origin: "auto",
-          locked: false,
-        });
-    }
-    let assignment: TagAssignment | undefined;
-    for (let retry = 0; retry < 8 && !assignment; retry++) {
-      const state = await this.state(signal);
-      try {
-        assignment = await this.assign(
-          {
-            literature_id: id,
-            items,
-            expected_revision: before?.revision ?? 0,
-            expected_version: state.version,
-            reason: "archive-tagging",
-            model: model.identity,
-          },
-          "auto",
-          signal,
-          {
-            metadata_revision: metadata.metadata_revision,
-            document_version_id: document,
-            annotation_id: annotation.annotation_id,
-            default_revision: version.default_revision!,
-          },
-        );
-      } catch (e) {
-        if (!(e instanceof TagError) || e.code !== "tag-assignment-stale")
-          throw e;
-        if (
-          (await this.assignment(id, signal))?.revision !==
-          (before?.revision ?? undefined)
-        )
-          throw e;
+      if (!items.length) throw new TagError("tags-empty", { dropped });
+      let assignment: TagAssignment | undefined;
+      for (let retry = 0; retry < 8 && !assignment; retry++) {
+        const state = await this.state(signal);
+        try {
+          assignment = await this.assign(
+            {
+              literature_id: id,
+              items,
+              expected_revision: before?.revision ?? 0,
+              expected_version: state.version,
+              reason: "archive-tagging",
+              model: model.identity,
+            },
+            "auto",
+            signal,
+            {
+              metadata_revision: metadata.metadata_revision,
+              document_version_id: document,
+              annotation_id: annotation.annotation_id,
+              default_revision: version.default_revision!,
+            },
+          );
+        } catch (e) {
+          if (!(e instanceof TagError) || e.code !== "tag-assignment-stale")
+            throw e;
+          if (
+            (await this.assignment(id, signal))?.revision !==
+            (before?.revision ?? undefined)
+          )
+            throw e;
+        }
       }
+      if (!assignment) throw new TagError("tag-vocabulary-busy");
+      return {
+        assignment,
+        created_tags: created,
+        dropped,
+        usage,
+        input_coverage: {
+          document_version_id: document,
+          annotation_id: annotation.annotation_id,
+          ...coverage,
+        },
+      };
+    } catch (error) {
+      throw attachTagFailureOutput(error, usage, { dropped });
     }
-    if (!assignment) throw new TagError("tag-vocabulary-busy");
-    return {
-      assignment,
-      created_tags: created,
-      usage,
-      input_coverage: {
-        document_version_id: document,
-        annotation_id: annotation.annotation_id,
-        ...coverage,
-      },
-    };
   }
   async consolidate(signal?: AbortSignal) {
     const through = (await this.state(signal)).version;
     const changes: VocabularyChange[] = [];
-    const usage = { calls: 0, input_tokens: 0, output_tokens: 0 };
+    const usage: TagUsageTotal = {
+      calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+    };
     let changedCount = 0;
-    while ((await this.state(signal)).consolidated_version < through) {
-      if (signal?.aborted) throw new TagError("tag-cancelled");
-      const page = await this.consolidatePage(through, signal);
-      changedCount += page.changes.length;
-      changes.push(...page.changes.slice(0, Math.max(0, 50 - changes.length)));
-      for (const key of ["calls", "input_tokens", "output_tokens"] as const)
-        usage[key] += page.usage[key];
+    try {
+      while ((await this.state(signal)).consolidated_version < through) {
+        if (signal?.aborted) throw new TagError("tag-cancelled");
+        const page = await this.consolidatePage(through, signal);
+        changedCount += page.changes.length;
+        changes.push(
+          ...page.changes.slice(0, Math.max(0, 50 - changes.length)),
+        );
+        addTagUsage(usage, page.usage);
+      }
+    } catch (error) {
+      throw attachTagFailureOutput(error, usage);
     }
     return {
       changes,
@@ -554,63 +642,71 @@ export class TagService {
         );
       }
     }
-    const unique = [...new Map(tags.map((t) => [t.tag_id, t])).values()],
-      reply = unique.length
+    const unique = [...new Map(tags.map((t) => [t.tag_id, t])).values()];
+    const pageUsage: TagUsageTotal = {
+      calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+    };
+    try {
+      const reply = unique.length
         ? await model.run("consolidate", { tags: unique }, signal)
         : {
             value: { operations: [] },
             usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
-          },
-      value = tagRecord(reply.value, ["operations"]);
-    if (!Array.isArray(value.operations) || value.operations.length > 200)
-      throw new TagError("tag-output-limit");
-    const results: VocabularyChange[] = [];
-    for (const candidate of value.operations) {
-      const item = tagRecord(candidate, ["mutation", "reason"]),
-        mutation = parseVocabularyMutation(item.mutation);
-      if (
-        !["merge", "set-parent", "set-category", "edit-definition"].includes(
-          mutation.op,
-        ) ||
-        !("tag_id" in mutation) ||
-        !unique.some((t) => t.tag_id === mutation.tag_id)
-      )
-        throw new TagError("tags-invalid");
-      const current = await this.state(signal);
-      results.push(
-        await this.change(
-          {
-            mutation,
-            reason: tagText(item.reason),
-            expected_version: current.version,
-          },
-          "consolidation",
-          signal,
-        ),
-      );
-    }
-    for (const change of results)
-      if (
-        change.op === "edit-definition" &&
-        change.outcome === "applied" &&
-        "tag_id" in change.payload
-      ) {
-        const checked = await this.backfill(
-          [change.payload.tag_id],
-          false,
-          signal,
-          true,
+          };
+      addTagUsage(pageUsage, reply.usage);
+      const value = tagRecord(reply.value, ["operations"]);
+      if (!Array.isArray(value.operations) || value.operations.length > 200)
+        throw new TagError("tag-output-limit");
+      const results: VocabularyChange[] = [];
+      for (const candidate of value.operations) {
+        const item = tagRecord(candidate, ["mutation", "reason"]),
+          mutation = parseVocabularyMutation(item.mutation);
+        if (
+          !["merge", "set-parent", "set-category", "edit-definition"].includes(
+            mutation.op,
+          ) ||
+          !("tag_id" in mutation) ||
+          !unique.some((t) => t.tag_id === mutation.tag_id)
+        )
+          throw new TagError("tags-invalid");
+        const current = await this.state(signal);
+        results.push(
+          await this.change(
+            {
+              mutation,
+              reason: tagText(item.reason),
+              expected_version: current.version,
+            },
+            "consolidation",
+            signal,
+          ),
         );
-        if ("usage" in checked)
-          for (const key of ["calls", "input_tokens", "output_tokens"] as const)
-            reply.usage[key] += checked.usage[key];
       }
-    await this.database.tags(
-      "consolidated",
-      { version: changes.at(-1)!.version },
-      signal,
-    );
-    return { changes: results, usage: reply.usage };
+      for (const change of results)
+        if (
+          change.op === "edit-definition" &&
+          change.outcome === "applied" &&
+          "tag_id" in change.payload
+        ) {
+          const checked = await this.backfill(
+            [change.payload.tag_id],
+            false,
+            signal,
+            true,
+          );
+          if ("usage" in checked) addTagUsage(pageUsage, checked.usage);
+        }
+      await this.database.tags(
+        "consolidated",
+        { version: changes.at(-1)!.version },
+        signal,
+      );
+      return { changes: results, usage: pageUsage };
+    } catch (error) {
+      throw attachTagFailureOutput(error, pageUsage);
+    }
   }
   private async backfillEvidence(id: string, signal?: AbortSignal) {
     const current = await this.metadata.read(id, signal),

@@ -1139,7 +1139,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - **结果**：有批语的段不少于可批的段的三分之二，主干不少于 3 条，`summary` 不为空：`done`，写出文件并登记。否则 `failed`，原因 `layers-incomplete`（带可批的段数、有批语的段数、主干数、`summary` 是否为空）；模型不可用为 `layers-unavailable`。失败时不发布阅读层。
   - 各节写完后有批语的段已不足三分之二时，不再做全篇的调用，直接 `layers-incomplete`。
   - 没有配置模型，或分节调用一次合乎 schema 的回答也没有得到（请求失败与不合 schema 的回答在模型层同为失败），为 `layers-unavailable`；各节有了回答而全篇调用两次都不合格，为 `layers-incomplete`。
-  - 回执 `output.layers`：完成时 `{status, reason, redone, annotatable, points, sections, primary, dropped, sha256}`（`redone` 为 `all`，或这一内容版本已有当前文件版本的完整阅读层、照样保留时为 `none`；译文部分的回执在 `translate` 一步，10.5），失败时另有 `annotated` 与 `summary_missing`；`stats` 记 `pages`、`units`（段数）、`annotatable`、`sections`、`figures`、`body_code_points` 与 `requested`。
+  - 回执 `output.layers`：完成时 `{status, reason, redone, annotatable, points, sections, primary, dropped, sha256}`（`redone` 为 `all`，或这一内容版本已有当前文件版本的完整阅读层、照样保留时为 `none`；译文部分的回执在 `translate` 一步，10.5），失败时另有 `annotated`、`summary_missing` 与 `missing_annotatable`（按 `unanswered`、`empty`、`overlong`、`no_evidence` 分列缺批语的可批段计数及前 50 段的 `{unit_id, short, section_id, reason}`，使 `annotated` 与各项计数之和严格等于 `annotatable`）；`stats` 记 `pages`、`units`（段数）、`annotatable`、`sections`、`figures`、`body_code_points` 与 `requested`。
 - **失败不挡全文**：这一步失败不中断后面的步骤，产生的问题不影响文献是否就绪，与翻译一步相同。问题进入需处理；恢复建档时重做这一步。
 - **用量**：各次调用的调用数与 token 记入这一步的尝试记录；用量估算多出 `layers` 一项。它与其他步骤共用全进程的模型名额，不另加名额。
 - 实现时定下的细节：

@@ -66,6 +66,7 @@ import {
   type LayersParagraph,
   type LayersPlan,
   type LayersStructure,
+  type MissingAnnotatableUnit,
   type TranslatedParagraph,
 } from "./check.js";
 import {
@@ -442,12 +443,21 @@ type PartDropped = LayersTranslationPart["dropped"] extends infer D
   ? { -readonly [K in keyof D]: number }
   : never;
 
+interface MissingAnnotatableSummary {
+  readonly unanswered: number;
+  readonly empty: number;
+  readonly overlong: number;
+  readonly no_evidence: number;
+  readonly units: readonly Omit<MissingAnnotatableUnit, "start_utf8">[];
+  readonly units_truncated: boolean;
+}
 /** What the original calls made (spec 10.3), before the file is written. */
 interface Original {
   readonly notes: readonly LayersNote[];
   readonly lines: ReadonlyMap<string | null, Line>;
   readonly document: CheckedDocument | null;
   readonly dropped: Dropped;
+  readonly missing_annotatable: MissingAnnotatableSummary;
   readonly annotated: number;
   readonly primary: number;
   readonly summary_missing: boolean;
@@ -581,7 +591,12 @@ export class DocumentLayersService {
         points: made?.notes.length ?? 0,
         primary: made?.primary ?? 0,
         summary_missing: made?.summary_missing ?? true,
-        ...(made ? { dropped: made.dropped } : {}),
+        ...(made
+          ? {
+              dropped: made.dropped,
+              missing_annotatable: made.missing_annotatable,
+            }
+          : {}),
         sha256: null,
       });
     let made: Original;
@@ -892,7 +907,12 @@ export class DocumentLayersService {
     dropped: Dropped,
     calls: Calls,
     signal?: AbortSignal,
-  ): Promise<{ notes: LayersNote[]; line: Line | null; split: boolean }> {
+  ): Promise<{
+    notes: LayersNote[];
+    missing: MissingAnnotatableUnit[];
+    line: Line | null;
+    split: boolean;
+  }> {
     const reply = await this.call(
       {
         system: LAYERS_SECTION_SYSTEM,
@@ -913,7 +933,12 @@ export class DocumentLayersService {
           part !== null,
           dropped,
         );
-        return { notes: [...checked.notes], line: checked.line, split: false };
+        return {
+          notes: [...checked.notes],
+          missing: [...checked.missing],
+          line: checked.line,
+          split: false,
+        };
       } catch (error) {
         if (!(error instanceof LayersAnswerError)) throw error;
       }
@@ -932,7 +957,12 @@ export class DocumentLayersService {
           ),
         ),
       );
-      return { notes: runs.flatMap((r) => r.notes), line: null, split: true };
+      return {
+        notes: runs.flatMap((r) => r.notes),
+        missing: runs.flatMap((r) => r.missing),
+        line: null,
+        split: true,
+      };
     }
     if (retries > 0)
       return this.sectionRun(
@@ -946,7 +976,20 @@ export class DocumentLayersService {
         signal,
       );
     dropped.unanswered += paragraphs.length;
-    return { notes: [], line: null, split: false };
+    return {
+      notes: [],
+      missing: paragraphs
+        .filter((p) => p.annotatable)
+        .map((p) => ({
+          unit_id: p.unit_id,
+          short: p.short,
+          section_id: group.section_id,
+          reason: "unanswered" as const,
+          start_utf8: p.start_utf8,
+        })),
+      line: null,
+      split: false,
+    };
   }
   /**
    * The original version (spec 10.3): every section in parallel, then the
@@ -977,6 +1020,7 @@ export class DocumentLayersService {
           ),
         );
         const notes = runs.flatMap((r) => r.notes);
+        const missing = runs.flatMap((r) => r.missing);
         let line = !split && !runs[0]!.split ? runs[0]!.line : null;
         if ((split || runs[0]!.split) && notes.length)
           line = await this.line(
@@ -994,12 +1038,30 @@ export class DocumentLayersService {
             calls,
             signal,
           );
-        return { section_id: group.section_id, notes, line };
+        return { section_id: group.section_id, notes, missing, line };
       }),
     );
     const notes = groups
       .flatMap((g) => g.notes)
       .sort((a, b) => a.paragraph.start_utf8 - b.paragraph.start_utf8);
+    const missing = groups
+      .flatMap((g) => g.missing)
+      .sort((a, b) => a.start_utf8 - b.start_utf8);
+    const missing_annotatable: MissingAnnotatableSummary = {
+      unanswered: missing.filter((m) => m.reason === "unanswered").length,
+      empty: missing.filter((m) => m.reason === "empty").length,
+      overlong: missing.filter((m) => m.reason === "overlong").length,
+      no_evidence: missing.filter((m) => m.reason === "no-evidence").length,
+      units: missing
+        .slice(0, 50)
+        .map(({ unit_id, short, section_id, reason }) => ({
+          unit_id,
+          short,
+          section_id,
+          reason,
+        })),
+      units_truncated: missing.length > 50,
+    };
     const lines = new Map<string | null, Line>();
     for (const g of groups) if (g.line) lines.set(g.section_id, g.line);
     const annotated = notes.filter((n) => n.paragraph.annotatable).length;
@@ -1015,6 +1077,7 @@ export class DocumentLayersService {
         lines,
         document,
         dropped,
+        missing_annotatable,
         annotated,
         primary,
         summary_missing,

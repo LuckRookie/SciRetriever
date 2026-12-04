@@ -951,9 +951,86 @@ export function runArchiveStorage(
               )
               .run(String(r.job_id)).changes === 1,
         };
+      const jobId = String(r.job_id),
+        state = String(r.state),
+        now = new Date().toISOString(),
+        result =
+          r.result && typeof r.result === "object"
+            ? (r.result as Record<string, unknown>)
+            : {};
       db.prepare(
         "UPDATE archive_batch_hooks SET state=?,result_json=? WHERE job_id=?",
-      ).run(String(r.state), json(r.result), String(r.job_id));
+      ).run(state, json(result), jobId);
+      const usage =
+        result.usage && typeof result.usage === "object"
+          ? (result.usage as {
+              calls?: number;
+              input_tokens?: number | null;
+              output_tokens?: number | null;
+            })
+          : undefined;
+      const calls =
+          typeof usage?.calls === "number" && Number.isFinite(usage.calls)
+            ? Math.max(0, Math.round(usage.calls))
+            : 0,
+        inputTokens =
+          typeof usage?.input_tokens === "number" &&
+          Number.isFinite(usage.input_tokens)
+            ? Math.max(0, Math.round(usage.input_tokens))
+            : 0,
+        outputTokens =
+          typeof usage?.output_tokens === "number" &&
+          Number.isFinite(usage.output_tokens)
+            ? Math.max(0, Math.round(usage.output_tokens))
+            : 0,
+        usageComplete =
+          usage !== undefined &&
+          typeof usage.input_tokens === "number" &&
+          typeof usage.output_tokens === "number",
+        elapsedMs =
+          typeof r.elapsed_ms === "number" && Number.isFinite(r.elapsed_ms)
+            ? Math.max(0, Math.round(r.elapsed_ms))
+            : typeof result.elapsed_ms === "number" &&
+                Number.isFinite(result.elapsed_ms)
+              ? Math.max(0, Math.round(result.elapsed_ms))
+              : 0,
+        reason =
+          state === "failed"
+            ? typeof r.reason === "string"
+              ? r.reason
+              : typeof result.code === "string"
+                ? result.code
+                : "tag-consolidation-failed"
+            : null;
+      db.prepare(
+        "INSERT INTO task_steps(job_id,literature_id,asset_id,step,status,reason,calls,input_tokens,output_tokens,elapsed_ms,updated_at) VALUES(?,'','','consolidate',?,?,?,?,?,?,?) ON CONFLICT(job_id,literature_id,asset_id,step) DO UPDATE SET status=excluded.status,reason=excluded.reason,calls=task_steps.calls+excluded.calls,input_tokens=task_steps.input_tokens+excluded.input_tokens,output_tokens=task_steps.output_tokens+excluded.output_tokens,elapsed_ms=task_steps.elapsed_ms+excluded.elapsed_ms,updated_at=excluded.updated_at",
+      ).run(
+        jobId,
+        state,
+        reason,
+        calls,
+        inputTokens,
+        outputTokens,
+        elapsedMs,
+        now,
+      );
+      db.prepare(
+        "INSERT INTO archive_attempts(literature_id,asset_id,step,elapsed_ms,calls,input_tokens,output_tokens,stats_json,created_at) VALUES('','','consolidate',?,?,?,?,?,?)",
+      ).run(
+        elapsedMs,
+        calls,
+        inputTokens,
+        outputTokens,
+        json({
+          workflow: "arranged-v2",
+          method_sha256:
+            typeof r.method_sha256 === "string" ? r.method_sha256 : null,
+          status: state,
+          usage_complete: usageComplete,
+          job_id: jobId,
+        }),
+        now,
+      );
       return null;
     }
     return fail("archive-operation-invalid");

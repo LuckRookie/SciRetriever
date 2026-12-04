@@ -12,7 +12,7 @@
 
 `input-key.ts` 统一步骤复用键；`reuse.ts` 只读检查当前原稿、人工决定、方法、模型及各步缓存，供启动前预估完整可复用篇数，不把部分复用计作整篇复用。
 
-建档步骤为 `arrange → proofread → render → layers → metadata → references → tags → translate → align`（ADR 0074 第 5 节、ADR 0076）：翻译之前的各步只用原文。`translate` 与 `align` 之外的步骤停下时（被排除的文章性质，或元数据、标签没有完成），后面的步骤不再执行，`translate` 与 `align` 仍执行：它们只依赖全文、阅读层与译文。整理、校订或渲染没有完成时整篇停下。
+建档步骤为 `arrange → proofread → render → layers → metadata → references → tags → translate → align`（ADR 0074 第 5 节、ADR 0076）：翻译之前的各步只用原文。整理、校订或渲染没有完成时整篇停下；文章性质被排除（`EXCLUDED`）时跳过 `references` 与 `tags`，`translate` 与 `align` 仍执行；非排除文献的 `metadata` 缺必填项（如预印本缺 `publication_form`）仍使文献无法就绪，但 `references`、`tags`、`translate`、`align` 照常执行。批次结束的词表整理（`consolidate`）除写入 `archive_batch_hooks` 外，同样以 `literature_id=''`、`step='consolidate'` 记入 `task_steps` 与 `archive_attempts`。
 
 `layers`（ADR 0069，实现在 `layers/document.ts`）只在主 PDF 上执行，只写原文语言的版本，输入键为“主 PDF、校订稿内容版本、阅读层文件版本”；只有 `from_step: layers` 强制重做。失败不中断后面的步骤、不影响就绪；原因为 `layers-incomplete` 与 `layers-unavailable`（原始失败码记在 `output.failure_code`）。运行时没有接上 `layers` 时这一步不出现。
 

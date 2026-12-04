@@ -410,12 +410,20 @@ export function runReviewStorage(
         )
         .all(text(r.processor))
         .map((row) => JSON.parse(String(row.usage_json)));
-    if (r.kind === "tags")
-      return db
+    if (r.kind === "tags") {
+      const role = text(r.role);
+      const sessions = db
         .prepare(
           "SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE role=? AND status='completed' AND calls>0 ORDER BY started_at DESC LIMIT 200",
         )
-        .all(text(r.role));
+        .all(role);
+      if (sessions.length || role !== "tag-consolidation") return sessions;
+      return db
+        .prepare(
+          "SELECT calls,input_tokens,output_tokens FROM archive_attempts WHERE step='consolidate' AND calls>0 AND json_extract(stats_json,'$.status')='done' AND json_extract(stats_json,'$.usage_complete')=1 ORDER BY attempt_id DESC LIMIT 200",
+        )
+        .all();
+    }
     throw new Error("review-invalid");
   }
   if (action === "job-origin-put") {
@@ -774,6 +782,7 @@ function taskRun(db: DatabaseSync, r: Record<string, unknown>) {
       finished_at: job.finished_at,
     },
     usage: totalUsage,
+    batch_steps: taskSteps(db, id, ""),
     items: members,
     total_count: count,
     next_offset: !targetId && offset + limit < count ? offset + limit : null,

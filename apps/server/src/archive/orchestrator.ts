@@ -323,6 +323,19 @@ export class ArchiveOrchestrator {
               continue;
             // Without a rendered text nothing later can run.
             if (["arrange", "proofread", "render"].includes(step)) break;
+            // Metadata failures (e.g. missing publication_form on a preprint)
+            // still block READY, but references and tags do not depend on
+            // publication_form unless the paper is excluded by article_kind.
+            if (step === "metadata") {
+              if (
+                [
+                  "correction-or-editorial",
+                  "perspective-or-commentary",
+                ].includes(state.article_kind ?? "")
+              )
+                stopped = true;
+              continue;
+            }
             stopped = true;
           }
         }
@@ -884,6 +897,14 @@ export class ArchiveOrchestrator {
     const usage = output.usage as
       | Partial<import("@sciretriever/contracts").ArchiveModelUsage>
       | undefined;
+    const usageComplete =
+      usage !== undefined &&
+      (output.usage as { usage_complete?: boolean } | undefined)
+        ?.usage_complete !== false &&
+      usage.input_tokens !== undefined &&
+      usage.input_tokens !== null &&
+      usage.output_tokens !== undefined &&
+      usage.output_tokens !== null;
     return this.database.archive("step", {
       run_id: run,
       record_attempt: record,
@@ -905,11 +926,7 @@ export class ArchiveOrchestrator {
                 ?.compaction_calls ?? 0,
             input_tokens: usage?.input_tokens ?? null,
             output_tokens: usage?.output_tokens ?? null,
-            usage_complete:
-              usage?.input_tokens !== undefined &&
-              usage?.input_tokens !== null &&
-              usage?.output_tokens !== undefined &&
-              usage?.output_tokens !== null,
+            usage_complete: usageComplete,
             elapsed_ms: Math.round(elapsed),
             ...(usage?.rate_limits?.length
               ? { rate_limits: usage.rate_limits }
@@ -919,10 +936,7 @@ export class ArchiveOrchestrator {
             ...((output.stats as object) ?? {}),
             workflow: "arranged-v2",
             method_sha256: this.runtime.method_sha256,
-            usage_complete:
-              usage !== undefined &&
-              (output.usage as { usage_complete?: boolean }).usage_complete !==
-                false,
+            usage_complete: usageComplete,
             required_pages: Array.isArray(output.pages)
               ? output.pages.filter((p) => p.status !== "not-required").length
               : null,
@@ -956,18 +970,48 @@ export class ArchiveOrchestrator {
       ).claimed
     )
       return;
+    const start = performance.now();
     try {
-      const result = await this.runtime.tags.consolidate();
+      const result = await withActivity(
+        { operation: "archive-consolidate", job_id: jobId },
+        () => this.runtime.tags.consolidate(),
+      );
+      const elapsed_ms = Math.round(performance.now() - start);
       await this.database.archive("hook", {
         job_id: jobId,
         state: "done",
-        result,
+        elapsed_ms,
+        method_sha256: this.runtime.method_sha256,
+        result: { ...result, elapsed_ms },
       });
-    } catch {
+    } catch (error) {
+      const elapsed_ms = Math.round(performance.now() - start);
+      const errorOutput =
+        error &&
+        typeof error === "object" &&
+        "output" in error &&
+        error.output &&
+        typeof error.output === "object"
+          ? (error.output as Record<string, unknown>)
+          : {};
+      const reason =
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string"
+          ? error.code
+          : "tag-consolidation-failed";
       await this.database.archive("hook", {
         job_id: jobId,
         state: "failed",
-        result: { code: "tag-consolidation-failed" },
+        elapsed_ms,
+        method_sha256: this.runtime.method_sha256,
+        reason,
+        result: {
+          code: "tag-consolidation-failed",
+          ...errorOutput,
+          elapsed_ms,
+        },
       });
     }
   }
