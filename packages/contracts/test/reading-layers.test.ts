@@ -148,6 +148,13 @@ it("splits after a citation that follows a period and before a formula that open
     "We set $a = 1. [2] B$ and go.",
     "End.",
   ]);
+  // Versioned sentence-split-v2 behavior for `$$` mid-paragraph stays unchanged.
+  expect(sentences("Lead $$a. B$$ tail.")).toEqual([
+    "Lead",
+    "$$a. B$$",
+    "tail.",
+  ]);
+  expect(sentences("See result. $$a. B")).toEqual(["See result.", "$$a.", "B"]);
 });
 
 it("gives UTF-8 ranges and the sentence numbers a range touches", () => {

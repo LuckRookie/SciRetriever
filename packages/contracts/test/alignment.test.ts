@@ -28,11 +28,19 @@ describe("align-chunk-v1 (ADR 0076, spec 9.9)", () => {
       (c) => c.text,
     );
     expect(escaped.some((c) => c.includes("$x + y$"))).toBe(true);
-    // Shared formulaSpans returns inline and display spans and skips unclosed delimiters.
+    // Shared formulaSpans preserves align-chunk-v1 scanning, including unclosed `$$`.
     const mixed = "a \\$1 $x + y$ b $$E = mc^2$$ c $$unclosed $d";
     expect(formulaSpans(mixed).map(([a, b]) => mixed.slice(a, b))).toEqual([
       "$x + y$",
       "$$E = mc^2$$",
+      "$$",
+    ]);
+    expect(
+      alignChunks("Cost $$unclosed and $x + y$ done.", "en").map((c) => c.text),
+    ).toEqual(["Cost $$unclosed", "and $x + y$ done"]);
+    expect(alignChunks("Value $$ in test.", "en").map((c) => c.text)).toEqual([
+      "Value $$",
+      "in test",
     ]);
   });
 
