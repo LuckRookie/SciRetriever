@@ -1008,7 +1008,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
   - 结果带 `machine_translation: true`、`target_language` 与范围内缺译的单元数 `untranslated_units`，`evidence` 为空。这两种文本不能用来解析证据：证据定位只接受原文的位置。
 - 全文已经是译文语言（`same-language`）时，`slice` 的后两种取值返回原文并标 `machine_translation: false`；`translation` 操作列出单元，译文为 null。
 - 没有译文（`none`、`stale`）时，`translation` 操作的各单元译文为 null，`slice` 的后两种取值返回 `translation-unavailable`（HTTP 409），不退回原文冒充。
-- PDF 视图的对照翻译读同一份译文，不再请求模型。一个单元跨几个页面区域时，译文按各区域原文的字数比例、在最近的标点处分开（比例位置前后各半段平均长度内找标点，找不到就按比例切），依次放进这些区域。原有的两个接口 `/api/translation/fulltext` 与 `/fulltext/page` 字段不变，多一项 `state`；`force` 照收，不再触发翻译。
+- PDF 视图的对照翻译读同一份译文，不再请求模型。一个单元跨几个页面区域时，译文按各区域原文的字数比例、在最近的标点处分开（比例位置前后各半段平均长度内找标点，找不到就按比例切；公式 `$…$`、`$$…$$` 里面的空白与标点不算，切点不落在公式里面，按比例落在公式里时移到这个公式之后），依次放进这些区域。原有的两个接口 `/api/translation/fulltext` 与 `/fulltext/page` 字段不变，多一项 `state`；`force` 照收，不再触发翻译。
 
 ### 9.6.1 读者选的语言与当场翻译
 
