@@ -81,7 +81,7 @@ interface Seen {
  * library answers through `library`, the PDF through `pdf`.
  */
 async function popup(options: {
-  stored?: { address: string; token: string } | null;
+  stored?: Record<string, unknown> | null;
   permission?: boolean;
   library?: (path: string, body: unknown) => unknown;
   pdf?: (route: Route) => Promise<void>;
@@ -415,6 +415,30 @@ it("lists “从 Zotero 导入” below the page's item, not yet usable, and lea
     await row.click({ force: true });
     expect(seen.length).toBe(before);
     expect(new URL(tab.url()).pathname).toBe("/popup.html");
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("asks to connect again when the background upload stopped on a revoked device (16.5)", async () => {
+  // The background dropped the token and paused its batch's upload.
+  const { tab, seen } = await popup({
+    stored: {
+      address: ORIGIN,
+      upload: {
+        batch_id: "00000000-0000-4000-8000-0000000000b1",
+        library: "user",
+        zotero: "http://localhost:23119",
+        paused: "device-revoked",
+      },
+    },
+  });
+  try {
+    await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
+    expect(await tab.getByRole("status").textContent()).toBe(
+      "这个设备已在设置页撤销，请重新连接。后台上传已暂停，重新连接后继续。",
+    );
+    expect(seen).toEqual([]);
   } finally {
     await tab.context().close();
   }

@@ -16,6 +16,7 @@ import {
   type Folder,
   type Lookup,
 } from "./capture.js";
+import { UPLOAD_KEY, uploadRecord } from "./upload.js";
 
 const app = document.getElementById("app")!;
 const more = document.getElementById("more")!;
@@ -250,9 +251,22 @@ async function readCurrentPage(): Promise<WebPageData | null> {
   }
 }
 
+/** Why the background upload stopped for the user, if it did (16.5). */
+async function uploadPaused(): Promise<string | null> {
+  const record = uploadRecord(
+    (await chrome.storage.local.get([UPLOAD_KEY]))[UPLOAD_KEY],
+  );
+  if (!record?.paused) return null;
+  const reason =
+    record.paused === "device-revoked"
+      ? "这个设备已在设置页撤销，请重新连接。"
+      : "文献库不认这个扩展了，请重新连接。";
+  return `${reason}后台上传已暂停，重新连接后继续。`;
+}
+
 async function start() {
   const connection = await stored();
-  if (!connection) return connect();
+  if (!connection) return connect(await uploadPaused());
   setFooter(connection);
   show(h("p", { class: "note", role: "status" }, "正在读取页面…"));
   // The page is read once, as it is; the library reads its bibliography.
