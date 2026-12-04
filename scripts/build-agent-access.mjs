@@ -24,6 +24,8 @@ async function files(directory) {
     entries
       .filter(
         (entry) =>
+          // Hidden entries (.pytest_cache, .DS_Store, …) are local leftovers.
+          !entry.name.startsWith(".") &&
           !["tests", "__pycache__"].includes(entry.name) &&
           !/\.py[co]$/u.test(entry.name),
       )
