@@ -22,20 +22,16 @@ SciRetriever 是通用的文献知识库。它把文献找来、把 PDF 取到�
 
 ## 快速开始
 
-需要 Linux x64、Node 22.19.0 和 pnpm（`corepack enable` 即可），以及 `gcc` 和 `make`：第一次构建会下载并编译读取 PDF 用的 MuPDF，要联网，几分钟。其他系统和 ARM 目前不支持，完整条件见[安装指南](docs/guides/installation.md)。
+把下面这句话交给你的 Agent（Claude Code、Codex 等），它会按[安装说明](docs/agent/install.md)替你做：
 
-```bash
-git clone https://github.com/LuckRookie/SciRetriever.git
-cd SciRetriever
-corepack enable
-pnpm install --frozen-lockfile
-pnpm build
-pnpm sciretriever web --port 4174
+```text
+请按 https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md 安装 SciRetriever。
 ```
 
-启动后终端会打印访问地址和一个 `api_key`。用浏览器打开地址，把 `api_key` 粘贴到登录框，就进入文献库。第一次启动会在 `~/.sciretriever/` 下建一个空库，不需要先做任何配置。
+- **还没有文献库**：在要运行它的 Linux x64 机器上交给 Agent。它会先问你几个问题，再检查环境、构建、写好不含密钥的配置，最后把启动命令交给你。你启动、登录，在“设置”页自己填密钥。
+- **文献库已经在运行，要接到你电脑上的 Agent**：在网页“设置 → 设备连接 → 连接 Agent”生成连接码，把“复制给 Agent 的话”交给它。它会装好 skill 和 MCP，然后告诉你装好了。之后直接对它说要做什么，例如“把我 Zotero 里的某个分类导进文献库”。
 
-不想自己装？把[给 AI 的配置提示词](docs/guides/setup-with-ai.md)交给 Claude Code、Codex 之类的编程 Agent，让它替你安装、启动和配置。
+打不开 GitHub 时，文献库在 `<地址>/agent/install.md` 提供同一份说明。不用 Agent、自己安装，见[安装指南](docs/guides/installation.md)。
 
 ## 接下来
 

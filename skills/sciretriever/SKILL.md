@@ -5,22 +5,22 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 
 # SciRetriever 文献库
 
-你与使用者的浏览器连接同一个 SciRetriever 地址。按使用者交来的凭据连接 HTTP 版 MCP（`/mcp`）：交来连接码就用设备连接，交来 Web 密钥才用 Web 密钥，不另外向使用者要另一种（见 [connect.md](connect.md)）。按使用者给出的地址或连接码中的地址连接，不猜服务器地址或端口。
+你与使用者的浏览器连接同一个 SciRetriever 地址。按使用者交来的凭据连接 HTTP 版 MCP（`/mcp`）：交来连接码就用设备连接，交来 Web 密钥才用 Web 密钥，不另外向使用者要另一种（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。按使用者给出的地址或连接码中的地址连接，不猜服务器地址或端口。
 
 ## 先读哪篇
 
-| 要做的事                    | 读                                          |
-| --------------------------- | ------------------------------------------- |
-| 第一次连接、装好 skill 与 MCP，或密钥/令牌失效 | [connect.md](connect.md)                    |
-| 代使用者把书目与 PDF 入库   | [import.md](import.md)                      |
-| 只有 PDF，没有书目文件      | [import.md](import.md#只有-pdf没有书目文件) |
-| 数据在 Zotero 里            | [source-zotero.md](source-zotero.md)        |
-| 检索、阅读                  | [use.md](use.md)                            |
-| 主题搜索、引用扩展          | [use.md](use.md#搜索与扩展)                 |
-| 加入、移出、删除、识别书目  | [use.md](use.md#整理文献库)                 |
-| 读写批注（划线、笔记）      | [use.md](use.md#批注)                       |
-| 获取 PDF、解析全文          | [use.md](use.md#获取-pdf-与解析全文)        |
-| 请求失败、中断后继续        | [recovery.md](recovery.md)                  |
+| 要做的事                                       | 读                                                                                 |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 第一次连接、装好 skill 与 MCP，或密钥/令牌失效 | 安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份） |
+| 代使用者把书目与 PDF 入库                      | [import.md](import.md)                                                             |
+| 只有 PDF，没有书目文件                         | [import.md](import.md#只有-pdf没有书目文件)                                        |
+| 数据在 Zotero 里                               | [source-zotero.md](source-zotero.md)                                               |
+| 检索、阅读                                     | [use.md](use.md)                                                                   |
+| 主题搜索、引用扩展                             | [use.md](use.md#搜索与扩展)                                                        |
+| 加入、移出、删除、识别书目                     | [use.md](use.md#整理文献库)                                                        |
+| 读写批注（划线、笔记）                         | [use.md](use.md#批注)                                                              |
+| 获取 PDF、解析全文                             | [use.md](use.md#获取-pdf-与解析全文)                                               |
+| 请求失败、中断后继续                           | [recovery.md](recovery.md)                                                         |
 
 接口的请求、结果、格式、上限与错误码以连接后的 `GET <地址>/api/v1/intake/instructions` 为准。这里讲执行顺序与判断。单篇网页收藏使用浏览器扩展，不由 Agent 模拟扩展操作。从 Zotero 导入用固定的导入程序，见 [source-zotero.md](source-zotero.md)。
 

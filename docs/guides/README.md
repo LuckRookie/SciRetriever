@@ -12,7 +12,7 @@
 
 - [上手指南](getting-started.md)：从安装、登录到库里有文献、能读、能搜，一步步走；附“哪些功能要先配置”。
 - [导入文献](importing.md)：PDF、导出文件、Zotero、网页收藏、检索，各自怎么做，导入之后做什么。
-- [让 AI 帮你安装和配置](setup-with-ai.md)：交给编程 Agent 的提示词。
+- [给 Agent 的安装说明](../agent/install.md)：交给 Agent，由它安装文献库，或把文献库接到它那里。
 
 ## 各项能力
 

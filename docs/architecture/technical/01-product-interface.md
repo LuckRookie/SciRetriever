@@ -205,6 +205,14 @@ Web 管理均为 POST，要求登录 Cookie、工作台 Cookie、client_id、同
 - 后三项读取固定的构建产物 `apps/server/dist/agent-access/<文件名>`。产物不存在、空文件、符号链接、不是普通单硬链接文件、超限或读取中变化时，返回 `device-artifact-unavailable`（503），不读取个人文件。
 - 成功响应带 no-store/nosniff；Markdown 与 ZIP 都以附件交付，附件名加 `sciretriever-` 前缀。
 
+**安装说明**
+
+GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/install.md`、GitHub 上的同一份内容相同（构建时复制为 `apps/server/dist/agent-access/install.md`，1 MiB 上限）。它是使用者交给 Agent 的唯一入口：GitHub 打不开时 Agent 从文献库读这一份。
+
+- 不需要任何认证：不读 Cookie、不看 Authorization，也不计入登录失败计数。内容与公开仓库相同，不含任何库内信息。
+- 以 `text/markdown; charset=utf-8` 直接返回（不作附件），带 no-store/nosniff。
+- 产物缺失或不合格的规则与上面三项相同，返回 503 `device-artifact-unavailable`。
+
 **设备错误**
 
 设备错误统一为 `{protocol_version:1,code}`：
@@ -668,11 +676,11 @@ React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命�
 
 处理器沿用 `entry/processor-operations.ts` 的 `queryProcessors` 与 `submitProcessor`，与 CLI/MCP 共用冻结、执行与结果 owner。生产工作台和独立维护入口通过 `processorHttpAdapters` 显式组装提交能力；只读入口没有该适配。维护对象保持原 owner 引用，新增提交适配单独传入 HTTP handler。
 
-| 路由                                        | 请求                                                                                                                                                       | 成功回执                                                                     |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| 路由                                        | 请求                                                                                                                                                                                                                                                                                                      | 成功回执                                                                                          |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `POST /api/library/add-from-reference`      | `{literature_id, reference_id, doi?}`（Web 登录、client_id、同源 Origin 与 `X-Workbench-Csrf`；优先用参考文献已解析出的 DOI，缺省时用请求里合法的 `doi` 并按规范写法；不合法 `doi` 返回 400 `invalid-command`，两样都没有返回 422 `reference-without-doi`，文献或归属不符返回 404 `reference-not-found`） | HTTP 200，`{result:{outcome:"in-library"\|"collected"\|"added", literature_id, batch_id, title}}` |
-| `POST /api/v1/query/processors`             | `{protocol_version:1, operation, request}`，operation 为 list/read/results/collections/collection/search/search-collections/query/evidence/export/transfer | `{protocol_version:1, result}`                                               |
-| `POST /api/v1/maintenance/processor-submit` | `{protocol_version:1, request:ProcessorBatchRequest, start:boolean}`                                                                                       | HTTP 202，`{protocol_version:1, task}`；task 包含持久 job_id，不表示执行完成 |
+| `POST /api/v1/query/processors`             | `{protocol_version:1, operation, request}`，operation 为 list/read/results/collections/collection/search/search-collections/query/evidence/export/transfer                                                                                                                                                | `{protocol_version:1, result}`                                                                    |
+| `POST /api/v1/maintenance/processor-submit` | `{protocol_version:1, request:ProcessorBatchRequest, start:boolean}`                                                                                                                                                                                                                                      | HTTP 202，`{protocol_version:1, task}`；task 包含持久 job_id，不表示执行完成                      |
 
 两端严格解析 JSON 封套、拒绝重复键和未知字段；查询参数复用对应 action 合同。正式工作台要求同源 Cookie、client grant 与 `X-Workbench-Csrf`；维护请求另带 `X-Sciretriever-Protocol-Version:1`，独立维护部署继续使用自身 Cookie/CSRF。仅查询部署的提交路由返回 404，不会因读取 registry 组装写入能力。旧 catalog 可读取离线 registry，读取 v10 结果返回 `catalog-v10-required`，不会隐式升级。
 
@@ -1467,13 +1475,13 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和凭据；设�
 
 工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 规则由 `httpMcpPurpose` / `httpMcpAllowed`（接受 `"full"` 或 `readonly DevicePurpose[]`）定义，并在 `tools/list` 和 `tools/call` 两处执行：
 
-| 认证与权限            | 工具                                                                                                                                                                                               |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 认证与权限            | 工具                                                                                                                                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web 密钥（`full`）    | 全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文 |
-| 设备 `read`           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                                                                       |
-| 设备 `operate`        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                                                                     |
-| 设备 `read + operate` | 上述并集；两种用途互不隐含                                                                                                                                                                         |
-| 设备 `intake`         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)）                                               |
+| 设备 `read`           | stdio 的 `QUERY_TOOLS`，去除 `configuration_*`；包括入库批次的只读状态与报告                                                                                                                                                                               |
+| 设备 `operate`        | stdio `MAINTENANCE_TOOLS` 中的业务工具，去除配置和输入传输工具                                                                                                                                                                                             |
+| 设备 `read + operate` | 上述并集；两种用途互不隐含                                                                                                                                                                                                                                 |
+| 设备 `intake`         | 补 PDF 分块上传工具：`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`（其余入库走[入库 HTTP](#242-入库-http)）                                                                                                       |
 
 设备连接仍不提供 `configuration_*`、`device_*`、`browser_*`、`runtime_*`，也不提供 `import_bibliography`、`add_literatures` 与旧 receipt 形式的 `commit_pdf_upload`；未知或用途不足的工具既不列出，调用也以 `device-purpose-forbidden` 拒绝。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`（设备令牌需 `intake` 用途，Web 密钥具备完整权限）。
 

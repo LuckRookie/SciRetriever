@@ -87,7 +87,7 @@ it("executes every skill command against a synthetic production HTTP library and
       WORK_DIR,
       FILES_DIR,
       PAIRING_FILE,
-      SKILL_DIR: join(WORK_DIR, "skill/sciretriever"),
+      SKILL_DIR: join(home, "skills/sciretriever"),
     };
     let secret = "";
     let output = "";
@@ -111,7 +111,8 @@ it("executes every skill command against a synthetic production HTTP library and
       expect(result.code).toBe(code);
       return result.stdout;
     };
-    const connection = await commands("connect.md");
+    // The one install page for Agents runs first: exchange, skill, MCP.
+    const connection = await commands("../../docs/agent/install.md");
     expect(connection).toHaveLength(3);
     expect(await shell(connection[0]!)).toBe("连接已保存。\n");
     const privateConfig = await readFile(join(CONFIG_DIR, "curl.conf"), "utf8");
@@ -126,7 +127,7 @@ it("executes every skill command against a synthetic production HTTP library and
       0o600,
     );
     await shell(connection[1]!);
-    // connect.md "接上 MCP": the client configuration holds only the address
+    // docs/agent/install.md "接上 MCP": the client configuration holds only the address
     // and the header helper; the helper reads the token from the private file.
     const bin = join(home, "bin");
     await mkdir(bin);
@@ -156,6 +157,9 @@ it("executes every skill command against a synthetic production HTTP library and
     expect(JSON.parse(helped.stdout)).toEqual({
       Authorization: `Bearer ${secret}`,
     });
+    const intake = await commands("import.md");
+    expect(intake).toHaveLength(7);
+    await shell(intake[0]!);
     const reference = JSON.parse(
       await readFile(join(WORK_DIR, "instructions.json"), "utf8"),
     ).result;
@@ -178,9 +182,7 @@ it("executes every skill command against a synthetic production HTTP library and
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
-    const intake = await commands("import.md");
-    expect(intake).toHaveLength(6);
-    const helper = intake[0]!.split("post /batches ")[0]!;
+    const helper = intake[1]!.split("post /batches ")[0]!;
     const request = (name: string, value: unknown) =>
       writeFile(
         join(WORK_DIR, name + ".json"),
@@ -203,14 +205,14 @@ it("executes every skill command against a synthetic production HTTP library and
         file_name: "synthetic.bib",
         metadata_only: metadataOnly,
       });
-      await shell(intake[0]!);
+      await shell(intake[1]!);
       const created = JSON.parse(
         await readFile(join(WORK_DIR, "created.json"), "utf8"),
       ).result.batch;
       lastBatch = created.batch_id;
       const setup = helper + `\nBID='${lastBatch}'\n`;
-      await shell(setup + intake[1]!);
-      await shell(setup + intake[3]!);
+      await shell(setup + intake[2]!);
+      await shell(setup + intake[4]!);
       await vi.waitFor(
         async () =>
           expect(
@@ -219,11 +221,11 @@ it("executes every skill command against a synthetic production HTTP library and
         { timeout: 20_000 },
       );
       if (!metadataOnly) {
-        const output = await shell(setup + intake[4]!, 1);
+        const output = await shell(setup + intake[5]!, 1);
         expect(output).toContain("本次成功 1 个");
         expect(output).toContain("file-not-found");
       }
-      const output = await shell(setup + intake[5]!);
+      const output = await shell(setup + intake[6]!);
       expect(output).toContain('"state":"finished"');
       const report = await app.importSessions.report(lastBatch);
       expect(report.batch.result).toBe(metadataOnly ? "completed" : "partial");
@@ -241,7 +243,7 @@ it("executes every skill command against a synthetic production HTTP library and
       }
     }
     // Only PDFs: the packaged program sends them, waits for recognition and stops.
-    const pdfs = await shell(intake[2]!);
+    const pdfs = await shell(intake[3]!);
     expect(pdfs).toContain("本次交了 1 个文件");
     expect(pdfs).toContain("?view=disc");
     expect(pdfs.includes(FILES_DIR)).toBe(false);
@@ -269,7 +271,7 @@ it("executes every skill command against a synthetic production HTTP library and
       ).isError,
     ).not.toBe(true);
     console.info(
-      "Skill: 7 Bash blocks executed; 3 records, 1 PDF uploaded, 1 missing reported; metadata_only excluded 2 attachments; guide/ZIP downloads and official MCP read client passed. Credentials omitted.",
+      "Skill: 10 Bash blocks executed (install page and skill); 3 records, 1 PDF uploaded, 1 missing reported; metadata_only excluded 2 attachments; guide/ZIP downloads and official MCP read client passed. Credentials omitted.",
     );
   } finally {
     await client.close();

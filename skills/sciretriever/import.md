@@ -2,7 +2,17 @@
 
 一次入库使用一个批次：建批次 → 交数据 → 预览 → 确认 → 读进度并交文件 → 读报告。使用者可以在网页“找文献”页的批次记录里查看进度。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。
 
-先按 [connect.md](connect.md) 取得文献库自己的接口说明。请求文件依照该说明生成；不要从记忆拼字段、格式或限额。下面使用新接口演示顺序，`WORK_DIR` 中的 JSON 文件都是按说明生成的完整请求。
+先取得文献库自己的接口说明，请求文件依照它生成：
+
+```bash
+ADDR=$(cat "$CONFIG_DIR/address")
+mkdir -p "$WORK_DIR"
+chmod 700 "$WORK_DIR"
+curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
+  "$ADDR/api/v1/intake/instructions" -o "$WORK_DIR/instructions.json"
+```
+
+不要从记忆拼字段、格式或限额。下面使用新接口演示顺序，`WORK_DIR` 中的 JSON 文件都是按说明生成的完整请求。
 
 ## 范围与建批次
 

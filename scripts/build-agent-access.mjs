@@ -11,7 +11,6 @@ const output = resolve(repository, "apps/server/dist/agent-access");
 /** The order a reader meets the skill in; anything else follows by name. */
 const ORDER = [
   "SKILL.md",
-  "connect.md",
   "import.md",
   "source-zotero.md",
   "use.md",
@@ -71,6 +70,12 @@ export async function buildAgentAccess(source = skill, target = output) {
   await mkdir(target, { recursive: true });
   await writeFile(join(target, "agent-guide.md"), `${instructions}\n`);
   await writeFile(join(target, "skill.zip"), zip(entries));
+  // The one install page for Agents (docs/agent/install.md), served without
+  // authentication at /agent/install.md; the same text as on GitHub.
+  await writeFile(
+    join(target, "install.md"),
+    await readFile(join(repository, "docs/agent/install.md")),
+  );
   return target;
 }
 

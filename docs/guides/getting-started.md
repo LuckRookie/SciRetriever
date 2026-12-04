@@ -19,7 +19,7 @@ pnpm build
 pnpm sciretriever web --port 4174
 ```
 
-- 想让 AI 替你做这些，用[给 AI 的配置提示词](setup-with-ai.md)。
+- 想让 Agent 替你做这些，把[安装说明](../agent/install.md)交给它。
 - 第一次 `pnpm build` 会下载并编译读取 PDF 用的工具 MuPDF（需要联网、gcc 和 make，几分钟）。取不到时构建会失败并写明原因，不会装出一个读不了 PDF 的程序。
 - 服务启动时会核对 MuPDF、`flock`、`prlimit`，缺了哪一样就拒绝启动，并写明怎么补。
 - 装好后可以运行 `pnpm sciretriever doctor --json` 检查系统依赖。其中 `cloakbrowser` 一项显示 blocked 是正常的，它只影响“用受控浏览器取 PDF”。
