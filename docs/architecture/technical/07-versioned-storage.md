@@ -199,11 +199,15 @@ Catalog 只为会改变未来自动目标选择的稳定缺失保存一张最小
 - Discovery result count 等简单聚合；
 - observation 内容 hash `observation_sha256`。
 
-这些值通过唯一关系、TypeScript 读取规则或查询聚合推导。若未来性能证据要求物化，只能建立可重建投影并保持一个权威来源，不能新增可独立修改的状态。
+这些值通过唯一关系、TypeScript 读取规则或查询聚合推导。为了性能物化的，只能是可重建投影并保持一个权威来源，不能新增可独立修改的状态；当前的物化见下文的文献库性能路径。
 
 `LiteratureSearchItem`、`LibrarySearchPage`、`LiteratureAssetView`、`LiteratureDetail`、`LiteratureReferencePage` 和 `ReferenceDetail` 都在查询时由上述权威行、唯一关系、聚合值和稳定 artifact 引用临时组装。Catalog 不建立 search item、page、detail、asset view、missing step、引用数量、关系读取 DTO 或其它完整读取 DTO 投影表；这些对象没有独立 ID、provenance、revision 或写入操作。`LiteratureDetail` 必须在同一个 read-only SQLite snapshot 中读取 Literature/MetaLiterature、metadata binding、observations、资产关系、当前原始解析/校订稿/建档状态、其它版本与 Reference 数量，再使用已经提交的不可变 artifact 引用读取需要的结构化内容，不能把不同时间点的 current facts 拼成一个结果。
 
-文献库性能路径：`literature_intake` 仅物化最早关联观测时间这一可重建的排序键，事务触发器维护，UTC 规范化与未物化时的 `min(julianday(observed_at))` 一致，无观测为 null；不产生独立业务身份或人工编辑入口。六态、missing_step 与“是否在文献库里”存在 `library_literature_states` 与 `library_collected`，有按状态、缺失步骤与加入文献库顺序的索引；六态与 missing_step 仍由同一个 archiveStates/deriveCurrentState 推导。移出文献库删除 `library_collected` 与 `library_collection_times` 的行，计数由 `library_collected` 的删除触发器记下、在同一事务里改正。`reading_history` 上把文献加入文献库的触发器仍在（去掉它是一次迁移）：本代码的 `reading-open` 在同一事务里删去它给候选加上的行；其他写入者写入的打开记录照旧加入。本代码的写入在事实事务提交前重算当次触及的文献；其他写入者（旧版本进程、直接 SQL）留下的 `library_state_changes` 与补充触发器记下的文献进入 `library_state_dirty`，由后台每批最多 256 篇改正。读取遇到尚未回填、已过期或待改正的文献，在同一快照里按篇推算，结果与存储一致。标签上限或建档方式改变时开启新一代后台重算，期间计数与列表带 `status_updating`。进程内不再保存整库状态。
+文献库性能路径：`literature_intake` 仅物化最早关联观测时间这一可重建的排序键，事务触发器维护，UTC 规范化与未物化时的 `min(julianday(observed_at))` 一致，无观测为 null；不产生独立业务身份或人工编辑入口。六态、missing_step 与“是否在文献库里”存在 `library_literature_states` 与 `library_collected`，有按状态、缺失步骤与加入文献库顺序的索引；六态与 missing_step 仍由同一个 archiveStates/deriveCurrentState 推导。移出文献库删除 `library_collected` 与 `library_collection_times` 的行，计数由 `library_collected` 的删除触发器记下、在同一事务里改正。`reading_history` 上把文献加入文献库的触发器仍在（去掉它是一次迁移）：本代码的 `reading-open` 在同一事务里删去它给候选加上的行；其他写入者写入的打开记录照旧加入。本代码的写入在事实事务提交前重算当次触及的文献；其他写入者（旧版本进程、直接 SQL）留下的 `library_state_changes` 与补充触发器记下的文献进入 `library_state_dirty`，由后台按批改正，每批的大小与让行同 [4.4](#44-只加的结构变化不停服) 的回填。读取遇到尚未回填、已过期或待改正的文献，在同一快照里按篇推算，结果与存储一致。标签上限或建档方式改变时开启新一代后台重算，期间计数与列表带 `status_updating`。进程内不再保存整库状态。
+
+计数器：全部文献与文献库两个范围（`scope` 为 `all`、`collected`）的总数各存一行在 `library_count_totals`，列为版本数、有主 PDF 的版本数、PDF 无法自动获取的版本数、六种状态各自的版本数、论文数、已取得全文与已试完的论文数。每篇论文（MetaLiterature）对每个范围的贡献存在 `library_count_contributions`，在减去之前一直保留，论文删除后也一样。论文的计数输入变化时，触发器把它的 ID 记进 `library_count_dirty`；本代码的写入在同一事务里减去旧贡献、加上新贡献，其他写入者留下的由后台按批改正。`library_count_progress` 记首次回填的游标与是否完成，完成前计数带 `counts_backfill_pending`；回填未完成或仍有待改正的论文时，读取不用计数器，从同一快照精确计算。候选的各数是两个范围之差，不另存。读取规则见[查询技术篇 2.1.8](06-retrieval-context.md#218-文献库计数与全文取得情况)。
+
+写入路径上的三个索引：FTS 内容表 `literature_search_fts_content` 的 `c0`（即 `literature_id`，`literature_search_fts_content_owner`），以及 `topic_discovery_causes`、`citation_discovery_causes` 各自按 `actual_literature_id` 的索引。写入一篇时按文献找旧的 FTS 条目、读旧正文、删旧条目与查发现原因都走索引，耗时不随总篇数增长；任何写入者（包括旧版本）写这些表时 SQLite 都会维护这些索引，不需要映射表或回填。
 
 状态输入触发器在原事务中推进 revision，并按文献 ID 更新变化表的最近 revision；删除保留无外键 tombstone，供不同只读连接各自按水位消费，不在读取时删掉提示。资产和任务的反向关联有专用索引，单个触发器最多定位 32 篇；找不到归属或超过此数时推进 full_revision，补充触发器仍把受影响的文献逐篇记入 `library_state_dirty`。原始解析版本/当前指针可能经 pin 影响其它校订稿，保守全量失效；身份行更新也全量失效。完整表集合及映射由 schema.ts 维护，写入不扫描全库。
 
@@ -316,7 +320,7 @@ Storage 还实现 Literature 拥有的 artifact read Port。输入只接受已�
 
 网络、浏览器、parser、LLM 和文件 staging 都发生在 SQLite 事务外。
 
-**读请求分道**：读请求分为短请求与长请求两道，各由一个 SQLite worker 执行，长请求不排在短请求前面。每个读请求属于哪一道、短请求的上限（排队加执行合计 5 s），只由 `apps/server/src/storage/sqlite/read-lanes.ts` 的分类表规定；只读 worker 拒绝表里没有的请求。短请求超过上限时记录 `sqlite-short-read-slow`，按缺陷处理，规模性能检查把它当作失败。长请求能分段的按段执行，每段一个读事务，段之间释放快照（任务详情首读每段最多 1,000 条事件，普通计数每段 512 篇）。承诺同一快照的长请求（流式导出、显式校验）在长请求道上持有一个读事务直到结束，结束后 WAL 照常收缩。服务进程每 10 s 检查 WAL，空闲 15 s 后做 PASSIVE checkpoint，帧已全部写回且 WAL 未再变化时以零等待做 TRUNCATE，不挡其他进程的写入。
+**读请求分道**：读请求分为短请求与长请求两道，各由一个 SQLite worker 执行，长请求不排在短请求前面。每个读请求属于哪一道、短请求的上限（排队加执行合计 5 s），只由 `apps/server/src/storage/sqlite/read-lanes.ts` 的分类表规定；只读 worker 拒绝表里没有的请求。短请求超过上限时记录 `sqlite-short-read-slow`，按缺陷处理，规模性能检查把它当作失败。长请求能分段的按段执行，每段一个读事务，段之间释放快照（任务详情首读每段最多 1,000 条事件，普通计数每段 512 篇）。承诺同一快照的长请求（流式导出、显式校验）在长请求道上持有一个读事务直到结束，结束后 WAL 照常收缩。服务进程每 10 s 检查 WAL，空闲 15 s 后做 PASSIVE checkpoint，帧已全部写回且 WAL 未再变化时以零等待做 TRUNCATE，不挡其他进程的写入。这项检查在自己的 SQLite worker 上执行，不排在索引 worker 上的显式校验或任何长读之后；上一次检查没结束时跳过这一次。
 
 ## 3. 事务、发布、并发与恢复
 
@@ -362,9 +366,19 @@ SQLite commit 前崩溃最多留下无引用孤儿，不能产生指向缺失文
 
 ### 3.3 写入准入与并发
 
-一个主机、一个 canonical catalog path 对应一个核心写 advisory lock。领域/引用 DiscoveryRun、数据库补全操作、手动 PDF、书目导入、身份整理、删除和文件对账在形成实际写入前必须非阻塞获得同一个独占锁；冲突立即返回稳定结果，不排队等待。
+一个主机、一个 canonical catalog path 对应一个核心写锁（写许可）：catalog 同目录 `.sciretriever-locks/catalog-<路径的 sha256>.lock` 上的 OS advisory flock，进程退出或崩溃时由操作系统释放。发现、数据库补全、手动 PDF、书目导入、身份整理、删除、文件对账、结构增补与后台回填，在形成实际写入前都取得同一个许可。查询和只读导出使用已提交 snapshot，不取写许可。
 
-锁由平台适配的 OS advisory lock 实现，进程退出或崩溃时由操作系统释放。锁可以覆盖一次完整写执行，但 SQLite 事务始终保持短小。查询和只读导出使用已提交 snapshot，不获得核心写锁。
+写许可跨进程排队（实现在 `storage/write-admission.ts`）：
+
+- **排队目录**：同目录的 `catalog-<hash>.queue/`。每个等待者在里面登记一张票据，文件名带到达顺序、种类（前台写入或后台回填）、PID、进程启动时刻与截止时刻；登记本身由目录上的 flock 串行，后到的不会排到先到的前面。持有者因此能看到其他进程的等待者。
+- **顺序**：同一种类按到达顺序（FIFO）交接。前台写入与回填都在等时，按回填保底的份额决定轮到哪一种（[4.4](#44-只加的结构变化不停服)）。
+- **同一进程**：进程内的前台写入先在本进程里按 FIFO 候补，轮到本地队首才登记共享票据。
+- **截止**：等待从登记共享票据时起算，进程内候补的时间不计入；服务、CLI 与结构增补命令都是 10 s。到截止仍未取得时返回 `write-admission-conflict`，不无限等待。HTTP、CLI 与 MCP 的写入请求都在这个截止之内等待，不因一时冲突立即失败；另一进程持续写入时，一次写入取得许可的目标见[查询技术篇 2.4](06-retrieval-context.md#24-规模与目标耗时)。
+- **快速路径**：前台写入在本进程里独自等待、共享队列里也没有票据时，直接试取 flock，不登记；取得后在锁内复核队列目录、票据与本地候补，有竞争就放锁，改为登记排队。
+- **失效票据**：票据的 PID 已不存在、进程启动时刻不符或已过截止时刻时，下一个读队列的进程删除它；全部进程停止后，队列目录可以删除。
+- **旧版本**：只用 flock、不登记票据的旧版本与新版本共存时，数据仍然互斥，只是旧版本不参与排队，等待退化为争抢 flock。
+
+批量写入不整段持有许可：入库按段取得与交还（[任务协调 3.1.2](02-task-coordination.md#312-引用发现)），回填按批（4.4）。SQLite 事务始终保持短小。索引 generation 锁等专用锁与写许可分开，不排队，冲突时由各自的调用方处理。
 
 执行内部即使并行等待不同目标的外部调用，SQLite commit 仍通过一个进程内提交队列串行完成。
 
@@ -453,10 +467,14 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在库里，同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（计划 26 的 04–07 合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
-- **应用。** 增补集由显式命令应用，可以在服务运行时执行：取写许可，在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。启动不自动应用。
-- **回填。** 应用之后由服务在后台按批回填，每批一个短事务，让行给前台写入，记录进度，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。
-- **新版本打开。** 缺少本版本需要的增补集时拒绝打开并给出明确原因；增补集已应用、回填未完成时照常打开。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **应用。** 增补集由显式命令 `storage schema-apply --catalog PATH --addition NAME` 应用，每次一项，可以在服务运行时执行：按 [3.3](#33-写入准入与并发) 排队取写许可（最多等 10 s），在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。已登记的一项再应用返回 `catalog-addition-already-applied`。启动不自动应用。操作步骤见[初始化与恢复指南](../../guides/upgrade.md#结构追加)。
+- **回填。** 应用之后由服务在后台按批回填，每批一个短事务，进度与这一批的写入同事务记在登记表里，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。回填这样让行给前台写入：
+  - 每批最多处理 1,024 个键；每处理 32 个键检查一次，满 40 ms 就提交这一批并留下游标。
+  - 回填与前台写入共用 [3.3](#33-写入准入与并发) 的写许可队列：每批结束交还许可，再登记下一批。
+  - 有前台写入在等时，回填不取下一批，除非保底份额不足：前台与回填同时在等的期间，以 2 s 为一个结算窗口，回填已占的持许可时间不到（窗口内总持许可时间 + 200 ms）的五分之一时，先让回填做一批。200 ms 是为下一段前台写入预留的时间。
+  - 没有回填在等时，前台写入不计入份额，也不给以后的回填留下欠账。
+- **新版本打开。** 缺少本版本需要的增补集时以 `catalog-addition-required` 拒绝打开，并写出缺的那一项的名字；增补集已应用、回填未完成时照常打开。`storage schema-inspect` 列出已登记的增补集、各自的回填进度与不认识的对象。
 - **旧版本打开。** 基础布局与本版本认识的增补集照旧精确核对；不认识的对象与已知表末尾新加的列不拒绝，在 `storage schema-inspect` 里列出。
 - **旧写入者。** 旧版本的写入不知道新增的表。凡由增补集维护的派生数据，或由触发器直接维护，或由触发器把受影响的行记成待补，再由新版本补上，不依赖应用代码在同一事务里写入。这只覆盖留下持久事实的写入；旧版本不留记录的动作（例如对已有 PDF 的文献同步请求全文，只返回报告）无从补记。
 - **触发器与新列。** 增补集的触发器只用 SQLite 内建函数，因为旧版本的连接没有注册新函数。新列必须可空或带默认值，所有写入（包括触发器里的写入）按列名写。schema 19 的存量触发器有按列位置写入的，在第一个例外中重建为按列名写入，只重建触发器，不改数据。

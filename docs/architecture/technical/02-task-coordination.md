@@ -265,6 +265,8 @@ Metadata 边界的 raw-item `accepted` 只表示该 item 已成功转换为中�
 
 `ProviderRelationObservation` 是供应商有向边的最小持久化单位，也是后续 DiscoveryRun 可以重新读取的单位。一次查询返回几十或上万条边时，每条仍形成独立 observation，但 Entry 只按供应商返回顺序组成最多 256 条的冻结 publication batch，避免逐边事务和无界长事务。批内失败整体回滚，正常取消在批次之间生效，先前批次已经提交的来源事实保留；这不会立即创建对应数量的 Literature、Reference 或 support。未进入本次边界、元数据不足或接纳失败的 observation 独立保留；它没有 expanded/status 字段，也不自行构成数据库补全目标。
 
+**分段写入**（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 7 条）：引用扩展从 Provider 已缓冲的回包里每次取至多 128 条结果组成一段，一段取一次写许可（[存储 3.3](07-versioned-storage.md#33-写入准入与并发)）、开一个事务写完。写满 150 ms、本进程有前台写入在等，或写满 80 ms 后其他进程有前台写入在等时，提前提交这一段并交出许可。一篇的关系多时可以切成几段，“已查”写在最后一段。段失败时整段回滚，从段首重做，已提交的段不受影响。来源进度、检查点等执行事件仍逐条记录，随所在的段同事务提交。段内复用已通过的文本校验、规范化键、规范 JSON 与散列；写入连接保留至多 256 条预编译语句，跨段复用。入库吞吐的目标见[查询技术篇 2.4](06-retrieval-context.md#24-规模与目标耗时)。
+
 已经保存的参考文献原文也可以成为明确引用发现的输入：
 
 ```text
@@ -575,7 +577,7 @@ Report 是稳定 Model；日志消息、level、格式、时间和可选上下�
 
 ### 5.2 并发、中断与恢复
 
-写执行在形成实际目标前通过 Entry 的 Write Admission Port 非阻塞获得核心写锁。锁由 Storage 实现；冲突立即返回稳定结果。
+写执行在形成实际写入前通过 Entry 的 Write Admission Port 取得核心写许可。许可由 Storage 实现，跨进程排队，到截止仍未取得时返回 `write-admission-conflict`（[存储 3.3](07-versioned-storage.md#33-写入准入与并发)）。
 
 Selector 展开、Meta 去重、目标排除和候选排序在锁内的一致 snapshot 中完成，结果只成为内存中的不可变 target tuple，不写入数据库。之后释放读取事务但保持本次核心写准入；运行只消费该 tuple，不动态重查范围吸收新目标。
 
@@ -593,7 +595,11 @@ Entry 编排可以并行等待不同 `Literature` 的网络、浏览器、Parser
 
 正常结束、普通异常和用户受控中断都应尽可能返回截至当时的 Report。`kill -9`、断电等硬崩溃不保证生成最终 Report；下一次写操作重新获得锁、处理可能遗留的 `RUNNING` DiscoveryRun，并从当前权威事实重新形成补全目标。数据库中没有需要结束或恢复的 BatchRun。新操作不恢复旧线程、队列、HTTP 请求、浏览器页面、Provider cursor、Parser、LLM 调用、内存候选或 Report。
 
-**引用扩展的进度**：每查完一篇，它的引用结果按段与 `citation-write-checkpoint` 执行事件在同一事务里写入，最后一段记下“已查”。这些检查点按首次提交的顺序保存新发现的文献及其深度，与任务保存的种子一起足以还原待查队列与已查集合，不另建队列表。续跑时按 `task_event_target` 索引分页读取检查点，在进程外的临时 SQLite 文件里重建队列并按页取出待查项，进程内存与扩展规模无关；查询顺序与一次跑完相同（种子在前，其余按首次提交入队）。中断时正在查的那一篇最多重查一次。没有检查点的任务（由 `56d843ab` 及更早版本开始）续跑时从种子重新开始一轮，已提交的书目、引用与批次保留。
+**引用扩展的运行与发布**：引用扩展写第一段时建立 DiscoveryRun 并即为 `RUNNING`，入库批次同时为 `running`。DiscoveryResult、发现原因与批次成员随各段写入（[3.1.2](#312-引用发现)），已写入的立即可读；结算只写终态（run 状态、各 Provider 的终止结果、批次的状态与结果），不再在结束时一次发布全部结果。主题搜索仍在结束时一次原子发布。
+
+**中断与结算**：任务收到中断（`jobs run` 收到 SIGTERM 或 SIGINT、停服、取消）时，中断信号传到引用与补查的 Provider HTTP 请求、段的写许可等待与来源冷却的等待；从中断到结算不超过 20 s。收尾期间再收到信号时提示并继续收尾。结算后任务、目标与批次为 `interrupted`，run 为 `INTERRUPTED`，可以用 `jobs resume` 后 `jobs run` 在同一 run 与批次上续跑。进程被 SIGKILL 时来不及结算；下次服务或写入型 CLI 启动时，按在途尝试的最新检查点结算 run 与批次。
+
+**引用扩展的进度**：每查完一篇，它的引用结果按段与 `citation-write-checkpoint` 执行事件在同一事务里写入，最后一段记下“已查”。这些检查点按首次提交的顺序保存新发现的文献及其深度，与任务保存的种子一起足以还原待查队列与已查集合，不另建队列表。续跑时按 `task_event_target` 索引分页读取检查点，在进程外的临时 SQLite 文件里重建队列并按页取出待查项，进程内存与扩展规模无关；查询顺序与一次跑完相同（种子在前，其余按首次提交入队）。中断时正在查的那一篇最多重查一次。续跑时，旧检查点里已提交、但还没有作为结果发布的部分先幂等地补发，再接着查。续跑时 Provider 的返回与上次写到一半时不同的，保留已提交的关系，写入新的返回，记一条 `citation-response-replaced` 事件后继续，任务不因此失败。没有检查点的任务（由 `56d843ab` 及更早版本开始）续跑时从种子重新开始一轮，已提交的书目、引用与批次保留。`citation-write-checkpoint` 只供续跑读取，任务详情与事件列表不显示。
 
 **来源冷却**：引用扩展中某个来源返回限流（HTTP 429，或 CORE 带额度耗尽头的 403）时，该来源进入冷却：按 `Retry-After` 等待，没有时依次等待 1、5、15、60、60、60 分钟；第六次重试仍被限流，本任务内停用该来源。一次成功的调用说明来源已恢复，之后的限流从头计次。冷却期间不向该来源发请求，其他来源与队列照常推进；冷却期间跳过该来源的“文献 × 来源”进入待补查队列，来源恢复后在本任务内按登记顺序补查，写法与正常查询相同。“已查”表示这一篇的正常遍历已结算，欠下的来源由待补查队列记录。冷却截止时间、重试次数、停用原因与待补查项随检查点在同一事务里保存，续跑时照常恢复。任务详情的 `task.events` 给出 `citation-source-cooldown` 与 `citation-source-deferred` 事件，`task.citation_source_cooldowns` 给出每个来源的当前状态与待补查样本（最多 32 组，每组 20 项）。
 
@@ -1552,6 +1558,16 @@ PDF 保留原 `acquisition-attempt`；Browser 的 escalated 不算实际请求�
 这里的 request 是一次实际派发过网络的逻辑来源调用；来源内部分页、重定向与 HTTP 自动重试不另算一次逻辑调用。进度事件只有受限标识、枚举、时间与数字，不带 URL、正文、headers 或凭据。所有来源问题复用 `SourceProblem`：error、not-configured、credential-invalid、no-fulltext-permission；只有认证通过且有明确全文拒绝证据才可给出最后一种，裸 403 是 error。码与 HTTP 状态只放 technical_details。历史码仍只读解码，公开来源轨迹与 Browser 错误经安全投影输出。
 
 HTTP 任务详情与 task-run、CLI `jobs inspect/progress`、MCP `read_task/inspect_task/task_run` 返回同一 source_results。统计读取为 `POST /api/v1/query/source-statistics`、CLI `sources statistics --request FILE|-`、MCP `source_statistics`。读取仅使用现有任务事件，不初始化执行 runtime、不恢复或启动任务，也不探测来源。直接测试为 `source-results`、`metadata-source-results`、`source-results-adapters`、`source-presentation` 与既有 acquisition-trace 测试。
+
+### 10.2 任务详情的读取
+
+任务详情（HTTP `/api/tasks/:job_id`、CLI `jobs inspect`、MCP `read_task` / `inspect_task`）里的来源合计与事件摘要由这个任务的执行事件归约而来。执行事件只追加，所以读取是增量的，耗时与任务的记录条数无关：
+
+- **进程内缓存**：每个 SQLite worker 按任务缓存归约状态与已读到的位置，最多 32 个任务；再次读取只读新增的事件。续读前核对任务的创建时间、已读前缀的条数与尾事件、catalog 身份与 schema，不符时整读重建。
+- **整读**：没有可用缓存时整读，在长请求道上分段执行，每段最多 1,000 条事件（[存储 2.5](07-versioned-storage.md#25-sqlite-连接策略)），不挡短请求；耗时与任务的事件条数成正比。
+- **旁路文件**：归约状态与去重用的临时库一起存成 `<home>/.sciretriever/cache/task-detail/<hash>.checkpoint`，`<hash>` 是 catalog 路径与 `job_id` 的 SHA-256，服务与 CLI 共用。整读之后，以及之后每新增 1,000 条事件，在读事务之外原子写出。进程重启后的首读先载入旁路，核对任务、前缀与尾事件、catalog 身份（文件的 inode 与结构身份）与 schema；都符合时只读旁路之后的事件，任何一项不符就删掉旁路、整读重建。
+- **上限**：旁路是可以随时删除、可以重建的缓存，不是事实。目录按最近写出保留至多 32 个文件、合计 512 MiB，超出的删除；单个旁路超过 128 MiB 时不写出，这个任务每次进程重启后整读。
+- **预热**：catalog 被复制或替换后 inode 改变，旧旁路全部失效；新版本第一次部署后也没有旁路。这时用 CLI 把常看的任务各读一次写出旁路，步骤见[初始化与恢复指南](../../guides/upgrade.md#部署后预热任务详情)。缓存淘汰之后的大任务第一次打开仍是整读。
 
 ## 11. 目标接口（尚未实现）
 

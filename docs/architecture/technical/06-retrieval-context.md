@@ -155,6 +155,7 @@ LibrarySearchRequest
   sort: LibrarySort = "publication-year-desc"
   limit: int = 50
   cursor: str | None = None
+  window_cursor?: str        # 上一页的 next_window_cursor，查更早的一窗；与 cursor 互斥
 
 LiteratureSearchItem
   literature: Literature
@@ -173,13 +174,34 @@ LibrarySearchPage
   items: tuple[LiteratureSearchItem, ...]
   total_count: int
   next_cursor: str | None
+  count_truncated?: true          # 命中超过 10,000，total_count 只算到 10,000
+  status_updating?: true          # 见 2.1.8
+  counts_backfill_pending?: true  # 见 2.1.8
+  relevance_limit?: 1000          # 按相关度只能翻到前 1,000 条
+  relevance_scored_count?: int    # 工作集只给这么多篇打了分，其余按工作集顺序排在后面
+  scan_incomplete?: true          # 这一窗之外还有更早的原始命中或成员没有查
+  scan_side?: "hits" | "members"  # 窗口开在原始命中一侧还是成员一侧
+  scan_limit?: int                # 这一窗最多查多少条原始命中或多少篇成员
+  next_window_cursor?: str        # 传回 window_cursor，查同一侧更早的一窗
 ```
 
-`limit >= 1`；cursor 非空时是调用方不得解释或修改的不透明字符串，并与规范化 query、sort 和稳定位置绑定。cursor 不保存查询或数据库 snapshot；后续翻页重新读取当时的 current facts，数据库在两次请求之间变化时结果和 `total_count` 可以相应变化。`relevance` 只允许在 `query.text` 非空时使用。年份或标题缺失的记录在对应排序中排在具有该值的记录之后；所有排序最后使用 `literature_id` 作为稳定 tie-breaker。`total_count >= 0`，表示忽略本节 cursor/limit 后同一 query 的命中数，口径同 2.1.8 的截断：有筛选或搜索且超过 10,000 时只算到 10,000 并带 `count_truncated`；总数在第一页算出，续页沿用游标里的值，不再重算；按 `relevance` 排序时只能翻到相关度最高的前 1,000 条，命中数超过 1,000 时页面带 `relevance_limit: 1000`，翻到第 1,000 条即止。处理范围的展开（`QuerySelector` 与批量选择）不受这个上限影响。`items` 不重复且数量不超过 limit，`next_cursor` 只在仍有下一页时存在。
+`limit >= 1`；cursor 非空时是调用方不得解释或修改的不透明字符串，并与规范化 query、sort 和稳定位置绑定。cursor 不保存查询或数据库 snapshot；后续翻页重新读取当时的 current facts，数据库在两次请求之间变化时结果和 `total_count` 可以相应变化。`relevance` 只允许在 `query.text` 非空时使用。年份或标题缺失的记录在对应排序中排在具有该值的记录之后；所有排序最后使用 `literature_id` 作为稳定 tie-breaker。`total_count >= 0`，表示忽略本节 cursor/limit 后同一 query 的命中数，口径同 2.1.8 的截断：有筛选或搜索且超过 10,000 时只算到 10,000 并带 `count_truncated`；总数在第一页算出，续页沿用游标里的值，不再重算；按 `relevance` 排序时只能翻到相关度最高的前 1,000 条，命中数超过 1,000 或扫描未完（见下文的搜索窗口）时页面带 `relevance_limit: 1000`，翻到第 1,000 条即止。处理范围的展开（`QuerySelector` 与批量选择）不受这个上限影响。`items` 不重复且数量不超过 limit，`next_cursor` 只在仍有下一页时存在。
 
 `intake-desc` 按最早书目观察的时间（`intake_at`，“最近入库”）；`collected-desc` 按加入文献库的时间（`collected_at`，“最近加入”），在加入的同一事务里写入；已在文献库里的再次加入不改时间，移出文献库时删去，之后再加入时取那一次的时间；历史文献按选用证据自带的最早时间回填，没有时间的排在最后。
 
-**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：文献库里的文献 `collected-desc`，全库、候选、文件夹、入库批次与发现批次 `intake-desc`，最近读过 `opened-desc`，文本搜索 `relevance`；未指定时用这些默认值。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，翻任意一页只与页大小有关。`relevance` 的第一页给全部命中打分并取前 1,000 条，排名在进程内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
+**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：文献库里的文献 `collected-desc`，全库、候选、文件夹、入库批次与发现批次 `intake-desc`，最近读过 `opened-desc`，文本搜索 `relevance`；未指定时用这些默认值。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
+
+**搜索窗口与成员窗口。** 带 `text` 的搜索、计数（[2.1.8](#218-文献库计数与全文取得情况)）与分面（[2.1.6](#216-入库批次范围词频与-pdf-获取范围)）不扫完全部命中，而是在一个窗口里筛选、计数与排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 4 条）：
+
+- **原始命中窗口**：按 FTS5 rowid 倒序（最近写入索引的在前）取至多 C = 75,000 条原始命中，再在其中应用其他条件、计数、分面、打分与排序；另做一次 rowid 查找，看窗口之外是否还有更早的原始命中，有就带 `scan_incomplete`。在全部文献或候选里搜索总是走这一侧。
+- **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按入库时间，文献库按加入时间，最近读过按打开时间，都是倒序。
+- **选边**：工作集按估算的工作量选较便宜的一侧，每条原始命中约 10 µs，每篇成员约 77 µs。不超过 10,000 篇的工作集在较便宜的一侧扫完，结果、计数与分面都精确，不带 `scan_incomplete`。超过 10,000 篇的在较便宜的一侧开窗：原始命中取 C 条，或按工作集顺序取最近的 C_m = 8,000 篇成员。
+- **续查**：扫描未完时页面带 `scan_incomplete`、`scan_side`、`scan_limit` 与 `next_window_cursor`，扫描完成时这四项都不出现。把 `next_window_cursor` 作为 `window_cursor` 传给搜索、计数或分面，就在同一侧查更早的一窗。窗口游标只绑定 FTS 查询的指纹与窗口边界（工作集另绑定范围与所走的一侧），所以同一检索词下不同筛选的搜索、计数与分面读的是同一窗；`window_cursor` 与翻页的 `cursor` 不能同时给出。
+- **排序**：扫描未完时只接受 `relevance`，成员窗口另接受该工作集自身的时间排序；其他排序返回 `library-sort-scope-limit`。
+- **成员一侧的打分预算**：成员一侧先精确找出全部命中，再按工作集顺序取预算之内能打分的最长前缀做 BM25。预算是 6,000,000 个工作量单位，每篇扣（这篇的索引词数 + 256）×（检索文本切成的 FTS 短语数）。已打分的按相关度排在前面，其余按工作集顺序排在后面；只给一部分打了分时，页面带 `relevance_scored_count`。匹配、计数与分面不受预算影响，仍然精确。
+- **分数**：两侧给出的分数都与 SQLite FTS5 原生的 `bm25()` 相同；成员一侧使用全库的 FTS5 统计，高频词照常计词频并计入预算。
+
+界面上的写法见[页面规格](../web/page-specs.md#文献库)的搜索结果一节。
 
 每个 `LiteratureSearchItem` 表示一篇具体 `Literature`，不按 `MetaLiterature` 折叠。不同 Provider 的重复记录已经作为同一 Literature 的多个 observations 收敛，不制造多个列表项；同一 MetaLiterature 下的不同明确版本仍分别出现，并通过 `literature.meta_literature_id` 归组。`Literature` 已经包含当前完整 `LiteratureMetadata` 和派生 `LiteratureStatus`，因此 SearchItem 不在顶层重复 metadata/status；revision/hash、第一缺失步骤和人工 PDF 标记是当前读取上下文的补充。
 
@@ -375,6 +397,9 @@ IntakeProgress
 ```text
 LibraryFacets
   total
+  facets_truncated?: true                     # 命中超过 10,000，覆盖与排名来自前 10,000 个版本
+  scan_incomplete?: true                      # 只统计了搜索窗口里的命中（2.1.2）
+  count_truncated?, status_updating?, counts_backfill_pending?   # 同 LibraryCounts（2.1.8）
   coverage: {tags, keywords, subject_terms}   # 当前结果里有这一层词的篇数
   tags: tuple[{tag_id, value, count}, ...]   # value 为标签当前名称
   keywords: tuple[{value, count, tag: {tag_id, name} | None}, ...]
@@ -389,7 +414,7 @@ AcquirePdfCounts
 ```
 
 - **批次**：每次主题发现、引用扩展各形成一个批次；入库过程的批次在建立时就存在，确认后才接纳成员。CLI 与 stdio 的书目入口同样经入库过程。设备 HTTP 的 origin 为 web，`initiated_by` 区分设备与 local:web/cli/mcp。接口见[入库 HTTP](01-product-interface.md#242-入库-http)，导入规则见[书目交换](03-literature-materials.md#61-书目交换规则)与[入库](03-literature-materials.md#64-入库)。成员与身份发布在同一事务提交；同一篇按 created > enriched > matched 计一次。`counts.hits` 是成员数；`legacy` 批次的 hits 不满足 created + enriched + matched 等式。异常或进程退出的发现批次保留已接纳的成员，结果读作 `interrupted`。列表按 `created_at` 倒序翻页，人工改名为单行 1–120 字。
-- **词频**（层次与排列见 [ADR 0053](../decisions/0053-scope-terms-led-by-tags.md)）：对一个 `LibraryQuery` 的全部命中统计标签、作者关键词和主题词，同篇同词计一次，按篇数降序、词升序，每层最多 30 个。
+- **词频**（层次与排列见 [ADR 0053](../decisions/0053-scope-terms-led-by-tags.md)）：对一个 `LibraryQuery` 的全部命中统计标签、作者关键词和主题词，同篇同词计一次，按篇数降序、词升序，每层最多 30 个。请求是 `{query, limit, window_cursor?}`；命中多于 10,000 个版本时的截断与搜索窗口见 [2.1.8](#218-文献库计数与全文取得情况)。
   - 标签只计 `active` 的标签直接标注的篇数，主次都算；`tag_id` 即标签筛选用的 ID。标签筛选包含子标签，所以父标签筛出的篇数可能多于词频。
   - 作者关键词规范化后等于某个 `active` 标签的名称或别名时，`tag` 给出该标签，否则为 `None`。
   - `coverage` 各项是当前结果里至少有一个该层词的篇数，不超过 `total`。
@@ -467,7 +492,7 @@ PDF 部分没有默认文本时为 null；非 PDF 资产没有这个字段。
 
 #### 2.1.8 文献库计数与全文取得情况
 
-`LibraryCounts` 是文献库计数的读取结果。CLI 为 `literature counts --request FILE`，MCP 为 `library_counts`，HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery}`，三者共用同一合同。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
+`LibraryCounts` 是文献库计数的读取结果。CLI 为 `literature counts --request FILE`，MCP 为 `library_counts`，HTTP 为查询路径 `library-counts`；请求是 `{query: LibraryQuery, window_cursor?: str}`（`window_cursor` 见 [2.1.2](#212-搜索请求与页面)），三者共用同一合同。合同的边界解析在 `packages/contracts/src/library-counts.ts`。
 
 ```text
 LibraryCounts
@@ -479,6 +504,7 @@ LibraryCounts
   full_text: FullTextCounts       # 见下文
   status_updating?: true          # 标签上限或建档方式改变后，状态正在后台重算；重算完后省略
   count_truncated?: true          # 有筛选或搜索且命中超过 10,000 个版本时出现，各数只算到 10,000（显示“1 万以上”）
+  scan_incomplete?: true          # 带文本时只数了搜索窗口里的命中，各数是“至少 n”（2.1.2）
   counts_backfill_pending?: true  # 迁移后的计数器回填尚未完成
   collection_counts?: {collected: int, discovered_only: int}  # 全部文献中文献库与候选的版本数
 
@@ -502,11 +528,11 @@ FullTextCounts
 - **关系**：`total = obtained + missing`，`exhausted ≤ missing`。“还可以再试”是 `missing − exhausted`，入口可以这样显示，合同不另设字段。
 - **与状态计数的关系**：状态计数按版本，`full_text` 按论文，两者不能相加相减。例如一篇论文的预印本是 `UNREVIEWED`、正式版是 `READY`，状态计数里两个版本各计一次，`full_text` 里这篇论文只计一次，算已取得。
 
-**计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。
+**计数器与截断。** 没有筛选，或只按文献库或候选筛选时，各数来自写入时维护的计数器（候选为全部文献减文献库），读取是常数级；计数器与文献状态在同一事务里增减，其他写入者的变更由触发器记下、后台按变化量改正，等待改正期间从同一快照精确计算。有筛选或搜索时，计数与分面取到第 10,001 个命中即停：超过时带 `count_truncated`，分面带 `facets_truncated`，表示分面的覆盖与排名来自前 10,000 个版本；全部文献与文献库的总数仍准确（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 2 条）。带文本时，计数与分面只数搜索窗口里的命中（[2.1.2](#212-搜索请求与页面)）；窗口之外还有更早的原始命中或成员时带 `scan_incomplete`，各数表示“至少 n”，两种标记可以同时出现。
 
 **准确数。** `LibraryExactCountRequest {kind: "counts" | "search-total", query} | {kind: "facets", query, limit}` 在长请求道上用一个读快照算出准确数，可取消，返回 `snapshot_at` 与对应结果；每次请求重新计算，不缓存。HTTP `/api/v1/query/library-exact-count`、CLI `literature exact-count`、MCP `library_exact_count` 共用这个合同。
 
-**一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。这些数是查询时的聚合，不另存（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）。
+**一致性与只读。** 同一次读取的全部数字来自同一个只读快照。计数不联网、不调用模型、不创建任务，不写库（规1）。全部文献与文献库的各数读自写入时维护的计数器（[存储 2.3.6](07-versioned-storage.md#236-有意保存与有意推导)）；有筛选或搜索时的各数是查询时的聚合，不另存。
 
 **筛选“有主 PDF”。** `LibraryQuery.has_primary_pdf` 为 true 时只匹配有主 PDF 的版本，为 false 时只匹配没有主 PDF 的版本，null 或省略时不筛选。它按版本，与列表的单位相同。省略时不进入规范化的查询，已有请求与 cursor 的字节不变。用它列出缺 PDF 的版本时，列表按版本列出，所以条数可以多于对应的论文数。
 
@@ -600,7 +626,7 @@ content 的 canonical JSON、hash 与生成谱系；ParserResult 也重算规范
 [文献详情](../../../migration/evidence/runtime/literature-detail.md)。`Application.literatureArtifacts.withArtifact()`
 提供有作用域、大小预算和取消的只读字节流；Entry `exportArtifact()` 使用同一 verified reader 原子导出，默认
 拒绝已存在目标。具体边界见[artifact 读取与导出](../../../migration/evidence/runtime/literature-artifact.md)。
-当前搜索匹配范围会物化到内存，完整内容容量验收仍待实现；搜索证据见[状态与搜索](../../../migration/evidence/runtime/literature-query.md)。
+搜索不物化全部匹配：带文本时至多读一个原始命中窗口或成员窗口，不带文本的大范围只按有索引的排序用游标翻页（[2.1.2](#212-搜索请求与页面)）；搜索证据见[状态与搜索](../../../migration/evidence/runtime/literature-query.md)。
 
 ### 2.4 规模与目标耗时
 
@@ -616,8 +642,9 @@ content 的 canonical JSON、hash 与生成谱系；ParserResult 也重算规范
 | 搜索索引落后于写入                       | ≤ 2 分钟                                    |
 | 另一进程持续写入时，一次写入等到写许可   | ≤ 1 s                                       |
 | 持续大批入库同时有后台回填               | 入库 ≥ 每秒 80 篇；回填耗时 ≤ 空闲时的 5 倍 |
+| 入库吞吐（引用扩展的结果，在本机上）     | ≥ 每秒 100 篇，一万篇与一百万篇上相近       |
 
-超过一万篇的工作集，计数按 10,000 截断，排序只提供 ADR 0065 第 6 节第 3 条列出的几种。搜索的耗时按固定命中数在两种规模上对比；另有几乎全库都命中的查询、高频词加上一条都不符合的筛选（取最贵的作者筛选）、三个高频词加这种筛选，以及刚超过一万篇的工作集里搜高频词，任何筛选组合的第一屏都须达到上表的目标，不留例外。任务详情的耗时按任务大小分档测，不与库的大小对比。打开 PDF 的目标见[阅读体验](../web/reading-experience.md)的验收表。现状与这些目标的差距及处理见[计划 26](../../plans/2026-11-21-library-scale/README.md)。
+超过一万篇的工作集，计数按 10,000 截断，排序只提供 ADR 0065 第 6 节第 3 条列出的几种；搜索窗口的大小与打分预算见 [2.1.2](#212-搜索请求与页面)，入库的分段写入见[任务协调 3.1.2](02-task-coordination.md#312-引用发现)。搜索的耗时按固定命中数在两种规模上对比；另有几乎全库都命中的查询、高频词加上一条都不符合的筛选（取最贵的作者筛选）、三个高频词加这种筛选，以及刚超过一万篇的工作集里搜高频词，任何筛选组合的第一屏都须达到上表的目标，不留例外。任务详情的耗时按任务大小分档测，不与库的大小对比。打开 PDF 的目标见[阅读体验](../web/reading-experience.md)的验收表。
 
 ## 3. 独立查询应用与只读生命周期
 
@@ -756,7 +783,7 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 ### 4.6 并发、取消与性能边界
 
-当前 QueryApplication 为普通材料／库读取和检索各持有一个只读 SQLite worker；材料与知识检索共用后者，数量不随请求增加。冷检索和 `data_version` 变化后的首次读取都只做固定大小的身份/布局检查，不运行全库健康检查；具体检查和维护边界见 [4.9](#49-材料-context-的实现边界)。应用关闭先 drain 两个 Context service，再关闭检索 worker 和材料 reader；启动失败复用同一清理路径。维护 Application 为索引构建持有一个独立 SQLite worker，避免整代完整性检查的同步工作堵住建档普通读写队列；全部 generation/repair 状态留在这个连接，共享 catalog 写入 admission，批量写入仍按同一规则串行。HTTP 取消不终止共享 worker，已发送的同步 SQLite 工作仍需结算。
+当前 QueryApplication 的库读取按[存储 2.5](07-versioned-storage.md#25-sqlite-连接策略)分为短请求与长请求两道，各由一个只读 SQLite worker 执行；材料与知识检索共用另一个只读 worker；数量都不随请求增加。维护 Application 的空闲 WAL 检查另有自己的 worker（同见存储 2.5）。冷检索和 `data_version` 变化后的首次读取都只做固定大小的身份/布局检查，不运行全库健康检查；具体检查和维护边界见 [4.9](#49-材料-context-的实现边界)。应用关闭先 drain 两个 Context service，再关闭检索 worker 和材料 reader；启动失败复用同一清理路径。维护 Application 为索引构建持有一个独立 SQLite worker，避免整代完整性检查的同步工作堵住建档普通读写队列；全部 generation/repair 状态留在这个连接，共享 catalog 写入 admission，批量写入仍按同一规则串行。HTTP 取消不终止共享 worker，已发送的同步 SQLite 工作仍需结算。
 
 一次读取内部使用已提交 snapshot 和固定 artifact 引用，不混合两个 current 版本。跨页是否固定数据库 snapshot 取决于协议；现有 Library 分页只保证单页一致，新协议若固定索引 generation也不能假称底层业务永不变化。
 
@@ -791,6 +818,8 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 全部变化都追上同一 source watermark 后，短事务才将 active.source_revision 推进到该值。分批期间每篇接纳仍原子完成，查询以落后覆盖返回可验证的命中。游标 v3 固定查询、active generation、水位及 state_token；state() 在同一读取快照中仅以代头标量形成 token，不扫描条目。每篇接纳事务使无效证书中的 posting 标记变化，即使水位/条数不变也使旧 token 失效；查询结束再核对 token，变化时返回 context-cursor-invalid。单独的源写入不会作废尚未变更的 active 游标，完成刷新或显式验证改变代状态则要求重新查询。旧 v2 游标返回相同的重新查询错误；不新增 schema 列或迁移。
 
 **显式重建与验证**：`build()` 始终完整读源、创建新 generation，保留原整代校验/CAS；不复用旧 FTS 文字。`verify()` 逐篇从源重算预期条目，与 active 的条目和文字逐项比较，再执行 SQLite/外键健康检查、FTS integrity-check 和整份内容/倒排哈希。成功返回 `IndexVerificationResult {schema_version:1,status:"verified",generation_id,source_revision,entry_count,source_count,elapsed_ms}`。完整哈希扫描在业务写入 admission 外形成有界证明，最终短事务复核数据版本并保存证书；期间有来源或索引变化返回 index-stale，不把并发变化误标为损坏。
+
+**容量**：索引没有篇数、条目数或总文字量的上限。单个来源（一篇的元数据，或一个固定文档版本）写入索引的文字最多 64 MiB，超过时这次刷新或重建以 `index-limit` 失败。暂存或写入时磁盘或配额用尽（ENOSPC、EDQUOT、EFBIG）返回 `index-storage-full`。服务启动时，如果上一次刷新以 `index-limit` 失败，自动重新排队一次；仍超过单个来源上限的会再次失败，不循环重试。
 
 **退役代回收**：成功切换 active 后，以及下一次增量刷新比对来源前，持 generation 锁清理全部非 active 代，包括旧 ready 代与中断遗留的 building 暂存；当前结构不保存 failed 状态。每个事务通过 catalog admission 最多删除 128 个条目及对应 FTS 行，并以 1 MiB 原 FTS 文字为批次目标；单条超过目标时独立处理以继续进展。每批重读 active 并拒绝删除它，批次间释放写入 admission；只有条目清空才删除代头，不用一次外键级联删除整代。取消保留已提交回收；已经发布的 active 不撤销，剩余旧代下次刷新续清。回收不改变源 revision，也不自动 VACUUM；释放的页供 SQLite 复用。
 

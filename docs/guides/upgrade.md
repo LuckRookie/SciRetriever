@@ -83,7 +83,7 @@ node scripts/migrate-citation-limits-v19.mjs /absolute/path/to/offline-copy.sqli
 
 ## 结构追加
 
-新版本有时只给当前结构追加索引或表，不改已有数据。这类变化不走整库转换，而是一条显式命令。库里缺少新版本需要的追加时，启动和 `storage schema-inspect` 会以 `catalog-addition-required` 拒绝，并写出缺的那一项的名字。处理办法：先保存一致性备份，然后执行（可以在服务运行时执行，读取不受影响；命令不等待写许可，正好有写入时会立刻失败，稍后重试即可）
+新版本有时只给当前结构追加索引或表，不改已有数据。这类变化不走整库转换，而是一条显式命令。库里缺少新版本需要的追加时，启动和 `storage schema-inspect` 会以 `catalog-addition-required` 拒绝，并写出缺的那一项的名字。处理办法：先保存一致性备份，然后执行（可以在服务运行时执行，读取不受影响；命令和其他写入一起排队取写许可，最多等 10 秒，等不到时以 `write-admission-conflict` 失败，稍后重试即可）
 
 ```bash
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition <名字>
@@ -116,6 +116,27 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 ```
 
 旧构建不认识最近删除：换回旧构建时库照常可读写，但已删除的文献会在旧构建里照常显示，它重算过的计数也可能把它们算进去。
+
+## 部署后预热任务详情
+
+任务详情靠一份旁路缓存在进程重启后免去整读（[任务协调 10.2](../architecture/technical/02-task-coordination.md#102-任务详情的读取)）。新版本第一次部署后，以及 catalog 文件被替换（从备份恢复、换上迁移好的副本）之后，旧旁路都不能用，大任务第一次打开要整读。新服务起来之后预热一次：
+
+1. 用与服务同一构建的 CLI，以运行服务的同一用户执行，这样用的是同一个 home 与服务实际打开的那个 catalog。预热要在迁移与结构追加都做完之后进行：旁路核对 catalog 的身份与 schema，之前写出的会被丢弃。
+2. 列出要预热的任务：先取进行中与需处理的全部任务，再取最近结束的任务，去重后合计不超过 32 个（旁路最多保留 32 份）。任务多于一页时带上回执里的 `cursor` 接着取。
+
+   ```bash
+   echo '{"status_group":"active","limit":32}' | sciretriever jobs list --request -
+   echo '{"status_group":"attention","limit":32}' | sciretriever jobs list --request -
+   echo '{"status_group":"ended","limit":32}' | sciretriever jobs list --request -
+   ```
+
+3. 对每个任务读一次详情，读完即写出它的旁路：
+
+   ```bash
+   echo '{"job_id":"<job_id>"}' | sciretriever jobs inspect --request -
+   ```
+
+4. catalog 之后再被替换时，重做第 2、3 步。
 
 ## Web 守护的首次切换与程序升级
 
