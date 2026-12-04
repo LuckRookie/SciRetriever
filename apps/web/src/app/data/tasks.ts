@@ -150,6 +150,7 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "build-archive": "解析全文",
   "backfill-tags": "标签回溯",
   "recognize-literature": "识别书目",
+  "read-bibliography-from-text": "从原文读书目",
 };
 
 /** The range a scoped PDF task fixed at creation: on the job in lists, inside its selector in detail. */
