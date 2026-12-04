@@ -886,7 +886,7 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
   | 本机 CLI  | 在持有文献库的机器上运行的 `sciretriever` 命令。它以所有者身份运行，不另需开关                                                                                                                |
   | stdio MCP | 只在以 `sciretriever mcp --maintenance --owner` 启动时。`--owner` 默认关闭；不给出时，所有者操作的工具不列出，调用按不可用拒绝。`--owner` 只能与 `--maintenance` 一起给出，否则按无效参数拒绝 |
 
-- HTTP 版 MCP 和凭设备连接令牌访问的任何接口，都不能执行所有者操作，不论令牌勾选了哪些用途（需求[规7](../requirements.md#规7-访问控制)，[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2、8 节）。HTTP 版 MCP 给“操作”用途的是 `--maintenance` 的业务工具，所有者操作不在其中；它在服务进程内也不开启 `--owner`。
+- HTTP 版 MCP 与凭 Web 密钥访问的入库接口，都不能执行所有者操作（需求[规7](../requirements.md#规7-访问控制)，[ADR 0075](../decisions/0075-mcp-with-the-web-key.md)）。HTTP 版 MCP 提供的是 `--maintenance` 的业务工具，所有者操作不在其中；它在服务进程内也不开启 `--owner`。
 - 所有者操作是单独的命令和工具。机器入口上的 `run` 与辅助操作不因该入口能执行所有者操作而自动确认：没有有效的任务授权时，它们仍只生成待所有者确认的请求，再经所有者操作确认并设定本次预算。
 - 本机 CLI 与带 `--owner` 的 stdio MCP 以所有者身份执行：能在这台机器上用所有者账户启动它们的进程，就能执行所有者操作。所以 `--owner` 默认关闭，只供所有者本人使用；配给 Agent 的 stdio MCP 不带 `--owner`。
 - 持有任务授权的 Agent 在授权内确认自己的付费步骤（上表“持有任务授权的 Agent”一行），这不是所有者操作；凡是能发起 `run` 的入口都可以这样确认，包括 HTTP 版 MCP 的“操作”用途。

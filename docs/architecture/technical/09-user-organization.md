@@ -163,8 +163,6 @@
 | 读、导出 | 文献库“筛选”菜单 | `filters list`、`filters export`                                | `filters_query`  | `POST /api/v1/query/filters`       |
 | 写       | 文献库“筛选”菜单 | `filters create\|rename\|update\|delete\|import --request FILE` | `filters_manage` | `POST /api/v1/maintenance/filters` |
 
-- 设备用途与文件夹相同：`filters_query` 归 `read`，`filters_manage` 归 `operate`（[6.3](#63-agent-的同等授权)）。
-
 **浏览器中已有筛选的导入。** schema 18 之前，保存的筛选只存在浏览器的 `localStorage`（键 `sciretriever:react:sciretriever:library-views:v1:<catalog>`，最多 50 项）。这些旧数据只由使用者在 Web 上明确导入，不自动搬迁：
 
 - 入口在文献库的“筛选”菜单：“导入这个浏览器里保存的筛选（n 项）”，只在这个浏览器里还有未导入的项时显示，n 是未导入的项数。排布见[页面规格“文献库”](../web/page-specs.md#文献库)。
@@ -263,7 +261,7 @@
 - 它是缓存：可以由批注的原文、前后文与目标材料重新算出；批注被清除时一起删除；方法版本改变时不再使用，按新方法重新查找后覆盖。
 - 写入时机：阅读器在某个目标上定位成功（相似度不低于 0.7）后在后台写入，不移动正文（[阅读体验 5.2](../web/reading-experience.md#52-后台刷新)）。写入的校验同 [5.2](#52-锚点)：目标必须是这篇文献、同一部分的 PDF 或文档版本，页码（含 `continued.page`）与范围不超出。
 - 下次打开时直接使用记下的位置，不再查找。在一个目标上没有找到的批注，同一次会话里只查找一次，不记下“没有找到”。
-- 记录的写入是 `MarkOperation` 的 `place`：`{mark_id, target, similarity, method}`，`target` 为 `{pdf: {sha256, page, rects, continued?}}` 或 `{document: {document_version_id, start_utf8, end_utf8}}`；同一批注、同一目标再写入时替换。已删除的批注不能写入（`mark-deleted`），框选不能带 `continued`。它与其它写操作一样记进操作记录，设备用途 `operate`。
+- 记录的写入是 `MarkOperation` 的 `place`：`{mark_id, target, similarity, method}`，`target` 为 `{pdf: {sha256, page, rects, continued?}}` 或 `{document: {document_version_id, start_utf8, end_utf8}}`；同一批注、同一目标再写入时替换。已删除的批注不能写入（`mark-deleted`），框选不能带 `continued`。它与其它写操作一样记进操作记录。
 - `list` 的每条批注带 `places`：当前方法版本下记下的位置，各带目标、位置、相似度与方法版本。`export` 的 JSON 字段与 `list` 相同；Markdown 导出不变。
 - 表结构见[存储第 7 节](07-versioned-storage.md#7-运行审查存储)的 `reading_mark_places`。
 
@@ -295,18 +293,17 @@
 
 Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副本。能做什么由入口和授权决定：
 
-| 入口与授权                   | 文件夹                                           | 阅读记录             | 批注与笔记                    |
-| ---------------------------- | ------------------------------------------------ | -------------------- | ----------------------------- |
-| Web 登录                     | 读、写                                           | 写（打开阅读页时）   | 读、写、导出 Markdown         |
-| 本机 CLI                     | 读、写                                           | 写                   | 读、写、导出                  |
-| stdio MCP 只读模式           | 读（`folders_query`）                            | —                    | 读、导出（`marks_query`）     |
-| stdio MCP `--maintenance`    | 读、写（另加 `folders_manage`）                  | 写（`reading_open`） | 读、写（另加 `marks_manage`） |
-| HTTP MCP，设备用途 `read`    | 读                                               | —                    | 读、导出                      |
-| HTTP MCP，设备用途 `operate` | 写                                               | 写                   | 写                            |
-| 设备用途 `intake`            | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                    | —（导入的批注当前只计数）     |
+| 入口与授权                | 文件夹                                           | 阅读记录             | 批注与笔记                    |
+| ------------------------- | ------------------------------------------------ | -------------------- | ----------------------------- |
+| Web 登录                  | 读、写                                           | 写（打开阅读页时）   | 读、写、导出 Markdown         |
+| 本机 CLI                  | 读、写                                           | 写                   | 读、写、导出                  |
+| stdio MCP 只读模式        | 读（`folders_query`）                            | —                    | 读、导出（`marks_query`）     |
+| stdio MCP `--maintenance` | 读、写（另加 `folders_manage`）                  | 写（`reading_open`） | 读、写（另加 `marks_manage`） |
+| HTTP MCP（Web 密钥）      | 读、写                                           | 写（`reading_open`） | 读、写、导出                  |
+| 入库 HTTP（Web 密钥）     | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                    | —（导入的批注当前只计数）     |
 
-- 设备用途彼此不隐含：只有 `operate` 的令牌不能读，要读需同时勾选 `read`。用途的登记与校验见[设备连接](01-product-interface.md#241-设备连接与按用途准入)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
-- 设备令牌不能调用 `/api/v1/query/*` 与 `/api/v1/maintenance/*`；这些 HTTP 路径只对 Web 登录开放。
+- HTTP 版 MCP 与 stdio MCP `--maintenance` 的工具相同，见[机器接入](01-product-interface.md#241-机器接入web-密钥)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
+- Web 密钥不能调用 `/api/v1/query/*` 与 `/api/v1/maintenance/*`；这些 HTTP 路径只对 Web 登录开放。
 - Agent 删除文件夹或批注的效果与人相同：删除文件夹只解除成员，删除批注 30 天内可以恢复。
 
 ### 6.4 操作人与操作记录
@@ -338,7 +335,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **保存。** 一篇一行记在 `library_trash`（删除时间与操作人），行存在即在最近删除里，恢复即删除这一行。表、索引与维护计数的触发器由结构追加 `library-trash` 加入，见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)；删除与恢复后的计数在同一事务里更新。
 
-**授权。** HTTP 只对 Web 登录。MCP 的 `library_trash_manage` 与 `folders_manage` 相同：stdio 需要 `--maintenance`，HTTP MCP 需要设备用途 `operate`；`library_trash_query` 与 `folders_query` 相同，HTTP MCP 需要 `read`。
+**授权。** HTTP 只对 Web 登录。MCP 的 `library_trash_manage` 与 `folders_manage` 相同：stdio 需要 `--maintenance`，HTTP MCP 凭 Web 密钥即可；`library_trash_query` 与 `folders_query` 相同。
 
 ## 7. 三个入口
 
@@ -374,7 +371,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | `apps/server/test/library-folders.test.ts`    | 嵌套文件夹与成员、最近阅读、CLI/MCP/HTTP 同一结果、不调用模型                                                                                               |
 | `apps/server/test/reading-marks.test.ts`      | 批注的建立、锚点校验、改色与笔记、删除与恢复、Markdown/JSON 导出、各入口一致、外键完整                                                                      |
 | `apps/server/test/import-sessions.test.ts`    | 导入的分组层级与多归属；使用者改名、移动后再次导入不被改回                                                                                                  |
-| `apps/server/test/mcp-http.test.ts`           | HTTP MCP 按设备用途列出和拒绝 `folders_manage` 等工具                                                                                                       |
+| `apps/server/test/mcp-http.test.ts`           | HTTP MCP 凭 Web 密钥列出与 `--maintenance` 相同的工具                                                                                                       |
 | `apps/server/test/library-trash.test.ts`      | 删除后各处读不到、恢复后原样回来（含文件夹成员与阅读记录）、列表顺序与分页、计数、拒绝与忙碌、再次入库恢复、CLI/MCP/HTTP、结构追加                          |
 | `apps/server/test/library-candidates.test.ts` | 移出文献库（文件夹成员去掉、其余保留、计数、再次加入取新时间、`QuerySelector`、回填未完成时拒绝、CLI/MCP/HTTP）；打开阅读不加入；发现批次不恢复已删除的文献 |
 | `apps/web/test/next-folders.test.ts`          | Web 文件夹对话框与拖动、按文件夹筛选、记录最近阅读                                                                                                          |
@@ -387,7 +384,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 - **级联**：删除子树只删成员不删文献；删除文献（移到最近删除）不删除成员、阅读记录和批注，恢复后照旧可见；外键检查为空。
 - **删除与恢复**：30 天内能恢复，期满后下一次写入清除，再恢复返回 `mark-not-found`。
 - **文本变化**：发布新文档版本后，旧锚点不被改写；能找到的按位置显示，找不到的标为“仅 PDF”，不显示在错误位置。
-- **入口一致**：同一操作在 Web、CLI、stdio MCP、HTTP MCP 上结果相同；设备用途不足时既不列出工具，调用也被拒绝；设备令牌访问 `/api/v1/query/*` 被拒绝。
+- **入口一致**：同一操作在 Web、CLI、stdio MCP、HTTP MCP 上结果相同；带 Bearer 访问 `/api/v1/query/*` 返回 403 `bearer-not-allowed`。
 - **导入**：再次导入不改名、不移动、不恢复使用者删除的文件夹；一次性导入不建文件夹。
 - **导出**：Markdown 按页分组并写出颜色含义、原文与笔记；JSON 能被 `parseReadingMark` 逐条解析。
 - **查询不写入**：只读查询、读取批注和读取全文不写 `reading_history`。
@@ -415,10 +412,10 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **入口。**
 
-| 导出       | Web                                | CLI                             | MCP                         | 设备用途 |
-| ---------- | ---------------------------------- | ------------------------------- | --------------------------- | -------- |
-| 分组       | 侧栏“文件夹”一组的菜单：“导出分组” | `folders export --request FILE` | `folders_query` 的 `export` | `read`   |
-| 保存的筛选 | 文献库“筛选”菜单：“导出筛选”       | `filters export`                | `filters_query` 的 `export` | `read`   |
+| 导出       | Web                                | CLI                             | MCP                         |
+| ---------- | ---------------------------------- | ------------------------------- | --------------------------- |
+| 分组       | 侧栏“文件夹”一组的菜单：“导出分组” | `folders export --request FILE` | `folders_query` 的 `export` |
+| 保存的筛选 | 文献库“筛选”菜单：“导出筛选”       | `filters export`                | `filters_query` 的 `export` |
 
 ## 10. 方向：人和 Agent 产出的知识
 
