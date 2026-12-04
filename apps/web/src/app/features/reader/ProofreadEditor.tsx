@@ -1,3 +1,8 @@
+import {
+  answeredTask,
+  openPaperAction,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import { randomId } from "../../../browser-platform.js";
 import { copyText } from "../../../browser-platform.js";
 import { useEffect, useRef, useState } from "react";
@@ -224,20 +229,37 @@ export function ProofreadEditor({
     setBusy(true);
     setFailure("");
     try {
-      await archiveWrite(api, "archive", {
-        operation: "build",
-        request: {
-          schema_version: 2,
-          selector: { kind: "literatures", literature_ids: [id] },
-          mode: "full",
-          from_step: "proofread",
-          idempotency_key: randomId(),
+      // Followed in “进行中” to its end (page specs “进行中”).
+      await trackTask(
+        {
+          title: `重新校订 · ${pendingPages.length.toLocaleString()} 页`,
+          stage: "排队",
+          kind: "proofread",
+          literatureIds: [id],
         },
-      });
-      setPendingPages([]);
-      setMessage(
-        "已提交解析全文的任务：只重新校订待处理的页，其余页复用。进度见任务。",
+        async () =>
+          answeredTask(
+            await archiveWrite(api, "archive", {
+              operation: "build",
+              request: {
+                schema_version: 2,
+                selector: { kind: "literatures", literature_ids: [id] },
+                mode: "full",
+                from_step: "proofread",
+                idempotency_key: randomId(),
+              },
+            }),
+          ),
+        {
+          noTask: "没有需要重新校订的页",
+          ending: () => ({
+            result: "已重新校订",
+            actions: [openPaperAction(id, "打开", { reader: "doc" })],
+          }),
+        },
       );
+      setPendingPages([]);
+      setMessage("只重新校订待处理的页，其余页复用；进度在“进行中”。");
       invalidateMaterials(queries);
     } catch (error) {
       setFailure(errorMessage(error));

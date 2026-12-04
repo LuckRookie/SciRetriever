@@ -12,7 +12,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LibraryCounts } from "@sciretriever/contracts";
 import {
   Button,
@@ -61,7 +61,18 @@ import {
   type LiteratureChoice,
 } from "../data/library.js";
 import { recordReadingOpen } from "../data/folders.js";
-import { runningTaskCount, taskCountText } from "../data/tasks.js";
+import {
+  parseTaskDetail,
+  runningTaskCount,
+  taskCountText,
+} from "../data/tasks.js";
+import { isEnded, progress, useProgress } from "../data/progress.js";
+import {
+  detailProgress,
+  endTask,
+  syncActiveTasks,
+} from "../data/progress-tasks.js";
+import { ProgressArea } from "./ProgressArea.js";
 import { LibraryFolders, withoutScope } from "../features/library/Folders.js";
 import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
@@ -426,6 +437,58 @@ function Workspace({ api }: { api: ApiClient }) {
       invalidateMaterials(taskQueries);
     lastTasks.current = current;
   }, [tasks.data, taskQueries]);
+  // “进行中” follows the server's tasks: the active list adds the ones
+  // already running (an Agent's too) and moves the followed ones on; a
+  // followed task the list no longer has is read once and ended.
+  const shown = useProgress();
+  const working = shown.items.filter((item) => !isEnded(item));
+  useEffect(() => {
+    const list = (tasks.data as { tasks?: unknown } | undefined)?.tasks;
+    if (!Array.isArray(list)) return;
+    const gone = syncActiveTasks(list as Record<string, unknown>[]);
+    const controller = new AbortController();
+    for (const id of gone)
+      void api
+        .read(`/api/tasks/${encodeURIComponent(id)}`, controller.signal)
+        .then((value) => endTask(parseTaskDetail(value)))
+        .catch(() => undefined);
+    return () => controller.abort();
+  }, [tasks.data, api]);
+  // A task this page started, over one paper or a recognition: its detail
+  // gives the stage (“获取 PDF”, “解析材料”) or the papers read so far.
+  const followed = working
+    .filter((item) => item.local && item.taskId && !item.count)
+    .map((item) => item.taskId!)
+    .join(" ");
+  const details = useQueries({
+    queries: (followed ? followed.split(" ") : []).map((id) => ({
+      queryKey: ["tasks", "progress", id],
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        parseTaskDetail(
+          await api.read(`/api/tasks/${encodeURIComponent(id)}`, signal),
+        ),
+      refetchInterval: (query: Parameters<typeof pacedInterval>[0]) =>
+        pacedInterval(query, 3000),
+    })),
+  });
+  const detailStamp = details.map((query) => query.dataUpdatedAt).join(" ");
+  useEffect(() => {
+    for (const query of details) {
+      const detail = query.data;
+      if (!detail) continue;
+      const item = progress.byTask(String(detail.job.job_id));
+      if (!item) continue;
+      const { stage, count } = detailProgress(detail);
+      if (detail.job.status === "running")
+        progress.update(item.id, {
+          ...(stage ? { stage } : {}),
+          ...(count ? { count } : {}),
+        });
+      endTask(detail);
+    }
+    // Each read's answer once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailStamp]);
   /** Without a view the reader picks one: the remembered view, else what the paper has (spec 6.4). */
   const showPaper = (
     id: string,
@@ -571,7 +634,7 @@ function Workspace({ api }: { api: ApiClient }) {
             : (count.data?.collection_counts?.collected.toLocaleString() ?? "")}
         </span>
       )}
-      {section === "task" && taskCount ? (
+      {section === "task" && taskCount && !working.length ? (
         <span className="navigation-count">{taskCount}</span>
       ) : null}
     </Button>
@@ -590,9 +653,26 @@ function Workspace({ api }: { api: ApiClient }) {
         </div>
       </div>
       <div className="navigation-footer navigation-group">
-        {placeSections.map((section) => (
-          <Fragment key={section}>{sectionButton(section)}</Fragment>
-        ))}
+        {placeSections.map((section) =>
+          section === "task" && working.length ? (
+            // While work runs, a small turning ring before the count; it
+            // opens “进行中” (page specs “侧栏”).
+            <div key={section} className="navigation-task">
+              {sectionButton(section)}
+              <button
+                type="button"
+                className="navigation-task-count"
+                aria-label={`进行中 ${working.length.toLocaleString()} 项，展开进行中`}
+                onClick={() => progress.setCollapsed(false)}
+              >
+                <span className="progress-ring" aria-hidden="true" />
+                {taskCount || `${working.length.toLocaleString()} 进行中`}
+              </button>
+            </div>
+          ) : (
+            <Fragment key={section}>{sectionButton(section)}</Fragment>
+          ),
+        )}
         {processingSections[0] ? (
           // One entrance; its pages are tabs of the same page (page specs
           // “整体信息架构”).
@@ -1126,6 +1206,7 @@ function Workspace({ api }: { api: ApiClient }) {
         {navigation}
       </Drawer>
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
+      <ProgressArea />
       {(route.section === "lab" || route.section === "gallery") && (
         <div className="review-theme">
           <Select

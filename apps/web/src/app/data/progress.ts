@@ -1,0 +1,280 @@
+import { useSyncExternalStore } from "react";
+
+/**
+ * “进行中” (page specs “整体信息架构 → 进行中”): every action that takes a
+ * second or more is followed here to its end, whichever page started it. The
+ * store lives at module level, so it outlives page changes; the shell shows
+ * it at the bottom right and follows server tasks into it.
+ */
+
+/** What an item's end leads to, or a decision it waits for. */
+export interface ProgressAction {
+  readonly label: string;
+  readonly run: () => void;
+  readonly primary?: boolean;
+  /** Why it cannot be pressed now; the button is disabled and says so. */
+  readonly disabledReason?: string;
+}
+export type ProgressState =
+  /** Working; stage and elapsed time, a bar only from real counts. */
+  | "running"
+  /** Stopped for a person's decision; the buttons are in the item. */
+  | "waiting"
+  | "done"
+  | "failed";
+export interface ProgressItem {
+  readonly id: string;
+  /** What is done and to what: “导入 2 个 PDF”, “翻译成中文 · 题名”. */
+  readonly title: string;
+  /** The stage it is in now, or the result once it ended. */
+  readonly stage: string;
+  readonly state: ProgressState;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  /** Real counts only (“a / n”); absent when the work has none. */
+  readonly count: { readonly done: number; readonly total: number } | null;
+  /** After the count: the step within the stage (“认篇 2 / 5 · 用标题找”). */
+  readonly detail: string;
+  /** Lines under the stage, such as files that were not recognized. */
+  readonly notes: readonly string[];
+  readonly actions: readonly ProgressAction[];
+  /** The server task it follows, when there is one. */
+  readonly taskId: string | null;
+  /** The papers it works on: their rows and buttons show it too. */
+  readonly literatureIds: readonly string[];
+  /** Which kind of work: a starting button asks for its own kind. */
+  readonly kind: string;
+  /** Started on this page, not found among the server's tasks. */
+  readonly local: boolean;
+  /** Seen in the expanded area after it ended; goes when the area folds. */
+  readonly seen: boolean;
+}
+export interface ProgressStart {
+  readonly title: string;
+  readonly stage: string;
+  readonly kind: string;
+  readonly count?: ProgressItem["count"];
+  readonly detail?: string;
+  readonly taskId?: string | null;
+  readonly literatureIds?: readonly string[];
+  readonly notes?: readonly string[];
+  readonly actions?: readonly ProgressAction[];
+  readonly local?: boolean;
+  readonly startedAt?: number;
+}
+export type ProgressPatch = Partial<
+  Pick<
+    ProgressItem,
+    | "title"
+    | "stage"
+    | "count"
+    | "detail"
+    | "notes"
+    | "actions"
+    | "taskId"
+    | "state"
+  >
+>;
+/** At most this many ended items are kept (page specs “进行中”). */
+export const KEPT_RESULTS = 10;
+
+export interface ProgressSnapshot {
+  readonly items: readonly ProgressItem[];
+  /** The area is folded to its chip “进行中 n”. */
+  readonly collapsed: boolean;
+}
+
+/** A store of its own: the shell's, and one per test. */
+export function createProgressStore(now: () => number = Date.now) {
+  let snapshot: ProgressSnapshot = { items: [], collapsed: false };
+  let serial = 0;
+  const listeners = new Set<() => void>();
+  const emit = (next: ProgressSnapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  const ended = (item: ProgressItem) =>
+    item.state === "done" || item.state === "failed";
+  /** Newest first; the oldest ended items beyond the limit go. */
+  const trim = (items: readonly ProgressItem[]) => {
+    let kept = 0;
+    return items.filter((item) => !ended(item) || ++kept <= KEPT_RESULTS);
+  };
+  const change = (id: string, patch: (item: ProgressItem) => ProgressItem) =>
+    emit({
+      ...snapshot,
+      items: trim(
+        snapshot.items.map((item) => (item.id === id ? patch(item) : item)),
+      ),
+    });
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    get: () => snapshot,
+    /** Adds an item at once, before any answer; it opens the area. */
+    start(input: ProgressStart): string {
+      const id = `progress-${++serial}`;
+      const item: ProgressItem = {
+        id,
+        title: input.title,
+        stage: input.stage,
+        state: "running",
+        startedAt: input.startedAt ?? now(),
+        endedAt: null,
+        count: input.count ?? null,
+        detail: input.detail ?? "",
+        notes: input.notes ?? [],
+        actions: input.actions ?? [],
+        taskId: input.taskId ?? null,
+        literatureIds: input.literatureIds ?? [],
+        kind: input.kind,
+        local: input.local ?? true,
+        seen: false,
+      };
+      emit({
+        items: trim([item, ...snapshot.items]),
+        collapsed: item.local ? false : snapshot.collapsed,
+      });
+      return id;
+    },
+    update(id: string, patch: ProgressPatch) {
+      change(id, (item) => (ended(item) ? item : { ...item, ...patch }));
+    },
+    /** It ended well: one line of result and where to go. */
+    finish(
+      id: string,
+      result: string,
+      actions: readonly ProgressAction[] = [],
+    ) {
+      change(id, (item) => ({
+        ...item,
+        state: "done",
+        stage: result,
+        actions,
+        detail: "",
+        endedAt: now(),
+        seen: false,
+      }));
+    },
+    /** It failed: why, and what to do next. */
+    fail(id: string, reason: string, actions: readonly ProgressAction[] = []) {
+      change(id, (item) => ({
+        ...item,
+        state: "failed",
+        stage: reason,
+        actions,
+        count: null,
+        detail: "",
+        endedAt: now(),
+        seen: false,
+      }));
+    },
+    dismiss(id: string) {
+      emit({
+        ...snapshot,
+        items: snapshot.items.filter((item) => item.id !== id),
+      });
+    },
+    /** The item following this server task, if any. */
+    byTask(taskId: string): ProgressItem | undefined {
+      return snapshot.items.find((item) => item.taskId === taskId);
+    },
+    /** Folding the area puts away the results the person has seen. */
+    setCollapsed(collapsed: boolean) {
+      emit({
+        collapsed,
+        items: collapsed
+          ? snapshot.items.filter((item) => !(ended(item) && item.seen))
+          : snapshot.items,
+      });
+    },
+    /** The expanded area shows the ended items: they count as seen. */
+    markSeen() {
+      if (!snapshot.items.some((item) => ended(item) && !item.seen)) return;
+      emit({
+        ...snapshot,
+        items: snapshot.items.map((item) =>
+          ended(item) ? { ...item, seen: true } : item,
+        ),
+      });
+    },
+  };
+}
+export type ProgressStore = ReturnType<typeof createProgressStore>;
+
+/** The shell's store. */
+export const progress = createProgressStore();
+
+export const isEnded = (item: ProgressItem) =>
+  item.state === "done" || item.state === "failed";
+
+export function useProgress(store: ProgressStore = progress): ProgressSnapshot {
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+/**
+ * The running item of this kind on this paper, for its starting button and
+ * its row (“翻译中”, the stage in the material cell); null when none.
+ */
+export function useProgressOf(
+  literatureId: string | null | undefined,
+  kind?: string,
+  store: ProgressStore = progress,
+): ProgressItem | null {
+  const select = () =>
+    literatureId
+      ? (store
+          .get()
+          .items.find(
+            (item) =>
+              !isEnded(item) &&
+              item.literatureIds.includes(literatureId) &&
+              (kind === undefined || item.kind === kind),
+          ) ?? null)
+      : null;
+  return useSyncExternalStore(store.subscribe, select, select);
+}
+
+/** “1 分 05 秒”, “12 秒”: the time an item has taken. */
+export function elapsedText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60)
+    return `${minutes} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
+  return `${Math.floor(minutes / 60)} 小时 ${String(minutes % 60).padStart(2, "0")} 分`;
+}
+
+/**
+ * Runs a promise as an item: added at once, ended with the result line the
+ * caller makes of the answer, or failed with the error's words.
+ */
+export async function track<T>(
+  input: ProgressStart,
+  work: (id: string) => Promise<T>,
+  ended: (
+    value: T,
+    id: string,
+  ) => {
+    result: string;
+    actions?: readonly ProgressAction[];
+  } | null,
+  failure: (error: unknown) => {
+    reason: string;
+    actions?: readonly ProgressAction[];
+  },
+  store: ProgressStore = progress,
+): Promise<T | undefined> {
+  const id = store.start(input);
+  try {
+    const value = await work(id);
+    const end = ended(value, id);
+    if (end) store.finish(id, end.result, end.actions);
+    return value;
+  } catch (error) {
+    const fail = failure(error);
+    store.fail(id, fail.reason, fail.actions);
+    return undefined;
+  }
+}

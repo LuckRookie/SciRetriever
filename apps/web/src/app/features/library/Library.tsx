@@ -93,6 +93,12 @@ import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
 import { useShell } from "../../shell/context.js";
 import { LibraryDrop } from "./LibraryDrop.js";
+import { useProgressOf } from "../../data/progress.js";
+import {
+  answeredTask,
+  openTask,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import {
   archiveQuery,
   archiveWrite,
@@ -582,6 +588,7 @@ export default function Library() {
     ids: string[];
     kind: string;
     file?: File;
+    label?: string;
   } | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [acquire, setAcquire] = useState<AcquireScope | null>(null);
@@ -1151,18 +1158,46 @@ export default function Library() {
   const [recognizing, setRecognizing] = useState<readonly string[] | null>(
     null,
   );
+  // The task is followed in “进行中”: papers read so far, then the result.
   const recognize = useMutation({
     mutationFn: (ids: readonly string[]) =>
-      archiveWrite(api, "literature-recognize", {
-        selector: { kind: "literatures", literature_ids: ids },
-      }),
-    onSuccess: (_job, ids) => {
+      trackTask(
+        {
+          title: `识别书目 · ${
+            ids.length === 1
+              ? `《${known.get(ids[0]!) ? paperTitle(known.get(ids[0]!)!) : "1 篇"}》`
+              : `${ids.length.toLocaleString()} 篇`
+          }`,
+          stage: "排队",
+          kind: "recognize",
+          literatureIds: ids,
+        },
+        async () =>
+          answeredTask(
+            await archiveWrite(api, "literature-recognize", {
+              selector: { kind: "literatures", literature_ids: ids },
+            }),
+          ),
+        {
+          ending: (detail) => {
+            const counts = detail.literature_recognition;
+            const recognized =
+              counts?.outcomes.find(([label]) =>
+                label.startsWith("认出并"),
+              )?.[1] ?? 0;
+            return {
+              result: counts
+                ? `认出 ${recognized.toLocaleString()} 篇，共 ${counts.total.toLocaleString()} 篇`
+                : "已识别",
+              actions: [openTask(String(detail.job.job_id))],
+            };
+          },
+        },
+      ),
+    onSuccess: () => {
       setRecognizing(null);
       shell.setSelected(new Set());
       void queries.invalidateQueries({ queryKey: ["tasks"] });
-      shell.notify(
-        `已开始识别 ${ids.length.toLocaleString()} 篇的书目，进度在“任务”里`,
-      );
     },
   });
   const deleteRef = useRef(deletion.request);
@@ -1205,7 +1240,7 @@ export default function Library() {
       else if (kind === "folder") setAdding([id]);
       else if (kind === "acquire")
         setAcquire({ kind: "literatures", ids: [id], label: `《${title}》` });
-      else setOperation({ ids: [id], kind });
+      else setOperation({ ids: [id], kind, label: `《${title}》` });
     },
     [expandCitations, seedsOf, shell],
   );
@@ -3573,6 +3608,16 @@ const LibraryRow = memo(function LibraryRow({
   const id = item.literature.literature_id,
     title = paperTitle(item),
     table = display === "table";
+  // Work on this paper in “进行中”: its stage stands in the material cell
+  // until it ends (page specs “进行中”).
+  const working = useProgressOf(id);
+  const workingCell = working ? (
+    <span className="paper-working" role="status">
+      <span className="progress-ring" aria-hidden="true" />
+      {working.stage}
+      {working.detail ? ` · ${working.detail}` : ""}
+    </span>
+  ) : null;
   // The row's menu open: its tools stay shown (pages.css).
   const [menuOpen, setMenuOpen] = useState(false);
   // Only discovered: said at the end of the citation, the batch that found
@@ -3758,7 +3803,8 @@ const LibraryRow = memo(function LibraryRow({
           {m.publication_year ?? "—"}
         </span>
         <span role="cell" className="library-table-cell">
-          {quietState(item) ? null : <MaterialBadge item={item} />}
+          {workingCell ??
+            (quietState(item) ? null : <MaterialBadge item={item} />)}
         </span>
         {tools}
       </div>
@@ -3810,7 +3856,9 @@ const LibraryRow = memo(function LibraryRow({
       {/* One column on the right: the status, then the row's actions,
           side by side (page specs “搜索结果”). */}
       <span className="paper-side">
-        {quietState(item) ? null : (
+        {workingCell ? (
+          <span className="paper-status-cell">{workingCell}</span>
+        ) : quietState(item) ? null : (
           <span className="paper-status-cell">
             <MaterialBadge item={item}>
               {item.literature.status === "ARCHIVING" ? (

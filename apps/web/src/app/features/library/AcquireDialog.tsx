@@ -19,6 +19,7 @@ import {
 import { useApi } from "../../data/query.js";
 import { previewAcquisition } from "../../data/intake-batches.js";
 import { createTask } from "../../data/operations.js";
+import { openPaperAction, trackTask } from "../../data/progress-tasks.js";
 import { SORT_LABELS } from "../../data/library.js";
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
@@ -95,33 +96,54 @@ export function AcquireDialog({
   const counts = preview.data;
   const submit = useMutation({
     mutationFn: async () => {
-      const id = await createTask(
-        {
-          api,
-          signal: new AbortController().signal,
-          notify: shell.notify,
-          onTasksChanged: () => {
-            void queries.invalidateQueries({ queryKey: ["tasks"] });
-            void queries.invalidateQueries({ queryKey: ["library"] });
+      const create = () =>
+        createTask(
+          {
+            api,
+            signal: new AbortController().signal,
+            notify: shell.notify,
+            onTasksChanged: () => {
+              void queries.invalidateQueries({ queryKey: ["tasks"] });
+              void queries.invalidateQueries({ queryKey: ["library"] });
+            },
           },
-        },
-        {
-          kind: "acquire-pdf",
-          idempotency_key: key,
-          selector,
-          policy: {
-            mode: policy,
-            max_attempts: Number(attempts),
-            max_retries: Number(retries),
+          {
+            kind: "acquire-pdf",
+            idempotency_key: key,
+            selector,
+            policy: {
+              mode: policy,
+              max_attempts: Number(attempts),
+              max_retries: Number(retries),
+            },
           },
+          start,
+        );
+      // A started task is followed in “进行中”; a saved one waits there for
+      // nobody until it is started on the task page.
+      if (!start) return create();
+      const ids = scope.kind === "query" ? [] : [...new Set(scope.ids)];
+      return (await trackTask(
+        {
+          title: `获取 PDF · ${scope.label}`,
+          stage: "排队",
+          kind: "acquire",
+          literatureIds: ids,
         },
-        start,
-      );
-      return id;
+        create,
+        {
+          ending: () => ({
+            result:
+              ids.length === 1
+                ? "已取得 PDF"
+                : `已处理 ${(counts?.process ?? ids.length).toLocaleString()} 篇`,
+            actions: ids.length === 1 ? [openPaperAction(ids[0]!)] : [],
+          }),
+        },
+      ))!;
     },
     onSuccess: (id) => {
       setTask(id);
-      shell.notify(`已提交获取 ${counts?.process ?? ""} 篇 PDF 的任务`);
     },
     onSettled: () => {
       guard.current = false;

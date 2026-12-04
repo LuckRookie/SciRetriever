@@ -11,6 +11,8 @@ import { pacedInterval } from "../../data/polling.js";
 import { record } from "../../data/wire.js";
 import { errorMessage, retrievalStrings as t } from "../../strings.js";
 import { maintain } from "../maintenance/transport.js";
+import { progress } from "../../data/progress.js";
+import { navigate } from "../../data/url.js";
 
 /** Which index the shown results were read from. */
 export type AnswerIndex = "current" | "stale" | "missing" | "corrupt";
@@ -56,23 +58,98 @@ export function useIndexStatus(answer: AnswerIndex | null) {
     refetchOnWindowFocus: true,
   });
 }
-/** Queues a background rebuild and shows its accepted status at once. */
+/**
+ * Queues a background rebuild and shows its accepted status at once; the
+ * rebuild is followed in “进行中” with its papers done / total until the
+ * index is updated or fails (page specs “进行中”), whichever page is open.
+ */
 export function useRebuildIndex() {
   const api = useApi(),
     queries = useQueryClient();
   return async () => {
-    queries.setQueryData(
-      statusKey,
-      parseIndexRefreshStatus(
-        (
-          await maintain(api, "rebuild-index", {
-            kind: "rebuild",
-            background: true,
-          })
-        ).result,
-      ),
-    );
+    const item = progress.start({
+      title: "重建全文索引",
+      stage: "排队",
+      kind: "index",
+    });
+    try {
+      queries.setQueryData(
+        statusKey,
+        parseIndexRefreshStatus(
+          (
+            await maintain(api, "rebuild-index", {
+              kind: "rebuild",
+              background: true,
+            })
+          ).result,
+        ),
+      );
+    } catch (error) {
+      progress.fail(item, `没有开始：${errorMessage(error)}`);
+      throw error;
+    }
+    void followRebuild(api, queries, item);
   };
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Reads the index state until the rebuild ends; each wait doubles a slow read. */
+async function followRebuild(
+  api: ReturnType<typeof useApi>,
+  queries: ReturnType<typeof useQueryClient>,
+  item: string,
+) {
+  let wait = 2000;
+  for (;;) {
+    await pause(wait);
+    const started = Date.now();
+    let status: IndexRefreshStatus;
+    try {
+      status = parseIndexRefreshStatus(
+        (await api.query("index-status", {})).result,
+      );
+    } catch {
+      wait = Math.min(30_000, wait * 2);
+      continue;
+    }
+    wait = Math.max(2000, Math.min(30_000, (Date.now() - started) * 2));
+    queries.setQueryData(statusKey, status);
+    if (working(status)) {
+      progress.update(item, {
+        stage: status.status === "running" ? "正在重建" : "排队",
+        count: status.progress ?? null,
+      });
+      continue;
+    }
+    if (status.status === "failed")
+      progress.fail(item, "重建没有完成", [
+        { label: "重试", run: () => void retryRebuild(api, queries) },
+      ]);
+    else
+      progress.finish(item, "全文索引已重建", [
+        {
+          label: "打开全文检索",
+          run: () => navigate({ view: "ask", literature: null }),
+        },
+      ]);
+    return;
+  }
+}
+async function retryRebuild(
+  api: ReturnType<typeof useApi>,
+  queries: ReturnType<typeof useQueryClient>,
+) {
+  const item = progress.start({
+    title: "重建全文索引",
+    stage: "排队",
+    kind: "index",
+  });
+  try {
+    await maintain(api, "rebuild-index", { kind: "rebuild", background: true });
+  } catch (error) {
+    progress.fail(item, `没有开始：${errorMessage(error)}`);
+    return;
+  }
+  void followRebuild(api, queries, item);
 }
 /**
  * Rewrites the library search rows with the current text rule (technical 04

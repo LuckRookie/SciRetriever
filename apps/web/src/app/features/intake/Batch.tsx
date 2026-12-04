@@ -1,3 +1,5 @@
+import { progress as shellProgress } from "../../data/progress.js";
+import { confirmIntake } from "../../data/intake-progress.js";
 import { useEffect, useRef, useState } from "react";
 import {
   keepPreviousData,
@@ -1116,8 +1118,18 @@ export function BatchPage({ id }: { id: string }) {
                 scope: batch.label,
                 confirmLabel: "确认入库",
               }}
-              onPress={async () => {
-                await action.mutateAsync("confirm");
+              onPress={() => {
+                // Followed in “进行中” to its end; this page polls as before.
+                const item = shellProgress.start({
+                  title: `确认入库 · ${batch.label}`,
+                  stage: "正在入库",
+                  kind: "confirm",
+                });
+                void confirmIntake(api, id, item, null, () => {
+                  refresh();
+                  void queries.invalidateQueries({ queryKey: ["library"] });
+                });
+                setTimeout(refresh, 300);
               }}
             >
               确认入库

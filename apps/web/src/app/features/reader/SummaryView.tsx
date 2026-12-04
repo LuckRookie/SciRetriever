@@ -1,3 +1,8 @@
+import {
+  answeredTask,
+  openPaperAction,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import type { EvidenceRef, ProcessorCitation } from "@sciretriever/contracts";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -23,7 +28,7 @@ import {
   resultReference,
 } from "../../data/processor-results.js";
 import { useApi } from "../../data/query.js";
-import { navigate, useUrlState } from "../../data/url.js";
+import { useUrlState } from "../../data/url.js";
 import { record } from "../../data/wire.js";
 import { useShell } from "../../shell/context.js";
 import {
@@ -271,18 +276,35 @@ export function SummaryView({
     setBusy(true);
     setFailure("");
     try {
-      await api.submitProcessor(
+      // Followed in “进行中”; the reader stays where it is.
+      await trackTask(
         {
-          schema_version: 1,
-          idempotency_key: randomId(),
-          name: "文献总结",
-          processor: { id: "summary", version: "2" },
-          spec: { purpose: "overview", question: null },
-          inputs: [{ kind: "literature", literature_id: id }],
+          title: "全文总结 · 本文献",
+          stage: "排队",
+          kind: "operator",
+          literatureIds: [id],
         },
-        true,
+        async () =>
+          answeredTask(
+            await api.submitProcessor(
+              {
+                schema_version: 1,
+                idempotency_key: randomId(),
+                name: "文献总结",
+                processor: { id: "summary", version: "2" },
+                spec: { purpose: "overview", question: null },
+                inputs: [{ kind: "literature", literature_id: id }],
+              },
+              true,
+            ),
+          ),
+        {
+          ending: () => ({
+            result: "已生成总结",
+            actions: [openPaperAction(id, "查看", { reader: "results" })],
+          }),
+        },
       );
-      navigate({ view: "task", literature: null });
     } catch (error) {
       setFailure(errorMessage(error));
     } finally {

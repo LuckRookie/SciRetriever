@@ -106,7 +106,12 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
       .click();
     const build = p.getByRole("dialog", { name: "解析全文", exact: true });
     await build.getByRole("button", { name: /^解析全文 \d+ 篇$/u }).click();
-    await build.getByRole("button", { name: "关闭", exact: true }).click();
+    // The dialog closes; the run goes on in “进行中”.
+    await build.waitFor({ state: "detached" });
+    await p
+      .getByRole("region", { name: "进行中" })
+      .getByRole("listitem", { name: /^解析全文 · / })
+      .waitFor();
     await expect
       .poll(async () => (await w.env.app.archive.status(missingId)).status, {
         timeout: 20_000,
@@ -323,16 +328,25 @@ it("previews undo dependencies before reverting a vocabulary change", async () =
     await p
       .getByRole("button", { name: "确认并启动回溯", exact: true })
       .click();
+    // The page stays; the run is followed in “进行中” and ends there.
+    const backfill = p
+      .getByRole("region", { name: "进行中" })
+      .getByRole("listitem", { name: /^标签回溯 · / });
+    await backfill.waitFor();
+    expect(new URL(p.url()).searchParams.get("view")).not.toBe("task");
     await expect
-      .poll(() => new URL(p.url()).searchParams.get("view"))
-      .toBe("task");
-    const task = new URL(p.url()).searchParams.get("task")!;
+      .poll(async () => (await w.env.app.jobs!.listJobs(10)).length)
+      .toBeGreaterThan(0);
+    const task = (await w.env.app.jobs!.listJobs(10))[0]!.job_id;
     await expect
       .poll(
         async () => (await w.env.app.processingTasks!.read(task)).job.status,
         { timeout: 20_000 },
       )
       .toBe("completed");
+    await expect
+      .poll(() => backfill.getAttribute("data-state"), { timeout: 20_000 })
+      .toBe("done");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

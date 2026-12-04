@@ -1,3 +1,5 @@
+import { openBatch } from "../library/Folders.js";
+import { trackTask } from "../../data/progress-tasks.js";
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { IntakeBatch } from "@sciretriever/contracts";
@@ -30,31 +32,49 @@ export function ParseDialog({
   const guard = useRef(false);
   const count = batch.estimates.parse;
   const submit = useMutation({
-    mutationFn: () =>
-      createTask(
+    mutationFn: async () =>
+      (await trackTask(
         {
-          api,
-          signal: new AbortController().signal,
-          notify: shell.notify,
-          onTasksChanged: () => {
-            void queries.invalidateQueries({ queryKey: ["tasks"] });
-            void queries.invalidateQueries({ queryKey: ["library"] });
-          },
+          title: `解析全文 · 批次：${batch.label}`,
+          stage: "排队",
+          kind: "parse",
         },
+        () =>
+          createTask(
+            {
+              api,
+              signal: new AbortController().signal,
+              notify: shell.notify,
+              onTasksChanged: () => {
+                void queries.invalidateQueries({ queryKey: ["tasks"] });
+                void queries.invalidateQueries({ queryKey: ["library"] });
+              },
+            },
+            {
+              kind: "parse-documents",
+              idempotency_key: key,
+              selector: {
+                kind: "query",
+                query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
+                sort: "intake-desc",
+                limit: null,
+              },
+            },
+          ),
         {
-          kind: "parse-documents",
-          idempotency_key: key,
-          selector: {
-            kind: "query",
-            query: { ...emptyQuery(), intake_batch_ids: [batch.batch_id] },
-            sort: "intake-desc",
-            limit: null,
-          },
+          ending: () => ({
+            result: `已解析 ${count.toLocaleString()} 篇`,
+            actions: [
+              {
+                label: "查看",
+                run: () => openBatch(batch.batch_id),
+              },
+            ],
+          }),
         },
-      ),
+      ))!,
     onSuccess: (id) => {
       setTask(id);
-      shell.notify(`已提交解析 ${count.toLocaleString()} 篇的任务`);
     },
     onSettled: () => {
       guard.current = false;

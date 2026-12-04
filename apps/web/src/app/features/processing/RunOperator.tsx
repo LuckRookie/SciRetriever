@@ -40,6 +40,12 @@ import {
   type FormDraft,
 } from "./form.js";
 import { UsageEstimate } from "./UsageEstimate.js";
+import { progress } from "../../data/progress.js";
+import {
+  followTask,
+  openPaperAction,
+  openTask,
+} from "../../data/progress-tasks.js";
 
 export type OperatorScope =
   | { kind: "selection" }
@@ -310,8 +316,46 @@ export function RunOperatorDialog({
     jobId: string | null;
     note: string;
   } | null>(null);
+  /**
+   * The run in “进行中”: added on the press, then it follows the task the
+   * answer names; a refusal fails it with the reason (page specs “进行中”).
+   */
+  const followRun = async (
+    run: () => Promise<{ jobId: string; started: boolean }>,
+  ) => {
+    const papers = scope.kind === "literatures" ? [...new Set(scope.ids)] : [];
+    const item = progress.start({
+      title: `${processorName(operator)} · ${scopeLabel}`,
+      stage: "排队",
+      kind: "operator",
+      literatureIds: papers,
+    });
+    try {
+      const { jobId, started } = await run();
+      if (!started)
+        progress.fail(item, "任务已保存，启动状态未确认", [openTask(jobId)]);
+      else
+        followTask(item, jobId, () => ({
+          result: `${processorName(operator)}已完成`,
+          actions: [
+            papers.length === 1
+              ? openPaperAction(papers[0]!, "查看", { reader: "results" })
+              : { ...openTask(jobId), label: "查看" },
+          ],
+        }));
+    } catch (error) {
+      progress.fail(item, `没有开始：${processingError(error)}`);
+      throw error;
+    }
+  };
   const submit = useMutation({
-    mutationFn: async () => {
+    mutationFn: () => followRun(runOperator),
+  });
+  const runOperator = async (): Promise<{
+    jobId: string;
+    started: boolean;
+  }> => {
+    {
       if (!resolved.data) throw new Error("输入范围尚未就绪。");
       if (operator === "records" || operator === "labels") {
         // Records and labels keep their two-phase receipt: save once, then start.
@@ -353,7 +397,7 @@ export function RunOperatorDialog({
           setOutcome({ jobId: submission.jobId, note: submission.note });
           void queries.invalidateQueries({ queryKey: ["tasks"] });
         }
-        return;
+        return { jobId: submission.jobId!, started: !!submission.started };
       }
       const fingerprint = JSON.stringify(request("fingerprint"));
       const key =
@@ -363,12 +407,14 @@ export function RunOperatorDialog({
       setReceipt({ fingerprint, key });
       const response = await api.submitProcessor(request(key), true);
       void queries.invalidateQueries({ queryKey: ["tasks"] });
+      const jobId = String(jobRecord(response.task).job_id);
       setOutcome({
-        jobId: String(jobRecord(response.task).job_id),
-        note: "任务已保存并启动；未就绪文献将作为缺口显示。",
+        jobId,
+        note: "任务已保存并启动；进度在“进行中”，未就绪文献将作为缺口显示。",
       });
-    },
-  });
+      return { jobId, started: true };
+    }
+  };
   const index = steps.indexOf(step);
   const next = () => {
     if (!validate(step)) return;

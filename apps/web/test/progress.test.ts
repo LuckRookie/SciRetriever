@@ -1,0 +1,223 @@
+import { expect, it } from "vitest";
+import {
+  createProgressStore,
+  elapsedText,
+  KEPT_RESULTS,
+  track,
+} from "../src/app/data/progress.js";
+import {
+  endTask,
+  followTask,
+  syncActiveTasks,
+  taskCount,
+  trackTask,
+} from "../src/app/data/progress-tasks.js";
+import type { TaskDetail } from "../src/app/data/tasks.js";
+
+/** A clock the test moves by hand. */
+const clock = () => {
+  let t = 1_000_000;
+  return { now: () => t, add: (ms: number) => (t += ms) };
+};
+
+it("adds an item at once, moves it on, ends it with a result and a destination, and fails it with the reason", () => {
+  const time = clock();
+  const store = createProgressStore(time.now);
+  const id = store.start({
+    title: "翻译成中文 · 题名",
+    stage: "排队",
+    kind: "translate",
+    literatureIds: ["p1"],
+  });
+  expect(store.get().items).toHaveLength(1);
+  expect(store.get().items[0]).toMatchObject({
+    state: "running",
+    stage: "排队",
+    count: null,
+    startedAt: time.now(),
+    endedAt: null,
+  });
+  store.update(id, { stage: "认篇", count: { done: 1, total: 3 } });
+  expect(store.get().items[0]).toMatchObject({
+    stage: "认篇",
+    count: { done: 1, total: 3 },
+  });
+  time.add(65_000);
+  let opened = false;
+  store.finish(id, "已翻译成中文", [
+    { label: "打开", run: () => (opened = true) },
+  ]);
+  const ended = store.get().items[0]!;
+  expect(ended).toMatchObject({ state: "done", stage: "已翻译成中文" });
+  expect(ended.endedAt! - ended.startedAt).toBe(65_000);
+  expect(elapsedText(ended.endedAt! - ended.startedAt)).toBe("1 分 05 秒");
+  ended.actions[0]!.run();
+  expect(opened).toBe(true);
+  // An ended item takes no more updates.
+  store.update(id, { stage: "认篇" });
+  expect(store.get().items[0]!.stage).toBe("已翻译成中文");
+
+  const failed = store.start({
+    title: "导入 1 个 PDF",
+    stage: "正在交文件",
+    kind: "intake",
+  });
+  store.fail(failed, "没有导入：磁盘已满", [{ label: "重试", run: () => {} }]);
+  expect(store.get().items[0]).toMatchObject({
+    state: "failed",
+    stage: "没有导入：磁盘已满",
+  });
+});
+
+it("keeps the newest ten results, folds to a chip, and lets results go once seen; it outlives the page that started it", () => {
+  const store = createProgressStore();
+  for (let i = 0; i < KEPT_RESULTS + 3; i++) {
+    const id = store.start({ title: `第 ${i} 项`, stage: "排队", kind: "x" });
+    store.finish(id, "已完成");
+  }
+  const running = store.start({
+    title: "进行中的一项",
+    stage: "排队",
+    kind: "x",
+  });
+  expect(store.get().items.filter((i) => i.state === "done")).toHaveLength(
+    KEPT_RESULTS,
+  );
+  expect(store.get().items[0]!.id).toBe(running);
+  // Folding keeps the unseen results; seeing them and folding puts them away.
+  store.setCollapsed(true);
+  expect(store.get().collapsed).toBe(true);
+  expect(store.get().items).toHaveLength(KEPT_RESULTS + 1);
+  store.setCollapsed(false);
+  store.markSeen();
+  store.setCollapsed(true);
+  expect(store.get().items.map((i) => i.id)).toEqual([running]);
+  // A new local item opens the area; one found on the server does not.
+  store.start({
+    title: "服务端的任务",
+    stage: "进行中",
+    kind: "task",
+    local: false,
+  });
+  expect(store.get().collapsed).toBe(true);
+  store.start({ title: "刚点下的", stage: "排队", kind: "x" });
+  expect(store.get().collapsed).toBe(false);
+  // The store is module state: nothing in it depends on a page or a route.
+  const subscriber = { calls: 0 };
+  const stop = store.subscribe(() => subscriber.calls++);
+  store.dismiss(running);
+  stop();
+  store.dismiss(store.get().items[0]!.id);
+  expect(subscriber.calls).toBe(1);
+});
+
+it("tracks a promise and a server task: added before the answer, following the task, ending by what the task says", async () => {
+  const store = createProgressStore();
+  let release!: (v: string) => void;
+  const answer = new Promise<string>((r) => (release = r));
+  const done = track(
+    {
+      title: "补充 PDF · 《题名》",
+      stage: "正在上传 a.pdf",
+      kind: "supplement",
+    },
+    () => answer,
+    (result) => ({ result }),
+    (error) => ({ reason: String(error) }),
+    store,
+  );
+  // There before the request answers.
+  expect(store.get().items[0]).toMatchObject({ state: "running" });
+  release("PDF 已补上");
+  await done;
+  expect(store.get().items[0]).toMatchObject({
+    state: "done",
+    stage: "PDF 已补上",
+  });
+
+  await trackTask(
+    {
+      title: "解析全文 · 《题名》",
+      stage: "排队",
+      kind: "parse",
+      literatureIds: ["p1"],
+    },
+    async () => "job-1",
+    {
+      store,
+      ending: () => ({ result: "已解析全文" }),
+    },
+  );
+  expect(store.byTask("job-1")).toMatchObject({ state: "running" });
+  // The active list: the followed task runs with a count; an Agent's task
+  // appears; a task never asked to start does not.
+  const gone = syncActiveTasks(
+    [
+      {
+        job_id: "job-1",
+        status: "running",
+        progress: { total: 4, done: 1 },
+        selector: {},
+      },
+      {
+        job_id: "agent-1",
+        status: "running",
+        start_requested: true,
+        selector: {
+          schema_version: 2,
+          goal: "pdf",
+          selector: { kind: "all-pending" },
+        },
+      },
+      {
+        job_id: "saved-1",
+        status: "queued",
+        start_requested: false,
+        selector: {},
+      },
+    ],
+    store,
+  );
+  expect(gone).toEqual([]);
+  expect(store.byTask("job-1")!.count).toEqual({ done: 1, total: 4 });
+  expect(store.byTask("agent-1")).toMatchObject({
+    local: false,
+    title: "获取 PDF · 待处理文献",
+  });
+  expect(store.byTask("saved-1")).toBeUndefined();
+  // Gone from the list: read and ended.
+  expect(syncActiveTasks([], store).sort()).toEqual(["agent-1", "job-1"]);
+  const detail = (status: string, failures = 0) =>
+    ({
+      job: { job_id: "job-1", status },
+      failures: Array.from({ length: failures }, () => ({})),
+      targets: [],
+      runtime_failure: null,
+    }) as unknown as TaskDetail;
+  endTask(detail("running"), store);
+  expect(store.byTask("job-1")!.state).toBe("running");
+  endTask(detail("completed"), store);
+  expect(store.byTask("job-1")).toMatchObject({
+    state: "done",
+    stage: "已解析全文",
+  });
+
+  const other = store.start({ title: "x", stage: "排队", kind: "x" });
+  followTask(other, "job-2", undefined, store);
+  endTask(
+    {
+      ...detail("completed", 2),
+      job: { job_id: "job-2", status: "completed" },
+    } as unknown as TaskDetail,
+    store,
+  );
+  expect(store.byTask("job-2")).toMatchObject({
+    state: "failed",
+    stage: "已结束，2 项没有完成",
+  });
+  expect(store.byTask("job-2")!.actions.map((a) => a.label)).toEqual([
+    "打开任务",
+  ]);
+  // Single-target tasks have no count worth a bar.
+  expect(taskCount({ progress: { total: 1, done: 0 } })).toBeNull();
+});

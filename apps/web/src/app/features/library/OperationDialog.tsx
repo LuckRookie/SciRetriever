@@ -23,6 +23,13 @@ import { useShell } from "../../shell/context.js";
 import { randomId } from "../../../browser-platform.js";
 import { AcquireDialog } from "./AcquireDialog.js";
 import { errorMessage } from "../../strings.js";
+import { track } from "../../data/progress.js";
+import {
+  answeredTask,
+  openPaperAction,
+  trackTask,
+} from "../../data/progress-tasks.js";
+import { supplementPdf } from "../../data/supplement.js";
 import { download } from "../../data/download.js";
 
 // Kept here for the pages that open this dialog; the helper lives in data so
@@ -39,6 +46,8 @@ type OperationProps = {
   ids: readonly string[];
   kind: string;
   file?: File;
+  /** The paper's name for “进行中” (“《题名》”); “n 篇” without it. */
+  label?: string;
   onClose: () => void;
 };
 export function OperationDialog(props: OperationProps) {
@@ -49,9 +58,10 @@ export function OperationDialog(props: OperationProps) {
         kind: "literatures",
         ids: props.ids,
         label:
-          props.ids.length === 1
+          props.label ??
+          (props.ids.length === 1
             ? "这篇文献"
-            : `${props.ids.length.toLocaleString()} 篇文献`,
+            : `${props.ids.length.toLocaleString()} 篇文献`),
       }}
       onClose={props.onClose}
     />
@@ -59,7 +69,7 @@ export function OperationDialog(props: OperationProps) {
     <MaterialDialog {...props} />
   );
 }
-function MaterialDialog({ ids, kind, file, onClose }: OperationProps) {
+function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
   const api = useApi(),
     shell = useShell(),
     queries = useQueryClient();
@@ -115,44 +125,64 @@ function MaterialDialog({ ids, kind, file, onClose }: OperationProps) {
         );
         return `已导出 ${unique.length} 篇文献`;
       }
+      // The long ones go on in “进行中” and the dialog closes: no toast, no
+      // trip to the task page (page specs “进行中”).
+      const object = label ?? `${unique.length.toLocaleString()} 篇`;
       if (kind === "upload") {
         if (!selectedFile || selectedFile.size < 1)
           throw new Error("请选择一个非空的 PDF。");
-        // Product interface 2.4.2: the supplement goes through intake, into
-        // the day's “补充文件” batch; the bytes stream, with no size limit.
-        const result = await api.send(
-          `/api/v1/intake/literatures/${encodeURIComponent(unique[0]!)}/pdf`,
-          selectedFile,
-          controller.current.signal,
-          { "X-Sciretriever-File-Name": encodeURIComponent(selectedFile.name) },
-        );
-        const file =
-          result.file && typeof result.file === "object"
-            ? (result.file as { status?: unknown })
-            : null;
-        return file?.status === "existing"
-          ? "库里已有相同的 PDF，没有重复保存。"
-          : file?.status === "conflict"
-            ? "这篇文献已有另一份 PDF，没有替换。"
-            : "PDF 已上传，归入今天的“补充文件”批次；原有材料保留。";
+        const chosen = selectedFile;
+        void track(
+          {
+            title: `补充 PDF · ${object}`,
+            stage: `正在上传 ${chosen.name}`,
+            kind: "supplement",
+            literatureIds: unique,
+          },
+          () => supplementPdf(api, unique[0]!, chosen),
+          (result) => ({
+            result,
+            actions: [openPaperAction(unique[0]!, "打开", { reader: "pdf" })],
+          }),
+          (error) => ({ reason: `没有补上：${errorMessage(error)}` }),
+        ).then(changed);
+        return null;
       }
       if (kind === "archive") {
-        await archiveWrite(
-          api,
-          "archive",
+        void trackTask(
           {
-            operation: "build",
-            request: {
-              schema_version: 2,
-              selector: { kind: "literatures", literature_ids: unique },
-              mode: "full",
-              from_step: null,
-              idempotency_key: key,
-            },
+            title: `解析全文 · ${object}`,
+            stage: "排队",
+            kind: "parse",
+            literatureIds: unique,
           },
-          controller.current.signal,
-        );
-        return "解析全文的任务已提交；不会重新调用解析服务。";
+          async () =>
+            answeredTask(
+              await archiveWrite(api, "archive", {
+                operation: "build",
+                request: {
+                  schema_version: 2,
+                  selector: { kind: "literatures", literature_ids: unique },
+                  mode: "full",
+                  from_step: null,
+                  idempotency_key: key,
+                },
+              }),
+            ),
+          {
+            noTask: "没有需要解析的文献",
+            ending: () => ({
+              result: "已解析全文",
+              actions:
+                unique.length === 1
+                  ? [openPaperAction(unique[0]!, "打开", { reader: "doc" })]
+                  : [],
+            }),
+          },
+        )
+          .then(changed)
+          .catch(() => undefined);
+        return null;
       }
       if (kind === "analyze") {
         const response = await api.submitProcessor(
@@ -201,6 +231,10 @@ function MaterialDialog({ ids, kind, file, onClose }: OperationProps) {
       return `已提交 ${operations.length} 项，${missing.length} 篇未提交。`;
     },
     onSuccess: (message) => {
+      if (message === null) {
+        onClose();
+        return;
+      }
       setStatus(message);
       setDone(true);
       changed();

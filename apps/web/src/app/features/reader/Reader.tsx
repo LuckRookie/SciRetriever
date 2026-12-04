@@ -91,6 +91,7 @@ import {
   languageName,
   translationLanguage,
 } from "./input/translation-language.js";
+import { useProgressOf } from "../../data/progress.js";
 import { TranslateDialog } from "./translation/TranslateDialog.js";
 import { useReferenceAdded } from "./ReferenceAdded.js";
 import {
@@ -439,6 +440,9 @@ export default function Reader() {
   // A translation asked for here: until it can be read, the paper's
   // translation state is read again now and then.
   const [translating, setTranslating] = useState<string | null>(null);
+  // This paper's work in “进行中”: its menu items say “翻译中”, “获取中”.
+  const translatingItem = useProgressOf(id, "translate"),
+    acquiringItem = useProgressOf(id, "acquire");
   // Another language: the text is read again in it, the PDF's pages too.
   const languageSeen = useRef(chosenLanguage);
   useEffect(() => {
@@ -2496,15 +2500,22 @@ export default function Reader() {
                   onAction: () => translationLanguage.set(l.code),
                 };
               }),
-              ...(missingLanguage &&
-              canArchive &&
-              translating !== missingLanguage
+              ...(missingLanguage && canArchive
                 ? [
-                    {
-                      id: "translate-paper",
-                      label: `翻译为${languageName(missingLanguage)}…`,
-                      onAction: () => setTranslateTo(missingLanguage),
-                    },
+                    // While it runs the item says so (page specs “进行中”).
+                    translating === missingLanguage || translatingItem
+                      ? {
+                          id: "translate-paper",
+                          label: "翻译中",
+                          description: translatingItem?.stage ?? "",
+                          disabled: true,
+                          onAction: () => undefined,
+                        }
+                      : {
+                          id: "translate-paper",
+                          label: `翻译为${languageName(missingLanguage)}…`,
+                          onAction: () => setTranslateTo(missingLanguage),
+                        },
                   ]
                 : []),
             ],
@@ -2543,11 +2554,19 @@ export default function Reader() {
         : []),
       ...(maintenance && !hasPdf
         ? [
-            {
-              id: "acquire",
-              label: "获取 PDF",
-              onAction: () => setOperation("acquire"),
-            },
+            acquiringItem
+              ? {
+                  id: "acquire",
+                  label: "获取中",
+                  description: acquiringItem.stage,
+                  disabled: true,
+                  onAction: () => undefined,
+                }
+              : {
+                  id: "acquire",
+                  label: "获取 PDF",
+                  onAction: () => setOperation("acquire"),
+                },
           ]
         : []),
       ...(maintenance
@@ -3409,6 +3428,7 @@ export default function Reader() {
       {translateTo ? (
         <TranslateDialog
           literatureId={id}
+          title={detail.data ? paperTitle(detail.data) : "本文献"}
           language={translateTo}
           onClose={() => setTranslateTo(null)}
           onStarted={(outcome) => {
@@ -3418,10 +3438,8 @@ export default function Reader() {
               void translationQuery.refetch();
               return;
             }
+            // “进行中” follows it; the menu says “翻译中” until it ends.
             setTranslating(language);
-            notify(
-              `已开始翻译为${languageName(language)}，完成后“译”将显示该译文。`,
-            );
           }}
         />
       ) : null}
@@ -3430,6 +3448,7 @@ export default function Reader() {
         <OperationDialog
           kind={operation}
           ids={[id]}
+          {...(detail.data ? { label: `《${paperTitle(detail.data)}》` } : {})}
           onClose={() => setOperation(null)}
         />
       )}

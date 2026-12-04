@@ -6,6 +6,11 @@ import { useApi } from "../../../data/query.js";
 import { record } from "../../../data/wire.js";
 import { errorMessage } from "../../../strings.js";
 import { languageName } from "../input/translation-language.js";
+import {
+  answeredTask,
+  openPaperAction,
+  trackTask,
+} from "../../../data/progress-tasks.js";
 
 const refusals: Readonly<Record<string, string>> = {
   "translation-needs-proofread": "本文献尚无已校对的全文，请先解析全文。",
@@ -25,11 +30,14 @@ const numbers = (range: unknown) =>
  */
 export function TranslateDialog({
   literatureId,
+  title,
   language,
   onClose,
   onStarted,
 }: {
   literatureId: string;
+  /** The paper's title, for its item in “进行中”. */
+  title: string;
   language: TranslationLanguage;
   onClose: () => void;
   onStarted: (outcome: "queued" | "skipped") => void;
@@ -62,11 +70,37 @@ export function TranslateDialog({
   const skipped =
     estimate.data?.state === "complete" ||
     estimate.data?.state === "same-language";
+  // The task is followed in “进行中” to its end (page specs “进行中”); the
+  // job the answer names is kept for it.
   const start = useMutation({
-    mutationFn: async () =>
-      record(await archiveWrite(api, "document-translate", request), "result"),
-    onSuccess: (result) =>
-      onStarted(result.outcome === "skipped" ? "skipped" : "queued"),
+    mutationFn: async () => {
+      let outcome: "queued" | "skipped" = "queued";
+      await trackTask(
+        {
+          title: `翻译成${name} · ${title}`,
+          stage: "排队",
+          kind: "translate",
+          literatureIds: [literatureId],
+        },
+        async () => {
+          const result = record(
+            await archiveWrite(api, "document-translate", request),
+            "result",
+          );
+          if (result.outcome === "skipped") outcome = "skipped";
+          return answeredTask(result);
+        },
+        {
+          noTask: `已有${name}译文`,
+          ending: () => ({
+            result: `已翻译成${name}`,
+            actions: [openPaperAction(literatureId, "打开", { reader: "doc" })],
+          }),
+        },
+      );
+      return outcome;
+    },
+    onSuccess: (outcome) => onStarted(outcome),
   });
   return (
     <Dialog

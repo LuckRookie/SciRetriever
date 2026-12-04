@@ -1,3 +1,8 @@
+import {
+  answeredTask,
+  openTask,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import { UsageEstimate } from "../processing/UsageEstimate.js";
 import { parseProcessorReads } from "@sciretriever/contracts";
 import { useState } from "react";
@@ -198,21 +203,40 @@ export default function Snapshots() {
             chosen.version)
       )
         throw new Error("原算子版本不可用，请重新选择算子与规范。");
-      await api.submitProcessor(
+      // Followed in “进行中”; the page stays where it is.
+      const version = String(chosen.version);
+      await trackTask(
         {
-          schema_version: 1,
-          idempotency_key: randomId(),
-          name: operator === "summary" ? "快照文献总结" : "快照综合",
-          processor: { id: operator, version: String(chosen.version) },
-          spec:
-            rerun.data?.saved.result.invocation.spec ??
-            (operator === "summary" ? {} : { question, policy }),
-          inputs: [{ kind: "snapshot", snapshot_id: selected }],
+          title: `${processorName(operator)} · 快照`,
+          stage: "排队",
+          kind: "operator",
         },
-        true,
+        async () =>
+          answeredTask(
+            await api.submitProcessor(
+              {
+                schema_version: 1,
+                idempotency_key: randomId(),
+                name: operator === "summary" ? "快照文献总结" : "快照综合",
+                processor: { id: operator, version },
+                spec:
+                  rerun.data?.saved.result.invocation.spec ??
+                  (operator === "summary" ? {} : { question, policy }),
+                inputs: [{ kind: "snapshot", snapshot_id: selected }],
+              },
+              true,
+            ),
+          ),
+        {
+          ending: (detail) => ({
+            result: `${processorName(operator)}已完成`,
+            actions: [
+              { ...openTask(String(detail.job.job_id)), label: "查看" },
+            ],
+          }),
+        },
       );
       void queries.invalidateQueries({ queryKey: ["tasks"] });
-      navigate({ view: "task", literature: null });
     } catch (e) {
       setFailure(errorMessage(e));
     } finally {

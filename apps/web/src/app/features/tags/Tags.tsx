@@ -1,3 +1,4 @@
+import { openTask, trackTask } from "../../data/progress-tasks.js";
 import { UsageEstimate } from "../processing/UsageEstimate.js";
 import { serviceMessage, shortTime } from "../../strings.js";
 import { Fragment, useState } from "react";
@@ -21,7 +22,7 @@ import { useApi } from "../../data/query.js";
 import { record } from "../../data/wire.js";
 import { processingTask } from "../../data/operations.js";
 import { TagEditor } from "./TagEditor.js";
-import { navigate, useUrlState } from "../../data/url.js";
+import { useUrlState } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage, archiveStrings } from "../../strings.js";
 import { randomId } from "../../../browser-platform.js";
@@ -240,22 +241,37 @@ export default function Tags() {
             isPending={busy}
             onPress={() =>
               void execute(async () => {
-                const id = await processingTask(
+                // Followed in “进行中”: n / m papers, then the result.
+                const name = vocabulary.find((t) => t.tag_id === selected);
+                await trackTask(
                   {
-                    api,
-                    signal: new AbortController().signal,
-                    notify: shell.notify,
-                    onTasksChanged: () => {},
+                    title: `标签回溯 · ${name ? tagName(name) : "标签"}`,
+                    stage: "排队",
+                    kind: "backfill",
                   },
-                  [
-                    {
-                      operation: "backfill-tags",
-                      request: { tag_ids: [selected] },
-                    },
-                  ],
-                  randomId(),
+                  () =>
+                    processingTask(
+                      {
+                        api,
+                        signal: new AbortController().signal,
+                        notify: shell.notify,
+                        onTasksChanged: () => {},
+                      },
+                      [
+                        {
+                          operation: "backfill-tags",
+                          request: { tag_ids: [selected] },
+                        },
+                      ],
+                      randomId(),
+                    ),
+                  {
+                    ending: (detail) => ({
+                      result: "回溯已完成",
+                      actions: [openTask(String(detail.job.job_id))],
+                    }),
+                  },
                 );
-                navigate({ view: "task", literature: null, task: id });
               })
             }
           >
