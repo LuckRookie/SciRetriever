@@ -119,6 +119,9 @@ it("executes every skill command against a synthetic production HTTP library and
     expect(secret.length > 0).toBe(true);
     expect(output.includes(secret)).toBe(false);
     expect((await stat(CONFIG_DIR)).mode & 0o777).toBe(0o700);
+    expect(await readFile(join(CONFIG_DIR, "purposes"), "utf8")).toBe(
+      "intake,read",
+    );
     expect((await stat(join(CONFIG_DIR, "curl.conf"))).mode & 0o777).toBe(
       0o600,
     );

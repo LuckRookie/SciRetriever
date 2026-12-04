@@ -5,7 +5,7 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 
 # SciRetriever 文献库
 
-你与使用者的浏览器连接同一个 SciRetriever 地址。连接 HTTP 版 MCP（`/mcp`）时优先凭 Web 密钥配置（完整权限，见 [connect.md](connect.md)）；需要受限权限、单独撤销或调用 `/api/v1/intake/*` 批量入库脚本时使用设备连接。按使用者给出的地址或连接码中的地址连接，不猜服务器地址或端口。
+你与使用者的浏览器连接同一个 SciRetriever 地址。按使用者交来的凭据连接 HTTP 版 MCP（`/mcp`）：交来连接码就用设备连接，交来 Web 密钥才用 Web 密钥，不另外向使用者要另一种（见 [connect.md](connect.md)）。按使用者给出的地址或连接码中的地址连接，不猜服务器地址或端口。
 
 ## 先读哪篇
 
