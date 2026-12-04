@@ -110,7 +110,7 @@ it("executes every skill command against a synthetic production HTTP library and
     };
     // The one install page for Agents runs first: save web-key, skill, MCP.
     const connection = await commands("../../docs/agent/install.md");
-    expect(connection).toHaveLength(3);
+    expect(connection).toHaveLength(4);
     expect(await shell(connection[0]!)).toBe("连接已保存。\n");
     await expect(stat(join(CONFIG_DIR, "web-key"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -156,6 +156,35 @@ it("executes every skill command against a synthetic production HTTP library and
     expect(JSON.parse(helped.stdout)).toEqual({
       Authorization: `Bearer ${secret}`,
     });
+    // "代理（Claude Code）": with a proxy set, the library host is appended to
+    // env.NO_PROXY in ~/.claude/settings.json, other settings kept; idempotent;
+    // without a proxy nothing changes.
+    const settingsFile = join(home, ".claude/settings.json");
+    await mkdir(join(home, ".claude"));
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        model: "kept",
+        env: { NO_PROXY: "localhost", KEEP: "1" },
+      }),
+    );
+    const withHome = `export HOME="${home}"\n`;
+    await shell(
+      withHome + `export HTTPS_PROXY=http://proxy.invalid:1\n` + connection[3]!,
+    );
+    await shell(
+      withHome + `export HTTPS_PROXY=http://proxy.invalid:1\n` + connection[3]!,
+    );
+    const host = new URL(server.origin).hostname;
+    expect(JSON.parse(await readFile(settingsFile, "utf8"))).toEqual({
+      model: "kept",
+      env: { NO_PROXY: `localhost,${host}`, KEEP: "1" },
+    });
+    await rm(settingsFile);
+    expect(await shell(withHome + connection[3]!)).toBe(
+      "没有设代理，不用写 NO_PROXY。\n",
+    );
+    await expect(stat(settingsFile)).rejects.toMatchObject({ code: "ENOENT" });
     const intake = await commands("import.md");
     expect(intake).toHaveLength(7);
     await shell(intake[0]!);

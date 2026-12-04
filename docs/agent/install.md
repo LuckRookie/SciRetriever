@@ -146,14 +146,43 @@ cp -R "$WORK_DIR/skill/sciretriever" "$SKILL_DIR"
     "{\"type\":\"http\",\"url\":\"$ADDR/mcp\",\"headersHelper\":\"python3 $SKILL_DIR/scripts/mcp_headers.py $CONFIG_DIR\"}"
   ```
 
-  环境里设了 `HTTPS_PROXY` 或 `HTTP_PROXY`、而文献库在本机或局域网时，Claude Code 会把请求发给代理，结果是 502。只要设了代理，就把文献库的主机名写进 `~/.claude/settings.json` 的 `env.NO_PROXY`，例如 `"NO_PROXY": "127.0.0.1,localhost"`，新会话也能用上；当前终端里已经有 `NO_PROXY` 不算数。`settings.json` 已存在时把这一项合并进去，不要覆盖别的设置；已有 `NO_PROXY` 时在原值后面追加主机名。
-
 - **其他客户端**：用它从命令、文件或环境变量读请求头的办法，令牌同样只从 `CONFIG_DIR/curl.conf` 取。客户端只能把令牌写进配置文件时，告诉使用者，由他决定。
+
+**代理（Claude Code）。** 环境里设了代理（`HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY`）时，Claude Code 会把发往文献库的请求也交给代理，结果是 502。下面这段在设了代理时，把文献库地址里的主机名追加到 `~/.claude/settings.json` 的 `env.NO_PROXY`，新会话也能用上；保留文件里的其他设置，没设代理时什么都不改：
+
+```bash
+python3 - "$CONFIG_DIR" <<'PY'
+import json, os, sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+names = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+if not any(os.environ.get(name) for name in names):
+    print("没有设代理，不用写 NO_PROXY。")
+    sys.exit(0)
+host = urlsplit((Path(sys.argv[1]) / "address").read_text(encoding="utf-8").strip()).hostname
+path = Path.home() / ".claude" / "settings.json"
+try:
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+except ValueError:
+    sys.exit(f"{path} 不是合法的 JSON，没有改动；请使用者看一下这个文件。")
+env = settings.setdefault("env", {})
+hosts = [item.strip() for item in env.get("NO_PROXY", "").split(",") if item.strip()]
+if host not in hosts:
+    hosts.append(host)
+env["NO_PROXY"] = ",".join(hosts)
+path.parent.mkdir(parents=True, exist_ok=True)
+temporary = path.with_name("settings.json.tmp")
+temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.replace(temporary, path)
+print(f"已把 {host} 写进 {path} 的 env.NO_PROXY。")
+PY
+```
 
 ### 4. 确认并回报
 
 - 新加的 MCP 往往要开新会话才出现在你的工具里。出现了就调一次 `status`。
-- 当前会话里还没出现时，用客户端自己的检查代替：Claude Code 用 `claude mcp list`，`sciretriever` 显示已连接（Connected）即可；显示 502 时，按上一步把 `NO_PROXY` 写进 `settings.json`。
+- 当前会话里还没出现时，用客户端自己的检查代替：Claude Code 用 `env -u NO_PROXY -u no_proxy claude mcp list`（去掉当前终端的 `NO_PROXY`，只看 `settings.json` 里的设置，新会话就是这样），`sciretriever` 显示已连接（Connected）即可。显示 502 时，确认上一步那段已经运行。
 
 向使用者回报两件事：skill 装在哪里、MCP 是否可用（当前会话还不能用时说明要开新会话）。不要回报密钥。之后使用者会直接告诉你要做什么，按 skill 去做。
 
