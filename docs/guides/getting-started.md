@@ -102,20 +102,29 @@ pnpm sciretriever web --port 4174
 
 ## 9. 让 Agent 用
 
-自己电脑上的 Agent（Claude Code、Codex 等）不用装本仓库：
+自己电脑上的 Agent（Claude Code、Codex 等）不用装本仓库，只装 skill 和 MCP，凭文献库的 Web 密钥连接：
 
-1. 在“设置 → 设备连接”点“连接 Agent”，勾选它能做的事（入库、读取，需要时再勾操作），生成连接码。
-2. 把对话框里“复制给 Agent 的话”整段发给 Agent。
+1. 在 Agent 所在的电脑上打开终端，运行这条命令，输入 Web 密钥（登录用的固定密码，或启动时打印的 `api_key`；输入时不显示）。密钥只存在你自己的电脑上，不要贴进对话：
 
-之后 Agent 就能检索、阅读你的文献库，按你给的权限导入文献或发起任务。连接可以随时在同一页撤销。见 [Agent 接口](agent-interface.md#设备连接与-skill受限权限可单独撤销)。
+   ```bash
+   mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ~/.config/sciretriever/web-key && echo)
+   ```
+
+2. 对 Agent 说（地址换成你浏览器里打开文献库用的那个）：
+
+   ```text
+   请按 https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md 把 http://127.0.0.1:4174 的文献库接到你这里，密钥在 ~/.config/sciretriever/web-key。
+   ```
+
+它装好后会告诉你。之后直接对它说要做什么，例如“把我 Zotero 里的某个分类导进文献库”。“设置 → Agent 与扩展”里有这两段，地址已经填好，可以直接复制。Agent 拥有与你登录 Web 相同的权限；换了密码或重启后 `api_key` 变了，重新运行第 1 步的命令。见 [Agent 接口](agent-interface.md#从自己的电脑连接)。
 
 ## 哪些功能要先配置
 
 | 功能                           | 需要先配什么                                                                                                      | 在哪里配                  |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | 导入文件、看 PDF、文件夹、批注 | 不需要（导入 PDF 时识别书目要联网查 Crossref、OpenAlex）                                                          |                           |
-| 网页收藏                       | 装浏览器扩展并连接                                                                                                | 设置 → 设备连接           |
-| 从 Zotero 连分组、批注一起导入 | 在装了 Zotero 的电脑上运行 skill 里的 Zotero 导入程序（可以请 Agent 代为运行），见[导入文献](importing.md#zotero) | 设置 → 设备连接           |
+| 网页收藏                       | 装浏览器扩展，在扩展里填地址与 Web 密钥                                                                           | 设置 → Agent 与扩展       |
+| 从 Zotero 连分组、批注一起导入 | 在装了 Zotero 的电脑上运行 skill 里的 Zotero 导入程序（可以请 Agent 代为运行），见[导入文献](importing.md#zotero) | 设置 → Agent 与扩展       |
 | 按主题找文献                   | 不需要（默认来源可用）；个别来源要密钥                                                                            | 设置 → 获取 PDF           |
 | 沿引用扩展                     | 模型                                                                                                              | 设置 → 模型服务           |
 | 获取 PDF                       | 不需要（只查开放来源）；更多来源要联系邮箱、密钥或受控浏览器                                                      | 设置 → 获取 PDF           |
