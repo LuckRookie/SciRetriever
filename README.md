@@ -22,14 +22,31 @@ SciRetriever 是通用的文献知识库。它把文献找来、把 PDF 取到�
 
 ## 快速开始
 
-把下面这句话交给你的 Agent（Claude Code、Codex 等），它会按[安装说明](docs/agent/install.md)替你做：
+交给你的 Agent（Claude Code、Codex 等）一句话，它按[安装说明](docs/agent/install.md)替你做。分两种情况，用不同的话：
+
+**还没有文献库**：在要运行它的 Linux x64 机器上，对 Agent 说：
 
 ```text
-请按 https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md 安装 SciRetriever。
+请按 https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md 在这台机器上装 SciRetriever 文献库服务。
 ```
 
-- **还没有文献库**：在要运行它的 Linux x64 机器上交给 Agent。它会先问你几个问题，再检查环境、构建、写好不含密钥的配置，最后把启动命令交给你。你启动、登录，在“设置”页自己填密钥。
-- **文献库已经在运行，要接到你电脑上的 Agent**：在网页“设置 → 设备连接 → 连接 Agent”生成连接码，把“复制给 Agent 的话”交给它。它会装好 skill 和 MCP，然后告诉你装好了。之后直接对它说要做什么，例如“把我 Zotero 里的某个分类导进文献库”。
+它会先问你几个问题，再检查环境、构建、写好不含密钥的配置，最后把启动命令交给你。你启动、登录，在“设置”页自己填各项服务的密钥。
+
+**文献库已经在运行，要接到你电脑上的 Agent**（例如文献库在服务器上，你经端口映射在本地访问）：本地不用装 SciRetriever，只装 skill 和 MCP。
+
+1. 在本地终端运行这条命令，输入文献库的 Web 密钥（登录用的固定密码，或启动时打印的 `api_key`；输入时不显示）。密钥只存在你自己的电脑上，不要贴进对话：
+
+   ```bash
+   mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ~/.config/sciretriever/web-key && echo)
+   ```
+
+2. 对 Agent 说（地址换成你浏览器里打开文献库用的那个）：
+
+   ```text
+   请按 https://raw.githubusercontent.com/LuckRookie/SciRetriever/master/docs/agent/install.md 把 http://127.0.0.1:4174 的文献库接到你这里，密钥在 ~/.config/sciretriever/web-key。
+   ```
+
+它装好后会告诉你。之后直接对它说要做什么，例如“把我 Zotero 里的某个分类导进文献库”。网页“设置 → Agent 与扩展”里有这两段，地址已经填好，可以直接复制。
 
 打不开 GitHub 时，文献库在 `<地址>/agent/install.md` 提供同一份说明。不用 Agent、自己安装，见[安装指南](docs/guides/installation.md)。
 

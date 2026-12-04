@@ -114,14 +114,13 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 
 ## 从自己的电脑连接
 
-桌面上的 Agent（Claude Code、Codex 等）不需要装本仓库，由它按[安装说明](../agent/install.md)自己装好 skill 并接上 HTTP 版 MCP（`/mcp`，Streamable HTTP）。使用者只需在 Web“设置 → 设备连接 → 连接 Agent”勾选用途、生成连接码，把“复制给 Agent 的话”整段交给它。安装说明在 GitHub 上，文献库也在 `GET /agent/install.md` 免登录提供同一份。
+桌面上的 Agent（Claude Code、Codex 等）不需要装本仓库，由它按[安装说明](../agent/install.md)第二部分自己装好 skill 并接上 HTTP 版 MCP（`/mcp`，Streamable HTTP）。安装说明在 GitHub 上，文献库也在 `GET /agent/install.md` 免登录提供同一份。
 
-两种凭据，按使用者交来的那一种连接：
+认证只有一种：文献库的 **Web 密钥**（服务的固定密码，或启动时打印的 API key），拥有与 Web 相同的完整权限，入库接口、skill 下载与 MCP 都凭它。使用者先在自己电脑的终端把密钥存进 `~/.config/sciretriever/web-key`（输入时不显示），再告诉 Agent 文献库地址与这个文件；密钥不进对话。命令与那句话在 Web“设置 → Agent 与扩展”里，地址已经填好。决定见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订）。
 
-- **设备连接**（连接码换令牌）：按用途限定权限（入库、读取、操作），可单独撤销，入库脚本与 Zotero 导入程序走它。设备令牌不能登录 Web，不能读写配置与凭据，也不能管理设备连接；撤销后立即失效。决定见 [ADR 0058](../architecture/decisions/0058-import-system-and-agent-access.md)。
-- **Web 密钥**：服务的固定密码或启动时打印的 API key，拥有与 Web 相同的完整权限；凭密钥的会话只用于 MCP，不签发 Web 登录 Cookie。更换密码或重启使 API key 变化后旧配置立即失效。决定见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)。
-
-装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
+- 凭密钥的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
+- 更换密码或重启使 API key 变化后，所有 Agent 与扩展的旧配置立即失效，要重新存密钥；不能单独撤销某一个，要撤销就换密码。
+- 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
 
 ## 连接正在运行的 Web 服务
 

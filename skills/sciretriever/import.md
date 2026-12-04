@@ -84,7 +84,7 @@ python3 "$SKILL_DIR/scripts/import_pdfs.py" --config-dir "$CONFIG_DIR" "$FILES_D
 
 ## 给库里已有的文献补 PDF
 
-库里已经有某篇文献（已知它的 `literature_id`），使用者要把手里的一个 PDF 补给这一篇时，不要用单文件批次去猜认篇，直接指明 `literature_id` 补交（需要连接具备 `intake` 用途）：
+库里已经有某篇文献（已知它的 `literature_id`），使用者要把手里的一个 PDF 补给这一篇时，不要用单文件批次去猜认篇，直接指明 `literature_id` 补交：
 
 - **经 HTTP 版 MCP（推荐）**：按顺序调用 `begin_pdf_upload({ literature_id, sha256, byte_size, file_name? })` → 分块调用 `append_pdf_upload({ upload_id, offset, bytes_base64 })`（每块不超过返回的 `max_chunk_bytes`，默认 192 KiB；放弃时调 `discard_pdf_upload`）→ 调用 `supplement_pdf_upload({ upload_id })`。
 - **经入库 HTTP 接口**：也可以直接向 `POST /api/v1/intake/literatures/<literature_id>/pdf` 流式发送 PDF 字节（头带 `Content-Type: application/pdf`、`X-Sciretriever-Protocol-Version: 1`、`X-Sciretriever-File-Name` 百分号编码文件名），大文件不必做 base64 分块。
@@ -111,7 +111,7 @@ python3 "$SKILL_DIR/scripts/upload_files.py" --config-dir "$CONFIG_DIR" "$BID" "
 
 `FILES_DIR` 是使用者指定的附件根目录，脚本也支持多个目录。脚本读取当前待交清单：需要字节就上传，已有主 PDF 时只交摘要；不会替换已有主 PDF。优先匹配导出中的相对路径。仅有文件名时，只有候选唯一且大小与清单一致才使用；大小未知、同名歧义或大小不同都会跳过，不能猜一个 PDF 上传。
 
-单个文件失败会记录并继续，末尾列出失败或跳过的文件与原因。408、429 有限重试；服务要求等得更久时留待稍后重跑。令牌被撤销时立即停止并提示重新连接。中断后重跑同一命令，按服务端当前清单继续，已接纳的文件不再上传；没有接纳的文件从头传。
+单个文件失败会记录并继续，末尾列出失败或跳过的文件与原因。408、429 有限重试；服务要求等得更久时留待稍后重跑。密钥失效时立即停止并提示使用者重新取用密钥。中断后重跑同一命令，按服务端当前清单继续，已接纳的文件不再上传；没有接纳的文件从头传。
 
 ## 结束与报告
 

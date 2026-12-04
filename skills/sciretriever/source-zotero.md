@@ -2,7 +2,7 @@
 
 在装了 Zotero 的那台电脑上运行 `scripts/zotero_import.py`。它只读 Zotero 的本地接口，不写 Zotero、不改它的设置，把条目、分类、附件原样交给文献库的一个批次，再把 PDF 传上去。搬运全部由程序完成；你负责启动它、回答它的问题、把批次页交给使用者。批次本身的预览、确认与报告见 [import.md](import.md)。
 
-程序只用 Python 标准库。连接文件沿用安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份）里的 `CONFIG_DIR`，令牌不出现在命令行与输出里。Zotero 的地址默认 `http://localhost:23119`，用 `--zotero` 改；不要自己去试别的地址。
+程序只用 Python 标准库。连接文件沿用安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份）里的 `CONFIG_DIR`，密钥不出现在命令行与输出里。Zotero 的地址默认 `http://localhost:23119`，用 `--zotero` 改；不要自己去试别的地址。
 
 ## 先停下来问
 
@@ -34,4 +34,4 @@ SCRIPT="$SKILL_DIR/scripts/zotero_import.py"
 
 ## 没有 Agent 时
 
-使用者可以自己运行同一个程序：先在文献库“设置 → 设备连接”按安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份）保存连接文件，再依次运行 `libraries`、`import`，在网页上确认后运行 `files`。
+使用者可以自己运行同一个程序：先按安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份）第二部分第 1 步保存连接文件，再依次运行 `libraries`、`import`，在网页上确认后运行 `files`。

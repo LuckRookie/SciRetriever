@@ -123,71 +123,29 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或将自动生成的 256 位 API key 仅返回启动调用方显示。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。设备连接是 [ADR 0058](../decisions/0058-import-system-and-agent-access.md) 规定的独立认证边界，见下节；不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
 
-#### 2.4.1 设备连接与按用途准入
+#### 2.4.1 机器接入：Web 密钥
 
-决定见 [ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 2 节与 [ADR 0063](../decisions/0063-unified-intake.md) 第 7 节。
+决定见 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订：只有 Web 密钥一种认证，设备连接撤掉）。
 
-`workbench/device-connections.ts` 拥有一次性配对与设备认证，生产和合成 Web 组装到同一 HTTP 地址。
+**凭据**
 
-**配对与令牌**
+- Agent 的 MCP 与脚本、浏览器扩展都凭 Web 密钥：`Authorization: Bearer <Web 密钥>`。密钥是 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 API key。
+- 比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual`；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝；有效请求不消耗失败配额）。密钥不对返回 401 `login-failed`。
+- 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。
+- 带 Authorization 时只按 Web 密钥核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
+- 认证材料只在请求头里。URL、路径或查询串里出现认证材料时在路由前拒绝，返回 400 `credential-in-url`。
+- Bearer 请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。
+- 日志、回执与错误里不出现密钥、它的长度或派生值。
 
-- 连接码为 `sr-connect1:<encodeURIComponent(address)>:<pairing_code>`。地址只接受带明确端口的 localhost/IPv4 HTTP origin，生成时必须与已登录请求的 origin 相同。
-- `pairing_code` 为 `srp1_` 加 32 个随机字节的 base64url（256 位），10 分钟后失效。
-- `POST /api/v1/device-connections/exchange` 接受 `{pairing_code}`，一次成功后返回 `{protocol_version:1,result:{connection,token,token_type:"Bearer"}}`。token 为 `srd1_` 加另外 32 个随机字节的 base64url（256 位），只在这一次响应中交付。敏感交付响应禁止进入普通审计、日志或前端持久状态。
+**身份**
 
-**换令牌的限流**
+- 凭 Web 密钥的请求就是登录 Web 的同一个使用者：入库 HTTP 上能看、能续做所有批次，不分发起者（[2.4.2](#242-入库-http)）。批次的 `initiated_by` 为 `web-key`；扩展的单篇收藏每天合成一个开放批次。
+- 审计身份：入库 HTTP 为 `web-key`，HTTP 版 MCP 为 `mcp:web-key`。
 
-- 按直接 socket peer 的地址计数，每个地址每 60 秒最多 30 次，失败和畸形的尝试都计入。
-- 不设全局桶。
-- 计数跨进程与重启共享，只保存地址的 SHA-256。限流桶最多 256 个，满了时淘汰窗口开始最早的一个，不因桶满而拒绝请求。
-- 被限流时返回 429 `device-exchange-rate-limited`，带 `Retry-After: 60`。
-- Content-Type 不符时返回 415，不消耗配对次数（[2.4.3](#243-传输请求时长与-content-type)）。
+**撤掉的设备连接**
 
-**令牌的使用**
-
-- 令牌仅通过 `Authorization: Bearer ...` 使用；URL/path/query 中的认证材料在路由前拒绝。
-- 令牌请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。未携带令牌的 Web/SDK 接口继续原认证。
-- 携带 Authorization 时，绝不回退到同一请求的 Web Cookie。
-- 令牌不能登录、取得 Web client/CSRF、访问配置/凭据、管理设备、观看 Browser WebSocket，也不能撤回入库批次。
-- 按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，`/mcp` 另接受 Web 密钥作为 Bearer 凭据，见 [HTTP 版 MCP](#http-版-mcp)；非 `/mcp` 的设备路由（如 `/api/v1/intake/*`）仍只接受设备令牌。
-
-**用途**
-
-用途为 `intake`、`read`、`operate`，非空，彼此不隐含。旧值 `capture`、`import` 不再接受；已经是 schema 16 的开发库与测试库不提供转换，重新建库。
-
-| 用途      | 能调用                                                                                                                                                                                    |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `intake`  | [入库 HTTP](#242-入库-http)中除撤回与恢复以外的全部路由（含补 PDF），`/instructions`、`/agent-guide`、`/skill`、`/extension` 四个下载，以及 [HTTP 版 MCP](#http-版-mcp) 的补 PDF 上传工具 |
-| `read`    | [HTTP 版 MCP](#http-版-mcp) 的读取工具                                                                                                                                                    |
-| `operate` | HTTP 版 MCP 的操作工具                                                                                                                                                                    |
-
-- 唯一登记点 `bootstrap/device-routes.ts::deviceBusinessRoutes(application)` 返回用途与路由的对应表。`DeviceRouteRegistry` 只允许 `/api/v1/intake/` 命名空间与 `/mcp`；每个精确方法/路径（允许受限 `:id`）列出可接受的用途。
-- MCP 同时在列出和调用工具处检查用途，见 [HTTP 版 MCP](#http-版-mcp)。
-- 未登记的所有既有 query/maintenance/管理路径均拒绝令牌。
-- 凭 `intake` 令牌只能看到和操作本连接发起的批次，规则见 [2.4.2](#242-入库-http)。
-
-**认证与最近使用时间**
-
-- 每次认证都从 catalog 核对令牌是否撤销，没有跨请求的授权缓存。
-- `last_used_at` 合并写入：同一个连接距上次写入不足 5 分钟时，不再写，只读核对撤销。
-- 撤销不回滚先前已接纳的操作。正在进行的上传在撤销时中断，见 [2.4.2](#242-入库-http)。
-
-**Web 管理**
-
-Web 管理均为 POST，要求登录 Cookie、工作台 Cookie、client_id、同源、`X-Workbench-Csrf` 和 `X-Sciretriever-Protocol-Version:1`。封套为 `{protocol_version:1,request}` / `{protocol_version:1,result}`：
-
-| 路由（均可带原 Web client_id）        | request                        | result                                      |
-| ------------------------------------- | ------------------------------ | ------------------------------------------- |
-| `/api/v1/device-connections/pairings` | `{address,name,purposes}`      | `{connection,expires_at,connection_code}`   |
-| `/api/v1/device-connections`          | `{cursor:null\|connection_id}` | `{items,next_cursor}`，每页 200，按 ID 升序 |
-| `/api/v1/device-connections/rename`   | `{connection_id,name}`         | `{connection}`                              |
-| `/api/v1/device-connections/revoke`   | `{connection_id}`              | `{connection}`，幂等                        |
-
-- `DeviceConnection` 只含 UUID connection_id、1–120 字符的 name、purposes、`kind`、created_at，以及 nullable 的 paired_at/last_used_at/revoked_at。`kind` 为 `"extension"`、`"agent"` 或 null：建立连接时由网页按使用者点的按钮（“连接浏览器扩展”或“连接 Agent”）写入，之后不变；schema 18 之前建立的连接为 null，界面写“设备”。`kind` 只用于显示，不参与准入；准入只看用途。
-- 列表不返回 token、配对码或其派生值，包含未配对与已撤销项。
-- 用途变更需要重新连接。
-- 管理不走记录请求/响应的通用 operation wrapper。
-- 换令牌由 catalog 事务消费配对码。
+- 连接码、`srd1_` 设备令牌、用途（`intake`、`read`、`operate`）、`/api/v1/device-connections/*` 的换令牌与 Web 管理、`bootstrap/device-routes.ts` 的按用途登记都已撤掉。带 `srd1_` 令牌的请求按 Web 密钥核对，不对，返回 401 `login-failed`。
+- catalog 里设备连接的表（[存储 8](07-versioned-storage.md#8-设备认证存储)）保持原样，不读不写，不改结构；以前由设备发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭密钥也能续做。
 
 **下载**
 
@@ -200,9 +158,9 @@ Web 管理均为 POST，要求登录 Cookie、工作台 Cookie、client_id、同
 | GET `/api/v1/intake/skill`        | skill 包 `skill.zip`（8 MiB 上限）                               |
 | GET `/api/v1/intake/extension`    | 浏览器扩展安装包 `browser-extension.zip`（16 MiB 上限）          |
 
-- 持 `intake` 令牌可以下载；未带 Authorization 的登录 Web 用户，也可通过原 Cookie、工作台 Cookie、client_id 和同源准入下载（GET 不要求 CSRF）。
-- 有 Authorization 时只走设备认证，不回退 Cookie。
-- 后三项读取固定的构建产物 `apps/server/dist/agent-access/<文件名>`。产物不存在、空文件、符号链接、不是普通单硬链接文件、超限或读取中变化时，返回 `device-artifact-unavailable`（503），不读取个人文件。
+- 凭 Web 密钥可以下载；未带 Authorization 的登录 Web 用户，也可通过原 Cookie、工作台 Cookie、client_id 和同源准入下载（GET 不要求 CSRF）。
+- 有 Authorization 时只按 Web 密钥核对，不回退 Cookie。
+- 后三项读取固定的构建产物 `apps/server/dist/agent-access/<文件名>`。产物不存在、空文件、符号链接、不是普通单硬链接文件、超限或读取中变化时，返回 `artifact-unavailable`（503），不读取个人文件。
 - 成功响应带 no-store/nosniff；Markdown 与 ZIP 都以附件交付，附件名加 `sciretriever-` 前缀。
 
 **安装说明**
@@ -211,25 +169,7 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 
 - 不需要任何认证：不读 Cookie、不看 Authorization，也不计入登录失败计数。内容与公开仓库相同，不含任何库内信息。
 - 以 `text/markdown; charset=utf-8` 直接返回（不作附件），带 no-store/nosniff。
-- 产物缺失或不合格的规则与上面三项相同，返回 503 `device-artifact-unavailable`。
-
-**设备错误**
-
-设备错误统一为 `{protocol_version:1,code}`：
-
-| HTTP | code                                                                    |
-| ---- | ----------------------------------------------------------------------- |
-| 400  | `device-input-invalid`、`device-pairing-invalid`、`device-token-in-url` |
-| 401  | `device-token-invalid`、`device-revoked`                                |
-| 403  | `device-address-mismatch`、`device-purpose-forbidden`                   |
-| 404  | `device-connection-missing`                                             |
-| 409  | `device-pairing-expired`、`device-pairing-used`                         |
-| 429  | `device-exchange-rate-limited`（带 Retry-After 60）                     |
-| 503  | `device-artifact-unavailable`、`device-unavailable`                     |
-
-- Content-Type 不符为 415 `content-type-unsupported`（[2.4.3](#243-传输请求时长与-content-type)）。
-- 实际的 SQLite 损坏保留 `catalog-corrupt`（503）和 `maintenance_hint:"verify-catalog"`；未知内部异常不透传。Web 原有的认证错误保持。
-- 持久化与迁移见[设备认证存储](07-versioned-storage.md#8-设备认证存储)。
+- 产物缺失或不合格的规则与上面三项相同，返回 503 `artifact-unavailable`。
 
 #### 2.4.2 入库 HTTP
 
