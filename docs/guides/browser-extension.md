@@ -4,7 +4,7 @@
 负责：浏览器扩展的安装、连接与使用
 状态：现行（真实出版社页面的试用待 Owner 进行）
 
-在出版社或预印本网站看到一篇文献，点扩展按钮就能看它在不在库，不在就连同 PDF 收进文献库。决定见 [ADR 0057](../architecture/decisions/0057-zotero-import-and-browser-capture.md) 第 5 节与 [ADR 0058](../architecture/decisions/0058-import-system-and-agent-access.md) 第 1、2 节；弹窗的各状态见[页面规格](../architecture/web/page-specs.md#浏览器扩展弹窗)。
+在出版社或预印本网站看到一篇文献，点扩展按钮就能看它在不在库，不在就连同 PDF 收进文献库。扩展只收藏网页，不从 Zotero 导入；Zotero 的导入见[导入文献](importing.md#zotero)。决定见 [ADR 0057](../architecture/decisions/0057-zotero-import-and-browser-capture.md) 第 5 节、[ADR 0058](../architecture/decisions/0058-import-system-and-agent-access.md) 第 1、2 节与 [ADR 0063](../architecture/decisions/0063-unified-intake.md) 第 6 节；弹窗的各状态见[页面规格](../architecture/web/page-specs.md#浏览器扩展弹窗)。
 
 ## 安装
 
@@ -31,10 +31,6 @@
 - PDF 取页面的 `citation_pdf_url`，当前就是 PDF 页面时取这个页面。扩展用你浏览器自己的网络和登录状态下载，再把文件交给文献库；Cookie 和登录信息不离开浏览器。第一次从某个网站下载时，浏览器会询问是否允许扩展访问该网站。
 - 书目作为“网页收藏”来源保存，并照常用标识向已配置的元数据来源补全。PDF 按 ADR 0029 验收，标为“文章身份未验证”；库里已有 PDF 时不替换，文件不同就记为冲突。
 - 每台设备每天的收藏合成一个入库批次，名为“网页收藏 YYYY-MM-DD”（按文献库所在机器的日期），在“找文献”页的批次记录里可以改名；收藏结果写明收进了哪一批，以及 PDF 是已上传、库里已有相同的、库里已有另一份（不替换），还是没有收进来及原因。
-
-## 从 Zotero 导入
-
-连接之后，弹窗下方有一行“从 Zotero 导入”，现在不可用，写着“尚未开放”。要从 Zotero 导入，运行 Zotero 导入程序，或在 Zotero 里导出 BibTeX、RIS 后从“找文献 → 文件”导入，见[导入文献](importing.md#zotero)。
 
 ## 断开与撤销
 

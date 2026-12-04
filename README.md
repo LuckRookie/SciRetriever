@@ -7,7 +7,7 @@
 SciRetriever 是通用的文献知识库。它把文献找来、把 PDF 取到、把 PDF 变成可检索、带出处的全文，让人和 Agent 都能从大量文献里得到可靠的知识，用于学习、写作和研究。不限领域。
 
 - **找文献**：按主题检索多个书目来源，或从一篇文献沿参考文献、被引文献扩展。
-- **导入**：拖入 PDF 或 BibTeX、RIS、CSL JSON 导出文件；用浏览器扩展从 Zotero 导入，或在网页上一键收藏。
+- **导入**：拖入 PDF 或 BibTeX、RIS、CSL JSON 导出文件；用 skill 里的 Zotero 导入程序连分类与批注导入 Zotero 的库；用浏览器扩展在网页上一键收藏。
 - **获取 PDF**：按开放来源、授权接口、受控浏览器的顺序取 PDF，逐篇记录取得与没取得的原因。
 - **解析全文**：解析 PDF，对照原文校订，得到分章节、带页码出处的全文。
 - **阅读**：全文与 PDF 对照、批注、翻译、标签。
@@ -46,7 +46,7 @@ pnpm sciretriever web --port 4174
 | 配置文献来源、解析服务和模型           | [配置手册](docs/guides/configuration.md)       |
 | 了解 Web 界面每一页能做什么            | [Web 指南](docs/guides/web-workbench.md)       |
 | 让自己电脑上的 Agent 连上文献库        | [Agent 接口](docs/guides/agent-interface.md)   |
-| 在网页上收藏文献、从 Zotero 导入       | [浏览器扩展](docs/guides/browser-extension.md) |
+| 在网页上收藏文献                       | [浏览器扩展](docs/guides/browser-extension.md) |
 | 其余功能（PDF 获取、建档、标签、加工） | [用户指南总目录](docs/guides/README.md)        |
 
 ## 现在的状态
