@@ -232,7 +232,8 @@ export function ProofreadEditor({
       // Followed in “进行中” to its end (page specs “进行中”).
       await trackTask(
         {
-          title: `重新校订 · ${pendingPages.length.toLocaleString()} 页`,
+          title: "重新校订",
+          paper: id,
           stage: "排队",
           kind: "proofread",
           literatureIds: [id],

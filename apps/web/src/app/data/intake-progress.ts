@@ -253,6 +253,50 @@ export async function confirmIntake(
   }
 }
 
+/** What the batch list says of one batch: enough to keep it in “进行中”. */
+export interface BatchRow {
+  readonly batch_id: string;
+  readonly label: string;
+  readonly state: string;
+}
+/** States after which a waiting batch leaves: confirmed, cancelled, gone. */
+const SETTLED = new Set(["running", "finished", "cancelled", "withdrawn"]);
+/**
+ * Batches recognized and waiting for 确认入库, whoever started them (page
+ * specs “进行中”: 待确认的批次): each is an item with 认出… and its two
+ * buttons, read from the server when the page opens, so a reload keeps
+ * them; it leaves once the batch was confirmed, cancelled or expired.
+ */
+export function syncAwaitingBatches(
+  api: ApiClient,
+  batches: readonly BatchRow[],
+  onChanged: () => void,
+  store: ProgressStore = shellProgress,
+): void {
+  for (const batch of batches) {
+    const item = store.byBatch(batch.batch_id);
+    if (batch.state === "awaiting-confirmation") {
+      if (item) continue;
+      const id = store.start({
+        title: `导入 · ${batch.label}`,
+        stage: "认篇",
+        kind: "intake",
+        batch: batch.batch_id,
+        local: false,
+      });
+      void recognizeIntake(
+        api,
+        batch.batch_id,
+        id,
+        null,
+        onChanged,
+        store,
+      ).catch(() => undefined);
+    } else if (item?.state === "waiting" && SETTLED.has(batch.state))
+      store.dismiss(item.id);
+  }
+}
+
 /**
  * Files dropped into the window (page specs “把文件拖进网页”): the same intake
  * as 找文献 → 文件 — one file batch, its files sent, the papers recognized —
@@ -313,6 +357,7 @@ export async function importDropped(
     store.fail(item, `没有导入：${errorMessage(error)}`);
     return;
   }
+  store.update(item, { batch });
   onChanged();
   try {
     store.update(item, { stage: "认篇", count: null });

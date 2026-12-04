@@ -130,8 +130,8 @@
     color: var(--fg3);
     font-variant-numeric: tabular-nums;
   }
-  /* A bar only from real counts; without them a moving sliver says only
-     that it is working, never how far. */
+  /* A bar only from real counts; without them the stage and the time say
+     it all (page specs “进行中”). */
   .progress-bar {
     position: relative;
     display: block;
@@ -146,27 +146,6 @@
     background: var(--chart-ink);
     transform-origin: left center;
     transition: transform var(--dur-2) var(--ease-out);
-  }
-  .progress-bar[data-indeterminate] > i {
-    width: 30%;
-    right: auto;
-    background: var(--chart-muted);
-    background: linear-gradient(
-      90deg,
-      transparent,
-      var(--chart-ink),
-      transparent
-    );
-    opacity: 0.45;
-    animation: progress-slide 1.4s var(--ease-out) infinite;
-  }
-  @keyframes progress-slide {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(340%);
-    }
   }
   .progress-item-notes {
     margin: 0;
@@ -222,14 +201,15 @@
     background: var(--hover);
   }
   /* Files from the computer held over the window (page specs “把文件拖进
-     网页”): a faint ground and a dashed edge over everything, the label
-     beside the pointer; only the target is outlined. */
+     网页”): a light wash of the pen over the whole window and a dashed pen
+     edge, so all of it reads as the place to drop; the label beside the
+     pointer; only the target is outlined, on a deeper wash of the pen. */
   .file-drop {
     position: fixed;
     inset: 0;
     z-index: 110;
-    border: 2px dashed var(--blue);
-    background: rgb(59 82 155 / 0.06);
+    border: 2px dashed var(--reader-pen);
+    background: color-mix(in srgb, var(--reader-pen) 9%, transparent);
     pointer-events: none;
     animation: file-drop-in var(--dur-1) var(--ease-out);
   }
@@ -256,14 +236,61 @@
   .file-drop-label[data-target="row"],
   .file-drop-label[data-target="folder"] {
     box-shadow:
-      0 0 0 1.5px var(--blue),
+      0 0 0 1.5px var(--reader-pen),
       var(--shadow-pop);
   }
   .folder-row[data-file-target],
   .paper-row[data-file-target] {
-    outline: 2px solid var(--blue);
+    outline: 2px solid var(--reader-pen);
     outline-offset: -2px;
-    background: var(--t-blue-bg);
+    background: color-mix(in srgb, var(--reader-pen) 16%, var(--surface));
+  }
+  /* Where the files landed flashes once (design core “拖放”): the folder,
+     the row or the window, a wash of the pen fading out in under 200 ms;
+     opacity only, and none at all with reduced motion. */
+  .folder-row[data-file-landed] {
+    position: relative;
+  }
+  .folder-row[data-file-landed]::after,
+  .paper-row[data-file-landed]::after,
+  .file-drop-landed {
+    content: "";
+    pointer-events: none;
+    background: color-mix(in srgb, var(--reader-pen) 22%, transparent);
+    opacity: 0;
+    animation: file-landed 180ms var(--ease-out);
+  }
+  .folder-row[data-file-landed]::after,
+  .paper-row[data-file-landed]::after {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .file-drop-landed {
+    position: fixed;
+    inset: 0;
+    z-index: 110;
+    background: color-mix(in srgb, var(--reader-pen) 12%, transparent);
+  }
+  @keyframes file-landed {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .folder-row[data-file-landed]::after,
+    .paper-row[data-file-landed]::after,
+    .file-drop-landed {
+      display: none;
+    }
+  }
+  :root[data-reduced-motion="true"] .folder-row[data-file-landed]::after,
+  :root[data-reduced-motion="true"] .paper-row[data-file-landed]::after,
+  :root[data-reduced-motion="true"] .file-drop-landed {
+    display: none;
   }
   /* A row whose paper has work in “进行中”: its stage in the material cell. */
   .paper-working {

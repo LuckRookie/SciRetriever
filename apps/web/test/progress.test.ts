@@ -6,12 +6,17 @@ import {
   track,
 } from "../src/app/data/progress.js";
 import {
+  detailProgress,
   endTask,
   followTask,
+  paperSubject,
+  progressSubject,
   syncActiveTasks,
   taskCount,
   trackTask,
 } from "../src/app/data/progress-tasks.js";
+import { syncAwaitingBatches } from "../src/app/data/intake-progress.js";
+import type { ApiClient } from "../src/app/data/api.js";
 import {
   dropLabel,
   dropTarget,
@@ -169,6 +174,7 @@ it("tracks a promise and a server task: added before the answer, following the t
         job_id: "agent-1",
         status: "running",
         start_requested: true,
+        progress: { total: 12, done: 3 },
         selector: {
           schema_version: 2,
           goal: "pdf",
@@ -188,7 +194,8 @@ it("tracks a promise and a server task: added before the answer, following the t
   expect(store.byTask("job-1")!.count).toEqual({ done: 1, total: 4 });
   expect(store.byTask("agent-1")).toMatchObject({
     local: false,
-    title: "获取 PDF · 待处理文献",
+    title: "获取 PDF · 12 篇",
+    paper: null,
   });
   expect(store.byTask("saved-1")).toBeUndefined();
   // Gone from the list: read and ended.
@@ -273,4 +280,142 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
     folder: { id: "f2", label: "硫化物" },
   });
   expect(dropLabel(folder, two)).toBe("松开导入到「硫化物」");
+});
+
+it("names a task by its kind and object, and a single-paper task by its stage", () => {
+  const job = (operations: unknown[]) => ({
+    job_id: "j",
+    status: "running",
+    selector: {
+      schema_version: 3,
+      request: { schema_version: 1, idempotency_key: "k", operations },
+    },
+  });
+  // One paper: the action, the paper's title read to complete it.
+  expect(
+    progressSubject(
+      job([{ operation: "build-archive", request: { literature_id: "p1" } }]),
+    ),
+  ).toEqual({ title: "解析全文", paper: "p1" });
+  expect(
+    progressSubject(
+      job([
+        {
+          operation: "build-archive",
+          request: { literature_id: "p1", translate_only: "ja" },
+        },
+      ]),
+    ).title,
+  ).toBe("翻译成日本語");
+  expect(
+    progressSubject(
+      job(
+        ["p1", "p2"].map((literature_id) => ({
+          operation: "recognize-literature",
+          request: { literature_id },
+        })),
+      ),
+    ),
+  ).toEqual({ title: "识别书目 · 2 篇", paper: null });
+  expect(
+    progressSubject(
+      job([
+        {
+          operation: "run-processor",
+          request: {
+            processor: { id: "summary", version: "2" },
+            inputs: [{ literature_id: "p1" }],
+          },
+        },
+      ]),
+    ),
+  ).toEqual({ title: "运行算子「全文总结」", paper: "p1" });
+  expect(
+    progressSubject({
+      job_id: "j",
+      status: "running",
+      selector: {
+        schema_version: 2,
+        goal: "pdf",
+        selector: { kind: "literatures", literature_ids: ["p1"] },
+      },
+    }),
+  ).toEqual({ title: "获取 PDF", paper: "p1" });
+  // A local start: a known title, the one paper, or how many.
+  expect(paperSubject("补充 PDF", ["p1"], "《题名》")).toEqual({
+    title: "补充 PDF · 《题名》",
+  });
+  expect(paperSubject("解析全文", ["p1", "p1"])).toEqual({
+    title: "解析全文",
+    paper: "p1",
+  });
+  expect(paperSubject("解析全文", ["p1", "p2"]).title).toBe("解析全文 · 2 篇");
+  // The stage from the task's own target, never a bare “进行中”.
+  const detail = (targets: unknown[]) =>
+    ({
+      job: { job_id: "j", status: "running" },
+      targets,
+      failures: [],
+    }) as unknown as TaskDetail;
+  expect(
+    detailProgress(detail([{ status: "running", stage: "acquisition" }])),
+  ).toEqual({ stage: "获取中", count: null });
+  expect(
+    detailProgress(detail([{ status: "queued", stage: "queued" }])).stage,
+  ).toBe("排队");
+});
+
+it("keeps batches waiting for 确认入库 as items, read back from the server, until they are settled", async () => {
+  const store = createProgressStore();
+  const api = {
+    call: async () => ({
+      batch: { label: "a 等 2 个文件" },
+      recognition: { state: "done", recognized: 2, total: 2, current: null },
+      summary: {
+        records: {
+          created: 2,
+          enriched: 0,
+          matched: 0,
+          pending_decision: 0,
+          possible_duplicates: 0,
+        },
+      },
+    }),
+  } as unknown as ApiClient;
+  // Folded before: a batch found on the server does not open the area.
+  store.setCollapsed(true);
+  const waiting = {
+    batch_id: "b1",
+    label: "a 等 2 个文件",
+    state: "awaiting-confirmation",
+  };
+  syncAwaitingBatches(
+    api,
+    [waiting, { batch_id: "b2", label: "x", state: "finished" }],
+    () => {},
+    store,
+  );
+  expect(store.get().items).toHaveLength(1);
+  expect(store.get().collapsed).toBe(true);
+  await expect.poll(() => store.byBatch("b1")?.state).toBe("waiting");
+  const item = store.byBatch("b1")!;
+  expect(item).toMatchObject({ title: "导入 · a 等 2 个文件", local: false });
+  expect(item.stage).toMatch(/^认出 2 篇/u);
+  expect(item.actions.map((a) => a.label)).toEqual(["确认入库", "打开批次"]);
+  // Read again: not twice.
+  syncAwaitingBatches(api, [waiting], () => {}, store);
+  expect(store.get().items).toHaveLength(1);
+  // Folding keeps it: it has not ended.
+  store.setCollapsed(false);
+  store.markSeen();
+  store.setCollapsed(true);
+  expect(store.byBatch("b1")).toBeDefined();
+  // Cancelled (or confirmed elsewhere): it leaves.
+  syncAwaitingBatches(
+    api,
+    [{ ...waiting, state: "cancelled" }],
+    () => {},
+    store,
+  );
+  expect(store.byBatch("b1")).toBeUndefined();
 });

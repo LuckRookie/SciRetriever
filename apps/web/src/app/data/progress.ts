@@ -24,8 +24,16 @@ export type ProgressState =
   | "failed";
 export interface ProgressItem {
   readonly id: string;
-  /** What is done and to what: “导入 2 个 PDF”, “翻译成中文 · 题名”. */
+  /**
+   * What is done and to what, in the person's words: “解析全文 · 《题名》”,
+   * “获取 PDF · 12 篇”. With {@link paper} it is the action alone and the
+   * paper's title is read to complete it.
+   */
   readonly title: string;
+  /** The one paper the work is on, when its title is still to be read. */
+  readonly paper: string | null;
+  /** The intake batch it follows (待确认的批次 are kept by it). */
+  readonly batch: string | null;
   /** The stage it is in now, or the result once it ended. */
   readonly stage: string;
   readonly state: ProgressState;
@@ -51,6 +59,8 @@ export interface ProgressItem {
 }
 export interface ProgressStart {
   readonly title: string;
+  readonly paper?: string | null;
+  readonly batch?: string | null;
   readonly stage: string;
   readonly kind: string;
   readonly count?: ProgressItem["count"];
@@ -73,6 +83,7 @@ export type ProgressPatch = Partial<
     | "actions"
     | "taskId"
     | "state"
+    | "batch"
   >
 >;
 /** At most this many ended items are kept (page specs “进行中”). */
@@ -128,6 +139,8 @@ export function createProgressStore(now: () => number = Date.now) {
         notes: input.notes ?? [],
         actions: input.actions ?? [],
         taskId: input.taskId ?? null,
+        paper: input.paper ?? null,
+        batch: input.batch ?? null,
         literatureIds: input.literatureIds ?? [],
         kind: input.kind,
         local: input.local ?? true,
@@ -176,6 +189,10 @@ export function createProgressStore(now: () => number = Date.now) {
         ...snapshot,
         items: snapshot.items.filter((item) => item.id !== id),
       });
+    },
+    /** The item following this intake batch, if any. */
+    byBatch(batch: string): ProgressItem | undefined {
+      return snapshot.items.find((item) => item.batch === batch);
     },
     /** The item following this server task, if any. */
     byTask(taskId: string): ProgressItem | undefined {

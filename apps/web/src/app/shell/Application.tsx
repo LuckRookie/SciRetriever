@@ -79,6 +79,8 @@ import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
+import { listIntakeBatches } from "../data/intake-batches.js";
+import { syncAwaitingBatches } from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
@@ -455,10 +457,27 @@ function Workspace({ api }: { api: ApiClient }) {
         .catch(() => undefined);
     return () => controller.abort();
   }, [tasks.data, api]);
-  // A task this page started, over one paper or a recognition: its detail
-  // gives the stage (“获取 PDF”, “解析材料”) or the papers read so far.
+  // Batches waiting for 确认入库, whoever started them, stay in “进行中”
+  // across reloads: the newest batches are read on open and then now and
+  // then (no server filter by state exists; the newest page holds them).
+  const batches = useQuery({
+    queryKey: ["library", "intake-batches", "awaiting"],
+    queryFn: ({ signal }) => listIntakeBatches(api, 50, null, signal),
+    enabled: api.kind === "workspace",
+    refetchInterval: (query) => pacedInterval(query, 15_000),
+  });
+  useEffect(() => {
+    if (!batches.data) return;
+    syncAwaitingBatches(api, batches.data.items, () => {
+      void taskQueries.invalidateQueries({ queryKey: ["library"] });
+      void taskQueries.invalidateQueries({ queryKey: ["folders"] });
+    });
+  }, [batches.data, api, taskQueries]);
+  // A task without a count in the list (one paper, a recognition), started
+  // here or not: its detail gives the stage (“获取中”, “解析 PDF”) or the
+  // papers read so far.
   const followed = working
-    .filter((item) => item.local && item.taskId && !item.count)
+    .filter((item) => item.taskId && !item.count)
     .map((item) => item.taskId!)
     .join(" ");
   const details = useQueries({

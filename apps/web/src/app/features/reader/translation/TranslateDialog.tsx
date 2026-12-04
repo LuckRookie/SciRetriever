@@ -30,14 +30,11 @@ const numbers = (range: unknown) =>
  */
 export function TranslateDialog({
   literatureId,
-  title,
   language,
   onClose,
   onStarted,
 }: {
   literatureId: string;
-  /** The paper's title, for its item in “进行中”. */
-  title: string;
   language: TranslationLanguage;
   onClose: () => void;
   onStarted: (outcome: "queued" | "skipped") => void;
@@ -77,7 +74,8 @@ export function TranslateDialog({
       let outcome: "queued" | "skipped" = "queued";
       await trackTask(
         {
-          title: `翻译成${name} · ${title}`,
+          title: `翻译成${name}`,
+          paper: literatureId,
           stage: "排队",
           kind: "translate",
           literatureIds: [literatureId],

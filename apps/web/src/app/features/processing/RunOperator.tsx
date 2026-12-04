@@ -324,8 +324,15 @@ export function RunOperatorDialog({
     run: () => Promise<{ jobId: string; started: boolean }>,
   ) => {
     const papers = scope.kind === "literatures" ? [...new Set(scope.ids)] : [];
+    // Its object: the one paper, “n 篇”, or the snapshot by its name.
+    const inputs = [...new Set(resolved.data?.ids ?? papers)];
+    const name = `运行算子「${processorName(operator)}」`;
     const item = progress.start({
-      title: `${processorName(operator)} · ${scopeLabel}`,
+      ...(scope.kind === "snapshot" || !inputs.length
+        ? { title: `${name} · ${scopeLabel}` }
+        : inputs.length === 1
+          ? { title: name, paper: inputs[0]! }
+          : { title: `${name} · ${inputs.length.toLocaleString()} 篇` }),
       stage: "排队",
       kind: "operator",
       literatureIds: papers,

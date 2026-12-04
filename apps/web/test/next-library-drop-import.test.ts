@@ -46,8 +46,9 @@ async function hold(target: Locator, files?: Held) {
     element.dispatchEvent(new DragEvent("dragover", at));
   }, files ?? null);
 }
-async function release(target: Locator) {
-  await target.evaluate((element) => {
+/** Drops what is held on `target`; says whether the target flashed. */
+async function release(target: Locator): Promise<boolean> {
+  return await target.evaluate((element) => {
     const w = window as unknown as { __held?: DataTransfer };
     const box = element.getBoundingClientRect();
     element.dispatchEvent(
@@ -59,6 +60,8 @@ async function release(target: Locator) {
         clientY: box.top + box.height / 2,
       }),
     );
+    // The flash is set at once and gone within 200 ms (design core “拖放”).
+    return element.closest("[data-file-landed]") !== null;
   });
 }
 /** A one-page PDF of its own title and DOI. */
@@ -149,6 +152,28 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
     await imported
       .getByRole("button", { name: "打开批次", exact: true })
       .waitFor();
+    // Waiting for its decision: no close button; folded, the chip says so.
+    expect(await imported.locator(".progress-item-close").count()).toBe(0);
+    await area.getByRole("button", { name: "收起进行中" }).click();
+    const chip = page.locator(".progress-chip");
+    await expect
+      .poll(() => chip.textContent())
+      .toMatch(/^进行中 \d+ · 1 个批次待确认$/u);
+    await shot(page, "progress-chip");
+    // A reload keeps it: the batch is read back from the server.
+    await page.reload();
+    await list.waitFor();
+    const restored = item("导入 · drop-a 等 2 个文件");
+    await restored
+      .getByRole("button", { name: "确认入库", exact: true })
+      .waitFor({ timeout: 20_000 });
+    expect(
+      await restored
+        .locator(".progress-item-stage > span")
+        .first()
+        .textContent(),
+    ).toMatch(/^认出 2 篇/u);
+    expect(await restored.locator(".progress-item-close").count()).toBe(0);
     await imported
       .getByRole("button", { name: "确认入库", exact: true })
       .click();
@@ -193,6 +218,8 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
       await nothing.locator(".progress-item-notes").textContent(),
     ).toContain("notes.txt");
     expect(created).toBe(0);
+    // A failure says why, without a time beside it.
+    expect(await nothing.locator(".progress-item-time").count()).toBe(0);
 
     // 2. A sidebar folder: only it is outlined; the papers go into it.
     const folders = page.getByRole("group", {
@@ -221,7 +248,12 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
     expect(await folderRow.getAttribute("data-file-target")).toBe("");
     expect(await page.locator("[data-file-target]").count()).toBe(1);
     await shot(page, "drop-over-folder");
-    await release(folderRow);
+    expect(await release(folderRow)).toBe(true);
+    await expect
+      .poll(() => folderRow.getAttribute("data-file-landed"), {
+        intervals: [250],
+      })
+      .toBeNull();
     const intoFolder = item(
       /^导入 1 个 PDF到「拖入」$|^导入到「拖入」 · drop-c$/u,
     );
@@ -273,7 +305,7 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
     await hold(row, pdf);
     await page.waitForTimeout(600);
     await hold(row);
-    await release(row);
+    expect(await release(row)).toBe(true);
     const supplement = item("补充 PDF · 《Unparsed source》");
     await expect
       .poll(
@@ -286,7 +318,14 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
           timeout: 30_000,
         },
       )
-      .toMatch(/^PDF 已上传/u);
+      .toBe("已补上 PDF");
+    await supplement
+      .getByRole("button", { name: "打开", exact: true })
+      .waitFor();
+    // A result keeps how long it took.
+    expect(
+      await supplement.locator(".progress-item-time").textContent(),
+    ).toMatch(/^用时 /u);
     await expect
       .poll(
         async () =>
@@ -333,28 +372,44 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
         });
       },
     );
+    // An Agent's task getting one paper's PDF: named by its kind and the
+    // paper, its stage read from the task's own target.
+    const agentJob = {
+      job_id: "00000000-0000-4000-8000-0000000000a9",
+      status: "running",
+      start_requested: true,
+      created_at: new Date(Date.now() - 95_000).toISOString(),
+      started_at: new Date(Date.now() - 95_000).toISOString(),
+      selector: {
+        schema_version: 2,
+        goal: "pdf",
+        selector: { kind: "literatures", literature_ids: [missingId] },
+      },
+    };
     await page.route(
       (url) =>
         url.pathname === "/api/tasks" &&
         url.searchParams.get("status_group") === "active",
       (route) =>
+        route.fulfill({ json: { tasks: [agentJob], next_cursor: null } }),
+    );
+    await page.route(
+      (url) => url.pathname === `/api/tasks/${agentJob.job_id}`,
+      (route) =>
         route.fulfill({
           json: {
-            tasks: [
-              {
-                job_id: "00000000-0000-4000-8000-0000000000a9",
-                status: "running",
-                start_requested: true,
-                created_at: new Date(Date.now() - 95_000).toISOString(),
-                started_at: new Date(Date.now() - 95_000).toISOString(),
-                selector: {
-                  schema_version: 2,
-                  goal: "pdf",
-                  selector: { kind: "all-pending" },
-                },
-              },
-            ],
-            next_cursor: null,
+            task: {
+              job: agentJob,
+              start_requested: true,
+              targets: [
+                { target_id: "t1", status: "running", stage: "acquisition" },
+              ],
+              results: [],
+              skipped: [],
+              failures: [],
+              events: [],
+              interventions: [],
+            },
           },
         }),
     );
@@ -384,9 +439,17 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
     expect(
       await counted.getByRole("progressbar").getAttribute("aria-valuenow"),
     ).toBe("1");
-    const agent = item("获取 PDF · 待处理文献");
+    const agent = item("获取 PDF · 《Unparsed source》");
     await agent.waitFor({ timeout: 15_000 });
-    expect(await agent.getByRole("progressbar").count()).toBe(0);
+    await expect
+      .poll(
+        () =>
+          agent.locator(".progress-item-stage > span").first().textContent(),
+        { timeout: 15_000 },
+      )
+      .toBe("获取中");
+    // Stage only: no bar at all, not even an empty track.
+    expect(await agent.locator(".progress-bar").count()).toBe(0);
     const ended = page.locator('.progress-item[data-state="done"]');
     await expect
       .poll(() => ended.count(), { timeout: 30_000 })
@@ -396,9 +459,7 @@ it("imports files dropped anywhere, into a hovered folder, supplements a resting
     // The sidebar's 任务 has its turning ring and opens the area.
     await page.locator(".navigation-task-count .progress-ring").waitFor();
     await area.getByRole("button", { name: "收起进行中" }).click();
-    const chip = page.locator(".progress-chip");
     await expect.poll(() => chip.textContent()).toMatch(/^进行中 \d+$/u);
-    await shot(page, "progress-chip");
     await page.locator(".navigation-task-count").click();
     await area.waitFor();
     expect(w.errors).toEqual([]);

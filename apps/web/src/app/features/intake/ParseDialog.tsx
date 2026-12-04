@@ -35,7 +35,7 @@ export function ParseDialog({
     mutationFn: async () =>
       (await trackTask(
         {
-          title: `解析全文 · 批次：${batch.label}`,
+          title: `解析全文 · ${count.toLocaleString()} 篇`,
           stage: "排队",
           kind: "parse",
         },

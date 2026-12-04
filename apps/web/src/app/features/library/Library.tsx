@@ -96,6 +96,7 @@ import { useProgressOf } from "../../data/progress.js";
 import {
   answeredTask,
   openTask,
+  paperSubject,
   trackTask,
 } from "../../data/progress-tasks.js";
 import {
@@ -1157,11 +1158,13 @@ export default function Library() {
     mutationFn: (ids: readonly string[]) =>
       trackTask(
         {
-          title: `识别书目 · ${
-            ids.length === 1
-              ? `《${known.get(ids[0]!) ? paperTitle(known.get(ids[0]!)!) : "1 篇"}》`
-              : `${ids.length.toLocaleString()} 篇`
-          }`,
+          ...paperSubject(
+            "识别书目",
+            ids,
+            ids.length === 1 && known.get(ids[0]!)
+              ? `《${paperTitle(known.get(ids[0]!)!)}》`
+              : null,
+          ),
           stage: "排队",
           kind: "recognize",
           literatureIds: ids,

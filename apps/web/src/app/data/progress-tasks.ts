@@ -5,12 +5,13 @@ import {
   type ProgressStart,
   type ProgressStore,
 } from "./progress.js";
-import { errorMessage } from "../strings.js";
+import { TRANSLATION_LANGUAGES } from "@sciretriever/contracts";
+import { errorMessage, processorName } from "../strings.js";
 import {
+  operationLabels,
   taskNotStarted,
+  taskScope,
   taskStateLabel,
-  taskTitle,
-  targetStatusLabel,
   type TaskDetail,
 } from "./tasks.js";
 import { navigate } from "./url.js";
@@ -75,9 +76,181 @@ export function taskCount(job: Json): { done: number; total: number } | null {
     ? { done: Math.min(done, total), total }
     : null;
 }
-/** A running task's stage: its own state, or, while it runs, nothing more. */
+/**
+ * A target's stage while it runs, as “进行中” writes it (page specs: a
+ * single-paper task by its stage, “排队 → 获取中 …”).
+ */
+const TARGET_STAGES: Readonly<Record<string, string>> = {
+  queued: "排队",
+  acquisition: "获取中",
+  parsing: "解析 PDF",
+  analysis: "处理中",
+  literature: "保存结果",
+};
+/** A task's stage from the list: queued, waiting, or running (detail says more). */
 const taskStage = (job: Json) =>
-  job.status === "running" ? "进行中" : taskStateLabel(job);
+  job.status === "queued"
+    ? "排队"
+    : job.status === "running"
+      ? "进行中"
+      : taskStateLabel(job);
+
+const object = (value: unknown): Json =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Json)
+    : {};
+const list = (value: unknown): readonly unknown[] =>
+  Array.isArray(value) ? value : [];
+/** An operation's action in the person's words. */
+function operationName(operation: Json): string {
+  const request = object(operation.request);
+  switch (operation.operation) {
+    case "build-archive": {
+      const into = request.translate_only;
+      if (typeof into !== "string") return "解析全文";
+      const language = TRANSLATION_LANGUAGES.find((l) => l.code === into);
+      return `翻译成${language?.label ?? into}`;
+    }
+    case "run-processor": {
+      const id = object(request.processor).id;
+      return `运行算子「${processorName(String(id ?? ""))}」`;
+    }
+    case "acquire-metadata": {
+      const kind = request.kind;
+      return kind === "topic"
+        ? "主题发现"
+        : kind === "citation"
+          ? "引用扩展"
+          : kind === "lookup"
+            ? "补全书目"
+            : "获取元数据";
+    }
+    default:
+      return operationLabels[String(operation.operation)] ?? "材料加工";
+  }
+}
+/** The one paper an operation works on, when it names one. */
+function operationPaper(operation: Json): string | null {
+  const request = object(operation.request);
+  if (typeof request.literature_id === "string") return request.literature_id;
+  const inputs = list(request.inputs);
+  if (operation.operation !== "run-processor" || inputs.length !== 1)
+    return null;
+  const input = object(inputs[0]);
+  if (typeof input.literature_id === "string") return input.literature_id;
+  const material = object(object(input.document).source_material_ref);
+  return typeof material.literature_id === "string"
+    ? material.literature_id
+    : null;
+}
+/** “n 篇” from a count the task carries: its progress total or fixed scope. */
+function papersCounted(job: Json): string | null {
+  const total = Number(object(job.progress).total);
+  if (Number.isFinite(total) && total > 0)
+    return `${total.toLocaleString()} 篇`;
+  const counts = object(object(taskScope(job)).counts);
+  const process = Number(counts.process);
+  return Number.isFinite(process) && process > 0
+    ? `${process.toLocaleString()} 篇`
+    : null;
+}
+/**
+ * A local item's title: the action and its object — the known title
+ * (“《题名》”), the one paper to read, or “n 篇”.
+ */
+export function paperSubject(
+  action: string,
+  ids: readonly string[],
+  known?: string | null,
+): { title: string; paper?: string } {
+  const distinct = [...new Set(ids)];
+  if (known) return { title: `${action} · ${known}` };
+  if (distinct.length === 1) return { title: action, paper: distinct[0]! };
+  return { title: `${action} · ${distinct.length.toLocaleString()} 篇` };
+}
+
+/**
+ * A server task's item title (page specs “进行中”): its kind's own name and
+ * its object — `paper` when it works on one paper (the title is read to
+ * complete it), else “n 篇”.
+ */
+export function progressSubject(job: Json): {
+  title: string;
+  paper: string | null;
+} {
+  const selector = object(job.selector);
+  if (selector.schema_version === 3) {
+    const request = object(selector.request);
+    const operations = list(request.operations).map(object);
+    const named =
+      request.schema_version === 2 &&
+      typeof request.collection_name === "string"
+        ? request.collection_name
+        : null;
+    const name =
+      named ?? [...new Set(operations.map(operationName))].join("、");
+    if (
+      operations.length === 1 &&
+      operations[0]!.operation === "acquire-metadata"
+    ) {
+      const metadata = object(operations[0]!.request);
+      if (metadata.kind === "topic" && typeof metadata.query === "string")
+        return { title: `${name} · “${metadata.query}”`, paper: null };
+      const ids = list(
+        metadata.kind === "citation"
+          ? metadata.seed_literature_ids
+          : metadata.literature_ids,
+      );
+      if (ids.length === 1) return { title: name, paper: String(ids[0]) };
+      if (ids.length)
+        return {
+          title: `${name} · ${ids.length.toLocaleString()} 篇`,
+          paper: null,
+        };
+    }
+    if (
+      operations.length === 1 &&
+      operations[0]!.operation === "backfill-tags"
+    ) {
+      const tags = list(object(operations[0]!.request).tag_ids).length;
+      return {
+        title: `${name} · ${tags.toLocaleString()} 个标签`,
+        paper: null,
+      };
+    }
+    const papers = operations.map(operationPaper);
+    if (operations.length && papers.every(Boolean)) {
+      const distinct = new Set(papers);
+      return distinct.size === 1
+        ? { title: name, paper: papers[0]! }
+        : {
+            title: `${name} · ${distinct.size.toLocaleString()} 篇`,
+            paper: null,
+          };
+    }
+    const counted = papersCounted(job);
+    return { title: counted ? `${name} · ${counted}` : name, paper: null };
+  }
+  const name = selector.goal === "pdf" ? "获取 PDF" : "处理文献";
+  const input = object(selector.selector);
+  if (input.kind === "literatures") {
+    const distinct = new Set(list(input.literature_ids).map(String));
+    if (distinct.size === 1) return { title: name, paper: [...distinct][0]! };
+    return {
+      title: `${name} · ${distinct.size.toLocaleString()} 篇`,
+      paper: null,
+    };
+  }
+  const counted = papersCounted(job);
+  return {
+    title: counted
+      ? `${name} · ${counted}`
+      : input.kind === "all-pending"
+        ? `${name} · 待处理的文献`
+        : name,
+    paper: null,
+  };
+}
 
 /**
  * Brings the store up to the active list: lists tasks it does not follow yet
@@ -100,7 +273,7 @@ export function syncActiveTasks(
     if (!item) {
       const started = Date.parse(String(job.started_at ?? job.created_at));
       store.start({
-        title: taskTitle(job),
+        ...progressSubject(job),
         stage: taskStage(job),
         kind: "task",
         count,
@@ -114,11 +287,9 @@ export function syncActiveTasks(
     }
     if (isEnded(item)) continue;
     store.update(item.id, {
-      // A task this page started keeps the stage it reads from the task's
-      // detail while it runs; the list only says queued or waiting.
-      ...(item.local && job.status === "running"
-        ? {}
-        : { stage: taskStage(job) }),
+      // While it runs, the stage is the one read from the task's detail; the
+      // list only says queued or waiting.
+      ...(job.status === "running" ? {} : { stage: taskStage(job) }),
       ...(count ? { count } : {}),
       state: waiting ? "waiting" : "running",
       ...(waiting ? { actions: [openTask(id)] } : {}),
@@ -148,12 +319,13 @@ export function detailProgress(detail: TaskDetail): {
           total: recognition.total,
         }
       : null;
-  const running = detail.targets.find(
-    (target) => target.status === "running" || target.stage,
-  );
-  const stage = running
-    ? (targetStatusLabel(running.stage ?? running.status) ?? null)
-    : null;
+  // The first target still under way: running, else the next in line.
+  const open = (target: Json) =>
+    typeof target.stage === "string" && target.stage in TARGET_STAGES;
+  const target =
+    detail.targets.find((t) => t.status === "running" && open(t)) ??
+    detail.targets.find(open);
+  const stage = target ? TARGET_STAGES[String(target.stage)]! : null;
   return { stage, count };
 }
 

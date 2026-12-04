@@ -33,6 +33,7 @@ import { record } from "../../data/wire.js";
 import { useShell } from "../../shell/context.js";
 import {
   errorMessage,
+  processorName,
   valueCheckReason,
   valueCheckLabels,
   valueCheckBasisLabels,
@@ -279,7 +280,8 @@ export function SummaryView({
       // Followed in “进行中”; the reader stays where it is.
       await trackTask(
         {
-          title: "全文总结 · 本文献",
+          title: `运行算子「${processorName("summary")}」`,
+          paper: id,
           stage: "排队",
           kind: "operator",
           literatureIds: [id],

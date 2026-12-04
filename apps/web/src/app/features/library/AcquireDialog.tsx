@@ -19,7 +19,11 @@ import {
 import { useApi } from "../../data/query.js";
 import { previewAcquisition } from "../../data/intake-batches.js";
 import { createTask } from "../../data/operations.js";
-import { openPaperAction, trackTask } from "../../data/progress-tasks.js";
+import {
+  openPaperAction,
+  paperSubject,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import { SORT_LABELS } from "../../data/library.js";
 import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
@@ -125,7 +129,16 @@ export function AcquireDialog({
       const ids = scope.kind === "query" ? [] : [...new Set(scope.ids)];
       return (await trackTask(
         {
-          title: `获取 PDF · ${scope.label}`,
+          // One paper by its title; several, or a filter, by how many.
+          ...(scope.kind === "literatures" && ids.length === 1
+            ? paperSubject(
+                "获取 PDF",
+                ids,
+                scope.label.startsWith("《") ? scope.label : null,
+              )
+            : {
+                title: `获取 PDF · ${(counts?.process ?? ids.length).toLocaleString()} 篇`,
+              }),
           stage: "排队",
           kind: "acquire",
           literatureIds: ids,

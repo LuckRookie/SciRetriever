@@ -26,5 +26,5 @@ export async function supplementPdf(
     ? "库里已有相同的 PDF，没有重复保存。"
     : answer?.status === "conflict"
       ? "这篇文献已有另一份 PDF，没有替换。"
-      : "PDF 已上传，归入今天的“补充文件”批次；原有材料保留。";
+      : "已补上 PDF";
 }

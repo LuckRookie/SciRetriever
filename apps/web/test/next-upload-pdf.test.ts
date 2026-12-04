@@ -63,7 +63,7 @@ it("uploads a PDF from the reader's “更多” through intake: streamed, over 
     expect((await w.env.app.library.detail(missingId)).primary_pdf).toBeNull();
     await page.getByRole("button", { name: "上传 PDF", exact: true }).click();
     await page
-      .getByText("PDF 已上传，归入今天的“补充文件”批次；原有材料保留。")
+      .getByText("已补上 PDF", { exact: true })
       .first()
       .waitFor({ timeout: 60_000 });
     expect(sent).toEqual([

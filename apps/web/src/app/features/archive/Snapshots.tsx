@@ -207,7 +207,14 @@ export default function Snapshots() {
       const version = String(chosen.version);
       await trackTask(
         {
-          title: `${processorName(operator)} · 快照`,
+          title: `运行算子「${processorName(operator)}」 · 快照「${
+            (() => {
+              const open = items.find(
+                (s) => String(s.snapshot_id) === selected,
+              );
+              return open ? name(open) : "";
+            })() || "当前快照"
+          }」`,
           stage: "排队",
           kind: "operator",
         },

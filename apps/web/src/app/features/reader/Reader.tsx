@@ -3428,7 +3428,6 @@ export default function Reader() {
       {translateTo ? (
         <TranslateDialog
           literatureId={id}
-          title={detail.data ? paperTitle(detail.data) : "本文献"}
           language={translateTo}
           onClose={() => setTranslateTo(null)}
           onStarted={(outcome) => {

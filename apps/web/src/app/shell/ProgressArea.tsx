@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "../components/index.js";
+import { useApi } from "../data/query.js";
+import { paperTitle, readLiterature } from "../data/library.js";
 import {
   elapsedText,
   isEnded,
@@ -21,6 +24,23 @@ function useNow(running: boolean): number {
   return now;
 }
 
+/**
+ * The item's title; with a paper still to be read, the action and the
+ * paper's title once read (“解析全文 · 《题名》”), “1 篇” until then. The
+ * read is the one every other place showing the paper shares.
+ */
+function useTitle(item: ProgressItem): string {
+  const api = useApi();
+  const paper = useQuery({
+    queryKey: ["literature", item.paper],
+    queryFn: ({ signal }) => readLiterature(api, item.paper!, signal),
+    enabled: !!item.paper,
+    staleTime: 60_000,
+  });
+  if (!item.paper) return item.title;
+  return `${item.title} · ${paper.data ? `《${paperTitle(paper.data)}》` : "1 篇"}`;
+}
+
 function Item({
   item,
   now,
@@ -31,6 +51,7 @@ function Item({
   store: ProgressStore;
 }) {
   const ended = isEnded(item);
+  const title = useTitle(item);
   const time = elapsedText((item.endedAt ?? now) - item.startedAt);
   const share = item.count
     ? item.count.total > 0
@@ -38,18 +59,14 @@ function Item({
       : 0
     : null;
   return (
-    <li
-      className="progress-item"
-      data-state={item.state}
-      aria-label={item.title}
-    >
+    <li className="progress-item" data-state={item.state} aria-label={title}>
       <div className="progress-item-head">
-        <span className="progress-item-title">{item.title}</span>
+        <span className="progress-item-title">{title}</span>
         {ended ? (
           <button
             type="button"
             className="progress-item-close"
-            aria-label={`关闭：${item.title}`}
+            aria-label={`关闭：${title}`}
             onClick={() => store.dismiss(item.id)}
           >
             ×
@@ -64,25 +81,23 @@ function Item({
             : ""}
           {item.detail && !ended ? ` · ${item.detail}` : ""}
         </span>
-        <span className="progress-item-time">
-          {ended ? `用时 ${time}` : time}
-        </span>
+        {/* A failure says why, not how long it took. */}
+        {item.state === "failed" ? null : (
+          <span className="progress-item-time">
+            {ended ? `用时 ${time}` : time}
+          </span>
+        )}
       </p>
       {share !== null && !ended ? (
         <span
           className="progress-bar"
           role="progressbar"
-          aria-label={item.title}
+          aria-label={title}
           aria-valuemin={0}
           aria-valuemax={item.count!.total}
           aria-valuenow={item.count!.done}
         >
           <i style={{ transform: `scaleX(${Math.min(1, share)})` }} />
-        </span>
-      ) : !ended && item.state === "running" ? (
-        // Neither a count nor a percentage: only that it is moving.
-        <span className="progress-bar" data-indeterminate="" aria-hidden="true">
-          <i />
         </span>
       ) : null}
       {item.notes.length ? (
@@ -150,7 +165,7 @@ export function ProgressArea({
           进行中 {visible.length.toLocaleString()}
           {deciding ? (
             <span className="progress-chip-deciding">
-              · {deciding.toLocaleString()} 个批次待确认
+              {` · ${deciding.toLocaleString()} 个批次待确认`}
             </span>
           ) : null}
         </button>

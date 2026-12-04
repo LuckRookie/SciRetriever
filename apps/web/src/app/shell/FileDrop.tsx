@@ -84,6 +84,8 @@ export function FileDrop() {
     route = useUrlState();
   const folders = useFolders();
   const [holding, setHolding] = useState<Holding | null>(null);
+  // The window's own flash after a drop into the library (design core “拖放”).
+  const [landed, setLanded] = useState(0);
   const enabled = api.kind === "workspace" && route.section !== "disc";
   const openFolder: FolderRef | null =
     route.section === "lib" && route.query.folder
@@ -172,15 +174,26 @@ export function FileDrop() {
         stop();
       }
     };
+    /** Where the files landed flashes once, under 200 ms. */
+    const flash = (element: HTMLElement | null) => {
+      if (!element) {
+        setLanded((n) => n + 1);
+        setTimeout(() => setLanded(0), 200);
+        return;
+      }
+      element.setAttribute("data-file-landed", "");
+      setTimeout(() => element.removeAttribute("data-file-landed"), 200);
+    };
     const drop = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
       const transfer = event.dataTransfer!;
-      const { target } = decide(event);
+      const { target, element } = decide(event);
       const wasCancelled = cancelled;
       cancelled = false;
       stop();
       if (wasCancelled) return;
+      flash(target.kind === "library" ? null : element);
       const changed = () => {
         void queries.invalidateQueries({ queryKey: ["library"] });
         void queries.invalidateQueries({ queryKey: ["folders"] });
@@ -233,7 +246,10 @@ export function FileDrop() {
       stop();
     };
   }, [enabled, api, queries]);
-  if (!holding) return null;
+  if (!holding)
+    return landed ? (
+      <div key={landed} className="file-drop-landed" aria-hidden="true" />
+    ) : null;
   const label =
     holding.target.kind === "library" &&
     !holding.target.folder &&

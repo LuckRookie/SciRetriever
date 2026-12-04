@@ -27,6 +27,7 @@ import { track } from "../../data/progress.js";
 import {
   answeredTask,
   openPaperAction,
+  paperSubject,
   trackTask,
 } from "../../data/progress-tasks.js";
 import { supplementPdf } from "../../data/supplement.js";
@@ -127,14 +128,13 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
       }
       // The long ones go on in “进行中” and the dialog closes: no toast, no
       // trip to the task page (page specs “进行中”).
-      const object = label ?? `${unique.length.toLocaleString()} 篇`;
       if (kind === "upload") {
         if (!selectedFile || selectedFile.size < 1)
           throw new Error("请选择一个非空的 PDF。");
         const chosen = selectedFile;
         void track(
           {
-            title: `补充 PDF · ${object}`,
+            ...paperSubject("补充 PDF", unique, label),
             stage: `正在上传 ${chosen.name}`,
             kind: "supplement",
             literatureIds: unique,
@@ -151,7 +151,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
       if (kind === "archive") {
         void trackTask(
           {
-            title: `解析全文 · ${object}`,
+            ...paperSubject("解析全文", unique, label),
             stage: "排队",
             kind: "parse",
             literatureIds: unique,
