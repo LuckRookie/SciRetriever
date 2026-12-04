@@ -255,13 +255,13 @@ export function ProofreadEditor({
     : dirty
       ? "先保存或放弃当前修订，再恢复已删除的内容。"
       : !editable
-        ? "这份全文不能在这里修改。"
+        ? "此全文无法编辑。"
         : null;
   const shownPages = new Set<number>();
   return (
-    <section className="proofread-editor" aria-label="修改全文">
+    <section className="proofread-editor" aria-label="编辑全文">
       <header className="proofread-editor-header">
-        <h2>修改全文</h2>
+        <h2>编辑全文</h2>
         <div className="form-actions">
           <SegmentedControl
             label="校订显示"
@@ -288,8 +288,8 @@ export function ProofreadEditor({
         </div>
         <p className="ui-description">
           {draft?.format === "legacy-v1"
-            ? "这份全文来自旧的流程，只能阅读。重新解析全文后可以在这里修改。"
-            : "只能改已有段落里的文字。保存后，读取这篇的算子结果会标为过时；保存与重新解析全文不调用模型。"}
+            ? "此全文来自旧流程，仅供阅读。重新解析全文后即可编辑。"
+            : "只能修改已有段落中的文字。保存后，读取本文献全文的算子结果将标为过时；保存与重新解析全文不调用模型。"}
         </p>
         {message ? <p role="status">{message}</p> : null}
         {pendingPages.length ? (
@@ -408,7 +408,7 @@ export function ProofreadEditor({
             })
           : null}
         {showDropped && dropped.data && !dropped.data.length ? (
-          <p className="ui-description">这份全文没有删除任何内容。</p>
+          <p className="ui-description">此全文未删除任何内容。</p>
         ) : null}
       </div>
       <Dialog

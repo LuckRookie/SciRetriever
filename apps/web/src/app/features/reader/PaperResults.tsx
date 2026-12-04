@@ -88,7 +88,7 @@ export function PaperResults({
       ) : null}
       {list.data && !rows(list.data.pages[0]).length ? (
         <EmptyState
-          title="这篇文献还没有算子结果"
+          title="本文献尚无算子结果"
           description="总结、提取、标注和综合完成后会出现在这里。"
         />
       ) : null}

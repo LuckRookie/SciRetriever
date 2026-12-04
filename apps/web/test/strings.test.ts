@@ -189,16 +189,16 @@ it("names the full text's readings and the translation step, and says why a pape
   );
   // A proofread text parsed before translating was a step.
   expect(translationUnavailable("none", "zh-Hans", "proofread")).toBe(
-    "这篇解析全文时还没有翻译；再解析一次全文即可补上译文",
+    "解析全文时尚未翻译；重新解析全文即可补上译文",
   );
   expect(translationUnavailable("stale", "zh-Hans", "proofread")).toBe(
-    "全文改过，译文还没有更新；再解析一次全文即可补上",
+    "全文已修改，译文尚未更新；重新解析全文即可补上",
   );
   expect(translationUnavailable("same-language", "zh-Hans")).toBe(
-    "这篇已经是简体中文",
+    "本文献原文即为简体中文",
   );
   expect(translationUnavailable("stale", "zh-Hans")).toBe(
-    "全文改过，译文还没有更新；再解析一次全文即可补上",
+    "全文已修改，译文尚未更新；重新解析全文即可补上",
   );
   // The step in progress, 需处理 and the usage estimate.
   expect(archiveStrings.steps.translate).toBe("翻译");

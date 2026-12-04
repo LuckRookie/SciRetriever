@@ -446,7 +446,7 @@ it("shows the loading skeleton with its steps in order past 300 ms, and none whe
     await show("doc");
     await w.page
       .locator(".reader-surface .ui-empty")
-      .getByText("这份资料还没有可读的文本。", { exact: true })
+      .getByText("本文献尚无可读的文本。", { exact: true })
       .waitFor();
     await w.page.evaluate(() => {
       (
@@ -869,7 +869,7 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
     await w.page.getByRole("button", { name: "更多", exact: true }).click();
     expect(
       await w.page
-        .getByRole("menuitem", { name: "修改全文", exact: true })
+        .getByRole("menuitem", { name: "编辑全文", exact: true })
         .count(),
     ).toBe(0);
     await w.page.keyboard.press("Escape");
@@ -934,7 +934,7 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
     ).toBe(0);
     await w.page.getByRole("button", { name: "更多", exact: true }).click();
     await w.page
-      .getByRole("menuitem", { name: "修改全文", exact: true })
+      .getByRole("menuitem", { name: "编辑全文", exact: true })
       .waitFor();
     await w.page.keyboard.press("Escape");
     expect(w.errors).toEqual([]);

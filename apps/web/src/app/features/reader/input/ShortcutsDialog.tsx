@@ -36,7 +36,7 @@ function extraRows(
             : []),
         ]
       : []),
-    { group: "tabs", label: "关闭这一篇", keys: "中键点击标签页" },
+    { group: "tabs", label: "关闭文献", keys: "中键点击标签页" },
     { group: "other", label: "逐层关闭", keys: "Esc" },
     { group: "other", label: "命令面板", keys: mac ? "⌘K" : "Ctrl+K" },
   ];

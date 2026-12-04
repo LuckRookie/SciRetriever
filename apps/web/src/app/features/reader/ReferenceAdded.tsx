@@ -60,7 +60,7 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
   const added = (added: ReferenceAdded, undone: () => void) => {
     changed();
     const paper = added.literatureId,
-      title = added.title ?? "这篇文献",
+      title = added.title ?? "该文献",
       batch = added.batchId;
     const withdraw = async () => {
       try {
@@ -159,7 +159,7 @@ function ChooseFolder({
         </Button>
       }
     >
-      <p>把《{title}》放进正在读的这篇所在的文件夹。</p>
+      <p>将《{title}》放进本文献所在的文件夹。</p>
       <Select
         label="文件夹"
         value={chosen}

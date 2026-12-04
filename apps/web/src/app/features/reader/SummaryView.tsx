@@ -144,7 +144,7 @@ export function EvidencePreview({
             dangerouslySetInnerHTML={{
               __html: markdown.parse(
                 result.data?.pages.map((page) => page.text ?? "").join("") ||
-                  "这份证据来自原始材料，没有可显示的解析片段。",
+                  "此证据来自原始材料，没有可显示的解析片段。",
               ),
             }}
           />

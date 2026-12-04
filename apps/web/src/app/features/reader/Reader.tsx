@@ -427,7 +427,7 @@ export default function Reader() {
     : chosenLanguage &&
         translationSummary?.state === "none" &&
         translationQuery.data?.level === "proofread"
-      ? `这一篇还没有${languageName(chosenLanguage)}译文；可以在“更多 → 译文语言”里翻译这一篇`
+      ? `本文献尚无${languageName(chosenLanguage)}译文，可在“更多 → 译文语言”中翻译。`
       : translationUnavailable(
           translationSummary?.state ?? null,
           translationSummary?.target_language ?? "zh-Hans",
@@ -1139,12 +1139,12 @@ export default function Reader() {
                   transient: false,
                   text:
                     translating === missingLanguage
-                      ? `正在翻译成${languageName(missingLanguage)}`
-                      : `这一篇还没有${languageName(missingLanguage)}译文。`,
+                      ? `正在翻译为${languageName(missingLanguage)}`
+                      : `本文献尚无${languageName(missingLanguage)}译文。`,
                   ...(canArchive && translating !== missingLanguage
                     ? {
                         action: {
-                          label: "翻译这一篇",
+                          label: "翻译本文献",
                           run: () => setTranslateTo(missingLanguage),
                         },
                       }
@@ -1153,7 +1153,7 @@ export default function Reader() {
               : withoutText
                 ? {
                     transient: false,
-                    text: "还没有全文",
+                    text: "尚无全文",
                     ...(canArchive
                       ? {
                           action: {
@@ -1846,7 +1846,7 @@ export default function Reader() {
     return (
       <section className="page">
         <ErrorNotice
-          message="暂时无法读取这篇文献，请重试或返回文献库。"
+          message="暂时无法读取本文献，请重试或返回文献库。"
           onRetry={() => {
             void detail.refetch();
           }}
@@ -1963,7 +1963,7 @@ export default function Reader() {
                 {
                   id: "read" as const,
                   names: ["看", "读"] as const,
-                  what: "原件与读本",
+                  what: "PDF 与全文",
                   state: showPair
                     ? { side: readBack.current, paired: true }
                     : {
@@ -2130,7 +2130,7 @@ export default function Reader() {
       views4 &&
       !mapOn && {
         id: "view-pair",
-        label: showPair ? "收回并排" : "PDF 与读本并排",
+        label: showPair ? "取消并排" : "PDF 与全文并排",
         checked: showPair,
         enabled: pairFits,
         run: () => {
@@ -2154,7 +2154,7 @@ export default function Reader() {
       !translationReason &&
       translationKnown && {
         id: "text-translate",
-        label: shownText === "translation" ? "读原文" : "读译文",
+        label: shownText === "translation" ? "显示原文" : "显示译文",
         checked: shownText === "translation",
         run: () =>
           textModeChoice.set(
@@ -2166,7 +2166,7 @@ export default function Reader() {
       translationKnown &&
       !mapOn && {
         id: "text-pair",
-        label: shownText === "bilingual" ? "收回对照" : "原文与译文对照",
+        label: shownText === "bilingual" ? "取消对照" : "原文与译文对照",
         checked: shownText === "bilingual",
         run: () => {
           if (shownText === "bilingual")
@@ -2491,8 +2491,8 @@ export default function Reader() {
                     : translating === l.code
                       ? "正在翻译"
                       : canArchive
-                        ? "选了可以翻译这一篇"
-                        : "这一篇没有这种语言的译文",
+                        ? "尚无译文，可翻译"
+                        : "尚无译文",
                   onAction: () => translationLanguage.set(l.code),
                 };
               }),
@@ -2502,7 +2502,7 @@ export default function Reader() {
                 ? [
                     {
                       id: "translate-paper",
-                      label: `把这一篇翻译成${languageName(missingLanguage)}…`,
+                      label: `翻译为${languageName(missingLanguage)}…`,
                       onAction: () => setTranslateTo(missingLanguage),
                     },
                   ]
@@ -2511,7 +2511,7 @@ export default function Reader() {
           },
         ]
       : []),
-    ...group("paper", "这篇文献", [
+    ...group("paper", "本文献", [
       ...(maintenance && api.kind === "workspace"
         ? detail.data.collected === false
           ? [
@@ -2563,7 +2563,7 @@ export default function Reader() {
         ? [
             {
               id: "edit",
-              label: "修改全文",
+              label: "编辑全文",
               checked: mode === "edit",
               onAction: () => changeMode(mode === "edit" ? "doc" : "edit"),
             },
@@ -2573,7 +2573,7 @@ export default function Reader() {
         ? [
             {
               id: "identity",
-              label: "核对是不是这篇",
+              label: "核对 PDF 是否为本文献…",
               onAction: () => setOperation("identity"),
             },
           ]
@@ -2810,7 +2810,7 @@ export default function Reader() {
           icon={<Icon name="close" />}
           onPress={() => changeMode(mode === "edit" || !hasPdf ? "doc" : "pdf")}
         >
-          {mode === "know" ? "总结" : mode === "results" ? "结果" : "修改全文"}
+          {mode === "know" ? "总结" : mode === "results" ? "结果" : "编辑全文"}
         </Button>
       ) : null}
       {compactBar ? null : (
@@ -3139,7 +3139,7 @@ export default function Reader() {
                   ref={companionBody}
                   data-mode="pdf"
                   className="reading-scroll reader-engine-body reader-beside"
-                  aria-label="原件"
+                  aria-label="PDF"
                 />
                 <div
                   className="reader-pair-handle"
@@ -3336,7 +3336,7 @@ export default function Reader() {
             {lacking === "text" ? (
               <div className="reading-scroll reader-lacking">
                 <EmptyState
-                  title="这份资料还没有可读的文本。"
+                  title="本文献尚无可读的文本。"
                   {...(api.workspace.capabilities.maintenance
                     ? {
                         action: (
@@ -3419,7 +3419,9 @@ export default function Reader() {
               return;
             }
             setTranslating(language);
-            notify(`已开始翻译成${languageName(language)}，翻好后“译”就读它。`);
+            notify(
+              `已开始翻译为${languageName(language)}，完成后“译”将显示该译文。`,
+            );
           }}
         />
       ) : null}

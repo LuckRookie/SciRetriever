@@ -70,7 +70,7 @@ export function ReaderBibliography({
             <p>
               {exhausted
                 ? "自动找过，没找到 PDF。可以自己上传。"
-                : "这篇还没有全文。"}
+                : "尚无全文。"}
             </p>
             {canAct && !exhausted ? (
               <Button variant="primary" size="compact" onPress={onAcquire}>

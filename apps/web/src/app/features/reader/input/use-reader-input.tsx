@@ -369,7 +369,7 @@ export function useReaderInput() {
         case "copy-reference":
           if (target.kind === "reference")
             void copyText(target.entry.text)
-              .then(done("已复制这一条"))
+              .then(done("已复制参考文献"))
               .catch(failed);
           return;
         case "copy-doi":

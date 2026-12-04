@@ -13,7 +13,7 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
  * file's own Link annotations. A link to a place in the file previews that
  * place's block as a picture, with a reference entry's DOI and library
  * line, and jumps there with the line beside it and the way back; a web
- * link shows its address (a DOI in the library adds “库里有这篇 · 打开”)
+ * link shows its address (a DOI in the library adds “已在文献库 · 打开文献”)
  * and opens in a new tab; a `file:` link is no link. Their menus, Esc,
  * the region tool and a drag over a link keep their own behaviour.
  */
@@ -305,19 +305,19 @@ it("lays the PDF's own links over the original page: previews, jumps and opens t
     );
     await expect
       .poll(() => address.locator(".pdf-link-line").textContent())
-      .toBe("库里有这篇 · 打开");
+      .toBe("已在文献库 · 打开文献");
     await shot(page, "external-preview");
     await page.mouse.click(outer.x, outer.y);
     expect(await opened()).toEqual([
       [`https://doi.org/${FIXTURE_DOI}`, "_blank", "noopener,noreferrer"],
     ]);
 
-    // 5. The menus: “跳到此处”; “打开链接”“复制链接地址”.
+    // 5. The menus: “跳转到目标位置”; “打开链接”“复制链接地址”.
     await page.mouse.click(inner.x, inner.y, { button: "right" });
     const menu = page.getByRole("menu");
     await page.waitForTimeout(250);
     await shot(page, "internal-menu");
-    await menu.getByRole("menuitem", { name: "跳到此处" }).click();
+    await menu.getByRole("menuitem", { name: "跳转到目标位置" }).click();
     await page
       .locator(
         '.reading-pdf-page[data-pdf-page="2"] .reading-pdf-locator:not([data-fading])',
@@ -491,7 +491,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     release();
     await expect
       .poll(() => toast.textContent())
-      .toContain("没有加入文献库：这篇的参考文献已经变了");
+      .toContain("没有加入文献库：本文献的参考文献已更新");
     await expect.poll(() => add.textContent()).toBe("加入文献库");
     expect(await add.isDisabled()).toBe(false);
     await toast.getByRole("button", { name: "关闭提示" }).click();
@@ -509,7 +509,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     replies.push(result("added", "batch-1"));
     await add.click();
     release();
-    await expect.poll(() => add.textContent()).toBe("打开");
+    await expect.poll(() => add.textContent()).toBe("打开文献");
     await expect
       .poll(() => toast.locator("span").first().textContent())
       .toBe("已加入《A reference title》");
@@ -537,7 +537,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     replies.push(result("collected", null));
     await add.click();
     release();
-    await expect.poll(() => add.textContent()).toBe("打开");
+    await expect.poll(() => add.textContent()).toBe("打开文献");
     await toast.getByRole("button", { name: "撤回" }).click();
     await expect
       .poll(() => asked.at(-1))
@@ -557,7 +557,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     replies.push(result("collected", null));
     await add.click();
     release();
-    await expect.poll(() => add.textContent()).toBe("打开");
+    await expect.poll(() => add.textContent()).toBe("打开文献");
     const into = page.waitForRequest(
       (r) =>
         r.url().includes("/api/v1/maintenance/folders") &&
@@ -578,7 +578,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     replies.push(result("collected", null));
     await add.click();
     release();
-    await expect.poll(() => add.textContent()).toBe("打开");
+    await expect.poll(() => add.textContent()).toBe("打开文献");
     await toast.getByRole("button", { name: "获取 PDF" }).click();
     await page.getByRole("dialog", { name: "获取 PDF" }).waitFor();
     await addShot(page, "acquire");
@@ -597,7 +597,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     await linkOf(page, "internal").waitFor({ state: "attached" });
     await hover();
     expect(await preview.locator(".pdf-link-line a").count()).toBe(0);
-    await expect.poll(() => add.textContent()).toBe("去“指定文献”核对");
+    await expect.poll(() => add.textContent()).toBe("查找此文献…");
     await addShot(page, "no-doi");
     await add.click();
     const box = page.getByRole("textbox", {
@@ -978,7 +978,7 @@ it("finds what a link names when every destination is the whole page: figures wi
     expect(ref39.region[1]).toBeGreaterThan(175);
     await page
       .locator(".pdf-link-preview")
-      .getByRole("button", { name: "去“指定文献”核对" })
+      .getByRole("button", { name: "查找此文献…" })
       .waitFor();
 
     // 4. Pressed, the tint one step deeper; the jump says where, with 返回.
@@ -1036,13 +1036,15 @@ it("finds what a link names when every destination is the whole page: figures wi
           button: "right",
         });
         await menu.waitFor();
-        return (await items()).includes("复制这一条");
+        return (await items()).includes("复制参考文献");
       })
       .toBe(true);
-    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await expect
+      .poll(items)
+      .toEqual(["加入文献库", "复制参考文献", "复制 DOI"]);
     await page.waitForTimeout(250);
     await foundShot(page, "reference-menu");
-    await menu.getByRole("menuitem", { name: "复制这一条" }).click();
+    await menu.getByRole("menuitem", { name: "复制参考文献" }).click();
     await expect
       .poll(() =>
         page.evaluate(() => (window as unknown as { copied: string[] }).copied),
@@ -1058,7 +1060,7 @@ it("finds what a link names when every destination is the whole page: figures wi
       button: "right",
     });
     await menu.waitFor();
-    expect(await items()).toEqual(["去“指定文献”核对", "复制这一条"]);
+    expect(await items()).toEqual(["查找此文献…", "复制参考文献"]);
     await page.keyboard.press("Escape");
 
     // Entry 40 has a doi.org link on its title (with ACS's query): the
@@ -1081,7 +1083,7 @@ it("finds what a link names when every destination is the whole page: figures wi
       .poll(items)
       .toEqual([
         "加入文献库",
-        "复制这一条",
+        "复制参考文献",
         "复制 DOI",
         "打开链接",
         "复制链接地址",
@@ -1166,11 +1168,13 @@ it("finds what a link names when every destination is the whole page: figures wi
           button: "right",
         });
         await menu.waitFor();
-        return (await items()).includes("复制这一条");
+        return (await items()).includes("复制参考文献");
       })
       .toBe(true);
     // The same menu as on the PDF: the entry's own part only.
-    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await expect
+      .poll(items)
+      .toEqual(["加入文献库", "复制参考文献", "复制 DOI"]);
     await menu.getByRole("menuitem", { name: "复制 DOI" }).click();
     await expect
       .poll(() =>
@@ -1260,7 +1264,7 @@ it("gives a reference entry its own part only, on its words and on the link laid
         .poll(items)
         .toEqual([
           "加入文献库",
-          "复制这一条",
+          "复制参考文献",
           "复制 DOI",
           "打开链接",
           "复制链接地址",
@@ -1278,7 +1282,7 @@ it("gives a reference entry its own part only, on its words and on the link laid
       button: "right",
     });
     await menu.waitFor();
-    expect(await items()).toEqual(["去“指定文献”核对", "复制这一条"]);
+    expect(await items()).toEqual(["查找此文献…", "复制参考文献"]);
     await page.keyboard.press("Escape");
     await expect.poll(() => menu.count()).toBe(0);
     // Entry 38, as the shot shows it.
@@ -1291,7 +1295,9 @@ it("gives a reference entry its own part only, on its words and on the link laid
       button: "right",
     });
     await menu.waitFor();
-    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await expect
+      .poll(items)
+      .toEqual(["加入文献库", "复制参考文献", "复制 DOI"]);
     await page.waitForTimeout(300);
     if (MENU_SHOTS)
       await page.screenshot({
@@ -1303,7 +1309,7 @@ it("gives a reference entry its own part only, on its words and on the link laid
   }
 }, 180_000);
 
-it("opens a reference entry's menu at once with “正在查…” while its paper is looked up, then 加入文献库 in place, at the latest after 1.5 s (spec 1.8.2)", async () => {
+it("opens a reference entry's menu at once with “正在查询文献库…” while its paper is looked up, then 加入文献库 in place, at the latest after 1.5 s (spec 1.8.2)", async () => {
   const { w, page, menu, items } = await acsListAt(160);
   try {
     // The library answers late: first in 0.8 s, then in 4 s.
@@ -1332,8 +1338,12 @@ it("opens a reference entry's menu at once with “正在查…” while its pap
     };
     await open();
     // At once: the entry's part, its first item waiting and not to be chosen.
-    expect(await items()).toEqual(["正在查…", "复制这一条", "复制 DOI"]);
-    const looking = menu.getByRole("menuitem", { name: "正在查…" });
+    expect(await items()).toEqual([
+      "正在查询文献库…",
+      "复制参考文献",
+      "复制 DOI",
+    ]);
+    const looking = menu.getByRole("menuitem", { name: "正在查询文献库…" });
     expect(await looking.getAttribute("aria-disabled")).toBe("true");
     await page.waitForTimeout(300);
     if (MENU_SHOTS)
@@ -1342,7 +1352,9 @@ it("opens a reference entry's menu at once with “正在查…” while its pap
       });
     const before = (await menu.boundingBox())!;
     // Found: the same item, in place; the menu has not moved.
-    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await expect
+      .poll(items)
+      .toEqual(["加入文献库", "复制参考文献", "复制 DOI"]);
     const after = (await menu.boundingBox())!;
     expect(after.x).toBe(before.x);
     expect(after.y).toBe(before.y);
@@ -1350,7 +1362,7 @@ it("opens a reference entry's menu at once with “正在查…” while its pap
     // No answer in 1.5 s: 加入文献库 all the same.
     slow.ms = 4000;
     const at = await open();
-    expect((await items())[0]).toBe("正在查…");
+    expect((await items())[0]).toBe("正在查询文献库…");
     await expect
       .poll(async () => (await items())[0], { timeout: 3000 })
       .toBe("加入文献库");
@@ -1415,12 +1427,14 @@ it("reads the structure again after a failed read, after a pause and one request
             button: "right",
           });
           await menu.waitFor();
-          return (await items()).includes("复制这一条");
+          return (await items()).includes("复制参考文献");
         },
         { timeout: 20_000, intervals: [400] },
       )
       .toBe(true);
-    await expect.poll(items).toEqual(["加入文献库", "复制这一条", "复制 DOI"]);
+    await expect
+      .poll(items)
+      .toEqual(["加入文献库", "复制参考文献", "复制 DOI"]);
     expect(asked.length).toBe(2);
     expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(2500);
     // Kept once read: no further request.

@@ -420,7 +420,7 @@ it("opens a paper from its row in the view it has: remembered, else full text, P
     await w.page
       .getByRole("article", { name: "书目", exact: true })
       .getByRole("group", { name: "全文", exact: true })
-      .getByText("这篇还没有全文。", { exact: true })
+      .getByText("尚无全文。", { exact: true })
       .waitFor();
     expect(view()).toBe("doc");
     // The page says what is missing; the side panel stays as it was left
@@ -488,9 +488,7 @@ it("opens a PDF without text in the PDF view, and its full text says what is mis
       `${new URL(w.page.url()).origin}/?literature=${missingId}&reader=doc`,
     );
     const empty = w.page.locator(".reader-surface .ui-empty");
-    await empty
-      .getByText("这份资料还没有可读的文本。", { exact: true })
-      .waitFor();
+    await empty.getByText("本文献尚无可读的文本。", { exact: true }).waitFor();
     // A secondary button: one primary per screen at most.
     expect(
       await empty

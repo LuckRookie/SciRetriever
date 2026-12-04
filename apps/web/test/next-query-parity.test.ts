@@ -476,7 +476,7 @@ it("reads, searches, follows references and downloads through the query-only pag
     const fullText = page
       .getByRole("article", { name: "书目", exact: true })
       .getByRole("group", { name: "全文", exact: true });
-    await fullText.getByText("这篇还没有全文。", { exact: true }).waitFor();
+    await fullText.getByText("尚无全文。", { exact: true }).waitFor();
     for (const write of ["获取 PDF", "上传 PDF"])
       expect(
         await page.getByRole("button", { name: write, exact: true }).count(),

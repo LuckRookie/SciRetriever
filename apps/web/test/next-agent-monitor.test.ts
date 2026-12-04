@@ -54,7 +54,7 @@ it(
         });
       await w.page.goto(`${w.origin}/?literature=${id}&reader=edit`);
       const editor = w.page.getByRole("region", {
-        name: "修改全文",
+        name: "编辑全文",
         exact: true,
       });
       const field = editor.getByRole("textbox", {

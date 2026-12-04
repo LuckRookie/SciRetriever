@@ -9,7 +9,7 @@ import { storedTranslation } from "./stored-translation.js";
  * Reading-experience 3.5 (Owner 2026-11-30: “只画色线”): on the PDF's
  * translated page a mark is a 3 px bar in its colour outside the left edge
  * of the block holding its words, no wash; bars of one block stand side by
- * side; a bar opens the marks' notes, and “在原文里看” shows the place on
+ * side; a bar opens the marks' notes, and “在原文中查看” shows the place on
  * the original page.
  */
 const SHOTS = process.env.SCIRETRIEVER_TRANSLATED_MARKS_SHOTS;
@@ -178,9 +178,9 @@ it("draws marks on the translated page as colour bars beside their block, with t
     const pop = page.getByRole("dialog", { name: "这段的 2 条批注" });
     await pop.waitFor();
     await pop.getByText("Check the DOI.").waitFor();
-    expect(await pop.getByRole("button", { name: "在原文里看" }).count()).toBe(
-      2,
-    );
+    expect(
+      await pop.getByRole("button", { name: "在原文中查看" }).count(),
+    ).toBe(2);
     if (SHOTS)
       await page.screenshot({
         path: join(SHOTS, "translated-marks-notes.png"),
@@ -188,11 +188,11 @@ it("draws marks on the translated page as colour bars beside their block, with t
     await page.keyboard.press("Escape");
     await pop.waitFor({ state: "detached" });
     expect(await twin.isVisible()).toBe(true);
-    // “在原文里看”: the original page shows the mark's place.
+    // “在原文中查看”: the original page shows the mark's place.
     await bars.first().click();
     await pop
       .locator(".ft-mark-note", { hasText: "Check the DOI." })
-      .getByRole("button", { name: "在原文里看" })
+      .getByRole("button", { name: "在原文中查看" })
       .click();
     await pop.waitFor({ state: "detached" });
     await page

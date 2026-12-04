@@ -40,7 +40,7 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
     // The side panel starts closed (spec 1.4).
     await readerPanel(p);
     const info = p.locator(".reader-info-archive");
-    await expect.poll(() => info.innerText()).toContain("还没有全文");
+    await expect.poll(() => info.innerText()).toContain("尚无全文");
     await expect
       .poll(() =>
         info.getByRole("button", { name: "解析全文", exact: true }).count(),
@@ -376,7 +376,7 @@ it("locks an edited block, marks its summary stale and locates the fixed PDF reg
       .getByRole("button", { name: /查看区块来源/ })
       .first()
       .click();
-    const editor = p.getByRole("region", { name: "修改全文", exact: true });
+    const editor = p.getByRole("region", { name: "编辑全文", exact: true });
     const field = editor.getByRole("textbox", {
       name: "第 1 页全文",
       exact: true,
@@ -662,8 +662,8 @@ it("preserves summary reading position and presents evidence on demand across sc
     }
     await readerView(p, "全文");
     await readerType(p, "显示核对依据");
-    await readerMore(p, "修改全文");
-    const editor = p.getByRole("region", { name: "修改全文", exact: true });
+    await readerMore(p, "编辑全文");
+    const editor = p.getByRole("region", { name: "编辑全文", exact: true });
     await editor.getByRole("tab", { name: "预览", exact: true }).click();
     await editor.locator(".katex").first().waitFor();
     await p.setViewportSize({ width: 1440, height: 1000 });

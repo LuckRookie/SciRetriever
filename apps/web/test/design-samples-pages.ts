@@ -788,9 +788,9 @@ export const designSamplePages: readonly DesignSamplePage[] = [
   {
     id: "reader-pdf-default",
     name: "阅读 · 有 PDF 没有全文（默认 PDF）",
-    // Opened without a view: the PDF, and “还没有全文 · 解析全文” under the page header (plan 25 block 30).
+    // Opened without a view: the PDF, and “尚无全文 · 解析全文” under the page header (plan 25 block 30).
     route: (ids) => `/?literature=${ids.pdfOnly}`,
-    ready: '.reader-page-header-line:has-text("还没有全文")',
+    ready: '.reader-page-header-line:has-text("尚无全文")',
   },
   {
     id: "reader-metadata-only",

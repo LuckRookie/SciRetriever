@@ -687,7 +687,7 @@ it("puts the reader under one top bar: navigation in a drawer, the views, find, 
       await w.page.locator(".ui-menu").waitFor({ state: "detached" });
       return names;
     };
-    expect(await headings()).toEqual(["这篇文献", "导出", "加工"]);
+    expect(await headings()).toEqual(["本文献", "导出", "加工"]);
     const more = await menuItems("更多");
     // A paper in the library leaves it from here (ADR 0067).
     // The ways of reading come first, as one item with its own menu (ADR 0071).
@@ -695,8 +695,8 @@ it("puts the reader under one top bar: navigation in a drawer, the views, find, 
     expect(more.slice(more.indexOf("移出文献库…"))).toEqual([
       "移出文献库…",
       "上传 PDF",
-      "修改全文",
-      "核对是不是这篇",
+      "编辑全文",
+      "核对 PDF 是否为本文献…",
       "导出书目",
       "下载 PDF",
       "下载全文",
@@ -1010,7 +1010,7 @@ it("opens the side panel closed by default, docked from a 1440 px window and flo
       const overview = panel.getByRole("region", { name: "库内概况" });
       await overview.waitFor();
       // This paper has no citation data: one sentence, no table of dashes (block 30).
-      expect(await overview.innerText()).toContain("还没有这篇的引用数据。");
+      expect(await overview.innerText()).toContain("尚无本文献的引用数据。");
       expect(await overview.getByRole("rowheader").count()).toBe(0);
       await w.page
         .getByRole("button", { name: "收起信息", exact: true })

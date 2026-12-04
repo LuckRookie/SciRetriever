@@ -19,7 +19,7 @@ it("opens the PDF of a paper whose details were cached before its PDF was publis
     // now cached in this page.
     await open();
     await expect.poll(reader).toBe("doc");
-    await page.getByText("这篇还没有全文。", { exact: true }).waitFor();
+    await page.getByText("尚无全文。", { exact: true }).waitFor();
     await readerToLibrary(page);
     await page.locator(".paper-row").first().waitFor();
     // The PDF arrives without this page being told (another client, the CLI).
@@ -34,9 +34,7 @@ it("opens the PDF of a paper whose details were cached before its PDF was publis
       .locator('.reading-pdf-page[data-rendered="true"]')
       .first()
       .waitFor();
-    expect(
-      await page.getByText("这篇还没有全文。", { exact: true }).count(),
-    ).toBe(0);
+    expect(await page.getByText("尚无全文。", { exact: true }).count()).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

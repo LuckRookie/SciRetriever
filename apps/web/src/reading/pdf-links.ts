@@ -697,7 +697,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
   /** A line's part that opens a paper in the library: “打开”. */
   const opener = (part: HTMLElement, open: () => void) =>
     part.append(
-      lineButton("打开", () => {
+      lineButton("打开文献", () => {
         hide(true);
         open();
       }),
@@ -719,7 +719,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
     part.className = "pdf-link-paper";
     if (!entry.doi)
       part.append(
-        lineButton("去“指定文献”核对", () => {
+        lineButton("查找此文献…", () => {
           hide(true);
           services.check(entry);
         }),
@@ -856,7 +856,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
             more.className = "pdf-link-line";
             const part = document.createElement("span");
             part.className = "pdf-link-paper";
-            part.append("库里有这篇 · ");
+            part.append("已在文献库 · ");
             opener(part, paper.open);
             more.append(part);
             box.append(more);

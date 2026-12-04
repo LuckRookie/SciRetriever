@@ -955,7 +955,7 @@ export async function renderPdf(
     }
     // Full text → PDF: the block's page and region, else the nearest earlier block's.
     if (!anchor.pdf) {
-      frame.onNote?.("PDF 中找不到这一段的对应位置。");
+      frame.onNote?.("PDF 中找不到此段落的对应位置。");
       return;
     }
     place(anchor.pdf.page, anchor.pdf.ratio);
@@ -964,7 +964,7 @@ export async function renderPdf(
     frame.onNote?.(
       anchor.pdf.exact
         ? null
-        : `PDF 中找不到这一段的对应位置，已停在最接近处（第 ${anchor.pdf.page} 页）。`,
+        : `PDF 中找不到此段落的对应位置，已停在最接近处（第 ${anchor.pdf.page} 页）。`,
     );
     if (anchor.pdf.exact && anchor.text) {
       confirm = {

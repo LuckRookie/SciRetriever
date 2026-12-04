@@ -241,7 +241,7 @@
     height: 100%;
   }
   .ft-twin[data-state="pending"]::after {
-    content: "正在读取这一页的译文…";
+    content: "正在读取本页译文…";
     position: absolute;
     top: 12px;
     left: 50%;

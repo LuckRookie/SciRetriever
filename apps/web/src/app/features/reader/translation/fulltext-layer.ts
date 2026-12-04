@@ -410,7 +410,7 @@ function notes(
     const go = document.createElement("button");
     go.type = "button";
     go.className = "ft-mark-go";
-    go.textContent = "在原文里看";
+    go.textContent = "在原文中查看";
     go.onclick = () => {
       pop.hidePopover();
       onMark(m.mark_id);

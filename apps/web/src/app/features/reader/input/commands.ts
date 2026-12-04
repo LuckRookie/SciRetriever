@@ -95,7 +95,7 @@ export const COMMANDS = {
   // ADR 0071: the two balls' pairs, and the map behind its button.
   "view-pair": {
     group: "view",
-    labels: ["PDF 与读本并排", "收回并排"],
+    labels: ["PDF 与全文并排", "取消并排"],
     keys: [alt("Digit5", "5")],
   },
   "view-map": {
@@ -105,12 +105,12 @@ export const COMMANDS = {
   },
   "text-translate": {
     group: "view",
-    labels: ["读译文", "读原文"],
+    labels: ["显示译文", "显示原文"],
     keys: [letter("T")],
   },
   "text-pair": {
     group: "view",
-    labels: ["原文与译文对照", "收回对照"],
+    labels: ["原文与译文对照", "取消对照"],
     keys: [{ keys: ["t", "T"], shift: true, scope: "text", label: "Shift+T" }],
   },
   "zoom-in": {

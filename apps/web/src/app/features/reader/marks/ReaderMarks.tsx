@@ -497,9 +497,9 @@ export function useReaderMarks({
       if (block && hidden.current)
         void hidden.current(markId, block).then(() => {
           if (!surface.current?.reveal(markId))
-            notify("这条批注在当前视图里找不到对应的文字。");
+            notify("当前视图中找不到此批注对应的文字。");
         });
-      else notify("这条批注在当前视图里找不到对应的文字。");
+      else notify("当前视图中找不到此批注对应的文字。");
     },
     [notify],
   );

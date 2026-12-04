@@ -35,9 +35,9 @@ const OUTCOMES = ["in-library", "collected", "added"] as const;
 const refusal = (error: unknown) => {
   const code = error instanceof Error ? error.message : "";
   return code === "reference-without-doi"
-    ? "这条参考文献没有 DOI，不能直接加入文献库。"
+    ? "此参考文献没有 DOI，无法直接加入文献库。"
     : code === "reference-not-found"
-      ? "这篇的参考文献已经变了，请刷新后再试。"
+      ? "本文献的参考文献已更新，请刷新后重试。"
       : errorMessage(error);
 };
 

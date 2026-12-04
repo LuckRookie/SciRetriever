@@ -276,11 +276,11 @@ it("says why there is no translation, reads the original meanwhile without forge
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await page.evaluate((key) => localStorage.setItem(key, "translation"), KEY);
     // The fixture's text is proofread: parsed before translating was a step.
-    const parsedBefore = "这篇解析全文时还没有翻译；再解析一次全文即可补上译文";
+    const parsedBefore = "解析全文时尚未翻译；重新解析全文即可补上译文";
     for (const [state, reason] of [
       ["none", parsedBefore],
-      ["same-language", "这篇已经是简体中文"],
-      ["stale", "全文改过，译文还没有更新；再解析一次全文即可补上"],
+      ["same-language", "本文献原文即为简体中文"],
+      ["stale", "全文已修改，译文尚未更新；重新解析全文即可补上"],
     ] as const) {
       fake.state = state;
       await page.reload();
@@ -466,18 +466,18 @@ it("reads translations in the language chosen in 更多 → 译文语言, and of
     await expect
       .poll(() => ball(page).getAttribute("title"))
       .toContain("日本語");
-    const offer = page.getByRole("button", { name: "翻译这一篇", exact: true });
+    const offer = page.getByRole("button", { name: "翻译本文献", exact: true });
     await offer.waitFor();
     await shot(page, "language-missing");
     await offer.click();
-    const dialog = page.getByRole("dialog", { name: "把这一篇翻译成日本語" });
+    const dialog = page.getByRole("dialog", { name: "翻译为日本語" });
     await dialog.waitFor();
     await dialog
-      .getByRole("button", { name: "翻译成日本語", exact: true })
+      .getByRole("button", { name: "翻译为日本語", exact: true })
       .click();
     await expect.poll(() => asked.length).toBe(1);
     expect(asked[0]).toEqual({ literature_id: id, target_language: "ja" });
-    await page.getByText("正在翻译成日本語", { exact: true }).waitFor();
+    await page.getByText("正在翻译为日本語", { exact: true }).waitFor();
     // Back to the library's language: its translation reads again.
     await page.getByRole("button", { name: "更多", exact: true }).click();
     await page.getByRole("menuitem", { name: /^译文语言/u }).click();

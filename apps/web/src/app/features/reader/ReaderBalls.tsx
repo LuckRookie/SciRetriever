@@ -60,7 +60,7 @@ function Ball({ ball }: { ball: ReaderBall }) {
             ball.onChange(togglePair(ball.state));
           }}
         >
-          {ball.state.paired ? "收回" : (ball.pair.reason ?? "并排")}
+          {ball.state.paired ? "取消并排" : (ball.pair.reason ?? "并排")}
         </button>
       ) : null}
       <button
@@ -68,11 +68,11 @@ function Ball({ ball }: { ball: ReaderBall }) {
         className="reader-ball"
         data-active={active ? "true" : undefined}
         data-paired={ball.state.paired ? "true" : undefined}
-        aria-label={`${ball.what}：${ball.state.paired ? "两样并排" : `换到${label}`}`}
+        aria-label={`${ball.what}：${ball.state.paired ? "并排显示" : `切换到${label}`}`}
         aria-disabled={ball.disabled ? true : undefined}
         title={
           ball.disabled ??
-          `${ball.what}：单击换，双击并排${ball.keys ? `（${ball.keys}）` : ""}`
+          `${ball.what}：单击切换，双击并排${ball.keys ? `（${ball.keys}）` : ""}`
         }
         onClick={(event) => {
           if (ball.disabled) return;
@@ -100,7 +100,7 @@ function Ball({ ball }: { ball: ReaderBall }) {
 export function ReaderBalls({ balls }: { balls: readonly ReaderBall[] }) {
   if (!balls.length) return null;
   return (
-    <div className="reader-balls" role="group" aria-label="原件、译文与读本">
+    <div className="reader-balls" role="group" aria-label="PDF、全文与译文">
       {balls.map((ball) => (
         <Ball key={ball.id} ball={ball} />
       ))}

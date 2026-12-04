@@ -304,7 +304,7 @@ it("keeps parsing separate from document publication and reads existing verified
         ],
       };
     });
-    await readerOperation(page, "核对是不是这篇");
+    await readerOperation(page, "核对 PDF 是否为本文献…");
     await page.getByRole("button", { name: /^核验文章身份 \d+ 篇$/u }).click();
     await expect
       .poll(() => page.getByRole("dialog").textContent())
@@ -323,7 +323,7 @@ it("keeps parsing separate from document publication and reads existing verified
       .poll(() => page.locator(".reader-information").textContent(), {
         timeout: 20_000,
       })
-      .toContain("已核对：PDF 就是这篇文章");
+      .toContain("已核对：PDF 与本文献一致");
     await readerMore(page, "加工结果");
     await page.getByRole("button", { name: "阅读总结", exact: true }).click();
     await expect

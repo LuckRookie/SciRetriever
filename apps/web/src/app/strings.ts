@@ -357,11 +357,11 @@ export function translationUnavailable(
 ): string | null {
   if (state === "complete" || state === "partial") return null;
   if ((state === "none" || state === null) && level === "proofread")
-    return "这篇解析全文时还没有翻译；再解析一次全文即可补上译文";
+    return "解析全文时尚未翻译；重新解析全文即可补上译文";
   if (state === "same-language")
-    return `这篇已经是${translationLanguageName(language)}`;
+    return `本文献原文即为${translationLanguageName(language)}`;
   if (state === "stale")
-    return "全文改过，译文还没有更新；再解析一次全文即可补上";
+    return "全文已修改，译文尚未更新；重新解析全文即可补上";
   return "译文在解析全文时产生";
 }
 

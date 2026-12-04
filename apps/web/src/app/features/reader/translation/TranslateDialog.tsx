@@ -8,9 +8,8 @@ import { errorMessage } from "../../../strings.js";
 import { languageName } from "../input/translation-language.js";
 
 const refusals: Readonly<Record<string, string>> = {
-  "translation-needs-proofread":
-    "这一篇还没有校对过的全文，先解析全文才能翻译。",
-  "archive-busy": "这一篇正在解析全文，完成后再翻译。",
+  "translation-needs-proofread": "本文献尚无已校对的全文，请先解析全文。",
+  "archive-busy": "全文正在解析，完成后即可翻译。",
 };
 const numbers = (range: unknown) =>
   range && typeof range === "object" && "median" in range && "p90" in range
@@ -54,7 +53,7 @@ export function TranslateDialog({
   });
   const refusal =
     typeof estimate.data?.refusal === "string"
-      ? (refusals[estimate.data.refusal] ?? "这一篇现在不能翻译。")
+      ? (refusals[estimate.data.refusal] ?? "本文献暂时无法翻译。")
       : null;
   const total =
     estimate.data && typeof estimate.data.total === "object"
@@ -71,7 +70,7 @@ export function TranslateDialog({
   });
   return (
     <Dialog
-      title={`把这一篇翻译成${name}`}
+      title={`翻译为${name}`}
       isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -87,17 +86,18 @@ export function TranslateDialog({
             isPending={start.isPending}
             onPress={() => start.mutate()}
           >
-            {`翻译成${name}`}
+            {`翻译为${name}`}
           </Button>
         </>
       }
     >
       <p>
-        只翻译这一篇的全文，不重做别的步骤；会调用模型。翻好后“译”就读{name}。
+        只翻译本文献的全文，不重做其他步骤；将调用模型。完成后“译”显示{name}
+        译文。
       </p>
       {refusal ? <p className="ui-description">{refusal}</p> : null}
       {skipped ? (
-        <p className="ui-description">{`这一篇已经有${name}译文。`}</p>
+        <p className="ui-description">{`本文献已有${name}译文。`}</p>
       ) : null}
       {start.error ? (
         <p className="ui-description" role="alert">
@@ -115,7 +115,7 @@ export function TranslateDialog({
                 `输出约 ${numbers(total?.output_tokens)} token`,
             ]
               .filter(Boolean)
-              .join(" · ") || "还没有同样的历史，执行时再核算。"}
+              .join(" · ") || "尚无同类历史记录，将在执行时核算。"}
           </p>
         </TechDetails>
       ) : null}

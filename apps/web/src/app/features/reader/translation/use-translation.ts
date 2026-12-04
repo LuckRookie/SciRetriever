@@ -59,7 +59,7 @@ function readSettings(): TranslationSettings {
 const FAILURES: Readonly<Record<string, string>> = {
   "agent-auth": "模型服务拒绝了 API key：在设置中检查这个模型的密钥。",
   "agent-credentials": "没有读到这个模型的 API key：在设置中填写后重试。",
-  "agent-quota": "模型服务限流或额度已用完，稍后再试或检查账户余额。",
+  "agent-quota": "模型服务限流或额度已用完，请稍后重试，或检查账户余额。",
   "agent-request":
     "模型服务拒绝了这次请求：这个模型可能不支持结构化输出，换一个模型试试。",
   "agent-remote": "模型服务出错，稍后重试。",

@@ -144,7 +144,7 @@ export function MarksPanel({
       </div>
       {!marks.length ? (
         <EmptyState
-          title="还没有批注"
+          title="尚无批注"
           description={
             view === "pdf"
               ? "选中文字即可高亮，按 R 或按住 Alt 拖动可框选区域"

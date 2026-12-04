@@ -199,7 +199,7 @@ export function ReaderRelations({ detail }: { detail: LiteratureDetail }) {
     return (
       <section className="reader-relations-overview" aria-label="库内概况">
         <h3>库内概况</h3>
-        <p className="reader-relations-empty">还没有这篇的引用数据。</p>
+        <p className="reader-relations-empty">尚无本文献的引用数据。</p>
       </section>
     );
   return (
@@ -558,7 +558,7 @@ export function ReaderInformation({
             </span>
           ))}
           {!tags.length ? (
-            <span className="reader-quiet">还没有标签。</span>
+            <span className="reader-quiet">尚无标签。</span>
           ) : null}
         </div>
         <Button
@@ -596,7 +596,7 @@ export function ReaderInformation({
         <h3>材料</h3>
         <ul className="reader-steps">
           <Step state={detail.primary_pdf ? "done" : "todo"}>
-            {detail.primary_pdf ? "原始 PDF 已保存" : "还没有原始 PDF"}
+            {detail.primary_pdf ? "原始 PDF 已保存" : "尚无原始 PDF"}
           </Step>
           {identity ? (
             <Step
@@ -610,11 +610,11 @@ export function ReaderInformation({
             >
               {
                 {
-                  unverified: "尚未核对这份 PDF 是否就是这篇文章",
-                  "match-supported": "已核对：PDF 就是这篇文章",
-                  conflict: "PDF 与这篇文章可能不符",
+                  unverified: "尚未核对 PDF 是否为本文献",
+                  "match-supported": "已核对：PDF 与本文献一致",
+                  conflict: "PDF 可能不是本文献",
                   "insufficient-evidence":
-                    "核对过，但证据不足以确认 PDF 就是这篇",
+                    "已核对，但证据不足以确认 PDF 为本文献",
                 }[identity]
               }
               {detail.primary_pdf?.article_identity_assessment ? (
@@ -667,7 +667,7 @@ export function ReaderInformation({
                 ARCHIVE_FAILED: "全文解析失败，可以重新生成",
               } as Record<string, string>
             )[detail.literature.status] ??
-              (next && !unparsed ? "已解析 PDF，还没有全文" : "还没有全文")}
+              (next && !unparsed ? "已解析 PDF，尚无全文" : "尚无全文")}
             {detail.literature.status === "READY" && detail.long_document ? (
               <p className="ui-description">
                 长文档（{detail.long_document.pages} 页）·

@@ -194,7 +194,7 @@ it("lets the translated page be selected and copied, with the reading copy's blo
     expect(items.slice(0, 3)).toEqual([
       "复制本段",
       "复制本段为引用",
-      "在原文里看",
+      "在原文中查看",
     ]);
     expect(items).not.toContain("划线");
     expect(items).not.toContain("翻译本段");
@@ -227,11 +227,11 @@ it("lets the translated page be selected and copied, with the reading copy's blo
     expect(quotation).not.toContain("已出版");
     expect(quotation).toMatch(/p\. ?1|第 ?1 ?页/u);
 
-    // “在原文里看”: the original block, with the 2 px line left of it.
+    // “在原文中查看”: the original block, with the 2 px line left of it.
     await page.mouse.click(box.x + 20, y, { button: "right" });
     await page
       .locator(".ui-context-menu")
-      .getByRole("menuitem", { name: "在原文里看" })
+      .getByRole("menuitem", { name: "在原文中查看" })
       .click();
     const line = page.locator(
       '.reading-pdf-page[data-pdf-page="1"] > .reading-pdf-locator',
@@ -268,7 +268,7 @@ it("lets the translated page be selected and copied, with the reading copy's blo
     expect(await page.getByRole("dialog", { name: /框选/u }).count()).toBe(0);
     await page.keyboard.press("r");
 
-    // Over the original, “在原文里看” brings the original back first.
+    // Over the original, “在原文中查看” brings the original back first.
     await readerLanguage(page, "translation");
     await expect
       .poll(() =>
@@ -282,7 +282,7 @@ it("lets the translated page be selected and copied, with the reading copy's blo
     await over.click({ button: "right", position: { x: 20, y: 4 } });
     await page
       .locator(".ui-context-menu")
-      .getByRole("menuitem", { name: "在原文里看" })
+      .getByRole("menuitem", { name: "在原文中查看" })
       .click();
     await expect
       .poll(() => page.locator(".reading-pdf-pages[data-fulltext]").count())

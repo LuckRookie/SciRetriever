@@ -388,7 +388,7 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       .first()
       .waitFor();
     expect(await page.locator(".reader-steps").innerText()).toMatch(
-      /尚未核对这份 PDF 是否就是这篇文章/u,
+      /尚未核对 PDF 是否为本文献/u,
     );
     const read = await page.evaluate(async (literatureId) => {
       const response = await fetch("/api/v1/query/read", {
