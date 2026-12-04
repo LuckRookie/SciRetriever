@@ -7,7 +7,6 @@ import {
   sortDrop,
 } from "../src/app/data/intake-drop.js";
 import { initiator, readSummary } from "../src/app/data/imports.js";
-import type { DeviceConnection } from "../src/app/data/devices.js";
 
 const file = (name: string, content: string | Uint8Array<ArrayBuffer>) =>
   new File([content], name);
@@ -219,36 +218,40 @@ it("names each file and gives its folder path only in the form the service takes
   );
 });
 
-it("names a device that started a batch by its kind: extension, Agent, or a device from before kinds", () => {
-  const device = (
-    connection_id: string,
-    name: string,
-    kind: DeviceConnection["kind"],
-  ): DeviceConnection => ({
-    connection_id,
-    name,
-    kind,
-    purposes: ["intake"],
-    created_at: "2026-11-17T00:00:00.000Z",
-    paired_at: "2026-11-17T00:00:00.000Z",
-    last_used_at: null,
-    revoked_at: null,
-  });
-  const devices = [
-    device("00000000-0000-4000-8000-0000000000e1", "Chrome", "extension"),
-    device("00000000-0000-4000-8000-0000000000e2", "笔记本", "agent"),
-    device("00000000-0000-4000-8000-0000000000e3", "旧电脑", null),
-  ];
-  const by = (initiated_by: string) =>
-    initiator({ initiated_by } as Parameters<typeof initiator>[0], devices);
-  expect(by("device:00000000-0000-4000-8000-0000000000e1")).toBe(
-    "扩展 · Chrome",
-  );
-  expect(by("device:00000000-0000-4000-8000-0000000000e2")).toBe(
-    "Agent · 笔记本",
-  );
-  expect(by("device:00000000-0000-4000-8000-0000000000e3")).toBe(
-    "设备 · 旧电脑",
-  );
+it("names who started a batch: with the Web key the extension for collected pages and an Agent otherwise, a device of before as such", () => {
+  const by = (
+    initiated_by: string,
+    rest: Partial<Parameters<typeof initiator>[0]> = {},
+  ) =>
+    initiator({
+      initiated_by,
+      source: null,
+      request: {},
+      ...rest,
+    } as Parameters<typeof initiator>[0]);
+  expect(
+    by("web-key", {
+      source: {
+        system: "web-page",
+        library_id: "web-page",
+        identity: "local",
+        name: "网页收藏",
+      },
+    }),
+  ).toBe("扩展");
+  expect(by("web-key", { request: { format: "web-page" } })).toBe("扩展");
+  expect(
+    by("web-key", {
+      source: {
+        system: "zotero",
+        library_id: "users/4242",
+        identity: "global",
+        name: "我的文库",
+      },
+    }),
+  ).toBe("Agent");
+  expect(by("device:00000000-0000-4000-8000-0000000000e1")).toBe("设备");
+  expect(by("local:web")).toBe("网页");
   expect(by("local:cli")).toBe("CLI");
+  expect(by("local:mcp")).toBe("MCP");
 });

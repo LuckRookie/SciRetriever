@@ -61,7 +61,7 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
       "模型服务",
       "获取 PDF",
       "解析全文",
-      "设备连接",
+      "Agent 与扩展",
       "网络",
       "文献库文件",
       "运行状态",
@@ -265,39 +265,6 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
       /Choose File|No file chosen/u,
     );
 
-    // 设备连接: every header cell lines up, sortable or not; times by rule 6.
-    await navigation
-      .getByRole("tab", { name: "设备连接", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "连接浏览器扩展", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", { name: "连接浏览器扩展" });
-    await dialog
-      .getByRole("button", { name: "生成连接码", exact: true })
-      .click();
-    await dialog.getByRole("button", { name: "完成", exact: true }).click();
-    const table = page.locator(".ui-data-table").first();
-    await table.locator("tbody time").first().waitFor();
-    const centres = await table.locator("thead th").evaluateAll((cells) =>
-      cells.map((cell) => {
-        const range = document.createRange();
-        range.selectNodeContents(cell);
-        const box = range.getBoundingClientRect();
-        return Math.round(box.top + box.height / 2);
-      }),
-    );
-    expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(2);
-    const created = table.locator("tbody time").first();
-    expect(await created.textContent()).toMatch(RULE_SIX);
-    expect(await created.getAttribute("title")).toMatch(/\d{4}\/\d{2}\/\d{2}/u);
-    // A sort button in a header keeps the header's colour, not the pen's.
-    expect(
-      await table
-        .locator("thead .ui-button")
-        .first()
-        .evaluate((button) => getComputedStyle(button).color),
-    ).not.toBe(await penColour(page));
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

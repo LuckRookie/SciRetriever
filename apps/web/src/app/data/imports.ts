@@ -17,7 +17,6 @@ import {
 } from "@sciretriever/contracts";
 import { intakeStrings } from "../strings.js";
 import { record, type JsonRecord } from "./wire.js";
-import type { DeviceConnection } from "./devices.js";
 
 /** The intake interface (ADR 0063): one batch from creation to report. */
 export const intakeRoute = (id: string, action: string) =>
@@ -266,28 +265,19 @@ const SYSTEMS: Record<string, string> = {
 const systemName = (system: string) => SYSTEMS[system] ?? system;
 
 /**
- * Who started the batch (page specs “入库记录”): the Web, CLI or MCP, or a
- * device by its kind and connection name — “设备” for one made before
- * connections had a kind.
+ * Who started the batch (page specs “入库记录”, ADR 0075 revised
+ * 2026-12-04): the Web, CLI or MCP; with the Web key, “扩展” for the web-page
+ * collections and “Agent” for the rest; “设备” for a batch from a device
+ * connection of before, which are not looked up any more.
  */
-export function initiator(
-  batch: IntakeBatchSummary,
-  devices: readonly DeviceConnection[] = [],
-): string {
+export function initiator(batch: IntakeBatchSummary): string {
   const by = batch.initiated_by;
-  if (by.startsWith("device:")) {
-    const device = devices.find(
-      (item) => item.connection_id === by.slice("device:".length),
-    );
-    if (!device) return "设备连接";
-    const kind =
-      device.kind === "extension"
-        ? "扩展"
-        : device.kind === "agent"
-          ? "Agent"
-          : "设备";
-    return `${kind} · ${device.name}`;
-  }
+  if (by === "web-key")
+    return batch.source?.system === "web-page" ||
+      batch.request.format === "web-page"
+      ? "扩展"
+      : "Agent";
+  if (by.startsWith("device:")) return "设备";
   return (
     { "local:web": "网页", "local:cli": "CLI", "local:mcp": "MCP" }[by] ??
     "网页"

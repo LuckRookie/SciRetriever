@@ -57,7 +57,7 @@ import { ApplyConfiguration } from "../sources/ApplyConfiguration.js";
 import { SETTINGS_SECTIONS, settingsSection } from "./sections.js";
 import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
-import { DeviceConnections } from "./Devices.js";
+import { AgentsAndExtension } from "./Agents.js";
 import {
   SourceDirectoryPanel,
   sourceDirectoryKey,
@@ -906,8 +906,8 @@ export default function Settings() {
         <div className="settings-content" data-section={section}>
           {section === "appearance" ? (
             <Appearance />
-          ) : section === "devices" ? (
-            <DeviceConnections />
+          ) : section === "agents" ? (
+            <AgentsAndExtension />
           ) : section === "advanced" ? (
             <>
               {api.kind === "workspace" ? (

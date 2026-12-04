@@ -216,26 +216,26 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
   }
 }, 120000);
 
-it("says how to connect the extension on 网页 until one is connected; Zotero gives the import program and an export, without the extension (ADR 0063 §10)", async () => {
+it("gives the extension's three steps on 网页 without a connection state; Zotero gives the import program and an export (ADR 0063 §10, ADR 0075)", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
     const panel = page.getByRole("tabpanel");
-    // Zotero: the two ways, no extension state and no steps to connect one.
+    // Zotero: the two ways, nothing about the extension, no buttons.
     await page.getByRole("tab", { name: "Zotero", exact: true }).click();
     await panel.getByText(intakeStrings.zoteroProgram).waitFor();
     await panel.getByText(intakeStrings.zoteroExport).waitFor();
     await panel.getByText(intakeStrings.zoteroGuide).waitFor();
     expect(await panel.getByText(/扩展/u).count()).toBe(0);
     expect(await panel.getByRole("button").count()).toBe(0);
-    // 网页: the extension's state, and the three steps until one is connected.
+    // 网页: three steps, each with its button; the library does not register
+    // extensions, so no state is shown.
     await page.getByRole("tab", { name: "网页", exact: true }).click();
     await panel
       .getByText(
         "在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。",
       )
       .waitFor();
-    await panel.getByText("没有连接扩展").waitFor();
     const steps = panel.locator(".intake-extension-steps > li");
     expect(await steps.count()).toBe(3);
     await steps
@@ -247,35 +247,18 @@ it("says how to connect the extension on 网页 until one is connected; Zotero g
       .nth(1)
       .getByRole("button", { name: "复制扩展页面地址", exact: true })
       .waitFor();
+    const address = new URL(w.origin);
+    const shown = `${address.protocol}//${address.hostname}:${address.port}`;
+    expect(await steps.nth(2).textContent()).toContain(
+      `在扩展里填文献库地址 ${shown} 与 Web 密钥。`,
+    );
     await steps
       .nth(2)
-      .getByRole("button", { name: "前往设备连接", exact: true })
+      .getByRole("button", { name: "复制文献库地址", exact: true })
       .waitFor();
-    // Paired connections: an Agent, and one made before kinds existed, are
-    // not the extension; the extension is.
-    const pair = async (name: string, kind?: "extension" | "agent") => {
-      const { connection_code } = await w.env.app.deviceConnections.create({
-        address: w.origin,
-        name,
-        purposes: ["intake"],
-        ...(kind ? { kind } : {}),
-      });
-      await fetch(`${w.origin}/api/v1/device-connections/exchange`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pairing_code: connection_code.split(":")[2] }),
-      });
-    };
-    await pair("办公室笔记本", "agent");
-    await pair("旧连接");
-    await page.reload();
-    await page.getByRole("tab", { name: "网页", exact: true }).click();
-    await panel.getByText("没有连接扩展").waitFor();
-    await pair("Chrome 扩展", "extension");
-    await page.reload();
-    await page.getByRole("tab", { name: "网页", exact: true }).click();
-    await panel.getByText("已连接扩展 · Chrome 扩展").waitFor();
-    expect(await steps.count()).toBe(0);
+    expect(await panel.getByText(/已连接|没有连接|连接码|设备/u).count()).toBe(
+      0,
+    );
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

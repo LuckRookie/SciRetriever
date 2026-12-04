@@ -7,7 +7,7 @@ export const SETTINGS_SECTIONS = [
   { id: "models", label: "模型服务" },
   { id: "acquire", label: "获取 PDF" },
   { id: "fulltext", label: "解析全文" },
-  { id: "devices", label: "设备连接" },
+  { id: "agents", label: "Agent 与扩展" },
   { id: "network", label: "网络" },
   { id: "paths", label: "文献库文件" },
   { id: "status", label: "运行状态" },
@@ -17,8 +17,9 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
 
 /**
  * Where an address of an earlier section lands: the source directory moved
- * into “获取 PDF”, parsing and the archive parameters into “解析全文”, and
- * the credentials next to the services they belong to.
+ * into “获取 PDF”, parsing and the archive parameters into “解析全文”, the
+ * credentials next to the services they belong to, and the retired device
+ * connections into “Agent 与扩展”.
  */
 const FORMER: Readonly<Record<string, SettingsSection>> = {
   sources: "acquire",
@@ -26,6 +27,7 @@ const FORMER: Readonly<Record<string, SettingsSection>> = {
   archive: "fulltext",
   cred: "models",
   credentials: "models",
+  devices: "agents",
 };
 
 /** The section an address opens, among those this kind of workspace offers. */

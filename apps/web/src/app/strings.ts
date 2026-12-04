@@ -472,15 +472,11 @@ export function serviceMessage(code: string): string {
         "browser-navigation-retry-limit":
           "同一个链接连续两次没能打开，流程停止。",
         "publication-disk-full": "存储空间不足，材料发布未完成。",
-        "device-address-mismatch":
-          "连接码里的地址与本页地址不一致，请从要连接的地址打开设置页再生成。",
-        "device-connection-missing": "这个设备连接已不存在，请刷新列表。",
-        "device-artifact-unavailable": "skill 包尚未构建。",
-        "device-unavailable": "设备连接暂不可用，请查看服务日志。",
+        "artifact-unavailable": "安装包尚未构建。",
         "intake-format-unsupported":
           "不支持这种导出格式，请选择 BibTeX、RIS 或 CSL JSON。",
         "local-identity-required":
-          "这个来源只给出了本地库号，请让 Agent 经设备连接入库。",
+          "这个来源只给出了本地库号，请让 Agent 经入库接口入库。",
         "intake-batch-missing": "这个批次已不存在，请刷新后重试。",
         "intake-file-missing": "清单里已没有这个文件，请刷新批次。",
         "intake-source-busy":
@@ -516,7 +512,6 @@ export function serviceMessage(code: string): string {
         "intake-pdf-invalid": "这个文件不是可接受的 PDF。",
         "intake-disk-space": "存储空间不足，入库未完成。",
         "intake-unavailable": "入库暂不可用，请查看服务日志。",
-        "device-purpose-forbidden": "这个连接没有所需的用途。",
         "invalid-request": "请求内容无效，请检查填写的内容。",
         "invalid-input": "输入内容无效，请检查后重试。",
         "not-found": "所需内容不存在或已被移除。",

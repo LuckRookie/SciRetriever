@@ -52,7 +52,6 @@ import { lookupItems, lookupParts } from "../../data/intake-lookup.js";
 import { emptyQuery } from "../../data/library.js";
 import { openBatch } from "../library/Folders.js";
 import { AcquireDialog } from "../library/AcquireDialog.js";
-import { useDevices } from "../settings/Devices.js";
 import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, PartsBar } from "./batch-parts.js";
 import { unrecognized } from "./Dropzone.js";
@@ -430,8 +429,7 @@ function DecisionRow({
  */
 export function BatchPage({ id }: { id: string }) {
   const api = useApi(),
-    queries = useQueryClient(),
-    devices = useDevices().data ?? [];
+    queries = useQueryClient();
   const status = useQuery({
     queryKey: batchKey(id),
     queryFn: ({ signal }) => readIntakeBatch(api, id, signal),
@@ -716,7 +714,7 @@ export function BatchPage({ id }: { id: string }) {
             `来源 ${batchSource(batch)}`,
             batch.kind === "legacy"
               ? "迁移前已有，没有逐次记录"
-              : initiator(batch, devices),
+              : initiator(batch),
             shortTime(batch.created_at),
           ].join(" · ")}
         </p>

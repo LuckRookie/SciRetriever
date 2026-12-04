@@ -1254,7 +1254,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     "模型服务",
     "获取 PDF",
     "解析全文",
-    "设备连接",
+    "Agent 与扩展",
     "网络",
     "文献库文件",
     "运行状态",

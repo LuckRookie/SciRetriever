@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { IntakeBatchSummary } from "@sciretriever/contracts";
 import {
@@ -13,10 +13,8 @@ import {
   useIntakeBatches,
 } from "../../data/intake-batches.js";
 import { initiator } from "../../data/imports.js";
-import type { DeviceConnection } from "../../data/devices.js";
 import { openBatch } from "../library/Folders.js";
 import { navigate } from "../../data/url.js";
-import { useDevices } from "../settings/Devices.js";
 import { errorMessage, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, PartsBar } from "./batch-parts.js";
 
@@ -37,13 +35,10 @@ export function timeText(batch: IntakeBatchSummary) {
   return `${shortTime(batch.created_at)} 起`;
 }
 /** Who started it; the batch formed from earlier papers names that instead. */
-export function startedBy(
-  batch: IntakeBatchSummary,
-  devices: readonly DeviceConnection[],
-) {
+export function startedBy(batch: IntakeBatchSummary) {
   return batch.kind === "legacy"
     ? "迁移前已有，没有逐次记录"
-    : initiator(batch, devices);
+    : initiator(batch);
 }
 /** “新增 · 已在库 · 恢复 · 冲突 · 可能重复 · 未接纳”, zeros left out. */
 export const recordCounts = (c: IntakeBatchSummary["counts"]) =>
@@ -68,25 +63,7 @@ export function IntakeRecords({
   submitting?: boolean;
 }) {
   const batches = useIntakeBatches(submitting);
-  const connections = useDevices(),
-    devices = connections.data ?? [];
   const items = batches.data?.pages.flatMap((page) => page.items) ?? [];
-  // A batch from a connection made since the list was read reads it again,
-  // once per such connection.
-  const asked = useRef(new Set<string>());
-  const unknown = items
-    .map((batch) => batch.initiated_by)
-    .filter(
-      (by) =>
-        by.startsWith("device:") &&
-        !asked.current.has(by) &&
-        !devices.some((d) => `device:${d.connection_id}` === by),
-    );
-  useEffect(() => {
-    if (!connections.data || !unknown.length) return;
-    for (const by of unknown) asked.current.add(by);
-    void connections.refetch();
-  }, [connections, unknown]);
   return (
     <section className="intake-records" aria-labelledby="intake-records-title">
       <h2 id="intake-records-title">批次记录</h2>
@@ -103,7 +80,6 @@ export function IntakeRecords({
             <Record
               key={batch.batch_id}
               batch={batch}
-              devices={devices}
               open={batch.batch_id === highlight}
             />
           ))}
@@ -127,15 +103,7 @@ export function IntakeRecords({
   );
 }
 
-function Record({
-  batch,
-  devices,
-  open,
-}: {
-  batch: IntakeBatchSummary;
-  devices: readonly DeviceConnection[];
-  open: boolean;
-}) {
+function Record({ batch, open }: { batch: IntakeBatchSummary; open: boolean }) {
   const api = useApi(),
     queries = useQueryClient();
   const [editing, setEditing] = useState(false),
@@ -224,11 +192,9 @@ function Record({
           <ErrorNotice message={errorMessage(rename.error)} />
         ) : null}
         <div className="intake-record-meta">
-          {[
-            timeText(batch),
-            startedBy(batch, devices),
-            ...requestText(batch),
-          ].join(" · ")}
+          {[timeText(batch), startedBy(batch), ...requestText(batch)].join(
+            " · ",
+          )}
         </div>
       </div>
       <div className="intake-record-state">

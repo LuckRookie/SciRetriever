@@ -1,89 +1,52 @@
 import { useState } from "react";
 import { Button } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { navigate } from "../../data/url.js";
-import { deviceState, type DeviceConnection } from "../../data/devices.js";
-import { downloadPackage, useDevices } from "../settings/Devices.js";
-import { copyText } from "../../../browser-platform.js";
+import { libraryAddress } from "../../data/agents.js";
+import { CopyButton, downloadPackage } from "../settings/Agents.js";
 
 /**
- * The extensions that bring papers in (page specs “找文献 · 网页”): made as
- * an extension, paired, not revoked, allowed to take in papers. A connection
- * from before kinds existed is not counted as one.
- */
-export function linkedExtensions(devices: readonly DeviceConnection[]) {
-  return devices.filter(
-    (device) =>
-      device.kind === "extension" &&
-      deviceState(device) === "connected" &&
-      device.purposes.includes("intake"),
-  );
-}
-function ConnectionLine({ devices }: { devices: DeviceConnection[] | null }) {
-  const linked = linkedExtensions(devices ?? []);
-  return (
-    <p className="intake-extension-state" role="status">
-      {devices === null
-        ? "正在读取设备连接…"
-        : linked.length
-          ? `已连接扩展 · ${linked.map((device) => device.name).join("、")}`
-          : "没有连接扩展"}
-    </p>
-  );
-}
-const openDevices = () => navigate({ view: "set", setting: "devices" });
-
-/** Three steps to connect the extension, each with its own way to act. */
-function ConnectSteps() {
-  const api = useApi();
-  const [note, setNote] = useState(""),
-    [copied, setCopied] = useState(false);
-  return (
-    <ol className="intake-extension-steps">
-      <li>
-        <span>在“设置 · 设备连接”下载扩展安装包。</span>
-        <Button
-          size="compact"
-          onPress={async () => setNote(await downloadPackage(api, "extension"))}
-        >
-          下载扩展安装包
-        </Button>
-        {note ? <span className="ui-description">{note}</span> : null}
-      </li>
-      <li>
-        <span>在浏览器的扩展页面以开发者模式加载。</span>
-        <Button
-          size="compact"
-          onPress={async () => {
-            await copyText("chrome://extensions");
-            setCopied(true);
-          }}
-        >
-          {copied ? "已复制扩展页面地址" : "复制扩展页面地址"}
-        </Button>
-      </li>
-      <li>
-        <span>在设置页生成连接码，粘贴到扩展里。</span>
-        <Button size="compact" onPress={openDevices}>
-          前往设备连接
-        </Button>
-      </li>
-    </ol>
-  );
-}
-
-/**
- * “网页”: a paper's page is saved from the extension's toolbar button; until
- * an extension is connected, the three steps to connect one.
+ * “网页” (page specs “找文献 · 网页”): a paper's page is saved from the
+ * extension's toolbar button, and three steps set the extension up, each
+ * with its own button. The library does not register extensions (ADR 0075,
+ * revised 2026-12-04), so no connection state is shown.
  */
 export function WebIntake() {
-  const devices = useDevices();
-  const list = devices.data ?? (devices.isError ? [] : null);
+  const api = useApi();
+  const [note, setNote] = useState("");
+  const address = libraryAddress();
   return (
     <div className="intake-extension">
       <p>在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。</p>
-      <ConnectionLine devices={list} />
-      {list === null || linkedExtensions(list).length ? null : <ConnectSteps />}
+      <ol className="intake-extension-steps">
+        <li>
+          <span>下载扩展安装包。</span>
+          <Button
+            size="compact"
+            onPress={async () =>
+              setNote(await downloadPackage(api, "extension"))
+            }
+          >
+            下载扩展安装包
+          </Button>
+          {note ? <span className="ui-description">{note}</span> : null}
+        </li>
+        <li>
+          <span>在浏览器的扩展页面以开发者模式加载。</span>
+          <CopyButton
+            text="chrome://extensions"
+            label="复制扩展页面地址"
+            done="已复制扩展页面地址"
+          />
+        </li>
+        <li>
+          <span>在扩展里填文献库地址 {address} 与 Web 密钥。</span>
+          <CopyButton
+            text={address}
+            label="复制文献库地址"
+            done="已复制文献库地址"
+          />
+        </li>
+      </ol>
     </div>
   );
 }
