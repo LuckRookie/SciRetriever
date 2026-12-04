@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useApi } from "../data/query.js";
+import { useUrlState } from "../data/url.js";
+import { droppedFiles } from "../data/intake-drop.js";
+import { importDropped, type FolderRef } from "../data/intake-progress.js";
+import {
+  dropLabel,
+  dropTarget,
+  FOLDER_DWELL_MS,
+  heldFiles,
+  type DropSpot,
+  type DropTarget,
+  type HeldFiles,
+} from "../data/drop-target.js";
+import { track } from "../data/progress.js";
+import { openPaperAction } from "../data/progress-tasks.js";
+import { supplementPdf } from "../data/supplement.js";
+import { folderPaths, useFolders } from "../features/library/Folders.js";
+import { errorMessage } from "../strings.js";
+import "./progress.css";
+
+/** Drag carries files from the computer (not a row or a sidebar folder). */
+const carriesFiles = (event: DragEvent) =>
+  !!event.dataTransfer?.types.includes("Files");
+
+/** What is under the pointer: a sidebar folder, or a library row. */
+function spotAt(
+  target: EventTarget | null,
+  previous: DropSpot["row"],
+): { spot: DropSpot; element: HTMLElement | null } {
+  const element = target instanceof Element ? target : null;
+  const folder = element?.closest<HTMLElement>(".folder-row[data-folder-id]");
+  if (folder)
+    return {
+      spot: {
+        folder: {
+          id: folder.dataset.folderId!,
+          label:
+            folder.querySelector(".folder-name")?.textContent?.trim() ??
+            "文件夹",
+        },
+        row: null,
+      },
+      element: folder,
+    };
+  const row = element?.closest<HTMLElement>(".paper-row[data-literature-id]");
+  if (row) {
+    const id = row.dataset.literatureId!;
+    return {
+      spot: {
+        folder: null,
+        row: {
+          id,
+          title: row.getAttribute("aria-label") ?? "文献",
+          hasPdf: row.dataset.noPdf === undefined,
+          since: previous?.id === id ? previous.since : Date.now(),
+        },
+      },
+      element: row,
+    };
+  }
+  return { spot: { folder: null, row: null }, element: null };
+}
+
+interface Holding {
+  readonly held: HeldFiles;
+  readonly target: DropTarget;
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Files from the computer dropped anywhere in the window (page specs “把文件
+ * 拖进网页”): the whole window is the drop zone, a label beside the pointer
+ * says what releasing will do, and the outcome is followed in “进行中”.
+ * Three targets: the library (or the folder open now), a sidebar folder, or
+ * one row without a PDF that a single PDF has rested on. Esc or leaving the
+ * window cancels. The intake page keeps its own drop zone.
+ */
+export function FileDrop() {
+  const api = useApi(),
+    queries = useQueryClient(),
+    route = useUrlState();
+  const folders = useFolders();
+  const [holding, setHolding] = useState<Holding | null>(null);
+  const enabled = api.kind === "workspace" && route.section !== "disc";
+  const openFolder: FolderRef | null =
+    route.section === "lib" && route.query.folder
+      ? {
+          id: route.query.folder.id,
+          label:
+            folderPaths(folders.data?.items ?? []).find(
+              (path) => path.id === route.query.folder!.id,
+            )?.label ?? "文件夹",
+        }
+      : null;
+  const latest = useRef({ openFolder, enabled });
+  latest.current = { openFolder, enabled };
+  useEffect(() => {
+    if (!enabled) return;
+    let row: DropSpot["row"] = null;
+    let marked: HTMLElement | null = null;
+    let folderSince: { id: string; at: number } | null = null;
+    let cancelled = false;
+    let frame = 0;
+    const mark = (element: HTMLElement | null) => {
+      if (marked === element) return;
+      marked?.removeAttribute("data-file-target");
+      marked = element;
+      element?.setAttribute("data-file-target", "");
+    };
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      mark(null);
+      row = null;
+      folderSince = null;
+      setHolding(null);
+    };
+    const decide = (event: DragEvent) => {
+      const found = spotAt(event.target, row);
+      row = found.spot.row;
+      const held = heldFiles(event.dataTransfer?.items ?? []);
+      const target = dropTarget(
+        held,
+        found.spot,
+        latest.current.openFolder,
+        Date.now(),
+      );
+      return { held, target, element: found.element };
+    };
+    const over = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      // Always taken, so a dropped file never opens in the tab.
+      event.preventDefault();
+      if (cancelled) {
+        event.dataTransfer!.dropEffect = "none";
+        return;
+      }
+      event.dataTransfer!.dropEffect = "copy";
+      const { held, target, element } = decide(event);
+      // Only the target is outlined: a folder, or a row that takes the PDF.
+      mark(target.kind === "library" ? null : element);
+      // A folder the pointer rests on opens its subfolders.
+      if (target.kind === "folder") {
+        if (folderSince?.id !== target.folder.id)
+          folderSince = { id: target.folder.id, at: Date.now() };
+        else if (Date.now() - folderSince.at >= FOLDER_DWELL_MS) {
+          element
+            ?.querySelector<HTMLElement>(
+              '.folder-toggle[aria-expanded="false"]',
+            )
+            ?.click();
+          folderSince = { id: target.folder.id, at: Infinity };
+        }
+      } else folderSince = null;
+      const { clientX: x, clientY: y } = event;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setHolding({ held, target, x, y }));
+    };
+    const leave = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      // Out of the window: no element to go to, or the edge was crossed.
+      const outside =
+        event.relatedTarget === null &&
+        (event.clientX <= 0 ||
+          event.clientY <= 0 ||
+          event.clientX >= innerWidth ||
+          event.clientY >= innerHeight);
+      if (outside) {
+        cancelled = false;
+        stop();
+      }
+    };
+    const drop = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      const transfer = event.dataTransfer!;
+      const { target } = decide(event);
+      const wasCancelled = cancelled;
+      cancelled = false;
+      stop();
+      if (wasCancelled) return;
+      const changed = () => {
+        void queries.invalidateQueries({ queryKey: ["library"] });
+        void queries.invalidateQueries({ queryKey: ["folders"] });
+      };
+      if (target.kind === "row") {
+        const file = transfer.files[0];
+        if (!file) return;
+        void track(
+          {
+            title: `补充 PDF · 《${target.title}》`,
+            stage: `正在上传 ${file.name}`,
+            kind: "supplement",
+            literatureIds: [target.id],
+          },
+          () => supplementPdf(api, target.id, file),
+          (result) => ({
+            result,
+            actions: [openPaperAction(target.id, "打开", { reader: "pdf" })],
+          }),
+          (error) => ({ reason: `没有补上：${errorMessage(error)}` }),
+        ).then(changed);
+        return;
+      }
+      // Read during the drop: the browser empties the transfer after it.
+      void droppedFiles(transfer).then((files) =>
+        importDropped(api, files, target.folder, changed),
+      );
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      cancelled = true;
+      stop();
+    };
+    // A drag coming into the window from outside starts afresh after an Esc.
+    const enter = (event: DragEvent) => {
+      if (event.relatedTarget === null) cancelled = false;
+      over(event);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("keydown", key);
+      stop();
+    };
+  }, [enabled, api, queries]);
+  if (!holding) return null;
+  const label =
+    holding.target.kind === "library" &&
+    !holding.target.folder &&
+    holding.held.files === 0
+      ? "松开导入文献库"
+      : dropLabel(holding.target, holding.held);
+  return (
+    <div className="file-drop" aria-hidden="true">
+      <p
+        className="file-drop-label"
+        data-target={holding.target.kind}
+        style={{
+          transform: `translate(${Math.min(holding.x + 18, innerWidth - 300)}px, ${Math.min(holding.y + 18, innerHeight - 48)}px)`,
+        }}
+      >
+        {label}
+      </p>
+    </div>
+  );
+}

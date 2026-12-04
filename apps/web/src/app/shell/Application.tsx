@@ -73,6 +73,7 @@ import {
   syncActiveTasks,
 } from "../data/progress-tasks.js";
 import { ProgressArea } from "./ProgressArea.js";
+import { FileDrop } from "./FileDrop.js";
 import { LibraryFolders, withoutScope } from "../features/library/Folders.js";
 import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
@@ -1206,6 +1207,7 @@ function Workspace({ api }: { api: ApiClient }) {
         {navigation}
       </Drawer>
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
+      <FileDrop />
       <ProgressArea />
       {(route.section === "lab" || route.section === "gallery") && (
         <div className="review-theme">

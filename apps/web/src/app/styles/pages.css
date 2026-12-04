@@ -778,65 +778,8 @@
   }
   .library-results-region {
     display: block;
-    /* Down to the page's foot: files dropped below a short list still land
-       on the list (page specs “把文件拖进文献库导入”). */
+    /* Down to the page's foot. */
     flex: 1 0 auto;
-  }
-  /*
-   * Files dropped on the list are imported (page specs “把文件拖进文献库
-   * 导入”): a pale layer over the list while they are held there, and a
-   * card at the bottom right that follows the import.
-   */
-  .library-drop {
-    display: contents;
-  }
-  .library-drop-layer {
-    position: fixed;
-    z-index: 30;
-    display: grid;
-    place-items: center;
-    border: 2px dashed var(--blue);
-    border-radius: var(--radius-lg);
-    background: rgb(59 82 155 / 0.08);
-    pointer-events: none;
-  }
-  .library-drop-layer p {
-    margin: 0;
-    padding: var(--space-2) var(--space-4);
-    border-radius: var(--radius-md);
-    background: var(--surface-raised);
-    color: var(--fg);
-    font: 500 var(--text-interface) / 1.5 var(--sans);
-    box-shadow: var(--shadow-1);
-  }
-  .library-drop-card {
-    position: fixed;
-    right: var(--space-5);
-    bottom: var(--space-5);
-    z-index: 40;
-    width: min(380px, calc(100vw - 32px));
-    padding: var(--space-3) var(--space-4);
-    border-radius: var(--radius-lg);
-    background: var(--surface-raised);
-    box-shadow:
-      0 0 0 1px var(--line),
-      var(--shadow-pop);
-    font: 400 var(--text-control) / 1.55 var(--sans);
-  }
-  .library-drop-line {
-    margin: 0;
-  }
-  .library-drop-unknown {
-    margin: var(--space-2) 0 0;
-    padding-left: 1.2em;
-    color: var(--fg2);
-  }
-  .library-drop-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    margin-top: var(--space-2);
   }
   .library-scroll {
     position: relative;

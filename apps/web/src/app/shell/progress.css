@@ -221,6 +221,50 @@
   .navigation-task-count:hover {
     background: var(--hover);
   }
+  /* Files from the computer held over the window (page specs “把文件拖进
+     网页”): a faint ground and a dashed edge over everything, the label
+     beside the pointer; only the target is outlined. */
+  .file-drop {
+    position: fixed;
+    inset: 0;
+    z-index: 110;
+    border: 2px dashed var(--blue);
+    background: rgb(59 82 155 / 0.06);
+    pointer-events: none;
+    animation: file-drop-in var(--dur-1) var(--ease-out);
+  }
+  @keyframes file-drop-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .file-drop-label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    color: var(--fg);
+    font: 500 var(--text-interface) / 1.5 var(--sans);
+    white-space: nowrap;
+    box-shadow:
+      0 0 0 1px var(--line),
+      var(--shadow-pop);
+  }
+  .file-drop-label[data-target="row"],
+  .file-drop-label[data-target="folder"] {
+    box-shadow:
+      0 0 0 1.5px var(--blue),
+      var(--shadow-pop);
+  }
+  .folder-row[data-file-target],
+  .paper-row[data-file-target] {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+    background: var(--t-blue-bg);
+  }
   /* A row whose paper has work in “进行中”: its stage in the material cell. */
   .paper-working {
     display: inline-flex;

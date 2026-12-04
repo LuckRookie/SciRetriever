@@ -18,7 +18,6 @@ import type { Page } from "playwright";
 import { nextWorkspace, selectAllLoaded } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { draftPdf, formDraft } from "./draft-fixture.js";
-import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 async function select(page: Page, label: string, option: string) {
   await page
     .getByRole("button", { name: new RegExp(label) })
@@ -432,47 +431,6 @@ it("aborts a library search when navigating to another page and ignores its late
     await w.close();
   }
 }, 60000);
-it("requires confirmation before a PDF dropped on a library row is accepted and never processes it implicitly", async () => {
-  const w = await nextWorkspace();
-  try {
-    const page = w.page,
-      row = page.getByRole("article", { name: "Unparsed source", exact: true });
-    await showAllLibraryStatuses(page);
-    const pdf = [...workbenchPdf("10.1234/library-drop")];
-    await row.evaluate((element, bytes) => {
-      const transfer = new DataTransfer();
-      transfer.items.add(
-        new File([new Uint8Array(bytes)], "fixture.pdf", {
-          type: "application/pdf",
-        }),
-      );
-      element.dispatchEvent(
-        new DragEvent("drop", { bubbles: true, dataTransfer: transfer }),
-      );
-    }, pdf);
-    const confirm = page.getByRole("dialog", { name: "补充 PDF", exact: true });
-    await confirm.waitFor();
-    expect((await w.env.app.library.detail(missingId)).primary_pdf).toBeNull();
-    await confirm
-      .getByRole("button", { name: "上传 PDF", exact: true })
-      .click();
-    // Background work started here can outlast the 1 s poll default under Full load.
-    await expect
-      .poll(
-        async () =>
-          (await w.env.app.library.detail(missingId)).primary_pdf !== null,
-        { timeout: 20_000 },
-      )
-      .toBe(true);
-    expect(w.env.modelCalls).toBe(0);
-    expect(w.env.parseCalls).toBe(w.setupCalls.parser);
-    expect(await w.env.app.jobs!.listJobs(10)).toHaveLength(0);
-    expect(w.errors).toEqual([]);
-  } finally {
-    await w.close();
-  }
-}, 60000);
-
 it("marks draft rows, filters and sorts by the draft facts, and hands the results to archiving without starting work (plan 21 block 10)", async () => {
   const w = await nextWorkspace({ setup: draftPdf });
   try {

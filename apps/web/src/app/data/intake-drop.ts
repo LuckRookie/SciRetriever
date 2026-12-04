@@ -118,6 +118,9 @@ export function dropProblem(drop: SortedDrop): string | null {
   const exported = drop.exports[0];
   if (exported && exported.file.size > IMPORT_FILE_LIMIT)
     return "导出文件超过 7 MiB，请拆成几个文件分别放入。";
+  // Nothing usable makes no batch: an empty one would wait forever.
+  if (!exported && !drop.pdfs.length)
+    return "没有可以导入的文件：只接受 PDF 和书目导出文件。";
   return null;
 }
 

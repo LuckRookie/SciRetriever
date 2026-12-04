@@ -51,6 +51,10 @@ it("recognizes PDFs by name or content, exports by the contract's rules, and not
   expect(
     dropProblem({ pdfs: [], unknown: [], exports: sorted.exports.slice(0, 1) }),
   ).toBeNull();
+  // Only files it cannot take: no batch at all.
+  expect(dropProblem({ pdfs: [], unknown: sorted.unknown, exports: [] })).toBe(
+    "没有可以导入的文件：只接受 PDF 和书目导出文件。",
+  );
 });
 
 // “中文” in GB18030, inside an otherwise ASCII NoteExpress record.

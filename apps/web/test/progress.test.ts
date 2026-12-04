@@ -12,6 +12,12 @@ import {
   taskCount,
   trackTask,
 } from "../src/app/data/progress-tasks.js";
+import {
+  dropLabel,
+  dropTarget,
+  heldFiles,
+  ROW_DWELL_MS,
+} from "../src/app/data/drop-target.js";
 import type { TaskDetail } from "../src/app/data/tasks.js";
 
 /** A clock the test moves by hand. */
@@ -220,4 +226,51 @@ it("tracks a promise and a server task: added before the answer, following the t
   ]);
   // Single-target tasks have no count worth a bar.
   expect(taskCount({ progress: { total: 1, done: 0 } })).toBeNull();
+});
+
+it("decides where dropped files go: a folder; a row only for one PDF held still on a row without a PDF; else the library or the open folder", () => {
+  const one = heldFiles([{ kind: "file", type: "application/pdf" }]);
+  const two = heldFiles([
+    { kind: "file", type: "application/pdf" },
+    { kind: "file", type: "application/pdf" },
+  ]);
+  const notPdf = heldFiles([{ kind: "file", type: "text/plain" }]);
+  expect(one).toEqual({ files: 1, pdfs: 1 });
+  const t = 50_000;
+  const row = (hasPdf: boolean, since: number) => ({
+    folder: null,
+    row: { id: "p1", title: "Unparsed source", hasPdf, since },
+  });
+  const open = { id: "f1", label: "拖入" };
+  // Resting long enough on a row without a PDF, with one PDF: the row.
+  const still = dropTarget(one, row(false, t - ROW_DWELL_MS), null, t);
+  expect(still).toEqual({ kind: "row", id: "p1", title: "Unparsed source" });
+  expect(dropLabel(still, one)).toBe("松开把这个 PDF 补给这一篇");
+  // Only passing over it, a row with a PDF, two files, or not a PDF: import.
+  for (const target of [
+    dropTarget(one, row(false, t - ROW_DWELL_MS + 1), null, t),
+    dropTarget(one, row(true, t - 5000), null, t),
+    dropTarget(two, row(false, t - 5000), null, t),
+    dropTarget(notPdf, row(false, t - 5000), null, t),
+  ])
+    expect(target).toEqual({ kind: "library", folder: null });
+  expect(dropLabel({ kind: "library", folder: null }, two)).toBe(
+    "松开导入文献库 · 2 个文件",
+  );
+  // In an open folder the default goes into it.
+  const library = dropTarget(two, { folder: null, row: null }, open, t);
+  expect(library).toEqual({ kind: "library", folder: open });
+  expect(dropLabel(library, two)).toBe("松开导入到「拖入」");
+  // A sidebar folder under the pointer wins, whatever is held.
+  const folder = dropTarget(
+    two,
+    { folder: { id: "f2", label: "硫化物" }, row: null },
+    open,
+    t,
+  );
+  expect(folder).toEqual({
+    kind: "folder",
+    folder: { id: "f2", label: "硫化物" },
+  });
+  expect(dropLabel(folder, two)).toBe("松开导入到「硫化物」");
 });
