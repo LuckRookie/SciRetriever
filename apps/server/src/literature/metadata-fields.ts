@@ -50,6 +50,7 @@ function priority(
   field: MetadataField,
   source: MetadataFieldCandidate["evidence"]["source"],
 ) {
+  if (source === "document") return 3;
   return source === "manual"
     ? 0
     : (source === "proofread") === PROOFREAD_FIRST.has(field)
@@ -109,7 +110,8 @@ export function adjudicateMetadataFields(input: {
     );
     const preserve =
       (input.preserve_nonempty ?? false) &&
-      !metadataFieldEmpty(metadata[field]);
+      !metadataFieldEmpty(metadata[field]) &&
+      previous?.evidence.source !== "document";
     const selected = edit ?? (locked || preserve ? previous : values[0]);
     if (!selected) continue; // Unattributed historic fields are not assigned invented provenance.
     if (unlocked && !edit) locked = false;

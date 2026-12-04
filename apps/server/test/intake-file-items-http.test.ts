@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +12,10 @@ import {
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import {
+  mupdfBundleCandidates,
+  resolveMupdfRuntime,
+} from "../src/proofread/mupdf.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchTestAccess } from "./workbench-auth-fixture.js";
@@ -664,11 +669,35 @@ it("checks filename, relative paths, purpose and ownership, and reports non-PDF 
       (await f.upload(`batches/${id}/file-items`, Buffer.from("not a PDF")))
         .result.item.disposition,
     ).toBe("rejected");
-    const encrypted = Buffer.from(
-      Buffer.from(recognitionPdf())
-        .toString()
-        .replace("%%EOF", "/Encrypt 90 0 R\n%%EOF"),
-    );
+    const mupdf = await resolveMupdfRuntime(mupdfBundleCandidates(undefined));
+    if (!mupdf) throw new Error("MuPDF runtime required");
+    const encDir = await mkdtemp(join(tmpdir(), "sciretriever-http-enc-"));
+    let encrypted: Buffer;
+    try {
+      const src = join(encDir, "in.pdf"),
+        out = join(encDir, "out.pdf");
+      await writeFile(src, recognitionPdf());
+      const run = spawnSync(
+        mupdf.executable,
+        [
+          "clean",
+          "-E",
+          "aes-128",
+          "-U",
+          "userpass",
+          "-O",
+          "ownerpass",
+          src,
+          out,
+        ],
+        { encoding: "utf8" },
+      );
+      if (run.status !== 0)
+        throw new Error(`mutool clean failed: ${run.stderr || run.stdout}`);
+      encrypted = await readFile(out);
+    } finally {
+      await rm(encDir, { recursive: true, force: true });
+    }
     expect(
       (await f.upload(`batches/${id}/file-items`, encrypted)).result.item
         .disposition,

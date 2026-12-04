@@ -10,7 +10,7 @@ import { adjudicateMetadataFields } from "../src/literature/metadata-fields.js";
 function candidate(
   field: MetadataField,
   value: unknown,
-  source: "authority" | "proofread" | "manual" = "authority",
+  source: "authority" | "proofread" | "manual" | "document" = "authority",
 ): MetadataFieldCandidate {
   return parseMetadataFieldCandidate({
     field,
@@ -27,13 +27,22 @@ function candidate(
             observation_id: `${source}-observation`,
             provenance: {
               provenance_id: "00000000-0000-4000-8000-000000000001",
-              source_kind: source === "manual" ? "user" : "metadata-provider",
+              source_kind:
+                source === "manual"
+                  ? "user"
+                  : source === "document"
+                    ? "document"
+                    : "metadata-provider",
               source_name:
-                source === "manual" ? "bibliographic-import" : "crossref",
+                source === "manual"
+                  ? "bibliographic-import"
+                  : source === "document"
+                    ? "original-text"
+                    : "crossref",
               source_record_id: source === "manual" ? null : "record",
               observed_at: "2026-10-20T00:00:00Z",
-              input_sha256: null,
-              parameters_sha256: null,
+              input_sha256: source === "document" ? "a".repeat(64) : null,
+              parameters_sha256: source === "document" ? "b".repeat(64) : null,
             },
           },
   });
@@ -138,5 +147,60 @@ describe("field adjudication", () => {
     expect(() =>
       parseMetadataFieldCandidate({ ...candidate("title", "x"), extra: true }),
     ).toThrow();
+  });
+  it("gives document (original-text) the lowest precedence below authority, proofread and manual", () => {
+    const initial = adjudicateMetadataFields({
+      current: EMPTY_METADATA,
+      states: [],
+      candidates: [
+        candidate("title", "Original text title", "document"),
+        candidate("venue", "Original text journal", "document"),
+      ],
+    });
+    expect(initial.metadata.title).toBe("Original text title");
+    expect(
+      initial.states.find((s) => s.field === "title")?.evidence.source,
+    ).toBe("document");
+
+    // Proofread replaces document even when preserve_nonempty is true.
+    const afterProofread = adjudicateMetadataFields({
+      current: initial.metadata,
+      states: initial.states,
+      preserve_nonempty: true,
+      candidates: [candidate("title", "Proofread title", "proofread")],
+    });
+    expect(afterProofread.metadata.title).toBe("Proofread title");
+    expect(
+      afterProofread.states.find((s) => s.field === "title")?.evidence.source,
+    ).toBe("proofread");
+
+    // Authority replaces document even when preserve_nonempty is true.
+    const afterAuthority = adjudicateMetadataFields({
+      current: initial.metadata,
+      states: initial.states,
+      preserve_nonempty: true,
+      candidates: [candidate("venue", "Crossref Journal", "authority")],
+    });
+    expect(afterAuthority.metadata.venue).toBe("Crossref Journal");
+    expect(
+      afterAuthority.states.find((s) => s.field === "venue")?.evidence.source,
+    ).toBe("authority");
+
+    // Manual lock is never overwritten by document.
+    const locked = adjudicateMetadataFields({
+      current: initial.metadata,
+      states: initial.states,
+      candidates: [],
+      manual: [candidate("title", "User Locked Title", "manual")],
+    });
+    const afterDoc = adjudicateMetadataFields({
+      current: locked.metadata,
+      states: locked.states,
+      candidates: [
+        candidate("title", "Another original text title", "document"),
+      ],
+    });
+    expect(afterDoc.metadata.title).toBe("User Locked Title");
+    expect(afterDoc.states.find((s) => s.field === "title")?.locked).toBe(true);
   });
 });

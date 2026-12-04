@@ -181,3 +181,124 @@ it("detects required metadata omissions without inventing values", async () => {
     await e.close();
   }
 });
+
+it("clears needs_metadata when the archive metadata step accepts a title from proofread full text", async () => {
+  const e = await coreProcessingFixture({ analysisModel: true });
+  try {
+    // Admit an unrecognized PDF-only paper marked needs_metadata (placeholder title).
+    const batch = await e.app.importSessions.create(
+      { format: "file", source: null, scope: "Scanned" },
+      { kind: "local", origin: "cli" },
+    );
+    const { recognitionPdf } = await import("./intake-recognition-fixture.js");
+    const pdfBytes = recognitionPdf({ pages: [[]] });
+    async function* stream(data: Uint8Array) {
+      yield data;
+    }
+    await e.app.importSessions.receiveFileItem(
+      batch.batch_id,
+      "scan-placeholder.pdf",
+      null,
+      stream(pdfBytes),
+    );
+    let ready = false;
+    for (let i = 0; i < 100; i++) {
+      const p = await e.app.importSessions.preview(batch.batch_id);
+      if (p.recognition.state === "done") {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(ready).toBe(true);
+    await e.app.importSessions.confirm(batch.batch_id);
+    const marked = await e.app.library.search({
+      query: { needs_metadata: true },
+    });
+    expect(marked.items).toHaveLength(1);
+    const literatureId = marked.items[0]!.literature.literature_id;
+    const detail = await e.app.library.detail(literatureId);
+    const asset = detail.primary_pdf!.asset;
+
+    e.setText(
+      "# Full Text Extracted Title\n\n# Abstract\n\nA corrected synthetic abstract.\n",
+    );
+    await e.app.documentProcessing.parseDocuments({
+      literature_id: literatureId,
+      asset_id: asset.asset_id,
+      asset_sha256: asset.sha256,
+      profiles: e.rawParseRequest.profiles,
+      force: false,
+    });
+    const proof = await e.app.proofreading!.build({
+      asset_id: asset.asset_id,
+    });
+    const currentDefault = await e.app.database.documentDefault(
+      literatureId,
+      asset.asset_id,
+      asset.sha256,
+    );
+    const published = await e.app.proofreadDocuments.publish({
+      literature_id: literatureId,
+      asset_id: asset.asset_id,
+      proofread_id: proof.version.proofread_id,
+      expected_default_revision: currentDefault?.revision ?? null,
+    });
+    const doc = published.document;
+    const annotation = await e.app.structureAnnotations!.build({
+      document_version_id: doc.document_version_id,
+      max_prefix_characters: 128,
+    });
+    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
+    const storedAnn = (await store.byId(annotation.annotation_id))!;
+    const titleSeg = storedAnn.segment_roles[0]!.segment_id;
+
+    // 1) Proposing only abstract (no title) leaves needs_metadata set.
+    e.setModel(() => ({
+      proposals: [
+        {
+          field: "abstract",
+          value: "A corrected synthetic abstract.",
+          fragment_ids: [titleSeg],
+        },
+      ],
+    }));
+    const rev1 = (await e.app.metadataFields.read(literatureId))
+      .metadata_revision;
+    await e.app.archiveMetadata.build({
+      literature_id: literatureId,
+      document_version_id: doc.document_version_id,
+      annotation_id: annotation.annotation_id,
+      expected_revision: rev1,
+    });
+    expect((await e.app.library.detail(literatureId)).needs_metadata).toBe(
+      true,
+    );
+
+    // 2) Proposing and accepting title from proofread full text clears needs_metadata.
+    e.setModel(() => ({
+      proposals: [
+        {
+          field: "title",
+          value: "Full Text Extracted Title",
+          fragment_ids: [titleSeg],
+        },
+      ],
+    }));
+    const rev2 = (await e.app.metadataFields.read(literatureId))
+      .metadata_revision;
+    await e.app.archiveMetadata.build({
+      literature_id: literatureId,
+      document_version_id: doc.document_version_id,
+      annotation_id: annotation.annotation_id,
+      expected_revision: rev2,
+    });
+    const finalDetail = await e.app.library.detail(literatureId);
+    expect(finalDetail.literature.metadata.title).toBe(
+      "Full Text Extracted Title",
+    );
+    expect(finalDetail.needs_metadata).toBe(false);
+  } finally {
+    await e.close();
+  }
+}, 40000);

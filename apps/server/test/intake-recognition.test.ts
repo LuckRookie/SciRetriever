@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,10 +6,13 @@ import { expect, it, vi } from "vitest";
 import {
   EMPTY_METADATA,
   parseMetadataObservation,
+  type MetadataObservation,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import {
+  fileRecognitionClues,
   IntakeRecognitionService,
+  isJunkTemporaryTitle,
   recognitionSimilarity,
 } from "../src/literature/intake-recognition.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
@@ -419,3 +423,210 @@ it("stages one synthetic PDF, keeps preview read-only, admits it and deduplicate
     await rm(root, { recursive: true, force: true });
   }
 }, 40000);
+
+it("ignores Crossref component supplements and merges duplicate-work candidates across sources", async () => {
+  const signal = new AbortController().signal;
+  const makeObs = (
+    source_name: string,
+    title: string,
+    doi: string,
+    source_type: string | null = "journal-article",
+    year = 2024,
+  ): MetadataObservation =>
+    parseMetadataObservation({
+      observation_id: randomUUID(),
+      source_type,
+      source_type_mapping_version: null,
+      provenance: {
+        provenance_id: randomUUID(),
+        source_kind: "metadata-provider",
+        source_name,
+        source_record_id: doi,
+        observed_at: "2026-12-04T00:00:00Z",
+        input_sha256: "a".repeat(64),
+        parameters_sha256: null,
+      },
+      metadata: {
+        ...EMPTY_METADATA,
+        title,
+        publication_year: year,
+        identifiers: [{ namespace: "doi", value: doi }],
+      },
+      version_role: "published",
+      version_links: [],
+      declared_keywords: [],
+      reference_texts: [],
+      reference_count: null,
+      cited_by_count: null,
+      asset_hints: [],
+    });
+
+  const mainWork = makeObs(
+    "crossref",
+    "Argyrodite solid electrolytes for lithium metal batteries",
+    "10.1021/acs.jcim.6c01013",
+    "journal-article",
+  );
+  const componentSupplement = makeObs(
+    "crossref",
+    "Argyrodite solid electrolytes for lithium metal batteries",
+    "10.1021/acs.jcim.6c01013.s001",
+    "component",
+  );
+  const service = new IntakeRecognitionService({
+    lookup: async () => [componentSupplement, mainWork],
+    search: async () => [componentSupplement, mainWork],
+  });
+
+  // 1) Component supplement must not block title-based adoption of the real work.
+  const adopted = await service.recognize(
+    {
+      identifiers: [],
+      titles: ["Argyrodite solid electrolytes for lithium metal batteries"],
+      text: "Argyrodite solid electrolytes for lithium metal batteries 2024",
+      corroboration:
+        "Argyrodite solid electrolytes for lithium metal batteries 2024",
+      fallback: "Argyrodite solid electrolytes for lithium metal batteries",
+    },
+    signal,
+  );
+  expect(adopted.recognition.state).toBe("recognized");
+  expect(adopted.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1021/acs.jcim.6c01013" },
+  ]);
+
+  // 2) Component-only result must never appear as a candidate or be adopted.
+  const componentOnly = new IntakeRecognitionService({
+    lookup: async () => [componentSupplement],
+    search: async () => [componentSupplement],
+  });
+  const noComponent = await componentOnly.recognize(
+    {
+      identifiers: [
+        { namespace: "doi", value: "10.1021/acs.jcim.6c01013.s001" },
+      ],
+      titles: ["Argyrodite solid electrolytes for lithium metal batteries"],
+      text: "Argyrodite solid electrolytes for lithium metal batteries 2024",
+      corroboration:
+        "Argyrodite solid electrolytes for lithium metal batteries 2024",
+      fallback: "paper",
+    },
+    signal,
+  );
+  expect(noComponent.recognition.state).toBe("unrecognized");
+  expect(noComponent.candidates).toHaveLength(0);
+
+  // 3) Crossref and OpenAlex returning the same DOI merge into 1 candidate (Crossref preferred).
+  const crossrefCand = makeObs(
+    "crossref",
+    "Sulfide solid electrolytes for batteries",
+    "10.5555/same-work",
+    "journal-article",
+  );
+  const openalexCand = makeObs(
+    "openalex",
+    "Sulfide solid electrolytes for batteries",
+    "10.5555/same-work",
+    "article",
+  );
+  const otherCand = makeObs(
+    "openalex",
+    "Sulfide solid electrolytes for battery cells",
+    "10.5555/other-work",
+    "article",
+  );
+  const dedupService = new IntakeRecognitionService({
+    lookup: async () => [],
+    search: async () => [openalexCand, crossrefCand, otherCand],
+  });
+  const candidateResult = await dedupService.recognize(
+    {
+      identifiers: [],
+      titles: ["Sulfide solid electrolytes for battery"],
+      text: "Sulfide solid electrolytes for battery",
+      corroboration: "Sulfide solid electrolytes for battery",
+      fallback: "paper",
+    },
+    signal,
+  );
+  expect(candidateResult.recognition.state).toBe("candidates");
+  expect(candidateResult.recognition.candidates).toHaveLength(2);
+  expect(
+    candidateResult.recognition.candidates.map((c) => [
+      c.identifiers[0]?.value,
+      c.source_name,
+    ]),
+  ).toEqual([
+    ["10.5555/same-work", "crossref"],
+    ["10.5555/other-work", "openalex"],
+  ]);
+});
+
+it("filters junk temporary titles (PII, article number, filename, replacement chars, digits/punctuation) while keeping real titles", () => {
+  expect(isJunkTemporaryTitle("PII: S0025-5408(80)90012-4")).toBe(true);
+  expect(isJunkTemporaryTitle("S0025-5408(80)90012-4")).toBe(true);
+  expect(isJunkTemporaryTitle("s41560-019-0405-3")).toBe(true);
+  expect(isJunkTemporaryTitle("1-s2.0-S0378775320301234-main")).toBe(true);
+  expect(isJunkTemporaryTitle("paper.pdf")).toBe(true);
+  expect(isJunkTemporaryTitle("manuscript.doc")).toBe(true);
+  expect(isJunkTemporaryTitle("draft.docx")).toBe(true);
+  expect(isJunkTemporaryTitle("稿件.wps")).toBe(true);
+  expect(isJunkTemporaryTitle("2024-01-15")).toBe(true);
+  expect(isJunkTemporaryTitle("123456 / ---")).toBe(true);
+  expect(
+    isJunkTemporaryTitle("固态电解质?研究进展", {
+      firstPageText: "固态电解质⁃研究进展\n作者：张三",
+    }),
+  ).toBe(true);
+  expect(
+    isJunkTemporaryTitle("Li6PS5Cl?Electrolyte", {
+      firstPageText: "Li6PS5Cl ∙ Electrolyte",
+    }),
+  ).toBe(true);
+  expect(
+    isJunkTemporaryTitle("Study of \uFFFD-Li3PS4", {
+      firstPageText: "Study of β-Li3PS4",
+    }),
+  ).toBe(true);
+  // Real question title present on page 1 must NOT be treated as junk.
+  expect(
+    isJunkTemporaryTitle("Can Solid Electrolytes Beat Liquids?", {
+      firstPageText: "Can Solid Electrolytes Beat Liquids? A 2024 Review",
+    }),
+  ).toBe(false);
+  expect(isJunkTemporaryTitle("COVID-19 Vaccine Kinetics")).toBe(false);
+
+  const clues = fileRecognitionClues({
+    file_name: "downloaded_01",
+    status: "read",
+    reason: null,
+    unread: null,
+    info: { title: "s41560-019-0405-3", subject: null, keywords: null },
+    xmp: { title: "PII: S0025-5408(80)90012-4", identifier: null, dois: [] },
+    pages: [
+      {
+        page_index: 0,
+        text: "固态电解质⁃研究进展\n张三 李四 2024",
+      },
+    ],
+    prominent_titles: ["固态电解质⁃研究进展"],
+    identifiers: [],
+  });
+  expect(clues.fallback).toBe("固态电解质⁃研究进展");
+  expect(clues.titles).toEqual(["固态电解质⁃研究进展"]);
+
+  // Falls back to file_name only when all metadata & prominent titles are junk.
+  const onlyJunk = fileRecognitionClues({
+    file_name: "my-fallback-name",
+    status: "image-only",
+    reason: null,
+    unread: "image-only",
+    info: { title: "draft.wps", subject: null, keywords: null },
+    xmp: { title: "PII: S0167-2738(94)00239-8", identifier: null, dois: [] },
+    pages: [],
+    prominent_titles: [],
+    identifiers: [],
+  });
+  expect(onlyJunk.fallback).toBe("my-fallback-name");
+  expect(onlyJunk.titles).toEqual([]);
+});

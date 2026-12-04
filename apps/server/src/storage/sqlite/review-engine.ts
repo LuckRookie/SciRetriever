@@ -424,6 +424,12 @@ export function runReviewStorage(
         )
         .all();
     }
+    if (r.kind === "bibliography-from-text")
+      return db
+        .prepare(
+          "SELECT calls,input_tokens,output_tokens FROM agent_sessions WHERE status='completed' AND calls>0 AND json_extract(subject_json,'$.kind')='read-bibliography-from-text' ORDER BY started_at DESC LIMIT 200",
+        )
+        .all();
     throw new Error("review-invalid");
   }
   if (action === "job-origin-put") {

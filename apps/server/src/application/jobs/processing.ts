@@ -5,7 +5,9 @@ import {
   parseProcessingTaskRequest,
   sha256,
   summarizeLiteratureRecognition,
+  summarizeOriginalTextBibliography,
   type LiteratureRecognizeResult,
+  type OriginalTextBibliographyResult,
   type ProcessingOperation,
   type ProcessingTaskRequest,
 } from "@sciretriever/contracts";
@@ -60,8 +62,14 @@ export interface ProcessingRuntime {
       signal: AbortSignal,
     ): Promise<LiteratureRecognizeResult>;
   };
+  readonly originalTextBibliography?: {
+    readOne(
+      literatureId: string,
+      signal: AbortSignal,
+    ): Promise<OriginalTextBibliographyResult>;
+  };
 }
-/** Recognition tasks carry their counts beside the per-target results. */
+/** Recognition and original-text bibliography tasks carry their counts beside per-target results. */
 function recognitionReport(selector: unknown, results: readonly unknown[]) {
   const request =
     selector && typeof selector === "object" && "request" in selector
@@ -70,24 +78,50 @@ function recognitionReport(selector: unknown, results: readonly unknown[]) {
   const operations = Array.isArray(request?.operations)
     ? (request.operations as { operation?: unknown }[])
     : [];
-  if (
-    !operations.length ||
-    operations.some((o) => o?.operation !== "recognize-literature")
-  )
+  if (!operations.length) return {};
+  if (operations.every((o) => o?.operation === "read-bibliography-from-text")) {
+    return {
+      original_text_bibliography: summarizeOriginalTextBibliography(
+        operations.length,
+        results.flatMap((value) =>
+          value &&
+          typeof value === "object" &&
+          "operation" in value &&
+          value.operation === "read-bibliography-from-text" &&
+          "result" in value
+            ? [value.result as OriginalTextBibliographyResult]
+            : [],
+        ),
+      ),
+    };
+  }
+  if (operations.some((o) => o?.operation !== "recognize-literature"))
     return {};
+  const recognitionResults = results.flatMap((value) =>
+    value &&
+    typeof value === "object" &&
+    "operation" in value &&
+    value.operation === "recognize-literature" &&
+    "result" in value
+      ? [value.result as LiteratureRecognizeResult]
+      : [],
+  );
+  const originalTextResults = recognitionResults.flatMap((r) =>
+    r.original_text ? [r.original_text] : [],
+  );
   return {
     literature_recognition: summarizeLiteratureRecognition(
       operations.length,
-      results.flatMap((value) =>
-        value &&
-        typeof value === "object" &&
-        "operation" in value &&
-        value.operation === "recognize-literature" &&
-        "result" in value
-          ? [value.result as LiteratureRecognizeResult]
-          : [],
-      ),
+      recognitionResults,
     ),
+    ...(originalTextResults.length
+      ? {
+          original_text_bibliography: summarizeOriginalTextBibliography(
+            originalTextResults.length,
+            originalTextResults,
+          ),
+        }
+      : {}),
   };
 }
 export async function processingEvents(
@@ -639,7 +673,8 @@ export class ProcessingTaskService {
                   "translation-needs-proofread",
                   "archive-busy",
                 ].includes(String(result.outcome))) ||
-              (operation.operation === "recognize-literature" &&
+              ((operation.operation === "recognize-literature" ||
+                operation.operation === "read-bibliography-from-text") &&
                 result.outcome === "skipped")
                 ? ("skipped" as const)
                 : ("completed" as const);
@@ -711,6 +746,7 @@ export class ProcessingTaskService {
                     "assess-article-identity",
                     "acquire-metadata",
                     "recognize-literature",
+                    "read-bibliography-from-text",
                   ].includes(request.operations[target.ordinal]!.operation)
                 ? "literature"
                 : "analysis",
@@ -817,6 +853,18 @@ export class ProcessingTaskService {
               throw new ProcessingTaskError("recognition-unavailable");
             return {
               ...(await this.runtime.recognition.recognize(
+                operation.request.literature_id,
+                signal,
+              )),
+            };
+          }
+          case "read-bibliography-from-text": {
+            if (!this.runtime.originalTextBibliography)
+              throw new ProcessingTaskError(
+                "original-text-bibliography-unavailable",
+              );
+            return {
+              ...(await this.runtime.originalTextBibliography.readOne(
                 operation.request.literature_id,
                 signal,
               )),

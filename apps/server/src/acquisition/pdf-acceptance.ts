@@ -164,7 +164,7 @@ async function readPdf(
   }
 }
 
-/** The rules of acceptance: a PDF, no password, no encryption, not repaired, at least one page. */
+/** The rules of acceptance: a PDF, no open password required, not repaired, at least one page. */
 function acceptedReport(report: string): PdfAcceptance {
   let facts: Record<string, unknown>;
   try {
@@ -178,10 +178,9 @@ function acceptedReport(report: string): PdfAcceptance {
   // The byte check already found `%PDF-`; another format is an unusable PDF.
   if (typeof facts.format !== "string" || !/^PDF\b/u.test(facts.format))
     throw new PdfAcceptanceError();
-  if (
-    facts.needs_password !== false ||
-    (facts.encryption !== "None" && facts.encryption !== "")
-  )
+  // Only PDFs that require an open password are rejected as encrypted-pdf;
+  // permission-only encryption opens in MuPDF without a password (spec 5.1).
+  if (facts.needs_password !== false)
     throw new PdfAcceptanceError(undefined, "encrypted-pdf");
   // A repaired cross-reference is what an interrupted download looks like.
   if (facts.repaired !== false) throw new PdfAcceptanceError();
@@ -210,11 +209,6 @@ export async function acceptPdfFile(
   const head = await file.readRange(0, Math.min(8, file.size));
   if (!decoder.decode(head).startsWith("%PDF-"))
     throw new PdfAcceptanceError(undefined, "non-pdf-file");
-  const length = Math.min(file.size, 2 * 1024 * 1024);
-  const prefix = decoder.decode(await file.readRange(0, length));
-  const tail = decoder.decode(await file.readRange(file.size - length, length));
-  if (/\/Encrypt\b/u.test(prefix) || /\/Encrypt\b/u.test(tail))
-    throw new PdfAcceptanceError(undefined, "encrypted-pdf");
   const report = await file.withDescriptor((fd) =>
     readPdf(fd, timeoutMs, signal, path),
   );
@@ -234,17 +228,6 @@ export async function acceptPdf(
     throw new PdfAcceptanceError(undefined, "non-pdf-file");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
     throw new PdfAcceptanceError();
-  // An encrypted document must never reach the identity extractor. The
-  // encryption dictionary is normally in the trailer, so inspect both the
-  // header and a bounded tail without decoding the full input as text.
-  const decoder = new TextDecoder();
-  const prefix = decoder.decode(
-    bytes.slice(0, Math.min(bytes.byteLength, 2 * 1024 * 1024)),
-  );
-  const tailStart = Math.max(0, bytes.byteLength - 2 * 1024 * 1024);
-  const tail = decoder.decode(bytes.slice(tailStart));
-  if (/\/Encrypt\b/u.test(prefix) || /\/Encrypt\b/u.test(tail))
-    throw new PdfAcceptanceError(undefined, "encrypted-pdf");
   const report = await readPdf(bytes, timeoutMs, signal, path);
   return acceptedReport(report);
 }

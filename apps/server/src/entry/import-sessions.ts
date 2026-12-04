@@ -145,6 +145,21 @@ export interface ImportSessionOptions {
     pages: readonly number[],
     signal: AbortSignal,
   ) => Promise<PdfPageFrames>;
+  /**
+   * Optional override for the original-text bibliography extractor (testing
+   * fake model); omitted in production so the `analysis` model role is used.
+   */
+  readonly originalTextExtractor?:
+    | import("../literature/original-text-bibliography.js").OriginalTextBibliographyExtractor
+    | null;
+  /**
+   * Called after an intake batch finishes when this batch newly marked
+   * literatures with `needs_metadata` that have a primary PDF (spec 8.4).
+   */
+  readonly onBatchNeedsMetadata?: (
+    batchId: string,
+    literatureIds: readonly string[],
+  ) => Promise<void> | void;
 }
 /** `annotation-<reason>` adapter counts are annotation reasons (6.4.13). */
 function annotationReasonKind(kind: string): IntakeAnnotationReason | null {
@@ -464,6 +479,7 @@ export class ImportSessionService extends ImportSessionReadService {
   private readonly marks: Pick<MarkService, "manageForIntake">;
   private readonly annotations: SqliteAnnotationStorage;
   private readonly pageFrames: NonNullable<ImportSessionOptions["pageFrames"]>;
+  private readonly onBatchNeedsMetadata: ImportSessionOptions["onBatchNeedsMetadata"];
   private readonly annotationRuns = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private maintenance: Promise<void> | undefined;
@@ -479,6 +495,7 @@ export class ImportSessionService extends ImportSessionReadService {
     super(database);
     this.adapters = importAdapters(options.adapters);
     this.now = options.now ?? Date.now;
+    this.onBatchNeedsMetadata = options.onBatchNeedsMetadata;
     // Creating a mark reads neither the paper's detail nor its page count.
     this.marks =
       options.marks ??
@@ -2981,6 +2998,19 @@ export class ImportSessionService extends ImportSessionReadService {
     });
     this.failures.delete(id);
     await this.cleanParts(id);
+    if (state === "finished" && this.onBatchNeedsMetadata) {
+      try {
+        const needsIds = await this.fileItems.read<string[]>({
+          kind: "batch-needs-pdf-literatures",
+          batch_id: id,
+        });
+        if (needsIds.length) await this.onBatchNeedsMetadata(id, needsIds);
+      } catch {
+        this.logger.warn(
+          "Original-text bibliography task submission after batch finish failed",
+        );
+      }
+    }
     return this.project(await this.stored(id));
   }
   private async terminate(id: string, state: "finished" | "cancelled") {

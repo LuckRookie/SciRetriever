@@ -23,7 +23,9 @@ import {
 import { parseAcquirePdfSelector } from "./intake.js";
 import {
   parseLiteratureRecognizeOperationRequest,
+  parseOriginalTextBibliographyOperationRequest,
   type LiteratureRecognizeOperationRequest,
+  type OriginalTextBibliographyOperationRequest,
 } from "./literature-recognition.js";
 import { tagRecord } from "./tags.js";
 import type {
@@ -100,6 +102,10 @@ export type ProcessingOperation =
   | {
       readonly operation: "recognize-literature";
       readonly request: LiteratureRecognizeOperationRequest;
+    }
+  | {
+      readonly operation: "read-bibliography-from-text";
+      readonly request: OriginalTextBibliographyOperationRequest;
     };
 export interface ProcessingTaskRequest {
   readonly schema_version: 1 | 2;
@@ -165,6 +171,11 @@ export async function parseProcessingOperation(
       return {
         operation: r.operation,
         request: parseLiteratureRecognizeOperationRequest(r.request),
+      };
+    case "read-bibliography-from-text":
+      return {
+        operation: r.operation,
+        request: parseOriginalTextBibliographyOperationRequest(r.request),
       };
     default:
       throw new ContractValidationError();

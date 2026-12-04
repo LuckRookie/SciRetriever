@@ -88,6 +88,7 @@ export type IntakeItemRead =
   | { kind: "needs"; literature_id: string }
   | { kind: "clues-unread"; batch_id: string }
   | { kind: "needs-pdf-literatures"; limit: number }
+  | { kind: "batch-needs-pdf-literatures"; batch_id: string }
   | { kind: "recognition-state"; literature_id: string }
   | { kind: "raw-owners"; asset_id: string }
   | { kind: "source-url"; file_id: string };
@@ -242,6 +243,13 @@ export function readIntakeItem(db: DatabaseSync, r: IntakeItemRead): unknown {
         `SELECT n.literature_id FROM literature_needs_metadata n WHERE EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=n.literature_id AND a.role='primary-pdf') AND ${LIVE_LITERATURE_SQL("n.literature_id")} ORDER BY n.literature_id LIMIT ?`,
       )
       .all(r.limit)
+      .map((row) => String(row.literature_id));
+  if (r.kind === "batch-needs-pdf-literatures")
+    return db
+      .prepare(
+        `SELECT n.literature_id FROM literature_needs_metadata n WHERE n.batch_id=? AND EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=n.literature_id AND a.role='primary-pdf') AND ${LIVE_LITERATURE_SQL("n.literature_id")} ORDER BY n.literature_id`,
+      )
+      .all(r.batch_id)
       .map((row) => String(row.literature_id));
   if (r.kind === "recognition-state") {
     const row = db

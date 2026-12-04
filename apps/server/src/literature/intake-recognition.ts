@@ -46,12 +46,107 @@ export interface RecognitionResult {
   readonly observation: MetadataObservation | null;
   readonly candidates: readonly RecognizedCandidate[];
 }
+/**
+ * Rejects obvious non-title strings from PDF XMP / Info metadata before using
+ * them as a temporary title or search clue (literature materials 6.4.6 step 4).
+ */
+export function isJunkTemporaryTitle(
+  raw: string,
+  options: {
+    readonly fileName?: string | null;
+    readonly firstPageText?: string | null;
+    readonly checkReplacement?: boolean;
+    readonly rejectFileNameMatch?: boolean;
+  } = {},
+): boolean {
+  const trimmed = raw.trim().replace(/\s+/gu, " ");
+  if (!trimmed) return true;
+  // Digits and punctuation/symbols only (no letters or CJK characters).
+  if (!/\p{L}/u.test(trimmed)) return true;
+  // PII strings (e.g. "PII: S0025-5408(80)90012-4" or bare Elsevier PII).
+  if (
+    /^PII\s*:/iu.test(trimmed) ||
+    /^S\d{4}-?\d{3}[\dX]\(\d{2}\)\d{5}-[\dX]$/iu.test(trimmed)
+  )
+    return true;
+  // File name extensions (.pdf, .doc, .docx, .wps).
+  if (/\.(?:pdf|docx?|wps)$/iu.test(trimmed)) return true;
+  if (
+    options.rejectFileNameMatch &&
+    options.fileName &&
+    trimmed.toLowerCase() === options.fileName.trim().toLowerCase()
+  )
+    return true;
+  // Publisher article numbers (single token without whitespace, e.g. s41560-019-0405-3).
+  if (!/\s/u.test(trimmed) && /\d/u.test(trimmed)) {
+    if (
+      /^[a-z]{1,4}\d{4,}(?:[-._][A-Za-z0-9]+)*$/iu.test(trimmed) ||
+      /^1-s2\.0-[A-Za-z0-9-]+$/iu.test(trimmed) ||
+      /^(?:[A-Za-z0-9]+\.){2,}[A-Za-z0-9-]+$/u.test(trimmed) ||
+      (/^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+){2,}$/u.test(trimmed) &&
+        trimmed.split(/[-_]/u).filter((part) => /^\d+$/u.test(part)).length >=
+          2)
+    )
+      return true;
+  }
+  // Replacement characters U+FFFD or `?` where page 1 has another character.
+  if (options.checkReplacement !== false) {
+    if (trimmed.includes("\uFFFD")) {
+      if (!options.firstPageText || !options.firstPageText.includes("\uFFFD"))
+        return true;
+    }
+    if (trimmed.includes("?")) {
+      const page = (options.firstPageText ?? "").replace(/\s+/gu, " ");
+      if (page && !page.includes(trimmed)) {
+        const escape = (s: string) =>
+          s.replace(/[.*+^${}()|[\]\\]/gu, "\\$&").replace(/ /gu, "\\s+");
+        const strictPattern = escape(trimmed).replace(/\?/gu, "[^?\\s]");
+        const loosePattern = escape(trimmed).replace(
+          /\?/gu,
+          "\\s*[^?\\r\\n]{1,3}\\s*",
+        );
+        try {
+          if (
+            new RegExp(strictPattern, "iu").test(page) ||
+            new RegExp(loosePattern, "iu").test(page)
+          )
+            return true;
+        } catch {
+          // Ignore malformed regex from unusual input.
+        }
+      }
+    }
+  }
+  return false;
+}
+/**
+ * Selects usable titles from PDF clues in 6.4.6 step 4 order (XMP title, Info
+ * title, first-page prominent lines), skipping junk temporary titles.
+ */
+export function usableFileTitles(clues: FileClues): readonly string[] {
+  const firstPageText = clues.pages[0]?.text ?? "";
+  const prominent = clues.prominent_titles.filter(
+    (title) =>
+      !isJunkTemporaryTitle(title, {
+        fileName: clues.file_name,
+        firstPageText,
+        checkReplacement: false,
+      }),
+  );
+  const metadataTitles = [clues.xmp.title, clues.info.title].filter(
+    (title): title is string =>
+      !!title &&
+      !isJunkTemporaryTitle(title, {
+        fileName: clues.file_name,
+        firstPageText,
+        checkReplacement: true,
+        rejectFileNameMatch: prominent.length > 0,
+      }),
+  );
+  return [...metadataTitles, ...prominent];
+}
 export function fileRecognitionClues(clues: FileClues): RecognitionClues {
-  const titles = [
-    clues.xmp.title,
-    clues.info.title,
-    ...clues.prominent_titles,
-  ].filter((v): v is string => !!v);
+  const titles = usableFileTitles(clues);
   return {
     identifiers: clues.identifiers,
     titles,
@@ -98,6 +193,13 @@ function titleInClues(title: string | null, clues: RecognitionClues): boolean {
       clues.titles.some((t) => sameTitle(t, title)))
   );
 }
+/** Crossref `component` records (supplements) are not works and never participate. */
+function isNonWorkObservation(observation: MetadataObservation): boolean {
+  return (
+    observation.provenance.source_name === "crossref" &&
+    observation.source_type?.trim().toLowerCase() === "component"
+  );
+}
 function identity(metadata: LiteratureMetadata) {
   const id =
     metadata.identifiers.find((i) => i.namespace === "doi") ??
@@ -110,6 +212,14 @@ function identity(metadata: LiteratureMetadata) {
           .sort(),
       );
 }
+function workCandidateKey(
+  observation: MetadataObservation,
+  candidateIdValue: string,
+): string {
+  return observation.metadata.identifiers.length
+    ? identity(observation.metadata)
+    : candidateIdValue;
+}
 function candidateId(observation: MetadataObservation) {
   return createHash("sha256")
     .update(
@@ -120,20 +230,27 @@ function candidateId(observation: MetadataObservation) {
     )
     .digest("hex");
 }
-/** At most three, by similarity, then Crossref first, then candidate ID. */
+/** At most three, merged by work, by similarity, then Crossref first, then candidate ID. */
 function withCandidates(
   fallback: RecognitionResult,
   candidates: RecognizedCandidate[],
 ): RecognitionResult {
-  const ordered = candidates
-    .sort(
-      (a, b) =>
-        b.similarity - a.similarity ||
-        Number(b.observation.provenance.source_name === "crossref") -
-          Number(a.observation.provenance.source_name === "crossref") ||
-        a.candidate_id.localeCompare(b.candidate_id),
-    )
-    .slice(0, 3);
+  const sorted = [...candidates].sort(
+    (a, b) =>
+      b.similarity - a.similarity ||
+      Number(b.observation.provenance.source_name === "crossref") -
+        Number(a.observation.provenance.source_name === "crossref") ||
+      a.candidate_id.localeCompare(b.candidate_id),
+  );
+  const seenWork = new Set<string>();
+  const ordered: RecognizedCandidate[] = [];
+  for (const candidate of sorted) {
+    const key = workCandidateKey(candidate.observation, candidate.candidate_id);
+    if (seenWork.has(key)) continue;
+    seenWork.add(key);
+    ordered.push(candidate);
+    if (ordered.length === 3) break;
+  }
   return !ordered.length
     ? fallback
     : {
@@ -217,6 +334,7 @@ export class IntakeRecognitionService {
       check();
       const found = observations.find(
         (o) =>
+          !isNonWorkObservation(o) &&
           !!o.metadata.title &&
           o.metadata.identifiers.some(
             (i) => i.namespace === wanted.namespace && i.value === wanted.value,
@@ -234,6 +352,7 @@ export class IntakeRecognitionService {
     const candidates: RecognizedCandidate[] = [],
       matching: RecognizedCandidate[] = [];
     for (const observation of found) {
+      if (isNonWorkObservation(observation)) continue;
       const m = observation.metadata;
       if (!m.title) continue;
       const similarity = recognitionSimilarity(named.title, m.title);
@@ -255,6 +374,48 @@ export class IntakeRecognitionService {
     )
       return this.accept(matching[0]!.observation, 3);
     return withCandidates(this.unrecognized(fallback), candidates);
+  }
+  /**
+   * 6.4.6 step 2 only: looks up a verified identifier (e.g. DOI read from
+   * original text) and accepts only when the returned title matches the text.
+   */
+  async recognizeByIdentifier(
+    identifier: Identifier,
+    verificationText: string,
+    signal: AbortSignal,
+    titles: readonly string[] = [],
+  ): Promise<RecognitionResult> {
+    const check = () => signal.throwIfAborted();
+    check();
+    const clues: RecognitionClues = {
+      identifiers: [identifier],
+      titles,
+      text: verificationText,
+      corroboration: verificationText,
+      fallback: titles[0] ?? identifier.value,
+    };
+    if (!this.sourcesConfigured()) return this.noSource(this.fallback(clues));
+    let observations: readonly MetadataObservation[] = [];
+    try {
+      observations = await this.sources.lookup([identifier], signal);
+    } catch {
+      check();
+    }
+    check();
+    for (const observation of observations) {
+      if (isNonWorkObservation(observation)) continue;
+      const title = observation.metadata.title;
+      if (
+        observation.metadata.identifiers.some(
+          (found) =>
+            found.namespace === identifier.namespace &&
+            found.value === identifier.value,
+        ) &&
+        titleInClues(title, clues)
+      )
+        return this.accept(observation, 2);
+    }
+    return this.fallback(clues);
   }
   async recognize(
     clues: RecognitionClues,
@@ -294,6 +455,7 @@ export class IntakeRecognitionService {
       }
       check();
       for (const observation of observations) {
+        if (isNonWorkObservation(observation)) continue;
         const title = observation.metadata.title;
         if (
           observation.metadata.identifiers.some((found) =>
@@ -320,6 +482,7 @@ export class IntakeRecognitionService {
       }
       for (const observation of found) {
         check();
+        if (isNonWorkObservation(observation)) continue;
         const m = observation.metadata;
         if (!m.title) continue;
         const similarity = Math.max(

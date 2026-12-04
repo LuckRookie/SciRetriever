@@ -20,6 +20,7 @@ import {
   type RecognitionResult,
 } from "./intake-recognition.js";
 import { adoptRecognition } from "./recognition-adoption.js";
+import type { OriginalTextBibliographyService } from "./original-text-bibliography.js";
 
 export interface RecognitionFiles {
   withVerifiedFile<T>(
@@ -32,8 +33,9 @@ export interface RecognitionFiles {
 
 /**
  * Re-reads a marked literature's saved primary PDF and recognizes it with the
- * intake rules and sources (6.4.6 steps 1-3); the outcome is adopted as 8.4
- * describes. It never calls a model. One literature's failure is its own.
+ * intake rules and sources (6.4.6 steps 1-3); when sources do not recognize
+ * the paper and the metadata model is configured, chains original-text
+ * bibliography reading (8.4). One literature's failure is its own.
  */
 export class LiteratureFileRecognitionService {
   constructor(
@@ -42,6 +44,7 @@ export class LiteratureFileRecognitionService {
     private readonly identity: LiteratureIdentityService,
     private readonly recognition: IntakeRecognitionService,
     private readonly clues: FileClueReader,
+    private readonly originalText?: OriginalTextBibliographyService,
   ) {}
   private async read<T>(query: IntakeItemRead): Promise<T> {
     const r = await this.database.run<{ ok: boolean; value: T; code?: string }>(
@@ -136,9 +139,40 @@ export class LiteratureFileRecognitionService {
       result = this.recognition.fallback(input);
     }
     signal.throwIfAborted();
+    const finishUnrecognized = async (
+      base: LiteratureRecognizeResult,
+    ): Promise<LiteratureRecognizeResult> => {
+      if (!this.originalText?.isConfigured()) return base;
+      const ot = await this.originalText.readOne(literature_id, signal);
+      if (ot.outcome === "recognized")
+        return {
+          literature_id,
+          outcome: "recognized",
+          reason: null,
+          title_replaced: false,
+          original_text: ot,
+        };
+      if (ot.outcome === "conflict")
+        return {
+          literature_id,
+          outcome: "conflict",
+          reason: ot.reason,
+          title_replaced: false,
+          original_text: ot,
+        };
+      if (ot.outcome === "read")
+        return {
+          literature_id,
+          outcome: "read",
+          reason: null,
+          title_replaced: false,
+          original_text: ot,
+        };
+      return { ...base, original_text: ot };
+    };
     // Not identified and no title inside the PDF: the temporary title stays.
     if (!result.observation && !input.titles.length)
-      return {
+      return finishUnrecognized({
         literature_id,
         outcome:
           result.recognition.state === "candidates"
@@ -146,7 +180,7 @@ export class LiteratureFileRecognitionService {
             : "unrecognized",
         reason: null,
         title_replaced: false,
-      };
+      });
     const adoption = await adoptRecognition(
       this.database,
       this.identity,
@@ -169,17 +203,23 @@ export class LiteratureFileRecognitionService {
         reason: adoption.reason,
         title_replaced: false,
       };
-    return {
+    if (adoption.recognized)
+      return {
+        literature_id,
+        outcome: "recognized",
+        reason: null,
+        title_replaced: false,
+      };
+    return finishUnrecognized({
       literature_id,
-      outcome: adoption.recognized
-        ? "recognized"
-        : result.recognition.state === "candidates"
+      outcome:
+        result.recognition.state === "candidates"
           ? "candidates"
           : adoption.title_changed
             ? "title-replaced"
             : "unrecognized",
       reason: null,
-      title_replaced: !adoption.recognized && adoption.title_changed,
-    };
+      title_replaced: adoption.title_changed,
+    });
   }
 }

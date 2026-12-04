@@ -11,7 +11,10 @@ import {
   missingArchiveMetadata,
 } from "./metadata-service.js";
 import { adjudicateMetadataFields } from "./metadata-fields.js";
-import { metadataObservationCandidates } from "./metadata-rules.js";
+import {
+  isUnrecognizedPlaceholder,
+  metadataObservationCandidates,
+} from "./metadata-rules.js";
 import {
   validateMetadataProposals,
   type MetadataFragment,
@@ -178,13 +181,21 @@ export class ArchiveMetadataService {
     );
     let resolved: ReturnType<typeof adjudicateMetadataFields>;
     try {
+      const hasProofreadTitle = result.candidates.some(
+        (candidate) => candidate.field === "title",
+      );
+      const observations = hasProofreadTitle
+        ? current.observations.filter(
+            (observation) => !isUnrecognizedPlaceholder(observation),
+          )
+        : current.observations;
+      const existingCandidates = observations.length
+        ? metadataObservationCandidates(observations)
+        : [];
       resolved = adjudicateMetadataFields({
         current: current.literature.metadata,
         states: current.field_states,
-        candidates: [
-          ...metadataObservationCandidates(current.observations),
-          ...result.candidates,
-        ],
+        candidates: [...existingCandidates, ...result.candidates],
       });
       await this.metadata.publish(current, resolved, null, signal, {
         literature_id: literatureId,

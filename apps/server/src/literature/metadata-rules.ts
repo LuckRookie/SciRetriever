@@ -112,6 +112,26 @@ function equal(left: unknown, right: unknown): boolean {
   return canonicalJsonText(left) === canonicalJsonText(right);
 }
 
+/**
+ * Title-only user observation created for an unrecognized file (import or
+ * title-replacement recognition). Once a provider, original-text or proofread
+ * source supplies bibliography, the placeholder yields to it; manual locks
+ * still win.
+ */
+export function isUnrecognizedPlaceholder(item: MetadataObservation): boolean {
+  return (
+    item.provenance.source_kind === "user" &&
+    (item.provenance.source_name === "import" ||
+      item.provenance.source_name === "file-recognition" ||
+      item.provenance.source_name === "post-parse-recognition") &&
+    item.metadata.identifiers.length === 0 &&
+    item.metadata.authors.length === 0 &&
+    item.metadata.venue === null &&
+    item.metadata.publication_year === null &&
+    item.metadata.abstract === null
+  );
+}
+
 function orderedObservations(
   observations: readonly MetadataObservation[],
   precedence: readonly string[],
@@ -130,20 +150,34 @@ function orderedObservations(
   const recognition = (item: MetadataObservation) =>
     Number(
       item.provenance.source_name === "post-parse-recognition" ||
-        item.provenance.source_name === "file-recognition",
+        item.provenance.source_name === "file-recognition" ||
+        item.provenance.source_name === "original-text-recognition",
     );
   users.sort((a, b) => recognition(b) - recognition(a));
   const providers = observations.filter(
     (item) => item.provenance.source_kind === "metadata-provider",
   );
+  const documents = observations.filter(
+    (item) => item.provenance.source_kind === "document",
+  );
   const listed = new Set(precedence);
-  return Object.freeze([
-    ...users,
+  const orderedProviders = [
     ...precedence.flatMap((name) =>
       providers.filter((item) => item.provenance.source_name === name),
     ),
     ...providers.filter((item) => !listed.has(item.provenance.source_name)),
-  ]);
+  ];
+  if (providers.length || documents.length) {
+    const realUsers = users.filter((item) => !isUnrecognizedPlaceholder(item));
+    const placeholders = users.filter(isUnrecognizedPlaceholder);
+    return Object.freeze([
+      ...realUsers,
+      ...orderedProviders,
+      ...documents,
+      ...placeholders,
+    ]);
+  }
+  return Object.freeze([...users, ...orderedProviders, ...documents]);
 }
 
 function observationKeywords(observation: MetadataObservation) {
@@ -334,13 +368,25 @@ function projectionCandidates(
   observations: readonly MetadataObservation[],
   metadata: LiteratureMetadata,
 ): readonly MetadataFieldCandidate[] {
-  const evidence: MetadataFieldCandidate["evidence"][] = observations.map(
+  const hasAuthoritativeOrDocument = observations.some(
+    (observation) =>
+      observation.provenance.source_kind === "metadata-provider" ||
+      observation.provenance.source_kind === "document",
+  );
+  const active = hasAuthoritativeOrDocument
+    ? observations.filter(
+        (observation) => !isUnrecognizedPlaceholder(observation),
+      )
+    : observations;
+  const evidence: MetadataFieldCandidate["evidence"][] = active.map(
     (observation) =>
       Object.freeze({
         source:
           observation.provenance.source_kind === "user"
             ? "manual"
-            : "authority",
+            : observation.provenance.source_kind === "document"
+              ? "document"
+              : "authority",
         observation_id: observation.observation_id,
         provenance: observation.provenance,
       }),
@@ -348,8 +394,8 @@ function projectionCandidates(
   const candidates: MetadataFieldCandidate[] = [];
   for (const field of METADATA_FIELDS) {
     let first = true;
-    for (let index = 0; index < observations.length; index++) {
-      const observation = observations[index]!;
+    for (let index = 0; index < active.length; index++) {
+      const observation = active[index]!;
       const value =
         field === "keywords"
           ? observationKeywords(observation)
@@ -494,6 +540,19 @@ export function sameProviderObservation(
   );
 }
 
+export function sameDocumentObservation(
+  leftValue: MetadataObservation,
+  rightValue: MetadataObservation,
+): boolean {
+  const left = parseMetadataObservation(leftValue);
+  const right = parseMetadataObservation(rightValue);
+  return (
+    left.provenance.source_kind === "document" &&
+    right.provenance.source_kind === "document" &&
+    equal(observationSemanticValue(left), observationSemanticValue(right))
+  );
+}
+
 export function userObservationSemanticSha256(
   value: MetadataObservation,
 ): Promise<string> {
@@ -549,7 +608,8 @@ export function acceptMetadataObservation(
     sameId.length === 1 &&
     !(
       sameUserObservation(sameId[0]!, observation) ||
-      sameProviderObservation(sameId[0]!, observation)
+      sameProviderObservation(sameId[0]!, observation) ||
+      sameDocumentObservation(sameId[0]!, observation)
     )
   )
     return rejectedAcceptance("observation-id-conflict", identity);

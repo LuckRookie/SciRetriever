@@ -1368,6 +1368,39 @@ export const DOCUMENT_ALIGNMENTS_ADDITION = defineCatalogAddition(
   [DOCUMENT_TRANSLATIONS_ALIGNED_TABLE_SQL],
 );
 
+/**
+ * Original-text bibliography observations (ADR 0063 §11 revised 2026-12-04,
+ * literature materials 8.4): allow `source_kind = 'document'` on `provenances`
+ * and `source = 'document'` on `literature_metadata_field_states`. Rebuilding
+ * these two tables is a storage spec 4.4 exception: stop the service before
+ * applying.
+ */
+const PROVENANCES_BASE = CATALOG_BASE_SCHEMA.find((sql) =>
+  sql.startsWith("CREATE TABLE provenances("),
+)!;
+export const PROVENANCES_DOCUMENT_SQL = PROVENANCES_BASE.replace(
+  "CHECK(source_kind IN ('metadata-provider','asset-provider','parser','analysis','user'))",
+  "CHECK(source_kind IN ('metadata-provider','asset-provider','parser','analysis','user','document'))",
+);
+if (PROVENANCES_DOCUMENT_SQL === PROVENANCES_BASE)
+  throw new Error("provenances source_kind check not found");
+const FIELD_STATES_BASE = CATALOG_BASE_SCHEMA.find((sql) =>
+  sql.startsWith("CREATE TABLE literature_metadata_field_states("),
+)!;
+export const FIELD_STATES_DOCUMENT_SQL = FIELD_STATES_BASE.replace(
+  "CHECK(source IN ('authority','proofread','manual'))",
+  "CHECK(source IN ('authority','proofread','manual','document'))",
+);
+if (FIELD_STATES_DOCUMENT_SQL === FIELD_STATES_BASE)
+  throw new Error("literature_metadata_field_states source check not found");
+export const ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION = defineCatalogAddition(
+  "original-text-bibliography",
+  [PROVENANCES_DOCUMENT_SQL, FIELD_STATES_DOCUMENT_SQL],
+  [],
+  [PROVENANCES_DOCUMENT_SQL, FIELD_STATES_DOCUMENT_SQL],
+  ["provenances", "literature_metadata_field_states"],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1376,6 +1409,7 @@ export const CATALOG_ADDITIONS = [
   DOCUMENT_LAYERS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   DOCUMENT_ALIGNMENTS_ADDITION,
+  ORIGINAL_TEXT_BIBLIOGRAPHY_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

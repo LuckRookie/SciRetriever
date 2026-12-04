@@ -987,6 +987,13 @@ function primaryDocumentTexts(ids: readonly string[]): Map<string, Dynamic> {
     draftFactsModule.readDefaultTextFacts(db, ids),
   );
 }
+function bibliographyFromOriginalText(id: Dynamic): boolean {
+  return !!db
+    .prepare(
+      "SELECT 1 WHERE EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='document' AND p.source_name='original-text') AND NOT EXISTS(SELECT 1 FROM literature_metadata_observations lo JOIN metadata_observations o ON o.observation_id=lo.observation_id JOIN provenances p ON p.provenance_id=o.provenance_id WHERE lo.literature_id=? AND p.source_kind='metadata-provider')",
+    )
+    .get(id, id);
+}
 function searchItem(
   id: Dynamic,
   literature: Dynamic = undefined,
@@ -1022,6 +1029,7 @@ function searchItem(
     needs_metadata: !!db
       .prepare("SELECT 1 FROM literature_needs_metadata WHERE literature_id=?")
       .get(id),
+    bibliography_from_original_text: bibliographyFromOriginalText(id),
   };
 }
 // The durable exhaustion fact is exactly one LiteratureId: a candidate, route, failure reason, provider, configuration hash or attempt count can never be persisted beside it. Only a business owner that observed every current automatic acquisition route end normally may set it; the API itself never decides that.
@@ -1314,6 +1322,9 @@ function librarySnapshot(
                 "SELECT 1 FROM literature_needs_metadata WHERE literature_id=?",
               )
               .get(row.literature_id),
+            bibliography_from_original_text: bibliographyFromOriginalText(
+              row.literature_id,
+            ),
           },
           relevance: row.relevance,
           has_pdf_exhaustion: hasExhaustion,
@@ -2337,14 +2348,33 @@ function publishIdentityObservation(p: Dynamic): Dynamic {
         );
       if (
         manualTitle ||
+        (observation.provenance.source_kind === "document" &&
+          observation.provenance.source_name === "original-text") ||
         (observation.metadata.identifiers.length &&
           (p.intake_member ||
             observation.provenance.source_name === "post-parse-recognition" ||
-            observation.provenance.source_name === "file-recognition"))
+            observation.provenance.source_name === "file-recognition" ||
+            observation.provenance.source_name === "original-text-recognition"))
       )
         db.prepare(
           "DELETE FROM literature_needs_metadata WHERE literature_id=?",
         ).run(p.observation.literature_id);
+    }
+    if (p.document_condition) {
+      const proofreadTitle = p.literatures.some(
+        (item: Dynamic) =>
+          item.literature.literature_id ===
+            p.document_condition.literature_id &&
+          item.literature.metadata.title !== null &&
+          item.field_states.some(
+            (state: Dynamic) =>
+              state.field === "title" && state.evidence.source === "proofread",
+          ),
+      );
+      if (proofreadTitle)
+        db.prepare(
+          "DELETE FROM literature_needs_metadata WHERE literature_id=?",
+        ).run(p.document_condition.literature_id);
     }
     return true;
   });

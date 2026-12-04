@@ -12,6 +12,7 @@ import {
   type ProcessorObject,
   ARCHIVE_STEPS,
   parseDocumentTranslateRequest,
+  parseLiteratureRecognizeRequest,
   isArchiveAlignmentStep,
   isArchiveTranslationStep,
   type ArchiveState,
@@ -406,6 +407,19 @@ export class UsageEstimator {
             },
             stop,
           );
+        else if (op.operation === "read-bibliography-from-text")
+          estimate = await this.estimate(
+            {
+              kind: "bibliography-from-text",
+              request: {
+                selector: {
+                  kind: "literatures",
+                  literature_ids: [op.request.literature_id],
+                },
+              },
+            },
+            stop,
+          );
         else {
           const usesModel = op.operation !== "parse-documents";
           estimate = {
@@ -598,6 +612,34 @@ export class UsageEstimator {
         no_hard_limit: true,
       };
     }
+    if (r.kind === "bibliography-from-text") {
+      // Original-text bibliography reading (literature materials 8.4): 1 model
+      // call per eligible needs-metadata paper with a primary PDF.
+      const request = parseLiteratureRecognizeRequest(r.request);
+      const eligible = new Set(
+        await this.select(
+          { needs_metadata: true, has_primary_pdf: true },
+          stop,
+        ),
+      );
+      const count =
+        request.selector.kind === "needs-metadata"
+          ? eligible.size
+          : request.selector.literature_ids.filter((id) => eligible.has(id))
+              .length;
+      const samples = await this.db.review<Usage[]>("usage-history", {
+        kind: "bibliography-from-text",
+      });
+      const component = range(samples, count);
+      return {
+        kind: "bibliography-from-text",
+        count,
+        reused_count: 0,
+        components: [{ kind: "bibliography-from-text", ...component }],
+        available: component.input_tokens !== null,
+        no_hard_limit: true,
+      };
+    }
     throw new Error("estimate-invalid");
   }
   private async processor(
@@ -656,7 +698,7 @@ export class UsageEstimator {
       no_hard_limit: true,
     };
   }
-  private async select(query: LibraryQuery, signal: AbortSignal) {
+  private async select(query: Partial<LibraryQuery>, signal: AbortSignal) {
     signal.throwIfAborted();
     const selected = await this.library.search(
       {

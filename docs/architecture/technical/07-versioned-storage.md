@@ -467,7 +467,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`original-text-bibliography`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
 - **应用。** 增补集由显式命令 `storage schema-apply --catalog PATH --addition NAME` 应用，每次一项，可以在服务运行时执行：按 [3.3](#33-写入准入与并发) 排队取写许可（最多等 10 s），在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。已登记的一项再应用返回 `catalog-addition-already-applied`。启动不自动应用。操作步骤见[初始化与恢复指南](../../guides/upgrade.md#结构追加)。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，进度与这一批的写入同事务记在登记表里，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。回填这样让行给前台写入：
   - 每批最多处理 1,024 个键；每处理 32 个键检查一次，满 40 ms 就提交这一批并留下游标。
@@ -479,7 +479,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 - **旧写入者。** 旧版本的写入不知道新增的表。凡由增补集维护的派生数据，或由触发器直接维护，或由触发器把受影响的行记成待补，再由新版本补上，不依赖应用代码在同一事务里写入。这只覆盖留下持久事实的写入；旧版本不留记录的动作（例如对已有 PDF 的文献同步请求全文，只返回报告）无从补记。
 - **触发器与新列。** 增补集的触发器只用 SQLite 内建函数，因为旧版本的连接没有注册新函数。新列必须可空或带默认值，所有写入（包括触发器里的写入）按列名写。schema 19 的存量触发器有按列位置写入的，在第一个例外中重建为按列名写入，只重建触发器，不改数据。
 - **回退。** 回退到认识基础布局的旧版本时不需要改库；旧版本运行期间，变更与待补记录照常积累，新版本回来后按记录补齐。
-- **例外。** 不能这样做的变化（改列含义、重建表、收紧约束）登记为例外，写明停服时间的估计，并经 Owner 同意。第一个增补集上线时，正在运行的 `56d843ab` 不认识增补集、会拒绝打开，所以这一次仍要停服，是第一个例外。第二个例外是增补集 `document-translations`（[文档与证据 9.4](04-document-evidence.md#94-译文的存放)）：它重建 `archive_steps`，把步骤名的取值列表换成格式检查。耗时取决于已建档的篇数，合成库上每 1 万篇约 2.5 秒，另需约两倍于这张表的空余磁盘；执行之后旧版本精确核对基础布局时会拒绝打开，换回旧版本要先恢复执行前的备份。
+- **例外。** 不能这样做的变化（改列含义、重建表、收紧约束）登记为例外，写明停服时间的估计，并经 Owner 同意。第一个增补集上线时，正在运行的 `56d843ab` 不认识增补集、会拒绝打开，所以这一次仍要停服，是第一个例外。第二个例外是增补集 `document-translations`（[文档与证据 9.4](04-document-evidence.md#94-译文的存放)）：它重建 `archive_steps`，把步骤名的取值列表换成格式检查。耗时取决于已建档的篇数，合成库上每 1 万篇约 2.5 秒，另需约两倍于这张表的空余磁盘；执行之后旧版本精确核对基础布局时会拒绝打开，换回旧版本要先恢复执行前的备份。第三个例外是增补集 `original-text-bibliography`（[文献与材料 8.4](03-literature-materials.md#84-书目待补)）：它重建 `provenances` 与 `literature_metadata_field_states`，在约束中放行 `source_kind = 'document'` 与 `source = 'document'`，事务内按 SQLite 重建步骤关闭外键并提交前执行 `PRAGMA foreign_key_check`。执行前须停服，执行后旧版本不能打开这个库，换回旧版本须恢复执行前的备份。
 
 ## 5. 存储完整性验证
 

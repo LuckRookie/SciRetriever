@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -181,6 +181,26 @@ it("selects the three largest upper-page title blocks and keeps a title without 
     normalizeRecognitionTitle("  <b>Ａ</b> \\textit{Synthetic}: Finding! "),
   ).toBe("a synthetic finding");
 });
+async function encryptWithMutool(
+  source: Uint8Array,
+  args: readonly string[],
+): Promise<Uint8Array> {
+  const mupdf = await runtime();
+  const dir = await mkdtemp(join(tmpdir(), "sciretriever-clues-enc-"));
+  try {
+    const input = join(dir, "in.pdf"),
+      output = join(dir, "out.pdf");
+    await writeFile(input, source);
+    const run = spawnSync(mupdf.executable, ["clean", ...args, input, output], {
+      encoding: "utf8",
+    });
+    if (run.status !== 0)
+      throw new Error(`mutool clean failed: ${run.stderr || run.stdout}`);
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 it("reports scan-only, encrypted, non-PDF and malformed inputs explicitly", async () => {
   expect(await read(recognitionPdf({ pages: [[]] }))).toMatchObject({
     status: "image-only",
@@ -189,18 +209,33 @@ it("reports scan-only, encrypted, non-PDF and malformed inputs explicitly", asyn
     prominent_titles: [],
     identifiers: [],
   });
-  expect(
-    await read(
-      Buffer.from(
-        Buffer.from(recognitionPdf())
-          .toString()
-          .replace("%%EOF", "/Encrypt 90 0 R\n%%EOF"),
-      ),
-    ),
-  ).toMatchObject({
+  const basePdf = recognitionPdf({
+    pages: [[{ text: "Permission Encrypted Synthetic Thesis", size: 16 }]],
+  });
+  const userLocked = await encryptWithMutool(basePdf, [
+    "-E",
+    "aes-128",
+    "-U",
+    "userpass",
+    "-O",
+    "ownerpass",
+  ]);
+  expect(await read(userLocked)).toMatchObject({
     status: "rejected",
     reason: "encrypted-pdf",
     unread: "encrypted-pdf",
+  });
+  const permissionOnly = await encryptWithMutool(basePdf, [
+    "-E",
+    "aes-128",
+    "-O",
+    "ownerpass",
+  ]);
+  expect(await read(permissionOnly)).toMatchObject({
+    status: "read",
+    reason: null,
+    unread: null,
+    prominent_titles: ["Permission Encrypted Synthetic Thesis"],
   });
   expect(await read(Buffer.from("<html>synthetic</html>"))).toMatchObject({
     status: "rejected",

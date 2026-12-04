@@ -16,7 +16,7 @@
 - [intake-withdrawal.ts](intake-withdrawal.ts)：撤回/恢复预估与撤回/恢复报告的精确键、八种保留原因、对象计数及最多 200 条有序保留项目；registered 标记旧批次的保守范围。
 - [bibliography-formats.ts](bibliography-formats.ts)：入库接受的书目格式名（含 `endnote-tagged`、`endnote-xml`、`noteexpress`），以及网页与服务端共用的认格式（扩展名优先，`.txt`、`.xml` 与认不出的扩展名看第一行）和读字节（UTF-8 去 BOM，不是合法 UTF-8 时按 GB18030；`bibliographyEncodingAccepted` 只对 CSL JSON 拒绝 GB18030）。
 - [intake.ts](intake.ts)：统一批次、条目、来源、分段、纯适配器、报告、文件状态、状态/结果、进度、端点与错误码；source 可为 null，由服务形成一次性来源。也拥有范围词频与 PDF 获取范围/预览合同，以及预览与报告的 `records.clues_unread`（六种读不出原因，逐项列出，合计校验）。`lookup` 格式另有 `INTAKE_LIMITS.lookup_lines`、错误码 `intake-lookup-too-many`、条目的 `lookup`（`IntakeLookupItem`）、报告条目的 `line`、摘要的 `lookup`（`IntakeLookupSummary`）与本机同步入口的 `IntakeLookupResult`，都是只加的可选字段。从参考文献单篇入库另定义了 `IntakeReferenceSource`（`{kind:"reference",literature_id,reference_id}`，挂在 `import` 批次的 `request.source` 以及条目与报告项的 `source`）、`extractDois`（与 PDF 线索和 `lookup` 行共用的规范 DOI 提取）、`AddFromReferenceRequest`（含可选 `doi` 校验与规范化）与 `AddFromReferenceResult` 及其精确键解析器。Zotero 适配器另用 `IntakeFile.md5` 与 `IntakeItem.file_only` 两个可选字段；`IntakeAdapterResult.optional_group_references` 表示条目可以引用没交来的分组（那一处归属略去）。收到时被拒绝的文件条目带可选的 `IntakeBatchItem.reason`。
-- [literature-recognition.ts](literature-recognition.ts)：入库后重新识别的请求（1–1,000 个不重复 ID 或全部书目待补）、加工目标 `recognize-literature` 的请求、逐篇结果、跳过原因与任务计数的汇总函数。
+- [literature-recognition.ts](literature-recognition.ts)：入库后重新识别的请求（1–1,000 个不重复 ID 或全部书目待补）、加工目标 `recognize-literature` 与 `read-bibliography-from-text` 的请求、逐篇结果、跳过/读不出原因与任务计数的汇总函数。
 - [acquisition.ts](acquisition.ts)：当前/待生效来源与有界安全获取轨迹，供配置、任务和浏览器读取。
 - [document.ts](document.ts)：文档合同。
 - [document-read.ts](document-read.ts)：固定文档与证据的有界读取；可选文本等级、初稿计数与角色覆盖说明按精确键解析，片段核对依据按等级分开校验。初稿差异使用独立审计请求/结果合同，规范 JSON 分片收齐后解析；不改变普通读取请求与游标的形状。
@@ -72,4 +72,4 @@
 
 `intake.ts` 定义统一入库批次、文件与报告、显式路由清单，以及获取 PDF/解析任务的范围计数。`library-counts.ts` 提供共用的 FullTextCounts 和关系校验；批次及文献库的 full_text 按论文，批次 estimates 与文献库状态、with_primary_pdf 按版本。LibraryQuery 的 has_primary_pdf 按版本筛选；省略或 null 不增加规范化字段。
 
-`LibraryQuery.needs_metadata` 与文献摘要/详情的同名可选字段用于书目待补；省略时不增加查询序列化字段。`post-parse-recognition` 与 `file-recognition` 是封闭的用户来源类型，要求来源记录引用和输入 hash，不接受任意自定义来源。
+`LibraryQuery.needs_metadata` 与文献摘要/详情的同名可选字段用于书目待补；文献摘要/详情另带可选布尔字段 `bibliography_from_original_text`，表示书目仅来自 PDF 原文、尚无文献信息来源记录；省略时不增加查询序列化字段。`post-parse-recognition`、`file-recognition` 与 `original-text-recognition` 是封闭的用户来源类型，要求来源记录引用和输入 hash；`source_kind = "document"`、`source_name = "original-text"` 另要求 `parameters_sha256`，不接受任意自定义来源。

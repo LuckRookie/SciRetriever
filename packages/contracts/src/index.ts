@@ -169,7 +169,8 @@ export type SourceKind =
   | "asset-provider"
   | "parser"
   | "analysis"
-  | "user";
+  | "user"
+  | "document";
 export type AuthorKind = "person" | "organization" | "unknown";
 export type VersionRole =
   | "published"
@@ -358,6 +359,8 @@ export interface LiteratureSearchItem {
   readonly collected?: boolean;
   readonly discovery_origin?: DiscoveryOrigin | null;
   readonly needs_metadata?: boolean;
+  /** True when bibliography comes only from PDF original text (no metadata-provider observation). */
+  readonly bibliography_from_original_text?: boolean;
   readonly draft_facts?: DraftFacts | null;
   readonly text_level?: TextLevel | null;
   readonly long_document?: LongDocumentInfo | null;
@@ -709,6 +712,9 @@ export function parseLiteratureSearchItem(
       ...(Object.hasOwn(object(value, []), "needs_metadata")
         ? ["needs_metadata"]
         : []),
+      ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
+        ? ["bibliography_from_original_text"]
+        : []),
       "tags",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
       ...(Object.hasOwn(object(value, []), "discovery_origin")
@@ -768,6 +774,13 @@ export function parseLiteratureSearchItem(
       : {}),
     ...(Object.hasOwn(r, "needs_metadata")
       ? { needs_metadata: wireBoolean(r.needs_metadata) }
+      : {}),
+    ...(Object.hasOwn(r, "bibliography_from_original_text")
+      ? {
+          bibliography_from_original_text: wireBoolean(
+            r.bibliography_from_original_text,
+          ),
+        }
       : {}),
     ...(Object.hasOwn(r, "draft_facts")
       ? {
@@ -1137,7 +1150,14 @@ export function parseProvenance(value: unknown): Provenance {
     provenance_id: id<"ProvenanceId">(record.provenance_id, ["provenance_id"]),
     source_kind: enumeration(
       record.source_kind,
-      ["metadata-provider", "asset-provider", "parser", "analysis", "user"],
+      [
+        "metadata-provider",
+        "asset-provider",
+        "parser",
+        "analysis",
+        "user",
+        "document",
+      ],
       ["source_kind"],
     ),
     source_name: text(record.source_name, ["source_name"], true),
@@ -3803,12 +3823,23 @@ export function parseMetadataObservation(value: unknown): MetadataObservation {
     )
       fail();
   } else if (
+    provenance.source_kind === "document" &&
+    provenance.source_name === "original-text"
+  ) {
+    if (
+      provenance.source_record_id === null ||
+      provenance.input_sha256 === null ||
+      provenance.parameters_sha256 === null
+    )
+      fail();
+  } else if (
     provenance.source_kind === "user" &&
     [
       "import",
       "web-capture",
       "post-parse-recognition",
       "file-recognition",
+      "original-text-recognition",
     ].includes(provenance.source_name)
   ) {
     if (
@@ -3977,6 +4008,9 @@ export async function parseLiteratureDetail(
       ...(Object.hasOwn(object(value, []), "needs_metadata")
         ? ["needs_metadata"]
         : []),
+      ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
+        ? ["bibliography_from_original_text"]
+        : []),
       "intake_batches",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
       ...(value &&
@@ -4013,6 +4047,9 @@ export async function parseLiteratureDetail(
     ...(Object.hasOwn(r, "collected") ? { collected: r.collected } : {}),
     ...(Object.hasOwn(r, "needs_metadata")
       ? { needs_metadata: r.needs_metadata }
+      : {}),
+    ...(Object.hasOwn(r, "bibliography_from_original_text")
+      ? { bibliography_from_original_text: r.bibliography_from_original_text }
       : {}),
     ...(Object.hasOwn(r, "draft_facts") ? { draft_facts: r.draft_facts } : {}),
     ...(Object.hasOwn(r, "text_level") ? { text_level: r.text_level } : {}),

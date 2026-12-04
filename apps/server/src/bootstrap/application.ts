@@ -174,6 +174,10 @@ import {
 } from "../literature/intake-recognition.js";
 import { PostParseRecognitionService } from "../literature/post-parse-recognition.js";
 import { LiteratureFileRecognitionService } from "../literature/file-recognition.js";
+import {
+  dshOriginalTextBibliographyExtractor,
+  OriginalTextBibliographyService,
+} from "../literature/original-text-bibliography.js";
 import { FileClueReader } from "../literature/file-clues.js";
 import { ManualPdfIngestionService } from "../entry/manual-pdf.js";
 import {
@@ -307,6 +311,8 @@ export interface Application {
   readonly identity: LiteratureIdentityService;
   /** Re-reads marked literatures' saved PDFs (8.4); absent in read-only graphs. */
   readonly fileRecognition?: LiteratureFileRecognitionService;
+  /** Reads bibliography from PDF original text for needs_metadata papers (8.4). */
+  readonly originalTextBibliography?: OriginalTextBibliographyService;
   readonly completion: LiteratureCompletionService | null;
   readonly maintenance: {
     readonly ingestPdf: ManualPdfIngestionService["ingestPdf"];
@@ -816,6 +822,7 @@ async function createApplicationOwned(
   let rawParsing: RawParsingService | undefined;
   let postParseRecognition: PostParseRecognitionService | undefined;
   let fileRecognition: LiteratureFileRecognitionService | undefined;
+  let originalTextBibliography: OriginalTextBibliographyService | undefined;
   let proofreadDocuments: ProofreadDocumentService | undefined;
   let draftDocuments: DraftPublicationService | undefined;
   let structureAnnotations: StructureAnnotationService | undefined;
@@ -2019,6 +2026,15 @@ async function createApplicationOwned(
               return fileRecognition.recognize(literatureId, signal);
             },
           },
+          originalTextBibliography: {
+            readOne: (literatureId, signal) => {
+              if (!originalTextBibliography)
+                throw new Error(
+                  "original-text bibliography service is not assembled",
+                );
+              return originalTextBibliography.readOne(literatureId, signal);
+            },
+          },
           metadata: {
             execute: (request, signal, jobId, targetId) =>
               executeMetadataTask(
@@ -2079,12 +2095,25 @@ async function createApplicationOwned(
       identity,
       intakeRecognition,
     );
+    const clueReader =
+      options.importSessions?.clueReader ?? new FileClueReader();
+    originalTextBibliography = new OriginalTextBibliographyService(
+      database,
+      files,
+      identity,
+      intakeRecognition,
+      clueReader,
+      options.importSessions?.originalTextExtractor !== undefined
+        ? options.importSessions.originalTextExtractor
+        : dshOriginalTextBibliographyExtractor(agents),
+    );
     fileRecognition = new LiteratureFileRecognitionService(
       database,
       files,
       identity,
       intakeRecognition,
-      options.importSessions?.clueReader ?? new FileClueReader(),
+      clueReader,
+      originalTextBibliography,
     );
     importSessions = new ImportSessionService(
       database,
@@ -2093,7 +2122,30 @@ async function createApplicationOwned(
       files,
       writes,
       artifactRecovery,
-      { ...options.importSessions, recognition: intakeRecognition },
+      {
+        ...options.importSessions,
+        clueReader,
+        recognition: intakeRecognition,
+        onBatchNeedsMetadata:
+          options.importSessions?.onBatchNeedsMetadata ??
+          (async (batchId, literatureIds) => {
+            if (
+              !originalTextBibliography?.isConfigured() ||
+              !processingTasks ||
+              !literatureIds.length
+            )
+              return;
+            const job = await processingTasks.submit({
+              schema_version: 1,
+              idempotency_key: `original-text-bibliography:${batchId}`,
+              operations: literatureIds.map((literature_id) => ({
+                operation: "read-bibliography-from-text" as const,
+                request: { literature_id },
+              })),
+            });
+            await processingTasks.start(job.job_id);
+          }),
+      },
     );
     if (options.importSessions?.maintain === true)
       void importSessions
@@ -2230,6 +2282,7 @@ async function createApplicationOwned(
       ),
       restartAdmission: admission,
       ...(fileRecognition ? { fileRecognition } : {}),
+      ...(originalTextBibliography ? { originalTextBibliography } : {}),
       folders,
       trash: new LiteratureTrashService(database),
       filters,

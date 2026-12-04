@@ -57,6 +57,11 @@ export type MetadataFieldEvidence =
       readonly source: "manual";
       readonly observation_id: string;
       readonly provenance: Provenance;
+    }
+  | {
+      readonly source: "document";
+      readonly observation_id: string;
+      readonly provenance: Provenance;
     };
 export interface MetadataFieldCandidate {
   readonly field: MetadataField;
@@ -202,12 +207,18 @@ export function parseMetadataFieldCandidate(
     }
   } else {
     exact(raw, ["source", "observation_id", "provenance"]);
-    if (raw.source !== "authority" && raw.source !== "manual") fail();
+    if (
+      raw.source !== "authority" &&
+      raw.source !== "manual" &&
+      raw.source !== "document"
+    )
+      fail();
     const provenance = parseProvenance(raw.provenance);
     if (
       (raw.source === "authority" &&
         provenance.source_kind !== "metadata-provider") ||
-      (raw.source === "manual" && provenance.source_kind !== "user")
+      (raw.source === "manual" && provenance.source_kind !== "user") ||
+      (raw.source === "document" && provenance.source_kind !== "document")
     )
       fail();
     evidence = {

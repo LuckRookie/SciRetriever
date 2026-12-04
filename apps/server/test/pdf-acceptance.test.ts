@@ -221,13 +221,28 @@ describe("bounded PDF acceptance", () => {
       acceptPdf(new TextEncoder().encode("%PDF-1.4\nnot a pdf")),
     ).rejects.toBeInstanceOf(PdfAcceptanceError);
   });
-  it("rejects an encrypted trailer before invoking the PDF reader", async () => {
-    const encryptedTrailer = new TextEncoder().encode(
-      `${new TextDecoder().decode(pdf()).replace("%%EOF", "/Encrypt 9 0 R\n%%EOF")}\n`,
-    );
-    await expect(acceptPdf(encryptedTrailer)).rejects.toBeInstanceOf(
-      PdfAcceptanceError,
-    );
+  it("accepts a permission-only encrypted PDF and rejects a user-password PDF", async () => {
+    const ownerOnly = await encrypted("owner-only.pdf", [
+      "-E",
+      "aes-128",
+      "-O",
+      "owner",
+    ]);
+    await expect(acceptPdf(ownerOnly)).resolves.toEqual({
+      accepted: true,
+      page_count: 3,
+    });
+    const userLocked = await encrypted("user-locked.pdf", [
+      "-E",
+      "aes-128",
+      "-U",
+      "user",
+      "-O",
+      "owner",
+    ]);
+    await expect(acceptPdf(userLocked)).rejects.toMatchObject({
+      reason: "encrypted-pdf",
+    });
   });
   it("rejects every repaired file, as a cut-off download looks, and keeps the other verdicts", async () => {
     const good = textPdf(),
@@ -282,7 +297,7 @@ describe("bounded PDF acceptance", () => {
       [
         "owner password only",
         await encrypted("owner.pdf", ["-E", "aes-128", "-O", "owner"]),
-        "encrypted-pdf",
+        "accepted",
       ],
     ];
     for (const [name, bytes, verdict] of cases) {

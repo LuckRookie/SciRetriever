@@ -287,12 +287,86 @@ function prominentTitles(lines: readonly Line[], bounds: readonly number[]) {
     .slice(0, 3)
     .map((b) => b.text);
 }
-function readTool(
+export const ORIGINAL_TEXT_MAX_PAGES = 3;
+export const ORIGINAL_TEXT_MAX_CODE_POINTS = 12_000;
+
+export interface OriginalTextPages {
+  readonly status: "read" | "no-text-layer" | "failed";
+  readonly pages: readonly { readonly page: number; readonly text: string }[];
+  readonly text: string;
+}
+
+const GLYPH_RESTORE_HELPERS = String.raw`
+var cp1252={128:8364,130:8218,131:402,132:8222,133:8230,134:8224,135:8225,136:710,137:8240,138:352,139:8249,140:338,142:381,145:8216,146:8217,147:8220,148:8221,149:8226,150:8211,151:8212,152:732,153:8482,154:353,155:8250,156:339,158:382,159:376};
+function glyphChar(name){if(!name)return null;name=name.replace(/[._].*$/,'');var m=/^[A-Za-z]{1,2}([0-9]{2,3})$/.exec(name),v=m?parseInt(m[1],10):null;
+  if(v===null){m=/^[A-Za-z]{1,2}([0-9A-Fa-f]{2})$/.exec(name);v=m?parseInt(m[1],16):null;}
+  if(v===null||v<32||v>255)return null;return String.fromCharCode(cp1252[v]||v);}
+function differences(page){var names={};
+  function collect(res,depth){if(!res||depth>3)return;var fonts=res.get('Font');
+    if(fonts&&fonts.isDictionary())fonts.forEach(function(f){if(!f.isDictionary())return;var e=f.get('Encoding');if(!e||!e.isDictionary())return;var d=e.get('Differences');if(!d||!d.isArray())return;
+      var base=String(f.get('BaseFont')).replace(/^\//,''),map=names[base]||{},code=0;
+      for(var i=0;i<d.length;i++){var v=d.get(i);if(v.isNumber())code=v.valueOf();else if(v.isName()){map[code]=String(v).replace(/^\//,'');code++;}}names[base]=map;});
+    var xo=res.get('XObject');if(xo&&xo.isDictionary())xo.forEach(function(x){if(x.isStream()&&String(x.get('Subtype'))==='/Form')collect(x.get('Resources'),depth+1);});}
+  collect(page.getObject().get('Resources'),0);return names;}
+function restorePage(page){var names=differences(page),A=[],B=[];
+  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace,inhibit-spaces').walk({onChar:function(c,o){A.push([c.charCodeAt(0),o[0],o[1]]);}});
+  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace').walk({beginTextBlock:function(){B.push(1);},beginLine:function(bbox){B.push([2,bbox]);},onChar:function(c,o,font,size,q,argb,flags){B.push([c,o[0],o[1],flags&128,font.getName(),size]);},endLine:function(){B.push(3);}});
+  restorePasses+=2;
+  function same(a,b){return a&&b&&typeof b==='object'&&b.length===6&&a[0]===b[0].charCodeAt(0)&&Math.abs(a[1]-b[1])<0.01&&Math.abs(a[2]-b[2])<0.01;}
+  var text='',out=[],line=null,block=0,ai=0,restored=0;
+  for(var j=0;j<B.length;j++){var b=B[j];
+    if(b===1){block++;continue;}
+    if(b===3){if(text.length<40000)text+='\n';if(line&&out.length<2000)out.push(line);line=null;continue;}
+    if(b.length===2){line={text:'',font_size:0,bbox:b[1],block:block};continue;}
+    var c=b[0];
+    if(c===' '&&(!same(A[ai],b)||same(A[ai],B[j+1])))c=' ';
+    else{if(!same(A[ai],b)){for(var k=1;k<=5&&ai+k<A.length;k++)if(same(A[ai+k],b)){ai+=k;break;}}ai++;
+      if(b[3]){var map=names[b[4]],r=map?glyphChar(map[c.charCodeAt(0)]):null;if(r){c=r;restored++;}else c='\uFFFD';}
+      else if(/^[\u0009\u00A0\u1680\u180E\u2000-\u200A\u202F\u205F\u3000]$/.test(c))c=' ';}
+    if(text.length<40000)text+=c;
+    if(line&&line.text.length<1000){line.text+=c;line.font_size=Math.max(line.font_size,b[5]);}}
+  return {text:text,lines:out,restored:restored};}`;
+
+const ORIGINAL_TEXT_SCRIPT =
+  String.raw`var doc=Document.openDocument(scriptArgs[0]);doc.disableJS();
+function bounded(s,n){s=String(s||'').slice(0,n);var c=s.charCodeAt(s.length-1);return c>=55296&&c<=56319?s.slice(0,-1):s;}
+var pages=[],restorePasses=0;` +
+  GLYPH_RESTORE_HELPERS +
+  String.raw`
+for(var n=0;n<Math.min(3,doc.countPages());n++){
+  var page=doc.loadPage(n),text='',unknown=0;
+  page.toStructuredText().walk({onChar:function(c){if(c==='\uFFFD')unknown++;if(text.length<40000)text+=c;},endLine:function(){if(text.length<40000)text+='\n';}});
+  if(unknown>0){var restored=restorePage(page);if(restored.restored>0)text=restored.text;}
+  pages.push({page_index:n,text:bounded(text,40000)});
+}
+print(JSON.stringify({pages:pages,restore_passes:restorePasses}));`;
+
+function parseOriginalTextOutput(
+  value: unknown,
+): readonly { readonly page_index: number; readonly text: string }[] {
+  const r = importObject(value, ["pages"], ["restore_passes"]);
+  if (
+    !Array.isArray(r.pages) ||
+    !r.pages.length ||
+    r.pages.length > ORIGINAL_TEXT_MAX_PAGES
+  )
+    throw new Error("intake-clues-reader-output");
+  return r.pages.map((entry, index) => {
+    const p = importObject(entry, ["page_index", "text"]);
+    if (p.page_index !== index) throw new Error("intake-clues-reader-output");
+    if (typeof p.text !== "string" || p.text.length > 40000)
+      throw new Error("intake-clues-reader-output");
+    return { page_index: importInteger(p.page_index, 2), text: p.text };
+  });
+}
+
+function runTool<T>(
   runtime: MupdfRuntime,
   script: string,
   descriptor: number,
   signal: AbortSignal,
-): Promise<PdfClueOutput> {
+  parse: (raw: unknown) => T,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "prlimit",
@@ -335,14 +409,21 @@ function readTool(
         return;
       }
       try {
-        resolve(
-          parseToolOutput(JSON.parse(Buffer.concat(chunks).toString("utf8"))),
-        );
+        resolve(parse(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
       } catch (error) {
         reject(new Error("intake-clues-reader-output", { cause: error }));
       }
     });
   });
+}
+
+function readTool(
+  runtime: MupdfRuntime,
+  script: string,
+  descriptor: number,
+  signal: AbortSignal,
+): Promise<PdfClueOutput> {
+  return runTool(runtime, script, descriptor, signal, parseToolOutput);
 }
 class ClueReaderMissing extends Error {
   constructor() {
@@ -519,6 +600,82 @@ export class FileClueReader {
             ? "reader-unavailable"
             : "reader-failed",
       };
+    } finally {
+      clearTimeout(timer);
+      removeAbort();
+    }
+  }
+  /**
+   * Reads the text layer of the first 3 pages using the same MuPDF extraction
+   * and glyph restoration as 6.4.4, capped at 12,000 Unicode code points total
+   * (literature materials 8.4).
+   */
+  async readOriginalText(
+    file: ScopedFileReader,
+    signal?: AbortSignal,
+  ): Promise<OriginalTextPages> {
+    signal?.throwIfAborted();
+    const deadline = new AbortController(),
+      stop = signal
+        ? AbortSignal.any([signal, deadline.signal])
+        : deadline.signal;
+    const timer = setTimeout(() => deadline.abort(), this.timeoutMs);
+    let removeAbort = () => {};
+    try {
+      const operation = (async () => {
+        let directory: string | undefined;
+        try {
+          await acceptPdfFile(file, this.timeoutMs, stop);
+          const runtime = await this.runtime();
+          stop.throwIfAborted();
+          if (!runtime) throw new ClueReaderMissing();
+          directory = await mkdtemp(
+            join(tmpdir(), "sciretriever-original-text-"),
+          );
+          const script = join(directory, "read-pages.js");
+          await writeFile(script, ORIGINAL_TEXT_SCRIPT, { mode: 0o600 });
+          stop.throwIfAborted();
+          return await file.withDescriptor((descriptor) =>
+            runTool(runtime, script, descriptor, stop, parseOriginalTextOutput),
+          );
+        } finally {
+          if (directory) await rm(directory, { recursive: true, force: true });
+        }
+      })();
+      const rawPages = await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          const abort = () => reject(stop.reason);
+          removeAbort = () => stop.removeEventListener("abort", abort);
+          stop.addEventListener("abort", abort, { once: true });
+          if (stop.aborted) abort();
+        }),
+      ]);
+      stop.throwIfAborted();
+      let remaining = ORIGINAL_TEXT_MAX_CODE_POINTS;
+      const pages: { page: number; text: string }[] = [];
+      for (const entry of rawPages) {
+        if (remaining <= 0) break;
+        const cleaned = clueText(entry.text);
+        if (!cleaned) continue;
+        const codePoints = [...cleaned];
+        const slice =
+          codePoints.length > remaining
+            ? codePoints.slice(0, remaining).join("")
+            : cleaned;
+        remaining -= Math.min(codePoints.length, remaining);
+        pages.push({ page: entry.page_index + 1, text: slice });
+      }
+      if (!pages.length)
+        return { status: "no-text-layer", pages: [], text: "" };
+      return {
+        status: "read",
+        pages,
+        text: pages.map((p) => p.text).join("\n\n"),
+      };
+    } catch {
+      if (signal?.aborted) throw signal.reason;
+      return { status: "failed", pages: [], text: "" };
     } finally {
       clearTimeout(timer);
       removeAbort();

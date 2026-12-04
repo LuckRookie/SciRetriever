@@ -296,7 +296,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "usage_estimate",
-    "Read historical median–P90 token estimates without models or writes. kind=processor with a ProcessorBatchRequest, archive with {selector:SnapshotDefinition}, document-translate with {literature_id,target_language} (the translate step only), or tags with {operation:backfill|consolidate,tag_ids?}. No history returns unknown; no cost or hard budget is imposed.",
+    "Read historical median–P90 token estimates without models or writes. kind=processor with a ProcessorBatchRequest, archive with {selector:SnapshotDefinition}, document-translate with {literature_id,target_language} (the translate step only), bibliography-from-text with {selector:LiteratureRecognizeSelector}, or tags with {operation:backfill|consolidate,tag_ids?}. No history returns unknown; no cost or hard budget is imposed.",
     object(
       {
         kind: {
@@ -309,6 +309,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             "archive-issues",
             "processing",
             "document-translate",
+            "bibliography-from-text",
           ],
         },
         request: { type: "object" },

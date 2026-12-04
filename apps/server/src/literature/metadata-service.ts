@@ -156,7 +156,9 @@ export class LiteratureMetadataService {
                 literature_id: current.literature.literature_id,
                 observation,
                 user_semantic_sha256:
-                  await userObservationSemanticSha256(observation),
+                  observation.provenance.source_kind === "user"
+                    ? await userObservationSemanticSha256(observation)
+                    : null,
               }
             : null,
           expected_literatures: [

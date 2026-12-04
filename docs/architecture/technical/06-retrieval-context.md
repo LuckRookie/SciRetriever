@@ -163,6 +163,8 @@ LiteratureSearchItem
   metadata_sha256: Sha256
   missing_step: LiteratureMissingStep | None
   needs_manual_pdf: bool
+  needs_metadata?: bool
+  bibliography_from_original_text?: bool      # 书目只来自原文（有 document/original-text 且无 metadata-provider 来源记录）
   collected: bool
   discovery_origin?: DiscoveryOrigin | None   # 只在 collected=false 时出现
 
@@ -207,7 +209,7 @@ LibrarySearchPage
 
 列表不嵌入 MetadataObservations、资产、ParserResult、LiteratureContent、Reference/Support、Discovery cause 或 artifact 字节。`LibrarySearchPage` 是一次读取结果，不另套 Entry Report。
 
-条目的 `text_level`、`draft_facts` 与按它们排序的键见 [2.1.7](#217-文本等级与选择校订范围的事实)。条目与 `LiteratureDetail` 另增加 `needs_metadata: bool`（见[文献与材料 8.4](03-literature-materials.md#84-书目待补)）。
+条目的 `text_level`、`draft_facts` 与按它们排序的键见 [2.1.7](#217-文本等级与选择校订范围的事实)。条目与 `LiteratureDetail` 另增加 `needs_metadata: bool` 与 `bibliography_from_original_text: bool`（书目只来自 PDF 原文、尚无文献信息来源记录时为 `true`，见[文献与材料 8.4](03-literature-materials.md#84-书目待补)）。
 
 #### 2.1.3 LiteratureDetail
 
@@ -225,6 +227,8 @@ LiteratureDetail
 
   missing_step: LiteratureMissingStep | None
   needs_manual_pdf: bool
+  needs_metadata?: bool
+  bibliography_from_original_text?: bool
 
   metadata_observations: tuple[MetadataObservation, ...]
 

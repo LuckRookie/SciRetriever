@@ -11,7 +11,10 @@ import type { RecognitionResult } from "./intake-recognition.js";
 
 /** The user source record a later recognition leaves on the literature. */
 export interface RecognitionRecord {
-  readonly source_name: "post-parse-recognition" | "file-recognition";
+  readonly source_name:
+    | "post-parse-recognition"
+    | "file-recognition"
+    | "original-text-recognition";
   /** Prefix of the deterministic observation ID. */
   readonly observation_prefix: string;
   /** The input the clues came from (a raw parse, a stored PDF asset). */
