@@ -103,4 +103,35 @@ SKILL_DIR="$WORK_DIR/skill/sciretriever"
 
 如果客户端只读单篇说明，可用相同鉴权读取 `GET <地址>/api/v1/intake/agent-guide`。所有入库请求以刚取得的接口说明为准。
 
+### 安装 skill
+
+使用者把设置页的“复制给 Agent 的话”交给你时，是要你把文献库装好。上面换好令牌、下好 skill 之后：
+
+1. 把解压出的 `sciretriever/` 目录整个放到你存放 skill 的位置，例如 Claude Code 是 `~/.claude/skills/sciretriever/`。已有旧版本时整个替换。下文的 `SKILL_DIR` 指这个位置。
+2. 读 `SKILL_DIR/SKILL.md`。脚本都在 `SKILL_DIR/scripts/`，只用 Python 标准库。Windows 上的 Python 命令可能是 `py` 或 `python`，不是 `python3`。
+
+### 接上 MCP
+
+把同一地址的 `/mcp` 加进你自己的 MCP 客户端（Streamable HTTP）。请求头里的令牌从私有连接文件读，不写进命令行，也不写进共享或会提交的配置文件。
+
+- **Claude Code**：用户范围，`headersHelper` 运行 skill 自带的 `scripts/mcp_headers.py`，由它从 `CONFIG_DIR/curl.conf` 读出令牌。配置里只有地址和脚本路径，没有令牌：
+
+  ```bash
+  ADDR=$(cat "$CONFIG_DIR/address")
+  claude mcp add-json --scope user sciretriever \
+    "{\"type\":\"http\",\"url\":\"$ADDR/mcp\",\"headersHelper\":\"python3 $SKILL_DIR/scripts/mcp_headers.py $CONFIG_DIR\"}"
+  ```
+
+  环境里设了 `HTTPS_PROXY` 或 `HTTP_PROXY`，而文献库在本机或局域网时，Claude Code 会把请求发给代理，结果是 502。这时把文献库的主机名加进 `NO_PROXY`，例如在 `~/.claude/settings.json` 的 `env` 里写 `"NO_PROXY": "127.0.0.1,localhost"`。
+- **其他客户端**：用它从命令、文件或环境变量读请求头的办法，令牌同样只从 `CONFIG_DIR/curl.conf` 取。客户端只能把令牌写进配置文件时，告诉使用者，由他决定。
+
+新加的 MCP 往往要等客户端重新加载或开新会话才出现。出现后调一次 `status` 确认连通，再向使用者回报三件事：skill 装在哪里、MCP 是否可用、这次连接有哪些用途。不要回报令牌。
+
+这次连接的用途决定你能用哪些工具：
+- “读取”：检索与阅读；
+- “操作”：发起任务；
+- “入库”：建批次、上传文件、运行导入脚本。
+
+缺某个用途时，请使用者在设置页重新连接，勾上这个用途。
+
 连不上时核对连接码中的地址和使用者的端口映射。地址发生变化时，先确认仍指向同一文献库，再更新私有连接文件。连接码过期或已使用、令牌被撤销时，请使用者重新生成连接码；不要尝试复用。令牌写入后妥善删除一次性的连接码文件。

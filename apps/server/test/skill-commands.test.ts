@@ -112,7 +112,7 @@ it("executes every skill command against a synthetic production HTTP library and
       return result.stdout;
     };
     const connection = await commands("connect.md");
-    expect(connection).toHaveLength(2);
+    expect(connection).toHaveLength(3);
     expect(await shell(connection[0]!)).toBe("连接已保存。\n");
     const privateConfig = await readFile(join(CONFIG_DIR, "curl.conf"), "utf8");
     secret = /Bearer ([^"\n]+)/u.exec(privateConfig)![1]!;
@@ -123,6 +123,36 @@ it("executes every skill command against a synthetic production HTTP library and
       0o600,
     );
     await shell(connection[1]!);
+    // connect.md "接上 MCP": the client configuration holds only the address
+    // and the header helper; the helper reads the token from the private file.
+    const bin = join(home, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "claude"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(home, "claude-args")}"\n`,
+      { mode: 0o755 },
+    );
+    await shell(`export PATH="${bin}:/usr/bin:/bin"\n` + connection[2]!);
+    const added = (await readFile(join(home, "claude-args"), "utf8"))
+      .trim()
+      .split("\n");
+    expect(added.slice(0, 5)).toEqual([
+      "mcp",
+      "add-json",
+      "--scope",
+      "user",
+      "sciretriever",
+    ]);
+    expect(added[5]!.includes(secret)).toBe(false);
+    const entry = JSON.parse(added[5]!);
+    expect(entry.type).toBe("http");
+    expect(entry.url).toBe(server.origin + "/mcp");
+    const helped = await execute("bash", ["-c", entry.headersHelper], {
+      env: { PATH: "/usr/bin:/bin" },
+    });
+    expect(JSON.parse(helped.stdout)).toEqual({
+      Authorization: `Bearer ${secret}`,
+    });
     const reference = JSON.parse(
       await readFile(join(WORK_DIR, "instructions.json"), "utf8"),
     ).result;

@@ -11,7 +11,7 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 
 | 要做的事                    | 读                                          |
 | --------------------------- | ------------------------------------------- |
-| 第一次连接，或密钥/令牌失效 | [connect.md](connect.md)                    |
+| 第一次连接、装好 skill 与 MCP，或密钥/令牌失效 | [connect.md](connect.md)                    |
 | 代使用者把书目与 PDF 入库   | [import.md](import.md)                      |
 | 只有 PDF，没有书目文件      | [import.md](import.md#只有-pdf没有书目文件) |
 | 数据在 Zotero 里            | [source-zotero.md](source-zotero.md)        |
