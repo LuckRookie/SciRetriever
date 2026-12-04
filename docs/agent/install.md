@@ -50,12 +50,12 @@
 
 使用者给你的是文献库地址和连接码（来自网页“设置 → 设备连接 → 连接 Agent”）。连接码里也带着地址。不要猜地址或端口。
 
-下面的命令用这几个变量，先按你的环境设好：
+下面的命令用这几个变量，先按你的环境设好。路径一律写成绝对路径（用 `$HOME` 拼，不要在引号里写 `~`，那样不会展开）：
 
-- `CONFIG_DIR`：私有连接目录，默认 `~/.config/sciretriever`；
-- `SKILL_DIR`：skill 的安装位置，Claude Code 是 `~/.claude/skills/sciretriever`；
-- `WORK_DIR`：本次工作的私有临时目录；
-- `PAIRING_FILE`：只有本人可读的文件，里面是连接码。用 heredoc 或编辑器把连接码写进去，不要把它作为参数传给程序。
+- `CONFIG_DIR`：私有连接目录，默认 `$HOME/.config/sciretriever`；
+- `SKILL_DIR`：skill 的安装位置，Claude Code 是 `$HOME/.claude/skills/sciretriever`；
+- `WORK_DIR`：本次工作的私有临时目录，先建好，例如 `WORK_DIR=$(mktemp -d)`，权限 0700；
+- `PAIRING_FILE`：放在 `WORK_DIR` 里、只有本人可读的文件，里面是连接码。连接码在使用者交来的话里：用 heredoc 写进去，或用程序从使用者给的文件里取出来；不要把它作为参数传给程序，命令行参数在进程列表里看得到。
 
 Windows 上的 Python 命令可能是 `py` 或 `python`，不是 `python3`。
 
@@ -149,15 +149,15 @@ cp -R "$WORK_DIR/skill/sciretriever" "$SKILL_DIR"
     "{\"type\":\"http\",\"url\":\"$ADDR/mcp\",\"headersHelper\":\"python3 $SKILL_DIR/scripts/mcp_headers.py $CONFIG_DIR\"}"
   ```
 
-  环境里设了 `HTTPS_PROXY` 或 `HTTP_PROXY`、而文献库在本机或局域网时，Claude Code 会把请求发给代理，结果是 502。这时把文献库的主机名加进 `NO_PROXY`，例如在 `~/.claude/settings.json` 的 `env` 里写 `"NO_PROXY": "127.0.0.1,localhost"`。
+  环境里设了 `HTTPS_PROXY` 或 `HTTP_PROXY`、而文献库在本机或局域网时，Claude Code 会把请求发给代理，结果是 502。只要设了代理，就把文献库的主机名写进 `~/.claude/settings.json` 的 `env.NO_PROXY`，例如 `"NO_PROXY": "127.0.0.1,localhost"`，新会话也能用上；当前终端里已经有 `NO_PROXY` 不算数。`settings.json` 已存在时把这一项合并进去，不要覆盖别的设置；已有 `NO_PROXY` 时在原值后面追加主机名。
 
 - **其他客户端**：用它从命令、文件或环境变量读请求头的办法，令牌同样只从 `CONFIG_DIR/curl.conf` 取。客户端只能把令牌写进配置文件时，告诉使用者，由他决定。
 
 ### 4. 确认并回报
 
 - 新加的 MCP 往往要开新会话才出现在你的工具里。出现了就调一次 `status`。
-- 当前会话里还没出现时，用客户端自己的检查代替：Claude Code 用 `claude mcp list`，`sciretriever` 显示已连接（Connected）即可；显示 502 时按上面设 `NO_PROXY`。
-- 用途在 `CONFIG_DIR/purposes`：`intake` 入库、`read` 读取、`operate` 操作。它不是秘密，可以读出来回报。缺某个用途时，请使用者在设置页重新连接并勾上。
+- 当前会话里还没出现时，用客户端自己的检查代替：Claude Code 用 `claude mcp list`，`sciretriever` 显示已连接（Connected）即可；显示 502 时，按上一步把 `NO_PROXY` 写进 `settings.json`。
+- 用途在 `CONFIG_DIR/purposes`：`intake` 入库、`read` 读取、`operate` 操作。它不是秘密，可以读出来回报。回报时说明没有的用途意味着什么，例如没有“操作”就不能发起获取 PDF、解析全文等任务；使用者要做的事需要它时，请他在设置页重新连接并勾上。
 
 向使用者回报三件事：skill 装在哪里、MCP 是否可用（当前会话还不能用时说明要开新会话）、这次连接有哪些用途。不要回报令牌。之后使用者会直接告诉你要做什么，按 skill 去做。
 
