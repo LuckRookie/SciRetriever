@@ -1368,6 +1368,52 @@ export const DOCUMENT_ALIGNMENTS_ADDITION = defineCatalogAddition(
   [DOCUMENT_TRANSLATIONS_ALIGNED_TABLE_SQL],
 );
 
+/**
+ * Web-key machine access intake constraints (ADR 0075 revised 2026-12-04).
+ * Rebuilds the three small intake tables (`intake_batches`,
+ * `intake_open_batches`, `intake_page_requests`) to allow `web-key` /
+ * `supplement:web-key` and drop the `intake_page_requests -> device_connections`
+ * foreign key while keeping every existing row and leaving `device_*` tables
+ * untouched. Storage spec 4.4 exception: stop service, back up, apply; older
+ * releases no longer open the catalog afterwards.
+ */
+export const WEB_KEY_INTAKE_BATCHES_TABLE_SQL = baseTable(
+  "intake_batches",
+).replace(
+  "initiated_by IN ('local:web','local:cli','local:mcp')",
+  "initiated_by IN ('local:web','local:cli','local:mcp','web-key')",
+);
+export const WEB_KEY_INTAKE_OPEN_BATCHES_TABLE_SQL = baseTable(
+  "intake_open_batches",
+).replace(
+  "opener IN ('supplement:web','supplement:cli','supplement:mcp')",
+  "opener IN ('web-key','supplement:web','supplement:cli','supplement:mcp','supplement:web-key')",
+);
+export const WEB_KEY_INTAKE_PAGE_REQUESTS_TABLE_SQL = baseTable(
+  "intake_page_requests",
+).replace(
+  ",FOREIGN KEY(connection_id) REFERENCES device_connections(connection_id) ON DELETE RESTRICT",
+  "",
+);
+if (
+  WEB_KEY_INTAKE_BATCHES_TABLE_SQL === baseTable("intake_batches") ||
+  WEB_KEY_INTAKE_OPEN_BATCHES_TABLE_SQL === baseTable("intake_open_batches") ||
+  WEB_KEY_INTAKE_PAGE_REQUESTS_TABLE_SQL === baseTable("intake_page_requests")
+)
+  throw new Error("web-key-intake rebuild DDL failed to update base tables");
+const WEB_KEY_INTAKE_STATEMENTS = [
+  WEB_KEY_INTAKE_BATCHES_TABLE_SQL,
+  WEB_KEY_INTAKE_OPEN_BATCHES_TABLE_SQL,
+  WEB_KEY_INTAKE_PAGE_REQUESTS_TABLE_SQL,
+] as const;
+export const WEB_KEY_INTAKE_ADDITION = defineCatalogAddition(
+  "web-key-intake",
+  WEB_KEY_INTAKE_STATEMENTS,
+  [],
+  WEB_KEY_INTAKE_STATEMENTS,
+  ["intake_batches", "intake_open_batches", "intake_page_requests"],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1376,6 +1422,7 @@ export const CATALOG_ADDITIONS = [
   DOCUMENT_LAYERS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   DOCUMENT_ALIGNMENTS_ADDITION,
+  WEB_KEY_INTAKE_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

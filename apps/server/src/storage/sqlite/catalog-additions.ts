@@ -110,9 +110,13 @@ export async function applyCatalogAddition(
     const applied = await writes.run(async () => {
       started = performance.now();
       const db = new DatabaseSync(path);
+      const hasRebuilds = addition.rebuilds.length > 0;
       try {
+        // SQLite ignores PRAGMA foreign_keys changes inside a transaction;
+        // rebuilding tables referenced by FKs requires disabling FK enforcement
+        // before BEGIN IMMEDIATE and verifying PRAGMA foreign_key_check before COMMIT.
         db.exec(
-          "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE",
+          `PRAGMA foreign_keys=${hasRebuilds ? "OFF" : "ON"}; PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE`,
         );
         const position = CATALOG_ADDITIONS.findIndex(
           (known) => known.name === addition.name,
@@ -175,7 +179,10 @@ export async function applyCatalogAddition(
             addition,
           ]),
         );
+        if (hasRebuilds && db.prepare("PRAGMA foreign_key_check").all().length)
+          throw new CatalogSchemaError("catalog-addition-not-additive");
         db.exec("COMMIT");
+        if (hasRebuilds) db.exec("PRAGMA foreign_keys=ON");
         return {
           name: addition.name,
           ddl_fingerprint: addition.ddl_fingerprint,
@@ -184,6 +191,7 @@ export async function applyCatalogAddition(
       } finally {
         try {
           if (db.isTransaction) db.exec("ROLLBACK");
+          if (hasRebuilds) db.exec("PRAGMA foreign_keys=ON");
         } finally {
           db.close();
         }

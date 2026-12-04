@@ -13,6 +13,7 @@ import {
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
+  WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { archiveFixture } from "./archive-fixture.js";
 import { withoutDocumentTranslations } from "./document-translations-fixture.js";
@@ -129,6 +130,23 @@ it("upgrades an archived catalog to the document-translations addition with ever
           path,
           "--addition",
           DOCUMENT_ALIGNMENTS_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: WEB_KEY_INTAKE_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          WEB_KEY_INTAKE_ADDITION.name,
         ],
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),

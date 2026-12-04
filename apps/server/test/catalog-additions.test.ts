@@ -39,6 +39,7 @@ import {
   READING_MARKS_CONTINUED_ADDITION,
   SCHEMA_FINGERPRINT,
   SCHEMA_MANIFEST,
+  WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
@@ -431,6 +432,26 @@ it("installs the unresolved-issue index on the existing layout while old readers
         code: 0,
         value: { name: DOCUMENT_ALIGNMENTS_ADDITION.name },
       });
+      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+        reason: "catalog-addition-required",
+        addition: WEB_KEY_INTAKE_ADDITION.name,
+      });
+      expect(
+        await runCli(
+          [
+            "storage",
+            "schema-apply",
+            "--catalog",
+            path,
+            "--addition",
+            WEB_KEY_INTAKE_ADDITION.name,
+          ],
+          { home, stdout: () => {}, stderr: () => {} },
+        ),
+      ).toMatchObject({
+        code: 0,
+        value: { name: WEB_KEY_INTAKE_ADDITION.name },
+      });
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
         status: "ready",
         schema_fingerprint: SCHEMA_FINGERPRINT,
@@ -450,6 +471,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
             backfill_cursor: null,
           },
           { name: READING_MARKS_CONTINUED_ADDITION.name },
+          { name: WEB_KEY_INTAKE_ADDITION.name },
         ],
       });
     } finally {
@@ -504,6 +526,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: LIBRARY_SCALE_ADDITION.name },
         { name: LIBRARY_TRASH_ADDITION.name },
         { name: READING_MARKS_CONTINUED_ADDITION.name },
+        { name: WEB_KEY_INTAKE_ADDITION.name },
       ]);
 
       db.prepare(

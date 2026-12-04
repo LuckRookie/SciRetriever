@@ -22,6 +22,7 @@ import {
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
+  WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import {
   FIXTURE_LITERATURE,
@@ -159,7 +160,7 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
     );
     expect(again.code).not.toBe(0);
 
-    // Apply document-alignments so the current release can reopen the catalog.
+    // Apply document-alignments and web-key-intake so the current release can reopen the catalog.
     expect(
       await runCli(
         [
@@ -169,6 +170,19 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
           path,
           "--addition",
           DOCUMENT_ALIGNMENTS_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          WEB_KEY_INTAKE_ADDITION.name,
         ],
         { home, stdout: () => {}, stderr: () => {} },
       ),
