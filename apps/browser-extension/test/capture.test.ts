@@ -1,26 +1,20 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
-import { createApplication } from "../../server/src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../../server/src/bootstrap/device-routes.js";
-import { startWorkbenchHttp } from "../../server/src/workbench/http.js";
-import { ProductionWorkbenchSession } from "../../server/src/workbench/production-session.js";
-import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
-import { workbenchTestAccess } from "../../server/test/workbench-auth-fixture.js";
 import {
   buildBrowserExtension,
   packageBrowserExtension,
 } from "../../../scripts/build-browser-extension.mjs";
 import {
-  CaptureError,
   folderTree,
+  KEY_REFUSED,
   LibraryClient,
   manualIdentifier,
-  parseConnectionCode,
+  normalizeAddress,
   pdfName,
-  sha256,
   withIdentifier,
 } from "../src/capture.js";
 import type { WebPageData } from "../src/page.js";
@@ -55,18 +49,11 @@ const titled = (url: string, title: string): WebPageData => ({
   is_pdf: false,
 });
 
-it("parses connection codes, typed identifiers and page fields", () => {
-  expect(
-    parseConnectionCode(
-      `sr-connect1:${encodeURIComponent("http://localhost:4174")}:srp1_${"a".repeat(43)}`,
-    ),
-  ).toEqual({
-    address: "http://localhost:4174",
-    pairing_code: `srp1_${"a".repeat(43)}`,
-  });
-  expect(() => parseConnectionCode("http://localhost:4174")).toThrow(
-    CaptureError,
+it("reads addresses, typed identifiers and page fields", () => {
+  expect(normalizeAddress(" http://localhost:4174/ ")).toBe(
+    "http://localhost:4174",
   );
+  expect(() => normalizeAddress("localhost:4174")).toThrow("地址");
   expect(manualIdentifier("https://doi.org/10.5555/ABC")).toEqual({
     namespace: "doi",
     value: "10.5555/abc",
@@ -95,188 +82,186 @@ it("parses connection codes, typed identifiers and page fields", () => {
   ]);
 });
 
-it("pairs, previews, saves with the PDF through its batch, and is found with its PDF afterwards", async () => {
-  const home = await mkdtemp(join(tmpdir(), "sciretriever-extension-"));
-  const app = await createApplication(home, {
-    indexRefreshIntervalMs: null,
-    importSessions: { maintain: false },
-    // No real metadata source is contacted.
-    metadata: { lookup_ports: [] },
-  });
-  const session = new ProductionWorkbenchSession(null, undefined);
-  const server = await startWorkbenchHttp({
-    session,
-    assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
-    access: workbenchTestAccess,
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app, undefined, pathToFileURL(home + "/")),
-    },
-  });
-  try {
-    const { connection_code } = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Chrome 扩展",
-      purposes: ["intake"],
+/**
+ * A stand-in for the library's intake routes: it answers like the library
+ * does with the Web key (product interface 2.4.1) and records what came.
+ */
+async function fakeLibrary(key: string) {
+  const seen: {
+    path: string;
+    authorization: string | null;
+    protocol: string | null;
+    cookie: string | null;
+    body: unknown;
+  }[] = [];
+  let tries = 0;
+  const server = createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("latin1");
+    request.on("data", (chunk: string) => (raw += chunk));
+    request.on("end", () => {
+      const path = new URL(request.url ?? "/", "http://x").pathname;
+      const type = request.headers["content-type"] ?? "";
+      seen.push({
+        path,
+        authorization: request.headers.authorization ?? null,
+        protocol:
+          (request.headers["x-sciretriever-protocol-version"] as string) ??
+          null,
+        cookie: request.headers.cookie ?? null,
+        body: type.includes("json") ? JSON.parse(raw) : raw.length,
+      });
+      const reply = (status: number, body: unknown) => {
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      if (request.headers.authorization !== `Bearer ${key}`)
+        return ++tries > 2
+          ? reply(429, { protocol_version: 1, code: "login-rate-limited" })
+          : reply(401, { protocol_version: 1, code: "login-failed" });
+      const file = {
+        file_id: "00000000-0000-4000-8000-0000000000c1",
+        action: "upload",
+        status: "uploaded",
+        reason: null,
+      };
+      const result: Record<string, unknown> =
+        path === "/api/v1/intake/folders"
+          ? { items: [{ folder_id: "f1", parent_id: null, name: "Root" }] }
+          : path === "/api/v1/intake/pages/save"
+            ? {
+                item_id: "item-1",
+                batch_id: "00000000-0000-4000-8000-0000000000b1",
+                literature_id: "00000000-0000-4000-8000-0000000000a1",
+                disposition: "created",
+                metadata: { status: "completed", job_id: null, code: null },
+                missing_folder_ids: [],
+                file: { ...file, status: "pending" },
+              }
+            : path.endsWith("/bytes")
+              ? { file }
+              : { found: false };
+      reply(200, { protocol_version: 1, result });
     });
-    const { address, pairing_code } = parseConnectionCode(connection_code);
-    expect(address).toBe(server.origin);
-    // Every request to the library leaves the page's cookies behind.
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const { port } = server.address() as AddressInfo;
+  return {
+    address: `http://127.0.0.1:${port}`,
+    seen,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+it("sends the Web key as Bearer on every request, never a cookie, and says what a refused key means", async () => {
+  const library = await fakeLibrary("synthetic-web-key");
+  try {
     const sent: RequestInit[] = [];
     const fetcher: typeof fetch = (input, init) => {
       sent.push(init ?? {});
       return fetch(input, init);
     };
-    const token = await new LibraryClient(address, null, fetcher).exchange(
-      pairing_code,
+    const client = new LibraryClient(
+      library.address,
+      "synthetic-web-key",
+      fetcher,
     );
-    const client = new LibraryClient(address, token, fetcher);
-    // The library reads the page's tags itself (literature and materials 6.4.5).
-    expect(await client.lookup(page)).toMatchObject({
-      found: false,
-      has_pdf: false,
-      pdf_url: "https://journal.test/article/abc/pdf",
-      metadata: {
-        title: "Argyrodite electrolyte one",
-        publication_year: 2021,
-        identifiers: [{ namespace: "doi", value: "10.5555/extension.1" }],
-      },
-      possible_duplicates: [],
-    });
-    // The folder tree to file it into.
-    const filed = (await app.folders.manage({
-      operation: "create",
-      request: { name: "Electrolytes" },
-    })) as { folder_id: string };
-    expect(
-      (await client.folders()).map((folder) => folder.folder_id),
-    ).toContain(filed.folder_id);
-
-    const pdf = workbenchPdf("10.5555/extension.1");
-    const bytes = pdf.buffer.slice(
-      pdf.byteOffset,
-      pdf.byteOffset + pdf.byteLength,
-    ) as ArrayBuffer;
+    expect((await client.folders()).map((f) => f.name)).toEqual(["Root"]);
+    expect(await client.lookup(page)).toEqual({ found: false });
     const saved = await client.save({
-      request_id: crypto.randomUUID(),
+      request_id: "r1",
       page,
-      folder_ids: [filed.folder_id],
+      folder_ids: [],
       file: {
         file_name: "abc.pdf",
-        size_bytes: bytes.byteLength,
-        sha256: await sha256(bytes),
+        size_bytes: 3,
+        sha256: "0".repeat(64),
         source_url: "https://cdn.journal.test/abc.pdf",
       },
     });
-    expect(saved).toMatchObject({
-      metadata: { status: "unavailable" },
-      disposition: "created",
-      missing_folder_ids: [],
-      file: { action: "upload", status: "pending" },
-    });
-    const file = await client.bytes(saved, new Blob([bytes]));
-    expect(file.status).toBe("uploaded");
-    expect(await client.lookup(page)).toMatchObject({
-      found: true,
-      has_pdf: true,
-      library_title: "Argyrodite electrolyte one",
-    });
-
-    // A page with a title and no identifier is collected too.
-    const first = titled(
-      "https://blog.test/notes/one",
-      "A page with only a title about argyrodite interfaces",
-    );
-    expect(await client.lookup(first)).toMatchObject({
-      found: false,
-      possible_duplicates: [],
-    });
-    const kept = await client.save({
-      request_id: crypto.randomUUID(),
-      page: first,
-      folder_ids: [],
-      file: null,
-    });
-    expect(kept).toMatchObject({ disposition: "created", file: null });
-    // Another page that may be the same paper: the library lists it, and
-    // nothing is collected until the user chooses (6.4.8).
-    const second = titled(
-      "https://mirror.test/notes/one-copy",
-      "A page with only a title about argyrodite interface",
-    );
-    const preview = await client.lookup(second);
-    expect(preview.possible_duplicates.map((d) => d.literature_id)).toEqual([
-      kept.literature_id,
-    ]);
-    await expect(
-      client.save({
-        request_id: crypto.randomUUID(),
-        page: second,
-        folder_ids: [],
-        file: null,
-      }),
-    ).rejects.toMatchObject({ code: "intake-decision-required" });
     expect(
-      await client.save({
-        request_id: crypto.randomUUID(),
-        page: second,
-        folder_ids: [],
-        file: null,
-        duplicate_decision: {
-          kind: "merge",
-          literature_id: kept.literature_id!,
-        },
-      }),
-    ).toMatchObject({ literature_id: kept.literature_id });
-    expect(sent.length).toBeGreaterThanOrEqual(10);
+      (
+        await client.bytes(
+          saved,
+          new Blob(["pdf"], { type: "application/pdf" }),
+        )
+      ).status,
+    ).toBe("uploaded");
+    expect(library.seen.map((r) => r.path)).toEqual([
+      "/api/v1/intake/folders",
+      "/api/v1/intake/pages/preview",
+      "/api/v1/intake/pages/save",
+      "/api/v1/intake/batches/00000000-0000-4000-8000-0000000000b1/files/00000000-0000-4000-8000-0000000000c1/bytes",
+    ]);
+    expect(
+      library.seen.every(
+        (r) =>
+          r.authorization === "Bearer synthetic-web-key" &&
+          r.protocol === "1" &&
+          r.cookie === null,
+      ),
+    ).toBe(true);
+    expect(library.seen[1]!.body).toEqual({
+      protocol_version: 1,
+      request: { page },
+    });
     expect(sent.every((init) => init.credentials === "omit")).toBe(true);
 
-    // A token without the intake purpose is refused with a plain explanation.
-    const other = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Agent",
-      purposes: ["read"],
+    // A wrong key, then too many tries: the library's codes, in plain words.
+    const wrong = new LibraryClient(library.address, "wrong");
+    await expect(wrong.folders()).rejects.toMatchObject({
+      code: KEY_REFUSED,
+      message: "密钥已失效，请重新填写",
     });
-    const agent = new LibraryClient(
-      address,
-      await new LibraryClient(address, null).exchange(
-        parseConnectionCode(other.connection_code).pairing_code,
-      ),
-    );
-    await expect(agent.lookup(page)).rejects.toMatchObject({
-      code: "device-purpose-forbidden",
+    await wrong.folders().catch(() => undefined);
+    await expect(wrong.lookup(page)).rejects.toMatchObject({
+      code: "login-rate-limited",
+      message: "尝试次数太多，请 1 分钟后再试",
     });
     // An address nobody listens on reads as unreachable, naming the address.
     await expect(
-      new LibraryClient("http://127.0.0.1:9", token).lookup(page),
+      new LibraryClient("http://127.0.0.1:9", "synthetic-web-key").lookup(page),
     ).rejects.toMatchObject({
       code: "unreachable",
       message: "连不上 http://127.0.0.1:9",
     });
+  } finally {
+    await library.close();
+  }
+}, 60000);
 
-    // The library serves the package this build produces.
-    const built = join(home, "extension");
-    await packageBrowserExtension(
-      await buildBrowserExtension(built),
-      join(home, "browser-extension.zip"),
+it("builds a popup-only package: no background, no permission beyond the active tab, scripting and storage", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-extension-"));
+  try {
+    const built = await buildBrowserExtension(join(home, "extension"));
+    expect((await readdir(built)).sort()).toEqual([
+      "manifest.json",
+      "popup.css",
+      "popup.html",
+      "popup.js",
+    ]);
+    const manifest = JSON.parse(
+      await readFile(join(built, "manifest.json"), "utf8"),
     );
-    const download = await fetch(`${address}/api/v1/intake/extension`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(download.status).toBe(200);
-    expect(Buffer.from(await download.arrayBuffer())).toEqual(
-      await readFile(join(home, "browser-extension.zip")),
-    );
-    expect(
-      JSON.parse(await readFile(join(built, "manifest.json"), "utf8")),
-    ).toMatchObject({
+    expect(manifest).toMatchObject({
       manifest_version: 3,
       permissions: ["activeTab", "scripting", "storage"],
     });
+    expect(manifest.background).toBeUndefined();
+    const zipped = await packageBrowserExtension(
+      built,
+      join(home, "browser-extension.zip"),
+    );
+    expect((await readFile(zipped)).subarray(0, 2).toString()).toBe("PK");
   } finally {
-    await server.close();
-    await session.close();
-    await app.close();
     await rm(home, { recursive: true, force: true });
   }
 }, 60000);
+
+// The library's own intake routes with the Web key are tested with the
+// server; against them, end to end, once they accept the key (ADR 0075).
+it.todo(
+  "previews, saves with the PDF through its batch and is found with its PDF afterwards, against the real library with the Web key",
+);

@@ -2,11 +2,11 @@ import { readPage, type WebPageData } from "./page.js";
 import {
   CaptureError,
   folderTree,
+  KEY_REFUSED,
   LibraryClient,
   manualIdentifier,
   normalizeAddress,
   originPattern,
-  parseConnectionCode,
   pdfName,
   sha256,
   withIdentifier,
@@ -20,16 +20,34 @@ import {
 const app = document.getElementById("app")!;
 const footer = document.getElementById("footer")!;
 
+/**
+ * The library's address and the Web key, kept in the extension's own local
+ * storage, never synced (ADR 0075, revised 2026-12-04). A device token kept
+ * by an earlier version is no longer accepted and is dropped.
+ */
 interface Connection {
   address: string;
-  token: string;
+  key: string;
 }
+const DEFAULT_ADDRESS = "http://localhost:4174";
 async function stored(): Promise<Connection | null> {
-  const value = await chrome.storage.local.get(["address", "token"]);
-  return typeof value.address === "string" && typeof value.token === "string"
-    ? { address: value.address, token: value.token }
+  const value = await chrome.storage.local.get(["address", "key", "token"]);
+  if (value.token !== undefined) await chrome.storage.local.remove(["token"]);
+  return typeof value.address === "string" && typeof value.key === "string"
+    ? { address: value.address, key: value.key }
     : null;
 }
+async function storedAddress(): Promise<string> {
+  const { address } = await chrome.storage.local.get(["address"]);
+  return typeof address === "string" ? address : DEFAULT_ADDRESS;
+}
+/** The key was refused: forget it and ask for it again. */
+async function keyExpired() {
+  await chrome.storage.local.remove(["key"]);
+  await connect("密钥已失效，请重新填写");
+}
+const refused = (error: unknown) =>
+  error instanceof CaptureError && error.code === KEY_REFUSED;
 
 /** A small element builder: tag, attributes, children. */
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -74,65 +92,81 @@ function button(
   return element;
 }
 
-/** Not connected: paste the code from the settings page. */
-function connect(note: string | null = null) {
+/**
+ * Not connected: the library's address and the Web key. The key is tried
+ * once against the library and kept only when it is accepted.
+ */
+async function connect(note: string | null = null) {
   setFooter(null);
-  const input = h("input", {
-    id: "code",
-    type: "text",
-    placeholder: "sr-connect1:…",
+  const address = h("input", {
+    id: "address",
+    type: "url",
+    value: await storedAddress(),
     autocomplete: "off",
     spellcheck: "false",
+  });
+  const key = h("input", {
+    id: "key",
+    type: "password",
+    autocomplete: "off",
   });
   const status = h("p", { class: "note", role: "status" }, note ?? "");
   const submit = button(
     "连接",
     async () => {
-      let parsed: ReturnType<typeof parseConnectionCode>;
+      let origin: string;
       try {
-        parsed = parseConnectionCode(input.value);
+        origin = normalizeAddress(address.value);
       } catch (error) {
-        status.textContent = message("连接码格式不对。")(error);
+        status.textContent = message("地址格式不对。")(error);
+        return;
+      }
+      if (!key.value) {
+        status.textContent = "请填写 Web 密钥。";
+        key.focus();
         return;
       }
       // Asked inside the click: the browser only grants it on a user gesture.
       if (
         !(await chrome.permissions.request({
-          origins: [originPattern(parsed.address)],
+          origins: [originPattern(origin)],
         }))
       ) {
-        status.textContent = `没有访问 ${parsed.address} 的权限，扩展无法连接。`;
+        status.textContent = `没有访问 ${origin} 的权限，扩展无法连接`;
         return;
       }
       submit.disabled = true;
       status.textContent = "正在连接…";
       try {
-        const token = await new LibraryClient(parsed.address, null).exchange(
-          parsed.pairing_code,
-        );
-        await chrome.storage.local.set({ address: parsed.address, token });
+        await new LibraryClient(origin, key.value).folders();
+        await chrome.storage.local.set({ address: origin, key: key.value });
         await start();
       } catch (error) {
         submit.disabled = false;
         status.textContent =
           error instanceof CaptureError && error.code === "unreachable"
             ? `${error.message}。文献库在服务器上时，请检查端口映射是否开着。`
-            : message("连接失败。")(error);
+            : refused(error)
+              ? "密钥不对"
+              : message("连接失败。")(error);
       }
     },
     "primary",
   );
   show(
     h("h1", {}, "连接文献库"),
-    h("label", { for: "code" }, "粘贴文献库设置页“设备连接”里生成的连接码"),
-    input,
+    h("label", { for: "address" }, "文献库地址"),
+    address,
+    h("label", { for: "key" }, "Web 密钥"),
+    key,
+    h("p", { class: "note" }, "登录文献库用的密码，或启动时显示的 api_key。"),
     h("div", { class: "actions" }, submit),
     status,
   );
-  input.focus();
+  (address.value ? key : address).focus();
 }
 
-/** Address and disconnect; the token stays when only the address changes. */
+/** Address and disconnect; the key stays when only the address changes. */
 function settings(connection: Connection) {
   const input = h("input", {
     id: "address",
@@ -150,8 +184,8 @@ function settings(connection: Connection) {
       { class: "actions" },
       button("返回", start, "text"),
       button("断开连接", async () => {
-        await chrome.storage.local.remove(["address", "token"]);
-        connect("已删除本机保存的令牌。请到文献库设置页撤销这个设备。");
+        await chrome.storage.local.remove(["key"]);
+        await connect("已删除本机保存的密钥。");
       }),
       button(
         "保存地址",
@@ -185,14 +219,7 @@ function unreachable(connection: Connection, error: unknown) {
   const reachable = !(
     error instanceof CaptureError && error.code === "unreachable"
   );
-  const revoked =
-    error instanceof CaptureError &&
-    ["device-token-invalid", "device-revoked"].includes(error.code);
-  if (revoked) {
-    void chrome.storage.local.remove(["token"]);
-    connect(message("")(error));
-    return;
-  }
+  if (refused(error)) return void keyExpired();
   show(
     h("h1", {}, reachable ? "出错了" : `连不上 ${connection.address}`),
     h(
@@ -310,7 +337,7 @@ function folderSelect(folders: Folder[]) {
 }
 
 async function lookup(connection: Connection, page: WebPageData) {
-  const client = new LibraryClient(connection.address, connection.token);
+  const client = new LibraryClient(connection.address, connection.key);
   show(h("p", { class: "note", role: "status" }, "正在查询文献库…"));
   let found: Lookup;
   let folders: Folder[] = [];
@@ -520,6 +547,7 @@ async function save(
       ...(decision ? { duplicate_decision: decision } : {}),
     });
   } catch (error) {
+    if (refused(error)) return keyExpired();
     status.textContent = message("收藏失败。")(error);
     return;
   }
@@ -535,6 +563,7 @@ async function save(
               new Blob([pdf.bytes], { type: "application/pdf" }),
             );
     } catch (error) {
+      if (refused(error)) return keyExpired();
       pdfFailure = message("PDF 上传失败。")(error);
     }
   }
@@ -544,7 +573,7 @@ async function save(
           (candidate) => candidate.literature_id === decision.literature_id,
         )
       : undefined;
-  // The library forms one batch per device and day.
+  // The library forms one batch of collected pages per day.
   const day = new Date().toLocaleDateString("en-CA");
   show(
     badge(

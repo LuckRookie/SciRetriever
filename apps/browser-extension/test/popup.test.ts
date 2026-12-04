@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -81,7 +81,7 @@ interface Seen {
  * library answers through `library`, the PDF through `pdf`.
  */
 async function popup(options: {
-  stored?: { address: string; token: string } | null;
+  stored?: Record<string, string> | null;
   permission?: boolean;
   library?: (path: string, body: unknown) => unknown;
   pdf?: (route: Route) => Promise<void>;
@@ -132,7 +132,7 @@ async function popup(options: {
     {
       stored:
         options.stored === undefined
-          ? { address: ORIGIN, token: "srt1_token" }
+          ? { address: ORIGIN, key: "web-key-1" }
           : options.stored,
       permission: options.permission ?? true,
       current: page,
@@ -217,20 +217,48 @@ const library =
   };
 const today = () => new Date().toLocaleDateString("en-CA");
 
-it("asks for the connection code when not connected", async () => {
+/** What the popup keeps in the extension's local storage. */
+const memory = (tab: Page) =>
+  tab.evaluate(
+    () => (window as unknown as { __memory: Record<string, unknown> }).__memory,
+  );
+const refuse = (status: 401 | 429) => ({
+  status,
+  contentType: "application/json",
+  body: JSON.stringify({
+    protocol_version: 1,
+    code: status === 401 ? "login-failed" : "login-rate-limited",
+    message: "refused",
+  }),
+});
+/** Fills in the address and the Web key, and presses “连接”. */
+async function fillIn(tab: Page, address: string, key: string) {
+  await tab.getByLabel("文献库地址").fill(address);
+  await tab.getByLabel("Web 密钥").fill(key);
+  await tab.getByRole("button", { name: "连接", exact: true }).click();
+}
+
+it("asks for the address and the Web key when not connected, and needs the browser's permission for the address", async () => {
   const { tab, seen } = await popup({ stored: null, permission: false });
   try {
     await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
     expect(await tab.locator("footer").textContent()).toBe("");
+    expect(await tab.getByLabel("文献库地址").inputValue()).toBe(
+      "http://localhost:4174",
+    );
+    expect(await tab.getByLabel("Web 密钥").getAttribute("type")).toBe(
+      "password",
+    );
+    const output = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
+    if (output) {
+      await mkdir(output, { recursive: true });
+      await tab.setViewportSize({ width: 360, height: 320 });
+      await tab.screenshot({ path: join(output, "popup-not-connected.png") });
+    }
     // The browser asks for the library's address; refused, it cannot connect.
+    await fillIn(tab, "http://localhost:4174", "secret");
     await tab
-      .getByLabel("粘贴文献库设置页“设备连接”里生成的连接码")
-      .fill(
-        `sr-connect1:${encodeURIComponent("http://localhost:4174")}:srp1_${"a".repeat(43)}`,
-      );
-    await tab.getByRole("button", { name: "连接", exact: true }).click();
-    await tab
-      .getByText("没有访问 http://localhost:4174 的权限，扩展无法连接。")
+      .getByText("没有访问 http://localhost:4174 的权限，扩展无法连接")
       .waitFor();
     expect(
       await tab.evaluate(
@@ -238,6 +266,80 @@ it("asks for the connection code when not connected", async () => {
       ),
     ).toEqual([["http://localhost:4174/*"]]);
     expect(seen).toEqual([]);
+    expect(await memory(tab)).toEqual({});
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("tries the Web key once and keeps it only when the library accepts it; a wrong key and too many tries say so", async () => {
+  let answer: 200 | 401 | 429 = 401;
+  const { tab, seen } = await popup({
+    stored: null,
+    library: (path) =>
+      answer === 200 ? library(lookup())(path) : refuse(answer),
+  });
+  try {
+    await fillIn(tab, ORIGIN, "wrong");
+    await tab.getByText("密钥不对", { exact: true }).waitFor();
+    expect(await memory(tab)).toEqual({});
+    answer = 429;
+    await fillIn(tab, ORIGIN, "wrong");
+    await tab
+      .getByText("尝试次数太多，请 1 分钟后再试", { exact: true })
+      .waitFor();
+    expect(await memory(tab)).toEqual({});
+    answer = 200;
+    await fillIn(tab, ORIGIN, "web-key-2");
+    await tab
+      .getByRole("heading", { name: "Argyrodite electrolyte one" })
+      .waitFor();
+    expect(await memory(tab)).toEqual({ address: ORIGIN, key: "web-key-2" });
+    // Each try carried the key it was given, and nothing else did.
+    expect(seen.slice(0, 3).map((r) => [r.path, r.authorization])).toEqual([
+      ["/api/v1/intake/folders", "Bearer wrong"],
+      ["/api/v1/intake/folders", "Bearer wrong"],
+      ["/api/v1/intake/folders", "Bearer web-key-2"],
+    ]);
+    expect(seen.every((r) => r.cookie === null)).toBe(true);
+    expect(seen.some((r) => r.path.includes("device-connections"))).toBe(false);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("goes back to asking for the key when the library no longer accepts it, and keeps the address", async () => {
+  const { tab } = await popup({ library: () => refuse(401) });
+  try {
+    await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
+    await tab.getByText("密钥已失效，请重新填写", { exact: true }).waitFor();
+    expect(await tab.getByLabel("文献库地址").inputValue()).toBe(ORIGIN);
+    expect(await memory(tab)).toEqual({ address: ORIGIN });
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("drops a device token kept by an earlier version and asks for the Web key", async () => {
+  const { tab, seen } = await popup({
+    stored: { address: ORIGIN, token: "srd1_old" },
+  });
+  try {
+    await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
+    expect(await memory(tab)).toEqual({ address: ORIGIN });
+    expect(seen).toEqual([]);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("forgets the key on “断开连接” and keeps the address", async () => {
+  const { tab } = await popup({ library: library(lookup()) });
+  try {
+    await tab.getByRole("button", { name: "设置", exact: true }).click();
+    await tab.getByRole("button", { name: "断开连接", exact: true }).click();
+    await tab.getByText("已删除本机保存的密钥。", { exact: true }).waitFor();
+    expect(await memory(tab)).toEqual({ address: ORIGIN });
   } finally {
     await tab.context().close();
   }
@@ -295,12 +397,12 @@ it("shows a paper not in the library: title, three authors and “等”, year, 
     ).toEqual(["不放进文件夹", "电解质", "　硫化物"]);
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
     await tab.getByRole("button", { name: "收藏", exact: true }).waitFor();
-    // The page went to the library as it is, with the device token only.
+    // The page went to the library as it is, with the Web key only.
     const preview = seen.find(
       (r) => r.path === "/api/v1/intake/pages/preview",
     )!;
     expect(preview.body).toEqual({ protocol_version: 1, request: { page } });
-    expect(preview.authorization).toBe("Bearer srt1_token");
+    expect(preview.authorization).toBe("Bearer web-key-1");
     expect(seen.every((r) => r.cookie === null)).toBe(true);
     expect(seen.some((r) => r.path === "/api/v1/intake/pages/save")).toBe(
       false,

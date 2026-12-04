@@ -1,21 +1,5 @@
 import type { WebPageData } from "./page.js";
 
-/** `sr-connect1:<encoded address>:<pairing code>`, as the settings page hands it over. */
-export function parseConnectionCode(code: string): {
-  address: string;
-  pairing_code: string;
-} {
-  const match = /^sr-connect1:([^:\s]+):(srp1_[A-Za-z0-9_-]{43})$/u.exec(
-    code.trim(),
-  );
-  if (!match?.[1] || !match[2])
-    throw new CaptureError("连接码格式不对，请从设置页重新复制。", "code");
-  return {
-    address: normalizeAddress(decodeURIComponent(match[1])),
-    pairing_code: match[2],
-  };
-}
-
 /** A library address: http(s), a host and a port, nothing after it. */
 export function normalizeAddress(value: string): string {
   let url: URL;
@@ -144,15 +128,12 @@ export interface CaptureResult {
   file: FileStatus | null;
 }
 
+/** The library's answer when the Web key is wrong (product interface 2.4.1). */
+export const KEY_REFUSED = "login-failed";
 const MESSAGES: Record<string, string> = {
-  "device-pairing-expired": "连接码已过期，请到设置页重新生成。",
-  "device-pairing-used": "连接码已用过，请到设置页重新生成。",
-  "device-pairing-invalid": "连接码无效，请从设置页重新复制。",
-  "device-exchange-rate-limited": "尝试太频繁，请一分钟后再试。",
-  "device-token-invalid": "文献库不认这个扩展了，请重新连接。",
-  "device-revoked": "这个设备已在设置页撤销，请重新连接。",
-  "device-purpose-forbidden":
-    "这个连接没有“入库”用途，请重新生成连接码并勾选入库。",
+  [KEY_REFUSED]: "密钥已失效，请重新填写",
+  "login-rate-limited": "尝试次数太多，请 1 分钟后再试",
+  "credential-in-url": "地址里不能带密钥，请只填写地址。",
   "intake-item-empty": "这一页没有读到书目，无法收藏。",
   "intake-identity-conflict": "这个标识在库里对应多篇文献，请到文献库处理。",
   "intake-request-conflict": "这次收藏与之前的请求不一致，请重新打开弹窗。",
@@ -164,20 +145,20 @@ const MESSAGES: Record<string, string> = {
 };
 
 /**
- * The library's intake and pairing routes, over the browser's own fetch. Every
- * request leaves the page's cookies behind (`credentials: "omit"`): the device
- * token is the only credential.
+ * The library's intake routes, over the browser's own fetch. Every request
+ * carries the Web key as `Authorization: Bearer` and leaves the page's
+ * cookies behind (`credentials: "omit"`): the key is the only credential
+ * (ADR 0075, revised 2026-12-04).
  */
 export class LibraryClient {
   constructor(
     readonly address: string,
-    private readonly token: string | null,
+    private readonly key: string,
     private readonly fetcher: typeof fetch = (...args) => fetch(...args),
   ) {}
   private async send(
     path: string,
     init: RequestInit,
-    auth = true,
   ): Promise<Record<string, unknown>> {
     let response: Response;
     try {
@@ -187,9 +168,7 @@ export class LibraryClient {
         headers: {
           ...(init.headers as Record<string, string>),
           "X-Sciretriever-Protocol-Version": "1",
-          ...(auth && this.token
-            ? { Authorization: `Bearer ${this.token}` }
-            : {}),
+          Authorization: `Bearer ${this.key}`,
         },
       });
     } catch {
@@ -211,26 +190,12 @@ export class LibraryClient {
       throw new CaptureError("文献库的回复无法识别。", "invalid-reply");
     return body.result as Record<string, unknown>;
   }
-  private call(path: string, request: unknown, auth = true) {
-    return this.send(
-      path,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(auth ? { protocol_version: 1, request } : request),
-      },
-      auth,
-    );
-  }
-  async exchange(pairing_code: string): Promise<string> {
-    const result = await this.call(
-      "/api/v1/device-connections/exchange",
-      { pairing_code },
-      false,
-    );
-    if (typeof result.token !== "string")
-      throw new CaptureError("文献库没有给出令牌。", "invalid-reply");
-    return result.token;
+  private call(path: string, request: unknown) {
+    return this.send(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ protocol_version: 1, request }),
+    });
   }
   /** The library reads the page: in the library or not, with or without a PDF, and what it may be. */
   async lookup(page: WebPageData): Promise<Lookup> {
