@@ -251,6 +251,7 @@ it(
         e.app.configuration.parsing.archive_profile,
         proof!.version.method.page_classify,
         e.app.configuration.translation.target_language,
+        e.app.archiveLayers,
       );
       expect(await preview.reusable(state, new AbortController().signal)).toBe(
         true,
@@ -272,6 +273,7 @@ it(
         items: { steps: { step: string; status: string }[] }[];
       }>("task-run", { job_id: job.job!.job_id });
       expect(progress.items[0]!.steps.map((s) => s.step).sort()).toEqual([
+        "align",
         "arrange",
         "layers",
         "metadata",

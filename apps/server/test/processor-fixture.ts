@@ -91,6 +91,8 @@ export async function processorFixture(
         tags: e.app.tags,
         metadataFields: e.app.metadataFields,
         translate: e.app.archiveTranslation,
+        align: e.app.archiveAlignment,
+        layers: e.app.archiveLayers,
         method_sha256: await sha256(
           canonicalJsonBytes({
             method: "archive-arrange-v2",

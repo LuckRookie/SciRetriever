@@ -563,7 +563,7 @@ async function installedBrowserJourney(
     );
     await expect
       .poll(() => ui.locator(".reader-information .reader-steps").innerText())
-      .toContain("尚未核对这份 PDF 是否就是这篇文章");
+      .toContain("尚未核对 PDF 是否为本文献");
     // Reading experience 6.4 (and ADR 0071, which removed the topbar view tabs):
     // a PDF and no full text open the PDF view by themselves, in both wide and
     // narrow layouts.
