@@ -44,6 +44,20 @@ export function MaterialBadge({
   );
 }
 
+/**
+ * The note on a paper's bibliography (page specs “界面用词”, literature
+ * materials 8.4): “书目不全” while it still lacks parts, else “书目来自原文”
+ * when it was read only from the PDF's own text. Lacking parts comes first:
+ * then the bibliography has not been read yet.
+ */
+export function bibliographyNote(
+  item: LiteratureSearchItem,
+): "书目不全" | "书目来自原文" | null {
+  if (item.needs_metadata) return "书目不全";
+  if (item.bibliography_from_original_text) return "书目来自原文";
+  return null;
+}
+
 /** What kind of paper and when: “期刊论文 · 2024”. */
 export function paperKind(item: LiteratureSearchItem): string {
   const m = item.literature.metadata;
@@ -80,6 +94,7 @@ export function BibliographyContent({
   const m = item.literature.metadata;
   const doi = m.identifiers.find((id) => id.namespace === "doi")?.value;
   const kind = paperKind(item);
+  const note = bibliographyNote(item);
   const issue = [
     m.volume ? `${m.volume} 卷` : null,
     m.issue ? `${m.issue} 期` : null,
@@ -122,9 +137,7 @@ export function BibliographyContent({
               {item.text_level === "draft" ? "全文 · 未校对" : "全文 · 已校对"}
             </span>
           ) : null}
-          {item.needs_metadata ? (
-            <span className="bibliography-note">书目不全</span>
-          ) : null}
+          {note ? <span className="bibliography-note">{note}</span> : null}
         </p>
       ) : null}
       {actions ? <div className="bibliography-actions">{actions}</div> : null}

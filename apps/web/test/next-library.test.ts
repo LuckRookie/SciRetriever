@@ -802,3 +802,72 @@ it("filters the papers whose bibliography is still to complete and marks their r
     await w.close();
   }
 }, 90000);
+
+it("marks a bibliography read only from the PDF's own text “· 书目来自原文”, in the row and the preview; “书目不全” wins when both hold (literature materials 8.4)", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // The library answers, in its list and its detail, with both papers read
+    // from their own text; the one without a PDF still lacks parts as well.
+    const mark = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(mark);
+      if (!value || typeof value !== "object") return;
+      const item = value as Record<string, unknown>;
+      const literature = item.literature as
+        | { literature_id?: unknown }
+        | undefined;
+      if (literature && typeof literature.literature_id === "string") {
+        item.bibliography_from_original_text = true;
+        if (literature.literature_id === missingId) item.needs_metadata = true;
+      }
+      Object.values(item).forEach(mark);
+    };
+    await page.route(
+      (url) =>
+        [
+          "/api/v1/query/search",
+          "/api/library/search",
+          "/api/v1/query/read",
+          "/api/library/detail",
+        ].includes(url.pathname),
+      async (route) => {
+        const response = await route.fetch();
+        const json: unknown = await response.json();
+        mark(json);
+        await route.fulfill({ response, json });
+      },
+    );
+    await page.reload();
+    const rows = page.locator(".paper-row");
+    await expect.poll(() => rows.count(), { timeout: 30000 }).toBe(2);
+    const both = rows.and(page.locator(`[data-literature-id="${missingId}"]`));
+    const original = rows.and(
+      page.locator(`:not([data-literature-id="${missingId}"])`),
+    );
+    expect(await original.locator(".paper-citation").textContent()).toMatch(
+      / · 书目来自原文$/u,
+    );
+    expect(await both.locator(".paper-citation").textContent()).toMatch(
+      / · 书目不全$/u,
+    );
+    expect(await page.getByText(/书目来自原文/u).count()).toBe(1);
+    // The preview says the same, in the place of “书目不全”.
+    const note = page.locator(".library-preview .bibliography-note");
+    await original.click();
+    await expect.poll(() => note.allTextContents()).toContain("书目来自原文");
+    const output = process.env.SCIRETRIEVER_WEB_REVIEW_OUTPUT;
+    if (output) {
+      await mkdir(output, { recursive: true });
+      await page.screenshot({
+        path: join(output, "library-bibliography-from-original-text.png"),
+      });
+    }
+    await both.click();
+    await expect.poll(() => note.allTextContents()).toContain("书目不全");
+    expect(await note.allTextContents()).not.toContain("书目来自原文");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 90000);

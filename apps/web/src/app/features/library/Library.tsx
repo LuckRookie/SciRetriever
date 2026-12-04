@@ -106,6 +106,7 @@ import {
   BibliographyContent,
   MaterialBadge,
   Venue,
+  bibliographyNote,
 } from "../bibliography/Bibliography.js";
 import {
   ContextMenu,
@@ -3768,14 +3769,14 @@ const LibraryRow = memo(function LibraryRow({
       <RichTitle parts={paperTitleParts(item)} />
     </span>
   );
+  const note = bibliographyNote(item);
   const citation = (
     <span className="paper-citation">
       {rowAuthors(item)} · <Venue name={item.literature.metadata.venue} /> ·{" "}
       {item.literature.metadata.publication_year ?? "年份未提供"}
-      {/* Literature materials 8.4: its bibliography still lacks parts. */}
-      {item.needs_metadata ? (
-        <span className="paper-needs-metadata"> · 书目不全</span>
-      ) : null}
+      {/* Literature materials 8.4: its bibliography still lacks parts, or
+          was read only from the PDF's own text. */}
+      {note ? <span className="paper-needs-metadata"> · {note}</span> : null}
       {origin ? (
         <span className="paper-discovered">
           {" · "}
