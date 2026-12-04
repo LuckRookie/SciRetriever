@@ -93,6 +93,8 @@ async function referenceList(
         });
         entry = String(last.segment_id);
       }
+      // The version has an annotation, as the segments say when it does.
+      value.result.annotation_id = "a".repeat(64);
       await route.fulfill({ response, json: value });
     },
   );
@@ -748,6 +750,8 @@ async function acsStructure(page: Page, delay: { ms: number }) {
             continuation_regions: [],
           });
       });
+      // The version has an annotation, as the segments say when it does.
+      value.result.annotation_id = "d".repeat(64);
       await route.fulfill({ response, json: value });
     },
   );

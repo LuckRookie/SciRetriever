@@ -73,6 +73,12 @@ export function pdfLinkServices(options: {
   const { api, ctx, document } = options;
   // Each read is kept once it succeeds; a failed one is read again on the
   // next use, after a pause, never kept as “nothing there”.
+  /**
+   * The version's structure annotation as its segments name it: a page
+   * carries `annotation_id` only when the version has one (never a draft),
+   * so a paper without one is not asked for it.
+   */
+  let annotated: string | null = null;
   const allSegments = keptRead(async (): Promise<readonly Segment[]> => {
     if (!document) return [];
     const out: Segment[] = [];
@@ -88,6 +94,7 @@ export function pdfLinkServices(options: {
           cursor,
         },
       );
+      if (cursor === null) annotated = page.annotation_id ?? null;
       out.push(...page.segments);
       cursor = page.next_cursor;
     } while (cursor);
@@ -107,7 +114,8 @@ export function pdfLinkServices(options: {
     async (): Promise<StructureAnnotation | null> => {
       if (!document) return null;
       let continuation: string | null = null,
-        annotation: string | null = null,
+        // The one the segments named, so the two agree.
+        annotation: string | null = annotated,
         text = "";
       do {
         const reply: unknown = await archiveQuery(
@@ -147,10 +155,10 @@ export function pdfLinkServices(options: {
   let structureNow: PdfStructure | null = null,
     byteEntries: { start: number; end: number; entry: ReferenceEntry }[] = [];
   const structure = keptRead(async (): Promise<PdfStructure | null> => {
-    const [annotation, list] = await Promise.all([
-      readAnnotation(),
-      allSegments(),
-    ]);
+    const list = await allSegments();
+    // No annotation (a draft, or not arranged yet): nothing to ask for.
+    if (annotated === null) return null;
+    const annotation = await readAnnotation();
     if (!annotation) return null;
     const byId = new Map(list.map((s) => [s.segment_id, s]));
     const places = (ids: readonly string[]) =>
