@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { Agent, request } from "node:http";
+import { request } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,16 +13,14 @@ import {
   EMPTY_METADATA,
   parseLiterature,
   parseLiteratureId,
-  parseDeviceConnectionCode,
   type IntakeBatch,
   type IntakeFileStatus,
   type IntakeReport,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SqliteWorkerError } from "../src/storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../src/storage/write-admission.js";
-import { CandidateAcceptanceService } from "../src/acquisition/candidate-acceptance.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { runCli } from "../src/cli/main.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
@@ -32,6 +30,7 @@ import {
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -65,9 +64,8 @@ async function fixture(initialNow = new Date(2026, 10, 15, 12).getTime()) {
       ...(app.maintenance ? { maintenance: app.maintenance } : {}),
       access: workbenchTestAccess,
       assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
-      devices: {
-        service: app.deviceConnections,
-        routes: deviceBusinessRoutes(app),
+      machine: {
+        routes: machineBusinessRoutes(app),
       },
     });
     const login = await workbenchLogin(server.origin);
@@ -150,21 +148,6 @@ async function fixture(initialNow = new Date(2026, 10, 15, 12).getTime()) {
     );
     return batch.batch_id;
   };
-  const pair = async (
-    purposes: readonly ("intake" | "read" | "operate")[] = ["intake"],
-  ) => {
-    const p = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic importer",
-      purposes: [...purposes],
-    });
-    return app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(p.connection_code).pairing_code,
-      },
-      randomUUID(),
-    );
-  };
   const sql = (statement: string) => {
     const db = new DatabaseSync(join(home, "catalog.sqlite"), {
       readOnly: true,
@@ -185,7 +168,6 @@ async function fixture(initialNow = new Date(2026, 10, 15, 12).getTime()) {
     api,
     status,
     create,
-    pair,
     sql,
     batchPath,
     headers,
@@ -682,137 +664,68 @@ it("resets consecutive storage failures after a successfully checkpointed record
   }
 }, 40_000);
 
-it.each(["receiving", "before-acceptance"] as const)(
-  "revokes a device %s, returns 401, cleans candidates and leaves its file pending",
-  async (stage) => {
-    const f = await fixture();
-    let req: ReturnType<typeof request> | undefined;
-    let sending: ReturnType<typeof setInterval> | undefined;
-    let socketClosed = false;
-    let release: () => void = () => undefined;
-    try {
-      const device = await f.pair();
-      const id = await f.create([record(1, true)], device.token);
-      await f.api(f.batchPath(id) + "/confirm", {}, device.token);
-      let file: IntakeFileStatus | undefined;
-      await until(async () => {
-        file = (
-          await f.api<{ items: IntakeFileStatus[] }>(
-            f.batchPath(id) + "/files",
-            {},
-            device.token,
-          )
-        ).items[0];
-        return !!file;
-      });
-      const path = f.batchPath(id) + `/files/${file!.file_id}/bytes`;
-      let entered = false;
-      if (stage === "before-acceptance") {
-        const original = CandidateAcceptanceService.prototype.accept;
-        const gate = new Promise<void>((r) => {
-          release = r;
-        });
-        vi.spyOn(
-          CandidateAcceptanceService.prototype,
-          "accept",
-        ).mockImplementation(async function (
-          this: CandidateAcceptanceService,
-          ...args
-        ) {
-          entered = true;
-          await gate;
-          return original.apply(this, args);
-        });
-      }
-      const pdf = Buffer.from(workbenchPdf());
-      const response = new Promise<{ status: number; text: string }>(
-        (resolve, reject) => {
-          req = request(
-            f.origin + path,
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${device.token}`,
-                "Content-Type": "application/pdf",
-                "Content-Length": pdf.length,
-                "X-Sciretriever-Protocol-Version": "1",
-              },
-            },
-            (r) => {
-              const bytes: Buffer[] = [];
-              r.on("data", (c) => bytes.push(Buffer.from(c)));
-              r.once("end", () =>
-                resolve({
-                  status: r.statusCode!,
-                  text: Buffer.concat(bytes).toString(),
-                }),
-              );
-              r.once("error", reject);
-            },
-          );
-          req.once("error", reject);
-          req.once("socket", (socket) =>
-            socket.once("close", () => {
-              socketClosed = true;
-            }),
-          );
-          if (stage === "receiving") req.write(pdf.subarray(0, 100));
-          else req.end(pdf);
-        },
-      );
-      if (stage === "before-acceptance") {
-        await until(async () => entered);
-        expect(
-          Number(f.sql("SELECT count(*) n FROM execution_candidates")[0]!.n),
-        ).toBe(1);
-      } else {
-        sending = setInterval(() => {
-          if (!req!.destroyed) req!.write(" ");
-        }, 30);
-        await until(async () =>
-          (await readdir(f.app.files.root, { recursive: true })).some((p) =>
-            p.startsWith(".staging/stage-"),
-          ),
-        );
-      }
-      const revokedAt = performance.now();
-      await f.api("/api/v1/device-connections/revoke", {
-        connection_id: device.connection.connection_id,
-      });
-      release();
-      const denied = await response;
-      expect(denied.status).toBe(401);
-      expect(JSON.parse(denied.text).code).toBe("device-revoked");
-      await until(async () => socketClosed);
-      expect(performance.now() - revokedAt).toBeLessThan(2000);
-      await until(
-        async () =>
-          Number(f.sql("SELECT count(*) n FROM execution_candidates")[0]!.n) ===
-          0,
-      );
-      expect(
-        (await f.api<{ items: IntakeFileStatus[] }>(f.batchPath(id) + "/files"))
-          .items[0]!.status,
-      ).toBe("pending");
-      expect(
-        (await f.app.database.currentFacts(file!.literature_id))!.primary_asset,
-      ).toBeNull();
-      await until(
-        async () =>
-          (await readdir(f.app.files.root, { recursive: true })).filter(
-            (p) => p.startsWith(".staging/") || p.startsWith(".candidates/"),
-          ).length === 0,
-      );
-    } finally {
-      if (sending) clearInterval(sending);
-      release();
-      req?.destroy();
-      vi.restoreAllMocks();
-      await f.close();
-    }
-  },
-  40_000,
-);
+it("cleans staging files and leaves the file pending when a Web-key upload disconnects mid-stream", async () => {
+  const f = await fixture();
+  let req: ReturnType<typeof request> | undefined;
+  let sending: ReturnType<typeof setInterval> | undefined;
+  try {
+    const id = await f.create([record(1, true)], WORKBENCH_TEST_PASSWORD);
+    await f.api(f.batchPath(id) + "/confirm", {}, WORKBENCH_TEST_PASSWORD);
+    let file: IntakeFileStatus | undefined;
+    await until(async () => {
+      file = (
+        await f.api<{ items: IntakeFileStatus[] }>(
+          f.batchPath(id) + "/files",
+          {},
+          WORKBENCH_TEST_PASSWORD,
+        )
+      ).items[0];
+      return !!file;
+    });
+    const path = f.batchPath(id) + `/files/${file!.file_id}/bytes`;
+    const pdf = Buffer.from(workbenchPdf());
+    req = request(f.origin + path, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+        "Content-Type": "application/pdf",
+        "Content-Length": pdf.length,
+        "X-Sciretriever-Protocol-Version": "1",
+      },
+    });
+    req.on("error", () => {});
+    req.write(pdf.subarray(0, 100));
+    sending = setInterval(() => {
+      if (!req!.destroyed) req!.write(" ");
+    }, 30);
+    await until(async () =>
+      (await readdir(f.app.files.root, { recursive: true })).some((p) =>
+        p.startsWith(".staging/stage-"),
+      ),
+    );
+    clearInterval(sending);
+    sending = undefined;
+    req.destroy();
+    await until(
+      async () =>
+        (await readdir(f.app.files.root, { recursive: true })).filter(
+          (p) => p.startsWith(".staging/") || p.startsWith(".candidates/"),
+        ).length === 0,
+    );
+    expect(
+      (await f.api<{ items: IntakeFileStatus[] }>(f.batchPath(id) + "/files"))
+        .items[0]!.status,
+    ).toBe("pending");
+    expect(
+      (await f.app.database.currentFacts(file!.literature_id))!.primary_asset,
+    ).toBeNull();
+  } finally {
+    if (sending) clearInterval(sending);
+    req?.destroy();
+    vi.restoreAllMocks();
+    await f.close();
+  }
+}, 40_000);
 
 it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day batch, and keeps existing PDF bytes", async () => {
   const f = await fixture();
@@ -911,13 +824,12 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
         })
       ).status,
     ).toBe(400);
-    const readDevice = await f.pair(["read"]);
     expect(
       (
-        await fetch(f.url(path, readDevice.token), {
+        await fetch(f.url(path, "srd1_retired_token"), {
           method: "POST",
           headers: {
-            ...f.headers(readDevice.token),
+            ...f.headers("srd1_retired_token"),
             "Content-Type": "application/pdf",
             "X-Sciretriever-Protocol-Version": "1",
             "X-Sciretriever-File-Name": encodeURIComponent("Synthetic.pdf"),
@@ -925,7 +837,7 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
           body: new Uint8Array(workbenchPdf()),
         })
       ).status,
-    ).toBe(403);
+    ).toBe(401);
     expect(
       (
         await fetch(f.url(path), {
@@ -944,128 +856,6 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
     await f.close();
   }
 }, 60_000);
-
-it("closes a keep-alive upload revoked between authentication and subscription with a 401", async () => {
-  const f = await fixture(),
-    agent = new Agent({ keepAlive: true, maxSockets: 1 });
-  let req: ReturnType<typeof request> | undefined;
-  try {
-    const device = await f.pair(),
-      id = await f.create([record(8, true)], device.token);
-    await f.api(f.batchPath(id) + "/confirm", {}, device.token);
-    let file: IntakeFileStatus | undefined;
-    await until(async () => {
-      file = (
-        await f.api<{ items: IntakeFileStatus[] }>(
-          f.batchPath(id) + "/files",
-          {},
-          device.token,
-        )
-      ).items[0];
-      return !!file;
-    });
-    const actual = f.app.importSessions.requireOwner.bind(f.app.importSessions);
-    const owner = vi
-      .spyOn(f.app.importSessions, "requireOwner")
-      .mockImplementationOnce(async (...args) => {
-        await actual(...args);
-        await f.api("/api/v1/device-connections/revoke", {
-          connection_id: device.connection.connection_id,
-        });
-      });
-    let closed = false;
-    const started = performance.now();
-    const status = await new Promise<number>((resolve, reject) => {
-      req = request(
-        f.url(f.batchPath(id) + `/files/${file!.file_id}/bytes`, device.token),
-        {
-          method: "POST",
-          agent,
-          headers: {
-            Authorization: `Bearer ${device.token}`,
-            Connection: "keep-alive",
-            "Content-Type": "application/pdf",
-            "X-Sciretriever-Protocol-Version": "1",
-          },
-        },
-        (r) => {
-          r.resume();
-          r.once("end", () => resolve(r.statusCode!));
-          r.once("error", reject);
-        },
-      );
-      req.once("socket", (socket) =>
-        socket.once("close", () => {
-          closed = true;
-        }),
-      );
-      req.once("error", reject);
-      req.end(workbenchPdf());
-    });
-    owner.mockRestore();
-    expect(status).toBe(401);
-    await until(async () => closed);
-    expect(performance.now() - started).toBeLessThan(2000);
-    expect(
-      (await f.app.database.currentFacts(file!.literature_id))!.primary_asset,
-    ).toBeNull();
-  } finally {
-    req?.destroy();
-    agent.destroy();
-    vi.restoreAllMocks();
-    await f.close();
-  }
-}, 30_000);
-
-it("retains an accepted device PDF and its settled report after revocation", async () => {
-  const f = await fixture();
-  try {
-    const device = await f.pair(),
-      id = await f.create([record(9, true)], device.token);
-    await f.api(f.batchPath(id) + "/confirm", {}, device.token);
-    let file: IntakeFileStatus | undefined;
-    await until(async () => {
-      file = (
-        await f.api<{ items: IntakeFileStatus[] }>(
-          f.batchPath(id) + "/files",
-          {},
-          device.token,
-        )
-      ).items[0];
-      return !!file;
-    });
-    const pdf = Buffer.from(workbenchPdf());
-    const uploaded = await fetch(
-      f.url(f.batchPath(id) + `/files/${file!.file_id}/bytes`, device.token),
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${device.token}`,
-          "Content-Type": "application/pdf",
-          "X-Sciretriever-Protocol-Version": "1",
-        },
-        body: new Uint8Array(pdf),
-      },
-    );
-    expect(uploaded.status).toBe(200);
-    expect((await uploaded.json()).result.file.status).toBe("uploaded");
-    await f.api("/api/v1/device-connections/revoke", {
-      connection_id: device.connection.connection_id,
-    });
-    const settled = await f.api<{ items: IntakeFileStatus[] }>(
-      f.batchPath(id) + "/files",
-      { pending: false },
-    );
-    expect(settled.items[0]!.status).toBe("uploaded");
-    expect(
-      (await f.app.database.currentFacts(file!.literature_id))!.primary_asset!
-        .sha256,
-    ).toBe(createHash("sha256").update(pdf).digest("hex"));
-    expect((await f.status(id)).result).toBe("completed");
-  } finally {
-    await f.close();
-  }
-}, 30_000);
 
 it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 16 MiB into separate daily batches", async () => {
   const f = await fixture();
@@ -1159,57 +949,10 @@ it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 
   }
 }, 90_000);
 
-it("aborts a device PDF supplement upload with 401 when revoked mid-stream and supports CLI import supplement-pdf", async () => {
+it("supports CLI import supplement-pdf with unified uploaded, existing and conflict semantics", async () => {
   const f = await fixture();
-  let req: ReturnType<typeof request> | undefined;
   try {
-    await f.app.database.putLiterature(parseLiterature(FIXTURE_LITERATURE));
-    const device = await f.pair(["intake"]);
-    const path = `/api/v1/intake/literatures/${FIXTURE_LITERATURE.literature_id}/pdf`;
-    const pdf = Buffer.from(workbenchPdf("10.5555/revoke-supplement"));
-    const half = Math.floor(pdf.length / 2);
-    const responsePromise = new Promise<{ status: number; body: string }>(
-      (resolve, reject) => {
-        req = request(
-          f.url(path, device.token),
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${device.token}`,
-              "Content-Type": "application/pdf",
-              "X-Sciretriever-Protocol-Version": "1",
-              "X-Sciretriever-File-Name": encodeURIComponent("revoked.pdf"),
-              "Content-Length": String(pdf.length),
-            },
-          },
-          (res) => {
-            const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
-            res.once("end", () =>
-              resolve({
-                status: res.statusCode!,
-                body: Buffer.concat(chunks).toString("utf8"),
-              }),
-            );
-            res.once("error", reject);
-          },
-        );
-        req.once("error", () => {});
-        req.write(pdf.subarray(0, half));
-      },
-    );
-    await delay(100);
-    await f.api("/api/v1/device-connections/revoke", {
-      connection_id: device.connection.connection_id,
-    });
-    const outcome = await responsePromise;
-    expect(outcome.status).toBe(401);
-    expect(JSON.parse(outcome.body)).toMatchObject({ code: "device-revoked" });
-    expect(
-      (await f.app.database.currentFacts(FIXTURE_LITERATURE.literature_id))!
-        .primary_asset,
-    ).toBeNull();
-
+    const pdf = Buffer.from(workbenchPdf("10.5555/cli-supplement"));
     // CLI import supplement-pdf returns unified {batch_id, file} semantics
     // (uploaded / existing / conflict) and collects a candidate literature.
     const candidateId = parseLiteratureId(
@@ -1267,7 +1010,6 @@ it("aborts a device PDF supplement upload with 401 when revoked mid-stream and s
       },
     });
   } finally {
-    req?.destroy();
     await f.close();
   }
 }, 40_000);

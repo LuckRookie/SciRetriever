@@ -79,14 +79,6 @@ const layoutModule = await import(
     import.meta.url,
   ).href
 );
-const deviceModule = await import(
-  new URL(
-    import.meta.url.endsWith(".ts")
-      ? "./device-connection-engine.ts"
-      : "./device-connection-engine.js",
-    import.meta.url,
-  ).href
-);
 const withdrawalModule: typeof import("./intake-withdrawal-engine.js") =
   await import(
     new URL(
@@ -5572,9 +5564,6 @@ port.on("message", (message: WorkerMessage) => {
               : "intake-unavailable";
           value = { ok: false, code };
         }
-        break;
-      case "device_connections":
-        value = deviceModule.runDeviceStorage(db, message.command.command);
         break;
       case "intake_withdrawn":
         value = visibilityModule.literatureWithdrawn(

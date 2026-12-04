@@ -1,18 +1,14 @@
 import { expect, it } from "vitest";
-import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  DEVICE_PURPOSES,
-  parseDeviceConnectionCode,
-} from "@sciretriever/contracts";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { createTaskOperations } from "../src/entry/task-operations.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { runCli } from "../src/cli/main.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -22,7 +18,7 @@ import {
   catalogRows,
 } from "./intake-withdrawal-fixture.js";
 
-it("requires Web login, client, Origin and CSRF for all five routes; every device purpose and MCP/CLI are refused", async () => {
+it("requires Web login, client, Origin and CSRF for all five routes; Bearer Web key and MCP/CLI are refused", async () => {
   const f = await withdrawalFixture(),
     screen = new ProductionWorkbenchSession(null, undefined);
   const server = await startWorkbenchHttp({
@@ -30,9 +26,8 @@ it("requires Web login, client, Origin and CSRF for all five routes; every devic
     tasks: createTaskOperations(f.app)!,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "offline" }]]),
-    devices: {
-      service: f.app.deviceConnections,
-      routes: deviceBusinessRoutes(f.app),
+    machine: {
+      routes: machineBusinessRoutes(f.app),
     },
   });
   const client = new Client({ name: "withdrawal-boundary", version: "1" });
@@ -60,43 +55,21 @@ it("requires Web login, client, Origin and CSRF for all five routes; every devic
         },
         body,
       });
-    for (const purpose of DEVICE_PURPOSES) {
-      const pairing = await f.app.deviceConnections.create({
-        address: server.origin,
-        name: "Synthetic purpose " + purpose,
-        purposes: [purpose],
+    for (const path of paths) {
+      const response = await post(path, {
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
       });
-      const { token } = await f.app.deviceConnections.exchange(
-        {
-          pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-            .pairing_code,
-        },
-        randomUUID(),
-      );
-      for (const path of paths) {
-        const response = await post(path, { Authorization: `Bearer ${token}` });
-        expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-          code: "device-purpose-forbidden",
-        });
-      }
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        code: "bearer-not-allowed",
+      });
     }
-    const allPurposes = await f.app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic full-purpose MCP",
-      purposes: [...DEVICE_PURPOSES],
-    });
-    const { token: allToken } = await f.app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(allPurposes.connection_code)
-          .pairing_code,
-      },
-      randomUUID(),
-    );
     transport = new StreamableHTTPClientTransport(
       new URL("/mcp", server.origin),
       {
-        requestInit: { headers: { Authorization: `Bearer ${allToken}` } },
+        requestInit: {
+          headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
+        },
         reconnectionOptions: {
           maxRetries: 0,
           initialReconnectionDelay: 1000,

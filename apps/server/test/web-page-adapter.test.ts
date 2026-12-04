@@ -255,21 +255,12 @@ it("uses the adapter at the single-page boundary and preserves page fields as we
       ["citation_title", "Synthetic raw-page title"],
       ["citation_doi", "10.5555/rawpage"],
     ]);
-    const pairing = await app.deviceConnections.create({
-      address: "http://127.0.0.1:3001",
-      name: "Synthetic",
-      purposes: ["intake"],
-    });
-    const connection = await app.deviceConnections.exchange(
-      { pairing_code: pairing.connection_code.split(":")[2] },
-      randomUUID(),
-    );
     expect(await app.capture.lookup({ page: input })).toMatchObject({
       found: false,
       metadata: { title: "Synthetic raw-page title" },
     });
     expect((await app.library.search({ query: {} })).total_count).toBe(0);
-    const saved = await app.capture.save(connection.connection.connection_id, {
+    const saved = await app.capture.save({
       request_id: randomUUID(),
       page: input,
     });

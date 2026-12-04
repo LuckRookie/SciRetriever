@@ -13,7 +13,10 @@ import {
 } from "../../server/test/workbench-auth-fixture.js";
 import { nextAssets } from "./next-workspace-fixture.js";
 import { importExport } from "./import-flow-fixture.js";
-import { DeviceRouteRegistry } from "../../server/src/workbench/device-http.js";
+import {
+  intakeArtifactRoutes,
+  MachineRouteRegistry,
+} from "../../server/src/workbench/machine-http.js";
 import { importHttpRoutes } from "../../server/src/workbench/import-http.js";
 
 it(
@@ -76,11 +79,11 @@ it(
         assets: await nextAssets(),
         ...createMetadataOperations(env.app),
         query: { application: query },
-        devices: {
-          service: env.app.deviceConnections,
-          routes: new DeviceRouteRegistry(
-            importHttpRoutes(env.app.importSessions, env.app.deviceConnections),
-          ),
+        machine: {
+          routes: new MachineRouteRegistry([
+            ...importHttpRoutes(env.app.importSessions),
+            ...intakeArtifactRoutes(),
+          ]),
         },
         library: {
           queries: env.app.library,

@@ -9,15 +9,15 @@ import { expect, it, vi } from "vitest";
 import {
   EMPTY_METADATA,
   parseMetadataObservation,
-  type DevicePurpose,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -89,26 +89,10 @@ async function fixture(failing = false) {
       ["/auth", { contentType: "text/html", body: "login" }],
     ]),
     access: workbenchTestAccess,
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app, undefined, pathToFileURL(home + "/")),
+    machine: {
+      routes: machineBusinessRoutes(app, undefined, pathToFileURL(home + "/")),
     },
   });
-  const pair = async (purposes: DevicePurpose[] = ["intake"]) => {
-    const pairing = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic capture",
-      purposes,
-    });
-    const exchanged = await app.deviceConnections.exchange(
-      { pairing_code: pairing.connection_code.split(":")[2] },
-      randomUUID(),
-    );
-    return {
-      token: exchanged.token,
-      connection_id: exchanged.connection.connection_id,
-    };
-  };
   const send = (
     token: string,
     path: string,
@@ -155,7 +139,7 @@ async function fixture(failing = false) {
     home,
     app,
     server,
-    pair,
+    key: WORKBENCH_TEST_PASSWORD,
     send,
     call,
     sql,
@@ -196,7 +180,7 @@ async function* chunks(bytes: Uint8Array) {
   for (let i = 0; i < bytes.length; i += 1024)
     yield bytes.subarray(i, i + 1024);
 }
-it("admits only intake purposes, binds captures to the originating device and never persists or logs tokens", async () => {
+it("admits Web key for page capture, refuses Web login with 403 intake-key-required, and never persists or logs secrets", async () => {
   const f = await fixture();
   const logs: string[] = [];
   const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -204,26 +188,6 @@ it("admits only intake purposes, binds captures to the originating device and ne
     return true;
   });
   try {
-    const owner = await f.pair(),
-      other = await f.pair();
-    for (const purpose of ["read", "operate"] as const) {
-      const wrong = await f.pair([purpose]);
-      for (const path of [
-        "pages/preview",
-        "pages/save",
-        "batches/00000000-0000-4000-8000-000000000001/status",
-        "batches/00000000-0000-4000-8000-000000000001/files/00000000-0000-4000-8000-000000000002/hash",
-        "batches/00000000-0000-4000-8000-000000000001/files/00000000-0000-4000-8000-000000000002/bytes",
-      ])
-        expect((await f.send(wrong.token, path, {})).status).toBe(403);
-      expect(
-        (
-          await fetch(f.server.origin + "/api/v1/intake/extension", {
-            headers: { Authorization: `Bearer ${wrong.token}` },
-          })
-        ).status,
-      ).toBe(403);
-    }
     expect(
       (
         await fetch(f.server.origin + "/api/v1/intake/pages/save", {
@@ -231,90 +195,113 @@ it("admits only intake purposes, binds captures to the originating device and ne
         })
       ).status,
     ).toBe(401);
+    const retired = await f.send("srd1_retired_token", "pages/save", {});
+    expect(retired.status).toBe(401);
+    expect((await retired.json()).code).toBe("login-failed");
+
+    // Web login calling /pages/save or /pages/preview is rejected with 403 intake-key-required.
+    const login = await workbenchLogin(f.server.origin);
+    const root = await fetch(f.server.origin, { headers: { Cookie: login } });
+    const cookie =
+      login +
+      "; " +
+      root.headers
+        .getSetCookie()
+        .map((v) => v.split(";")[0])
+        .join("; ");
+    const grant = (await (
+      await fetch(f.server.origin + "/api/clients", {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: f.server.origin,
+          "X-Workbench-Init": "1",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      })
+    ).json()) as { client_id: string; csrf: string };
+    for (const pagePath of ["pages/save", "pages/preview"]) {
+      const viaWeb = await fetch(
+        `${f.server.origin}/api/v1/intake/${pagePath}?client_id=${grant.client_id}`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            Origin: f.server.origin,
+            "X-Workbench-Csrf": grant.csrf,
+            "Content-Type": "application/json",
+            "X-Sciretriever-Protocol-Version": "1",
+          },
+          body: JSON.stringify({
+            protocol_version: 1,
+            request: syntheticCaptureRequest(request()),
+          }),
+        },
+      );
+      expect(viaWeb.status, pagePath).toBe(403);
+      expect((await viaWeb.json()).code).toBe("intake-key-required");
+    }
+
     expect(
       (
-        await f.send(owner.token, "pages/save", {
+        await f.send(f.key, "pages/save", {
           request_id: randomUUID(),
           metadata: {},
         })
       ).status,
     ).toBe(400);
     expect(f.sql("SELECT * FROM intake_page_requests")).toEqual([]);
-    const arxiv = await f.call(owner.token, "pages/save", {
+    const arxiv = await f.call(f.key, "pages/save", {
       request_id: randomUUID(),
       metadata: {
         identifiers: [{ namespace: "arxiv", value: "2601.12345v2" }],
       },
     });
     expect(
-      await f.call(owner.token, "pages/preview", {
+      await f.call(f.key, "pages/preview", {
         metadata: {
           identifiers: [{ namespace: "arxiv", value: "2601.12345" }],
         },
       }),
     ).toMatchObject({ found: true, literature_id: arxiv.literature_id });
-    const saved = await f.call(owner.token, "pages/save", request());
-    expect(
-      (await f.send(other.token, `batches/${saved.batch_id}/status`)).status,
-    ).toBe(404);
-    expect(
-      (
-        await f.send(
-          other.token,
-          `batches/${saved.batch_id}/files/${saved.file.file_id}/hash`,
-          {
-            sha256: "a".repeat(64),
-          },
-        )
-      ).status,
-    ).toBe(404);
+    const saved = await f.call(f.key, "pages/save", request());
     for (const path of [
       "/api/v1/import/sessions/list",
       "/api/clients",
       "/api/v1/device-connections",
       "/api/configuration/read",
-    ])
-      expect(
-        (
-          await fetch(f.server.origin + path, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${owner.token}` },
-          })
-        ).status,
-      ).toBe(403);
-    expect(
-      (
-        await fetch(
-          f.server.origin +
-            "/api/v1/intake/lookup?token=" +
-            encodeURIComponent(owner.token),
-          { headers: { Authorization: `Bearer ${owner.token}` } },
-        )
-      ).status,
-    ).toBe(400);
+    ]) {
+      const denied = await fetch(f.server.origin + path, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${f.key}` },
+      });
+      expect(denied.status, path).toBe(403);
+      expect((await denied.json()).code).toBe("bearer-not-allowed");
+    }
+    const urlCred = await fetch(
+      f.server.origin +
+        "/api/v1/intake/lookup?token=" +
+        encodeURIComponent(f.key),
+      { headers: { Authorization: `Bearer ${f.key}` } },
+    );
+    expect(urlCred.status).toBe(400);
+    expect((await urlCred.json()).code).toBe("credential-in-url");
     const persisted =
       JSON.stringify(f.sql("SELECT * FROM intake_page_requests")) +
-      JSON.stringify(f.sql("SELECT * FROM device_connections")) +
+      JSON.stringify(f.sql("SELECT * FROM intake_batches")) +
       JSON.stringify(f.sql("SELECT * FROM metadata_observations"));
-    expect(persisted).not.toContain(owner.token);
-    expect(JSON.stringify(saved)).not.toContain(owner.token);
-    expect(logs.join("")).not.toContain(owner.token);
-    await f.app.deviceConnections.revoke({
-      connection_id: owner.connection_id,
-    });
-    expect(
-      (await f.send(owner.token, `batches/${saved.batch_id}/status`)).status,
-    ).toBe(401);
+    expect(persisted).not.toContain(f.key);
+    expect(JSON.stringify(saved)).not.toContain(f.key);
+    expect(logs.join("")).not.toContain(f.key);
   } finally {
     spy.mockRestore();
     await f.close();
   }
 }, 30000);
-it("saves page provenance, uses the existing metadata task, merges concurrent retries and groups server-local days per device", async () => {
+it("saves page provenance, uses the existing metadata task, merges concurrent retries and groups server-local days under web-key", async () => {
   const f = await fixture();
   try {
-    const actor = await f.pair(),
-      other = await f.pair();
     const folder = (await f.app.folders.manage({
       operation: "create",
       request: { name: "Chosen", parent_id: null, position: null },
@@ -323,14 +310,14 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       ...request(undefined, false),
       folder_ids: [folder.folder_id, "00000000-0000-4000-8000-000000000007"],
     };
-    const before = await f.call(actor.token, "pages/preview", {
+    const before = await f.call(f.key, "pages/preview", {
       metadata: r.metadata,
     });
     expect(before.found).toBe(false);
 
     const [a, b] = await Promise.all([
-      f.call(actor.token, "pages/save", r),
-      f.call(actor.token, "pages/save", r),
+      f.call(f.key, "pages/save", r),
+      f.call(f.key, "pages/save", r),
     ]);
     expect(a).toEqual(b);
     expect(a.missing_folder_ids).toEqual([
@@ -359,7 +346,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
     ).toBeNull();
     expect(f.sql("SELECT * FROM folder_members")).toHaveLength(1);
     expect(
-      await f.call(actor.token, "pages/preview", {
+      await f.call(f.key, "pages/preview", {
         metadata: r.metadata,
       }),
     ).toMatchObject({
@@ -369,7 +356,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
     });
     expect(
       (
-        await f.send(actor.token, "pages/save", {
+        await f.send(f.key, "pages/save", {
           ...r,
           metadata: { ...r.metadata, title: "Changed" },
         })
@@ -380,7 +367,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       label: "Renamed day",
     });
     const sameDay = await f.call(
-      actor.token,
+      f.key,
       "pages/save",
       request("10.5555/second", false),
     );
@@ -394,24 +381,19 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       state: "running",
       result: null,
       confirmation: "per-item",
+      initiated_by: "web-key",
       counts: { hits: 2, created: 2 },
     });
-    expect(
-      (await f.call(other.token, "pages/save", request("10.5555/third", false)))
-        .batch_id,
-    ).not.toBe(a.batch_id);
     f.setNow(new Date(2026, 10, 11, 0, 1).getTime());
-    expect((await f.call(actor.token, "pages/save", r)).batch_id).toBe(
-      a.batch_id,
-    );
-    expect(f.calls()).toBe(3);
+    expect((await f.call(f.key, "pages/save", r)).batch_id).toBe(a.batch_id);
+    expect(f.calls()).toBe(2);
     const next = await f.call(
-      actor.token,
+      f.key,
       "pages/save",
       request("10.5555/fourth", false),
     );
     expect(next.batch_id).not.toBe(a.batch_id);
-    expect(f.sql("SELECT * FROM intake_open_batches")).toHaveLength(3);
+    expect(f.sql("SELECT * FROM intake_open_batches")).toHaveLength(2);
     await f.app.importSessions.sweep();
     expect(await f.app.importSessions.status(a.batch_id)).toMatchObject({
       state: "finished",
@@ -428,8 +410,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
 it("recovers a committed identity and its original batch classification after the capture checkpoint is interrupted", async () => {
   const f = await fixture();
   try {
-    const actor = await f.pair(),
-      value = request("10.5555/checkpoint", false);
+    const value = request("10.5555/checkpoint", false);
     const original = f.app.database.run.bind(f.app.database);
     let interrupt = true;
     const spy = vi
@@ -446,13 +427,13 @@ it("recovers a committed identity and its original batch classification after th
         return original(command, signal);
       });
     await expect(
-      f.app.capture.save(actor.connection_id, syntheticCaptureRequest(value)),
+      f.app.capture.save(syntheticCaptureRequest(value)),
     ).rejects.toThrow("Synthetic capture checkpoint interruption");
     spy.mockRestore();
     expect(f.sql("SELECT disposition FROM intake_batch_members")).toEqual([
       { disposition: "created" },
     ]);
-    const result = await f.call(actor.token, "pages/save", value);
+    const result = await f.call(f.key, "pages/save", value);
     expect(result.disposition).toBe("created");
     expect(f.calls()).toBe(1);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
@@ -470,13 +451,12 @@ it("recovers a committed identity and its original batch classification after th
 it("streams valid unverified PDFs through the shared import channel and never replaces an existing primary PDF", async () => {
   const f = await fixture();
   try {
-    const actor = await f.pair(),
-      first = await f.call(
-        actor.token,
-        "pages/save",
-        request(),
-        "Application/JSON; CHARSET=UTF-8",
-      );
+    const first = await f.call(
+      f.key,
+      "pages/save",
+      request(),
+      "Application/JSON; CHARSET=UTF-8",
+    );
     expect(first.file.action).toBe("upload");
     const bytes = workbenchPdf(),
       sha = createHash("sha256").update(bytes).digest("hex");
@@ -485,7 +465,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
       "application/json; foo=bar",
     ]) {
       const response = await f.send(
-        actor.token,
+        f.key,
         "pages/preview",
         { metadata: request().metadata },
         contentType,
@@ -503,7 +483,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${actor.token}`,
+            Authorization: `Bearer ${f.key}`,
             "Content-Type": contentType,
             "X-Sciretriever-Protocol-Version": "1",
           },
@@ -518,7 +498,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${actor.token}`,
+          Authorization: `Bearer ${f.key}`,
           "Content-Type": "application/pdf",
           "X-Sciretriever-Protocol-Version": "1",
         },
@@ -531,7 +511,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${actor.token}`,
+          Authorization: `Bearer ${f.key}`,
           "Content-Type": "Application/Octet-Stream",
           "X-Sciretriever-Protocol-Version": "1",
         },
@@ -570,7 +550,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
     expect(JSON.parse(String(receipt[0]!.intent_json)).source_url).toBe(
       "https://synthetic.invalid/download/paper.pdf",
     );
-    const repeat = await f.call(actor.token, "pages/save", request());
+    const repeat = await f.call(f.key, "pages/save", request());
     expect(
       (
         await f.app.library.detail(first.literature_id)
@@ -582,7 +562,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
     expect(
       (
         await f.call(
-          actor.token,
+          f.key,
           `batches/${repeat.batch_id}/files/${repeat.file.file_id}/hash`,
           {
             sha256: "b".repeat(64),
@@ -594,11 +574,11 @@ it("streams valid unverified PDFs through the shared import channel and never re
       (await f.app.library.detail(first.literature_id)).primary_pdf!.asset
         .asset_id,
     ).toBe(asset);
-    const again = await f.call(actor.token, "pages/save", request());
+    const again = await f.call(f.key, "pages/save", request());
     expect(
       (
         await f.call(
-          actor.token,
+          f.key,
           `batches/${again.batch_id}/files/${again.file.file_id}/hash`,
           {
             sha256: sha,
@@ -607,7 +587,7 @@ it("streams valid unverified PDFs through the shared import channel and never re
       ).file.status,
     ).toBe("existing");
     const fresh = await f.call(
-      actor.token,
+      f.key,
       "pages/save",
       request("10.5555/cancelled"),
     );
@@ -641,23 +621,22 @@ it("streams valid unverified PDFs through the shared import channel and never re
     await f.close();
   }
 }, 30000);
-it("keeps captured facts when metadata fails and serves the fixed extension artifact to capture devices or authenticated Web", async () => {
+it("keeps captured facts when metadata fails and serves the fixed extension artifact to Web key or authenticated Web", async () => {
   const f = await fixture(true);
   try {
-    const actor = await f.pair(),
-      r = await f.call(actor.token, "pages/save", request(undefined, false));
+    const r = await f.call(f.key, "pages/save", request(undefined, false));
     expect(r.metadata.status).toBe("failed");
     expect(
       (await f.app.library.detail(r.literature_id)).literature.metadata.title,
     ).toBe("Captured page title");
     const url = f.server.origin + "/api/v1/intake/extension",
-      device = { Authorization: `Bearer ${actor.token}` };
-    expect((await fetch(url, { headers: device })).status).toBe(503);
+      keyHeader = { Authorization: `Bearer ${f.key}` };
+    expect((await fetch(url, { headers: keyHeader })).status).toBe(503);
     await writeFile(
       join(f.home, "browser-extension.zip"),
       Buffer.from([80, 75, 3, 4]),
     );
-    const response = await fetch(url, { headers: device });
+    const response = await fetch(url, { headers: keyHeader });
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/zip");
     const login = await workbenchLogin(f.server.origin),
@@ -712,13 +691,13 @@ it("keeps captured facts when metadata fails and serves the fixed extension arti
       join(f.home, "catalog.sqlite"),
       join(f.home, "browser-extension.zip"),
     );
-    expect((await fetch(url, { headers: device })).status).toBe(503);
+    expect((await fetch(url, { headers: keyHeader })).status).toBe(503);
     await rm(join(f.home, "browser-extension.zip"));
     await writeFile(
       join(f.home, "browser-extension.zip"),
       Buffer.alloc(16 * 1024 * 1024 + 1),
     );
-    expect((await fetch(url, { headers: device })).status).toBe(503);
+    expect((await fetch(url, { headers: keyHeader })).status).toBe(503);
   } finally {
     await f.close();
   }
@@ -727,14 +706,13 @@ it("keeps captured facts when metadata fails and serves the fixed extension arti
 it("saves a title-only page into the shared open batch and rejects an empty item", async () => {
   const f = await fixture();
   try {
-    const actor = await f.pair();
-    const empty = await f.send(actor.token, "pages/save", {
+    const empty = await f.send(f.key, "pages/save", {
       request_id: randomUUID(),
       metadata: {},
     });
     expect(empty.status).toBe(400);
     expect((await empty.json()).code).toBe("intake-item-empty");
-    const preview = await f.call(actor.token, "pages/preview", {
+    const preview = await f.call(f.key, "pages/preview", {
       metadata: { title: "A title without identifiers" },
     });
     expect(preview).toMatchObject({
@@ -750,7 +728,7 @@ it("saves a title-only page into the shared open batch and rejects an empty item
       request_id: randomUUID(),
       metadata: { title: "A title without identifiers" },
     };
-    const saved = await f.call(actor.token, "pages/save", input);
+    const saved = await f.call(f.key, "pages/save", input);
     expect(saved).toMatchObject({
       item_id: expect.any(String),
       batch_id: expect.any(String),
@@ -770,7 +748,7 @@ it("saves a title-only page into the shared open batch and rejects an empty item
     };
     await vi.waitFor(
       async () =>
-        expect(await f.call(actor.token, "pages/save", input)).toEqual(settled),
+        expect(await f.call(f.key, "pages/save", input)).toEqual(settled),
       { timeout: 20000 },
     );
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
@@ -793,7 +771,7 @@ it("saves a title-only page into the shared open batch and rejects an empty item
           path.endsWith("instructions") || path.endsWith("skill")
             ? "GET"
             : "POST",
-        headers: { Authorization: `Bearer ${actor.token}` },
+        headers: { Authorization: `Bearer ${f.key}` },
       });
       expect(response.status).toBe(403);
     }

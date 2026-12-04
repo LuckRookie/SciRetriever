@@ -607,7 +607,7 @@ function parseIntakeBatchFields(
   }
   const initiated_by = text(r.initiated_by, 128);
   if (
-    !/^(?:local:(?:web|cli|mcp)|migration|device:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.test(
+    !/^(?:local:(?:web|cli|mcp)|web-key|migration|device:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.test(
       initiated_by,
     )
   )
@@ -1623,7 +1623,7 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-file-size-mismatch": 400,
   "intake-upload-cancelled": 400,
   "intake-decision-invalid": 400,
-  "intake-device-required": 403,
+  "intake-key-required": 403,
   "intake-batch-missing": 404,
   "intake-item-missing": 404,
   "intake-file-missing": 404,

@@ -9,7 +9,7 @@ import {
   type MetadataObservation,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { FileClueReader } from "../src/literature/file-clues.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
@@ -18,6 +18,7 @@ import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -159,22 +160,12 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
     session,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app),
+    machine: {
+      routes: machineBusinessRoutes(app),
     },
   });
-  const request = await app.deviceConnections.create({
-    address: server.origin,
-    name: "Synthetic",
-    purposes: ["intake"],
-  });
-  const device = await app.deviceConnections.exchange(
-    { pairing_code: request.connection_code.split(":")[2] },
-    randomUUID(),
-  );
   const headers = {
-    Authorization: `Bearer ${device.token}`,
+    Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
     Origin: "chrome-extension://synthetic",
     "X-Sciretriever-Protocol-Version": "1",
   };

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { Page, Request } from "playwright";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
+import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 const metadata = (title: string, doi: string) => ({
@@ -59,28 +60,12 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
   const folder = await mkdtemp(join(tmpdir(), "sciretriever-import-pdfs-"));
   try {
     const page = w.page;
-    // An Agent on the desktop pairs and pushes two records, each with one PDF.
-    const { connection_code } = await w.env.app.deviceConnections.create({
-      address: w.origin,
-      name: "办公室笔记本",
-      purposes: ["intake"],
-      kind: "agent",
-    });
-    const exchange = await fetch(
-      `${w.origin}/api/v1/device-connections/exchange`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pairing_code: connection_code.split(":")[2] }),
-      },
-    );
-    const { token } = ((await exchange.json()) as { result: { token: string } })
-      .result;
+    // An Agent on the desktop authenticates with the Web key and pushes two records, each with one PDF.
     const call = async (path: string, request: unknown) => {
       const response = await fetch(`${w.origin}/api/v1/intake/${path}`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
           "Content-Type": "application/json",
           "X-Sciretriever-Protocol-Version": "1",
         },
@@ -124,7 +109,7 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
 
     // One kind of row: the Agent's batch shows who started it and its state.
     const row = page.locator(".intake-record", { hasText: batch.label });
-    await row.getByText("Agent · 办公室笔记本").waitFor();
+    await row.getByText("Agent").waitFor();
     await row.getByText("待确认").waitFor();
     await row
       .getByRole("button", { name: `打开批次：${batch.label}`, exact: true })

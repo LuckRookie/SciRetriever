@@ -414,10 +414,6 @@ export type SqliteCommand =
       readonly kind: "import_write";
       readonly action: import("./import-engine.js").ImportWrite;
     }
-  | {
-      readonly kind: "device_connections";
-      readonly command: import("./device-connection-engine.js").DeviceStorageCommand;
-    }
   | { readonly kind: "intake_read"; readonly value: unknown }
   | {
       readonly kind: "intake_summary_read";

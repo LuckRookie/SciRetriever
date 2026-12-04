@@ -9,7 +9,6 @@ import {
 import { CURRENT_CATALOG_CONFIG } from "../src/storage/sqlite/catalog-layout.js";
 import { verifyOfflineLayout } from "../src/storage/sqlite/archive-schema-migration.js";
 import { processorFixture } from "./processor-fixture.js";
-import { parseDeviceConnectionCode } from "@sciretriever/contracts";
 import { catalogRows } from "./catalog-rows-fixture.js";
 
 export function emptyUserOrganizationInput(path: string) {
@@ -125,33 +124,22 @@ export async function userOrganizationFixture() {
           request: { mark_id: mark.mark_id },
         });
     }
-    // Current owners create both display kinds; the frozen-17 projection below
-    // copies only its original columns, reproducing real pre-kind connections.
-    await env.app.deviceConnections.create({
-      address: "http://127.0.0.1:4199",
-      name: "Synthetic pending",
-      purposes: ["intake"],
-      kind: "extension",
-    });
-    const device = await env.app.deviceConnections.create({
-      address: "http://127.0.0.1:4199",
-      name: "Synthetic revoked",
-      purposes: ["read"],
-      kind: "agent",
-    });
-    const exchanged = await env.app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(device.connection_code)
-          .pairing_code,
-      },
-      "synthetic-peer",
-    );
-    await env.app.deviceConnections.authenticate(exchanged.token);
-    await env.app.deviceConnections.revoke({
-      connection_id: device.connection.connection_id,
-    });
     await env.app.maintenance!.refreshIndex!();
     await env.app.close();
+    // Seed historical device_connections rows directly into the source catalog so the
+    // frozen-v17 projection reproduces real pre-kind connections for v17 -> v18 migration tests.
+    const sourceDb = new DatabaseSync(join(env.home, "catalog.sqlite"));
+    try {
+      sourceDb.exec(
+        "INSERT INTO device_connections(connection_id,name,purposes_json,token_sha256,created_at,paired_at,last_used_at,revoked_at,kind) VALUES " +
+          "('00000000-0000-4000-8000-000000000101','Synthetic pending','[\"intake\"]',NULL,'2026-11-16T00:00:00Z',NULL,NULL,NULL,'extension')," +
+          "('00000000-0000-4000-8000-000000000102','Synthetic revoked','[\"read\"]','" +
+          "c".repeat(64) +
+          "','2026-11-16T00:00:00Z','2026-11-16T00:01:00Z','2026-11-16T00:02:00Z','2026-11-16T00:03:00Z','agent')",
+      );
+    } finally {
+      sourceDb.close();
+    }
     const path = join(env.home, "frozen-v17.sqlite"),
       db = new DatabaseSync(path);
     try {

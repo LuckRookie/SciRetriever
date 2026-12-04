@@ -8,17 +8,19 @@ import { expect, it, vi } from "vitest";
 import {
   EMPTY_METADATA,
   parseMetadataObservation,
-  type DevicePurpose,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import {
   mupdfBundleCandidates,
   resolveMupdfRuntime,
 } from "../src/proofread/mupdf.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
-import { workbenchTestAccess } from "./workbench-auth-fixture.js";
+import {
+  WORKBENCH_TEST_PASSWORD,
+  workbenchTestAccess,
+} from "./workbench-auth-fixture.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import { syntheticPage } from "./intake-page-fixture.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
@@ -43,27 +45,14 @@ async function fixture(
     session,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app),
+    machine: {
+      routes: machineBusinessRoutes(app),
     },
   });
-  async function pair(purposes: DevicePurpose[] = ["intake"]) {
-    const request = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic",
-      purposes,
-    });
-    return app.deviceConnections.exchange(
-      { pairing_code: request.connection_code.split(":")[2] },
-      randomUUID(),
-    );
-  }
-  const device = await pair();
   async function post(
     path: string,
     request: unknown = {},
-    token = device.token,
+    token = WORKBENCH_TEST_PASSWORD,
   ) {
     const response = await fetch(server.origin + "/api/v1/intake/" + path, {
       method: "POST",
@@ -82,7 +71,8 @@ async function fixture(
     data: Uint8Array,
     name = "Synthetic.pdf",
     relative: string | null = null,
-    token = device.token,
+    token = WORKBENCH_TEST_PASSWORD,
+    signal?: AbortSignal,
   ) {
     const response = await fetch(server.origin + "/api/v1/intake/" + path, {
       method: "POST",
@@ -97,6 +87,7 @@ async function fixture(
           : { "X-Sciretriever-Relative-Path": encodeURIComponent(relative) }),
       },
       body: Buffer.from(data),
+      signal,
     });
     return { status: response.status, ...(await response.json()) };
   }
@@ -143,12 +134,10 @@ async function fixture(
     }
   }
   return {
-    connectionId: device.connection.connection_id,
     home,
     app,
     post,
     upload,
-    pair,
     batch,
     ready,
     finish,
@@ -618,34 +607,19 @@ it("discards unmatched files by default and deletes staged candidates on cancell
     await f.close();
   }
 }, 40000);
-it("checks filename, relative paths, purpose and ownership, and reports non-PDF and encrypted file items", async () => {
+it("checks filename, relative paths, and credentials, and reports non-PDF and encrypted file items", async () => {
   const f = await fixture();
   try {
-    const id = await f.batch(),
-      other = await f.pair(),
-      read = await f.pair(["read"]);
+    const id = await f.batch();
     expect(
-      (
-        await f.upload(
-          `batches/${id}/file-items`,
-          recognitionPdf(),
-          "a.pdf",
-          null,
-          other.token,
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await f.upload(
-          `batches/${id}/file-items`,
-          recognitionPdf(),
-          "a.pdf",
-          null,
-          read.token,
-        )
-      ).status,
-    ).toBe(403);
+      await f.upload(
+        `batches/${id}/file-items`,
+        recognitionPdf(),
+        "a.pdf",
+        null,
+        "srd1_retired_token",
+      ),
+    ).toMatchObject({ status: 401, code: "login-failed" });
     for (const path of [
       "/a.pdf",
       "x//a.pdf",
@@ -741,7 +715,7 @@ it("checks a PDF page's declared hash and size before recognition and leaves no 
     await f.close();
   }
 }, 40000);
-it("discards a PDF page upload revoked while recognition is pending, before any literature is admitted", async () => {
+it("discards a PDF page upload aborted while recognition is pending, before any literature is admitted", async () => {
   let entered = false;
   const f = await fixture(
     new IntakeRecognitionService({
@@ -765,21 +739,23 @@ it("discards a PDF page upload revoked while recognition is pending, before any 
       },
     });
     expect(saved.status).toBe(200);
+    const controller = new AbortController();
     const uploaded = f.upload(
       `batches/${saved.result.batch_id}/files/${saved.result.file.file_id}/bytes`,
       recognitionPdf({
         info: {
           title: "A synthetic candidate article",
-          subject: "10.5555/revoked",
+          subject: "10.5555/aborted",
         },
       }),
+      "Synthetic.pdf",
+      null,
+      WORKBENCH_TEST_PASSWORD,
+      controller.signal,
     );
     await vi.waitFor(() => expect(entered).toBe(true), { timeout: 20000 });
-    await f.app.deviceConnections.revoke({ connection_id: f.connectionId });
-    expect(await uploaded).toMatchObject({
-      status: 401,
-      code: "device-revoked",
-    });
+    controller.abort();
+    await expect(uploaded).rejects.toThrow();
     await vi.waitFor(
       () => expect(f.sql("SELECT * FROM execution_candidates")).toEqual([]),
       { timeout: 20000 },
@@ -1039,10 +1015,6 @@ it("audits and revises HTTP duplicate decisions before confirmation, preserving 
     ).toBe(1);
     const item = (await f.post(`batches/${second}/items`)).result.items[0];
     const path = `batches/${second}/items/${item.item_id}/decide`;
-    const other = await f.pair();
-    expect(
-      await f.post(path, { decision: { kind: "new" } }, other.token),
-    ).toMatchObject({ status: 404, code: "intake-batch-missing" });
     expect(
       await f.post(path, {
         decision: { kind: "merge", literature_id: randomUUID() },
@@ -1052,7 +1024,7 @@ it("audits and revises HTTP duplicate decisions before confirmation, preserving 
       (await f.post(path, { decision: { kind: "new" } })).result.item,
     ).toMatchObject({
       decision: { kind: "new" },
-      decided_by: `device:${f.connectionId}`,
+      decided_by: "web-key",
     });
     expect(
       (
@@ -1253,7 +1225,7 @@ it("requires a listed duplicate decision for single-page HTTP capture, with stab
     ).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          decided_by: `device:${f.connectionId}`,
+          decided_by: "web-key",
           decided_at: expect.any(String),
         }),
       ]),

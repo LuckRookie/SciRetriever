@@ -2,17 +2,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import {
-  DEVICE_PURPOSES,
-  parseDeviceConnectionCode,
-  type DevicePurpose,
   parseIntakeCreate,
   parseIntakeDecision,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { createMetadataOperations } from "../src/entry/metadata-operations.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -25,6 +23,7 @@ import {
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -72,14 +71,14 @@ it("says what scope is, with complete create requests and every decision shape",
   ).toThrow();
 });
 
-it("shares the exact import handlers between authenticated Web and import-purpose devices without granting other purposes", async () => {
+it("shares the exact import handlers between authenticated Web and Web-key Bearer clients and resumes legacy device batches", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-import-http-")),
     app = await createApplication(home, {
       indexRefreshIntervalMs: null,
       importSessions: { maintain: false },
     }),
     session = new ProductionWorkbenchSession(null, undefined);
-  const routes = deviceBusinessRoutes(app);
+  const routes = machineBusinessRoutes(app);
   const server = await startWorkbenchHttp({
     session,
     assets: new Map([
@@ -88,26 +87,10 @@ it("shares the exact import handlers between authenticated Web and import-purpos
     ]),
     access: workbenchTestAccess,
     importBibliography: createMetadataOperations(app).importBibliography,
-    devices: {
-      service: app.deviceConnections,
+    machine: {
       routes,
     },
   });
-  const token = async (purpose: DevicePurpose) => {
-    const pairing = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic importer",
-      purposes: [purpose],
-    });
-    const response = await app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-          .pairing_code,
-      },
-      `synthetic-${purpose}`,
-    );
-    return response.token;
-  };
   const send = (
     path: string,
     request: unknown,
@@ -153,11 +136,10 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       },
       web = (path: string, request: unknown) =>
         send(path + "?client_id=" + grant.client_id, request, webHeaders);
-    const importToken = await token("intake"),
-      deviceHeaders = {
-        Authorization: `Bearer ${importToken}`,
-        Origin: "chrome-extension://synthetic",
-      };
+    const keyHeaders = {
+      Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+      Origin: "chrome-extension://synthetic",
+    };
     const parent = (await app.folders.manage({
       operation: "create",
       request: { parent_id: null, name: "User folder", position: null },
@@ -171,24 +153,21 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       request: {},
     });
     for (const response of [
-      await send("/api/v1/intake/folders", {}, deviceHeaders),
+      await send("/api/v1/intake/folders", {}, keyHeaders),
       await web("/api/v1/intake/folders", {}),
     ]) {
       expect(response.status).toBe(200);
       expect((await response.json()).result).toEqual(expectedFolders);
     }
-    for (const purpose of ["read", "operate"] as const)
-      expect(
-        (
-          await send(
-            "/api/v1/intake/folders",
-            {},
-            {
-              Authorization: `Bearer ${await token(purpose)}`,
-            },
-          )
-        ).status,
-      ).toBe(403);
+    expect(
+      (
+        await send(
+          "/api/v1/intake/folders",
+          {},
+          { Authorization: "Bearer srd1_retired_token" },
+        )
+      ).status,
+    ).toBe(401);
     expect((await send("/api/v1/intake/folders", {}, {})).status).toBe(401);
     for (const contentType of [
       "application/json; charset=utf-8",
@@ -198,7 +177,7 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       const response = await send(
         "/api/v1/intake/batches/list",
         {},
-        { ...deviceHeaders, "Content-Type": contentType },
+        { ...keyHeaders, "Content-Type": contentType },
       );
       expect(response.status).toBe(200);
       await response.json();
@@ -221,7 +200,7 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       const response = await send(
         "/api/v1/intake/batches/list",
         {},
-        { ...deviceHeaders, "Content-Type": contentType },
+        { ...keyHeaders, "Content-Type": contentType },
       );
       expect(response.status).toBe(415);
       expect((await response.json()).code).toBe("content-type-unsupported");
@@ -233,16 +212,6 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       expect(webResponse.status).toBe(415);
       expect((await webResponse.json()).code).toBe("content-type-unsupported");
     }
-    for (const p of ["read", "operate"] as const)
-      expect(
-        (
-          await send(
-            "/api/v1/intake/batches/list",
-            {},
-            { Authorization: `Bearer ${await token(p)}` },
-          )
-        ).status,
-      ).toBe(403);
     expect((await send("/api/v1/intake/batches", {}, {})).status).toBe(401);
     expect(
       (
@@ -274,11 +243,9 @@ it("shares the exact import handlers between authenticated Web and import-purpos
     });
     expect(local.status).toBe(400);
     expect((await local.json()).code).toBe("intake-local-identity-required");
-    for (const mode of ["web", "device"] as const) {
+    for (const mode of ["web", "web-key"] as const) {
       const call = (path: string, request: unknown) =>
-        mode === "web"
-          ? web(path, request)
-          : send(path, request, deviceHeaders);
+        mode === "web" ? web(path, request) : send(path, request, keyHeaders);
       const created = await call("/api/v1/intake/batches", {
         format: "records",
         source: {
@@ -290,7 +257,14 @@ it("shares the exact import handlers between authenticated Web and import-purpos
         scope: "single item",
       });
       expect(created.status).toBe(200);
-      const sid = (await created.json()).result.batch.batch_id as string,
+      const createdBatch = (await created.json()).result.batch as {
+        batch_id: string;
+        initiated_by: string;
+      };
+      expect(createdBatch.initiated_by).toBe(
+        mode === "web" ? "local:web" : "web-key",
+      );
+      const sid = createdBatch.batch_id,
         base = `/api/v1/intake/batches/${sid}`;
       const response = await call(base + "/data", {
         sequence: 0,
@@ -339,7 +313,7 @@ it("shares the exact import handlers between authenticated Web and import-purpos
         {
           method: "POST",
           headers: {
-            ...(mode === "web" ? webHeaders : deviceHeaders),
+            ...(mode === "web" ? webHeaders : keyHeaders),
             "Content-Type": "application/pdf",
             "X-Sciretriever-Protocol-Version": "1",
           },
@@ -357,11 +331,9 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       expect((await call(base + "/finish", {})).status).toBe(200);
     }
     const fileKeys = new Set<string>();
-    for (const mode of ["web", "device"] as const) {
+    for (const mode of ["web", "web-key"] as const) {
       const call = (path: string, request: unknown) =>
-        mode === "web"
-          ? web(path, request)
-          : send(path, request, deviceHeaders);
+        mode === "web" ? web(path, request) : send(path, request, keyHeaders);
       const response = await call("/api/v1/intake/batches", {
         format: "bibtex",
         source: null,
@@ -447,7 +419,7 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       (await app.importSessions.missingFiles(legacySession.batch_id)).items,
     ).toEqual([]);
     const docs = await fetch(server.origin + "/api/v1/intake/instructions", {
-      headers: deviceHeaders,
+      headers: keyHeaders,
     });
     expect(docs.status).toBe(200);
     const reference = (await docs.json()).result;
@@ -469,23 +441,14 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       );
       const path = `/api/v1/intake/batches/${legacySession.batch_id}/${suffix}`;
       const registration = routes.find("POST", path);
-      expect(registration?.route.purposes).toEqual([]);
+      expect(registration?.route.handleKey).toBeUndefined();
       expect(registration?.route.handleWeb).toBeTypeOf("function");
       const unauthenticated = await send(path, {}, {});
       expect(unauthenticated.status).toBe(401);
       await unauthenticated.arrayBuffer();
-    }
-    for (const purpose of DEVICE_PURPOSES) {
-      const headers = { Authorization: `Bearer ${await token(purpose)}` };
-      for (const [, suffix] of webOnly) {
-        const denied = await send(
-          `/api/v1/intake/batches/${legacySession.batch_id}/${suffix}`,
-          {},
-          headers,
-        );
-        expect(denied.status).toBe(403);
-        expect((await denied.json()).code).toBe("device-purpose-forbidden");
-      }
+      const denied = await send(path, {}, keyHeaders);
+      expect(denied.status).toBe(403);
+      expect((await denied.json()).code).toBe("bearer-not-allowed");
     }
     for (const [, suffix, state] of webOnly) {
       const response = await web(
@@ -522,7 +485,7 @@ it("shares the exact import handlers between authenticated Web and import-purpos
       {
         method: "POST",
         headers: {
-          ...deviceHeaders,
+          ...keyHeaders,
           "Content-Type": "application/json",
           "X-Sciretriever-Protocol-Version": "1",
         },
@@ -531,97 +494,116 @@ it("shares the exact import handlers between authenticated Web and import-purpos
     );
     expect(oversized.status).toBe(413);
     expect((await oversized.json()).code).toBe("intake-request-too-large");
-    // Ownership is independent of the source namespace, and includes file
-    // routes before receiving any bytes. A fresh connection is a new owner.
-    const make = async (call: typeof web, scope: string) => {
-      const response = await call("/api/v1/intake/batches", {
-        format: "records",
-        source: null,
-        scope,
-      });
-      expect(response.status).toBe(200);
-      return (await response.json()).result.batch.batch_id as string;
-    };
-    const ownerId = await make(
-      (path, input) => send(path, input, deviceHeaders),
-      "device A",
-    );
-    const webId = await make(web, "Web owner");
-    const otherHeaders = { Authorization: `Bearer ${await token("intake")}` };
-    const otherId = await make(
-      (path, input) => send(path, input, otherHeaders),
-      "device B",
-    );
-    for (const id of [ownerId, webId, randomUUID()]) {
-      const base = `/api/v1/intake/batches/${id}`;
-      for (const [suffix, input] of [
-        ["status", {}],
-        ["preview", {}],
-        ["confirm", {}],
-        ["files", {}],
-        ["data", { sequence: 0, data: { records: [] } }],
-        ["report", {}],
-        ["finish", {}],
-        ["cancel", {}],
-        [`files/${randomUUID()}/hash`, { sha256: "a".repeat(64) }],
-      ] as const) {
-        const denied = await send(`${base}/${suffix}`, input, otherHeaders);
-        expect(denied.status, suffix).toBe(404);
-        expect((await denied.json()).code).toBe("intake-batch-missing");
-      }
-      const bytes = await fetch(
-        server.origin + base + `/files/${randomUUID()}/bytes`,
-        {
-          method: "POST",
-          headers: {
-            ...otherHeaders,
-            "Content-Type": "application/pdf",
-            "X-Sciretriever-Protocol-Version": "1",
-          },
-          body: new Uint8Array(workbenchPdf()),
-        },
-      );
-      expect(bytes.status).toBe(404);
-      expect((await bytes.json()).code).toBe("intake-batch-missing");
-    }
-    const ownPage = (
+
+    // Web key and Web login share the full batch list and can inspect/resume any batch,
+    // including legacy batches with initiated_by = "device:<uuid>".
+    const keyBatch = (
       await (
-        await send("/api/v1/intake/batches/list", { limit: 1 }, otherHeaders)
+        await send(
+          "/api/v1/intake/batches",
+          { format: "records", source: null, scope: "key batch" },
+          keyHeaders,
+        )
       ).json()
+    ).result.batch.batch_id as string;
+    const webBatch = (
+      await (
+        await web("/api/v1/intake/batches", {
+          format: "records",
+          source: null,
+          scope: "web batch",
+        })
+      ).json()
+    ).result.batch.batch_id as string;
+    const legacyDeviceBatch = (
+      await (
+        await send(
+          "/api/v1/intake/batches",
+          { format: "bibtex", source: null, scope: "legacy device batch" },
+          keyHeaders,
+        )
+      ).json()
+    ).result.batch.batch_id as string;
+    const legacyDeviceOwner = `device:${randomUUID()}`;
+    const db = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      db.prepare(
+        "UPDATE intake_batches SET initiated_by = ? WHERE batch_id = ?",
+      ).run(legacyDeviceOwner, legacyDeviceBatch);
+    } finally {
+      db.close();
+    }
+
+    const keyListed = (
+      await (await send("/api/v1/intake/batches/list", {}, keyHeaders)).json()
     ).result;
-    expect(ownPage.items.map((s: { batch_id: string }) => s.batch_id)).toEqual([
-      otherId,
-    ]);
-    expect(ownPage.next_cursor).toBeNull();
-    const badCursor = await send(
-      "/api/v1/intake/batches/list",
-      { cursor: ownerId },
-      otherHeaders,
+    expect(
+      keyListed.items.map((s: { batch_id: string }) => s.batch_id),
+    ).toEqual(expect.arrayContaining([keyBatch, webBatch, legacyDeviceBatch]));
+
+    // Web key can view and resume the legacy device:<uuid> batch through data -> preview -> confirm -> finished.
+    const legacyStatus = await send(
+      `/api/v1/intake/batches/${legacyDeviceBatch}/status`,
+      {},
+      keyHeaders,
     );
-    expect(badCursor.status).toBe(404);
-    expect((await badCursor.json()).code).toBe("intake-batch-missing");
-    const all = (await (await web("/api/v1/intake/batches/list", {})).json())
-      .result;
-    expect(all.items.map((s: { batch_id: string }) => s.batch_id)).toEqual(
-      expect.arrayContaining([ownerId, webId, otherId]),
+    expect(legacyStatus.status).toBe(200);
+    expect((await legacyStatus.json()).result.batch.initiated_by).toBe(
+      legacyDeviceOwner,
     );
     expect(
-      (await web(`/api/v1/intake/batches/${ownerId}/status`, {})).status,
+      (
+        await send(
+          `/api/v1/intake/batches/${legacyDeviceBatch}/data`,
+          {
+            sequence: 0,
+            data: "@article{legacydev,title={Resumed Legacy Device Batch Paper}}",
+          },
+          keyHeaders,
+        )
+      ).status,
     ).toBe(200);
     expect(
       (
         await send(
-          `/api/v1/intake/batches/${ownerId}/status`,
+          `/api/v1/intake/batches/${legacyDeviceBatch}/preview`,
           {},
-          deviceHeaders,
+          keyHeaders,
         )
       ).status,
     ).toBe(200);
-    const reconnected = { Authorization: `Bearer ${await token("intake")}` };
     expect(
-      (await send(`/api/v1/intake/batches/${ownerId}/status`, {}, reconnected))
-        .status,
-    ).toBe(404);
+      (
+        await send(
+          `/api/v1/intake/batches/${legacyDeviceBatch}/confirm`,
+          {},
+          keyHeaders,
+        )
+      ).status,
+    ).toBe(200);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (
+            await (
+              await send(
+                `/api/v1/intake/batches/${legacyDeviceBatch}/status`,
+                {},
+                keyHeaders,
+              )
+            ).json()
+          ).result.batch.state,
+        ).toBe("finished"),
+      { timeout: 20_000 },
+    );
+
+    const missing = await send(
+      `/api/v1/intake/batches/${randomUUID()}/status`,
+      {},
+      keyHeaders,
+    );
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).code).toBe("intake-batch-missing");
   } finally {
     await server.close();
     await session.close();
@@ -630,40 +612,30 @@ it("shares the exact import handlers between authenticated Web and import-purpos
   }
 }, 30000);
 
-it("opens literature PDF supplement to intake devices, collects candidates, enforces ownership and refuses other purposes", async () => {
+it("opens literature PDF supplement to Web key and Web login, collects candidates, and preserves primary PDFs", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-supplement-http-"));
   const app = await createApplication(home, { indexRefreshIntervalMs: null });
   const session = new ProductionWorkbenchSession(null, undefined);
-  const routes = deviceBusinessRoutes(app);
+  const routes = machineBusinessRoutes(app);
   const server = await startWorkbenchHttp({
     session,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "Synthetic" }]]),
-    devices: { service: app.deviceConnections, routes },
+    machine: { routes },
   });
-  const pair = async (purposes: DevicePurpose[]) => {
-    const p = await app.deviceConnections.create({
-      address: server.origin,
-      name: `Device ${purposes.join(",")}`,
-      purposes,
-    });
-    return app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(p.connection_code).pairing_code,
-      },
-      randomUUID(),
-    );
-  };
   try {
     await app.database.putLiterature(FIXTURE_LITERATURE);
     const litId = FIXTURE_LITERATURE.literature_id;
     expect((await app.library.detail(litId)).collected).toBe(false);
     const supplementPath = `/api/v1/intake/literatures/${litId}/pdf`;
-    expect(routes.find("POST", supplementPath)?.route.purposes).toEqual([
-      "intake",
-    ]);
-    const pdf1 = Buffer.from(workbenchPdf("10.5555/device-supplement-1"));
-    const pdf2 = Buffer.from(workbenchPdf("10.5555/device-supplement-2"));
+    expect(routes.find("POST", supplementPath)?.route.handleKey).toBeTypeOf(
+      "function",
+    );
+    expect(routes.find("POST", supplementPath)?.route.handleWeb).toBeTypeOf(
+      "function",
+    );
+    const pdf1 = Buffer.from(workbenchPdf("10.5555/web-key-supplement-1"));
+    const pdf2 = Buffer.from(workbenchPdf("10.5555/web-key-supplement-2"));
     const upload = (tokenValue: string, bytes: Buffer, name = "paper.pdf") =>
       fetch(server.origin + supplementPath, {
         method: "POST",
@@ -676,14 +648,11 @@ it("opens literature PDF supplement to intake devices, collects candidates, enfo
         body: new Uint8Array(bytes),
       });
 
-    for (const purpose of ["read", "operate"] as const) {
-      const denied = await upload((await pair([purpose])).token, pdf1);
-      expect(denied.status).toBe(403);
-      expect((await denied.json()).code).toBe("device-purpose-forbidden");
-    }
+    const retired = await upload("srd1_retired_token", pdf1);
+    expect(retired.status).toBe(401);
+    expect((await retired.json()).code).toBe("login-failed");
 
-    const importer = await pair(["intake"]);
-    const first = await upload(importer.token, pdf1, "中文论文.pdf");
+    const first = await upload(WORKBENCH_TEST_PASSWORD, pdf1, "中文论文.pdf");
     expect(first.status).toBe(200);
     const firstBody = (await first.json()).result as {
       batch_id: string;
@@ -700,7 +669,7 @@ it("opens literature PDF supplement to intake devices, collects candidates, enfo
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${importer.token}`,
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
           "Content-Type": "application/json",
           "X-Sciretriever-Protocol-Version": "1",
         },
@@ -711,25 +680,10 @@ it("opens literature PDF supplement to intake devices, collects candidates, enfo
     expect((await status.json()).result.batch).toMatchObject({
       batch_id: firstBody.batch_id,
       confirmation: "per-item",
-      initiated_by: `device:${importer.connection.connection_id}`,
+      initiated_by: "web-key",
     });
 
-    const other = await pair(["intake"]);
-    const foreign = await fetch(
-      server.origin + `/api/v1/intake/batches/${firstBody.batch_id}/status`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${other.token}`,
-          "Content-Type": "application/json",
-          "X-Sciretriever-Protocol-Version": "1",
-        },
-        body: JSON.stringify({ protocol_version: 1, request: {} }),
-      },
-    );
-    expect(foreign.status).toBe(404);
-
-    const same = await upload(importer.token, pdf1);
+    const same = await upload(WORKBENCH_TEST_PASSWORD, pdf1);
     expect(same.status).toBe(200);
     expect((await same.json()).result).toMatchObject({
       batch_id: firstBody.batch_id,
@@ -740,7 +694,7 @@ it("opens literature PDF supplement to intake devices, collects candidates, enfo
       },
     });
 
-    const conflict = await upload(importer.token, pdf2);
+    const conflict = await upload(WORKBENCH_TEST_PASSWORD, pdf2);
     expect(conflict.status).toBe(200);
     expect((await conflict.json()).result).toMatchObject({
       batch_id: firstBody.batch_id,

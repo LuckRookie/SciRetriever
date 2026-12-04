@@ -7,19 +7,19 @@ import {
 } from "@sciretriever/contracts";
 import { CaptureError, type CaptureService } from "../entry/capture.js";
 import { importHttpBody, importHttpFailure } from "./import-http.js";
-import { type DeviceRoute } from "./device-http.js";
+import { type MachineRoute } from "./machine-http.js";
 import { withActivity } from "../logging/activity.js";
-export function captureHttpRoutes(service: CaptureService): DeviceRoute[] {
+export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
   return INTAKE_HTTP_ENDPOINTS.filter(
     (e) => e[2] === "page-preview" || e[2] === "page-save",
   ).map(([method, path, operation]) => {
     const execute = async (
       req: IncomingMessage,
       res: ServerResponse,
-      connectionId: string | null,
+      webKey: boolean,
     ) => {
       try {
-        if (!connectionId) {
+        if (!webKey) {
           res.writeHead(403, {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
@@ -27,7 +27,7 @@ export function captureHttpRoutes(service: CaptureService): DeviceRoute[] {
           res.end(
             JSON.stringify({
               protocol_version: 1,
-              code: "intake-device-required",
+              code: "intake-key-required",
             }),
           );
           return;
@@ -39,8 +39,8 @@ export function captureHttpRoutes(service: CaptureService): DeviceRoute[] {
         const result =
           operation === "page-preview"
             ? await service.lookup(request)
-            : await withActivity({ actor: `device:${connectionId}` }, () =>
-                service.save(connectionId!, request),
+            : await withActivity({ actor: "web-key" }, () =>
+                service.save(request),
               );
         if (!res.destroyed) {
           res.writeHead(200, {
@@ -74,10 +74,8 @@ export function captureHttpRoutes(service: CaptureService): DeviceRoute[] {
     return {
       method,
       path,
-      purposes: ["intake"],
-      handle: (req, res, connection) =>
-        execute(req, res, connection.connection_id),
-      handleWeb: (req, res) => execute(req, res, null),
+      handleKey: (req, res) => execute(req, res, true),
+      handleWeb: (req, res) => execute(req, res, false),
     };
   });
 }

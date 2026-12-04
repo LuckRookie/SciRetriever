@@ -12,11 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  parseAsset,
-  parseDeviceConnectionCode,
-  sha256,
-} from "@sciretriever/contracts";
+import { parseAsset, sha256 } from "@sciretriever/contracts";
 import { expect, it, vi } from "vitest";
 import {
   createApplication,
@@ -24,7 +20,7 @@ import {
   type Application,
   type QueryApplication,
 } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import type { DocumentReadService } from "../src/document/read.js";
 import {
   startQueryOnlyHttp,
@@ -36,6 +32,7 @@ import {
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -380,9 +377,8 @@ it("applies Workbench session, tab, same-origin and device gates before conditio
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
     query: { application: f.query },
-    devices: {
-      service: f.app.deviceConnections,
-      routes: deviceBusinessRoutes(f.app, f.query),
+    machine: {
+      routes: machineBusinessRoutes(f.app, f.query),
     },
   });
   try {
@@ -500,37 +496,27 @@ it("applies Workbench session, tab, same-origin and device gates before conditio
       expect(denied.status).toBe(403);
       expect(denied.headers.get("cache-control")).toBe("no-store");
     }
-    const pairing = await f.app.deviceConnections.create({
-      address: http.origin,
-      name: "Fixture reader",
-      purposes: ["read"],
-    });
-    const { pairing_code } = parseDeviceConnectionCode(pairing.connection_code);
-    const { token } = await f.app.deviceConnections.exchange(
-      { pairing_code },
-      "127.0.0.1",
-    );
-    const device = await fetch(target, {
+    const bearer = await fetch(target, {
       headers: {
         ...conditional,
         ...grantHeaders,
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
       },
     });
-    expect(device.status).toBe(403);
-    expect(await device.json()).toMatchObject({
-      code: "device-purpose-forbidden",
+    expect(bearer.status).toBe(403);
+    expect(await bearer.json()).toMatchObject({
+      code: "bearer-not-allowed",
     });
-    const invalidDevice = await fetch(legacyTarget, {
+    const invalidBearer = await fetch(legacyTarget, {
       headers: {
         ...conditional,
         Cookie: cookie,
         Authorization: "Bearer invalid",
       },
     });
-    expect(invalidDevice.status).toBe(400);
-    expect(await invalidDevice.json()).toMatchObject({
-      code: "device-token-in-url",
+    expect(invalidBearer.status).toBe(400);
+    expect(await invalidBearer.json()).toMatchObject({
+      code: "credential-in-url",
     });
   } finally {
     await http.close();

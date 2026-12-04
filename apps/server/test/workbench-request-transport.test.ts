@@ -12,12 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import {
-  parseDeviceConnectionCode,
-  type DevicePurpose,
-} from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -25,6 +21,7 @@ import {
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -56,27 +53,11 @@ async function fixture() {
     assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
     access: workbenchTestAccess,
     ...(app.maintenance ? { maintenance: app.maintenance } : {}),
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app),
+    machine: {
+      routes: machineBusinessRoutes(app),
     },
   });
-  const token = async (purposes: DevicePurpose[]) => {
-    const pairing = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic transport test",
-      purposes,
-    });
-    return (
-      await app.deviceConnections.exchange(
-        {
-          pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-            .pairing_code,
-        },
-        randomUUID(),
-      )
-    ).token;
-  };
+  const token = async () => WORKBENCH_TEST_PASSWORD;
   const post = async (path: string, token: string, value: unknown) => {
     const response = await fetch(server.origin + path, {
       method: "POST",
@@ -365,7 +346,7 @@ it("delivers an early 403 and closes a continuously draining idle-route upload a
 it("receives a real device HTTP PDF larger than 16 MiB at a controlled rate beyond the old request timeout", async () => {
   const f = await fixture();
   try {
-    const token = await f.token(["intake"]),
+    const token = await f.token(),
       pending = await f.pendingPdf(token);
     const pdf = Buffer.from(workbenchPdf());
     const xref = /startxref\s+(\d+)/u.exec(pdf.toString())![1]!;
@@ -397,7 +378,7 @@ it("receives a real device HTTP PDF larger than 16 MiB at a controlled rate beyo
 it("receives slow import data, captured PDF bytes and MCP request bodies through the same production server", async () => {
   const f = await fixture();
   try {
-    const token = await f.token(["intake", "read"]);
+    const token = await f.token();
     const { batch: s } = await f.post("/api/v1/intake/batches", token, {
       format: "bibtex",
       source: null,
@@ -530,7 +511,7 @@ it("interrupts a PDF after 60 real seconds without data, removes staging and kee
   const f = await fixture();
   let connection: ReturnType<typeof receive> | undefined;
   try {
-    const token = await f.token(["intake"]),
+    const token = await f.token(),
       pending = await f.pendingPdf(token);
     connection = receive(
       f.server.origin,
@@ -571,7 +552,7 @@ it("interrupts a PDF after 60 real seconds without data, removes staging and kee
 it("retains a 5 second total body deadline for ordinary routes", async () => {
   const f = await fixture();
   try {
-    const token = await f.token(["intake"]);
+    const token = await f.token();
     const result = await slow(
       f.server.origin,
       "/api/v1/intake/batches/list",

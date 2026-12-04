@@ -1,4 +1,4 @@
-import { deviceBusinessRoutes } from "./device-routes.js";
+import { machineBusinessRoutes } from "./machine-routes.js";
 import { RestartAdmission } from "../application/restart-admission.js";
 import type { ConfigurationLifecycle } from "../configuration/apply.js";
 import { sourceConfiguration } from "../configuration/sources.js";
@@ -548,9 +548,8 @@ async function startProductionWorkbenchOwned(
     if (query.readiness.status !== "ready")
       throw new Error("workbench query unavailable");
     http = await startWorkbenchHttp({
-      devices: {
-        service: app.deviceConnections,
-        routes: deviceBusinessRoutes(app, query, undefined, {
+      machine: {
+        routes: machineBusinessRoutes(app, query, undefined, {
           configurationOwner,
           ...(options.configurationProbeSeams
             ? { probeSeams: options.configurationProbeSeams }
@@ -880,9 +879,8 @@ export async function startSyntheticWorkbench(options: {
     await session.refresh();
     query = await createQueryApplication(options.home);
     http = await startWorkbenchHttp({
-      devices: {
-        service: application.deviceConnections,
-        routes: deviceBusinessRoutes(application, query, undefined, {
+      machine: {
+        routes: machineBusinessRoutes(application, query, undefined, {
           configurationOwner,
         }),
       },

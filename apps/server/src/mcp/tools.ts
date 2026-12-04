@@ -3,7 +3,6 @@ import {
   METADATA_FIELDS,
   DRAFT_FACT_SORTS,
   TRANSLATION_LANGUAGES,
-  type DevicePurpose,
 } from "@sciretriever/contracts";
 
 const text = { type: "string" };
@@ -240,7 +239,7 @@ export const BROWSER_MAINTENANCE_TOOLS: readonly Tool[] = [
 export const QUERY_TOOLS: readonly Tool[] = [
   tool(
     "form_drafts_preview",
-    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts. Read-only: no PDF inspection, draft formation, parser, model or network. Devices use HTTP MCP with purpose read; no direct device query route.",
+    "Preview missing or explicitly older-method drafts from existing current raw parses. Returns mutually exclusive paper counts plus process_parts. Read-only: no PDF inspection, draft formation, parser, model or network. Remote Agents use HTTP MCP /mcp; no direct Bearer query route.",
     object(
       {
         selector: { type: "object" },
@@ -673,7 +672,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "document_read",
-    "Read existing fixed document versions with text_level=draft|proofread, determined by the version, not the current default. Describe adds draft_summary={differs_segments,differences,image_only_pages} only for drafts. Draft segment/slice/evidence locations carry basis=text-layer-match|text-layer-differs|no-text-layer; corrected versions keep their existing basis. Draft outline roles are null; requesting roles on draft segments returns the whole draft with coverage_note. Read figures/reference-texts with {document_version_id,annotation_id,max_bytes,continuation} as bounded JSON. Read parts with {literature_id,offset,limit}; corrections with {document_version_id,segment_id,max_bytes,continuation} is corrected-only. draft-differences uses that request on a draft and returns its saved differences as json-utf8; collect every continuation before parsing JSON. Describe optionally returns layout ranges in UTF-8 bytes. Outline titles are null without a heading. Corrected outline/segments accept annotation_id to pin roles, and segments accepts roles to filter corrected blocks. Read raw parsing status with parsing-status and {literature_id,asset_id}. Stored machine translation: describe adds translation={target_language,state,units,translated}, state none|stale|complete|partial|same-language, and translation_languages (languages this content has a translation in, sorted); describe, translation, slice and layers accept optional target_language (default: the library language), and layers in another language than its translation part returns translation-unavailable; translation with {document_version_id,section_id,limit,cursor} returns units {unit_id,segment_ids,translation|null}; slice accepts text=original|translation|bilingual and then returns machine_translation, target_language and untranslated_units; ranges stay original UTF-8 positions, translated text carries no evidence and none/stale returns translation-unavailable. Stored reading layers (machine-written points and digest, never evidence; their evidence is the original): describe adds layers={state,points,target_language,reason}, state none|stale|complete|not-applicable, reason long-document|too-short; layers with {document_version_id,part:overview|outline,text?,format?:json|markdown,limit?,cursor?} returns the overview (keywords {source: author|null, items}: the authors' only, summary, the 3-5 primary points each with basis, data rows {quantity,value,source}, limits the authors state, advice (no longer written: empty on new layers), and all points by section, no evidence) in one page, or outline points (limit<=50); every point has primary, label, kind (context|question|method|result|analysis|claim|limit) and relations {word: see|follows|based_on|explains|sums_up|extends, targets}; outline points have evidence {kind:sentence,unit_id,segment_ids,start_utf8,end_utf8,paragraph,sentences,text}|{kind:block,segment_id,block_kind,caption,paragraph} and resolvable evidence references; text=translation|bilingual needs the translation part (else translation-unavailable); format=markdown exports the same as Markdown; no layers returns layers-unavailable with state and reason. Read overview first, then outline, then slices. request follows the operation's closed document-read contract. Bounded and read-only; never parses, forms a draft or downloads. Devices use this tool over HTTP MCP /mcp with purpose read, not query HTTP routes.",
+    "Read existing fixed document versions with text_level=draft|proofread, determined by the version, not the current default. Describe adds draft_summary={differs_segments,differences,image_only_pages} only for drafts. Draft segment/slice/evidence locations carry basis=text-layer-match|text-layer-differs|no-text-layer; corrected versions keep their existing basis. Draft outline roles are null; requesting roles on draft segments returns the whole draft with coverage_note. Read figures/reference-texts with {document_version_id,annotation_id,max_bytes,continuation} as bounded JSON. Read parts with {literature_id,offset,limit}; corrections with {document_version_id,segment_id,max_bytes,continuation} is corrected-only. draft-differences uses that request on a draft and returns its saved differences as json-utf8; collect every continuation before parsing JSON. Describe optionally returns layout ranges in UTF-8 bytes. Outline titles are null without a heading. Corrected outline/segments accept annotation_id to pin roles, and segments accepts roles to filter corrected blocks. Read raw parsing status with parsing-status and {literature_id,asset_id}. Stored machine translation: describe adds translation={target_language,state,units,translated}, state none|stale|complete|partial|same-language, and translation_languages (languages this content has a translation in, sorted); describe, translation, slice and layers accept optional target_language (default: the library language), and layers in another language than its translation part returns translation-unavailable; translation with {document_version_id,section_id,limit,cursor} returns units {unit_id,segment_ids,translation|null}; slice accepts text=original|translation|bilingual and then returns machine_translation, target_language and untranslated_units; ranges stay original UTF-8 positions, translated text carries no evidence and none/stale returns translation-unavailable. Stored reading layers (machine-written points and digest, never evidence; their evidence is the original): describe adds layers={state,points,target_language,reason}, state none|stale|complete|not-applicable, reason long-document|too-short; layers with {document_version_id,part:overview|outline,text?,format?:json|markdown,limit?,cursor?} returns the overview (keywords {source: author|null, items}: the authors' only, summary, the 3-5 primary points each with basis, data rows {quantity,value,source}, limits the authors state, advice (no longer written: empty on new layers), and all points by section, no evidence) in one page, or outline points (limit<=50); every point has primary, label, kind (context|question|method|result|analysis|claim|limit) and relations {word: see|follows|based_on|explains|sums_up|extends, targets}; outline points have evidence {kind:sentence,unit_id,segment_ids,start_utf8,end_utf8,paragraph,sentences,text}|{kind:block,segment_id,block_kind,caption,paragraph} and resolvable evidence references; text=translation|bilingual needs the translation part (else translation-unavailable); format=markdown exports the same as Markdown; no layers returns layers-unavailable with state and reason. Read overview first, then outline, then slices. request follows the operation's closed document-read contract. Bounded and read-only; never parses, forms a draft or downloads. Remote Agents use this tool over HTTP MCP /mcp, not query HTTP routes.",
     object({
       operation: {
         enum: [
@@ -1263,7 +1262,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "supplement_pdf_upload",
-    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or conflict (intake-file-conflict) when different without overwriting. Moves a candidate literature into the library. Available on HTTP MCP under intake purpose and on stdio MCP --maintenance.",
+    "Consume a complete hash-verified upload and attach it as the existing literature's primary PDF through intake supplement. Returns {batch_id, file}: status is uploaded when missing, existing when the primary PDF has the same sha256, or conflict (intake-file-conflict) when different without overwriting. Moves a candidate literature into the library. Available on HTTP MCP and on stdio MCP --maintenance.",
     object({ upload_id: id }),
     false,
   ),
@@ -1604,38 +1603,3 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     false,
   ),
 ];
-
-/** HTTP transport restrictions only; every allowed definition/handler remains shared with stdio. */
-export const HTTP_MCP_EXCLUDED_TOOLS = [
-  "import_bibliography",
-  "add_literatures",
-  "commit_pdf_upload",
-] as const;
-const HTTP_MCP_INTAKE_TOOLS = [
-  "begin_pdf_upload",
-  "append_pdf_upload",
-  "supplement_pdf_upload",
-  "discard_pdf_upload",
-] as const;
-export function httpMcpPurpose(name: string): DevicePurpose | null {
-  if (
-    name.startsWith("configuration_") ||
-    name.startsWith("device_") ||
-    name.startsWith("browser_") ||
-    name.startsWith("runtime_") ||
-    HTTP_MCP_EXCLUDED_TOOLS.some((n) => n === name)
-  )
-    return null;
-  if (HTTP_MCP_INTAKE_TOOLS.some((n) => n === name)) return "intake";
-  if (QUERY_TOOLS.some((t) => t.name === name)) return "read";
-  if (MAINTENANCE_TOOLS.some((t) => t.name === name)) return "operate";
-  return null;
-}
-/** Web-key HTTP MCP gets the full declared tool set; device tokens stay purpose-scoped. */
-export type HttpMcpAccess = "full" | readonly DevicePurpose[];
-
-export function httpMcpAllowed(name: string, access: HttpMcpAccess): boolean {
-  if (access === "full") return true;
-  const purpose = httpMcpPurpose(name);
-  return purpose !== null && access.includes(purpose);
-}

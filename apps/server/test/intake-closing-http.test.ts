@@ -7,7 +7,6 @@ import { expect, it, vi } from "vitest";
 import {
   EMPTY_METADATA,
   IMPORT_LIMITS,
-  parseDeviceConnectionCode,
   parseLiterature,
   parseProvenance,
   sha256,
@@ -16,13 +15,14 @@ import {
   type IntakeReport,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { createTaskOperations } from "../src/entry/task-operations.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import { rawParserFixture } from "./raw-parser-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -95,23 +95,11 @@ async function fixture(adapters: readonly ImportAdapter[] = []) {
     tasks,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app),
+    machine: {
+      routes: machineBusinessRoutes(app),
     },
   });
-  const pairing = await app.deviceConnections.create({
-    address: server.origin,
-    name: "Synthetic intake",
-    purposes: ["intake"],
-  });
-  const { token } = await app.deviceConnections.exchange(
-    {
-      pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-        .pairing_code,
-    },
-    randomUUID(),
-  );
+  const token = WORKBENCH_TEST_PASSWORD;
   // Attach with both login and workbench cookies; never print either credential.
   const login = await workbenchLogin(server.origin);
   const root = await fetch(server.origin, { headers: { Cookie: login } });

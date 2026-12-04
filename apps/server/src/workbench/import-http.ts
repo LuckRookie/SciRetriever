@@ -14,7 +14,6 @@ import {
   parseIntakeDecision,
   parseIntakeFileName,
   parseIntakeRelativePath,
-  type DeviceConnection,
 } from "@sciretriever/contracts";
 import {
   ImportSessionError,
@@ -23,17 +22,13 @@ import {
 } from "../entry/import-sessions.js";
 import { CaptureError } from "../entry/capture.js";
 import { IntakeWithdrawalError } from "../literature/intake-withdrawal.js";
+import { withActivity } from "../logging/activity.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import {
   assertRequestContentType,
   RequestContentTypeError,
-  deviceFailure,
-  type DeviceRoute,
-} from "./device-http.js";
-import {
-  DeviceConnectionError,
-  type DeviceConnectionService,
-} from "./device-connections.js";
+  type MachineRoute,
+} from "./machine-http.js";
 const endpoints = INTAKE_HTTP_ENDPOINTS.filter(
   (e) =>
     ![
@@ -95,9 +90,9 @@ export function importInterface(formats: readonly string[]) {
     formats,
     limits: IMPORT_LIMITS,
     authentication: {
-      device:
-        "Authorization: Bearer <device token>; intake purpose required; no URL credentials",
-      web: "Existing login, workbench cookie, client_id, same Origin and X-Workbench-Csrf on POST; never send a device Authorization header with Web credentials",
+      bearer:
+        "Authorization: Bearer <Web key>; same password or startup API key as Web login; no URL credentials",
+      web: "Existing login, workbench cookie, client_id, same Origin and X-Workbench-Csrf on POST; never send an Authorization header with Web credentials",
     },
     json: "X-Sciretriever-Protocol-Version: 1; Content-Type: application/json; {protocol_version:1,request:...}. Response: {protocol_version:1,result:...}; failures: {protocol_version:1,code}.",
     model,
@@ -115,28 +110,28 @@ export function importInterface(formats: readonly string[]) {
     semantics: [
       `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
       `Decide one item: POST /api/v1/intake/batches/:batch_id/items/:item_id/decide {"protocol_version":1,"request":{"decision":D}} where D is one of ${INTAKE_DECISION_EXAMPLES.map((e) => JSON.stringify(e)).join(", ")}: merge names one of the item's possible_duplicates, candidate one of recognition.candidates, include or exclude an unpaired file or an unrecognized lookup line. Only a kind the item currently lists is accepted, else intake-decision-invalid. The response is the updated IntakeBatchItem with decided_by and decided_at.`,
-      'Usage estimates are a query operation, not part of intake: a device calls the HTTP MCP tool usage_estimate (the Web uses POST /api/v1/query/usage-estimate, the CLI usage estimate) with {"kind":"archive","request":{"selector":S}}. Select by search conditions with S = {"kind":"query","query":LibraryQuery}, for example {"kind":"query","query":{"intake_batch_ids":[batch_id]}} for this batch\'s papers (statuses may list only READY), or by IDs with {"kind":"literatures","literature_ids":[...]} (1 to 10000).',
+      'Usage estimates are a query operation, not part of intake: an Agent calls the HTTP MCP tool usage_estimate (the Web uses POST /api/v1/query/usage-estimate, the CLI usage estimate) with {"kind":"archive","request":{"selector":S}}. Select by search conditions with S = {"kind":"query","query":LibraryQuery}, for example {"kind":"query","query":{"intake_batch_ids":[batch_id]}} for this batch\'s papers (statuses may list only READY), or by IDs with {"kind":"literatures","literature_ids":[...]} (1 to 10000).',
       "records is a public format for neutral items. When a source has a dedicated adapter, send its original data instead of rewriting it into records.",
-      `Single-page capture accepts {page:WebPageData}, never decoded metadata or web-page data segments. The server interprets tags and JSON-LD. Limits: ${WEB_PAGE_LIMITS.meta} meta tags, ${WEB_PAGE_LIMITS.json_ld} JSON-LD blocks, ${WEB_PAGE_LIMITS.json_ld_bytes} UTF-8 bytes per block, ${WEB_PAGE_LIMITS.bytes} canonical JSON bytes in total. Both page operations require an intake device; Web receives intake-device-required.`,
+      `Single-page capture accepts {page:WebPageData}, never decoded metadata or web-page data segments. The server interprets tags and JSON-LD. Limits: ${WEB_PAGE_LIMITS.meta} meta tags, ${WEB_PAGE_LIMITS.json_ld} JSON-LD blocks, ${WEB_PAGE_LIMITS.json_ld_bytes} UTF-8 bytes per block, ${WEB_PAGE_LIMITS.bytes} canonical JSON bytes in total. Both page operations require Bearer Web-key auth; Web login receives intake-key-required.`,
       "Create format=file for standalone PDFs and send file-items before preview. X-Sciretriever-File-Name is percent-encoded UTF-8; optional X-Sciretriever-Relative-Path is a safe relative path used only for pairing. Pairing takes the longest unique path suffix, then a unique filename with equal size when declared. Unpaired files default to exclusion; decide include explicitly to import one.",
       `Create format=lookup with source=null and send the whole pasted text as data (a string) in one segment: one DOI (bare, doi:, doi.org or publisher address), arXiv ID (arXiv: or arxiv.org), PMID (PMID prefix or pubmed address) or title per line. Blank lines are ignored; a segment that would bring the batch above ${IMPORT_LIMITS.lookup_lines} other lines in all is rejected whole with intake-lookup-too-many, without truncation; accepted segments stay. Other http(s) addresses are rejected as lookup-unsupported-url, titles under 10 normalized code points as lookup-too-short and over ${IMPORT_LIMITS.lookup_title_codepoints} as lookup-too-long; a repeated identifier or normalized title keeps its first line and counts duplicate-line under excluded. Report items carry line {number,text}; items carry lookup while the batch is open. Preview recognizes each line: an identifier already in this library (matched by the identity rules, deleted or withdrawn papers included) is existing without any source query and is restored on admission when deleted or withdrawn; any other identifier is looked up directly, a title is adopted only when exactly one work matches it, several matches or merely similar titles list candidates. Recognized lines are admitted under the usual identity rules and enter the library, also when the paper was already a candidate. Unrecognized lines (and candidates without a choice) are excluded by default as lookup-unrecognized or lookup-candidates; decide candidate, unrecognized, include (add as given, needs_metadata) or exclude per line. summary.lookup counts recognized, existing, candidates, unrecognized, included, rejected, duplicates and pending lines.`,
       "Create format=zotero-api with source {system:zotero,...} for one Zotero library. Each data segment is {items?:ZoteroItem[],collections?:ZoteroCollection[]}: the Zotero API objects exactly as returned (items with include=data,csljson; collections), pages concatenated; keep a parent item and all its children in one segment. Collections may come in any segment; a membership in a collection never sent is left out, not an error. Bibliography comes from csljson through the CSL JSON rules, else from the Zotero fields; Extra lines DOI:, arXiv:, PMID: add identifiers. Collections become groups; automatic tags (type 1) become author keywords, manual tags user tags. The preferred PDF is links.attachment, else the stored PDF (imported_file/imported_url) added first; its file reference is the attachment key with filename and md5. A standalone stored PDF is a file-only record: send its bytes to file-items before preview under its attachment filename, or it is excluded as standalone-file-missing. Annotations (itemType annotation, parentItem = the attachment) travel with the preferred PDF and are imported as reading marks when that file settles as the paper's main PDF with the same sha256; annotations on other attachments count as annotation-other-file, on a standalone PDF as annotation-standalone-file. Counted, not imported: note, additional-file, non-pdf-file, linked-file, linked-url, trashed-item, child-without-parent, invalid-file-reference.",
       "Preview starts or resumes cancellable recognition and returns recognition progress. Confirmation rejects intake-recognition-pending while work is unfinished. Item decisions may choose a recognition candidate or unrecognized; no choice uses the fallback title and needs_metadata. Recognition never calls a model and does not validate article identity.",
       "For a PDF page, save returns a pending file with literature_id=null; upload to its returned file_id, which remains stable after recognition. file.source_url is the actual downloaded URL; only its normalized http(s) address without credentials, query or fragment is persisted. Title-only pages save immediately and recognize in the background; retrying the same request reads its completion.",
       "Preview is estimated and writes batch work state only, never literature facts. It compares existing literature; sequential confirmation rechecks each record including admitted predecessors, so its possible-duplicate count may be higher.",
-      "Possible duplicates have no identifiers or source library ID and did not match strict identity. Items list up to three possible_duplicates. Submit merge with a listed literature_id or new to items/:item_id/decide; no choice means pending-decision and no admission. Choices can change before confirmation; finished batches accept only retained pending decisions, updating their original report and members. Decisions record web/cli/mcp or device:<connection_id> and time.",
+      "Possible duplicates have no identifiers or source library ID and did not match strict identity. Items list up to three possible_duplicates. Submit merge with a listed literature_id or new to items/:item_id/decide; no choice means pending-decision and no admission. Choices can change before confirmation; finished batches accept only retained pending decisions, updating their original report and members. Decisions record web/cli/mcp or web-key and time.",
       "pages/preview returns duplicate candidates. pages/save requires duplicate_decision when candidates exist (409 intake-decision-required); a merge outside the listed candidates is 400 intake-decision-invalid. A duplicate first discovered from PDF bytes is refused before admission; submit a new request_id with an explicit decision and resend from byte zero.",
       "Batch confirmation returns running with progress immediately; the service resumes checkpoints and expires batches. Local CLI/stdio bibliography imports finish synchronously without recovering unrelated batches.",
-      "The literature PDF supplement endpoint accepts Web login or a device token with intake purpose, requires the percent-encoded UTF-8 X-Sciretriever-File-Name header and returns {batch_id,file}. It shares the streaming file channel and a per-entry (or per-device) daily open batch; an existing primary PDF is never overwritten (same sha256 settles as existing, different sha256 as conflict).",
+      "The literature PDF supplement endpoint accepts Web login or Bearer Web-key auth, requires the percent-encoded UTF-8 X-Sciretriever-File-Name header and returns {batch_id,file}. It shares the streaming file channel and a per-entry (or shared web-key) daily open batch; an existing primary PDF is never overwritten (same sha256 settles as existing, different sha256 as conflict).",
       "One active batch per source library. Repeating a sequence with identical data is idempotent; different data is rejected with intake-data-conflict, without replacing the staged part.",
-      "Global source library IDs are independent of device; local library IDs are scoped to device connection. source=null creates an isolated one-off source; it cannot resume a source namespace and uses bibliographic-import semantics, except web-page fields retain user/web-capture provenance.",
-      "Import adds observations, folders/members and missing primary PDFs. Web-only withdrawal preview, saved withdrawal read, restore preview, withdraw and restore accept no device purpose and have no CLI/MCP operations. Withdrawal marks eligible objects without deleting immutable facts or files. registered=false means this batch predates ownership registration; folders and marks are outside its withdrawal scope. Re-import restores the original literature and reports restored.",
+      "Global source library IDs are global; local library IDs are scoped to this library. source=null creates an isolated one-off source; it cannot resume a source namespace and uses bibliographic-import semantics, except web-page fields retain user/web-capture provenance.",
+      "Import adds observations, folders/members and missing primary PDFs. Web-only withdrawal preview, saved withdrawal read, restore preview, withdraw and restore do not accept Bearer auth and have no CLI/MCP operations. Withdrawal marks eligible objects without deleting immutable facts or files. registered=false means this batch predates ownership registration; folders and marks are outside its withdrawal scope. Re-import restores the original literature and reports restored.",
       "metadata_only defaults to false and is fixed in batch.request. When true, attachment references are counted as metadata-only-attachment without creating file entries; bibliography-only CLI/stdio/legacy Web wrappers always set it.",
       "Upload the preferred PDF only when action=upload; action=hash needs only sha256. Missing files are paginated; repeat uploads are idempotent.",
       "No file-size ceiling; data requests and batch items have the limits above. Interrupted files restart from byte zero; accepted files remain durable.",
       "Unconfirmed batches cancel after seven days; running batches finish after seven days without a newly settled file. Raw staged data is deleted at the end, except undecided duplicate items and their PDFs retained for 30 days. Expiry discards that work and records decision-expired.",
       "Outside zotero-api, supported annotations are counted and deferred; no reading marks are written. In zotero-api batches, summary.annotations gives importable (preview: waiting for their file; report: imported plus still waiting) and by_reason; highlight and underline become highlights with their text, image becomes a region, note/text/ink are unsupported-kind; positions use the page CropBox and /Rotate, never guessed; an annotation already imported from the same source library is already-imported, and a mark deleted here is not restored.",
-      "POST /folders lists the full folder tree through the FolderService; it requires intake or authenticated Web, without a batch owner check.",
+      "POST /folders lists the full folder tree through the FolderService; it accepts Bearer Web-key or authenticated Web.",
       "Full-text counts deduplicate papers and inspect all current versions. Batch estimates count eligible versions; explicit acquire-pdf/parse-documents tasks freeze the batch query scope and do not run on import.",
       "Reports retain actual record outcomes and per-file status. Use files with pending=false for the final file report, including missing files.",
     ],
@@ -284,8 +279,7 @@ export async function importHttpBytes<T>(
 /** Both authentication modes dispatch this exact handler after their own admission. */
 export function importHttpRoutes(
   service: ImportSessionService,
-  devices?: DeviceConnectionService,
-): DeviceRoute[] {
+): MachineRoute[] {
   return endpoints.map(([method, path, operation]) => {
     const execute = async (
       req: IncomingMessage,
@@ -293,8 +287,6 @@ export function importHttpRoutes(
       parameters: Readonly<Record<string, string>>,
       actor: ImportActor,
     ) => {
-      let revoked = false;
-      let unsubscribe: (() => void) | undefined;
       try {
         if (operation === "instructions") {
           json(res, 200, {
@@ -307,40 +299,13 @@ export function importHttpRoutes(
           parameters.batch_id === undefined
             ? null
             : parseAssetId(parameters.batch_id);
-        if (id !== null) await service.requireOwner(id, actor);
+        if (id !== null) await service.requireOwner(id);
         let result: unknown;
         if (
           operation === "bytes" ||
           operation === "supplement" ||
           operation === "file-items"
         ) {
-          const stop = new AbortController();
-          if (actor.kind === "device") {
-            if (!devices) throw new DeviceConnectionError("device-unavailable");
-            const revoke = () => {
-              revoked = true;
-              if (!res.headersSent && !res.destroyed) {
-                res.setHeader("Connection", "close");
-                deviceFailure(res, new DeviceConnectionError("device-revoked"));
-              }
-              stop.abort();
-            };
-            unsubscribe = devices.onRevoked((connectionId) => {
-              if (connectionId === actor.connection_id) revoke();
-            });
-            try {
-              await devices.requireActive(actor.connection_id);
-            } catch (error) {
-              if (
-                error instanceof DeviceConnectionError &&
-                error.code === "device-revoked"
-              ) {
-                revoke();
-                return;
-              }
-              throw error;
-            }
-          }
           if (operation === "supplement" || operation === "file-items") {
             const header = req.headers["x-sciretriever-file-name"];
             let name: string;
@@ -377,7 +342,6 @@ export function importHttpRoutes(
                       signal,
                       cancel,
                     ),
-                  stop.signal,
                 ),
               };
             } else
@@ -394,22 +358,17 @@ export function importHttpRoutes(
                     undefined,
                     { file_name: name },
                   ),
-                stop.signal,
               );
           } else
             result = {
-              file: await importHttpBytes(
-                req,
-                res,
-                (chunks, signal, cancel) =>
-                  service.upload(
-                    id!,
-                    parseAssetId(parameters.file_id),
-                    chunks,
-                    signal,
-                    cancel,
-                  ),
-                stop.signal,
+              file: await importHttpBytes(req, res, (chunks, signal, cancel) =>
+                service.upload(
+                  id!,
+                  parseAssetId(parameters.file_id),
+                  chunks,
+                  signal,
+                  cancel,
+                ),
               ),
             };
         } else {
@@ -426,7 +385,7 @@ export function importHttpRoutes(
             result = await service.listFolders();
           } else if (operation === "list") {
             const p = page(request, "batch");
-            result = await service.list(p.cursor, p.limit, actor);
+            result = await service.list(p.cursor, p.limit);
           } else if (operation === "data") {
             const r = importObject(request, ["sequence", "data"]);
             result = {
@@ -518,31 +477,31 @@ export function importHttpRoutes(
         }
         json(res, 200, { protocol_version: 1, result });
       } catch (error) {
-        if (!revoked) {
-          if (error instanceof DeviceConnectionError) deviceFailure(res, error);
-          else importHttpFailure(res, error);
-        }
-      } finally {
-        unsubscribe?.();
+        importHttpFailure(res, error);
       }
     };
+    const webOnly = [
+      "withdrawal-read",
+      "restore-preview",
+      "withdrawal-preview",
+      "withdraw",
+      "restore",
+    ].includes(operation);
     return {
       method,
       path,
-      purposes: [
-        "withdrawal-read",
-        "restore-preview",
-        "withdrawal-preview",
-        "withdraw",
-        "restore",
-      ].includes(operation)
-        ? []
-        : ["intake"],
-      handle: (req, res, connection: DeviceConnection, p) =>
-        execute(req, res, p, {
-          kind: "device",
-          connection_id: connection.connection_id,
-        }),
+      ...(webOnly
+        ? {}
+        : {
+            handleKey: (
+              req: IncomingMessage,
+              res: ServerResponse,
+              p: Readonly<Record<string, string>>,
+            ) =>
+              withActivity({ actor: "web-key" }, () =>
+                execute(req, res, p, { kind: "web-key" }),
+              ),
+          }),
       handleWeb: (req, res, p) =>
         execute(req, res, p, { kind: "local", origin: "web" }),
     };

@@ -9,7 +9,6 @@ import { expect, it } from "vitest";
 import {
   parseSavedFilter,
   parseFiltersExportFile,
-  parseDeviceConnectionCode,
   parseLibrarySearchRequest,
   parseLiterature,
   type FilterImportResult,
@@ -22,11 +21,12 @@ import {
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { runCli } from "../src/cli/main.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -441,9 +441,8 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
     session: screen,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
-    devices: {
-      service: f.app.deviceConnections,
-      routes: deviceBusinessRoutes(f.app, q),
+    machine: {
+      routes: machineBusinessRoutes(f.app, q),
     },
     query: {
       application: q,
@@ -503,20 +502,10 @@ it("returns identical saved filters over Web, CLI, actual stdio MCP and device H
     });
     expect(created.status).toBe(200);
     await local.connect(stdio);
-    const pairing = await f.app.deviceConnections.create({
-      address: web.origin,
-      name: "synthetic",
-      purposes: ["read", "operate"],
-    });
-    const paired = await f.app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-          .pairing_code,
-      },
-      "synthetic-peer",
-    );
     http = new StreamableHTTPClientTransport(new URL("/mcp", web.origin), {
-      requestInit: { headers: { Authorization: `Bearer ${paired.token}` } },
+      requestInit: {
+        headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
+      },
     });
     await remote.connect(new SdkTransportAdapter(http));
     for (const client of [local, remote]) {

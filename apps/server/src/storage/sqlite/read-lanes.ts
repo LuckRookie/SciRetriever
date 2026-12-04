@@ -239,8 +239,6 @@ function readOperation(c: SqliteCommand): string {
       return `${c.kind}.${(c.value as { operation?: string } | null)?.operation === "get" ? "status" : "list"}`;
     case "draft_text_read":
       return `${c.kind}.${c.request.kind}`;
-    case "device_connections":
-      return `${c.kind}.${c.command.kind}`;
     case "intake_withdrawal_read":
       return `${c.kind}.${c.command.operation}`;
     case "library_trash":

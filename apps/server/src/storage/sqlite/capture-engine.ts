@@ -184,11 +184,15 @@ export function writeCapture(
       if (old && old.request_sha256 !== r.request_sha256)
         fail("intake-request-conflict");
       if (!old) {
+        const opener =
+          r.connection_id === "web-key"
+            ? "web-key"
+            : `device:${r.connection_id}`;
         let opened = db
           .prepare(
             "SELECT batch_id FROM intake_open_batches WHERE opener=? AND day=?",
           )
-          .get(`device:${r.connection_id}`, r.day);
+          .get(opener, r.day);
         if (!opened) {
           const source = {
             system: "web-page",
@@ -215,7 +219,7 @@ export function writeCapture(
           );
           db.prepare(
             "INSERT INTO intake_open_batches(opener,day,batch_id) VALUES(?,?,?)",
-          ).run(`device:${r.connection_id}`, r.day, r.batch.batch_id);
+          ).run(opener, r.day, r.batch.batch_id);
           opened = { batch_id: r.batch.batch_id };
         }
         const batchId = String(opened.batch_id);
@@ -263,7 +267,11 @@ export function writeCapture(
         ).run(
           JSON.stringify(r.candidates),
           choice ? JSON.stringify(choice) : null,
-          choice ? `device:${r.connection_id}` : null,
+          choice
+            ? r.connection_id === "web-key"
+              ? "web-key"
+              : `device:${r.connection_id}`
+            : null,
           choice ? r.now : null,
           r.item_id,
         );

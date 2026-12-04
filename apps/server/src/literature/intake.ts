@@ -14,7 +14,11 @@ export function intakeOrigin(explicit?: IntakeOrigin): IntakeOrigin {
   const actor = activityContext().actor;
   if (actor.startsWith("cli:")) return "cli";
   if (actor.startsWith("mcp:")) return "mcp";
-  if (actor.startsWith("web-session:") || actor.startsWith("web:"))
+  if (
+    actor === "web-key" ||
+    actor.startsWith("web-session:") ||
+    actor.startsWith("web:")
+  )
     return "web";
   throw Object.assign(new Error("intake entry origin is required"), {
     code: "intake-origin-required",
@@ -30,10 +34,8 @@ export async function startIntake(
 ) {
   const id = parseIntakeBatchId(randomUUID()),
     entryOrigin = intakeOrigin(origin);
-  const device =
-    /(?:^|:)device:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(
-      activityContext().actor,
-    );
+  const actor = activityContext().actor;
+  const webKey = actor === "web-key" || actor === "mcp:web-key";
   const batch = parseIntakeBatch({
     batch_id: id,
     kind,
@@ -47,7 +49,7 @@ export async function startIntake(
     result: null,
     confirmation: null,
     confirmed_at: null,
-    initiated_by: device ? `device:${device[1]}` : `local:${entryOrigin}`,
+    initiated_by: webKey ? "web-key" : `local:${entryOrigin}`,
     source: null,
     progress: null,
     request,

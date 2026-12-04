@@ -3,17 +3,16 @@ import {
   DRAFT_FACT_SORTS,
 } from "@sciretriever/contracts";
 import {
-  DEVICE_ARTIFACT_DIRECTORY,
-  deviceFailure,
-  downloadDeviceArtifact,
-  handleDeviceRequest,
-  handleWebDeviceRoute,
-  manageDevices,
-  deviceMaterialInUrl,
+  ARTIFACT_DIRECTORY,
+  machineFailure,
+  downloadArtifact,
+  handleMachineRequest,
+  handleWebMachineRoute,
+  credentialInUrl,
   assertRequestContentType,
   RequestContentTypeError,
-  type DeviceHttpOptions,
-} from "./device-http.js";
+  type MachineHttpOptions,
+} from "./machine-http.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { ScreencastRelay } from "./screencast-relay.js";
 import {
@@ -180,7 +179,7 @@ export interface WorkbenchWorkspace {
   readonly runtime_capabilities: WorkbenchRuntimeCapabilities | null;
 }
 export interface WorkbenchHttpOptions {
-  readonly devices?: DeviceHttpOptions;
+  readonly machine?: MachineHttpOptions;
   /** Override for built agent-access artifacts (defaults to dist/agent-access). */
   readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
@@ -478,7 +477,7 @@ function validUiLocation(url: URL): boolean {
         "status",
         "advanced",
         "appearance",
-        "devices",
+        "agents",
         "archive",
       ],
     ],
@@ -1190,8 +1189,8 @@ export async function startWorkbenchHttp(
       json(response, 503, { code: "workbench-closing" });
       return;
     }
-    if (deviceMaterialInUrl(request.url ?? "/")) {
-      json(response, 400, { protocol_version: 1, code: "device-token-in-url" });
+    if (credentialInUrl(request.url ?? "/")) {
+      json(response, 400, { protocol_version: 1, code: "credential-in-url" });
       return;
     }
     const installRoute = (() => {
@@ -1209,25 +1208,24 @@ export async function startWorkbenchHttp(
     })();
     if (installRoute) {
       if (request.method !== "GET" && request.method !== "HEAD") {
+        response.setHeader("Allow", "GET, HEAD");
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
       try {
-        await downloadDeviceArtifact(
+        await downloadArtifact(
           response,
           "install",
-          options.artifactDirectory ?? DEVICE_ARTIFACT_DIRECTORY,
+          options.artifactDirectory ?? ARTIFACT_DIRECTORY,
         );
       } catch (error) {
-        deviceFailure(response, error);
+        machineFailure(response, error);
       }
       return;
     }
     if (
       request.headers.authorization !== undefined ||
-      /^\/(?:mcp|api\/v1\/device-connections\/(?:exchange|instructions|skill))(?:\?|$)/u.test(
-        request.url ?? "",
-      )
+      /^\/mcp(?:\?|$)/u.test(request.url ?? "")
     ) {
       const address = access.hostAddress(request);
       let url: URL;
@@ -1242,11 +1240,11 @@ export async function startWorkbenchHttp(
         return;
       }
       if (
-        await handleDeviceRequest(
+        await handleMachineRequest(
           request,
           response,
           url,
-          options.devices,
+          options.machine,
           access,
         )
       )
@@ -1722,7 +1720,9 @@ export async function startWorkbenchHttp(
         return;
       }
       if (request.method === "GET") {
-        if (await handleWebDeviceRoute(request, response, url, options.devices))
+        if (
+          await handleWebMachineRoute(request, response, url, options.machine)
+        )
           return;
         json(response, 404, { code: "endpoint-not-found" });
         return;
@@ -1745,9 +1745,7 @@ export async function startWorkbenchHttp(
         );
         return;
       }
-      if (await manageDevices(request, response, url, origin, options.devices))
-        return;
-      if (await handleWebDeviceRoute(request, response, url, options.devices))
+      if (await handleWebMachineRoute(request, response, url, options.machine))
         return;
       if (pathname === "/api/tasks" || pathname.startsWith("/api/tasks/")) {
         if (!options.tasks) {
@@ -2640,7 +2638,7 @@ export async function startWorkbenchHttp(
       closing = true;
       const screenClose = await Promise.allSettled([
         screencast.close(),
-        options.devices?.routes?.close(),
+        options.machine?.routes?.close(),
       ]);
       access.close();
       stopUploads.abort();
@@ -2786,13 +2784,12 @@ function createQueryHttpHandler(
     authenticatedActor?: string,
   ): Promise<void> {
     if (
-      deviceMaterialInUrl(request.url ?? "/") ||
+      credentialInUrl(request.url ?? "/") ||
       request.headers.authorization !== undefined
     ) {
-      json(response, 403, {
-        code: deviceMaterialInUrl(request.url ?? "/")
-          ? "device-token-in-url"
-          : "device-purpose-forbidden",
+      const inUrl = credentialInUrl(request.url ?? "/");
+      json(response, inUrl ? 400 : 403, {
+        code: inUrl ? "credential-in-url" : "bearer-not-allowed",
       });
       return;
     }

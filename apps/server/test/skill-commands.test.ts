@@ -18,12 +18,15 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
-import { workbenchTestAccess } from "./workbench-auth-fixture.js";
+import {
+  WORKBENCH_TEST_PASSWORD,
+  workbenchTestAccess,
+} from "./workbench-auth-fixture.js";
 
 const execute = promisify(execFile);
 const repository = resolve(new URL("../../..", import.meta.url).pathname);
@@ -61,9 +64,8 @@ it("executes every skill command against a synthetic production HTTP library and
     session,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app, query, pathToFileURL(artifact + "/")),
+    machine: {
+      routes: machineBusinessRoutes(app, query, pathToFileURL(artifact + "/")),
     },
   });
   const client = new Client({ name: "synthetic-skill-check", version: "1" });
@@ -71,25 +73,21 @@ it("executes every skill command against a synthetic production HTTP library and
     const CONFIG_DIR = join(home, "connection");
     const WORK_DIR = join(home, "work");
     const FILES_DIR = join(home, "export");
-    const PAIRING_FILE = join(home, "pairing-code");
     await mkdir(join(FILES_DIR, "files"), { recursive: true });
     // Deliberately pre-existing loose permissions must also be tightened.
     await mkdir(CONFIG_DIR, { mode: 0o755 });
     await writeFile(join(CONFIG_DIR, "curl.conf"), "", { mode: 0o644 });
-    const paired = await app.deviceConnections.create({
-      address: server.origin,
-      name: "Synthetic skill command check",
-      purposes: ["intake", "read"],
+    await writeFile(join(CONFIG_DIR, "web-key"), WORKBENCH_TEST_PASSWORD, {
+      mode: 0o600,
     });
-    await writeFile(PAIRING_FILE, paired.connection_code, { mode: 0o600 });
     const variables = {
+      LIBRARY_ADDRESS: server.origin,
       CONFIG_DIR,
       WORK_DIR,
       FILES_DIR,
-      PAIRING_FILE,
       SKILL_DIR: join(home, "skills/sciretriever"),
     };
-    let secret = "";
+    const secret = WORKBENCH_TEST_PASSWORD;
     let output = "";
     const shell = async (source: string, code = 0) => {
       const result = await execute("bash", ["-eu", "-c", source], {
@@ -106,26 +104,27 @@ it("executes every skill command against a synthetic production HTTP library and
         }),
       );
       output += result.stdout + result.stderr;
-      if (secret) expect(output.includes(secret)).toBe(false);
-      expect(output.includes(paired.connection_code)).toBe(false);
+      expect(output.includes(secret)).toBe(false);
       expect(result.code).toBe(code);
       return result.stdout;
     };
-    // The one install page for Agents runs first: exchange, skill, MCP.
+    // The one install page for Agents runs first: save web-key, skill, MCP.
     const connection = await commands("../../docs/agent/install.md");
     expect(connection).toHaveLength(3);
     expect(await shell(connection[0]!)).toBe("连接已保存。\n");
+    await expect(stat(join(CONFIG_DIR, "web-key"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     const privateConfig = await readFile(join(CONFIG_DIR, "curl.conf"), "utf8");
-    secret = /Bearer ([^"\n]+)/u.exec(privateConfig)![1]!;
-    expect(secret.length > 0).toBe(true);
+    expect(privateConfig).toContain(`Authorization: Bearer ${secret}`);
     expect(output.includes(secret)).toBe(false);
     expect((await stat(CONFIG_DIR)).mode & 0o777).toBe(0o700);
-    expect(await readFile(join(CONFIG_DIR, "purposes"), "utf8")).toBe(
-      "intake,read",
-    );
     expect((await stat(join(CONFIG_DIR, "curl.conf"))).mode & 0o777).toBe(
       0o600,
     );
+    await expect(stat(join(CONFIG_DIR, "purposes"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await shell(connection[1]!);
     // docs/agent/install.md "接上 MCP": the client configuration holds only the address
     // and the header helper; the helper reads the token from the private file.

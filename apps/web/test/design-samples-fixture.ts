@@ -28,7 +28,7 @@ import {
   type WorkbenchStaticAsset,
 } from "../../server/src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../../server/src/workbench/production-session.js";
-import { deviceBusinessRoutes } from "../../server/src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../../server/src/bootstrap/machine-routes.js";
 import { pathToFileURL } from "node:url";
 
 export interface DesignSampleIds {
@@ -808,10 +808,10 @@ export async function startDesignSamples(options: {
         ...processorHttpAdapters(app),
       },
       library: { queries: app.library, artifacts: app.literatureArtifacts },
-      // Device connections and the intake interface: the intake page lists batches.
-      devices: {
-        service: app.deviceConnections,
-        routes: deviceBusinessRoutes(
+      // Web-key machine routes and the intake interface: the intake page lists batches.
+      artifactDirectory: pathToFileURL(`${seed.env.home}/`),
+      machine: {
+        routes: machineBusinessRoutes(
           app,
           query,
           pathToFileURL(`${seed.env.home}/`),

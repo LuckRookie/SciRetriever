@@ -228,7 +228,8 @@ export class CaptureService {
       };
     });
   }
-  save(connection: string, value: unknown) {
+  save(value: unknown) {
+    const connection = "web-key";
     const request = parseCaptureSave(value),
       decoded = decodeWebPage(request.page),
       r = {
@@ -322,7 +323,7 @@ export class CaptureService {
             result: null,
             confirmation: "per-item",
             confirmed_at: at,
-            initiated_by: `device:${connection}`,
+            initiated_by: "web-key",
             source: {
               system: "web-page",
               library_id: "",
@@ -580,7 +581,9 @@ export class CaptureService {
     signal: AbortSignal,
   ): Promise<ImportFileStatus> {
     const intake = this.intake!;
-    const connection = s.initiated_by.slice("device:".length);
+    const connection = s.initiated_by.startsWith("device:")
+      ? s.initiated_by.slice("device:".length)
+      : s.initiated_by;
     const original = await this.database.run<{
       ok: boolean;
       value: StoredCapture;

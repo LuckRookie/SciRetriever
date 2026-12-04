@@ -20,7 +20,7 @@ import { runCli } from "../src/cli/main.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { processorHttpAdapters } from "../src/bootstrap/workbench.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import {
@@ -597,9 +597,8 @@ describe("add-from-reference (spec 6.4.15)", () => {
         maintenance: f.e.app.maintenance!,
         ...processorHttpAdapters(f.e.app),
       },
-      devices: {
-        service: f.e.app.deviceConnections,
-        routes: deviceBusinessRoutes(f.e.app),
+      machine: {
+        routes: machineBusinessRoutes(f.e.app),
       },
     });
     try {

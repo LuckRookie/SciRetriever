@@ -377,6 +377,15 @@ it("binds the six batch states to nullable results and rejects the retired statu
   expect(
     parseIntakeBatch({ ...batch, state: "withdrawn", result: null }).state,
   ).toBe("withdrawn");
+  expect(
+    parseIntakeBatch({ ...batch, initiated_by: "web-key" }).initiated_by,
+  ).toBe("web-key");
+  expect(
+    parseIntakeBatch({
+      ...batch,
+      initiated_by: "device:00000000-0000-4000-8000-000000000001",
+    }).initiated_by,
+  ).toBe("device:00000000-0000-4000-8000-000000000001");
   for (const patch of [
     { state: "importing" },
     { state: "completed" },

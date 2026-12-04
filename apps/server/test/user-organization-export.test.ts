@@ -12,7 +12,6 @@ import { expect, it } from "vitest";
 import {
   canonicalJsonBytes,
   encodeCursor,
-  parseDeviceConnectionCode,
   parseFilterOperation,
   parseFiltersExportFile,
   parseFolderExportPage,
@@ -28,7 +27,7 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { LiteratureQueryService } from "../src/literature/query.js";
@@ -42,6 +41,7 @@ import { ProductionWorkbenchSession } from "../src/workbench/production-session.
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { catalogRows } from "./catalog-rows-fixture.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -595,9 +595,8 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     session: screen,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
-    devices: {
-      service: f.app.deviceConnections,
-      routes: deviceBusinessRoutes(f.app, f.query),
+    machine: {
+      routes: machineBusinessRoutes(f.app, f.query),
     },
     query: { application: f.query },
   });
@@ -655,52 +654,37 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
         },
       );
     await local.connect(stdio);
-    for (const purposes of [["read"], ["operate"]] as const) {
-      const pairing = await f.app.deviceConnections.create({
-        address: web.origin,
-        name: "Synthetic export",
-        purposes,
-      });
-      const paired = await f.app.deviceConnections.exchange(
-        {
-          pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-            .pairing_code,
+    const transport = new StreamableHTTPClientTransport(
+      new URL("/mcp", web.origin),
+      {
+        requestInit: {
+          headers: { Authorization: "Bearer " + WORKBENCH_TEST_PASSWORD },
         },
-        "synthetic-peer",
-      );
-      const transport = new StreamableHTTPClientTransport(
-        new URL("/mcp", web.origin),
-        {
-          requestInit: { headers: { Authorization: "Bearer " + paired.token } },
-        },
-      );
-      const client = new Client({ name: "export-http", version: "1" });
-      await client.connect(new SdkTransportAdapter(transport));
-      remotes.push({ client, transport });
-      const names = (await client.listTools()).tools.map((t) => t.name);
-      for (const name of ["folders_query", "filters_query"])
-        expect(names.includes(name)).toBe(purposes[0] === "read");
-      for (const [name, args] of [
-        ["folders_query", command()],
-        ["filters_query", filterCommand],
-      ] as const) {
-        const result = await client.callTool({ name, arguments: args });
-        expect(result.isError === true).toBe(purposes[0] !== "read");
-        if (purposes[0] !== "read")
-          expect(result.structuredContent).toMatchObject({
-            result: { failure: { code: "device-purpose-forbidden" } },
-          });
-      }
-      const direct = await fetch(web.origin + "/api/v1/query/folders-export", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + paired.token,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ protocol_version: 1, request: {} }),
-      });
-      expect(direct.status).toBe(403);
+      },
+    );
+    const client = new Client({ name: "export-http", version: "1" });
+    await client.connect(new SdkTransportAdapter(transport));
+    remotes.push({ client, transport });
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const name of ["folders_query", "filters_query"])
+      expect(names).toContain(name);
+    for (const [name, args] of [
+      ["folders_query", command()],
+      ["filters_query", filterCommand],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).not.toBe(true);
     }
+    const direct = await fetch(web.origin + "/api/v1/query/folders-export", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + WORKBENCH_TEST_PASSWORD,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ protocol_version: 1, request: {} }),
+    });
+    expect(direct.status).toBe(403);
+    expect(await direct.json()).toMatchObject({ code: "bearer-not-allowed" });
     const before = catalogRows(f.db, SCHEMA_MANIFEST);
     const bytes = await readFile(join(f.home, "catalog.sqlite"));
     const wal = await readFile(join(f.home, "catalog.sqlite-wal"));

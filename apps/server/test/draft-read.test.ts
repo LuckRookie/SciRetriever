@@ -7,14 +7,12 @@ import { expect, it, vi } from "vitest";
 import {
   canonicalJsonBytes,
   DRAFT_ROLE_COVERAGE_NOTE,
-  parseDeviceConnectionCode,
   parseDocumentDraftDifferencesRequest,
   parseDocumentDraftDifferencesResult,
   parseDocumentReadRequest,
   parseDocumentReadResult,
   parseDraftContent,
   sha256,
-  type DevicePurpose,
   type DocumentReadOperation,
   type DocumentReadRequestMap,
 } from "@sciretriever/contracts";
@@ -23,13 +21,14 @@ import { imageBytes } from "./archive-text-fixture.js";
 import { DocumentReadService } from "../src/document/read.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -723,9 +722,8 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
     query: { application: query },
-    devices: {
-      service: f.app.deviceConnections,
-      routes: deviceBusinessRoutes(f.app, query),
+    machine: {
+      routes: machineBusinessRoutes(f.app, query),
     },
   });
   const host = createMcpServer({
@@ -738,12 +736,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     InMemoryTransport.createLinkedPair();
   const local = new Client({ name: "synthetic-draft-stdio", version: "1" });
   const remote = new Client({ name: "synthetic-draft-http", version: "1" });
-  const operator = new Client({
-    name: "synthetic-draft-operator",
-    version: "1",
-  });
   remote.onerror = () => {};
-  operator.onerror = () => {};
   try {
     const request = {
       document_version_id: f.id,
@@ -800,21 +793,6 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     );
     expect(web.status).toBe(200);
     expect(await web.json()).toEqual(cli.value);
-    const pair = async (purposes: DevicePurpose[]) => {
-      const code = await f.app.deviceConnections.create({
-        address: http.origin,
-        name: "Synthetic draft device",
-        purposes,
-      });
-      return f.app.deviceConnections.exchange(
-        {
-          pairing_code: parseDeviceConnectionCode(code.connection_code)
-            .pairing_code,
-        },
-        "synthetic-peer",
-      );
-    };
-    const read = await pair(["read"]);
     const post = (secret?: string, suffix = path, input: unknown = request) =>
       fetch(http.origin + suffix, {
         method: "POST",
@@ -824,24 +802,15 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
         },
         body: JSON.stringify({ protocol_version: 1, request: input }),
       });
-    const device = await post(read.token);
-    expect(device.status).toBe(403);
-    expect(await device.json()).toMatchObject({
-      code: "device-purpose-forbidden",
+    const bearerDenied = await post(WORKBENCH_TEST_PASSWORD);
+    expect(bearerDenied.status).toBe(403);
+    expect(await bearerDenied.json()).toMatchObject({
+      code: "bearer-not-allowed",
     });
-    const operate = await pair(["operate"]);
-    const intake = await pair(["intake"]);
-    for (const paired of [operate, intake]) {
-      const forbidden = await post(paired.token);
-      expect(forbidden.status).toBe(403);
-      expect(await forbidden.json()).toMatchObject({
-        code: "device-purpose-forbidden",
-      });
-    }
     expect((await post()).status).toBe(401);
     expect(
       (
-        await post(read.token, "/api/v1/query/document-describe", {
+        await post(WORKBENCH_TEST_PASSWORD, "/api/v1/query/document-describe", {
           document_version_id: f.id,
         })
       ).status,
@@ -866,7 +835,11 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     expect(await invalid.json()).toMatchObject({ code: "document-invalid" });
     const transport = new StreamableHTTPClientTransport(
       new URL("/mcp", http.origin),
-      { requestInit: { headers: { Authorization: `Bearer ${read.token}` } } },
+      {
+        requestInit: {
+          headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
+        },
+      },
     );
     await remote.connect(new SdkTransportAdapter(transport));
     const rpc = await remote.callTool({
@@ -875,59 +848,9 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     });
     expect(rpc.isError).not.toBe(true);
     expect(rpc.structuredContent).toEqual(cli.value);
-    const operatorTransport = new StreamableHTTPClientTransport(
-      new URL("/mcp", http.origin),
-      {
-        requestInit: { headers: { Authorization: `Bearer ${operate.token}` } },
-      },
-    );
-    await operator.connect(new SdkTransportAdapter(operatorTransport));
-    expect(
-      (await operator.listTools()).tools.some(
-        (tool) => tool.name === "document_read",
-      ),
-    ).toBe(false);
-    const denied = await operator.callTool({
-      name: "document_read",
-      arguments: args,
-    });
-    expect(denied.isError).toBe(true);
-    expect(denied.structuredContent).toMatchObject({
-      result: { failure: { code: "device-purpose-forbidden" } },
-    });
-    const intakeClient = new Client({
-      name: "draft-read-intake",
-      version: "1",
-    });
-    const intakeTransport = new StreamableHTTPClientTransport(
-      new URL("/mcp", http.origin),
-      {
-        requestInit: { headers: { Authorization: `Bearer ${intake.token}` } },
-      },
-    );
-    try {
-      await intakeClient.connect(new SdkTransportAdapter(intakeTransport));
-      expect(
-        (await intakeClient.listTools()).tools.some(
-          (tool) => tool.name === "document_read",
-        ),
-      ).toBe(false);
-      const intakeDenied = await intakeClient.callTool({
-        name: "document_read",
-        arguments: args,
-      });
-      expect(intakeDenied.isError).toBe(true);
-      expect(intakeDenied.structuredContent).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
-      });
-    } finally {
-      await intakeClient.close();
-      await intakeTransport.close();
-    }
     expect(f.modelCalls).toBe(0);
     expect(f.parseCalls).toBe(1);
   } finally {
-    await operator.close();
     await remote.close();
     await local.close();
     await host.close();

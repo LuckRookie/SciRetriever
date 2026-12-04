@@ -12,7 +12,6 @@ export * from "./draft-facts.js";
 import { parseNetworkReadiness, type NetworkReadiness } from "./network.js";
 import { parseDocumentReceipt, type ParseDocumentReceipt } from "./document.js";
 export * from "./network.js";
-export * from "./device-connections.js";
 export * from "./intake-withdrawal.js";
 export * from "./import-sessions.js";
 import {

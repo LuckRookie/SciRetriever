@@ -2,34 +2,23 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { request as httpRequest } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
-import {
-  parseDeviceConnectionCode,
-  parseLiterature,
-  type DevicePurpose,
-} from "@sciretriever/contracts";
+import { parseLiterature } from "@sciretriever/contracts";
 import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { McpHttpService, type McpHttpOptions } from "../src/mcp/http.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import {
-  httpMcpAllowed,
-  QUERY_TOOLS,
-  MAINTENANCE_TOOLS,
-  BROWSER_QUERY_TOOLS,
-  BROWSER_MAINTENANCE_TOOLS,
-} from "../src/mcp/tools.js";
-import { DeviceRouteRegistry } from "../src/workbench/device-http.js";
+import { QUERY_TOOLS, MAINTENANCE_TOOLS } from "../src/mcp/tools.js";
+import { MachineRouteRegistry } from "../src/workbench/machine-http.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
@@ -57,33 +46,22 @@ async function fixture(
   const screen = new ProductionWorkbenchSession(null, undefined);
   const endpoint = options ? new McpHttpService(app, query, options) : null;
   const routes = endpoint
-    ? new DeviceRouteRegistry(endpoint.routes(), () => endpoint.close())
-    : deviceBusinessRoutes(app, query);
+    ? new MachineRouteRegistry(endpoint.routes(), () => endpoint.close())
+    : machineBusinessRoutes(app, query);
   const http = await startWorkbenchHttp({
     session: screen,
     access,
     assets: new Map([["/", { contentType: "text/html", body: "test" }]]),
-    devices: { service: app.deviceConnections, routes },
+    machine: { routes },
   });
   const clients: {
     client: Client;
     transport: StreamableHTTPClientTransport;
   }[] = [];
-  const token = async (purposes: DevicePurpose[]) => {
-    const pairing = await app.deviceConnections.create({
-      address: http.origin,
-      name: "Synthetic MCP",
-      purposes,
-    });
-    return app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-          .pairing_code,
-      },
-      "synthetic-peer",
-    );
-  };
-  const connect = async (secret: string, name = "synthetic-http-client") => {
+  const connect = async (
+    secret = WORKBENCH_TEST_PASSWORD,
+    name = "synthetic-http-client",
+  ) => {
     const transport = new StreamableHTTPClientTransport(
       new URL("/mcp", http.origin),
       {
@@ -124,7 +102,6 @@ async function fixture(
     app,
     query,
     http,
-    token,
     connect,
     rpc,
     async close() {
@@ -137,23 +114,23 @@ async function fixture(
     },
   };
 }
+
 function structured(result: unknown): unknown {
   return (result as { structuredContent: unknown }).structuredContent;
 }
-it("status names the bibliographic sources in use to a read device, names only", async () => {
+
+it("status names the bibliographic sources in use over Web-key HTTP MCP, names only", async () => {
   const f = await fixture(undefined, {
     lookup_ports: [],
     topic_search_ports: [],
   });
   try {
-    const paired = await f.token(["read"]),
-      remote = await f.connect(paired.token);
+    const remote = await f.connect();
     const result = await remote.client.callTool({
       name: "status",
       arguments: {},
     });
     expect(result.isError).not.toBe(true);
-    // The running Application's registry: this library was built with none.
     expect(structured(result)).toMatchObject({
       result: {
         status: "ready",
@@ -164,7 +141,6 @@ it("status names the bibliographic sources in use to a read device, names only",
       ...f.app.metadata.topic_selection,
       ...f.app.metadata.lookup_selection,
     ]).toEqual([]);
-    // Without a shared Application the query side reads configuration.
     const configured = (await f.query.metadataSources!()) as {
       topic_search: string[];
       lookup: string[];
@@ -178,176 +154,85 @@ it("status names the bibliographic sources in use to a read device, names only",
   }
 }, 30000);
 
-it("keeps draft preview in read and creation in operate without registering either direct HTTP device route", async () => {
+it("exposes draft and saved-filter tools over HTTP MCP while refusing Bearer on direct query/maintenance HTTP", async () => {
   const f = await fixture();
   try {
-    for (const purposes of [
-      ["read"],
-      ["operate"],
-      ["read", "operate"],
-    ] as DevicePurpose[][]) {
-      const paired = await f.token(purposes),
-        remote = await f.connect(paired.token);
-      const names = (await remote.client.listTools()).tools.map((t) => t.name);
-      expect(names.includes("form_drafts_preview")).toBe(
-        purposes.includes("read"),
-      );
-      expect(names.includes("form_drafts")).toBe(purposes.includes("operate"));
-      const selector = {
-        kind: "query",
-        query: {},
-        sort: "title-asc",
-        limit: null,
-      };
-      for (const [name, args, purpose] of [
-        ["form_drafts_preview", { selector }, "read"],
-        [
-          "form_drafts",
-          { selector, idempotency_key: `draft-purpose-${purposes.join("-")}` },
-          "operate",
-        ],
-      ] as const) {
-        const result = await remote.client.callTool({ name, arguments: args });
-        if (purposes.includes(purpose)) {
-          expect(result.isError).not.toBe(true);
-          if (purpose === "read")
-            expect(structured(result)).toMatchObject({
-              result: { matched: 0, process: 0, process_parts: 0 },
-            });
-          else
-            expect(structured(result)).toMatchObject({
-              result: {
-                selector: { goal: "draft", scope: { counts: { process: 0 } } },
-              },
-            });
-        } else {
-          expect(result.isError).toBe(true);
-          expect(structured(result)).toMatchObject({
-            result: { failure: { code: "device-purpose-forbidden" } },
-          });
-        }
-      }
-      for (const path of [
-        "/api/v1/query/form-drafts-preview",
-        "/api/v1/maintenance/form-drafts",
-      ]) {
-        const denied = await fetch(f.http.origin + path, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paired.token}`,
-            "Content-Type": "application/json",
-          },
-          body: "{}",
-        });
-        expect(denied.status).toBe(403);
-        expect(await denied.json()).toMatchObject({
-          code: "device-purpose-forbidden",
-        });
-      }
-    }
-    const intake = await f.token(["intake"]),
-      intakeRemote = await f.connect(intake.token);
-    const intakeNames = (await intakeRemote.client.listTools()).tools.map(
-      (t) => t.name,
-    );
-    expect(intakeNames).not.toContain("form_drafts_preview");
-    expect(intakeNames).not.toContain("form_drafts");
-    for (const [name, args] of [
-      [
-        "form_drafts_preview",
-        {
-          selector: {
-            kind: "query",
-            query: {},
-            sort: "title-asc",
-            limit: null,
-          },
+    const remote = await f.connect();
+    const names = (await remote.client.listTools()).tools.map((t) => t.name);
+    for (const expected of [
+      "form_drafts_preview",
+      "form_drafts",
+      "filters_query",
+      "filters_manage",
+    ])
+      expect(names).toContain(expected);
+
+    const selector = {
+      kind: "query",
+      query: {},
+      sort: "title-asc",
+      limit: null,
+    };
+    const preview = await remote.client.callTool({
+      name: "form_drafts_preview",
+      arguments: { selector },
+    });
+    expect(preview.isError).not.toBe(true);
+    expect(structured(preview)).toMatchObject({
+      result: { matched: 0, process: 0, process_parts: 0 },
+    });
+    const drafted = await remote.client.callTool({
+      name: "form_drafts",
+      arguments: { selector, idempotency_key: "draft-web-key" },
+    });
+    expect(drafted.isError).not.toBe(true);
+    expect(structured(drafted)).toMatchObject({
+      result: {
+        selector: { goal: "draft", scope: { counts: { process: 0 } } },
+      },
+    });
+
+    const listed = await remote.client.callTool({
+      name: "filters_query",
+      arguments: { operation: "list", request: {} },
+    });
+    expect(listed.isError).not.toBe(true);
+    const imported = await remote.client.callTool({
+      name: "filters_manage",
+      arguments: {
+        operation: "import",
+        request: {
+          items: [{ name: "Synthetic", query: {}, sort: "title-asc" }],
         },
-      ],
-      [
-        "form_drafts",
-        {
-          selector: {
-            kind: "query",
-            query: {},
-            sort: "title-asc",
-            limit: null,
-          },
-          idempotency_key: "draft-purpose-intake",
+      },
+    });
+    expect(imported.isError).not.toBe(true);
+
+    for (const path of [
+      "/api/v1/query/form-drafts-preview",
+      "/api/v1/maintenance/form-drafts",
+      "/api/v1/query/filters",
+      "/api/v1/maintenance/filters",
+    ]) {
+      const denied = await fetch(f.http.origin + path, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Content-Type": "application/json",
         },
-      ],
-    ] as const) {
-      const denied = await intakeRemote.client.callTool({
-        name,
-        arguments: args,
+        body: "{}",
       });
-      expect(denied.isError).toBe(true);
-      expect(structured(denied)).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
+      expect(denied.status, path).toBe(403);
+      expect(await denied.json()).toMatchObject({
+        code: "bearer-not-allowed",
       });
     }
   } finally {
     await f.close();
   }
 }, 60_000);
-it("separates saved filter read/operate tools and refuses direct device query/maintenance HTTP", async () => {
-  const f = await fixture();
-  try {
-    for (const purposes of [
-      ["read"],
-      ["operate"],
-      ["read", "operate"],
-    ] as DevicePurpose[][]) {
-      const paired = await f.token(purposes),
-        remote = await f.connect(paired.token);
-      const names = (await remote.client.listTools()).tools.map((t) => t.name);
-      expect(names.includes("filters_query")).toBe(purposes.includes("read"));
-      expect(names.includes("filters_manage")).toBe(
-        purposes.includes("operate"),
-      );
-      for (const [name, args, purpose] of [
-        ["filters_query", { operation: "list", request: {} }, "read"],
-        [
-          "filters_manage",
-          {
-            operation: "import",
-            request: {
-              items: [{ name: "Synthetic", query: {}, sort: "title-asc" }],
-            },
-          },
-          "operate",
-        ],
-      ] as const) {
-        const result = await remote.client.callTool({ name, arguments: args });
-        expect(result.isError === true).toBe(!purposes.includes(purpose));
-        if (!purposes.includes(purpose))
-          expect(structured(result)).toMatchObject({
-            result: { failure: { code: "device-purpose-forbidden" } },
-          });
-      }
-      for (const path of [
-        "/api/v1/query/filters",
-        "/api/v1/maintenance/filters",
-      ]) {
-        const denied = await fetch(f.http.origin + path, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paired.token}`,
-            "Content-Type": "application/json",
-          },
-          body: "{}",
-        });
-        expect(denied.status).toBe(403);
-        expect(await denied.json()).toMatchObject({
-          code: "device-purpose-forbidden",
-        });
-      }
-    }
-  } finally {
-    await f.close();
-  }
-}, 60000);
-it("uses the official HTTP client, lists independent read/operate tools and matches the shared stdio implementation", async () => {
+
+it("uses the official HTTP client, lists the full tool set and matches the shared stdio implementation", async () => {
   const f = await fixture();
   const stdio = createMcpServer({
     home: f.home,
@@ -361,62 +246,26 @@ it("uses the official HTTP client, lists independent read/operate tools and matc
   try {
     await stdio.connect(server);
     await local.connect(transport);
-    for (const purposes of [
-      ["read"],
-      ["operate"],
-      ["read", "operate"],
-    ] as DevicePurpose[][]) {
-      const paired = await f.token(purposes),
-        remote = await f.connect(paired.token);
-      const tools = (await remote.client.listTools()).tools;
-      expect(tools.map((t) => t.name)).toEqual(
-        [...QUERY_TOOLS, ...MAINTENANCE_TOOLS]
-          .filter((t) => httpMcpAllowed(t.name, purposes))
-          .map((t) => t.name),
-      );
-      for (const tool of tools)
-        expect(tool).toEqual(
-          (await local.listTools()).tools.find((t) => t.name === tool.name),
-        );
-      expect(tools.some((t) => t.name === "status")).toBe(
-        purposes.includes("read"),
-      );
-      expect(tools.some((t) => t.name === "folders_manage")).toBe(
-        purposes.includes("operate"),
-      );
-      if (purposes.includes("read"))
-        for (const [name, args] of [
-          ["status", {}],
-          ["search_library", { text: null, limit: 20, cursor: null }],
-          ["library_counts", { query: {} }],
-        ] as const) {
-          const response = await remote.client.callTool({
-            name,
-            arguments: args,
-          });
-          expect(response.isError).not.toBe(true);
-          expect(structured(response)).toEqual(
-            structured(await local.callTool({ name, arguments: args })),
-          );
-        }
-      const denied = await remote.client.callTool({
-        name: !purposes.includes("operate")
-          ? "folders_manage"
-          : !purposes.includes("read")
-            ? "status"
-            : "configuration_status",
-        arguments: {},
-      });
-      expect(denied.isError).toBe(true);
-      expect(structured(denied)).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
-      });
-      await remote.transport.terminateSession();
-      await remote.client.close();
-    }
-    console.info(
-      "Official MCP SDK 1.27.1: HTTP initialize, tools/list, read/operate filtering, three read-tool parity checks and DELETE completed; credentials omitted.",
+    const remote = await f.connect();
+    const tools = (await remote.client.listTools()).tools;
+    const localTools = (await local.listTools()).tools;
+    expect(tools.map((t) => t.name)).toEqual(
+      [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
     );
+    expect(tools).toEqual(localTools);
+    for (const [name, args] of [
+      ["status", {}],
+      ["search_library", { text: null, limit: 20, cursor: null }],
+      ["library_counts", { query: {} }],
+    ] as const) {
+      const response = await remote.client.callTool({ name, arguments: args });
+      expect(response.isError).not.toBe(true);
+      expect(structured(response)).toEqual(
+        structured(await local.callTool({ name, arguments: args })),
+      );
+    }
+    await remote.transport.terminateSession();
+    await remote.client.close();
   } finally {
     await local.close();
     await stdio.close();
@@ -462,8 +311,7 @@ it("keeps import status/report read-only and shared with stdio, including report
     const before = db.prepare("SELECT * FROM library_state_revision").all();
     await localHost.connect(server);
     await local.connect(transport);
-    const paired = await f.token(["read"]),
-      remote = await f.connect(paired.token);
+    const remote = await f.connect();
     for (const old of ["import_session_status", "import_session_report"]) {
       expect(
         (
@@ -529,7 +377,7 @@ it("keeps import status/report read-only and shared with stdio, including report
   }
 }, 30000);
 
-it("refuses missing/invalid/purpose-only credentials and every forbidden tool on calls as well as lists", async () => {
+it("refuses missing, invalid, and retired srd1_ credentials on /mcp", async () => {
   const f = await fixture();
   try {
     const init = {
@@ -542,153 +390,39 @@ it("refuses missing/invalid/purpose-only credentials and every forbidden tool on
         clientInfo: { name: "fixture", version: "1" },
       },
     };
-    for (const secret of [null, "invalid"])
-      expect((await f.rpc(secret, init)).status).toBe(401);
-    const intakeOnly = await f.token(["intake"]);
-    const intakeRemote = await f.connect(intakeOnly.token);
-    expect(
-      (await intakeRemote.client.listTools()).tools.map((t) => t.name).sort(),
-    ).toEqual([
-      "append_pdf_upload",
-      "begin_pdf_upload",
-      "discard_pdf_upload",
-      "supplement_pdf_upload",
-    ]);
-    for (const deniedName of ["status", "marks_manage", "commit_pdf_upload"]) {
-      const r = await intakeRemote.client.callTool({
-        name: deniedName,
-        arguments: {},
-      });
-      expect(r.isError).toBe(true);
-      expect(structured(r)).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
-      });
+    for (const secret of [null, "invalid", "srd1_retired_device_token"]) {
+      const response = await f.rpc(secret, init);
+      expect(response.status).toBe(401);
+      expect((await response.json()).code).toBe("login-failed");
     }
-    await intakeRemote.client.close();
-    const paired = await f.token(["read", "operate"]),
-      remote = await f.connect(paired.token);
-    const forbidden = [
-      ...QUERY_TOOLS.filter((tool) => tool.name.startsWith("configuration_")),
-      ...MAINTENANCE_TOOLS.filter((tool) =>
-        tool.name.startsWith("configuration_"),
-      ),
-      ...BROWSER_QUERY_TOOLS,
-      ...BROWSER_MAINTENANCE_TOOLS,
-      ...[
-        "import_bibliography",
-        "begin_pdf_upload",
-        "append_pdf_upload",
-        "commit_pdf_upload",
-        "supplement_pdf_upload",
-        "discard_pdf_upload",
-        "device_connections",
-        "device_revoke",
-      ].map((name) => ({ name })),
-    ];
-    for (const tool of forbidden) {
-      const result = await remote.client.callTool({
-        name: tool.name,
-        arguments: {},
-      });
-      expect(result.isError).toBe(true);
-      expect(structured(result)).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
-      });
-    }
-    const stolen = await f.token(["read"]);
-    const attempted = await f.rpc(
-      stolen.token,
-      { jsonrpc: "2.0", id: 2, method: "tools/list" },
-      remote.transport.sessionId,
-    );
-    expect(attempted.status).toBe(403);
+    const remote = await f.connect();
     const noToken = await f.rpc(
       null,
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       remote.transport.sessionId,
     );
     expect(noToken.status).toBe(401);
-    const url = await fetch(f.http.origin + "/mcp?token=" + paired.token, {
-      headers: { Authorization: `Bearer ${paired.token}` },
-    });
-    expect(url.status).toBe(400);
-  } finally {
-    await f.close();
-  }
-}, 30000);
-
-it("immediately invalidates established sessions on revocation, cancels an active call, and keeps borrowed Web owners alive", async () => {
-  const f = await fixture();
-  try {
-    const paired = await f.token(["read"]),
-      remote = await f.connect(paired.token);
-    let began!: () => void, aborted!: () => void;
-    const started = new Promise<void>((r) => {
-        began = r;
-      }),
-      cancelled = new Promise<void>((r) => {
-        aborted = r;
-      });
-    vi.spyOn(f.query.query!, "counts").mockImplementation(
-      async (_query, signal) => {
-        began();
-        return new Promise((_resolve, reject) => {
-          const end = () => {
-            aborted();
-            reject(new Error("Synthetic cancellation"));
-          };
-          signal!.addEventListener("abort", end, { once: true });
-          if (signal!.aborted) end();
-        });
+    const url = await fetch(
+      f.http.origin + "/mcp?token=" + WORKBENCH_TEST_PASSWORD,
+      {
+        headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
       },
     );
-    const pending = remote.client
-      .callTool({ name: "library_counts", arguments: { query: {} } })
-      .then(
-        () => "completed",
-        () => "disconnected",
-      );
-    await started;
-    await f.app.deviceConnections.revoke({
-      connection_id: paired.connection.connection_id,
-    });
-    await cancelled;
-    expect(await pending).toBe("disconnected");
-    expect(
-      (
-        await f.rpc(
-          paired.token,
-          { jsonrpc: "2.0", id: 5, method: "tools/list" },
-          remote.transport.sessionId,
-        )
-      ).status,
-    ).toBe(401);
-    expect((await f.app.importSessions.list()).items).toEqual([]);
-    expect(
-      (
-        await f.query.query!.search({
-          query: {},
-          limit: 1,
-          cursor: null,
-          sort: "intake-desc",
-        })
-      ).items,
-    ).toEqual([]);
+    expect(url.status).toBe(400);
+    expect((await url.json()).code).toBe("credential-in-url");
   } finally {
-    vi.restoreAllMocks();
     await f.close();
   }
 }, 30000);
 
-it("bounds HTTP sessions and request bytes, expires idle sessions, and closes active SSE when the service stops", async () => {
+it("bounds HTTP sessions at the library level, bounds request bytes, expires idle sessions, and closes active SSE when the service stops", async () => {
   let now = Date.now();
   const f = await fixture({
     now: () => now,
-    limits: { sessions: 1, sessions_per_device: 1, idle_ms: 1000 },
+    limits: { sessions: 1, idle_ms: 1000 },
   });
   try {
-    const paired = await f.token(["read"]),
-      remote = await f.connect(paired.token);
+    const remote = await f.connect();
     const init = {
       jsonrpc: "2.0",
       id: 1,
@@ -699,9 +433,8 @@ it("bounds HTTP sessions and request bytes, expires idle sessions, and closes ac
         clientInfo: { name: "fixture", version: "1" },
       },
     };
-    const limited = await f.rpc(paired.token, init);
+    const limited = await f.rpc(WORKBENCH_TEST_PASSWORD, init);
     expect(limited.status).toBe(429);
-    // The open session holds a stream: the slot frees a full idle time after it closes.
     expect(limited.headers.get("retry-after")).toBe("1");
     const refusal = (await limited.json()) as {
       error: { message: string; data: Record<string, unknown> };
@@ -710,18 +443,17 @@ it("bounds HTTP sessions and request bytes, expires idle sessions, and closes ac
       code: "mcp-session-limit",
       open_sessions: 1,
       limit: 1,
-      scope: "device",
+      scope: "library",
       retry_after_s: 1,
     });
     expect(refusal.error.message).toContain("DELETE /mcp");
     expect(refusal.error.message).toContain("Mcp-Session-Id");
-    // Close the client's standalone SSE before checking the idle deadline.
     await remote.client.close();
     now += 2000;
     const replacement = await vi.waitFor(
       async () => {
         now += 2000;
-        return f.connect(paired.token);
+        return f.connect();
       },
       { timeout: 20000, interval: 50 },
     );
@@ -729,7 +461,7 @@ it("bounds HTTP sessions and request bytes, expires idle sessions, and closes ac
       remote.transport.sessionId,
     );
     const old = await f.rpc(
-      paired.token,
+      WORKBENCH_TEST_PASSWORD,
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       remote.transport.sessionId,
     );
@@ -737,7 +469,7 @@ it("bounds HTTP sessions and request bytes, expires idle sessions, and closes ac
     const huge = await fetch(f.http.origin + "/mcp", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${paired.token}`,
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
         "Content-Type": "application/json",
       },
       body: " ".repeat(10 * 1024 * 1024 + 1),
@@ -760,60 +492,7 @@ it("bounds HTTP sessions and request bytes, expires idle sessions, and closes ac
   }
 }, 30000);
 
-it("rechecks revocation after a request body arrives instead of trusting the earlier authentication snapshot", async () => {
-  const f = await fixture();
-  let req: ReturnType<typeof httpRequest> | undefined;
-  try {
-    const paired = await f.token(["read"]);
-    let admitted!: () => void;
-    const authenticated = new Promise<void>((r) => {
-      admitted = r;
-    });
-    const original = f.app.deviceConnections.authenticate.bind(
-      f.app.deviceConnections,
-    );
-    vi.spyOn(f.app.deviceConnections, "authenticate").mockImplementation(
-      async (secret) => {
-        const value = await original(secret);
-        admitted();
-        return value;
-      },
-    );
-    const pending = new Promise<number>((resolve, reject) => {
-      req = httpRequest(
-        new URL("/mcp", f.http.origin),
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paired.token}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-          },
-        },
-        (response) => {
-          response.resume();
-          response.on("end", () => resolve(response.statusCode!));
-        },
-      );
-      req.on("error", reject);
-      req.write('{"jsonrpc":"2.0","id":1,');
-    });
-    await authenticated;
-    await f.app.deviceConnections.revoke({
-      connection_id: paired.connection.connection_id,
-    });
-    req!.end(
-      '"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}',
-    );
-    expect(await pending).toBe(401);
-  } finally {
-    req?.destroy();
-    vi.restoreAllMocks();
-    await f.close();
-  }
-}, 30000);
-
-it("keeps token and Cookie material out of SDK context, tool results, audit rows and logs", async () => {
+it("keeps secret and Cookie material out of SDK context, tool results, audit rows and logs", async () => {
   const f = await fixture();
   const logs: string[] = [];
   vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -821,7 +500,6 @@ it("keeps token and Cookie material out of SDK context, tool results, audit rows
     return true;
   });
   try {
-    const paired = await f.token(["read", "operate"]);
     const original = StreamableHTTPServerTransport.prototype.handleRequest;
     const captured: string[] = [];
     vi.spyOn(
@@ -838,7 +516,10 @@ it("keeps token and Cookie material out of SDK context, tool results, audit rows
       );
       return original.call(this, req, res, body);
     });
-    const remote = await f.connect(paired.token, paired.token);
+    const remote = await f.connect(
+      WORKBENCH_TEST_PASSWORD,
+      WORKBENCH_TEST_PASSWORD,
+    );
     const output = await remote.client.callTool({
       name: "folders_manage",
       arguments: {
@@ -850,16 +531,18 @@ it("keeps token and Cookie material out of SDK context, tool results, audit rows
     const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
       readOnly: true,
     });
-    let audit: string;
+    let auditRows: { actor: string }[];
     try {
-      audit = JSON.stringify(
-        db.prepare("SELECT * FROM operation_records").all(),
-      );
+      auditRows = db.prepare("SELECT * FROM operation_records").all() as {
+        actor: string;
+      }[];
     } finally {
       db.close();
     }
-    for (const value of [...captured, JSON.stringify(output), audit!, ...logs])
-      expect(value.includes(paired.token)).toBe(false);
+    expect(auditRows.some((row) => row.actor === "mcp:web-key")).toBe(true);
+    const audit = JSON.stringify(auditRows);
+    for (const value of [...captured, JSON.stringify(output), audit, ...logs])
+      expect(value.includes(WORKBENCH_TEST_PASSWORD)).toBe(false);
     for (const value of captured) {
       expect(/authorization|cookie/iu.test(value)).toBe(false);
     }
@@ -870,7 +553,7 @@ it("keeps token and Cookie material out of SDK context, tool results, audit rows
   }
 }, 30000);
 
-it("runs an operate discovery through the existing task owner with MCP/device attribution and no external service", async () => {
+it("runs a discovery through the existing task owner with MCP/web-key attribution and no external service", async () => {
   const open = vi.fn(() => ({
     pull_raw_item: () => null,
     convert_raw_item: () => ({ observations: [], relations: [] }),
@@ -881,8 +564,7 @@ it("runs an operate discovery through the existing task owner with MCP/device at
     ],
   });
   try {
-    const paired = await f.token(["operate"]),
-      remote = await f.connect(paired.token);
+    const remote = await f.connect();
     const response = await remote.client.callTool({
       name: "discover_metadata",
       arguments: {
@@ -907,14 +589,14 @@ it("runs an operate discovery through the existing task owner with MCP/device at
       kind: "topic",
       state: "finished",
       result: "completed",
-      initiated_by: `device:${paired.connection.connection_id}`,
+      initiated_by: "web-key",
     });
   } finally {
     await f.close();
   }
 }, 30000);
 
-it("supplements a candidate literature's primary PDF over HTTP MCP under intake purpose without overwriting", async () => {
+it("supplements a candidate literature's primary PDF over HTTP MCP without overwriting", async () => {
   const f = await fixture();
   try {
     const litId = randomUUID();
@@ -930,8 +612,7 @@ it("supplements a candidate literature's primary PDF over HTTP MCP under intake 
       }),
     );
     expect((await f.app.library.detail(litId)).collected).toBe(false);
-    const paired = await f.token(["intake"]),
-      remote = await f.connect(paired.token);
+    const remote = await f.connect();
     const uploadViaMcp = async (pdf: Buffer, name: string) => {
       const sha = createHash("sha256").update(pdf).digest("hex");
       const begin = await remote.client.callTool({
@@ -997,7 +678,7 @@ it("supplements a candidate literature's primary PDF over HTTP MCP under intake 
       }),
     ).toMatchObject({
       confirmation: "per-item",
-      initiated_by: `device:${paired.connection.connection_id}`,
+      initiated_by: "web-key",
     });
     const same = await uploadViaMcp(pdf1, "paper.pdf");
     expect(same).toMatchObject({
@@ -1056,7 +737,6 @@ it.each(["password", "api-key"] as const)(
           : f.http.apiKey!;
       expect(secret).toBeTruthy();
 
-      // Raw initialize verifies no Set-Cookie is ever issued for Web-key MCP.
       const initResponse = await f.rpc(secret, {
         jsonrpc: "2.0",
         id: 1,
@@ -1080,11 +760,6 @@ it.each(["password", "api-key"] as const)(
       });
 
       const remote = await f.connect(secret, secret);
-      // Connecting with the Web key does not register a device connection.
-      expect(
-        (await f.app.deviceConnections.list({ cursor: null })).items,
-      ).toEqual([]);
-
       const tools = (await remote.client.listTools()).tools;
       expect(tools.map((t) => t.name)).toEqual(
         [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
@@ -1106,7 +781,6 @@ it.each(["password", "api-key"] as const)(
           expected,
         ).toBe(true);
 
-      // Read tool + configuration status (credentials report presence only, no raw secrets).
       const status = await remote.client.callTool({
         name: "status",
         arguments: {},
@@ -1120,7 +794,6 @@ it.each(["password", "api-key"] as const)(
       });
       expect(configStatus.isError).not.toBe(true);
 
-      // Maintenance/write tools succeed and multiple legitimate calls do not trip lockout.
       const created = await remote.client.callTool({
         name: "folders_manage",
         arguments: {
@@ -1147,16 +820,18 @@ it.each(["password", "api-key"] as const)(
         expect(repeat.isError).not.toBe(true);
       }
 
-      // Web key is not accepted as Bearer on Web routes or non-MCP device routes.
-      for (const path of [
-        "/api/workspace",
-        "/api/configuration/read",
-        "/api/v1/intake/instructions",
-      ]) {
+      // Web key is accepted on intake routes, refused with 403 bearer-not-allowed on Web-only routes.
+      const allowedIntake = await fetch(
+        f.http.origin + "/api/v1/intake/instructions",
+        { headers: { Authorization: `Bearer ${secret}` } },
+      );
+      expect(allowedIntake.status).toBe(200);
+      for (const path of ["/api/workspace", "/api/configuration/read"]) {
         const denied = await fetch(f.http.origin + path, {
           headers: { Authorization: `Bearer ${secret}` },
         });
-        expect(denied.status, path).toBe(401);
+        expect(denied.status, path).toBe(403);
+        expect((await denied.json()).code).toBe("bearer-not-allowed");
       }
 
       // A Web login Cookie alone never authenticates /mcp.
@@ -1175,25 +850,6 @@ it.each(["password", "api-key"] as const)(
         }),
       });
       expect(cookieOnly.status).toBe(401);
-
-      // Cross-principal session isolation: device tokens cannot use a Web-key session.
-      const paired = await f.token(["read", "operate"]);
-      const cross = await f.rpc(
-        paired.token,
-        { jsonrpc: "2.0", id: 2, method: "tools/list" },
-        remote.transport.sessionId,
-      );
-      expect(cross.status).toBe(403);
-
-      // Revoking a device connection does not disturb a Web-key session.
-      await f.app.deviceConnections.revoke({
-        connection_id: paired.connection.connection_id,
-      });
-      const stillAlive = await remote.client.callTool({
-        name: "status",
-        arguments: {},
-      });
-      expect(stillAlive.isError).not.toBe(true);
 
       // Secret never enters SDK headers, results, audit rows or logs.
       const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
@@ -1242,7 +898,6 @@ it("rejects Web key in query strings, counts failed Web-key MCP attempts toward 
         clientInfo: { name: "fixture", version: "1" },
       },
     };
-    // Query-string secret is always rejected (with or without Authorization header).
     for (const query of [
       `?key=${WORKBENCH_TEST_PASSWORD}`,
       `?api_key=${WORKBENCH_TEST_PASSWORD}`,
@@ -1255,7 +910,7 @@ it("rejects Web key in query strings, counts failed Web-key MCP attempts toward 
         body: JSON.stringify(init),
       });
       expect(bare.status, query).toBe(400);
-      expect((await bare.json()).code).toBe("device-token-in-url");
+      expect((await bare.json()).code).toBe("credential-in-url");
 
       const withHeader = await fetch(f.http.origin + "/mcp" + query, {
         method: "POST",
@@ -1268,7 +923,6 @@ it("rejects Web key in query strings, counts failed Web-key MCP attempts toward 
       expect(withHeader.status, query).toBe(400);
     }
 
-    // 10 wrong keys -> 401 each, without leaking the wrong secret in response.
     const wrong = "wrong-web-secret-0123456789";
     for (let i = 0; i < 10; i++) {
       const response = await f.rpc(wrong, init);
@@ -1278,7 +932,6 @@ it("rejects Web key in query strings, counts failed Web-key MCP attempts toward 
       expect(JSON.parse(text)).toMatchObject({ code: "login-failed" });
     }
 
-    // While locked out, even the correct Web key is rejected with 429 on /mcp and /auth/login.
     const lockedMcp = await f.rpc(WORKBENCH_TEST_PASSWORD, init);
     expect(lockedMcp.status).toBe(429);
     expect(lockedMcp.headers.get("retry-after")).toBe("60");
@@ -1297,7 +950,6 @@ it("rejects Web key in query strings, counts failed Web-key MCP attempts toward 
     });
     expect(lockedLogin.status).toBe(429);
 
-    // After the 60s lockout window expires, the correct Web key succeeds again.
     const future = Date.now() + 60_001;
     vi.spyOn(Date, "now").mockReturnValue(future);
     const unlocked = await f.rpc(WORKBENCH_TEST_PASSWORD, init);

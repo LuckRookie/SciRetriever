@@ -1,4 +1,3 @@
-import { DeviceConnectionService } from "../workbench/device-connections.js";
 import {
   ImportSessionService,
   ImportSessionReadService,
@@ -269,7 +268,6 @@ import { TagService } from "../tags/service.js";
 export interface Application {
   readonly capture: CaptureService;
   readonly importSessions: ImportSessionService;
-  readonly deviceConnections: DeviceConnectionService;
   readonly restartAdmission?: RestartAdmission;
   readonly archiveArrangement: ArchiveArrangementAccess;
   readonly archiveText: ArchiveTextPipeline | null;
@@ -2487,7 +2485,6 @@ async function createApplicationOwned(
       home,
       configuration,
       configuration_revision: configurationSnapshot.revision,
-      deviceConnections: new DeviceConnectionService(database),
       credentials,
       database,
       files,

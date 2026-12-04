@@ -252,9 +252,7 @@ it("migrates exact schema 15 to 16 atomically, preserves all facts and enables d
     );
     const app = await createApplication(home, { indexRefreshIntervalMs: null });
     try {
-      expect(
-        (await app.deviceConnections.list({ cursor: null })).items,
-      ).toEqual([]);
+      expect((await app.importSessions.list()).items.length).toBeGreaterThan(0);
     } finally {
       await app.close();
     }

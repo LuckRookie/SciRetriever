@@ -125,7 +125,7 @@ const NOT_ADMITTED = new Set([
 ]);
 
 export type ImportActor =
-  | { readonly kind: "device"; readonly connection_id: string }
+  | { readonly kind: "web-key" }
   | { readonly kind: "local"; readonly origin: "web" | "cli" | "mcp" };
 export interface ImportSessionOptions {
   readonly recognition?: IntakeRecognitionService;
@@ -283,21 +283,16 @@ export class ImportSessionReadService {
       this.read<IntakeBatch>({ op: "batch", batch_id: id }),
     );
   }
-  /** HTTP device admission only; local Web and read-purpose MCP remain unrestricted. */
-  requireOwner(id: string, actor: ImportActor) {
+  /** Confirms the batch exists; Web login and Web-key callers share access to all batches (including legacy device:<id> batches). */
+  requireOwner(id: string) {
     return this.tracked(async () => {
-      const s = await this.read<{ initiated_by: string }>({
+      await this.read<{ initiated_by: string }>({
         op: "owner",
         batch_id: id,
       });
-      if (
-        actor.kind === "device" &&
-        s.initiated_by !== `device:${actor.connection_id}`
-      )
-        throw new ImportSessionError("intake-batch-missing");
     });
   }
-  list(cursor: string | null = null, limit = 50, actor?: ImportActor) {
+  list(cursor: string | null = null, limit = 50) {
     return this.tracked(async () => {
       const r = await this.read<{
         items: IntakeBatch[];
@@ -306,8 +301,7 @@ export class ImportSessionReadService {
         op: "sessions",
         cursor,
         limit,
-        initiated_by:
-          actor?.kind === "device" ? `device:${actor.connection_id}` : null,
+        initiated_by: null,
       });
       return r;
     });
@@ -481,6 +475,7 @@ export class ImportSessionService extends ImportSessionReadService {
   private readonly pageFrames: NonNullable<ImportSessionOptions["pageFrames"]>;
   private readonly onBatchNeedsMetadata: ImportSessionOptions["onBatchNeedsMetadata"];
   private readonly annotationRuns = new Map<string, Promise<void>>();
+  private readonly cleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private maintenance: Promise<void> | undefined;
   constructor(
@@ -611,7 +606,7 @@ export class ImportSessionService extends ImportSessionReadService {
       (!this.adapters.has(r.format) && r.format !== "file")
     )
       throw new ImportSessionError("intake-format-unsupported");
-    if (r.source?.identity === "local" && actor.kind !== "device")
+    if (r.source?.identity === "local" && actor.kind !== "web-key")
       throw new ImportSessionError("intake-local-identity-required");
     // Named lines are not records of a source library.
     if (r.format === "lookup" && r.source !== null)
@@ -630,12 +625,10 @@ export class ImportSessionService extends ImportSessionReadService {
       ? `adhoc:${randomUUID()}`
       : source.identity === "global"
         ? "global"
-        : actor.kind === "device"
-          ? `device:${actor.connection_id}`
-          : "local";
+        : "local";
     const now = new Date(this.now()).toISOString(),
       batchId = parseIntakeBatchId(randomUUID());
-    const origin = actor.kind === "device" ? "web" : actor.origin;
+    const origin = actor.kind === "web-key" ? "web" : actor.origin;
     const label =
       overrides?.label ??
       (adhoc
@@ -656,9 +649,7 @@ export class ImportSessionService extends ImportSessionReadService {
       confirmation: "batch",
       confirmed_at: null,
       initiated_by:
-        actor.kind === "device"
-          ? `device:${actor.connection_id}`
-          : `local:${actor.origin}`,
+        actor.kind === "web-key" ? "web-key" : `local:${actor.origin}`,
       source,
       progress: null,
       request: {
@@ -1924,11 +1915,8 @@ export class ImportSessionService extends ImportSessionReadService {
     actor: ImportActor,
   ) {
     return this.tracked(async () => {
-      await this.requireOwner(id, actor);
-      const who =
-        actor.kind === "device"
-          ? `device:${actor.connection_id}`
-          : actor.origin;
+      await this.requireOwner(id);
+      const who = actor.kind === "web-key" ? "web-key" : actor.origin;
       if (decision.kind !== "new" && decision.kind !== "merge") {
         const s = await this.stored(id);
         if (s.format === "lookup") {
@@ -2927,28 +2915,41 @@ export class ImportSessionService extends ImportSessionReadService {
       }),
     );
   }
-  private async cleanParts(id: string) {
-    await this.writes.run(async () => {
-      const parts = await this.read<ImportPart[]>({
-        op: "parts",
-        batch_id: id,
+  private cleanParts(id: string): Promise<void> {
+    const prior = this.cleanups.get(id) ?? Promise.resolve();
+    const next = prior
+      .catch(() => undefined)
+      .then(async () => {
+        await this.writes.run(async () => {
+          const parts = await this.read<ImportPart[]>({
+            op: "parts",
+            batch_id: id,
+          });
+          if (!parts.length) return;
+          const ticket = await this.recovery.prepare(
+            parts.map((p) => ({
+              reference: p.reference,
+              artifact: p.artifact,
+            })),
+          );
+          await this.write({ op: "retire-parts", batch_id: id });
+          await this.recovery.complete(ticket);
+        });
+        const s = await this.stored(id);
+        await this.fileItems.cleanup(id, undefined, s.state === "finished");
+        await this.writes.run(() =>
+          this.fileItems.write({
+            kind: "discard-settled-work",
+            batch_id: id,
+            now: new Date(this.now()).toISOString(),
+          }),
+        );
       });
-      if (!parts.length) return;
-      const ticket = await this.recovery.prepare(
-        parts.map((p) => ({ reference: p.reference, artifact: p.artifact })),
-      );
-      await this.write({ op: "retire-parts", batch_id: id });
-      await this.recovery.complete(ticket);
+    this.cleanups.set(id, next);
+    void next.finally(() => {
+      if (this.cleanups.get(id) === next) this.cleanups.delete(id);
     });
-    const s = await this.stored(id);
-    await this.fileItems.cleanup(id, undefined, s.state === "finished");
-    await this.writes.run(() =>
-      this.fileItems.write({
-        kind: "discard-settled-work",
-        batch_id: id,
-        now: new Date(this.now()).toISOString(),
-      }),
-    );
+    return next;
   }
   private async finishIfComplete(id: string) {
     const s = await this.stored(id);
@@ -3270,14 +3271,12 @@ export class ImportSessionService extends ImportSessionReadService {
         typeof originOrActor === "string"
           ? { kind: "local", origin: originOrActor }
           : originOrActor;
-      const origin = actor.kind === "device" ? "web" : actor.origin;
+      const origin = actor.kind === "web-key" ? "web" : actor.origin;
       const initiatedBy =
-        actor.kind === "device"
-          ? `device:${actor.connection_id}`
-          : `local:${actor.origin}`;
+        actor.kind === "web-key" ? "web-key" : `local:${actor.origin}`;
       const opener =
-        actor.kind === "device"
-          ? `device:supplement:${actor.connection_id}`
+        actor.kind === "web-key"
+          ? "supplement:web-key"
           : `supplement:${actor.origin}`;
       const at = new Date(this.now()),
         day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;

@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
-import { deviceMaterialInUrl } from "./device-http.js";
+import { credentialInUrl } from "./machine-http.js";
 
 export interface WorkbenchAccessOptions {
   readonly host?: string;
@@ -189,7 +189,7 @@ export class WorkbenchAccess {
   authenticateWebSocket(request: IncomingMessage): string | null {
     if (
       request.headers.authorization !== undefined ||
-      deviceMaterialInUrl(request.url ?? "")
+      credentialInUrl(request.url ?? "")
     )
       return null;
     const address = this.address(request);

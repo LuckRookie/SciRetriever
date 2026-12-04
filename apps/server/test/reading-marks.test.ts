@@ -16,7 +16,6 @@ import {
   parseMarkOperation,
   MARK_LOCATE_METHOD,
   PROCESSOR_METHOD_REVISION,
-  parseDeviceConnectionCode,
   type Asset,
   parseReadingMark,
   sha256,
@@ -30,11 +29,12 @@ import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { deviceBusinessRoutes } from "../src/bootstrap/device-routes.js";
+import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
+  WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
@@ -747,7 +747,7 @@ it("records and replaces relocation caches without rewriting anchors or literatu
   }
 }, 90000);
 
-it("shares place writes, complete lists and JSON exports across Web, CLI, actual stdio and HTTP MCP with independent device purposes", async () => {
+it("shares place writes, complete lists and JSON exports across Web, CLI, actual stdio and Web-key HTTP MCP", async () => {
   const e = await relocationFixture(),
     q = await createQueryApplication(e.f.home),
     screen = new ProductionWorkbenchSession(null, undefined);
@@ -755,9 +755,8 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
     session: screen,
     access: workbenchTestAccess,
     assets: new Map([["/", { contentType: "text/html", body: "synthetic" }]]),
-    devices: {
-      service: e.f.app.deviceConnections,
-      routes: deviceBusinessRoutes(e.f.app, q),
+    machine: {
+      routes: machineBusinessRoutes(e.f.app, q),
     },
     query: {
       application: q,
@@ -780,30 +779,20 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
   const local = new Client({ name: "relocation-stdio", version: "1" }),
     remotes: { client: Client; transport: StreamableHTTPClientTransport }[] =
       [];
-  const connect = async (purposes: ("read" | "operate" | "intake")[]) => {
-    const pairing = await e.f.app.deviceConnections.create({
-      address: web.origin,
-      name: "Synthetic relocation",
-      purposes,
-    });
-    const paired = await e.f.app.deviceConnections.exchange(
-      {
-        pairing_code: parseDeviceConnectionCode(pairing.connection_code)
-          .pairing_code,
-      },
-      "synthetic-peer",
-    );
+  const connect = async () => {
     const transport = new StreamableHTTPClientTransport(
         new URL("/mcp", web.origin),
         {
-          requestInit: { headers: { Authorization: `Bearer ${paired.token}` } },
+          requestInit: {
+            headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
+          },
         },
       ),
       client = new Client({ name: "relocation-http", version: "1" });
     client.onerror = () => {};
     remotes.push({ client, transport });
     await client.connect(new SdkTransportAdapter(transport));
-    return { paired, client };
+    return { client };
   };
   const base = {
     mark_id: e.original.mark_id,
@@ -873,36 +862,8 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
       protocol_version: 1,
       result: (await e.list()).items[0],
     });
-    const both = await connect(["read", "operate"]),
-      reader = await connect(["read"]),
-      operator = await connect(["operate"]);
-    expect(
-      (await reader.client!.listTools()).tools.some(
-        (t) => t.name === "marks_manage",
-      ),
-    ).toBe(false);
-    const denied = await reader.client!.callTool({
-      name: "marks_manage",
-      arguments: textEnvelope,
-    });
-    expect(denied.isError).toBe(true);
-    expect(denied.structuredContent).toMatchObject({
-      result: { failure: { code: "device-purpose-forbidden" } },
-    });
-    expect(
-      (await operator.client!.listTools()).tools.some(
-        (t) => t.name === "marks_query",
-      ),
-    ).toBe(false);
-    const deniedRead = await operator.client!.callTool({
-      name: "marks_query",
-      arguments: { operation: "list", request: { literature_id: paper } },
-    });
-    expect(deniedRead.isError).toBe(true);
-    expect(deniedRead.structuredContent).toMatchObject({
-      result: { failure: { code: "device-purpose-forbidden" } },
-    });
-    const remoteWrite = await operator.client!.callTool({
+    const remote = await connect();
+    const remoteWrite = await remote.client.callTool({
       name: "marks_manage",
       arguments: textEnvelope,
     });
@@ -926,7 +887,7 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
       expect(
         await (await post("query", { operation, request })).json(),
       ).toEqual({ protocol_version: 1, result: cli.value });
-      for (const client of [local, both.client!, reader.client!]) {
+      for (const client of [local, remote.client]) {
         const result = await client.callTool({
           name: "marks_query",
           arguments: { operation, request },
@@ -946,27 +907,11 @@ it("shares place writes, complete lists and JSON exports across Web, CLI, actual
       else expect(cli.value).toEqual(final);
     }
     expect((await post("maintenance", envelope, "invalid")).status).toBe(403);
-    const intake = await connect(["intake"]);
-    const intakeTools = (await intake.client!.listTools()).tools.map(
-      (t) => t.name,
-    );
-    expect(intakeTools).not.toContain("marks_query");
-    expect(intakeTools).not.toContain("marks_manage");
-    for (const [name, args] of [
-      ["marks_query", { operation: "list", request: { literature_id: paper } }],
-      ["marks_manage", textEnvelope],
-    ] as const) {
-      const denied = await intake.client!.callTool({ name, arguments: args });
-      expect(denied.isError).toBe(true);
-      expect(denied.structuredContent).toMatchObject({
-        result: { failure: { code: "device-purpose-forbidden" } },
-      });
-    }
     for (const kind of ["query", "maintenance"]) {
       const response = await fetch(`${web.origin}/api/v1/${kind}/marks`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${both.paired.token}`,
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ protocol_version: 1, request: envelope }),
@@ -1029,9 +974,8 @@ it("persists and exports cross-page PDF continued anchors and places across CLI,
       archiveOperation: (op, value, signal) =>
         executeMaintenance(app, op, value, signal),
     },
-    devices: {
-      service: app.deviceConnections,
-      routes: deviceBusinessRoutes(app, q),
+    machine: {
+      routes: machineBusinessRoutes(app, q),
     },
   });
   const mcpServer = createMcpServer({ home, maintenance: true });

@@ -3,10 +3,7 @@ import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
-import {
-  parseStrictJsonObject,
-  type DeviceConnection,
-} from "@sciretriever/contracts";
+import { parseStrictJsonObject } from "@sciretriever/contracts";
 import {
   createQueryApplication,
   type Application,
@@ -17,8 +14,7 @@ import type {
   TypeScriptConfigurationOwner,
 } from "../configuration/owner.js";
 import { createLogger } from "../logging/index.js";
-import { requireDevicePurpose } from "../workbench/device-connections.js";
-import type { DeviceRoute } from "../workbench/device-http.js";
+import type { MachineRoute } from "../workbench/machine-http.js";
 import { createMcpServer } from "./server.js";
 
 import { SdkTransportAdapter } from "./transport.js";
@@ -26,16 +22,10 @@ import { SdkTransportAdapter } from "./transport.js";
 export const MCP_HTTP_LIMITS = {
   request_bytes: 10 * 1024 * 1024,
   sessions: 64,
-  sessions_per_device: 8,
   idle_ms: 30 * 60 * 1000,
 } as const;
-export type McpHttpPrincipal =
-  | { readonly kind: "device"; readonly connection: DeviceConnection }
-  | { readonly kind: "web-key" };
 interface Session {
   readonly id: string;
-  readonly ownerKey: string;
-  readonly connectionId: string | null;
   readonly host: ReturnType<typeof createMcpServer>;
   readonly transport: StreamableHTTPServerTransport;
   readonly responses: Set<ServerResponse>;
@@ -48,7 +38,6 @@ export interface McpHttpOptions {
   readonly probeSeams?: ConfigurationProbeSeams;
   readonly limits?: {
     readonly sessions?: number;
-    readonly sessions_per_device?: number;
     readonly idle_ms?: number;
   };
 }
@@ -134,7 +123,6 @@ export class McpHttpService {
   private readonly finishing = new Set<Promise<void>>();
   private readonly now: () => number;
   private readonly limits;
-  private readonly unsubscribe: () => void;
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
   private readonly probeSeams: ConfigurationProbeSeams | undefined;
@@ -151,10 +139,6 @@ export class McpHttpService {
     this.limits = { ...MCP_HTTP_LIMITS, ...options.limits };
     this.configurationOwner = options.configurationOwner;
     this.probeSeams = options.probeSeams;
-    this.unsubscribe = app.deviceConnections.onRevoked((id) => {
-      for (const session of this.sessions.values())
-        if (session.connectionId === id) this.retire(session);
-    });
   }
   private reading() {
     if (this.query) return Promise.resolve(this.query);
@@ -198,7 +182,7 @@ export class McpHttpService {
    * an open stream only after the stream closes and then the full idle time.
    * Closing a session with DELETE /mcp frees its slot at once.
    */
-  private sessionLimit(blocking: readonly Session[], device: boolean) {
+  private sessionLimit(blocking: readonly Session[]) {
     const now = this.now();
     const wait = Math.min(
       ...blocking.map((s) =>
@@ -208,43 +192,30 @@ export class McpHttpService {
       ),
     );
     const retry_after_s = Math.max(1, Math.ceil(wait / 1000));
-    const limit = device
-      ? this.limits.sessions_per_device
-      : this.limits.sessions;
+    const limit = this.limits.sessions;
     return {
       retry_after_s,
-      message: `${device ? "This device connection" : "The library"} already has ${blocking.length} open MCP sessions (at most ${limit}). Reuse an open session by sending its Mcp-Session-Id, and close sessions you no longer need with DELETE /mcp, which frees them at once; otherwise the earliest idle session is released in ${retry_after_s} s.`,
+      message: `The library already has ${blocking.length} open MCP sessions (at most ${limit}). Reuse an open session by sending its Mcp-Session-Id, and close sessions you no longer need with DELETE /mcp, which frees them at once; otherwise the earliest idle session is released in ${retry_after_s} s.`,
       detail: {
         open_sessions: blocking.length,
         limit,
-        scope: device ? "device" : "library",
+        scope: "library",
         retry_after_s,
       },
     };
   }
-  routes(): DeviceRoute[] {
+  routes(): MachineRoute[] {
     return (["GET", "POST", "DELETE"] as const).map((method) => ({
       method,
       path: "/mcp",
-      purposes: ["read", "operate", "intake"],
-      handle: (req, res, connection) =>
-        this.handle(req, res, { kind: "device", connection }),
-      handleWebKey: (req, res) => this.handle(req, res, { kind: "web-key" }),
+      handleKey: (req, res) => this.handle(req, res),
     }));
   }
-  async handle(
-    req: IncomingMessage,
-    res: ServerResponse,
-    subject: DeviceConnection | McpHttpPrincipal,
-  ) {
+  async handle(req: IncomingMessage, res: ServerResponse) {
     if (this.closed) {
       failure(res, 503, "mcp-unavailable");
       return;
     }
-    const principal: McpHttpPrincipal =
-      "connection_id" in subject
-        ? { kind: "device", connection: subject }
-        : subject;
     this.sweep();
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -268,19 +239,6 @@ export class McpHttpService {
         return;
       }
     }
-    let activeDevice: DeviceConnection | null = null;
-    if (principal.kind === "device") {
-      // Re-check the public owner after body collection: revocation may have happened during upload.
-      activeDevice = (
-        await this.app.deviceConnections.requireActive(
-          principal.connection.connection_id,
-        )
-      ).connection;
-      requireDevicePurpose(activeDevice, ["read", "operate", "intake"]);
-    }
-    const ownerKey = activeDevice
-      ? `device:${activeDevice.connection_id}`
-      : "web-key";
     const header = req.headers["mcp-session-id"];
     let session =
       typeof header === "string" ? this.sessions.get(header) : undefined;
@@ -288,27 +246,18 @@ export class McpHttpService {
       failure(res, 404, "mcp-session-missing");
       return;
     }
-    if (session && session.ownerKey !== ownerKey) {
-      failure(res, 403, "device-purpose-forbidden");
-      return;
-    }
     if (!session) {
       if (req.method !== "POST" || !isInitializeRequest(payload)) {
         failure(res, 400, "mcp-session-required");
         return;
       }
-      const own = activeDevice
-        ? [...this.sessions.values()].filter((s) => s.ownerKey === ownerKey)
-        : [];
-      const device =
-        activeDevice !== null && own.length >= this.limits.sessions_per_device;
-      if (device || this.sessions.size >= this.limits.sessions) {
+      if (this.sessions.size >= this.limits.sessions) {
         failure(
           res,
           429,
           "mcp-session-limit",
           -32000,
-          this.sessionLimit(device ? own : [...this.sessions.values()], device),
+          this.sessionLimit([...this.sessions.values()]),
         );
         return;
       }
@@ -317,7 +266,6 @@ export class McpHttpService {
         this.timer.unref();
       }
       const id = randomUUID();
-      const connectionId = activeDevice?.connection_id ?? null;
       const host = createMcpServer({
         home: this.app.home,
         maintenance: true,
@@ -326,22 +274,9 @@ export class McpHttpService {
           ? { configurationOwner: this.configurationOwner }
           : {}),
         ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
-        deviceAccess: activeDevice
-          ? {
-              purposes: activeDevice.purposes,
-              actor: `mcp:device:${activeDevice.connection_id}`,
-              connectionId: activeDevice.connection_id,
-              authorize: async () =>
-                (
-                  await this.app.deviceConnections.requireActive(
-                    activeDevice.connection_id,
-                  )
-                ).connection.purposes,
-            }
-          : {
-              purposes: "full",
-              actor: "mcp:web-key",
-            },
+        httpAccess: {
+          actor: "mcp:web-key",
+        },
         applicationFactory: async () => this.app,
         queryFactory: () => this.reading(),
       });
@@ -351,8 +286,6 @@ export class McpHttpService {
       });
       session = {
         id,
-        ownerKey,
-        connectionId,
         host,
         transport,
         responses: new Set(),
@@ -391,7 +324,6 @@ export class McpHttpService {
     this.closing ??= (async () => {
       this.closed = true;
       if (this.timer) clearInterval(this.timer);
-      this.unsubscribe();
       await Promise.allSettled(
         [...this.sessions.values()].map((s) => this.retire(s)),
       );

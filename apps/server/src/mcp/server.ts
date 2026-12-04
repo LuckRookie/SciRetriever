@@ -63,17 +63,12 @@ import {
   BROWSER_QUERY_TOOLS,
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
-  httpMcpAllowed,
-  type HttpMcpAccess,
 } from "./tools.js";
 
 export interface McpOptions {
-  /** Internal HTTP admission. Never a request argument; device grants are independent. */
-  readonly deviceAccess?: {
-    readonly purposes: HttpMcpAccess;
+  /** Internal HTTP Web-key admission (full access; fixed audit actor). */
+  readonly httpAccess?: {
     readonly actor: string;
-    readonly connectionId?: string;
-    readonly authorize?: () => Promise<HttpMcpAccess>;
   };
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
   readonly sharedApplications?: boolean;
@@ -111,7 +106,7 @@ export function createMcpServer(options: McpOptions = {}) {
     { name: "sciretriever", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
-  const declaredTools = [
+  const tools = [
     ...QUERY_TOOLS,
     ...(options.maintenance ? MAINTENANCE_TOOLS : []),
     ...(browserOrigin
@@ -121,11 +116,6 @@ export function createMcpServer(options: McpOptions = {}) {
         ]
       : []),
   ];
-  const tools = options.deviceAccess
-    ? declaredTools.filter((t) =>
-        httpMcpAllowed(t.name, options.deviceAccess!.purposes),
-      )
-    : declaredTools;
   const ajv = new Ajv2020({ strict: false, allErrors: false });
   const validators = new Map(
     tools.map((tool) => [tool.name, ajv.compile(tool.inputSchema)]),
@@ -163,14 +153,7 @@ export function createMcpServer(options: McpOptions = {}) {
   };
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (stop.signal.aborted) unavailable();
-    const purposes =
-      (await options.deviceAccess?.authorize?.()) ??
-      options.deviceAccess?.purposes;
-    return {
-      tools: options.deviceAccess
-        ? tools.filter((t) => httpMcpAllowed(t.name, purposes!))
-        : tools,
-    };
+    return { tools };
   });
   const call = async (
     name: string,
@@ -226,11 +209,8 @@ export function createMcpServer(options: McpOptions = {}) {
           return uploads.supplement(
             args,
             application,
-            options.deviceAccess?.connectionId
-              ? {
-                  kind: "device",
-                  connection_id: options.deviceAccess.connectionId,
-                }
+            options.httpAccess
+              ? { kind: "web-key" }
               : { kind: "local", origin: "mcp" },
             signal,
           );
@@ -562,11 +542,6 @@ export function createMcpServer(options: McpOptions = {}) {
         if (stop.signal.aborted) unavailable();
         const args = request.params.arguments ?? {};
         const name = request.params.name;
-        const purposes =
-          (await options.deviceAccess?.authorize?.()) ??
-          options.deviceAccess?.purposes;
-        if (options.deviceAccess && !httpMcpAllowed(name, purposes!))
-          throw new ProductOperationError("device-purpose-forbidden");
         if (
           ["document_role", "proofread_decide", "proofread_revoke"].includes(
             name,
@@ -600,7 +575,7 @@ export function createMcpServer(options: McpOptions = {}) {
           await withActivity(
             {
               actor:
-                options.deviceAccess?.actor ??
+                options.httpAccess?.actor ??
                 (server.getClientVersion()?.name
                   ? `mcp:${server
                       .getClientVersion()!
