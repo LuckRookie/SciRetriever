@@ -602,6 +602,37 @@ it("reserves at least one fifth of held time for backfill despite continuously q
   }
 });
 
+it("yields to a queued foreground write before backfill takes its next batch once the floor is met", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-write-queue-"));
+  const catalog = join(home, "catalog.sqlite");
+  const admission = new CatalogWriteAdmission(catalog, { waitMs: 10_000 });
+  const order: string[] = [];
+  let foregroundStarted: Promise<void> | undefined;
+  let batches = 0;
+  try {
+    await admission.runBackfill(async () => {
+      batches++;
+      order.push(`backfill-${batches}`);
+      if (batches === 1) {
+        // Queue a foreground write while batch 1 holds for > 50 ms so the 1/5
+        // share floor (held + 200 ms allowance) is satisfied on release.
+        foregroundStarted = admission.run(async () => {
+          order.push("foreground");
+        });
+        await delay(65);
+        return true;
+      }
+      return false;
+    });
+    await foregroundStarted;
+    expect(order).toEqual(["backfill-1", "foreground", "backfill-2"]);
+    expect(await queuedTickets(home, catalog)).toEqual([]);
+  } finally {
+    await admission.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("clears the share window when foreground writing has no backfill waiting", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-write-queue-"));
   const catalog = join(home, "catalog.sqlite");

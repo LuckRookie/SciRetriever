@@ -47,12 +47,29 @@ timeout --kill-after=45s 10m node apps/server/test/scale-acceptance.mjs 1m "$cop
 timeout --kill-after=45s 9m node apps/server/test/scale-acceptance.mjs task-sidecar "$copy_1m" "$report_dir/task-sidecar-1m.json"
 ```
 
-`search-windows` 在 10k 和 1m 副本上测相关度第一页。两档用相同合成词构造 1,000 与 10,000 个原始命中，1m 另测 100,000 个。测近全库词 `in`、常用词 `spectroscopy`、三高频词 `studies of in`、零命中的作者子串，以及文件夹内的高频词与零命中组合。从发出回环 HTTP 请求到解析首批 50 项，各取 20 次，断言 P95 ≤1,500 ms，同期提交至少 100 篇/s。准备索引词、启动和登录在计时之外。`search-windows-sweep` 直接测同一读事务内的 SQLite 首页 ID 查询，用独立入库进程模拟写负载，以逗号分隔的试验上限量作者筛选、近全库词和三词组合，再比较原生 BM25 首行与仅取 rowid 的耗时，估计全局词频成本。
+`search-windows` 在 10k 和 1m 副本上测相关度第一页。两档用相同合成词构造 1,000 与 10,000 个原始命中，1m 另测 100,000 个。测近全库词 `in`、常用词 `spectroscopy`、三高频词 `studies of in`、零命中的作者子串与三高频词加作者子串，以及文件夹内的高频词与零命中组合。从发出回环 HTTP 请求到解析首批 50 项，各取 20 次，断言 P95 ≤1,500 ms、无短读超时告警，同期提交至少 100 篇/s。1m 运行时把 10k 的 `search-10k.json` 作为第四参数传入，按固定命中数（`fixed-1000`、`fixed-10000`）断言 `P95(1m) / P95(10k) ≤ 3`。准备索引词、启动和登录在计时之外。`search-windows-sweep` 直接测同一读事务内的 SQLite 首页 ID 查询，用独立入库进程模拟写负载，以逗号分隔的试验上限量作者筛选、近全库词和三词组合，再比较原生 BM25 首行与仅取 rowid 的耗时，估计全局词频成本。
 
 ```sh
 timeout --kill-after=35s 5m node apps/server/test/scale-acceptance.mjs search-windows "$copy_10k" "$report_dir/search-10k.json"
 timeout --kill-after=35s 8m node apps/server/test/scale-acceptance.mjs search-windows-sweep "$copy_1m" "$report_dir/sweep-1m.json" 60000,80000,90000,100000,120000
-timeout --kill-after=35s 8m node apps/server/test/scale-acceptance.mjs search-windows "$copy_1m" "$report_dir/search-1m.json"
+timeout --kill-after=35s 8m node apps/server/test/scale-acceptance.mjs search-windows "$copy_1m" "$report_dir/search-1m.json" "$report_dir/search-10k.json"
+```
+
+`write-wait` 测独立 CLI 进程满速提交期间，工作台前台 HTTP 写入（`/api/v1/maintenance/folders` 创建并清理，20 轮共 60 次写许可）等待写许可的耗时，断言等许可 P95 ≤ 1,000 ms、无写许可冲突或短读告警、同期提交至少 100 篇/s。
+
+`backfill` 在同一副本上依次测满速入库无回填时的短读基线、空闲计数回填与满速入库并行的计数回填，验证回填结束后计数汇总与逐篇事实一致，并断言入库 ≥ 80 篇/s、回填耗时 ≤ 空闲时的 5 倍、竞争期回填持锁份额 ≥ 20%、短读 P95 不变差且无短读告警。
+
+```sh
+timeout --kill-after=45s 5m node apps/server/test/scale-acceptance.mjs write-wait "$copy_1m" "$report_dir/write-wait-1m.json"
+timeout --kill-after=45s 15m node apps/server/test/scale-acceptance.mjs backfill "$copy_1m" "$report_dir/backfill-1m.json"
+```
+
+准备脚本支持可选第三参数（或 `SCIRETRIEVER_SCALE_SOURCE`）指定已生成的 14.1 合成库目录，默认读 `sandbox/scale-libraries/<scale>-20261121`。千万篇库（`10m`）的压力检查不在常规回归运行：生成阶段约 5.6 小时（重建前约 90–95 GB），索引重建约 35 小时（含正文与工作副本合计约 250–360 GB），应独占机器按阶段运行：
+
+```sh
+SCIRETRIEVER_SCALE_LIBRARY=10m SCIRETRIEVER_SCALE_LIBRARY_STAGE=generate pnpm exec vitest run --maxWorkers=1 --testTimeout=0 apps/server/test/scale-library-fixture.test.ts
+SCIRETRIEVER_SCALE_LIBRARY=10m SCIRETRIEVER_SCALE_LIBRARY_STAGE=index pnpm exec vitest run --maxWorkers=1 --testTimeout=0 apps/server/test/scale-library-fixture.test.ts
+SCIRETRIEVER_SCALE_LIBRARY=10m SCIRETRIEVER_SCALE_LIBRARY_STAGE=reads pnpm exec vitest run --maxWorkers=1 --testTimeout=0 apps/server/test/scale-library-fixture.test.ts
 ```
 
 `fulltext-search` 使用新准备的副本。1m 库测两个万篇文件夹，正文占比分别为 100% 与 50%。每组测 `in`、`spectroscopy`、`studies of in` 与 `in` 加零匹配作者，另测整库窗口和文献库首页。每组从发出回环 HTTP 请求到解析响应取 20 次，10k 冒烟取 3 次。记录 P50、P95、实际写速率和超出搜索 1,500 ms／首页 1,000 ms 的项，保留超标样本。计时前完成准备、启动和登录。

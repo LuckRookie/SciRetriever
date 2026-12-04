@@ -72,6 +72,10 @@ const objectives = {
   workset: 1000,
   search: 1500,
   task: 500,
+  writeWait: 1000,
+  backfillThroughput: 80,
+  backfillRatio: 5,
+  backfillFloor: 0.2,
 };
 // A fixed query and response size are used at both scales. Three times the
 // small-catalog P95 leaves room for index depth and filesystem variation.
@@ -476,6 +480,13 @@ function searchBands() {
           query: authorFilter,
           matching: 0,
         },
+        {
+          name: "three-sparse-author",
+          text: "studies of in",
+          hits: count('"studies" AND "of" AND "in"'),
+          query: authorFilter,
+          matching: 0,
+        },
       );
       const folderQuery = {
         folder: { id: folder, include_descendants: false },
@@ -540,7 +551,18 @@ function searchBands() {
 }
 
 async function searchWindows() {
-  const selected = reference?.split(",");
+  const reports = resolve("sandbox/reports") + "/";
+  assert.ok(resolve(destination).startsWith(reports));
+  let previous;
+  let selected;
+  if (reference?.endsWith(".json")) {
+    const baseline = resolve(reference);
+    assert.ok(baseline.startsWith(reports));
+    previous = JSON.parse(await readFile(baseline, "utf8"));
+    assert.equal(previous.scale, "10k");
+  } else if (reference) {
+    selected = reference.split(",");
+  }
   const bands = (await searchBands()).filter(
     ({ name }) => !selected || selected.includes(name),
   );
@@ -553,11 +575,14 @@ async function searchWindows() {
       kernel: release(),
       load_start: loadavg(),
     },
+    objective_ms: objectives.search,
+    ratio_limit: ratioLimit,
     points: [],
     warnings: [],
     failures: [],
     search: {},
   };
+  const runtime = await acquireExecutionRuntime(catalog);
   const server = spawn("serve", result.warnings);
   let writer;
   try {
@@ -591,7 +616,10 @@ async function searchWindows() {
           page.count_truncated,
           matching > 10_000 ? true : undefined,
         );
-        if (scale === "1m" && ["near-all", "sparse-author"].includes(name))
+        if (
+          scale === "1m" &&
+          ["near-all", "sparse-author", "three-sparse-author"].includes(name)
+        )
           assert.ok(page.scan_incomplete && page.scan_limit < hits);
         if (query.folder) assert.equal(page.scan_incomplete, undefined);
         assert.equal(!!page.next_window_cursor, !!page.scan_incomplete);
@@ -601,11 +629,24 @@ async function searchWindows() {
         await wait(40);
       }
       Object.assign(entry, stats(entry.samples));
+      if (previous && name.startsWith("fixed-")) {
+        const baseline = previous.search?.[name];
+        if (baseline?.n === trials && baseline.p95_ms > 0) {
+          entry.ratio = entry.p95_ms / baseline.p95_ms;
+          if (entry.ratio > ratioLimit)
+            result.failures.push(
+              `${name} P95 ratio ${entry.ratio.toFixed(2)} > ${ratioLimit}`,
+            );
+        } else if (hits <= 10_000) {
+          result.failures.push(`No complete 10k P95 for ${name}`);
+        }
+      }
       console.log(
         scale,
         name,
         JSON.stringify(stats(entry.samples)),
         entry.scan_limit,
+        entry.ratio ? `ratio=${entry.ratio.toFixed(2)}` : "",
       );
       if (entry.n !== trials || entry.p95_ms > objectives.search)
         result.failures.push(
@@ -625,6 +666,8 @@ async function searchWindows() {
         : 0;
     if (result.papers_per_second < 100)
       result.failures.push("Write load below 100 committed papers/s");
+    if (result.warnings.length)
+      result.failures.push("Short SQLite read budget log emitted");
   } finally {
     try {
       await writer?.close();
@@ -632,6 +675,7 @@ async function searchWindows() {
       try {
         await server.close();
       } finally {
+        await runtime.release();
         result.environment.load_finish = loadavg();
         await writeFile(destination, JSON.stringify(result, null, 2) + "\n");
       }
@@ -1649,7 +1693,6 @@ async function worksetBudgetSweep() {
 }
 
 function taskBands() {
-  assert.equal(scale, "1m");
   assert.equal(fixture.source_records, 1_000_000);
   const source = fixture.jobs.running;
   const db = new DatabaseSync(catalog);
@@ -2201,11 +2244,15 @@ async function run() {
         if (baseline?.n === trials && baseline.p95_ms > 0) {
           const ratio = distribution.p95_ms / baseline.p95_ms;
           result.operations[name].ratio = ratio;
-          if (ratio > ratioLimit)
+          // Per spec 2.4, search is compared at fixed hit counts (search-windows)
+          // and task detail is sized by record bands (task-sidecar), not N.
+          if (!["search", "task"].includes(name) && ratio > ratioLimit)
             result.failures.push(
               `${name} P95 ratio ${ratio.toFixed(2)} > ${ratioLimit}`,
             );
-        } else result.failures.push(`No complete 10k P95 for ${name}`);
+        } else if (!["search", "task"].includes(name)) {
+          result.failures.push(`No complete 10k P95 for ${name}`);
+        }
       }
       await save();
       if (samples.some((duration) => duration > 10 * objectives[name])) {
@@ -2277,6 +2324,518 @@ async function run() {
   assert.deepEqual(result.failures, []);
 }
 
+async function resetCountBackfill() {
+  const admission = new CatalogWriteAdmission(catalog, { waitMs: 10_000 });
+  try {
+    await admission.run(async () => {
+      const db = new DatabaseSync(catalog);
+      try {
+        db.exec(
+          "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE",
+        );
+        db.exec(`
+          UPDATE library_count_progress SET after_id='',ready=0 WHERE singleton=1;
+          DELETE FROM library_count_contributions;
+          UPDATE library_count_totals
+          SET versions=0,with_primary_pdf=0,unavailable_pdf=0,unreviewed=0,asset_ready=0,
+              archiving=0,archive_failed=0,ready=0,excluded=0,papers=0,obtained=0,exhausted=0;
+          DELETE FROM library_count_dirty;
+          UPDATE catalog_schema_additions
+          SET backfill_step=0,backfill_cursor_json='null'
+          WHERE name='library-scale-04-07';
+        `);
+        db.exec("COMMIT");
+      } finally {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        db.close();
+      }
+    });
+  } finally {
+    await admission.close();
+  }
+}
+
+function readBackfillProgress() {
+  const db = new DatabaseSync(catalog, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=1000");
+    return db
+      .prepare(
+        "SELECT after_id,ready FROM library_count_progress WHERE singleton=1",
+      )
+      .get();
+  } finally {
+    db.close();
+  }
+}
+
+function verifyBackfillTotals() {
+  const db = new DatabaseSync(catalog, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=1000");
+    const totals = db
+      .prepare(
+        "SELECT papers,versions,obtained FROM library_count_totals WHERE scope='all'",
+      )
+      .get();
+    const meta = db
+      .prepare("SELECT count(*) AS n FROM meta_literatures")
+      .get().n;
+    const literatures = db
+      .prepare("SELECT count(*) AS n FROM literatures")
+      .get().n;
+    const contributions = db
+      .prepare(
+        "SELECT count(*) AS n FROM library_count_contributions WHERE scope='all'",
+      )
+      .get().n;
+    const addition = db
+      .prepare(
+        "SELECT backfill_step FROM catalog_schema_additions WHERE name='library-scale-04-07'",
+      )
+      .get();
+    assert.equal(totals.papers, meta);
+    assert.equal(totals.versions, literatures);
+    assert.equal(contributions, meta);
+    assert.equal(addition.backfill_step, 1);
+    return {
+      versions: totals.versions,
+      papers: totals.papers,
+      obtained: totals.obtained,
+      contributions,
+      meta_literatures: meta,
+      addition_step: addition.backfill_step,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+async function writeWait() {
+  const output = resolve(destination);
+  assert.ok(output.startsWith(resolve("sandbox/reports") + "/"));
+  const result = {
+    scale,
+    mode,
+    corpus,
+    environment: {
+      node: process.version,
+      kernel: release(),
+      load_start: loadavg(),
+    },
+    objective_ms: objectives.writeWait,
+    trials,
+    http_admission: [],
+    http_wall_samples: [],
+    points: [],
+    writer_errors: [],
+    warnings: [],
+    failures: [],
+  };
+  const save = () =>
+    writeFile(output, JSON.stringify(result, null, 2) + "\n", { mode: 0o600 });
+  const runtime = await acquireExecutionRuntime(catalog);
+  const createdFolders = [];
+  let server, writer;
+  try {
+    server = spawn("serve", result.warnings, "trace-writes");
+    server.child.on("message", (event) => {
+      if (event.http_write) result.http_admission.push(event.http_write);
+    });
+    const { origin } = await server.first(
+      (event) => typeof event.origin === "string",
+    );
+    const request = await client(origin);
+    writer = spawn("writer", result.warnings, "saturate");
+    writer.child.on("message", (event) => {
+      if (event.write_error) result.writer_errors.push(event.write_error);
+      else if (typeof event.papers === "number") result.points.push(event);
+    });
+    await writer.first((event) => typeof event.papers === "number");
+    await wait(2500);
+    const began = Date.now();
+    for (let trial = 0; trial < trials; trial++) {
+      stop.signal.throwIfAborted();
+      let created;
+      const wall = await measure(async () => {
+        created = await request("/api/v1/maintenance/folders", {
+          operation: "create",
+          request: {
+            parent_id: null,
+            name: `scale-write-wait-${trial}-${randomUUID().slice(0, 8)}`,
+            position: null,
+          },
+        });
+      });
+      const folderId = created.result?.folder_id ?? created.folder?.folder_id;
+      assert.ok(folderId, "Folder creation did not return a folder_id");
+      createdFolders.push(folderId);
+      result.http_wall_samples.push(wall);
+      await wait(40);
+    }
+    const finished = Date.now();
+    await writer.close();
+    writer = undefined;
+    for (const folderId of createdFolders) {
+      await request("/api/v1/maintenance/folders", {
+        operation: "delete",
+        request: { folder_id: folderId },
+      });
+    }
+    const timedAdmissions = result.http_admission.slice(0, trials * 3);
+    result.http_wait = stats(timedAdmissions.map((entry) => entry.wait_ms));
+    result.http_wall = stats(result.http_wall_samples);
+    const inWindow = result.points.filter(
+      (point) => point.committed >= began && point.committed <= finished,
+    );
+    const first = inWindow[0];
+    const last = inWindow.at(-1);
+    result.writer_papers_per_second =
+      first && last && last.committed > first.committed
+        ? ((last.papers - first.papers) * 1000) /
+          (last.committed - first.committed)
+        : 0;
+    console.log(
+      scale,
+      "write-wait",
+      JSON.stringify({
+        http_wait: result.http_wait,
+        http_wall: result.http_wall,
+        writer_papers_per_second: result.writer_papers_per_second,
+      }),
+    );
+    if (timedAdmissions.length < trials)
+      result.failures.push(
+        `Too few traced HTTP admissions (${timedAdmissions.length})`,
+      );
+    if (timedAdmissions.some((entry) => !entry.admitted))
+      result.failures.push(
+        "An HTTP foreground write was rejected on admission",
+      );
+    if (result.http_wait.p95_ms > objectives.writeWait)
+      result.failures.push(
+        `HTTP write wait P95 ${result.http_wait.p95_ms.toFixed(1)} ms > ${objectives.writeWait} ms`,
+      );
+    if (result.writer_errors.length)
+      result.failures.push(
+        `Writer encountered ${result.writer_errors.length} errors`,
+      );
+    if (result.writer_papers_per_second < 100)
+      result.failures.push("Saturating writer below 100 committed papers/s");
+    if (result.warnings.length)
+      result.failures.push("Short SQLite read budget log emitted");
+  } catch (error) {
+    result.failures.push(error.stack ?? String(error));
+  } finally {
+    try {
+      await writer?.close();
+    } finally {
+      try {
+        await server?.close();
+      } finally {
+        await runtime.release();
+        result.environment.load_finish = loadavg();
+        await save();
+      }
+    }
+  }
+  assert.deepEqual(result.failures, []);
+}
+
+async function backfillAcceptance() {
+  const output = resolve(destination);
+  assert.ok(output.startsWith(resolve("sandbox/reports") + "/"));
+  const result = {
+    scale,
+    mode,
+    corpus,
+    environment: {
+      node: process.version,
+      kernel: release(),
+      load_start: loadavg(),
+    },
+    objectives: {
+      throughput_papers_per_second: objectives.backfillThroughput,
+      ratio_limit: objectives.backfillRatio,
+      floor_fraction: objectives.backfillFloor,
+      short_read_limit_ms: SHORT_READ_LIMIT_MS,
+    },
+    short_baseline: {},
+    idle: {},
+    contended: {},
+    warnings: [],
+    failures: [],
+  };
+  const save = () =>
+    writeFile(output, JSON.stringify(result, null, 2) + "\n", { mode: 0o600 });
+  const runtime = await acquireExecutionRuntime(catalog);
+
+  const shortProbes = async (request) => {
+    // Obtain a continuation cursor once before timing so the short paging probe
+    // measures cursor paging rather than first-page total_count fallback while
+    // library_count_totals is intentionally being backfilled.
+    const { page: seedPage } = await request("/api/v1/query/search", {
+      query: {
+        collection_scope: "all",
+        folder: { id: folder, include_descendants: false },
+      },
+      limit: 50,
+      sort: "intake-desc",
+    });
+    assert.ok(seedPage.next_cursor, "Workset seed page missing next_cursor");
+    const pageInput = {
+      query: {
+        collection_scope: "all",
+        folder: { id: folder, include_descendants: false },
+      },
+      limit: 50,
+      sort: "intake-desc",
+      cursor: seedPage.next_cursor,
+    };
+    return {
+      page: async () => {
+        const { page } = await request("/api/v1/query/search", pageInput);
+        assert.ok(page.items.length > 0);
+      },
+      article: () =>
+        request("/api/v1/query/read", {
+          literature_id: fixture.pdf.literature_id,
+        }),
+      status: () => request("/api/view"),
+      pdf: async () =>
+        assert.equal(
+          await request(
+            `/api/v1/query/material-bytes/${fixture.pdf.literature_id}/${fixture.pdf.asset}/${fixture.pdf.artifact.sha256}`,
+            undefined,
+            "bytes=0-1023",
+          ),
+          1024,
+        ),
+    };
+  };
+
+  const summarizeShort = (samplesByKind) =>
+    Object.fromEntries(
+      Object.entries(samplesByKind).map(([kind, values]) => [
+        kind,
+        { ...stats(values), samples: values },
+      ]),
+    );
+
+  const runBackfillPhase = async (contended) => {
+    const serviceBatches = [];
+    const writerBatches = [];
+    const points = [];
+    const writerErrors = [];
+    const shortSamples = { page: [], article: [], status: [], pdf: [] };
+    let server, writer;
+    try {
+      if (contended) {
+        // Warm the saturating CLI writer before resetting backfill so every
+        // backfill batch runs under active cross-process contention.
+        writer = spawn("writer", result.warnings, "saturate-count-backfill");
+        writer.child.on("message", (event) => {
+          if (event.backfill) writerBatches.push(event.backfill);
+          else if (event.write_error) writerErrors.push(event.write_error);
+          else if (typeof event.papers === "number") points.push(event);
+        });
+        await writer.first((event) => typeof event.papers === "number");
+        await wait(1000);
+      }
+      await resetCountBackfill();
+      const resetAt = Date.now();
+      server = spawn("serve", result.warnings, "count-backfill");
+      server.child.on("message", (event) => {
+        if (event.backfill) serviceBatches.push(event.backfill);
+      });
+      const { origin } = await server.first(
+        (event) => typeof event.origin === "string",
+      );
+      const request = await client(origin);
+      const probes = await shortProbes(request);
+      for (;;) {
+        stop.signal.throwIfAborted();
+        for (const [kind, work] of Object.entries(probes)) {
+          shortSamples[kind].push(await measure(work));
+        }
+        if (readBackfillProgress()?.ready === 1) break;
+        await wait(150);
+      }
+      const readyAt = Date.now();
+      await writer?.close();
+      writer = undefined;
+      await server.close();
+      server = undefined;
+
+      const allBatches = [...serviceBatches, ...writerBatches].sort(
+        (a, b) => a.started - b.started,
+      );
+      assert.ok(allBatches.length > 0, "No backfill batches recorded");
+      const firstStart = allBatches[0].started;
+      const lastBatch = allBatches.at(-1);
+      const lastEnd = lastBatch.started + lastBatch.held_ms;
+      const elapsedMs = Math.max(1, lastEnd - firstStart);
+      const backfillHeldMs = allBatches.reduce((sum, b) => sum + b.held_ms, 0);
+      const inWindow = points.filter(
+        (point) =>
+          point.committed >= firstStart && point.committed <= lastEnd + 250,
+      );
+      const writerHeldMs = inWindow.reduce(
+        (sum, point) => sum + (point.held_ms ?? 0),
+        0,
+      );
+      const totalHeldMs = backfillHeldMs + writerHeldMs;
+      const firstPoint = inWindow[0];
+      const lastPoint = inWindow.at(-1);
+      const throughputElapsed =
+        firstPoint && lastPoint && lastPoint.committed > firstPoint.committed
+          ? lastPoint.committed - firstPoint.committed
+          : 0;
+      const throughputCount =
+        firstPoint && lastPoint ? lastPoint.papers - firstPoint.papers : 0;
+      const verified = verifyBackfillTotals();
+      return {
+        completed: true,
+        elapsed_ms: elapsedMs,
+        reset_to_ready_ms: readyAt - resetAt,
+        service_batches: serviceBatches.length,
+        writer_batches: writerBatches.length,
+        hold: stats(allBatches.map((b) => b.held_ms)),
+        hold_fraction: totalHeldMs > 0 ? backfillHeldMs / totalHeldMs : 1,
+        backfill_held_ms: backfillHeldMs,
+        writer_held_ms: writerHeldMs,
+        ...(contended
+          ? {
+              throughput: {
+                count: throughputCount,
+                elapsed_ms: throughputElapsed,
+                papers_per_second:
+                  throughputElapsed > 0
+                    ? (1000 * throughputCount) / throughputElapsed
+                    : 0,
+              },
+              writer_errors: writerErrors,
+            }
+          : {}),
+        short_reads: summarizeShort(shortSamples),
+        final: verified,
+      };
+    } finally {
+      try {
+        await writer?.close();
+      } finally {
+        await server?.close();
+      }
+    }
+  };
+
+  try {
+    // Phase 1: short-read baseline under the same saturating writer, without backfill.
+    const baselineSamples = { page: [], article: [], status: [], pdf: [] };
+    const baselineServer = spawn("serve", result.warnings, "index-disabled");
+    let baselineWriter;
+    try {
+      const { origin } = await baselineServer.first(
+        (event) => typeof event.origin === "string",
+      );
+      const request = await client(origin);
+      baselineWriter = spawn("writer", result.warnings, "saturate");
+      await baselineWriter.first((event) => typeof event.papers === "number");
+      await wait(1000);
+      const probes = await shortProbes(request);
+      for (let trial = 0; trial < trials; trial++) {
+        stop.signal.throwIfAborted();
+        for (const [kind, work] of Object.entries(probes)) {
+          baselineSamples[kind].push(await measure(work));
+        }
+        await wait(40);
+      }
+    } finally {
+      try {
+        await baselineWriter?.close();
+      } finally {
+        await baselineServer.close();
+      }
+    }
+    result.short_baseline = summarizeShort(baselineSamples);
+    await save();
+
+    // Phase 2: idle count backfill.
+    result.idle = await runBackfillPhase(false);
+    console.log(
+      scale,
+      "backfill-idle",
+      JSON.stringify({
+        elapsed_ms: result.idle.elapsed_ms,
+        hold: result.idle.hold,
+      }),
+    );
+    await save();
+
+    // Phase 3: contended count backfill under saturating CLI ingest.
+    result.contended = await runBackfillPhase(true);
+    result.ratio = result.contended.elapsed_ms / result.idle.elapsed_ms;
+    console.log(
+      scale,
+      "backfill-contended",
+      JSON.stringify({
+        elapsed_ms: result.contended.elapsed_ms,
+        ratio: result.ratio,
+        hold: result.contended.hold,
+        hold_fraction: result.contended.hold_fraction,
+        throughput: result.contended.throughput,
+      }),
+    );
+
+    if (result.contended.writer_errors.length)
+      result.failures.push(
+        `Writer encountered ${result.contended.writer_errors.length} errors during backfill`,
+      );
+    if (
+      result.contended.throughput.papers_per_second <
+      objectives.backfillThroughput
+    )
+      result.failures.push(
+        `Backfill throughput ${result.contended.throughput.papers_per_second.toFixed(2)} papers/s < ${objectives.backfillThroughput} papers/s`,
+      );
+    if (result.ratio > objectives.backfillRatio)
+      result.failures.push(
+        `Backfill slowdown ratio ${result.ratio.toFixed(2)}x > ${objectives.backfillRatio}x`,
+      );
+    if (
+      (scale === "1m" || result.contended.elapsed_ms >= 2000) &&
+      result.contended.hold_fraction < objectives.backfillFloor
+    )
+      result.failures.push(
+        `Backfill hold fraction ${(result.contended.hold_fraction * 100).toFixed(1)}% < ${objectives.backfillFloor * 100}%`,
+      );
+    for (const [kind, dist] of Object.entries(result.contended.short_reads)) {
+      const base = result.short_baseline[kind];
+      if (dist.max_ms > SHORT_READ_LIMIT_MS)
+        result.failures.push(
+          `Short read ${kind} exceeded ${SHORT_READ_LIMIT_MS} ms during backfill`,
+        );
+      const allowedP95 = Math.min(
+        objectives.home,
+        Math.max(base.p95_ms * 1.5, base.p95_ms + 25),
+      );
+      if (dist.p95_ms > allowedP95)
+        result.failures.push(
+          `Short read ${kind} P95 ${dist.p95_ms.toFixed(1)} ms regressed vs baseline ${base.p95_ms.toFixed(1)} ms`,
+        );
+    }
+    if (result.warnings.length)
+      result.failures.push("Short SQLite read budget log emitted");
+  } catch (error) {
+    result.failures.push(error.stack ?? String(error));
+  } finally {
+    await runtime.release();
+    result.environment.load_finish = loadavg();
+    await save();
+  }
+  assert.deepEqual(result.failures, []);
+}
+
 export {
   catalog,
   client,
@@ -2297,6 +2856,8 @@ if (resolve(process.argv[1]) === import.meta.filename) {
   else if (mode === "writer") await write();
   else if (mode === "inspect-task") await inspectTask();
   else if (mode === "task-sidecar") await taskSidecar();
+  else if (mode === "write-wait") await writeWait();
+  else if (mode === "backfill") await backfillAcceptance();
   else if (mode === "fulltext-search") await fulltextSearch();
   else if (mode === "workset-budget") await worksetBudgetSearch();
   else if (mode === "workset-budget-sweep" || mode === "side-member-sweep")

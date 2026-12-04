@@ -26,14 +26,18 @@ import {
 import { CATALOG_ADDITIONS } from "../dist/storage/sqlite/schema.js";
 import { SqliteWorker } from "../dist/storage/sqlite/worker.js";
 
-const [scale, requested] = process.argv.slice(2);
+const [scale, requested, sourceOverride] = process.argv.slice(2);
 assert.ok(["10k", "1m"].includes(scale));
 const root = resolve(requested);
 assert.equal(dirname(root), resolve("sandbox/runs"));
 assert.ok(basename(root).startsWith(`scale-acceptance-${scale}-`));
 assert.equal(await realpath(root), root);
 assert.deepEqual(await readdir(root), []);
-const source = resolve("sandbox/scale-libraries", `${scale}-20261121`);
+const source = resolve(
+  sourceOverride ??
+    process.env.SCIRETRIEVER_SCALE_SOURCE ??
+    join("sandbox/scale-libraries", `${scale}-20261121`),
+);
 assert.equal(await realpath(source), source);
 const fixture = JSON.parse(
   await readFile(join(source, "fixture.json"), "utf8"),
