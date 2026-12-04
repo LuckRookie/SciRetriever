@@ -65,7 +65,19 @@ it("hands a connection code over once, shows the device once it pairs, and renam
       "purposes（权限 600，用途用逗号分隔，例如 intake,read）",
     );
     expect(brief).toContain(
-      "默认保留这一行，只有在文献库只能经代理访问时才去掉",
+      "默认保留 noproxy 这一行，只有在文献库只能经代理访问时才去掉",
+    );
+    // The pairing code stays off command lines; the address file is private
+    // too; the skill is unpacked in a temporary directory first.
+    expect(brief).toContain(
+      "配对码不要放进命令行参数：用程序发请求，或用 curl --data @- 从标准输入传正文。",
+    );
+    expect(brief).toContain("address（权限 600，文献库地址，不带换行）");
+    expect(brief).toContain(
+      "（zip，先解压到一个临时目录，里面是 sciretriever/ 目录）",
+    );
+    expect(brief).toContain(
+      "放到你存放 skill 的目录，放好后临时目录可以删掉，",
     );
     expect(brief).toContain("Authorization: Bearer <令牌>");
     expect(brief).toMatch(/按 skill 去做。$/u);
