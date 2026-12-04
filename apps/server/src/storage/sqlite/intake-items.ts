@@ -165,6 +165,23 @@ export type IntakeItemWrite =
 function fail(code: string): never {
   throw Object.assign(new Error("Intake item rejected"), { code });
 }
+function fileNameStem(fileName: string): string {
+  const trimmed = fileName.trim();
+  const stripped = trimmed.replace(/\.[^.]+$/u, "").trim();
+  return stripped || trimmed;
+}
+/**
+ * Default name for a sourceless file-only intake batch (literature materials
+ * 6.4.2 "批次的默认名称"): single file -> stem without extension; multiple
+ * files -> "<first stem> 等 <n> 个文件" in upload order.
+ */
+export function fileBatchDefaultLabel(fileNames: readonly string[]): string {
+  if (!fileNames.length) return "文件导入";
+  const first = fileNameStem(fileNames[0]!);
+  return fileNames.length === 1
+    ? first
+    : `${first} 等 ${fileNames.length} 个文件`;
+}
 function stored(row: Record<string, SQLOutputValue>): StoredIntakeItem {
   const work: IntakeItemWork | null =
     row.recognition_json === null
@@ -346,7 +363,7 @@ export function readIntakeItem(db: DatabaseSync, r: IntakeItemRead): unknown {
   }
   return db
     .prepare(
-      "SELECT item_id,batch_id,origin,sequence,record_index,external_id,title,file_name,candidate_transfer_id,recognition_json,possible_duplicates_json,unpaired,needs_decision,decision_json,decided_by,decided_at,disposition,literature_id,retain_until,created_at FROM intake_items WHERE batch_id=? ORDER BY created_at,item_id",
+      "SELECT item_id,batch_id,origin,sequence,record_index,external_id,title,file_name,candidate_transfer_id,recognition_json,possible_duplicates_json,unpaired,needs_decision,decision_json,decided_by,decided_at,disposition,literature_id,retain_until,created_at FROM intake_items WHERE batch_id=? ORDER BY created_at,rowid",
     )
     .all(r.batch_id)
     .map(stored);
@@ -621,6 +638,25 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
     db.prepare(
       "UPDATE intake_batches SET state='awaiting-confirmation' WHERE batch_id=?",
     ).run(id);
+    // Sourceless file-only batches derive their default name from uploaded files
+    // in arrival order until the user renames the batch (literature materials 6.4.2).
+    const fileBatch = db
+      .prepare(
+        "SELECT b.label FROM intake_batches b JOIN import_sessions s USING(batch_id) WHERE b.batch_id=? AND s.format='file' AND json_extract(s.library_json,'$.identity')='adhoc'",
+      )
+      .get(id);
+    if (fileBatch && fileBatch.label === null) {
+      const names = db
+        .prepare(
+          "SELECT file_name FROM intake_items WHERE batch_id=? AND origin='file' AND file_name IS NOT NULL ORDER BY rowid ASC",
+        )
+        .all(id)
+        .map((row) => String(row.file_name));
+      if (names.length)
+        db.prepare(
+          "UPDATE intake_batches SET default_label=? WHERE batch_id=? AND label IS NULL",
+        ).run(fileBatchDefaultLabel(names), id);
+    }
   } else {
     const old = readIntakeItem(db, {
       kind: "one",

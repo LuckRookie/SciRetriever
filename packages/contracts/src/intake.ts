@@ -1160,10 +1160,24 @@ export interface IntakeSummary {
   /** `lookup` batches only. */
   readonly lookup?: IntakeLookupSummary;
 }
+export type IntakeRecognitionStep = 1 | 2 | 3;
+export interface IntakeRecognitionCurrent {
+  readonly file_name: string;
+  readonly step: IntakeRecognitionStep;
+}
+export interface IntakeRecognitionProgress {
+  readonly state: "idle" | "running" | "done" | "cancelled";
+  readonly recognized: number;
+  readonly total: number;
+  /** Earliest-uploaded file currently being recognized and its step (6.4.6), or null when not running. */
+  readonly current: IntakeRecognitionCurrent | null;
+  readonly reason?: IntakeRecognitionReason;
+}
 export interface IntakePreview {
   readonly batch: IntakeBatch;
   readonly estimated: true;
   readonly summary: IntakeSummary;
+  readonly recognition: IntakeRecognitionProgress;
 }
 export interface IntakeReport {
   readonly batch: IntakeBatch;
@@ -1457,7 +1471,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "/api/v1/intake/batches/:batch_id/preview/cancel",
     "preview-cancel",
     "{}",
-    "{batch,recognition}",
+    "{batch:IntakeBatch,recognition:IntakeRecognitionProgress}",
   ],
   [
     "POST",
@@ -1543,7 +1557,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "/api/v1/intake/batches/:batch_id/preview",
     "preview",
     "{}",
-    "{batch:IntakeBatch,estimated:true,summary:IntakeSummary}",
+    "{batch:IntakeBatch,estimated:true,summary:IntakeSummary,recognition:IntakeRecognitionProgress}",
   ],
   [
     "POST",

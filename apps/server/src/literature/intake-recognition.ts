@@ -23,6 +23,15 @@ export interface RecognitionSources {
     ids: readonly Identifier[],
     signal: AbortSignal,
   ): Promise<readonly MetadataObservation[]>;
+  /**
+   * Optional ordered per-provider stream for step 2. Yields each provider's
+   * observations in configured order so recognition stops as soon as one
+   * observation is verified instead of querying remaining providers.
+   */
+  lookupBatches?(
+    ids: readonly Identifier[],
+    signal: AbortSignal,
+  ): AsyncIterable<readonly MetadataObservation[]>;
   search(
     title: string,
     signal: AbortSignal,
@@ -119,9 +128,21 @@ export function isJunkTemporaryTitle(
   }
   return false;
 }
+function dedupeTitles(titles: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const title of titles) {
+    const key = normalized(title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(title);
+  }
+  return unique;
+}
 /**
  * Selects usable titles from PDF clues in 6.4.6 step 4 order (XMP title, Info
- * title, first-page prominent lines), skipping junk temporary titles.
+ * title, first-page prominent lines), skipping junk temporary titles and
+ * duplicate normalized titles.
  */
 export function usableFileTitles(clues: FileClues): readonly string[] {
   const firstPageText = clues.pages[0]?.text ?? "";
@@ -143,7 +164,7 @@ export function usableFileTitles(clues: FileClues): readonly string[] {
         rejectFileNameMatch: prominent.length > 0,
       }),
   );
-  return [...metadataTitles, ...prominent];
+  return dedupeTitles([...metadataTitles, ...prominent]);
 }
 export function fileRecognitionClues(clues: FileClues): RecognitionClues {
   const titles = usableFileTitles(clues);
@@ -307,6 +328,17 @@ export class IntakeRecognitionService {
       candidates: [],
     };
   }
+  private async *lookupBatches(
+    ids: readonly Identifier[],
+    signal: AbortSignal,
+  ): AsyncGenerator<readonly MetadataObservation[]> {
+    if (this.sources.lookupBatches) {
+      for await (const batch of this.sources.lookupBatches(ids, signal))
+        yield batch;
+      return;
+    }
+    yield await this.sources.lookup(ids, signal);
+  }
   /**
    * A paper the user named by one identifier or one title (literature
    * materials 6.4.12). Same sources and order as recognize(); an identifier is
@@ -325,22 +357,25 @@ export class IntakeRecognitionService {
       return this.noSource(this.unrecognized(fallback));
     if ("identifier" in named) {
       const wanted = named.identifier;
-      let observations: readonly MetadataObservation[] = [];
       try {
-        observations = await this.sources.lookup([wanted], signal);
+        for await (const observations of this.lookupBatches([wanted], signal)) {
+          check();
+          const found = observations.find(
+            (o) =>
+              !isNonWorkObservation(o) &&
+              !!o.metadata.title &&
+              o.metadata.identifiers.some(
+                (i) =>
+                  i.namespace === wanted.namespace && i.value === wanted.value,
+              ),
+          );
+          if (found) return this.accept(found, 2);
+        }
       } catch {
         check();
       }
       check();
-      const found = observations.find(
-        (o) =>
-          !isNonWorkObservation(o) &&
-          !!o.metadata.title &&
-          o.metadata.identifiers.some(
-            (i) => i.namespace === wanted.namespace && i.value === wanted.value,
-          ),
-      );
-      return found ? this.accept(found, 2) : this.unrecognized(fallback);
+      return this.unrecognized(fallback);
     }
     let found: readonly MetadataObservation[] = [];
     try {
@@ -395,26 +430,30 @@ export class IntakeRecognitionService {
       fallback: titles[0] ?? identifier.value,
     };
     if (!this.sourcesConfigured()) return this.noSource(this.fallback(clues));
-    let observations: readonly MetadataObservation[] = [];
     try {
-      observations = await this.sources.lookup([identifier], signal);
+      for await (const observations of this.lookupBatches(
+        [identifier],
+        signal,
+      )) {
+        check();
+        for (const observation of observations) {
+          if (isNonWorkObservation(observation)) continue;
+          const title = observation.metadata.title;
+          if (
+            observation.metadata.identifiers.some(
+              (found) =>
+                found.namespace === identifier.namespace &&
+                found.value === identifier.value,
+            ) &&
+            titleInClues(title, clues)
+          )
+            return this.accept(observation, 2);
+        }
+      }
     } catch {
       check();
     }
     check();
-    for (const observation of observations) {
-      if (isNonWorkObservation(observation)) continue;
-      const title = observation.metadata.title;
-      if (
-        observation.metadata.identifiers.some(
-          (found) =>
-            found.namespace === identifier.namespace &&
-            found.value === identifier.value,
-        ) &&
-        titleInClues(title, clues)
-      )
-        return this.accept(observation, 2);
-    }
     return this.fallback(clues);
   }
   async recognize(
@@ -423,9 +462,16 @@ export class IntakeRecognitionService {
     titleOnly = false,
     /** File intake: a paper already here is checked first, sources or not. */
     library?: RecognitionLibrary,
+    onStep?: (step: 2 | 3) => void,
   ): Promise<RecognitionResult> {
     const check = () => signal.throwIfAborted();
     check();
+    if (
+      !titleOnly &&
+      clues.identifiers.length &&
+      (library || this.sourcesConfigured())
+    )
+      onStep?.(2);
     if (library && !titleOnly)
       for (const identifier of clues.identifiers) {
         const known = await library(identifier);
@@ -447,32 +493,38 @@ export class IntakeRecognitionService {
       }
     if (!this.sourcesConfigured()) return this.noSource(this.fallback(clues));
     if (!titleOnly && clues.identifiers.length) {
-      let observations: readonly MetadataObservation[] = [];
       try {
-        observations = await this.sources.lookup(clues.identifiers, signal);
+        for await (const observations of this.lookupBatches(
+          clues.identifiers,
+          signal,
+        )) {
+          check();
+          for (const observation of observations) {
+            if (isNonWorkObservation(observation)) continue;
+            const title = observation.metadata.title;
+            if (
+              observation.metadata.identifiers.some((found) =>
+                clues.identifiers.some(
+                  (wanted) =>
+                    wanted.namespace === found.namespace &&
+                    wanted.value === found.value,
+                ),
+              ) &&
+              titleInClues(title, clues)
+            )
+              return this.accept(observation, 2);
+          }
+        }
       } catch {
         check();
       }
       check();
-      for (const observation of observations) {
-        if (isNonWorkObservation(observation)) continue;
-        const title = observation.metadata.title;
-        if (
-          observation.metadata.identifiers.some((found) =>
-            clues.identifiers.some(
-              (wanted) =>
-                wanted.namespace === found.namespace &&
-                wanted.value === found.value,
-            ),
-          ) &&
-          titleInClues(title, clues)
-        )
-          return this.accept(observation, 2);
-      }
     }
     const candidates: RecognizedCandidate[] = [],
       accepted: RecognizedCandidate[] = [];
-    for (const title of clues.titles) {
+    const searchTitles = dedupeTitles(clues.titles);
+    if (searchTitles.length) onStep?.(3);
+    for (const title of searchTitles) {
       check();
       let found: readonly MetadataObservation[] = [];
       try {
@@ -516,6 +568,12 @@ export class IntakeRecognitionService {
         )
           accepted.push(candidate);
       }
+      if (
+        accepted.length &&
+        new Set(accepted.map((c) => identity(c.observation.metadata))).size ===
+          1
+      )
+        return this.accept(accepted[0]!.observation, 3);
     }
     check();
     if (
@@ -546,11 +604,13 @@ export class IntakeRecognitionService {
 export function metadataRecognitionSources(
   registry: MetadataRegistry,
 ): RecognitionSources {
-  return {
-    async lookup(ids, signal) {
-      const observations: MetadataObservation[] = [];
-      for (const provider_name of registry.lookup_selection) {
-        signal.throwIfAborted();
+  async function* lookupBatches(
+    ids: readonly Identifier[],
+    signal: AbortSignal,
+  ): AsyncGenerator<readonly MetadataObservation[]> {
+    for (const provider_name of registry.lookup_selection) {
+      signal.throwIfAborted();
+      try {
         const result = await registry.service.lookup(
           {
             provider_name,
@@ -559,8 +619,19 @@ export function metadataRecognitionSources(
           },
           signal,
         );
-        observations.push(...result.observations);
+        signal.throwIfAborted();
+        if (result.observations.length) yield result.observations;
+      } catch {
+        signal.throwIfAborted();
       }
+    }
+  }
+  return {
+    lookupBatches,
+    async lookup(ids, signal) {
+      const observations: MetadataObservation[] = [];
+      for await (const batch of lookupBatches(ids, signal))
+        observations.push(...batch);
       return observations;
     },
     configured() {
@@ -572,19 +643,26 @@ export function metadataRecognitionSources(
       };
     },
     async search(title, signal) {
-      const observations: MetadataObservation[] = [];
-      for (const provider of ["crossref", "openalex"].filter((p) =>
+      signal.throwIfAborted();
+      const providers = ["crossref", "openalex"].filter((p) =>
         registry.topic_selection.includes(p),
-      )) {
-        signal.throwIfAborted();
-        const result = await registry.service.searchTopicProvider(
-          provider,
-          { query: title, year_from: null, year_to: null },
-          5,
-          signal,
-        );
-        observations.push(...result.observations);
-      }
+      );
+      if (!providers.length) return [];
+      const results = await Promise.allSettled(
+        providers.map((provider) =>
+          registry.service.searchTopicProvider(
+            provider,
+            { query: title, year_from: null, year_to: null },
+            5,
+            signal,
+          ),
+        ),
+      );
+      signal.throwIfAborted();
+      const observations: MetadataObservation[] = [];
+      for (const settled of results)
+        if (settled.status === "fulfilled")
+          observations.push(...settled.value.observations);
       return observations;
     },
   };

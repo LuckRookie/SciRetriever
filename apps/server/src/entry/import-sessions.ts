@@ -632,7 +632,12 @@ export class ImportSessionService extends ImportSessionReadService {
     const label =
       overrides?.label ??
       (adhoc
-        ? (r.file_name ?? (r.format === "lookup" ? "指定文献" : r.format))
+        ? (r.file_name ??
+          (r.format === "lookup"
+            ? "指定文献"
+            : r.format === "file"
+              ? "文件导入"
+              : r.format))
         : source.name
       ).slice(0, 120);
     const batch: IntakeBatch = {
@@ -1585,7 +1590,7 @@ export class ImportSessionService extends ImportSessionReadService {
     files: readonly StoredIntakeItem[],
     lookup: Iterable<StoredIntakeItem>,
   ) {
-    const a = this.fileItems.progress(files),
+    const a = this.fileItems.progress(id, files),
       b = this.lookupItems.progress(id, lookup);
     if (!b.total) return a;
     if (!files.length) return b;
@@ -1600,6 +1605,7 @@ export class ImportSessionService extends ImportSessionReadService {
               : ("idle" as const),
       recognized: a.recognized + b.recognized,
       total: a.total + b.total,
+      current: a.state === "running" ? a.current : null,
       ...("reason" in a
         ? { reason: a.reason }
         : "reason" in b
@@ -2014,7 +2020,7 @@ export class ImportSessionService extends ImportSessionReadService {
                 items.filter((i) => i.origin === "file"),
                 items.filter((i) => i.origin === "data" && i.work?.lookup),
               )
-            : this.fileItems.progress(items),
+            : this.fileItems.progress(id, items),
       };
     });
   }

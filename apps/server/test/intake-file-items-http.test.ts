@@ -24,10 +24,15 @@ import {
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import { syntheticPage } from "./intake-page-fixture.js";
 import { IntakeRecognitionService } from "../src/literature/intake-recognition.js";
+import {
+  FileClueReader,
+  type FileClues,
+} from "../src/literature/file-clues.js";
 
 async function fixture(
   recognition?: IntakeRecognitionService,
   availableBytes?: () => Promise<number>,
+  clueReader?: FileClueReader,
 ) {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-file-http-"));
   let now = Date.now();
@@ -37,6 +42,7 @@ async function fixture(
       now: () => now,
       ...(recognition ? { recognition } : {}),
       ...(availableBytes ? { availableBytes } : {}),
+      ...(clueReader ? { clueReader } : {}),
     },
     metadata: { lookup_ports: [], topic_search_ports: [] },
   });
@@ -1965,3 +1971,386 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
     await f.close();
   }
 }, 60000);
+
+it("names sourceless file batches from uploaded files in arrival order and stops updating after rename", async () => {
+  const f = await fixture();
+  try {
+    const created = await f.post("batches", {
+      format: "file",
+      source: null,
+      scope: "网页上传 PDF",
+      file_name: null,
+    });
+    expect(created.status).toBe(200);
+    const id = created.result.batch.batch_id as string;
+    // Never uses format name "file" as default label.
+    expect(created.result.batch.default_label).toBe("文件导入");
+    expect(created.result.batch.label).toBe("文件导入");
+    expect(created.result.batch.renamed).toBe(false);
+
+    // 1st file -> stem without extension.
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Alpha content" }]] }),
+          "PhysRevB.57.12397.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    let batch = (await f.post(`batches/${id}/status`)).result.batch;
+    expect(batch.default_label).toBe("PhysRevB.57.12397");
+    expect(batch.label).toBe("PhysRevB.57.12397");
+    expect(batch.renamed).toBe(false);
+
+    // 2nd & 3rd files -> "<first stem> 等 <n> 个文件" in upload order.
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Beta content" }]] }),
+          "SecondPaper.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    batch = (await f.post(`batches/${id}/status`)).result.batch;
+    expect(batch.default_label).toBe("PhysRevB.57.12397 等 2 个文件");
+    expect(batch.label).toBe("PhysRevB.57.12397 等 2 个文件");
+
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Gamma content" }]] }),
+          "ThirdPaper.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    batch = (await f.post(`batches/${id}/status`)).result.batch;
+    expect(batch.default_label).toBe("PhysRevB.57.12397 等 3 个文件");
+    expect(batch.label).toBe("PhysRevB.57.12397 等 3 个文件");
+
+    // Once user renames, subsequent uploads must not alter label or default_label.
+    await f.app.database.writeIntake({
+      operation: "rename",
+      request: { batch_id: id, label: "金刚石表面研究" },
+    });
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Delta content" }]] }),
+          "FourthPaper.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    batch = (await f.post(`batches/${id}/status`)).result.batch;
+    expect(batch.renamed).toBe(true);
+    expect(batch.label).toBe("金刚石表面研究");
+    expect(batch.default_label).toBe("PhysRevB.57.12397 等 3 个文件");
+
+    // Non-file export batches keep their export filename as default_label.
+    const exportCreated = await f.post("batches", {
+      format: "ris",
+      source: null,
+      scope: "网页上传 refs.ris",
+      file_name: "refs.ris",
+    });
+    const exportId = exportCreated.result.batch.batch_id as string;
+    expect(
+      (
+        await f.upload(
+          `batches/${exportId}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Attachment" }]] }),
+          "Attached.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    const exportBatch = (await f.post(`batches/${exportId}/status`)).result
+      .batch;
+    expect(exportBatch.default_label).toBe("refs.ris");
+    expect(exportBatch.label).toBe("refs.ris");
+  } finally {
+    await f.close();
+  }
+}, 40000);
+
+it("reports recognition.current (earliest file and step 1-3) while running and null once done or cancelled", async () => {
+  const gate = () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((r) => {
+      entered = r;
+    });
+    const wait = new Promise<void>((r) => {
+      release = r;
+    });
+    return { ready, wait, enter: () => entered(), release: () => release() };
+  };
+
+  const step1Gate = gate();
+  const step2Gate = gate();
+  const step3Gate = gate();
+  const secondStep1Gate = gate();
+  const cancelStep1Gate = gate();
+  let clueReads = 0;
+
+  class ControlledClueReader extends FileClueReader {
+    override async read(
+      _file: Parameters<FileClueReader["read"]>[0],
+      fileName: string,
+      signal?: AbortSignal,
+    ): Promise<FileClues> {
+      clueReads++;
+      if (clueReads === 1) {
+        step1Gate.enter();
+        await Promise.race([
+          step1Gate.wait,
+          new Promise<never>((_, reject) =>
+            signal?.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          ),
+        ]);
+      } else if (clueReads === 2) {
+        secondStep1Gate.enter();
+        await Promise.race([
+          secondStep1Gate.wait,
+          new Promise<never>((_, reject) =>
+            signal?.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          ),
+        ]);
+      } else if (clueReads === 3) {
+        cancelStep1Gate.enter();
+        await Promise.race([
+          cancelStep1Gate.wait,
+          new Promise<never>((_, reject) =>
+            signal?.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          ),
+        ]);
+      }
+      signal?.throwIfAborted();
+      const stem = fileName.replace(/\.[^.]+$/u, "");
+      return {
+        file_name: stem,
+        status: "read",
+        reason: null,
+        unread: null,
+        info: {
+          title: `Title for ${stem}`,
+          subject: null,
+          keywords: null,
+        },
+        xmp: { title: null, identifier: null, dois: [] },
+        pages: [{ page_index: 0, text: `Title for ${stem} 2026` }],
+        prominent_titles: [`Title for ${stem}`],
+        identifiers: [{ namespace: "doi", value: "10.5555/progress-step" }],
+      };
+    }
+  }
+
+  let lookupCount = 0;
+  const recognition = new IntakeRecognitionService({
+    async lookup(_ids, signal) {
+      lookupCount++;
+      if (lookupCount === 1) {
+        step2Gate.enter();
+        await Promise.race([
+          step2Gate.wait,
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          ),
+        ]);
+      }
+      signal.throwIfAborted();
+      return [];
+    },
+    async search(title, signal) {
+      if (title === "Title for First-Upload") {
+        step3Gate.enter();
+        await Promise.race([
+          step3Gate.wait,
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          ),
+        ]);
+      }
+      signal.throwIfAborted();
+      return [];
+    },
+  });
+
+  const f = await fixture(recognition, undefined, new ControlledClueReader());
+  try {
+    const id = await f.batch("file");
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "First file" }]] }),
+          "First-Upload.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await f.upload(
+          `batches/${id}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Second file" }]] }),
+          "Second-Upload.pdf",
+        )
+      ).status,
+    ).toBe(200);
+
+    // Initial preview starts recognition immediately at file 1, step 1.
+    const p0 = await f.post(`batches/${id}/preview`);
+    expect(p0.status).toBe(200);
+    expect(p0.result.recognition).toMatchObject({
+      state: "running",
+      recognized: 0,
+      total: 2,
+      current: { file_name: "First-Upload.pdf", step: 1 },
+    });
+
+    await step1Gate.ready;
+    const p1 = await f.post(`batches/${id}/preview`);
+    expect(p1.result.recognition.current).toEqual({
+      file_name: "First-Upload.pdf",
+      step: 1,
+    });
+
+    // Release step 1 -> advances to step 2 (identifier lookup).
+    step1Gate.release();
+    await step2Gate.ready;
+    const p2 = await f.post(`batches/${id}/preview`);
+    expect(p2.result.recognition.current).toEqual({
+      file_name: "First-Upload.pdf",
+      step: 2,
+    });
+
+    // Release step 2 (miss) -> advances to step 3 (title search).
+    step2Gate.release();
+    await step3Gate.ready;
+    const p3 = await f.post(`batches/${id}/preview`);
+    expect(p3.result.recognition.current).toEqual({
+      file_name: "First-Upload.pdf",
+      step: 3,
+    });
+
+    // Release step 3 -> file 1 finishes, file 2 starts at step 1.
+    step3Gate.release();
+    await secondStep1Gate.ready;
+    const p4 = await f.post(`batches/${id}/preview`);
+    expect(p4.result.recognition).toMatchObject({
+      state: "running",
+      recognized: 1,
+      total: 2,
+      current: { file_name: "Second-Upload.pdf", step: 1 },
+    });
+
+    // Release file 2 -> finishes with current: null.
+    secondStep1Gate.release();
+    await f.ready(id);
+    const done = await f.post(`batches/${id}/preview`);
+    expect(done.result.recognition).toEqual({
+      state: "done",
+      recognized: 2,
+      total: 2,
+      current: null,
+    });
+
+    // Cancelling while running also reports current: null.
+    const cancelBatchId = await f.batch("file");
+    expect(
+      (
+        await f.upload(
+          `batches/${cancelBatchId}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Third file" }]] }),
+          "Cancel-Target.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    const startCancel = await f.post(`batches/${cancelBatchId}/preview`);
+    expect(startCancel.result.recognition.state).toBe("running");
+    expect(startCancel.result.recognition.current).toEqual({
+      file_name: "Cancel-Target.pdf",
+      step: 1,
+    });
+    await cancelStep1Gate.ready;
+    const cancelled = await f.post(`batches/${cancelBatchId}/preview/cancel`);
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.result.recognition).toMatchObject({
+      state: "cancelled",
+      current: null,
+    });
+  } finally {
+    await f.close();
+  }
+}, 40000);
+
+it("keeps 0-file batches in collecting and cancels unconfirmed file batches explicitly or on 7-day expiry", async () => {
+  const f = await fixture();
+  try {
+    // 1) A file batch with 0 uploaded files stays in collecting even after preview.
+    const emptyId = await f.batch("file");
+    const emptyPreview = await f.post(`batches/${emptyId}/preview`);
+    expect(emptyPreview.status).toBe(200);
+    expect(emptyPreview.result.batch.state).toBe("collecting");
+    expect(emptyPreview.result.recognition).toEqual({
+      state: "done",
+      recognized: 0,
+      total: 0,
+      current: null,
+    });
+    expect((await f.post(`batches/${emptyId}/confirm`)).code).toBe(
+      "intake-batch-state",
+    );
+    const emptyCancelled = await f.post(`batches/${emptyId}/cancel`);
+    expect(emptyCancelled.status).toBe(200);
+    expect(emptyCancelled.result.batch.state).toBe("cancelled");
+
+    // 2) An unconfirmed file batch holds its item in intake_items (record_count=1)
+    //    while batch.counts.hits stays 0 until confirmed; cancel or 7-day sweep ends it.
+    const unconfirmedId = await f.batch("file");
+    expect(
+      (
+        await f.upload(
+          `batches/${unconfirmedId}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Unconfirmed PDF" }]] }),
+          "Unconfirmed.pdf",
+        )
+      ).status,
+    ).toBe(200);
+    await f.ready(unconfirmedId);
+    const status = (await f.post(`batches/${unconfirmedId}/status`)).result
+      .batch;
+    expect(status.state).toBe("awaiting-confirmation");
+    expect(status.counts.hits).toBe(0);
+    expect(
+      (await f.post(`batches/${unconfirmedId}/items`)).result.items,
+    ).toHaveLength(1);
+
+    // After 7 days, maintenance sweep cancels the awaiting-confirmation batch
+    // and removes its staged candidate transfer.
+    f.advance();
+    await f.app.importSessions.sweep();
+    const expired = (await f.post(`batches/${unconfirmedId}/status`)).result
+      .batch;
+    expect(expired.state).toBe("cancelled");
+    expect(
+      f.sql(
+        `SELECT transfer_id FROM execution_candidates WHERE json_extract(record_json,'$.capture.session_id')='${unconfirmedId}'`,
+      ),
+    ).toEqual([]);
+  } finally {
+    await f.close();
+  }
+}, 40000);

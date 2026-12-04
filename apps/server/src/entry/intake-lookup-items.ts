@@ -328,6 +328,7 @@ export class IntakeLookupItems {
             : ("idle" as const),
       recognized: eligible.filter((i) => i.work?.result).length,
       total: eligible.length,
+      current: null,
       ...(eligible.length && !this.recognition.sourcesConfigured()
         ? { reason: "no-metadata-source" as const }
         : {}),

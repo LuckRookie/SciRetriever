@@ -13,8 +13,12 @@ import {
   fileRecognitionClues,
   IntakeRecognitionService,
   isJunkTemporaryTitle,
+  metadataRecognitionSources,
   recognitionSimilarity,
+  usableFileTitles,
 } from "../src/literature/intake-recognition.js";
+import { buildMetadataRegistry } from "../src/metadata/registry.js";
+import { metadataRequestSignal } from "../src/metadata/service.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import { runCli } from "../src/cli/main.js";
 
@@ -629,4 +633,237 @@ it("filters junk temporary titles (PII, article number, filename, replacement ch
   });
   expect(onlyJunk.fallback).toBe("my-fallback-name");
   expect(onlyJunk.titles).toEqual([]);
+});
+
+it("short-circuits step-2 lookup on the first verified provider, skips failed providers, and queries step-3 sources in parallel without duplicate titles", async () => {
+  const delay = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+  const lookupCalls: string[] = [];
+  const searchCalls: { provider: string; query: string }[] = [];
+  let inFlightSearches = 0;
+  let maxConcurrentSearches = 0;
+
+  const doi = "10.1016/j.apsusc.2022.154646";
+  const doiTitle =
+    "Semiconductive vertical graphene nanoribbons self-assembled on diamond (1 0 0) surface by oxidation: A DFT study";
+
+  const makeLookup = (
+    name: string,
+    ms: number,
+    hit: MetadataObservation | null,
+    fail = false,
+  ) => ({
+    provider_name: name,
+    open_lookup() {
+      let pulled = false;
+      return {
+        async pull_raw_item() {
+          if (pulled) return null;
+          pulled = true;
+          lookupCalls.push(name);
+          if (ms > 0) await delay(ms);
+          if (fail) throw new Error(`${name} failed`);
+          return hit ? { raw_item: hit, source_exhausted_after: true } : null;
+        },
+        convert_raw_item(raw: unknown) {
+          return {
+            observations: [raw as MetadataObservation],
+            relations: [],
+          };
+        },
+      };
+    },
+  });
+
+  const makeSearch = (name: string, ms: number, matchTitle: string | null) => ({
+    provider_name: name,
+    open_topic_search(query: { query: string }) {
+      let pulled = false;
+      return {
+        async pull_raw_item() {
+          if (pulled) return null;
+          pulled = true;
+          searchCalls.push({ provider: name, query: query.query });
+          inFlightSearches++;
+          maxConcurrentSearches = Math.max(
+            maxConcurrentSearches,
+            inFlightSearches,
+          );
+          try {
+            await delay(ms);
+          } finally {
+            inFlightSearches--;
+          }
+          if (matchTitle && query.query === matchTitle) {
+            return {
+              raw_item: observation(name, matchTitle, "10.5555/title-match"),
+              source_exhausted_after: true,
+            };
+          }
+          return null;
+        },
+        convert_raw_item(raw: unknown) {
+          return {
+            observations: [raw as MetadataObservation],
+            relations: [],
+          };
+        },
+      };
+    },
+  });
+
+  // 1) Step 2 short-circuit: crossref answers in 10ms; slow semantic-scholar /
+  //    openalex / core (300ms each) must NOT be called at all.
+  const registry = buildMetadataRegistry({
+    lookup_ports: [
+      makeLookup("crossref", 10, observation("crossref", doiTitle, doi)),
+      makeLookup("semantic-scholar", 300, null),
+      makeLookup("openalex", 300, observation("openalex", doiTitle, doi)),
+      makeLookup("core", 300, null),
+    ],
+    topic_search_ports: [
+      makeSearch("crossref", 60, "Deduplicated synthetic title"),
+      makeSearch("openalex", 60, "Deduplicated synthetic title"),
+    ],
+  });
+  const service = new IntakeRecognitionService(
+    metadataRecognitionSources(registry),
+  );
+  const start = performance.now();
+  const hit = await service.recognize(
+    {
+      identifiers: [{ namespace: "doi", value: doi }],
+      titles: [doiTitle],
+      text: doiTitle,
+      corroboration: `${doiTitle} 2022`,
+      fallback: doiTitle,
+    },
+    new AbortController().signal,
+  );
+  const elapsed = performance.now() - start;
+  expect(hit.recognition).toMatchObject({ state: "recognized", step: 2 });
+  expect(lookupCalls).toEqual(["crossref"]);
+  expect(elapsed).toBeLessThan(200);
+
+  // 2) Step 2 continues past a failing/empty provider and stops at the next hit.
+  lookupCalls.length = 0;
+  const fallbackRegistry = buildMetadataRegistry({
+    lookup_ports: [
+      makeLookup("crossref", 5, null, true),
+      makeLookup("semantic-scholar", 5, null),
+      makeLookup("openalex", 10, observation("openalex", doiTitle, doi)),
+      makeLookup("core", 300, null),
+    ],
+    topic_search_ports: [],
+  });
+  const fallbackHit = await new IntakeRecognitionService(
+    metadataRecognitionSources(fallbackRegistry),
+  ).recognize(
+    {
+      identifiers: [{ namespace: "doi", value: doi }],
+      titles: [doiTitle],
+      text: doiTitle,
+      corroboration: `${doiTitle} 2022`,
+      fallback: doiTitle,
+    },
+    new AbortController().signal,
+  );
+  expect(fallbackHit.recognition).toMatchObject({
+    state: "recognized",
+    step: 2,
+  });
+  expect(lookupCalls).toEqual(["crossref", "semantic-scholar", "openalex"]);
+
+  // 3) Step 3 deduplicates identical titles, queries crossref + openalex in
+  //    parallel, and stops once the first title yields a unique accepted work.
+  const deduped = usableFileTitles({
+    file_name: "paper",
+    status: "read",
+    reason: null,
+    unread: null,
+    info: {
+      title: "Deduplicated synthetic title",
+      subject: null,
+      keywords: null,
+    },
+    xmp: {
+      title: "Deduplicated synthetic title",
+      identifier: null,
+      dois: [],
+    },
+    pages: [{ page_index: 0, text: "Deduplicated synthetic title 2026" }],
+    prominent_titles: [
+      "Deduplicated synthetic title",
+      "Secondary lower-priority heading",
+    ],
+    identifiers: [],
+  });
+  expect(deduped).toEqual([
+    "Deduplicated synthetic title",
+    "Secondary lower-priority heading",
+  ]);
+  const titleResult = await service.recognize(
+    {
+      identifiers: [],
+      titles: deduped,
+      text: "Deduplicated synthetic title 2026",
+      corroboration: "Deduplicated synthetic title 2026",
+      fallback: deduped[0]!,
+    },
+    new AbortController().signal,
+  );
+  expect(titleResult.recognition).toMatchObject({
+    state: "recognized",
+    step: 3,
+  });
+  expect(searchCalls).toEqual([
+    { provider: "crossref", query: "Deduplicated synthetic title" },
+    { provider: "openalex", query: "Deduplicated synthetic title" },
+  ]);
+  expect(maxConcurrentSearches).toBe(2);
+
+  // 4) AbortSignal propagates into lookup provider sessions via metadataRequestSignal().
+  let seenSignal: AbortSignal | undefined;
+  const controller = new AbortController();
+  const abortRegistry = buildMetadataRegistry({
+    lookup_ports: [
+      {
+        provider_name: "crossref",
+        open_lookup() {
+          return {
+            pull_raw_item() {
+              seenSignal = metadataRequestSignal();
+              return new Promise((_resolve, reject) => {
+                seenSignal?.addEventListener(
+                  "abort",
+                  () => reject(new Error("aborted")),
+                  { once: true },
+                );
+                setTimeout(() => controller.abort(), 15);
+              });
+            },
+            convert_raw_item() {
+              return { observations: [], relations: [] };
+            },
+          };
+        },
+      },
+    ],
+    topic_search_ports: [],
+  });
+  await expect(
+    new IntakeRecognitionService(
+      metadataRecognitionSources(abortRegistry),
+    ).recognize(
+      {
+        identifiers: [{ namespace: "doi", value: doi }],
+        titles: [doiTitle],
+        text: doiTitle,
+        corroboration: doiTitle,
+        fallback: doiTitle,
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow();
+  expect(seenSignal).toBe(controller.signal);
 });

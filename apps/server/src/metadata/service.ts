@@ -27,6 +27,7 @@ import {
 const externalRateLimitHandling = new AsyncLocalStorage<{
   readonly signal: AbortSignal | undefined;
 }>();
+const requestSignalContext = new AsyncLocalStorage<AbortSignal | undefined>();
 
 export function withMetadataRateLimitHandling<T>(
   action: () => T,
@@ -40,7 +41,11 @@ export function hasMetadataRateLimitHandling() {
 }
 
 export function metadataRequestSignal() {
-  return externalRateLimitHandling.getStore()?.signal;
+  const scoped = requestSignalContext.getStore();
+  const rateLimited = externalRateLimitHandling.getStore()?.signal;
+  if (scoped && rateLimited && scoped !== rateLimited)
+    return AbortSignal.any([scoped, rateLimited]);
+  return scoped ?? rateLimited;
 }
 
 function providerName(value: string): string {
@@ -116,8 +121,10 @@ async function* scanItems(
     };
     return;
   }
+  const withSignal = <T>(action: () => Promise<T> | T): Promise<T> | T =>
+    signal ? requestSignalContext.run(signal, action) : action();
   try {
-    const session = await open();
+    const session = await withSignal(open);
     while (scan_limit === null || raw_item_count < scan_limit) {
       if (signal?.aborted) {
         yield {
@@ -129,7 +136,7 @@ async function* scanItems(
         };
         return;
       }
-      const delivery = await session.pull_raw_item();
+      const delivery = await withSignal(() => session.pull_raw_item());
       if (delivery === null) break;
       raw_item_count += 1;
       const batch = referenceQuery

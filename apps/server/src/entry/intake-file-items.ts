@@ -6,6 +6,9 @@ import {
   type ImportFile,
   type IntakeBatchItem,
   type IntakeDecision,
+  type IntakeRecognitionCurrent,
+  type IntakeRecognitionProgress,
+  type IntakeRecognitionStep,
   type Identifier,
 } from "@sciretriever/contracts";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
@@ -121,7 +124,18 @@ export class IntakeFileItems {
   private readonly abandonment: CandidateAbandonmentService;
   private readonly recognizing = new Map<
     string,
-    { stop: AbortController; promise: Promise<void> }
+    {
+      stop: AbortController;
+      promise: Promise<void>;
+      active: Map<
+        string,
+        {
+          readonly order: number;
+          readonly file_name: string;
+          step: IntakeRecognitionStep;
+        }
+      >;
+    }
   >();
   /**
    * The library paper an identifier names, by the same assessment as a
@@ -399,7 +413,26 @@ export class IntakeFileItems {
       });
     return { items, paired, standalone, released };
   }
-  progress(items: readonly StoredIntakeItem[]) {
+  private currentOf(batchId: string): IntakeRecognitionCurrent | null {
+    const running = this.recognizing.get(batchId);
+    if (!running || !running.active.size) return null;
+    let earliest:
+      | {
+          readonly order: number;
+          readonly file_name: string;
+          readonly step: IntakeRecognitionStep;
+        }
+      | undefined;
+    for (const entry of running.active.values())
+      if (!earliest || entry.order < earliest.order) earliest = entry;
+    return earliest
+      ? { file_name: earliest.file_name, step: earliest.step }
+      : null;
+  }
+  progress(
+    batchId: string,
+    items: readonly StoredIntakeItem[],
+  ): IntakeRecognitionProgress {
     const eligible = items.filter(
       (i) =>
         !i.work?.reason &&
@@ -408,8 +441,9 @@ export class IntakeFileItems {
           i.decision?.kind === "include" ||
           i.work?.included === true),
     );
+    const running = this.recognizing.has(batchId);
     return {
-      state: this.recognizing.has(items[0]?.batch_id ?? "")
+      state: running
         ? ("running" as const)
         : eligible.some((i) => i.recognition?.state === "cancelled")
           ? ("cancelled" as const)
@@ -418,6 +452,7 @@ export class IntakeFileItems {
             : ("idle" as const),
       recognized: eligible.filter((i) => i.work?.result).length,
       total: eligible.length,
+      current: running ? this.currentOf(batchId) : null,
       // Nothing to ask: every file ends unrecognized for this reason.
       ...(eligible.length && !this.recognition.sourcesConfigured()
         ? { reason: "no-metadata-source" as const }
@@ -438,10 +473,32 @@ export class IntakeFileItems {
     );
     if (!pending.length) return;
     const stop = new AbortController();
+    const active = new Map<
+      string,
+      {
+        readonly order: number;
+        readonly file_name: string;
+        step: IntakeRecognitionStep;
+      }
+    >();
+    const first = pending[0]!;
+    if (first.file_name)
+      active.set(first.item_id, {
+        order: 0,
+        file_name: first.file_name,
+        step: 1,
+      });
     const promise = new Promise<void>((resolve) => setImmediate(resolve))
       .then(async () => {
-        for (const item of pending) {
+        for (let index = 0; index < pending.length; index++) {
+          const item = pending[index]!;
           if (stop.signal.aborted) break;
+          if (item.file_name)
+            active.set(item.item_id, {
+              order: index,
+              file_name: item.file_name,
+              step: 1,
+            });
           const candidate = item.candidate_transfer_id
             ? await this.transfers.recover(item.candidate_transfer_id)
             : null;
@@ -461,6 +518,10 @@ export class IntakeFileItems {
               this.library
                 ? (id) => this.library!(s, id, input.fallback)
                 : undefined,
+              (step) => {
+                const entry = active.get(item.item_id);
+                if (entry) entry.step = step;
+              },
             );
           } catch (error) {
             if (stop.signal.aborted) break;
@@ -478,10 +539,18 @@ export class IntakeFileItems {
               now: new Date(this.now()).toISOString(),
             }),
           );
+          active.delete(item.item_id);
+          const next = pending[index + 1];
+          if (next?.file_name && !stop.signal.aborted)
+            active.set(next.item_id, {
+              order: index + 1,
+              file_name: next.file_name,
+              step: 1,
+            });
         }
       })
       .finally(() => this.recognizing.delete(s.batch_id));
-    this.recognizing.set(s.batch_id, { stop, promise });
+    this.recognizing.set(s.batch_id, { stop, promise, active });
     void promise.catch(() =>
       this.logger.warn(
         "Recognition work interrupted; a later preview may retry",
