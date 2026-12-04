@@ -2,7 +2,7 @@
 
 类型：计划
 负责：使用者把文献放进文献库的各条途径和与 PDF 有关的环节：按 DOI 或标题添加、只导入 PDF 时的书目、PDF 工具合一、Agent 的入口（MCP 与 Skill）、解析全文的耗时、书目文件的格式、Zotero 导入（扩展与 Agent 两条路）、全文的译文（解析时翻好并存进文献库，阅读页的三种读法）、分层阅读（概览与脉络等阅读层及其切换）；以及计划 25 留下的真实获取运行、真实核对与收尾
-状态：In progress（01、03、07、08、15 已交付，09 已完成并归档；17、06 进行中；其余等门槛授权，见“授权与门槛”）
+状态：In progress（01、03、04、06、07、08、15、17 已交付或离线完成，09 已完成并归档；其余等门槛授权，见“授权与门槛”）
 
 ## 目标
 
@@ -63,7 +63,7 @@ Owner 同日提出五点，并同意按下面的顺序做（原话：“可以�
 | [01](01-add-by-identifier.md)                            | 按 DOI 或标题添加文献：页面、MCP 与 CLI、Skill                     | 后端、前端           | 真实核对等 G-provider                    | 已部署；1.6 等 G-provider                               |
 | [02](02-pdf-only-metadata.md)                            | 只导入 PDF 时的书目：认出率实测，多用 PDF 自带的字段               | 总设计师、后端       | G-provider、G-sample                     | In progress                                             |
 | [03](03-one-pdf-tool.md)                                 | PDF 工具合一：下载验收改用 MuPDF，去掉 `pdfinfo`、`pdftotext`      | 后端                 | —                                        | Done，已部署                                            |
-| [04](04-agent-entries.md)                                | Agent 的入口：通读 MCP 与 Skill，补上缺口                          | 总设计师、后端       | 01 的接口                                | In progress                                             |
+| [04](04-agent-entries.md)                                | Agent 的入口：通读 MCP 与 Skill，补上缺口                          | 总设计师、后端       | 01 的接口                                | 离线完成；实测归 23                                     |
 | [05](05-parse-throughput.md)                             | 解析全文的耗时：量出瓶颈，定并发的默认值与入口                     | 总设计师、后端       | G-parse                                  | In progress                                             |
 | [06](06-bibliography-formats.md)                         | 书目文件的格式：EndNote、NoteExpress、知网的导出                   | 后端                 | 没有真实的导出文件                       | 离线完成；等真实导出文件核对                            |
 | [07](07-zotero-import-program.md)                        | Zotero 导入程序与 Skill：Agent 这条路，先做                        | 后端、总设计师       | G-zotero（真实试用）                     | 离线完成，等 G-zotero                                   |
@@ -72,7 +72,7 @@ Owner 同日提出五点，并同意按下面的顺序做（原话：“可以�
 | [14](14-zotero-probe.md)                                 | Zotero 接口探测                                                    | 总设计师、Owner      | 14.2 由 07 取得；14.3 等 G-probe         | In progress                                             |
 | [15](15-zotero-adapter.md)                               | Zotero 适配器：两条路共用                                          | 后端                 | 14                                       | Done（假设待 07 确认）                                  |
 | [16](16-extension.md)                                    | 扩展：从 Zotero 导入，Zotero 的地址可改                            | 前端                 | 14.3、15；排在 07 之后                   | Partial                                                 |
-| [17](17-zotero-annotations.md)                           | Zotero 批注导入                                                    | 后端                 | 15                                       | In progress（规格已写，后端已派出）                     |
+| [17](17-zotero-annotations.md)                           | Zotero 批注导入                                                    | 后端                 | 15                                       | 离线完成，等 G-zotero                                   |
 | [21](21-real-run.md)                                     | 真实获取运行                                                       | 执行者、Owner        | G-lib 等                                 | Pending                                                 |
 | [22](22-scale-follow-up.md)                              | 从数字到后续                                                       | 总设计师、Owner      | 21                                       | Pending                                                 |
 | [23](23-real-checks.md)                                  | 真实文件、真实文献库上的核对与试用；23.3 并入 02                   | 各方                 | 各项单独授权                             | Pending                                                 |
