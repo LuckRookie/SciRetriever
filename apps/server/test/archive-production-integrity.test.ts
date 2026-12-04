@@ -104,6 +104,7 @@ it("starts the production six-step workflow through CLI with only external adapt
     const state = await e.app.archive.status(e.id);
     expect(state.status).toBe("READY");
     expect(state.parts[0]!.steps.map((s) => s.step).sort()).toEqual([
+      "align",
       "arrange",
       "layers",
       "metadata",
@@ -364,6 +365,7 @@ it("estimates no-history and partial text reuse without running a model or creat
       "references",
       "tags",
       "translate",
+      "align",
     ]);
     expect(
       initial.components.find((c) => c.step === "translate"),

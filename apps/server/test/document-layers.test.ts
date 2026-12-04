@@ -1530,6 +1530,7 @@ it("translates last: the full text after the original layers, then the layers' t
       "references",
       "tags",
       "translate",
+      "align",
     ]);
   } finally {
     await e.close();

@@ -69,10 +69,10 @@ it(
         .waitFor();
       // The results close by their tag in the top bar; back to the reading copy.
       await readerView(page, "全文");
-      // “修改全文” is in “更多”, group “这篇文献” (reading-experience 9.0).
-      await readerMore(page, "修改全文");
+      // “编辑全文” is in “更多”, group “本文献” (reading-experience 9.0).
+      await readerMore(page, "编辑全文");
       const editor = page.getByRole("region", {
-        name: "修改全文",
+        name: "编辑全文",
         exact: true,
       });
       const input = editor.getByRole("textbox", {
