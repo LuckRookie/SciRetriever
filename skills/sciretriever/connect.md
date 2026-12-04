@@ -89,7 +89,7 @@ print("连接已保存。")
 PY
 ```
 
-取得接口说明与完整 skill（包含上传脚本）：
+取得接口说明与完整 skill（包含上传脚本）。两样都下到临时目录 `WORK_DIR`：skill 包解压后按下文“安装 skill”放到 skill 目录，之后临时目录可以删掉；接口说明在代使用者入库之前要读，只装 skill 时可以不下。
 
 ```bash
 ADDR=$(cat "$CONFIG_DIR/address")
@@ -100,7 +100,6 @@ curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
 curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
   "$ADDR/api/v1/intake/skill" -o "$WORK_DIR/skill.zip"
 python3 -m zipfile -e "$WORK_DIR/skill.zip" "$WORK_DIR/skill"
-SKILL_DIR="$WORK_DIR/skill/sciretriever"
 ```
 
 如果客户端只读单篇说明，可用相同鉴权读取 `GET <地址>/api/v1/intake/agent-guide`。所有入库请求以刚取得的接口说明为准。
@@ -109,7 +108,7 @@ SKILL_DIR="$WORK_DIR/skill/sciretriever"
 
 使用者把设置页的“复制给 Agent 的话”交给你时，是要你把文献库装好。换好令牌、下好 skill 之后：
 
-1. 把解压出的 `sciretriever/` 目录整个放到你存放 skill 的位置，例如 Claude Code 是 `~/.claude/skills/sciretriever/`。已有旧版本时，先把旧目录改名（例如 `sciretriever.old`），放入新目录，确认能用后再删旧的。下文的 `SKILL_DIR` 指这个位置，`CONFIG_DIR` 指存放 `address` 与 `curl.conf` 的私有目录（那段话里是 `~/.config/sciretriever`）。
+1. 把解压出的 `sciretriever/` 目录（上面是 `$WORK_DIR/skill/sciretriever`）整个放到你存放 skill 的位置，例如 Claude Code 是 `~/.claude/skills/sciretriever/`。已有旧版本时，先把旧目录改名（例如 `sciretriever.old`），放入新目录，确认能用后再删旧的。下文和其他各篇的 `SKILL_DIR` 都指这个安装位置，不是解压用的临时目录；`headersHelper` 指向临时目录的话，临时目录一删 MCP 就断了。`CONFIG_DIR` 指存放 `address` 与 `curl.conf` 的私有目录（那段话里是 `~/.config/sciretriever`）。
 2. 读 `SKILL_DIR/SKILL.md`。脚本都在 `SKILL_DIR/scripts/`，只用 Python 标准库。Windows 上的 Python 命令可能是 `py` 或 `python`，不是 `python3`。
 
 ### 接上 MCP
