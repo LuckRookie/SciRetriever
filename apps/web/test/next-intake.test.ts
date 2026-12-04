@@ -216,12 +216,25 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
   }
 }, 120000);
 
-it("says how to connect the extension until one is connected, then where Zotero and web pages come in (page specs “入库”)", async () => {
+it("says how to connect the extension on 网页 until one is connected; Zotero gives the import program and an export, without the extension (ADR 0063 §10)", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
-    await page.getByRole("tab", { name: "Zotero", exact: true }).click();
     const panel = page.getByRole("tabpanel");
+    // Zotero: the two ways, no extension state and no steps to connect one.
+    await page.getByRole("tab", { name: "Zotero", exact: true }).click();
+    await panel.getByText(intakeStrings.zoteroProgram).waitFor();
+    await panel.getByText(intakeStrings.zoteroExport).waitFor();
+    await panel.getByText(intakeStrings.zoteroGuide).waitFor();
+    expect(await panel.getByText(/扩展/u).count()).toBe(0);
+    expect(await panel.getByRole("button").count()).toBe(0);
+    // 网页: the extension's state, and the three steps until one is connected.
+    await page.getByRole("tab", { name: "网页", exact: true }).click();
+    await panel
+      .getByText(
+        "在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。",
+      )
+      .waitFor();
     await panel.getByText("没有连接扩展").waitFor();
     const steps = panel.locator(".intake-extension-steps > li");
     expect(await steps.count()).toBe(3);
@@ -238,13 +251,6 @@ it("says how to connect the extension until one is connected, then where Zotero 
       .nth(2)
       .getByRole("button", { name: "前往设备连接", exact: true })
       .waitFor();
-    await page.getByRole("tab", { name: "网页", exact: true }).click();
-    await panel
-      .getByText(
-        "在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。",
-      )
-      .waitFor();
-    await panel.getByText("没有连接扩展").waitFor();
     // Paired connections: an Agent, and one made before kinds existed, are
     // not the extension; the extension is.
     const pair = async (name: string, kind?: "extension" | "agent") => {
@@ -263,20 +269,13 @@ it("says how to connect the extension until one is connected, then where Zotero 
     await pair("办公室笔记本", "agent");
     await pair("旧连接");
     await page.reload();
-    await page.getByRole("tab", { name: "Zotero", exact: true }).click();
+    await page.getByRole("tab", { name: "网页", exact: true }).click();
     await panel.getByText("没有连接扩展").waitFor();
     await pair("Chrome 扩展", "extension");
     await page.reload();
-    await page.getByRole("tab", { name: "Zotero", exact: true }).click();
-    await panel.getByText("已连接扩展 · Chrome 扩展").waitFor();
-    // The import program does it; the extension's entry is not open yet
-    // (plan 28 · 08, 13).
-    await panel.getByText(intakeStrings.zotero).waitFor();
-    await panel.getByText(intakeStrings.zoteroGuide).waitFor();
-    expect(await steps.count()).toBe(0);
-    // 网页 says the same.
     await page.getByRole("tab", { name: "网页", exact: true }).click();
     await panel.getByText("已连接扩展 · Chrome 扩展").waitFor();
+    expect(await steps.count()).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

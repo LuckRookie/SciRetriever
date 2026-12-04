@@ -81,7 +81,7 @@ interface Seen {
  * library answers through `library`, the PDF through `pdf`.
  */
 async function popup(options: {
-  stored?: Record<string, unknown> | null;
+  stored?: { address: string; token: string } | null;
   permission?: boolean;
   library?: (path: string, body: unknown) => unknown;
   pdf?: (route: Route) => Promise<void>;
@@ -215,15 +215,12 @@ const library =
       };
     return {};
   };
-const zotero = (tab: Page) =>
-  tab.getByRole("navigation", { name: "其他入库方式" });
 const today = () => new Date().toLocaleDateString("en-CA");
 
-it("asks for the connection code when not connected, and shows no Zotero row", async () => {
+it("asks for the connection code when not connected", async () => {
   const { tab, seen } = await popup({ stored: null, permission: false });
   try {
     await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
-    expect(await zotero(tab).getByRole("button").count()).toBe(0);
     expect(await tab.locator("footer").textContent()).toBe("");
     // The browser asks for the library's address; refused, it cannot connect.
     await tab
@@ -396,49 +393,17 @@ it("keeps the bibliography when the PDF cannot be had, and says why", async () =
   }
 }, 60000);
 
-it("lists “从 Zotero 导入” below the page's item, not yet usable, and leads nowhere", async () => {
-  const { tab, seen } = await popup({ library: library(lookup()) });
+it("has the page's item only: no Zotero import (ADR 0063 §6, 2026-12-04)", async () => {
+  const { tab } = await popup({ library: library(lookup()) });
   try {
     await tab
       .getByRole("heading", { name: "Argyrodite electrolyte one" })
       .waitFor();
-    const row = zotero(tab).getByRole("button", { name: /从 Zotero 导入/u });
-    expect(await row.isDisabled()).toBe(true);
-    expect(await row.getAttribute("aria-describedby")).toBe("zotero-note");
-    expect(await tab.locator("#zotero-note").textContent()).toBe("尚未开放");
-    // Below the body, above the connection line.
     const order = await tab.evaluate(() =>
       [...document.body.children].map((el) => el.id),
     );
-    expect(order.slice(0, 3)).toEqual(["app", "more", "footer"]);
-    const before = seen.length;
-    await row.click({ force: true });
-    expect(seen.length).toBe(before);
-    expect(new URL(tab.url()).pathname).toBe("/popup.html");
-  } finally {
-    await tab.context().close();
-  }
-}, 60000);
-
-it("asks to connect again when the background upload stopped on a revoked device (16.5)", async () => {
-  // The background dropped the token and paused its batch's upload.
-  const { tab, seen } = await popup({
-    stored: {
-      address: ORIGIN,
-      upload: {
-        batch_id: "00000000-0000-4000-8000-0000000000b1",
-        library: "user",
-        zotero: "http://localhost:23119",
-        paused: "device-revoked",
-      },
-    },
-  });
-  try {
-    await tab.getByRole("heading", { name: "连接文献库" }).waitFor();
-    expect(await tab.getByRole("status").textContent()).toBe(
-      "这个设备已在设置页撤销，请重新连接。后台上传已暂停，重新连接后继续。",
-    );
-    expect(seen).toEqual([]);
+    expect(order.slice(0, 2)).toEqual(["app", "footer"]);
+    expect(await tab.getByText(/Zotero/u).count()).toBe(0);
   } finally {
     await tab.context().close();
   }

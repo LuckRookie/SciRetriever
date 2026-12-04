@@ -8,8 +8,9 @@ import { IntakeRecords } from "./IntakeRecords.js";
 import { BatchPage } from "./Batch.js";
 import { Discovery } from "./Discovery.js";
 import { Dropzone } from "./Dropzone.js";
-import { WebIntake, ZoteroIntake } from "./Extension.js";
+import { WebIntake } from "./Extension.js";
 import { Lookup } from "./Lookup.js";
+import { ZoteroIntake } from "./Zotero.js";
 
 /**
  * The intake page (page specs “找文献”): five ways papers come in — 检索,

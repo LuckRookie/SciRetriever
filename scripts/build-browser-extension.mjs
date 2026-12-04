@@ -74,17 +74,15 @@ export function zip(files) {
 export async function buildBrowserExtension(target = output) {
   await rm(target, { recursive: true, force: true });
   await mkdir(target, { recursive: true });
-  // The popup, and the background that uploads a batch's files (16.5).
-  for (const entry of ["popup", "background"])
-    await build({
-      entryPoints: [join(source, `${entry}.ts`)],
-      outfile: join(target, `${entry}.js`),
-      bundle: true,
-      format: "esm",
-      target: "chrome116",
-      legalComments: "none",
-      logLevel: "warning",
-    });
+  await build({
+    entryPoints: [join(source, "popup.ts")],
+    outfile: join(target, "popup.js"),
+    bundle: true,
+    format: "esm",
+    target: "chrome116",
+    legalComments: "none",
+    logLevel: "warning",
+  });
   for (const file of ["manifest.json", "popup.html", "popup.css"])
     await copyFile(join(source, file), join(target, file));
   return target;

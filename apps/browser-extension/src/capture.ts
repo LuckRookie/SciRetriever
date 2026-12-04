@@ -40,8 +40,6 @@ export class CaptureError extends Error {
   constructor(
     message: string,
     readonly code: string,
-    /** The library's HTTP status, when it answered with an error. */
-    readonly status: number | null = null,
   ) {
     super(message);
     this.name = "CaptureError";
@@ -207,7 +205,6 @@ export class LibraryClient {
       throw new CaptureError(
         MESSAGES[code] ?? `文献库拒绝了请求（${code}）。`,
         code,
-        response.status,
       );
     }
     if (!body?.result || typeof body.result !== "object")
@@ -272,71 +269,6 @@ export class LibraryClient {
       })
     ).file as FileStatus;
   }
-  /** A batch's state (`/batches/:batch_id/status`). */
-  async batch(batch_id: string): Promise<BatchState> {
-    return (await this.call(`${batchRoute(batch_id)}/status`, {}))
-      .batch as BatchState;
-  }
-  /** A page of the files the batch still waits for (`/batches/:batch_id/files`). */
-  async pendingFiles(
-    batch_id: string,
-    cursor: string | null,
-    limit = 200,
-  ): Promise<{ items: PendingFile[]; next_cursor: string | null }> {
-    const result = await this.call(`${batchRoute(batch_id)}/files`, {
-      cursor,
-      limit,
-      pending: true,
-    });
-    return {
-      items: (Array.isArray(result.items) ? result.items : []) as PendingFile[],
-      next_cursor:
-        typeof result.next_cursor === "string" ? result.next_cursor : null,
-    };
-  }
-  /** One file of a batch: its hash, or its bytes. */
-  async fileHash(
-    batch_id: string,
-    file_id: string,
-    sha256: string,
-  ): Promise<FileStatus> {
-    return (
-      await this.call(`${batchFileRoute(batch_id, file_id)}/hash`, { sha256 })
-    ).file as FileStatus;
-  }
-  async fileBytes(
-    batch_id: string,
-    file_id: string,
-    file: Blob,
-  ): Promise<FileStatus> {
-    return (
-      await this.send(`${batchFileRoute(batch_id, file_id)}/bytes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/pdf" },
-        body: file,
-      })
-    ).file as FileStatus;
-  }
-}
-const batchRoute = (batch_id: string) =>
-  `/api/v1/intake/batches/${encodeURIComponent(batch_id)}`;
-const batchFileRoute = (batch_id: string, file_id: string) =>
-  `${batchRoute(batch_id)}/files/${encodeURIComponent(file_id)}`;
-/** The part of `IntakeBatch` the upload reads. */
-export interface BatchState {
-  batch_id: string;
-  state: string;
-  progress?: { phase?: string } | null;
-}
-/** An entry of a batch's file list (`IntakeFileStatus`), as the upload reads it. */
-export interface PendingFile {
-  file_id: string;
-  external_id: string;
-  file_name: string;
-  size_bytes: number | null;
-  expected_sha256: string | null;
-  action: "upload" | "hash";
-  status: "pending" | "uploaded" | "existing" | "conflict";
 }
 const fileRoute = (saved: CaptureResult) => {
   if (!saved.file)

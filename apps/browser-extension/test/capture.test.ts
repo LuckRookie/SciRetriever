@@ -271,8 +271,7 @@ it("pairs, previews, saves with the PDF through its batch, and is found with its
       JSON.parse(await readFile(join(built, "manifest.json"), "utf8")),
     ).toMatchObject({
       manifest_version: 3,
-      permissions: ["activeTab", "scripting", "storage", "alarms"],
-      background: { service_worker: "background.js", type: "module" },
+      permissions: ["activeTab", "scripting", "storage"],
     });
   } finally {
     await server.close();

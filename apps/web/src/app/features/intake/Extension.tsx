@@ -5,10 +5,9 @@ import { navigate } from "../../data/url.js";
 import { deviceState, type DeviceConnection } from "../../data/devices.js";
 import { downloadPackage, useDevices } from "../settings/Devices.js";
 import { copyText } from "../../../browser-platform.js";
-import { intakeStrings } from "../../strings.js";
 
 /**
- * The extensions that bring papers in (page specs “入库 · Zotero”): made as
+ * The extensions that bring papers in (page specs “找文献 · 网页”): made as
  * an extension, paired, not revoked, allowed to take in papers. A connection
  * from before kinds existed is not counted as one.
  */
@@ -74,29 +73,17 @@ function ConnectSteps() {
 }
 
 /**
- * “Zotero”: as things are — the import program does it, run by an Agent or
- * by hand; the extension's entry is not open yet (guides “导入文献 · Zotero”).
+ * “网页”: a paper's page is saved from the extension's toolbar button; until
+ * an extension is connected, the three steps to connect one.
  */
-export function ZoteroIntake() {
+export function WebIntake() {
   const devices = useDevices();
   const list = devices.data ?? (devices.isError ? [] : null);
   return (
     <div className="intake-extension">
-      <ConnectionLine devices={list} />
-      <p>{intakeStrings.zotero}</p>
-      <p className="ui-description">{intakeStrings.zoteroGuide}</p>
-      {list === null || linkedExtensions(list).length ? null : <ConnectSteps />}
-    </div>
-  );
-}
-
-/** “网页”: a paper's page is saved from the extension's toolbar button. */
-export function WebIntake() {
-  const devices = useDevices();
-  return (
-    <div className="intake-extension">
       <p>在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。</p>
-      <ConnectionLine devices={devices.data ?? (devices.isError ? [] : null)} />
+      <ConnectionLine devices={list} />
+      {list === null || linkedExtensions(list).length ? null : <ConnectSteps />}
     </div>
   );
 }
