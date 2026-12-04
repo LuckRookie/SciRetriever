@@ -629,7 +629,7 @@ Agent 与扩展
 ```
 
 - **Agent**，两步，各带“复制”：
-  1. 存密钥的命令，等宽显示：`mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ~/.config/sciretriever/web-key && echo)`。下面一行次要色写：“密钥只存在你自己的电脑上，不要贴进对话。换了密码或重启后 `api_key` 变了，重新运行这条命令。”
+  1. 存密钥的命令，等宽显示：`mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077; printf 'Web 密钥：'; stty -echo; IFS= read -r k; stty echo; echo; [ -n "$k" ] && printf '%s' "$k" > ~/.config/sciretriever/web-key)`。下面一行次要色写：“密钥只存在你自己的电脑上，不要贴进对话。换了密码或重启后 `api_key` 变了，重新运行这条命令。”
   2. 交给 Agent 的一句话：“请按 <GitHub 上安装说明的地址> 把 <地址> 的文献库接到你这里，密钥在 `~/.config/sciretriever/web-key`。打不开 GitHub 时读 <地址>/agent/install.md，是同一份。”步骤只在[安装说明](../../agent/install.md)里，不写在页面上。
 - **浏览器扩展**：“下载扩展安装包”按钮，旁边一句加载办法；下一行是文献库地址与“复制”。
 - 最下面一行“下载 skill”。两个下载分别对应 `/api/v1/intake/extension` 与 `/api/v1/intake/skill`（[产品接口 2.4.1](../technical/01-product-interface.md#241-机器接入web-密钥)）；还没构建时按钮旁写“扩展安装包尚未构建”或“skill 包尚未构建”。

@@ -131,7 +131,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 - Agent 的 MCP 与脚本、浏览器扩展都凭 Web 密钥：`Authorization: Bearer <Web 密钥>`。密钥是 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 API key。
 - 比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual`；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝；有效请求不消耗失败配额）。密钥不对返回 401 `login-failed`。
-- 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。
+- 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。 带 Authorization 访问这些路径时，不核对密钥（不消耗登录失败次数），直接返回 403 `bearer-not-allowed`。
 - 带 Authorization 时只按 Web 密钥核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
 - 认证材料只在请求头里。URL、路径或查询串里出现认证材料时在路由前拒绝，返回 400 `credential-in-url`。
 - Bearer 请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。
@@ -145,7 +145,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 **撤掉的设备连接**
 
 - 连接码、`srd1_` 设备令牌、用途（`intake`、`read`、`operate`）、`/api/v1/device-connections/*` 的换令牌与 Web 管理、`bootstrap/device-routes.ts` 的按用途登记都已撤掉。带 `srd1_` 令牌的请求按 Web 密钥核对，不对，返回 401 `login-failed`。
-- catalog 里设备连接的表（[存储 8](07-versioned-storage.md#8-设备认证存储)）保持原样，不读不写，不改结构；以前由设备发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭密钥也能续做。
+- catalog 里设备连接的表（[存储 8](07-versioned-storage.md#8-设备认证存储)）保持原样，不读不写；入库的 `intake_batches`、`intake_open_batches`、`intake_page_requests` 由一项增补集重建，放行 `web-key` 并去掉指向设备连接表的外键（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md) 第 3 节）。以前由设备发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭密钥也能续做。
 
 **下载**
 

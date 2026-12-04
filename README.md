@@ -37,7 +37,7 @@ SciRetriever 是通用的文献知识库。它把文献找来、把 PDF 取到�
 1. 在本地终端运行这条命令，输入文献库的 Web 密钥（登录用的固定密码，或启动时打印的 `api_key`；输入时不显示）。密钥只存在你自己的电脑上，不要贴进对话：
 
    ```bash
-   mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ~/.config/sciretriever/web-key && echo)
+   mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077; printf 'Web 密钥：'; stty -echo; IFS= read -r k; stty echo; echo; [ -n "$k" ] && printf '%s' "$k" > ~/.config/sciretriever/web-key)
    ```
 
 2. 对 Agent 说（地址换成你浏览器里打开文献库用的那个）：

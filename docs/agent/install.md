@@ -68,7 +68,7 @@ Windows 上的 Python 命令可能是 `py` 或 `python`，不是 `python3`。
 使用者把 Web 密钥存在 `CONFIG_DIR/web-key` 里（只有他自己能读）。这个文件不存在时，请他在这台电脑的终端里运行下面这条命令，输入密钥（输入时不显示），再告诉你好了；不要让他把密钥发给你：
 
 ```text
-mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077 && read -rs -p 'Web 密钥：' k && printf '%s' "$k" > ~/.config/sciretriever/web-key && echo)
+mkdir -p ~/.config/sciretriever && chmod 700 ~/.config/sciretriever && (umask 077; printf 'Web 密钥：'; stty -echo; IFS= read -r k; stty echo; echo; [ -n "$k" ] && printf '%s' "$k" > ~/.config/sciretriever/web-key)
 ```
 
 然后运行下面的命令。它把地址和带密钥的请求头存进 `CONFIG_DIR`（目录 0700，文件 0600），不显示密钥，再删掉 `web-key`，免得密钥有两份：
