@@ -1,34 +1,45 @@
 ---
 name: sciretriever
-description: 代使用者入库、使用文献库。用户要求连接自己的 SciRetriever、把指定范围的书目和 PDF 入库，或经 HTTP 版 MCP 检索与阅读文献、搜索主题与扩展引用、整理文献库（加入、移出、删除）、获取 PDF 与解析全文时使用。
+description: 代使用者使用自己的 SciRetriever 文献库（literature library, papers, PDF）。使用者要把书目或 PDF 导进文献库（Zotero 的库或分类、BibTeX/RIS 等导出文件、一个文件夹的 PDF、DOI 列表、参考文献），检索与阅读文献、问“这篇”“这段”“我正在看的”讲了什么，读写批注与划线，整理文件夹、标签与筛选，导出书目，主题搜索与引用扩展，获取 PDF、解析全文、翻译与加工，或查看任务为什么失败时使用。Use for Zotero import, citations, highlights and the papers the user is currently viewing.
 ---
 
 # SciRetriever 文献库
 
-你与使用者的浏览器连接同一个 SciRetriever 地址。HTTP 版 MCP（`/mcp`）与入库接口都凭文献库的 Web 密钥：服务启动时写入 `~/.sciretriever/web-key`，Agent 只引用密钥文件路径、不读出内容；在另一台电脑经 SSH 端口转发访问时，经 SSH 拷到本机 `~/.config/sciretriever/web-key`（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。按使用者给出的地址连接，不猜服务器地址或端口。
+你与使用者的浏览器连接同一个 SciRetriever 地址：HTTP 版 MCP（`/mcp`）与入库接口都凭文献库的 Web 密钥。密钥在服务启动时写进服务器的 `~/.sciretriever/web-key`；你只引用连接设置里记的密钥文件路径，不读出内容。按使用者给出的地址连接，不猜地址或端口。第一次连接、装 skill 与 MCP 见安装说明 `<地址>/agent/install.md`（与 GitHub 上 `docs/agent/install.md` 是同一份，下文简称“安装说明”）。
+
+## 约定
+
+- `SKILL_DIR`：本文件所在的目录。`CONFIG_DIR`：连接设置的目录，默认 `~/.config/sciretriever`；脚本省略 `--config-dir` 时就用它。`WORK_DIR`：你自己选的一个私有临时目录。
+- Python 命令：Linux、macOS 用 `python3`，Windows 用 `py -3` 或 `python`。
+- 调 MCP 工具时，客户端里已接上 MCP 就直接调；没接上时用 `python3 "$SKILL_DIR/scripts/connection.py" mcp <工具名> --args @<JSON 文件>`。参数写进文件再传，Windows 的 PowerShell 也不会弄坏引号。
+- 入库接口的请求文件外层都是 `{"protocol_version":1,"request":…}`；`empty.json` 指 `{"protocol_version":1,"request":{}}`。
 
 ## 先读哪篇
 
-| 要做的事                                  | 读                                                                                 |
-| ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| 第一次连接、装好 skill 与 MCP，或密钥失效 | 安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份） |
-| 代使用者把书目与 PDF 入库                 | [import.md](import.md)                                                             |
-| 只有 PDF，没有书目文件                    | [import.md](import.md#只有-pdf没有书目文件)                                        |
-| 数据在 Zotero 里                          | [source-zotero.md](source-zotero.md)                                               |
-| 检索、阅读                                | [use.md](use.md)                                                                   |
-| 看使用者正在看的页面、把对象指给人看      | [use.md](use.md#共同视野)                                                          |
-| 主题搜索、引用扩展                        | [use.md](use.md#搜索与扩展)                                                        |
-| 加入、移出、删除、识别书目                | [use.md](use.md#整理文献库)                                                        |
-| 读写批注（划线、笔记）                    | [use.md](use.md#批注)                                                              |
-| 获取 PDF、解析全文                        | [use.md](use.md#获取-pdf-与解析全文)                                               |
-| 请求失败、中断后继续                      | [recovery.md](recovery.md)                                                         |
+| 要做的事                                         | 读                                                                     |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
+| 第一次连接、装好 skill 与 MCP                    | 安装说明                                                               |
+| 把书目导出文件、DOI 列表、参考文献导进来         | [import.md](import.md)                                                 |
+| 只有 PDF，没有书目文件                           | [import.md](import.md#只有-pdf没有书目文件)                            |
+| 数据在 Zotero 里                                 | [source-zotero.md](source-zotero.md)                                   |
+| 检索、阅读                                       | [use.md](use.md)                                                       |
+| “这篇”“这段”“我正在看的”，或要把对象指给人看     | [use.md](use.md#共同视野)                                              |
+| 主题搜索、引用扩展                               | [use.md](use.md#搜索与扩展)                                            |
+| 加入、移出、删除、识别书目                       | [use.md](use.md#整理文献库)                                            |
+| 读写批注（划线、笔记）                           | [use.md](use.md#批注)                                                  |
+| 文件夹、标签、保存的筛选、导出书目               | [organize.md](organize.md)                                             |
+| 获取 PDF、解析全文                               | [use.md](use.md#获取-pdf-与解析全文)                                   |
+| 任务进度与失败原因、取不到 PDF 之后、加工、翻译  | [tasks.md](tasks.md)                                                   |
+| 请求失败、密钥失效、中断后继续                   | [recovery.md](recovery.md)                                             |
 
-接口的请求、结果、格式、上限与错误码以连接后的 `GET <地址>/api/v1/intake/instructions` 为准。这里讲执行顺序与判断。单篇网页收藏使用浏览器扩展，不由 Agent 模拟扩展操作。从 Zotero 导入用固定的导入程序，见 [source-zotero.md](source-zotero.md)。
+工具的参数、返回与错误码以 MCP 的工具定义为准；入库接口以 `GET <地址>/api/v1/intake/instructions` 为准。这里讲执行顺序与判断。单篇网页收藏由使用者用浏览器扩展完成，不由你模拟。
 
 ## 始终遵守
 
-- **密钥只通过私有文件传入请求头**，不打印、不写进对话、网址查询串、命令行参数或日志；HTTP 明文传输只在可信网络或 SSH 端口转发中使用。
-- **只做用户要求的范围。** 范围不明确（整库还是某个分组、要不要 PDF）先问。用户说要先看再导时，预览后停下，等用户确认。
-- **以服务端的当前状态为准。** 中断或出错后先读批次状态和待交文件清单，再继续。确认返回只表示后台入库已启动，不能当作完成。
-- 入库可以命中已有文献、补全未填写的字段；不替换已有主 PDF。只处理使用者指定的范围，冲突报告给使用者。
-- 不读、不传用户的浏览器 Cookie 或其他外部服务的凭据。
+- **密钥只经密钥文件进请求头**：不打印、不写进对话、网址、命令行参数或日志。HTTP 是明文，只在可信网络或 SSH 端口转发中使用。
+- **只做使用者要求的范围。** 范围不明确（整库还是某个分类、要不要 PDF）先问。他要先看再导时，预览后停下等他确认。
+- **要人确认或决定时，告诉他“网页右下角‘进行中’里有这一项”**：等确认的批次、等决定的条目、暂停等人处理的任务都在那里，带“确认”“决定”或“打开”。要他看某篇文献、某一段、某个批次或页面时用 `shared_view_show`（见 [use.md](use.md#共同视野)）。只在网页没开着（`shared_view_show` 返回 `open_pages` 为 0）时才给网页地址。
+- **联网、费用与写库先问。** 访问外部书目来源、获取 PDF、解析全文、加工与翻译要使用者明确同意，同意只对他说的那批有效。删除前说清能否恢复。
+- **以服务端的当前状态为准。** 中断或出错后先读批次或任务的状态，再继续。确认返回只表示后台已开始，不等于完成。
+- 入库可以命中已有文献、补全未填写的字段；不替换已有主 PDF，冲突照实报告。
+- 不读、不传使用者的浏览器 Cookie 或其他外部服务的凭据。
