@@ -15,7 +15,7 @@ import {
   Menu,
   TextField,
 } from "../../components/index.js";
-import { useApi } from "../../data/query.js";
+import { invalidateLibraryContents, useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import type { ApiClient } from "../../data/api.js";
 import { navigate } from "../../data/url.js";
@@ -401,6 +401,17 @@ export function BatchPage({ id }: { id: string }) {
       ),
   });
   const batch = status.data;
+  // The service takes a batch in by itself (ADR 0079): once this page sees
+  // it ended — on the way or already on the first read — the library and
+  // folder counts are read again, once.
+  const wasActive = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!batch) return;
+    const active = isActive(batch);
+    if (wasActive.current !== false && !active)
+      invalidateLibraryContents(queries);
+    wasActive.current = active;
+  }, [batch, queries]);
   const imported = batch?.kind === "import";
   // Named lines (page specs “找文献 · 指定文献”) show line by line.
   const named = imported && batch?.request.format === "lookup";

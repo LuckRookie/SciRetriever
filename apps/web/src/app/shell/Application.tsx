@@ -32,6 +32,7 @@ import { ApiClient, ApiError, type EntryKind } from "../data/api.js";
 import {
   ApiContext,
   subscribeInvalidation,
+  invalidateLibraryContents,
   invalidateMaterials,
 } from "../data/query.js";
 import {
@@ -495,10 +496,7 @@ function Workspace({ api }: { api: ApiClient }) {
       api,
       batches.data.items,
       batches.data.at,
-      () => {
-        void taskQueries.invalidateQueries({ queryKey: ["library"] });
-        void taskQueries.invalidateQueries({ queryKey: ["folders"] });
-      },
+      () => invalidateLibraryContents(taskQueries),
       undefined,
       (id) => paths.get(id) ?? null,
     );

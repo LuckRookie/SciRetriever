@@ -12,6 +12,8 @@
 
 `polling.ts` 给所有定时刷新同一个节奏：下一次刷新等该查询原来的间隔与上一次读取耗时的两倍中较长者，最多 60 s；原来的间隔为 `false` 时照旧停止。每个 `refetchInterval` 的返回值都经过 `pacedInterval`。上一次读取未返回时，React Query 让到点的刷新并入它而不另发请求，并在每次读取返回时重新计时。
 
+入库批次由服务自己收进库（ADR 0079），网页不再有“确认入库”这一步去刷新文献库：批次页第一次看到批次已结束、“进行中”跟到批次结束、拖入导入结束时，都调 `query.tsx` 的 `invalidateLibraryContents`，让文献库列表与计数、文件夹计数重新读取一次，不另加轮询。
+
 Browser 的轮询读取不会覆盖请求期间已经接纳的推送或操作回执。登录过期、工作台 grant 被另一标签重登录撤销、启动 Cookie 失效时，工作台保留原 URL 进入既有认证恢复；有效登录 Cookie 可自动返回并申请新的 grant。
 
 `wire.ts` 保存通用 JSON 读取边界，`tasks.ts` 保存任务详情投影与状态/范围标签，`candidate-status.ts` 依据真实 publication/operation terminal 形成候选状态文字；这些都不创建 DOM 或改变业务事实。

@@ -39,6 +39,15 @@ export function useApi() {
   if (!api) throw new Error("ApiContext is missing");
   return api;
 }
+/**
+ * Papers came in or went through an intake batch (taken in by the service
+ * on its own, ADR 0079): the library's lists and counts and the folders'
+ * counts are read again.
+ */
+export function invalidateLibraryContents(queries: QueryClient) {
+  void queries.invalidateQueries({ queryKey: queryKeys.library });
+  void queries.invalidateQueries({ queryKey: ["folders"] });
+}
 export function invalidateMaterials(queries: QueryClient) {
   for (const queryKey of [
     queryKeys.archive,

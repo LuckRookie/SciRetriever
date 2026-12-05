@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, ErrorNotice, Select } from "../../components/index.js";
-import { useApi } from "../../data/query.js";
+import { invalidateLibraryContents, useApi } from "../../data/query.js";
 import { navigate } from "../../data/url.js";
 import { IMPORT_FORMATS } from "../../data/imports.js";
 import {
@@ -68,9 +68,9 @@ export function Dropzone() {
     // 件”): recognized and taken in, followed in “进行中”, while you stay.
     if (pdfsOnly) {
       setDrop(sorted.unknown.length ? { ...sorted, pdfs: [] } : null);
-      void importDropped(api, shown, null, () => {
-        void queries.invalidateQueries({ queryKey: ["library"] });
-      });
+      void importDropped(api, shown, null, () =>
+        invalidateLibraryContents(queries),
+      );
       void queries.invalidateQueries({
         queryKey: ["library", "intake-batches"],
       });

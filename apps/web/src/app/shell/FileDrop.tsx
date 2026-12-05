@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useApi } from "../data/query.js";
+import { invalidateLibraryContents, useApi } from "../data/query.js";
 import { useUrlState } from "../data/url.js";
 import { droppedFiles } from "../data/intake-drop.js";
 import { importDropped, type FolderRef } from "../data/intake-progress.js";
@@ -194,10 +194,7 @@ export function FileDrop() {
       stop();
       if (wasCancelled) return;
       flash(target.kind === "library" ? null : element);
-      const changed = () => {
-        void queries.invalidateQueries({ queryKey: ["library"] });
-        void queries.invalidateQueries({ queryKey: ["folders"] });
-      };
+      const changed = () => invalidateLibraryContents(queries);
       if (target.kind === "row") {
         const file = transfer.files[0];
         if (!file) return;
