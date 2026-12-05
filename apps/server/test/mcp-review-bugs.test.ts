@@ -189,7 +189,7 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       "Requires operate",
     );
     const addLit = byName.get("add_literatures")!;
-    expect(addLit.description).toContain("reference-texts");
+    expect(addLit.description).toContain("from_reference");
     const addLitSchema = addLit.inputSchema as {
       properties: { lines: { maxItems: number } };
     };

@@ -64,6 +64,15 @@ import type { SharedViewService } from "../workbench/shared-view.js";
 import {
   BROWSER_MAINTENANCE_TOOLS,
   BROWSER_QUERY_TOOLS,
+  DOCUMENT_INSPECT_OPERATIONS,
+  DOCUMENT_READ_OPERATIONS,
+  HTTP_CORE_TOOL_NAMES,
+  HTTP_CORE_TOOL_SET,
+  HTTP_DISCOVERY_TOOLS,
+  HTTP_DISCOVERY_TOOL_SET,
+  HTTP_ON_DEMAND_TOPICS,
+  HTTP_ON_DEMAND_TOPIC_MAP,
+  HTTP_ON_DEMAND_TOOL_SET,
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
   SHARED_VIEW_TOOLS,
@@ -108,10 +117,27 @@ class McpValidationError extends Error {
   }
 }
 
+class McpInputInvalidError extends Error {
+  readonly code = "mcp-input-invalid" as const;
+  constructor(readonly hint: string) {
+    super(hint);
+    this.name = "McpInputInvalidError";
+  }
+}
+
+const DOCUMENT_READ_OP_SET: ReadonlySet<string> = new Set(
+  DOCUMENT_READ_OPERATIONS,
+);
+const DOCUMENT_INSPECT_OP_SET: ReadonlySet<string> = new Set(
+  DOCUMENT_INSPECT_OPERATIONS,
+);
+const ALL_TOPIC_LIST = HTTP_ON_DEMAND_TOPICS.map((t) => t.topic).join(", ");
+
 const MAX_VALIDATION_FIELDS = 20;
 
 const REQUEST_WRAPPED_TOOLS = new Set([
   "document_read",
+  "document_inspect",
   "search_context",
   "read_references",
   "prepare_extraction",
@@ -333,10 +359,28 @@ export function createMcpServer(options: McpOptions = {}) {
         ]
       : []),
   ];
+  const toolsByName = new Map(tools.map((item) => [item.name, item]));
+  const listedTools = options.httpAccess
+    ? [
+        ...HTTP_CORE_TOOL_NAMES.flatMap((toolName) => {
+          const entry = toolsByName.get(toolName);
+          return entry ? [entry] : [];
+        }),
+        ...HTTP_DISCOVERY_TOOLS,
+      ]
+    : tools;
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   const validators = new Map(
-    tools.map((tool) => [tool.name, ajv.compile(tool.inputSchema)]),
+    tools.map((item) => [item.name, ajv.compile(item.inputSchema)]),
   );
+  const discoveryValidators = options.httpAccess
+    ? new Map(
+        HTTP_DISCOVERY_TOOLS.map((item) => [
+          item.name,
+          ajv.compile(item.inputSchema),
+        ]),
+      )
+    : undefined;
   const configurationOwner =
     options.configurationOwner ??
     new TypeScriptConfigurationOwner(options.home ?? fixedConfigurationHome());
@@ -370,7 +414,7 @@ export function createMcpServer(options: McpOptions = {}) {
   };
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (stop.signal.aborted) unavailable();
-    return { tools };
+    return { tools: listedTools };
   });
   const call = async (
     name: string,
@@ -721,7 +765,7 @@ export function createMcpServer(options: McpOptions = {}) {
       return executeQuery(q, "proofread-page", args, signal);
     if (name === "proofread_inspect")
       return executeQuery(q, "proofread-inspect", args, signal);
-    if (name === "document_read")
+    if (name === "document_read" || name === "document_inspect")
       return executeQuery(
         q,
         `document-${args.operation}` as QueryOperation,
@@ -777,122 +821,274 @@ export function createMcpServer(options: McpOptions = {}) {
       signal,
     );
   };
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const execute = async (): Promise<CallToolResult> => {
-      try {
-        if (stop.signal.aborted) unavailable();
-        const args = request.params.arguments ?? {};
-        const name = request.params.name;
-        if (
-          ([
-            "document_annotate",
-            "proofread_build",
-            "document_publish_proofread",
-            "proofread_save",
-          ].includes(name) &&
-            args.schema_version !== 2) ||
-          (name === "archive_manage" &&
-            args.operation === "build" &&
-            (!args.request ||
-              typeof args.request !== "object" ||
-              !("schema_version" in args.request) ||
-              args.request.schema_version !== 2))
-        )
-          throw new ProductOperationError("archive-contract-obsolete");
-        const validator = validators.get(name);
-        if (!validator) throw new McpValidationError("unknown-tool");
-        if (
-          Buffer.byteLength(JSON.stringify(args)) >
-          (name === "proofread_save" ? 9 * 1024 * 1024 : 1024 * 1024 + 4096)
-        )
-          throw new McpValidationError("invalid-request", [
-            { path: "$", reason: "payload exceeds size limit" },
-          ]);
-        if (!validator(args))
-          throw new McpValidationError(
-            "invalid-request",
-            formatAjvErrors(validator.errors),
-          );
-        return result(
-          await withActivity(
-            {
-              actor:
-                options.httpAccess?.actor ??
-                (server.getClientVersion()?.name
-                  ? `mcp:${server
-                      .getClientVersion()!
-                      .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
-                      .slice(0, 80)}`
-                  : machineActor("mcp")),
-            },
-            () =>
-              call(
-                request.params.name,
-                args,
-                AbortSignal.any([extra.signal, stop.signal]),
-              ),
-          ),
+  const invokeTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> => {
+    try {
+      if (stop.signal.aborted) unavailable();
+      if (
+        name === "document_read" &&
+        typeof args.operation === "string" &&
+        DOCUMENT_INSPECT_OP_SET.has(args.operation)
+      )
+        throw new McpInputInvalidError(
+          options.httpAccess
+            ? `Operation '${args.operation}' belongs to document_inspect (in more_tools topic 'reading'); fetch its schema with more_tools and invoke it via call_tool.`
+            : `Operation '${args.operation}' belongs to document_inspect; call document_inspect instead of document_read.`,
         );
-      } catch (error) {
-        const corruption = catalogCorruption(error);
-        if (corruption)
-          return {
-            isError: true,
-            ...result({
-              failure: {
-                code: corruption.code,
-                maintenance_hint: corruption.maintenance_hint,
-                technical_details: { sqlite_code: corruption.sqlite_code },
-              },
-            }),
-          };
-        const code =
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          typeof error.code === "string" &&
-          /^[a-z][a-z0-9-]{1,95}$/u.test(error.code)
-            ? error.code
-            : error instanceof TypeError ||
-                error instanceof ContractValidationError
-              ? "invalid-request"
-              : "operation-failed";
-        const validationFields =
-          error instanceof McpValidationError && error.fields.length > 0
-            ? error.fields
-            : error instanceof ContractValidationError
-              ? formatContractFields(error, request.params.name)
-              : undefined;
+      if (
+        name === "document_inspect" &&
+        typeof args.operation === "string" &&
+        DOCUMENT_READ_OP_SET.has(args.operation)
+      )
+        throw new McpInputInvalidError(
+          `Operation '${args.operation}' belongs to document_read; call document_read directly.`,
+        );
+      if (
+        ([
+          "document_annotate",
+          "proofread_build",
+          "document_publish_proofread",
+          "proofread_save",
+        ].includes(name) &&
+          args.schema_version !== 2) ||
+        (name === "archive_manage" &&
+          args.operation === "build" &&
+          (!args.request ||
+            typeof args.request !== "object" ||
+            !("schema_version" in args.request) ||
+            args.request.schema_version !== 2))
+      )
+        throw new ProductOperationError("archive-contract-obsolete");
+      const validator = validators.get(name);
+      if (!validator) throw new McpValidationError("unknown-tool");
+      if (
+        Buffer.byteLength(JSON.stringify(args)) >
+        (name === "proofread_save" ? 9 * 1024 * 1024 : 1024 * 1024 + 4096)
+      )
+        throw new McpValidationError("invalid-request", [
+          { path: "$", reason: "payload exceeds size limit" },
+        ]);
+      if (!validator(args))
+        throw new McpValidationError(
+          "invalid-request",
+          formatAjvErrors(validator.errors),
+        );
+      return result(
+        await withActivity(
+          {
+            actor:
+              options.httpAccess?.actor ??
+              (server.getClientVersion()?.name
+                ? `mcp:${server
+                    .getClientVersion()!
+                    .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
+                    .slice(0, 80)}`
+                : machineActor("mcp")),
+          },
+          () => call(name, args, signal),
+        ),
+      );
+    } catch (error) {
+      const corruption = catalogCorruption(error);
+      if (corruption)
         return {
           isError: true,
           ...result({
             failure: {
-              code,
-              ...(error instanceof SourceConfigurationError
-                ? {
-                    problem: {
-                      display: "error",
-                      technical_details: sourceDetails(error.code),
-                    },
-                    ...(error.current_revision
-                      ? { current_revision: error.current_revision }
-                      : {}),
-                  }
-                : {}),
-              ...(error instanceof ProcessorQueryError
-                ? { fields: error.fields }
-                : validationFields && validationFields.length > 0
-                  ? { fields: validationFields }
-                  : {}),
-              // A document read refusal may say why (layers-unavailable: state, reason).
-              ...(error instanceof DocumentReadError && error.details
-                ? error.details
-                : {}),
-              message: formatFailureMessage(code, validationFields),
+              code: corruption.code,
+              maintenance_hint: corruption.maintenance_hint,
+              technical_details: { sqlite_code: corruption.sqlite_code },
             },
           }),
         };
+      if (error instanceof McpInputInvalidError)
+        return {
+          isError: true,
+          ...result({
+            failure: {
+              code: error.code,
+              data: { hint: error.hint },
+              message: error.hint,
+            },
+          }),
+        };
+      const code =
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string" &&
+        /^[a-z][a-z0-9-]{1,95}$/u.test(error.code)
+          ? error.code
+          : error instanceof TypeError ||
+              error instanceof ContractValidationError
+            ? "invalid-request"
+            : "operation-failed";
+      const validationFields =
+        error instanceof McpValidationError && error.fields.length > 0
+          ? error.fields
+          : error instanceof ContractValidationError
+            ? formatContractFields(error, name)
+            : undefined;
+      return {
+        isError: true,
+        ...result({
+          failure: {
+            code,
+            ...(error instanceof SourceConfigurationError
+              ? {
+                  problem: {
+                    display: "error",
+                    technical_details: sourceDetails(error.code),
+                  },
+                  ...(error.current_revision
+                    ? { current_revision: error.current_revision }
+                    : {}),
+                }
+              : {}),
+            ...(error instanceof ProcessorQueryError
+              ? { fields: error.fields }
+              : validationFields && validationFields.length > 0
+                ? { fields: validationFields }
+                : {}),
+            // A document read refusal may say why (layers-unavailable: state, reason).
+            ...(error instanceof DocumentReadError && error.details
+              ? error.details
+              : {}),
+            message: formatFailureMessage(code, validationFields),
+          },
+        }),
+      };
+    }
+  };
+  const invokeDiscovery = async (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> => {
+    try {
+      if (stop.signal.aborted) unavailable();
+      const validator = discoveryValidators?.get(name);
+      if (!validator) throw new McpValidationError("unknown-tool");
+      if (Buffer.byteLength(JSON.stringify(args)) > 10 * 1024 * 1024)
+        throw new McpValidationError("invalid-request", [
+          { path: "$", reason: "payload exceeds size limit" },
+        ]);
+      if (!validator(args))
+        throw new McpValidationError(
+          "invalid-request",
+          formatAjvErrors(validator.errors),
+        );
+      if (name === "more_tools") {
+        const topic = args.topic;
+        if (topic === undefined)
+          return result({
+            topics: HTTP_ON_DEMAND_TOPICS.map((entry) => ({
+              topic: entry.topic,
+              title: entry.title,
+              summary: entry.summary,
+              tools: entry.tools.filter((toolName) =>
+                toolsByName.has(toolName),
+              ),
+            })),
+          });
+        const entry = HTTP_ON_DEMAND_TOPIC_MAP.get(String(topic));
+        if (!entry)
+          throw new McpInputInvalidError(
+            `Unknown topic '${String(topic)}'. Available topics: ${ALL_TOPIC_LIST}.`,
+          );
+        return result({
+          topic: entry.topic,
+          tools: entry.tools.flatMap((toolName) => {
+            const def = toolsByName.get(toolName);
+            return def
+              ? [
+                  {
+                    name: def.name,
+                    description: def.description,
+                    inputSchema: def.inputSchema,
+                    annotations: def.annotations,
+                  },
+                ]
+              : [];
+          }),
+        });
       }
+      // call_tool: delegate to the exact same validation, execution, error, and audit path.
+      const targetName = String(args.name);
+      if (HTTP_CORE_TOOL_SET.has(targetName))
+        throw new McpInputInvalidError(
+          `Tool '${targetName}' is a core tool; call it directly instead of via call_tool.`,
+        );
+      if (HTTP_DISCOVERY_TOOL_SET.has(targetName))
+        throw new McpInputInvalidError(
+          `Tool '${targetName}' is a discovery tool; call it directly instead of via call_tool.`,
+        );
+      if (
+        !HTTP_ON_DEMAND_TOOL_SET.has(targetName) ||
+        !toolsByName.has(targetName)
+      )
+        throw new McpInputInvalidError(
+          `Unknown on-demand tool '${targetName}'. Call more_tools first to inspect available topics and tool names.`,
+        );
+      const rawTargetArgs = args.arguments ?? {};
+      if (
+        !rawTargetArgs ||
+        typeof rawTargetArgs !== "object" ||
+        Array.isArray(rawTargetArgs)
+      )
+        throw new McpInputInvalidError(
+          `Field 'arguments' for '${targetName}' must be a JSON object.`,
+        );
+      return await invokeTool(
+        targetName,
+        rawTargetArgs as Record<string, unknown>,
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof McpInputInvalidError)
+        return {
+          isError: true,
+          ...result({
+            failure: {
+              code: error.code,
+              data: { hint: error.hint },
+              message: error.hint,
+            },
+          }),
+        };
+      if (error instanceof McpValidationError)
+        return {
+          isError: true,
+          ...result({
+            failure: {
+              code: error.code,
+              ...(error.fields.length > 0 ? { fields: error.fields } : {}),
+              message: formatFailureMessage(error.code, error.fields),
+            },
+          }),
+        };
+      return {
+        isError: true,
+        ...result({
+          failure: {
+            code: "operation-failed",
+            message: formatFailureMessage("operation-failed"),
+          },
+        }),
+      };
+    }
+  };
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const execute = async (): Promise<CallToolResult> => {
+      const args = request.params.arguments ?? {};
+      const name = request.params.name;
+      const signal = AbortSignal.any([extra.signal, stop.signal]);
+      if (options.httpAccess && HTTP_DISCOVERY_TOOL_SET.has(name))
+        return invokeDiscovery(name, args, signal);
+      return invokeTool(name, args, signal);
     };
     const pending = withoutRestartAdmission(execute);
     active.add(pending);

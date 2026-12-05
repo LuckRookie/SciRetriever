@@ -674,7 +674,7 @@ it("reads the same historical annotation through CLI and MCP and rejects obsolet
     expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
     expect(reply.structuredContent).toEqual(cli.value);
     const figures = await client.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: {
         operation: "figures",
         request: {

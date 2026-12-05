@@ -755,7 +755,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     await local.connect(clientTransport);
     const args = { operation: "draft-differences", request };
     const stdio = await local.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: args,
     });
     expect(stdio.isError).not.toBe(true);
@@ -843,8 +843,8 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     );
     await remote.connect(new SdkTransportAdapter(transport));
     const rpc = await remote.callTool({
-      name: "document_read",
-      arguments: args,
+      name: "call_tool",
+      arguments: { name: "document_inspect", arguments: args },
     });
     expect(rpc.isError).not.toBe(true);
     expect(rpc.structuredContent).toEqual(cli.value);

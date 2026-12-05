@@ -402,7 +402,7 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
     };
     expect((await cli("default", material)).value).toEqual(webValue);
     const mcpRead = await client.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: { operation: "default", request: material },
     });
     expect(mcpRead.isError).not.toBe(true);
@@ -440,7 +440,7 @@ it("reports stale default CAS consistently through Web, CLI and MCP and accepts 
       "expected_default_revision",
       "draft",
       "publication-conflict",
-      "document_read/default",
+      "document_inspect/default",
     ])
       expect(description).toContain(term);
     const help: string[] = [];

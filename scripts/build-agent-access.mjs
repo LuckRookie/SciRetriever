@@ -15,6 +15,8 @@ const ORDER = [
   "import.md",
   "source-zotero.md",
   "use.md",
+  "organize.md",
+  "tasks.md",
   "recovery.md",
 ];
 

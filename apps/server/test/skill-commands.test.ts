@@ -119,8 +119,16 @@ it("completes the ADR 0077 install.md flow via /agent/connection.py setup and cl
     expect(guideText).toContain("## 目录");
     expect(guideText).not.toContain("请求头同上");
     expect(guideText).not.toMatch(
-      /\]\((?:import|use|recovery|source-zotero|SKILL)\.md/u,
+      /\]\((?:import|use|organize|tasks|recovery|source-zotero|SKILL)\.md/u,
     );
+    const usePos = guideText.indexOf("（`use.md`）");
+    const orgPos = guideText.indexOf("（`organize.md`）");
+    const tasksPos = guideText.indexOf("（`tasks.md`）");
+    const recPos = guideText.indexOf("（`recovery.md`）");
+    expect(usePos).toBeGreaterThan(-1);
+    expect(orgPos).toBeGreaterThan(usePos);
+    expect(tasksPos).toBeGreaterThan(orgPos);
+    expect(recPos).toBeGreaterThan(tasksPos);
 
     // Step 1: download standalone connection.py without authentication.
     const connReply = await fetch(`${env.server.origin}/agent/connection.py`);
@@ -273,11 +281,13 @@ it("executes every import.md skill command against a synthetic production HTTP l
   const client = new Client({ name: "synthetic-skill-check", version: "1" });
   try {
     const secret = WORKBENCH_TEST_PASSWORD;
-    const CONFIG_DIR = join(env.home, "connection");
+    // import.md commands rely on default ~/.config/sciretriever under HOME.
+    const CONFIG_DIR = join(env.home, ".config/sciretriever");
     const WORK_DIR = join(env.home, "work");
     const FILES_DIR = join(env.home, "export");
     const SKILL_DIR = join(env.home, "skills/sciretriever");
     const serviceKey = join(env.home, "service-web-key");
+    await mkdir(WORK_DIR, { recursive: true });
     await mkdir(join(FILES_DIR, "files"), { recursive: true });
     await writeFile(serviceKey, `${secret}\n`, { mode: 0o600 });
 
@@ -335,13 +345,18 @@ it("executes every import.md skill command against a synthetic production HTTP l
 
     const intake = await bashBlocks(join(skill, "import.md"));
     expect(intake).toHaveLength(7);
+    const fillPlaceholders = (block: string, bid = "") =>
+      block
+        .replaceAll("<BID>", bid)
+        .replaceAll("<附件所在的文件夹>", `"${FILES_DIR}"`)
+        .replaceAll("<PDF 所在的文件夹或文件>", `"${FILES_DIR}"`);
+
     await shell(intake[0]!);
     const reference = JSON.parse(
       await readFile(join(WORK_DIR, "instructions.json"), "utf8"),
     ).result;
     expect(reference.semantics.join(" ")).toContain("metadata_only");
 
-    const helper = intake[1]!.split("post /batches ")[0]!;
     const request = (name: string, value: unknown) =>
       writeFile(
         join(WORK_DIR, name + ".json"),
@@ -369,9 +384,8 @@ it("executes every import.md skill command against a synthetic production HTTP l
         await readFile(join(WORK_DIR, "created.json"), "utf8"),
       ).result.batch;
       lastBatch = created.batch_id;
-      const setup = helper + `\nBID='${lastBatch}'\n`;
-      await shell(setup + intake[2]!);
-      await shell(setup + intake[4]!);
+      await shell(fillPlaceholders(intake[2]!, lastBatch));
+      await shell(fillPlaceholders(intake[4]!, lastBatch));
       await vi.waitFor(
         async () =>
           expect(
@@ -380,11 +394,14 @@ it("executes every import.md skill command against a synthetic production HTTP l
         { timeout: 20_000 },
       );
       if (!metadataOnly) {
-        const uploaded = await shell(setup + intake[5]!, 1);
+        const uploaded = await shell(
+          fillPlaceholders(intake[5]!, lastBatch),
+          1,
+        );
         expect(uploaded).toContain("本次成功 1 个");
         expect(uploaded).toContain("file-not-found");
       }
-      const finished = await shell(setup + intake[6]!);
+      const finished = await shell(fillPlaceholders(intake[6]!, lastBatch));
       expect(finished).toContain('"state":"finished"');
       const report = await env.app.importSessions.report(lastBatch);
       expect(report.batch.result).toBe(metadataOnly ? "completed" : "partial");
@@ -403,7 +420,7 @@ it("executes every import.md skill command against a synthetic production HTTP l
     }
 
     // Only PDFs: packaged script prints direct session link (?view=disc&session=<id>).
-    const pdfs = await shell(intake[3]!);
+    const pdfs = await shell(fillPlaceholders(intake[3]!));
     expect(pdfs).toContain("本次交了 1 个文件");
     expect(pdfs).toMatch(/\?view=disc&session=[0-9a-f-]+/u);
     expect(pdfs.includes(FILES_DIR)).toBe(false);
@@ -438,11 +455,16 @@ it("executes every import.md skill command against a synthetic production HTTP l
     await client.connect(new SdkTransportAdapter(transport));
     const listed = await client.listTools();
     expect(
-      listed.tools.some((tool) => tool.name === "intake_batch_report"),
+      listed.tools.some((tool) => tool.name === "intake_batch_status"),
     ).toBe(true);
+    expect(listed.tools.some((tool) => tool.name === "more_tools")).toBe(true);
+    expect(listed.tools.some((tool) => tool.name === "call_tool")).toBe(true);
     const report = await client.callTool({
-      name: "intake_batch_report",
-      arguments: { batch_id: lastBatch },
+      name: "call_tool",
+      arguments: {
+        name: "intake_batch_report",
+        arguments: { batch_id: lastBatch },
+      },
     });
     expect(report.isError).not.toBe(true);
     expect(

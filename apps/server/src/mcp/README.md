@@ -4,10 +4,10 @@
 
 ## 内容入口
 
-- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、获得完整权限并固定审计身份 `mcp:web-key`，关闭连接不关闭共享 owner。
+- [server.ts](server.ts)：共用 MCP 服务、工具调用与对象生命周期；HTTP 连接借用 Web owner、获得完整权限并固定审计身份 `mcp:web-key`，`tools/list` 只列出核心 27 工具与 `more_tools`、`call_tool`（其余 88 个工具按 9 个类别按需取用，`call_tool` 复用与直接调用相同的校验、执行、错误、审计与操作记录路径），关闭连接不关闭共享 owner；stdio 照旧列出全部工具且不提供 `more_tools`/`call_tool`。
 - [http.ts](http.ts)：Web 密钥认证后的 HTTP 协议会话、全库 64 会话资源上限与关闭；不保存认证原值。
 - [transport.ts](transport.ts)：SDK 1.27.1 的 exact-optional 类型适配，透传会话 ID、消息和生命周期，不实现第二套协议。
-- [tools.ts](tools.ts)：唯一工具声明与封闭请求 schema；stdio 与 HTTP 共用同一套业务工具定义。
+- [tools.ts](tools.ts)：唯一工具声明、封闭请求 schema 与 HTTP 核心/按需分类表（`HTTP_CORE_TOOL_NAMES`、`HTTP_ON_DEMAND_TOPICS`、`HTTP_DISCOVERY_TOOLS`），加载时校验与已声明工具集合完全一致；`document_read`（`describe`/`outline`/`layers`/`slice`）与 `document_inspect`（其余 13 种读法）在 stdio 与 HTTP 均保持同一拆分，读法传错工具时返回 `mcp-input-invalid` 与 `data.hint`。
 - [pdf-upload.ts](pdf-upload.ts)：当前连接的 PDF 磁盘暂存，按块增量 hash，无整文件内存分配或 16 MiB 上限；最多四个在途句柄、每块 192 KiB、十分钟过期，关闭/丢弃/提交后回收自身暂存。
 
 查询、任务投影、书目导入、提取交付与配置操作复用 `entry/*-operations.ts`。普通配置状态/预览可只读调用；配置发布、凭据变更、probe 与维护工具要求 `--maintenance`。PDF 提交以受控流交给入库公共文件通道：`commit_pdf_upload`（stdio 与 HTTP 会话均提供）保留 receipt 格式，`supplement_pdf_upload`（stdio 与 HTTP 均提供）返回 `{batch_id, file}` 并归入各自当天的补充文件开放批次。文件读取使用固定 hash 与有界块；`--workbench-url` 显式连接活 Web owner，提供 Browser 协作与服务任务调用。书目导入（`import_bibliography`）与指定文献（`add_literatures`，接受 `text`、`lines` 或单条参考文献 `from_reference: {literature_id, reference_id, doi?}` 三选一）同步完成，不启动其它批次的恢复/过期维护；在 stdio 与 HTTP 版均开放。
@@ -18,7 +18,7 @@
 
 `library_counts` 的 full_text 按论文统计取得、未取得与其中已试完的数量；statuses、with_primary_pdf 按版本。它忽略 statuses、needs_manual_pdf 的当前选择，保留其它条件；has_primary_pdf 按版本筛选。全部数字来自同一只读快照。筛选计数超过一万个版本时带 `count_truncated`。用 `library_exact_count` 在长请求道计算精确聚合、分面或列表总数，响应带 `snapshot_at`。
 
-HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，开放全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`shared_view_query` 与 `shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
+HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，可调用全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`shared_view_query` 与 `shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），但 `tools/list` 仅返回核心 27 工具与 `more_tools`、`call_tool`（共 29 项，控制上下文占用），其余 88 工具经 `more_tools` 查询定义、经 `call_tool` 调用；审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
 
 会话有数量与空闲上限，工作台关闭先排空 MCP，再关闭共享查询和业务服务；已提交任务仍由原 owner 管理。
 

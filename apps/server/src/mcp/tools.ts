@@ -6,6 +6,29 @@ import {
 } from "@sciretriever/contracts";
 import { CONFIGURATION_SECTIONS } from "../configuration/owner.js";
 
+export const DOCUMENT_READ_OPERATIONS = [
+  "describe",
+  "outline",
+  "layers",
+  "slice",
+] as const;
+
+export const DOCUMENT_INSPECT_OPERATIONS = [
+  "segments",
+  "translation",
+  "figures",
+  "reference-texts",
+  "parts",
+  "corrections",
+  "draft-differences",
+  "parsing-status",
+  "default",
+  "resources",
+  "resource",
+  "evidence",
+  "material",
+] as const;
+
 const text = { type: "string" };
 const id = {
   type: "string",
@@ -462,7 +485,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "tags_query",
-    "Read the library tag vocabulary (list/search/show/state/changes/undo-preview), ordered literature assignment, assignment-detail (reasons, evidence segment locators with a stale flag, origin and locks; empty items without an assignment), or a model-free backfill-preview. List/search returns {items,total,next_offset}; each item has the Tag fields plus uses, the direct literature assignment count (same as show.uses, excluding descendants). List defaults to active tags. Parent and merged tags resolve to active children. Preview reports candidates and estimated calls; old assignments may need explicit backfill.",
+    "Read the library tag vocabulary (list/search/show/state/changes/undo-preview), literature tag assignments (assignment/assignment-detail), or backfill-preview. Returns paginated items/details with direct usage counts (uses). Read-only.",
     object({
       operation: {
         enum: [
@@ -574,7 +597,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_artifact_chunk",
-    "Explicitly read a bounded chunk of catalog-owned PDF or Markdown bytes. Start with offset 0 and expected_sha256 null; bind every following chunk to the returned sha256. No server file paths. Document resources use document_read/resource.",
+    "Explicitly read a bounded chunk of catalog-owned PDF or Markdown bytes. Start with offset 0 and expected_sha256 null; bind every following chunk to the returned sha256. No server file paths. Document resources use document_inspect/resource.",
     object({
       literature_id: id,
       kind: { enum: ["primary-pdf"] },
@@ -617,7 +640,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "folders_query",
-    "Read folder tree and distinct direct/descendant counts, preview deletion, or export sciretriever-folders version 1. list request {}; delete-preview request {folder_id}; export request {cursor:null for first page, limit:1..1000}. Export's first page includes the complete tree; members carry folder_id, literature_id, existing DOI/arXiv/PMID/PMCID identifiers, title and year. Follow next_cursor until null; members are ordered by (folder_id,literature_id), later pages may see committed changes. Does not write.",
+    "Read the folder tree with direct/descendant paper counts, preview folder deletion, or export folders. operation: list ({}), delete-preview ({folder_id}), export ({cursor, limit: 1..1000}). Read-only.",
     object({
       operation: { enum: ["list", "delete-preview", "export"] },
       request: { type: "object" },
@@ -664,7 +687,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_library",
-    "Search existing literature with full LibraryQuery filters, sorting and pagination. Listing defaults to collected papers, except recently_opened, which also lists opened candidates. Use query.collection_scope='all' to list the entire library, or 'candidates' for papers not in the library (intake order by default; collected-desc is invalid there). Text search, and any search by title, author, venue, publisher, identifiers, ORCID, discovery run or intake batch, defaults to the entire library (collected papers and candidates); pass query.collection_scope='collected' to keep it to collected papers. A miss never starts discovery or PDF acquisition. The legacy text/limit/cursor form remains supported. relevance_scored_count means only that many workset matches were scored. Other matches follow in workset order. scan_incomplete means earlier entries remain to scan even when the current window is empty. scan_side identifies whether these entries are raw hits or workset members. Member windows also support workset time order. Pass next_window_cursor as window_cursor with the same search terms and, for member windows, the same workset. Use cursor for another page in the current window.",
+    "Search or list existing literature using LibraryQuery filters, sort, and pagination; never triggers external discovery or downloads. Pass {query, limit?, cursor?, window_cursor?, sort?} (or legacy {text, limit?, cursor?}). Non-empty query.text defaults sort to relevance. Returns items, total/window cursors, and scan_incomplete.",
     {
       type: "object",
       oneOf: [
@@ -682,7 +705,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             query: {
               type: "object",
               description:
-                "LibraryQuery: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, has_primary_pdf (per version; true/false, null or omitted means no filter), needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations. Draft fact filters and sort keys use the primary PDF default only; non-drafts match neither true nor false. Returned draft_facts are catalog facts, not a proofreading action.",
+                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope.",
             },
             limit: { type: "integer", minimum: 1, maximum: 100 },
             cursor: nullable(text),
@@ -713,28 +736,20 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "document_read",
-    "Read existing fixed document versions with text_level=draft|proofread, determined by the version, not the current default. Describe adds draft_summary={differs_segments,differences,image_only_pages} only for drafts. Draft segment/slice/evidence locations carry basis=text-layer-match|text-layer-differs|no-text-layer; corrected versions keep their existing basis. Draft outline roles are null; requesting roles on draft segments returns the whole draft with coverage_note. Read figures/reference-texts with {document_version_id,annotation_id,max_bytes,continuation} as bounded JSON. Read parts with {literature_id,offset,limit}; corrections with {document_version_id,segment_id,max_bytes,continuation} is corrected-only. draft-differences uses that request on a draft and returns its saved differences as json-utf8; collect every continuation before parsing JSON. Describe optionally returns layout ranges in UTF-8 bytes. Outline titles are null without a heading. Corrected outline/segments accept annotation_id to pin roles, and segments accepts roles to filter corrected blocks. Read raw parsing status with parsing-status and {literature_id,asset_id}. Stored machine translation: describe adds translation={target_language,state,units,translated}, state none|stale|complete|partial|same-language, and translation_languages (languages this content has a translation in, sorted); describe, translation, slice and layers accept optional target_language (default: the library language), and layers in another language than its translation part returns translation-unavailable; translation with {document_version_id,section_id,limit,cursor} returns units {unit_id,segment_ids,translation|null}; slice accepts text=original|translation|bilingual and then returns machine_translation, target_language and untranslated_units; ranges stay original UTF-8 positions, translated text carries no evidence and none/stale returns translation-unavailable. Stored reading layers (machine-written points and digest, never evidence; their evidence is the original): describe adds layers={state,points,target_language,reason}, state none|stale|complete|not-applicable, reason long-document|too-short; layers with {document_version_id,part:overview|outline,text?,format?:json|markdown,limit?,cursor?} returns the overview (keywords {source: author|null, items}: the authors' only, summary, the 3-5 primary points each with basis, data rows {quantity,value,source}, limits the authors state, advice (no longer written: empty on new layers), and all points by section, no evidence) in one page, or outline points (limit<=50); every point has primary, label, kind (context|question|method|result|analysis|claim|limit) and relations {word: see|follows|based_on|explains|sums_up|extends, targets}; outline points have evidence {kind:sentence,unit_id,segment_ids,start_utf8,end_utf8,paragraph,sentences,text}|{kind:block,segment_id,block_kind,caption,paragraph} and resolvable evidence references; text=translation|bilingual needs the translation part (else translation-unavailable); format=markdown exports the same as Markdown; no layers returns layers-unavailable with state and reason. Read overview first, then outline, then slices. request follows the operation's closed document-read contract. Bounded and read-only; never parses, forms a draft or downloads. Remote Agents use this tool over HTTP MCP /mcp, not query HTTP routes.",
+    "Read a parsed paper's summary, outline, reading layers, or bounded text slices (read-only). Operations: describe ({document_version_id, target_language?}), outline ({document_version_id, limit, cursor, annotation_id?}), layers ({document_version_id, part:'overview'|'outline', text?, format?, limit?, cursor?}), slice ({document_version_id, selector, max_bytes, continuation, text?}).",
     object({
       operation: {
-        enum: [
-          "figures",
-          "reference-texts",
-          "parts",
-          "corrections",
-          "draft-differences",
-          "translation",
-          "layers",
-          "parsing-status",
-          "default",
-          "describe",
-          "outline",
-          "segments",
-          "slice",
-          "resources",
-          "resource",
-          "evidence",
-          "material",
-        ],
+        enum: [...DOCUMENT_READ_OPERATIONS],
+      },
+      request: { type: "object" },
+    }),
+  ),
+  tool(
+    "document_inspect",
+    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id, max_bytes, continuation}), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
+    object({
+      operation: {
+        enum: [...DOCUMENT_INSPECT_OPERATIONS],
       },
       request: { type: "object" },
     }),
@@ -772,7 +787,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_references",
-    "Read a page of linked references/citations already stored in the library with source support; no external discovery. request is {literature_id, direction: 'references' | 'cited-by', limit?: integer >= 1 (default 50), cursor?: string | null (default null)}. To read all parsed reference entries extracted from a paper's full text (including entries not yet in the library), use document_read with operation='reference-texts'.",
+    "Read a page of linked references/citations already stored in the library (no external discovery). request: {literature_id, direction: 'references' | 'cited-by', limit? (default 50), cursor?}. For all parsed reference text entries, use document_inspect with operation='reference-texts'.",
     object({
       request: object(
         {
@@ -1002,7 +1017,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "marks_manage",
-    "Explicit reading-mark create, update, delete, restore or place. create request {literature_id, kind: highlight|region, color: yellow|blue|green|red|purple, note?, quote?, quote_prefix?, quote_suffix?, pdf?: {sha256, page, rects: [[x,y,w,h]], continued?: {page, rects}}, document?: {document_version_id, start_utf8, end_utf8}}; a highlight needs its quote (continued must have page = page + 1), a region needs single-page pdf (no continued). update {mark_id, color?, note?, pdf?, document?}; delete and restore {mark_id}. place {mark_id,target:{pdf:{sha256,page,rects,continued?}}|{document:{document_version_id,start_utf8,end_utf8}},similarity:0.7..1,method:mark-locate-v1} saves a location on the same part without changing original anchors. list/JSON export include places from the current method. Deleted marks stay restorable for 30 days. See MarkOperation contract.",
+    "Create, update, delete, restore, or place reading marks (highlights, regions, notes) on a paper. create: {literature_id, kind: highlight|region, color: yellow|blue|green|red|purple, note?, quote?, pdf?, document?}; update: {mark_id, ...}; delete/restore: {mark_id}; place: {mark_id, target, similarity, method}.",
     object({
       operation: { enum: ["create", "update", "delete", "restore", "place"] },
       request: { type: "object" },
@@ -1011,7 +1026,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "library_trash_manage",
-    "Move papers to recently deleted or restore them. selector {kind:'literatures', literature_ids: 1..1000 distinct IDs}. delete hides each paper from all reads but keeps its bibliography, files, full text, folder membership, reading history and marks; restore makes them visible again. Missing, withdrawn or already deleted papers (for restore: papers not in recently deleted) are not changes. A paper targeted by a queued or running task refuses the whole request with library-trash-busy. Reports {operation,target_count,changed}. There is no permanent deletion.",
+    "Move papers to recently deleted (delete) or restore them (restore). selector: {kind:'literatures', literature_ids: 1..1000 unique IDs}. Soft-deletes only (no permanent deletion) and refuses if any paper has an active task. Returns {operation, target_count, changed}.",
     object({
       operation: { enum: ["delete", "restore"] },
       selector: object({
@@ -1111,7 +1126,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "archive_manage",
-    "Explicit build {schema_version:2,selector:{kind:'literatures',literature_ids} or {kind:'query',query},mode:'full'|'legacy-vlm-markdown',from_step:null|step,idempotency_key}; resume {literature_id}; resolve {issue_ids,resolution:'continue'|'skip'|'cancel'}. In mode full, a part without a raw parse for the deployment profile is parsed first through the configured parser service (MinerU) and an existing parse is reused; legacy-vlm-markdown requires pre-existing raw parses and never parses. Parsing the full text runs arrange, proofread, render, layers (digest and outline of points), metadata, references, tags, translate (the full text, then the layers' translation) and align (chunk-level alignment between original and translation) on the primary PDF; layers, translate and align failures are issues that never block readiness or the later steps. Correct failed facts using arrangement/text editing, metadata or tag commands before resume; acknowledgement cannot establish readiness.",
+    "Build, resume, or resolve issues for full-text parsing/archiving of papers. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'continue'|'skip'|'cancel'}. Returns the durable job or archive state.",
     object({
       operation: { enum: ["build", "resume", "resolve"] },
       request: { type: "object" },
@@ -1172,7 +1187,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 
   tool(
     "document_publish_proofread",
-    "Explicitly publish a complete immutable proofreading version as the default readable document. Read document_read/default first and supply its current revision as expected_default_revision, including when the current default is a draft; null means no default. On publication-conflict, read default again, check the current proofreading input and retry with the returned revision. An accepted fixed version is retained even if the default CAS fails. No parser or model call.",
+    "Explicitly publish a complete immutable proofreading version as the default readable document. Read document_inspect/default first and supply its current revision as expected_default_revision, including when the current default is a draft; null means no default. On publication-conflict, read default again, check the current proofreading input and retry with the returned revision. An accepted fixed version is retained even if the default CAS fails. No parser or model call.",
     object({
       schema_version: { const: 2 },
       literature_id: id,
@@ -1322,7 +1337,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "import_bibliography",
-    'Explicitly import supplied bibliography bytes as text into the shared library; no PDF acquisition. Formats: bibtex, biblatex, ris, csl-json, endnote-tagged (EndNote .enw, CNKI/Wanfang/VIP "EndNote" .txt), endnote-xml (EndNote .xml) and noteexpress (.net, CNKI "NoteExpress" .txt). Omit format to have it recognized from file_name (.bib, .ris, .json, .enw, .net), else from the content\'s first line (%0, {Reference Type}:, TY  -, or an EndNote <xml><records> root); an unrecognized file is intake-format-unsupported. Attachment paths in the file are only file names for pairing; the files are never read.',
+    "Synchronously import bibliography text into the library without PDF acquisition. Pass content (<=786,432 chars) and optional format (bibtex, biblatex, ris, csl-json, endnote-tagged, endnote-xml, noteexpress) or file_name for auto-detection. Returns intake_batch_id and created/matched/rejected counts.",
     object(
       {
         format: {
@@ -1345,7 +1360,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "add_literatures",
-    "Explicitly add papers the user names, one DOI, DOI or publisher address, arXiv ID, PMID or title per line (at most 200 non-empty lines; more is intake-lookup-too-many), or add one paper from a parsed reference with from_reference ({literature_id, reference_id, doi?}, where reference_id comes from document_read operation='reference-texts'). Pass exactly one of text, lines, or from_reference. With text or lines, an identifier already in this library is matched there without any source query; other lines are recognized with the configured metadata sources (no model, no PDF download) and recognized papers are added synchronously, while lines matching several works or none are listed in not_added with reason and candidates. With from_reference, the parsed reference DOI is used when present (ignoring optional doi); otherwise optional doi (must be a valid DOI) is used, and when neither exists it fails with reference-without-doi (missing literature or reference is reference-not-found); a paper already in the library returns outcome=in-library, a candidate is collected with outcome=collected (both without creating a batch), and an absent paper is added synchronously in a single-item lookup batch with outcome=added (falling back to the reference's parsed metadata marked needs_metadata when no source answers), returning {outcome, literature_id, batch_id, title}.",
+    "Add papers synchronously by DOI/URL/arXiv/PMID/title (text or lines, <=200 lines) or from one parsed reference (from_reference: {literature_id, reference_id, doi?}); pass exactly one. Queries configured metadata sources only (no model/PDF download). Returns added papers and not_added items with reasons/candidates, or {outcome, literature_id, batch_id, title}.",
     object(
       {
         text: { type: "string", minLength: 1, maxLength: 786432 },
@@ -1585,13 +1600,13 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
   tool(
     "shared_view_query",
-    "Read the shared view of open Web workbench pages ({enabled, views, shows}) in memory. Call this first whenever the user refers to 'this paper', 'this paragraph', 'here', 'my selection', or what they are currently looking at; rely on the view with current=true. Views carry identifiers and anchors only (never full text); use read_literature, document_read, or marks_query to read content. Read-only; records last_read_at and last_read_by (mcp:web-key).",
+    "Read the shared view of open Web workbench pages ({enabled, views, shows}). Call first when the user refers to 'this paper', 'this paragraph', 'here', or their current selection; rely on current=true. Returns IDs and anchors only; read-only.",
     object({}),
     true,
   ),
   tool(
     "shared_view_show",
-    "Send a target object and short plain-text note (1-200 chars) to open Web workbench pages as a waiting 'show to person' item (opens only when the user clicks it; returns {show_id, open_pages}). Use this whenever you want the user to look at a paper/mark/anchor, folder/batch/filter/query scope, or workbench relative address (/?...), instead of pasting raw URLs in chat. target is {kind:'literature',literature_id,location?:{mark_id}|{pdf}|{document}}, {kind:'scope',folder_id|batch_id|filter_id|query}, or {kind:'address',address}.",
+    "Send a waiting 'show to person' item to open Web pages (opens only on user click; returns {show_id, open_pages}). Pass note (1-200 chars) and target: {kind:'literature', literature_id, location?}, {kind:'scope', folder_id|batch_id|filter_id|query}, or {kind:'address', address}.",
     object({
       target: { type: "object" },
       note: { type: "string", minLength: 1, maxLength: 200 },
@@ -1599,3 +1614,270 @@ export const SHARED_VIEW_TOOLS: readonly Tool[] = [
     WRITE_LOCAL,
   ),
 ];
+
+export interface HttpOnDemandTopic {
+  readonly topic:
+    | "reading"
+    | "organize"
+    | "intake"
+    | "tasks"
+    | "processing"
+    | "extraction"
+    | "proofread"
+    | "configuration"
+    | "maintenance";
+  readonly title: string;
+  readonly summary: string;
+  readonly tools: readonly string[];
+}
+
+/** Single source of truth for HTTP MCP core tools (ADR 0078, 27 tools). */
+export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
+  "status",
+  "search_library",
+  "read_literature",
+  "document_read",
+  "read_references",
+  "marks_query",
+  "marks_manage",
+  "shared_view_query",
+  "shared_view_show",
+  "folders_query",
+  "folders_manage",
+  "tags_query",
+  "collect_literatures",
+  "uncollect_literatures",
+  "library_trash_manage",
+  "add_literatures",
+  "import_bibliography",
+  "intake_batches",
+  "intake_batch_status",
+  "discover_metadata",
+  "discover_citations",
+  "acquire_pdf_preview",
+  "acquire_pdf",
+  "archive_manage",
+  "list_tasks",
+  "inspect_task",
+  "export_bibliography",
+] as const;
+
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 88 tools). */
+export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
+  {
+    topic: "reading",
+    title: "阅读与全文",
+    summary:
+      "Inspect document segments, translations, figures, reference texts, evidence, artifacts, reading history, and archive state.",
+    tools: [
+      "document_inspect",
+      "document_annotation",
+      "search_context",
+      "read_artifact_chunk",
+      "read_reference",
+      "reading_open",
+      "reading_status",
+      "archive_query",
+      "archive_references",
+      "archive_arrangement",
+      "read_article_identity",
+    ],
+  },
+  {
+    topic: "organize",
+    title: "整理",
+    summary:
+      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, and document structure edits.",
+    tools: [
+      "tags_manage",
+      "filters_query",
+      "filters_manage",
+      "metadata_edit",
+      "metadata_fields",
+      "library_trash_query",
+      "library_counts",
+      "library_facets",
+      "library_exact_count",
+      "recognize_literatures",
+      "operation_history",
+      "document_annotate",
+      "archive_arrangement_edit",
+    ],
+  },
+  {
+    topic: "intake",
+    title: "入库",
+    summary:
+      "Read intake batch reports, rename batches, look up missing bibliography, and upload or supplement PDFs over MCP.",
+    tools: [
+      "intake_batch_report",
+      "intake_batch_rename",
+      "lookup_metadata",
+      "begin_pdf_upload",
+      "append_pdf_upload",
+      "supplement_pdf_upload",
+      "discard_pdf_upload",
+      "commit_pdf_upload",
+    ],
+  },
+  {
+    topic: "tasks",
+    title: "任务",
+    summary:
+      "Read task details/runs, create or control durable jobs, resolve interventions, and estimate token/model usage.",
+    tools: [
+      "read_task",
+      "task_run",
+      "control_task",
+      "resolve_intervention",
+      "create_task",
+      "usage_estimate",
+    ],
+  },
+  {
+    topic: "processing",
+    title: "加工与翻译",
+    summary:
+      "Run or query processors, manage snapshots, translate proofread documents on request, and prepare analysis inputs.",
+    tools: [
+      "processor_query",
+      "submit_processor",
+      "processor_runs",
+      "literature_results",
+      "submit_processing",
+      "snapshot_create",
+      "snapshot_rename",
+      "snapshots_query",
+      "translate_document",
+      "prepare_analysis_inputs",
+    ],
+  },
+  {
+    topic: "extraction",
+    title: "提取",
+    summary:
+      "Prepare, deliver, inspect, retain, close, cancel, or clean up structured extraction handoffs and form drafts.",
+    tools: [
+      "prepare_extraction",
+      "create_extraction",
+      "submit_extraction",
+      "read_extraction",
+      "read_extraction_receipt",
+      "close_extraction",
+      "cancel_extraction",
+      "retain_extraction",
+      "cleanup_extractions",
+      "form_drafts",
+      "form_drafts_preview",
+    ],
+  },
+  {
+    topic: "proofread",
+    title: "校订",
+    summary:
+      "Build, inspect, edit, save, and publish proofread document versions.",
+    tools: [
+      "proofread_build",
+      "proofread_inspect",
+      "proofread_page",
+      "proofread_save",
+      "proofread_text",
+      "document_publish_proofread",
+    ],
+  },
+  {
+    topic: "configuration",
+    title: "配置",
+    summary:
+      "Inspect, preview, publish, apply, or probe library configuration, sources, credentials, source statistics, and agent sessions.",
+    tools: [
+      "configuration_status",
+      "configuration_read",
+      "configuration_sources",
+      "configuration_source_selection",
+      "configuration_source_save",
+      "configuration_source_test",
+      "configuration_source_test_all",
+      "configuration_credential",
+      "configuration_probe",
+      "configuration_preview",
+      "configuration_publish",
+      "configuration_apply",
+      "configuration_apply_state",
+      "configuration_apply_cancel",
+      "source_statistics",
+      "agent_sessions",
+    ],
+  },
+  {
+    topic: "maintenance",
+    title: "维护",
+    summary:
+      "Refresh, rebuild, or verify search indexes and SQLite catalog integrity.",
+    tools: [
+      "rebuild_index",
+      "rebuild_library_search",
+      "rebuild_processor_index",
+      "refresh_index",
+      "verify_catalog",
+      "verify_index",
+      "index_status",
+    ],
+  },
+] as const;
+
+export const HTTP_CORE_TOOL_SET: ReadonlySet<string> = new Set(
+  HTTP_CORE_TOOL_NAMES,
+);
+
+export const HTTP_ON_DEMAND_TOPIC_MAP: ReadonlyMap<string, HttpOnDemandTopic> =
+  new Map(HTTP_ON_DEMAND_TOPICS.map((entry) => [entry.topic, entry]));
+
+export const HTTP_ON_DEMAND_TOOL_SET: ReadonlySet<string> = new Set(
+  HTTP_ON_DEMAND_TOPICS.flatMap((entry) => entry.tools),
+);
+
+/** HTTP MCP discovery tools (ADR 0078); never listed or offered over stdio. */
+export const HTTP_DISCOVERY_TOOLS: readonly Tool[] = [
+  tool(
+    "more_tools",
+    "List on-demand MCP tool topics or fetch full definitions for one topic. Call with {} to list all 9 topics and tool names; pass {topic} to get full schemas and annotations, then call any tool via call_tool. Read-only.",
+    object({ topic: text }, []),
+    true,
+  ),
+  tool(
+    "call_tool",
+    "Call one on-demand (non-core) MCP tool by name with its arguments object. Fetch definitions via more_tools first. Core tools must be called directly. Runs the same validation, errors, and audit recording as direct calls.",
+    object({ name: text, arguments: { type: "object" } }, ["name"]),
+    DESTRUCTIVE_EXTERNAL,
+  ),
+];
+
+export const HTTP_DISCOVERY_TOOL_SET: ReadonlySet<string> = new Set(
+  HTTP_DISCOVERY_TOOLS.map((item) => item.name),
+);
+
+/** Fail fast at startup if the ADR 0078 catalog drifts from declared tools. */
+function assertHttpCatalogIntegrity(): void {
+  const declared = new Set(
+    [...QUERY_TOOLS, ...MAINTENANCE_TOOLS, ...SHARED_VIEW_TOOLS].map(
+      (item) => item.name,
+    ),
+  );
+  const seen = new Set<string>();
+  const register = (name: string) => {
+    if (!declared.has(name))
+      throw new Error(`HTTP MCP catalog references undeclared tool: ${name}`);
+    if (seen.has(name))
+      throw new Error(`HTTP MCP catalog lists tool more than once: ${name}`);
+    seen.add(name);
+  };
+  for (const name of HTTP_CORE_TOOL_NAMES) register(name);
+  for (const entry of HTTP_ON_DEMAND_TOPICS)
+    for (const name of entry.tools) register(name);
+  for (const name of declared) {
+    if (!seen.has(name))
+      throw new Error(`Declared MCP tool missing from HTTP catalog: ${name}`);
+  }
+}
+assertHttpCatalogIntegrity();
