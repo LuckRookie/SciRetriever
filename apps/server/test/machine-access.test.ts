@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import {
@@ -22,6 +22,10 @@ async function startFixture(options: { withArtifacts?: boolean } = {}) {
   if (options.withArtifacts !== false) {
     await mkdir(artifact, { recursive: true });
     await writeFile(join(artifact, "install.md"), "# Install fixture\n");
+    await writeFile(
+      join(artifact, "connection.py"),
+      "#!/usr/bin/env python3\n# connection fixture\n",
+    );
     await writeFile(
       join(artifact, "agent-guide.md"),
       "# Agent guide fixture\n",
@@ -139,6 +143,60 @@ it("serves /agent/install.md without auth, ignores bogus Authorization, and prot
       redirect: "manual",
     });
     expect([303, 401, 404]).toContain(neighbor.status);
+
+    // /agent/connection.py follows the exact same public artifact boundary as /agent/install.md.
+    const conn = await fetch(`${fixture.server.origin}/agent/connection.py`);
+    expect(conn.status).toBe(200);
+    expect(conn.headers.get("content-type")).toBe(
+      "text/x-python; charset=utf-8",
+    );
+    expect(conn.headers.get("content-disposition")).toBe(
+      'attachment; filename="connection.py"',
+    );
+    expect(conn.headers.get("cache-control")).toBe("no-store");
+    expect(conn.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await conn.text()).toBe(
+      "#!/usr/bin/env python3\n# connection fixture\n",
+    );
+
+    const connHead = await fetch(
+      `${fixture.server.origin}/agent/connection.py`,
+      { method: "HEAD" },
+    );
+    expect(connHead.status).toBe(200);
+    expect(await connHead.text()).toBe("");
+
+    const connPost = await fetch(
+      `${fixture.server.origin}/agent/connection.py`,
+      { method: "POST" },
+    );
+    expect(connPost.status).toBe(405);
+    expect(connPost.headers.get("allow")).toBe("GET, HEAD");
+
+    for (let i = 0; i < 12; i += 1) {
+      const response = await fetch(
+        `${fixture.server.origin}/agent/connection.py`,
+        {
+          headers: { Authorization: "Bearer another-wrong-key" },
+        },
+      );
+      expect(response.status).toBe(200);
+    }
+    const stillWorksAfterConn = await fetch(
+      `${fixture.server.origin}/api/v1/intake/instructions`,
+      {
+        headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
+      },
+    );
+    expect(stillWorksAfterConn.status).toBe(200);
+
+    // Built dist artifact matches source skills/sciretriever/scripts/connection.py byte-for-byte.
+    const repoRoot = resolve(new URL("../../..", import.meta.url).pathname);
+    const [sourceBytes, builtBytes] = await Promise.all([
+      readFile(join(repoRoot, "skills/sciretriever/scripts/connection.py")),
+      readFile(join(repoRoot, "apps/server/dist/agent-access/connection.py")),
+    ]);
+    expect(builtBytes.equals(sourceBytes)).toBe(true);
   } finally {
     await fixture.close();
   }
@@ -178,6 +236,12 @@ it("serves intake downloads to Web key and Web login, and reports 503 artifact-u
     const install = await fetch(`${missing.server.origin}/agent/install.md`);
     expect(install.status).toBe(503);
     expect((await install.json()).code).toBe("artifact-unavailable");
+
+    const connMissing = await fetch(
+      `${missing.server.origin}/agent/connection.py`,
+    );
+    expect(connMissing.status).toBe(503);
+    expect((await connMissing.json()).code).toBe("artifact-unavailable");
 
     const skill = await fetch(`${missing.server.origin}/api/v1/intake/skill`, {
       headers: { Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}` },
