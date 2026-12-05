@@ -1,4 +1,5 @@
-"""Offline tests for connection.py, mcp_headers.py, and 401 SSH key refresh.
+"""Offline tests for connection.py (setup, claude-code, refresh, request, mcp),
+mcp_headers.py, and 401 SSH key refresh.
 
 Run directly:
   python3 -I -B -m unittest discover -s skills/sciretriever/tests -p 'test_*.py'
@@ -8,10 +9,14 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -30,9 +35,30 @@ mcp_headers = _load("test_sciretriever_mcp_headers", "mcp_headers.py")
 upload = _load("test_sciretriever_upload", "upload_files.py")
 
 
+def _build_skill_zip(extra_entries: list[tuple[str, bytes, int | None]] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("sciretriever/SKILL.md", "# Synthetic skill\n")
+        zf.writestr(
+            "sciretriever/scripts/connection.py",
+            (SCRIPTS / "connection.py").read_bytes(),
+        )
+        zf.writestr(
+            "sciretriever/scripts/mcp_headers.py",
+            (SCRIPTS / "mcp_headers.py").read_bytes(),
+        )
+        for name, data, mode in extra_entries or []:
+            info = zipfile.ZipInfo(name)
+            if mode is not None:
+                info.external_attr = (mode & 0xFFFF) << 16
+            zf.writestr(info, data)
+    return buf.getvalue()
+
+
 class _SyntheticAuthServer:
-    def __init__(self, expected_key: str):
+    def __init__(self, expected_key: str, *, skill_zip: bytes | None = None):
         self.expected_key = expected_key
+        self.skill_zip = skill_zip if skill_zip is not None else _build_skill_zip()
         self.calls: list[tuple[str, str, str | None]] = []
         parent = self
 
@@ -47,6 +73,17 @@ class _SyntheticAuthServer:
                 parent.calls.append((method, self.path, auth))
                 if auth != "Bearer " + parent.expected_key:
                     self._send(401, {"code": "login-failed"})
+                    return
+                if self.path == "/api/v1/intake/instructions" and method == "GET":
+                    self._send(200, {"protocol_version": 1, "result": {"formats": ["bibtex"]}})
+                    return
+                if self.path == "/api/v1/intake/skill" and method == "GET":
+                    data = parent.skill_zip
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
                     return
                 if self.path == "/mcp" and method == "POST":
                     msg = json.loads(raw) if raw else {}
@@ -132,6 +169,23 @@ class ConnectionTests(unittest.TestCase):
             json.dumps(payload), encoding="utf-8"
         )
 
+    def _isolated_env(self, home: Path, extra_bin: Path | None = None, extra: dict[str, str] | None = None):
+        env = {
+            "PATH": (str(extra_bin) + os.pathsep if extra_bin else "") + os.environ.get("PATH", ""),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+        }
+        if extra:
+            env.update(extra)
+        return env
+
+    def _standalone_script(self) -> Path:
+        standalone_dir = self.root / "standalone"
+        standalone_dir.mkdir(exist_ok=True)
+        target = standalone_dir / "connection.py"
+        shutil.copy2(SCRIPTS / "connection.py", target)
+        return target
+
     def test_reads_same_machine_key_and_mcp_headers_outputs_bearer_json(self):
         service_key = self.root / "service-web-key"
         secret = "s" * 43
@@ -190,7 +244,6 @@ class ConnectionTests(unittest.TestCase):
                 scp_calls.append(list(argv))
                 self.assertEqual(kwargs.get("stdin"), subprocess.DEVNULL)
                 self.assertNotIn("shell", kwargs)
-                # Write rotated key to the temporary destination argument.
                 Path(argv[-1]).write_text(new_key, encoding="utf-8")
                 return subprocess.CompletedProcess(argv, 0, b"", b"")
 
@@ -234,7 +287,6 @@ class ConnectionTests(unittest.TestCase):
                 ctx.exception.hint or "",
             )
             self.assertNotIn(old_key, ctx.exception.hint or "")
-            # Only the single failing HTTP call was attempted (no loop).
             self.assertEqual(len(srv.calls), 1)
         finally:
             srv.close()
@@ -259,10 +311,358 @@ class ConnectionTests(unittest.TestCase):
             reply = json.loads(out.getvalue())
             self.assertEqual(reply["result"]["method"], "tools/list")
             self.assertNotIn(secret, out.getvalue())
-            # initialize, notifications/initialized, tools/list, DELETE /mcp
             self.assertEqual([m for m, _, _ in srv.calls], ["POST", "POST", "POST", "DELETE"])
         finally:
             srv.close()
+
+    def test_setup_same_machine_replaces_old_skill_and_outputs_clean_json(self):
+        secret = "same-machine-" + "z" * 30
+        srv = _SyntheticAuthServer(secret)
+        try:
+            home = self.root / "fake home"
+            (home / ".sciretriever").mkdir(parents=True, mode=0o700)
+            service_key = home / ".sciretriever" / "web-key"
+            service_key.write_text(secret, encoding="utf-8")
+            service_key.chmod(0o600)
+
+            skill_dir = home / ".claude" / "skills" / "sciretriever"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "OLD_MARKER").write_text("old", encoding="utf-8")
+
+            script = self._standalone_script()
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(script),
+                    "setup",
+                    "--address",
+                    srv.address,
+                    "--skill-dir",
+                    str(skill_dir),
+                ],
+                env=self._isolated_env(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn(secret, res.stdout)
+            self.assertNotIn(secret, res.stderr)
+
+            # Single-line JSON output with quoted paths containing spaces.
+            lines = [line for line in res.stdout.splitlines() if line.strip()]
+            self.assertEqual(len(lines), 1)
+            info = json.loads(lines[0])
+            expected_cfg = (home / ".config" / "sciretriever").resolve()
+            self.assertEqual(info["config_dir"], str(expected_cfg))
+            self.assertEqual(info["key_file"], str(service_key.resolve()))
+            self.assertEqual(info["skill_dir"], str(skill_dir.resolve()))
+            self.assertEqual(info["mcp_url"], f"{srv.address}/mcp")
+            self.assertIn(os.path.abspath(sys.executable), info["headers_helper"])
+            self.assertIn(f'"{(skill_dir / "scripts" / "mcp_headers.py").resolve()}"', info["headers_helper"])
+            self.assertIn(f'"{expected_cfg}"', info["headers_helper"])
+
+            # Old skill was backed up and removed after verification; new skill is in place.
+            self.assertFalse((skill_dir / "OLD_MARKER").exists())
+            self.assertFalse((skill_dir.with_name("sciretriever.old")).exists())
+            self.assertTrue((skill_dir / "SKILL.md").is_file())
+            self.assertFalse((expected_cfg / "web-key").exists())  # Same-machine: no copy!
+        finally:
+            srv.close()
+
+    def test_setup_remote_ssh_handles_scp_failure_then_manual_copy_and_scp_success(self):
+        secret = "remote-secret-" + "r" * 29
+        srv = _SyntheticAuthServer(secret)
+        try:
+            home = self.root / "remote-home"
+            home.mkdir()
+            fake_bin = self.root / "fake-bin"
+            fake_bin.mkdir()
+            scp_log = self.root / "scp-args.txt"
+            scp_mode = self.root / "scp-mode.txt"
+            scp_key = self.root / "scp-secret.txt"
+            scp_key.write_text(secret, encoding="utf-8")
+
+            fake_scp = fake_bin / "scp"
+            fake_scp.write_text(
+                f"#!{sys.executable}\n"
+                "import pathlib, sys\n"
+                f"pathlib.Path({str(scp_log)!r}).write_text('\\n'.join(sys.argv[1:]), encoding='utf-8')\n"
+                f"mode = pathlib.Path({str(scp_mode)!r}).read_text(encoding='utf-8').strip()\n"
+                "if mode == 'fail':\n"
+                "    sys.stderr.write('Permission denied (publickey,password).\\n')\n"
+                "    sys.exit(1)\n"
+                f"secret = pathlib.Path({str(scp_key)!r}).read_text(encoding='utf-8')\n"
+                "pathlib.Path(sys.argv[-1]).write_text(secret, encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            fake_scp.chmod(0o755)
+
+            script = self._standalone_script()
+            skill_dir = home / ".claude" / "skills" / "sciretriever"
+            cmd = [
+                sys.executable,
+                "-I",
+                str(script),
+                "setup",
+                "--address",
+                srv.address,
+                "--ssh-host",
+                "lab-gpu",
+                "--remote-key-file",
+                "~/.sciretriever/web-key",
+                "--skill-dir",
+                str(skill_dir),
+            ]
+
+            # 1. BatchMode scp fails -> saves address & connection.json, prints manual scp command.
+            scp_mode.write_text("fail", encoding="utf-8")
+            fail_res = subprocess.run(
+                cmd,
+                env=self._isolated_env(home, fake_bin),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertNotEqual(fail_res.returncode, 0)
+            cfg_dir = (home / ".config" / "sciretriever").resolve()
+            local_key = cfg_dir / "web-key"
+            self.assertTrue((cfg_dir / "address").is_file())
+            self.assertEqual(
+                json.loads((cfg_dir / "connection.json").read_text(encoding="utf-8"))["ssh_host"],
+                "lab-gpu",
+            )
+            self.assertIn(f"scp lab-gpu:~/.sciretriever/web-key {local_key}", fail_res.stderr)
+            self.assertEqual(
+                scp_log.read_text(encoding="utf-8").splitlines()[:4],
+                ["-o", "BatchMode=yes", "--", "lab-gpu:~/.sciretriever/web-key"],
+            )
+
+            # 2. User manually copies key, then re-running the exact same setup command succeeds.
+            local_key.write_text(secret, encoding="utf-8")
+            local_key.chmod(0o600)
+            manual_res = subprocess.run(
+                cmd,
+                env=self._isolated_env(home, fake_bin),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(manual_res.returncode, 0, manual_res.stderr)
+            self.assertNotIn(secret, manual_res.stdout)
+            self.assertTrue((skill_dir / "SKILL.md").is_file())
+
+            # 3. Clean run where BatchMode scp succeeds directly.
+            home2 = self.root / "remote-home-2"
+            home2.mkdir()
+            skill_dir2 = home2 / ".claude" / "skills" / "sciretriever"
+            scp_mode.write_text("ok", encoding="utf-8")
+            ok_res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(script),
+                    "setup",
+                    "--address",
+                    srv.address,
+                    "--ssh-host",
+                    "lab-gpu",
+                    "--skill-dir",
+                    str(skill_dir2),
+                ],
+                env=self._isolated_env(home2, fake_bin),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            copied = home2 / ".config" / "sciretriever" / "web-key"
+            self.assertEqual(copied.read_text(encoding="utf-8"), secret)
+            if os.name != "nt":
+                self.assertEqual(copied.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(secret, ok_res.stdout)
+        finally:
+            srv.close()
+
+    def test_setup_reports_401_and_rejects_malicious_skill_zips_without_losing_existing(self):
+        secret = "good-secret-" + "g" * 31
+        # 1. 401 on wrong key
+        srv401 = _SyntheticAuthServer(secret)
+        try:
+            home = self.root / "home-401"
+            (home / ".sciretriever").mkdir(parents=True, mode=0o700)
+            (home / ".sciretriever" / "web-key").write_text("wrong-" + "w" * 37, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(self._standalone_script()),
+                    "setup",
+                    "--address",
+                    srv401.address,
+                    "--skill-dir",
+                    str(home / "skill"),
+                ],
+                env=self._isolated_env(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("login-failed", res.stderr)
+            self.assertNotIn("wrong-" + "w" * 37, res.stderr)
+        finally:
+            srv401.close()
+
+        # 2. Malicious zip entries: .. traversal, absolute path, symlink
+        bad_cases = [
+            ("dotdot", [("../escape.txt", b"bad", None)]),
+            ("absolute", [("/etc/evil.txt", b"bad", None)]),
+            ("symlink", [("sciretriever/link", b"/etc/passwd", stat.S_IFLNK | 0o777)]),
+        ]
+        for label, extra in bad_cases:
+            srv = _SyntheticAuthServer(secret, skill_zip=_build_skill_zip(extra))
+            try:
+                home = self.root / f"home-zip-{label}"
+                (home / ".sciretriever").mkdir(parents=True, mode=0o700)
+                (home / ".sciretriever" / "web-key").write_text(secret, encoding="utf-8")
+                skill_dir = home / "skill"
+                skill_dir.mkdir(parents=True)
+                (skill_dir / "KEEP_ME").write_text("intact", encoding="utf-8")
+
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        str(self._standalone_script()),
+                        "setup",
+                        "--address",
+                        srv.address,
+                        "--skill-dir",
+                        str(skill_dir),
+                    ],
+                    env=self._isolated_env(home),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertNotEqual(res.returncode, 0, label)
+                self.assertTrue((skill_dir / "KEEP_ME").is_file(), label)
+            finally:
+                srv.close()
+
+    def test_claude_code_registers_mcp_and_handles_no_proxy_and_corrupt_settings(self):
+        secret = "claude-secret-" + "c" * 29
+        home = self.root / "claude-home"
+        cfg_dir = home / ".config" / "sciretriever"
+        cfg_dir.mkdir(parents=True, mode=0o700)
+        key_file = cfg_dir / "web-key"
+        key_file.write_text(secret, encoding="utf-8")
+        key_file.chmod(0o600)
+        (cfg_dir / "address").write_text("http://127.0.0.1:4174\n", encoding="utf-8")
+        (cfg_dir / "connection.json").write_text(
+            json.dumps({"version": 1, "key_file": str(key_file)}), encoding="utf-8"
+        )
+        skill_dir = home / ".claude" / "skills" / "sciretriever"
+        (skill_dir / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS / "connection.py", skill_dir / "scripts" / "connection.py")
+        shutil.copy2(SCRIPTS / "mcp_headers.py", skill_dir / "scripts" / "mcp_headers.py")
+
+        fake_bin = self.root / "claude-bin"
+        fake_bin.mkdir()
+        recorded = self.root / "claude-args.json"
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(recorded)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        fake_claude.chmod(0o755)
+
+        settings_path = home / ".claude" / "settings.json"
+        settings_path.write_text(
+            json.dumps({"theme": "dark", "env": {"NO_PROXY": "localhost"}}),
+            encoding="utf-8",
+        )
+
+        # 1. With HTTP_PROXY set -> registers MCP and appends 127.0.0.1 to env.NO_PROXY, preserving other keys.
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(skill_dir / "scripts" / "connection.py"),
+                "claude-code",
+                "--skill-dir",
+                str(skill_dir),
+            ],
+            env=self._isolated_env(home, fake_bin, {"HTTP_PROXY": "http://127.0.0.1:7890"}),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn(secret, res.stdout)
+        argv = json.loads(recorded.read_text(encoding="utf-8"))
+        self.assertEqual(argv[:5], ["mcp", "add-json", "--scope", "user", "sciretriever"])
+        mcp_json = json.loads(argv[5])
+        self.assertEqual(mcp_json["type"], "http")
+        self.assertEqual(mcp_json["url"], "http://127.0.0.1:4174/mcp")
+        self.assertIn("mcp_headers.py", mcp_json["headersHelper"])
+        self.assertNotIn(secret, argv[5])
+
+        updated = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["theme"], "dark")
+        self.assertEqual(updated["env"]["NO_PROXY"], "localhost,127.0.0.1")
+
+        # 2. Corrupt settings.json with proxy set -> does not modify the file and exits non-zero.
+        corrupt_text = "{not valid json"
+        settings_path.write_text(corrupt_text, encoding="utf-8")
+        bad_res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(skill_dir / "scripts" / "connection.py"),
+                "claude-code",
+                "--skill-dir",
+                str(skill_dir),
+            ],
+            env=self._isolated_env(home, fake_bin, {"HTTPS_PROXY": "http://127.0.0.1:7890"}),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertEqual(settings_path.read_text(encoding="utf-8"), corrupt_text)
+
+        # 3. Without proxy env vars -> leaves settings.json untouched (even if corrupt).
+        no_proxy_res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(skill_dir / "scripts" / "connection.py"),
+                "claude-code",
+                "--skill-dir",
+                str(skill_dir),
+            ],
+            env=self._isolated_env(home, fake_bin),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(no_proxy_res.returncode, 0, no_proxy_res.stderr)
+        self.assertEqual(settings_path.read_text(encoding="utf-8"), corrupt_text)
+        self.assertFalse(json.loads(no_proxy_res.stdout)["no_proxy_updated"])
 
 
 if __name__ == "__main__":

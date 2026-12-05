@@ -139,6 +139,7 @@ export class MachineRouteRegistry {
 const artifactNames = {
   "agent-guide": "agent-guide.md",
   install: "install.md",
+  connection: "connection.py",
   skill: "skill.zip",
   extension: "browser-extension.zip",
 } as const;
@@ -259,13 +260,18 @@ export async function downloadArtifact(
     const bytes = buffer.subarray(0, size);
     response.writeHead(200, {
       "Content-Type":
-        kind === "agent-guide" || kind === "install"
-          ? "text/markdown; charset=utf-8"
-          : "application/zip",
+        kind === "connection"
+          ? "text/x-python; charset=utf-8"
+          : kind === "agent-guide" || kind === "install"
+            ? "text/markdown; charset=utf-8"
+            : "application/zip",
       ...(kind === "install"
         ? {}
         : {
-            "Content-Disposition": `attachment; filename="sciretriever-${artifactNames[kind]}"`,
+            "Content-Disposition":
+              kind === "connection"
+                ? 'attachment; filename="connection.py"'
+                : `attachment; filename="sciretriever-${artifactNames[kind]}"`,
           }),
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",

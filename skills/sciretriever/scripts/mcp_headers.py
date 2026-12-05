@@ -25,7 +25,7 @@ _SPEC.loader.exec_module(connection)
 def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     directory = (
-        Path(args[0]).expanduser() if args else connection.DEFAULT_CONFIG_DIR
+        Path(args[0]).expanduser() if args else connection.default_config_dir()
     )
     try:
         _, key = connection.load_connection(directory)

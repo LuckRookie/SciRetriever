@@ -70,11 +70,16 @@ export async function buildAgentAccess(source = skill, target = output) {
   await mkdir(target, { recursive: true });
   await writeFile(join(target, "agent-guide.md"), `${instructions}\n`);
   await writeFile(join(target, "skill.zip"), zip(entries));
-  // The one install page for Agents (docs/agent/install.md), served without
-  // authentication at /agent/install.md; the same text as on GitHub.
+  // The one install page for Agents (docs/agent/install.md) and the standalone
+  // connection helper (skills/sciretriever/scripts/connection.py), served
+  // without authentication at /agent/install.md and /agent/connection.py.
   await writeFile(
     join(target, "install.md"),
     await readFile(join(repository, "docs/agent/install.md")),
+  );
+  await writeFile(
+    join(target, "connection.py"),
+    await readFile(join(source, "scripts/connection.py")),
   );
   return target;
 }

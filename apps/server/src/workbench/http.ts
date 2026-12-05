@@ -1208,20 +1208,21 @@ export async function startWorkbenchHttp(
       json(response, 400, { protocol_version: 1, code: "credential-in-url" });
       return;
     }
-    const installRoute = (() => {
+    const publicAgentArtifact: "install" | "connection" | null = (() => {
       const address = access.hostAddress(request);
-      if (!address) return false;
+      if (!address) return null;
       let url: URL;
       try {
         url = new URL(request.url ?? "/", address.origin);
       } catch {
-        return false;
+        return null;
       }
-      return (
-        url.origin === address.origin && url.pathname === "/agent/install.md"
-      );
+      if (url.origin !== address.origin) return null;
+      if (url.pathname === "/agent/install.md") return "install";
+      if (url.pathname === "/agent/connection.py") return "connection";
+      return null;
     })();
-    if (installRoute) {
+    if (publicAgentArtifact) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         response.setHeader("Allow", "GET, HEAD");
         json(response, 405, { code: "method-not-allowed" });
@@ -1230,7 +1231,7 @@ export async function startWorkbenchHttp(
       try {
         await downloadArtifact(
           response,
-          "install",
+          publicAgentArtifact,
           options.artifactDirectory ?? ARTIFACT_DIRECTORY,
         );
       } catch (error) {

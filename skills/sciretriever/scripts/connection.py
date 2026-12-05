@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Shared connection-file reader, SSH key refresher, and cross-platform HTTP/MCP helper.
+"""Shared connection-file reader, first-time setup, SSH key refresher, and HTTP/MCP helper.
+
+Standalone: uses only the Python standard library so Agents can download this single
+file from GET <address>/agent/connection.py before the skill is installed.
 
 Connection directory (default: ~/.config/sciretriever):
   - address: single-line HTTP/HTTPS origin, e.g. http://127.0.0.1:4174
@@ -19,10 +22,13 @@ retries once; if that still fails (for example when SSH asks for a password), it
 prints the exact copy command for the user to run once.
 
 Usage:
-  connection.py [--config-dir DIR] refresh
-  connection.py [--config-dir DIR] request METHOD PATH [--data FILE|-]
-                [--content-type TYPE] [--header K:V ...] [-o OUTPUT]
-  connection.py [--config-dir DIR] mcp (tools/list | TOOL_NAME) [--args JSON_OR_@FILE]
+  connection.py setup --address URL --skill-dir DIR [--ssh-host HOST]
+                      [--remote-key-file PATH] [--key-file PATH] [--config-dir DIR]
+  connection.py claude-code [--skill-dir DIR] [--config-dir DIR] [--name sciretriever]
+  connection.py refresh [--config-dir DIR]
+  connection.py request [--config-dir DIR] METHOD PATH [--data FILE|-]
+                        [--content-type TYPE] [--header K:V ...] [-o OUTPUT]
+  connection.py mcp [--config-dir DIR] (tools/list | TOOL_NAME) [--args JSON_OR_@FILE]
 """
 
 import argparse
@@ -31,23 +37,54 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_CONFIG_DIR = Path.home() / ".config" / "sciretriever"
 DEFAULT_REMOTE_KEY_FILE = "~/.sciretriever/web-key"
 CONNECTION_FILE = "connection.json"
 MAX_KEY_FILE_BYTES = 2048
 MAX_RESPONSE = 8 * 1024 * 1024
+MAX_SKILL_ZIP_BYTES = 8 * 1024 * 1024
 _CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _WHITESPACE_OR_CONTROL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_PROXY_ENV_NAMES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+def default_config_dir() -> Path:
+    return Path.home() / ".config" / "sciretriever"
+
+
+def default_service_key_file() -> Path:
+    return Path.home() / ".sciretriever" / "web-key"
+
+
+def default_claude_skill_dir() -> Path:
+    return Path.home() / ".claude" / "skills" / "sciretriever"
+
+
+def default_claude_settings_file() -> Path:
+    return Path.home() / ".claude" / "settings.json"
+
+
+# Backwards-compatible alias for callers inspecting DEFAULT_CONFIG_DIR.
+DEFAULT_CONFIG_DIR = default_config_dir()
 
 
 class ConnectionConfigError(Exception):
@@ -110,9 +147,56 @@ def _validate_remote_key_file(value: object) -> str:
     return value.strip()
 
 
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}-{os.getpid()}-{secrets.token_hex(6)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = -1
+    try:
+        fd = os.open(tmp, flags, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            fd = -1
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), mode)
+            stream.write(text)
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def save_connection_files(config: ConnectionConfig) -> None:
+    config.config_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(config.config_dir, 0o700)
+    _atomic_write_text(config.config_dir / "address", config.address + "\n", 0o600)
+    payload: dict[str, object] = {
+        "version": 1,
+        "key_file": str(config.key_file),
+        "no_proxy": config.no_proxy,
+    }
+    if config.ssh_host is not None:
+        payload["ssh_host"] = config.ssh_host
+        payload["remote_key_file"] = config.remote_key_file or DEFAULT_REMOTE_KEY_FILE
+    _atomic_write_text(
+        config.config_dir / CONNECTION_FILE,
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        0o600,
+    )
+
+
 def load_config(directory: Path | str | None = None) -> ConnectionConfig:
     config_dir = (
-        Path(directory).expanduser() if directory is not None else DEFAULT_CONFIG_DIR
+        Path(directory).expanduser() if directory is not None else default_config_dir()
     )
     try:
         address = _validate_address(
@@ -224,10 +308,17 @@ def load_connection(
     return config, key
 
 
-def _display_arg(value: str) -> str:
-    if re.search(r'[\s"\'\\$`]', value):
-        return '"' + value.replace('"', '\\"') + '"'
-    return value
+def _quote_cli_token(value: str) -> str:
+    if value and re.fullmatch(r"[A-Za-z0-9_./:\\@~-]+", value):
+        return value
+    return '"' + value.replace('"', '\\"') + '"'
+
+
+def format_headers_helper(skill_dir: Path, config_dir: Path, python_exe: str | None = None) -> str:
+    py = os.path.abspath(python_exe or sys.executable)
+    script = str((skill_dir / "scripts" / "mcp_headers.py").resolve())
+    cfg = str(config_dir.resolve())
+    return " ".join(_quote_cli_token(part) for part in (py, script, cfg))
 
 
 def manual_copy_command(config: ConnectionConfig) -> str:
@@ -236,9 +327,9 @@ def manual_copy_command(config: ConnectionConfig) -> str:
     remote = config.remote_key_file or DEFAULT_REMOTE_KEY_FILE
     return (
         "scp "
-        + _display_arg(f"{config.ssh_host}:{remote}")
+        + _quote_cli_token(f"{config.ssh_host}:{remote}")
         + " "
-        + _display_arg(str(config.key_file))
+        + _quote_cli_token(str(config.key_file))
     )
 
 
@@ -265,8 +356,8 @@ def auth_failure_hint(
             "与正在运行的文献库一致，或按安装说明（<地址>/agent/install.md）重新配置连接。"
         )
     return (
-        f"连接配置不可用（{code}）；请按安装说明（<地址>/agent/install.md）第二部分第 1 步"
-        "配置 address 与 connection.json。"
+        f"连接配置不可用（{code}）；请按安装说明（<地址>/agent/install.md）第二部分"
+        "运行 connection.py setup。"
     )
 
 
@@ -338,19 +429,20 @@ def _send_http_once(
     headers: dict[str, str],
     body: bytes | None,
     timeout: int = 70,
+    max_bytes: int = MAX_RESPONSE,
 ) -> tuple[int, dict[str, str], bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with opener.open(req, timeout=timeout) as resp:
-            data = resp.read(MAX_RESPONSE + 1)
-            if len(data) > MAX_RESPONSE:
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
                 raise ConnectionConfigError("response-too-large")
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, resp_headers, data
     except urllib.error.HTTPError as err:
         data = b""
         try:
-            data = err.read(MAX_RESPONSE)
+            data = err.read(max_bytes)
         except (OSError, http.client.HTTPException):
             pass
         resp_headers = {k.lower(): v for k, v in err.headers.items()} if err.headers else {}
@@ -381,6 +473,8 @@ def authenticated_request(
     body: bytes | None = None,
     extra_headers: dict[str, str] | None = None,
     runner=subprocess.run,
+    allow_ssh_refresh: bool = True,
+    max_bytes: int = MAX_RESPONSE,
 ) -> tuple[int, dict[str, str], bytes, str]:
     """Perform an authenticated request; on 401 with ssh_host, refresh once via scp and retry."""
     if not path.startswith("/"):
@@ -395,11 +489,11 @@ def authenticated_request(
             **(extra_headers or {}),
         }
         status, resp_headers, data = _send_http_once(
-            opener, url, method, headers, body
+            opener, url, method, headers, body, max_bytes=max_bytes
         )
         if status != 401:
             return status, resp_headers, data, current_key
-        if attempt == 0 and config.ssh_host:
+        if attempt == 0 and allow_ssh_refresh and config.ssh_host:
             ok, _ = refresh_key_via_ssh(config, runner=runner)
             if ok:
                 current_key = read_key_file(config.key_file)
@@ -407,9 +501,457 @@ def authenticated_request(
         code = _extract_error_code(data, status)
         raise ConnectionConfigError(
             code,
-            auth_failure_hint(config, code, ssh_attempted=bool(config.ssh_host)),
+            auth_failure_hint(
+                config,
+                code,
+                ssh_attempted=bool(config.ssh_host and allow_ssh_refresh),
+            ),
         )
     raise ConnectionConfigError("login-failed")
+
+
+def safe_extract_skill_zip(zip_path: Path, dest_dir: Path) -> Path:
+    """Safely extract skill.zip, rejecting absolute paths, .., and symlinks."""
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    total_uncompressed = 0
+    max_uncompressed = MAX_SKILL_ZIP_BYTES * 4
+    try:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            infos = archive.infolist()
+            if not infos:
+                raise ConnectionConfigError("skill-zip-invalid", "skill.zip 为空。")
+            # First pass: validate every entry before writing anything.
+            validated: list[tuple[zipfile.ZipInfo, Path, bool]] = []
+            for info in infos:
+                name = info.filename
+                if (
+                    not name
+                    or name.startswith("/")
+                    or name.startswith("\\")
+                    or re.match(r"^[A-Za-z]:", name)
+                    or _CONTROL_RE.search(name)
+                ):
+                    raise ConnectionConfigError(
+                        "skill-zip-invalid", f"skill.zip 包含不安全路径：{name}"
+                    )
+                unix_mode = info.external_attr >> 16
+                file_type = stat.S_IFMT(unix_mode)
+                if file_type == stat.S_IFLNK:
+                    raise ConnectionConfigError(
+                        "skill-zip-invalid", f"skill.zip 禁止包含符号链接：{name}"
+                    )
+                if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    raise ConnectionConfigError(
+                        "skill-zip-invalid", f"skill.zip 包含不支持的文件类型：{name}"
+                    )
+                parts = [p for p in re.split(r"[/\\]", name) if p != ""]
+                if not parts or any(p in (".", "..") for p in parts):
+                    raise ConnectionConfigError(
+                        "skill-zip-invalid", f"skill.zip 包含非法路径段：{name}"
+                    )
+                is_dir = info.is_dir() or file_type == stat.S_IFDIR
+                target = dest_root.joinpath(*parts)
+                try:
+                    target.resolve().relative_to(dest_root)
+                except ValueError:
+                    raise ConnectionConfigError(
+                        "skill-zip-invalid", f"skill.zip 路径越界：{name}"
+                    ) from None
+                if not is_dir:
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > max_uncompressed:
+                        raise ConnectionConfigError(
+                            "skill-zip-invalid", "skill.zip 解压后体积超出上限。"
+                        )
+                validated.append((info, target, is_dir))
+
+            for info, target, is_dir in validated:
+                if is_dir:
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(info, "r") as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 65536)
+    except ConnectionConfigError:
+        raise
+    except (zipfile.BadZipFile, OSError) as err:
+        raise ConnectionConfigError(
+            "skill-zip-invalid", f"skill.zip 损坏或无法解压：{err}"
+        ) from None
+
+    extracted = dest_root / "sciretriever"
+    if (
+        not extracted.is_dir()
+        or not (extracted / "SKILL.md").is_file()
+        or not (extracted / "scripts" / "mcp_headers.py").is_file()
+    ):
+        raise ConnectionConfigError(
+            "skill-zip-invalid",
+            "skill.zip 缺少 sciretriever/SKILL.md 或 scripts/mcp_headers.py。",
+        )
+    return extracted
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _verify_installed_skill(skill_dir: Path, config_dir: Path) -> None:
+    script = skill_dir / "scripts" / "mcp_headers.py"
+    if not (skill_dir / "SKILL.md").is_file() or not script.is_file():
+        raise ConnectionConfigError("skill-install-failed", "安装后的 skill 文件不完整。")
+    res = subprocess.run(
+        [os.path.abspath(sys.executable), str(script), str(config_dir)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    if res.returncode != 0:
+        raise ConnectionConfigError(
+            "skill-install-failed", "安装后的 mcp_headers.py 自检失败。"
+        )
+    try:
+        parsed = json.loads(res.stdout)
+    except ValueError:
+        raise ConnectionConfigError(
+            "skill-install-failed", "安装后的 mcp_headers.py 输出不是合法 JSON。"
+        ) from None
+    if not isinstance(parsed, dict) or not str(parsed.get("Authorization", "")).startswith(
+        "Bearer "
+    ):
+        raise ConnectionConfigError(
+            "skill-install-failed", "安装后的 mcp_headers.py 未返回有效的 Authorization 头。"
+        )
+
+
+def _cmd_setup(args, config_dir: Path, output, err_output, *, runner=subprocess.run) -> int:
+    try:
+        address = _validate_address(args.address)
+    except ConnectionConfigError:
+        print(
+            "地址无效；需要包含协议、主机（和端口），例如 http://127.0.0.1:4174。",
+            file=err_output,
+        )
+        return 2
+
+    ssh_host: str | None = None
+    remote_key_file: str | None = None
+    if args.ssh_host is not None:
+        try:
+            ssh_host = _validate_ssh_host(args.ssh_host)
+            remote_key_file = _validate_remote_key_file(
+                args.remote_key_file or DEFAULT_REMOTE_KEY_FILE
+            )
+        except ConnectionConfigError:
+            print("SSH 主机名或远端密钥路径无效。", file=err_output)
+            return 2
+    elif args.remote_key_file is not None:
+        print("--remote-key-file 只能与 --ssh-host 一起使用。", file=err_output)
+        return 2
+
+    skill_dir = Path(args.skill_dir).expanduser().resolve()
+    config_dir = config_dir.expanduser().resolve()
+    if args.key_file is not None:
+        raw_kf = str(args.key_file)
+        if not raw_kf.strip() or _CONTROL_RE.search(raw_kf):
+            print("密钥文件路径无效。", file=err_output)
+            return 2
+        key_file = Path(raw_kf).expanduser()
+        if not key_file.is_absolute():
+            key_file = (config_dir / key_file).resolve()
+        else:
+            key_file = key_file.resolve()
+    elif ssh_host is not None:
+        key_file = (config_dir / "web-key").resolve()
+    else:
+        key_file = default_service_key_file().resolve()
+
+    config = ConnectionConfig(
+        config_dir=config_dir,
+        address=address,
+        key_file=key_file,
+        ssh_host=ssh_host,
+        remote_key_file=remote_key_file,
+        no_proxy=not args.use_proxy,
+    )
+
+    try:
+        save_connection_files(config)
+    except OSError:
+        print(f"无法写入连接配置目录：{config_dir}", file=err_output)
+        return 2
+
+    ssh_attempted = False
+    if ssh_host is not None:
+        ssh_attempted = True
+        ok, cmd = refresh_key_via_ssh(config, runner=runner)
+        if not ok:
+            # If the user already copied the key file manually, verify it below instead of failing immediately.
+            try:
+                read_key_file(config.key_file)
+            except ConnectionConfigError:
+                print(
+                    "已写入地址与连接配置，但无法无密码自动拷贝远端密钥（例如 SSH 需要输入密码）。\n"
+                    "请使用者在自己电脑的终端里运行一次：\n"
+                    f"  {cmd}\n"
+                    "拷贝完成后，再运行同一条 setup 命令即可继续。",
+                    file=err_output,
+                )
+                return 1
+
+    try:
+        key = read_key_file(config.key_file)
+    except ConnectionConfigError as err:
+        if ssh_host is not None:
+            print(
+                auth_failure_hint(config, err.code, ssh_attempted=ssh_attempted),
+                file=err_output,
+            )
+            return 1
+        print(
+            f"没有找到有效的本机密钥文件（{config.key_file}，{err.code}）。"
+            "请先启动文献库服务，或用 --key-file 指定服务的 web-key 路径。",
+            file=err_output,
+        )
+        return 2
+
+    # 1. Verify connectivity and Web key with GET /api/v1/intake/instructions.
+    try:
+        status, _, body, key = authenticated_request(
+            config,
+            key,
+            "GET",
+            "/api/v1/intake/instructions",
+            runner=runner,
+            allow_ssh_refresh=False,
+        )
+    except ConnectionConfigError as err:
+        if err.code == "connection-failed":
+            print(
+                f"连不上文献库（{config.address}）；请检查服务是否已启动，或 SSH 端口转发是否在线。",
+                file=err_output,
+            )
+        elif err.code == "redirect-refused":
+            print(
+                f"文献库地址（{config.address}）返回了重定向；请确认地址与端口正确。",
+                file=err_output,
+            )
+        else:
+            print(
+                auth_failure_hint(config, err.code, ssh_attempted=ssh_attempted),
+                file=err_output,
+            )
+        return 1
+
+    if status == 429:
+        print("失败次数太多被锁定（429 login-rate-limited）；请等 1 分钟再试。", file=err_output)
+        return 1
+    if status != 200:
+        code = _extract_error_code(body, status)
+        print(
+            f"地址校验失败（HTTP {status}，{code}）；请确认 {config.address} 是正在运行的 SciRetriever 文献库。",
+            file=err_output,
+        )
+        return 1
+    try:
+        parsed_info = json.loads(body)
+        if not isinstance(parsed_info, dict) or not isinstance(parsed_info.get("result"), dict):
+            raise ValueError("not intake instructions")
+    except ValueError:
+        print(
+            f"地址（{config.address}）返回的不是 SciRetriever 接口说明；请检查地址与端口。",
+            file=err_output,
+        )
+        return 1
+
+    # 2. Download skill.zip and install safely into --skill-dir.
+    try:
+        status, _, zip_bytes, key = authenticated_request(
+            config,
+            key,
+            "GET",
+            "/api/v1/intake/skill",
+            runner=runner,
+            allow_ssh_refresh=False,
+            max_bytes=MAX_SKILL_ZIP_BYTES,
+        )
+    except ConnectionConfigError as err:
+        print(f"下载 skill 失败（{err.code}）：{err.message}", file=err_output)
+        return 1
+    if status != 200:
+        code = _extract_error_code(zip_bytes, status)
+        print(f"下载 skill 失败（HTTP {status}，{code}）。", file=err_output)
+        return 1
+
+    backup = skill_dir.with_name(skill_dir.name + ".old")
+    had_existing = skill_dir.exists() or skill_dir.is_symlink()
+    moved_backup = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="sciretriever-skill-") as work:
+            work_dir = Path(work)
+            zip_path = work_dir / "skill.zip"
+            zip_path.write_bytes(zip_bytes)
+            extracted = safe_extract_skill_zip(zip_path, work_dir / "extracted")
+            skill_dir.parent.mkdir(parents=True, exist_ok=True)
+            if had_existing:
+                if backup.exists() or backup.is_symlink():
+                    _remove_path(backup)
+                skill_dir.rename(backup)
+                moved_backup = True
+            shutil.copytree(extracted, skill_dir, symlinks=False)
+            _verify_installed_skill(skill_dir, config_dir)
+            if moved_backup and (backup.exists() or backup.is_symlink()):
+                _remove_path(backup)
+    except (ConnectionConfigError, OSError) as err:
+        if moved_backup:
+            try:
+                if skill_dir.exists() or skill_dir.is_symlink():
+                    _remove_path(skill_dir)
+                if backup.exists() or backup.is_symlink():
+                    backup.rename(skill_dir)
+            except OSError:
+                pass
+        msg = err.message if isinstance(err, ConnectionConfigError) else str(err)
+        print(f"安装 skill 失败：{msg}", file=err_output)
+        return 1
+
+    headers_helper = format_headers_helper(skill_dir, config_dir)
+    summary = {
+        "config_dir": str(config_dir),
+        "key_file": str(config.key_file),
+        "skill_dir": str(skill_dir),
+        "mcp_url": f"{config.address}/mcp",
+        "headers_helper": headers_helper,
+    }
+    print(json.dumps(summary, ensure_ascii=False), file=output)
+    return 0
+
+
+def _cmd_claude_code(
+    args, config_dir: Path, output, err_output, *, runner=subprocess.run
+) -> int:
+    try:
+        config = load_config(config_dir)
+    except ConnectionConfigError as err:
+        print(auth_failure_hint(None, err.code), file=err_output)
+        return 2
+
+    skill_dir = (
+        Path(args.skill_dir).expanduser().resolve()
+        if args.skill_dir is not None
+        else default_claude_skill_dir().resolve()
+    )
+    if not (skill_dir / "scripts" / "mcp_headers.py").is_file():
+        print(
+            f"在 {skill_dir} 下没有找到 scripts/mcp_headers.py；请先运行 connection.py setup 安装 skill。",
+            file=err_output,
+        )
+        return 2
+
+    mcp_url = f"{config.address}/mcp"
+    headers_helper = format_headers_helper(skill_dir, config.config_dir)
+    mcp_payload = {
+        "type": "http",
+        "url": mcp_url,
+        "headersHelper": headers_helper,
+    }
+    claude_argv = [
+        args.claude_bin,
+        "mcp",
+        "add-json",
+        "--scope",
+        "user",
+        args.name,
+        json.dumps(mcp_payload, ensure_ascii=False),
+    ]
+    try:
+        res = runner(
+            claude_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except OSError as err:
+        print(f"无法运行 {args.claude_bin}：{err}", file=err_output)
+        return 1
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        print(
+            f"登记 Claude Code MCP 失败（退出码 {res.returncode}）"
+            + (f"：{detail}" if detail else "。"),
+            file=err_output,
+        )
+        return 1
+
+    settings_path = (
+        Path(args.settings_file).expanduser().resolve()
+        if args.settings_file is not None
+        else default_claude_settings_file()
+    )
+    no_proxy_updated = False
+    if any(os.environ.get(name) for name in _PROXY_ENV_NAMES):
+        host = urllib.parse.urlsplit(config.address).hostname or ""
+        try:
+            settings_data = (
+                json.loads(settings_path.read_text(encoding="utf-8"))
+                if settings_path.exists()
+                else {}
+            )
+            if not isinstance(settings_data, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError):
+            print(
+                f"{settings_path} 不是合法的 JSON，没有改动；请使用者检查这个文件。",
+                file=err_output,
+            )
+            return 1
+        env = settings_data.get("env")
+        if env is None:
+            env = {}
+            settings_data["env"] = env
+        elif not isinstance(env, dict):
+            print(
+                f"{settings_path} 的 env 字段不是对象，没有改动；请使用者检查这个文件。",
+                file=err_output,
+            )
+            return 1
+        existing = env.get("NO_PROXY", "")
+        if not isinstance(existing, str):
+            print(
+                f"{settings_path} 的 env.NO_PROXY 不是字符串，没有改动；请使用者检查这个文件。",
+                file=err_output,
+            )
+            return 1
+        hosts = [item.strip() for item in existing.split(",") if item.strip()]
+        if host and host not in hosts:
+            hosts.append(host)
+            env["NO_PROXY"] = ",".join(hosts)
+            _atomic_write_text(
+                settings_path,
+                json.dumps(settings_data, ensure_ascii=False, indent=2) + "\n",
+                0o600,
+            )
+            no_proxy_updated = True
+
+    summary = {
+        "mcp_name": args.name,
+        "mcp_url": mcp_url,
+        "headers_helper": headers_helper,
+        "no_proxy_updated": no_proxy_updated,
+        "settings_file": str(settings_path) if no_proxy_updated else None,
+    }
+    print(json.dumps(summary, ensure_ascii=False), file=output)
+    return 0
 
 
 def _cmd_refresh(config_dir: Path, output, err_output) -> int:
@@ -585,19 +1127,58 @@ def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
             pass
 
 
+def _add_config_dir_arg(target: argparse.ArgumentParser, dest: str) -> None:
+    target.add_argument(
+        "--config-dir",
+        dest=dest,
+        type=Path,
+        default=None,
+        help="连接配置目录（含 address 与 connection.json，默认 ~/.config/sciretriever）",
+    )
+
+
 def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
-        "--config-dir",
-        type=Path,
-        help="连接配置目录（含 address 与 connection.json，默认 ~/.config/sciretriever）",
-    )
+    _add_config_dir_arg(parser, "root_config_dir")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("refresh", help="经 SSH 重新拷贝 web-key")
+
+    setup_p = sub.add_parser("setup", help="一次完成连接配置、密钥校验与 skill 安装")
+    _add_config_dir_arg(setup_p, "sub_config_dir")
+    setup_p.add_argument("--address", required=True, help="文献库地址，例如 http://127.0.0.1:4174")
+    setup_p.add_argument("--skill-dir", required=True, help="skill 安装目录")
+    setup_p.add_argument("--ssh-host", default=None, help="远程服务器的 SSH 主机名")
+    setup_p.add_argument(
+        "--remote-key-file",
+        default=None,
+        help="远程服务器上的 web-key 路径（默认 ~/.sciretriever/web-key）",
+    )
+    setup_p.add_argument("--key-file", default=None, help="本机密钥文件路径")
+    setup_p.add_argument(
+        "--use-proxy",
+        action="store_true",
+        help="允许通过环境代理访问文献库（默认绕过代理）",
+    )
+
+    claude_p = sub.add_parser(
+        "claude-code", help="为 Claude Code 登记 HTTP 版 MCP，并在设了代理时写入 NO_PROXY"
+    )
+    _add_config_dir_arg(claude_p, "sub_config_dir")
+    claude_p.add_argument(
+        "--skill-dir",
+        default=None,
+        help="skill 安装目录（默认 ~/.claude/skills/sciretriever）",
+    )
+    claude_p.add_argument("--name", default="sciretriever", help="MCP 服务名，默认 sciretriever")
+    claude_p.add_argument("--claude-bin", default="claude", help="claude 可执行文件名或路径")
+    claude_p.add_argument("--settings-file", default=None, help="settings.json 路径（默认 ~/.claude/settings.json）")
+
+    refresh_p = sub.add_parser("refresh", help="经 SSH 重新拷贝 web-key")
+    _add_config_dir_arg(refresh_p, "sub_config_dir")
 
     req = sub.add_parser("request", help="带 Web 密钥发送 HTTP 请求（不把密钥放进命令行）")
+    _add_config_dir_arg(req, "sub_config_dir")
     req.add_argument("method", help="HTTP 方法，如 GET、POST")
     req.add_argument("path", help="以 / 开头的请求路径，如 /api/v1/intake/instructions")
     req.add_argument("--data", help="请求体文件路径，或 - 表示标准输入")
@@ -606,11 +1187,18 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
     req.add_argument("-o", "--output", help="响应体输出文件路径")
 
     mcp = sub.add_parser("mcp", help="经 Streamable HTTP 调用一次 MCP（tools/list 或工具名）")
+    _add_config_dir_arg(mcp, "sub_config_dir")
     mcp.add_argument("action", help="tools/list 或 MCP 工具名（如 search_library）")
     mcp.add_argument("--args", default="{}", help="工具参数 JSON 或 @文件路径")
 
     args = parser.parse_args(argv)
-    config_dir = args.config_dir if args.config_dir is not None else DEFAULT_CONFIG_DIR
+    chosen_dir = args.sub_config_dir if args.sub_config_dir is not None else args.root_config_dir
+    config_dir = chosen_dir if chosen_dir is not None else default_config_dir()
+
+    if args.command == "setup":
+        return _cmd_setup(args, config_dir, output, err_output)
+    if args.command == "claude-code":
+        return _cmd_claude_code(args, config_dir, output, err_output)
     if args.command == "refresh":
         return _cmd_refresh(config_dir, output, err_output)
     if args.command == "request":
