@@ -127,6 +127,7 @@ export class IntakeFileItems {
     {
       stop: AbortController;
       promise: Promise<void>;
+      onDone?: () => void;
       active: Map<
         string,
         {
@@ -459,8 +460,16 @@ export class IntakeFileItems {
         : {}),
     };
   }
-  start(s: StoredImportSession, items: readonly StoredIntakeItem[]) {
-    if (this.recognizing.has(s.batch_id)) return;
+  start(
+    s: StoredImportSession,
+    items: readonly StoredIntakeItem[],
+    onDone?: () => void,
+  ): boolean {
+    const running = this.recognizing.get(s.batch_id);
+    if (running) {
+      if (onDone && !running.onDone) running.onDone = onDone;
+      return true;
+    }
     const pending = items.filter(
       (i) =>
         i.work &&
@@ -471,7 +480,7 @@ export class IntakeFileItems {
           i.work?.included === true) &&
         (!i.work.result || i.recognition?.state === "cancelled"),
     );
-    if (!pending.length) return;
+    if (!pending.length) return false;
     const stop = new AbortController();
     const active = new Map<
       string,
@@ -488,6 +497,7 @@ export class IntakeFileItems {
         file_name: first.file_name,
         step: 1,
       });
+    let completed = false;
     const promise = new Promise<void>((resolve) => setImmediate(resolve))
       .then(async () => {
         for (let index = 0; index < pending.length; index++) {
@@ -548,14 +558,25 @@ export class IntakeFileItems {
               step: 1,
             });
         }
+        if (!stop.signal.aborted) completed = true;
       })
-      .finally(() => this.recognizing.delete(s.batch_id));
-    this.recognizing.set(s.batch_id, { stop, promise, active });
+      .finally(() => {
+        const entry = this.recognizing.get(s.batch_id);
+        this.recognizing.delete(s.batch_id);
+        if (completed) entry?.onDone?.();
+      });
+    this.recognizing.set(s.batch_id, {
+      stop,
+      promise,
+      active,
+      ...(onDone ? { onDone } : {}),
+    });
     void promise.catch(() =>
       this.logger.warn(
         "Recognition work interrupted; a later preview may retry",
       ),
     );
+    return true;
   }
   async cancel(s: StoredImportSession) {
     const current = this.recognizing.get(s.batch_id);

@@ -89,7 +89,7 @@ node scripts/migrate-citation-limits-v19.mjs /absolute/path/to/offline-copy.sqli
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition <名字>
 ```
 
-命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-addition-already-applied` 拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations` 与 `web-key-intake`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
+命令只做追加，在一个事务里完成。已经追加过的一项再执行会以 `catalog-addition-already-applied` 拒绝，库不受影响。追加之后旧版本仍能照常读写这个库，所以换回旧构建不需要撤销；例外是重建表的 `document-translations`、`web-key-intake` 与 `intake-auto-confirm-folders`，执行前都要先停服并做好备份，执行之后旧版本不能打开这个库，换回旧构建要先恢复执行前的备份。执行并换上新版本之后，检索结果会标“索引不是最新”，因为中文、日文、韩文改为按字检索：执行一次 `sciretriever maintenance rebuild-index` 重建全文索引，再执行一次 `sciretriever maintenance rebuild-library-search` 重写书目检索的行。两条命令都可以在服务运行时执行，重建完成之前检索照常可用，只是中文的部分词查不到。在一个 35 万篇、绝大多数只有书目的库上，前一条用了约 2 小时，后一条约 5 分钟。每个版本要追加哪一项，见[更新记录](../../CHANGELOG.md)。
 
 `document-layers` 为概览与脉络新建一张登记表，是普通追加，不停服：先执行追加，再换上新版本（新版本在没有这张表的库上拒绝启动）。
 
@@ -113,7 +113,13 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition web-key-intake
 ```
 
-当前版本需要八项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部八项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
+`intake-auto-confirm-folders` 重建 `intake_batches`（放行 `confirmation = 'after-recognition'`），为 `import_sessions` 追加 `folder_ids_json` 与 `recognition_started`，并新增批次列表筛选所需的 `intake_batches_state_order` 与 `import_record_results_pending_decision` 两个小索引，保留全部既有旧行，不触碰文献大表。**这是存储 4.4 的例外：执行前必须先停服并保存一致性备份；执行完成后旧构建将无法打开这个库，回退须先恢复执行前的备份**：
+
+```bash
+sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition intake-auto-confirm-folders
+```
+
+当前版本需要九项，必须按这个顺序执行：`library-scale-04-07`、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`（见[存储技术合同 4.4](../architecture/technical/07-versioned-storage.md#44-只加的结构变化不停服)）。`schema-init` 新建的库已含全部九项。`library-scale-04-07` 加入按篇保存的文献库状态、计数与分页的结构，执行后由服务在后台按批回填，回填完成之前计数带 `counts_backfill_pending`；`archive-unresolved-issues` 只加一个索引。
 
 缺几项时，按 `catalog-addition-required` 报出的名字逐项执行，每次一项。`library-trash` 加入文献的“最近删除”（一张空表、一个索引和九个触发器，见[存储 7](../architecture/technical/07-versioned-storage.md#7-运行审查存储)）：
 

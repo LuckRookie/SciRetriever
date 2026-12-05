@@ -48,6 +48,7 @@ const batch = {
   state: "running",
   result: null,
   confirmation: null,
+  folder_ids: [],
   confirmed_at: null,
   initiated_by: "local:web",
   source: null,
@@ -614,4 +615,149 @@ it("parses add-from-reference requests, results, and batch request reference sou
       request: { query: "abc", source: refSource },
     }),
   ).toThrow();
+});
+
+it("parses confirmation=after-recognition, folder_ids, and batch list filters", async () => {
+  const { parseIntakeCreate, parseIntakeBatchListFilters, INTAKE_LIMITS } =
+    await import("../src/index.js");
+  const f1 = "00000000-0000-4000-8000-0000000000a1";
+  const f2 = "00000000-0000-4000-8000-0000000000a2";
+
+  expect(
+    parseIntakeCreate({
+      format: "file",
+      source: null,
+      scope: "Dragged PDFs",
+      confirmation: "after-recognition",
+      folder_ids: [f1, f2, f1],
+    }),
+  ).toEqual({
+    format: "file",
+    source: null,
+    scope: "Dragged PDFs",
+    file_name: null,
+    import_user_tags: true,
+    metadata_only: false,
+    confirmation: "after-recognition",
+    folder_ids: [f1, f2],
+  });
+
+  // Defaults when confirmation and folder_ids are omitted
+  expect(
+    parseIntakeCreate({
+      format: "bibtex",
+      source: null,
+      scope: "Export file",
+    }),
+  ).toMatchObject({
+    confirmation: "batch",
+    folder_ids: [],
+  });
+
+  // after-recognition rejects non-file, source !== null, or metadata_only: true
+  for (const bad of [
+    {
+      format: "bibtex",
+      source: null,
+      scope: "x",
+      confirmation: "after-recognition",
+    },
+    {
+      format: "file",
+      source: {
+        system: "zotero",
+        library_id: "groups/1",
+        identity: "global",
+        name: "G",
+      },
+      scope: "x",
+      confirmation: "after-recognition",
+    },
+    {
+      format: "file",
+      source: null,
+      scope: "x",
+      metadata_only: true,
+      confirmation: "after-recognition",
+    },
+    {
+      format: "file",
+      source: null,
+      scope: "x",
+      confirmation: "per-item",
+    },
+    {
+      format: "file",
+      source: null,
+      scope: "x",
+      folder_ids: ["not-a-uuid"],
+    },
+    {
+      format: "file",
+      source: null,
+      scope: "x",
+      folder_ids: Array.from(
+        { length: INTAKE_LIMITS.folder_ids + 1 },
+        (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      ),
+    },
+  ])
+    expect(() => parseIntakeCreate(bad)).toThrow();
+
+  // IntakeBatch accepts confirmation=after-recognition and folder_ids on import batches only
+  const autoBatch = {
+    ...batch,
+    kind: "import",
+    confirmation: "after-recognition",
+    folder_ids: [f1, f2],
+    request: { format: "file", file_name: null },
+  };
+  expect(parseIntakeBatch(autoBatch)).toMatchObject({
+    confirmation: "after-recognition",
+    folder_ids: [f1, f2],
+  });
+  expect(() => parseIntakeBatch({ ...batch, folder_ids: [f1] })).toThrow();
+  expect(() =>
+    parseIntakeBatch({ ...autoBatch, folder_ids: [f1, f1] }),
+  ).toThrow();
+
+  // List query filters (states + needs_decision)
+  expect(
+    parseIntakeBatchQuery({
+      operation: "list",
+      request: {
+        limit: 20,
+        states: ["collecting", "awaiting-confirmation", "collecting"],
+        needs_decision: true,
+      },
+    }),
+  ).toEqual({
+    operation: "list",
+    request: {
+      limit: 20,
+      cursor: null,
+      states: ["collecting", "awaiting-confirmation"],
+      needs_decision: true,
+    },
+  });
+  expect(
+    parseIntakeBatchSummaryQuery({
+      operation: "list-summary",
+      request: { needs_decision: false },
+    }),
+  ).toEqual({
+    operation: "list-summary",
+    request: { limit: 50, cursor: null, needs_decision: false },
+  });
+  expect(
+    parseIntakeBatchListFilters({ states: ["running"], needs_decision: true }),
+  ).toEqual({ states: ["running"], needs_decision: true });
+  for (const bad of [
+    { states: ["unknown"] },
+    { states: "running" },
+    { needs_decision: "yes" },
+  ])
+    expect(() =>
+      parseIntakeBatchQuery({ operation: "list", request: bad }),
+    ).toThrow();
 });

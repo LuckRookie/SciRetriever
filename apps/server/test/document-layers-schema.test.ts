@@ -10,6 +10,7 @@ import {
   DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
+  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
@@ -148,6 +149,23 @@ it("upgrades an archived catalog without the layers table by the plain document-
           path,
           "--addition",
           WEB_KEY_INTAKE_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
         ],
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),

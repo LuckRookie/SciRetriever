@@ -12,6 +12,7 @@ import {
   parseLiteratureId,
   parseStrictJsonObject,
   parseIntakeDecision,
+  parseIntakeBatchListFilters,
   parseIntakeFileName,
   parseIntakeRelativePath,
 } from "@sciretriever/contracts";
@@ -47,7 +48,7 @@ LiteratureMetadata = {title:string|null,authors:Author[],abstract:string|null,pu
 Author = {kind:person|organization|unknown,display_name:string,given_name:string|null,family_name:string|null,orcid:string|null,affiliations:{name:string,ror:string|null}[]}
 IntakeFile = {external_id:string,file_name:string,media_type:string,preferred:boolean,size_bytes?:number|null,sha256?:string|null}
 IntakeAnnotation = {external_id:string,file_external_id:string,kind:highlight|underline|region|note|text|ink,quote?:string,note?:string,color?:string|null,page_index?:number|null,coordinate_space?:pdf-bottom-left|normalized-top-left,rects?:[number,number,number,number][]}
-IntakeBatch = {batch_id:string,kind:topic|citation|import|legacy,source:{system:string,library_id:string,identity:global|local|adhoc,name:string}|null,confirmation:batch|per-item|null,state:collecting|awaiting-confirmation|running|finished|cancelled|withdrawn,result:completed|partial|failed|interrupted|null,initiated_by:string,created_at:string,confirmed_at:string|null,finished_at:string|null,label:string,default_label:string,renamed:boolean,request:object,counts:{hits:number,created:number,enriched:number,matched:number,rejected:number,restored:number,conflicts:number,possible_duplicates:number,pending_decision:number,needs_metadata:number},pdf:{has_pdf:number,unavailable:number,pending:number},full_text:{total:number,obtained:number,missing:number,exhausted:number},estimates:{acquire_pdf:number,parse:number},progress:{phase:metadata|files|closing,processed_items:number,total_items:number,files:object}|null}
+IntakeBatch = {batch_id:string,kind:topic|citation|import|legacy,source:{system:string,library_id:string,identity:global|local|adhoc,name:string}|null,confirmation:batch|per-item|after-recognition|null,folder_ids:string[],state:collecting|awaiting-confirmation|running|finished|cancelled|withdrawn,result:completed|partial|failed|interrupted|null,initiated_by:string,created_at:string,confirmed_at:string|null,finished_at:string|null,label:string,default_label:string,renamed:boolean,request:object,counts:{hits:number,created:number,enriched:number,matched:number,rejected:number,restored:number,conflicts:number,possible_duplicates:number,pending_decision:number,needs_metadata:number},pdf:{has_pdf:number,unavailable:number,pending:number},full_text:{total:number,obtained:number,missing:number,exhausted:number},estimates:{acquire_pdf:number,parse:number},progress:{phase:metadata|files|closing,processed_items:number,total_items:number,files:object}|null}
 IntakeFileStatus = {file_id:string,external_id:string,record_external_id:string,literature_id:string,file_name:string,size_bytes:number|null,expected_sha256:string|null,action:upload|hash,status:pending|uploaded|existing|conflict,sha256:string|null,reason:string|null}
 IntakeItemResult = {sequence:number,record_index:number,external_id:string,disposition:created|enriched|matched|restored|conflict|rejected|pending-decision|excluded,literature_id:string|null,meta_literature_id:string|null,reason:string|null,line?:{number:number,text:string}}
 IntakeSummary = {full_text:{total:number,obtained:number,missing:number,exhausted:number},records:{created:number,enriched:number,matched:number,conflicts:number,rejected:number,restored:number,possible_duplicates:number,pending_decision:number,needs_metadata:number},files:{upload:number,hash:number,uploaded:number,existing:number,conflicts:number,missing:number,unpaired:number},annotations:{supported:number,unsupported:number,imported:number,deferred:number,importable?:number,by_reason?:{unsupported-kind,annotation-other-file,pdf-differs,file-missing,position-invalid,comment-too-long,quote-invalid,already-imported:number}},excluded:{kind:string,count:number}[],lookup?:IntakeLookupSummary}
@@ -109,7 +110,8 @@ export function importInterface(formats: readonly string[]) {
       }),
     ),
     semantics: [
-      `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
+      `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Optional confirmation defaults to batch; after-recognition is only for sourceless file-only batches (format=file, source=null, metadata_only=false), rejects /data with intake-input-invalid, finishes recognition on the server once preview starts, and auto-confirms when recognition completes (unless /preview/cancel is called; never-previewed batches do not auto-confirm). Optional folder_ids lists up to ${IMPORT_LIMITS.folder_ids} existing folder UUIDs (missing IDs fail create with intake-folder-target-missing); admitted papers (including late pending decisions) are added to those folders, and folders deleted before admission are skipped and recorded in summary.excluded. Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
+      "List batches (/batches/list): optional states filters by IntakeBatchState[]; optional needs_decision=true selects confirmed batches with counts.pending_decision > 0. When both states and needs_decision=true are supplied, their union is returned in descending (created_at, batch_id) order with cursor pagination.",
       `Decide one item: POST /api/v1/intake/batches/:batch_id/items/:item_id/decide {"protocol_version":1,"request":{"decision":D}} where D is one of ${INTAKE_DECISION_EXAMPLES.map((e) => JSON.stringify(e)).join(", ")}: merge names one of the item's possible_duplicates, candidate one of recognition.candidates, include or exclude an unpaired file or an unrecognized lookup line. Only a kind the item currently lists is accepted, else intake-decision-invalid. The response is the updated IntakeBatchItem with decided_by and decided_at.`,
       'Usage estimates are a query operation, not part of intake: an Agent calls the HTTP MCP tool usage_estimate (the Web uses POST /api/v1/query/usage-estimate, the CLI usage estimate) with {"kind":"archive","request":{"selector":S}}. Select by search conditions with S = {"kind":"query","query":LibraryQuery}, for example {"kind":"query","query":{"intake_batch_ids":[batch_id]}} for this batch\'s papers (statuses may list only READY), or by IDs with {"kind":"literatures","literature_ids":[...]} (1 to 10000).',
       "records is a public format for neutral items. When a source has a dedicated adapter, send its original data instead of rewriting it into records.",
@@ -385,8 +387,20 @@ export function importHttpRoutes(
             importObject(request, []);
             result = await service.listFolders();
           } else if (operation === "list") {
-            const p = page(request, "batch");
-            result = await service.list(p.cursor, p.limit);
+            const r = importObject(
+              request,
+              [],
+              ["cursor", "limit", "states", "needs_decision"],
+            );
+            const filters = parseIntakeBatchListFilters(r);
+            const p = page(
+              {
+                ...(r.cursor === undefined ? {} : { cursor: r.cursor }),
+                ...(r.limit === undefined ? {} : { limit: r.limit }),
+              },
+              "batch",
+            );
+            result = await service.list(p.cursor, p.limit, filters);
           } else if (operation === "data") {
             const r = importObject(request, ["sequence", "data"]);
             result = {

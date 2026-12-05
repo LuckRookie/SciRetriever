@@ -48,6 +48,7 @@ export async function startIntake(
     state: "running",
     result: null,
     confirmation: null,
+    folder_ids: [],
     confirmed_at: null,
     initiated_by: webKey ? "web-key" : `local:${entryOrigin}`,
     source: null,

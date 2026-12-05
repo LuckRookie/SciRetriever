@@ -11,6 +11,7 @@ import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   CATALOG_ADDITIONS,
+  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { withoutWebKeyIntake } from "./web-key-intake-fixture.js";
@@ -172,6 +173,29 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
         ddl_fingerprint: WEB_KEY_INTAKE_ADDITION.ddl_fingerprint,
       },
     });
+    await expect(inspectCatalogSchema(catalogPath)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          catalogPath,
+          "--addition",
+          INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+        ],
+        { home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+        ddl_fingerprint: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.ddl_fingerprint,
+      },
+    });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
       status: "ready",
     });
@@ -204,8 +228,9 @@ it("rebuilds the three intake tables via web-key-intake keeping all rows, foreig
       ).toEqual(deviceDdlsBefore);
       // Old releases that expect pre-web-key-intake DDL refuse to open the upgraded catalog.
       const prevConfig = catalogConfigFor(
-        CATALOG_ADDITIONS.filter(
-          (a) => a.name !== WEB_KEY_INTAKE_ADDITION.name,
+        CATALOG_ADDITIONS.slice(
+          0,
+          CATALOG_ADDITIONS.indexOf(WEB_KEY_INTAKE_ADDITION),
         ),
       );
       expect(() => readCatalogLayout(check, prevConfig)).toThrow();

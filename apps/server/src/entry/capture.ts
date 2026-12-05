@@ -322,6 +322,7 @@ export class CaptureService {
             state: "running",
             result: null,
             confirmation: "per-item",
+            folder_ids: [],
             confirmed_at: at,
             initiated_by: "web-key",
             source: {
