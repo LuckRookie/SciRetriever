@@ -1889,7 +1889,7 @@ DuplicatePair
   pair_id: str
   literatures: (LiteratureId, LiteratureId)   # a、b
   similarity: float                           # 标题相似度
-  reasons: tuple["title" | "first-author" | "year", ...]   # 命中的几条
+  reasons: tuple["title-similarity" | "first-author" | "year", ...]   # 命中的几条
 ```
 
 - 读清单时同时给出最近一次扫描的时间。
