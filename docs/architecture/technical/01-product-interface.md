@@ -714,9 +714,9 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 | `browser` | 所属登录的浏览器与系统简写（与“已登录的浏览器”相同），不含令牌 |
 | `current` | 最近一次有人操作的那个页面为 true，只有一个 |
 | `updated_at`、`interacted_at` | 视野最近一次变化、最近一次有人操作 |
-| `page`、`address` | 页面（与地址里 `view` 的取值相同）与页面自己的相对地址（`/?…`）；地址去掉 `session` 等连接参数 |
+| `page`、`address` | 页面（与地址里 `view` 的取值相同）与页面自己的相对地址（`/?…`）；地址去掉连接参数 `client_id`（`session` 是批次页的参数，保留） |
 | `library` | 文献库一类的页面：`query`（与地址里的 LibraryQuery 相同）、`folder_id`、`batch_id`、`sort`、`focused_literature_id`（右栏那一篇）、`selection: {count, literature_ids}`（最多 1,000 个） |
-| `reading` | 阅读页：`literature_id`、`material`（`pdf` 或 `document`）、`pdf_sha256`、`document_version_id`、`view`（PDF、全文、概览、脉络）、`layer`、`language`（原文、译文、对照）、`anchor`（[阅读体验 4.1](../web/reading-experience.md#41-锚点)的锚点记录）、`visible: {from, to}`（屏幕上第一块与最后一块的锚点）、`selection`（选中而未划的文字）、`focused_mark_id`（选中或刚划下的那条）、`visible_mark_ids`（最多 200 个） |
+| `reading` | 阅读页：`literature_id`、`material`（`pdf` 或 `document`）、`pdf_sha256`、`document_version_id`、`view`、`layer`（取值与地址里的相同：`view` 为 `pdf` 或 `doc`，读本的 `layer` 为 `overview`、`outline`、`full`）、`language`（原文、译文、对照）、`anchor`（[阅读体验 4.1](../web/reading-experience.md#41-锚点)的锚点记录）、`visible: {from, to}`（屏幕上第一块与最后一块的锚点）、`selection`（选中而未划的文字）、`focused_mark_id`（选中或刚划下的那条）、`visible_mark_ids`（最多 200 个） |
 | `settings` | 设置页的分区名，不带任何填写中的值 |
 
 - 阅读页的 `selection` 与批注的锚点同形（[用户整理 5.2](09-user-organization.md#52-锚点)）：`quote`（最多 4,000 字符）、`quote_prefix`、`quote_suffix`，加 PDF 锚点或全文锚点。
@@ -727,14 +727,14 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 - POST `/api/shared-view` `{view_id, view}`：视野变化后 500 ms 内送一次，没有变化时每 60 秒送一次心跳；请求体最多 64 KiB。开关关着时返回 `{enabled:false}`，页面停止发送。
 - POST `/api/shared-view/close` `{view_id}`：页面关闭（`pagehide`）时送。
 - 服务只在内存里保存，不写盘、不进 catalog；3 分钟没有心跳的丢掉；全服务最多 16 份，超出时丢掉最久没操作的。服务重启后视野为空，页面重连后再送。
-- GET `/api/shared-view/settings` → `{enabled, last_read_at, last_read_by}`；POST 同一路径 `{enabled}`。关掉时立刻丢掉所有视野。开关与最近一次读取存在文献库目录下的 `web-shared-view.json`（0600，临时文件加改名），所有浏览器与 Agent 看到同一个值；文件坏了按默认（开）处理并写日志。
+- GET `/api/shared-view/settings` → `{enabled, last_read_at, last_read_by}`；POST 同一路径 `{enabled}`。关掉时立刻丢掉所有视野。开关与最近一次读取存在 `~/.sciretriever/web-shared-view.json`（与 `web-sessions.json` 同一目录）（0600，临时文件加改名），所有浏览器与 Agent 看到同一个值；文件坏了按默认（开）处理并写日志。
 
 **给你看 `SharedShow`**
 
 - `target` 三种之一：
   - `{kind:"literature", literature_id, location?}`：`location` 是 `{mark_id}`、PDF 锚点或全文锚点（与批注同形）之一；
   - `{kind:"scope", folder_id | batch_id | filter_id | query}`：在文献库页打开这个范围；一组任意的文献先放进文件夹或存为筛选再给看；
-  - `{kind:"address", address}`：这个工作台自己的相对地址（`/?…`），不接受别的主机、`session` 参数或认证材料。
+  - `{kind:"address", address}`：这个工作台自己的相对地址（`/?…`），不接受别的主机、`client_id` 或认证材料。
 - `note`：一句纯文本，最多 200 字符，原样显示。
 - 服务在内存里保留最近 10 项，24 小时过期；状态 `waiting`、`opened`、`dismissed`、`expired`。网页随“进行中”的刷新读取：GET `/api/shared-view/shows`，POST `/api/shared-view/shows/resolve` `{show_id, action: "opened" | "dismissed"}`；一处处理，各页面都收起。
 - 建立时核对目标存在（文献、批注、文件夹、批次、筛选），不存在返回对应的 `*-not-found`；地址不合规返回 `shared-view-address-invalid`。
