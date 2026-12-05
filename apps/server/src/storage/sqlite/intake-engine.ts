@@ -216,7 +216,7 @@ function readIntakeBatchFields(
     row.kind === "import"
       ? db
           .prepare(
-            "SELECT library_json,phase,record_count,folder_ids_json FROM import_sessions WHERE batch_id=?",
+            "SELECT library_json,phase,record_count,folder_ids_json,file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
           )
           .get(id)
       : undefined;
@@ -230,6 +230,86 @@ function readIntakeBatchFields(
         state = "finished";
         result = "interrupted";
       } else throw error;
+    }
+  }
+  const processAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return false;
+      if (code === "EPERM") return true;
+      throw error;
+    }
+  };
+  let file_items = 0;
+  let recognition: {
+    readonly state: "idle" | "running" | "done" | "cancelled";
+    readonly recognized: number;
+    readonly total: number;
+  } | null = null;
+  if (imported) {
+    const preConfirmation =
+      row.confirmed_at === null &&
+      (state === "collecting" || state === "awaiting-confirmation");
+    if (imported.file_items_count !== null) {
+      file_items = Number(imported.file_items_count);
+      if (file_items > 0 && preConfirmation) {
+        const rec: {
+          total?: number;
+          recognized?: number;
+          cancelled?: number;
+          previewed?: boolean;
+          running_pid?: number | null;
+        } =
+          imported.recognition_summary_json === null
+            ? {}
+            : JSON.parse(String(imported.recognition_summary_json));
+        const total = typeof rec.total === "number" ? rec.total : 0;
+        const recognized =
+          typeof rec.recognized === "number" ? rec.recognized : 0;
+        const cancelled = typeof rec.cancelled === "number" ? rec.cancelled : 0;
+        const running =
+          typeof rec.running_pid === "number" && processAlive(rec.running_pid);
+        const recState = running
+          ? ("running" as const)
+          : cancelled > 0
+            ? ("cancelled" as const)
+            : rec.previewed !== true
+              ? ("idle" as const)
+              : recognized === total
+                ? ("done" as const)
+                : ("idle" as const);
+        recognition = { state: recState, recognized, total };
+      }
+    } else {
+      // Pre-addition row fallback: count file items without rewriting the batch.
+      const legacy = db
+        .prepare(
+          `SELECT count(*) AS file_items,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1)),0) AS total,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1) AND json_type(recognition_json,'$.result')='object'),0) AS recognized,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1) AND json_extract(recognition_json,'$.result.recognition.state')='cancelled'),0) AS cancelled
+          FROM intake_items WHERE batch_id=? AND origin='file'`,
+        )
+        .get(id)!;
+      file_items = Number(legacy.file_items);
+      if (file_items > 0 && preConfirmation) {
+        const total = Number(legacy.total);
+        const recognized = Number(legacy.recognized);
+        const cancelled = Number(legacy.cancelled);
+        recognition = {
+          state:
+            cancelled > 0
+              ? "cancelled"
+              : total > 0 && recognized === total
+                ? "done"
+                : "idle",
+          recognized,
+          total,
+        };
+      }
     }
   }
   const records = db
@@ -275,6 +355,8 @@ function readIntakeBatchFields(
     initiated_by: row.initiated_by,
     source: imported ? JSON.parse(String(imported.library_json)) : null,
     progress,
+    file_items,
+    recognition,
     request: JSON.parse(String(row.request_json)),
     counts: {
       ...members,

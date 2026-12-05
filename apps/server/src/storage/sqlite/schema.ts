@@ -1436,6 +1436,8 @@ if (INTAKE_AUTO_CONFIRM_BATCHES_TABLE_SQL === WEB_KEY_INTAKE_BATCHES_TABLE_SQL)
 const INTAKE_AUTO_CONFIRM_SESSION_COLUMNS = [
   "folder_ids_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(folder_ids_json))",
   "recognition_started INTEGER NOT NULL DEFAULT 0 CHECK(recognition_started IN (0,1))",
+  "file_items_count INTEGER CHECK(file_items_count IS NULL OR file_items_count>=0)",
+  "recognition_summary_json TEXT CHECK(recognition_summary_json IS NULL OR json_valid(recognition_summary_json))",
 ] as const;
 export const IMPORT_SESSIONS_AUTO_CONFIRM_TABLE_SQL = withColumns(
   baseTable("import_sessions"),

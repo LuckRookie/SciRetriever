@@ -1144,6 +1144,8 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
     const readOld = await reopened.importSessions.status(oldBatch.batch_id);
     expect(readOld.folder_ids).toEqual([]);
     expect(readOld.confirmation).toBe("batch");
+    expect(readOld.file_items).toBe(0);
+    expect(readOld.recognition).toBeNull();
 
     const f = (await reopened.folders.manage({
       operation: "create",
@@ -1161,9 +1163,235 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
     );
     expect(autoBatch.confirmation).toBe("after-recognition");
     expect(autoBatch.folder_ids).toEqual([f.folder_id]);
+    expect(autoBatch.file_items).toBe(0);
+    expect(autoBatch.recognition).toBeNull();
   } finally {
     await app?.close();
     await reopened?.close();
     await rm(home, { recursive: true, force: true });
+  }
+}, 40_000);
+
+it("reports file_items and pre-confirmation recognition state in batch status, list, and list-summary from import_sessions", async () => {
+  const doiA = "10.1000/batch-rec-a";
+  const doiB = "10.1000/batch-rec-b";
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  let secondReached!: () => void;
+  const reachedSecond = new Promise<void>((resolve) => {
+    secondReached = resolve;
+  });
+  let allowSecond = false;
+  const f = await httpFixture(
+    new IntakeRecognitionService({
+      lookup: async (ids, signal) => {
+        if (ids.some((i) => i.value === doiA))
+          return [recognizedObservation(doiA, "Batch Rec Paper A")];
+        if (ids.some((i) => i.value === doiB)) {
+          if (!allowSecond) {
+            secondReached();
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              const onAbort = () => resolve();
+              signal?.addEventListener("abort", onAbort, { once: true });
+              void secondGate.then(() => {
+                signal?.removeEventListener("abort", onAbort);
+                resolve();
+              });
+            });
+            if (signal?.aborted) throw new Error("aborted");
+          }
+          return [recognizedObservation(doiB, "Batch Rec Paper B")];
+        }
+        return [];
+      },
+      search: async () => [],
+    }),
+  );
+  try {
+    // Non-file batch -> file_items=0, recognition=null
+    const bib = await f.post("batches", {
+      format: "bibtex",
+      source: null,
+      scope: "Bib without files",
+    });
+    expect(bib.result.batch.file_items).toBe(0);
+    expect(bib.result.batch.recognition).toBeNull();
+
+    // Create file batch (manual confirm) and upload 2 PDFs without calling preview yet.
+    const created = await f.post("batches", {
+      format: "file",
+      source: null,
+      scope: "Two uploaded PDFs",
+    });
+    const batchId = created.result.batch.batch_id as string;
+    expect(created.result.batch.file_items).toBe(0);
+    expect(created.result.batch.recognition).toBeNull();
+
+    await f.upload(
+      `batches/${batchId}/file-items`,
+      recognitionPdf({
+        info: { title: "Batch Rec Paper A" },
+        pages: [[{ text: `Batch Rec Paper A DOI: ${doiA}` }]],
+      }),
+      "a.pdf",
+    );
+    await f.upload(
+      `batches/${batchId}/file-items`,
+      recognitionPdf({
+        info: { title: "Batch Rec Paper B" },
+        pages: [[{ text: `Batch Rec Paper B DOI: ${doiB}` }]],
+      }),
+      "b.pdf",
+    );
+
+    // Before preview -> idle on status, /batches/list, and query list-summary!
+    const idleStatus = (await f.post(`batches/${batchId}/status`, {})).result
+      .batch as IntakeBatch;
+    expect(idleStatus.file_items).toBe(2);
+    expect(idleStatus.recognition).toEqual({
+      state: "idle",
+      recognized: 0,
+      total: 2,
+    });
+    const idleList = (await f.post("batches/list", { limit: 10 })).result
+      .items as IntakeBatch[];
+    expect(idleList.find((b) => b.batch_id === batchId)).toMatchObject({
+      file_items: 2,
+      recognition: { state: "idle", recognized: 0, total: 2 },
+    });
+    const idleSummary = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 10 },
+    });
+    expect(idleSummary.items.find((b) => b.batch_id === batchId)).toMatchObject(
+      {
+        file_items: 2,
+        recognition: { state: "idle", recognized: 0, total: 2 },
+      },
+    );
+
+    // Start preview -> first file finishes, second waits -> running (1/2) on status, list, and list-summary!
+    const prev = await f.post(`batches/${batchId}/preview`, {});
+    expect(prev.status).toBe(200);
+    await reachedSecond;
+
+    const runningStatus = (await f.post(`batches/${batchId}/status`, {})).result
+      .batch as IntakeBatch;
+    expect(runningStatus.file_items).toBe(2);
+    expect(runningStatus.recognition).toEqual({
+      state: "running",
+      recognized: 1,
+      total: 2,
+    });
+    const runningSummary = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 10 },
+    });
+    expect(
+      runningSummary.items.find((b) => b.batch_id === batchId),
+    ).toMatchObject({
+      file_items: 2,
+      recognition: { state: "running", recognized: 1, total: 2 },
+    });
+
+    // Verify stored directly on import_sessions (no per-batch item scan needed).
+    const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const row = db
+        .prepare(
+          "SELECT file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
+        )
+        .get(batchId)!;
+      expect(Number(row.file_items_count)).toBe(2);
+      expect(JSON.parse(String(row.recognition_summary_json))).toMatchObject({
+        total: 2,
+        recognized: 1,
+        cancelled: 0,
+        previewed: true,
+        running_pid: process.pid,
+      });
+    } finally {
+      db.close();
+    }
+
+    // Cancel preview -> cancelled on status and list-summary!
+    const cancelled = await f.post(`batches/${batchId}/preview/cancel`, {});
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.result.batch.file_items).toBe(2);
+    expect(cancelled.result.batch.recognition).toEqual({
+      state: "cancelled",
+      recognized: 2,
+      total: 2,
+    });
+    const cancelledSummary = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 10 },
+    });
+    expect(
+      cancelledSummary.items.find((b) => b.batch_id === batchId),
+    ).toMatchObject({
+      file_items: 2,
+      recognition: { state: "cancelled", recognized: 2, total: 2 },
+    });
+
+    // Re-preview and let recognition finish -> done (2/2)!
+    allowSecond = true;
+    releaseSecond();
+    await f.post(`batches/${batchId}/preview`, {});
+    const doneBatch = await waitFor(
+      async () =>
+        (await f.post(`batches/${batchId}/status`, {})).result
+          .batch as IntakeBatch,
+      (b) => b.recognition?.state === "done",
+    );
+    expect(doneBatch.file_items).toBe(2);
+    expect(doneBatch.recognition).toEqual({
+      state: "done",
+      recognized: 2,
+      total: 2,
+    });
+    const doneSummary = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 10 },
+    });
+    expect(doneSummary.items.find((b) => b.batch_id === batchId)).toMatchObject(
+      {
+        file_items: 2,
+        recognition: { state: "done", recognized: 2, total: 2 },
+      },
+    );
+
+    // Confirm batch -> recognition becomes null, file_items stays 2!
+    const confirmed = await f.post(`batches/${batchId}/confirm`, {});
+    expect(confirmed.status).toBe(200);
+    const finished = await waitFor(
+      async () =>
+        (await f.post(`batches/${batchId}/status`, {})).result
+          .batch as IntakeBatch,
+      (b) => b.state === "finished",
+    );
+    expect(finished.file_items).toBe(2);
+    expect(finished.recognition).toBeNull();
+    const finishedSummary = await f.app.library.intakeBatchSummaries({
+      operation: "list-summary",
+      request: { limit: 10 },
+    });
+    expect(
+      finishedSummary.items.find((b) => b.batch_id === batchId),
+    ).toMatchObject({
+      file_items: 2,
+      recognition: null,
+    });
+  } finally {
+    releaseSecond();
+    await f.close();
   }
 }, 40_000);

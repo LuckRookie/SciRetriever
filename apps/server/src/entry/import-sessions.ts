@@ -673,6 +673,8 @@ export class ImportSessionService extends ImportSessionReadService {
         actor.kind === "web-key" ? "web-key" : `local:${actor.origin}`,
       source,
       progress: null,
+      file_items: 0,
+      recognition: null,
       request: {
         format: r.format,
         file_name: r.file_name,
@@ -1631,15 +1633,56 @@ export class ImportSessionService extends ImportSessionReadService {
           : {}),
     };
   }
-  private startFileRecognition(
+  private async setRecognitionState(
+    batchId: string,
+    state: {
+      readonly previewed?: boolean;
+      readonly running_pid?: number | null;
+    },
+  ): Promise<void> {
+    if (this.stop.signal.aborted) return;
+    await this.writes.run(() =>
+      this.write({
+        op: "recognition-state",
+        batch_id: batchId,
+        ...(state.previewed === undefined
+          ? {}
+          : { previewed: state.previewed }),
+        ...(state.running_pid === undefined
+          ? {}
+          : { running_pid: state.running_pid }),
+        now: new Date(this.now()).toISOString(),
+      }),
+    );
+  }
+  private async startFileRecognition(
     s: StoredImportSession,
     items: readonly StoredIntakeItem[],
   ) {
+    const hasPending = items.some(
+      (i) =>
+        i.work &&
+        !i.work.reason &&
+        !i.work.paired_to &&
+        (!i.unpaired ||
+          i.decision?.kind === "include" ||
+          i.work?.included === true) &&
+        (!i.work.result || i.recognition?.state === "cancelled"),
+    );
+    if (items.length)
+      await this.setRecognitionState(s.batch_id, {
+        previewed: true,
+        running_pid: hasPending ? process.pid : null,
+      });
     const onDone =
       s.confirmation === "after-recognition"
         ? () => this.autoConfirmAfterRecognition(s.batch_id)
         : undefined;
-    const started = this.fileItems.start(s, items, onDone);
+    const onFinish = () =>
+      this.setRecognitionState(s.batch_id, { running_pid: null });
+    const started = this.fileItems.start(s, items, onDone, onFinish);
+    if (!started && hasPending)
+      await this.setRecognitionState(s.batch_id, { running_pid: null });
     if (
       !started &&
       s.confirmation === "after-recognition" &&
@@ -1668,7 +1711,7 @@ export class ImportSessionService extends ImportSessionReadService {
       const progress = this.fileItems.progress(id, items);
       if (progress.state !== "done") {
         if (progress.state === "idle")
-          this.startFileRecognition(current, items);
+          await this.startFileRecognition(current, items);
         return;
       }
       try {
@@ -1693,7 +1736,7 @@ export class ImportSessionService extends ImportSessionReadService {
             ).filter((i) => i.origin === "file");
             const nextProgress = this.fileItems.progress(id, latest);
             if (nextProgress.state === "idle")
-              this.startFileRecognition(retry, latest);
+              await this.startFileRecognition(retry, latest);
             else if (nextProgress.state === "done")
               setImmediate(() => this.autoConfirmAfterRecognition(id));
           }
@@ -1745,7 +1788,7 @@ export class ImportSessionService extends ImportSessionReadService {
         this.autoConfirmAfterRecognition(id);
         return;
       }
-      this.startFileRecognition(current, items);
+      await this.startFileRecognition(current, items);
     } catch {
       this.logger.warn("Resume after-recognition batch failed");
     }
@@ -1771,7 +1814,7 @@ export class ImportSessionService extends ImportSessionReadService {
           }),
         );
       }
-      this.startFileRecognition(s, prepared.fileItems.items);
+      await this.startFileRecognition(s, prepared.fileItems.items);
       this.lookupItems.start(s, prepared.lookup.values());
       let duplicateSnapshot: readonly PossibleDuplicatePaper[] | undefined;
       for (const sequence of prepared.sequences)
@@ -2166,6 +2209,10 @@ export class ImportSessionService extends ImportSessionReadService {
           }),
         );
       await this.fileItems.cancel(s);
+      await this.setRecognitionState(id, {
+        previewed: true,
+        running_pid: null,
+      });
       await this.lookupItems.cancel(s);
       const items = await this.fileItems.read<StoredIntakeItem[]>({
         kind: "all",
@@ -3556,6 +3603,8 @@ export class ImportSessionService extends ImportSessionReadService {
         name: "补充文件",
       },
       progress: null,
+      file_items: 0,
+      recognition: null,
       request: { format: "pdf", file_name: null },
       counts: {
         hits: 0,

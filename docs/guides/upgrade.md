@@ -113,7 +113,7 @@ sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addi
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition web-key-intake
 ```
 
-`intake-auto-confirm-folders` 重建 `intake_batches`（放行 `confirmation = 'after-recognition'`），为 `import_sessions` 追加 `folder_ids_json` 与 `recognition_started`，并新增批次列表筛选所需的 `intake_batches_state_order` 与 `import_record_results_pending_decision` 两个小索引，保留全部既有旧行，不触碰文献大表。**这是存储 4.4 的例外：执行前必须先停服并保存一致性备份；执行完成后旧构建将无法打开这个库，回退须先恢复执行前的备份**：
+`intake-auto-confirm-folders` 重建 `intake_batches`（放行 `confirmation = 'after-recognition'`），为 `import_sessions` 追加 `folder_ids_json`、`recognition_started`、`file_items_count` 与 `recognition_summary_json`，并新增批次列表筛选所需的 `intake_batches_state_order` 与 `import_record_results_pending_decision` 两个小索引，保留全部既有旧行，不触碰文献大表。**这是存储 4.4 的例外：执行前必须先停服并保存一致性备份；执行完成后旧构建将无法打开这个库，回退须先恢复执行前的备份**：
 
 ```bash
 sciretriever storage schema-apply --catalog /absolute/data/catalog.sqlite --addition intake-auto-confirm-folders

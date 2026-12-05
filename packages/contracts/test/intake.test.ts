@@ -53,6 +53,8 @@ const batch = {
   initiated_by: "local:web",
   source: null,
   progress: null,
+  file_items: 0,
+  recognition: null,
   request: {
     query: "search",
     year_from: null,
@@ -708,14 +710,65 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
   const autoBatch = {
     ...batch,
     kind: "import",
+    state: "awaiting-confirmation",
     confirmation: "after-recognition",
     folder_ids: [f1, f2],
+    file_items: 2,
+    recognition: { state: "idle", recognized: 0, total: 2 },
     request: { format: "file", file_name: null },
   };
   expect(parseIntakeBatch(autoBatch)).toMatchObject({
     confirmation: "after-recognition",
     folder_ids: [f1, f2],
+    file_items: 2,
+    recognition: { state: "idle", recognized: 0, total: 2 },
   });
+  const { full_text: _ft, estimates: _est, ...autoSummary } = autoBatch;
+  void _ft;
+  void _est;
+  expect(parseIntakeBatchSummary(autoSummary)).toMatchObject({
+    file_items: 2,
+    recognition: { state: "idle", recognized: 0, total: 2 },
+  });
+  // Confirmed batch with file_items must have recognition=null
+  expect(
+    parseIntakeBatch({
+      ...autoBatch,
+      state: "running",
+      confirmed_at: "2026-11-01T00:05:00.000Z",
+      recognition: null,
+    }),
+  ).toMatchObject({ file_items: 2, recognition: null });
+  // Invalid file_items / recognition combinations are rejected
+  expect(() => parseIntakeBatch({ ...autoBatch, recognition: null })).toThrow();
+  expect(() =>
+    parseIntakeBatch({
+      ...autoBatch,
+      recognition: { state: "running", recognized: 3, total: 2 },
+    }),
+  ).toThrow();
+  expect(() =>
+    parseIntakeBatch({
+      ...autoBatch,
+      recognition: { state: "running", recognized: 1, total: 3 },
+    }),
+  ).toThrow();
+  expect(() =>
+    parseIntakeBatch({
+      ...autoBatch,
+      file_items: 0,
+      recognition: { state: "idle", recognized: 0, total: 0 },
+    }),
+  ).toThrow();
+  expect(() =>
+    parseIntakeBatch({
+      ...autoBatch,
+      state: "running",
+      confirmed_at: "2026-11-01T00:05:00.000Z",
+      recognition: { state: "done", recognized: 2, total: 2 },
+    }),
+  ).toThrow();
+  expect(() => parseIntakeBatch({ ...batch, file_items: 1 })).toThrow();
   expect(() => parseIntakeBatch({ ...batch, folder_ids: [f1] })).toThrow();
   expect(() =>
     parseIntakeBatch({ ...autoBatch, folder_ids: [f1, f1] }),

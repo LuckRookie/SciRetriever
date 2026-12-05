@@ -191,6 +191,13 @@ export type ImportWrite =
       now: string;
       claim_owner?: boolean;
     }
+  | {
+      op: "recognition-state";
+      batch_id: string;
+      previewed?: boolean;
+      running_pid?: number | null;
+      now: string;
+    }
   | { op: "mapping"; mapping: ExternalObjectMapping }
   | {
       op: "processing-failure";
@@ -711,7 +718,7 @@ export function insertImportBatch(
     owner_pid: b.confirmation === "per-item" ? null : process.pid,
   });
   db.prepare(
-    "INSERT INTO import_sessions(batch_id,library_key,library_json,format,scope,file_name,import_user_tags,active,created_at,updated_at,metadata_complete,record_count,phase,folder_ids_json,recognition_started) VALUES(?,?,?,?,?,?,?,1,?,?,?,0,?,?,0)",
+    "INSERT INTO import_sessions(batch_id,library_key,library_json,format,scope,file_name,import_user_tags,active,created_at,updated_at,metadata_complete,record_count,phase,folder_ids_json,recognition_started,file_items_count,recognition_summary_json) VALUES(?,?,?,?,?,?,?,1,?,?,?,0,?,?,0,0,NULL)",
   ).run(
     b.batch_id,
     r.library_key,
@@ -856,6 +863,44 @@ export function writeImportStorage(
         db.prepare(
           "UPDATE intake_batches SET owner_pid=? WHERE batch_id=?",
         ).run(process.pid, r.batch_id);
+    } else if (r.op === "recognition-state") {
+      const existing = db
+        .prepare(
+          "SELECT recognition_summary_json FROM import_sessions WHERE batch_id=?",
+        )
+        .get(r.batch_id);
+      if (existing) {
+        const previous: {
+          total?: number;
+          recognized?: number;
+          cancelled?: number;
+          previewed?: boolean;
+          running_pid?: number | null;
+        } =
+          existing.recognition_summary_json === null
+            ? {}
+            : JSON.parse(String(existing.recognition_summary_json));
+        const next = {
+          total: typeof previous.total === "number" ? previous.total : 0,
+          recognized:
+            typeof previous.recognized === "number" ? previous.recognized : 0,
+          cancelled:
+            typeof previous.cancelled === "number" ? previous.cancelled : 0,
+          previewed:
+            r.previewed !== undefined
+              ? r.previewed
+              : previous.previewed === true,
+          running_pid:
+            r.running_pid !== undefined
+              ? r.running_pid
+              : typeof previous.running_pid === "number"
+                ? previous.running_pid
+                : null,
+        };
+        db.prepare(
+          "UPDATE import_sessions SET recognition_summary_json=?,updated_at=? WHERE batch_id=?",
+        ).run(JSON.stringify(next), r.now, r.batch_id);
+      }
     } else if (r.op === "supplement") {
       const opener = r.opener ?? `supplement:${r.batch.origin}`;
       const open = db

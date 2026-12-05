@@ -128,6 +128,7 @@ export class IntakeFileItems {
       stop: AbortController;
       promise: Promise<void>;
       onDone?: () => void;
+      onFinish?: () => Promise<void> | void;
       active: Map<
         string,
         {
@@ -464,10 +465,12 @@ export class IntakeFileItems {
     s: StoredImportSession,
     items: readonly StoredIntakeItem[],
     onDone?: () => void,
+    onFinish?: () => Promise<void> | void,
   ): boolean {
     const running = this.recognizing.get(s.batch_id);
     if (running) {
       if (onDone && !running.onDone) running.onDone = onDone;
+      if (onFinish && !running.onFinish) running.onFinish = onFinish;
       return true;
     }
     const pending = items.filter(
@@ -560,9 +563,14 @@ export class IntakeFileItems {
         }
         if (!stop.signal.aborted) completed = true;
       })
-      .finally(() => {
+      .finally(async () => {
         const entry = this.recognizing.get(s.batch_id);
         this.recognizing.delete(s.batch_id);
+        try {
+          await entry?.onFinish?.();
+        } catch {
+          // Best-effort status cleanup on shutdown; liveness check handles stale PIDs.
+        }
         if (completed) entry?.onDone?.();
       });
     this.recognizing.set(s.batch_id, {
@@ -570,6 +578,7 @@ export class IntakeFileItems {
       promise,
       active,
       ...(onDone ? { onDone } : {}),
+      ...(onFinish ? { onFinish } : {}),
     });
     void promise.catch(() =>
       this.logger.warn(

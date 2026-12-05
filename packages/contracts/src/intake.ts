@@ -90,6 +90,11 @@ export interface IntakeProgress {
     readonly pending: number;
   };
 }
+export interface IntakeBatchRecognition {
+  readonly state: "idle" | "running" | "done" | "cancelled";
+  readonly recognized: number;
+  readonly total: number;
+}
 export interface IntakeBatch {
   readonly batch_id: IntakeBatchId;
   readonly kind: "topic" | "citation" | "import" | "legacy";
@@ -107,6 +112,8 @@ export interface IntakeBatch {
   readonly initiated_by: string;
   readonly source: IntakeSource | null;
   readonly progress: IntakeProgress | null;
+  readonly file_items: number;
+  readonly recognition: IntakeBatchRecognition | null;
   readonly full_text: FullTextCounts;
   readonly estimates: { readonly acquire_pdf: number; readonly parse: number };
   readonly request: {
@@ -530,6 +537,8 @@ const INTAKE_BATCH_SUMMARY_FIELDS = [
   "initiated_by",
   "source",
   "progress",
+  "file_items",
+  "recognition",
   "request",
   "counts",
   "pdf",
@@ -643,6 +652,32 @@ function parseIntakeBatchFields(
       },
     };
     if (progress.processed_items > progress.total_items) fail();
+  }
+  const file_items = tagInteger(r.file_items);
+  if (kind !== "import" && file_items !== 0) fail();
+  const confirmed_at =
+    r.confirmed_at === null ? null : parseUtcTimestamp(r.confirmed_at);
+  const expectsRecognition =
+    kind === "import" &&
+    file_items > 0 &&
+    confirmed_at === null &&
+    (state === "collecting" || state === "awaiting-confirmation");
+  let recognition: IntakeBatchRecognition | null = null;
+  if (r.recognition !== null) {
+    if (!expectsRecognition) fail();
+    const rec = tagRecord(r.recognition, ["state", "recognized", "total"]);
+    const recState = member(rec.state, [
+      "idle",
+      "running",
+      "done",
+      "cancelled",
+    ] as const);
+    const recognized = tagInteger(rec.recognized);
+    const total = tagInteger(rec.total);
+    if (recognized > total || total > file_items) fail();
+    recognition = { state: recState, recognized, total };
+  } else if (expectsRecognition) {
+    fail();
   }
   const initiated_by = text(r.initiated_by, 128);
   if (
@@ -776,9 +811,10 @@ function parseIntakeBatchFields(
     folder_ids,
     source,
     progress,
+    file_items,
+    recognition,
     initiated_by,
-    confirmed_at:
-      r.confirmed_at === null ? null : parseUtcTimestamp(r.confirmed_at),
+    confirmed_at,
     request,
     counts,
     pdf,

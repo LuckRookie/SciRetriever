@@ -53,6 +53,8 @@ export async function startIntake(
     initiated_by: webKey ? "web-key" : `local:${entryOrigin}`,
     source: null,
     progress: null,
+    file_items: 0,
+    recognition: null,
     request,
     counts: {
       hits: 0,
