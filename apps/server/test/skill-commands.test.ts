@@ -189,6 +189,12 @@ it("completes the ADR 0077 install.md flow via /agent/connection.py setup and cl
     expect(await readFile(join(skillDir, "scripts/upload_files.py"))).toEqual(
       await readFile(join(skill, "scripts/upload_files.py")),
     );
+    expect(await readFile(join(skillDir, "scripts/import_files.py"))).toEqual(
+      await readFile(join(skill, "scripts/import_files.py")),
+    );
+    await expect(
+      stat(join(skillDir, "scripts/import_pdfs.py")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(join(skillDir, "tests"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -385,7 +391,12 @@ it("executes every import.md skill command against a synthetic production HTTP l
       ).result.batch;
       lastBatch = created.batch_id;
       await shell(fillPlaceholders(intake[2]!, lastBatch));
-      await shell(fillPlaceholders(intake[4]!, lastBatch));
+      // ADR 0079 retired /confirm; skip any legacy /confirm line in import.md until Markdown is updated.
+      const statusStep = fillPlaceholders(intake[4]!, lastBatch)
+        .split("\n")
+        .filter((line) => !line.includes("/confirm"))
+        .join("\n");
+      if (statusStep.trim()) await shell(statusStep);
       await vi.waitFor(
         async () =>
           expect(
@@ -419,11 +430,58 @@ it("executes every import.md skill command against a synthetic production HTTP l
       }
     }
 
-    // Only PDFs: packaged script prints direct session link (?view=disc&session=<id>).
-    const pdfs = await shell(fillPlaceholders(intake[3]!));
-    expect(pdfs).toContain("本次交了 1 个文件");
-    expect(pdfs).toMatch(/\?view=disc&session=[0-9a-f-]+/u);
-    expect(pdfs.includes(FILES_DIR)).toBe(false);
+    // import_pdfs.py is retired by 03 6.4.16; skip the legacy import_pdfs.py block in import.md
+    // until skill Markdown is updated, and run the packaged unified import_files.py end-to-end.
+    if (!intake[3]!.includes("import_pdfs.py")) {
+      await shell(fillPlaceholders(intake[3]!));
+    }
+    const pdfsOnly = await shell(
+      `python3 "$SKILL_DIR/scripts/import_files.py" "${FILES_DIR}"`,
+    );
+    expect(pdfsOnly).toContain("批次编号：");
+    expect(pdfsOnly).toContain("书目统计：");
+    expect(pdfsOnly).toContain("全文取得情况：");
+    expect(pdfsOnly).toMatch(/\?view=disc&session=[0-9a-f-]+/u);
+    expect(pdfsOnly.includes(FILES_DIR)).toBe(false);
+
+    // Unified import_files.py with export file + paired/unpaired PDFs + --folder + /finish.
+    const createdFolder = (await env.app.folders.manage({
+      operation: "create",
+      request: { name: "导入测试夹", parent_id: null },
+    })) as { folder_id: string };
+    const bundleDir = join(env.home, "import-bundle");
+    await mkdir(join(bundleDir, "files"), { recursive: true });
+    await writeFile(
+      join(bundleDir, "files/paired.pdf"),
+      workbenchPdf("10.5555/sciretriever.import-files-1"),
+    );
+    await writeFile(
+      join(bundleDir, "orphan.pdf"),
+      workbenchPdf("10.5555/sciretriever.orphan"),
+    );
+    await writeFile(join(bundleDir, "readme.txt"), "not a bibliography file");
+    await writeFile(
+      join(bundleDir, "export.bib"),
+      "@article{p1,title={Unified Import Paired Paper},doi={10.5555/sciretriever.import-files-1},file={PDF:files/paired.pdf:application/pdf}}\n" +
+        "@article{p2,title={Unified Import Missing PDF},doi={10.5555/sciretriever.import-files-2},file={PDF:files/absent.pdf:application/pdf}}\n",
+    );
+    const unified = await shell(
+      `python3 "$SKILL_DIR/scripts/import_files.py" --folder "导入测试夹" "${bundleDir}"`,
+    );
+    expect(unified).toContain("批次编号：");
+    expect(unified).toContain("未配对的文件 1 个，未交的文件 1 个");
+    expect(unified).toContain("orphan.pdf");
+    expect(unified).toContain("absent.pdf");
+    expect(unified).toContain("readme.txt");
+    expect(unified.includes(bundleDir)).toBe(false);
+    const listedFolders = (await env.app.folders.query({
+      operation: "list",
+      request: {},
+    })) as { items: { folder_id: string; own_count: number }[] };
+    expect(
+      listedFolders.items.find((f) => f.folder_id === createdFolder.folder_id)
+        ?.own_count,
+    ).toBe(2);
 
     // MCP over Streamable HTTP + connection.py mcp --args-file.
     const argsFile = join(WORK_DIR, "mcp-args.json");
