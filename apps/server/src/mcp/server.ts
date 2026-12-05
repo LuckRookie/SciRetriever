@@ -50,9 +50,12 @@ import {
 } from "../entry/processor-operations.js";
 import {
   executeQuery,
+  operationRecord,
   ProductOperationError,
   type QueryOperation,
 } from "../entry/query-operations.js";
+import { ProofreadError } from "../proofread/service.js";
+import { formatMcpImageResult, isMcpImageMimeType } from "./image-content.js";
 import { ProcessorQueryError } from "../storage/processor-results.js";
 import {
   MachineWorkbenchClient,
@@ -60,7 +63,7 @@ import {
   type WorkbenchOperation,
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
-import { runMetadataTask } from "../entry/metadata-task.js";
+import { submitMetadataTask } from "../entry/metadata-task.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
 import {
   BROWSER_MAINTENANCE_TOOLS,
@@ -328,6 +331,8 @@ function formatFailureMessage(
       return "One or both papers in this duplicate pair have been deleted, withdrawn, or merged since the scan; run duplicates_scan again.";
     case "duplicate-pair-busy":
       return "One of the papers in this duplicate pair has an active queued or running task; wait for it to finish before merging.";
+    case "image-too-large":
+      return "The requested image still exceeds 2 MiB even after resizing to max 2,000 px on the long edge.";
     case "query-unavailable":
     case "operation-unavailable":
       return "The requested operation is unavailable in this server mode or session state.";
@@ -643,19 +648,25 @@ export function createMcpServer(options: McpOptions = {}) {
       return { job_id: job.job_id, status: job.status };
     }
     if (name === "lookup_metadata") {
-      return runMetadataTask(
+      if (signal.aborted)
+        throw new ProductOperationError("operation-cancelled");
+      return submitMetadataTask(
         await application(),
         {
           kind: "lookup",
           literature_ids: args.literature_ids,
-          scan_limit: args.scan_limit,
+          ...(args.scan_limit === undefined
+            ? {}
+            : { scan_limit: args.scan_limit }),
         },
-        signal,
+        { start: true },
       );
     }
     if (name === "discover_metadata") {
+      if (signal.aborted)
+        throw new ProductOperationError("operation-cancelled");
       const a = await application();
-      return runMetadataTask(
+      return submitMetadataTask(
         a,
         {
           kind: "topic",
@@ -669,7 +680,7 @@ export function createMcpServer(options: McpOptions = {}) {
             }[]
           ).map((p) => ({ source: p.provider_name, scan_limit: p.scan_limit })),
         },
-        signal,
+        { start: true },
       );
     }
     if (name === "control_task") {
@@ -831,6 +842,79 @@ export function createMcpServer(options: McpOptions = {}) {
       signal,
     );
   };
+  const callImageTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> => {
+    const q = await reading();
+    if (q.readiness.status !== "ready")
+      throw new ProductOperationError("query-unavailable");
+    if (name === "proofread_page") {
+      if (!q.proofreadRead)
+        throw new ProductOperationError("query-unavailable");
+      const rendered = await q.proofreadRead.pageBytes(args, signal);
+      if (!isMcpImageMimeType(rendered.media_type))
+        throw new ProofreadError("proofread-invalid");
+      try {
+        return await formatMcpImageResult({
+          bytes: rendered.data,
+          mimeType: rendered.media_type,
+          width: rendered.width,
+          height: rendered.height,
+          page: rendered.page,
+          source: {
+            kind: "pdf-page",
+            asset_id: rendered.asset_id,
+            asset_sha256: rendered.asset_sha256,
+            page: rendered.page,
+            region: rendered.region,
+          },
+        });
+      } catch (error) {
+        throw new ProofreadError("proofread-invalid", { cause: error });
+      }
+    }
+    if (!q.documentRead) throw new ProductOperationError("query-unavailable");
+    const req = operationRecord(
+      args.request,
+      ["document_version_id", "resource_id"],
+      ["max_bytes", "continuation"],
+    );
+    const loaded = await q.documentRead.withResourceBytes(
+      {
+        document_version_id: req.document_version_id,
+        resource_id: req.resource_id,
+      },
+      async (document, resource, chunks) => {
+        const parts: Buffer[] = [];
+        for await (const chunk of chunks) parts.push(Buffer.from(chunk));
+        return {
+          document,
+          resource,
+          bytes: Buffer.concat(parts),
+        };
+      },
+      signal,
+    );
+    if (!isMcpImageMimeType(loaded.resource.artifact.media_type))
+      throw new DocumentReadError("document-unsupported");
+    try {
+      return await formatMcpImageResult({
+        bytes: loaded.bytes,
+        mimeType: loaded.resource.artifact.media_type,
+        page: null,
+        source: {
+          kind: "document-resource",
+          document_version_id: loaded.document.document_version_id,
+          resource_id: loaded.resource.resource_id,
+          resource_sha256: loaded.resource.artifact.sha256,
+        },
+      });
+    } catch (error) {
+      throw new DocumentReadError("document-integrity", { cause: error });
+    }
+  };
   const invokeTool = async (
     name: string,
     args: Record<string, unknown>,
@@ -886,20 +970,23 @@ export function createMcpServer(options: McpOptions = {}) {
           "invalid-request",
           formatAjvErrors(validator.errors),
         );
+      const isImageTool =
+        name === "proofread_page" ||
+        (name === "document_inspect" && args.operation === "resource");
+      const actor =
+        options.httpAccess?.actor ??
+        (server.getClientVersion()?.name
+          ? `mcp:${server
+              .getClientVersion()!
+              .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
+              .slice(0, 80)}`
+          : machineActor("mcp"));
+      if (isImageTool)
+        return await withActivity({ actor }, () =>
+          callImageTool(name, args, signal),
+        );
       return result(
-        await withActivity(
-          {
-            actor:
-              options.httpAccess?.actor ??
-              (server.getClientVersion()?.name
-                ? `mcp:${server
-                    .getClientVersion()!
-                    .name.replace(/[\p{Cc}\p{Cf}]/gu, "")
-                    .slice(0, 80)}`
-                : machineActor("mcp")),
-          },
-          () => call(name, args, signal),
-        ),
+        await withActivity({ actor }, () => call(name, args, signal)),
       );
     } catch (error) {
       const corruption = catalogCorruption(error);

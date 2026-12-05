@@ -459,7 +459,7 @@ export interface QueryApplication {
   readonly annotationRead?: AnnotationReadService | null;
   readonly proofreadRead?: Pick<
     ProofreadService,
-    "inspect" | "status" | "page" | "editor" | "readingStatus"
+    "inspect" | "status" | "page" | "pageBytes" | "editor" | "readingStatus"
   > | null;
   readonly rawParseRead?: Pick<SqliteRawParseStorage, "current"> | null;
   readonly processorRead?: ProcessorReader | null;

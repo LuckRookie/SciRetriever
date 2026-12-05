@@ -1902,12 +1902,14 @@ export async function startWorkbenchHttp(
         response.once("close", abort);
         streams.add(response);
         try {
-          json(response, 200, {
-            report: await options.discovery(
+          json(
+            response,
+            200,
+            await options.discovery(
               value,
               AbortSignal.any([controller.signal, stopUploads.signal]),
             ),
-          });
+          );
         } finally {
           streams.delete(response);
           response.off("close", abort);

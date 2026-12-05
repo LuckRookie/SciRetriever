@@ -27,7 +27,7 @@ import {
   type LibraryQuery,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
-import { runMetadataTask } from "../entry/metadata-task.js";
+import { runMetadataTask, submitMetadataTask } from "../entry/metadata-task.js";
 import { createReadStream } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -1762,7 +1762,7 @@ async function execute(
         args,
         app.configuration.sources.metadata.limit ?? 500,
       );
-      return runMetadataTask(
+      return submitMetadataTask(
         app,
         {
           kind: "topic",
@@ -1772,7 +1772,7 @@ async function execute(
           year_to: yearTo === null ? null : integerOption(args, "--year-to", 0),
           scan_limit: limit,
         },
-        options.signal,
+        { start: false },
       );
     });
     return output(value, options);
@@ -1797,7 +1797,7 @@ async function execute(
       for (const option of ["--result-limit", "--limit"])
         if (args.includes(option) && argument(args, option) === null)
           invalidInput();
-      return runMetadataTask(
+      return submitMetadataTask(
         app,
         {
           kind: "citation",
@@ -1815,7 +1815,7 @@ async function execute(
                 : null,
           scan_limit: limit,
         },
-        options.signal,
+        { start: false },
       );
     });
     return output(value, options);

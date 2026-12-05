@@ -44,22 +44,42 @@ describe("effective metadata source configuration", () => {
         ["sources"],
       );
 
-      await runCli(["discover", "topic", "--text", "synthetic query"], {
-        home,
-      });
-      await runCli(
+      const t1 = await runCli(
+        ["discover", "topic", "--text", "synthetic query", "--json"],
+        { home },
+      );
+      const c1 = await runCli(
         [
           "discover",
           "citations",
           "--seed-literature-id",
           "00000000-0000-0000-0000-000000000003",
+          "--json",
         ],
         { home },
       );
-      await runCli(
-        ["discover", "topic", "--text", "synthetic query", "--scan-limit", "3"],
+      const t2 = await runCli(
+        [
+          "discover",
+          "topic",
+          "--text",
+          "synthetic query",
+          "--scan-limit",
+          "3",
+          "--json",
+        ],
         { home },
       );
+      // CLI discover only saves durable tasks and prints {job_id}; jobs run executes them.
+      expect(topic).not.toHaveBeenCalled();
+      expect(citations).not.toHaveBeenCalled();
+      for (const reply of [t1, c1, t2]) {
+        expect(reply.code).toBe(0);
+        const jobId = (reply.value as { job_id: string }).job_id;
+        expect(jobId).toEqual(expect.any(String));
+        const ran = await runCli(["jobs", "run", jobId, "--json"], { home });
+        expect(ran.code).toBe(0);
+      }
 
       expect(topic.mock.calls[0]![0].providers).toEqual([
         { provider_name: "openalex", scan_limit: 7 },

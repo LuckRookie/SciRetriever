@@ -541,7 +541,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "proofread_page",
-    "Read an original PDF page or region as bounded PNG base64 without model calls or catalog writes. Pages are zero-based.",
+    "Read an original PDF page or region as MCP image content plus ImageDescription (without model calls or catalog writes). Pages are zero-based; images over 2 MiB are resized to <=2000px long edge (PNG if transparent, else JPEG q=85) or return image-too-large.",
     object(
       {
         asset_id: id,
@@ -757,7 +757,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "document_inspect",
-    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id, max_bytes, continuation}), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
+    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id}; returns MCP image content + ImageDescription, max_bytes/continuation not applicable), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
     object({
       operation: {
         enum: [...DOCUMENT_INSPECT_OPERATIONS],
@@ -1335,7 +1335,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_metadata",
-    "Perform USER-REQUESTED bounded topic discovery; saves metadata only. Does not download PDF. The result is an operation report, not a relevance guarantee.",
+    "Start a durable topic discovery task across chosen metadata providers and immediately return {job_id}. Saves metadata only; never downloads PDFs. Read progress, source_results, and counts via inspect_task or read_task.",
     object({
       query: text,
       year_from: nullable(positive),
@@ -1433,26 +1433,35 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "lookup_metadata",
-    "Explicitly complete bibliography for existing literatures through configured metadata sources; records a durable task, never downloads PDF.",
-    object({
-      literature_ids: {
-        type: "array",
-        items: id,
-        minItems: 1,
-        maxItems: 1000,
-        uniqueItems: true,
+    "Start a durable metadata lookup task for 1-1000 existing literature_ids through configured sources and immediately return {job_id}; never downloads PDFs. Read progress and counts via inspect_task or read_task.",
+    object(
+      {
+        literature_ids: {
+          type: "array",
+          items: id,
+          minItems: 1,
+          maxItems: 1000,
+          uniqueItems: true,
+        },
+        scan_limit: { type: "integer", minimum: 1 },
       },
-      scan_limit: { type: "integer", minimum: 1 },
-    }),
+      ["literature_ids"],
+    ),
     WRITE_EXTERNAL,
   ),
   tool(
     "discover_citations",
-    "Explicitly expand existing literature references or citations using configured sources. Saves metadata/relations, not PDFs.",
+    "Start a durable citation expansion task for 1-1000 seed_literature_ids (direction: references, cited-by, or both) and immediately return {job_id}. Saves metadata/relations only; never downloads PDFs. Read progress via inspect_task.",
     object(
       {
-        seed_literature_id: id,
-        direction: { enum: ["references", "cited-by"] },
+        seed_literature_ids: {
+          type: "array",
+          items: id,
+          minItems: 1,
+          maxItems: 1000,
+          uniqueItems: true,
+        },
+        direction: { enum: ["references", "cited-by", "both"] },
         max_depth: {
           type: "integer",
           minimum: 0,
@@ -1473,7 +1482,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
             "Optional per-source run-wide scan limit; omitted or null means unlimited.",
         }),
       },
-      ["seed_literature_id", "direction"],
+      ["seed_literature_ids", "direction"],
     ),
     WRITE_EXTERNAL,
   ),
