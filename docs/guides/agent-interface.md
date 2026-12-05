@@ -121,6 +121,7 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 - 凭密钥的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
 - 更换密码或重启使 API key 变化后，所有 Agent 与扩展的旧配置立即失效，要重新存密钥；不能单独撤销某一个，要撤销就换密码。
 - 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
+- HTTP 版 MCP 另提供仅适用于连着网页工作台的两个共同视野工具（stdio 版不提供）：`shared_view_query`（只读，读取当前打开着的网页视野与待看列表，并记录最近读取时间）与 `shared_view_show`（把一篇文献/锚点/批注、范围或本工作台相对地址附一句话发到网页“进行中”等人点开）。合同见[产品接口 4.6](../architecture/technical/01-product-interface.md#46-共同视野)。
 
 ## 连接正在运行的 Web 服务
 

@@ -1603,3 +1603,22 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     false,
   ),
 ];
+
+/** HTTP MCP only (no open Web pages exist over stdio). */
+export const SHARED_VIEW_TOOLS: readonly Tool[] = [
+  tool(
+    "shared_view_query",
+    "Read the shared view of open Web workbench pages ({enabled, views, shows}) in memory. Call this first whenever the user refers to 'this paper', 'this paragraph', 'here', 'my selection', or what they are currently looking at; rely on the view with current=true. Views carry identifiers and anchors only (never full text); use read_literature, document_read, or marks_query to read content. Read-only; records last_read_at and last_read_by (mcp:web-key).",
+    object({}),
+    true,
+  ),
+  tool(
+    "shared_view_show",
+    "Send a target object and short plain-text note (1-200 chars) to open Web workbench pages as a waiting 'show to person' item (opens only when the user clicks it; returns {show_id, open_pages}). Use this whenever you want the user to look at a paper/mark/anchor, folder/batch/filter/query scope, or workbench relative address (/?...), instead of pasting raw URLs in chat. target is {kind:'literature',literature_id,location?:{mark_id}|{pdf}|{document}}, {kind:'scope',folder_id|batch_id|filter_id|query}, or {kind:'address',address}.",
+    object({
+      target: { type: "object" },
+      note: { type: "string", minLength: 1, maxLength: 200 },
+    }),
+    false,
+  ),
+];

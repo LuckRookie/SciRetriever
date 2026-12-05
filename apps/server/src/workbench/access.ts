@@ -50,6 +50,14 @@ export interface WebClientSummary {
   readonly os: string | null;
 }
 
+export function formatWebClientSummary(
+  summary: WebClientSummary,
+): string | null {
+  if (summary.browser && summary.os)
+    return `${summary.browser} · ${summary.os}`;
+  return summary.browser ?? summary.os ?? null;
+}
+
 /** Extract only short browser and OS labels; never retain raw User-Agent strings or IPs. */
 export function summarizeUserAgent(
   userAgent: string | undefined,
@@ -258,6 +266,7 @@ export interface WorkbenchAccessGrant {
   readonly origin: string;
   readonly sessionId: string;
   readonly actor: string;
+  readonly browser: string | null;
 }
 export type WorkbenchSecretCheck = "ok" | "invalid" | "rate-limited";
 
@@ -896,6 +905,7 @@ export class WorkbenchAccess {
       origin: address.origin,
       sessionId: session.id,
       actor: active.actor,
+      browser: formatWebClientSummary(active),
     };
   }
   async close(): Promise<void> {
