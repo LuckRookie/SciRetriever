@@ -59,6 +59,7 @@ import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
 import { AgentsAndExtension } from "./Agents.js";
 import { SignedInBrowsers } from "./Browsers.js";
+import { useSharedViewPart } from "../../data/shared-view.js";
 import {
   SourceDirectoryPanel,
   sourceDirectoryKey,
@@ -173,6 +174,12 @@ export default function Settings() {
     [message, setMessage] = useState(""),
     [refreshConfirm, setRefreshConfirm] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
+  // 共同视野: the section's name only, never a value being filled in.
+  useSharedViewPart(
+    "settings",
+    () => SETTINGS_SECTIONS.find((tab) => tab.id === section)?.label ?? null,
+    section,
+  );
   const dirtyNow = useRef(dirty);
   dirtyNow.current = dirty;
   const savedNow = snapshot

@@ -913,6 +913,23 @@ export async function renderPdf(
     place(page, Math.max(0, region[1]) / 1000);
     locator(page, region);
   };
+  frame.showPdfRects = (page, rects) => {
+    if (!placeholders[page - 1] || !baseWidth || !baseHeight || !rects.length)
+      return false;
+    const x0 = Math.min(...rects.map((r) => r[0])),
+      y0 = Math.min(...rects.map((r) => r[1])),
+      x1 = Math.max(...rects.map((r) => r[0] + r[2])),
+      y1 = Math.max(...rects.map((r) => r[1] + r[3]));
+    const share = (value: number, of: number) =>
+      Math.min(1000, Math.max(0, (value / of) * 1000));
+    frame.showPdfRegion?.(page, [
+      share(x0, baseWidth),
+      share(y0, baseHeight),
+      share(x1, baseWidth),
+      share(y1, baseHeight),
+    ]);
+    return true;
+  };
   // Spec 3.5 “链接”: the file's own links over the original pages.
   links = createPdfLinks({
     body: frame.body,

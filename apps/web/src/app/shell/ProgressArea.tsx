@@ -1,3 +1,4 @@
+import { SHOW_KIND } from "../data/shared-show-progress.js";
 import { useEffect, useRef, useState } from "react";
 import type { IntakeBatchId } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
@@ -150,7 +151,10 @@ function Item({
       ) : null}
       {item.state === "waiting" && item.waitingSince ? (
         <p className="progress-item-since">
-          从 {shortTime(new Date(item.waitingSince))} 起等你
+          {item.kind === SHOW_KIND
+            ? // An Agent's “给你看”: when it was sent (design core rule 6).
+              `${shortTime(new Date(item.waitingSince))} 发来`
+            : `从 ${shortTime(new Date(item.waitingSince))} 起等你`}
         </p>
       ) : null}
       {item.notes.length ? (

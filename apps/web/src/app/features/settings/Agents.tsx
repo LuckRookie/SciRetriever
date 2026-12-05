@@ -1,5 +1,15 @@
 import { useState } from "react";
-import { Button, Section } from "../../components/index.js";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  ErrorNotice,
+  Section,
+  Switch,
+} from "../../components/index.js";
+import {
+  readSharedViewSettings,
+  writeSharedViewSettings,
+} from "../../data/shared-view.js";
 import { useApi } from "../../data/query.js";
 import { ApiError, type ApiClient } from "../../data/api.js";
 import {
@@ -8,7 +18,7 @@ import {
   WEB_KEY_COMMAND,
 } from "../../data/agents.js";
 import { copyText } from "../../../browser-platform.js";
-import { errorMessage } from "../../strings.js";
+import { errorMessage, localTime, shortTime } from "../../strings.js";
 
 const DOWNLOADS = {
   extension: {
@@ -102,6 +112,59 @@ function DownloadRow({ kind, note }: { kind: Download; note: string }) {
 }
 
 /**
+ * 共同视野 (page specs “设置 → Agent 与扩展”, last bullet; product
+ * interface 4.6): one switch, on by default; what it lets an Agent read,
+ * and when one last did.
+ */
+function SharedViewSetting() {
+  const api = useApi(),
+    queries = useQueryClient();
+  const key = ["shared-view", "settings"];
+  const settings = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => readSharedViewSettings(api, signal),
+  });
+  const change = useMutation({
+    mutationFn: (enabled: boolean) => writeSharedViewSettings(api, enabled),
+    onSuccess: (value) => queries.setQueryData(key, value),
+  });
+  const value = settings.data;
+  const on = change.isPending ? change.variables : (value?.enabled ?? true);
+  const read = value?.last_read_at;
+  return (
+    <Section title="共同视野">
+      <div className="settings-shared-view">
+        <Switch
+          isSelected={on}
+          isDisabled={!value || change.isPending}
+          onChange={(next) => change.mutate(next)}
+        >
+          让 Agent 看到我正在看的内容
+        </Switch>
+        <p className="ui-description">
+          {on
+            ? "Agent 能读到你此刻打开的页面、选中的文献、阅读的位置与选中的文字；只有这一刻，不留记录。"
+            : "Agent 现在看不到你在看什么；发给你看的内容照常出现在“进行中”。"}
+        </p>
+        <p className="ui-description">
+          {read ? (
+            <>
+              最近一次被 Agent 读取：
+              <span title={localTime(read)}>{shortTime(read)}</span>
+            </>
+          ) : value ? (
+            "还没有被 Agent 读取过"
+          ) : null}
+        </p>
+        {settings.isError || change.isError ? (
+          <ErrorNotice message={errorMessage(settings.error ?? change.error)} />
+        ) : null}
+      </div>
+    </Section>
+  );
+}
+
+/**
  * “设置 → Agent 与扩展” (page specs, ADR 0075 revised 2026-12-04): the
  * command that stores the Web key and the sentence for an Agent, the
  * extension's package and the library's address, and the skill. Both use the
@@ -150,6 +213,7 @@ export function AgentsAndExtension() {
           <CopyButton text={address} />
         </div>
       </Section>
+      <SharedViewSetting />
       <Section title="skill">
         <DownloadRow kind="skill" note="给 Agent 用的文献库使用说明。" />
       </Section>

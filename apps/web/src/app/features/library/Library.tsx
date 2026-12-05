@@ -1,4 +1,8 @@
 import {
+  SHARED_SELECTION_LIMIT,
+  useSharedViewPart,
+} from "../../data/shared-view.js";
+import {
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -716,6 +720,37 @@ export default function Library() {
   // The paper shown beside or over the list: the current row, in the right
   // column or in the preview a row's “预览” opened.
   const shownPeek = docked || overlay ? current : null;
+  // 共同视野 (page specs “整体信息架构”): what this page lists, the paper in
+  // the right column and the chosen ones; nothing while a paper is read.
+  const chosen = [...shell.selected];
+  useSharedViewPart(
+    "library",
+    () =>
+      route.literature
+        ? null
+        : {
+            query: route.query,
+            folder_id: route.query.folder?.id ?? null,
+            batch_id:
+              route.query.intake_batch_ids.length === 1
+                ? route.query.intake_batch_ids[0]!
+                : null,
+            sort: route.sort,
+            focused_literature_id: shownPeek,
+            selection: {
+              count: chosen.length,
+              literature_ids: chosen.slice(0, SHARED_SELECTION_LIMIT),
+            },
+          },
+    [
+      route.literature,
+      queryString,
+      route.sort,
+      shownPeek,
+      chosen.length,
+      chosen.slice(0, SHARED_SELECTION_LIMIT).join(" "),
+    ].join("|"),
+  );
   const firstPage = next.data?.pages[0];
   const total = firstPage?.total ?? 0,
     truncated = firstPage?.truncated ?? false;

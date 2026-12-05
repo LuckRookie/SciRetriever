@@ -83,6 +83,15 @@ import {
 import { ProofreadEditor } from "./ProofreadEditor.js";
 import { StructurePanel } from "../archive/StructurePanel.js";
 import { useReaderMarks } from "./marks/ReaderMarks.js";
+import {
+  onReveal,
+  pendingReveal,
+  sharedViewChanged,
+  takeReveal,
+  useSharedViewPart,
+  type SharedReading,
+  type SharedReadingAnchor,
+} from "../../data/shared-view.js";
 import { download, OperationDialog } from "../library/OperationDialog.js";
 import { useLibraryRemoval } from "../library/Uncollect.js";
 import { ReaderInformation, ReaderRelations } from "./ReaderInformation.js";
@@ -655,6 +664,105 @@ export default function Reader() {
       await frame.current?.revealInBilingual?.(Number(block.dataset.byteStart));
     },
   });
+  // 共同视野 (product interface 4.6 `reading`): the paper, its material and
+  // view, the reading line's anchor (reading-experience 4.1), the first and
+  // last blocks on screen, and from the marks the selection, the chosen
+  // mark and those on screen. Read when sent; a scroll has it read again.
+  const pdfSha =
+    sources.data?.material?.asset_sha256 ??
+    detail.data?.primary_pdf?.asset.sha256 ??
+    null;
+  const versionShown = documentRef?.document_version_id ?? null;
+  useSharedViewPart(
+    "reading",
+    () => {
+      const material =
+        mode === "pdf" ? "pdf" : mode === "doc" ? "document" : null;
+      const place = (
+        anchor: ReturnType<NonNullable<ReaderFrame["anchor"]>>,
+      ): SharedReadingAnchor | null =>
+        !anchor
+          ? null
+          : anchor.kind === "doc"
+            ? {
+                material: "document",
+                document_version_id: versionShown,
+                start_utf8: anchor.start,
+                ratio: Number(anchor.ratio.toFixed(3)),
+              }
+            : {
+                material: "pdf",
+                pdf_sha256: pdfSha,
+                page: anchor.page,
+                ratio: Number(anchor.ratio.toFixed(3)),
+              };
+      return {
+        literature_id: id,
+        material,
+        pdf_sha256: material === "pdf" ? pdfSha : null,
+        document_version_id: material === "document" ? versionShown : null,
+        view: mode,
+        layer: mode === "doc" ? layer : null,
+        language: material ? shownText : null,
+        anchor: material ? place(frame.current?.anchor?.() ?? null) : null,
+        visible: material
+          ? visibleRange(body.current, material, pdfSha, versionShown)
+          : null,
+        ...marks.shared(),
+      };
+    },
+    [id, mode, layer, shownText, pdfSha, versionShown, ready].join("|"),
+  );
+  useEffect(() => {
+    const scroller = body.current;
+    if (!scroller) return;
+    scroller.addEventListener("scroll", sharedViewChanged, { passive: true });
+    return () => scroller.removeEventListener("scroll", sharedViewChanged);
+  }, [id, mode]);
+  // “给你看” with a place (共同视野): once this paper's reader is up, the
+  // place is shown as a jump is (reading-experience 4.4), once.
+  const [revealTick, setRevealTick] = useState(0);
+  useEffect(() => onReveal(() => setRevealTick((value) => value + 1)), []);
+  useEffect(() => {
+    const location = pendingReveal(id);
+    if (!location || !ready) return;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const later = () => {
+      retry = setTimeout(() => setRevealTick((value) => value + 1), 300);
+    };
+    if ("mark_id" in location) {
+      // The marks are read with the paper; until then it waits.
+      if (!marks.list.some((m) => m.mark_id === location.mark_id)) return;
+      takeReveal(id);
+      frame.current?.beforeJump?.();
+      marks.open(location.mark_id);
+    } else if ("document" in location) {
+      if (mode !== "doc" || !frame.current?.follow) return later();
+      takeReveal(id);
+      frame.current.beforeJump?.();
+      void frame.current.follow(
+        {
+          kind: "doc",
+          start: location.document.start_utf8,
+          ratio: 0,
+          label: "",
+          page: null,
+          region: null,
+          text: "",
+          pdf: null,
+        },
+        true,
+      );
+    } else if (
+      mode === "pdf" &&
+      frame.current?.showPdfRects?.(location.pdf.page, location.pdf.rects)
+    )
+      takeReveal(id);
+    else later();
+    return () => {
+      if (retry) clearTimeout(retry);
+    };
+  }, [id, ready, mode, revealTick, marks]);
   const fullText = useFullTextTranslation(
     id,
     chosenLanguage ??
@@ -3507,4 +3615,50 @@ export default function Reader() {
       {marks.overlays}
     </section>
   );
+}
+
+/**
+ * The first and last blocks on screen (共同视野 `visible`): the full text's
+ * blocks by their UTF-8 start, the PDF's pages.
+ */
+function visibleRange(
+  host: HTMLElement | null,
+  material: "pdf" | "document",
+  pdfSha: string | null,
+  version: string | null,
+): SharedReading["visible"] {
+  if (!host) return null;
+  const area = host.getBoundingClientRect();
+  const onScreen = (el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.bottom > area.top && box.top < area.bottom;
+  };
+  if (material === "pdf") {
+    const pages = [
+      ...host.querySelectorAll<HTMLElement>(".reading-pdf-page[data-pdf-page]"),
+    ].filter(onScreen);
+    const page = (el: HTMLElement): SharedReadingAnchor => ({
+      material: "pdf",
+      pdf_sha256: pdfSha,
+      page: Number(el.dataset.pdfPage),
+      ratio: 0,
+    });
+    return pages.length
+      ? { from: page(pages[0]!), to: page(pages.at(-1)!) }
+      : null;
+  }
+  const blocks = [
+    ...host.querySelectorAll<HTMLElement>(
+      ".reader-view:not([hidden]) article > section[data-byte-start]",
+    ),
+  ].filter(onScreen);
+  const block = (el: HTMLElement): SharedReadingAnchor => ({
+    material: "document",
+    document_version_id: version,
+    start_utf8: Number(el.dataset.byteStart),
+    ratio: 0,
+  });
+  return blocks.length
+    ? { from: block(blocks[0]!), to: block(blocks.at(-1)!) }
+    : null;
 }

@@ -41,6 +41,11 @@ import type { ReaderTranslation } from "../translation/use-translation.js";
 import "./marks.css";
 import type { ReaderCommand } from "../input/commands.js";
 import { samePart, versionParts } from "../../../../reading/mark-relocate.js";
+import {
+  SHARED_QUOTE_LIMIT,
+  SHARED_VISIBLE_MARKS_LIMIT,
+  sharedViewChanged,
+} from "../../../data/shared-view.js";
 
 const PEN_KEY = "sciretriever:marks:pen:v1";
 type Bar = { kind: "selection" } | { kind: "mark"; id: string } | null;
@@ -943,9 +948,53 @@ export function useReaderMarks({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [placed.all],
   );
+  // 共同视野: the selection, the mark chosen and those drawn on screen are
+  // read again when they change.
+  useEffect(() => {
+    sharedViewChanged();
+  }, [bar, current, placed]);
   return {
     attach,
     commands,
+    /**
+     * What the shared view says of the marks (product interface 4.6): the
+     * words selected and not yet marked, the mark chosen or just made, and
+     * the marks drawn on screen now.
+     */
+    shared: () => {
+      const d = bar?.kind === "selection" ? draft.current : null;
+      const area = body.current?.getBoundingClientRect();
+      const onScreen = [...placed.all].filter((markId) => {
+        const box = surface.current?.anchorRect(markId);
+        return (
+          !!box &&
+          !!area &&
+          box.bottom > area.top &&
+          box.top < area.bottom &&
+          box.height + box.width > 0
+        );
+      });
+      return {
+        selection:
+          d && d.quote
+            ? {
+                quote: d.quote.slice(0, SHARED_QUOTE_LIMIT),
+                quote_prefix: d.prefix,
+                quote_suffix: d.suffix,
+                pdf: d.pdf
+                  ? {
+                      sha256: d.pdf.sha256,
+                      page: d.pdf.page,
+                      rects: d.pdf.rects,
+                    }
+                  : null,
+                document: d.document,
+              }
+            : null,
+        focused_mark_id: current,
+        visible_mark_ids: onScreen.slice(0, SHARED_VISIBLE_MARKS_LIMIT),
+      };
+    },
     escape,
     menu,
     panel,

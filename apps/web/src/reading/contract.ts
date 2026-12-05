@@ -273,6 +273,15 @@ export interface ReaderFrame {
     page: number,
     region: readonly [number, number, number, number],
   ) => void;
+  /**
+   * Set by the PDF engine (共同视野 “给你看”): a place given as a mark's
+   * rectangles (PDF units, user organization 5.2) shown as `showPdfRegion`
+   * shows one; false while the page is not laid out.
+   */
+  showPdfRects?: (
+    page: number,
+    rects: readonly (readonly [number, number, number, number])[],
+  ) => boolean;
   /** A follow asked before the engine set `follow`; the engine takes it over. */
   queuedFollow?: { anchor: ReadingAnchor; done: () => void };
   /**
