@@ -13,7 +13,6 @@ import {
   useIntakeBatches,
 } from "../../data/intake-batches.js";
 import { initiator, intakeRoute } from "../../data/imports.js";
-import { filesOf } from "../../data/intake-mode.js";
 import { batchPhase, PHASE_WORDS } from "../../data/intake-words.js";
 import { confirmBatch, openDecisions } from "../../data/intake-progress.js";
 import { openBatch } from "../library/Folders.js";
@@ -230,7 +229,7 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
   const members = phase === "withdrawn" ? 0 : batch.counts.hits;
   const files =
     phase === "sending" || phase === "recognizing" || phase === "confirming"
-      ? filesOf(batch.batch_id)
+      ? batch.file_items
       : null;
   const changed = () => {
     void queries.invalidateQueries({ queryKey: ["library"] });

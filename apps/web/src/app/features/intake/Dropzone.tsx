@@ -16,7 +16,6 @@ import {
   type SortedDrop,
 } from "../../data/intake-drop.js";
 import { errorMessage, intakeStrings } from "../../strings.js";
-import { AFTER_RECOGNITION } from "../../data/intake-mode.js";
 import { importDropped } from "../../data/intake-progress.js";
 
 /** Files of a drop not sent, shown again on the batch page it opened. */
@@ -67,7 +66,7 @@ export function Dropzone() {
       !dropProblem(sorted) && !sorted.exports.length && sorted.pdfs.length > 0;
     // PDFs alone go in as the window's drop does (page specs “找文献 → 文
     // 件”): recognized and taken in, followed in “进行中”, while you stay.
-    if (pdfsOnly && AFTER_RECOGNITION) {
+    if (pdfsOnly) {
       setDrop(sorted.unknown.length ? { ...sorted, pdfs: [] } : null);
       void importDropped(api, shown, null, () => {
         void queries.invalidateQueries({ queryKey: ["library"] });
@@ -77,11 +76,9 @@ export function Dropzone() {
       });
       return;
     }
+    // An export's format is shown first; the batch waits for 确认.
     setDrop(sorted);
     setFormat(sorted.exports[0]?.format ?? "");
-    // The earlier path: PDFs alone open their batch to be confirmed there;
-    // an export's format is shown first.
-    if (pdfsOnly) submit.mutate({ drop: sorted, format: null });
   };
   const exported = drop?.exports.length === 1 ? drop.exports[0]! : null;
   const problem =

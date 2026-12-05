@@ -85,7 +85,7 @@ import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
-import { readWaitingBatches } from "../data/intake-mode.js";
+import { readWaitingBatches } from "../data/intake-batches.js";
 import { syncWaitingBatches } from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";

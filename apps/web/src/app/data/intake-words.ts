@@ -1,5 +1,4 @@
 import type { BadgeStatus } from "../components/status.js";
-import { confirmationOf, extrasOf } from "./intake-mode.js";
 
 /**
  * One set of words for an intake batch wherever it shows (design core “交互
@@ -64,6 +63,7 @@ export interface PhaseOf {
   readonly state: string;
   readonly result: string | null;
   readonly confirmation: string | null;
+  readonly recognition?: { readonly state: string } | null;
   readonly counts: { readonly pending_decision: number };
 }
 /**
@@ -79,17 +79,14 @@ export function batchPhase(batch: PhaseOf): IntakePhase {
     case "collecting":
       return "sending";
     case "awaiting-confirmation": {
-      const recognition = extrasOf(batch.batch_id)?.recognition?.state;
+      const recognition = batch.recognition?.state ?? null;
       if (recognition === "running") return "recognizing";
-      if (confirmationOf(batch) !== "after-recognition") return "confirming";
+      if (batch.confirmation !== "after-recognition") return "confirming";
       return recognition === "done"
         ? "importing"
         : recognition === "cancelled"
           ? "confirming"
-          : recognition === "idle"
-            ? "sending"
-            : // Without the field (an older service), it is being recognized.
-              "recognizing";
+          : "sending";
     }
     case "running":
       return batch.kind === "topic" || batch.kind === "citation"

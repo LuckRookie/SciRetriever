@@ -248,8 +248,9 @@ export class ApiClient {
   };
   /**
    * After a server restart the browser's login holds but the page's
-   * workbench grant is gone: while /auth/status still says signed in, take
-   * a new grant quietly, the same init a reload runs; only a signed-out
+   * workbench cookie and grant are gone: while /auth/status still says
+   * signed in, take both again quietly, the same init a reload runs (the
+   * page's own address sets the cookie, then a new grant); only a signed-out
    * status leads to the login page. Requests refused together share one
    * renewal; one refused under an older grant only asks again.
    */
@@ -275,6 +276,15 @@ export class ApiClient {
       if (!signedIn) this.login();
       this.stream?.close();
       this.stream = null;
+      const page = await fetch(`${location.pathname}${location.search}`, {
+        headers: { Accept: "text/html" },
+      });
+      if (!page.ok)
+        throw new ApiError(
+          "暂时连不上服务，请稍后重试。",
+          "server-unavailable",
+          "retryable",
+        );
       await this.connect(new AbortController().signal);
     })().finally(() => {
       this.renewing = null;

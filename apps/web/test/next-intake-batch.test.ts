@@ -495,7 +495,7 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     await patchBatch(page, (batch) => ({ ...batch, state: "collecting" }));
     await page.reload();
     await view.getByText("还没有交来条目。").waitFor();
-    await view.getByText("收集中").first().waitFor();
+    await view.getByText("正在交文件").first().waitFor();
     expect(
       await view.getByRole("button", { name: "确认入库", exact: true }).count(),
     ).toBe(0);

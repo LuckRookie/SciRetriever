@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { Page, Request } from "playwright";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
+import { paperPdf } from "./paper-pdf-fixture.js";
 import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
@@ -110,7 +111,7 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
     // One kind of row: the Agent's batch shows who started it and its state.
     const row = page.locator(".intake-record", { hasText: batch.label });
     await row.getByText("Agent").waitFor();
-    await row.getByText("待确认").waitFor();
+    await row.getByText("等你确认").waitFor();
     await row
       .getByRole("button", { name: `打开批次：${batch.label}`, exact: true })
       .click();
@@ -141,7 +142,7 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
     await confirm
       .getByRole("button", { name: "确认入库", exact: true })
       .click();
-    await view.getByText("进行中").first().waitFor();
+    await view.getByText("正在入库").first().waitFor();
     await view.getByLabel("文件进度").getByText("待交 2").waitFor();
 
     // Only one of the two PDFs is in the folder the user picks.
@@ -170,8 +171,13 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
   }
 }, 120000);
 
-it("forms a batch from PDFs alone, each a file-only item, and opens it without writing the library", async () => {
-  const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
+it("takes PDFs alone in once recognized, each a file-only item, while you stay on 找文献 (page specs “找文献 → 文件”)", async () => {
+  // No metadata sources: the files are recognized from themselves at once.
+  const w = await nextWorkspace({
+    path: "/?view=disc",
+    ready: ".intake-form",
+    core: { metadata: { lookup_ports: [], topic_search_ports: [] } },
+  });
   try {
     const page = w.page;
     const sent = intakeLog(page);
@@ -181,21 +187,34 @@ it("forms a batch from PDFs alone, each a file-only item, and opens it without w
       {
         name: "scan_0041.pdf",
         mimeType: "application/pdf",
-        buffer: Buffer.from(workbenchPdf("10.5555/drop-one")),
+        // Papers of their own, not the library's fixture paper.
+        buffer: Buffer.from(
+          paperPdf("Bistetrazole salts from a scan", "10.5555/drop-one"),
+        ),
       },
       // No extension, but a PDF by its content.
       {
         name: "scan_0042",
         mimeType: "application/octet-stream",
-        buffer: Buffer.from(workbenchPdf("10.5555/drop-two")),
+        buffer: Buffer.from(
+          paperPdf("Oxadiazole frameworks from a scan", "10.5555/drop-two"),
+        ),
       },
     ]);
-    const view = page.getByRole("region", { name: "批次", exact: true });
-    await view.getByRole("heading", { level: 2 }).waitFor();
+    // Followed in “进行中” to its end; no 确认入库 on the way.
+    await page
+      .getByRole("region", { name: "进行中" })
+      .getByText("已入库 2 篇", { exact: true })
+      .waitFor({ timeout: 30_000 });
     const create = sent.find((r) => r.path === "/api/v1/intake/batches")!;
     expect(create.body).toMatchObject({
       protocol_version: 1,
-      request: { format: "file", source: null, file_name: null },
+      request: {
+        format: "file",
+        source: null,
+        file_name: null,
+        confirmation: "after-recognition",
+      },
     });
     expect(
       sent
@@ -206,13 +225,15 @@ it("forms a batch from PDFs alone, each a file-only item, and opens it without w
       ["scan_0042", null],
     ]);
     expect(sent.some((r) => r.path.endsWith("/data"))).toBe(false);
-    expect(new URL(page.url()).searchParams.get("session")).toMatch(
-      /^[0-9a-f-]{36}$/u,
-    );
-    // Forming the batch writes nothing to the library.
-    expect((await w.env.app.library.search({ query: {} })).total_count).toBe(
-      before,
-    );
+    expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
+    // You stay where you were; the papers are in.
+    expect(new URL(page.url()).searchParams.get("session")).toBeNull();
+    await page.locator(".intake-dropzone").waitFor();
+    await expect
+      .poll(
+        async () => (await w.env.app.library.search({ query: {} })).total_count,
+      )
+      .toBe(before + 2);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

@@ -6,9 +6,8 @@ import {
   readBrowserSessions,
   signOutBrowser,
   signOutEveryBrowser,
-  sinceTime,
 } from "../../data/browser-sessions.js";
-import { errorMessage, localTime } from "../../strings.js";
+import { errorMessage, localTime, shortTime } from "../../strings.js";
 
 const sessionsKey = ["auth-sessions"] as const;
 
@@ -57,11 +56,11 @@ export function SignedInBrowsers() {
               </span>
               <span className="settings-browser-times">
                 <span title={localTime(session.created_at)}>
-                  登录 {sinceTime(session.created_at)}
+                  登录 {shortTime(session.created_at)}
                 </span>
                 {" · "}
                 <span title={localTime(session.last_used_at)}>
-                  最近使用 {sinceTime(session.last_used_at)}
+                  最近使用 {shortTime(session.last_used_at)}
                 </span>
               </span>
               <Button

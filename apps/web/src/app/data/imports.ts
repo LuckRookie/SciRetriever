@@ -14,14 +14,13 @@ import {
   type IntakeSummary,
 } from "@sciretriever/contracts";
 import { intakeStrings } from "../strings.js";
-import { acceptBatch } from "./intake-mode.js";
 import { record, type JsonRecord } from "./wire.js";
 
 /** The intake interface (ADR 0063): one batch from creation to report. */
 export const intakeRoute = (id: string, action: string) =>
   `/api/v1/intake/batches/${encodeURIComponent(id)}/${action}`;
 export const readBatch = (value: unknown): IntakeBatch =>
-  parseIntakeBatch(acceptBatch(value));
+  parseIntakeBatch(value);
 
 export const isActive = (batch: IntakeBatchSummary) =>
   batch.state === "collecting" ||

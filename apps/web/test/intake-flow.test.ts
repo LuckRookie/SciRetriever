@@ -1,15 +1,15 @@
 import { expect, it } from "vitest";
+import {
+  parseIntakeBatch,
+  parseIntakeBatchSummary,
+} from "@sciretriever/contracts";
 import type { ApiClient } from "../src/app/data/api.js";
 import { createProgressStore } from "../src/app/data/progress.js";
 import {
   importDropped,
   syncWaitingBatches,
 } from "../src/app/data/intake-progress.js";
-import {
-  acceptBatch,
-  filesOf,
-  readWaitingBatches,
-} from "../src/app/data/intake-mode.js";
+import { readWaitingBatches } from "../src/app/data/intake-batches.js";
 import { batchPhase, phaseWord } from "../src/app/data/intake-words.js";
 
 /**
@@ -40,6 +40,8 @@ function batchValue(
     ...counts,
   };
   const hits = c.created + c.enriched + c.matched + c.restored;
+  const open = state === "collecting" || state === "awaiting-confirmation";
+  const files = typeof more.file_items === "number" ? more.file_items : 2;
   return {
     batch_id: BATCH,
     kind: "import",
@@ -74,8 +76,19 @@ function batchValue(
     source_failures: 0,
     full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
     estimates: { acquire_pdf: 0, parse: 0 },
+    folder_ids: [],
+    file_items: files,
+    // Before confirmation only, while it has files (06 2.1.6).
+    recognition:
+      open && files > 0 ? { state: "idle", recognized: 0, total: files } : null,
     ...more,
   };
+}
+/** The same batch as the list gives it: without the page's two counts. */
+function summaryValue(...args: Parameters<typeof batchValue>) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { full_text, estimates, ...summary } = batchValue(...args);
+  return summary;
 }
 interface Call {
   path: string;
@@ -263,21 +276,27 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
             },
           ),
           // Its files sent, the page closed before recognition began.
-          {
-            ...batchValue("awaiting-confirmation"),
-            batch_id: "00000000-0000-4000-8000-0000000000b2",
-            label: "c 等 4 个文件",
-            default_label: "c 等 4 个文件",
-            file_items: 4,
-            recognition: { state: "idle", recognized: 0, total: 4 },
-            folder_ids: [],
-          },
+          batchValue(
+            "awaiting-confirmation",
+            {},
+            {
+              batch_id: "00000000-0000-4000-8000-0000000000b2",
+              label: "c 等 4 个文件",
+              default_label: "c 等 4 个文件",
+              file_items: 4,
+              recognition: { state: "idle", recognized: 0, total: 4 },
+            },
+          ),
           // Taken in, two papers left to decide.
-          {
-            ...batchValue("finished", { created: 3, pending_decision: 2 }),
-            batch_id: "00000000-0000-4000-8000-0000000000b3",
-            label: "d",
-          },
+          batchValue(
+            "finished",
+            { created: 3, pending_decision: 2 },
+            {
+              batch_id: "00000000-0000-4000-8000-0000000000b3",
+              label: "d",
+              default_label: "d",
+            },
+          ),
         ],
         next_cursor: null,
       };
@@ -340,39 +359,19 @@ it("follows a batch the service is still recognizing, as running, not as interru
     batchValue("awaiting-confirmation"),
     batchValue("finished", { created: 2 }),
   ]);
-  const listed = {
-    ...batchValue("awaiting-confirmation"),
-    batch_id: BATCH,
-    file_items: 2,
-    recognition: { state: "running", recognized: 1, total: 2 },
-    folder_ids: [],
-  };
-  // Read from the list the way readWaitingBatches keeps it.
-  acceptBatch(listed);
+  const listed = parseIntakeBatchSummary(
+    summaryValue(
+      "awaiting-confirmation",
+      {},
+      { recognition: { state: "running", recognized: 1, total: 2 } },
+    ),
+  );
   const seen: string[] = [];
   const stop = store.subscribe(() => {
     const item = store.get().items[0];
     if (item) seen.push(`${item.state} ${item.stage}`);
   });
-  syncWaitingBatches(
-    api,
-    [
-      {
-        ...listed,
-        request: { format: "file" },
-        counts: {
-          pending_decision: 0,
-          created: 0,
-          matched: 0,
-          enriched: 0,
-          restored: 0,
-        },
-      } as unknown as Parameters<typeof syncWaitingBatches>[1][number],
-    ],
-    Date.now(),
-    () => {},
-    store,
-  );
+  syncWaitingBatches(api, [listed], Date.now(), () => {}, store);
   expect(store.byBatch(BATCH)).toMatchObject({
     state: "running",
     stage: "正在认篇",
@@ -398,13 +397,6 @@ it("says a batch's state in one set of words", () => {
     });
   expect(phase("collecting")).toBe("正在交文件");
   expect(phase("awaiting-confirmation")).toBe("等你确认");
-  expect(
-    batchPhase({
-      ...batchValue("awaiting-confirmation"),
-      batch_id: "00000000-0000-4000-8000-0000000000b9",
-      confirmation: "after-recognition",
-    }),
-  ).toBe("recognizing");
   expect(phase("running")).toBe("正在入库");
   expect(phase("running", { kind: "topic" })).toBe("正在发现");
   expect(phase("finished")).toBe("完成");
@@ -414,33 +406,24 @@ it("says a batch's state in one set of words", () => {
   expect(phase("cancelled")).toBe("已取消");
   expect(phase("withdrawn")).toBe("已撤回");
   // Before confirmation, by the batch's recognition (06 2.1.6).
-  const pending = (id: string, recognition: string) => {
-    acceptBatch({
-      ...batchValue("awaiting-confirmation"),
-      batch_id: id,
-      file_items: 3,
-      recognition: { state: recognition, recognized: 0, total: 3 },
-      folder_ids: [],
-    });
-    return batchPhase({
-      ...batchValue("awaiting-confirmation"),
-      batch_id: id,
-      confirmation: "after-recognition",
-    });
-  };
-  expect(pending("00000000-0000-4000-8000-0000000000c1", "idle")).toBe(
-    "sending",
-  );
-  expect(pending("00000000-0000-4000-8000-0000000000c2", "running")).toBe(
-    "recognizing",
-  );
-  expect(pending("00000000-0000-4000-8000-0000000000c3", "done")).toBe(
-    "importing",
-  );
-  expect(pending("00000000-0000-4000-8000-0000000000c4", "cancelled")).toBe(
-    "confirming",
-  );
-  // A file batch's files from the batch's count, never from its name.
-  expect(filesOf("00000000-0000-4000-8000-0000000000c1")).toBe(3);
-  expect(filesOf("00000000-0000-4000-8000-0000000000c9")).toBe(0);
+  const pending = (recognition: string, confirmation = "after-recognition") =>
+    batchPhase(
+      parseIntakeBatch(
+        batchValue(
+          "awaiting-confirmation",
+          {},
+          {
+            confirmation,
+            recognition: { state: recognition, recognized: 0, total: 2 },
+          },
+        ),
+      ),
+    );
+  expect(pending("idle")).toBe("sending");
+  expect(pending("running")).toBe("recognizing");
+  expect(pending("done")).toBe("importing");
+  expect(pending("cancelled")).toBe("confirming");
+  // Confirmed by a person: it waits for you once recognized.
+  expect(pending("done", "batch")).toBe("confirming");
+  expect(pending("running", "batch")).toBe("recognizing");
 });

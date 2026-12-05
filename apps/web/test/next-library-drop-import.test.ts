@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { libraryStatus, nextWorkspace } from "./next-workspace-fixture.js";
-import { standInIntakeContract } from "./intake-contract-stand-in.js";
+import { paperPdf } from "./paper-pdf-fixture.js";
 
 /**
  * Page specs “把文件拖进网页” and “进行中”: files from the computer may be
@@ -65,33 +65,6 @@ async function release(target: Locator): Promise<boolean> {
     return element.closest("[data-file-landed]") !== null;
   });
 }
-/** A one-page PDF of its own title and DOI. */
-function paperPdf(title: string, doi: string): number[] {
-  const esc = (v: string) =>
-    v.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
-  const content = `BT /F1 14 Tf 40 740 Td (${esc(title)}) Tj 0 -24 Td (DOI: ${esc(doi)}) Tj ET`;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
-  ];
-  let body = "%PDF-1.4\n";
-  const offsets: number[] = [];
-  for (const [i, object] of objects.entries()) {
-    offsets.push(Buffer.byteLength(body));
-    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
-  }
-  const xref = Buffer.byteLength(body);
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
-    .map((o) => `${String(o).padStart(10, "0")} 00000 n `)
-    .join(
-      "\n",
-    )}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return [...Buffer.from(body)];
-}
-
 it("takes dropped PDFs in once recognized, into a hovered folder, supplements a resting row, keeps what waits for you across a reload, and has a way back at every step", async () => {
   // No metadata sources: the files are recognized from themselves at once.
   const w = await nextWorkspace({
@@ -100,7 +73,21 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
   try {
     const page = w.page;
     await page.setViewportSize({ width: 2000, height: 1000 });
-    const intake = await standInIntakeContract(page);
+    // What the page asks of the intake service, as sent.
+    const intake = {
+      created: [] as Record<string, unknown>[],
+      previews: [] as string[],
+    };
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/v1/intake/batches" && request.method() === "POST")
+        intake.created.push(
+          (request.postDataJSON() as { request: Record<string, unknown> })
+            .request,
+        );
+      if (/^\/api\/v1\/intake\/batches\/[^/]+\/preview$/u.test(path))
+        intake.previews.push(path.split("/")[5]!);
+    });
     // An Agent's task getting one paper's PDF runs throughout: named by its
     // kind and the paper, its stage read from the task's own target.
     const agentJob = {
@@ -261,6 +248,12 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
       confirmation: "after-recognition",
       folder_ids: [folderId],
     });
+    await expect
+      .poll(() => folderRow.locator(".navigation-count").textContent(), {
+        timeout: 15_000,
+      })
+      .toBe("1");
+    await page.mouse.move(10, 500);
     await shot(page, "drop-into-folder");
 
     // 3. A row without a PDF takes one PDF only after the pointer rests on it.
@@ -354,9 +347,8 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     await expect.poll(() => status(restored)).toBe("已撤回 1 篇");
     await restored.getByRole("button", { name: "恢复", exact: true }).waitFor();
 
-    // 5. All three kinds at once: one waits for you, one runs with a count,
-    // the Agent's runs by its stage, the rest are done. Recognition of the
-    // next drop is held mid-way (stood in for).
+    // 5. All three kinds at once: one waits for you, the Agent's runs by
+    // its stage, the rest are done.
     await hold(list, [
       {
         name: "second.bib",
@@ -372,53 +364,22 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     await second
       .getByRole("button", { name: "确认", exact: true })
       .waitFor({ timeout: 30_000 });
-    await page.route(
-      (url) =>
-        /^\/api\/v1\/intake\/batches\/[^/]+\/preview$/u.test(url.pathname),
-      async (route) => {
-        const response = await route.fetch();
-        const body = (await response.json()) as Record<string, unknown>;
-        const id = new URL(route.request().url()).pathname.split("/")[5]!;
-        intake.recognition.set(id, {
-          state: "running",
-          recognized: 1,
-          total: 3,
-        });
-        await route.fulfill({
-          response,
-          json: {
-            ...body,
-            result: {
-              ...(body.result as Record<string, unknown>),
-              recognition: {
-                state: "running",
-                recognized: 1,
-                total: 3,
-                current: { file_name: "drop-e.pdf", step: 2 },
-              },
-            },
-          },
-        });
-      },
-    );
+    const TITLES: Record<string, string> = {
+      d: "Furoxan cocrystals with high density",
+      e: "Nitramine polymers for binders",
+      f: "Perchlorate-free oxidizers in propellants",
+    };
     const three: Held = ["d", "e", "f"].map((n) => ({
       name: `drop-${n}.pdf`,
-      bytes: paperPdf(`Pyrazole salts ${n}`, `10.5555/drop-${n}`),
+      // Titles far apart: none is taken for another (possible duplicates).
+      bytes: paperPdf(TITLES[n]!, `10.5555/drop-${n}`),
     }));
     await hold(list, three);
     await release(list);
     const counted = item("导入 · drop-d 等 3 个文件");
     await expect
       .poll(() => status(counted), { timeout: 30_000 })
-      .toBe("正在认篇 1 / 3 · 用标识取书目");
-    expect(
-      await counted.getByRole("progressbar").getAttribute("aria-valuenow"),
-    ).toBe("1");
-    expect(
-      await counted
-        .locator(".progress-item-actions .ui-button")
-        .allTextContents(),
-    ).toEqual(["取消"]);
+      .toBe("已入库 3 篇");
     const agent = item("获取 PDF · 《Unparsed source》");
     await expect.poll(() => status(agent), { timeout: 15_000 }).toBe("获取中");
     expect(await agent.locator(".progress-bar").count()).toBe(0);
@@ -451,20 +412,15 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
       .poll(() =>
         record("drop-d 等 3 个文件").locator(".ui-badge").textContent(),
       )
-      .toBe("正在认篇");
-    expect(
-      await record("drop-d 等 3 个文件")
-        .locator(".intake-record-counts")
-        .textContent(),
-    ).toBe("3 个文件");
+      .toBe("完成");
     expect(
       await record("drop-d 等 3 个文件")
         .locator(".intake-record-actions .ui-button")
         .allTextContents(),
-    ).toEqual(["取消"]);
+    ).toEqual(["查看"]);
     expect(
-      await record("drop-d 等 3 个文件").locator(".intake-record-pdf").count(),
-    ).toBe(0);
+      await record("drop-c").locator(".intake-record-counts").textContent(),
+    ).toBe("新增 1");
     expect(await record("second.bib").locator(".ui-badge").textContent()).toBe(
       "等你确认",
     );
@@ -518,21 +474,15 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     await shot(page, "batch-records-1280");
     await page.setViewportSize({ width: 2000, height: 1000 });
 
-    // 7. The way back for what is left: 取消 the waiting one and the one
-    // recognizing, the Agent's task ends; only results left, the area
-    // folds itself and, all seen, goes.
+    // 7. The way back for what is left: 取消 the waiting one, the Agent's
+    // task ends; only results left, the area folds itself and, all seen,
+    // goes.
     await second.getByRole("button", { name: "取消", exact: true }).click();
     await page
       .getByRole("dialog", { name: "取消这次导入？" })
       .getByRole("button", { name: "取消导入", exact: true })
       .click();
     await expect.poll(() => status(second)).toBe("已取消");
-    await counted.getByRole("button", { name: "取消", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "取消这次导入？" })
-      .getByRole("button", { name: "取消导入", exact: true })
-      .click();
-    await expect.poll(() => status(counted)).toBe("已取消");
     agentRuns = false;
     await expect.poll(() => status(agent), { timeout: 20_000 }).toBe("已完成");
     await page.mouse.move(10, 500);

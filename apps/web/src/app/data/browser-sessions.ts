@@ -1,5 +1,4 @@
 import { ApiError, type ApiClient } from "./api.js";
-import { shortTime } from "../strings.js";
 
 /**
  * The browsers signed in to this service (web guide “启动与数据库绑定”,
@@ -62,19 +61,3 @@ export async function signOutEveryBrowser(api: ApiClient): Promise<void> {
 /** “Chrome · macOS”; neither known: “未知浏览器”. */
 export const browserName = (session: BrowserSession) =>
   [session.browser, session.os].filter(Boolean).join(" · ") || "未知浏览器";
-/**
- * When a browser signed in or was last used, counted back from now: “今天
- * 10:12”, “昨天 09:30”, “3 天前”; a month and more by design core rule 6.
- */
-export function sinceTime(value: string, now: Date = new Date()): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "时间未知";
-  const day = (d: Date) =>
-    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((day(now) - day(date)) / 86_400_000);
-  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  if (days <= 0) return `今天 ${clock}`;
-  if (days === 1) return `昨天 ${clock}`;
-  if (days < 30) return `${days} 天前`;
-  return shortTime(date, now);
-}

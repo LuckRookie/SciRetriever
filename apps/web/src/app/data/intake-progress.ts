@@ -1,6 +1,6 @@
-import type { IntakeBatch } from "@sciretriever/contracts";
-import type { ApiClient } from "./api.js";
-import { intakeRoute, readResult, readSummary } from "./imports.js";
+import type { IntakeBatch, IntakeBatchSummary } from "@sciretriever/contracts";
+import { ApiError, type ApiClient } from "./api.js";
+import { intakeRoute, readSummary } from "./imports.js";
 import { readIntakeBatch } from "./intake-batches.js";
 import {
   dropProblem,
@@ -9,14 +9,7 @@ import {
   submitDrop,
   type DroppedFile,
 } from "./intake-drop.js";
-import {
-  AFTER_RECOGNITION,
-  extrasOf,
-  rememberAfterRecognition,
-  type WaitingBatch,
-} from "./intake-mode.js";
 import { PHASE_WORDS } from "./intake-words.js";
-import { manageFolder } from "./folders.js";
 import {
   isEnded,
   progress as shellProgress,
@@ -192,9 +185,8 @@ export function importedText(
 /**
  * A batch followed until its end: recognition while it waits for the
  * service (or for you), the papers taken in, then the result with 查看 and
- * 撤销 — or, with items left to decide, an item that waits for you.
- * `addToFolder` is the earlier path: the page puts the papers into the
- * folder itself.
+ * 撤销 — or, with items left to decide, an item that waits for you. The
+ * service fills the batch's target folder; the page never does.
  */
 export async function followIntake(
   api: ApiClient,
@@ -203,7 +195,6 @@ export async function followIntake(
   folder: FolderRef | null,
   onChanged: () => void,
   store: ProgressStore = shellProgress,
-  addToFolder = false,
 ): Promise<void> {
   const gone = () => {
     const current = store.get().items.find((i) => i.id === item);
@@ -224,7 +215,7 @@ export async function followIntake(
         status.state === "awaiting-confirmation"
       ) {
         // A stopped recognition is not started again by asking for it.
-        if (extrasOf(batch)?.recognition?.state === "cancelled")
+        if (status.recognition?.state === "cancelled")
           return waitForConfirmation(
             api,
             batch,
@@ -234,7 +225,9 @@ export async function followIntake(
             onChanged,
             store,
           );
-        const value = await api.call(intakeRoute(batch, "preview"), {});
+        const value = await previewOf(api, batch);
+        // Confirmed by the service since it was read: read it again.
+        if (!value) continue;
         const recognition = readRecognition(value.recognition);
         if (recognition.state === "running")
           store.update(item, {
@@ -276,8 +269,6 @@ export async function followIntake(
           actions: [stopBatch(api, batch)],
         });
       } else {
-        if (addToFolder && folder && status.state !== "withdrawn")
-          await addPapersToFolder(api, batch, folder);
         onChanged();
         return endIntake(batch, item, folder, status, store);
       }
@@ -290,30 +281,18 @@ export async function followIntake(
     ]);
   }
 }
-/** The earlier path's folder: the confirmed papers put in by the page. */
-async function addPapersToFolder(
-  api: ApiClient,
-  batch: string,
-  folder: FolderRef,
-) {
-  const report = await api.call(intakeRoute(batch, "report"), { limit: 200 });
-  const ids = [
-    ...new Set(
-      (Array.isArray(report.items) ? report.items : [])
-        .map(readResult)
-        .filter((r) =>
-          ["created", "enriched", "matched", "restored"].includes(
-            r.disposition,
-          ),
-        )
-        .flatMap((r) => (r.literature_id ? [r.literature_id] : [])),
-    ),
-  ];
-  if (ids.length)
-    await manageFolder(api, {
-      operation: "add",
-      request: { folder_id: folder.id, literature_ids: ids.slice(0, 1000) },
-    });
+/**
+ * A batch's preview, or null once it is no longer open: the service
+ * confirms a batch on its own once recognized, between a read and this.
+ */
+async function previewOf(api: ApiClient, batch: string) {
+  try {
+    return await api.call(intakeRoute(batch, "preview"), {});
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "intake-batch-state")
+      return null;
+    throw error;
+  }
 }
 /** The batch ended: the result with its way back, or what waits for you. */
 function endIntake(
@@ -459,15 +438,7 @@ export async function confirmIntake(
     ]);
     return;
   }
-  await followIntake(
-    api,
-    batch,
-    item,
-    folder,
-    onChanged,
-    store,
-    !AFTER_RECOGNITION,
-  );
+  await followIntake(api, batch, item, folder, onChanged, store);
 }
 
 /**
@@ -577,8 +548,9 @@ export async function importDropped(
     );
     return null;
   }
-  // The one switch (data/intake-mode.ts): PDFs only go in once recognized.
-  const auto = AFTER_RECOGNITION && !exported;
+  // PDFs only go in once recognized (technical 03 “三种确认方式”); with an
+  // export, the batch waits for 确认.
+  const auto = !exported;
   const sending = new AbortController();
   let batch: string | null = null;
   store.update(item, {
@@ -609,11 +581,11 @@ export async function importDropped(
       },
       {
         ...(auto ? { confirmation: "after-recognition" as const } : {}),
-        ...(auto && folder ? { folderIds: [folder.id] } : {}),
+        // The target folder is the batch's: the service fills it.
+        ...(folder ? { folderIds: [folder.id] } : {}),
         signal: sending.signal,
         onCreated: (id) => {
           batch = id;
-          if (auto) rememberAfterRecognition(id);
           store.update(item, { batch: id });
         },
       },
@@ -645,7 +617,7 @@ export async function importDropped(
 }
 
 /** When the batch began to wait: decided items since it ended, else since it was made. */
-const sinceOf = (batch: WaitingBatch) =>
+const sinceOf = (batch: IntakeBatchSummary) =>
   Date.parse(batch.finished_at ?? batch.confirmed_at ?? batch.created_at) ||
   Date.now();
 /**
@@ -658,13 +630,13 @@ const sinceOf = (batch: WaitingBatch) =>
  */
 export function syncWaitingBatches(
   api: ApiClient,
-  batches: readonly WaitingBatch[],
+  batches: readonly IntakeBatchSummary[],
   readAt: number,
   onChanged: () => void,
   store: ProgressStore = shellProgress,
   folderName: (id: string) => string | null = () => null,
 ): void {
-  const listed = new Set(batches.map((b) => b.batch_id));
+  const listed = new Set<string>(batches.map((b) => b.batch_id));
   for (const item of store.get().items)
     if (
       item.batch &&
