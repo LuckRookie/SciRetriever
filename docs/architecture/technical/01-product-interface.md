@@ -193,6 +193,12 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 
 - 不需要任何认证：不读 Cookie、不看 Authorization，也不计入登录失败计数。内容与公开仓库相同，不含任何库内信息。
 - 以 `text/markdown; charset=utf-8` 直接返回（不作附件），带 no-store/nosniff。
+
+GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scripts/connection.py` 的同一份（构建时复制为 `apps/server/dist/agent-access/connection.py`，1 MiB 上限），给还没有 skill 的 Agent 做第一步接入。
+
+- 认证、失败计数与产物检查与 `/agent/install.md` 相同：不需要认证，内容与公开仓库相同，不含任何库内信息。
+- 以 `text/x-python; charset=utf-8` 作为附件 `connection.py` 交付，带 no-store/nosniff。
+- 它的 `setup` 子命令一次完成接入：同一台电脑上把连接设置指向服务的密钥文件；经 SSH 端口转发时用 `scp -o BatchMode=yes` 把密钥文件拷到本机；然后用密钥校验一次连接、下载并装好 skill，输出一行不含密钥的 JSON。只用 Python 标准库，Windows、macOS、Linux 用同一条命令；SSH 要输密码时停下，给出请使用者运行一次的拷贝命令。步骤见[安装说明](../../agent/install.md)。
 - 产物缺失或不合格的规则与上面三项相同，返回 503 `artifact-unavailable`。
 
 #### 2.4.2 入库 HTTP
