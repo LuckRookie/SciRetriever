@@ -1478,7 +1478,46 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
-工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，开放全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
+工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，能调用全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（列出的只有核心工具，其余按需取用，见下面“核心工具与按需取用”）（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
+
+#### 核心工具与按需取用
+
+按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md)，`tools/list` 只列核心工具与两个取用工具，其余工具不列出，经 `more_tools` 取定义、经 `call_tool` 调用。能做的事与 ADR 0075 相同。本机 stdio 版不受本节影响。
+
+**核心工具**（27 个，直接调用）：`status`、`search_library`、`read_literature`、`document_read`、`read_references`、`marks_query`、`marks_manage`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`uncollect_literatures`、`library_trash_manage`、`add_literatures`、`import_bibliography`、`intake_batches`、`intake_batch_status`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`、`acquire_pdf`、`archive_manage`、`list_tasks`、`inspect_task`、`export_bibliography`。
+
+**按需取用的类别**（共 88 个）：
+
+| 类别 `topic`    | 名称         | 工具                                                                                                                                                                                                                                                                                                       |
+| --------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reading`       | 阅读与全文   | `document_inspect`、`document_annotation`、`search_context`、`read_artifact_chunk`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                |
+| `organize`      | 整理         | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`                                     |
+| `intake`        | 入库         | `intake_batch_report`、`intake_batch_rename`、`lookup_metadata`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                                                                              |
+| `tasks`         | 任务         | `read_task`、`task_run`、`control_task`、`resolve_intervention`、`create_task`、`usage_estimate`                                                                                                                                                                                                          |
+| `processing`    | 加工与翻译   | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                               |
+| `extraction`    | 提取         | `prepare_extraction`、`create_extraction`、`submit_extraction`、`read_extraction`、`read_extraction_receipt`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions`、`form_drafts`、`form_drafts_preview`                                                                    |
+| `proofread`     | 校订         | `proofread_build`、`proofread_inspect`、`proofread_page`、`proofread_save`、`proofread_text`、`document_publish_proofread`                                                                                                                                                                                |
+| `configuration` | 配置         | `configuration_status`、`configuration_read`、`configuration_sources`、`configuration_source_selection`、`configuration_source_save`、`configuration_source_test`、`configuration_source_test_all`、`configuration_credential`、`configuration_probe`、`configuration_preview`、`configuration_publish`、`configuration_apply`、`configuration_apply_state`、`configuration_apply_cancel`、`source_statistics`、`agent_sessions` |
+| `maintenance`   | 维护         | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`index_status`                                                                                                                                                                   |
+
+**`document_read` 与 `document_inspect`**：同一个文档读取合同按读法分成两个工具，请求与返回不变。`document_read`（核心）只接受 `describe`、`outline`、`layers`、`slice`；`document_inspect`（`reading`）接受其余的 `segments`、`translation`、`figures`、`reference-texts`、`parts`、`corrections`、`draft-differences`、`parsing-status`、`default`、`resources`、`resource`、`evidence`、`material`。把一种读法交给另一个工具时返回 `mcp-input-invalid`，`data.hint` 写明该用哪个工具。
+
+**`more_tools`**（只读）
+
+- 输入 `{topic?}`。不给 `topic` 时返回 `{topics: [{topic, title, summary, tools: [name]}]}`，按上表顺序；`summary` 一句话说这一类做什么。
+- 给 `topic` 时返回 `{topic, tools: [{name, description, inputSchema, annotations}]}`，与这些工具直接列出时的定义相同。
+- 类别不存在返回 `mcp-input-invalid`，`data.hint` 列出全部类别。
+
+**`call_tool`**
+
+- 输入 `{name, arguments}`。`name` 必须是上表里的工具；是核心工具、取用工具本身或不存在的名称时返回 `mcp-input-invalid`，`data.hint` 说明核心工具直接调用、或先用 `more_tools` 查名称。
+- 照被调工具自己的定义校验 `arguments`，执行与返回都与直接调用该工具相同（含错误码、`structuredContent` 与 `isError`）。操作记录、审计与共同视野的读取记录记下被调工具的名称。
+- 标注：`readOnlyHint: false`、`destructiveHint: true`、`openWorldHint: true`。
+
+**描述与总量**
+
+- 每个列出的工具，描述写用途、什么时候用、关键输入与返回，不超过 400 个字符；执行顺序与判断写在 skill 里。参数结构里的字段说明同样从简。
+- `tools/list` 的结果序列化为 JSON 后不超过 28,000 个字符（约 7,000 token），由测试守住；`more_tools` 每一类的结果不设这条上限。
 
 两种传输都提供 `intake_batch_status({batch_id}) → {batch}` 与 `intake_batch_report({batch_id,cursor?,limit?}) → {batch,estimated:false,summary,items,next_cursor}`；原名 `import_session_status`、`import_session_report` 直接删除，不保留别名。报告分页沿用 sequence:record_index 游标，默认 50，最多 200，可读到全部批次。QueryApplication 只组装批次的只读服务，不创建写入 Application、不恢复批次、不推进入库。批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，条目与报告见[文献与材料 6.4](03-literature-materials.md#64-入库)。工具成功仍采用既有 MCP `{content,structuredContent:{protocol_version:1,result}}`；业务失败为 isError=true 与 result.failure.code，不回显内部异常。
 
