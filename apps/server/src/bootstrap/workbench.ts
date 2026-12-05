@@ -23,6 +23,10 @@ import {
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
 import {
+  SharedViewService,
+  createSharedShowValidator,
+} from "../workbench/shared-view.js";
+import {
   canonicalJsonBytes,
   parseLiteratureId,
   sha256,
@@ -444,6 +448,7 @@ async function startProductionWorkbenchOwned(
   let application: Application | undefined;
   let query: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
   const session = new ProductionWorkbenchSession(literatureId, undefined);
+  let sharedView: SharedViewService | undefined;
   let http: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
@@ -468,6 +473,7 @@ async function startProductionWorkbenchOwned(
           closeSourceProbes(sourceConfiguration(configurationOwner)),
         ),
         Promise.resolve().then(() => session.close()),
+        Promise.resolve().then(() => sharedView?.close()),
         Promise.resolve().then(() => application?.close()),
         Promise.resolve().then(() => query?.close()),
       ]);
@@ -547,15 +553,21 @@ async function startProductionWorkbenchOwned(
     });
     if (query.readiness.status !== "ready")
       throw new Error("workbench query unavailable");
+    sharedView = await SharedViewService.create({
+      home: options.home,
+      validator: createSharedShowValidator(app),
+    });
     http = await startWorkbenchHttp({
       machine: {
         routes: machineBusinessRoutes(app, query, undefined, {
           configurationOwner,
+          sharedView,
           ...(options.configurationProbeSeams
             ? { probeSeams: options.configurationProbeSeams }
             : {}),
         }),
       },
+      sharedView,
       access: { home: options.home, ...options.access },
       session,
       acquisition: session,
@@ -653,6 +665,7 @@ export async function startSyntheticWorkbench(options: {
   let proxy: BrowserNetworkProxy | undefined;
   let host: BrowserHost | undefined;
   let session: WorkbenchSession | undefined;
+  let sharedView: SharedViewService | undefined;
   let http: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
   let closePromise: Promise<void> | undefined;
   const close = (): Promise<void> => {
@@ -661,6 +674,7 @@ export async function startSyntheticWorkbench(options: {
       // Dependencies close in reverse ownership order, even if one close fails.
       for (const resource of [
         http,
+        sharedView,
         session,
         host,
         proxy,
@@ -878,12 +892,18 @@ export async function startSyntheticWorkbench(options: {
     }
     await session.refresh();
     query = await createQueryApplication(options.home);
+    sharedView = await SharedViewService.create({
+      home: options.home,
+      validator: createSharedShowValidator(application),
+    });
     http = await startWorkbenchHttp({
       machine: {
         routes: machineBusinessRoutes(application, query, undefined, {
           configurationOwner,
+          sharedView,
         }),
       },
+      sharedView,
       access: { home: options.home, ...options.access },
       session,
       query: { application: query },

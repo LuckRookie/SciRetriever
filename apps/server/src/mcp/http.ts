@@ -15,6 +15,7 @@ import type {
 } from "../configuration/owner.js";
 import { createLogger } from "../logging/index.js";
 import type { MachineRoute } from "../workbench/machine-http.js";
+import type { SharedViewService } from "../workbench/shared-view.js";
 import { createMcpServer } from "./server.js";
 
 import { SdkTransportAdapter } from "./transport.js";
@@ -36,6 +37,7 @@ export interface McpHttpOptions {
   readonly now?: () => number;
   readonly configurationOwner?: TypeScriptConfigurationOwner;
   readonly probeSeams?: ConfigurationProbeSeams;
+  readonly sharedView?: SharedViewService;
   readonly limits?: {
     readonly sessions?: number;
     readonly idle_ms?: number;
@@ -126,6 +128,7 @@ export class McpHttpService {
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly configurationOwner: TypeScriptConfigurationOwner | undefined;
   private readonly probeSeams: ConfigurationProbeSeams | undefined;
+  private readonly sharedView: SharedViewService | undefined;
   private readonly logger = createLogger("mcp-http");
   private ownQuery: Promise<QueryApplication> | undefined;
   private closed = false;
@@ -139,6 +142,7 @@ export class McpHttpService {
     this.limits = { ...MCP_HTTP_LIMITS, ...options.limits };
     this.configurationOwner = options.configurationOwner;
     this.probeSeams = options.probeSeams;
+    this.sharedView = options.sharedView;
   }
   private reading() {
     if (this.query) return Promise.resolve(this.query);
@@ -274,6 +278,7 @@ export class McpHttpService {
           ? { configurationOwner: this.configurationOwner }
           : {}),
         ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
+        ...(this.sharedView ? { sharedView: this.sharedView } : {}),
         httpAccess: {
           actor: "mcp:web-key",
         },

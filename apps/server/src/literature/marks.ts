@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import {
   marksMarkdown,
   parseAsset,
+  parseLiteratureId,
+  parseMarkTarget,
   type Asset,
+  type MarkTarget,
   parseMarkOperation,
   parseReadingMark,
   type LiteratureDetail,
@@ -70,6 +73,22 @@ export class MarkService {
         items,
       ),
     };
+  }
+  async checkAnchor(
+    literatureId: string,
+    target: MarkTarget,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.database.marks(
+      {
+        operation: "check-anchor",
+        request: {
+          literature_id: parseLiteratureId(literatureId),
+          target: parseMarkTarget(target),
+        },
+      },
+      signal,
+    );
   }
   async manage(value: unknown, signal?: AbortSignal): Promise<ReadingMark> {
     return this.manageForIntake(value, undefined, signal);

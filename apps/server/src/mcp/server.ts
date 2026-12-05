@@ -58,11 +58,13 @@ import {
 } from "../workbench/machine-client.js";
 import { PdfUploads } from "./pdf-upload.js";
 import { runMetadataTask } from "../entry/metadata-task.js";
+import type { SharedViewService } from "../workbench/shared-view.js";
 import {
   BROWSER_MAINTENANCE_TOOLS,
   BROWSER_QUERY_TOOLS,
   MAINTENANCE_TOOLS,
   QUERY_TOOLS,
+  SHARED_VIEW_TOOLS,
 } from "./tools.js";
 
 export interface McpOptions {
@@ -70,6 +72,8 @@ export interface McpOptions {
   readonly httpAccess?: {
     readonly actor: string;
   };
+  /** HTTP-only shared view coordinator owned by the Web workbench. */
+  readonly sharedView?: SharedViewService;
   /** Borrowed Web owners are closed by Web, never by an MCP connection. */
   readonly sharedApplications?: boolean;
   /** Explicit local owner of live Browser sessions; no discovery through shared storage. */
@@ -109,6 +113,7 @@ export function createMcpServer(options: McpOptions = {}) {
   const tools = [
     ...QUERY_TOOLS,
     ...(options.maintenance ? MAINTENANCE_TOOLS : []),
+    ...(options.httpAccess && options.sharedView ? SHARED_VIEW_TOOLS : []),
     ...(browserOrigin
       ? [
           ...BROWSER_QUERY_TOOLS,
@@ -160,6 +165,16 @@ export function createMcpServer(options: McpOptions = {}) {
     args: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<unknown> => {
+    if (name === "shared_view_query" || name === "shared_view_show") {
+      if (!options.httpAccess || !options.sharedView) unavailable();
+      if (name === "shared_view_query")
+        return options.sharedView.queryViews(args, options.httpAccess.actor);
+      return options.sharedView.createShow(
+        args,
+        options.httpAccess.actor,
+        signal,
+      );
+    }
     if (name.startsWith("browser_") || name.startsWith("runtime_")) {
       if (!browserOrigin) unavailable();
       if (name === "browser_disconnect") {

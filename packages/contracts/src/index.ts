@@ -4105,6 +4105,7 @@ export * from "./actor.js";
 export * from "./folders.js";
 export * from "./filters.js";
 export * from "./marks.js";
+export * from "./shared-view.js";
 
 export * from "./agent-conversation.js";
 

@@ -67,6 +67,8 @@ HTTP 关闭先取消并排空正在处理的请求；生产组装随后停止 du
 
 `POST /api/v1/query/intake-batches` 的 `list-summary` 操作为工作台提供批次摘要页，使用现有版本 1 查询封套和 `list` 游标。每项是省去 `full_text` 与 `estimates` 的 `IntakeBatch`。`list` 和 `get` 继续返回完整字段。
 
+[shared-view.ts](shared-view.ts) 负责工作台与 HTTP 版 MCP 之间的共同视野：内存保存最多 16 份打开页面的实时视野（3 分钟无心跳淘汰、按 `interacted_at` 计算唯一 `current`、`browser` 由登录会话填入并去掉地址里的 `session` 参数）与最近 10 项“给你看”（24 小时过期、建立时核对目标存在、resolve 幂等），并将开关与最近一次被 Agent 读取记录以 `0600` 原子写入 `<home>/.sciretriever/web-shared-view.json`（默认开，损坏时记告警按开处理，读取写盘节流为每分钟一次，关掉时立即清空视野表）。网页路由为 `POST /api/shared-view`、`POST /api/shared-view/close`、`GET/POST /api/shared-view/settings`、`GET /api/shared-view/shows` 与 `POST /api/shared-view/shows/resolve`，仅接受网页登录并带既有 CSRF 与同源校验，带 `Authorization` 返回 403 `bearer-not-allowed`。
+
 `POST /api/v1/intake/literatures/:literature_id/pdf` 接受登录 Web 与 Bearer Web 密钥。正文为 PDF/八位字节流，文件名头 X-Sciretriever-File-Name 是百分号编码 UTF-8 的 basename；回应 result 包含 batch_id 和 file。它复用同一流式文件通道与按本地入口或 `supplement:web-key` 的每日开放批次，没有 16 MiB 限制。原维护 PDF 地址保留 receipt 响应，生产组装同样传入流式接纳方法。
 
 `POST /api/v1/intake/folders` 通过 Bearer Web 密钥或原网页登录准入后只读调用文件夹服务的 list，返回完整文件夹树。批次、报告含按论文的 full_text；批次 estimates 对应按批次筛选创建获取 PDF/解析任务的预估。既有 `/api/tasks` 接受 acquire-pdf 与 parse-documents 两种范围任务，创建不启动执行。

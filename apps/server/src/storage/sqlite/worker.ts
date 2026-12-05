@@ -1903,7 +1903,7 @@ export class SqliteWorker {
     signal?: AbortSignal,
   ): Promise<unknown> {
     const read =
-      ["list", "export"].includes(value.operation) ||
+      ["list", "export", "check-anchor"].includes(value.operation) ||
       (value.operation === "place" && value.check_only === true);
     if (!read && (this.readOnly || !this.admission))
       throw new MarkError("mark-write-unavailable");

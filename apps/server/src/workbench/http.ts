@@ -132,6 +132,11 @@ import {
   pdfMaterialHeaders,
   sendMaterialBytes,
 } from "./material-bytes.js";
+import {
+  SharedViewService,
+  handleSharedViewGet,
+  handleSharedViewPost,
+} from "./shared-view.js";
 
 export interface WorkbenchStaticAsset {
   readonly contentType: string;
@@ -183,6 +188,8 @@ export interface WorkbenchHttpOptions {
   /** Override for built agent-access artifacts (defaults to dist/agent-access). */
   readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
+  /** Shared view coordinator (also borrowed by HTTP MCP when present). */
+  readonly sharedView?: SharedViewService;
   readonly session: WorkbenchSession | ProductionWorkbenchSession;
   /** Transport tuning for loopback measurements; production default is documented in Browser control. */
   readonly screencastMaxInFlight?: 1 | 2;
@@ -1020,6 +1027,12 @@ export async function startWorkbenchHttp(
       }
     }
   });
+  const ownedSharedView = options.sharedView
+    ? undefined
+    : await SharedViewService.create(
+        accessOptions?.home === undefined ? {} : { home: accessOptions.home },
+      );
+  const sharedView = options.sharedView ?? ownedSharedView!;
   const streams = new Set<ServerResponse>();
   const pending = new Set<Promise<void>>();
   const stopUploads = new AbortController();
@@ -1723,6 +1736,11 @@ export async function startWorkbenchHttp(
         json(response, 200, { sessions: access.listSessions(authSessionId) });
         return;
       }
+      if (
+        request.method === "GET" &&
+        handleSharedViewGet(pathname, response, sharedView)
+      )
+        return;
       if (request.method === "GET") {
         if (
           await handleWebMachineRoute(request, response, url, options.machine)
@@ -1765,6 +1783,16 @@ export async function startWorkbenchHttp(
         json(response, 200, { revoked, authenticated: false });
         return;
       }
+      if (
+        await handleSharedViewPost(
+          pathname,
+          request,
+          response,
+          sharedView,
+          authorization.browser,
+        )
+      )
+        return;
       if (sharedQueryRoute) {
         await queryHandler.handle(
           request,
@@ -2670,6 +2698,7 @@ export async function startWorkbenchHttp(
         options.machine?.routes?.close(),
       ]);
       await access.close();
+      await ownedSharedView?.close();
       stopUploads.abort();
       queryHandler?.close();
       clearInterval(refreshTimer);

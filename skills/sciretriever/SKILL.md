@@ -16,6 +16,7 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 | 只有 PDF，没有书目文件                    | [import.md](import.md#只有-pdf没有书目文件)                                        |
 | 数据在 Zotero 里                          | [source-zotero.md](source-zotero.md)                                               |
 | 检索、阅读                                | [use.md](use.md)                                                                   |
+| 看使用者正在看的页面、把对象指给人看      | [use.md](use.md#共同视野)                                                          |
 | 主题搜索、引用扩展                        | [use.md](use.md#搜索与扩展)                                                        |
 | 加入、移出、删除、识别书目                | [use.md](use.md#整理文献库)                                                        |
 | 读写批注（划线、笔记）                    | [use.md](use.md#批注)                                                              |
