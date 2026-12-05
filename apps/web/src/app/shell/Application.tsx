@@ -70,6 +70,7 @@ import { isEnded, progress, useProgress } from "../data/progress.js";
 import {
   detailProgress,
   endTask,
+  setTaskStop,
   syncActiveTasks,
 } from "../data/progress-tasks.js";
 import { ProgressArea } from "./ProgressArea.js";
@@ -79,8 +80,8 @@ import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
-import { listIntakeBatches } from "../data/intake-batches.js";
-import { syncAwaitingBatches } from "../data/intake-progress.js";
+import { readWaitingBatches } from "../data/intake-mode.js";
+import { syncWaitingBatches } from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
@@ -457,22 +458,34 @@ function Workspace({ api }: { api: ApiClient }) {
         .catch(() => undefined);
     return () => controller.abort();
   }, [tasks.data, api]);
-  // Batches waiting for 确认入库, whoever started them, stay in “进行中”
-  // across reloads: the newest batches are read on open and then now and
-  // then (no server filter by state exists; the newest page holds them).
+  // Batches waiting for a person, whoever started them, stay in “进行中”
+  // across reloads: read by state on open and now and then (page specs
+  // “进行中”: 等你的).
   const batches = useQuery({
-    queryKey: ["library", "intake-batches", "awaiting"],
-    queryFn: ({ signal }) => listIntakeBatches(api, 50, null, signal),
+    queryKey: ["library", "intake-batches", "waiting"],
+    queryFn: async ({ signal }) => ({
+      at: Date.now(),
+      items: await readWaitingBatches(api, signal),
+    }),
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 15_000),
   });
   useEffect(() => {
     if (!batches.data) return;
-    syncAwaitingBatches(api, batches.data.items, () => {
+    syncWaitingBatches(api, batches.data.items, batches.data.at, () => {
       void taskQueries.invalidateQueries({ queryKey: ["library"] });
       void taskQueries.invalidateQueries({ queryKey: ["folders"] });
     });
   }, [batches.data, api, taskQueries]);
+  // 停止 on a task's item: the task page's own cancel.
+  useEffect(
+    () =>
+      setTaskStop(async (id) => {
+        await api.request(`/api/tasks/${encodeURIComponent(id)}/cancel`, {});
+        void taskQueries.invalidateQueries({ queryKey: ["tasks"] });
+      }),
+    [api, taskQueries],
+  );
   // A task without a count in the list (one paper, a recognition), started
   // here or not: its detail gives the stage (“获取中”, “解析 PDF”) or the
   // papers read so far.

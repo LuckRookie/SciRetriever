@@ -53,6 +53,27 @@ export const openTask = (taskId: string): ProgressAction => ({
   run: () => navigate({ view: "task", task: taskId }),
 });
 
+/** How a task is stopped: the shell gives the task page's own cancel. */
+let stopTask: ((taskId: string) => Promise<void>) | null = null;
+export const setTaskStop = (stop: (taskId: string) => Promise<void>) => {
+  stopTask = stop;
+};
+/**
+ * 停止 on a running task's item (page specs “进行中”: 在跑的): what is done
+ * stays; asked once before.
+ */
+export const stopAction = (taskId: string): ProgressAction => ({
+  label: "停止",
+  confirm: {
+    title: "停止这个任务？",
+    description: "已经完成的部分留下，其余的不再做。",
+    confirmLabel: "停止",
+  },
+  run: async () => {
+    await stopTask?.(taskId);
+  },
+});
+
 /** The item `itemId` now follows `taskId`; `ending` says its result. */
 export function followTask(
   itemId: string,
@@ -60,7 +81,7 @@ export function followTask(
   ending?: TaskEnding,
   store: ProgressStore = shellProgress,
 ) {
-  store.update(itemId, { taskId });
+  store.update(itemId, { taskId, actions: [stopAction(taskId)] });
   if (ending) endings.set(taskId, ending);
 }
 
@@ -280,9 +301,9 @@ export function syncActiveTasks(
         taskId: id,
         local: false,
         ...(Number.isFinite(started) ? { startedAt: started } : {}),
-        actions: [openTask(id)],
+        ...(waiting ? { state: "waiting" as const } : {}),
+        actions: [waiting ? openTask(id) : stopAction(id)],
       });
-      if (waiting) store.update(store.byTask(id)!.id, { state: "waiting" });
       continue;
     }
     if (isEnded(item)) continue;
@@ -292,7 +313,7 @@ export function syncActiveTasks(
       ...(job.status === "running" ? {} : { stage: taskStage(job) }),
       ...(count ? { count } : {}),
       state: waiting ? "waiting" : "running",
-      ...(waiting ? { actions: [openTask(id)] } : {}),
+      actions: [waiting ? openTask(id) : stopAction(id)],
     });
   }
   return store

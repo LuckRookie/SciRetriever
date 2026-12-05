@@ -2434,7 +2434,7 @@
   }
   .intake-record {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2) var(--space-5);
     padding: var(--space-3) 0;
     border-top: 1px solid var(--line);
@@ -2510,20 +2510,42 @@
   .intake-record-counts b {
     color: var(--fg);
   }
-  .intake-record-counts .quiet {
+  .intake-record-quiet {
     color: var(--fg3);
+    font-size: var(--text-caption);
   }
+  /* The right side, two lines (page specs “批次记录”): the state and its
+     one sentence of counts; then the PDF sentence and the row's buttons. */
   .intake-record-side {
     display: grid;
     justify-items: end;
     align-content: start;
     gap: var(--space-1);
   }
-  .intake-record-state {
-    padding-top: 2px;
+  .intake-record-state,
+  .intake-record-next {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
   }
   .intake-record-pdf {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
     font-variant-numeric: tabular-nums;
+  }
+  .intake-record-pdf .intake-bar {
+    width: 96px;
+    height: 4px;
+  }
+  .intake-record-actions {
+    display: inline-flex;
+    gap: var(--space-1);
+  }
+  .intake-record-actions:empty {
+    display: none;
   }
   @media (max-width: 700px) {
     .intake-record {
@@ -2531,6 +2553,10 @@
     }
     .intake-record-side {
       justify-items: start;
+    }
+    .intake-record-state,
+    .intake-record-next {
+      justify-content: flex-start;
     }
   }
 

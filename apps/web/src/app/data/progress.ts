@@ -7,13 +7,24 @@ import { useSyncExternalStore } from "react";
  * it at the bottom right and follows server tasks into it.
  */
 
-/** What an item's end leads to, or a decision it waits for. */
+/**
+ * What can be done on an item (design core “交互原则” 4: the way back is on
+ * the item): a destination, a decision, or a way back — 取消, 停止, 撤销.
+ */
 export interface ProgressAction {
   readonly label: string;
-  readonly run: () => void;
+  readonly run: () => void | Promise<void>;
   readonly primary?: boolean;
   /** Why it cannot be pressed now; the button is disabled and says so. */
   readonly disabledReason?: string;
+  /** Asked once before it runs (停止, 取消 of a batch). */
+  readonly confirm?: {
+    readonly title: string;
+    readonly description: string;
+    readonly confirmLabel: string;
+  };
+  /** 撤销 of an intake batch: the withdrawal's estimate first, then done. */
+  readonly withdraw?: { readonly batch: string; readonly label: string };
 }
 export type ProgressState =
   /** Working; stage and elapsed time, a bar only from real counts. */
@@ -34,9 +45,14 @@ export interface ProgressItem {
   readonly paper: string | null;
   /** The intake batch it follows (待确认的批次 are kept by it). */
   readonly batch: string | null;
-  /** The stage it is in now, or the result once it ended. */
+  /**
+   * The stage it is in now; what it wants from you while it waits; the
+   * result once it ended.
+   */
   readonly stage: string;
   readonly state: ProgressState;
+  /** Since when it has waited for you (“从 HH:mm 起等你”). */
+  readonly waitingSince: number | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
   /** Real counts only (“a / n”); absent when the work has none. */
@@ -63,6 +79,8 @@ export interface ProgressStart {
   readonly batch?: string | null;
   readonly stage: string;
   readonly kind: string;
+  readonly state?: "running" | "waiting";
+  readonly waitingSince?: number | null;
   readonly count?: ProgressItem["count"];
   readonly detail?: string;
   readonly taskId?: string | null;
@@ -84,6 +102,7 @@ export type ProgressPatch = Partial<
     | "taskId"
     | "state"
     | "batch"
+    | "waitingSince"
   >
 >;
 /** At most this many ended items are kept (page specs “进行中”). */
@@ -131,7 +150,9 @@ export function createProgressStore(now: () => number = Date.now) {
         id,
         title: input.title,
         stage: input.stage,
-        state: "running",
+        state: input.state ?? "running",
+        waitingSince:
+          input.state === "waiting" ? (input.waitingSince ?? now()) : null,
         startedAt: input.startedAt ?? now(),
         endedAt: null,
         count: input.count ?? null,
@@ -153,7 +174,19 @@ export function createProgressStore(now: () => number = Date.now) {
       return id;
     },
     update(id: string, patch: ProgressPatch) {
-      change(id, (item) => (ended(item) ? item : { ...item, ...patch }));
+      change(id, (item) => {
+        if (ended(item)) return item;
+        const next = { ...item, ...patch };
+        // Waiting starts a clock of its own; working again ends it.
+        return next.state === "waiting"
+          ? {
+              ...next,
+              waitingSince:
+                patch.waitingSince ??
+                (item.state === "waiting" ? item.waitingSince : now()),
+            }
+          : { ...next, waitingSince: null };
+      });
     },
     /** It ended well: one line of result and where to go. */
     finish(
@@ -167,9 +200,20 @@ export function createProgressStore(now: () => number = Date.now) {
         stage: result,
         actions,
         detail: "",
+        waitingSince: null,
         endedAt: now(),
         seen: false,
       }));
+    },
+    /** An ended item's result told anew (after 撤销, say). */
+    retell(
+      id: string,
+      result: string,
+      actions: readonly ProgressAction[] = [],
+    ) {
+      change(id, (item) =>
+        ended(item) ? { ...item, stage: result, actions, seen: false } : item,
+      );
     },
     /** It failed: why, and what to do next. */
     fail(id: string, reason: string, actions: readonly ProgressAction[] = []) {
@@ -180,6 +224,7 @@ export function createProgressStore(now: () => number = Date.now) {
         actions,
         count: null,
         detail: "",
+        waitingSince: null,
         endedAt: now(),
         seen: false,
       }));

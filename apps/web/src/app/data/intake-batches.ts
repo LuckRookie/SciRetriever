@@ -12,6 +12,7 @@ import type { ApiClient } from "./api.js";
 import { archiveWrite } from "./archive.js";
 import { useApi } from "./query.js";
 import { pacedInterval } from "./polling.js";
+import { acceptBatch, acceptBatchPage } from "./intake-mode.js";
 
 const OPEN_STATES = new Set<IntakeBatch["state"]>([
   "collecting",
@@ -34,7 +35,7 @@ export async function listIntakeBatches(
     { operation: "list-summary", request: { limit, cursor } },
     signal,
   );
-  return parseIntakeBatchSummaryPage(value.result);
+  return parseIntakeBatchSummaryPage(acceptBatchPage(value.result));
 }
 export async function readIntakeBatch(
   api: ApiClient,
@@ -46,7 +47,7 @@ export async function readIntakeBatch(
     { operation: "get", request: { batch_id: batchId } },
     signal,
   );
-  return parseIntakeBatch(value.result);
+  return parseIntakeBatch(acceptBatch(value.result));
 }
 export async function renameIntakeBatch(
   api: ApiClient,
@@ -54,10 +55,12 @@ export async function renameIntakeBatch(
   label: string | null,
 ) {
   return parseIntakeBatch(
-    await archiveWrite(api, "intake-batch-rename", {
-      batch_id: batchId,
-      label,
-    }),
+    acceptBatch(
+      await archiveWrite(api, "intake-batch-rename", {
+        batch_id: batchId,
+        label,
+      }),
+    ),
   );
 }
 export async function readLibraryFacets(

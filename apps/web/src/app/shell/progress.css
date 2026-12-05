@@ -1,21 +1,25 @@
 @layer pages {
-  /* “进行中” (page specs, design core “进度”): bottom right, above the page,
-     below dialogs. Movement is transform and opacity only. */
+  /* “进行中” (page specs “进行中”, design core “交互原则”): a slip of the
+     page's own paper at the bottom right, about 340 px, as tall as its
+     items. Each item is two lines — what and its buttons, then one line of
+     state — set in the interface's small type; ink only, the pen marks what
+     waits for you. Movement is transform and opacity only. */
   .progress-area {
     position: fixed;
-    right: var(--space-5);
-    bottom: var(--space-5);
+    right: var(--space-4);
+    bottom: var(--space-4);
     z-index: 90;
-    width: min(380px, calc(100vw - 32px));
-    max-height: min(70vh, 560px);
+    width: min(340px, calc(100vw - 32px));
+    max-height: min(70vh, 520px);
     display: flex;
     flex-direction: column;
-    border-radius: var(--radius-lg);
-    background: var(--surface-raised);
+    border-radius: var(--radius-md);
+    background: var(--surface);
     box-shadow:
       0 0 0 1px var(--line),
       var(--shadow-pop);
-    font: 400 var(--text-control) / 1.55 var(--sans);
+    font: 400 var(--text-secondary) / 1.5 var(--sans);
+    color: var(--fg);
     animation: progress-in var(--dur-2) var(--ease-out);
   }
   .progress-area[data-collapsed] {
@@ -31,28 +35,28 @@
   }
   .progress-area-head {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
-    border-bottom: 1px solid var(--line);
+    padding: var(--space-2) var(--space-3) 0 var(--space-3);
   }
   .progress-area-head h2 {
     margin: 0;
-    font: 600 var(--text-interface) / 1.4 var(--sans);
+    font: 500 var(--text-caption) / 1.5 var(--sans);
+    color: var(--fg3);
   }
   .progress-fold,
   .progress-item-close,
   .progress-chip {
     border: 0;
     background: none;
-    color: var(--fg2);
+    color: var(--fg3);
     font: inherit;
     cursor: pointer;
     border-radius: var(--radius-sm);
     transition: background-color var(--dur-1) var(--ease-out);
   }
   .progress-fold {
-    padding: 2px var(--space-2);
+    padding: 0 var(--space-1);
   }
   .progress-fold:hover,
   .progress-item-close:hover {
@@ -63,36 +67,42 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
-    padding: var(--space-2) var(--space-4);
+    padding: 6px var(--space-3);
     border-radius: var(--radius-pill);
-    background: var(--surface-raised);
+    background: var(--surface);
     box-shadow:
       0 0 0 1px var(--line),
       var(--shadow-pop);
     color: var(--fg);
+    font-size: var(--text-secondary);
   }
-  .progress-chip-deciding {
-    color: var(--t-yellow);
+  .progress-chip-waiting {
+    color: var(--reader-pen);
   }
   .progress-chip:hover {
     background: var(--hover);
   }
   .progress-list {
     margin: 0;
-    padding: 0;
+    padding: var(--space-1) 0 var(--space-1);
     list-style: none;
     overflow-y: auto;
   }
   .progress-item {
     display: grid;
-    gap: var(--space-1);
-    padding: var(--space-3) var(--space-4);
+    gap: 2px;
+    padding: var(--space-2) var(--space-3);
+    border-left: 2px solid transparent;
     animation: progress-in var(--dur-2) var(--ease-out);
   }
   .progress-item + .progress-item {
-    border-top: 1px solid var(--line);
+    box-shadow: inset 0 1px 0 var(--line);
   }
-  .progress-item-head {
+  /* 等你的: the pen's rule down the left; nothing moves, nothing counts. */
+  .progress-item[data-kind="waiting"] {
+    border-left-color: var(--reader-pen);
+  }
+  .progress-item-line {
     display: flex;
     align-items: baseline;
     gap: var(--space-2);
@@ -103,26 +113,50 @@
     font-weight: 500;
     overflow-wrap: anywhere;
   }
-  .progress-item-close {
-    padding: 0 var(--space-1);
-    line-height: 1.2;
-    font-size: 16px;
+  /* Text buttons set like words: “查看 · 撤销”. */
+  .progress-item-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    flex-shrink: 0;
   }
-  .progress-item-stage {
+  .progress-item-actions .ui-button {
+    height: auto;
+    padding: 0 3px;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .progress-sep {
+    color: var(--fg3);
+  }
+  .progress-item-close {
+    margin-left: var(--space-1);
+  }
+  .progress-item-actions .ui-button:hover {
+    color: var(--fg);
+  }
+  .progress-item-actions .progress-action-main {
+    color: var(--reader-pen);
+    font-weight: 500;
+  }
+  .progress-item-close {
+    padding: 0 2px;
+    line-height: 1.2;
+  }
+  .progress-item-status {
     display: flex;
     gap: var(--space-2);
     margin: 0;
     color: var(--fg2);
   }
-  .progress-item-stage > span:first-child {
+  .progress-item-status > span:first-child {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .progress-item[data-state="done"] .progress-item-stage {
-    color: var(--fg);
-  }
-  .progress-item[data-state="failed"] .progress-item-stage {
+  .progress-item[data-state="failed"] .progress-item-status {
     color: var(--t-red);
   }
   .progress-item-time {
@@ -130,12 +164,17 @@
     color: var(--fg3);
     font-variant-numeric: tabular-nums;
   }
-  /* A bar only from real counts; without them the stage and the time say
-     it all (page specs “进行中”). */
+  .progress-item-since {
+    margin: 0;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+  }
+  /* A 2 px line only from real counts (page specs “进行中”). */
   .progress-bar {
     position: relative;
     display: block;
-    height: 4px;
+    height: 2px;
+    margin-top: 2px;
     border-radius: var(--radius-pill);
     background: var(--chart-muted);
     overflow: hidden;
@@ -150,14 +189,8 @@
   .progress-item-notes {
     margin: 0;
     padding-left: 1.2em;
-    color: var(--fg2);
-    font-size: var(--text-secondary);
-  }
-  .progress-item-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
+    color: var(--fg3);
+    font-size: var(--text-caption);
   }
   /* The small ring beside 任务 and in the chip: it turns while work runs. */
   .progress-ring {

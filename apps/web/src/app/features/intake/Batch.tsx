@@ -1,5 +1,4 @@
-import { progress as shellProgress } from "../../data/progress.js";
-import { confirmIntake } from "../../data/intake-progress.js";
+import { confirmBatch } from "../../data/intake-progress.js";
 import { useEffect, useRef, useState } from "react";
 import {
   keepPreviousData,
@@ -1120,18 +1119,7 @@ export function BatchPage({ id }: { id: string }) {
               }}
               onPress={() => {
                 // Followed in “进行中” to its end; this page polls as before.
-                // The batch's own item when it waits in “进行中”.
-                const waiting = shellProgress.byBatch(id);
-                const item =
-                  waiting && waiting.state === "waiting"
-                    ? waiting.id
-                    : shellProgress.start({
-                        title: `确认入库 · ${batch.label}`,
-                        stage: "正在入库",
-                        kind: "confirm",
-                        batch: id,
-                      });
-                void confirmIntake(api, id, item, null, () => {
+                void confirmBatch(api, id, batch.label, () => {
                   refresh();
                   void queries.invalidateQueries({ queryKey: ["library"] });
                 });

@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  parseIntakeBatch,
   parseIntakeRestorePreview,
   parseIntakeWithdrawalPreview,
   parseIntakeWithdrawalReport,
@@ -19,7 +18,7 @@ import {
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { ApiError } from "../../data/api.js";
-import { intakeRoute as route } from "../../data/imports.js";
+import { intakeRoute as route, readBatch } from "../../data/imports.js";
 import { errorMessage, shortTime } from "../../strings.js";
 import { Counts } from "./batch-parts.js";
 
@@ -139,9 +138,12 @@ export function WithdrawalReport({
 export function WithdrawDialog({
   batch,
   onClose,
+  onDone,
 }: {
-  batch: IntakeBatch;
+  batch: Pick<IntakeBatch, "batch_id" | "label">;
   onClose: () => void;
+  /** It was withdrawn: what went. */
+  onDone?: (report: IntakeWithdrawalReport) => void;
 }) {
   const api = useApi(),
     queries = useQueryClient();
@@ -166,7 +168,7 @@ export function WithdrawDialog({
     mutationFn: async () => {
       const value = await api.call(route(batch.batch_id, "withdraw"), {});
       return {
-        batch: parseIntakeBatch(value.batch),
+        batch: readBatch(value.batch),
         report: parseIntakeWithdrawalReport(value.withdrawal),
       };
     },
@@ -181,6 +183,7 @@ export function WithdrawDialog({
         next,
       );
       void queries.invalidateQueries({ queryKey: ["library"] });
+      onDone?.(report);
       onClose();
     },
     onSettled: () => {
@@ -279,7 +282,7 @@ function RestoreDialog({
     mutationFn: async () => {
       const value = await api.call(route(batch.batch_id, "restore"), {});
       return {
-        batch: parseIntakeBatch(value.batch),
+        batch: readBatch(value.batch),
         report: parseIntakeWithdrawalReport(value.restoration),
       };
     },

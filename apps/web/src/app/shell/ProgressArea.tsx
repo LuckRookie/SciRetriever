@@ -1,19 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { IntakeBatchId } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../components/index.js";
 import { useApi } from "../data/query.js";
+import { navigate } from "../data/url.js";
 import { paperTitle, readLiterature } from "../data/library.js";
 import {
   elapsedText,
   isEnded,
   progress as shellProgress,
   useProgress,
+  type ProgressAction,
   type ProgressItem,
   type ProgressStore,
 } from "../data/progress.js";
+import { PHASE_WORDS } from "../data/intake-words.js";
+import { WithdrawDialog } from "../features/intake/Withdrawal.js";
+import { shortTime } from "../strings.js";
 import "./progress.css";
 
-/** Seconds tick while anything runs; an ended item keeps its own time. */
+/** Only results left: the area folds itself after this long. */
+export const FOLD_AFTER_MS = 5000;
+
+/** Seconds tick while anything runs; waiting and ended items keep still. */
 function useNow(running: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -41,54 +50,93 @@ function useTitle(item: ProgressItem): string {
   return `${item.title} · ${paper.data ? `《${paperTitle(paper.data)}》` : "1 篇"}`;
 }
 
+/** 等你的, 在跑的, 做完的 (page specs “进行中”), in that order. */
+const group = (item: ProgressItem) =>
+  item.state === "waiting" ? 0 : isEnded(item) ? 2 : 1;
+const KIND = ["waiting", "running", "ended"] as const;
+
 function Item({
   item,
   now,
   store,
+  onUndo,
 }: {
   item: ProgressItem;
   now: number;
   store: ProgressStore;
+  onUndo: (action: NonNullable<ProgressAction["withdraw"]>) => void;
 }) {
   const ended = isEnded(item);
   const title = useTitle(item);
-  const time = elapsedText((item.endedAt ?? now) - item.startedAt);
-  const share = item.count
-    ? item.count.total > 0
-      ? item.count.done / item.count.total
-      : 0
-    : null;
+  const kind = KIND[group(item)];
+  const share =
+    item.count && !ended && item.state === "running"
+      ? item.count.total > 0
+        ? item.count.done / item.count.total
+        : 0
+      : null;
   return (
-    <li className="progress-item" data-state={item.state} aria-label={title}>
-      <div className="progress-item-head">
+    <li
+      className="progress-item"
+      data-kind={kind}
+      data-state={item.state}
+      aria-label={title}
+    >
+      <div className="progress-item-line">
         <span className="progress-item-title">{title}</span>
-        {ended ? (
-          <button
-            type="button"
-            className="progress-item-close"
-            aria-label={`关闭：${title}`}
-            onClick={() => store.dismiss(item.id)}
-          >
-            ×
-          </button>
-        ) : null}
+        <span className="progress-item-actions">
+          {item.actions.map((action, index) => [
+            index ? (
+              <span
+                key={`${action.label}:sep`}
+                className="progress-sep"
+                aria-hidden="true"
+              >
+                ·
+              </span>
+            ) : null,
+            <Button
+              key={action.label}
+              size="inline"
+              variant="text"
+              {...(action.primary ? { className: "progress-action-main" } : {})}
+              disabledReason={action.disabledReason}
+              {...(action.confirm ? { confirm: action.confirm } : {})}
+              onPress={() =>
+                action.withdraw ? onUndo(action.withdraw) : action.run()
+              }
+            >
+              {action.label}
+            </Button>,
+          ])}
+          {ended ? (
+            <button
+              type="button"
+              className="progress-item-close"
+              aria-label={`关闭：${title}`}
+              onClick={() => store.dismiss(item.id)}
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
       </div>
-      <p className="progress-item-stage" role="status">
+      <p className="progress-item-status" role="status">
         <span>
           {item.stage}
-          {item.count && !ended
+          {item.count && item.state === "running"
             ? ` ${item.count.done.toLocaleString()} / ${item.count.total.toLocaleString()}`
             : ""}
-          {item.detail && !ended ? ` · ${item.detail}` : ""}
+          {item.detail && item.state === "running" ? ` · ${item.detail}` : ""}
         </span>
-        {/* A failure says why, not how long it took. */}
-        {item.state === "failed" ? null : (
+        {/* Only what runs counts its time; waiting and results keep still. */}
+        {item.state === "running" ? (
           <span className="progress-item-time">
-            {ended ? `用时 ${time}` : time}
+            {elapsedText(now - item.startedAt)}
           </span>
-        )}
+        ) : null}
       </p>
-      {share !== null && !ended ? (
+      {share !== null ? (
         <span
           className="progress-bar"
           role="progressbar"
@@ -100,6 +148,11 @@ function Item({
           <i style={{ transform: `scaleX(${Math.min(1, share)})` }} />
         </span>
       ) : null}
+      {item.state === "waiting" && item.waitingSince ? (
+        <p className="progress-item-since">
+          从 {shortTime(new Date(item.waitingSince))} 起等你
+        </p>
+      ) : null}
       {item.notes.length ? (
         <ul className="progress-item-notes">
           {item.notes.map((note, i) => (
@@ -107,29 +160,16 @@ function Item({
           ))}
         </ul>
       ) : null}
-      {item.actions.length ? (
-        <div className="progress-item-actions">
-          {item.actions.map((action) => (
-            <Button
-              key={action.label}
-              size="compact"
-              variant={action.primary ? "primary" : "text"}
-              disabledReason={action.disabledReason}
-              onPress={action.run}
-            >
-              {action.label}
-            </Button>
-          ))}
-        </div>
-      ) : null}
     </li>
   );
 }
 
 /**
- * “进行中” at the bottom right (page specs “整体信息架构 → 进行中”): every
- * long action until its end, kept across pages; folded to a chip “进行中 n”.
- * Nothing shows when nothing runs and no result waits to be seen.
+ * “进行中” at the bottom right (page specs “整体信息架构 → 进行中”): what
+ * waits for you first, then what runs, then what is done, each with its way
+ * back; kept across pages; folded to a chip, by itself 5 s after only
+ * results are left. Nothing shows when nothing runs or waits and no result
+ * is unseen.
  */
 export function ProgressArea({
   store = shellProgress,
@@ -137,59 +177,120 @@ export function ProgressArea({
   store?: ProgressStore;
 }) {
   const { items, collapsed } = useProgress(store);
-  const running = items.filter((item) => !isEnded(item)).length;
-  const now = useNow(running > 0);
-  const visible = items.filter((item) => !(isEnded(item) && item.seen));
-  // Batches recognized and waiting for 确认入库: the fold never hides that.
-  const deciding = items.filter(
-    (item) => item.state === "waiting" && item.kind === "intake",
-  ).length;
-  const turning = items.some((item) => item.state === "running");
+  const running = items.some((item) => item.state === "running");
+  const now = useNow(running);
+  const waiting = items.filter((item) => item.state === "waiting").length;
+  const active = items.filter((item) => !isEnded(item)).length;
+  const unseen = items.filter((item) => isEnded(item) && !item.seen).length;
+  const panel = useRef<HTMLElement>(null);
+  const [undoing, setUndoing] = useState<{
+    item: string;
+    batch: string;
+    label: string;
+  } | null>(null);
   // Ended items in the open area have been seen; they go when it folds.
   useEffect(() => {
     if (!collapsed) store.markSeen();
   }, [collapsed, items, store]);
-  if (!items.length || (collapsed && !visible.length)) return null;
+  // Only results left: fold after a while; not while the pointer or the
+  // focus is on it, nor while 撤销 asks.
+  const onlyResults = !collapsed && active === 0 && items.length > 0;
+  useEffect(() => {
+    if (!onlyResults || undoing) return;
+    let timer = 0;
+    const fold = () => {
+      const element = panel.current;
+      if (
+        element?.matches(":hover") ||
+        element?.contains(document.activeElement)
+      )
+        timer = window.setTimeout(fold, 1000);
+      else store.setCollapsed(true);
+    };
+    timer = window.setTimeout(fold, FOLD_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [onlyResults, undoing, items, store]);
+  const dialog = undoing ? (
+    <WithdrawDialog
+      batch={{ batch_id: undoing.batch as IntakeBatchId, label: undoing.label }}
+      onClose={() => setUndoing(null)}
+      onDone={(report) =>
+        store.retell(
+          undoing.item,
+          "remove" in report
+            ? `${PHASE_WORDS.withdrawn} ${report.remove.literatures.toLocaleString()} 篇`
+            : PHASE_WORDS.withdrawn,
+          [
+            {
+              label: "恢复",
+              run: () =>
+                navigate({
+                  view: "disc",
+                  literature: null,
+                  session: undoing.batch,
+                }),
+            },
+          ],
+        )
+      }
+    />
+  ) : null;
+  if (!items.length || (collapsed && !active && !unseen)) return dialog;
   if (collapsed)
     return (
-      <div className="progress-area" data-collapsed="">
-        <button
-          type="button"
-          className="progress-chip"
-          aria-expanded={false}
-          onClick={() => store.setCollapsed(false)}
-        >
-          {turning ? (
-            <span className="progress-ring" aria-hidden="true" />
-          ) : null}
-          进行中 {visible.length.toLocaleString()}
-          {deciding ? (
-            <span className="progress-chip-deciding">
-              {` · ${deciding.toLocaleString()} 个批次待确认`}
-            </span>
-          ) : null}
-        </button>
-      </div>
+      <>
+        <div className="progress-area" data-collapsed="">
+          <button
+            type="button"
+            className="progress-chip"
+            aria-expanded={false}
+            onClick={() => store.setCollapsed(false)}
+          >
+            {running ? (
+              <span className="progress-ring" aria-hidden="true" />
+            ) : null}
+            {active
+              ? `进行中 ${active.toLocaleString()}`
+              : `已完成 ${unseen.toLocaleString()}`}
+            {waiting ? (
+              <span className="progress-chip-waiting">
+                {` · ${waiting.toLocaleString()} 项等你`}
+              </span>
+            ) : null}
+          </button>
+        </div>
+        {dialog}
+      </>
     );
+  const ordered = [...items].sort((a, b) => group(a) - group(b));
   return (
-    <section className="progress-area" aria-label="进行中">
-      <header className="progress-area-head">
-        <h2>进行中</h2>
-        <button
-          type="button"
-          className="progress-fold"
-          aria-expanded
-          aria-label="收起进行中"
-          onClick={() => store.setCollapsed(true)}
-        >
-          收起
-        </button>
-      </header>
-      <ol className="progress-list">
-        {items.map((item) => (
-          <Item key={item.id} item={item} now={now} store={store} />
-        ))}
-      </ol>
-    </section>
+    <>
+      <section className="progress-area" aria-label="进行中" ref={panel}>
+        <header className="progress-area-head">
+          <h2>进行中</h2>
+          <button
+            type="button"
+            className="progress-fold"
+            aria-expanded
+            aria-label="收起进行中"
+            onClick={() => store.setCollapsed(true)}
+          >
+            收起
+          </button>
+        </header>
+        <ol className="progress-list">
+          {ordered.map((item) => (
+            <Item
+              key={item.id}
+              item={item}
+              now={now}
+              store={store}
+              onUndo={(withdraw) => setUndoing({ item: item.id, ...withdraw })}
+            />
+          ))}
+        </ol>
+      </section>
+      {dialog}
+    </>
   );
 }

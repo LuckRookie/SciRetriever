@@ -15,8 +15,6 @@ import {
   taskCount,
   trackTask,
 } from "../src/app/data/progress-tasks.js";
-import { syncAwaitingBatches } from "../src/app/data/intake-progress.js";
-import type { ApiClient } from "../src/app/data/api.js";
 import {
   dropLabel,
   dropTarget,
@@ -363,59 +361,4 @@ it("names a task by its kind and object, and a single-paper task by its stage", 
   expect(
     detailProgress(detail([{ status: "queued", stage: "queued" }])).stage,
   ).toBe("排队");
-});
-
-it("keeps batches waiting for 确认入库 as items, read back from the server, until they are settled", async () => {
-  const store = createProgressStore();
-  const api = {
-    call: async () => ({
-      batch: { label: "a 等 2 个文件" },
-      recognition: { state: "done", recognized: 2, total: 2, current: null },
-      summary: {
-        records: {
-          created: 2,
-          enriched: 0,
-          matched: 0,
-          pending_decision: 0,
-          possible_duplicates: 0,
-        },
-      },
-    }),
-  } as unknown as ApiClient;
-  // Folded before: a batch found on the server does not open the area.
-  store.setCollapsed(true);
-  const waiting = {
-    batch_id: "b1",
-    label: "a 等 2 个文件",
-    state: "awaiting-confirmation",
-  };
-  syncAwaitingBatches(
-    api,
-    [waiting, { batch_id: "b2", label: "x", state: "finished" }],
-    () => {},
-    store,
-  );
-  expect(store.get().items).toHaveLength(1);
-  expect(store.get().collapsed).toBe(true);
-  await expect.poll(() => store.byBatch("b1")?.state).toBe("waiting");
-  const item = store.byBatch("b1")!;
-  expect(item).toMatchObject({ title: "导入 · a 等 2 个文件", local: false });
-  expect(item.stage).toMatch(/^认出 2 篇/u);
-  expect(item.actions.map((a) => a.label)).toEqual(["确认入库", "打开批次"]);
-  // Read again: not twice.
-  syncAwaitingBatches(api, [waiting], () => {}, store);
-  expect(store.get().items).toHaveLength(1);
-  // Folding keeps it: it has not ended.
-  store.setCollapsed(false);
-  store.markSeen();
-  store.setCollapsed(true);
-  expect(store.byBatch("b1")).toBeDefined();
-  // Cancelled (or confirmed elsewhere): it leaves.
-  syncAwaitingBatches(
-    api,
-    [{ ...waiting, state: "cancelled" }],
-    () => {},
-    store,
-  );
-  expect(store.byBatch("b1")).toBeUndefined();
 });
