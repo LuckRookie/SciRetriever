@@ -51,7 +51,7 @@
 
 Zotero 的库有两种办法导入，浏览器扩展不从 Zotero 导入。
 
-**连分类、标签和批注一起搬：用 Zotero 导入程序。** 在装了 Zotero 的电脑上，可以让 Agent 代你运行 skill 里的 Zotero 导入程序（`scripts/zotero_import.py`），也可以自己运行（步骤见 skill 的[从 Zotero 导入](../../skills/sciretriever/source-zotero.md#没有-agent-时)）：它读 Zotero 的本地接口，把一个库或其中几个分类连同分类、标签和 PDF 交给文献库的一个批次，你在“找文献”的批次记录里预览、确认，之后它把 PDF 传上来。要先在 Zotero 的设置 → 高级里允许其他应用程序与 Zotero 通讯。PDF 上的高亮、下划线与区域批注在这个 PDF 与库里这篇文献的主 PDF 逐字节相同时一并导入（等 PDF 传完才有）；便签、文字框、手绘不导入。批次页的“批注”一项写出已导入的条数和不导入的原因。批注的导入只在合成数据上验证过。
+**连分类、标签和批注一起搬：用 Zotero 导入程序。** 请装了 Zotero 的那台电脑上的 Agent 导入，它运行 skill 里的 Zotero 导入程序（`scripts/zotero_import.py`，Windows、macOS、Linux 都能运行）；网页上没有 Zotero 的入口：它读 Zotero 的本地接口，把一个库或其中几个分类连同分类、标签和 PDF 交给文献库的一个批次，你在“找文献”的批次记录里预览、确认，之后它把 PDF 传上来。要先在 Zotero 的设置 → 高级里允许其他应用程序与 Zotero 通讯。PDF 上的高亮、下划线与区域批注在这个 PDF 与库里这篇文献的主 PDF 逐字节相同时一并导入（等 PDF 传完才有）；便签、文字框、手绘不导入。批次页的“批注”一项写出已导入的条数和不导入的原因。批注的导入只在合成数据上验证过。
 
 **不用程序：导出文件。** 在 Zotero 里把要的条目导出成 BibTeX 或 RIS（勾选导出文件），再按上面“文件”一节把导出文件和附件文件夹一起拖进来。分类的层级与批注带不过来，标签带得过来的程度取决于导出格式。
 
@@ -87,7 +87,7 @@ pnpm sciretriever discover topic "your topic"
 
 完整的命令和参数用 `pnpm sciretriever --help` 查看。
 
-自己电脑上的 Agent 按“设置 → Agent 与扩展”里的两步凭 Web 密钥接上后，可以替你整理本地的 PDF 和书目并导入；它发起的导入同样是一个批次，你可以在“找文献”页实时看到，并在那里确认或取消。见 [Agent 接口](agent-interface.md#从自己的电脑连接)。
+自己电脑上的 Agent 按 README 里的一句话接上后，可以替你整理本地的 PDF 和书目并导入；它发起的导入同样是一个批次，你可以在“找文献”页实时看到，并在那里确认或取消。见 [Agent 接口](agent-interface.md#从自己的电脑连接)。
 
 ## 导入之后
 

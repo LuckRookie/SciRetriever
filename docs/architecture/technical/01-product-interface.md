@@ -154,7 +154,7 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 决定见 [ADR 0077](../decisions/0077-web-key-file-written-at-startup.md)。
 
-- 位置 `~/.sciretriever/web-key`，与 `web-sessions.json` 同一目录；权限 0600，临时文件加改名写入；内容是密钥本身（UTF-8，末尾不带换行）。
+- 位置 `~/.sciretriever/web-key`，与 `web-sessions.json` 同一目录；权限 0600，临时文件加改名写入；内容是密钥本身（UTF-8，写入时末尾不带换行，读取时容忍末尾一个换行）。
 - 启动时：设了 `SCIRETRIEVER_WEB_PASSWORD` 就用它，与文件内容不同时覆盖文件；没设时，文件存在就读它，不存在就生成 256 位随机密钥（Base64url）写入。重启不换密钥。
 - 文件是符号链接、不是普通单硬链接文件、为空或内容不是合法密钥（自动密钥 43 个字符的 Base64url，或满足固定密码规则）时拒绝启动，错误写明文件位置并提示删掉它再启动；权限宽于 0600 时收紧为 0600 并写日志。
 - 启动终端与 `web` 命令的就绪输出不含密钥，只给文件位置：终端显示“Web 密钥在 ~/.sciretriever/web-key”，就绪输出给 `key_file`。进程内的组装接口（测试与预览用）可以照旧返回密钥，调用方不得打印。

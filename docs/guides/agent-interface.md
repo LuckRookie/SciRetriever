@@ -116,10 +116,10 @@ PDF 上传按以下顺序调用，仅在 `--maintenance` 下提供：
 
 桌面上的 Agent（Claude Code、Codex 等）不需要装本仓库，由它按[安装说明](../agent/install.md)第二部分自己装好 skill 并接上 HTTP 版 MCP（`/mcp`，Streamable HTTP）。安装说明在 GitHub 上，文献库也在 `GET /agent/install.md` 免登录提供同一份。
 
-认证只有一种：文献库的 **Web 密钥**（服务的固定密码，或启动时打印的 API key），拥有与 Web 相同的完整权限，入库接口、skill 下载与 MCP 都凭它。使用者先在自己电脑的终端把密钥存进 `~/.config/sciretriever/web-key`（输入时不显示），再告诉 Agent 文献库地址与这个文件；密钥不进对话。命令与那句话在 Web“设置 → Agent 与扩展”里，地址已经填好。决定见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订）。
+认证只有一种：文献库的 **Web 密钥**，拥有与 Web 相同的完整权限，入库接口、skill 下载与 MCP 都凭它。服务第一次启动时把密钥写进 `~/.sciretriever/web-key`（权限 0600），以后沿用；设了固定密码时写的是固定密码。Agent 只引用这个文件，不读出内容：和服务在同一台电脑上时直接引用；在另一台电脑上经 SSH 端口转发访问时，用同一条 SSH 把文件拷到本机自己的配置目录。使用者只把 README 里的一句话（安装说明地址、文献库地址，以及服务器的 SSH 主机名）交给 Agent，不运行命令，密钥不进对话。决定见 [ADR 0075](../architecture/decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订）与 [ADR 0077](../architecture/decisions/0077-web-key-file-written-at-startup.md)。
 
 - 凭密钥的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
-- 更换密码或重启使 API key 变化后，所有 Agent 与扩展的旧配置立即失效，要重新存密钥；不能单独撤销某一个，要撤销就换密码。
+- 重启不换密钥。删掉密钥文件重新生成或换了固定密码后，旧密钥立即失效：经 SSH 拷贝的 Agent 收到 401 时自己再拷一次；SSH 要输密码时，请使用者运行一次拷贝命令。不能单独撤销某一个，要撤销就换密钥。
 - 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
 - HTTP 版 MCP 另提供仅适用于连着网页工作台的两个共同视野工具（stdio 版不提供）：`shared_view_query`（只读，读取当前打开着的网页视野与待看列表，并记录最近读取时间）与 `shared_view_show`（把一篇文献/锚点/批注、范围或本工作台相对地址附一句话发到网页“进行中”等人点开）。合同见[产品接口 4.6](../architecture/technical/01-product-interface.md#46-共同视野)。
 
@@ -133,7 +133,7 @@ sciretriever browser session --workbench-url http://127.0.0.1:4174 --request - -
 sciretriever jobs runtime --workbench-url http://127.0.0.1:4174 --request /absolute/path/runtime-task.json --maintenance
 ```
 
-地址接受显式 IPv4 HTTP origin 与明确端口（`localhost` 规范为 `127.0.0.1`）；不接受域名、HTTPS、用户信息、路径、查询串，不跟随重定向。按 [ADR 0035](../architecture/decisions/0035-authenticated-remote-web-access.md)，所有 Web 连接均须在 CLI/MCP 进程环境中设置 `SCIRETRIEVER_WEB_PASSWORD`，值为服务的固定密码或启动终端显示的 API key；本机连接也不免除认证。客户端拒绝连接未提供统一登录协议的服务。认证材料不进入工具结果或持久化文件；退出客户端撤销自己的登录，不影响其它登录者。不会从 catalog 自动发现或接管其它进程。
+地址接受显式 IPv4 HTTP origin 与明确端口（`localhost` 规范为 `127.0.0.1`）；不接受域名、HTTPS、用户信息、路径、查询串，不跟随重定向。按 [ADR 0035](../architecture/decisions/0035-authenticated-remote-web-access.md)，所有 Web 连接均须在 CLI/MCP 进程环境中设置 `SCIRETRIEVER_WEB_PASSWORD`，值为服务的 Web 密钥（`~/.sciretriever/web-key` 里的固定密码或自动密钥）；本机连接也不免除认证。客户端拒绝连接未提供统一登录协议的服务。认证材料不进入工具结果或持久化文件；退出客户端撤销自己的登录，不影响其它登录者。不会从 catalog 自动发现或接管其它进程。
 
 例如 `sciretriever mcp --maintenance --workbench-url http://192.0.2.10:4174` 连接指定服务器；先通过环境变量提供密码或启动密钥，不把密码放进参数、请求 JSON 或 URL。HTTP 不加密传输，应在可信网络使用。普通不带 `--workbench-url` 的 CLI/MCP 仍直接使用本机业务 owner，无需 Web 密码。
 
