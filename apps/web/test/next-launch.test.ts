@@ -4,6 +4,7 @@ import {
 } from "./next-workspace-fixture.js";
 import { SCHEMA_VERSION } from "../../server/src/storage/sqlite/schema.js";
 import { loginWorkbenchPage } from "../../server/test/workbench-auth-fixture.js";
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,9 +81,13 @@ describe("formal Web launch and database binding", () => {
         home,
         signal: stop.signal,
         stdout: (value) => {
-          const startup = JSON.parse(value) as { url: string; api_key: string };
+          // ADR 0077: the ready output names the key file, not the key.
+          const startup = JSON.parse(value) as {
+            url: string;
+            key_file: string;
+          };
           address = startup.url;
-          apiKey = startup.api_key;
+          apiKey = readFileSync(startup.key_file, "utf8").trim();
         },
         stderr: (value) => errors.push(value),
       });
