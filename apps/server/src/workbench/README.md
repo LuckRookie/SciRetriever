@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [access.ts](access.ts)：单用户 IP 直连的地址准入、scrypt 密码验证、有界临时登录与撤销；不持久化或拥有文献事实。
+- [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。
 - [machine-client.ts](machine-client.ts)：CLI/MCP 到显式 IPv4 runtime 的受控适配；所有连接采用同一登录边界，内部持有客户端授权材料，复用会话/epoch 和任务 owner。
 - [http.ts](http.ts)：工作台认证、任务与配置接口，以及正式工作台和独立阅读入口共享的查询/维护路由。
 - [production-session.ts](production-session.ts)：正式 Browser 会话投影与人工协作；无初始文章时 `article_id` 为 `null`，选择和执行真实文章操作时仍验证 Literature ID。
@@ -41,7 +42,7 @@
 | `POST /api/library/add-from-reference`          | 从已解析参考文献同步入库单篇（`{literature_id, reference_id, doi?}`），走既有 Web 登录、client_id、同源 Origin 与 CSRF，经 `archiveOperation("add-from-reference")` 执行；优先用已解析 DOI，缺省时用合法请求 `doi`；不合法 `doi` 返回 400 `invalid-command`，无 DOI 返回 422 `reference-without-doi`，文献或归属不符返回 404 `reference-not-found`，成功返回 `{result:{outcome,literature_id,batch_id,title}}`。 |
 | `/api/configuration/*`                          | 配置、凭据状态、显式保存与 probe；连接测试仅由用户明确操作触发。                                                                                                                                                                                                                                                                                                                                                 |
 
-工作台先通过同源 `POST /api/clients` 取得 tab grant，后续请求携带 `client_id`；POST 同时携带 `x-workbench-csrf`。所有连接先经 `/auth/login` 取得 HttpOnly 会话（自最后一次使用起 30 天滑动有效，上限 64 个，令牌摘要、随机公开编号、浏览器与系统简写及加盐 `scrypt` 密钥指纹以 `0600` 原子写入 `<home>/.sciretriever/web-sessions.json`，最近使用时间最多每小时写盘一次；换密码、换自动 `api_key` 或文件损坏时全部作废，不阻断启动），tab grant 绑定该会话；不提供本机免登录。Host 接受 IPv4 字面地址或 localhost，Origin 按当前 Host 校验，无需公开 origin 配置。Host、Origin、cookie 与 grant 在调用共享路由前验证；共享 query handler 继承已验证的请求 origin，不再次要求 loopback。`/auth/status` 固定声明需要认证，并显示是否已登录；`/auth/logout` 撤销当前登录及其 tab grants；`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke` 与 `POST /api/auth/sessions/revoke-all` 仅接受网页登录（带既有 CSRF 与同源校验，Bearer 返回 403 `bearer-not-allowed`），分别列出已登录浏览器、逐个退出或全部退出。正式工作台的 `/api/v1/maintenance/session` 返回同一 tab 的 CSRF；独立阅读/维护 HTTP 入口继续使用自己的原有本机安全边界。
+工作台先通过同源 `POST /api/clients` 取得 tab grant，后续请求携带 `client_id`；POST 同时携带 `x-workbench-csrf`。所有连接先经 `/auth/login` 取得 HttpOnly 会话（自最后一次使用起 30 天滑动有效，上限 64 个，令牌摘要、随机公开编号、浏览器与系统简写及加盐 `scrypt` 密钥指纹以 `0600` 原子写入 `<home>/.sciretriever/web-sessions.json`，最近使用时间最多每小时写盘一次；换固定密码、删掉 `web-key` 重新生成密钥或文件损坏时全部作废，重启本身沿用 `web-key` 不作废，不阻断启动），tab grant 绑定该会话；不提供本机免登录。Host 接受 IPv4 字面地址或 localhost，Origin 按当前 Host 校验，无需公开 origin 配置。Host、Origin、cookie 与 grant 在调用共享路由前验证；共享 query handler 继承已验证的请求 origin，不再次要求 loopback。`/auth/status` 固定声明需要认证，并显示是否已登录；`/auth/logout` 撤销当前登录及其 tab grants；`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke` 与 `POST /api/auth/sessions/revoke-all` 仅接受网页登录（带既有 CSRF 与同源校验，Bearer 返回 403 `bearer-not-allowed`），分别列出已登录浏览器、逐个退出或全部退出。正式工作台的 `/api/v1/maintenance/session` 返回同一 tab 的 CSRF；独立阅读/维护 HTTP 入口继续使用自己的原有本机安全边界。
 
 Browser 指导、接管/交还和人工动作继续经过当前文章的控制 epoch。有效事件由 Browser owner 记录到该文章的临时 Agent 历史；切换前台所选文章不改变后台会话归属，也不授予旧工具调用新的动作资格。工作台不展示或持久化模型的私有续接数据。
 
@@ -67,7 +68,7 @@ HTTP 关闭先取消并排空正在处理的请求；生产组装随后停止 du
 
 `POST /api/v1/query/intake-batches` 的 `list-summary` 操作为工作台提供批次摘要页，使用现有版本 1 查询封套和 `list` 游标。每项是省去 `full_text` 与 `estimates` 的 `IntakeBatch`。`list` 和 `get` 继续返回完整字段。
 
-[shared-view.ts](shared-view.ts) 负责工作台与 HTTP 版 MCP 之间的共同视野：内存保存最多 16 份打开页面的实时视野（3 分钟无心跳淘汰、按 `interacted_at` 计算唯一 `current`、`browser` 由登录会话填入并去掉地址里的 `session` 参数）与最近 10 项“给你看”（24 小时过期、建立时核对目标存在、resolve 幂等），并将开关与最近一次被 Agent 读取记录以 `0600` 原子写入 `<home>/.sciretriever/web-shared-view.json`（默认开，损坏时记告警按开处理，读取写盘节流为每分钟一次，关掉时立即清空视野表）。网页路由为 `POST /api/shared-view`、`POST /api/shared-view/close`、`GET/POST /api/shared-view/settings`、`GET /api/shared-view/shows` 与 `POST /api/shared-view/shows/resolve`，仅接受网页登录并带既有 CSRF 与同源校验，带 `Authorization` 返回 403 `bearer-not-allowed`。
+[shared-view.ts](shared-view.ts) 负责工作台与 HTTP 版 MCP 之间的共同视野：内存保存最多 16 份打开页面的实时视野（3 分钟无心跳淘汰、按 `interacted_at` 计算唯一 `current`、`browser` 由登录会话填入并去掉地址里的 `client_id` 参数）与最近 10 项“给你看”（24 小时过期、建立时核对目标存在、resolve 幂等），并将开关与最近一次被 Agent 读取记录以 `0600` 原子写入 `<home>/.sciretriever/web-shared-view.json`（默认开，损坏时记告警按开处理，读取写盘节流为每分钟一次，关掉时立即清空视野表）。网页路由为 `POST /api/shared-view`、`POST /api/shared-view/close`、`GET/POST /api/shared-view/settings`、`GET /api/shared-view/shows` 与 `POST /api/shared-view/shows/resolve`，仅接受网页登录并带既有 CSRF 与同源校验，带 `Authorization` 返回 403 `bearer-not-allowed`。
 
 `POST /api/v1/intake/literatures/:literature_id/pdf` 接受登录 Web 与 Bearer Web 密钥。正文为 PDF/八位字节流，文件名头 X-Sciretriever-File-Name 是百分号编码 UTF-8 的 basename；回应 result 包含 batch_id 和 file。它复用同一流式文件通道与按本地入口或 `supplement:web-key` 的每日开放批次，没有 16 MiB 限制。原维护 PDF 地址保留 receipt 响应，生产组装同样传入流式接纳方法。
 

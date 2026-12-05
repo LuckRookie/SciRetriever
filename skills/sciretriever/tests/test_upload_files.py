@@ -96,8 +96,13 @@ class Library:
         self.config.mkdir(mode=0o700)
         address = "http://127.0.0.1:" + str(self.server.server_port)
         (self.config / "address").write_text(address)
-        (self.config / "curl.conf").write_text('header = "Authorization: Bearer ' + self.secret + '"\n')
-        (self.config / "curl.conf").chmod(0o600)
+        key_file = self.config / "web-key"
+        key_file.write_text(self.secret)
+        key_file.chmod(0o600)
+        (self.config / "connection.json").write_text(
+            json.dumps({"version": 1, "key_file": str(key_file)})
+        )
+        (self.config / "connection.json").chmod(0o600)
         self.sleeps = []
         self.client = upload.Client(self.config, sleep=self.sleeps.append)
 
@@ -274,7 +279,9 @@ class UploadTests(unittest.TestCase):
         result, output = self.run_upload()
         self.assertEqual(result, 2)
         self.assertIn("login-failed", output)
-        self.assertIn("重新取用", output)
+        self.assertIn("密钥文件", output)
+        self.assertIn("已立即停止", output)
+        self.assertNotIn(self.library.secret, output)
         self.assertEqual(self.library.calls[-1][0], route)
         self.assertFalse(self.library.uploads)
 

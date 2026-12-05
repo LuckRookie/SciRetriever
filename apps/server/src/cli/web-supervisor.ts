@@ -16,6 +16,7 @@ import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
+import { WebKeyFileError } from "../workbench/web-key.js";
 
 export const WEB_LIFECYCLE_PROTOCOL = 1;
 export interface WorkerReady {
@@ -29,7 +30,7 @@ export interface WorkerReady {
   readonly catalog: string;
   readonly listen: string;
   readonly urls: readonly string[];
-  readonly api_key?: string;
+  readonly key_file: string;
 }
 export interface WebWorkerStart {
   readonly command: "start";
@@ -383,7 +384,9 @@ export async function startWebSupervisor(
           !r.catalog.startsWith("/") ||
           typeof r.binding_revision !== "string" ||
           !Array.isArray(r.urls) ||
-          !r.urls.length
+          !r.urls.length ||
+          typeof r.key_file !== "string" ||
+          !r.key_file.length
         ) {
           startupFailed = true;
           diagnostic("web-ready-mismatch");
@@ -490,6 +493,17 @@ export async function startWebSupervisor(
       } else if (message.event === "startup-failed") {
         startupFailed = true;
         if (
+          message.code === "web-key-file-invalid" &&
+          typeof message.key_file === "string"
+        ) {
+          diagnostic(message.code);
+          rejectFirst(
+            new WebKeyFileError(
+              message.key_file,
+              typeof message.reason === "string" ? message.reason : "invalid",
+            ),
+          );
+        } else if (
           message.code === "catalog-addition-required" &&
           typeof message.addition === "string"
         ) {

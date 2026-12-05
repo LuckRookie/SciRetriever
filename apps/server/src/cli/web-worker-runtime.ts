@@ -14,6 +14,11 @@ import { issueRestartBootstrapPermit } from "../application/restart-admission.js
 import { acquireExecutionRuntime } from "../storage/execution/runtime-owner.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
+import {
+  findWebKeyFileError,
+  resolveWebKeyFile,
+  webKeyPath,
+} from "../workbench/web-key.js";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import type { WebWorkerStart } from "./web-supervisor.js";
 
@@ -57,6 +62,8 @@ export function runWebWorker(
     return closing;
   }
   async function boot(request: WebWorkerStart): Promise<void> {
+    // Reject an invalid web-key file before creating storage paths or opening the catalog.
+    await resolveWebKeyFile(request.home, request.password);
     const owner = new TypeScriptConfigurationOwner(request.home);
     // On initial boot only, persist the same default paths as the public Workbench.
     const snapshot = request.handoff
@@ -128,7 +135,7 @@ export function runWebWorker(
         catalog: running.application.configuration.paths.catalog_path,
         listen: running.listenAddress,
         urls: running.urls,
-        ...(running.apiKey === undefined ? {} : { api_key: running.apiKey }),
+        key_file: running.keyFile ?? webKeyPath(request.home),
       }),
     );
   }
@@ -176,13 +183,20 @@ export function runWebWorker(
         }
         start = m as unknown as WebWorkerStart;
         starting = boot(start).catch((error: unknown) => {
+          const keyError = findWebKeyFileError(error);
           send(
             packet({
               event: "startup-failed",
-              ...(error instanceof CatalogSchemaError &&
-              error.code === "catalog-addition-required"
-                ? { code: error.code, addition: error.addition }
-                : {}),
+              ...(keyError
+                ? {
+                    code: keyError.code,
+                    key_file: keyError.keyFile,
+                    reason: keyError.reason,
+                  }
+                : error instanceof CatalogSchemaError &&
+                    error.code === "catalog-addition-required"
+                  ? { code: error.code, addition: error.addition }
+                  : {}),
             }),
           );
           process.exitCode = 1;

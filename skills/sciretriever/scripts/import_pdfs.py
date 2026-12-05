@@ -78,9 +78,11 @@ def load_state(directory):
 
 
 def save_state(directory, batch_id, paths):
-    fd = os.open(Path(directory) / STATE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(Path(directory) / STATE_FILE, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        os.fchmod(stream.fileno(), 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(stream.fileno(), 0o600)
         json.dump({"batch_id": batch_id, "paths": paths}, stream)
 
 
@@ -212,7 +214,7 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
 
 def main(argv=None, output=sys.stdout):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config-dir", type=Path, help="含 address 与私有 curl.conf 的目录")
+    parser.add_argument("--config-dir", type=Path, help="含 address 与 connection.json 的连接配置目录")
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="等认篇结束的秒数，默认 600")
     parser.add_argument("--confirm", action="store_true", help="使用者明确说过直接入库时才用")
     parser.add_argument("paths", nargs="+")
@@ -221,12 +223,12 @@ def main(argv=None, output=sys.stdout):
     try:
         client = upload.Client(config_dir)
     except upload.RequestFailure as error:
-        print("连接文件不可用（" + error.code + "）；请重新取用密钥（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
+        print(error.hint or ("连接文件不可用（" + error.code + "）；请按安装说明（<地址>/agent/install.md）第二部分第 1 步配置连接。"), file=output)
         return 2
     try:
         return run(client, config_dir, args.paths, wait=max(0, args.wait), confirm=args.confirm, output=output)
     except upload.ConnectionLost as error:
-        print("密钥失效（" + error.code + "）；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=output)
+        print(error.hint or ("密钥失效（" + error.code + "）；请按安装说明检查密钥文件。"), file=output)
         return 2
     except upload.RequestFailure as error:
         print("批次请求失败：" + error.code + "。重跑会从服务端的当前状态继续。", file=output)

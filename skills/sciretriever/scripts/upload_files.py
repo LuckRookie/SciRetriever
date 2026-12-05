@@ -9,10 +9,12 @@ list; interrupted files restart from byte zero, accepted files are skipped.
 import argparse
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -22,15 +24,21 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+_CONN_SPEC = importlib.util.spec_from_file_location(
+    "sciretriever_connection", Path(__file__).resolve().with_name("connection.py")
+)
+connection = importlib.util.module_from_spec(_CONN_SPEC)
+_CONN_SPEC.loader.exec_module(connection)
+
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_RETRIES = 3
 MAX_RETRY_WAIT = 300
 
 
 class RequestFailure(Exception):
-    def __init__(self, code, status=None):
+    def __init__(self, code, status=None, hint=None):
         super().__init__(code)
-        self.code, self.status = code, status
+        self.code, self.status, self.hint = code, status, hint
 
 
 class ConnectionLost(RequestFailure):
@@ -45,27 +53,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def settings(directory):
     try:
-        address = (directory / "address").read_text(encoding="utf-8").strip().rstrip("/")
-        parsed = urllib.parse.urlsplit(address)
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or parsed.path or parsed.query or parsed.fragment):
-            raise ValueError("Invalid address")
-        headers = {}
-        for line in (directory / "curl.conf").read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.partition("=")
-            if sep and key.strip() == "header":
-                value = value.strip().strip('"')
-                name, colon, content = value.partition(":")
-                if not colon or "\r" in value or "\n" in value:
-                    raise ValueError("Invalid header")
-                headers[name.strip()] = content.strip()
-        if not headers.get("Authorization", "").startswith("Bearer "):
-            raise ValueError("Missing Web key")
-        headers["X-Sciretriever-Protocol-Version"] = "1"
-        return address, headers
-    except (OSError, ValueError):
-        raise RequestFailure("connection-files-invalid") from None
+        config, key = connection.load_connection(Path(directory))
+    except connection.ConnectionConfigError as error:
+        cfg = None
+        try:
+            cfg = connection.load_config(Path(directory))
+        except connection.ConnectionConfigError:
+            pass
+        raise RequestFailure(
+            "connection-files-invalid",
+            hint=connection.auth_failure_hint(cfg, error.code),
+        ) from None
+    headers = {
+        "Authorization": "Bearer " + key,
+        "X-Sciretriever-Protocol-Version": "1",
+    }
+    return config.address, headers, config
 
 
 def retry_delay(value, attempt, now=None):
@@ -83,14 +86,20 @@ def retry_delay(value, attempt, now=None):
 
 
 class Client:
-    def __init__(self, directory, *, sleep=time.sleep):
-        self.address, self.headers = settings(Path(directory))
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    def __init__(self, directory, *, sleep=time.sleep, scp_runner=subprocess.run):
+        self.address, self.headers, self.config = settings(Path(directory))
+        handlers = [NoRedirect()]
+        if self.config.no_proxy:
+            handlers.insert(0, urllib.request.ProxyHandler({}))
+        self.opener = urllib.request.build_opener(*handlers)
         self.sleep = sleep
+        self.scp_runner = scp_runner
 
     def post(self, path, body, content_type="application/json", length=None, extra=None):
         waited = 0
-        for attempt in range(MAX_RETRIES + 1):
+        ssh_refreshed = False
+        attempt = 0
+        while attempt <= MAX_RETRIES:
             if hasattr(body, "seek"):
                 body.seek(0)
             headers = {**self.headers, **(extra or {}), "Content-Type": content_type}
@@ -119,7 +128,25 @@ class Client:
                 status = error.code
                 error.close()
                 if status == 401:
-                    raise ConnectionLost(code, status) from None
+                    if not ssh_refreshed and self.config.ssh_host:
+                        ssh_refreshed = True
+                        ok, _ = connection.refresh_key_via_ssh(
+                            self.config, runner=self.scp_runner
+                        )
+                        if ok:
+                            try:
+                                new_key = connection.read_key_file(self.config.key_file)
+                                self.headers["Authorization"] = "Bearer " + new_key
+                                continue
+                            except connection.ConnectionConfigError:
+                                pass
+                    raise ConnectionLost(
+                        code,
+                        status,
+                        hint=connection.auth_failure_hint(
+                            self.config, code, ssh_attempted=ssh_refreshed
+                        ),
+                    ) from None
                 if status in (408, 429) and attempt < MAX_RETRIES:
                     delay = retry_delay(retry_after, attempt)
                     if delay > MAX_RETRY_WAIT - waited:
@@ -127,6 +154,7 @@ class Client:
                         raise RequestFailure(code + ":retry-deferred", status) from None
                     self.sleep(delay)
                     waited += delay
+                    attempt += 1
                     continue
                 raise RequestFailure(code, status) from None
             except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException):
@@ -280,7 +308,7 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
     except ConnectionLost as error:
         stopped = error.code
         pending = None
-        print("密钥失效（" + error.code + "）；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。已立即停止。", file=output)
+        print((error.hint or ("密钥失效（" + error.code + "）；请按安装说明检查密钥文件。")) + " 已立即停止。", file=output)
     except RequestFailure as error:
         stopped = error.code
         print("批次请求失败：" + error.code, file=output)
@@ -305,7 +333,7 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-dir", type=Path, help="含 address 与私有 curl.conf 的目录")
+    parser.add_argument("--config-dir", type=Path, help="含 address 与 connection.json 的连接配置目录")
     parser.add_argument("batch_id")
     parser.add_argument("folders", nargs="+")
     args = parser.parse_args(argv)
@@ -315,7 +343,7 @@ def main(argv=None):
     try:
         client = Client(directory)
     except RequestFailure as error:
-        print("连接文件不可用（" + error.code + "）；请重新取用密钥（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=sys.stderr)
+        print(error.hint or ("连接文件不可用（" + error.code + "）；请按安装说明（<地址>/agent/install.md）第二部分第 1 步配置连接。"), file=sys.stderr)
         return 2
     return run(client, args.batch_id, args.folders)
 

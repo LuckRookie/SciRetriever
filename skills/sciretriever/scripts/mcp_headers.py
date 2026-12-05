@@ -2,37 +2,42 @@
 """Print the HTTP MCP request header for SciRetriever as JSON.
 
 An MCP client that reads headers from a command (Claude Code's
-`headersHelper`) runs this script; the Web key stays in the private connection
-file written during install (docs/agent/install.md) and never
-appears in the client's configuration, a command line or the conversation.
+`headersHelper`) runs this script; the Web key stays in the key file
+referenced by connection.json (same-machine ~/.sciretriever/web-key or
+SSH-copied ~/.config/sciretriever/web-key) and never appears in client
+configuration, a command line, or the conversation.
 
 Usage: mcp_headers.py [CONFIG_DIR]   (default ~/.config/sciretriever)
 """
 
+import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 
+_SPEC = importlib.util.spec_from_file_location(
+    "sciretriever_connection", Path(__file__).resolve().with_name("connection.py")
+)
+connection = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(connection)
 
-def main() -> int:
+
+def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
     directory = (
-        Path(sys.argv[1]).expanduser()
-        if len(sys.argv) > 1
-        else Path.home() / ".config" / "sciretriever"
+        Path(args[0]).expanduser() if args else connection.DEFAULT_CONFIG_DIR
     )
     try:
-        text = (directory / "curl.conf").read_text(encoding="utf-8")
-    except OSError:
-        print("连接文件不存在；请先运行存密钥的命令，再按安装说明（<地址>/agent/install.md）第二部分第 1 步取用密钥。", file=sys.stderr)
+        _, key = connection.load_connection(directory)
+    except connection.ConnectionConfigError as error:
+        cfg = None
+        try:
+            cfg = connection.load_config(directory)
+        except connection.ConnectionConfigError:
+            pass
+        print(connection.auth_failure_hint(cfg, error.code), file=err_output)
         return 1
-    match = re.search(
-        r'^header = "Authorization: Bearer ([^"\r\n\\]+)"$', text, re.MULTILINE
-    )
-    if not match:
-        print("连接文件里没有密钥；请重新取用（运行存密钥的命令，再做安装说明第二部分第 1 步）。", file=sys.stderr)
-        return 1
-    print(json.dumps({"Authorization": "Bearer " + match.group(1)}))
+    print(json.dumps({"Authorization": "Bearer " + key}), file=output)
     return 0
 
 
