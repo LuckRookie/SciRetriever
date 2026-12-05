@@ -442,7 +442,7 @@ describe("one authenticated Web service", () => {
       ).toBe(401);
       const logged = await login(server.origin);
       expect(logged.headers["set-cookie"]![0]).toContain(
-        "HttpOnly; SameSite=Strict; Max-Age=43200",
+        `HttpOnly; SameSite=Strict; Max-Age=${WEB_SESSION_TTL_MS / 1000}`,
       );
       expect(logged.text).not.toContain(PASSWORD);
       for (const path of ["/auth/login", "/auth/logout"])

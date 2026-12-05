@@ -123,6 +123,19 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或将自动生成的 256 位 API key 仅返回启动调用方显示。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。远程 Agent 与浏览器扩展使用同一 Web 密钥接入 `/mcp` 与 `/api/v1/intake/*`（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，见下节），不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
 
+网页登录记住当前浏览器：会话自最后一次使用起 30 天（滑动）有效，Cookie 保持 `HttpOnly; SameSite=Strict; Path=/` 并随最近使用刷新 `Max-Age`。服务端将当前登录密钥的加盐 `scrypt` 指纹与各会话的随机公开编号、令牌 SHA-256 摘要、actor、浏览器与系统简写（不保存完整 User-Agent 与 IP）、登录时间及最近使用时间持久化到 `<home>/.sciretriever/web-sessions.json`（权限 `0600`，临时文件 + 原子 rename；最近使用时间最多每小时写盘一次，有效会话上限 64 个）。服务启动读入时校验密钥指纹，换密码或未设固定密码重启生成新 `api_key` 时全部作废并清盘，已过期条目丢弃；文件损坏或不可读时记日志并视作无会话，不阻断启动。
+
+网页登录与已登录浏览器管理路由（仅接受网页登录；携带 `Authorization` 访问 `/api/auth/sessions*` 不核对密钥，直接返回 403 `bearer-not-allowed`）：
+
+| 路由                            | 方法与输入                                                                                 | 结果                                                                                                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `/auth/status`                  | GET，无需登录                                                                              | `{ required: true, authenticated, actor? }`                                                                      |
+| `/auth/login`                   | POST `{ password }`，同源 `Origin` + `X-Workbench-Init: 1` + `application/json`            | 校验通过后签发 30 天 HttpOnly Cookie 并返回 `{ authenticated: true }`                                            |
+| `/auth/logout`                  | POST `{}`，同源 `Origin` + `X-Workbench-Init: 1` + `application/json`                      | 仅退出当前会话、撤销其 tab grant、持久化更新并清除 Cookie，返回 `{ authenticated: false }`                       |
+| `/api/auth/sessions`            | GET，需网页登录、工作台 Cookie 与 `client_id`                                              | `{ sessions: [{ id, browser, os, created_at, last_used_at, current }] }`；`id` 为随机公开编号，不含令牌与摘要    |
+| `/api/auth/sessions/revoke`     | POST `{ id }`，需网页登录、工作台 Cookie、`client_id`、同源 `Origin` 与 `X-Workbench-Csrf` | 退出指定会话并撤销其 tab grant；退出当前会话时同时清除 Cookie；返回 `{ revoked: true, current }`，不存在返回 404 |
+| `/api/auth/sessions/revoke-all` | POST `{}`，需网页登录、工作台 Cookie、`client_id`、同源 `Origin` 与 `X-Workbench-Csrf`     | 退出全部会话（含当前）、撤销所有 tab grant 并清除 Cookie；返回 `{ revoked, authenticated: false }`               |
+
 #### 2.4.1 机器接入：Web 密钥
 
 决定见 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订：只有 Web 密钥一种认证，设备连接撤掉）。
