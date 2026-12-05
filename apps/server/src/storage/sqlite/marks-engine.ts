@@ -15,6 +15,8 @@ import {
   markTags,
   MARK_LOCATE_METHOD,
   parseAsset,
+  parseLiteratureId,
+  parseMarkTarget,
   type Asset,
   type MarkTarget,
   parseMarkOperation,
@@ -242,6 +244,29 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
     check_only?: boolean;
     page_count?: number;
   };
+  if (r.operation === "check-anchor") {
+    const req = r.request as { literature_id?: unknown; target?: unknown };
+    const literatureId = parseLiteratureId(req?.literature_id);
+    const target = parseMarkTarget(req?.target);
+    db.exec("BEGIN");
+    try {
+      if (
+        !db
+          .prepare(
+            `SELECT 1 FROM literatures WHERE literature_id=? AND ${visibleLiteratureSql("literature_id")}`,
+          )
+          .get(literatureId)
+      )
+        fail("literature-not-found");
+      if ("pdf" in target) checkPdf(db, literatureId, target.pdf);
+      else checkDocument(db, literatureId, target.document);
+      db.exec("COMMIT");
+      return { ok: true };
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   const op = parseMarkOperation({ operation: r.operation, request: r.request });
   const checking = op.operation === "place" && r.check_only === true;
   const write =

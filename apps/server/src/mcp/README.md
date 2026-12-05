@@ -18,7 +18,7 @@
 
 `library_counts` 的 full_text 按论文统计取得、未取得与其中已试完的数量；statuses、with_primary_pdf 按版本。它忽略 statuses、needs_manual_pdf 的当前选择，保留其它条件；has_primary_pdf 按版本筛选。全部数字来自同一只读快照。筛选计数超过一万个版本时带 `count_truncated`。用 `library_exact_count` 在长请求道计算精确聚合、分面或列表总数，响应带 `snapshot_at`。
 
-HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，开放全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（含配置与导入工具；凭据只返回状态不返回原文），审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
+HTTP `/mcp` 每次请求经 `workbench/machine-http.ts` 与 `workbench/access.ts` 核验 `Authorization: Bearer <Web 密钥>`（拒绝查询串返回 400 `credential-in-url`，拒绝仅 Cookie 认证，不签发 Web Cookie），与 Web 登录共用常数时间比对（`scrypt` + `timingSafeEqual`）、失败计数与 60 秒锁定。会话固定获得完整权限，开放全部 `QUERY_TOOLS`、`MAINTENANCE_TOOLS` 以及 HTTP 专属的共同视野工具 `SHARED_VIEW_TOOLS`（`shared_view_query` 与 `shared_view_show`，由工作台传入共享的 `SharedViewService`，stdio 模式不提供），审计身份固定为 `mcp:web-key`，受全库 64 会话上限约束；HTTP 请求上下文在交 SDK 前移除认证与非协议头。
 
 会话有数量与空闲上限，工作台关闭先排空 MCP，再关闭共享查询和业务服务；已提交任务仍由原 owner 管理。
 

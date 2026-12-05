@@ -727,7 +727,7 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 - POST `/api/shared-view` `{view_id, view}`：视野变化后 500 ms 内送一次，没有变化时每 60 秒送一次心跳；请求体最多 64 KiB。开关关着时返回 `{enabled:false}`，页面停止发送。
 - POST `/api/shared-view/close` `{view_id}`：页面关闭（`pagehide`）时送。
 - 服务只在内存里保存，不写盘、不进 catalog；3 分钟没有心跳的丢掉；全服务最多 16 份，超出时丢掉最久没操作的。服务重启后视野为空，页面重连后再送。
-- GET `/api/shared-view/settings` → `{enabled, last_read_at, last_read_by}`；POST 同一路径 `{enabled}`。关掉时立刻丢掉所有视野。开关与最近一次读取存在文献库目录下的 `web-shared-view.json`（0600，临时文件加改名），所有浏览器与 Agent 看到同一个值；文件坏了按默认（开）处理并写日志。
+- GET `/api/shared-view/settings` → `{enabled, last_read_at, last_read_by}`；POST 同一路径 `{enabled}`。关掉时立刻丢掉所有视野。开关与最近一次读取存在 `~/.sciretriever/web-shared-view.json`（与 `web-sessions.json` 同一目录）（0600，临时文件加改名），所有浏览器与 Agent 看到同一个值；文件坏了按默认（开）处理并写日志。
 
 **给你看 `SharedShow`**
 
