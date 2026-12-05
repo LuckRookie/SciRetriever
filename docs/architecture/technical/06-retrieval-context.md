@@ -364,7 +364,8 @@ Catalog、Report 或 `LiteratureDetail`。因此 Detail 本身不增加 `open()`
 ```text
 IntakeBatch
   batch_id, kind: topic | citation | import | legacy
-  confirmation: batch | per-item | None        # topic、citation、legacy 为 None
+  confirmation: batch | per-item | after-recognition | None   # topic、citation、legacy 为 None
+  folder_ids: UUID[]                           # 入库的目标文件夹（文献与材料 6.4.2），没有为 []
   origin: web | cli | mcp | migration
   initiated_by: str                            # "local:web" | "local:cli" | "local:mcp" | "device:<connection_id>"
   state                                        # collecting | awaiting-confirmation | running | finished | cancelled | withdrawn
