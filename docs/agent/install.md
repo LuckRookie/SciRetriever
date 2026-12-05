@@ -114,19 +114,21 @@
 
   **如果 SSH 每次都需要输密码**：`setup` 会保存其余配置后停下，并输出一条完整的 `scp` 命令。把那一条 `scp` 命令交给使用者在终端运行一次（Linux、macOS、Windows 的 PowerShell / 命令提示符都能直接运行），他完成后你**重新运行同一条 `setup` 命令**即可继续完成校验与安装。
 
-`setup` 成功后可以删掉临时的 `connection.py`（skill 里已自带 `<SKILL_DIR>/scripts/connection.py`），然后读 `<SKILL_DIR>/SKILL.md`。装不了 skill 的客户端可经 `<临时文件> request GET /api/v1/intake/agent-guide` 读取合成版说明。
+`setup` 成功后读 `<SKILL_DIR>/SKILL.md`（先保留 `<临时文件>` 给下一步用；装不了 skill 的客户端可经 `python3 <临时文件> request GET /api/v1/intake/agent-guide` 读取合成版说明）。
 
 ### 3. 接上 MCP
 
 把同一地址的 `/mcp`（Streamable HTTP）加进你的 MCP 客户端。请求头里的密钥由 `<SKILL_DIR>/scripts/mcp_headers.py` 从 `connection.json` 指向的密钥文件读出，不写进命令行或配置文件。
 
-- **Claude Code**：直接运行 `claude-code` 子命令。它不经 shell 调用 `claude mcp add-json --scope user sciretriever ...` 登记 HTTP 版 MCP；如果环境里设了代理（`HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY`），还会自动把文献库主机名追加到 `~/.claude/settings.json` 的 `env.NO_PROXY`（保留文件原有内容；遇到坏 JSON 不改并报错提示）：
+- **Claude Code**：直接运行 `claude-code` 子命令（继续用第 1 步下载的 `<临时文件>`，避免在 Windows 上给 `python` 传 `~/...` 脚本路径）。它不经 shell 调用 `claude mcp add-json --scope user sciretriever ...` 登记 HTTP 版 MCP（默认使用 `~/.claude/skills/sciretriever`，第 2 步装到其他目录时补传同样的 `--skill-dir`）；如果环境里设了代理（`HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY`），还会自动把文献库主机名追加到 `~/.claude/settings.json` 的 `env.NO_PROXY`（保留文件原有内容；遇到坏 JSON 不改并报错提示）：
 
   ```bash
-  python3 ~/.claude/skills/sciretriever/scripts/connection.py claude-code --skill-dir ~/.claude/skills/sciretriever
+  python3 <临时文件> claude-code
   ```
 
 - **其他客户端**：将 Streamable HTTP 地址设为 `setup` 输出 JSON 里的 `mcp_url`，请求头命令设为 `headers_helper`（已按当前 Python 解释器与绝对路径处理好引号，Windows 路径带空格也适用）。客户端只能把密钥明文写进配置文件时，告诉使用者，由他决定。
+
+完成这一步后可以删掉临时的 `connection.py`（skill 里已自带 `<SKILL_DIR>/scripts/connection.py`）。
 
 ### 4. 确认并回报
 

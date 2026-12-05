@@ -101,12 +101,7 @@ function request<K extends DocumentReadOperation>(
   kind: K,
   value: unknown,
 ): DocumentReadRequestMap[K] {
-  try {
-    return parseDocumentReadRequest(kind, value);
-  } catch (error) {
-    if (error instanceof ContractValidationError) return invalid();
-    throw error;
-  }
+  return parseDocumentReadRequest(kind, value);
 }
 function checksum(core: object): string {
   return createHash("sha256").update(JSON.stringify(core)).digest("hex");
@@ -590,14 +585,30 @@ export class DocumentReadService {
   /** Human audit surface; intentionally absent from processor document tools. */
   corrections(value: unknown, signal?: AbortSignal) {
     return this.run(async () => {
-      if (
-        !value ||
-        typeof value !== "object" ||
-        Array.isArray(value) ||
-        Object.keys(value).sort().join() !==
-          "continuation,document_version_id,max_bytes,segment_id"
-      )
-        invalid();
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new ContractValidationError(
+          ["$"],
+          [{ path: "$", reason: "expected object" }],
+        );
+      const requiredKeys = [
+        "document_version_id",
+        "segment_id",
+        "max_bytes",
+        "continuation",
+      ];
+      const actualKeys = Object.keys(value);
+      const missing = requiredKeys.filter((k) => !Object.hasOwn(value, k));
+      const extra = actualKeys.filter((k) => !requiredKeys.includes(k));
+      if (missing.length > 0 || extra.length > 0) {
+        const fields = [
+          ...missing.map((path) => ({ path, reason: "required" })),
+          ...extra.map((path) => ({ path, reason: "unknown field" })),
+        ];
+        throw new ContractValidationError(
+          fields.map((f) => f.path),
+          fields,
+        );
+      }
       const r = value as Record<string, unknown>;
       const selected = request("slice", {
         document_version_id: r.document_version_id,
@@ -655,13 +666,7 @@ export class DocumentReadService {
   }
   draftDifferences(value: unknown, signal?: AbortSignal) {
     return this.run(async () => {
-      let r;
-      try {
-        r = parseDocumentDraftDifferencesRequest(value);
-      } catch (error) {
-        if (error instanceof ContractValidationError) return invalid();
-        throw error;
-      }
+      const r = parseDocumentDraftDifferencesRequest(value);
       return this.version(
         r.document_version_id,
         signal,
@@ -759,13 +764,7 @@ export class DocumentReadService {
     signal?: AbortSignal,
   ): Promise<DocumentTranslationResult> {
     return this.run(async () => {
-      let r;
-      try {
-        r = parseDocumentTranslationRequest(value);
-      } catch (error) {
-        if (error instanceof ContractValidationError) return invalid();
-        throw error;
-      }
+      const r = parseDocumentTranslationRequest(value);
       if (!this.translations)
         throw new DocumentReadError("translation-unavailable");
       return this.version(
@@ -848,13 +847,7 @@ export class DocumentReadService {
    */
   layers(value: unknown, signal?: AbortSignal): Promise<DocumentLayersResult> {
     return this.run(async () => {
-      let r;
-      try {
-        r = parseDocumentLayersRequest(value);
-      } catch (error) {
-        if (error instanceof ContractValidationError) return invalid();
-        throw error;
-      }
+      const r = parseDocumentLayersRequest(value);
       const result: unknown = await this.version(
         r.document_version_id,
         signal,

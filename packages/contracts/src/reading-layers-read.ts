@@ -336,34 +336,106 @@ export function parseDocumentLayersRequest(
   value: unknown,
 ): DocumentLayersRequest {
   const r = record(value);
-  const optional = ["text", "format", "limit", "cursor", "target_language"];
-  if (
-    !Object.hasOwn(r, "document_version_id") ||
-    !Object.hasOwn(r, "part") ||
-    Object.keys(r).some(
-      (k) => !["document_version_id", "part", ...optional].includes(k),
-    )
-  )
-    fail();
+  const required = ["document_version_id", "part"];
+  const allowed = new Set([
+    ...required,
+    "text",
+    "format",
+    "limit",
+    "cursor",
+    "target_language",
+  ]);
+  const missing = required.filter((k) => !Object.hasOwn(r, k));
+  const extra = Object.keys(r).filter((k) => !allowed.has(k));
+  if (missing.length > 0 || extra.length > 0) {
+    const fields = [
+      ...missing.map((path) => ({ path, reason: "required" })),
+      ...extra.map((path) => ({ path, reason: "unknown field" })),
+    ];
+    throw new ContractValidationError(
+      fields.map((f) => f.path),
+      fields,
+    );
+  }
   const part = r.part as LayersPart;
-  if (!LAYERS_PARTS.includes(part)) fail();
+  if (!LAYERS_PARTS.includes(part))
+    throw new ContractValidationError(
+      ["part"],
+      [{ path: "part", reason: `expected one of: ${LAYERS_PARTS.join(", ")}` }],
+    );
   const text = (r.text ?? "original") as DocumentSliceText;
   const format = (r.format ?? "json") as LayersFormat;
-  if (!DOCUMENT_SLICE_TEXTS.includes(text) || !LAYERS_FORMATS.includes(format))
-    fail();
-  const limit =
-    r.limit === undefined
-      ? LAYERS_OUTLINE_DEFAULT_LIMIT
-      : count(r.limit, 1, LAYERS_OUTLINE_MAX_LIMIT);
-  const next = cursor(r.cursor ?? null);
+  if (!DOCUMENT_SLICE_TEXTS.includes(text))
+    throw new ContractValidationError(
+      ["text"],
+      [
+        {
+          path: "text",
+          reason: `expected one of: ${DOCUMENT_SLICE_TEXTS.join(", ")}`,
+        },
+      ],
+    );
+  if (!LAYERS_FORMATS.includes(format))
+    throw new ContractValidationError(
+      ["format"],
+      [
+        {
+          path: "format",
+          reason: `expected one of: ${LAYERS_FORMATS.join(", ")}`,
+        },
+      ],
+    );
+  let limit: number;
+  try {
+    limit =
+      r.limit === undefined
+        ? LAYERS_OUTLINE_DEFAULT_LIMIT
+        : count(r.limit, 1, LAYERS_OUTLINE_MAX_LIMIT);
+  } catch {
+    throw new ContractValidationError(
+      ["limit"],
+      [
+        {
+          path: "limit",
+          reason: `expected integer in 1..${LAYERS_OUTLINE_MAX_LIMIT}`,
+        },
+      ],
+    );
+  }
+  let next: string | null;
+  try {
+    next = cursor(r.cursor ?? null);
+  } catch {
+    throw new ContractValidationError(
+      ["cursor"],
+      [{ path: "cursor", reason: "expected opaque cursor string or null" }],
+    );
+  }
   // The overview is one page.
-  if (part === "overview" && next !== null) fail();
+  if (part === "overview" && next !== null)
+    throw new ContractValidationError(
+      ["cursor"],
+      [{ path: "cursor", reason: "must be null when part is overview" }],
+    );
   const language = Object.hasOwn(r, "target_language")
     ? r.target_language
     : undefined;
-  if (language !== undefined && !isTranslationLanguage(language)) fail();
+  if (language !== undefined && !isTranslationLanguage(language))
+    throw new ContractValidationError(
+      ["target_language"],
+      [{ path: "target_language", reason: "unsupported translation language" }],
+    );
+  let documentVersionId: string;
+  try {
+    documentVersionId = String(parseAssetId(r.document_version_id));
+  } catch {
+    throw new ContractValidationError(
+      ["document_version_id"],
+      [{ path: "document_version_id", reason: "expected uuid" }],
+    );
+  }
   return Object.freeze({
-    document_version_id: String(parseAssetId(r.document_version_id)),
+    document_version_id: documentVersionId,
     part,
     text,
     format,

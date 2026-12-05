@@ -727,7 +727,7 @@ describe("formal MCP product adapter", () => {
         "coverage_note",
         "draft-differences",
         "every continuation",
-        "HTTP MCP /mcp with purpose read",
+        "HTTP MCP /mcp",
       ])
         expect(document).toContain(word);
       expect(tools.some((t) => t.name === "submit_processing")).toBe(false);

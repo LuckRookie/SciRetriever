@@ -176,6 +176,7 @@ class ImportPdfsTests(unittest.TestCase):
         self.assertIn("被拒绝：pdf-invalid 1", text)
         self.assertIn("  broken.pdf", text)
         self.assertIn(BATCH, text)
+        self.assertIn(f"/?view=disc&session={BATCH}", text)
         state = json.loads((self.library.config / ip.STATE_FILE).read_text())
         self.assertEqual(sorted(state), ["batch_id", "paths"])
         self.assertNotIn(self.library.secret, json.dumps(state))
@@ -232,6 +233,7 @@ class ImportPdfsTests(unittest.TestCase):
         code, text = self.main("--wait", "0", str(self.folder / "paper two.pdf"))
         self.assertEqual(code, 1)
         self.assertIn("重跑同一条命令", text)
+        self.assertIn(f"/?view=disc&session={BATCH}", text)
         self.assertIsNone(self.library.items[0]["relative"])
 
 

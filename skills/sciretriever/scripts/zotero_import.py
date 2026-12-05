@@ -527,7 +527,8 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     line = annotation_line(preview.get("summary"), True)
     if line:
         print(line, file=output)
-    print(f"请在网页上预览并确认：{client.address}/?view=disc（找文献 → 批次记录，批次 {batch}）。", file=output)
+    batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
+    print(f"请在网页上预览并确认：{batch_url}（找文献 → 批次记录，批次 {batch}）。", file=output)
     print("确认之后运行：zotero_import.py files", file=output)
     return 0
 

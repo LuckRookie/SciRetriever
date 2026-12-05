@@ -70,57 +70,88 @@ function levelFields(value: Record<string, unknown>): {
     ? { text_level: parseTextLevel(value.text_level) }
     : {};
 }
-function fail(): never {
+function fail(
+  fieldPath?: string,
+  reason?: string,
+  fields?: readonly { readonly path: string; readonly reason: string }[],
+): never {
+  if (fields && fields.length > 0)
+    throw new ContractValidationError(
+      fields.map((f) => f.path),
+      fields,
+    );
+  if (fieldPath)
+    throw new ContractValidationError(
+      [fieldPath],
+      [{ path: fieldPath, reason: reason ?? "invalid value" }],
+    );
   throw new ContractValidationError();
 }
 function object(
   value: unknown,
   keys: readonly string[],
 ): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    fail("$", "expected object");
+  const actual = Object.keys(value);
+  const expectedSet = new Set(keys);
+  const actualSet = new Set(actual);
+  const missing = keys.filter((k) => !actualSet.has(k));
+  const extra = actual.filter((k) => !expectedSet.has(k));
+  if (missing.length > 0 || extra.length > 0) {
+    fail(undefined, undefined, [
+      ...missing.map((path) => ({ path, reason: "required" })),
+      ...extra.map((path) => ({ path, reason: "unknown field" })),
+    ]);
+  }
   return value as Record<string, unknown>;
 }
-function uuid(value: unknown): string {
-  return String(parseAssetId(value));
+function uuid(value: unknown, field = "id"): string {
+  try {
+    return String(parseAssetId(value));
+  } catch {
+    return fail(field, "expected uuid");
+  }
 }
-function literature(value: unknown): string {
-  return String(parseLiteratureId(value));
+function literature(value: unknown, field = "literature_id"): string {
+  try {
+    return String(parseLiteratureId(value));
+  } catch {
+    return fail(field, "expected literature uuid");
+  }
 }
-function hash(value: unknown): string {
-  if (typeof value !== "string" || !digestPattern.test(value)) fail();
+function hash(value: unknown, field = "sha256"): string {
+  if (typeof value !== "string" || !digestPattern.test(value))
+    fail(field, "expected 64-character lowercase hex sha256");
   return value;
 }
-function token(value: unknown): string {
-  if (typeof value !== "string" || !tokenPattern.test(value)) fail();
+function token(value: unknown, field = "id"): string {
+  if (typeof value !== "string" || !tokenPattern.test(value))
+    fail(field, "invalid identifier format");
   return value;
 }
-function cursor(value: unknown): string | null {
+function cursor(value: unknown, field = "cursor"): string | null {
   if (value === null) return null;
   if (
     typeof value !== "string" ||
     value.length > 1024 ||
     !/^[A-Za-z0-9_-]+$/.test(value)
   )
-    fail();
+    fail(field, "expected opaque cursor string or null");
   return value;
 }
-function count(value: unknown, max: number): number {
+function count(value: unknown, max: number, field = "limit"): number {
   if (
     !Number.isSafeInteger(value) ||
     (value as number) < 1 ||
     (value as number) > max
   )
-    fail();
+    fail(field, `expected integer in 1..${max}`);
   return value as number;
 }
-function nonnegative(value: unknown): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 0) fail();
+function nonnegative(value: unknown, field = "offset"): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 0)
+    fail(field, "expected integer >= 0");
   return value as number;
 }
 export type DocumentSelector =
@@ -231,7 +262,8 @@ function translationLanguage(r: Record<string, unknown>): {
   readonly target_language?: TranslationLanguage;
 } {
   if (!Object.hasOwn(r, "target_language")) return {};
-  if (!isTranslationLanguage(r.target_language)) fail();
+  if (!isTranslationLanguage(r.target_language))
+    fail("target_language", "unsupported translation language");
   return { target_language: r.target_language };
 }
 export function parseDocumentReadRequest<K extends DocumentReadOperation>(
@@ -243,9 +275,9 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
     case "default": {
       const r = object(value, ["literature_id", "asset_id", "asset_sha256"]);
       result = {
-        literature_id: literature(r.literature_id),
-        asset_id: uuid(r.asset_id),
-        asset_sha256: hash(r.asset_sha256),
+        literature_id: literature(r.literature_id, "literature_id"),
+        asset_id: uuid(r.asset_id, "asset_id"),
+        asset_sha256: hash(r.asset_sha256, "asset_sha256"),
       };
       break;
     }
@@ -255,7 +287,7 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
         ...optionalTranslationLanguage(value),
       ]);
       result = {
-        document_version_id: uuid(r.document_version_id),
+        document_version_id: uuid(r.document_version_id, "document_version_id"),
         ...translationLanguage(r),
       };
       break;
@@ -272,13 +304,15 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
         ...(annotated ? ["annotation_id"] : []),
       ]);
       result = {
-        document_version_id: uuid(r.document_version_id),
-        limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS),
-        cursor: cursor(r.cursor),
+        document_version_id: uuid(r.document_version_id, "document_version_id"),
+        limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS, "limit"),
+        cursor: cursor(r.cursor, "cursor"),
         ...(annotated
           ? {
               annotation_id:
-                r.annotation_id === null ? null : hash(r.annotation_id),
+                r.annotation_id === null
+                  ? null
+                  : hash(r.annotation_id, "annotation_id"),
             }
           : {}),
       };
@@ -305,16 +339,19 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
           r.roles.length > 20 ||
           new Set(r.roles).size !== r.roles.length)
       )
-        fail();
+        fail("roles", "expected unique array of at most 20 section roles");
       result = {
-        document_version_id: uuid(r.document_version_id),
-        section_id: r.section_id === null ? null : token(r.section_id),
-        limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS),
-        cursor: cursor(r.cursor),
+        document_version_id: uuid(r.document_version_id, "document_version_id"),
+        section_id:
+          r.section_id === null ? null : token(r.section_id, "section_id"),
+        limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS, "limit"),
+        cursor: cursor(r.cursor, "cursor"),
         ...(annotated
           ? {
               annotation_id:
-                r.annotation_id === null ? null : hash(r.annotation_id),
+                r.annotation_id === null
+                  ? null
+                  : hash(r.annotation_id, "annotation_id"),
             }
           : {}),
         ...(filtered
@@ -336,12 +373,12 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
         ...optionalTranslationLanguage(value),
       ]);
       if (texted && !DOCUMENT_SLICE_TEXTS.includes(r.text as DocumentSliceText))
-        fail();
+        fail("text", `expected one of: ${DOCUMENT_SLICE_TEXTS.join(", ")}`);
       result = {
-        document_version_id: uuid(r.document_version_id),
+        document_version_id: uuid(r.document_version_id, "document_version_id"),
         selector: parseDocumentSelector(r.selector),
-        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES),
-        continuation: cursor(r.continuation),
+        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES, "max_bytes"),
+        continuation: cursor(r.continuation, "continuation"),
         ...(texted ? { text: r.text as DocumentSliceText } : {}),
         ...translationLanguage(r),
       };
@@ -356,10 +393,10 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
         "continuation",
       ]);
       result = {
-        document_version_id: uuid(r.document_version_id),
-        resource_id: token(r.resource_id),
-        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES),
-        continuation: cursor(r.continuation),
+        document_version_id: uuid(r.document_version_id, "document_version_id"),
+        resource_id: token(r.resource_id, "resource_id"),
+        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES, "max_bytes"),
+        continuation: cursor(r.continuation, "continuation"),
       };
       break;
     }
@@ -367,8 +404,8 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
     case "material": {
       const r = object(value, ["literature_id", "asset_id"]);
       result = {
-        literature_id: literature(r.literature_id),
-        asset_id: uuid(r.asset_id),
+        literature_id: literature(r.literature_id, "literature_id"),
+        asset_id: uuid(r.asset_id, "asset_id"),
       };
       break;
     }
@@ -376,13 +413,13 @@ export function parseDocumentReadRequest<K extends DocumentReadOperation>(
       const r = object(value, ["evidence", "max_bytes", "continuation"]);
       result = {
         evidence: parseEvidenceRef(r.evidence),
-        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES),
-        continuation: cursor(r.continuation),
+        max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES, "max_bytes"),
+        continuation: cursor(r.continuation, "continuation"),
       };
       break;
     }
     default:
-      return fail();
+      return fail("operation", "unknown document read operation");
   }
   return Object.freeze(result) as DocumentReadRequestMap[K];
 }
@@ -1408,10 +1445,11 @@ export function parseDocumentTranslationRequest(
     ...optionalTranslationLanguage(value),
   ]);
   return Object.freeze({
-    document_version_id: uuid(r.document_version_id),
-    section_id: r.section_id === null ? null : token(r.section_id),
-    limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS),
-    cursor: cursor(r.cursor),
+    document_version_id: uuid(r.document_version_id, "document_version_id"),
+    section_id:
+      r.section_id === null ? null : token(r.section_id, "section_id"),
+    limit: count(r.limit, DOCUMENT_READ_MAX_ITEMS, "limit"),
+    cursor: cursor(r.cursor, "cursor"),
     ...translationLanguage(r),
   });
 }
@@ -1469,7 +1507,7 @@ export function parseDocumentTranslationResult(
       (u.translation !== null && typeof u.translation !== "string")
     )
       fail();
-    const ids = u.segment_ids.map(token);
+    const ids = u.segment_ids.map((id) => token(id, "segment_ids"));
     if (token(u.unit_id) !== ids[0]) fail();
     let alignment:
       | { readonly pairs: readonly DocumentAlignmentPair[] }
@@ -1625,10 +1663,10 @@ export function parseDocumentDraftDifferencesRequest(
     "continuation",
   ]);
   return Object.freeze({
-    document_version_id: uuid(r.document_version_id),
-    segment_id: token(r.segment_id),
-    max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES),
-    continuation: cursor(r.continuation),
+    document_version_id: uuid(r.document_version_id, "document_version_id"),
+    segment_id: token(r.segment_id, "segment_id"),
+    max_bytes: count(r.max_bytes, DOCUMENT_READ_MAX_BYTES, "max_bytes"),
+    continuation: cursor(r.continuation, "continuation"),
   });
 }
 export function parseDocumentDraftDifferencesResult(

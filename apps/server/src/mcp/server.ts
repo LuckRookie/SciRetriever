@@ -20,8 +20,10 @@ import {
 import {
   ContractValidationError,
   parseLiteratureId,
+  type ContractValidationField,
 } from "@sciretriever/contracts";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import type { ErrorObject } from "ajv";
 import {
   createApplication,
   createQueryApplication,
@@ -91,6 +93,216 @@ function unavailable(): never {
     code: "capability-unavailable",
   });
 }
+interface McpValidationField {
+  readonly path: string;
+  readonly reason: string;
+}
+
+class McpValidationError extends Error {
+  constructor(
+    readonly code: "invalid-request" | "unknown-tool",
+    readonly fields: readonly McpValidationField[] = [],
+  ) {
+    super(code);
+    this.name = "McpValidationError";
+  }
+}
+
+const MAX_VALIDATION_FIELDS = 20;
+
+const REQUEST_WRAPPED_TOOLS = new Set([
+  "document_read",
+  "search_context",
+  "read_references",
+  "prepare_extraction",
+  "processor_query",
+  "filters_manage",
+  "folders_manage",
+  "marks_manage",
+  "archive_manage",
+  "tags_manage",
+  "submit_processor",
+  "retain_extraction",
+  "create_task",
+  "create_extraction",
+  "submit_extraction",
+  "runtime_create_task",
+]);
+
+function pointerToPath(instancePath: string, property?: string): string {
+  const parts = instancePath
+    .split("/")
+    .slice(1)
+    .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+  if (property) parts.push(property);
+  if (parts.length === 0) return "$";
+  return parts
+    .map((part, index) =>
+      /^\d+$/u.test(part) ? `[${part}]` : index === 0 ? part : `.${part}`,
+    )
+    .join("");
+}
+
+function formatAjvErrors(
+  errors: readonly ErrorObject[] | null | undefined,
+): readonly McpValidationField[] {
+  if (!errors || errors.length === 0) return [];
+  const specific = errors.filter(
+    (err) => err.keyword !== "oneOf" && err.keyword !== "anyOf",
+  );
+  const source = specific.length > 0 ? specific : errors;
+  const seen = new Set<string>();
+  const fields: McpValidationField[] = [];
+  for (const err of source) {
+    if (fields.length >= MAX_VALIDATION_FIELDS) break;
+    const params = err.params as Record<string, unknown>;
+    let path = pointerToPath(err.instancePath);
+    let reason = "invalid value";
+    switch (err.keyword) {
+      case "required": {
+        const missing =
+          typeof params.missingProperty === "string"
+            ? params.missingProperty
+            : undefined;
+        path = pointerToPath(err.instancePath, missing);
+        reason = "required";
+        break;
+      }
+      case "additionalProperties": {
+        const extra =
+          typeof params.additionalProperty === "string"
+            ? params.additionalProperty
+            : undefined;
+        path = pointerToPath(err.instancePath, extra);
+        reason = "unknown field";
+        break;
+      }
+      case "type":
+        reason = `expected ${Array.isArray(params.type) ? params.type.join(" | ") : String(params.type ?? "valid type")}`;
+        break;
+      case "enum": {
+        const allowed = Array.isArray(params.allowedValues)
+          ? params.allowedValues.slice(0, 12).map((v) => String(v))
+          : [];
+        reason =
+          allowed.length > 0
+            ? `expected one of: ${allowed.join(", ")}${Array.isArray(params.allowedValues) && params.allowedValues.length > 12 ? ", ..." : ""}`
+            : "value not in allowed enum";
+        break;
+      }
+      case "const":
+        reason = `expected ${JSON.stringify(params.allowedValue)}`;
+        break;
+      case "pattern":
+        reason = "invalid format";
+        break;
+      case "minimum":
+      case "maximum":
+      case "exclusiveMinimum":
+      case "exclusiveMaximum":
+      case "minLength":
+      case "maxLength":
+      case "minItems":
+      case "maxItems":
+      case "uniqueItems":
+        reason = err.message ?? `violates ${err.keyword}`;
+        break;
+      case "oneOf":
+      case "anyOf":
+        reason = "does not match any allowed input shape";
+        break;
+      default:
+        reason = err.message ?? `violates ${err.keyword}`;
+        break;
+    }
+    const key = `${path}\u0000${reason}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fields.push({ path, reason });
+  }
+  return fields;
+}
+
+function formatContractFields(
+  error: ContractValidationError,
+  toolName: string,
+): readonly McpValidationField[] {
+  const wrap = REQUEST_WRAPPED_TOOLS.has(toolName);
+  const qualify = (fieldPath: string): string => {
+    if (
+      !wrap ||
+      fieldPath === "$" ||
+      fieldPath === "request" ||
+      fieldPath.startsWith("request.")
+    )
+      return fieldPath;
+    return `request.${fieldPath}`;
+  };
+  if (error.fields.length > 0)
+    return error.fields
+      .slice(0, MAX_VALIDATION_FIELDS)
+      .map((field: ContractValidationField) => ({
+        path: qualify(field.path),
+        reason: field.reason,
+      }));
+  if (error.path.length > 0)
+    return [
+      {
+        path: qualify(error.path.join(".")),
+        reason: "invalid value",
+      },
+    ];
+  return [];
+}
+
+function formatFailureMessage(
+  code: string,
+  fields?: readonly McpValidationField[],
+): string {
+  const fieldSummary =
+    fields && fields.length > 0
+      ? ` (${fields
+          .slice(0, 4)
+          .map((f) => f.path)
+          .join(", ")}${fields.length > 4 ? ", ..." : ""})`
+      : "";
+  switch (code) {
+    case "invalid-request":
+      return `Invalid tool arguments${fieldSummary}. Check the reported fields and schema, then retry.`;
+    case "invalid-contract":
+      return `Request contract validation failed${fieldSummary}. Fix the reported fields and retry.`;
+    case "unknown-tool":
+      return "Unknown or unavailable tool in this MCP session. Call tools/list to inspect available tools.";
+    case "archive-contract-obsolete":
+      return "Obsolete archive contract. Supply schema_version 2 and use current v2 tools.";
+    case "document-invalid":
+      return "The document cursor, range, or target identifier is invalid for this document version.";
+    case "document-missing":
+    case "material-missing":
+      return "The requested document version or source material was not found.";
+    case "document-v3-required":
+    case "document-unsupported":
+      return "This document version does not support the requested read operation.";
+    case "translation-unavailable":
+      return "No matching stored translation is available for this document version and target language.";
+    case "layers-unavailable":
+      return "No reading layers are available for this document version.";
+    case "literature-not-found":
+      return "The requested literature was not found.";
+    case "reference-not-found":
+      return "The requested literature or parsed reference entry was not found.";
+    case "reference-without-doi":
+      return "The parsed reference has no DOI and no fallback doi was supplied.";
+    case "intake-lookup-too-many":
+      return "Too many input lines. Submit at most 200 non-empty lines per call.";
+    case "query-unavailable":
+    case "operation-unavailable":
+      return "The requested operation is unavailable in this server mode or session state.";
+    default:
+      return `Operation failed (${code}). Inspect the error code, fields, or task status before retrying.`;
+  }
+}
+
 function result(value: unknown): CallToolResult {
   const structuredContent = { protocol_version: 1, result: value };
   const text = JSON.stringify(structuredContent);
@@ -121,7 +333,7 @@ export function createMcpServer(options: McpOptions = {}) {
         ]
       : []),
   ];
-  const ajv = new Ajv2020({ strict: false, allErrors: false });
+  const ajv = new Ajv2020({ strict: false, allErrors: true });
   const validators = new Map(
     tools.map((tool) => [tool.name, ajv.compile(tool.inputSchema)]),
   );
@@ -292,12 +504,9 @@ export function createMcpServer(options: McpOptions = {}) {
       archive_references: "archive-references",
       metadata_edit: "metadata-edit",
       document_annotate: "document-annotate",
-      document_role: "document-role",
       document_publish_proofread: "document-publish-proofread",
       proofread_save: "proofread-save",
       proofread_build: "proofread-build",
-      proofread_decide: "proofread-decide",
-      proofread_revoke: "proofread-revoke",
       import_bibliography: "import-bibliography",
       add_literatures: "import-lookup",
       discover_citations: "discover",
@@ -439,25 +648,42 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "marks_query") return executeQuery(q, "marks", args, signal);
     if (name === "library_counts")
       return executeQuery(q, "library-counts", args, signal);
-    if (name === "search_library")
+    if (name === "search_library") {
+      if (Object.hasOwn(args, "query")) {
+        const queryObj =
+          args.query &&
+          typeof args.query === "object" &&
+          !Array.isArray(args.query)
+            ? (args.query as Record<string, unknown>)
+            : null;
+        const hasText =
+          typeof queryObj?.text === "string" && queryObj.text.trim().length > 0;
+        return executeQuery(
+          q,
+          "library-search",
+          hasText && args.sort === undefined
+            ? { ...args, sort: "relevance" }
+            : args,
+          signal,
+        );
+      }
       return executeQuery(
         q,
         "library-search",
-        Object.hasOwn(args, "query")
-          ? args
-          : {
-              query: { text: args.text },
-              ...(args.limit === undefined ? {} : { limit: args.limit }),
-              ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
-              ...(args.window_cursor === undefined
-                ? {}
-                : { window_cursor: args.window_cursor }),
-              ...(typeof args.text === "string" && args.text.trim()
-                ? { sort: "relevance" }
-                : {}),
-            },
+        {
+          query: { text: args.text },
+          ...(args.limit === undefined ? {} : { limit: args.limit }),
+          ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+          ...(args.window_cursor === undefined
+            ? {}
+            : { window_cursor: args.window_cursor }),
+          ...(typeof args.text === "string" && args.text.trim()
+            ? { sort: "relevance" }
+            : {}),
+        },
         signal,
       );
+    }
     if (name === "snapshots_query")
       return executeQuery(q, "snapshots", args, signal);
     if (name === "archive_arrangement")
@@ -558,9 +784,6 @@ export function createMcpServer(options: McpOptions = {}) {
         const args = request.params.arguments ?? {};
         const name = request.params.name;
         if (
-          ["document_role", "proofread_decide", "proofread_revoke"].includes(
-            name,
-          ) ||
           ([
             "document_annotate",
             "proofread_build",
@@ -576,16 +799,20 @@ export function createMcpServer(options: McpOptions = {}) {
               args.request.schema_version !== 2))
         )
           throw new ProductOperationError("archive-contract-obsolete");
+        const validator = validators.get(name);
+        if (!validator) throw new McpValidationError("unknown-tool");
         if (
           Buffer.byteLength(JSON.stringify(args)) >
-            (request.params.name === "proofread_save"
-              ? 9 * 1024 * 1024
-              : 1024 * 1024 + 4096) ||
-          !validators.get(request.params.name)?.(args)
+          (name === "proofread_save" ? 9 * 1024 * 1024 : 1024 * 1024 + 4096)
         )
-          throw Object.assign(new Error("invalid request"), {
-            code: "invalid-request",
-          });
+          throw new McpValidationError("invalid-request", [
+            { path: "$", reason: "payload exceeds size limit" },
+          ]);
+        if (!validator(args))
+          throw new McpValidationError(
+            "invalid-request",
+            formatAjvErrors(validator.errors),
+          );
         return result(
           await withActivity(
             {
@@ -630,6 +857,12 @@ export function createMcpServer(options: McpOptions = {}) {
                 error instanceof ContractValidationError
               ? "invalid-request"
               : "operation-failed";
+        const validationFields =
+          error instanceof McpValidationError && error.fields.length > 0
+            ? error.fields
+            : error instanceof ContractValidationError
+              ? formatContractFields(error, request.params.name)
+              : undefined;
         return {
           isError: true,
           ...result({
@@ -648,13 +881,14 @@ export function createMcpServer(options: McpOptions = {}) {
                 : {}),
               ...(error instanceof ProcessorQueryError
                 ? { fields: error.fields }
-                : {}),
+                : validationFields && validationFields.length > 0
+                  ? { fields: validationFields }
+                  : {}),
               // A document read refusal may say why (layers-unavailable: state, reason).
               ...(error instanceof DocumentReadError && error.details
                 ? error.details
                 : {}),
-              message:
-                "The requested operation could not complete. Inspect readiness, fixed inputs or the durable task result.",
+              message: formatFailureMessage(code, validationFields),
             },
           }),
         };

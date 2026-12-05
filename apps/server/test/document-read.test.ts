@@ -658,7 +658,7 @@ describe("bounded document and material reading", () => {
           max_bytes: 0,
           continuation: null,
         }),
-      ).rejects.toMatchObject({ code: "document-invalid" });
+      ).rejects.toMatchObject({ code: "invalid-contract" });
       const segment = await reader.slice({
         document_version_id: d1.document.document_version_id,
         selector: {
@@ -935,7 +935,7 @@ describe("bounded document and material reading", () => {
           max_bytes: -1,
           continuation: null,
         }),
-      ).rejects.toMatchObject({ code: "document-invalid" });
+      ).rejects.toMatchObject({ code: "invalid-contract" });
       const first = await reader.slice({
         document_version_id: version,
         selector: { kind: "section", section_id: "s1" },

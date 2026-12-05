@@ -31,16 +31,15 @@ import {
 const execute = promisify(execFile);
 const repository = resolve(new URL("../../..", import.meta.url).pathname);
 const skill = join(repository, "skills/sciretriever");
-async function commands(name: string) {
+
+async function bashBlocks(filePath: string): Promise<string[]> {
   return Array.from(
-    (await readFile(join(skill, name), "utf8")).matchAll(
-      /```bash\n([\s\S]*?)```/gu,
-    ),
+    (await readFile(filePath, "utf8")).matchAll(/```bash\n([\s\S]*?)```/gu),
     (match) => match[1]!,
   );
 }
 
-it("executes every skill command against a synthetic production HTTP library and downloads its built package", async () => {
+async function startSyntheticLibrary() {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-skill-commands-"));
   const artifact = join(home, "artifacts-download");
   const { buildAgentAccess } = (await import(
@@ -60,34 +59,259 @@ it("executes every skill command against a synthetic production HTTP library and
   });
   const query = await createQueryApplication(home);
   const session = new ProductionWorkbenchSession(null, undefined);
+  const artifactUrl = pathToFileURL(artifact + "/");
   const server = await startWorkbenchHttp({
     session,
     access: workbenchTestAccess,
+    artifactDirectory: artifactUrl,
     assets: new Map([["/", { contentType: "text/html", body: "fixture" }]]),
     machine: {
-      routes: machineBusinessRoutes(app, query, pathToFileURL(artifact + "/")),
+      routes: machineBusinessRoutes(app, query, artifactUrl),
     },
   });
+  return {
+    home,
+    artifact,
+    app,
+    query,
+    session,
+    server,
+    async close() {
+      await server.close();
+      await session.close();
+      await query.close();
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    },
+  };
+}
+
+it("completes the ADR 0077 install.md flow via /agent/connection.py setup and claude-code without curl.conf", async () => {
+  const env = await startSyntheticLibrary();
+  try {
+    const secret = WORKBENCH_TEST_PASSWORD;
+    // Unauthenticated install docs and standalone connection helper.
+    const installReply = await fetch(`${env.server.origin}/agent/install.md`);
+    expect(installReply.status).toBe(200);
+    const installDoc = await installReply.text();
+    expect(installDoc).toContain("/agent/connection.py");
+    expect(installDoc).not.toMatch(/python3?\s+~\//u);
+    const installBlocks = await bashBlocks(
+      join(repository, "docs/agent/install.md"),
+    );
+    expect(installBlocks.some((b) => b.includes("/agent/connection.py"))).toBe(
+      true,
+    );
+    expect(installBlocks.some((b) => b.includes(" setup "))).toBe(true);
+    expect(installBlocks.some((b) => b.includes(" claude-code"))).toBe(true);
+    expect(installBlocks.some((b) => /python3?\s+~\//u.test(b))).toBe(false);
+
+    // Built agent-guide.md has a TOC, rewritten internal anchors, and no stale "请求头同上".
+    const guideReply = await fetch(
+      `${env.server.origin}/api/v1/intake/agent-guide`,
+      { headers: { Authorization: `Bearer ${secret}` } },
+    );
+    expect(guideReply.status).toBe(200);
+    const guideText = await guideReply.text();
+    expect(guideText).toBe(
+      await readFile(join(env.artifact, "agent-guide.md"), "utf8"),
+    );
+    expect(guideText).toContain("## 目录");
+    expect(guideText).not.toContain("请求头同上");
+    expect(guideText).not.toMatch(
+      /\]\((?:import|use|recovery|source-zotero|SKILL)\.md/u,
+    );
+
+    // Step 1: download standalone connection.py without authentication.
+    const connReply = await fetch(`${env.server.origin}/agent/connection.py`);
+    expect(connReply.status).toBe(200);
+    const tmpScript = join(env.home, "sciretriever-connection.py");
+    await writeFile(tmpScript, Buffer.from(await connReply.arrayBuffer()));
+
+    // Fake isolated HOME with service ~/.sciretriever/web-key (same-machine setup).
+    const fakeHome = join(env.home, "agent-home");
+    const serviceKeyDir = join(fakeHome, ".sciretriever");
+    const serviceKey = join(serviceKeyDir, "web-key");
+    const configDir = join(fakeHome, ".config/sciretriever");
+    const skillDir = join(fakeHome, ".claude/skills/sciretriever");
+    await mkdir(serviceKeyDir, { recursive: true, mode: 0o700 });
+    await writeFile(serviceKey, `${secret}\n`, { mode: 0o600 });
+
+    const isolatedEnv = {
+      HOME: fakeHome,
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+    };
+
+    // Step 2: `connection.py setup` configures connection, verifies key, installs skill.
+    const setupRes = await execute(
+      "python3",
+      [
+        "-I",
+        tmpScript,
+        "setup",
+        "--address",
+        env.server.origin,
+        "--skill-dir",
+        skillDir,
+      ],
+      { env: isolatedEnv, timeout: 30_000 },
+    );
+    expect(setupRes.stdout.includes(secret)).toBe(false);
+    expect(setupRes.stderr.includes(secret)).toBe(false);
+    const setupInfo = JSON.parse(setupRes.stdout.trim()) as {
+      config_dir: string;
+      key_file: string;
+      skill_dir: string;
+      mcp_url: string;
+      headers_helper: string;
+    };
+    expect(setupInfo.mcp_url).toBe(`${env.server.origin}/mcp`);
+    expect(setupInfo.key_file).toBe(serviceKey);
+    expect((await stat(configDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(configDir, "connection.json"))).mode & 0o777).toBe(
+      0o600,
+    );
+    // No curl.conf and no copied web-key on same-machine setup.
+    await expect(stat(join(configDir, "curl.conf"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(join(configDir, "web-key"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readFile(join(skillDir, "scripts/upload_files.py"))).toEqual(
+      await readFile(join(skill, "scripts/upload_files.py")),
+    );
+    await expect(stat(join(skillDir, "tests"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    // Step 3: `python3 <tmp> claude-code` registers MCP and updates NO_PROXY under proxy.
+    const fakeBin = join(env.home, "bin");
+    const claudeArgsFile = join(env.home, "claude-args");
+    await mkdir(fakeBin);
+    await writeFile(
+      join(fakeBin, "claude"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${claudeArgsFile}"\n`,
+      { mode: 0o755 },
+    );
+    const settingsFile = join(fakeHome, ".claude/settings.json");
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        model: "kept",
+        env: { NO_PROXY: "localhost", KEEP: "1" },
+      }),
+    );
+
+    const claudeEnv = {
+      ...isolatedEnv,
+      PATH: `${fakeBin}:${isolatedEnv.PATH}`,
+      HTTPS_PROXY: "http://proxy.invalid:1",
+    };
+    for (let i = 0; i < 2; i++) {
+      const regRes = await execute(
+        "python3",
+        ["-I", tmpScript, "claude-code"],
+        { env: claudeEnv, timeout: 30_000 },
+      );
+      expect(regRes.stdout.includes(secret)).toBe(false);
+      expect(regRes.stderr.includes(secret)).toBe(false);
+    }
+
+    const added = (await readFile(claudeArgsFile, "utf8")).trim().split("\n");
+    expect(added.slice(0, 5)).toEqual([
+      "mcp",
+      "add-json",
+      "--scope",
+      "user",
+      "sciretriever",
+    ]);
+    expect(added[5]!.includes(secret)).toBe(false);
+    const entry = JSON.parse(added[5]!) as {
+      type: string;
+      url: string;
+      headersHelper: string;
+    };
+    expect(entry.type).toBe("http");
+    expect(entry.url).toBe(`${env.server.origin}/mcp`);
+
+    const helped = await execute("bash", ["-c", entry.headersHelper], {
+      env: isolatedEnv,
+      timeout: 15_000,
+    });
+    expect(JSON.parse(helped.stdout)).toEqual({
+      Authorization: `Bearer ${secret}`,
+    });
+
+    const host = new URL(env.server.origin).hostname;
+    expect(JSON.parse(await readFile(settingsFile, "utf8"))).toEqual({
+      model: "kept",
+      env: { NO_PROXY: `localhost,${host}`, KEEP: "1" },
+    });
+
+    // Without proxy env vars, settings.json is left untouched.
+    await rm(settingsFile);
+    const noProxyRes = await execute(
+      "python3",
+      ["-I", tmpScript, "claude-code"],
+      {
+        env: { ...isolatedEnv, PATH: `${fakeBin}:${isolatedEnv.PATH}` },
+        timeout: 30_000,
+      },
+    );
+    expect(JSON.parse(noProxyRes.stdout.trim())).toMatchObject({
+      no_proxy_updated: false,
+    });
+    await expect(stat(settingsFile)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await env.close();
+  }
+}, 60_000);
+
+it("executes every import.md skill command against a synthetic production HTTP library", async () => {
+  const env = await startSyntheticLibrary();
   const client = new Client({ name: "synthetic-skill-check", version: "1" });
   try {
-    const CONFIG_DIR = join(home, "connection");
-    const WORK_DIR = join(home, "work");
-    const FILES_DIR = join(home, "export");
+    const secret = WORKBENCH_TEST_PASSWORD;
+    const CONFIG_DIR = join(env.home, "connection");
+    const WORK_DIR = join(env.home, "work");
+    const FILES_DIR = join(env.home, "export");
+    const SKILL_DIR = join(env.home, "skills/sciretriever");
+    const serviceKey = join(env.home, "service-web-key");
     await mkdir(join(FILES_DIR, "files"), { recursive: true });
-    // Deliberately pre-existing loose permissions must also be tightened.
-    await mkdir(CONFIG_DIR, { mode: 0o755 });
-    await writeFile(join(CONFIG_DIR, "curl.conf"), "", { mode: 0o644 });
-    await writeFile(join(CONFIG_DIR, "web-key"), WORKBENCH_TEST_PASSWORD, {
-      mode: 0o600,
-    });
+    await writeFile(serviceKey, `${secret}\n`, { mode: 0o600 });
+
+    // Prepare connection and installed skill independently of install.md block structure.
+    await execute(
+      "python3",
+      [
+        "-I",
+        join(skill, "scripts/connection.py"),
+        "--config-dir",
+        CONFIG_DIR,
+        "setup",
+        "--address",
+        env.server.origin,
+        "--key-file",
+        serviceKey,
+        "--skill-dir",
+        SKILL_DIR,
+      ],
+      {
+        env: { HOME: env.home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        timeout: 30_000,
+      },
+    );
+
     const variables = {
-      LIBRARY_ADDRESS: server.origin,
+      HOME: env.home,
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      LIBRARY_ADDRESS: env.server.origin,
       CONFIG_DIR,
       WORK_DIR,
       FILES_DIR,
-      SKILL_DIR: join(home, "skills/sciretriever"),
+      SKILL_DIR,
     };
-    const secret = WORKBENCH_TEST_PASSWORD;
     let output = "";
     const shell = async (source: string, code = 0) => {
       const result = await execute("bash", ["-eu", "-c", source], {
@@ -108,108 +332,15 @@ it("executes every skill command against a synthetic production HTTP library and
       expect(result.code).toBe(code);
       return result.stdout;
     };
-    // The one install page for Agents runs first: save web-key, skill, MCP.
-    const connection = await commands("../../docs/agent/install.md");
-    expect(connection).toHaveLength(4);
-    expect(await shell(connection[0]!)).toBe("连接已保存。\n");
-    await expect(stat(join(CONFIG_DIR, "web-key"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    const privateConfig = await readFile(join(CONFIG_DIR, "curl.conf"), "utf8");
-    expect(privateConfig).toContain(`Authorization: Bearer ${secret}`);
-    expect(output.includes(secret)).toBe(false);
-    expect((await stat(CONFIG_DIR)).mode & 0o777).toBe(0o700);
-    expect((await stat(join(CONFIG_DIR, "curl.conf"))).mode & 0o777).toBe(
-      0o600,
-    );
-    await expect(stat(join(CONFIG_DIR, "purposes"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    await shell(connection[1]!);
-    // docs/agent/install.md "接上 MCP": the client configuration holds only the address
-    // and the header helper; the helper reads the token from the private file.
-    const bin = join(home, "bin");
-    await mkdir(bin);
-    await writeFile(
-      join(bin, "claude"),
-      `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(home, "claude-args")}"\n`,
-      { mode: 0o755 },
-    );
-    await shell(`export PATH="${bin}:/usr/bin:/bin"\n` + connection[2]!);
-    const added = (await readFile(join(home, "claude-args"), "utf8"))
-      .trim()
-      .split("\n");
-    expect(added.slice(0, 5)).toEqual([
-      "mcp",
-      "add-json",
-      "--scope",
-      "user",
-      "sciretriever",
-    ]);
-    expect(added[5]!.includes(secret)).toBe(false);
-    const entry = JSON.parse(added[5]!);
-    expect(entry.type).toBe("http");
-    expect(entry.url).toBe(server.origin + "/mcp");
-    const helped = await execute("bash", ["-c", entry.headersHelper], {
-      env: { PATH: "/usr/bin:/bin" },
-    });
-    expect(JSON.parse(helped.stdout)).toEqual({
-      Authorization: `Bearer ${secret}`,
-    });
-    // "代理（Claude Code）": with a proxy set, the library host is appended to
-    // env.NO_PROXY in ~/.claude/settings.json, other settings kept; idempotent;
-    // without a proxy nothing changes.
-    const settingsFile = join(home, ".claude/settings.json");
-    await mkdir(join(home, ".claude"));
-    await writeFile(
-      settingsFile,
-      JSON.stringify({
-        model: "kept",
-        env: { NO_PROXY: "localhost", KEEP: "1" },
-      }),
-    );
-    const withHome = `export HOME="${home}"\n`;
-    await shell(
-      withHome + `export HTTPS_PROXY=http://proxy.invalid:1\n` + connection[3]!,
-    );
-    await shell(
-      withHome + `export HTTPS_PROXY=http://proxy.invalid:1\n` + connection[3]!,
-    );
-    const host = new URL(server.origin).hostname;
-    expect(JSON.parse(await readFile(settingsFile, "utf8"))).toEqual({
-      model: "kept",
-      env: { NO_PROXY: `localhost,${host}`, KEEP: "1" },
-    });
-    await rm(settingsFile);
-    expect(await shell(withHome + connection[3]!)).toBe(
-      "没有设代理，不用写 NO_PROXY。\n",
-    );
-    await expect(stat(settingsFile)).rejects.toMatchObject({ code: "ENOENT" });
-    const intake = await commands("import.md");
+
+    const intake = await bashBlocks(join(skill, "import.md"));
     expect(intake).toHaveLength(7);
     await shell(intake[0]!);
     const reference = JSON.parse(
       await readFile(join(WORK_DIR, "instructions.json"), "utf8"),
     ).result;
     expect(reference.semantics.join(" ")).toContain("metadata_only");
-    const guide = await fetch(server.origin + "/api/v1/intake/agent-guide", {
-      headers: { Authorization: `Bearer ${secret}` },
-    });
-    expect(guide.status).toBe(200);
-    expect(await guide.text()).toBe(
-      await readFile(join(artifact, "agent-guide.md"), "utf8"),
-    );
-    expect(await readFile(join(WORK_DIR, "skill.zip"))).toEqual(
-      await readFile(join(artifact, "skill.zip")),
-    );
-    expect(
-      await readFile(join(variables.SKILL_DIR, "scripts/upload_files.py")),
-    ).toEqual(await readFile(join(skill, "scripts/upload_files.py")));
-    await expect(
-      stat(join(variables.SKILL_DIR, "tests")),
-    ).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+
     const helper = intake[1]!.split("post /batches ")[0]!;
     const request = (name: string, value: unknown) =>
       writeFile(
@@ -244,18 +375,18 @@ it("executes every skill command against a synthetic production HTTP library and
       await vi.waitFor(
         async () =>
           expect(
-            (await app.importSessions.status(lastBatch)).progress?.phase,
+            (await env.app.importSessions.status(lastBatch)).progress?.phase,
           ).not.toBe("metadata"),
         { timeout: 20_000 },
       );
       if (!metadataOnly) {
-        const output = await shell(setup + intake[5]!, 1);
-        expect(output).toContain("本次成功 1 个");
-        expect(output).toContain("file-not-found");
+        const uploaded = await shell(setup + intake[5]!, 1);
+        expect(uploaded).toContain("本次成功 1 个");
+        expect(uploaded).toContain("file-not-found");
       }
-      const output = await shell(setup + intake[6]!);
-      expect(output).toContain('"state":"finished"');
-      const report = await app.importSessions.report(lastBatch);
+      const finished = await shell(setup + intake[6]!);
+      expect(finished).toContain('"state":"finished"');
+      const report = await env.app.importSessions.report(lastBatch);
       expect(report.batch.result).toBe(metadataOnly ? "completed" : "partial");
       expect(report.summary.files.uploaded).toBe(metadataOnly ? 0 : 1);
       expect(report.summary.files.missing).toBe(metadataOnly ? 0 : 1);
@@ -266,17 +397,41 @@ it("executes every skill command against a synthetic production HTTP library and
           ]),
         );
         expect(
-          (await app.importSessions.missingFiles(lastBatch)).items,
+          (await env.app.importSessions.missingFiles(lastBatch)).items,
         ).toEqual([]);
       }
     }
-    // Only PDFs: the packaged program sends them, waits for recognition and stops.
+
+    // Only PDFs: packaged script prints direct session link (?view=disc&session=<id>).
     const pdfs = await shell(intake[3]!);
     expect(pdfs).toContain("本次交了 1 个文件");
-    expect(pdfs).toContain("?view=disc");
+    expect(pdfs).toMatch(/\?view=disc&session=[0-9a-f-]+/u);
     expect(pdfs.includes(FILES_DIR)).toBe(false);
+
+    // MCP over Streamable HTTP + connection.py mcp --args-file.
+    const argsFile = join(WORK_DIR, "mcp-args.json");
+    await writeFile(argsFile, JSON.stringify({ batch_id: lastBatch }), {
+      mode: 0o600,
+    });
+    const cliMcp = await execute(
+      "python3",
+      [
+        "-I",
+        join(SKILL_DIR, "scripts/connection.py"),
+        "--config-dir",
+        CONFIG_DIR,
+        "mcp",
+        "intake_batch_report",
+        "--args-file",
+        argsFile,
+      ],
+      { env: variables, timeout: 30_000 },
+    );
+    expect(cliMcp.stdout.includes(secret)).toBe(false);
+    expect(cliMcp.stdout).toContain(lastBatch);
+
     const transport = new StreamableHTTPClientTransport(
-      new URL("/mcp", server.origin),
+      new URL("/mcp", env.server.origin),
       { requestInit: { headers: { Authorization: `Bearer ${secret}` } } },
     );
     client.onerror = () => {};
@@ -294,19 +449,12 @@ it("executes every skill command against a synthetic production HTTP library and
       (
         await client.callTool({
           name: "search_library",
-          arguments: { text: null, limit: 20, cursor: null },
+          arguments: { query: { text: "Synthetic" }, limit: 20 },
         })
       ).isError,
     ).not.toBe(true);
-    console.info(
-      "Skill: 10 Bash blocks executed (install page and skill); 3 records, 1 PDF uploaded, 1 missing reported; metadata_only excluded 2 attachments; guide/ZIP downloads and official MCP read client passed. Credentials omitted.",
-    );
   } finally {
     await client.close();
-    await server.close();
-    await session.close();
-    await query.close();
-    await app.close();
-    await rm(home, { recursive: true, force: true });
+    await env.close();
   }
 }, 60_000);

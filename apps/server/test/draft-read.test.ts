@@ -504,7 +504,7 @@ it("reads the saved canonical differences losslessly with bounded UTF-8 pages an
     for (const max_bytes of [0, 65537])
       await expect(
         reader.draftDifferences({ ...selected, max_bytes }),
-      ).rejects.toMatchObject({ code: "document-invalid" });
+      ).rejects.toMatchObject({ code: "invalid-contract" });
     f.setText(source.replace("50", "55"));
     const next = await f.app.documentProcessing.parseDocuments({
       ...f.rawParseRequest,
@@ -832,7 +832,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       },
     );
     expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toMatchObject({ code: "document-invalid" });
+    expect(await invalid.json()).toMatchObject({ code: "invalid-command" });
     const transport = new StreamableHTTPClientTransport(
       new URL("/mcp", http.origin),
       {

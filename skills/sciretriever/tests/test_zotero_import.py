@@ -366,7 +366,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(sorted(f["path"] for f in self.library.file_items),
                          ["storage/SOLO0001/untitled scan.pdf", "storage/SOLO0002/untitled scan.pdf"])
         self.assertIn(BATCH, text)
-        self.assertIn("?view=disc", text)
+        self.assertIn(f"/?view=disc&session={BATCH}", text)
         self.assertTrue(self.library.calls[-1].endswith("/preview"))
         self.assertIn("批注：PDF 交来并与库里的主 PDF 相同时可导入 3 条；"
                       "不导入：评论超过 20,000 字 1，便签、文字框或手绘 2。", text)

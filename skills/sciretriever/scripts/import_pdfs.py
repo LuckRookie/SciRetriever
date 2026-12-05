@@ -182,7 +182,8 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
         if clock() >= deadline:
             print(f"已交 {delivered} 个文件；认篇还在进行（{recognition.get('recognized', 0)}/"
                   f"{recognition.get('total', 0)}）。稍后重跑同一条命令即可继续，已交的文件不会重交。", file=output)
-            print(f"批次 {batch}：{client.address}/?view=disc（找文献 → 批次记录）。", file=output)
+            batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
+            print(f"批次 {batch}：{batch_url}（找文献 → 批次记录）。", file=output)
             return 1
         sleep(2)
     s = summarize(preview, items(client, batch))
@@ -200,7 +201,8 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
             print("  " + name, file=output)
     if failed:
         print("没交成（重跑可补交）：" + "，".join(f"{k} {v}" for k, v in sorted(failed.items())), file=output)
-    page = f"{client.address}/?view=disc（找文献 → 批次记录，批次 {batch}）"
+    batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
+    page = f"{batch_url}（找文献 → 批次记录，批次 {batch}）"
     if confirm and not s["decisions"] and not failed:
         client.call(base + "/confirm", {})
         print("已确认，入库在后台进行。进度与报告见：" + page + "。", file=output)

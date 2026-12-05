@@ -954,13 +954,27 @@ const SECRET_RE =
   /\b(?:api[_ -]?key|access[_ -]?token|authorization|bearer|cookie|password|secret|token|signature|sig)\s*[:=]\s*\S+/i;
 const ABSOLUTE_PATH_RE = /(?:^|[\s(])\/(?:[^\s/]+\/)*[^\s]*/;
 
+export interface ContractValidationField {
+  readonly path: string;
+  readonly reason: string;
+}
+
 export class ContractValidationError extends Error {
   readonly code = "invalid-contract" as const;
   readonly path: readonly string[];
-  constructor(path: readonly string[] = []) {
+  readonly fields: readonly ContractValidationField[];
+  constructor(
+    path: readonly string[] = [],
+    fields: readonly ContractValidationField[] = [],
+  ) {
     super("contract validation failed");
     this.name = "ContractValidationError";
     this.path = Object.freeze([...path]);
+    this.fields = Object.freeze(
+      fields.map((field) =>
+        Object.freeze({ path: field.path, reason: field.reason }),
+      ),
+    );
   }
 }
 function fail(path: readonly string[] = []): never {
