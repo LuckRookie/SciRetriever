@@ -1028,6 +1028,21 @@ def _cmd_request(args, config_dir: Path, output, err_output) -> int:
     return 0 if 200 <= status < 300 else 1
 
 
+def _load_mcp_tool_args(args) -> object:
+    if args.args_file is not None and args.args is not None:
+        raise ValueError("不能同时传 --args 与 --args-file。")
+    if args.args_file is not None:
+        if args.args_file == "-":
+            raw = sys.stdin.read()
+        else:
+            raw = Path(args.args_file).read_text(encoding="utf-8")
+        return json.loads(raw)
+    raw_args = args.args if args.args is not None else "{}"
+    if raw_args.startswith("@"):
+        return json.loads(Path(raw_args[1:]).read_text(encoding="utf-8"))
+    return json.loads(raw_args)
+
+
 def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
     try:
         config, key = load_connection(config_dir)
@@ -1039,6 +1054,21 @@ def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
             pass
         print(auth_failure_hint(cfg, err.code), file=err_output)
         return 2
+
+    if args.action == "tools/list":
+        payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    else:
+        try:
+            tool_args = _load_mcp_tool_args(args)
+        except (OSError, ValueError) as err:
+            print(str(err), file=err_output)
+            return 2
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": args.action, "arguments": tool_args},
+        }
 
     mcp_headers = {
         "Content-Type": "application/json",
@@ -1084,22 +1114,6 @@ def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
             ).encode("utf-8"),
             extra_headers=session_headers,
         )
-        if args.action == "tools/list":
-            payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-        else:
-            raw_args = args.args or "{}"
-            if raw_args.startswith("@"):
-                tool_args = json.loads(
-                    Path(raw_args[1:]).read_text(encoding="utf-8")
-                )
-            else:
-                tool_args = json.loads(raw_args)
-            payload = {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": args.action, "arguments": tool_args},
-            }
         status, _, reply, key = authenticated_request(
             config,
             key,
@@ -1189,7 +1203,12 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
     mcp = sub.add_parser("mcp", help="经 Streamable HTTP 调用一次 MCP（tools/list 或工具名）")
     _add_config_dir_arg(mcp, "sub_config_dir")
     mcp.add_argument("action", help="tools/list 或 MCP 工具名（如 search_library）")
-    mcp.add_argument("--args", default="{}", help="工具参数 JSON 或 @文件路径")
+    mcp.add_argument("--args", default=None, help="工具参数 JSON 或 @文件路径")
+    mcp.add_argument(
+        "--args-file",
+        default=None,
+        help="从文件或标准输入（-）读取工具参数 JSON（Windows 上可避免命令行引号转义问题）",
+    )
 
     args = parser.parse_args(argv)
     chosen_dir = args.sub_config_dir if args.sub_config_dir is not None else args.root_config_dir

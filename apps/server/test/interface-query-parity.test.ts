@@ -139,7 +139,7 @@ describe("shared Web, CLI and MCP query operations", () => {
       const document = await http("document-default", source);
       expect(await cli(["document", "default"], source)).toEqual(document);
       expect(
-        await machine("document_read", {
+        await machine("document_inspect", {
           operation: "default",
           request: source,
         }),

@@ -31,9 +31,19 @@ import {
 } from "./service.js";
 
 export class ProcessingTaskError extends Error {
-  constructor(readonly code: string) {
+  readonly retryable: boolean;
+  readonly reason: string | undefined;
+  constructor(
+    readonly code: string,
+    options?: {
+      readonly retryable?: boolean;
+      readonly reason?: string;
+    },
+  ) {
     super("processing task operation failed");
     this.name = "ProcessingTaskError";
+    this.retryable = options?.retryable === true;
+    this.reason = options?.reason;
   }
 }
 export interface ProcessingRuntime {
@@ -660,7 +670,47 @@ export class ProcessingTaskService {
                 },
                 created_at: new Date().toISOString(),
               });
-              throw new ProcessingTaskError("archive-failed");
+              const archiveIssues = Array.isArray(result.issues)
+                ? (result.issues as ReadonlyArray<{
+                    readonly step?: unknown;
+                    readonly affects_readiness?: unknown;
+                    readonly resolution?: unknown;
+                    readonly detail?: {
+                      readonly stop?: {
+                        readonly code?: unknown;
+                        readonly retryable?: unknown;
+                      };
+                    };
+                  }>)
+                : [];
+              const unresolved = archiveIssues.filter(
+                (issue) => issue.resolution === null,
+              );
+              const blocking = unresolved.filter(
+                (issue) => issue.affects_readiness === true,
+              );
+              const relevant = blocking.length > 0 ? blocking : unresolved;
+              const stops = relevant
+                .map((issue) => ({
+                  step: typeof issue.step === "string" ? issue.step : null,
+                  code:
+                    typeof issue.detail?.stop?.code === "string"
+                      ? issue.detail.stop.code
+                      : null,
+                  retryable: issue.detail?.stop?.retryable === true,
+                }))
+                .filter((entry) => entry.code !== null);
+              const retryable = stops.some((entry) => entry.retryable);
+              const firstStop = stops[0];
+              const reason = firstStop
+                ? firstStop.step
+                  ? `Archive build failed at ${firstStop.step} (${firstStop.code}).`
+                  : `Archive build failed (${firstStop.code}).`
+                : undefined;
+              throw new ProcessingTaskError("archive-failed", {
+                retryable,
+                ...(reason ? { reason } : {}),
+              });
             }
             const disposition =
               ["blocked", "needs-parse", "needs-pdf", "excluded"].includes(
@@ -711,15 +761,17 @@ export class ProcessingTaskService {
             throw new QueueTargetFailureError({
               code,
               reason:
-                error &&
-                typeof error === "object" &&
-                "reason" in error &&
-                typeof error.reason === "string" &&
-                /^agent-[a-z-]{1,56}$/u.test(error.reason)
+                error instanceof ProcessingTaskError && error.reason
                   ? error.reason
-                  : unconfigured
-                    ? "The analysis model binding is missing or unavailable."
-                    : "The requested product operation did not complete.",
+                  : error &&
+                      typeof error === "object" &&
+                      "reason" in error &&
+                      typeof error.reason === "string" &&
+                      /^agent-[a-z-]{1,56}$/u.test(error.reason)
+                    ? error.reason
+                    : unconfigured
+                      ? "The analysis model binding is missing or unavailable."
+                      : "The requested product operation did not complete.",
               action: unconfigured
                 ? "Configure the analysis model, restart the service, then explicitly retry the task."
                 : "Read the failure and retained artifacts before explicitly retrying.",

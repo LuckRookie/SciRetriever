@@ -717,19 +717,21 @@ describe("formal MCP product adapter", () => {
     const client = await connected(host);
     try {
       const tools = (await client.listTools()).tools;
-      const document = tools.find(
+      const documentRead = tools.find(
         (tool) => tool.name === "document_read",
       )!.description!;
+      for (const word of ["describe", "outline", "layers", "slice"])
+        expect(documentRead).toContain(word);
+      const documentInspect = tools.find(
+        (tool) => tool.name === "document_inspect",
+      )!.description!;
       for (const word of [
-        "text_level=draft|proofread",
-        "draft_summary={differs_segments,differences,image_only_pages}",
-        "text-layer-match|text-layer-differs|no-text-layer",
-        "coverage_note",
+        "draft|proofread",
+        "segments",
         "draft-differences",
-        "every continuation",
-        "HTTP MCP /mcp with purpose read",
+        "reference-texts",
       ])
-        expect(document).toContain(word);
+        expect(documentInspect).toContain(word);
       expect(tools.some((t) => t.name === "submit_processing")).toBe(false);
       const miss = await client.callTool({
         name: "search_library",

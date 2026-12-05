@@ -491,7 +491,7 @@ it("exposes publication and part reads through CLI/MCP without opening a parser 
     await server.connect(a);
     await client.connect(b);
     const result = await client.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: {
         operation: "parts",
         request: {
@@ -531,7 +531,7 @@ it("exposes publication and part reads through CLI/MCP without opening a parser 
       })
     ).segments[0]!;
     const corrections = await client.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: {
         operation: "corrections",
         request: {

@@ -17,7 +17,12 @@ import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { McpHttpService, type McpHttpOptions } from "../src/mcp/http.js";
 import { SdkTransportAdapter } from "../src/mcp/transport.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { QUERY_TOOLS, MAINTENANCE_TOOLS } from "../src/mcp/tools.js";
+import {
+  HTTP_CORE_TOOL_NAMES,
+  HTTP_DISCOVERY_TOOLS,
+  QUERY_TOOLS,
+  MAINTENANCE_TOOLS,
+} from "../src/mcp/tools.js";
 import { MachineRouteRegistry } from "../src/workbench/machine-http.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
@@ -159,13 +164,25 @@ it("exposes draft and saved-filter tools over HTTP MCP while refusing Bearer on 
   try {
     const remote = await f.connect();
     const names = (await remote.client.listTools()).tools.map((t) => t.name);
+    expect(names).toContain("more_tools");
+    expect(names).toContain("call_tool");
+    const moreResult = await remote.client.callTool({
+      name: "more_tools",
+      arguments: {},
+    });
+    expect(moreResult.isError).not.toBe(true);
+    const topicTools = (
+      structured(moreResult) as {
+        result: { topics: { tools: string[] }[] };
+      }
+    ).result.topics.flatMap((t) => t.tools);
     for (const expected of [
       "form_drafts_preview",
       "form_drafts",
       "filters_query",
       "filters_manage",
     ])
-      expect(names).toContain(expected);
+      expect(topicTools).toContain(expected);
 
     const selector = {
       kind: "query",
@@ -249,10 +266,21 @@ it("uses the official HTTP client, lists the full tool set and matches the share
     const remote = await f.connect();
     const tools = (await remote.client.listTools()).tools;
     const localTools = (await local.listTools()).tools;
-    expect(tools.map((t) => t.name)).toEqual(
+    const expectedHttpNames = [
+      ...HTTP_CORE_TOOL_NAMES.filter(
+        (n) => n !== "shared_view_query" && n !== "shared_view_show",
+      ),
+      ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
+    ];
+    expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
+    expect(localTools.map((t) => t.name)).toEqual(
       [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
     );
-    expect(tools).toEqual(localTools);
+    const localByName = new Map(localTools.map((t) => [t.name, t]));
+    for (const t of tools) {
+      if (t.name === "more_tools" || t.name === "call_tool") continue;
+      expect(t).toEqual(localByName.get(t.name));
+    }
     for (const [name, args] of [
       ["status", {}],
       ["search_library", { text: null, limit: 20, cursor: null }],
@@ -761,25 +789,39 @@ it.each(["password", "api-key"] as const)(
 
       const remote = await f.connect(secret, secret);
       const tools = (await remote.client.listTools()).tools;
-      expect(tools.map((t) => t.name)).toEqual(
-        [...QUERY_TOOLS, ...MAINTENANCE_TOOLS].map((t) => t.name),
-      );
+      const expectedHttpNames = [
+        ...HTTP_CORE_TOOL_NAMES.filter(
+          (n) => n !== "shared_view_query" && n !== "shared_view_show",
+        ),
+        ...HTTP_DISCOVERY_TOOLS.map((t) => t.name),
+      ];
+      expect(tools.map((t) => t.name)).toEqual(expectedHttpNames);
       for (const expected of [
         "status",
         "folders_manage",
-        "verify_catalog",
-        "configuration_status",
-        "configuration_publish",
-        "configuration_credential",
         "import_bibliography",
         "add_literatures",
-        "begin_pdf_upload",
-        "supplement_pdf_upload",
+        "more_tools",
+        "call_tool",
       ])
         expect(
           tools.some((t) => t.name === expected),
           expected,
         ).toBe(true);
+      const topics = (
+        structured(
+          await remote.client.callTool({ name: "more_tools", arguments: {} }),
+        ) as { result: { topics: { tools: string[] }[] } }
+      ).result.topics.flatMap((t) => t.tools);
+      for (const onDemand of [
+        "verify_catalog",
+        "configuration_status",
+        "configuration_publish",
+        "configuration_credential",
+        "begin_pdf_upload",
+        "supplement_pdf_upload",
+      ])
+        expect(topics, onDemand).toContain(onDemand);
 
       const status = await remote.client.callTool({
         name: "status",

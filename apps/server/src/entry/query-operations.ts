@@ -61,13 +61,25 @@ export function operationRecord(
   optional: readonly string[] = [],
 ): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new ContractValidationError();
+    throw new ContractValidationError(
+      ["$"],
+      [{ path: "$", reason: "expected object" }],
+    );
   const r = value as Record<string, unknown>;
-  if (
-    required.some((k) => !Object.hasOwn(r, k)) ||
-    Object.keys(r).some((k) => !required.includes(k) && !optional.includes(k))
-  )
-    throw new ContractValidationError();
+  const missing = required.filter((k) => !Object.hasOwn(r, k));
+  const extra = Object.keys(r).filter(
+    (k) => !required.includes(k) && !optional.includes(k),
+  );
+  if (missing.length > 0 || extra.length > 0) {
+    const fields = [
+      ...missing.map((path) => ({ path, reason: "required" })),
+      ...extra.map((path) => ({ path, reason: "unknown field" })),
+    ];
+    throw new ContractValidationError(
+      fields.map((f) => f.path),
+      fields,
+    );
+  }
   return r;
 }
 function unavailable(): never {
@@ -412,12 +424,7 @@ async function readQuery(
   }
   if (operation === "document-translation") {
     if (!q.documentRead) unavailable();
-    let request;
-    try {
-      request = parseDocumentTranslationRequest(value);
-    } catch (error) {
-      throw new DocumentReadError("document-invalid", { cause: error });
-    }
+    const request = parseDocumentTranslationRequest(value);
     const result = await q.documentRead.translation(request, signal);
     try {
       return parseDocumentTranslationResult(result, request);
@@ -427,12 +434,7 @@ async function readQuery(
   }
   if (operation === "document-layers") {
     if (!q.documentRead) unavailable();
-    let request;
-    try {
-      request = parseDocumentLayersRequest(value);
-    } catch (error) {
-      throw new DocumentReadError("document-invalid", { cause: error });
-    }
+    const request = parseDocumentLayersRequest(value);
     const result = await q.documentRead.layers(request, signal);
     try {
       return parseDocumentLayersResult(result, request);
@@ -442,12 +444,7 @@ async function readQuery(
   }
   if (operation === "document-draft-differences") {
     if (!q.documentRead) unavailable();
-    let request;
-    try {
-      request = parseDocumentDraftDifferencesRequest(value);
-    } catch (error) {
-      throw new DocumentReadError("document-invalid", { cause: error });
-    }
+    const request = parseDocumentDraftDifferencesRequest(value);
     return parseDocumentDraftDifferencesResult(
       await q.documentRead.draftDifferences(request, signal),
       request,
@@ -544,12 +541,7 @@ async function readQuery(
     const reader = q.documentRead;
     if (!reader) unavailable();
     const kind = operation.slice(9) as DocumentReadOperation;
-    let request;
-    try {
-      request = parseDocumentReadRequest(kind, value);
-    } catch (error) {
-      throw new DocumentReadError("document-invalid", { cause: error });
-    }
+    const request = parseDocumentReadRequest(kind, value);
     let result: unknown;
     switch (kind) {
       case "default":

@@ -102,7 +102,11 @@ class _SyntheticAuthServer:
                         {
                             "jsonrpc": "2.0",
                             "id": msg.get("id"),
-                            "result": {"ok": True, "method": msg.get("method")},
+                            "result": {
+                                "ok": True,
+                                "method": msg.get("method"),
+                                "params": msg.get("params"),
+                            },
                         },
                     )
                     return
@@ -663,6 +667,102 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(no_proxy_res.returncode, 0, no_proxy_res.stderr)
         self.assertEqual(settings_path.read_text(encoding="utf-8"), corrupt_text)
         self.assertFalse(json.loads(no_proxy_res.stdout)["no_proxy_updated"])
+
+    def test_mcp_args_file_path_stdin_and_mutual_exclusion(self):
+        secret = "mcp-args-file-" + "m" * 28
+        srv = _SyntheticAuthServer(secret)
+        try:
+            key_path = self.config_dir / "web-key"
+            key_path.write_text(secret, encoding="utf-8")
+            key_path.chmod(0o600)
+            self._write_config(srv.address, key_path)
+            cfg = self.config_dir
+
+            payload_path = self.root / "args.json"
+            payload_path.write_text(
+                json.dumps({"query": {"text": 'quoted "phrase" & space'}}),
+                encoding="utf-8",
+            )
+
+            # 1. --args-file PATH
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                [
+                    "--config-dir",
+                    str(cfg),
+                    "mcp",
+                    "search_library",
+                    "--args-file",
+                    str(payload_path),
+                ],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 0, err.getvalue())
+            reply = json.loads(out.getvalue())
+            self.assertEqual(reply["result"]["method"], "tools/call")
+            self.assertEqual(
+                reply["result"]["params"],
+                {
+                    "name": "search_library",
+                    "arguments": {"query": {"text": 'quoted "phrase" & space'}},
+                },
+            )
+
+            # 2. --args-file - (stdin) via subprocess
+            script = self._standalone_script()
+            stdin_payload = json.dumps({"query": {"text": "from-stdin"}})
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(script),
+                    "--config-dir",
+                    str(cfg),
+                    "mcp",
+                    "search_library",
+                    "--args-file",
+                    "-",
+                ],
+                input=stdin_payload,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn(secret, res.stdout)
+            reply2 = json.loads(res.stdout)
+            self.assertEqual(
+                reply2["result"]["params"],
+                {
+                    "name": "search_library",
+                    "arguments": {"query": {"text": "from-stdin"}},
+                },
+            )
+
+            # 3. Both --args and --args-file -> rejected without contacting server.
+            before_calls = len(srv.calls)
+            out3, err3 = io.StringIO(), io.StringIO()
+            rc3 = conn.main(
+                [
+                    "--config-dir",
+                    str(cfg),
+                    "mcp",
+                    "search_library",
+                    "--args",
+                    "{}",
+                    "--args-file",
+                    str(payload_path),
+                ],
+                output=out3,
+                err_output=err3,
+            )
+            self.assertEqual(rc3, 2)
+            self.assertIn("--args-file", err3.getvalue())
+            self.assertEqual(len(srv.calls), before_calls)
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

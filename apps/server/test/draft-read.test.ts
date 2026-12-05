@@ -504,7 +504,7 @@ it("reads the saved canonical differences losslessly with bounded UTF-8 pages an
     for (const max_bytes of [0, 65537])
       await expect(
         reader.draftDifferences({ ...selected, max_bytes }),
-      ).rejects.toMatchObject({ code: "document-invalid" });
+      ).rejects.toMatchObject({ code: "invalid-contract" });
     f.setText(source.replace("50", "55"));
     const next = await f.app.documentProcessing.parseDocuments({
       ...f.rawParseRequest,
@@ -755,7 +755,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     await local.connect(clientTransport);
     const args = { operation: "draft-differences", request };
     const stdio = await local.callTool({
-      name: "document_read",
+      name: "document_inspect",
       arguments: args,
     });
     expect(stdio.isError).not.toBe(true);
@@ -832,7 +832,7 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
       },
     );
     expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toMatchObject({ code: "document-invalid" });
+    expect(await invalid.json()).toMatchObject({ code: "invalid-command" });
     const transport = new StreamableHTTPClientTransport(
       new URL("/mcp", http.origin),
       {
@@ -843,8 +843,8 @@ it("returns identical draft differences through Web, CLI and MCP, while refusing
     );
     await remote.connect(new SdkTransportAdapter(transport));
     const rpc = await remote.callTool({
-      name: "document_read",
-      arguments: args,
+      name: "call_tool",
+      arguments: { name: "document_inspect", arguments: args },
     });
     expect(rpc.isError).not.toBe(true);
     expect(rpc.structuredContent).toEqual(cli.value);

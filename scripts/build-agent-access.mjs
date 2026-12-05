@@ -1,6 +1,7 @@
-// Builds what a device connection downloads (plan 20, block 06): the skill as a
-// ZIP of skills/sciretriever/, and the same text as one Markdown document for
-// Agents that read instructions rather than install skills.
+// Builds the Agent access artifacts served by the workbench (ADR 0077):
+// - skill.zip: the skill directory (skills/sciretriever/)
+// - agent-guide.md: a single-document guide for Agents that read instructions directly
+// - install.md & connection.py: unauthenticated setup instructions and helper script.
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { zip } from "./build-browser-extension.mjs";
@@ -14,8 +15,35 @@ const ORDER = [
   "import.md",
   "source-zotero.md",
   "use.md",
+  "organize.md",
+  "tasks.md",
   "recovery.md",
 ];
+
+function headingSlug(title) {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/gu, "-");
+}
+
+function extractTitle(markdown, fallback) {
+  const match = /^#\s+(.+)$/mu.exec(markdown);
+  return match ? match[1].trim() : fallback;
+}
+
+function rewriteInternalLinks(markdown, anchorsByPath) {
+  return markdown.replace(
+    /\]\(([^)\s#]+\.md)(#[^)\s]+)?\)/gu,
+    (full, target, hash = "") => {
+      const normalized = target.replace(/^\.\//u, "");
+      const anchor = anchorsByPath.get(normalized);
+      if (!anchor) return full;
+      return `](${hash || `#${anchor}`})`;
+    },
+  );
+}
 
 async function files(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -54,18 +82,40 @@ export async function buildAgentAccess(source = skill, target = output) {
       bytes: await readFile(join(source, path)),
     })),
   );
-  // One document: the skill without its front matter, then each page in order.
-  const pages = entries
+  // One document: a table of contents followed by each Markdown page in order,
+  // with relative links between skill pages rewritten to internal anchors.
+  const rawPages = entries
     .filter((entry) => entry.path.endsWith(".md"))
-    .map((entry) =>
-      entry.bytes
+    .map((entry) => {
+      const body = entry.bytes
         .toString("utf8")
         .replace(/^---\n[\s\S]*?\n---\n+/u, "")
-        .trim(),
-    );
+        .trim();
+      const title = extractTitle(body, entry.path);
+      return {
+        path: entry.path,
+        title,
+        anchor: headingSlug(title),
+        body,
+      };
+    });
+  const anchorsByPath = new Map(
+    rawPages.map((page) => [page.path, page.anchor]),
+  );
+  const toc = [
+    "## 目录",
+    "",
+    ...rawPages.map(
+      (page) => `- [${page.title}](#${page.anchor})（\`${page.path}\`）`,
+    ),
+  ].join("\n");
+  const pages = rawPages.map((page) =>
+    rewriteInternalLinks(page.body, anchorsByPath),
+  );
   const instructions = [
+    toc,
     ...pages,
-    "完整的 skill（含 `scripts/` 下的上传与导入程序）可以从 `GET <地址>/api/v1/intake/skill` 下载，请求头同上。",
+    "完整的 skill（含 `scripts/` 下的连接、上传与导入程序）可以从 `GET <地址>/api/v1/intake/skill` 下载（使用 `Authorization: Bearer <Web 密钥>`，或运行 `python3 <connection.py> request GET /api/v1/intake/skill -o skill.zip`）。",
   ].join("\n\n---\n\n");
   await mkdir(target, { recursive: true });
   await writeFile(join(target, "agent-guide.md"), `${instructions}\n`);

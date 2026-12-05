@@ -135,8 +135,7 @@ export interface TypeScriptConfigurationDiff
 
 export type TypeScriptCredentialEdit = CredentialEdit;
 
-const MAX_BYTES = 1_048_576;
-const SECTIONS = new Set<ConfigurationSection>([
+export const CONFIGURATION_SECTIONS: readonly ConfigurationSection[] = [
   "network",
   "paths",
   "sources",
@@ -147,7 +146,10 @@ const SECTIONS = new Set<ConfigurationSection>([
   "analyze",
   "browser",
   "parsing",
-]);
+] as const;
+
+const MAX_BYTES = 1_048_576;
+const SECTIONS = new Set<ConfigurationSection>(CONFIGURATION_SECTIONS);
 
 export function isConfigurationSection(
   value: unknown,
