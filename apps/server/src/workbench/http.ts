@@ -1281,7 +1281,7 @@ export async function startWorkbenchHttp(
           json(response, 400, { code: "invalid-ui-location" });
           return;
         }
-        response.setHeader(
+        response.appendHeader(
           "Set-Cookie",
           `${cookieName}=${cookie}; Path=/; HttpOnly; SameSite=Strict`,
         );
@@ -1719,6 +1719,10 @@ export async function startWorkbenchHttp(
         });
         return;
       }
+      if (request.method === "GET" && pathname === "/api/auth/sessions") {
+        json(response, 200, { sessions: access.listSessions(authSessionId) });
+        return;
+      }
       if (request.method === "GET") {
         if (
           await handleWebMachineRoute(request, response, url, options.machine)
@@ -1734,6 +1738,31 @@ export async function startWorkbenchHttp(
         !equal(request.headers["x-workbench-csrf"], grant.csrf)
       ) {
         json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      if (pathname === "/api/auth/sessions/revoke") {
+        const value = object(await body(request), ["id"]);
+        if (
+          typeof value.id !== "string" ||
+          !value.id.length ||
+          value.id.length > 128
+        )
+          invalidInput();
+        const result = await access.revokeSession(value.id, authSessionId);
+        if (!result.found) {
+          json(response, 404, { code: "auth-session-not-found" });
+          return;
+        }
+        if (result.current)
+          response.appendHeader("Set-Cookie", access.clearCookieHeader());
+        json(response, 200, { revoked: true, current: result.current });
+        return;
+      }
+      if (pathname === "/api/auth/sessions/revoke-all") {
+        object(await body(request), []);
+        const revoked = await access.revokeAllSessions();
+        response.appendHeader("Set-Cookie", access.clearCookieHeader());
+        json(response, 200, { revoked, authenticated: false });
         return;
       }
       if (sharedQueryRoute) {
@@ -2640,7 +2669,7 @@ export async function startWorkbenchHttp(
         screencast.close(),
         options.machine?.routes?.close(),
       ]);
-      access.close();
+      await access.close();
       stopUploads.abort();
       queryHandler?.close();
       clearInterval(refreshTimer);

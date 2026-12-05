@@ -90,6 +90,11 @@ export interface IntakeProgress {
     readonly pending: number;
   };
 }
+export interface IntakeBatchRecognition {
+  readonly state: "idle" | "running" | "done" | "cancelled";
+  readonly recognized: number;
+  readonly total: number;
+}
 export interface IntakeBatch {
   readonly batch_id: IntakeBatchId;
   readonly kind: "topic" | "citation" | "import" | "legacy";
@@ -101,11 +106,14 @@ export interface IntakeBatch {
   readonly finished_at: string | null;
   readonly state: IntakeBatchState;
   readonly result: IntakeBatchResult | null;
-  readonly confirmation: "batch" | "per-item" | null;
+  readonly confirmation: "batch" | "per-item" | "after-recognition" | null;
+  readonly folder_ids: readonly string[];
   readonly confirmed_at: string | null;
   readonly initiated_by: string;
   readonly source: IntakeSource | null;
   readonly progress: IntakeProgress | null;
+  readonly file_items: number;
+  readonly recognition: IntakeBatchRecognition | null;
   readonly full_text: FullTextCounts;
   readonly estimates: { readonly acquire_pdf: number; readonly parse: number };
   readonly request: {
@@ -141,7 +149,11 @@ export interface IntakeBatch {
   readonly source_failures: number;
 }
 export type IntakeBatchSummary = Omit<IntakeBatch, "full_text" | "estimates">;
-interface IntakeBatchListRequest {
+export interface IntakeBatchListFilters {
+  readonly states?: readonly IntakeBatchState[];
+  readonly needs_decision?: boolean;
+}
+export interface IntakeBatchListRequest extends IntakeBatchListFilters {
   readonly limit: number;
   readonly cursor: string | null;
 }
@@ -312,20 +324,38 @@ export function parseIntakeBatchSummaryQuery(
     request: parseIntakeBatchListRequest(e.request),
   };
 }
+export function parseIntakeBatchListFilters(
+  r: Record<string, unknown>,
+): IntakeBatchListFilters {
+  let states: readonly IntakeBatchState[] | undefined;
+  if (r.states !== undefined) {
+    if (!Array.isArray(r.states) || r.states.length > 64) fail();
+    states = [...new Set(r.states.map((s) => member(s, INTAKE_BATCH_STATES)))];
+  }
+  let needs_decision: boolean | undefined;
+  if (r.needs_decision !== undefined) {
+    if (typeof r.needs_decision !== "boolean") fail();
+    needs_decision = r.needs_decision;
+  }
+  return {
+    ...(states === undefined ? {} : { states }),
+    ...(needs_decision === undefined ? {} : { needs_decision }),
+  };
+}
 function parseIntakeBatchListRequest(value: unknown): IntakeBatchListRequest {
-  const r = tagRecord(
-    {
-      limit: 50,
-      cursor: null,
-      ...tagRecord(value, [], ["limit", "cursor"]),
-    },
-    ["limit", "cursor"],
+  const input = tagRecord(
+    value,
+    [],
+    ["limit", "cursor", "states", "needs_decision"],
   );
-  const limit = tagInteger(r.limit, 1);
+  const limit = input.limit === undefined ? 50 : tagInteger(input.limit, 1);
   if (limit > 100) fail();
-  const cursor = r.cursor === null ? null : text(r.cursor, 512);
+  const cursor =
+    input.cursor === undefined || input.cursor === null
+      ? null
+      : text(input.cursor, 512);
   if (cursor !== null && !/^[A-Za-z0-9_-]+$/u.test(cursor)) fail();
-  return { limit, cursor };
+  return { limit, cursor, ...parseIntakeBatchListFilters(input) };
 }
 export function parseIntakeReferenceSource(
   value: unknown,
@@ -502,10 +532,13 @@ const INTAKE_BATCH_SUMMARY_FIELDS = [
   "state",
   "result",
   "confirmation",
+  "folder_ids",
   "confirmed_at",
   "initiated_by",
   "source",
   "progress",
+  "file_items",
+  "recognition",
   "request",
   "counts",
   "pdf",
@@ -560,8 +593,23 @@ function parseIntakeBatchFields(
   const confirmation =
     r.confirmation === null
       ? null
-      : member(r.confirmation, ["batch", "per-item"] as const);
+      : member(r.confirmation, [
+          "batch",
+          "per-item",
+          "after-recognition",
+        ] as const);
   if (kind !== "import" && confirmation !== null) fail();
+  if (
+    !Array.isArray(r.folder_ids) ||
+    r.folder_ids.length > INTAKE_LIMITS.folder_ids
+  )
+    fail();
+  const folder_ids = [...new Set(r.folder_ids.map(parseAssetId))];
+  if (
+    folder_ids.length !== r.folder_ids.length ||
+    (kind !== "import" && folder_ids.length > 0)
+  )
+    fail();
   let source: IntakeSource | null = null;
   if (r.source !== null) {
     const s = tagRecord(r.source, ["system", "library_id", "identity", "name"]);
@@ -604,6 +652,32 @@ function parseIntakeBatchFields(
       },
     };
     if (progress.processed_items > progress.total_items) fail();
+  }
+  const file_items = tagInteger(r.file_items);
+  if (kind !== "import" && file_items !== 0) fail();
+  const confirmed_at =
+    r.confirmed_at === null ? null : parseUtcTimestamp(r.confirmed_at);
+  const expectsRecognition =
+    kind === "import" &&
+    file_items > 0 &&
+    confirmed_at === null &&
+    (state === "collecting" || state === "awaiting-confirmation");
+  let recognition: IntakeBatchRecognition | null = null;
+  if (r.recognition !== null) {
+    if (!expectsRecognition) fail();
+    const rec = tagRecord(r.recognition, ["state", "recognized", "total"]);
+    const recState = member(rec.state, [
+      "idle",
+      "running",
+      "done",
+      "cancelled",
+    ] as const);
+    const recognized = tagInteger(rec.recognized);
+    const total = tagInteger(rec.total);
+    if (recognized > total || total > file_items) fail();
+    recognition = { state: recState, recognized, total };
+  } else if (expectsRecognition) {
+    fail();
   }
   const initiated_by = text(r.initiated_by, 128);
   if (
@@ -734,11 +808,13 @@ function parseIntakeBatchFields(
     state,
     result,
     confirmation,
+    folder_ids,
     source,
     progress,
+    file_items,
+    recognition,
     initiated_by,
-    confirmed_at:
-      r.confirmed_at === null ? null : parseUtcTimestamp(r.confirmed_at),
+    confirmed_at,
     request,
     counts,
     pdf,
@@ -848,6 +924,8 @@ export const INTAKE_LIMITS = {
   lookup_lines: 200,
   /** Code points of a `lookup` title after normalization. */
   lookup_title_codepoints: 500,
+  /** Maximum target folders specified when creating an intake batch. */
+  folder_ids: 100,
 } as const;
 export interface IntakeGroup {
   readonly external_id: string;
@@ -1256,7 +1334,13 @@ export function parseIntakeCreate(value: unknown) {
   const r = importObject(
     value,
     ["format", "source", "scope"],
-    ["import_user_tags", "file_name", "metadata_only"],
+    [
+      "import_user_tags",
+      "file_name",
+      "metadata_only",
+      "confirmation",
+      "folder_ids",
+    ],
   );
   if (
     r.import_user_tags !== undefined &&
@@ -1265,6 +1349,20 @@ export function parseIntakeCreate(value: unknown) {
     throw new ContractValidationError();
   if (r.metadata_only !== undefined && typeof r.metadata_only !== "boolean")
     throw new ContractValidationError();
+  let confirmation: "batch" | "after-recognition" = "batch";
+  if (r.confirmation !== undefined) {
+    if (r.confirmation !== "batch" && r.confirmation !== "after-recognition")
+      throw new ContractValidationError();
+    confirmation = r.confirmation;
+  }
+  const folder_ids =
+    r.folder_ids === undefined
+      ? []
+      : [
+          ...new Set(
+            array(r.folder_ids, INTAKE_LIMITS.folder_ids).map(parseAssetId),
+          ),
+        ];
   let source: {
     system: string;
     library_id: string;
@@ -1290,8 +1388,15 @@ export function parseIntakeCreate(value: unknown) {
       name: importString(l.name, 1024),
     };
   }
+  const format = importString(r.format, 64);
+  const metadata_only = r.metadata_only === true;
+  if (
+    confirmation === "after-recognition" &&
+    (source !== null || format !== "file" || metadata_only)
+  )
+    throw new ContractValidationError();
   return {
-    format: importString(r.format, 64),
+    format,
     source,
     scope: importString(r.scope, 8192),
     file_name:
@@ -1299,7 +1404,9 @@ export function parseIntakeCreate(value: unknown) {
         ? null
         : importString(r.file_name, 1024),
     import_user_tags: r.import_user_tags !== false,
-    metadata_only: r.metadata_only === true,
+    metadata_only,
+    confirmation,
+    folder_ids,
   };
 }
 export function parseIntakeData(value: unknown): IntakeData {
@@ -1528,14 +1635,14 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "POST",
     "/api/v1/intake/batches",
     "create",
-    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean}",
+    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean,confirmation?:batch|after-recognition,folder_ids?:UUID[]}",
     "{batch:IntakeBatch}",
   ],
   [
     "POST",
     "/api/v1/intake/batches/list",
     "list",
-    "{cursor?:batch_id|null,limit?:1..200}",
+    "{cursor?:batch_id|null,limit?:1..200,states?:IntakeBatchState[],needs_decision?:boolean}",
     "{items:IntakeBatch[],next_cursor:string|null}",
   ],
   [

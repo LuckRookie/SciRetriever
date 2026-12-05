@@ -30,6 +30,7 @@ import {
   type ImportRecordResult,
   type ExternalObjectMapping,
   type IntakeBatch,
+  type IntakeBatchListFilters,
   type IntakeLookupResult,
   type IntakeLookupSummary,
   type MetadataObservation,
@@ -292,7 +293,11 @@ export class ImportSessionReadService {
       });
     });
   }
-  list(cursor: string | null = null, limit = 50) {
+  list(
+    cursor: string | null = null,
+    limit = 50,
+    filters?: IntakeBatchListFilters,
+  ) {
     return this.tracked(async () => {
       const r = await this.read<{
         items: IntakeBatch[];
@@ -302,6 +307,10 @@ export class ImportSessionReadService {
         cursor,
         limit,
         initiated_by: null,
+        ...(filters?.states === undefined ? {} : { states: filters.states }),
+        ...(filters?.needs_decision === undefined
+          ? {}
+          : { needs_decision: filters.needs_decision }),
       });
       return r;
     });
@@ -614,6 +623,12 @@ export class ImportSessionService extends ImportSessionReadService {
     // Zotero data is always one Zotero library (literature materials 6.4.9).
     if (r.format === "zotero-api" && r.source?.system !== "zotero")
       throw new ImportSessionError("intake-input-invalid");
+    // Auto-confirm after recognition is only for sourceless file-only batches (6.4.2).
+    if (
+      r.confirmation === "after-recognition" &&
+      (r.source !== null || r.format !== "file" || r.metadata_only)
+    )
+      throw new ImportSessionError("intake-input-invalid");
     const adhoc = r.source === null;
     const source = r.source ?? {
       system: "file",
@@ -651,12 +666,15 @@ export class ImportSessionService extends ImportSessionReadService {
       finished_at: null,
       state: "collecting",
       result: null,
-      confirmation: "batch",
+      confirmation: r.confirmation,
+      folder_ids: r.folder_ids,
       confirmed_at: null,
       initiated_by:
         actor.kind === "web-key" ? "web-key" : `local:${actor.origin}`,
       source,
       progress: null,
+      file_items: 0,
+      recognition: null,
       request: {
         format: r.format,
         file_name: r.file_name,
@@ -732,6 +750,8 @@ export class ImportSessionService extends ImportSessionReadService {
   private async putDataOwned(id: string, sequence: number, data: unknown) {
     importInteger(sequence, IMPORT_LIMITS.parts - 1);
     const s = await this.stored(id);
+    if (s.confirmation === "after-recognition")
+      throw new ImportSessionError("intake-input-invalid");
     if (
       ([...INTAKE_BIBLIOGRAPHY_FORMATS, "lookup"] as string[]).includes(
         s.format,
@@ -1613,6 +1633,166 @@ export class ImportSessionService extends ImportSessionReadService {
           : {}),
     };
   }
+  private async setRecognitionState(
+    batchId: string,
+    state: {
+      readonly previewed?: boolean;
+      readonly running_pid?: number | null;
+    },
+  ): Promise<void> {
+    if (this.stop.signal.aborted) return;
+    await this.writes.run(() =>
+      this.write({
+        op: "recognition-state",
+        batch_id: batchId,
+        ...(state.previewed === undefined
+          ? {}
+          : { previewed: state.previewed }),
+        ...(state.running_pid === undefined
+          ? {}
+          : { running_pid: state.running_pid }),
+        now: new Date(this.now()).toISOString(),
+      }),
+    );
+  }
+  private async startFileRecognition(
+    s: StoredImportSession,
+    items: readonly StoredIntakeItem[],
+  ) {
+    const hasPending = items.some(
+      (i) =>
+        i.work &&
+        !i.work.reason &&
+        !i.work.paired_to &&
+        (!i.unpaired ||
+          i.decision?.kind === "include" ||
+          i.work?.included === true) &&
+        (!i.work.result || i.recognition?.state === "cancelled"),
+    );
+    if (items.length)
+      await this.setRecognitionState(s.batch_id, {
+        previewed: true,
+        running_pid: hasPending ? process.pid : null,
+      });
+    const onDone =
+      s.confirmation === "after-recognition"
+        ? () => this.autoConfirmAfterRecognition(s.batch_id)
+        : undefined;
+    const onFinish = () =>
+      this.setRecognitionState(s.batch_id, { running_pid: null });
+    const started = this.fileItems.start(s, items, onDone, onFinish);
+    if (!started && hasPending)
+      await this.setRecognitionState(s.batch_id, { running_pid: null });
+    if (
+      !started &&
+      s.confirmation === "after-recognition" &&
+      s.state === "awaiting-confirmation" &&
+      this.fileItems.progress(s.batch_id, items).state === "done"
+    )
+      setImmediate(() => this.autoConfirmAfterRecognition(s.batch_id));
+  }
+  private autoConfirmAfterRecognition(id: string) {
+    if (this.stop.signal.aborted || this.stopping.has(id)) return;
+    void this.tracked(async () => {
+      const current = await this.stored(id);
+      if (
+        current.confirmation !== "after-recognition" ||
+        current.state !== "awaiting-confirmation" ||
+        !current.recognition_started ||
+        this.stopping.has(id)
+      )
+        return;
+      const items = (
+        await this.fileItems.read<StoredIntakeItem[]>({
+          kind: "all",
+          batch_id: id,
+        })
+      ).filter((i) => i.origin === "file");
+      const progress = this.fileItems.progress(id, items);
+      if (progress.state !== "done") {
+        if (progress.state === "idle")
+          await this.startFileRecognition(current, items);
+        return;
+      }
+      try {
+        await this.confirmInBackground(id);
+      } catch (error) {
+        if (
+          error instanceof ImportSessionError &&
+          error.code === "intake-data-changed"
+        ) {
+          const retry = await this.stored(id);
+          if (
+            retry.confirmation === "after-recognition" &&
+            retry.state === "awaiting-confirmation" &&
+            retry.recognition_started &&
+            !this.stopping.has(id)
+          ) {
+            const latest = (
+              await this.fileItems.read<StoredIntakeItem[]>({
+                kind: "all",
+                batch_id: id,
+              })
+            ).filter((i) => i.origin === "file");
+            const nextProgress = this.fileItems.progress(id, latest);
+            if (nextProgress.state === "idle")
+              await this.startFileRecognition(retry, latest);
+            else if (nextProgress.state === "done")
+              setImmediate(() => this.autoConfirmAfterRecognition(id));
+          }
+          return;
+        }
+        if (
+          error instanceof ImportSessionError &&
+          [
+            "intake-batch-state",
+            "intake-recognition-pending",
+            "intake-closed",
+          ].includes(error.code)
+        )
+          return;
+        this.logger.warn("Auto-confirmation after recognition failed");
+      }
+    }).catch(() => undefined);
+  }
+  private async resumeAfterRecognition(id: string) {
+    if (this.stop.signal.aborted || this.stopping.has(id)) return;
+    try {
+      const current = await this.stored(id);
+      if (
+        current.confirmation !== "after-recognition" ||
+        current.state !== "awaiting-confirmation" ||
+        !current.recognition_started ||
+        this.stopping.has(id)
+      )
+        return;
+      await this.writes.run(() =>
+        this.write({
+          op: "recognition-started",
+          batch_id: id,
+          started: true,
+          claim_owner: true,
+          now: new Date(this.now()).toISOString(),
+        }),
+      );
+      const items = (
+        await this.fileItems.read<StoredIntakeItem[]>({
+          kind: "all",
+          batch_id: id,
+        })
+      ).filter((i) => i.origin === "file");
+      const progress = this.fileItems.progress(id, items);
+      if (progress.state === "cancelled" || progress.state === "running")
+        return;
+      if (progress.state === "done") {
+        this.autoConfirmAfterRecognition(id);
+        return;
+      }
+      await this.startFileRecognition(current, items);
+    } catch {
+      this.logger.warn("Resume after-recognition batch failed");
+    }
+  }
   preview(id: string) {
     return this.tracked(async () => {
       const s = await this.stored(id);
@@ -1620,7 +1800,21 @@ export class ImportSessionService extends ImportSessionReadService {
         throw new ImportSessionError("intake-batch-state");
       const prepared = await this.prepare(s),
         summary = prepared.summary;
-      this.fileItems.start(s, prepared.fileItems.items);
+      if (
+        s.confirmation === "after-recognition" &&
+        s.state === "awaiting-confirmation" &&
+        !s.recognition_started
+      ) {
+        await this.writes.run(() =>
+          this.write({
+            op: "recognition-started",
+            batch_id: id,
+            started: true,
+            now: new Date(this.now()).toISOString(),
+          }),
+        );
+      }
+      await this.startFileRecognition(s, prepared.fileItems.items);
       this.lookupItems.start(s, prepared.lookup.values());
       let duplicateSnapshot: readonly PossibleDuplicatePaper[] | undefined;
       for (const sequence of prepared.sequences)
@@ -2005,7 +2199,20 @@ export class ImportSessionService extends ImportSessionReadService {
       const s = await this.stored(id);
       if (!["collecting", "awaiting-confirmation"].includes(s.state))
         throw new ImportSessionError("intake-batch-state");
+      if (s.recognition_started)
+        await this.writes.run(() =>
+          this.write({
+            op: "recognition-started",
+            batch_id: id,
+            started: false,
+            now: new Date(this.now()).toISOString(),
+          }),
+        );
       await this.fileItems.cancel(s);
+      await this.setRecognitionState(id, {
+        previewed: true,
+        running_pid: null,
+      });
       await this.lookupItems.cancel(s);
       const items = await this.fileItems.read<StoredIntakeItem[]>({
         kind: "all",
@@ -2345,6 +2552,7 @@ export class ImportSessionService extends ImportSessionReadService {
         reason: item.reason ?? "malformed-record",
       };
       let mapping: ExternalObjectMapping | null = null;
+      let summaryUpdated = false;
       const files: ImportFileStatus[] = [];
       const retained = record
         ? sequence === IMPORT_LIMITS.parts
@@ -2635,12 +2843,20 @@ export class ImportSessionService extends ImportSessionReadService {
                     state: "settled",
                   };
             try {
-              await this.addFolders(
+              const missingTargetFolders = await this.addFolders(
                 s,
                 record,
                 prepared.groups,
                 decision.literature_id,
               );
+              if (missingTargetFolders > 0) {
+                addExcluded(
+                  prepared.summary,
+                  "intake-folder-target-missing",
+                  missingTargetFolders,
+                );
+                summaryUpdated = true;
+              }
             } catch (error) {
               if (
                 (!(error instanceof ImportSessionError) &&
@@ -2654,6 +2870,7 @@ export class ImportSessionService extends ImportSessionReadService {
                   ? "intake-folder-target-missing"
                   : error.code,
               );
+              summaryUpdated = true;
             }
             const primary = s.metadata_only ? null : selected(record);
             if (primary) {
@@ -2701,6 +2918,7 @@ export class ImportSessionService extends ImportSessionReadService {
         title: record?.metadata.title ?? null,
         mapping,
         files,
+        ...(resolving && summaryUpdated ? { summary: prepared.summary } : {}),
         now: new Date(this.now()).toISOString(),
       });
       this.failures.delete(id);
@@ -2863,13 +3081,36 @@ export class ImportSessionService extends ImportSessionReadService {
     record: ImportRecord,
     groups: Map<string, ImportGroup>,
     literatureId: string,
-  ) {
+  ): Promise<number> {
+    let missingTargets = 0;
+    for (const folderId of s.folder_ids) {
+      try {
+        await this.folders.manage(
+          {
+            operation: "add",
+            request: {
+              folder_id: folderId,
+              literature_ids: [literatureId],
+            },
+          },
+          undefined,
+          s.batch_id,
+        );
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === "folder-not-found") {
+          missingTargets++;
+          continue;
+        }
+        throw error;
+      }
+    }
     if (
       !record.groups.length &&
       (!s.import_user_tags || !record.user_tags.length)
     )
-      return;
-    if (s.source.identity === "adhoc") return;
+      return missingTargets;
+    if (s.source.identity === "adhoc") return missingTargets;
     const root = await this.ensureFolder(s, "root", s.source.name, null),
       cache = new Map<string, string>();
     for (const id of record.groups)
@@ -2904,6 +3145,7 @@ export class ImportSessionService extends ImportSessionReadService {
           s.batch_id,
         );
     }
+    return missingTargets;
   }
   missingFiles(
     id: string,
@@ -2961,7 +3203,7 @@ export class ImportSessionService extends ImportSessionReadService {
     const s = await this.stored(id);
     if (
       s.state === "running" &&
-      s.confirmation === "batch" &&
+      s.confirmation !== "per-item" &&
       s.metadata_complete &&
       s.pending_files === 0
     )
@@ -3032,9 +3274,11 @@ export class ImportSessionService extends ImportSessionReadService {
     }
     for (const stop of this.uploadStops.get(id) ?? []) stop.abort();
     try {
+      const admission = this.admissions.get(id);
       const confirmation = this.confirmations.get(id);
       await Promise.allSettled([
         ...(this.uploads.get(id) ?? []),
+        ...(admission ? [admission] : []),
         ...(confirmation ? [confirmation] : []),
       ]);
       return await this.finishOwned(id, state);
@@ -3349,6 +3593,7 @@ export class ImportSessionService extends ImportSessionReadService {
       state: "running",
       result: null,
       confirmation: "per-item",
+      folder_ids: [],
       confirmed_at: at,
       initiated_by: initiatedBy,
       source: {
@@ -3358,6 +3603,8 @@ export class ImportSessionService extends ImportSessionReadService {
         name: "补充文件",
       },
       progress: null,
+      file_items: 0,
+      recognition: null,
       request: { format: "pdf", file_name: null },
       counts: {
         hits: 0,
@@ -3414,6 +3661,12 @@ export class ImportSessionService extends ImportSessionReadService {
           );
         else if (s.state === "running" && !s.metadata_complete) {
           void this.runInBackground(s.batch_id);
+        } else if (
+          s.state === "awaiting-confirmation" &&
+          s.confirmation === "after-recognition" &&
+          s.recognition_started
+        ) {
+          void this.resumeAfterRecognition(s.batch_id);
         }
       }
       for (const id of await this.read<string[]>({ op: "cleanup" })) {
@@ -3817,6 +4070,8 @@ export class ImportSessionService extends ImportSessionReadService {
           file_name: null,
           import_user_tags: false,
           metadata_only: false,
+          confirmation: "batch",
+          folder_ids: [],
         },
         { kind: "local", origin },
         { label: batchLabel, referenceSource },

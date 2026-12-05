@@ -6,10 +6,14 @@ import {
   scrypt,
   timingSafeEqual,
 } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, rename, unlink } from "node:fs/promises";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
+import { createLogger } from "../logging/index.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import { credentialInUrl } from "./machine-http.js";
@@ -17,18 +21,193 @@ import { credentialInUrl } from "./machine-http.js";
 export interface WorkbenchAccessOptions {
   readonly host?: string;
   readonly password?: string;
+  /** User home directory; persisted sessions live in `<home>/.sciretriever/web-sessions.json`. */
+  readonly home?: string;
 }
 export class WorkbenchAccessError extends Error {
   constructor(readonly code: "web-access-invalid" | "web-password-required") {
     super(code);
   }
 }
-export const WEB_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const WEB_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const WEB_SESSION_TOUCH_WRITE_INTERVAL_MS = 60 * 60 * 1000;
 const SESSION_LIMIT = 64;
+const SESSION_STORE_FILE = "web-sessions.json";
+const SESSION_STORE_VERSION = 1;
+const SESSION_STORE_MAX_BYTES = 256 * 1024;
 const LOGIN_WINDOW_MS = 60_000;
 // JSON escaping can expand a valid 1024-byte secret to more than 6 KiB.
 const LOGIN_BODY_BYTES = 8192;
 const PUBLIC_ASSETS = new Set(["/auth.js", "/auth.css"]);
+const log = createLogger("workbench.access");
+
+export function webSessionsPath(home: string): string {
+  return join(resolve(home), ".sciretriever", SESSION_STORE_FILE);
+}
+
+export interface WebClientSummary {
+  readonly browser: string | null;
+  readonly os: string | null;
+}
+
+/** Extract only short browser and OS labels; never retain raw User-Agent strings or IPs. */
+export function summarizeUserAgent(
+  userAgent: string | undefined,
+): WebClientSummary {
+  if (typeof userAgent !== "string" || !userAgent.trim())
+    return { browser: null, os: null };
+  const ua = userAgent.slice(0, 512);
+  const browser = /Edg(?:A|iOS)?\//u.test(ua)
+    ? "Edge"
+    : /OPR\/|Opera/u.test(ua)
+      ? "Opera"
+      : /Firefox\/|FxiOS\//u.test(ua)
+        ? "Firefox"
+        : /Chrome\/|CriOS\/|Chromium\//u.test(ua)
+          ? "Chrome"
+          : /Safari\//u.test(ua)
+            ? "Safari"
+            : null;
+  const os = /iPad/u.test(ua)
+    ? "iPadOS"
+    : /iPhone|iPod/u.test(ua)
+      ? "iOS"
+      : /Android/u.test(ua)
+        ? "Android"
+        : /Windows/u.test(ua)
+          ? "Windows"
+          : /CrOS/u.test(ua)
+            ? "ChromeOS"
+            : /Mac OS X|Macintosh/u.test(ua)
+              ? "macOS"
+              : /Linux|X11/u.test(ua)
+                ? "Linux"
+                : null;
+  return { browser, os };
+}
+
+export interface WorkbenchWebSessionInfo {
+  readonly id: string;
+  readonly browser: string | null;
+  readonly os: string | null;
+  readonly created_at: string;
+  readonly last_used_at: string;
+  readonly current: boolean;
+}
+
+interface StoredWebSession {
+  readonly id: string;
+  readonly tokenSha256: string;
+  readonly actor: string;
+  readonly browser: string | null;
+  readonly os: string | null;
+  readonly createdAt: number;
+  lastUsedAt: number;
+  lastPersistedAt: number;
+}
+
+interface PersistedSessionFile {
+  readonly version: number;
+  readonly secret_fingerprint: {
+    readonly salt: string;
+    readonly digest: string;
+  };
+  readonly sessions: readonly {
+    readonly id: string;
+    readonly token_sha256: string;
+    readonly actor: string;
+    readonly browser: string | null;
+    readonly os: string | null;
+    readonly created_at: string;
+    readonly last_used_at: string;
+  }[];
+}
+
+function isShortLabel(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === "string" &&
+      value.length >= 1 &&
+      value.length <= 32 &&
+      /^[\x20-\x7e]+$/u.test(value))
+  );
+}
+
+function parsePersistedFile(raw: Buffer): PersistedSessionFile | null {
+  let root: Record<string, unknown>;
+  try {
+    root = parseStrictJsonObject(raw);
+  } catch {
+    return null;
+  }
+  if (
+    root.version !== SESSION_STORE_VERSION ||
+    !root.secret_fingerprint ||
+    typeof root.secret_fingerprint !== "object" ||
+    Array.isArray(root.secret_fingerprint) ||
+    !Array.isArray(root.sessions) ||
+    root.sessions.length > SESSION_LIMIT
+  )
+    return null;
+  const fp = root.secret_fingerprint as Record<string, unknown>;
+  if (
+    typeof fp.salt !== "string" ||
+    !/^[0-9a-f]{32}$/u.test(fp.salt) ||
+    typeof fp.digest !== "string" ||
+    !/^[0-9a-f]{64}$/u.test(fp.digest)
+  )
+    return null;
+  const seenIds = new Set<string>();
+  const seenTokens = new Set<string>();
+  const sessions: PersistedSessionFile["sessions"][number][] = [];
+  for (const item of root.sessions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (
+      typeof entry.id !== "string" ||
+      !/^[0-9a-f-]{36}$/iu.test(entry.id) ||
+      seenIds.has(entry.id) ||
+      typeof entry.token_sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(entry.token_sha256) ||
+      seenTokens.has(entry.token_sha256) ||
+      typeof entry.actor !== "string" ||
+      !entry.actor.startsWith("web-session:") ||
+      entry.actor.length > 128 ||
+      !isShortLabel(entry.browser) ||
+      !isShortLabel(entry.os) ||
+      typeof entry.created_at !== "string" ||
+      !Number.isFinite(Date.parse(entry.created_at)) ||
+      typeof entry.last_used_at !== "string" ||
+      !Number.isFinite(Date.parse(entry.last_used_at))
+    )
+      return null;
+    seenIds.add(entry.id);
+    seenTokens.add(entry.token_sha256);
+    sessions.push({
+      id: entry.id,
+      token_sha256: entry.token_sha256,
+      actor: entry.actor,
+      browser: entry.browser,
+      os: entry.os,
+      created_at: entry.created_at,
+      last_used_at: entry.last_used_at,
+    });
+  }
+  return {
+    version: SESSION_STORE_VERSION,
+    secret_fingerprint: { salt: fp.salt, digest: fp.digest },
+    sessions,
+  };
+}
+
+function authCookieName(home: string | undefined): string {
+  if (home === undefined) return `sr_auth_${randomBytes(8).toString("hex")}`;
+  const suffix = createHash("sha256")
+    .update(`sciretriever-web-auth-cookie\0${resolve(home)}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `sr_auth_${suffix}`;
+}
 
 export function isLoopbackPeer(request: IncomingMessage): boolean {
   return ["127.0.0.1", "::ffff:127.0.0.1"].includes(
@@ -40,6 +219,11 @@ export function isLoopbackPeer(request: IncomingMessage): boolean {
 export function validateWorkbenchAccess(options: WorkbenchAccessOptions): void {
   const host = options.host ?? "0.0.0.0";
   if (isIP(host) !== 4) throw new WorkbenchAccessError("web-access-invalid");
+  if (
+    options.home !== undefined &&
+    (typeof options.home !== "string" || !options.home.trim())
+  )
+    throw new WorkbenchAccessError("web-access-invalid");
   if (
     options.password !== undefined &&
     (typeof options.password !== "string" ||
@@ -77,21 +261,21 @@ export interface WorkbenchAccessGrant {
 }
 export type WorkbenchSecretCheck = "ok" | "invalid" | "rate-limited";
 
-/** Single-user transport authentication. It owns no library or persistent facts. */
+/** Single-user transport authentication. Persists only salted secret fingerprint and session digests in `<home>/.sciretriever/web-sessions.json`. */
 export class WorkbenchAccess {
   readonly host: string;
   /** Only generated credentials are returned to the startup caller for display. */
   readonly apiKey: string | undefined;
   private readonly salt = randomBytes(16);
   private passwordHash: Buffer | undefined;
+  private fingerprintSalt: Buffer | undefined;
+  private fingerprintDigest: Buffer | undefined;
   /** HMAC (per-process random key) of a secret already verified by scrypt; lets repeated MCP requests skip scrypt. */
   private readonly verifiedKey = randomBytes(32);
   private verifiedMac: Buffer | undefined;
-  private readonly cookieName = `sr_auth_${randomBytes(8).toString("hex")}`;
-  private readonly sessions = new Map<
-    string,
-    { expires: number; actor: string }
-  >();
+  private readonly cookieName: string;
+  private readonly storePath: string | undefined;
+  private readonly sessions = new Map<string, StoredWebSession>();
   private readonly attempts = new Map<
     string,
     { start: number; count: number }
@@ -100,6 +284,7 @@ export class WorkbenchAccess {
   private windowCount = 0;
   private activeLogins = 0;
   private readonly loginWaiters: (() => void)[] = [];
+  private writeQueue: Promise<void> = Promise.resolve();
   origin = "";
   listenAddress = "";
   urls: readonly string[] = [];
@@ -114,6 +299,9 @@ export class WorkbenchAccess {
       options.password === undefined
         ? randomBytes(32).toString("base64url")
         : undefined;
+    this.cookieName = authCookieName(options.home);
+    this.storePath =
+      options.home === undefined ? undefined : webSessionsPath(options.home);
   }
   static async create(
     options: WorkbenchAccessOptions,
@@ -121,11 +309,160 @@ export class WorkbenchAccess {
   ) {
     validateWorkbenchAccess(options);
     const access = new WorkbenchAccess(options, revoked);
-    access.passwordHash = await derive(
-      options.password ?? access.apiKey!,
-      access.salt,
-    );
+    const secret = options.password ?? access.apiKey!;
+    access.passwordHash = await derive(secret, access.salt);
+    access.fingerprintSalt = Buffer.from(access.salt);
+    access.fingerprintDigest = Buffer.from(access.passwordHash);
+    if (access.storePath !== undefined)
+      await access.loadPersistedSessions(secret);
     return access;
+  }
+  private async loadPersistedSessions(secret: string): Promise<void> {
+    if (!this.storePath) return;
+    let raw: Buffer;
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      handle = await open(
+        this.storePath,
+        constants.O_RDONLY | constants.O_NOFOLLOW,
+      );
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > SESSION_STORE_MAX_BYTES) {
+        log.warn(
+          "Ignoring invalid web-sessions.json (not a bounded regular file); all web sessions cleared",
+        );
+        return;
+      }
+      raw = await handle.readFile();
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      log.warn(
+        "Failed to read web-sessions.json; starting with no persisted web sessions",
+      );
+      return;
+    } finally {
+      await handle?.close();
+    }
+    const parsed = parsePersistedFile(raw);
+    if (!parsed) {
+      log.warn(
+        "Corrupt web-sessions.json ignored; starting with no persisted web sessions",
+      );
+      return;
+    }
+    const storedSalt = Buffer.from(parsed.secret_fingerprint.salt, "hex");
+    const storedDigest = Buffer.from(parsed.secret_fingerprint.digest, "hex");
+    let candidate: Buffer | undefined;
+    let matches = false;
+    try {
+      candidate = await derive(secret, storedSalt);
+      matches =
+        candidate.length === storedDigest.length &&
+        timingSafeEqual(candidate, storedDigest);
+    } finally {
+      candidate?.fill(0);
+    }
+    if (!matches) {
+      log.info("Web login secret changed; invalidated persisted web sessions");
+      await this.persist();
+      return;
+    }
+    this.fingerprintSalt?.fill(0);
+    this.fingerprintDigest?.fill(0);
+    this.fingerprintSalt = storedSalt;
+    this.fingerprintDigest = storedDigest;
+    const now = Date.now();
+    let pruned = false;
+    for (const entry of parsed.sessions) {
+      const createdAt = Date.parse(entry.created_at);
+      const lastUsedAt = Date.parse(entry.last_used_at);
+      if (lastUsedAt + WEB_SESSION_TTL_MS <= now) {
+        pruned = true;
+        continue;
+      }
+      this.sessions.set(entry.token_sha256, {
+        id: entry.id,
+        tokenSha256: entry.token_sha256,
+        actor: entry.actor,
+        browser: entry.browser,
+        os: entry.os,
+        createdAt,
+        lastUsedAt,
+        lastPersistedAt: lastUsedAt,
+      });
+    }
+    if (pruned) await this.persist();
+  }
+  private persist(): Promise<void> {
+    if (!this.storePath || this.closed) return Promise.resolve();
+    const run = async () => {
+      if (
+        !this.storePath ||
+        this.closed ||
+        !this.fingerprintSalt ||
+        !this.fingerprintDigest
+      )
+        return;
+      const payload: PersistedSessionFile = {
+        version: SESSION_STORE_VERSION,
+        secret_fingerprint: {
+          salt: this.fingerprintSalt.toString("hex"),
+          digest: this.fingerprintDigest.toString("hex"),
+        },
+        sessions: [...this.sessions.values()].map((s) => ({
+          id: s.id,
+          token_sha256: s.tokenSha256,
+          actor: s.actor,
+          browser: s.browser,
+          os: s.os,
+          created_at: new Date(s.createdAt).toISOString(),
+          last_used_at: new Date(s.lastUsedAt).toISOString(),
+        })),
+      };
+      const dirPath = dirname(this.storePath);
+      let temporary: string | undefined;
+      try {
+        await mkdir(dirPath, { recursive: true, mode: 0o700 });
+        temporary = join(dirPath, `.web-sessions-${randomUUID()}.tmp`);
+        const staged = await open(
+          temporary,
+          constants.O_WRONLY |
+            constants.O_CREAT |
+            constants.O_EXCL |
+            constants.O_NOFOLLOW,
+          0o600,
+        );
+        try {
+          await staged.chmod(0o600);
+          await staged.writeFile(`${JSON.stringify(payload, null, 2)}\n`);
+          await staged.sync();
+        } finally {
+          await staged.close();
+        }
+        await rename(temporary, this.storePath);
+        temporary = undefined;
+        try {
+          const dir = await open(
+            dirPath,
+            constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+          );
+          try {
+            await dir.sync();
+          } finally {
+            await dir.close();
+          }
+        } catch {
+          // Directory fsync is best-effort on filesystems that reject O_RDONLY dir sync.
+        }
+      } catch {
+        log.warn("Failed to persist web-sessions.json");
+      } finally {
+        if (temporary) await unlink(temporary).catch(() => {});
+      }
+    };
+    const next = this.writeQueue.then(run, run);
+    this.writeQueue = next.catch(() => {});
+    return next;
   }
   listening(port: number): void {
     this.listenAddress = `${this.host}:${port}`;
@@ -195,9 +532,14 @@ export class WorkbenchAccess {
     const address = this.address(request);
     if (this.closed || !address || request.headers.origin !== address.origin)
       return null;
-    return this.sessionId(request);
+    const session = this.sessionToken(request);
+    if (!session) return null;
+    void this.touch(session.id);
+    return session.id;
   }
-  private sessionId(request: IncomingMessage): string | null {
+  private sessionToken(
+    request: IncomingMessage,
+  ): { readonly id: string; readonly token: string } | null {
     const prefix = `${this.cookieName}=`;
     const value = (request.headers.cookie ?? "")
       .split(";")
@@ -206,20 +548,99 @@ export class WorkbenchAccess {
       ?.slice(prefix.length);
     if (!value || !/^[a-f0-9]{64}$/u.test(value)) return null;
     const id = digest(value);
-    return this.valid(id) ? id : null;
+    return this.valid(id) ? { id, token: value } : null;
+  }
+  private async touch(
+    id: string,
+    rawToken?: string,
+    response?: ServerResponse,
+  ): Promise<void> {
+    const session = this.sessions.get(id);
+    if (!session || this.closed) return;
+    const now = Date.now();
+    if (now > session.lastUsedAt) session.lastUsedAt = now;
+    if (now - session.lastPersistedAt >= WEB_SESSION_TOUCH_WRITE_INTERVAL_MS) {
+      session.lastPersistedAt = now;
+      if (rawToken && response && !response.headersSent)
+        response.appendHeader(
+          "Set-Cookie",
+          this.cookie(rawToken, WEB_SESSION_TTL_MS / 1000),
+        );
+      await this.persist();
+    }
   }
   valid(id: string): boolean {
-    const expiry = this.sessions.get(id);
-    if (expiry !== undefined && expiry.expires > Date.now() && !this.closed)
+    const session = this.sessions.get(id);
+    if (
+      session !== undefined &&
+      session.lastUsedAt + WEB_SESSION_TTL_MS > Date.now() &&
+      !this.closed
+    )
       return true;
-    if (expiry !== undefined) {
+    if (session !== undefined) {
       this.sessions.delete(id);
       this.revoked(id);
+      void this.persist();
     }
     return false;
   }
   sweep(): void {
-    for (const id of this.sessions.keys()) this.valid(id);
+    const now = Date.now();
+    let removed = false;
+    for (const [id, session] of this.sessions) {
+      if (session.lastUsedAt + WEB_SESSION_TTL_MS <= now || this.closed) {
+        this.sessions.delete(id);
+        this.revoked(id);
+        removed = true;
+      }
+    }
+    if (removed) void this.persist();
+  }
+  listSessions(currentTokenSha256: string): readonly WorkbenchWebSessionInfo[] {
+    this.sweep();
+    return [...this.sessions.values()]
+      .sort((a, b) => {
+        const aCurrent = a.tokenSha256 === currentTokenSha256 ? 0 : 1;
+        const bCurrent = b.tokenSha256 === currentTokenSha256 ? 0 : 1;
+        if (aCurrent !== bCurrent) return aCurrent - bCurrent;
+        if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
+        if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+        return a.id.localeCompare(b.id);
+      })
+      .map((s) => ({
+        id: s.id,
+        browser: s.browser,
+        os: s.os,
+        created_at: new Date(s.createdAt).toISOString(),
+        last_used_at: new Date(s.lastUsedAt).toISOString(),
+        current: s.tokenSha256 === currentTokenSha256,
+      }));
+  }
+  async revokeSession(
+    publicId: string,
+    currentTokenSha256: string,
+  ): Promise<{ readonly found: boolean; readonly current: boolean }> {
+    this.sweep();
+    for (const [tokenSha256, session] of this.sessions) {
+      if (session.id === publicId) {
+        this.sessions.delete(tokenSha256);
+        this.revoked(tokenSha256);
+        await this.persist();
+        return { found: true, current: tokenSha256 === currentTokenSha256 };
+      }
+    }
+    return { found: false, current: false };
+  }
+  async revokeAllSessions(): Promise<number> {
+    this.sweep();
+    const ids = [...this.sessions.keys()];
+    this.sessions.clear();
+    for (const id of ids) this.revoked(id);
+    await this.persist();
+    return ids.length;
+  }
+  clearCookieHeader(): string {
+    return this.cookie("", 0);
   }
   private loginBucket(
     address: string,
@@ -318,12 +739,14 @@ export class WorkbenchAccess {
       json(response, 403, { code: "origin-not-allowed" });
       return null;
     }
-    const id = this.sessionId(request);
+    const session = this.sessionToken(request);
+    const id = session?.id ?? null;
     if (
       url.pathname === "/auth/status" &&
       request.method === "GET" &&
       !url.search
     ) {
+      if (session) await this.touch(session.id, session.token, response);
       json(response, 200, {
         required: true,
         authenticated: id !== null,
@@ -372,6 +795,7 @@ export class WorkbenchAccess {
         if (id) {
           this.sessions.delete(id);
           this.revoked(id);
+          await this.persist();
         }
         response.setHeader("Set-Cookie", this.cookie("", 0));
         json(response, 200, { authenticated: false });
@@ -432,10 +856,20 @@ export class WorkbenchAccess {
         return null;
       }
       const token = randomBytes(32).toString("hex");
-      this.sessions.set(digest(token), {
-        expires: Date.now() + WEB_SESSION_TTL_MS,
-        actor: `web-session:${new Date().toISOString()}:${randomUUID()}`,
+      const tokenSha256 = digest(token);
+      const now = Date.now();
+      const { browser, os } = summarizeUserAgent(request.headers["user-agent"]);
+      this.sessions.set(tokenSha256, {
+        id: randomUUID(),
+        tokenSha256,
+        actor: `web-session:${new Date(now).toISOString()}:${randomUUID()}`,
+        browser,
+        os,
+        createdAt: now,
+        lastUsedAt: now,
+        lastPersistedAt: now,
       });
+      await this.persist();
       response.setHeader(
         "Set-Cookie",
         this.cookie(token, WEB_SESSION_TTL_MS / 1000),
@@ -443,7 +877,7 @@ export class WorkbenchAccess {
       json(response, 200, { authenticated: true });
       return null;
     }
-    if (id === null) {
+    if (session === null) {
       if (request.method === "GET" && url.pathname === "/")
         redirect(
           response,
@@ -452,19 +886,28 @@ export class WorkbenchAccess {
       else json(response, 401, { code: "login-required" });
       return null;
     }
+    await this.touch(session.id, session.token, response);
+    const active = this.sessions.get(session.id);
+    if (!active) {
+      json(response, 401, { code: "login-required" });
+      return null;
+    }
     return {
       origin: address.origin,
-      sessionId: id,
-      actor: this.sessions.get(id)!.actor,
+      sessionId: session.id,
+      actor: active.actor,
     };
   }
-  close(): void {
+  async close(): Promise<void> {
     this.closed = true;
     while (this.loginWaiters.length) this.loginWaiters.shift()!();
     for (const id of this.sessions.keys()) this.revoked(id);
     this.sessions.clear();
     this.attempts.clear();
+    await this.writeQueue.catch(() => {});
     this.passwordHash?.fill(0);
+    this.fingerprintSalt?.fill(0);
+    this.fingerprintDigest?.fill(0);
     this.verifiedMac?.fill(0);
     this.verifiedMac = undefined;
     this.verifiedKey.fill(0);

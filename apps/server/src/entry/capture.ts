@@ -322,6 +322,7 @@ export class CaptureService {
             state: "running",
             result: null,
             confirmation: "per-item",
+            folder_ids: [],
             confirmed_at: at,
             initiated_by: "web-key",
             source: {
@@ -336,6 +337,8 @@ export class CaptureService {
               total_items: 0,
               files: { uploaded: 0, existing: 0, conflicts: 0, pending: 0 },
             },
+            file_items: 0,
+            recognition: null,
             request: { format: "web-page", file_name: null },
             counts: {
               hits: 0,

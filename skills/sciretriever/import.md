@@ -18,7 +18,7 @@ curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
 
 只处理使用者指定的范围；范围不清楚时先问清楚。已有明确授权就继续，使用者要求预览后把关时才在预览后等待。
 
-只交书目时，创建批次设置 `metadata_only = true`：条目里的附件不进待交清单，而计入“不导入的内容”，不会因为没交这些文件而部分完成。需要交 PDF 时保持默认的 `false`。来源身份、数据格式与分段规则查接口说明；不要承诺再次入库必定无重复。
+只交书目时，创建批次设置 `metadata_only = true`：条目里的附件不进待交清单，而计入“不导入的内容”，不会因为没交这些文件而部分完成。需要交 PDF 时保持默认的 `false`。需要把本批接纳的文献直接放入指定文件夹时，建批次可带 `folder_ids`（最多 100 个已有文件夹 UUID，缺失返回 `intake-folder-target-missing`）。`confirmation` 默认为 `batch`；只交 PDF 且不带来源的文件批次（`format = "file"`、`source = null`）还支持 `confirmation = "after-recognition"`（请求预览后服务端认完自动确认）。查批次列表（`/batches/list` 与 MCP `intake_batches`）支持可选筛选 `states` 与 `needs_decision: true`（同时给出时取并集）。来源身份、数据格式与分段规则查接口说明；不要承诺再次入库必定无重复。
 
 定义一个从文件提交请求的帮助函数，然后创建批次；保存返回的批次编号供后续使用：
 

@@ -165,6 +165,48 @@ export type IntakeItemWrite =
 function fail(code: string): never {
   throw Object.assign(new Error("Intake item rejected"), { code });
 }
+const FILE_ITEM_ELIGIBLE_SQL =
+  "(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1))";
+
+function syncFileItemSummary(
+  db: DatabaseSync,
+  batchId: string,
+  now: string,
+): void {
+  const existing = db
+    .prepare(
+      "SELECT recognition_summary_json FROM import_sessions WHERE batch_id=?",
+    )
+    .get(batchId);
+  if (!existing) return;
+  const previous: {
+    previewed?: boolean;
+    running_pid?: number | null;
+  } =
+    existing.recognition_summary_json === null
+      ? {}
+      : JSON.parse(String(existing.recognition_summary_json));
+  const counts = db
+    .prepare(
+      `SELECT count(*) AS file_items,
+        coalesce(sum(${FILE_ITEM_ELIGIBLE_SQL}),0) AS total,
+        coalesce(sum(${FILE_ITEM_ELIGIBLE_SQL} AND json_type(recognition_json,'$.result')='object'),0) AS recognized,
+        coalesce(sum(${FILE_ITEM_ELIGIBLE_SQL} AND json_extract(recognition_json,'$.result.recognition.state')='cancelled'),0) AS cancelled
+      FROM intake_items WHERE batch_id=? AND origin='file'`,
+    )
+    .get(batchId)!;
+  const summary = {
+    total: Number(counts.total),
+    recognized: Number(counts.recognized),
+    cancelled: Number(counts.cancelled),
+    previewed: previous.previewed === true,
+    running_pid:
+      typeof previous.running_pid === "number" ? previous.running_pid : null,
+  };
+  db.prepare(
+    "UPDATE import_sessions SET file_items_count=?,recognition_summary_json=?,updated_at=? WHERE batch_id=?",
+  ).run(Number(counts.file_items), JSON.stringify(summary), now, batchId);
+}
 function fileNameStem(fileName: string): string {
   const trimmed = fileName.trim();
   const stripped = trimmed.replace(/\.[^.]+$/u, "").trim();
@@ -609,10 +651,12 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
     !["collecting", "awaiting-confirmation", "running"].includes(String(state))
   )
     fail("intake-batch-state");
+  let isFileItem = false;
   if (r.kind === "put") {
     if (!["collecting", "awaiting-confirmation"].includes(String(state)))
       fail("intake-batch-state");
     const s = r.item;
+    isFileItem = s.origin === "file";
     const count = Number(
       db
         .prepare("SELECT record_count FROM import_sessions WHERE batch_id=?")
@@ -663,6 +707,7 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
       batch_id: id,
       item_id: r.item_id,
     }) as StoredIntakeItem;
+    isFileItem = old.origin === "file";
     const work = r.work ?? old.work;
     db.prepare(
       "UPDATE intake_items SET recognition_json=?,title=?,unpaired=?,needs_decision=?,decision_json=?,decided_by=?,decided_at=? WHERE batch_id=? AND item_id=?",
@@ -685,6 +730,7 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
   db.prepare(
     "UPDATE import_sessions SET record_count=(SELECT coalesce(sum(record_count),0) FROM import_parts WHERE batch_id=?)+(SELECT count(*) FROM intake_items WHERE batch_id=? AND origin='file' AND json_extract(recognition_json,'$.paired_to') IS NULL),updated_at=? WHERE batch_id=?",
   ).run(id, id, r.now, id);
+  if (isFileItem) syncFileItemSummary(db, id, r.now);
   return r.kind === "put"
     ? readIntakeItem(db, { kind: "one", batch_id: id, item_id: r.item.item_id })
     : readIntakeItem(db, { kind: "one", batch_id: id, item_id: r.item_id });

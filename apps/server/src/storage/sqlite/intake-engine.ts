@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 const { recordIntakeObject }: typeof import("./intake-objects.js") =
   await import(
     new URL(
@@ -26,6 +26,7 @@ import {
   parseIntakeBatchSummary,
   type IntakeBatch,
   type IntakeBatchId,
+  type IntakeBatchState,
   type IntakeBatchSummaryPage,
   type IntakeBatchSummaryQuery,
 } from "@sciretriever/contracts";
@@ -215,7 +216,7 @@ function readIntakeBatchFields(
     row.kind === "import"
       ? db
           .prepare(
-            "SELECT library_json,phase,record_count FROM import_sessions WHERE batch_id=?",
+            "SELECT library_json,phase,record_count,folder_ids_json,file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
           )
           .get(id)
       : undefined;
@@ -229,6 +230,86 @@ function readIntakeBatchFields(
         state = "finished";
         result = "interrupted";
       } else throw error;
+    }
+  }
+  const processAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return false;
+      if (code === "EPERM") return true;
+      throw error;
+    }
+  };
+  let file_items = 0;
+  let recognition: {
+    readonly state: "idle" | "running" | "done" | "cancelled";
+    readonly recognized: number;
+    readonly total: number;
+  } | null = null;
+  if (imported) {
+    const preConfirmation =
+      row.confirmed_at === null &&
+      (state === "collecting" || state === "awaiting-confirmation");
+    if (imported.file_items_count !== null) {
+      file_items = Number(imported.file_items_count);
+      if (file_items > 0 && preConfirmation) {
+        const rec: {
+          total?: number;
+          recognized?: number;
+          cancelled?: number;
+          previewed?: boolean;
+          running_pid?: number | null;
+        } =
+          imported.recognition_summary_json === null
+            ? {}
+            : JSON.parse(String(imported.recognition_summary_json));
+        const total = typeof rec.total === "number" ? rec.total : 0;
+        const recognized =
+          typeof rec.recognized === "number" ? rec.recognized : 0;
+        const cancelled = typeof rec.cancelled === "number" ? rec.cancelled : 0;
+        const running =
+          typeof rec.running_pid === "number" && processAlive(rec.running_pid);
+        const recState = running
+          ? ("running" as const)
+          : cancelled > 0
+            ? ("cancelled" as const)
+            : rec.previewed !== true
+              ? ("idle" as const)
+              : recognized === total
+                ? ("done" as const)
+                : ("idle" as const);
+        recognition = { state: recState, recognized, total };
+      }
+    } else {
+      // Pre-addition row fallback: count file items without rewriting the batch.
+      const legacy = db
+        .prepare(
+          `SELECT count(*) AS file_items,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1)),0) AS total,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1) AND json_type(recognition_json,'$.result')='object'),0) AS recognized,
+            coalesce(sum(json_extract(recognition_json,'$.reason') IS NULL AND json_extract(recognition_json,'$.paired_to') IS NULL AND (unpaired=0 OR json_extract(decision_json,'$.kind')='include' OR coalesce(json_extract(recognition_json,'$.included'),0)=1) AND json_extract(recognition_json,'$.result.recognition.state')='cancelled'),0) AS cancelled
+          FROM intake_items WHERE batch_id=? AND origin='file'`,
+        )
+        .get(id)!;
+      file_items = Number(legacy.file_items);
+      if (file_items > 0 && preConfirmation) {
+        const total = Number(legacy.total);
+        const recognized = Number(legacy.recognized);
+        const cancelled = Number(legacy.cancelled);
+        recognition = {
+          state:
+            cancelled > 0
+              ? "cancelled"
+              : total > 0 && recognized === total
+                ? "done"
+                : "idle",
+          recognized,
+          total,
+        };
+      }
     }
   }
   const records = db
@@ -269,10 +350,13 @@ function readIntakeBatchFields(
     state,
     result,
     confirmation: row.confirmation,
+    folder_ids: imported ? JSON.parse(String(imported.folder_ids_json)) : [],
     confirmed_at: row.confirmed_at,
     initiated_by: row.initiated_by,
     source: imported ? JSON.parse(String(imported.library_json)) : null,
     progress,
+    file_items,
+    recognition,
     request: JSON.parse(String(row.request_json)),
     counts: {
       ...members,
@@ -328,9 +412,108 @@ export function queryIntakeBatchSummaries(
     ),
   );
 }
+export interface IntakeBatchPageFilter {
+  readonly after: { readonly at: string; readonly id: string } | null;
+  readonly limit: number;
+  readonly initiated_by?: string | null;
+  readonly states?: readonly IntakeBatchState[];
+  readonly needs_decision?: boolean;
+}
+/**
+ * Indexed page query for intake batches (newest first by created_at, batch_id).
+ * Each requested state uses `intake_batches_state_order` with a bounded LIMIT,
+ * and `needs_decision: true` uses the partial `import_record_results_pending_decision`
+ * index; when both are supplied their UNION is merged in descending order.
+ */
+export function selectIntakeBatchIdsPage(
+  db: DatabaseSync,
+  filter: IntakeBatchPageFilter,
+): { readonly batch_id: string; readonly created_at: string }[] {
+  const after = filter.after;
+  const initiatedBy = filter.initiated_by ?? null;
+  const fetchLimit = filter.limit + 1;
+  const states =
+    filter.states === undefined ? undefined : [...new Set(filter.states)];
+  const needsDecision = filter.needs_decision === true;
+  if (states === undefined && !needsDecision) {
+    const conditions = [
+      ...(initiatedBy === null ? [] : ["initiated_by=?"]),
+      ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
+    ];
+    return db
+      .prepare(
+        `SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_order ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
+      )
+      .all(
+        ...(initiatedBy === null ? [] : [initiatedBy]),
+        ...(after ? [after.at, after.id] : []),
+        fetchLimit,
+      )
+      .map((row) => ({
+        batch_id: String(row.batch_id),
+        created_at: String(row.created_at),
+      }));
+  }
+  if (states !== undefined && states.length === 0 && !needsDecision) return [];
+  const branches: { sql: string; args: SQLInputValue[] }[] = [];
+  for (const state of states ?? []) {
+    const conditions = [
+      "state=?",
+      ...(initiatedBy === null ? [] : ["initiated_by=?"]),
+      ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
+    ];
+    branches.push({
+      sql: `SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_state_order WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
+      args: [
+        state,
+        ...(initiatedBy === null ? [] : [initiatedBy]),
+        ...(after ? [after.at, after.id] : []),
+        fetchLimit,
+      ],
+    });
+  }
+  if (needsDecision) {
+    const conditions = [
+      "b.state IN ('running','finished')",
+      "b.confirmed_at IS NOT NULL",
+      ...(initiatedBy === null ? [] : ["b.initiated_by=?"]),
+      ...(after ? ["(b.created_at,b.batch_id)<(?,?)"] : []),
+    ];
+    branches.push({
+      sql: `SELECT b.batch_id,b.created_at FROM (SELECT DISTINCT batch_id FROM import_record_results INDEXED BY import_record_results_pending_decision WHERE disposition='pending-decision') p CROSS JOIN intake_batches b ON b.batch_id=p.batch_id WHERE ${conditions.join(" AND ")} ORDER BY b.created_at DESC,b.batch_id DESC LIMIT ?`,
+      args: [
+        ...(initiatedBy === null ? [] : [initiatedBy]),
+        ...(after ? [after.at, after.id] : []),
+        fetchLimit,
+      ],
+    });
+  }
+  if (branches.length === 1) {
+    return db
+      .prepare(branches[0]!.sql)
+      .all(...branches[0]!.args)
+      .map((row) => ({
+        batch_id: String(row.batch_id),
+        created_at: String(row.created_at),
+      }));
+  }
+  const joiner = needsDecision ? " UNION " : " UNION ALL ";
+  const sql = `${branches.map((branch) => `SELECT batch_id,created_at FROM (${branch.sql})`).join(joiner)} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
+  const args: SQLInputValue[] = [
+    ...branches.flatMap((branch) => branch.args),
+    fetchLimit,
+  ];
+  return db
+    .prepare(sql)
+    .all(...args)
+    .map((row) => ({
+      batch_id: String(row.batch_id),
+      created_at: String(row.created_at),
+    }));
+}
 function readIntakeBatchPage<T>(
   db: DatabaseSync,
-  { limit, cursor }: IntakeBatchSummaryQuery["request"],
+  { limit, cursor, states, needs_decision }: IntakeBatchSummaryQuery["request"],
   read: (id: string) => T,
 ) {
   let after: { at: string; id: string } | null = null;
@@ -348,14 +531,15 @@ function readIntakeBatchPage<T>(
       throw new ContractValidationError();
     }
   }
-  const rows = db
-    .prepare(
-      `SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_order ${after ? "WHERE (created_at,batch_id)<(?,?)" : ""} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
-    )
-    .all(...(after ? [after.at, after.id] : []), limit + 1);
+  const rows = selectIntakeBatchIdsPage(db, {
+    after,
+    limit,
+    ...(states === undefined ? {} : { states }),
+    ...(needs_decision === undefined ? {} : { needs_decision }),
+  });
   const last = rows[limit - 1];
   return {
-    items: rows.slice(0, limit).map((row) => read(String(row.batch_id))),
+    items: rows.slice(0, limit).map((row) => read(row.batch_id)),
     next_cursor:
       rows.length > limit && last
         ? Buffer.from(

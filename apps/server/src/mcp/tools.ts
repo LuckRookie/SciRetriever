@@ -338,7 +338,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "intake_batches",
-    "Read persistent intake batches. request is {operation:list,request:{limit?,cursor?}} or {operation:get,request:{batch_id}}.",
+    "Read persistent intake batches. request is {operation:list,request:{limit?,cursor?,states?,needs_decision?}} or {operation:get,request:{batch_id}}. When both states and needs_decision=true are provided, returns their union.",
     object({ request: { type: "object" } }),
   ),
   tool(

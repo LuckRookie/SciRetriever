@@ -18,12 +18,14 @@ import type {
   ImportFileStatus,
   ExternalObjectMapping,
   IntakeBatch,
+  IntakeBatchState,
   IntakeReferenceSource,
 } from "@sciretriever/contracts";
 import type { IntakeWrite } from "./intake-engine.js";
 const {
   readIntakeBatch,
   recordResolvedIntakeMember,
+  selectIntakeBatchIdsPage,
 }: typeof import("./intake-engine.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -32,6 +34,15 @@ const {
     import.meta.url,
   ).href
 );
+const { visibleObjectSql }: typeof import("./intake-visibility.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./intake-visibility.ts"
+        : "./intake-visibility.js",
+      import.meta.url,
+    ).href
+  );
 import type { RetiredArtifact } from "../files/reclamation.js";
 import type { IntakeItemRead, IntakeItemWrite } from "./intake-items.js";
 const { readIntakeItem, writeIntakeItem }: typeof import("./intake-items.js") =
@@ -62,6 +73,8 @@ export interface StoredImportSession {
   readonly metadata_only: boolean;
   readonly state: IntakeBatch["state"];
   readonly confirmation: IntakeBatch["confirmation"];
+  readonly folder_ids: readonly string[];
+  readonly recognition_started: boolean;
   readonly created_at: string;
   readonly updated_at: string;
   readonly storage_failures: number;
@@ -106,6 +119,8 @@ export type ImportRead =
       cursor: string | null;
       limit: number;
       initiated_by: string | null;
+      states?: readonly IntakeBatchState[];
+      needs_decision?: boolean;
     }
   | { op: "active" }
   | { op: "cleanup" }
@@ -169,6 +184,20 @@ export type ImportWrite =
       summary: ImportSummary;
       now: string;
     }
+  | {
+      op: "recognition-started";
+      batch_id: string;
+      started: boolean;
+      now: string;
+      claim_owner?: boolean;
+    }
+  | {
+      op: "recognition-state";
+      batch_id: string;
+      previewed?: boolean;
+      running_pid?: number | null;
+      now: string;
+    }
   | { op: "mapping"; mapping: ExternalObjectMapping }
   | {
       op: "processing-failure";
@@ -194,6 +223,7 @@ export type ImportWrite =
       title: string | null;
       mapping: ExternalObjectMapping | null;
       files: readonly ImportFileStatus[];
+      summary?: ImportSummary;
       now: string;
     }
   | {
@@ -253,7 +283,7 @@ function nullable(v: SQLOutputValue | undefined): string | null {
 function row(db: DatabaseSync, id: string): Row {
   const r = db
     .prepare(
-      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
+      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
     )
     .get(id);
   if (!r) fail("intake-batch-state");
@@ -277,6 +307,8 @@ function session(db: DatabaseSync, r: Row): StoredImportSession {
     metadata_only: r.metadata_only === 1,
     state: r.state as IntakeBatch["state"],
     confirmation: r.confirmation as IntakeBatch["confirmation"],
+    folder_ids: JSON.parse(str(r.folder_ids_json)) as string[],
+    recognition_started: r.recognition_started === 1,
     created_at: str(r.created_at),
     updated_at: str(r.updated_at),
     storage_failures: Number(r.storage_failures),
@@ -459,7 +491,7 @@ export function readImportStorage(
   if (r.op === "active")
     return db
       .prepare(
-        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
+        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
       )
       .all()
       .map((r) => session(db, r));
@@ -486,25 +518,22 @@ export function readImportStorage(
       after.initiated_by !== r.initiated_by
     )
       fail("intake-batch-missing");
-    const conditions = [
-      ...(r.initiated_by === null ? [] : ["initiated_by=?"]),
-      ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
-    ];
-    const rows = db
-      .prepare(
-        `SELECT batch_id FROM intake_batches ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
-      )
-      .all(
-        ...(r.initiated_by === null ? [] : [r.initiated_by]),
-        ...(after ? [after.created_at!, after.batch_id!] : []),
-        r.limit + 1,
-      );
+    const rows = selectIntakeBatchIdsPage(db, {
+      after: after
+        ? { at: str(after.created_at), id: str(after.batch_id) }
+        : null,
+      limit: r.limit,
+      initiated_by: r.initiated_by,
+      ...(r.states === undefined ? {} : { states: r.states }),
+      ...(r.needs_decision === undefined
+        ? {}
+        : { needs_decision: r.needs_decision }),
+    });
     return {
       items: rows
         .slice(0, r.limit)
-        .map((v) => readIntakeBatch(db, str(v.batch_id), profile)),
-      next_cursor:
-        rows.length > r.limit ? str(rows[r.limit - 1]!.batch_id) : null,
+        .map((v) => readIntakeBatch(db, v.batch_id, profile)),
+      next_cursor: rows.length > r.limit ? rows[r.limit - 1]!.batch_id : null,
     };
   }
   if (r.op === "parts") {
@@ -663,6 +692,16 @@ export function insertImportBatch(
     fail("intake-source-busy");
   const l = r.source,
     b = r.batch;
+  for (const folderId of b.folder_ids) {
+    if (
+      !db
+        .prepare(
+          `SELECT 1 FROM folders WHERE folder_id=? AND ${visibleObjectSql("folder", "folder_id")}`,
+        )
+        .get(folderId)
+    )
+      fail("intake-folder-target-missing");
+  }
   db.prepare(
     "INSERT INTO import_libraries(library_key,system,external_library_id,identity_scope,name,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(library_key) DO NOTHING",
   ).run(
@@ -679,7 +718,7 @@ export function insertImportBatch(
     owner_pid: b.confirmation === "per-item" ? null : process.pid,
   });
   db.prepare(
-    "INSERT INTO import_sessions(batch_id,library_key,library_json,format,scope,file_name,import_user_tags,active,created_at,updated_at,metadata_complete,record_count,phase) VALUES(?,?,?,?,?,?,?,1,?,?,?,0,?)",
+    "INSERT INTO import_sessions(batch_id,library_key,library_json,format,scope,file_name,import_user_tags,active,created_at,updated_at,metadata_complete,record_count,phase,folder_ids_json,recognition_started,file_items_count,recognition_summary_json) VALUES(?,?,?,?,?,?,?,1,?,?,?,0,?,?,0,0,NULL)",
   ).run(
     b.batch_id,
     r.library_key,
@@ -692,6 +731,7 @@ export function insertImportBatch(
     b.created_at,
     Number(b.confirmation === "per-item"),
     b.confirmation === "per-item" ? "files" : "metadata",
+    JSON.stringify(b.folder_ids),
   );
 }
 export function insertImportFiles(
@@ -813,6 +853,53 @@ export function writeImportStorage(
         db.prepare(
           "UPDATE import_sessions SET phase='metadata',last_file_at=?,updated_at=?,summary_json=? WHERE batch_id=?",
         ).run(r.now, r.now, summaryJson(r.summary), r.batch_id);
+      }
+    } else if (r.op === "recognition-started") {
+      live(db, r.batch_id, ["collecting", "awaiting-confirmation"]);
+      db.prepare(
+        "UPDATE import_sessions SET recognition_started=?,updated_at=? WHERE batch_id=?",
+      ).run(Number(r.started), r.now, r.batch_id);
+      if (r.claim_owner)
+        db.prepare(
+          "UPDATE intake_batches SET owner_pid=? WHERE batch_id=?",
+        ).run(process.pid, r.batch_id);
+    } else if (r.op === "recognition-state") {
+      const existing = db
+        .prepare(
+          "SELECT recognition_summary_json FROM import_sessions WHERE batch_id=?",
+        )
+        .get(r.batch_id);
+      if (existing) {
+        const previous: {
+          total?: number;
+          recognized?: number;
+          cancelled?: number;
+          previewed?: boolean;
+          running_pid?: number | null;
+        } =
+          existing.recognition_summary_json === null
+            ? {}
+            : JSON.parse(String(existing.recognition_summary_json));
+        const next = {
+          total: typeof previous.total === "number" ? previous.total : 0,
+          recognized:
+            typeof previous.recognized === "number" ? previous.recognized : 0,
+          cancelled:
+            typeof previous.cancelled === "number" ? previous.cancelled : 0,
+          previewed:
+            r.previewed !== undefined
+              ? r.previewed
+              : previous.previewed === true,
+          running_pid:
+            r.running_pid !== undefined
+              ? r.running_pid
+              : typeof previous.running_pid === "number"
+                ? previous.running_pid
+                : null,
+        };
+        db.prepare(
+          "UPDATE import_sessions SET recognition_summary_json=?,updated_at=? WHERE batch_id=?",
+        ).run(JSON.stringify(next), r.now, r.batch_id);
       }
     } else if (r.op === "supplement") {
       const opener = r.opener ?? `supplement:${r.batch.origin}`;
@@ -1012,9 +1099,14 @@ export function writeImportStorage(
       );
       insertImportFiles(db, r.batch_id, r.item_id, r.files);
       if (r.op === "resolve-result") resolvedBatchResult(db, r.batch_id);
-      db.prepare(
-        "UPDATE import_sessions SET storage_failures=0,updated_at=? WHERE batch_id=?",
-      ).run(r.now, r.batch_id);
+      if (r.op === "resolve-result" && r.summary !== undefined)
+        db.prepare(
+          "UPDATE import_sessions SET storage_failures=0,updated_at=?,summary_json=? WHERE batch_id=?",
+        ).run(r.now, summaryJson(r.summary), r.batch_id);
+      else
+        db.prepare(
+          "UPDATE import_sessions SET storage_failures=0,updated_at=? WHERE batch_id=?",
+        ).run(r.now, r.batch_id);
     } else if (r.op === "resolved-file") {
       live(db, r.batch_id, ["finished"]);
       const old = db

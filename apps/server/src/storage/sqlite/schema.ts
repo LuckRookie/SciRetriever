@@ -1414,6 +1414,59 @@ export const WEB_KEY_INTAKE_ADDITION = defineCatalogAddition(
   ["intake_batches", "intake_open_batches", "intake_page_requests"],
 );
 
+/**
+ * Auto-confirm after recognition, batch target folders, and indexed batch list
+ * filters (ADR 0063 revised 2026-12-05, literature materials 6.4.2, product
+ * interface 2.4.2). Rebuilds only the small `intake_batches` table to accept
+ * `confirmation = 'after-recognition'`, appends `folder_ids_json` and
+ * `recognition_started` to `import_sessions`, and adds two bounded-query
+ * indexes for `states` and `needs_decision` list filters. Storage spec 4.4
+ * exception: stop service, back up, apply; older releases no longer open the
+ * catalog afterwards.
+ */
+export const INTAKE_AUTO_CONFIRM_BATCHES_TABLE_SQL =
+  WEB_KEY_INTAKE_BATCHES_TABLE_SQL.replace(
+    "confirmation IN ('batch','per-item')",
+    "confirmation IN ('batch','per-item','after-recognition')",
+  );
+if (INTAKE_AUTO_CONFIRM_BATCHES_TABLE_SQL === WEB_KEY_INTAKE_BATCHES_TABLE_SQL)
+  throw new Error(
+    "intake-auto-confirm-folders rebuild DDL failed to update intake_batches",
+  );
+const INTAKE_AUTO_CONFIRM_SESSION_COLUMNS = [
+  "folder_ids_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(folder_ids_json))",
+  "recognition_started INTEGER NOT NULL DEFAULT 0 CHECK(recognition_started IN (0,1))",
+  "file_items_count INTEGER CHECK(file_items_count IS NULL OR file_items_count>=0)",
+  "recognition_summary_json TEXT CHECK(recognition_summary_json IS NULL OR json_valid(recognition_summary_json))",
+] as const;
+export const IMPORT_SESSIONS_AUTO_CONFIRM_TABLE_SQL = withColumns(
+  baseTable("import_sessions"),
+  ",FOREIGN KEY(library_key)",
+  [...INTAKE_AUTO_CONFIRM_SESSION_COLUMNS],
+);
+const INTAKE_AUTO_CONFIRM_INDEXES = [
+  "CREATE INDEX intake_batches_state_order ON intake_batches(state,created_at DESC,batch_id DESC)",
+  "CREATE INDEX import_record_results_pending_decision ON import_record_results(batch_id) WHERE disposition='pending-decision'",
+] as const;
+const INTAKE_AUTO_CONFIRM_STATEMENTS = [
+  INTAKE_AUTO_CONFIRM_BATCHES_TABLE_SQL,
+  ...INTAKE_AUTO_CONFIRM_SESSION_COLUMNS.map(
+    (column) => `ALTER TABLE import_sessions ADD COLUMN ${column}`,
+  ),
+  ...INTAKE_AUTO_CONFIRM_INDEXES,
+] as const;
+export const INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION = defineCatalogAddition(
+  "intake-auto-confirm-folders",
+  INTAKE_AUTO_CONFIRM_STATEMENTS,
+  [],
+  [
+    INTAKE_AUTO_CONFIRM_BATCHES_TABLE_SQL,
+    IMPORT_SESSIONS_AUTO_CONFIRM_TABLE_SQL,
+    ...INTAKE_AUTO_CONFIRM_INDEXES,
+  ],
+  ["intake_batches"],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1423,6 +1476,7 @@ export const CATALOG_ADDITIONS = [
   READING_MARKS_CONTINUED_ADDITION,
   DOCUMENT_ALIGNMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
+  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

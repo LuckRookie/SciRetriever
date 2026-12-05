@@ -556,7 +556,7 @@ async function startProductionWorkbenchOwned(
             : {}),
         }),
       },
-      ...(options.access ? { access: options.access } : {}),
+      access: { home: options.home, ...options.access },
       session,
       acquisition: session,
       ...taskHttpAdapters(app),
@@ -884,7 +884,7 @@ export async function startSyntheticWorkbench(options: {
           configurationOwner,
         }),
       },
-      ...(options.access ? { access: options.access } : {}),
+      access: { home: options.home, ...options.access },
       session,
       query: { application: query },
       ...(application.maintenance

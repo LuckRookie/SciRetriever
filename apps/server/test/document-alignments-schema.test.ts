@@ -16,6 +16,7 @@ import {
   DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
+  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
@@ -170,20 +171,24 @@ it("upgrades a catalog without alignment columns by the plain document-alignment
     );
     expect(again.code).not.toBe(0);
 
-    // Apply web-key-intake so the current release can reopen the catalog.
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          catalogPath,
-          "--addition",
-          WEB_KEY_INTAKE_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
+    // Apply web-key-intake and intake-auto-confirm-folders so the current release can reopen the catalog.
+    for (const addition of [
+      WEB_KEY_INTAKE_ADDITION,
+      INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+    ])
+      expect(
+        await runCli(
+          [
+            "storage",
+            "schema-apply",
+            "--catalog",
+            catalogPath,
+            "--addition",
+            addition.name,
+          ],
+          { home: e.home, stdout: () => {}, stderr: () => {} },
+        ),
+      ).toMatchObject({ code: 0 });
     await expect(inspectCatalogSchema(catalogPath)).resolves.toMatchObject({
       status: "ready",
     });

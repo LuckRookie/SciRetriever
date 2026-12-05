@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   CATALOG_BASE_SCHEMA,
+  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 
@@ -12,7 +13,12 @@ function baseTable(name: string): string {
   return found;
 }
 
-function restoreTable(db: DatabaseSync, table: string, sql: string) {
+function restoreTable(
+  db: DatabaseSync,
+  table: string,
+  sql: string,
+  columns?: readonly string[],
+) {
   const dependents = db
     .prepare(
       "SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name",
@@ -20,7 +26,10 @@ function restoreTable(db: DatabaseSync, table: string, sql: string) {
     .all(table) as { type: string; name: string; sql: string }[];
   for (const object of dependents)
     db.exec(`DROP ${object.type.toUpperCase()} ${object.name}`);
-  db.exec(`CREATE TEMP TABLE rollback_table AS SELECT * FROM main.${table}`);
+  const selectCols = columns ? columns.join(",") : "*";
+  db.exec(
+    `CREATE TEMP TABLE rollback_table AS SELECT ${selectCols} FROM main.${table}`,
+  );
   db.exec(`DROP TABLE main.${table}`);
   db.exec(sql);
   db.exec(`INSERT INTO main.${table} SELECT * FROM temp.rollback_table`);
@@ -30,20 +39,42 @@ function restoreTable(db: DatabaseSync, table: string, sql: string) {
 
 /**
  * Turn a current catalog back into the layout before the `web-key-intake`
- * addition: restore the three rebuilt intake tables to their base schema 19
- * DDL and remove the addition registration.
+ * addition: drop later intake additions, restore the three rebuilt intake
+ * tables and `import_sessions` to their base schema 19 DDL, and remove the
+ * addition registrations.
  */
 export function withoutWebKeyIntake(db: DatabaseSync) {
   db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE");
   try {
+    db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
+    db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
+    restoreTable(db, "import_sessions", baseTable("import_sessions"), [
+      "batch_id",
+      "library_key",
+      "library_json",
+      "format",
+      "scope",
+      "file_name",
+      "import_user_tags",
+      "active",
+      "phase",
+      "storage_failures",
+      "created_at",
+      "updated_at",
+      "last_file_at",
+      "metadata_complete",
+      "record_count",
+      "summary_json",
+    ]);
     for (const table of [
       "intake_batches",
       "intake_open_batches",
       "intake_page_requests",
     ])
       restoreTable(db, table, baseTable(table));
-    db.prepare("DELETE FROM catalog_schema_additions WHERE name=?").run(
+    db.prepare("DELETE FROM catalog_schema_additions WHERE name IN (?,?)").run(
       WEB_KEY_INTAKE_ADDITION.name,
+      INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {
