@@ -1,21 +1,15 @@
 # 使用文献库：HTTP 版 MCP
 
-同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，工具与网页能做的事相同。批量入库与上传文件用 [import.md](import.md) 的 HTTP 接口。
+同一文献库地址的 `/mcp` 提供 Streamable HTTP，凭 Web 密钥连接，读取、整理、批注、任务与配置状态都有对应的工具。批量入库要先预览、交 PDF 时用 [import.md](import.md) 的入库接口与程序；小的书目文件、DOI 列表也可以直接用 MCP 的 `import_bibliography`、`add_literatures`（见 import.md）。
 
-在支持 Streamable HTTP 的客户端中配置 `<文献库地址>/mcp`，从私有文件加载密钥作为请求头（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。不把密钥粘贴进对话或示例配置。列出工具确认连通，实际工具和字段以服务端返回的定义为准。
-
-客户端不能在会话中途添加 MCP 服务器时，用 skill 自带的跨平台脚本直接走 Streamable HTTP（Windows 上把 `python3` 换成 `py` 或 `python`）。脚本直接从 `connection.json` 指向的密钥文件读请求头，密钥不出现在命令行或输出里；配置了 SSH 时，收到 401 会自动用 `scp -o BatchMode=yes` 重新拷贝密钥并重试一次：
+接 MCP 见安装说明第 3 步；实际的工具与字段以服务端返回的定义为准。客户端在会话中途接不上 MCP 时，用 skill 自带的脚本直接调用（参数写进 JSON 文件再传；配置了 SSH 时，收到 401 会自动重拷一次密钥并重试）：
 
 ```bash
-# 列出可用工具
 python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
-# 调用一个工具（参数可传 JSON 字符串，或 @文件路径）
-python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args '{"query":{"text":"<检索词>"}}'
+python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR/search.json"
 ```
 
-脚本每次调用都会打开会话、完成 `initialize`、执行调用并在结束时 `DELETE /mcp` 关闭会话；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
-
-入库数据与文件使用 HTTP 入库接口，不通过 MCP 传输。完整接口说明仍在 `GET <地址>/api/v1/intake/instructions`。
+其中 `search.json` 例如 `{"query":{"text":"<检索词>","collection_scope":"collected"},"sort":"relevance","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
 
 ## 文献库与候选
 
@@ -28,9 +22,9 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args '{"query":{
 
 ## 查找与阅读
 
-- 先检索，再读文献详情与全文；按服务端分页读取，不一次请求整库内容。
-- 一篇文献有没有全文，先看文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。这时读全文的工具只会返回文档无效或缺失，不要据此猜原因；照实告诉使用者这篇还没有全文，要解析全文才有。
-- 一个连接复用同一个 MCP 会话，用完关闭；每个连接同时最多 8 个会话，闲置的会话 30 分钟后才释放，超了会被拒绝。
+- 先检索，再读文献详情与全文；按服务端分页读取，不一次请求整库内容。按文字检索时带 `sort: "relevance"`，否则可能按入库时间排，前几条不对题。
+- 一篇文献有没有全文，先看文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。这时照实告诉使用者这篇还没有全文，要解析全文才有。读全文的工具报错时先看错误码：是请求写错（输入无效）就按提示改请求，不要说成“这篇没有全文”。
+- 一个连接复用同一个 MCP 会话，用完关闭。全库最多 64 个 MCP 会话，闲置 30 分钟后释放；超了返回 `mcp-session-limit`（429），按 `Retry-After` 等一会再试。
 - 打开阅读一篇候选不会让它进入文献库。
 - 解析过全文的文献可能带有译文（机器翻译，默认简体中文）。读全文时先看文档说明里的译文状态；使用者要中文或对照时，按接口定义用译文或对照的读法。**引用、摘录原话和给出处时一律用原文**，译文只用来帮助阅读，并向使用者说明它是机器翻译。没有译文时照实说，不要自己翻译后冒充库里的译文。
 - 解析过全文的文献通常还有**概览与脉络**：概览是提要、作者列的关键词、各节的节旨与主干段的批语、作者给出的数据和作者自己写出的局限；脉络是正文每一段一条批语和它在这一段原文里的依据。它们只复述原文，不含模型自己的评判。要判断一篇文献值不值得读、或要快速掌握它的内容时，先读文档说明里的阅读层状态，有就先取概览，需要时取脉络，再读全文。批语与提要是机器写的，向使用者转述时说明这一点；**引用和摘录用依据里的原文**。没有阅读层时照实说（长文档与很短的文献没有），不要自己总结后冒充库里的概览。
@@ -52,7 +46,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args '{"query":{
 - **写**：`marks_manage`，只在使用者要你划线或记笔记时用。
   - 新建高亮：`{operation: "create", request: {literature_id, kind: "highlight", color, quote, note?, document?: {document_version_id, start_utf8, end_utf8}, pdf?: {...}}}`。`quote` 是作者的原文，逐字从全文里取，不写你自己的话。在全文上划，就用全文的位置：读脉络时每条依据都带它在全文里的字节范围，可以直接用。
   - 框选只用于 PDF 上的一块区域（图、表），要给 `pdf: {sha256, page, rects}`。
-  - 改颜色或笔记用 `update {mark_id, ...}`；删除用 `delete {mark_id}`，30 天内可以 `restore`。删除和改别人已有的批注前先问使用者。
+  - 改颜色或笔记用 `update {mark_id, ...}`；删除用 `delete {mark_id}`，30 天内可以 `restore`。删除或改动使用者已有的批注前先问他。
 - 同一条批注在 PDF、全文、脉络、概览上都会显示：阅读页按原文在另一份材料上找到位置并补存，找不到的标“仅 PDF”或“仅全文”。PDF 的译文页上只在那一段旁画一条色线。
 
 ## 搜索与扩展
@@ -83,7 +77,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args '{"query":{
 
 1. 先确定范围：按编号预览时，已经有 PDF 的文献也算在要处理的篇数里，所以先用检索或文献详情把还没有 PDF 的挑出来，再用 `acquire_pdf_preview` 看这一批有多少篇。提交只接受文献编号，一次最多 100 篇，多的分几次。
 2. 把范围告诉使用者，得到同意后用 `acquire_pdf` 提交。
-3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用 `read_task` 查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，交给使用者决定。
+3. 返回的是一个任务，不代表拿到了 PDF。按任务编号用 `read_task` 查进度；结束后报告拿到几篇、没拿到的原因分别是什么。没拿到的不要反复重试，按 [tasks.md](tasks.md) 里“取不到 PDF 之后”给使用者几条路，由他决定。
 
 **解析全文。** 解析全文把 PDF 变成可检索、可引用的全文，依次做解析、整理、逐页校订、分层、书目、标签、翻译和译文对齐等步骤。翻译和对齐失败不影响全文可用，会留一条“需处理”。
 
