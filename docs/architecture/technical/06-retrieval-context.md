@@ -395,7 +395,7 @@ IntakeProgress
   - 主题发现与引用扩展的批次只用 `running`、`finished`（带结果）与 `withdrawn`。
   - 现有的 `status` 列拆为 `state` 与 `result`：原 `running` 对应 `state=running`，原 `completed`、`partial`、`failed`、`interrupted` 对应 `state=finished` 加同名的 `result`。
   - 界面的状态徽标对已结束的批次显示结果。
-- **计数**：`counts` 中新增的四项来自批次条目的结算（[文献与材料 6.4.10](03-literature-materials.md#6410-条目决定文件与报告的字段)）；`needs_metadata` 是成员中带“书目待补”标记的篇数，读取时现算。
+- **计数**：`counts` 中新增的四项来自批次条目的结算（[文献与材料 6.4.10](03-literature-materials.md#6410-条目文件与报告的字段)）；`needs_metadata` 是成员中带“书目待补”标记的篇数，读取时现算。
 - **接着做什么**：两个预估数都只读、现算。
   - `estimates.acquire_pdf` 是用 `AcquirePdfSelector` 的 `query` 范围 `{intake_batch_ids:[batch_id]}` 时的 `process` 数。
   - `estimates.parse` 是同一范围内有主 PDF、还没有当前原始解析的版本数。

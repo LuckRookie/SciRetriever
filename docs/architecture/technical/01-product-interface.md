@@ -203,7 +203,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 #### 2.4.2 入库 HTTP
 
-本节按 [ADR 0063](../decisions/0063-unified-intake.md) 规定唯一的一组入库接口：扩展、网页与 Agent 都用它，CLI 与 MCP 的书目导入和补 PDF 是它的包装。单独的收藏接口（原 `/api/v1/capture/`）与原 `/api/v1/import/` 不再存在；对外只有入库批次，没有会话编号。各对象的业务含义见[文献与材料 6.4](03-literature-materials.md#64-入库)，批次的读模型见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
+本节按 [ADR 0063](../decisions/0063-unified-intake.md) 规定唯一的一组入库接口，按 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 修订：批次没有确认与逐条决定，认完篇目即入库。扩展、网页与 Agent 都用它，CLI 与 MCP 的书目导入和补 PDF 是它的包装。单独的收藏接口（原 `/api/v1/capture/`）与原 `/api/v1/import/` 不再存在；对外只有入库批次，没有会话编号。各对象的业务含义见[文献与材料 6.4](03-literature-materials.md#64-入库)，批次的读模型见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
 
 **准入**
 
@@ -228,46 +228,44 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 下面的路径都以 `/api/v1/intake` 为前缀；`:batch_id`、`:item_id`、`:file_id`、`:literature_id` 为服务返回的 UUID。
 
-| 方法与路径                                      | request                                                                                                                                                    | result                                                 |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| GET `/instructions`                             | 无正文、无需协议头                                                                                                                                         | 支持的格式、中性条目模型、端点、限制、错误码与认证说明 |
-| POST `/batches`                                 | `{format,source:null\|{system,library_id,identity:"global"\|"local",name},scope,import_user_tags?:boolean,file_name?:string\|null,metadata_only?:boolean,confirmation?:"batch"\|"after-recognition",folder_ids?:UUID[]}` | `{batch}`                                              |
-| POST `/batches/list`                            | `{cursor?:batch_id\|null,limit?:number,states?:IntakeBatchState[],needs_decision?:boolean}`                                                                                                                   | `{items,next_cursor}`                                  |
-| POST `/batches/:batch_id/status`                | `{}`                                                                                                                                                       | `{batch}`                                              |
-| POST `/batches/:batch_id/data`                  | `{sequence,data}`                                                                                                                                          | `{batch}`                                              |
-| POST `/batches/:batch_id/file-items`            | 原始 PDF 字节，交文件即建一条只有文件的条目                                                                                                                | `{item}`                                               |
-| POST `/batches/:batch_id/preview`               | `{}`                                                                                                                                                       | `{batch,estimated:true,summary,recognition}`           |
-| POST `/batches/:batch_id/preview/cancel`        | `{}`                                                                                                                                                       | `{batch,recognition}`                                  |
-| POST `/batches/:batch_id/items`                 | `{cursor?:item_id\|null,limit?:number,needs?:"decision"\|"unpaired"\|null}`                                                                                | `{items,next_cursor}`                                  |
-| POST `/batches/:batch_id/items/:item_id/status` | `{}`                                                                                                                                                       | `{item}`                                               |
-| POST `/batches/:batch_id/items/:item_id/decide` | `{decision}`                                                                                                                                               | `{item}`                                               |
-| POST `/batches/:batch_id/confirm`               | `{}`                                                                                                                                                       | `{batch}`，立即返回                                    |
-| POST `/batches/:batch_id/files`                 | `{cursor?:file_id\|null,limit?:number,pending?:boolean}`                                                                                                   | `{items,next_cursor}`                                  |
-| POST `/batches/:batch_id/files/:file_id/hash`   | `{sha256}`                                                                                                                                                 | `{file}`                                               |
-| POST `/batches/:batch_id/files/:file_id/bytes`  | 原始 PDF 字节                                                                                                                                              | `{file}`                                               |
-| POST `/batches/:batch_id/finish`                | `{}`                                                                                                                                                       | `{batch}`                                              |
-| POST `/batches/:batch_id/cancel`                | `{}`                                                                                                                                                       | `{batch}`                                              |
-| POST `/batches/:batch_id/report`                | `{cursor?:"sequence:record_index"\|null,limit?:number}`                                                                                                    | `{batch,estimated:false,summary,items,next_cursor}`    |
-| POST `/folders`                                 | `{}`                                                                                                                                                       | `{items:[{folder_id,parent_id,name,position}]}`        |
-| POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                       | `IntakePagePreview`                                    |
-| POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null,duplicate_decision?:{kind:"merge",literature_id}\|{kind:"new"}}`               | `IntakePageResult`                                     |
-| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                     | `{batch_id,file}`                                      |
-| POST `/batches/:batch_id/withdrawal/preview`    | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalPreview}`           |
-| POST `/batches/:batch_id/withdraw`              | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalReport}`            |
-| POST `/batches/:batch_id/withdrawal`            | `{}`；只接受网页登录，不写库；读取已撤回批次的撤回记录                                                                                                     | `{batch,withdrawal:IntakeWithdrawalReport\|null}`      |
-| POST `/batches/:batch_id/restore`               | `{}`；只接受网页登录，恢复已撤回的整批                                                                                                                     | `{batch,restoration:IntakeWithdrawalReport}`           |
-| POST `/batches/:batch_id/restore/preview`       | `{}`；只接受网页登录，不写库                                                                                                                               | `{batch,restore:IntakeRestorePreview}`                 |
+| 方法与路径                                      | request                                                                                                                                                                       | result                                                 |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| GET `/instructions`                             | 无正文、无需协议头                                                                                                                                                            | 支持的格式、中性条目模型、端点、限制、错误码与认证说明 |
+| POST `/batches`                                 | `{format,source:null\|{system,library_id,identity:"global"\|"local",name},scope,import_user_tags?:boolean,file_name?:string\|null,metadata_only?:boolean,folder_ids?:UUID[]}` | `{batch}`                                              |
+| POST `/batches/list`                            | `{cursor?:batch_id\|null,limit?:number,states?:IntakeBatchState[]}`                                                                                                           | `{items,next_cursor}`                                  |
+| POST `/batches/:batch_id/status`                | `{}`                                                                                                                                                                          | `{batch}`                                              |
+| POST `/batches/:batch_id/data`                  | `{sequence,data}`                                                                                                                                                             | `{batch}`                                              |
+| POST `/batches/:batch_id/file-items`            | 原始 PDF 字节，交文件即建一条只有文件的条目                                                                                                                                   | `{item}`                                               |
+| POST `/batches/:batch_id/preview`               | `{}`                                                                                                                                                                          | `{batch,estimated:true,summary,recognition}`           |
+| POST `/batches/:batch_id/preview/cancel`        | `{}`                                                                                                                                                                          | `{batch,recognition}`                                  |
+| POST `/batches/:batch_id/items`                 | `{cursor?:item_id\|null,limit?:number,needs?:"unpaired"\|null}`                                                                                                               | `{items,next_cursor}`                                  |
+| POST `/batches/:batch_id/items/:item_id/status` | `{}`                                                                                                                                                                          | `{item}`                                               |
+| POST `/batches/:batch_id/files`                 | `{cursor?:file_id\|null,limit?:number,pending?:boolean}`                                                                                                                      | `{items,next_cursor}`                                  |
+| POST `/batches/:batch_id/files/:file_id/hash`   | `{sha256}`                                                                                                                                                                    | `{file}`                                               |
+| POST `/batches/:batch_id/files/:file_id/bytes`  | 原始 PDF 字节                                                                                                                                                                 | `{file}`                                               |
+| POST `/batches/:batch_id/finish`                | `{}`                                                                                                                                                                          | `{batch}`                                              |
+| POST `/batches/:batch_id/cancel`                | `{}`                                                                                                                                                                          | `{batch}`                                              |
+| POST `/batches/:batch_id/report`                | `{cursor?:"sequence:record_index"\|null,limit?:number}`                                                                                                                       | `{batch,estimated:false,summary,items,next_cursor}`    |
+| POST `/folders`                                 | `{}`                                                                                                                                                                          | `{items:[{folder_id,parent_id,name,position}]}`        |
+| POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                                          | `IntakePagePreview`                                    |
+| POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null}`                                                                                                 | `IntakePageResult`                                     |
+| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                                        | `{batch_id,file}`                                      |
+| POST `/batches/:batch_id/withdrawal/preview`    | `{}`；只接受网页登录                                                                                                                                                          | `{batch,withdrawal:IntakeWithdrawalPreview}`           |
+| POST `/batches/:batch_id/withdraw`              | `{}`；只接受网页登录                                                                                                                                                          | `{batch,withdrawal:IntakeWithdrawalReport}`            |
+| POST `/batches/:batch_id/withdrawal`            | `{}`；只接受网页登录，不写库；读取已撤回批次的撤回记录                                                                                                                        | `{batch,withdrawal:IntakeWithdrawalReport\|null}`      |
+| POST `/batches/:batch_id/restore`               | `{}`；只接受网页登录，恢复已撤回的整批                                                                                                                                        | `{batch,restoration:IntakeWithdrawalReport}`           |
+| POST `/batches/:batch_id/restore/preview`       | `{}`；只接受网页登录，不写库                                                                                                                                                  | `{batch,restore:IntakeRestorePreview}`                 |
 
 - 撤回的预估、撤回与整批恢复只接受网页登录，不接受 Bearer（返回 403 `bearer-not-allowed`），HTTP 版 MCP 也不提供；规则与 `IntakeWithdrawalPreview`、`IntakeWithdrawalReport` 的字段见[文献与材料 6.4.11](03-literature-materials.md#6411-撤回)。
 - `source` 必填但可为 null，表示来源没有库编号（导出文件、网页、单独的文件）；返回的 `batch.source` 始终为对象。传了 global/local 对象时沿用原验证，调用方不能自行指定 adhoc 身份或命名空间。
 - `format` 取接口说明里列出的格式名。现有格式为 `records`（中性条目）、`bibtex`、`biblatex`、`ris`、`csl-json`、`lookup`（逐行给出的 DOI、网址或标题）、`zotero-api`（Zotero 接口数据，[文献与材料 6.4.9](03-literature-materials.md#649-从-zotero-导入)）。`records` 是正式的公开格式，规则见[文献与材料 6.4.1](03-literature-materials.md#641-条目与格式)。
-- `lookup` 的批次 `source` 必须为 null，`data` 是整份文本。一个批次各分段的非空行合计超过 200 时，使它超过的那一段整段拒绝，返回 413 `intake-lookup-too-many`，不截断，已经接受的分段不受影响。逐行拒绝或排除的原因：`lookup-unsupported-url`、`lookup-too-short`、`lookup-too-long`（标题规范化后超过 500 个码点）计为 rejected；`duplicate-line`、`lookup-candidates`、`lookup-unrecognized` 计为 excluded。逐行的判断、认篇与决定见[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)。
+- `lookup` 的批次 `source` 必须为 null，`data` 是整份文本。一个批次各分段的非空行合计超过 200 时，使它超过的那一段整段拒绝，返回 413 `intake-lookup-too-many`，不截断，已经接受的分段不受影响。逐行拒绝或排除的原因：`lookup-unsupported-url`、`lookup-too-short`、`lookup-too-long`（标题规范化后超过 500 个码点）计为 rejected；`duplicate-line`、`lookup-candidates`、`lookup-unrecognized` 计为 excluded。逐行的判断、认篇与入库见[文献与材料 6.4.12](03-literature-materials.md#6412-指定文献逐行给出标识或标题)。
 - `zotero-api` 的批次 `source.system` 必须为 `zotero`，否则返回 `intake-input-invalid`；每个数据分段为 `{items?, collections?}`。分段的规定、独立 PDF（`file_only`、`standalone-file-missing`）与只计数的种类见[文献与材料 6.4.9](03-literature-materials.md#649-从-zotero-导入)。
-- `confirmation` 默认为 `batch`。`after-recognition` 只接受 `source` 为 null、不带数据分段、只交文件的批次（网页的拖入与“找文献 → 文件”只放入 PDF），交来数据分段时返回 `intake-input-invalid`；规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)“三种确认方式”。`folder_ids` 最多 100 个，规则见同节“入库的目标文件夹”。
-- 批次列表的 `states` 只列这些状态的批次；`needs_decision: true` 只列已确认、还有待决定条目（`counts.pending_decision > 0`）的批次；两个条件同时给时取并集。网页“进行中”打开时用 `states:["collecting","awaiting-confirmation"]` 加 `needs_decision:true` 读出等人的批次，不受批次总数影响。
+- 批次没有确认这一步。交完清单后请求一次 `/preview` 即开始认篇；认篇在服务进程里跑完，认完即入库，不再等待请求，网页关掉也一样。之后的 `/preview` 与 `/status` 只读认篇进度与估计。疑似重复、可能是这一篇与未配对的文件都按固定规则处理，报告照实列出；规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。`folder_ids` 最多 100 个，规则见同节“入库的目标文件夹”。
+- 批次列表的 `states` 只列这些状态的批次。
 - 分页默认 50，最多 200。批次列表按 `created_at`、`batch_id` 倒序；条目按 `item_id` 排序；报告按输入序号与条号排序，只有文件的条目排在最后；文件按 `file_id` 排序。
 - `files.pending` 默认为 true；结束后的报告用 false 读取全部文件，包括冲突与未交项。
-- `IntakeBatch` 的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。条目、决定、文件状态、预览与报告的字段见[文献与材料 6.4](03-literature-materials.md#64-入库)。精确类型由 `packages/contracts/src/import-sessions.ts` 改名迁入 `packages/contracts/src/intake.ts`。
+- `IntakeBatch` 的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。条目、文件状态、预览与报告的字段见[文献与材料 6.4](03-literature-materials.md#64-入库)。精确类型由 `packages/contracts/src/import-sessions.ts` 改名迁入 `packages/contracts/src/intake.ts`。
 
 **只导书目**
 
@@ -277,8 +275,8 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 扩展收藏当前网页只用三个请求；弹窗打开时另用 `/folders` 取文件夹树，供使用者选择放进哪个文件夹。`/folders` 只读，接受 Web 密钥与网页登录，按文件夹服务的 `list` 返回全部文件夹。单篇收藏只接受凭 Web 密钥的请求：所有扩展每天共用一个开放批次，重放幂等以 `web-key` 为单位。网页登录调用 `/pages/preview`、`/pages/save` 返回 403 `intake-key-required`；网页上的单篇补充走补 PDF 的路由。
 
-1. `/pages/preview`：返回已在库或不在库、读出的书目、是否已有 PDF、页面上的 PDF 地址，以及可能重复的候选。它不建批次，不写库。
-2. `/pages/save`：追加一条并立即确认。服务端自动归入当天共用的开放批次（`opener = "web-key"`、`initiated_by = "web-key"`），客户端不必先建批次。预览给出了可能重复的候选时，请求必须带 `duplicate_decision`，否则返回 409 `intake-decision-required`。
+1. `/pages/preview`：返回已在库或不在库、按什么当作已在库、读出的书目、是否已有 PDF 与页面上的 PDF 地址。它不建批次，不写库。
+2. `/pages/save`：追加一条并立即入库。服务端自动归入当天共用的开放批次（`opener = "web-key"`、`initiated_by = "web-key"`），客户端不必先建批次。标识相同或疑似重复时不新增一篇，当作库里最相似的那一篇，不请人选择；规则见[文献与材料 6.1“网页收藏”](03-literature-materials.md#网页收藏)与 [6.4.8](03-literature-materials.md#648-入库时的疑似重复)。
 3. 交文件：用返回的 `file.file_id` 调 `/batches/:batch_id/files/:file_id/bytes` 或 `/hash`。
 
 ```text
@@ -290,13 +288,13 @@ WebPageData                         # 规则见文献与材料 6.4.5
   is_pdf: bool                      # 当前页就是 PDF
 
 IntakePagePreview
-  found: bool
+  found: bool                       # 已在库，含按相似当作已在库
+  matched_by: "identity" | "similarity" | None   # 已在库时：按标识（含严格后备键）或按相似（疑似重复）
   literature_id: LiteratureId | None
-  library_title: str | None         # 已在库时为库里的当前标题
+  library_title: str | None         # 已在库时为库里那一篇的当前标题
   metadata: LiteratureMetadata      # 服务端从页面读出的书目
   has_pdf: bool
   pdf_url: str | None               # 服务端给出的下载地址；扩展照它下载
-  possible_duplicates: tuple[{literature_id, title, first_author, publication_year, similarity}, ...]   # 最多 3 个；规则见文献与材料 6.4.8
 
 IntakePageFile
   file_name: str
@@ -309,6 +307,8 @@ IntakePageResult
   item_id: str
   literature_id: LiteratureId | None   # 当前页就是 PDF 时，文件交齐、认出之后才有
   disposition: "created" | "enriched" | "matched" | None
+  matched_by: "identity" | "similarity" | None   # 已在库（enriched 或 matched）时：按标识或按相似
+  library_title: str | None         # 已在库时为那一篇的当前标题
   metadata: {status: "completed" | "partial" | "failed" | "unavailable" | "pending", job_id: str | None, code: str | None}
   missing_folder_ids: tuple[FolderId, ...]
   file: IntakeFileStatus | None
@@ -316,7 +316,7 @@ IntakePageResult
 
 - `request_id` 是 UUID。在 `web-key` 范围内，相同 ID、相同规范化请求重放原结果；输入改变返回 409 `intake-request-conflict`。
 - 预览不再返回主 PDF 的 sha256。
-- `folder_ids` 最多 100 个。不存在的文件夹在 `missing_folder_ids` 中报告。
+- `folder_ids` 最多 100 个，对已在库的那一篇同样生效：把它加入这些文件夹。不存在的文件夹在 `missing_folder_ids` 中报告。页面有 PDF 而那一篇没有主 PDF 时照旧补上。
 
 **补 PDF**
 
@@ -341,16 +341,16 @@ IntakePageResult
 
 失败响应为 `{protocol_version:1,code}`。机器接入与 Web 的认证码沿用 [2.4.1](#241-机器接入web-密钥)；传输码见 [2.4.3](#243-传输请求时长与-content-type)。入库错误合并为 `intake-*` 一套：
 
-| HTTP | code                                                                                                                                                                                                                                                                                                                                                   |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 400  | `intake-input-invalid`、`intake-item-empty`、`intake-format-unsupported`、`intake-local-identity-required`、`intake-data-conflict`、`intake-group-missing`、`intake-group-cycle`、`intake-group-depth`、`intake-folder-target-missing`、`intake-file-hash-mismatch`、`intake-file-size-mismatch`、`intake-upload-cancelled`、`intake-decision-invalid` |
-| 403  | `intake-key-required`                                                                                                                                                                                                                                                                                                                                  |
-| 404  | `intake-batch-missing`、`intake-item-missing`、`intake-file-missing`、`intake-literature-missing`                                                                                                                                                                                                                                                      |
-| 409  | `intake-source-busy`、`intake-batch-state`、`intake-data-changed`、`intake-recognition-pending`、`intake-metadata-pending`、`intake-file-hash-required`、`intake-file-upload-required`、`intake-file-conflict`、`intake-source-stale`、`intake-request-conflict`、`intake-identity-conflict`、`intake-decision-required`、`intake-batch-busy`          |
-| 413  | `intake-request-too-large`、`intake-batch-limit`、`intake-lookup-too-many`                                                                                                                                                                                                                                                                             |
-| 422  | `intake-pdf-invalid`                                                                                                                                                                                                                                                                                                                                   |
-| 507  | `intake-disk-space`                                                                                                                                                                                                                                                                                                                                    |
-| 503  | `intake-disk-unavailable`、`intake-unavailable`、`intake-closed`                                                                                                                                                                                                                                                                                       |
+| HTTP | code                                                                                                                                                                                                                                                                                                                        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `intake-input-invalid`、`intake-item-empty`、`intake-format-unsupported`、`intake-local-identity-required`、`intake-data-conflict`、`intake-group-missing`、`intake-group-cycle`、`intake-group-depth`、`intake-folder-target-missing`、`intake-file-hash-mismatch`、`intake-file-size-mismatch`、`intake-upload-cancelled` |
+| 403  | `intake-key-required`                                                                                                                                                                                                                                                                                                       |
+| 404  | `intake-batch-missing`、`intake-item-missing`、`intake-file-missing`、`intake-literature-missing`                                                                                                                                                                                                                           |
+| 409  | `intake-source-busy`、`intake-batch-state`、`intake-data-changed`、`intake-metadata-pending`、`intake-file-hash-required`、`intake-file-upload-required`、`intake-file-conflict`、`intake-source-stale`、`intake-request-conflict`、`intake-identity-conflict`、`intake-batch-busy`                                         |
+| 413  | `intake-request-too-large`、`intake-batch-limit`、`intake-lookup-too-many`                                                                                                                                                                                                                                                  |
+| 422  | `intake-pdf-invalid`                                                                                                                                                                                                                                                                                                        |
+| 507  | `intake-disk-space`                                                                                                                                                                                                                                                                                                         |
+| 503  | `intake-disk-unavailable`、`intake-unavailable`、`intake-closed`                                                                                                                                                                                                                                                            |
 
 - 与原码的对应：
   - `import-library-busy` → `intake-source-busy`；
@@ -449,7 +449,7 @@ Document/Evidence 返回精确版本的片段、资源与 EvidenceRef。知识�
 
 准备请求与结果使用共享运行时 parser；结果必须对应所请求规范、输入顺序、资产 hash 和显式文档版本。文件或文档损坏报告 `input-integrity`，明确缺失报告 `input-missing`，关闭/断连会取消并等待在途读取。只读入口不会因为能力缺口生成文件级替代片段证据。
 
-人工辅助获取：明确 acquire → Browser 流程需要帮助 → 人类观看/指导/接管同一会话 → Acquisition 验收候选 → query 读取已接纳材料。人类完成点击不等于文件已验收成功。
+人工辅助获取：明确 acquire → 使用者在受控浏览器里主动观看/指导/接管同一会话 → Acquisition 验收候选 → query 读取已接纳材料。人类完成点击不等于文件已验收成功。运行不停下等人：没人接管时，所有来源都试过仍没有 PDF 的篇目记为没取到（[任务协调 10](02-task-coordination.md#10-持久获取与加工任务)）。
 
 ### 2.10 验证与安装边界
 
@@ -529,10 +529,10 @@ sciretriever config test --all
 
 命令语义为：
 
-- `discover topic` 和 `discover citations` 分别形成领域或引用 DiscoveryRun；
+- `discover topic` 和 `discover citations` 分别提交领域或引用的元数据任务，返回 `{job_id}`，执行与读取见[任务协调 10.1](02-task-coordination.md#101-获取来源记录与统计)；
 - `complete` 接收一个类型化范围和 `pdf`/`content` 目标，分别映射到 `ASSET_READY`/`CONTENT_READY`，不再按 Acquisition、Parsing 和 Analysis 拆成用户命令；
 - `literature search/show/references/cited-by` 只读取本地文献数据库，整个 `literature` 组保持只读；
-- `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与确认，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
+- `import metadata` 读取 BibTeX/BibLaTeX、RIS 或 CSL JSON，经入库过程一次完成建批次、交数据与认篇入库，允许创建或命中 Literature。它在 CLI 进程里同步跑完，命令名与结果格式不变（[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)）；
 - `import pdf` 必须指定一个已经存在的具体 Literature，复制、检查并接纳用户 PDF，不隐式继续 Parsing/Analysis。它是[补 PDF](#242-入库-http)的包装，没有大小上限，归入 CLI 当天的“补充文件”开放批次；命令名与结果格式不变。另提供 `import supplement-pdf ID SOURCE`，返回与补 PDF HTTP 一致的 `{batch_id, file}`（`uploaded`/`existing`/`conflict`，不覆盖已有主 PDF）。MCP 的 `begin_pdf_upload`、`append_pdf_upload`、`commit_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload` 同样是它的包装，其中 `commit_pdf_upload` 仅在 stdio 保留既有 receipt 格式，`supplement_pdf_upload` 在 stdio 与 HTTP 版 MCP 均返回 `{batch_id, file}`。这些命令与工具的说明文字称“入库”，不称“导入会话”；
 - `export metadata` 按已接受的导出范围与格式原子发布书目文件；
 - `export pdf` 和 `export content` 从一个具体 LiteratureDetail 取得当前主 PDF 或规范轻结构化 Markdown 引用，再按 artifact 导出规则写入用户目标。
@@ -629,7 +629,7 @@ apps/server/src/bootstrap/workbench.ts # 工作台对象图与关闭
 
 `startQueryOnlyWorkbench` 只组装 QueryApplication；混合 live 工作台仍依赖完整 Application。`startProductionWorkbench({ home, literature_id? })`（CLI `sciretriever web`）打开本机工作台时不发起获取；省略初始文献时投影 `WorkbenchView.article_id:null`，已选文献、文章 session 与动作仍使用非空身份。同源 `POST /api/acquisition/start` 接到该 Application 的 `DatabaseCompletionService.run`。进入 Browser 层后，工作台经生产文章 flow 的开页回调观察/控制同一个 Host page；不为画面另启 Browser。生产 `/api/control` 除 `kind`、`control_epoch` 外还要求当前 `session_id` 与 `article_id`；尚未开页的显式操作可用同一绑定的 `cancel` 中止。生产 view 的可选 `operation_feedback` 包含真实阶段、冻结后的目标分区与当前目标、最终报告、稳定失败，以及操作后 Library 校验文件字节才确认的主 PDF hash/大小；文件丢失或损坏时标记 `unreadable`，不提供阅读引用。旧合成预览保留既有控制请求形状和 v1 view 字段集。文献库入口使用同一 Literature ID 和既有 detail/artifact，只读刷新不调用获取。下一篇需要新的明确获取操作，旧文章请求不复用。
 
-正式库中心Web由 `apps/web/src/app/` 在 `/` 提供，通过 `/api/tasks` 调用同一 `ProcessingTaskService`，PDF获取复用已有Job owner，解析/身份核验/知识分析/综合复用固定 `ProcessingTaskRequest`。创建、启动与控制是显式写操作；查询、结果阅读和证据展开不提交任务。任务详情展示结果、跳过、失败及有界活动记录。`/api/workspace` 返回启动时的catalog/artifact绑定和能力；`/api/discovery`（主题与引用扩展）保存并运行同一元数据任务，回执附 job_id 与来源汇总；引用扩展的种子写成 `seed_literature_ids`（1–1000 个文献 ID，去重后保持顺序），只给一篇时也可写成 `seed_literature_id`；`/api/import` 仍是书目导入 Entry 的显式薄适配。来源统计的三端读取与计数合同见[任务技术篇 10.1](02-task-coordination.md#101-获取来源记录与统计)。
+正式库中心Web由 `apps/web/src/app/` 在 `/` 提供，通过 `/api/tasks` 调用同一 `ProcessingTaskService`，PDF获取复用已有Job owner，解析/身份核验/知识分析/综合复用固定 `ProcessingTaskRequest`。创建、启动与控制是显式写操作；查询、结果阅读和证据展开不提交任务。任务详情展示结果、跳过、失败及有界活动记录。`/api/workspace` 返回启动时的catalog/artifact绑定和能力；`/api/discovery`（主题与引用扩展）保存并启动同一元数据任务，立即返回 `{job_id}`，进度与来源汇总经任务读取；引用扩展的种子写成 `seed_literature_ids`（1–1000 个文献 ID，去重后保持顺序），只给一篇时也可写成 `seed_literature_id`；`/api/import` 仍是书目导入 Entry 的显式薄适配。来源统计的三端读取与计数合同见[任务技术篇 10.1](02-task-coordination.md#101-获取来源记录与统计)。
 
 React以React Aria管理键盘/焦点/浮层，TanStack Query管理请求生命周期，Virtual/Table管理长列表与结果，Motion和集中CSS tokens管理交互呈现。Vite声明式资源清单随server安装包交付；生产CSP不增加JavaScript eval、内联脚本或运行时style标签。共享纯读取投影在 `app/data/`，固定PDF/Markdown引擎在框架无关的 `reading/`。正式入口仅 `/` 及维护服务所需 `/query`，静态资源前缀为 `/assets/`。`/next` 路由与旧 `workspace` URL 别名已经撤销，不提供兼容跳转。
 
@@ -725,16 +725,16 @@ apply 绑定 runtime_id、generation、request_id 与保存的 binding revision�
 
 每个打开着的页面（浏览器的一个标签页）一份，字段都可以为 null：
 
-| 字段 | 内容 |
-| --- | --- |
-| `view_id` | 页面打开时生成的随机编号，同一页面刷新后不变（存在标签页的 sessionStorage） |
-| `browser` | 所属登录的浏览器与系统简写（与“已登录的浏览器”相同），不含令牌 |
-| `current` | 最近一次有人操作的那个页面为 true，只有一个 |
-| `updated_at`、`interacted_at` | 视野最近一次变化、最近一次有人操作 |
-| `page`、`address` | 页面（与地址里 `view` 的取值相同）与页面自己的相对地址（`/?…`）；地址去掉连接参数 `client_id`（`session` 是批次页的参数，保留） |
-| `library` | 文献库一类的页面：`query`（与地址里的 LibraryQuery 相同）、`folder_id`、`batch_id`、`sort`、`focused_literature_id`（右栏那一篇）、`selection: {count, literature_ids}`（最多 1,000 个） |
-| `reading` | 阅读页：`literature_id`、`material`（`pdf` 或 `document`）、`pdf_sha256`、`document_version_id`、`view`、`layer`（取值与地址里的相同：`view` 为 `pdf` 或 `doc`，读本的 `layer` 为 `overview`、`outline`、`full`）、`language`（原文、译文、对照）、`anchor`（[阅读体验 4.1](../web/reading-experience.md#41-锚点)的锚点记录）、`visible: {from, to}`（屏幕上第一块与最后一块的锚点）、`selection`（选中而未划的文字）、`focused_mark_id`（选中或刚划下的那条）、`visible_mark_ids`（最多 200 个） |
-| `settings` | 设置页的分区名，不带任何填写中的值 |
+| 字段                          | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view_id`                     | 页面打开时生成的随机编号，同一页面刷新后不变（存在标签页的 sessionStorage）                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `browser`                     | 所属登录的浏览器与系统简写（与“已登录的浏览器”相同），不含令牌                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `current`                     | 最近一次有人操作的那个页面为 true，只有一个                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `updated_at`、`interacted_at` | 视野最近一次变化、最近一次有人操作                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `page`、`address`             | 页面（与地址里 `view` 的取值相同）与页面自己的相对地址（`/?…`）；地址去掉连接参数 `client_id`（`session` 是批次页的参数，保留）                                                                                                                                                                                                                                                                                                                                                                   |
+| `library`                     | 文献库一类的页面：`query`（与地址里的 LibraryQuery 相同）、`folder_id`、`batch_id`、`sort`、`focused_literature_id`（右栏那一篇）、`selection: {count, literature_ids}`（最多 1,000 个）                                                                                                                                                                                                                                                                                                          |
+| `reading`                     | 阅读页：`literature_id`、`material`（`pdf` 或 `document`）、`pdf_sha256`、`document_version_id`、`view`、`layer`（取值与地址里的相同：`view` 为 `pdf` 或 `doc`，读本的 `layer` 为 `overview`、`outline`、`full`）、`language`（原文、译文、对照）、`anchor`（[阅读体验 4.1](../web/reading-experience.md#41-锚点)的锚点记录）、`visible: {from, to}`（屏幕上第一块与最后一块的锚点）、`selection`（选中而未划的文字）、`focused_mark_id`（选中或刚划下的那条）、`visible_mark_ids`（最多 200 个） |
+| `settings`                    | 设置页的分区名，不带任何填写中的值                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 - 阅读页的 `selection` 与批注的锚点同形（[用户整理 5.2](09-user-organization.md#52-锚点)）：`quote`（最多 4,000 字符）、`quote_prefix`、`quote_suffix`，加 PDF 锚点或全文锚点。
 - 划线只给编号，内容由 Agent 用 `marks_query` 读；文献、全文与 PDF 同样只给标识，由 `read_literature`、`document_read` 等读。视野里不放正文。
@@ -1486,21 +1486,80 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **核心工具**（27 个，直接调用）：`status`、`search_library`、`read_literature`、`document_read`、`read_references`、`marks_query`、`marks_manage`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`uncollect_literatures`、`library_trash_manage`、`add_literatures`、`import_bibliography`、`intake_batches`、`intake_batch_status`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`、`acquire_pdf`、`archive_manage`、`list_tasks`、`inspect_task`、`export_bibliography`。
 
-**按需取用的类别**（共 88 个）：
+**按需取用的类别**（共 90 个）：
 
-| 类别 `topic`    | 名称         | 工具                                                                                                                                                                                                                                                                                                       |
-| --------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reading`       | 阅读与全文   | `document_inspect`、`document_annotation`、`search_context`、`read_artifact_chunk`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                |
-| `organize`      | 整理         | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`                                     |
-| `intake`        | 入库         | `intake_batch_report`、`intake_batch_rename`、`lookup_metadata`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                                                                              |
-| `tasks`         | 任务         | `read_task`、`task_run`、`control_task`、`resolve_intervention`、`create_task`、`usage_estimate`                                                                                                                                                                                                          |
-| `processing`    | 加工与翻译   | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                               |
-| `extraction`    | 提取         | `prepare_extraction`、`create_extraction`、`submit_extraction`、`read_extraction`、`read_extraction_receipt`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions`、`form_drafts`、`form_drafts_preview`                                                                    |
-| `proofread`     | 校订         | `proofread_build`、`proofread_inspect`、`proofread_page`、`proofread_save`、`proofread_text`、`document_publish_proofread`                                                                                                                                                                                |
-| `configuration` | 配置         | `configuration_status`、`configuration_read`、`configuration_sources`、`configuration_source_selection`、`configuration_source_save`、`configuration_source_test`、`configuration_source_test_all`、`configuration_credential`、`configuration_probe`、`configuration_preview`、`configuration_publish`、`configuration_apply`、`configuration_apply_state`、`configuration_apply_cancel`、`source_statistics`、`agent_sessions` |
-| `maintenance`   | 维护         | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`index_status`                                                                                                                                                                   |
+| 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reading`       | 阅读与全文 | `document_inspect`、`document_annotation`、`search_context`、`read_artifact_chunk`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                                                                                                                                    |
+| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_resolve`                                                                                               |
+| `intake`        | 入库       | `intake_batch_report`、`intake_batch_rename`、`lookup_metadata`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                                                                                                                                                                                                     |
+| `tasks`         | 任务       | `read_task`、`task_run`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                         |
+| `processing`    | 加工与翻译 | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                                                                                                                                                     |
+| `extraction`    | 提取       | `prepare_extraction`、`create_extraction`、`submit_extraction`、`read_extraction`、`read_extraction_receipt`、`close_extraction`、`cancel_extraction`、`retain_extraction`、`cleanup_extractions`、`form_drafts`、`form_drafts_preview`                                                                                                                                                                                          |
+| `proofread`     | 校订       | `proofread_build`、`proofread_inspect`、`proofread_page`、`proofread_save`、`proofread_text`、`document_publish_proofread`                                                                                                                                                                                                                                                                                                       |
+| `configuration` | 配置       | `configuration_status`、`configuration_read`、`configuration_sources`、`configuration_source_selection`、`configuration_source_save`、`configuration_source_test`、`configuration_source_test_all`、`configuration_credential`、`configuration_probe`、`configuration_preview`、`configuration_publish`、`configuration_apply`、`configuration_apply_state`、`configuration_apply_cancel`、`source_statistics`、`agent_sessions` |
+| `maintenance`   | 维护       | `rebuild_index`、`rebuild_library_search`、`rebuild_processor_index`、`refresh_index`、`verify_catalog`、`verify_index`、`index_status`                                                                                                                                                                                                                                                                                          |
 
 **`document_read` 与 `document_inspect`**：同一个文档读取合同按读法分成两个工具，请求与返回不变。`document_read`（核心）只接受 `describe`、`outline`、`layers`、`slice`；`document_inspect`（`reading`）接受其余的 `segments`、`translation`、`figures`、`reference-texts`、`parts`、`corrections`、`draft-differences`、`parsing-status`、`default`、`resources`、`resource`、`evidence`、`material`。把一种读法交给另一个工具时返回 `mcp-input-invalid`，`data.hint` 写明该用哪个工具。
+
+**发现类工具提交后返回任务编号**：下面三个工具准入后建一个元数据任务（[任务协调 10.1](02-task-coordination.md#101-获取来源记录与统计)），在服务进程里启动，立即返回 `{job_id}`，不等运行结束。进度、来源结果与新增和已在库的篇数用 `inspect_task`（核心）或 `read_task`、`task_run` 读。输入不合法、来源未配置等准入错误照常同步返回。
+
+| 工具                 | 输入                                                                                                                                                                                       | 返回       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `discover_metadata`  | `{query, year_from:int\|null, year_to:int\|null, providers:[{provider_name, scan_limit}]}`，`providers` 1–32 个                                                                            | `{job_id}` |
+| `discover_citations` | `{seed_literature_ids:LiteratureId[], direction:"references"\|"cited-by"\|"both", max_depth?:0–32（默认 1）, result_limit?:int\|null, scan_limit?:int\|null}`，起点 1–1,000 篇，与网页相同 | `{job_id}` |
+| `lookup_metadata`    | `{literature_ids:LiteratureId[], scan_limit?:int}`，1–1,000 篇                                                                                                                             | `{job_id}` |
+
+**疑似重复：扫库**：扫库的判定、运行与合并的做法见[文献与材料 6.4.17](03-literature-materials.md#6417-疑似重复扫库)，这里只写接口。三个工具在 `organize` 一类，与网页路由一一对应。网页路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 query 与 maintenance 路由的规则只认网页登录（[2.4.1](#241-机器接入web-密钥)）；Agent 用 MCP 工具。
+
+| 工具                 | HTTP                                          | 输入                                                                                        | 返回                                                                            |
+| -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `duplicates_scan`    | `POST /api/v1/maintenance/duplicates-scan`    | `{}`                                                                                        | `{job_id}`；已有一次扫描在跑时返回那一次的 `job_id`，不另起                     |
+| `duplicates_query`   | `POST /api/v1/query/duplicates`               | `{cursor?:pair_id\|null, limit?:number}`，默认 50，最多 200                                 | `{scan:{job_id, state, finished_at}\|null, items:DuplicatePair[], next_cursor}` |
+| `duplicates_resolve` | `POST /api/v1/maintenance/duplicates-resolve` | `{operation:"merge", pair_id, keep:LiteratureId}` 或 `{operation:"not-duplicate", pair_id}` | `{operation, pair_id, kept:LiteratureId\|null, removed:LiteratureId\|null}`     |
+
+```text
+DuplicatePair
+  pair_id: str
+  literatures: tuple[DuplicateSide, DuplicateSide]   # 按 literature_id 排序
+  similarity: float                  # 标题相似度
+  reasons: tuple["title-similarity" | "first-author" | "year", ...]   # 命中的几条
+
+DuplicateSide
+  literature_id: LiteratureId
+  title: str
+  authors: tuple[str, ...]           # 前 3 位
+  publication_year: int | None
+  container_title: str | None
+  doi: str | None
+  has_pdf: bool                      # 有没有主 PDF
+```
+
+- `scan` 是最近一次扫描；从没扫过时为 null，`items` 为空。`state` 取任务状态；扫描在跑时 `items` 仍是上一份清单。清单按相似度从高到低、相同时按 `pair_id` 排序。
+- `duplicates_scan` 不改文献，不调用模型、不联网；`duplicates_query` 只读；`duplicates_resolve` 标注 `destructiveHint: true`。
+- `merge` 的 `keep` 必须是这一对中的一篇，否则返回 `mcp-input-invalid`（HTTP 400 `duplicate-keep-invalid`）。`pair_id` 不在当前清单里返回 404 `duplicate-pair-missing`；这一对中有一篇已删除、已撤回或已被合并时返回 409 `duplicate-pair-stale`，要重新扫描；有排队中或运行中的任务以其中一篇为目标时返回 409 `duplicate-pair-busy`，判断与 `library-trash-busy` 相同（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)）。
+- `merge` 返回 `kept` 为保留的一篇、`removed` 为进入最近删除的一篇；`not-duplicate` 两者都为 null。操作记录的操作名为 `duplicates-resolve` 与 `operation`。
+
+**`archive_manage` 的 `resolve`**：`{operation:"resolve", request:{issue_ids, resolution:"redo"|"acknowledge"}}`，`issue_ids` 是需处理条目，1–1,000 条。`redo` 重做这些条目记下的出问题与被跳过的步骤，已经做完、输入没变的不重做，同一篇文献的几条合成一次，返回建档任务 `{job}`；`acknowledge` 是使用者确认已处理，条目移出清单，不补造缺失的事实，返回 `{issues}`。规则见[文档与证据 6.8](04-document-evidence.md#68-步骤出问题时)。`build` 与 `resume` 不变。
+
+**图片内容**：读页面图与文档图片（插图、表格图等）的工具，结果里带 MCP 的图片内容，不把图片作为 base64 文字放进文本内容。适用于 `proofread_page`（原 PDF 的一页或一个区域）与 `document_inspect` 的 `resource`（一个固定版本的文档图片资源）；两种传输相同。
+
+- `content` 为 `[{type:"text", text}, {type:"image", mimeType, data}]`：`text` 是下面说明的 JSON，`data` 是图片字节的 base64，`mimeType` 为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp`。
+- `structuredContent` 为 `{protocol_version:1, result:{image:ImageDescription}}`，不含图片字节。
+- 单张图超过 2 MiB 时，缩小到长边不超过 2,000 像素再返回，在说明的 `resized` 里注明原尺寸与原字节数；没有缩小时 `resized` 为 null。缩小后的图有透明通道时编码为 PNG，否则为 JPEG（质量 85）；GIF 与 WebP 缩小时同样改为 PNG 或 JPEG。这样仍超过 2 MiB 时不返回图片内容，只返回说明，`failure.code` 为 `image-too-large`。
+- `document_inspect` 的 `resource` 在 MCP 中一次返回整张图，经与 HTTP 相同的完整校验（[文档与证据](04-document-evidence.md)）；请求里的 `max_bytes` 与 `continuation` 在 MCP 中不适用。CLI 与 HTTP 的资源 JSON 读取不变。
+
+```text
+ImageDescription
+  mime_type: str
+  width: int                         # 返回的这张图的像素尺寸
+  height: int
+  bytes: int                         # 返回的这张图的字节数
+  page: int | None                   # 页码，从 0 开始；文档资源没有页码时为 null
+  source: {kind: "pdf-page", asset_id, asset_sha256, page, region: tuple[float, float, float, float] | None}
+        | {kind: "document-resource", document_version_id, resource_id, resource_sha256}
+  resized: {width: int, height: int, bytes: int} | None   # 缩小前的尺寸与字节数
+```
 
 **`more_tools`**（只读）
 
@@ -1563,20 +1622,20 @@ PDF 原字节仍按固定 asset_id/hash、大小与 SHA-256 校验，受 256 MiB
 
 目标 Entry API 只公开下面这些文献数据库用户操作。表中的英文是稳定责任名，不是当前 TypeScript 函数名，也不能据此推断对应导出已经存在。它们与[文献操作 CLI 与 operator 入口](#312-文献操作-cli-与-operator-入口)的文献操作 CLI 对应，但 API 名称和 CLI 层级仍是两个不同合同，不能通过字符串转换自动生成。`config` 是生产启动配置的 CLI 边界，直接复用根级 configuration/bootstrap 能力，不进入文献业务 API。
 
-| 能力              | 目标 Entry responsibility    | 输入                                                                                                       | 直接结果                           |
-| ----------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| 领域发现          | `discover_topic`             | `TopicDiscoveryInput`                                                                                      | `DiscoveryReport`                  |
-| 引用发现          | `discover_citations`         | `CitationDiscoveryInput`                                                                                   | `DiscoveryReport`                  |
-| 数据库补全        | `complete_database`          | `BatchRequest`                                                                                             | `DatabaseCompletionReport`         |
-| 手动 PDF 接纳     | `admit_manual_pdf`           | `LiteratureId`；PDF 是本次只读 binary input                                                                | `ManualPdfReport`                  |
-| 本地文献搜索      | `search_literature`          | `LibrarySearchRequest`                                                                                     | `LibrarySearchPage`                |
-| 单篇详情          | `get_literature_detail`      | `LiteratureId`                                                                                             | `LiteratureDetail`                 |
-| 正向/反向引用页面 | `list_literature_references` | `LiteratureReferenceRequest`                                                                               | `LiteratureReferencePage`          |
-| 引用关系详情      | `get_reference_detail`       | `ReferenceId`                                                                                              | `ReferenceDetail`                  |
-| Artifact 打开     | `open_artifact`              | `Asset \| ParserArtifactRef \| ArtifactRef`                                                                | context-managed 只读 binary stream |
-| Artifact 导出     | `export_artifact`            | 同一 artifact 引用；本次目标路径；显式覆盖开关                                                             | 正常返回或稳定文件错误             |
-| 书目导入          | `import_bibliography`        | `BibliographyFormat`；本次只读 binary input                                                                | `ImportReport`                     |
-| 书目导出          | `export_bibliography`        | `BibliographyFormat`；全库、DiscoveryRun、LibraryQuery 或明确 MetaLiterature/Literature 范围；本次目标路径 | `ExportReport`                     |
+| 能力              | 目标 Entry responsibility    | 输入                                                                                                       | 直接结果                                 |
+| ----------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 领域发现          | `discover_topic`             | `TopicDiscoveryInput`                                                                                      | `{job_id}`；`DiscoveryReport` 经任务读取 |
+| 引用发现          | `discover_citations`         | `CitationDiscoveryInput`                                                                                   | `{job_id}`；`DiscoveryReport` 经任务读取 |
+| 数据库补全        | `complete_database`          | `BatchRequest`                                                                                             | `DatabaseCompletionReport`               |
+| 手动 PDF 接纳     | `admit_manual_pdf`           | `LiteratureId`；PDF 是本次只读 binary input                                                                | `ManualPdfReport`                        |
+| 本地文献搜索      | `search_literature`          | `LibrarySearchRequest`                                                                                     | `LibrarySearchPage`                      |
+| 单篇详情          | `get_literature_detail`      | `LiteratureId`                                                                                             | `LiteratureDetail`                       |
+| 正向/反向引用页面 | `list_literature_references` | `LiteratureReferenceRequest`                                                                               | `LiteratureReferencePage`                |
+| 引用关系详情      | `get_reference_detail`       | `ReferenceId`                                                                                              | `ReferenceDetail`                        |
+| Artifact 打开     | `open_artifact`              | `Asset \| ParserArtifactRef \| ArtifactRef`                                                                | context-managed 只读 binary stream       |
+| Artifact 导出     | `export_artifact`            | 同一 artifact 引用；本次目标路径；显式覆盖开关                                                             | 正常返回或稳定文件错误                   |
+| 书目导入          | `import_bibliography`        | `BibliographyFormat`；本次只读 binary input                                                                | `ImportReport`                           |
+| 书目导出          | `export_bibliography`        | `BibliographyFormat`；全库、DiscoveryRun、LibraryQuery 或明确 MetaLiterature/Literature 范围；本次目标路径 | `ExportReport`                           |
 
 其中 binary input、binary stream 和目标路径是 I/O boundary 对象，不是跨模块业务数据；它们不进入 JSON、Catalog、provenance 或 Report。手动 PDF 和书目导入可以由 CLI 路径、stdin 或程序内 reader 提供，但进入业务用例后只看到 reader 和已经解析的中性数据。Artifact 和书目导出在 Entry 边界接收用户目标；内部文件读取与原子输出分别通过受控 Port 完成。当前 TypeScript contracts 的具体解析和类型以 `packages/contracts` 为准。
 

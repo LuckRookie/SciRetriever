@@ -8,7 +8,7 @@
 
 本模块对应设计中的 **② 任务与协作控制**，执行用户明确启动的维护操作。输入是操作范围、目标、预算和取消信号，输出是已提交结果、失败与未处理部分；它不决定文献身份、PDF 归属或知识内容是否有效。
 
-内部包括应用生命周期、来源发现协调、补全阶段、durable Jobs 和人工介入协调。②调用③④⑤的公开能力，按需协调⑧；⑥的普通查询不进入维护调度。Network 和 Logging 是所有模块共享的支撑，本篇集中记录它们的技术合同，未将其业务所有权并入调度器。
+内部包括应用生命周期、来源发现协调、补全阶段和 durable Jobs。②调用③④⑤的公开能力，按需协调⑧；⑥的普通查询不进入维护调度。Network 和 Logging 是所有模块共享的支撑，本篇集中记录它们的技术合同，未将其业务所有权并入调度器。
 
 当前同步 completion 与 durable Jobs 有各自合同；已有 Job 持久化不代表客户端断开后必有后台继续执行。所有关闭、恢复与提交结果以本篇对应合同为准。
 
@@ -555,7 +555,7 @@ Job 运行中，`DatabaseCompletionService` 在冻结操作全程持有 Catalog 
 
 它们只共享 `ReportEnd`：`finished` 表示到达正常边界但允许局部失败，`interrupted` 表示用户受控停止，`failed` 携带使整个操作提前结束的稳定脱敏 failure。Report 不设置 ID、时间、持续时间、通用 status、自由 details 或日志数组，也不复用 DiscoveryRunStatus 和已撤销的 Batch status/counts。
 
-数据库补全从冻结目标开始就为每个目标保留一个且仅一个最终分区。停止信号到达时，正在处理的目标进入 `interrupted`，未开始目标进入 `notStarted`；目标已经提交 PDF 但随后 Parsing 失败时只进入 `failed`，PDF 仍由数据库事实表达。自动路径耗尽且需要用户介入的目标进入 `skipped(reason = "manual-pdf-required")`，不得把它写成普通失败。Report 中的成功、耗尽和失败只能来自模块 typed result 或稳定异常，不能通过解析日志文本推断。
+数据库补全从冻结目标开始就为每个目标保留一个且仅一个最终分区。停止信号到达时，正在处理的目标进入 `interrupted`，未开始目标进入 `notStarted`；目标已经提交 PDF 但随后 Parsing 失败时只进入 `failed`，PDF 仍由数据库事实表达。所有自动来源都试过仍没有 PDF 的目标记为没取到，进入 `skipped(reason = "manual-pdf-required")`，不得把它写成普通失败。Report 中的成功、耗尽和失败只能来自模块 typed result 或稳定异常，不能通过解析日志文本推断。
 
 Entry 可以在当前操作内维护脱敏的 acquisition 进度摘要，向实时 UX 说明当前 tier、允许升级的目标数、`browser-generic`/page state、限速等待、deferred 和 action-required；它不增加持久化 BatchRun 或候选历史。最终 `DatabaseCompletionReport` 的五个分区保持不变：Browser 登录/MFA/Challenge 未解决、quota 延期或其它 action-required 以对应目标的稳定 `code/reason/action/retryable` 进入 `failed`，不新增 Literature 状态或长期 failure 表。摘要和失败都不得包含 Cookie、临时 Browser 路径、完整 URL、selector、页面动作、短期 locator 或供应商原始响应。
 
@@ -701,7 +701,7 @@ Entry 拥有：
 
 外部提取器可调用同一读取与提交协议，自行选择规则程序、领域模型或 Agent。本系统只能验证自身观测到的读取、证据和提交；外部声明的模型、usage 和方法要标为声明。取消本系统请求不等于杀死任意外部程序，结束后迟到提交的接纳规则要由会话/提交合同限定。
 
-用户新发起的维护请求可以基于已提交事实补齐其范围内缺口；查询、分析或提取反馈不自动生成这个请求。是否保留同一个任务 ID、关闭客户端后继续、跨重启自动恢复及等待人工的时限仍需决定；不把已有 durable Jobs 当作这些保证全部成立的证据。
+用户新发起的维护请求可以基于已提交事实补齐其范围内缺口；查询、分析或提取反馈不自动生成这个请求。是否保留同一个任务 ID、关闭客户端后继续及跨重启自动恢复仍需决定；不把已有 durable Jobs 当作这些保证全部成立的证据。
 
 ### 6.5 实现方向与取舍建议
 
@@ -715,7 +715,7 @@ Entry 拥有：
 | 人类接口  | 优先复用现有 Web；控制协议独立于 UI 形态                        | 使用环境要求桌面/宿主嵌入时替换 adapter，不改业务服务                     |
 | 存储      | 复用 Catalog + ArtifactStore，增加有 owner 的文档/产物/依赖合同 | schema、保留/回收与查询规模评估后决定物理设计，避免预建通用任意 JSON 库   |
 
-收益是模块可独立使用、来源转换变化更局部、下游免于重复实现材料基础、人工介入与自动流程共享结果。代价是版本/依赖管理、产物校验、更多读取合同和组合验收；没有实测依据，不承诺吞吐提升或更高下载成功率。
+收益是模块可独立使用、来源转换变化更局部、下游免于重复实现材料基础、人工接管与自动流程共享结果。代价是版本/依赖管理、产物校验、更多读取合同和组合验收；没有实测依据，不承诺吞吐提升或更高下载成功率。
 
 ### 6.6 待冻结内容与验证输入
 
@@ -723,7 +723,7 @@ Entry 拥有：
 
 | 未决项                          | 已可继续的设计                                                                                                         | 受影响部分                                                                                                                                                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q01 客户端断开/重启后的任务存续 | 独立操作、事实重读、取消和模块合同                                                                                     | durable 调度、任务 ID/保留、介入等待、部署                                                                                                                                                                  |
+| Q01 客户端断开/重启后的任务存续 | 独立操作、事实重读、取消和模块合同                                                                                     | durable 调度、任务 ID/保留、部署                                                                                                                                                                            |
 | Q02 配置与撤销时点              | 普通参数由 Application 启动绑定；新 CLI 构造新 Application，已有工作台明确提示重启；已组装能力的新外部请求重新授权凭据 | 当前 HTTP/Agent/Parser/Provider 请求边界已实现；Browser 生产指导/控制的具体生效边界按 Human Interaction 合同验证                                                                                            |
 | Q03 文献规模/成本与质量目标     | 有界读取、实际覆盖和分层验证                                                                                           | 批量大小、性能目标、知识质量评测样本，不编造 SLA                                                                                                                                                            |
 | Q04 人类界面与允许动作          | 复用 Web 的配置/观看/指导/阅读方案                                                                                     | 最终形态、登录/MFA 等人类权限范围                                                                                                                                                                           |
@@ -1437,7 +1437,7 @@ logging -X-> business facts / SQL / artifact publication
 - 收1、收2、收4：有界发现、来源保留、保守身份/版本收敛、冻结范围、分层 PDF 获取与统一验收、配置/凭据隔离、共享访问准入、原子提交、局部失败和取消；不能把未解决失败记作正常耗尽。
 - 读1、读3、炼1、炼2、可2：无需 Analysis 即可解析/读取材料；多用途压缩绑定输入和证据；定位正确、语义支持、重要条件/局限保留分别验证；长文覆盖与预算如实表达；替换、失效和回收不静默破坏有效引用。
 - 用1、用2、用4：通过正式 adapter 验证范围/预算内检索、去重、逐层展开、稳定错误与取消，并证明查询无隐式生成、人类与 Agent 读取同一事实。检索质量须记录语料和评价依据，不能以单元测试数代替。
-- 收2 的人工介入：正式 Browser 获取中的全程观看、指导受理、接管/交还、在途动作和旧命令失效、断线重连及跨文章隔离；静态页面或单次模型动作不能替代完整旅程。
+- 收2 的使用者观看与接管：正式 Browser 获取中的全程观看、指导受理、接管/交还、在途动作和旧命令失效、断线重连及跨文章隔离；静态页面或单次模型动作不能替代完整旅程。
 - 炼3：外部程序按调用方规范读取材料并交付候选；替换记录结构与提取算法无需核心领域字段，结构/证据/领域验收分开，部分覆盖、重复提交和取消有直接验证。
 - 收3、理4 与既有格式：保留书目交换、旧单篇两阶段/七标题内容、现有报告与 ID/hash 的兼容验证；受 ADR 0026 修订的清理规则不能继续作为新行为的验收要求。
 
@@ -1501,10 +1501,17 @@ FileStore、DB Worker、Agents、Browser、Acquisition 与业务。每个切片�
 
 ## 10. 持久获取与加工任务
 
-`ProcessingTaskRequest` 是封闭类型联合，包含元数据获取、独立解析、建档、文章身份核验、标签和算子加工。
+`ProcessingTaskRequest` 是封闭类型联合，包含元数据获取、独立解析、建档、文章身份核验、标签、算子加工和扫库（`duplicate-scan`，只有一个目标，规则见[文献与材料 6.4.17](03-literature-materials.md#6417-疑似重复扫库)）。
 最多 100 个独立固定目标；前后依赖由调用方取得前项正式产物后再显式提交，不增加 DAG 引擎。
 目标输入保留对应操作的材料 ID/hash、manifest 和预算。任务执行复用已有业务操作，
 PDF/content completion 保留既有冻结选择和分层获取流程。
+
+**执行策略**（按 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 第 4 节修订）：任务提交时冻结的执行策略只有尝试上限 `max_attempts`、重试上限 `max_retries`、网络字节预算 `max_network_bytes` 与模型调用预算 `max_model_calls`。获取 PDF 只有取到与没取到两种结果，任务不为哪一篇停下等人，也不开人工介入：
+
+- 所有自动来源都试过仍没有 PDF 的篇目记为没取到，结算为 `skipped(reason = "manual-pdf-required")`，查询投影 `needs_manual_pdf`（[4.2](#42-处理范围与目标)）；任务接着做下一篇。
+- Browser 登录、MFA、Challenge 未解决、额度延期等要人做的事，同样作为这一篇的稳定失败当场结算（[5.1](#51-运行报告)），结果里列出原因；使用者事后补 PDF 或重试。
+- 任务没有介入记录，“进行中”里没有等人处理的任务。
+- 使用者在受控浏览器里主动观看、指导、接管与交还照旧（[受控浏览器](08-browser-control.md)），那是使用者自己发起的，不是运行中等人；没人接管时照上面结算。
 
 Application 复用 ExecutionRepository/ExecutionQueue 的 job、target、attempt、lease 和 event。
 新的 selector payload 版本 3 保存加工请求，旧版本 2 completion 继续兼容。结果 event 仅保存
@@ -1527,8 +1534,8 @@ ProcessingTaskService 按 `execution.max_concurrency` 并行（默认 4）：后
 ProcessingTaskService 执行中每 500 ms 读取控制状态，可观察其它进程发出的 pause/cancel；完成产物保留。
 关闭服务会中断并结算在途任务，进程停止后不继续工作，重启后需要显式 run/resume/retry。
 任务读取保留 skipped 和 failures 历史；settlement event 记录原始 skipped_reason，
-已经满足或不符合条件且无失败的目标不制造 fallback failure，不请求人工协助。
-显式 retry 只重新排入失败、中断及最新结算为失败跳过的目标；已完成、正常耗尽、预算耗尽和人工跳过不重跑。
+已经满足或不符合条件且无失败的目标不制造 fallback failure。
+显式 retry 只重新排入失败、中断及最新结算为失败跳过的目标；已完成、正常耗尽和预算耗尽不重跑。
 旧事件无 skipped_reason 时允许对带 failure 的跳过项显式重试；不改写历史事件、不迁移任务状态枚举。
 completed 仍表示本轮执行结束，不能代替目标结果判定。
 HTTP `/api/tasks`、CLI `jobs list` 与 MCP `list_tasks` / `runtime_list_tasks` 共享任务列表投影，每项附带 `progress:{total,done}`。`total` 为当前持久目标数；`done` 只计当前处置为 `completed`、`failed`、`skipped` 的目标，无目标时两者均为 0。重试回到 pending 的目标不计完成，多次 attempt 不重复累计。计数与当前页任务在同一条有界聚合 SQL 中读取；它是列表投影，不是新增持久化事实，也不改变任务详情合同。
@@ -1540,7 +1547,7 @@ HTTP `/api/tasks`、CLI `jobs list` 与 MCP `list_tasks` / `runtime_list_tasks` 
 
 `source-results.ts` 中的中性合同由应用层同一个 `SourceResultAggregation` 归约器投影为任务 `source_results: TaskSourceResults` 与 `SourceStatistics`，不从当前文献状态反推历史。没有来源事件的任务返回 `availability: unrecorded`；已有记录但缺最终 PDF 结果的篇目计入 `unknown`，不伪造未获取或 Browser 成功。统计只供人判断，不改变来源选择或调度。
 
-三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作；旧同步 discovery 入口保存并运行同一任务，回执附 `job_id/source_summary`。书目导入保持独立，不冒充来源请求。
+三类元数据请求统一为 `MetadataTaskRequest`：topic 固定查询与年份，citation 固定种子、方向、深度和结果上限，lookup 固定文献 ID。准入时按当前进程对应用途冻结 `{source, scan_limit}`，显式来源列表保留其顺序；之后配置保存不改写已接纳任务。它们以 `acquire-metadata` 加工操作进入现有 job/target/attempt/queue。`POST /api/tasks` 的 `kind: metadata` 只保存，启动仍是单独动作。发现类入口提交后立即返回 `{job_id}`，不等运行结束：MCP `discover_metadata`、`discover_citations`、`lookup_metadata`（输入见[产品接口 HTTP 版 MCP](01-product-interface.md#核心工具与按需取用)）与 HTTP `/api/discovery` 保存并在服务进程里启动同一任务；CLI `discover topic`、`discover citations` 保存任务并打印 `{job_id}`，照第 10 节的 CLI 规则用 `jobs run` 前台执行。进度、来源结果与新增和已在库的篇数用任务读取（10.2）。引用扩展一次接受 1–1,000 篇起点，与网页相同。书目导入保持独立，不冒充来源请求。
 
 `metadata-source` 事件以 schema 1、record_id、target_id、source、purpose、role、unit_id 和 UTC 时间绑定一次逻辑来源调用，阶段为 started、requested、returned、rejected、observed、included、finished。Network 实际派发才写 requested；进入来源、缺配置、未启用、冷却都不能制造请求。returned 按原始 item 累加，在后续分页未结束时即可读取；included 按稳定 MetaLiterature ID 去重。observed 记录已接纳的 created/matched 身份，只在任务层计算新增与合并已有总数，同一任务的新文献后来再次命中不再算合并已有。引用主查询为 primary；解析关系目标所做的补全为 supporting，有独立请求/错误记录，但不增加独立补全或引用命中的分母。
 
