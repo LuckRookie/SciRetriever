@@ -8,7 +8,7 @@
 
 [上级目录](../README.md) · [Web 源码](../../README.md)
 
-`api.ts` / `query.tsx` 管理既有 HTTP 适配和共享查询生命周期，`url.ts` 解析及同步可后退的视图状态，`preferences.ts` 访问可恢复的本机偏好，`library.ts` 提供受合同校验的文献读取。`sources.ts` 重新导出框架无关的固定来源解析。`processor-results.ts` 使用有界分页完整读取已发布处理结果，验证范围、连续性、字节数与内容 hash；它不接纳或改写结果，不将 result ID 当作知识 artifact ID。
+`api.ts` / `query.tsx` 管理既有 HTTP 适配和共享查询生命周期（服务重启后登录仍在、页面的工作台连接已失效时，`api.ts` 先问 `/auth/status`，仍登录就悄悄重新建立连接并重发这次请求，只有未登录才去登录页），`browser-sessions.ts` 读取与退出已登录的浏览器，`url.ts` 解析及同步可后退的视图状态，`preferences.ts` 访问可恢复的本机偏好，`library.ts` 提供受合同校验的文献读取。`sources.ts` 重新导出框架无关的固定来源解析。`processor-results.ts` 使用有界分页完整读取已发布处理结果，验证范围、连续性、字节数与内容 hash；它不接纳或改写结果，不将 result ID 当作知识 artifact ID。
 
 `polling.ts` 给所有定时刷新同一个节奏：下一次刷新等该查询原来的间隔与上一次读取耗时的两倍中较长者，最多 60 s；原来的间隔为 `false` 时照旧停止。每个 `refetchInterval` 的返回值都经过 `pacedInterval`。上一次读取未返回时，React Query 让到点的刷新并入它而不另发请求，并在每次读取返回时重新计时。
 

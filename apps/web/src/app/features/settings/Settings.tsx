@@ -58,6 +58,7 @@ import { SETTINGS_SECTIONS, settingsSection } from "./sections.js";
 import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
 import { AgentsAndExtension } from "./Agents.js";
+import { SignedInBrowsers } from "./Browsers.js";
 import {
   SourceDirectoryPanel,
   sourceDirectoryKey,
@@ -1360,22 +1361,8 @@ export default function Settings() {
             </TechDetails>
           ) : null}
           {api.kind === "workspace" ? (
-            // Signing out belongs to no section: the page's last line.
-            <div className="settings-logout">
-              <Button
-                variant="text"
-                onPress={() =>
-                  void api
-                    .logout()
-                    .catch((error: unknown) => setMessage(errorMessage(error)))
-                }
-              >
-                退出登录
-              </Button>
-              <span className="ui-description">
-                释放当前浏览器连接；已提交的后台任务继续运行。
-              </span>
-            </div>
+            // The signed-in browsers belong to no section: the page's last part.
+            <SignedInBrowsers />
           ) : null}
         </div>
       </div>

@@ -18,8 +18,9 @@ export class ApiError extends Error {
     message: string,
     readonly code: string,
     readonly kind: "retryable" | "login" | "business",
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "ApiError";
   }
 }
@@ -42,6 +43,10 @@ export class ApiClient {
   private materialRevision: string | null = null;
   private released = false;
   private loginRedirected = false;
+  /** A new grant being taken after the server lost this page's (see `renew`). */
+  private renewing: Promise<void> | null = null;
+  /** The grant that renewal replaces. */
+  private staleGrant = "";
   readonly listeners = new Set<(view: WorkbenchView) => void>();
   readonly connectionListeners = new Set<(connected: boolean) => void>();
   constructor(readonly kind: EntryKind = "workspace") {}
@@ -162,7 +167,14 @@ export class ApiClient {
         }
       });
       this.stream.onopen = () => this.connection(true);
-      this.stream.onerror = () => this.connection(false);
+      const stream = this.stream;
+      this.stream.onerror = () => {
+        this.connection(false);
+        // Refused for good (a restarted server no longer knows this grant):
+        // take a new one as a request would.
+        if (stream.readyState === EventSource.CLOSED && this.stream === stream)
+          void this.renew(this.clientId).catch(() => undefined);
+      };
       window.addEventListener("pagehide", this.onPageHide);
       window.addEventListener("pageshow", this.onPageShow);
       return this.workspace;
@@ -188,6 +200,7 @@ export class ApiClient {
   readonly fetch = async (
     path: string,
     init: RequestInit = {},
+    renewed = false,
   ): Promise<Response> => {
     if (this.released && !init.keepalive)
       throw new ApiError("工作台连接已关闭。", "client-closed", "business");
@@ -205,6 +218,7 @@ export class ApiClient {
         this.kind === "workspace" ? "X-Workbench-Csrf" : "X-Sciretriever-Csrf",
         this.csrf,
       );
+    const granted = this.clientId;
     const response = await fetch(this.url(path, !materialGet), {
       ...init,
       headers,
@@ -214,20 +228,59 @@ export class ApiClient {
         .clone()
         .json()
         .catch(() => null);
-      if (
-        failure &&
-        typeof failure === "object" &&
-        "code" in failure &&
-        [
-          "login-required",
-          "client-required",
-          "authentication-required",
-        ].includes(String(failure.code))
-      )
-        this.login();
+      const code =
+        failure && typeof failure === "object" && "code" in failure
+          ? String(failure.code)
+          : "";
+      if (code === "login-required") this.login();
+      if (code === "client-required" || code === "authentication-required") {
+        // The login outlives a restart, this page's grant does not (web
+        // guide “启动与数据库绑定”): asked once more with a new grant.
+        // Refused again, or refused under the grant being taken: the login
+        // itself is gone.
+        if (renewed || (this.renewing && granted !== this.staleGrant))
+          this.login();
+        await this.renew(granted);
+        return this.fetch(path, init, true);
+      }
     }
     return response;
   };
+  /**
+   * After a server restart the browser's login holds but the page's
+   * workbench grant is gone: while /auth/status still says signed in, take
+   * a new grant quietly, the same init a reload runs; only a signed-out
+   * status leads to the login page. Requests refused together share one
+   * renewal; one refused under an older grant only asks again.
+   */
+  private async renew(granted: string): Promise<void> {
+    if (this.renewing) return this.renewing;
+    if (this.clientId !== granted) return;
+    this.staleGrant = granted;
+    this.renewing = (async () => {
+      let signedIn: boolean;
+      try {
+        const auth = await fetch("/auth/status");
+        if (!auth.ok) throw new Error(`http-${auth.status}`);
+        signedIn =
+          record(await auth.json(), "authentication").authenticated === true;
+      } catch (error) {
+        throw new ApiError(
+          "暂时连不上服务，请稍后重试。",
+          "server-unavailable",
+          "retryable",
+          { cause: error },
+        );
+      }
+      if (!signedIn) this.login();
+      this.stream?.close();
+      this.stream = null;
+      await this.connect(new AbortController().signal);
+    })().finally(() => {
+      this.renewing = null;
+    });
+    return this.renewing;
+  }
   private login(): never {
     if (!this.loginRedirected) {
       this.loginRedirected = true;
@@ -245,6 +298,11 @@ export class ApiClient {
       body: "{}",
     });
     if (!response.ok) throw new Error("退出失败，请检查网络后重试。");
+    this.signedOut();
+  }
+  /** This browser's login ended (退出 here or for every browser): to the login page. */
+  signedOut(): void {
+    this.loginRedirected = true;
     this.close();
     location.replace("/auth");
   }
