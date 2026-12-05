@@ -76,19 +76,27 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
     expect(
       await page.getByRole("button", { name: "刷新配置", exact: true }).count(),
     ).toBe(0);
-    // Signing out belongs to no section: it is the page's last line.
-    const logout = page.locator(".settings-content > .settings-logout");
-    expect(await logout.getByRole("button").textContent()).toBe("退出登录");
+    // Signing out belongs to no section: the signed-in browsers and the
+    // ways out are the page's last part.
+    const logout = page.locator(
+      ".settings-content > .settings-browsers > .settings-logout",
+    );
+    expect(await logout.getByRole("button").allTextContents()).toEqual([
+      "退出所有浏览器",
+      "退出登录",
+    ]);
     expect(
       await page.evaluate(() => {
         const content = document.querySelector(".settings-content")!;
-        return content.lastElementChild?.classList.contains("settings-logout");
+        return content.lastElementChild?.classList.contains(
+          "settings-browsers",
+        );
       }),
     ).toBe(true);
     // An inline text action is written in the pen's colour (rule 10).
     expect(
       await logout
-        .getByRole("button")
+        .getByRole("button", { name: "退出登录", exact: true })
         .evaluate((button) => getComputedStyle(button).color),
     ).toBe(await penColour(page));
 

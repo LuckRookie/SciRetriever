@@ -781,6 +781,13 @@
     /* Down to the page's foot. */
     flex: 1 0 auto;
   }
+  /* While the selection bar floats over the list's foot, the list leaves
+     room for it: the last row scrolls clear of the bar. */
+  .library-page:has(.selection-bar) .library-results-region {
+    padding-bottom: calc(
+      var(--space-5) + var(--selection-bar-height, 52px) + var(--space-3)
+    );
+  }
   .library-scroll {
     position: relative;
     outline: none;
@@ -2432,12 +2439,48 @@
     padding: 0;
     list-style: none;
   }
+  /* One fixed grid on every row (page specs “批次记录”): name | state |
+     counts on line 1, the state badges at one x down the list; on line 2
+     the time under the name and, at the right, the PDF sentence and the
+     buttons. The state column holds the longest state word. */
   .intake-record {
+    --intake-state-column: 6.5em;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: var(--space-2) var(--space-5);
+    grid-template-columns:
+      minmax(0, 1fr) var(--intake-state-column)
+      minmax(12em, 22em);
+    align-items: center;
+    gap: 2px var(--space-4);
     padding: var(--space-3) 0;
     border-top: 1px solid var(--line);
+  }
+  .intake-record-main,
+  .intake-record-side,
+  .intake-record-state {
+    display: contents;
+  }
+  .intake-record-title,
+  .intake-record-rename {
+    grid-area: 1 / 1;
+  }
+  .intake-record-meta {
+    grid-area: 2 / 1;
+  }
+  /* A rename's error, under the row. */
+  .intake-record-main
+    > :not(.intake-record-title, .intake-record-rename, .intake-record-meta) {
+    grid-area: 3 / 1 / 4 / -1;
+  }
+  .intake-record-state > :first-child {
+    grid-area: 1 / 2;
+    justify-self: start;
+  }
+  .intake-record-counts {
+    grid-area: 1 / 3;
+  }
+  .intake-record-next {
+    grid-area: 2 / 2 / 3 / 4;
+    justify-self: end;
   }
   .intake-record[data-open] {
     margin-inline: calc(-1 * var(--space-3));
@@ -2445,11 +2488,6 @@
     border-radius: var(--radius-md);
     border-top-color: transparent;
     background: var(--sel);
-  }
-  .intake-record-main {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
   }
   .intake-record-title {
     display: flex;
@@ -2510,27 +2548,61 @@
   .intake-record-counts b {
     color: var(--fg);
   }
-  .intake-record-counts .quiet {
+  .intake-record-quiet {
     color: var(--fg3);
+    font-size: var(--text-caption);
   }
-  .intake-record-side {
-    display: grid;
-    justify-items: end;
-    align-content: start;
-    gap: var(--space-1);
-  }
-  .intake-record-state {
-    padding-top: 2px;
+  .intake-record-next {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
   }
   .intake-record-pdf {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
     font-variant-numeric: tabular-nums;
   }
+  .intake-record-pdf .intake-bar {
+    width: 96px;
+    height: 4px;
+  }
+  .intake-record-actions {
+    display: inline-flex;
+    gap: var(--space-1);
+  }
+  .intake-record-actions:empty {
+    display: none;
+  }
+  /* Narrow: the name over the row, then state and counts, then the rest. */
   @media (max-width: 700px) {
     .intake-record {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: var(--intake-state-column) minmax(0, 1fr);
     }
-    .intake-record-side {
-      justify-items: start;
+    .intake-record-title,
+    .intake-record-rename,
+    .intake-record-meta {
+      grid-column: 1 / -1;
+    }
+    .intake-record-title,
+    .intake-record-rename {
+      grid-row: 1;
+    }
+    .intake-record-meta {
+      grid-row: 2;
+    }
+    .intake-record-state > :first-child {
+      grid-area: 3 / 1;
+    }
+    .intake-record-counts {
+      grid-area: 3 / 2;
+    }
+    .intake-record-next {
+      grid-area: 4 / 1 / 5 / -1;
+      justify-self: start;
+      justify-content: flex-start;
     }
   }
 

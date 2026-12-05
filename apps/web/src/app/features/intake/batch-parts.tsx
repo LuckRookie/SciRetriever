@@ -1,26 +1,19 @@
 import type { IntakeBatchSummary } from "@sciretriever/contracts";
+import { Badge } from "../../components/index.js";
+import type { StatusTone } from "../../components/index.js";
 import {
-  Badge,
-  type BadgeStatus,
-  type StatusTone,
-} from "../../components/index.js";
-import { batchStateText } from "../../data/imports.js";
+  batchPhase,
+  PHASE_BADGES,
+  PHASE_WORDS,
+} from "../../data/intake-words.js";
 
-/** A finished batch shows its result; the others their state. */
+/**
+ * The batch's state in the one set of words “进行中” and the batch rows use
+ * (data/intake-words.ts), coloured by design core rule 5.
+ */
 export function BatchBadge({ batch }: { batch: IntakeBatchSummary }) {
-  const status: BadgeStatus =
-    batch.state === "running"
-      ? "running"
-      : batch.state === "awaiting-confirmation"
-        ? "pdf"
-        : batch.state === "finished"
-          ? batch.result === "completed"
-            ? "completed"
-            : batch.result === "failed"
-              ? "failed"
-              : "partial"
-          : "metadata";
-  return <Badge status={status}>{batchStateText(batch)}</Badge>;
+  const phase = batchPhase(batch);
+  return <Badge status={PHASE_BADGES[phase]}>{PHASE_WORDS[phase]}</Badge>;
 }
 
 /** Counts as “label n”, the zero ones left out unless asked to stay. */

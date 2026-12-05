@@ -7,8 +7,6 @@ import {
   type IntakeBatchSummary,
   type IntakeBatchItem,
   type IntakeDecision,
-  type IntakeBatchResult,
-  type IntakeBatchState,
   type IntakeFileStatus,
   type IntakeItemResult,
   type IntakeLookupItem,
@@ -16,33 +14,15 @@ import {
   type IntakeSummary,
 } from "@sciretriever/contracts";
 import { intakeStrings } from "../strings.js";
+import { acceptBatch } from "./intake-mode.js";
 import { record, type JsonRecord } from "./wire.js";
 
 /** The intake interface (ADR 0063): one batch from creation to report. */
 export const intakeRoute = (id: string, action: string) =>
   `/api/v1/intake/batches/${encodeURIComponent(id)}/${action}`;
 export const readBatch = (value: unknown): IntakeBatch =>
-  parseIntakeBatch(value);
+  parseIntakeBatch(acceptBatch(value));
 
-export const BATCH_STATES: Record<IntakeBatchState, string> = {
-  collecting: "收集中",
-  "awaiting-confirmation": "待确认",
-  running: "进行中",
-  finished: "已结束",
-  cancelled: "已取消",
-  withdrawn: "已撤回",
-};
-export const BATCH_RESULTS: Record<IntakeBatchResult, string> = {
-  completed: "完成",
-  partial: "部分完成",
-  failed: "失败",
-  interrupted: "中断",
-};
-/** A finished batch names its result; the others their state. */
-export const batchStateText = (batch: IntakeBatchSummary) =>
-  batch.state === "finished" && batch.result
-    ? BATCH_RESULTS[batch.result]
-    : BATCH_STATES[batch.state];
 export const isActive = (batch: IntakeBatchSummary) =>
   batch.state === "collecting" ||
   batch.state === "awaiting-confirmation" ||

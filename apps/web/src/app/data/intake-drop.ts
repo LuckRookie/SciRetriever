@@ -201,28 +201,52 @@ export const pickedFiles = (list: FileList | null): DroppedFile[] =>
     path: file.webkitRelativePath || null,
   }));
 
+/** How the batch is to be confirmed and where its papers go (2.4.2). */
+export interface DropOptions {
+  /** “after-recognition”: PDFs only, the service confirms once recognized. */
+  readonly confirmation?: "after-recognition";
+  /** The folders the papers go into, kept on the batch. */
+  readonly folderIds?: readonly string[];
+  /** Stops sending files: 取消 while they go. */
+  readonly signal?: AbortSignal;
+  /** The batch exists: its id, before any file is sent. */
+  readonly onCreated?: (batchId: string) => void;
+}
 /**
  * One drop becomes one batch (page specs “入库 · 文件”): an export goes in as
  * its data and the PDFs beside it as file items the service pairs by path;
- * PDFs alone become file-only items. Nothing is written to the library here.
+ * PDFs alone become file-only items. Nothing is written to the library here;
+ * a batch confirmed after recognition is written by the service later.
  */
 export async function submitDrop(
   api: ApiClient,
   drop: SortedDrop,
   format: string | null,
   progress: (sent: number, total: number) => void,
+  options: DropOptions = {},
 ): Promise<string> {
   const exported = drop.exports[0];
   if (exported && !format) throw new Error("请选择导出文件的格式。");
-  const { batch } = await api.call("/api/v1/intake/batches", {
-    format: exported ? format : "file",
-    source: null,
-    scope: exported
-      ? `网页上传 ${exported.file.name}`
-      : `网页上传 ${drop.pdfs.length} 个 PDF`,
-    file_name: exported ? exported.file.name : null,
-  });
+  const { batch } = await api.call(
+    "/api/v1/intake/batches",
+    {
+      format: exported ? format : "file",
+      source: null,
+      scope: exported
+        ? `网页上传 ${exported.file.name}`
+        : `网页上传 ${drop.pdfs.length} 个 PDF`,
+      file_name: exported ? exported.file.name : null,
+      ...(options.confirmation && !exported
+        ? { confirmation: options.confirmation }
+        : {}),
+      ...(options.folderIds?.length
+        ? { folder_ids: [...options.folderIds] }
+        : {}),
+    },
+    options.signal,
+  );
   const id = readBatch(batch).batch_id;
+  options.onCreated?.(id);
   if (exported)
     await api.call(intakeRoute(id, "data"), {
       sequence: 0,
@@ -234,7 +258,7 @@ export async function submitDrop(
     await api.send(
       intakeRoute(id, "file-items"),
       pdf.file,
-      undefined,
+      options.signal,
       fileHeaders(pdf),
     );
     progress(++sent, drop.pdfs.length);
