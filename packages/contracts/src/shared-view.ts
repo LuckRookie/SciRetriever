@@ -40,6 +40,9 @@ export const SHARED_VIEW_LIMITS = Object.freeze({
 
 export const SHARED_VIEW_PAGES = [
   "lib",
+  "archive",
+  "tags",
+  "snapshots",
   "disc",
   "ins",
   "ask",
@@ -52,25 +55,20 @@ export const SHARED_VIEW_PAGES = [
   "set",
   "lab",
   "gallery",
-  "archive",
-  "tags",
-  "snapshots",
   "reader",
 ] as const;
 export type SharedViewPage = (typeof SHARED_VIEW_PAGES)[number];
 
 export const SHARED_VIEW_SETTINGS_SECTIONS = [
-  "paths",
-  "sources",
+  "appearance",
   "models",
-  "parser",
+  "acquire",
+  "fulltext",
+  "agents",
   "network",
-  "cred",
+  "paths",
   "status",
   "advanced",
-  "appearance",
-  "agents",
-  "archive",
 ] as const;
 export type SharedViewSettingsSection =
   (typeof SHARED_VIEW_SETTINGS_SECTIONS)[number];
@@ -81,13 +79,15 @@ export type SharedViewReadingMaterial =
 
 export const SHARED_VIEW_READING_VIEWS = [
   "pdf",
-  "document",
-  "overview",
-  "outline",
+  "doc",
+  "know",
+  "edit",
+  "results",
 ] as const;
 export type SharedViewReadingView = (typeof SHARED_VIEW_READING_VIEWS)[number];
 
 export const SHARED_VIEW_READING_LAYERS = [
+  "map",
   "overview",
   "outline",
   "full",
@@ -338,7 +338,7 @@ function parseNote(value: unknown): string {
 
 const CREDENTIAL_PARAM_PATTERN =
   /^(?:authorization|bearer|token|access[_-]?token|api[_-]?key|apikey|key|password|passwd|secret|credential|auth|csrf|x-workbench-csrf|cookie)$/iu;
-const CONNECTION_PARAM_PATTERN = /^(?:session|client_id)$/iu;
+const CONNECTION_PARAM_PATTERN = /^client_id$/iu;
 
 function validateRelativeWorkbenchUrl(
   value: unknown,
@@ -387,16 +387,18 @@ function validateRelativeWorkbenchUrl(
 }
 
 /**
- * Sanitize a relative workbench address sent by an open web page: strips
- * connection params such as `session`, and rejects external hosts or credentials.
+ * Sanitize a relative workbench address sent by an open web page: strips the
+ * connection param `client_id` while keeping `session` (batch-page param), and
+ * rejects external hosts or credentials.
  */
 export function sanitizeSharedViewAddress(value: unknown): string {
   return validateRelativeWorkbenchUrl(value, "sanitize");
 }
 
 /**
- * Strictly validate an Agent-supplied `SharedShow` address: rejects external
- * hosts, any `session` / connection param, or credential material.
+ * Strictly validate an Agent-supplied `SharedShow` address: accepts `session`
+ * (batch-page param) and rejects external hosts, `client_id`, or credential
+ * material.
  */
 export function parseSharedShowAddress(value: unknown): string {
   return validateRelativeWorkbenchUrl(value, "strict");

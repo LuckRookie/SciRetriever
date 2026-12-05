@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   SHARED_VIEW_LIMITS,
+  SHARED_VIEW_PAGES,
+  SHARED_VIEW_READING_LAYERS,
+  SHARED_VIEW_READING_VIEWS,
+  SHARED_VIEW_SETTINGS_SECTIONS,
   SharedViewAddressError,
   parseSharedShow,
   parseSharedShowAddress,
@@ -26,14 +30,15 @@ const sha = "a".repeat(64);
 const ts = "2026-12-05T06:00:00.000Z";
 
 describe("shared-view contracts", () => {
-  it("parses valid SharedView upsert payload and strips session param from address", () => {
+  it("parses valid SharedView upsert payload, strips client_id, and preserves batch session param", () => {
     const viewId = uuid(1);
     const parsed = parseSharedViewUpsertRequest({
       view_id: viewId,
       view: {
         interacted_at: ts,
         page: "reader",
-        address: "/?view=lib&session=abc123&literature=lit%3Atest-1",
+        address:
+          "/?view=lib&session=batch-123&client_id=tab-9&literature=lit%3Atest-1",
         library: {
           query: { text: "argyrodite" },
           folder_id: uuid(2),
@@ -47,8 +52,8 @@ describe("shared-view contracts", () => {
           material: "document",
           pdf_sha256: sha,
           document_version_id: uuid(4),
-          view: "document",
-          layer: "full",
+          view: "doc",
+          layer: "map",
           language: "bilingual",
           anchor: {
             kind: "document",
@@ -89,8 +94,81 @@ describe("shared-view contracts", () => {
       },
     });
     expect(parsed.view_id).toBe(viewId);
-    expect(parsed.view.address).toBe("/?view=lib&literature=lit%3Atest-1");
+    expect(parsed.view.address).toBe(
+      "/?view=lib&session=batch-123&literature=lit%3Atest-1",
+    );
+    expect(parsed.view.reading?.view).toBe("doc");
+    expect(parsed.view.reading?.layer).toBe("map");
     expect(parsed.view.reading?.visible_mark_ids).toEqual([uuid(5), uuid(6)]);
+
+    // All web-aligned page, reading.view, reading.layer, and settings values are accepted
+    expect(SHARED_VIEW_PAGES).toEqual([
+      "lib",
+      "archive",
+      "tags",
+      "snapshots",
+      "disc",
+      "ins",
+      "ask",
+      "syn",
+      "ext",
+      "task",
+      "web",
+      "agent",
+      "stats",
+      "set",
+      "lab",
+      "gallery",
+      "reader",
+    ]);
+    expect(SHARED_VIEW_READING_VIEWS).toEqual([
+      "pdf",
+      "doc",
+      "know",
+      "edit",
+      "results",
+    ]);
+    expect(SHARED_VIEW_READING_LAYERS).toEqual([
+      "map",
+      "overview",
+      "outline",
+      "full",
+    ]);
+    expect(SHARED_VIEW_SETTINGS_SECTIONS).toEqual([
+      "appearance",
+      "models",
+      "acquire",
+      "fulltext",
+      "agents",
+      "network",
+      "paths",
+      "status",
+      "advanced",
+    ]);
+    for (const page of SHARED_VIEW_PAGES)
+      expect(
+        parseSharedViewUpsertRequest({ view_id: viewId, view: { page } }).view
+          .page,
+      ).toBe(page);
+    for (const view of SHARED_VIEW_READING_VIEWS)
+      expect(
+        parseSharedViewUpsertRequest({
+          view_id: viewId,
+          view: { reading: { view } },
+        }).view.reading?.view,
+      ).toBe(view);
+    for (const layer of SHARED_VIEW_READING_LAYERS)
+      expect(
+        parseSharedViewUpsertRequest({
+          view_id: viewId,
+          view: { reading: { layer } },
+        }).view.reading?.layer,
+      ).toBe(layer);
+    for (const settings of SHARED_VIEW_SETTINGS_SECTIONS)
+      expect(
+        parseSharedViewUpsertRequest({ view_id: viewId, view: { settings } })
+          .view.settings,
+      ).toBe(settings);
   });
 
   it("enforces all field limits and rejects extra/spoofed fields", () => {
@@ -224,13 +302,29 @@ describe("shared-view contracts", () => {
       }),
     ).toThrow();
 
-    // Settings only allows known section names (never form values)
-    expect(() =>
-      parseSharedViewUpsertRequest({
-        view_id: viewId,
-        view: { settings: "api_key=secret" },
-      }),
-    ).toThrow();
+    // Settings and reading.view only allow aligned web values (never form values or retired names)
+    for (const badSettings of [
+      "api_key=secret",
+      "sources",
+      "parser",
+      "cred",
+      "archive",
+    ]) {
+      expect(() =>
+        parseSharedViewUpsertRequest({
+          view_id: viewId,
+          view: { settings: badSettings },
+        }),
+      ).toThrow();
+    }
+    for (const badView of ["document", "overview", "outline", "split"]) {
+      expect(() =>
+        parseSharedViewUpsertRequest({
+          view_id: viewId,
+          view: { reading: { view: badView } },
+        }),
+      ).toThrow();
+    }
   });
 
   it("validates SharedShow targets, note limit (200), addresses, and strict response shapes", () => {
@@ -290,12 +384,15 @@ describe("shared-view contracts", () => {
       }),
     ).toThrow();
 
-    // Address validation: reject external host, session param, credentials, path outside '/', over 2048 chars
+    // Address validation: accepts batch session param; rejects external host, client_id, credentials, path outside '/', over 2048 chars
+    expect(parseSharedShowAddress(`/?view=lib&session=${uuid(9)}`)).toBe(
+      `/?view=lib&session=${uuid(9)}`,
+    );
     for (const badAddress of [
       "https://evil.example/?view=lib",
       "//evil.example/?view=lib",
       "/other?view=lib",
-      "/?view=lib&session=xyz",
+      "/?view=lib&client_id=xyz",
       "/?view=lib&token=secret",
       "/?view=lib&api_key=123",
       "/?view=lib&authorization=Bearer+abc",
@@ -307,10 +404,10 @@ describe("shared-view contracts", () => {
       );
     }
 
-    // sanitizeSharedViewAddress strips session, but still rejects external host / credentials
-    expect(sanitizeSharedViewAddress("/?session=abc&view=set")).toBe(
-      "/?view=set",
-    );
+    // sanitizeSharedViewAddress strips client_id, preserves session, and rejects external host / credentials
+    expect(
+      sanitizeSharedViewAddress("/?client_id=abc&session=batch-1&view=lib"),
+    ).toBe("/?session=batch-1&view=lib");
     expect(() =>
       sanitizeSharedViewAddress("http://127.0.0.1:4174/?view=lib"),
     ).toThrow(SharedViewAddressError);

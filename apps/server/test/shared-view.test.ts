@@ -268,7 +268,7 @@ async function startSharedViewFixture(options: {
 }
 
 describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", () => {
-  it("tracks open views, heartbeats, 3-min TTL, 16-view cap eviction, unique current, session stripping, and server-filled browser", async () => {
+  it("tracks open views, heartbeats, 3-min TTL, 16-view cap eviction, unique current, client_id stripping (preserving session), and server-filled browser", async () => {
     const home = await makeTempHome();
     let now = Date.UTC(2026, 11, 5, 6, 0, 0);
     const f = await startSharedViewFixture({ home, now: () => now });
@@ -298,7 +298,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
       );
       expect(tooBig.status).toBe(413);
 
-      // Send two views; session param stripped on save; server fills browser
+      // Send two views; client_id stripped on save while batch session param is kept; server fills browser
       const view1 = randomUUID();
       const view2 = randomUUID();
       expect(
@@ -308,7 +308,8 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
             view: {
               interacted_at: new Date(now - 5000).toISOString(),
               page: "lib",
-              address: "/?view=lib&session=secret-tab-id&sort=intake-desc",
+              address:
+                "/?view=lib&session=batch-42&client_id=secret-tab-id&sort=intake-desc",
             },
           })
         ).status,
@@ -343,7 +344,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         view_id: view1,
         browser: "Chrome · macOS",
         current: false,
-        address: "/?view=lib&sort=intake-desc",
+        address: "/?view=lib&session=batch-42&sort=intake-desc",
       });
       const initialUpdatedAt = q1.views[1]!.updated_at;
 
@@ -356,7 +357,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
             Date.UTC(2026, 11, 5, 6, 0, 0) - 5000,
           ).toISOString(),
           page: "lib",
-          address: "/?view=lib&sort=intake-desc",
+          address: "/?view=lib&session=batch-42&sort=intake-desc",
         },
       });
       now += 61 * 1000; // total 3m01s since view2's last heartbeat, 1m01s since view1's heartbeat
@@ -696,7 +697,7 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
           "shared-view-address-invalid",
         ],
         [
-          { kind: "address", address: "/?view=lib&session=abc" },
+          { kind: "address", address: "/?view=lib&client_id=abc" },
           "shared-view-address-invalid",
         ],
         [
@@ -744,7 +745,10 @@ describe("Shared view (Web routes, settings file, HTTP MCP, and SharedShow)", ()
         { kind: "scope", batch_id: batch.batch_id },
         { kind: "scope", filter_id: filter.filter_id },
         { kind: "scope", query: { text: "Synthetic" } },
-        { kind: "address", address: "/?view=lib&sort=intake-desc" },
+        {
+          kind: "address",
+          address: `/?view=lib&session=${batch.batch_id}&sort=intake-desc`,
+        },
       ];
       const createdIds: string[] = [];
       for (let i = 0; i < validTargets.length; i++) {

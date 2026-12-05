@@ -1608,7 +1608,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
 export const SHARED_VIEW_TOOLS: readonly Tool[] = [
   tool(
     "shared_view_query",
-    "Read the shared view of open Web workbench pages ({enabled, views, shows}) in memory. Call this first whenever the user refers to 'this paper', 'this paragraph', 'here', 'my selection', or what they are currently looking at; rely on the view with current=true. Views carry identifiers and anchors only (never full text); use read_literature, document_read, or marks_query to read content. Read-only; records last_read_at and last_read_by (mcp:web-key).",
+    "Read the shared view of open Web workbench pages ({enabled, views}) in memory. Call this first whenever the user refers to 'this paper', 'this paragraph', 'here', 'my selection', or what they are currently looking at; rely on the view with current=true. Views carry identifiers and anchors only (never full text); use read_literature, document_read, or marks_query to read content. Read-only; records last_read_at and last_read_by (mcp:web-key).",
     object({}),
     true,
   ),
