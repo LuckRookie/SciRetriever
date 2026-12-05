@@ -159,7 +159,11 @@ async function connect(note: string | null = null) {
     address,
     h("label", { for: "key" }, "Web 密钥"),
     key,
-    h("p", { class: "note" }, "登录文献库用的密码，或启动时显示的 api_key。"),
+    h(
+      "p",
+      { class: "note" },
+      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+    ),
     h("div", { class: "actions" }, submit),
     status,
   );

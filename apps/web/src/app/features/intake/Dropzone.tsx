@@ -146,6 +146,7 @@ export function Dropzone() {
           }}
         />
       </div>
+      <p className="ui-description">{intakeStrings.zoteroExport}</p>
       {exported ? (
         <div className="intake-drop-export">
           <span>

@@ -236,14 +236,14 @@ export const retrievalStrings = {
     `书目检索已按新规则重写，共 ${count.toLocaleString("zh-CN")} 篇。`,
   libraryFailed: "书目检索没有重写完，可以重试。",
 } as const;
-/** 找文献 → Zotero: the two ways (page specs “找文献 · Zotero”, ADR 0063 §10); not the extension. */
+/** 找文献 (page specs “找文献”): the words its tabs share. */
 export const intakeStrings = {
-  zoteroProgram:
-    "在装了 Zotero 的电脑上运行 Zotero 导入程序，把一个库或其中几个分类连同分类、标签、PDF 与批注导入文献库；可以请 Agent 代为运行，也可以自己运行。",
+  /** Where the Web key is kept (ADR 0077); the page never shows the key. */
+  webKeyWhere:
+    "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+  /** 找文献 → 文件: a Zotero export is dropped here too (page specs “找文献 · 文件”). */
   zoteroExport:
-    "不用程序时，在 Zotero 里导出 BibTeX 或 RIS（勾选导出文件），连同附件文件夹拖进“文件”；分类的层级与批注带不过来。",
-  zoteroGuide:
-    "步骤见使用说明《导入文献》的“Zotero”一节（docs/guides/importing.md）。",
+    "从 Zotero 导出的 BibTeX、RIS（勾选导出文件）连同附件文件夹也拖到这里；分类的层级与批注带不过来，要带上它们，请 Agent 从 Zotero 导入。",
   /** 找文献 → 文件: what a drop may hold (literature materials 6.4.14). */
   supported:
     "支持 PDF；BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（.enw、.xml）、NoteExpress（.net）导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本",

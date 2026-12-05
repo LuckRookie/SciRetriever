@@ -12,13 +12,14 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
   });
   try {
     await captureFeature(w.page, "react-intake");
-    // Five ways in, by where papers come from (page specs “找文献”).
+    // Four ways in, by where papers come from; Zotero is an Agent's work
+    // (page specs “找文献”).
     expect(
       await w.page
         .getByRole("tablist", { name: "找文献的方式" })
         .getByRole("tab")
         .allTextContents(),
-    ).toEqual(["检索", "指定文献", "文件", "Zotero", "网页"]);
+    ).toEqual(["检索", "指定文献", "文件", "网页"]);
     const discoveries: unknown[] = [];
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -216,18 +217,25 @@ it("records each import as a batch, narrows it by its keywords and gets PDFs for
   }
 }, 120000);
 
-it("gives the extension's three steps on 网页 without a connection state; Zotero gives the import program and an export (ADR 0063 §10, ADR 0075)", async () => {
+it("gives the extension's three steps on 网页 without a connection state, the key's file under the third; 文件 says a Zotero export is dropped there (ADR 0063 §10, ADR 0077)", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
     const panel = page.getByRole("tabpanel");
-    // Zotero: the two ways, nothing about the extension, no buttons.
-    await page.getByRole("tab", { name: "Zotero", exact: true }).click();
-    await panel.getByText(intakeStrings.zoteroProgram).waitFor();
-    await panel.getByText(intakeStrings.zoteroExport).waitFor();
-    await panel.getByText(intakeStrings.zoteroGuide).waitFor();
-    expect(await panel.getByText(/扩展/u).count()).toBe(0);
-    expect(await panel.getByRole("button").count()).toBe(0);
+    // 文件: one secondary line under the drop zone for a Zotero export.
+    await page.getByRole("tab", { name: "文件", exact: true }).click();
+    const note = panel.getByText(intakeStrings.zoteroExport, { exact: true });
+    await note.waitFor();
+    expect(intakeStrings.zoteroExport).toBe(
+      "从 Zotero 导出的 BibTeX、RIS（勾选导出文件）连同附件文件夹也拖到这里；分类的层级与批注带不过来，要带上它们，请 Agent 从 Zotero 导入。",
+    );
+    expect(await note.getAttribute("class")).toBe("ui-description");
+    expect(
+      await panel.evaluate(() => {
+        const zone = document.querySelector(".intake-dropzone")!;
+        return zone.nextElementSibling?.textContent ?? null;
+      }),
+    ).toBe(intakeStrings.zoteroExport);
     // 网页: three steps, each with its button; the library does not register
     // extensions, so no state is shown.
     await page.getByRole("tab", { name: "网页", exact: true }).click();
@@ -256,6 +264,11 @@ it("gives the extension's three steps on 网页 without a connection state; Zote
       .nth(2)
       .getByRole("button", { name: "复制文献库地址", exact: true })
       .waitFor();
+    // Under the third step, where the key is; the key itself is never shown.
+    const where = steps.nth(2).locator("p.ui-description");
+    expect(await where.textContent()).toBe(
+      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+    );
     expect(await panel.getByText(/已连接|没有连接|连接码|设备/u).count()).toBe(
       0,
     );

@@ -2235,9 +2235,6 @@
   .intake-extension p {
     margin: 0;
   }
-  .intake-extension-state {
-    color: var(--fg2);
-  }
   .intake-extension-steps {
     display: grid;
     gap: var(--space-2);
@@ -2246,6 +2243,10 @@
   }
   .intake-extension-steps > li > * + * {
     margin-left: var(--space-2);
+  }
+  /* A step's note sits on its own line under the step. */
+  .intake-extension-steps > li > p {
+    margin: var(--space-1) 0 0;
   }
   .intake-counts {
     display: inline-flex;
