@@ -12,6 +12,7 @@ import {
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
+import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
@@ -264,7 +265,11 @@ it("admits Web key for page capture, refuses Web login with 403 intake-key-requi
           identifiers: [{ namespace: "arxiv", value: "2601.12345" }],
         },
       }),
-    ).toMatchObject({ found: true, literature_id: arxiv.literature_id });
+    ).toMatchObject({
+      found: true,
+      matched_by: "identity",
+      literature_id: arxiv.literature_id,
+    });
     const saved = await f.call(f.key, "pages/save", request());
     for (const path of [
       "/api/v1/import/sessions/list",
@@ -314,6 +319,8 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       metadata: r.metadata,
     });
     expect(before.found).toBe(false);
+    expect(before.matched_by).toBeNull();
+    expect(before).not.toHaveProperty("possible_duplicates");
 
     const [a, b] = await Promise.all([
       f.call(f.key, "pages/save", r),
@@ -351,7 +358,9 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       }),
     ).toMatchObject({
       found: true,
+      matched_by: "identity",
       literature_id: a.literature_id,
+      library_title: "Captured page title",
       has_pdf: false,
     });
     expect(
@@ -717,11 +726,14 @@ it("saves a title-only page into the shared open batch and rejects an empty item
     });
     expect(preview).toMatchObject({
       found: false,
+      matched_by: null,
+      literature_id: null,
+      library_title: null,
       metadata: { title: "A title without identifiers", identifiers: [] },
       has_pdf: false,
       pdf_url: null,
-      possible_duplicates: [],
     });
+    expect(preview).not.toHaveProperty("possible_duplicates");
     expect(preview).not.toHaveProperty("sha256");
     expect(f.sql("SELECT * FROM intake_batches")).toEqual([]);
     const input = {
@@ -734,6 +746,8 @@ it("saves a title-only page into the shared open batch and rejects an empty item
       batch_id: expect.any(String),
       literature_id: expect.any(String),
       disposition: "created",
+      matched_by: null,
+      library_title: null,
     });
     expect(
       (await f.app.library.detail(saved.literature_id)).literature.metadata,
@@ -775,6 +789,162 @@ it("saves a title-only page into the shared open batch and rejects an empty item
       });
       expect(response.status).toBe(403);
     }
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("treats suspected duplicates as existing in page capture, collects candidates, breaks ties by smallest literature_id, adds folders, supplements missing PDF, and rejects duplicate_decision", async () => {
+  const f = await fixture();
+  try {
+    // Reject removed duplicate_decision field on /pages/save.
+    const rejected = await f.send(f.key, "pages/save", {
+      request_id: randomUUID(),
+      metadata: { title: "Rejected decision payload" },
+      duplicate_decision: { kind: "new" },
+    });
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).code).toBe("intake-input-invalid");
+
+    // Seed two equally similar candidate papers (collected = false) without identifiers
+    // to verify both candidate collection and smallest-literature_id tie-breaking.
+    const baseTitle = "Solid electrolytes: a comprehensive review";
+    const topicBatch = await startIntake(
+      f.app.database,
+      "topic",
+      "Topic candidates",
+      {},
+      "cli",
+    );
+    const makeCandidate = async (year: number) => {
+      const obs = parseMetadataObservation({
+        observation_id: randomUUID(),
+        provenance: {
+          provenance_id: randomUUID(),
+          source_kind: "metadata-provider",
+          source_name: "crossref",
+          source_record_id: `cand-${year}`,
+          observed_at: "2026-11-01T00:00:00Z",
+          input_sha256: "b".repeat(64),
+          parameters_sha256: null,
+        },
+        metadata: {
+          ...EMPTY_METADATA,
+          title: baseTitle,
+          publication_year: year,
+          authors: [
+            {
+              kind: "person",
+              display_name: "Jane Doe",
+              given_name: "Jane",
+              family_name: "Doe",
+              orcid: null,
+              affiliations: [],
+            },
+          ],
+        },
+        source_type: null,
+        source_type_mapping_version: null,
+        version_role: null,
+        version_links: [],
+        declared_keywords: [],
+        reference_texts: [],
+        reference_count: null,
+        cited_by_count: null,
+        asset_hints: [],
+      });
+      const res = await f.app.identity.observe(obs, {
+        intake_batch_id: topicBatch,
+      });
+      if (res.disposition !== "accepted") throw new Error("expected accepted");
+      return res.literature_id;
+    };
+    const candA = await makeCandidate(2020);
+    const candB = await makeCandidate(2021);
+    await finishIntake(f.app.database, topicBatch, "completed");
+    const expectedWinner = candA < candB ? candA : candB;
+    expect((await f.app.library.detail(expectedWinner)).collected).toBe(false);
+
+    const targetFolder = (await f.app.folders.manage({
+      operation: "create",
+      request: { name: "Similarity target", parent_id: null, position: null },
+    })) as { folder_id: string };
+    const missingFolder = "00000000-0000-4000-8000-000000000099";
+
+    const similarMetadata = {
+      title: baseTitle + "s",
+      authors: [
+        {
+          kind: "person",
+          display_name: "Jane Doe",
+          given_name: "Jane",
+          family_name: "Doe",
+          orcid: null,
+          affiliations: [],
+        },
+      ],
+    };
+
+    const preview = await f.call(f.key, "pages/preview", {
+      metadata: similarMetadata,
+    });
+    expect(preview).toMatchObject({
+      found: true,
+      matched_by: "similarity",
+      literature_id: expectedWinner,
+      library_title: baseTitle,
+      has_pdf: false,
+    });
+    expect(preview).not.toHaveProperty("possible_duplicates");
+
+    const saved = await f.call(f.key, "pages/save", {
+      request_id: randomUUID(),
+      metadata: similarMetadata,
+      folder_ids: [targetFolder.folder_id, missingFolder],
+      file: { file_name: "supplement.pdf" },
+    });
+    expect(saved).toMatchObject({
+      literature_id: expectedWinner,
+      matched_by: "similarity",
+      library_title: baseTitle,
+      missing_folder_ids: [missingFolder],
+      file: { action: "upload", status: "pending" },
+    });
+    expect(["matched", "enriched"]).toContain(saved.disposition);
+
+    // Upload supplements the missing primary PDF on the similarity-matched paper.
+    const bytes = workbenchPdf();
+    const delivery = await fetch(
+      `${f.server.origin}/api/v1/intake/batches/${saved.batch_id}/files/${saved.file.file_id}/bytes`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${f.key}`,
+          "Content-Type": "application/pdf",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: Buffer.from(bytes),
+      },
+    );
+    expect(delivery.status).toBe(200);
+    expect((await delivery.json()).result.file.status).toBe("uploaded");
+
+    const detail = await f.app.library.detail(expectedWinner);
+    expect(detail.collected).toBe(true);
+    expect(detail.primary_pdf).not.toBeNull();
+    expect(
+      detail.metadata_observations.some(
+        (o) => o.provenance.source_name === "web-capture",
+      ),
+    ).toBe(true);
+    expect(
+      f.sql(
+        `SELECT folder_id, literature_id FROM folder_members WHERE literature_id='${expectedWinner}'`,
+      ),
+    ).toEqual([
+      { folder_id: targetFolder.folder_id, literature_id: expectedWinner },
+    ]);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
   } finally {
     await f.close();
   }

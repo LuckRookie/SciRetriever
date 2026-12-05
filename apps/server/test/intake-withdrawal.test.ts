@@ -173,12 +173,6 @@ it("keeps retained new-decision ownership atomic and permits retry after registr
     await f.app.importSessions.putData(b.batch_id, 0, {
       records: [{ ...input, external_id: "duplicate-new" }],
     });
-    await f.app.importSessions.confirm(b.batch_id);
-    const item = (await f.app.importSessions.items(b.batch_id)).items[0]!;
-    expect(item.disposition).toBe("pending-decision");
-    expect((await f.app.importSessions.status(b.batch_id)).state).toBe(
-      "finished",
-    );
     expect(
       f.rows("SELECT * FROM intake_batch_objects WHERE batch_id=?", b.batch_id),
     ).toEqual([]);
@@ -201,14 +195,7 @@ it("keeps retained new-decision ownership atomic and permits retry after registr
         f.rows(`SELECT * FROM ${table} ORDER BY rowid`),
       ]),
     );
-    await expect(
-      f.app.importSessions.decide(
-        b.batch_id,
-        item.item_id,
-        { kind: "new" },
-        { kind: "local", origin: "web" },
-      ),
-    ).rejects.toThrow();
+    await expect(f.app.importSessions.confirm(b.batch_id)).rejects.toThrow();
     for (const table of tables)
       expect(f.rows(`SELECT * FROM ${table} ORDER BY rowid`), table).toEqual(
         before[table],
@@ -216,13 +203,7 @@ it("keeps retained new-decision ownership atomic and permits retry after registr
     await f.transaction(() =>
       f.db.exec("DROP TRIGGER synthetic_late_registration_failure"),
     );
-    const result = await f.app.importSessions.decide(
-      b.batch_id,
-      item.item_id,
-      { kind: "new" },
-      { kind: "local", origin: "web" },
-    );
-    expect(result.disposition).toBe("created");
+    await f.app.importSessions.confirm(b.batch_id);
     const published = (await f.app.importSessions.report(b.batch_id)).items[0]!;
     expect(published.disposition).toBe("created");
     expect(published.literature_id).not.toBeNull();

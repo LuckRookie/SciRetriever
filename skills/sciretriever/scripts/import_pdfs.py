@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Import PDFs that come without a bibliography file (format `file`).
 
-Usage: import_pdfs.py [--config-dir DIR] [--wait SECONDS] [--confirm] FOLDER_OR_FILE [...]
+Usage: import_pdfs.py [--config-dir DIR] [--wait SECONDS] FOLDER_OR_FILE [...]
 
 Collects the .pdf files under the given paths (symbolic links are not
 followed), creates one intake batch of file-only items, sends every file with
 its path relative to the given folder, starts the preview and reads it until
-recognition ends, prints a summary and stops: the user confirms on the web.
---confirm confirms only when nothing waits for a decision; use it only when
-the user said to import directly. Connection files are those of
-upload_files.py (default ~/.config/sciretriever); no token is accepted on the
-command line or printed, and no full local path is printed. Only the batch ID
-and the given paths are kept locally (import-pdfs.json in the config
-directory); re-running continues the same unconfirmed batch and does not send
-a file the batch already holds.
+recognition ends (after which the server automatically admits the batch in the
+background without confirmation), and prints a summary. Connection files are
+those of upload_files.py (default ~/.config/sciretriever); no token is accepted
+on the command line or printed, and no full local path is printed. Only the
+batch ID and the given paths are kept locally (import-pdfs.json in the config
+directory); re-running continues the same collecting batch and does not send a
+file the batch already holds.
 """
 import argparse
 import collections as counters
@@ -97,12 +96,10 @@ def items(client, batch):
 
 
 def summarize(preview, listed):
-    """Each file in exactly one class, by the preview's own counts.
+    """Each file in its preview class.
 
-    The preview counts every admitted record once: new (created, of which
-    needs_metadata have no recognized bibliography), already in the library
-    (matched, restored), possible duplicate, conflict or rejected. The items
-    only add which new ones have candidates to pick from.
+    Under ADR 0079, suspected duplicates and candidate matches are admitted
+    without stopping: created includes suspected duplicates and needs_metadata.
     """
     files = [i for i in listed if i.get("origin") == "file"]
     records = (preview.get("summary") or {}).get("records") or {}
@@ -116,18 +113,16 @@ def summarize(preview, listed):
         "existing": count("matched") + count("restored"),
         "duplicates": count("possible_duplicates"),
         "conflicts": count("conflicts"),
-        # Among the new ones: no bibliography chosen yet among candidates.
-        "candidates": sum(1 for i in files if state(i) == "candidates" and i.get("needs_decision")
-                          and not i.get("possible_duplicates")),
+        "candidates": sum(1 for i in files if state(i) == "candidates"),
         "rejected_total": count("rejected"),
         "rejected": counters.Counter(i.get("reason") or "rejected" for i in rejected),
         "rejected_names": sorted(i.get("file_name") or "" for i in rejected),
-        "decisions": sum(1 for i in files if i.get("needs_decision")),
     }
 
 
 def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=sys.stdout, sleep=time.sleep,
         clock=time.monotonic):
+    del confirm  # Batches admit automatically once recognition finishes.
     try:
         found = collect(paths)
     except TooMany:
@@ -140,11 +135,12 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
         print("给定的路径下没有 PDF。", file=output)
         return 2
     given = [str(Path(p).expanduser().resolve()) for p in paths]
-    state, batch = load_state(config_dir), None
+    state, batch, already_previewed = load_state(config_dir), None, False
     if state and state.get("paths") == given and isinstance(state.get("batch_id"), str):
         current = client.call("/api/v1/intake/batches/" + state["batch_id"] + "/status", {})["batch"]
         if current["state"] in ("collecting", "awaiting-confirmation"):
             batch = state["batch_id"]
+            already_previewed = ((current.get("recognition") or {}).get("state") in ("running", "done"))
     if batch is None:
         label = Path(given[0]).name[:1024]
         batch = client.call("/api/v1/intake/batches", {
@@ -153,48 +149,51 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
             "file_name": label if label.strip() and label.isprintable() else None})["batch"]["batch_id"]
         save_state(config_dir, batch, given)
     base = "/api/v1/intake/batches/" + batch
-    # The batch's own items say what was already sent: file names, counted.
-    sent = counters.Counter(i.get("file_name") for i in items(client, batch) if i.get("origin") == "file")
     delivered, failed = 0, counters.Counter()
-    for path, relative, name in found:
-        if sent[name]:
-            sent[name] -= 1
-            continue
-        extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
-        if relative:
-            extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(relative, safe="")
-        try:
-            with open(path, "rb") as stream:
-                client.post(base + "/file-items", stream, "application/pdf", os.fstat(stream.fileno()).st_size, extra)
-            delivered += 1
-        except upload.ConnectionLost:
-            raise
-        except upload.RequestFailure as error:
-            failed[error.code] += 1
-        except OSError:
-            failed["local-file-unreadable"] += 1
+    if not already_previewed:
+        # The batch's own items say what was already sent: file names, counted.
+        sent = counters.Counter(i.get("file_name") for i in items(client, batch) if i.get("origin") == "file")
+        for path, relative, name in found:
+            if sent[name]:
+                sent[name] -= 1
+                continue
+            extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
+            if relative:
+                extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(relative, safe="")
+            try:
+                with open(path, "rb") as stream:
+                    client.post(base + "/file-items", stream, "application/pdf", os.fstat(stream.fileno()).st_size,
+                                extra)
+                delivered += 1
+            except upload.ConnectionLost:
+                raise
+            except upload.RequestFailure as error:
+                failed[error.code] += 1
+            except OSError:
+                failed["local-file-unreadable"] += 1
     deadline = clock() + wait
     while True:
         preview = client.call(base + "/preview", {})
         recognition = preview.get("recognition") or {}
-        if recognition.get("state") in ("done", "cancelled"):
+        batch_state = (preview.get("batch") or {}).get("state")
+        if recognition.get("state") in ("done", "cancelled") or batch_state in ("running", "finished", "cancelled"):
             break
         if clock() >= deadline:
             print(f"已交 {delivered} 个文件；认篇还在进行（{recognition.get('recognized', 0)}/"
-                  f"{recognition.get('total', 0)}）。稍后重跑同一条命令即可继续，已交的文件不会重交。", file=output)
+                  f"{recognition.get('total', 0)}），认篇结束后服务端会自动入库。稍后重跑同一条命令即可查看进度。",
+                  file=output)
             batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
             print(f"批次 {batch}：{batch_url}（找文献 → 批次记录）。", file=output)
             return 1
         sleep(2)
     s = summarize(preview, items(client, batch))
     print(f"本次交了 {delivered} 个文件，批次里共 {s['files']} 个。", file=output)
-    recognized = s["created"] - s["needs_metadata"]
-    print(f"确认后会入库 {s['created']} 篇：认出书目的 {recognized} 篇，书目待补 {s['needs_metadata']} 篇"
-          + (f"（其中 {s['candidates']} 篇有候选，可在网页上挑）" if s["candidates"] else "") + "。",
+    recognized = max(0, s["created"] - s["needs_metadata"])
+    print(f"预计入库 {s['created']} 篇：认出书目的 {recognized} 篇，书目待补 {s['needs_metadata']} 篇"
+          + (f"（其中 {s['candidates']} 篇有候选，已按书目待补入库）" if s["candidates"] else "") + "。",
           file=output)
-    print(f"已在库 {s['existing']} 篇；可能重复 {s['duplicates']} 个（不决定就不入库）；"
+    print(f"已在库 {s['existing']} 篇；疑似重复 {s['duplicates']} 个（已作为新篇入库，可事后扫库处理）；"
           f"冲突 {s['conflicts']} 个；被拒绝 {s['rejected_total']} 个。", file=output)
-    print(f"需要决定：可能是这一篇 {s['candidates']} 个，可能重复 {s['duplicates']} 个。", file=output)
     if s["rejected"]:
         print("被拒绝：" + "，".join(f"{k} {v}" for k, v in sorted(s["rejected"].items())), file=output)
         for name in s["rejected_names"]:
@@ -203,14 +202,11 @@ def run(client, config_dir, paths, *, wait=DEFAULT_WAIT, confirm=False, output=s
         print("没交成（重跑可补交）：" + "，".join(f"{k} {v}" for k, v in sorted(failed.items())), file=output)
     batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
     page = f"{batch_url}（找文献 → 批次记录，批次 {batch}）"
-    if confirm and not s["decisions"] and not failed:
-        client.call(base + "/confirm", {})
-        print("已确认，入库在后台进行。进度与报告见：" + page + "。", file=output)
-        return 0
-    if confirm:
-        print("还有需要决定的条目或没交成的文件，没有确认；请先在网页上处理：" + page + "。", file=output)
-        return 1
-    print("请在网页上预览、决定并确认：" + page + "。", file=output)
+    batch_state = (preview.get("batch") or {}).get("state")
+    if batch_state == "finished":
+        print("已入库完成。报告见：" + page + "。", file=output)
+    else:
+        print("认篇已结束，服务端自动入库中。进度与报告见：" + page + "。", file=output)
     return 1 if failed else 0
 
 
@@ -218,7 +214,7 @@ def main(argv=None, output=sys.stdout):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config-dir", type=Path, help="含 address 与 connection.json 的连接配置目录")
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="等认篇结束的秒数，默认 600")
-    parser.add_argument("--confirm", action="store_true", help="使用者明确说过直接入库时才用")
+    parser.add_argument("--confirm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"

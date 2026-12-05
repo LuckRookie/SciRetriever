@@ -155,7 +155,7 @@ async function fixture(adapters: readonly ImportAdapter[] = []) {
   const status = async (id: string) =>
     (await ok<{ batch: IntakeBatch }>(`/batches/${id}/status`)).batch;
   const complete = async (id: string) => {
-    await ok(`/batches/${id}/confirm`);
+    await ok(`/batches/${id}/preview`);
     await vi.waitFor(
       async () => expect((await status(id)).state).toBe("finished"),
       { timeout: 20_000 },
@@ -304,7 +304,7 @@ it("enforces 10000 groups and cross-part external-key conflicts through HTTP", a
       expect(
         await f.api(`/batches/${other}/data`, { sequence: 1, data }),
       ).toMatchObject({ status: 400, body: { code: "intake-data-conflict" } });
-      expect((await f.status(other)).state).toBe("awaiting-confirmation");
+      expect((await f.status(other)).state).toBe("collecting");
       // Same-sequence replacement remains legal; a rejected next part did not reserve its keys.
       await f.ok(`/batches/${other}/data`, { sequence: 0, data });
     }
@@ -335,12 +335,15 @@ it("rejects excessive depth, cycles and missing groups over HTTP while accepting
       expect(result.status).toBe(expected ? 400 : 200);
       if (expected) {
         expect(result.body.code).toBe(expected);
-        expect(await f.api(`/batches/${id}/confirm`)).toMatchObject({
-          status: 400,
-          body: { code: expected },
-        });
+      } else {
+        await vi.waitFor(
+          async () => expect((await f.status(id)).state).toBe("finished"),
+          { timeout: 20_000 },
+        );
       }
     }
+    const afterValid = Number(f.sql("SELECT count(*) n FROM folders")[0]!.n);
+    expect(afterValid).toBeGreaterThan(0);
     for (const [parent, code] of [
       ["self", "intake-group-cycle"],
       ["missing", "intake-group-missing"],
@@ -360,13 +363,15 @@ it("rejects excessive depth, cycles and missing groups over HTTP while accepting
         body: { code },
       });
     }
-    expect(f.sql("SELECT count(*) n FROM folders")[0]!.n).toBe(0);
+    expect(Number(f.sql("SELECT count(*) n FROM folders")[0]!.n)).toBe(
+      afterValid,
+    );
   } finally {
     await f.close();
   }
 }, 40_000);
 
-it("decodes each part once per preview and HTTP confirmation, including background admission", async () => {
+it("decodes each part once per preview and background admission", async () => {
   const decode = vi.fn(limitsAdapter.decode);
   const f = await fixture([{ ...limitsAdapter, decode }]);
   try {
@@ -375,8 +380,10 @@ it("decodes each part once per preview and HTTP confirmation, including backgrou
       await f.ok(`/batches/${id}/data`, { sequence, data: 1 });
     expect(decode).toHaveBeenCalledTimes(2);
     await f.ok(`/batches/${id}/preview`);
-    expect(decode).toHaveBeenCalledTimes(4);
-    await f.complete(id);
+    await vi.waitFor(
+      async () => expect((await f.status(id)).state).toBe("finished"),
+      { timeout: 20_000 },
+    );
     expect(decode).toHaveBeenCalledTimes(6);
     expect(f.parseCalls).toBe(0);
   } finally {
@@ -410,7 +417,11 @@ it("persists metadata_only and excludes attachments without leaving pending file
         expect(preview.summary.excluded).toEqual([
           { kind: "metadata-only-attachment", count: 3 },
         ]);
-        const report = await f.complete(id);
+        await vi.waitFor(
+          async () => expect((await f.status(id)).state).toBe("finished"),
+          { timeout: 20_000 },
+        );
+        const report = await f.ok<IntakeReport>(`/batches/${id}/report`);
         expect(report.batch).toMatchObject({
           state: "finished",
           result: "completed",
@@ -428,7 +439,6 @@ it("persists metadata_only and excludes attachments without leaving pending file
           { kind: "additional-file", count: 1 },
           { kind: "non-pdf-file", count: 1 },
         ]);
-        await f.ok(`/batches/${id}/confirm`);
         await vi.waitFor(
           async () =>
             expect((await f.status(id)).progress?.phase).toBe("files"),

@@ -619,9 +619,14 @@ it("parses add-from-reference requests, results, and batch request reference sou
   ).toThrow();
 });
 
-it("parses confirmation=after-recognition, folder_ids, and batch list filters", async () => {
-  const { parseIntakeCreate, parseIntakeBatchListFilters, INTAKE_LIMITS } =
-    await import("../src/index.js");
+it("parses folder_ids and batch list states filters while rejecting removed confirmation and needs_decision fields", async () => {
+  const {
+    parseIntakeCreate,
+    parseIntakeBatchListFilters,
+    parseIntakePageSave,
+    INTAKE_LIMITS,
+    INTAKE_ERROR_STATUSES,
+  } = await import("../src/index.js");
   const f1 = "00000000-0000-4000-8000-0000000000a1";
   const f2 = "00000000-0000-4000-8000-0000000000a2";
 
@@ -630,7 +635,6 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
       format: "file",
       source: null,
       scope: "Dragged PDFs",
-      confirmation: "after-recognition",
       folder_ids: [f1, f2, f1],
     }),
   ).toEqual({
@@ -640,11 +644,10 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
     file_name: null,
     import_user_tags: true,
     metadata_only: false,
-    confirmation: "after-recognition",
     folder_ids: [f1, f2],
   });
 
-  // Defaults when confirmation and folder_ids are omitted
+  // Defaults when folder_ids is omitted
   expect(
     parseIntakeCreate({
       format: "bibtex",
@@ -652,34 +655,21 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
       scope: "Export file",
     }),
   ).toMatchObject({
-    confirmation: "batch",
     folder_ids: [],
   });
 
-  // after-recognition rejects non-file, source !== null, or metadata_only: true
+  // Removed confirmation field and invalid folder_ids are rejected
   for (const bad of [
     {
-      format: "bibtex",
+      format: "file",
       source: null,
       scope: "x",
-      confirmation: "after-recognition",
-    },
-    {
-      format: "file",
-      source: {
-        system: "zotero",
-        library_id: "groups/1",
-        identity: "global",
-        name: "G",
-      },
-      scope: "x",
-      confirmation: "after-recognition",
+      confirmation: "batch",
     },
     {
       format: "file",
       source: null,
       scope: "x",
-      metadata_only: true,
       confirmation: "after-recognition",
     },
     {
@@ -706,22 +696,59 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
   ])
     expect(() => parseIntakeCreate(bad)).toThrow();
 
-  // IntakeBatch accepts confirmation=after-recognition and folder_ids on import batches only
+  // Removed duplicate_decision on /pages/save is rejected
+  expect(() =>
+    parseIntakePageSave({
+      request_id: f1,
+      page: {
+        url: "https://example.org/paper",
+        title: "Paper",
+        meta: [],
+        json_ld: [],
+        is_pdf: false,
+      },
+      duplicate_decision: { kind: "new" },
+    }),
+  ).toThrow();
+
+  // Removed routes and error codes are absent from the contract tables
+  expect(
+    INTAKE_HTTP_ENDPOINTS.some(
+      (r) => r[2] === "confirm" || r[2] === "item-decide",
+    ),
+  ).toBe(false);
+  expect(INTAKE_ERROR_STATUSES).not.toHaveProperty("intake-decision-invalid");
+  expect(INTAKE_ERROR_STATUSES).not.toHaveProperty(
+    "intake-recognition-pending",
+  );
+  expect(INTAKE_ERROR_STATUSES).not.toHaveProperty("intake-decision-required");
+
+  // IntakeBatch still parses legacy awaiting-confirmation rows for read compatibility
   const autoBatch = {
     ...batch,
     kind: "import",
-    state: "awaiting-confirmation",
-    confirmation: "after-recognition",
+    state: "collecting",
+    confirmation: null,
     folder_ids: [f1, f2],
     file_items: 2,
     recognition: { state: "idle", recognized: 0, total: 2 },
     request: { format: "file", file_name: null },
   };
   expect(parseIntakeBatch(autoBatch)).toMatchObject({
-    confirmation: "after-recognition",
+    confirmation: null,
     folder_ids: [f1, f2],
     file_items: 2,
     recognition: { state: "idle", recognized: 0, total: 2 },
+  });
+  expect(
+    parseIntakeBatch({
+      ...autoBatch,
+      state: "awaiting-confirmation",
+      confirmation: "after-recognition",
+    }),
+  ).toMatchObject({
+    state: "awaiting-confirmation",
+    confirmation: "after-recognition",
   });
   const { full_text: _ft, estimates: _est, ...autoSummary } = autoBatch;
   void _ft;
@@ -730,7 +757,7 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
     file_items: 2,
     recognition: { state: "idle", recognized: 0, total: 2 },
   });
-  // Confirmed batch with file_items must have recognition=null
+  // Running batch with file_items must have recognition=null
   expect(
     parseIntakeBatch({
       ...autoBatch,
@@ -774,14 +801,13 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
     parseIntakeBatch({ ...autoBatch, folder_ids: [f1, f1] }),
   ).toThrow();
 
-  // List query filters (states + needs_decision)
+  // List query filters accept states and reject removed needs_decision
   expect(
     parseIntakeBatchQuery({
       operation: "list",
       request: {
         limit: 20,
-        states: ["collecting", "awaiting-confirmation", "collecting"],
-        needs_decision: true,
+        states: ["collecting", "running", "collecting"],
       },
     }),
   ).toEqual({
@@ -789,26 +815,26 @@ it("parses confirmation=after-recognition, folder_ids, and batch list filters", 
     request: {
       limit: 20,
       cursor: null,
-      states: ["collecting", "awaiting-confirmation"],
-      needs_decision: true,
+      states: ["collecting", "running"],
     },
   });
   expect(
     parseIntakeBatchSummaryQuery({
       operation: "list-summary",
-      request: { needs_decision: false },
+      request: { states: ["finished"] },
     }),
   ).toEqual({
     operation: "list-summary",
-    request: { limit: 50, cursor: null, needs_decision: false },
+    request: { limit: 50, cursor: null, states: ["finished"] },
   });
-  expect(
-    parseIntakeBatchListFilters({ states: ["running"], needs_decision: true }),
-  ).toEqual({ states: ["running"], needs_decision: true });
+  expect(parseIntakeBatchListFilters({ states: ["running"] })).toEqual({
+    states: ["running"],
+  });
   for (const bad of [
     { states: ["unknown"] },
     { states: "running" },
-    { needs_decision: "yes" },
+    { needs_decision: true },
+    { needs_decision: false },
   ])
     expect(() =>
       parseIntakeBatchQuery({ operation: "list", request: bad }),

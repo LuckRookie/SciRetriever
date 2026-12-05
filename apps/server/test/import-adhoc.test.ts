@@ -1,11 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { EMPTY_METADATA } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { createMcpServer } from "../src/mcp/server.js";
@@ -172,7 +171,7 @@ async function* chunks(bytes: Uint8Array) {
   yield bytes;
 }
 
-it("reports a corrected no-identifier BibTeX title as a possible duplicate without admitting it twice (review M4)", async () => {
+it("admits a corrected no-identifier BibTeX title as created while recording possible_duplicates (ADR 0079)", async () => {
   const f = await fixture();
   try {
     const first = await f.create("review-M4.bib");
@@ -188,16 +187,25 @@ it("reports a corrected no-identifier BibTeX title as a possible duplicate witho
     );
     const preview = await f.app.importSessions.preview(second.batch_id);
     expect(preview.summary.records.possible_duplicates).toBe(1);
-    expect(preview.summary.records.created).toBe(0);
-    expect(f.count("literatures")).toBe(1);
-    await f.app.importSessions.confirm(second.batch_id);
+    expect(preview.summary.records.created).toBe(1);
+    await vi.waitFor(
+      async () =>
+        expect((await f.app.importSessions.status(second.batch_id)).state).toBe(
+          "finished",
+        ),
+      { timeout: 20_000 },
+    );
     const report = await f.app.importSessions.report(second.batch_id);
-    expect(report.summary.records.pending_decision).toBe(1);
+    expect(report.summary.records.pending_decision).toBe(0);
+    expect(report.summary.records.possible_duplicates).toBe(1);
+    expect(report.summary.records.created).toBe(1);
     expect(report.items[0]).toMatchObject({
-      disposition: "pending-decision",
-      literature_id: null,
+      disposition: "created",
+      literature_id: expect.any(String),
     });
-    expect(f.count("literatures")).toBe(1);
+    const items = (await f.app.importSessions.items(second.batch_id)).items;
+    expect(items[0]!.possible_duplicates).toHaveLength(1);
+    expect(f.count("literatures")).toBe(2);
   } finally {
     await f.close();
   }
@@ -228,12 +236,14 @@ it.each(["bibtex", "biblatex", "ris"] as const)(
         { kind: "additional-file", count: 1 },
         { kind: "non-pdf-file", count: 1 },
       ]);
-      expect(f.count("literatures")).toBe(0);
-      const confirmed = await f.app.importSessions.confirm(s.batch_id);
-      expect(confirmed).toMatchObject({
-        state: "running",
-        progress: { files: { pending: 1 } },
-      });
+      await vi.waitFor(
+        async () =>
+          expect(await f.app.importSessions.status(s.batch_id)).toMatchObject({
+            state: "running",
+            progress: { files: { pending: 1 } },
+          }),
+        { timeout: 20_000 },
+      );
       const file = (await f.app.importSessions.missingFiles(s.batch_id))
         .items[0]!;
       expect(file).toMatchObject({
@@ -277,15 +287,26 @@ it("isolates simultaneous file sessions while deduplicating repeated bibliograph
     expect(
       (await f.app.importSessions.preview(first.batch_id)).summary.records,
     ).toMatchObject({ created: 1, matched: 0 });
-    expect(f.count("literatures")).toBe(0);
-    await f.app.importSessions.confirm(first.batch_id);
+    await vi.waitFor(
+      async () =>
+        expect((await f.app.importSessions.status(first.batch_id)).state).toBe(
+          "finished",
+        ),
+      { timeout: 20_000 },
+    );
     const result = (await f.app.importSessions.report(first.batch_id))
       .items[0]!;
     await f.app.importSessions.putData(second.batch_id, 0, bibliography);
     expect(
       (await f.app.importSessions.preview(second.batch_id)).summary.records,
     ).toMatchObject({ created: 0, matched: 1 });
-    await f.app.importSessions.confirm(second.batch_id);
+    await vi.waitFor(
+      async () =>
+        expect((await f.app.importSessions.status(second.batch_id)).state).toBe(
+          "finished",
+        ),
+      { timeout: 20_000 },
+    );
     expect(
       (await f.app.importSessions.report(second.batch_id)).items[0]!
         .disposition,
@@ -458,11 +479,11 @@ it("allows file sessions for all local actors and preserves real CLI/stdio bibli
       expect(s.initiated_by).toBe(`local:${origin}`);
       await f.app.importSessions.cancel(s.batch_id);
     }
-    const device = await f.app.importSessions.create(
-      { format: "ris", source: null, scope: "device file" },
-      { kind: "device", connection_id: randomUUID() },
+    const webKey = await f.app.importSessions.create(
+      { format: "ris", source: null, scope: "web-key file" },
+      { kind: "web-key" },
     );
-    expect(device.source?.identity).toBe("adhoc");
+    expect(webKey.source?.identity).toBe("adhoc");
     const path = join(f.home, "batch-fixture.bib"),
       withAttachment = bibliography.replace(
         "year={2026}",

@@ -157,7 +157,7 @@ async function httpFixture(recognition?: IntakeRecognitionService) {
   };
 }
 
-it("auto-confirms an after-recognition file batch after a single preview without further polling, including unrecognized files with needs_metadata", async () => {
+it("auto-admits a file batch after a single preview without further polling, including unrecognized files with needs_metadata, and rejects post-preview uploads", async () => {
   const recognized = recognizedObservation(
     "10.5555/auto-recognized",
     "Auto-recognized solid electrolyte paper",
@@ -173,25 +173,26 @@ it("auto-confirms an after-recognition file batch after a single preview without
   );
   try {
     const targetFolder = await f.folder("Dropped PDFs");
+    // Removed confirmation field is rejected with intake-input-invalid.
+    const badConfirmField = await f.post("batches", {
+      format: "file",
+      source: null,
+      scope: "Invalid confirmation field",
+      confirmation: "after-recognition",
+    });
+    expect(badConfirmField.status).toBe(400);
+    expect(badConfirmField.code).toBe("intake-input-invalid");
+
     const created = await f.post("batches", {
       format: "file",
       source: null,
       scope: "Dragged PDFs",
-      confirmation: "after-recognition",
       folder_ids: [targetFolder],
     });
     expect(created.status).toBe(200);
     const batchId = created.result.batch.batch_id as string;
-    expect(created.result.batch.confirmation).toBe("after-recognition");
+    expect(created.result.batch.confirmation).toBeNull();
     expect(created.result.batch.folder_ids).toEqual([targetFolder]);
-
-    // Sending data segments to an after-recognition batch returns intake-input-invalid.
-    const badData = await f.post(`batches/${batchId}/data`, {
-      sequence: 0,
-      data: { records: [] },
-    });
-    expect(badData.status).toBe(400);
-    expect(badData.code).toBe("intake-input-invalid");
 
     // Upload one recognizable PDF and one unrecognized PDF.
     const pdf1 = recognitionPdf({
@@ -221,7 +222,22 @@ it("auto-confirms an after-recognition file batch after a single preview without
     const preview = await f.post(`batches/${batchId}/preview`, {});
     expect(preview.status).toBe(200);
 
-    // Wait for server-driven recognition + auto-confirmation to finish on its own.
+    // After preview is requested, uploading more data or file items is rejected with 409 intake-batch-state.
+    const lateData = await f.post(`batches/${batchId}/data`, {
+      sequence: 0,
+      data: { records: [] },
+    });
+    expect(lateData.status).toBe(409);
+    expect(lateData.code).toBe("intake-batch-state");
+    const lateFile = await f.upload(
+      `batches/${batchId}/file-items`,
+      pdf2,
+      "late.pdf",
+    );
+    expect(lateFile.status).toBe(409);
+    expect(lateFile.code).toBe("intake-batch-state");
+
+    // Wait for server-driven recognition + auto-admission to finish on its own.
     const done = await waitFor(
       async () =>
         (await f.post(`batches/${batchId}/status`, {})).result
@@ -240,7 +256,7 @@ it("auto-confirms an after-recognition file batch after a single preview without
   }
 }, 40_000);
 
-it("admits clean items while holding possible duplicates as pending-decision and adds late decisions to folder_ids", async () => {
+it("admits both clean items and suspected duplicates as created into folder_ids without stopping for decisions", async () => {
   const f = await httpFixture();
   try {
     // Seed an existing paper without identifiers so an uploaded PDF triggers possible-duplicate.
@@ -274,7 +290,7 @@ it("admits clean items while holding possible duplicates as pending-decision and
         ],
       },
     });
-    await f.post(`batches/${seed.result.batch.batch_id}/confirm`, {});
+    await f.post(`batches/${seed.result.batch.batch_id}/preview`, {});
     await waitFor(
       async () =>
         (await f.post(`batches/${seed.result.batch.batch_id}/status`, {}))
@@ -288,7 +304,6 @@ it("admits clean items while holding possible duplicates as pending-decision and
       format: "file",
       source: null,
       scope: "Auto batch with possible duplicate",
-      confirmation: "after-recognition",
       folder_ids: [folderA, folderB],
     });
     const batchId = created.result.batch.batch_id as string;
@@ -310,6 +325,12 @@ it("admits clean items while holding possible duplicates as pending-decision and
         .status,
     ).toBe(200);
 
+    // Delete folderB before admission: folderA gets both papers, folderB is skipped and recorded.
+    await f.app.folders.manage({
+      operation: "delete",
+      request: { folder_id: folderB },
+    });
+
     await f.post(`batches/${batchId}/preview`, {});
 
     const settled = await waitFor(
@@ -318,49 +339,47 @@ it("admits clean items while holding possible duplicates as pending-decision and
           .batch as IntakeBatch,
       (b) => b.state === "finished",
     );
-    expect(settled.result).toBe("partial");
-    expect(settled.counts.created).toBe(1);
-    expect(settled.counts.pending_decision).toBe(1);
-    expect(await f.folderMembers(folderA)).toHaveLength(1);
-    expect(await f.folderMembers(folderB)).toHaveLength(1);
-
-    // Delete folderB before resolving the late decision: folderA gets the paper, folderB is skipped and recorded.
-    await f.app.folders.manage({
-      operation: "delete",
-      request: { folder_id: folderB },
-    });
-
-    const items = await f.post(`batches/${batchId}/items`, {
-      needs: "decision",
-    });
-    expect(items.result.items).toHaveLength(1);
-    const pendingItemId = items.result.items[0].item_id as string;
-
-    const decided = await f.post(
-      `batches/${batchId}/items/${pendingItemId}/decide`,
-      { decision: { kind: "new" } },
-    );
-    expect(decided.status).toBe(200);
-    expect(decided.result.item.disposition).toBe("created");
-
-    const afterBatch = (await f.post(`batches/${batchId}/status`, {})).result
-      .batch as IntakeBatch;
-    expect(afterBatch.result).toBe("completed");
-    expect(afterBatch.counts.created).toBe(2);
-    expect(afterBatch.counts.pending_decision).toBe(0);
+    expect(settled.result).toBe("completed");
+    expect(settled.counts.created).toBe(2);
+    expect(settled.counts.pending_decision).toBe(0);
     expect(await f.folderMembers(folderA)).toHaveLength(2);
 
+    // Removed needs:"decision" filter is rejected with 400 intake-input-invalid.
+    const badFilter = await f.post(`batches/${batchId}/items`, {
+      needs: "decision",
+    });
+    expect(badFilter.status).toBe(400);
+    expect(badFilter.code).toBe("intake-input-invalid");
+
+    const allItems = await f.post(`batches/${batchId}/items`, {});
+    expect(allItems.result.items).toHaveLength(2);
+    const dupItem = allItems.result.items.find(
+      (i: { possible_duplicates: unknown[] }) =>
+        i.possible_duplicates.length > 0,
+    );
+    expect(dupItem).toBeDefined();
+    expect(dupItem.disposition).toBe("created");
+    expect(dupItem).not.toHaveProperty("needs_decision");
+
+    // Removed /decide route is no longer on the Web-key machine allowlist (403).
+    const decideRemoved = await f.post(
+      `batches/${batchId}/items/${dupItem.item_id}/decide`,
+      { decision: { kind: "new" } },
+    );
+    expect(decideRemoved.status).toBe(403);
+
     const report = await f.post(`batches/${batchId}/report`, {});
+    expect(report.result.summary.records.possible_duplicates).toBe(1);
     expect(report.result.summary.excluded).toContainEqual({
       kind: "intake-folder-target-missing",
-      count: 1,
+      count: 2,
     });
   } finally {
     await f.close();
   }
 }, 40_000);
 
-it("does not auto-confirm when preview is cancelled or never called, and resumes after server restart", async () => {
+it("cancels the batch on /preview/cancel, leaves unpreviewed batches collecting, and resumes after server restart", async () => {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-restart-auto-"));
   let releaseGate!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -392,13 +411,12 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
   });
   let app2: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
-    // 1. Batch that is previewed then cancelled via /preview/cancel -> must stay awaiting-confirmation.
+    // 1. Batch that is previewed then cancelled via /preview/cancel -> stops recognition and cancels batch.
     const cancelledBatch = await app1.importSessions.create(
       {
         format: "file",
         source: null,
         scope: "Cancelled preview batch",
-        confirmation: "after-recognition",
       },
       { kind: "local", origin: "web" },
     );
@@ -421,18 +439,18 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
       cancelledBatch.batch_id,
     );
     expect(cancelledPreview.recognition.state).toBe("cancelled");
+    expect(cancelledPreview.batch.state).toBe("cancelled");
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(
       (await app1.importSessions.status(cancelledBatch.batch_id)).state,
-    ).toBe("awaiting-confirmation");
+    ).toBe("cancelled");
 
-    // 2. Batch that is NEVER previewed -> must stay awaiting-confirmation even after restart sweep.
+    // 2. Batch that is NEVER previewed -> must stay collecting even after restart sweep.
     const unpreviewedBatch = await app1.importSessions.create(
       {
         format: "file",
         source: null,
         scope: "Never previewed batch",
-        confirmation: "after-recognition",
       },
       { kind: "local", origin: "web" },
     );
@@ -448,7 +466,7 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
       ),
     );
 
-    // 3. Batch whose recognition started before server restart -> must resume and auto-confirm on restart.
+    // 3. Batch whose recognition started before server restart -> must resume and auto-admit on restart.
     let restartLookupStarted!: () => void;
     const waitRestartLookup = new Promise<void>((resolve) => {
       restartLookupStarted = resolve;
@@ -458,7 +476,6 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
         format: "file",
         source: null,
         scope: "Interrupted before restart",
-        confirmation: "after-recognition",
       },
       { kind: "local", origin: "web" },
     );
@@ -515,13 +532,13 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
     expect(resumed.result).toBe("completed");
     expect(resumed.counts.created).toBe(1);
 
-    // Neither cancelledBatch nor unpreviewedBatch auto-confirmed!
+    // Cancelled batch stayed cancelled; unpreviewed batch stayed collecting!
     expect(
       (await app2.importSessions.status(cancelledBatch.batch_id)).state,
-    ).toBe("awaiting-confirmation");
+    ).toBe("cancelled");
     expect(
       (await app2.importSessions.status(unpreviewedBatch.batch_id)).state,
-    ).toBe("awaiting-confirmation");
+    ).toBe("collecting");
   } finally {
     await app2?.close();
     await app1.close().catch(() => undefined);
@@ -529,30 +546,28 @@ it("does not auto-confirm when preview is cancelled or never called, and resumes
   }
 }, 40_000);
 
-it("stays idempotent under concurrent manual confirm and cancel with after-recognition", async () => {
+it("stays idempotent under repeated preview and concurrent cancel, and rejects removed /confirm", async () => {
   const f = await httpFixture();
   try {
-    // Case A: concurrent manual confirm right after preview finishes.
+    // Case A: repeated preview calls during recognition/auto-admission stay idempotent.
     const b1 = await f.post("batches", {
       format: "file",
       source: null,
-      scope: "Concurrent confirm",
-      confirmation: "after-recognition",
+      scope: "Repeated preview",
     });
     const id1 = b1.result.batch.batch_id as string;
     await f.upload(
       `batches/${id1}/file-items`,
       recognitionPdf({
-        info: { title: "Concurrent confirm paper" },
-        pages: [[{ text: "Concurrent confirm paper" }]],
+        info: { title: "Repeated preview paper" },
+        pages: [[{ text: "Repeated preview paper" }]],
       }),
       "c1.pdf",
     );
-    await f.post(`batches/${id1}/preview`, {});
-    // Fire manual confirm calls concurrently while recognition/auto-confirm runs.
-    await Promise.allSettled([
-      f.post(`batches/${id1}/confirm`, {}),
-      f.post(`batches/${id1}/confirm`, {}),
+    expect((await f.post(`batches/${id1}/confirm`, {})).status).toBe(403);
+    await Promise.all([
+      f.post(`batches/${id1}/preview`, {}),
+      f.post(`batches/${id1}/preview`, {}),
     ]);
     const done1 = await waitFor(
       async () =>
@@ -562,12 +577,11 @@ it("stays idempotent under concurrent manual confirm and cancel with after-recog
     expect(done1.result).toBe("completed");
     expect(done1.counts.created).toBe(1);
 
-    // Case B: cancel during after-recognition leaves batch cleanly cancelled or finished without crash.
+    // Case B: cancel during recognition/auto-admission leaves batch cleanly cancelled or finished without crash.
     const b2 = await f.post("batches", {
       format: "file",
       source: null,
       scope: "Concurrent cancel",
-      confirmation: "after-recognition",
     });
     const id2 = b2.result.batch.batch_id as string;
     await f.upload(
@@ -634,12 +648,12 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
         ],
       },
     });
-    // Delete deletedFolder before confirmation.
+    // Delete deletedFolder before admission.
     await f.app.folders.manage({
       operation: "delete",
       request: { folder_id: deletedFolder },
     });
-    await f.post(`batches/${id1}/confirm`, {});
+    await f.post(`batches/${id1}/preview`, {});
     const done1 = await waitFor(
       async () =>
         (await f.post(`batches/${id1}/status`, {})).result.batch as IntakeBatch,
@@ -678,7 +692,7 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
         ],
       },
     });
-    await f.post(`batches/${id2}/confirm`, {});
+    await f.post(`batches/${id2}/preview`, {});
     const done2 = await waitFor(
       async () =>
         (await f.post(`batches/${id2}/status`, {})).result.batch as IntakeBatch,
@@ -710,7 +724,7 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
         ],
       },
     });
-    await f.post(`batches/${id3}/confirm`, {});
+    await f.post(`batches/${id3}/preview`, {});
     await waitFor(
       async () =>
         (await f.post(`batches/${id3}/status`, {})).result.batch as IntakeBatch,
@@ -749,7 +763,7 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
         ],
       },
     });
-    await f.post(`batches/${id4}/confirm`, {});
+    await f.post(`batches/${id4}/preview`, {});
     const done4 = await waitFor(
       async () =>
         (await f.post(`batches/${id4}/status`, {})).result.batch as IntakeBatch,
@@ -762,17 +776,17 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
   }
 }, 40_000);
 
-it("filters batch lists by states, needs_decision, and their paginated union using indexed SQL plans", async () => {
+it("filters batch lists by states using indexed SQL plans, rejects removed needs_decision, and reads legacy awaiting-confirmation and pending-decision rows", async () => {
   const f = await httpFixture();
   try {
-    // Seed a paper without identifiers so we can create finished batches with pending_decision > 0.
-    const seed = await f.post("batches", {
+    // Batch 1: finished
+    const finished1 = await f.post("batches", {
       format: "records",
       source: null,
-      scope: "Seed for list filtering",
+      scope: "Finished batch",
     });
-    const seedId = seed.result.batch.batch_id as string;
-    await f.post(`batches/${seedId}/data`, {
+    const finished1Id = finished1.result.batch.batch_id as string;
+    await f.post(`batches/${finished1Id}/data`, {
       sequence: 0,
       data: {
         records: [
@@ -780,60 +794,29 @@ it("filters batch lists by states, needs_decision, and their paginated union usi
             external_id: "seed",
             metadata: {
               ...EMPTY_METADATA,
-              title: "Indexed List Filter Duplicate Seed Title",
+              title: "Indexed List Filter Finished Title",
               publication_year: 2026,
             },
           },
         ],
       },
     });
-    await f.post(`batches/${seedId}/confirm`, {});
+    await f.post(`batches/${finished1Id}/preview`, {});
     await waitFor(
       async () =>
-        (await f.post(`batches/${seedId}/status`, {})).result
+        (await f.post(`batches/${finished1Id}/status`, {})).result
           .batch as IntakeBatch,
       (b) => b.state === "finished",
     );
 
     f.tick(2000);
-    // Batch 1: finished with pending_decision = 1
-    const pending1 = await f.post("batches", {
+    // Batch 2: collecting (empty)
+    const collecting1 = await f.post("batches", {
       format: "records",
       source: null,
-      scope: "Pending decision 1",
+      scope: "Collecting batch 1",
     });
-    const pending1Id = pending1.result.batch.batch_id as string;
-    await f.post(`batches/${pending1Id}/data`, {
-      sequence: 0,
-      data: {
-        records: [
-          {
-            external_id: "dup-1",
-            metadata: {
-              ...EMPTY_METADATA,
-              title: "Indexed List Filter Duplicate Seed Title",
-              publication_year: 2025,
-            },
-          },
-        ],
-      },
-    });
-    await f.post(`batches/${pending1Id}/confirm`, {});
-    await waitFor(
-      async () =>
-        (await f.post(`batches/${pending1Id}/status`, {})).result
-          .batch as IntakeBatch,
-      (b) => b.state === "finished",
-    );
-
-    f.tick(2000);
-    // Batch 2: collecting
-    const collecting = await f.post("batches", {
-      format: "records",
-      source: null,
-      scope: "Collecting batch",
-    });
-    const collectingId = collecting.result.batch.batch_id as string;
+    const collecting1Id = collecting1.result.batch.batch_id as string;
 
     f.tick(2000);
     // Batch 3: cancelled
@@ -846,14 +829,14 @@ it("filters batch lists by states, needs_decision, and their paginated union usi
     await f.post(`batches/${cancelledId}/cancel`, {});
 
     f.tick(2000);
-    // Batch 4: awaiting-confirmation
-    const awaiting = await f.post("batches", {
+    // Batch 4: collecting with data (never previewed)
+    const collecting2 = await f.post("batches", {
       format: "records",
       source: null,
-      scope: "Awaiting confirmation batch",
+      scope: "Collecting batch 2",
     });
-    const awaitingId = awaiting.result.batch.batch_id as string;
-    await f.post(`batches/${awaitingId}/data`, {
+    const collecting2Id = collecting2.result.batch.batch_id as string;
+    await f.post(`batches/${collecting2Id}/data`, {
       sequence: 0,
       data: {
         records: [
@@ -861,8 +844,8 @@ it("filters batch lists by states, needs_decision, and their paginated union usi
             external_id: "wait-1",
             metadata: {
               ...EMPTY_METADATA,
-              title: "Awaiting Confirmation Paper",
-              identifiers: [{ namespace: "doi", value: "10.5555/awaiting-1" }],
+              title: "Collecting With Data Paper",
+              identifiers: [{ namespace: "doi", value: "10.5555/collect-2" }],
             },
           },
         ],
@@ -870,93 +853,124 @@ it("filters batch lists by states, needs_decision, and their paginated union usi
     });
 
     f.tick(2000);
-    // Batch 5: finished with pending_decision = 1 (newest)
-    const pending2 = await f.post("batches", {
+    // Batch 5: legacy awaiting-confirmation row simulated directly in DB (no schema change).
+    const legacyAwaiting = await f.post("batches", {
       format: "records",
       source: null,
-      scope: "Pending decision 2",
+      scope: "Legacy awaiting confirmation",
     });
-    const pending2Id = pending2.result.batch.batch_id as string;
-    await f.post(`batches/${pending2Id}/data`, {
+    const legacyAwaitingId = legacyAwaiting.result.batch.batch_id as string;
+    // Batch 6: legacy finished row with a pending-decision item simulated directly in DB.
+    const legacyPending = await f.post("batches", {
+      format: "records",
+      source: null,
+      scope: "Legacy pending decision",
+    });
+    const legacyPendingId = legacyPending.result.batch.batch_id as string;
+    await f.post(`batches/${legacyPendingId}/data`, {
       sequence: 0,
       data: {
         records: [
           {
-            external_id: "dup-2",
+            external_id: "legacy-dup",
             metadata: {
               ...EMPTY_METADATA,
-              title: "Indexed List Filter Duplicate Seed Title",
+              title: "Legacy Pending Decision Paper",
               publication_year: 2025,
             },
           },
         ],
       },
     });
-    await f.post(`batches/${pending2Id}/confirm`, {});
+    await f.post(`batches/${legacyPendingId}/preview`, {});
     await waitFor(
       async () =>
-        (await f.post(`batches/${pending2Id}/status`, {})).result
+        (await f.post(`batches/${legacyPendingId}/status`, {})).result
           .batch as IntakeBatch,
       (b) => b.state === "finished",
     );
+    const rw = new DatabaseSync(join(f.home, "catalog.sqlite"));
+    try {
+      rw.prepare(
+        "UPDATE intake_batches SET state='awaiting-confirmation', confirmation='batch' WHERE batch_id=?",
+      ).run(legacyAwaitingId);
+      rw.prepare(
+        "UPDATE import_record_results SET disposition='pending-decision', literature_id=NULL WHERE batch_id=?",
+      ).run(legacyPendingId);
+    } finally {
+      rw.close();
+    }
 
-    // 1. states alone
-    const onlyOpen = await f.post("batches/list", {
-      states: ["collecting", "awaiting-confirmation"],
+    // Legacy rows remain readable through status, list, list-summary, and report.
+    const readLegacyAwaiting = await f.post(
+      `batches/${legacyAwaitingId}/status`,
+      {},
+    );
+    expect(readLegacyAwaiting.status).toBe(200);
+    expect(readLegacyAwaiting.result.batch.state).toBe("awaiting-confirmation");
+    const readLegacyReport = await f.post(
+      `batches/${legacyPendingId}/report`,
+      {},
+    );
+    expect(readLegacyReport.status).toBe(200);
+    expect(readLegacyReport.result.summary.records.pending_decision).toBe(1);
+    expect(readLegacyReport.result.items[0].disposition).toBe(
+      "pending-decision",
+    );
+
+    // 1. states filter & pagination
+    const onlyCollecting = await f.post("batches/list", {
+      states: ["collecting"],
     });
-    expect(onlyOpen.status).toBe(200);
-    expect(onlyOpen.result.items.map((b: IntakeBatch) => b.batch_id)).toEqual([
-      awaitingId,
-      collectingId,
-    ]);
+    expect(onlyCollecting.status).toBe(200);
+    expect(
+      onlyCollecting.result.items.map((b: IntakeBatch) => b.batch_id),
+    ).toEqual([collecting2Id, collecting1Id]);
 
-    // Empty states without needs_decision returns empty
+    // Empty states returns empty
     const emptyStates = await f.post("batches/list", { states: [] });
     expect(emptyStates.status).toBe(200);
     expect(emptyStates.result).toEqual({ items: [], next_cursor: null });
 
-    // 2. needs_decision: true alone
-    const onlyPending = await f.post("batches/list", { needs_decision: true });
-    expect(onlyPending.status).toBe(200);
-    expect(
-      onlyPending.result.items.map((b: IntakeBatch) => b.batch_id),
-    ).toEqual([pending2Id, pending1Id]);
+    // 2. Removed needs_decision filter is rejected with 400 intake-input-invalid
+    const badNeedsDecision = await f.post("batches/list", {
+      needs_decision: true,
+    });
+    expect(badNeedsDecision.status).toBe(400);
+    expect(badNeedsDecision.code).toBe("intake-input-invalid");
 
-    // 3. Union of states + needs_decision: true, paginated with limit=2
-    const expectedUnion = [pending2Id, awaitingId, collectingId, pending1Id];
+    // 3. Multi-state filter paginated with limit=2 (also includes legacy awaiting-confirmation)
+    const expectedOpen = [legacyAwaitingId, collecting2Id, collecting1Id];
     const page1 = await f.post("batches/list", {
       states: ["collecting", "awaiting-confirmation"],
-      needs_decision: true,
       limit: 2,
     });
     expect(page1.status).toBe(200);
     expect(page1.result.items.map((b: IntakeBatch) => b.batch_id)).toEqual(
-      expectedUnion.slice(0, 2),
+      expectedOpen.slice(0, 2),
     );
-    expect(page1.result.next_cursor).toBe(expectedUnion[1]);
+    expect(page1.result.next_cursor).toBe(expectedOpen[1]);
 
     const page2 = await f.post("batches/list", {
       states: ["collecting", "awaiting-confirmation"],
-      needs_decision: true,
       limit: 2,
       cursor: page1.result.next_cursor,
     });
     expect(page2.status).toBe(200);
     expect(page2.result.items.map((b: IntakeBatch) => b.batch_id)).toEqual(
-      expectedUnion.slice(2),
+      expectedOpen.slice(2),
     );
     expect(page2.result.next_cursor).toBeNull();
 
-    // 4. Same filter works on intake-batches query (list and list-summary) with base64url cursor pagination
+    // 4. Same filter works on intake-batches query (list-summary) with base64url cursor pagination
     const q1 = await f.app.library.intakeBatchSummaries({
       operation: "list-summary",
       request: {
         limit: 2,
         states: ["collecting", "awaiting-confirmation"],
-        needs_decision: true,
       },
     });
-    expect(q1.items.map((b) => b.batch_id)).toEqual(expectedUnion.slice(0, 2));
+    expect(q1.items.map((b) => b.batch_id)).toEqual(expectedOpen.slice(0, 2));
     expect(q1.next_cursor).not.toBeNull();
     const q2 = await f.app.library.intakeBatchSummaries({
       operation: "list-summary",
@@ -964,48 +978,29 @@ it("filters batch lists by states, needs_decision, and their paginated union usi
         limit: 2,
         cursor: q1.next_cursor,
         states: ["collecting", "awaiting-confirmation"],
-        needs_decision: true,
       },
     });
-    expect(q2.items.map((b) => b.batch_id)).toEqual(expectedUnion.slice(2));
+    expect(q2.items.map((b) => b.batch_id)).toEqual(expectedOpen.slice(2));
     expect(q2.next_cursor).toBeNull();
 
-    // 5. Verify EXPLAIN QUERY PLAN uses the dedicated indexes without full scans
+    // 5. Verify EXPLAIN QUERY PLAN uses the dedicated index without full scans
     const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
       readOnly: true,
     });
     try {
-      const unionPlan = db
+      const statePlan = db
         .prepare(
           `EXPLAIN QUERY PLAN
-          SELECT batch_id,created_at FROM (
-            SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_state_order
-            WHERE state=? ORDER BY created_at DESC,batch_id DESC LIMIT ?
-          )
-          UNION
-          SELECT batch_id,created_at FROM (
-            SELECT b.batch_id,b.created_at FROM (
-              SELECT DISTINCT batch_id FROM import_record_results INDEXED BY import_record_results_pending_decision
-              WHERE disposition='pending-decision'
-            ) p CROSS JOIN intake_batches b ON b.batch_id=p.batch_id
-            WHERE b.state IN ('running','finished') AND b.confirmed_at IS NOT NULL
-            ORDER BY b.created_at DESC,b.batch_id DESC LIMIT ?
-          )
-          ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
+          SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_state_order
+          WHERE state=? ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
         )
-        .all("collecting", 51, 51, 51)
+        .all("collecting", 51)
         .map((r) => String(r.detail))
         .join("\n");
-      expect(unionPlan).toContain(
+      expect(statePlan).toContain(
         "SEARCH intake_batches USING COVERING INDEX intake_batches_state_order",
       );
-      expect(unionPlan).toContain(
-        "USING COVERING INDEX import_record_results_pending_decision",
-      );
-      expect(unionPlan).toContain(
-        "SEARCH b USING INDEX sqlite_autoindex_intake_batches_1 (batch_id=?)",
-      );
-      expect(unionPlan).not.toContain("SCAN intake_batches");
+      expect(statePlan).not.toContain("SCAN intake_batches");
     } finally {
       db.close();
     }
@@ -1143,7 +1138,7 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
     });
     const readOld = await reopened.importSessions.status(oldBatch.batch_id);
     expect(readOld.folder_ids).toEqual([]);
-    expect(readOld.confirmation).toBe("batch");
+    expect(readOld.confirmation).toBeNull();
     expect(readOld.file_items).toBe(0);
     expect(readOld.recognition).toBeNull();
 
@@ -1155,13 +1150,12 @@ it("applies intake-auto-confirm-folders cleanly on a post-web-key-intake catalog
       {
         format: "file",
         source: null,
-        scope: "After upgrade auto-confirm",
-        confirmation: "after-recognition",
+        scope: "After upgrade file batch",
         folder_ids: [f.folder_id],
       },
       { kind: "web-key" },
     );
-    expect(autoBatch.confirmation).toBe("after-recognition");
+    expect(autoBatch.confirmation).toBeNull();
     expect(autoBatch.folder_ids).toEqual([f.folder_id]);
     expect(autoBatch.file_items).toBe(0);
     expect(autoBatch.recognition).toBeNull();
@@ -1322,59 +1316,48 @@ it("reports file_items and pre-confirmation recognition state in batch status, l
       db.close();
     }
 
-    // Cancel preview -> cancelled on status and list-summary!
+    // Cancel preview -> stops recognition AND cancels the batch!
     const cancelled = await f.post(`batches/${batchId}/preview/cancel`, {});
     expect(cancelled.status).toBe(200);
+    expect(cancelled.result.batch.state).toBe("cancelled");
     expect(cancelled.result.batch.file_items).toBe(2);
-    expect(cancelled.result.batch.recognition).toEqual({
+    expect(cancelled.result.batch.recognition).toBeNull();
+    expect(cancelled.result.recognition).toEqual({
       state: "cancelled",
       recognized: 2,
       total: 2,
-    });
-    const cancelledSummary = await f.app.library.intakeBatchSummaries({
-      operation: "list-summary",
-      request: { limit: 10 },
-    });
-    expect(
-      cancelledSummary.items.find((b) => b.batch_id === batchId),
-    ).toMatchObject({
-      file_items: 2,
-      recognition: { state: "cancelled", recognized: 2, total: 2 },
+      current: null,
     });
 
-    // Re-preview and let recognition finish -> done (2/2)!
+    // A second 2-file batch completes recognition and automatically admits to finished (recognition becomes null)!
     allowSecond = true;
     releaseSecond();
-    await f.post(`batches/${batchId}/preview`, {});
-    const doneBatch = await waitFor(
-      async () =>
-        (await f.post(`batches/${batchId}/status`, {})).result
-          .batch as IntakeBatch,
-      (b) => b.recognition?.state === "done",
-    );
-    expect(doneBatch.file_items).toBe(2);
-    expect(doneBatch.recognition).toEqual({
-      state: "done",
-      recognized: 2,
-      total: 2,
+    const batch2 = await f.post("batches", {
+      format: "file",
+      source: null,
+      scope: "Auto-admit after recognition",
     });
-    const doneSummary = await f.app.library.intakeBatchSummaries({
-      operation: "list-summary",
-      request: { limit: 10 },
-    });
-    expect(doneSummary.items.find((b) => b.batch_id === batchId)).toMatchObject(
-      {
-        file_items: 2,
-        recognition: { state: "done", recognized: 2, total: 2 },
-      },
+    const batchId2 = batch2.result.batch.batch_id as string;
+    await f.upload(
+      `batches/${batchId2}/file-items`,
+      recognitionPdf({
+        info: { title: "Batch Rec Paper A" },
+        pages: [[{ text: `Batch Rec Paper A DOI: ${doiA}` }]],
+      }),
+      "a.pdf",
     );
-
-    // Confirm batch -> recognition becomes null, file_items stays 2!
-    const confirmed = await f.post(`batches/${batchId}/confirm`, {});
-    expect(confirmed.status).toBe(200);
+    await f.upload(
+      `batches/${batchId2}/file-items`,
+      recognitionPdf({
+        info: { title: "Batch Rec Paper B" },
+        pages: [[{ text: `Batch Rec Paper B DOI: ${doiB}` }]],
+      }),
+      "b.pdf",
+    );
+    await f.post(`batches/${batchId2}/preview`, {});
     const finished = await waitFor(
       async () =>
-        (await f.post(`batches/${batchId}/status`, {})).result
+        (await f.post(`batches/${batchId2}/status`, {})).result
           .batch as IntakeBatch,
       (b) => b.state === "finished",
     );
@@ -1385,7 +1368,7 @@ it("reports file_items and pre-confirmation recognition state in batch status, l
       request: { limit: 10 },
     });
     expect(
-      finishedSummary.items.find((b) => b.batch_id === batchId),
+      finishedSummary.items.find((b) => b.batch_id === batchId2),
     ).toMatchObject({
       file_items: 2,
       recognition: null,

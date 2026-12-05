@@ -211,7 +211,6 @@ class Library:
                                               "progress": {"phase": "files"}}})
                 if self.path == base + "/data":
                     library.parts[request["sequence"]] = request["data"]
-                    library.state = "awaiting-confirmation"
                     return self.ok({"batch": {"batch_id": BATCH}})
                 if self.path == base + "/file-items":
                     library.file_items.append({
@@ -223,8 +222,9 @@ class Library:
                     return self.ok({"items": [{"origin": "file", "file_name": f["name"]}
                                               for f in library.file_items], "next_cursor": None})
                 if self.path == base + "/preview":
-                    return self.ok({"batch": {}, "summary": {"records": {"created": 3},
-                                                             "annotations": library.annotations(True)}})
+                    return self.ok({"batch": {"batch_id": BATCH, "state": library.state},
+                                    "summary": {"records": {"created": 3},
+                                                "annotations": library.annotations(True)}})
                 if self.path == base + "/report":
                     return self.ok({"batch": {}, "estimated": False, "items": [], "next_cursor": None,
                                     "summary": {"annotations": library.annotations(False)}})

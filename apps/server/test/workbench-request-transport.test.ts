@@ -98,7 +98,7 @@ async function fixture() {
         ],
       },
     });
-    await post(base + "/confirm", token, {});
+    await post(base + "/preview", token, {});
     await vi.waitFor(
       async () =>
         expect((await post(base + "/files", token, {})).items).toHaveLength(1),

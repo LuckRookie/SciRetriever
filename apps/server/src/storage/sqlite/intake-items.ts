@@ -74,6 +74,10 @@ export interface StoredIntakeItem extends IntakeBatchItem {
   readonly batch_id: string;
   readonly candidate_transfer_id: string | null;
   readonly literature_id: string | null;
+  readonly needs_decision: boolean;
+  readonly decision: IntakeDecision | null;
+  readonly decided_by: string | null;
+  readonly decided_at: string | null;
   readonly work: IntakeItemWork | null;
   readonly retain_until?: string | null;
 }
@@ -427,7 +431,7 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
     if (!["finished", "cancelled", "withdrawn"].includes(String(state)))
       fail("intake-batch-state");
     db.prepare(
-      "UPDATE intake_items SET recognition_json=NULL WHERE batch_id=? AND origin='data' AND (?<>'finished' OR ((disposition IS NULL OR disposition<>'pending-decision') AND (retain_until IS NULL OR retain_until<=? OR NOT EXISTS(SELECT 1 FROM import_files f WHERE f.item_id=intake_items.item_id AND f.status='pending'))))",
+      "UPDATE intake_items SET recognition_json=NULL WHERE batch_id=? AND origin='data' AND (?<>'finished' OR ((disposition IS NULL OR disposition<>'pending-decision') AND NOT (coalesce(disposition,'')='excluded' AND coalesce(json_extract(recognition_json,'$.result.recognition.state'),'')='candidates' AND json_type(recognition_json,'$.lookup')='object') AND (retain_until IS NULL OR retain_until<=? OR NOT EXISTS(SELECT 1 FROM import_files f WHERE f.item_id=intake_items.item_id AND f.status='pending'))))",
     ).run(r.batch_id, String(state), r.now);
     return true;
   }
@@ -544,16 +548,10 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
         old.disposition !== null
       )
         fail("intake-batch-state");
-      const choice = old.decision;
-      const decided =
-        choice?.kind === "new" ||
-        (choice?.kind === "merge" &&
-          r.candidates.some((c) => c.literature_id === choice.literature_id));
       db.prepare(
-        "UPDATE intake_items SET possible_duplicates_json=?,needs_decision=?,recognition_json=? WHERE item_id=?",
+        "UPDATE intake_items SET possible_duplicates_json=?,needs_decision=0,recognition_json=? WHERE item_id=?",
       ).run(
         JSON.stringify(r.candidates),
-        Number(r.candidates.length > 0 && !decided),
         JSON.stringify(r.work ?? old.work),
         r.item_id,
       );
@@ -655,16 +653,19 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
   if (r.kind === "put") {
     if (!["collecting", "awaiting-confirmation"].includes(String(state)))
       fail("intake-batch-state");
+    const sessionRow = db
+      .prepare(
+        "SELECT record_count,recognition_started FROM import_sessions WHERE batch_id=?",
+      )
+      .get(id);
+    if (Number(sessionRow?.recognition_started ?? 0) === 1)
+      fail("intake-batch-state");
     const s = r.item;
     isFileItem = s.origin === "file";
-    const count = Number(
-      db
-        .prepare("SELECT record_count FROM import_sessions WHERE batch_id=?")
-        .get(id)?.record_count ?? 0,
-    );
+    const count = Number(sessionRow?.record_count ?? 0);
     if (count >= IMPORT_LIMITS.records) fail("intake-batch-limit");
     db.prepare(
-      "INSERT INTO intake_items(item_id,batch_id,origin,external_id,title,file_name,candidate_transfer_id,recognition_json,unpaired,needs_decision,disposition,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO intake_items(item_id,batch_id,origin,external_id,title,file_name,candidate_transfer_id,recognition_json,unpaired,needs_decision,disposition,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?,?)",
     ).run(
       s.item_id,
       id,
@@ -675,13 +676,9 @@ export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
       s.candidate_transfer_id,
       JSON.stringify(s.work),
       Number(s.unpaired),
-      Number(s.needs_decision),
       s.disposition,
       r.now,
     );
-    db.prepare(
-      "UPDATE intake_batches SET state='awaiting-confirmation' WHERE batch_id=?",
-    ).run(id);
     // Sourceless file-only batches derive their default name from uploaded files
     // in arrival order until the user renames the batch (literature materials 6.4.2).
     const fileBatch = db

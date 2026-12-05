@@ -29,8 +29,9 @@ class Library:
 
     def __init__(self, root):
         self.secret = secrets.token_urlsafe(32)
-        self.created, self.items, self.confirmed, self.running_previews = [], [], False, 0
+        self.created, self.items, self.running_previews = [], [], 0
         self.state = "none"
+        self.previewed = False
         library = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -45,32 +46,41 @@ class Library:
                 if self.path == "/api/v1/intake/batches":
                     library.created.append(json.loads(data)["request"])
                     library.state = "collecting"
+                    library.previewed = False
                     return self.ok({"batch": {"batch_id": BATCH, "state": library.state}})
                 if self.path == base + "/status":
-                    return self.ok({"batch": {"batch_id": BATCH, "state": library.state}})
+                    rec = ({"state": "running", "recognized": 0, "total": len(library.items)}
+                           if library.previewed and library.state == "collecting" else
+                           {"state": "idle", "recognized": 0, "total": len(library.items)}
+                           if library.state == "collecting" and library.items else None)
+                    return self.ok({"batch": {"batch_id": BATCH, "state": library.state,
+                                              "file_items": len(library.items), "recognition": rec}})
                 if self.path == base + "/file-items":
+                    if library.previewed or library.state != "collecting":
+                        return self.send_json(409, {"code": "intake-batch-state"})
                     name = urllib.parse.unquote(self.headers["X-Sciretriever-File-Name"])
                     relative = self.headers.get("X-Sciretriever-Relative-Path")
                     item = {"item_id": f"{len(library.items):08d}-0000-4000-8000-000000000000",
                             "origin": "file", "file_name": name, "possible_duplicates": [],
-                            "needs_decision": False, "unpaired": False,
+                            "unpaired": False,
                             "disposition": None if data.startswith(b"%PDF") else "rejected",
                             "recognition": None,
                             "relative": urllib.parse.unquote(relative) if relative else None}
                     if item["disposition"] == "rejected":
                         item["reason"] = "pdf-invalid"
                     library.items.append(item)
-                    library.state = "awaiting-confirmation"
                     return self.ok({"item": item})
                 if self.path == base + "/items":
                     return self.ok({"items": [{k: v for k, v in i.items() if k != "relative"}
                                               for i in library.items], "next_cursor": None})
                 if self.path == base + "/preview":
+                    library.previewed = True
                     if library.running_previews:
                         library.running_previews -= 1
-                        return self.ok({"recognition": {"state": "running", "recognized": 0, "total": 1},
+                        return self.ok({"batch": {"batch_id": BATCH, "state": "collecting"},
+                                        "recognition": {"state": "running", "recognized": 0, "total": 1},
                                         "summary": {"records": {}}})
-                    # Like the server: each admitted file counted once.
+                    # Under ADR 0079: suspected duplicates and candidates are admitted as created.
                     counts = dict.fromkeys(("created", "needs_metadata", "matched", "restored",
                                             "possible_duplicates", "conflicts", "rejected"), 0)
                     for i in library.items:
@@ -82,19 +92,18 @@ class Library:
                                             "unrecognized" if "scan" in name else "recognized",
                                             "candidates": []}
                         i["possible_duplicates"] = [{"literature_id": "x"}] if "dup" in name else []
-                        i["needs_decision"] = "twin" in name or "dup" in name
                         if "dup" in name:
                             counts["possible_duplicates"] += 1
-                        elif "two" in name:  # recognized and already in the library
+                        if "two" in name:  # recognized and already in the library
                             counts["matched"] += 1
                         else:
                             counts["created"] += 1
                             counts["needs_metadata"] += i["recognition"]["state"] != "recognized"
-                    return self.ok({"recognition": {"state": "done", "recognized": 1, "total": 1},
+                    library.state = "running"
+                    return self.ok({"batch": {"batch_id": BATCH, "state": library.state},
+                                    "recognition": {"state": "done", "recognized": len(library.items),
+                                                    "total": len(library.items)},
                                     "summary": {"records": counts}})
-                if self.path == base + "/confirm":
-                    library.confirmed, library.state = True, "running"
-                    return self.ok({"batch": {"batch_id": BATCH, "state": "running"}})
                 return self.send_json(404, {"code": "route-missing"})
 
             def ok(self, result):
@@ -157,7 +166,7 @@ class ImportPdfsTests(unittest.TestCase):
         self.assertNotIn(str(self.root), text)
         return code, text
 
-    def test_sends_pdfs_with_relative_paths_summarizes_and_stops_before_confirming(self):
+    def test_sends_pdfs_with_relative_paths_and_auto_admits_after_preview(self):
         code, text = self.main(str(self.folder))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.library.created[0]["format"], "file")
@@ -165,14 +174,12 @@ class ImportPdfsTests(unittest.TestCase):
         self.assertEqual(sorted(i["relative"] for i in self.library.items),
                          ["broken.pdf", "dup.pdf", "paper two.pdf", "scan.PDF", "sub/paper one.pdf",
                           "sub/twin.pdf"])
-        self.assertFalse(self.library.confirmed)
-        # paper one new and recognized; scan and twin new without bibliography
-        # (twin with candidates); paper two already in the library; dup a
-        # possible duplicate; broken rejected: six files, each counted once.
-        self.assertIn("确认后会入库 3 篇：认出书目的 1 篇，书目待补 2 篇（其中 1 篇有候选，可在网页上挑）。", text)
-        self.assertIn("已在库 1 篇；可能重复 1 个（不决定就不入库）；冲突 0 个；被拒绝 1 个。", text)
-        self.assertIn("需要决定：可能是这一篇 1 个，可能重复 1 个。", text)
-        self.assertNotIn("没认出", text)
+        self.assertEqual(self.library.state, "running")
+        # paper one + dup new and recognized; scan and twin new without bibliography
+        # (twin with candidates); paper two already in the library; broken rejected.
+        self.assertIn("预计入库 4 篇：认出书目的 2 篇，书目待补 2 篇（其中 1 篇有候选，已按书目待补入库）。", text)
+        self.assertIn("已在库 1 篇；疑似重复 1 个（已作为新篇入库，可事后扫库处理）；冲突 0 个；被拒绝 1 个。", text)
+        self.assertNotIn("需要决定", text)
         self.assertIn("被拒绝：pdf-invalid 1", text)
         self.assertIn("  broken.pdf", text)
         self.assertIn(BATCH, text)
@@ -201,21 +208,13 @@ class ImportPdfsTests(unittest.TestCase):
         self.assertEqual(len(self.library.created), 1)
         self.assertEqual(len(self.library.items), 6)
         self.assertEqual(len({i["relative"] for i in self.library.items}), 6)
-        code, text = self.main(str(self.folder))
-        self.assertIn("本次交了 0 个文件", text)
-        self.assertEqual(len(self.library.items), 6)
+        self.assertEqual(self.library.state, "running")
 
-    def test_confirm_waits_for_decisions_and_confirms_without_them(self):
-        code, text = self.main("--confirm", str(self.folder))
-        self.assertEqual(code, 1)
-        self.assertFalse(self.library.confirmed)
-        self.assertIn("没有确认", text)
-        for name in ("sub/twin.pdf", "dup.pdf"):
-            (self.folder / name).unlink()
-        self.library.items = [i for i in self.library.items if i["file_name"] not in ("twin.pdf", "dup.pdf")]
+    def test_legacy_confirm_flag_is_accepted_without_calling_confirm_route(self):
         code, text = self.main("--confirm", str(self.folder))
         self.assertEqual(code, 0, text)
-        self.assertTrue(self.library.confirmed)
+        self.assertEqual(self.library.state, "running")
+        self.assertIn("自动入库中", text)
 
     def test_too_many_files_are_refused_before_any_batch(self):
         limit = ip.MAX_FILES
@@ -232,9 +231,15 @@ class ImportPdfsTests(unittest.TestCase):
         self.library.running_previews = 1000
         code, text = self.main("--wait", "0", str(self.folder / "paper two.pdf"))
         self.assertEqual(code, 1)
-        self.assertIn("重跑同一条命令", text)
+        self.assertIn("自动入库", text)
         self.assertIn(f"/?view=disc&session={BATCH}", text)
         self.assertIsNone(self.library.items[0]["relative"])
+        # Re-running while recognition is still running must not re-upload files.
+        self.library.running_previews = 0
+        code, text = self.main(str(self.folder / "paper two.pdf"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("本次交了 0 个文件", text)
+        self.assertEqual(len(self.library.items), 1)
 
 
 if __name__ == "__main__":

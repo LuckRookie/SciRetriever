@@ -120,7 +120,6 @@ export type ImportRead =
       limit: number;
       initiated_by: string | null;
       states?: readonly IntakeBatchState[];
-      needs_decision?: boolean;
     }
   | { op: "active" }
   | { op: "cleanup" }
@@ -266,13 +265,8 @@ function fail(code: string): never {
 /** Reclassify a finished batch after a retained decision/file is settled, without reopening it. */
 function resolvedBatchResult(db: DatabaseSync, id: string) {
   db.prepare(
-    "UPDATE intake_batches SET result=CASE WHEN NOT EXISTS(SELECT 1 FROM import_record_results WHERE batch_id=? AND disposition IN ('created','enriched','matched','restored')) THEN 'failed' WHEN EXISTS(SELECT 1 FROM import_record_results WHERE batch_id=? AND disposition IN ('conflict','rejected','pending-decision')) OR EXISTS(SELECT 1 FROM import_files WHERE batch_id=? AND status IN ('pending','conflict')) THEN 'partial' ELSE 'completed' END WHERE batch_id=? AND state='finished' AND result IN ('completed','partial','failed')",
+    "UPDATE intake_batches SET result=CASE WHEN NOT EXISTS(SELECT 1 FROM import_record_results WHERE batch_id=? AND disposition IN ('created','enriched','matched','restored')) THEN 'failed' WHEN EXISTS(SELECT 1 FROM import_record_results WHERE batch_id=? AND (disposition IN ('conflict','rejected','pending-decision') OR (disposition='excluded' AND reason IN ('unpaired-file','lookup-candidates','lookup-unrecognized')))) OR EXISTS(SELECT 1 FROM import_files WHERE batch_id=? AND status IN ('pending','conflict')) THEN 'partial' ELSE 'completed' END WHERE batch_id=? AND state='finished' AND result IN ('completed','partial','failed')",
   ).run(id, id, id, id);
-}
-function retainPendingItems(db: DatabaseSync, id: string, now: string) {
-  db.prepare(
-    "UPDATE intake_items SET retain_until=? WHERE batch_id=? AND disposition='pending-decision' AND recognition_json IS NOT NULL AND retain_until IS NULL",
-  ).run(new Date(Date.parse(now) + 30 * 24 * 60 * 60 * 1000).toISOString(), id);
 }
 function str(v: SQLOutputValue | undefined): string {
   return String(v);
@@ -378,6 +372,24 @@ function file(r: Row): ImportFileStatus {
   };
 }
 function result(r: Row): ImportRecordResult {
+  let candidates: ImportRecordResult["candidates"];
+  if (typeof r.candidates_json === "string") {
+    const parsed = JSON.parse(r.candidates_json) as readonly {
+      readonly title: string | null;
+      readonly authors: readonly { readonly display_name: string }[];
+      readonly publication_year: number | null;
+      readonly identifiers: NonNullable<
+        ImportRecordResult["candidates"]
+      >[number]["identifiers"];
+    }[];
+    if (Array.isArray(parsed))
+      candidates = parsed.map((c) => ({
+        title: c.title,
+        first_author: c.authors[0]?.display_name ?? null,
+        publication_year: c.publication_year,
+        identifiers: c.identifiers,
+      }));
+  }
   return {
     sequence: Number(r.sequence),
     record_index: Number(r.record_index),
@@ -386,6 +398,7 @@ function result(r: Row): ImportRecordResult {
     literature_id: nullable(r.literature_id),
     meta_literature_id: nullable(r.meta_literature_id),
     reason: nullable(r.reason),
+    ...(candidates !== undefined ? { candidates } : {}),
   };
 }
 function map(db: DatabaseSync, m: ExternalObjectMapping) {
@@ -525,9 +538,6 @@ export function readImportStorage(
       limit: r.limit,
       initiated_by: r.initiated_by,
       ...(r.states === undefined ? {} : { states: r.states }),
-      ...(r.needs_decision === undefined
-        ? {}
-        : { needs_decision: r.needs_decision }),
     });
     return {
       items: rows
@@ -666,7 +676,7 @@ export function readImportStorage(
   const after = r.cursor === null ? [-1, -1] : r.cursor.split(":").map(Number);
   const rows = db
     .prepare(
-      "SELECT batch_id,sequence,record_index,item_id,external_id,disposition,literature_id,meta_literature_id,reason FROM import_record_results WHERE batch_id=? AND (sequence,record_index)>(?,?) ORDER BY sequence,record_index LIMIT ?",
+      "SELECT r.batch_id,r.sequence,r.record_index,r.item_id,r.external_id,r.disposition,r.literature_id,r.meta_literature_id,r.reason,CASE WHEN r.reason='lookup-candidates' THEN json_extract(i.recognition_json,'$.result.recognition.candidates') ELSE NULL END AS candidates_json FROM import_record_results r LEFT JOIN intake_items i ON i.item_id=r.item_id WHERE r.batch_id=? AND (r.sequence,r.record_index)>(?,?) ORDER BY r.sequence,r.record_index LIMIT ?",
     )
     .all(r.batch_id, after[0]!, after[1]!, r.limit + 1);
   const last = rows[r.limit - 1];
@@ -772,7 +782,11 @@ export function writeImportStorage(
       insertImportBatch(db, r, intakeWrite);
     } else if (r.op === "mapping") map(db, r.mapping);
     else if (r.op === "part") {
-      live(db, r.batch_id, ["collecting", "awaiting-confirmation"]);
+      const current = live(db, r.batch_id, [
+        "collecting",
+        "awaiting-confirmation",
+      ]);
+      if (Number(current.recognition_started) === 1) fail("intake-batch-state");
       const old = parts(db, r.batch_id).find((p) => p.sequence === r.sequence);
       db.prepare(
         "DELETE FROM import_parts WHERE batch_id=? AND sequence=?",
@@ -833,20 +847,18 @@ export function writeImportStorage(
       db.prepare(
         "UPDATE import_sessions SET record_count=?,updated_at=? WHERE batch_id=?",
       ).run(count, r.now, r.batch_id);
-      db.prepare(
-        "UPDATE intake_batches SET state='awaiting-confirmation' WHERE batch_id=?",
-      ).run(r.batch_id);
       if (old)
         db.prepare(
           "DELETE FROM artifact_objects WHERE artifact_id=? AND NOT EXISTS(SELECT 1 FROM import_parts WHERE artifact_id=?)",
         ).run(old.artifact_id, old.artifact_id);
     } else if (r.op === "begin") {
       const s = live(db, r.batch_id, [
+        "collecting",
         "awaiting-confirmation",
         "running",
         "finished",
       ]);
-      if (s.state === "awaiting-confirmation") {
+      if (s.state === "collecting" || s.state === "awaiting-confirmation") {
         db.prepare(
           "UPDATE intake_batches SET state='running',confirmed_at=?,owner_pid=? WHERE batch_id=?",
         ).run(r.now, process.pid, r.batch_id);
@@ -1013,7 +1025,6 @@ export function writeImportStorage(
           db.prepare(
             "UPDATE import_sessions SET active=0,phase='closing',summary_json=? WHERE batch_id=?",
           ).run(summaryJson(summary), r.batch_id);
-          retainPendingItems(db, r.batch_id, r.now);
         }
       }
     } else if (r.op === "result" || r.op === "resolve-result") {
@@ -1179,7 +1190,7 @@ export function writeImportStorage(
       if (!["finished", "cancelled", "withdrawn"].includes(str(s.state))) {
         const counts = db
           .prepare(
-            "SELECT count(*) n,coalesce(sum(disposition IN ('created','enriched','matched','restored')),0) good,coalesce(sum(disposition IN ('conflict','rejected','pending-decision')),0) bad,coalesce(sum(disposition='rejected'),0) rejected FROM import_record_results WHERE batch_id=?",
+            "SELECT count(*) n,coalesce(sum(disposition IN ('created','enriched','matched','restored')),0) good,coalesce(sum(disposition IN ('conflict','rejected','pending-decision') OR (disposition='excluded' AND reason IN ('unpaired-file','lookup-candidates','lookup-unrecognized'))),0) bad,coalesce(sum(disposition='rejected'),0) rejected FROM import_record_results WHERE batch_id=?",
           )
           .get(r.batch_id)!;
         const files = db
@@ -1207,7 +1218,6 @@ export function writeImportStorage(
           r.summary === null ? null : summaryJson(r.summary),
           r.batch_id,
         );
-        if (r.state === "finished") retainPendingItems(db, r.batch_id, r.now);
       }
     } else {
       const s = live(db, r.batch_id, ["finished", "cancelled", "withdrawn"]);

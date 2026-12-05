@@ -8,6 +8,8 @@ import {
   type ImportFileStatus,
   type WebPageData,
   intakeSourceUrl,
+  type IntakePageMatchedBy,
+  type IntakePagePreview,
   type IntakePageResult as CaptureResult,
   type IntakePageCompletion as CaptureCompletion,
 } from "@sciretriever/contracts";
@@ -99,15 +101,6 @@ export class CaptureService {
           await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
         try {
           return await this.receivePdf(s, current, chunks, signal);
-        } catch (error) {
-          if (
-            error instanceof CaptureError &&
-            ["intake-decision-required", "intake-decision-invalid"].includes(
-              error.code,
-            )
-          )
-            await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
-          throw error;
         } finally {
           if (signal.aborted)
             await this.intake!.fileItems.cleanup(s.batch_id, item.item_id);
@@ -176,55 +169,82 @@ export class CaptureService {
       asset_hints: [],
     });
   }
-  lookup(value: unknown) {
+  lookup(value: unknown): Promise<IntakePagePreview> {
     return this.tracked(async () => {
       const { page } = parseIntakePagePreview(value),
         { metadata, pdf_url } = decodeWebPage(page);
-      if (page.is_pdf)
+      const obs = this.observation(
+        metadata,
+        id(["preview", metadata]),
+        "1970-01-01T00:00:00Z",
+      );
+      if (page.is_pdf) {
+        const candidates = await this.duplicates.find(obs, false);
+        if (candidates.length) {
+          const best = candidates[0]!;
+          const facts = await this.database.currentFacts(best.literature_id);
+          if (facts !== null)
+            return {
+              found: true,
+              matched_by: "similarity",
+              literature_id: facts.literature.literature_id,
+              library_title: facts.literature.metadata.title,
+              metadata,
+              has_pdf: !!facts.primary_asset,
+              pdf_url,
+            };
+        }
         return {
           found: false,
+          matched_by: null,
           literature_id: null,
           library_title: null,
           metadata,
           has_pdf: false,
           pdf_url,
-          possible_duplicates: await this.duplicates.find(
-            this.observation(
-              metadata,
-              id(["preview", metadata]),
-              "1970-01-01T00:00:00Z",
-            ),
-            false,
-          ),
         };
-      const decision = await this.identity.preview(
-        this.observation(
-          metadata,
-          id(["preview", metadata]),
-          "1970-01-01T00:00:00Z",
-        ),
-      );
+      }
+      const decision = await this.identity.preview(obs);
       if (decision.disposition === "conflict")
         throw new CaptureError("intake-identity-conflict");
-      const facts = decision.literature_id
-        ? await this.database.currentFacts(decision.literature_id)
-        : null;
-      return {
-        found: facts !== null,
-        literature_id: facts?.literature.literature_id ?? null,
-        library_title: facts?.literature.metadata.title ?? null,
-        metadata,
-        has_pdf: !!facts?.primary_asset,
-        pdf_url,
-        possible_duplicates: await this.duplicates.find(
-          this.observation(
+      if (decision.literature_id) {
+        const facts = await this.database.currentFacts(decision.literature_id);
+        if (facts !== null)
+          return {
+            found: true,
+            matched_by: "identity",
+            literature_id: facts.literature.literature_id,
+            library_title: facts.literature.metadata.title,
             metadata,
-            id(["preview", metadata]),
-            "1970-01-01T00:00:00Z",
-          ),
-          false,
-          { assessment: decision },
-        ),
+            has_pdf: !!facts.primary_asset,
+            pdf_url,
+          };
+      }
+      const candidates = await this.duplicates.find(obs, false, {
+        assessment: decision,
+      });
+      if (candidates.length) {
+        const best = candidates[0]!;
+        const facts = await this.database.currentFacts(best.literature_id);
+        if (facts !== null)
+          return {
+            found: true,
+            matched_by: "similarity",
+            literature_id: facts.literature.literature_id,
+            library_title: facts.literature.metadata.title,
+            metadata,
+            has_pdf: !!facts.primary_asset,
+            pdf_url,
+          };
+      }
+      return {
+        found: false,
+        matched_by: null,
+        literature_id: null,
+        library_title: null,
+        metadata,
+        has_pdf: false,
+        pdf_url,
       };
     });
   }
@@ -269,33 +289,14 @@ export class CaptureService {
         if (prior.ok && prior.value.request_sha256 !== requestHash)
           throw new CaptureError("intake-request-conflict");
         if (prior.ok && prior.value.result && prior.value.literature_id)
-          return { stored: prior.value, ready: true };
+          return {
+            stored: prior.value,
+            ready: true,
+            matchedBy: prior.value.result.matched_by ?? null,
+            libraryTitle: prior.value.result.library_title ?? null,
+          };
         if (!prior.ok && prior.code !== "intake-item-missing")
           throw new CaptureError(prior.code ?? "intake-unavailable");
-        const candidates = await this.duplicates.find(
-          this.observation(
-            r.metadata,
-            captureId,
-            new Date(this.now()).toISOString(),
-          ),
-          false,
-        );
-        if (candidates.length && !r.duplicate_decision)
-          throw new CaptureError("intake-decision-required");
-        const duplicateChoice = r.duplicate_decision;
-        if (
-          duplicateChoice?.kind === "merge" &&
-          !candidates.some(
-            (c) => c.literature_id === duplicateChoice.literature_id,
-          ) &&
-          !(
-            prior.ok &&
-            (await this.database.getObservation(
-              id([captureId, "observation"]),
-            )) !== null
-          )
-        )
-          throw new CaptureError("intake-decision-invalid");
         const at = new Date(this.now()).toISOString(),
           date = new Date(this.now()),
           day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
@@ -361,16 +362,13 @@ export class CaptureService {
         });
         if (stored.disposition !== null && stored.literature_id === null)
           throw new CaptureError("intake-literature-missing");
-        if (stored.result) return { stored, ready: true };
-        if (candidates.length || r.duplicate_decision?.kind === "new")
-          await this.write({
-            op: "decision",
-            item_id: captureId,
-            connection_id: connection,
-            candidates,
-            decision: r.duplicate_decision ?? null,
-            now: at,
-          });
+        if (stored.result)
+          return {
+            stored,
+            ready: true,
+            matchedBy: stored.result.matched_by ?? null,
+            libraryTitle: stored.result.library_title ?? null,
+          };
         if (r.page.is_pdf) {
           if (!r.file || !this.intake)
             throw new CaptureError("intake-item-empty");
@@ -412,12 +410,16 @@ export class CaptureService {
               batch_id: stored.batch_id,
               literature_id: null,
               disposition: null,
+              matched_by: null,
+              library_title: null,
               metadata: { status: "pending", job_id: null, code: null },
               missing_folder_ids: [],
             },
           });
-          return { stored, ready: true };
+          return { stored, ready: true, matchedBy: null, libraryTitle: null };
         }
+        let matchedBy: IntakePageMatchedBy | null = null;
+        let existingTitle: string | null = null;
         if (!stored.literature_id) {
           const observation = this.observation(
             r.metadata,
@@ -427,17 +429,54 @@ export class CaptureService {
           const replay =
             (await this.database.getObservation(observation.observation_id)) !==
             null;
+          const preview = await this.identity.preview(observation);
+          if (preview.disposition === "conflict")
+            throw new CaptureError("intake-identity-conflict");
+          let targetId: string | undefined;
+          if (preview.literature_id) {
+            matchedBy = "identity";
+            existingTitle =
+              (await this.database.currentFacts(preview.literature_id))
+                ?.literature.metadata.title ?? null;
+          } else {
+            const candidates = await this.duplicates.find(observation, false, {
+              assessment: preview,
+            });
+            if (candidates.length) {
+              targetId = candidates[0]!.literature_id;
+              matchedBy = "similarity";
+              existingTitle =
+                candidates[0]!.title ??
+                (await this.database.currentFacts(targetId))?.literature
+                  .metadata.title ??
+                null;
+              await this.write({
+                op: "decision",
+                item_id: captureId,
+                connection_id: connection,
+                candidates,
+                decision: null,
+                now: at,
+              });
+            }
+          }
           const decision = await this.identity.observe(observation, {
             intake_batch_id: parseIntakeBatchId(stored.batch_id),
-            ...(r.duplicate_decision?.kind === "merge"
-              ? { target_literature_id: r.duplicate_decision.literature_id }
-              : {}),
+            ...(targetId ? { target_literature_id: targetId } : {}),
           });
           if (decision.disposition !== "accepted")
             throw new CaptureError("intake-identity-conflict");
+          if (decision.outcome === "created") {
+            matchedBy = null;
+            existingTitle = null;
+          } else {
+            matchedBy ??= "identity";
+          }
           const facts = await this.database.currentFacts(
             decision.literature_id,
           );
+          if (decision.outcome !== "created" && existingTitle === null)
+            existingTitle = facts?.literature.metadata.title ?? null;
           stored = await this.write({
             op: "accepted",
             item_id: captureId,
@@ -465,7 +504,7 @@ export class CaptureService {
               : null,
           });
         }
-        return { stored, ready: false };
+        return { stored, ready: false, matchedBy, libraryTitle: existingTitle };
       });
       let stored = admitted.stored;
       if (admitted.ready) {
@@ -505,11 +544,23 @@ export class CaptureService {
               captureId,
               this.stop.signal,
             );
+      const isExisting =
+        stored.disposition !== null && stored.disposition !== "created";
+      const finalFacts =
+        isExisting && admitted.libraryTitle === null
+          ? await this.database.currentFacts(stored.literature_id!)
+          : null;
       const result: Omit<CaptureResult, "file"> = {
         item_id: captureId,
         batch_id: stored.batch_id,
         literature_id: stored.literature_id!,
         disposition: stored.disposition!,
+        matched_by: isExisting ? (admitted.matchedBy ?? "identity") : null,
+        library_title: isExisting
+          ? (admitted.libraryTitle ??
+            finalFacts?.literature.metadata.title ??
+            null)
+          : null,
         metadata: completion,
         missing_folder_ids: missing,
       };
@@ -545,7 +596,12 @@ export class CaptureService {
           ? "hash"
           : "upload",
       };
-    return { ...stored.result, file };
+    return {
+      ...stored.result,
+      matched_by: stored.result.matched_by ?? null,
+      library_title: stored.result.library_title ?? null,
+      file,
+    };
   }
   private recognizePage(stored: StoredCapture, page: WebPageData) {
     if (!this.options.recognizePage || this.recognizing.has(stored.item_id))
@@ -628,127 +684,147 @@ export class CaptureService {
       );
     }
     const recognized = await intake.fileItems.recognizeItem(staged, signal);
-    const { owner, accepted, file } = await this.writes.run(async () => {
-      const owner = await intake.fileItems.read<{
-        literature_id: string;
-        asset_id: string;
-        role: string;
-        ambiguous?: number;
-      } | null>({ kind: "hash", sha256: candidate.sha256 });
-      signal.throwIfAborted();
-      const observation = this.observation(
-        recognized.metadata,
-        item.item_id,
-        original.value.created_at,
-      );
-      const duplicates = owner
-        ? []
-        : await this.duplicates.find(observation, false);
-      const choice = staged.decision;
-      if (
-        duplicates.length &&
-        choice?.kind !== "new" &&
-        choice?.kind !== "merge"
-      )
-        throw new CaptureError("intake-decision-required");
-      if (
-        duplicates.length &&
-        choice?.kind === "merge" &&
-        !duplicates.some((c) => c.literature_id === choice.literature_id)
-      )
-        throw new CaptureError("intake-decision-invalid");
-      if (duplicates.length)
-        await this.write({
-          op: "decision",
-          item_id: item.item_id,
-          connection_id: connection,
-          candidates: duplicates,
-          decision:
-            choice?.kind === "new" || choice?.kind === "merge" ? choice : null,
-          now: staged.decided_at ?? new Date(this.now()).toISOString(),
-        });
-      const accepted = owner?.ambiguous
-        ? { disposition: "rejected" as const, reason: "file-identity-conflict" }
-        : await this.identity.observe(observation, {
-            signal,
-            intake_batch_id: parseIntakeBatchId(s.batch_id),
-            ...(owner
-              ? { target_literature_id: owner.literature_id }
-              : choice?.kind === "merge"
-                ? { target_literature_id: choice.literature_id }
-                : {}),
-          });
-      if (accepted.disposition !== "accepted") {
-        await this.write({
-          op: "file-rejected",
-          item_id: item.item_id,
-          connection_id: connection,
-          reason: owner ? "file-identity-conflict" : accepted.reason,
-          result: {
+    const { owner, accepted, file, matchedBy, libraryTitle } =
+      await this.writes.run(async () => {
+        const owner = await intake.fileItems.read<{
+          literature_id: string;
+          asset_id: string;
+          role: string;
+          ambiguous?: number;
+        } | null>({ kind: "hash", sha256: candidate.sha256 });
+        signal.throwIfAborted();
+        const observation = this.observation(
+          recognized.metadata,
+          item.item_id,
+          original.value.created_at,
+        );
+        const duplicates = owner
+          ? []
+          : await this.duplicates.find(observation, false);
+        const bestDuplicate = duplicates[0] ?? null;
+        const previewBefore =
+          !owner && !bestDuplicate
+            ? await this.identity.preview(observation)
+            : null;
+        const existingId =
+          owner?.literature_id ??
+          bestDuplicate?.literature_id ??
+          (previewBefore?.disposition !== "conflict"
+            ? (previewBefore?.literature_id ?? null)
+            : null);
+        const preExistingTitle =
+          bestDuplicate?.title ??
+          (existingId
+            ? ((await this.database.currentFacts(existingId))?.literature
+                .metadata.title ?? null)
+            : null);
+        if (duplicates.length)
+          await this.write({
+            op: "decision",
             item_id: item.item_id,
-            batch_id: s.batch_id,
-            literature_id: null,
-            disposition: null,
-            metadata: {
-              status: "failed",
-              job_id: null,
-              code: owner
-                ? "file-identity-conflict"
-                : "intake-identity-conflict",
+            connection_id: connection,
+            candidates: duplicates,
+            decision: null,
+            now: new Date(this.now()).toISOString(),
+          });
+        const accepted = owner?.ambiguous
+          ? {
+              disposition: "rejected" as const,
+              reason: "file-identity-conflict",
+            }
+          : await this.identity.observe(observation, {
+              signal,
+              intake_batch_id: parseIntakeBatchId(s.batch_id),
+              ...(owner
+                ? { target_literature_id: owner.literature_id }
+                : bestDuplicate
+                  ? { target_literature_id: bestDuplicate.literature_id }
+                  : {}),
+            });
+        if (accepted.disposition !== "accepted") {
+          await this.write({
+            op: "file-rejected",
+            item_id: item.item_id,
+            connection_id: connection,
+            reason: owner ? "file-identity-conflict" : accepted.reason,
+            result: {
+              item_id: item.item_id,
+              batch_id: s.batch_id,
+              literature_id: null,
+              disposition: null,
+              matched_by: null,
+              library_title: null,
+              metadata: {
+                status: "failed",
+                job_id: null,
+                code: owner
+                  ? "file-identity-conflict"
+                  : "intake-identity-conflict",
+              },
+              missing_folder_ids: [],
             },
-            missing_folder_ids: [],
-          },
-        });
-        await intake.fileItems.cleanup(s.batch_id, item.item_id);
-        throw new CaptureError("intake-identity-conflict");
-      }
-      if (recognized.observation)
-        await this.identity.observe(recognized.observation, {
-          signal,
-          target_literature_id: accepted.literature_id,
-        });
-      if (
-        accepted.outcome === "created" &&
-        recognized.recognition.state !== "recognized"
-      )
-        await intake.fileItems.write({
-          kind: "needs",
-          literature_id: accepted.literature_id,
-          needed: true,
-          batch_id: s.batch_id,
-          now: new Date(this.now()).toISOString(),
-        });
-      const facts = await this.database.currentFacts(accepted.literature_id);
-      const file: ImportFileStatus = {
-        file_id: item.item_id,
-        external_id: `${item.item_id}/pdf`,
-        record_external_id: item.item_id,
-        literature_id: accepted.literature_id,
-        file_name: item.file_name!,
-        size_bytes: candidate.size_bytes,
-        expected_sha256: candidate.sha256,
-        action: facts?.primary_asset ? "hash" : "upload",
-        status: "pending",
-        sha256: null,
-        reason: null,
-      };
-      await this.write({
-        op: "accepted",
-        item_id: item.item_id,
-        connection_id: connection,
-        literature_id: accepted.literature_id,
-        disposition:
+          });
+          await intake.fileItems.cleanup(s.batch_id, item.item_id);
+          throw new CaptureError("intake-identity-conflict");
+        }
+        if (recognized.observation)
+          await this.identity.observe(recognized.observation, {
+            signal,
+            target_literature_id: accepted.literature_id,
+          });
+        if (
+          accepted.outcome === "created" &&
+          recognized.recognition.state !== "recognized"
+        )
+          await intake.fileItems.write({
+            kind: "needs",
+            literature_id: accepted.literature_id,
+            needed: true,
+            batch_id: s.batch_id,
+            now: new Date(this.now()).toISOString(),
+          });
+        const facts = await this.database.currentFacts(accepted.literature_id);
+        const disposition =
           owner && accepted.outcome !== "restored"
             ? "matched"
-            : accepted.outcome,
-        replay: false,
-        file,
-        source_url: item.work?.source_url ?? null,
-        excluded: item.work?.excluded ?? [],
-        now: new Date(this.now()).toISOString(),
-      });
-      return { owner, accepted, file };
-    }, signal);
+            : accepted.outcome;
+        const matchedBy: IntakePageMatchedBy | null =
+          disposition === "created"
+            ? null
+            : bestDuplicate
+              ? "similarity"
+              : "identity";
+        const libraryTitle =
+          disposition === "created"
+            ? null
+            : (preExistingTitle ?? facts?.literature.metadata.title ?? null);
+        const file: ImportFileStatus = {
+          file_id: item.item_id,
+          external_id: `${item.item_id}/pdf`,
+          record_external_id: item.item_id,
+          literature_id: accepted.literature_id,
+          file_name: item.file_name!,
+          size_bytes: candidate.size_bytes,
+          expected_sha256: candidate.sha256,
+          action: facts?.primary_asset ? "hash" : "upload",
+          status: "pending",
+          sha256: null,
+          reason: null,
+        };
+        await this.write({
+          op: "accepted",
+          item_id: item.item_id,
+          connection_id: connection,
+          literature_id: accepted.literature_id,
+          disposition,
+          replay: false,
+          file,
+          source_url: item.work?.source_url ?? null,
+          excluded: item.work?.excluded ?? [],
+          now: new Date(this.now()).toISOString(),
+        });
+        return { owner, accepted, file, matchedBy, libraryTitle };
+      }, signal);
     const missing: string[] = [];
     for (const folder_id of item.work?.folder_ids ?? []) {
       try {
@@ -790,6 +866,8 @@ export class CaptureService {
           owner && accepted.outcome !== "restored"
             ? "matched"
             : accepted.outcome,
+        matched_by: matchedBy,
+        library_title: libraryTitle,
         metadata: {
           status: recognized.observation ? "completed" : "partial",
           job_id: null,

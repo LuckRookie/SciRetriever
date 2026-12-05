@@ -417,13 +417,10 @@ export interface IntakeBatchPageFilter {
   readonly limit: number;
   readonly initiated_by?: string | null;
   readonly states?: readonly IntakeBatchState[];
-  readonly needs_decision?: boolean;
 }
 /**
  * Indexed page query for intake batches (newest first by created_at, batch_id).
- * Each requested state uses `intake_batches_state_order` with a bounded LIMIT,
- * and `needs_decision: true` uses the partial `import_record_results_pending_decision`
- * index; when both are supplied their UNION is merged in descending order.
+ * Each requested state uses `intake_batches_state_order` with a bounded LIMIT.
  */
 export function selectIntakeBatchIdsPage(
   db: DatabaseSync,
@@ -434,8 +431,7 @@ export function selectIntakeBatchIdsPage(
   const fetchLimit = filter.limit + 1;
   const states =
     filter.states === undefined ? undefined : [...new Set(filter.states)];
-  const needsDecision = filter.needs_decision === true;
-  if (states === undefined && !needsDecision) {
+  if (states === undefined) {
     const conditions = [
       ...(initiatedBy === null ? [] : ["initiated_by=?"]),
       ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
@@ -454,9 +450,9 @@ export function selectIntakeBatchIdsPage(
         created_at: String(row.created_at),
       }));
   }
-  if (states !== undefined && states.length === 0 && !needsDecision) return [];
+  if (states.length === 0) return [];
   const branches: { sql: string; args: SQLInputValue[] }[] = [];
-  for (const state of states ?? []) {
+  for (const state of states) {
     const conditions = [
       "state=?",
       ...(initiatedBy === null ? [] : ["initiated_by=?"]),
@@ -472,22 +468,6 @@ export function selectIntakeBatchIdsPage(
       ],
     });
   }
-  if (needsDecision) {
-    const conditions = [
-      "b.state IN ('running','finished')",
-      "b.confirmed_at IS NOT NULL",
-      ...(initiatedBy === null ? [] : ["b.initiated_by=?"]),
-      ...(after ? ["(b.created_at,b.batch_id)<(?,?)"] : []),
-    ];
-    branches.push({
-      sql: `SELECT b.batch_id,b.created_at FROM (SELECT DISTINCT batch_id FROM import_record_results INDEXED BY import_record_results_pending_decision WHERE disposition='pending-decision') p CROSS JOIN intake_batches b ON b.batch_id=p.batch_id WHERE ${conditions.join(" AND ")} ORDER BY b.created_at DESC,b.batch_id DESC LIMIT ?`,
-      args: [
-        ...(initiatedBy === null ? [] : [initiatedBy]),
-        ...(after ? [after.at, after.id] : []),
-        fetchLimit,
-      ],
-    });
-  }
   if (branches.length === 1) {
     return db
       .prepare(branches[0]!.sql)
@@ -497,8 +477,7 @@ export function selectIntakeBatchIdsPage(
         created_at: String(row.created_at),
       }));
   }
-  const joiner = needsDecision ? " UNION " : " UNION ALL ";
-  const sql = `${branches.map((branch) => `SELECT batch_id,created_at FROM (${branch.sql})`).join(joiner)} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
+  const sql = `${branches.map((branch) => `SELECT batch_id,created_at FROM (${branch.sql})`).join(" UNION ALL ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
   const args: SQLInputValue[] = [
     ...branches.flatMap((branch) => branch.args),
     fetchLimit,
@@ -513,7 +492,7 @@ export function selectIntakeBatchIdsPage(
 }
 function readIntakeBatchPage<T>(
   db: DatabaseSync,
-  { limit, cursor, states, needs_decision }: IntakeBatchSummaryQuery["request"],
+  { limit, cursor, states }: IntakeBatchSummaryQuery["request"],
   read: (id: string) => T,
 ) {
   let after: { at: string; id: string } | null = null;
@@ -535,7 +514,6 @@ function readIntakeBatchPage<T>(
     after,
     limit,
     ...(states === undefined ? {} : { states }),
-    ...(needs_decision === undefined ? {} : { needs_decision }),
   });
   const last = rows[limit - 1];
   return {

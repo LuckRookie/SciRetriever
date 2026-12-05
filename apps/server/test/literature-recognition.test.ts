@@ -246,11 +246,6 @@ it("counts unread PDFs in a batch, then re-recognizes the saved PDFs once the re
         ).toBe("done"),
       { timeout: 20000, interval: 30 },
     );
-    const preview = await post(`batches/${id}/preview`);
-    expect(preview.result.summary.records.clues_unread).toEqual(
-      unread({ "reader-unavailable": 4 }),
-    );
-    expect((await post(`batches/${id}/confirm`)).status).toBe(200);
     await vi.waitFor(
       async () =>
         expect((await post(`batches/${id}/status`)).result.batch.state).toBe(
