@@ -108,7 +108,7 @@ const TARGET_STAGES: Readonly<Record<string, string>> = {
   analysis: "处理中",
   literature: "保存结果",
 };
-/** A task's stage from the list: queued, waiting, or running (detail says more). */
+/** A task's stage from the list: queued, paused, or running (detail says more). */
 const taskStage = (job: Json) =>
   job.status === "queued"
     ? "排队"
@@ -231,6 +231,11 @@ export function progressSubject(job: Json): {
     }
     if (
       operations.length === 1 &&
+      operations[0]!.operation === "duplicate-scan"
+    )
+      return { title: name, paper: null };
+    if (
+      operations.length === 1 &&
       operations[0]!.operation === "backfill-tags"
     ) {
       const tags = list(object(operations[0]!.request).tag_ids).length;
@@ -290,7 +295,9 @@ export function syncActiveTasks(
     if (taskNotStarted(job)) continue;
     const item = store.byTask(id);
     const count = taskCount(job);
-    const waiting = job.status === "paused" || job.status === "interrupted";
+    // Paused or interrupted by a person or a restart, never waiting for
+    // one (ADR 0079): it stays among what runs, with the task to open.
+    const held = job.status === "paused" || job.status === "interrupted";
     if (!item) {
       const started = Date.parse(String(job.started_at ?? job.created_at));
       store.start({
@@ -301,19 +308,17 @@ export function syncActiveTasks(
         taskId: id,
         local: false,
         ...(Number.isFinite(started) ? { startedAt: started } : {}),
-        ...(waiting ? { state: "waiting" as const } : {}),
-        actions: [waiting ? openTask(id) : stopAction(id)],
+        actions: [held ? openTask(id) : stopAction(id)],
       });
       continue;
     }
     if (isEnded(item)) continue;
     store.update(item.id, {
       // While it runs, the stage is the one read from the task's detail; the
-      // list only says queued or waiting.
+      // list only says queued or paused.
       ...(job.status === "running" ? {} : { stage: taskStage(job) }),
       ...(count ? { count } : {}),
-      state: waiting ? "waiting" : "running",
-      actions: [waiting ? openTask(id) : stopAction(id)],
+      actions: [held ? openTask(id) : stopAction(id)],
     });
   }
   return store

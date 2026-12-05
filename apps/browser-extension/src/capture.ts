@@ -68,21 +68,20 @@ export function withIdentifier(
   };
 }
 
-/** A paper in the library the page may be (literature and materials 6.4.8). */
-export interface PossibleDuplicate {
-  literature_id: string;
-  title: string;
-  first_author: string | null;
-  publication_year: number | null;
-  similarity: number;
-}
+/**
+ * How the library took the page for one of its papers (ADR 0079 §3): the
+ * same identifier (or strict fallback key), or a bibliography similar
+ * enough (a possible duplicate, the most similar paper taken).
+ */
+export type MatchedBy = "identity" | "similarity";
 /**
  * The library's preview of a page (`/api/v1/intake/pages/preview`): what it
- * read from the page, whether it holds the paper, and the papers it may be.
- * Nothing is written.
+ * read from the page, and whether it holds the paper — found by identifier
+ * or by similarity, either way that paper. Nothing is written.
  */
 export interface Lookup {
   found: boolean;
+  matched_by: MatchedBy | null;
   literature_id: string | null;
   library_title: string | null;
   metadata: {
@@ -93,11 +92,7 @@ export interface Lookup {
   };
   has_pdf: boolean;
   pdf_url: string | null;
-  possible_duplicates: PossibleDuplicate[];
 }
-export type DuplicateDecision =
-  | { kind: "merge"; literature_id: string }
-  | { kind: "new" };
 /** The PDF the extension downloaded, as the save reports it. */
 export interface PageFile {
   file_name: string;
@@ -123,6 +118,10 @@ export interface CaptureResult {
   batch_id: string;
   literature_id: string | null;
   disposition: "created" | "enriched" | "matched" | null;
+  /** Already in the library (enriched or matched): how it was found. */
+  matched_by: MatchedBy | null;
+  /** Already in the library: that paper's title. */
+  library_title: string | null;
   metadata: { status: string; job_id: string | null; code: string | null };
   missing_folder_ids: string[];
   file: FileStatus | null;
@@ -140,8 +139,6 @@ const MESSAGES: Record<string, string> = {
   "intake-pdf-invalid": "下载到的文件不是可读的 PDF。",
   "intake-disk-space": "文献库所在磁盘空间不足。",
   "intake-request-too-large": "页面上的书目信息太长，没能保存。",
-  "intake-decision-required":
-    "库里可能已有这篇，请先选择并入哪一篇，或作为新文献收藏。",
 };
 
 /**
@@ -197,7 +194,7 @@ export class LibraryClient {
       body: JSON.stringify({ protocol_version: 1, request }),
     });
   }
-  /** The library reads the page: in the library or not, with or without a PDF, and what it may be. */
+  /** The library reads the page: in the library or not, and with or without a PDF. */
   async lookup(page: WebPageData): Promise<Lookup> {
     return (await this.call("/api/v1/intake/pages/preview", {
       page,
@@ -213,7 +210,6 @@ export class LibraryClient {
     page: WebPageData;
     folder_ids: string[];
     file: PageFile | null;
-    duplicate_decision?: DuplicateDecision;
   }): Promise<CaptureResult> {
     return (await this.call(
       "/api/v1/intake/pages/save",

@@ -15,7 +15,8 @@ export const lookupLineCount = (text: string) =>
 
 /**
  * “指定文献” (page specs “找文献”): the pasted text becomes one batch, sent
- * whole as its one data part. Nothing is written to the library here.
+ * whole as its one data part; the one preview then starts recognition, and
+ * the service takes the batch in by itself once it is done (ADR 0079).
  */
 export async function submitLookup(
   api: ApiClient,
@@ -29,6 +30,7 @@ export async function submitLookup(
   const id = readBatch(batch).batch_id;
   try {
     await api.call(intakeRoute(id, "data"), { sequence: 0, data: text });
+    await api.call(intakeRoute(id, "preview"), {});
   } catch (error) {
     // The batch holds nothing; it is cancelled rather than left collecting.
     await api.call(intakeRoute(id, "cancel"), {}).catch(() => undefined);
@@ -64,9 +66,9 @@ export async function lookupItems(
 
 /** The parts of a lookup batch's page (page specs “找文献 · 指定文献”). */
 export interface LookupParts {
-  /** Several possible works: adopt one, or none of them. */
+  /** Several possible works: not taken in; a DOI is asked for. */
   candidates: LookupItem[];
-  /** Not recognized: left out unless included. */
+  /** Not recognized: not taken in. */
   unrecognized: LookupItem[];
   recognized: LookupItem[];
   existing: LookupItem[];
@@ -85,9 +87,7 @@ export function lookupParts(items: readonly LookupItem[]): LookupParts {
   };
   for (const item of items) {
     const outcome = item.lookup.outcome;
-    // A line that had candidates stays with them once decided, so the
-    // decision at its end can still change until the batch is confirmed.
-    if (item.recognition?.candidates.length) parts.candidates.push(item);
+    if (outcome === "candidates") parts.candidates.push(item);
     else if (outcome === "rejected" || outcome === "duplicate")
       parts.refused.push(item);
     else if (outcome === "existing") parts.existing.push(item);

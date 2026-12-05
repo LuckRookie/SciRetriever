@@ -51,7 +51,7 @@ function useTitle(item: ProgressItem): string {
   return `${item.title} · ${paper.data ? `《${paperTitle(paper.data)}》` : "1 篇"}`;
 }
 
-/** 等你的, 在跑的, 做完的 (page specs “进行中”), in that order. */
+/** 给你看的, 在跑的, 做完的 (page specs “进行中”), in that order. */
 const group = (item: ProgressItem) =>
   item.state === "waiting" ? 0 : isEnded(item) ? 2 : 1;
 const KIND = ["waiting", "running", "ended"] as const;
@@ -110,7 +110,7 @@ function Item({
               {action.label}
             </Button>,
           ])}
-          {ended ? (
+          {ended && !item.held ? (
             <button
               type="button"
               className="progress-item-close"
@@ -149,12 +149,12 @@ function Item({
           <i style={{ transform: `scaleX(${Math.min(1, share)})` }} />
         </span>
       ) : null}
-      {item.state === "waiting" && item.waitingSince ? (
+      {item.state === "waiting" &&
+      item.kind === SHOW_KIND &&
+      item.waitingSince ? (
+        // An Agent's “给你看”: when it was sent (design core rule 6).
         <p className="progress-item-since">
-          {item.kind === SHOW_KIND
-            ? // An Agent's “给你看”: when it was sent (design core rule 6).
-              `${shortTime(new Date(item.waitingSince))} 发来`
-            : `从 ${shortTime(new Date(item.waitingSince))} 起等你`}
+          {`${shortTime(new Date(item.waitingSince))} 发来`}
         </p>
       ) : null}
       {item.notes.length ? (
@@ -170,7 +170,7 @@ function Item({
 
 /**
  * “进行中” at the bottom right (page specs “整体信息架构 → 进行中”): what
- * waits for you first, then what runs, then what is done, each with its way
+ * an Agent shows you first, then what runs, then what is done, each with its way
  * back; kept across pages; folded to a chip, by itself 5 s after only
  * results are left. Nothing shows when nothing runs or waits and no result
  * is unseen.
@@ -185,7 +185,10 @@ export function ProgressArea({
   const now = useNow(running);
   const waiting = items.filter((item) => item.state === "waiting").length;
   const active = items.filter((item) => !isEnded(item)).length;
-  const unseen = items.filter((item) => isEnded(item) && !item.seen).length;
+  // A held result counts until one of its buttons is pressed.
+  const unseen = items.filter(
+    (item) => isEnded(item) && (!item.seen || item.held),
+  ).length;
   const panel = useRef<HTMLElement>(null);
   const [undoing, setUndoing] = useState<{
     item: string;
@@ -258,7 +261,7 @@ export function ProgressArea({
               : `已完成 ${unseen.toLocaleString()}`}
             {waiting ? (
               <span className="progress-chip-waiting">
-                {` · ${waiting.toLocaleString()} 项等你`}
+                {` · ${waiting.toLocaleString()} 项给你看`}
               </span>
             ) : null}
           </button>

@@ -13,8 +13,7 @@ import {
   useIntakeBatches,
 } from "../../data/intake-batches.js";
 import { initiator, intakeRoute } from "../../data/imports.js";
-import { batchPhase, PHASE_WORDS } from "../../data/intake-words.js";
-import { confirmBatch, openDecisions } from "../../data/intake-progress.js";
+import { batchPhase } from "../../data/intake-words.js";
 import { openBatch } from "../library/Folders.js";
 import { navigate } from "../../data/url.js";
 import { errorMessage, shortTime } from "../../strings.js";
@@ -27,7 +26,13 @@ export function requestText(batch: IntakeBatchSummary) {
     r.year_from || r.year_to ? `${r.year_from ?? ""}–${r.year_to ?? ""}` : "";
   return [
     years,
-    r.direction ? (r.direction === "references" ? "参考文献" : "被引文献") : "",
+    r.direction
+      ? r.direction === "references"
+        ? "参考文献"
+        : r.direction === "cited-by"
+          ? "被引文献"
+          : "参考文献与被引文献"
+      : "",
     r.file_name ?? "",
     r.providers?.length ? r.providers.join("、") : "",
   ].filter(Boolean);
@@ -42,14 +47,17 @@ export function startedBy(batch: IntakeBatchSummary) {
     ? "迁移前已有，没有逐次记录"
     : initiator(batch);
 }
-/** “新增 · 已在库 · 恢复 · 冲突 · 等你决定 · 未接纳”, zeros left out. */
+/**
+ * “新增 · 已在库 · 恢复 · 冲突 · 疑似重复 · 未接纳”, zeros left out; the
+ * possible duplicates are counted in 新增 too (page specs “批次记录”).
+ */
 export const recordCounts = (c: IntakeBatchSummary["counts"]) =>
   [
     ["新增", c.created],
     ["已在库", c.matched + c.enriched],
     ["恢复", c.restored],
     ["冲突", c.conflicts],
-    [PHASE_WORDS.deciding, c.pending_decision],
+    ["疑似重复", c.possible_duplicates],
     ["未接纳", c.rejected],
   ] as const;
 /** “有 PDF n · 待获取 n”, zeros left out; “全部有 PDF” when all have one. */
@@ -228,9 +236,7 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
   // A withdrawn batch has nothing left in the library to look at.
   const members = phase === "withdrawn" ? 0 : batch.counts.hits;
   const files =
-    phase === "sending" || phase === "recognizing" || phase === "confirming"
-      ? batch.file_items
-      : null;
+    phase === "sending" || phase === "recognizing" ? batch.file_items : null;
   const changed = () => {
     void queries.invalidateQueries({ queryKey: ["library"] });
   };
@@ -277,20 +283,7 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
           </span>
         ) : null}
         <span className="intake-record-actions">
-          {phase === "confirming" ? (
-            <Button
-              variant="text"
-              size="compact"
-              onPress={() =>
-                confirmBatch(api, batch.batch_id, batch.label, changed)
-              }
-            >
-              确认
-            </Button>
-          ) : null}
-          {phase === "sending" ||
-          phase === "recognizing" ||
-          phase === "confirming" ? (
+          {phase === "sending" || phase === "recognizing" ? (
             <Button
               variant="text"
               size="compact"
@@ -318,15 +311,6 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
               onPress={cancel}
             >
               停止
-            </Button>
-          ) : null}
-          {phase === "deciding" ? (
-            <Button
-              variant="text"
-              size="compact"
-              onPress={() => openDecisions(batch.batch_id)}
-            >
-              决定
             </Button>
           ) : null}
           {members > 0 ? (

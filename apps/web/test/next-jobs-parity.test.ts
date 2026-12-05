@@ -145,10 +145,10 @@ describe("durable task workbench", () => {
           .click();
         await form.getByLabel("尝试上限", { exact: true }).fill("12");
         await form.getByLabel("重试上限", { exact: true }).fill("1");
-        await form.getByRole("button", { name: /受阻时/ }).click();
-        await page
-          .getByRole("option", { name: "暂停等待人工", exact: true })
-          .click();
+        // A run does not stop for people (ADR 0079): no 受阻时 choice.
+        expect(await form.getByRole("button", { name: /受阻时/ }).count()).toBe(
+          0,
+        );
         await form
           .getByRole("checkbox", { name: "保存后立即执行", exact: true })
           .press("Space");
@@ -190,7 +190,7 @@ describe("durable task workbench", () => {
         .first()
         .waitFor({ timeout: 20_000 });
       await control("暂停").click();
-      await drawer.getByText("等你处理", { exact: true }).first().waitFor();
+      await drawer.getByText("已暂停", { exact: true }).first().waitFor();
       expect(await control("继续").isEnabled()).toBe(true);
       await control("取消任务").click();
       await page
@@ -318,7 +318,7 @@ describe("durable task workbench", () => {
             literature_ids: [FIXTURE_LITERATURE.literature_id],
           },
           policy_version: "history-fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: key,
         });
       const olderActive = await createHistory(
@@ -558,7 +558,7 @@ describe("durable task workbench", () => {
         .first()
         .waitFor({ timeout: 20_000 });
       await control("暂停").click();
-      await drawer.getByText("等你处理", { exact: true }).first().waitFor();
+      await drawer.getByText("已暂停", { exact: true }).first().waitFor();
       expect(env.parseCalls).toBe(3);
       await control("继续").click();
       // Background work started here can outlast the 1 s poll default under Full load.

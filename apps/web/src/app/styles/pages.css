@@ -2316,39 +2316,50 @@
     align-items: center;
     gap: var(--space-2);
   }
-  .intake-decision-group h4 {
-    margin: 0 0 var(--space-1);
+  /*
+   * Items taken by a fixed rule (page specs “批次页” 4): a small heading with
+   * the count and what was done, then each item and what it was set beside.
+   */
+  .intake-ruled {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .intake-ruled-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-1) var(--space-3);
+  }
+  .intake-ruled h4 {
+    margin: 0;
     color: var(--fg2);
     font-size: var(--text-secondary);
     font-weight: 500;
   }
-  .intake-decision-group ul {
+  .intake-ruled ul {
     margin: 0;
     padding: 0;
     list-style: none;
   }
-  .intake-decision {
+  .intake-ruled-item {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(8em, auto);
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: baseline;
+    gap: var(--space-1) var(--space-4);
     padding: var(--space-2) 0;
     border-top: 1px solid var(--line);
   }
-  .intake-decision-name {
+  .intake-ruled-name {
     min-width: 0;
     overflow-wrap: anywhere;
     font-family: var(--serif);
   }
-  .intake-decision-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-  .intake-decision-chosen {
-    color: var(--fg3);
+  .intake-ruled-side {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--fg2);
     font-size: var(--text-secondary);
-    text-align: right;
   }
   .intake-batch-upload {
     display: grid;
@@ -2410,11 +2421,8 @@
     display: none;
   }
   @media (max-width: 700px) {
-    .intake-decision {
+    .intake-ruled-item {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .intake-decision-chosen {
-      text-align: left;
     }
     .intake-lookup-item {
       grid-template-columns: minmax(0, 1fr);

@@ -28,6 +28,7 @@ export function useActiveTaskCount() {
 export const TASK_TABS = [
   { id: "task", label: "任务" },
   { id: "archive", label: "需处理" },
+  { id: "dups", label: "疑似重复" },
   { id: "web", label: "浏览器" },
   { id: "agent", label: "Agent 会话" },
   { id: "stats", label: "来源统计" },

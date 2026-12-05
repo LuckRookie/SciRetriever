@@ -1,5 +1,4 @@
-import { confirmBatch } from "../../data/intake-progress.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -23,8 +22,6 @@ import { navigate } from "../../data/url.js";
 import {
   batchSource,
   candidateText,
-  decisionKind,
-  DECISION_GROUPS,
   DISPOSITIONS,
   excludedName,
   FILE_STATES,
@@ -40,10 +37,10 @@ import {
   readRecognition,
   readResult,
   readSummary,
+  ruledKind,
   sha256,
   type BatchFile,
   type BatchSummary,
-  type DecisionKind,
 } from "../../data/imports.js";
 import {
   readIntakeBatch,
@@ -57,12 +54,7 @@ import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, PartsBar } from "./batch-parts.js";
 import { unrecognized } from "./Dropzone.js";
 import { ParseDialog } from "./ParseDialog.js";
-import {
-  LookupCounts,
-  LookupDecisions,
-  LookupLines,
-  LookupReport,
-} from "./LookupBatch.js";
+import { LookupCounts, LookupLines, LookupReport } from "./LookupBatch.js";
 import {
   WithdrawalReport,
   WithdrawDialog,
@@ -118,14 +110,6 @@ function Annotations({
 }
 
 const batchKey = (id: string) => ["library", "intake-batches", "page", id];
-/**
- * Whether recognition is still under way. Named lines are read until it is
- * done, since a line already in the library is only known then.
- */
-const recognitionOpen = (state: string | undefined, named: boolean) =>
-  named
-    ? !!state && state !== "done" && state !== "cancelled"
-    : state === "running";
 /** PDF folders chosen on this page, kept until the page is reloaded. */
 const folders = new Map<string, File[]>();
 
@@ -160,23 +144,63 @@ const filesOf = (
       next: next(page),
     };
   });
-/** The items to decide: possible duplicates and candidates, then unpaired files. */
-async function decisionItems(api: ApiClient, id: string, signal?: AbortSignal) {
-  const seen = new Map<string, IntakeBatchItem>();
-  for (const needs of ["decision", "unpaired"] as const)
-    for (const item of await pages(async (cursor) => {
-      const page = await api.call(
-        route(id, "items"),
-        { cursor, limit: 200, needs },
-        signal,
-      );
-      return {
-        items: (Array.isArray(page.items) ? page.items : []).map(readItem),
-        next: next(page),
-      };
-    }))
-      seen.set(item.item_id, item);
-  return [...seen.values()];
+/** Pages of items read for the fixed-rule parts; a batch can hold 50,000. */
+const RULED_PAGES = 5;
+interface Ruled {
+  duplicates: IntakeBatchItem[];
+  candidates: IntakeBatchItem[];
+  unpaired: IntakeBatchItem[];
+  /** Not every item was read: the parts list the first ones. */
+  partial: boolean;
+}
+/**
+ * The items taken by a fixed rule (page specs “批次页” 4): unpaired files
+ * by their own filter, possible duplicates and files with several possible
+ * works from the first pages of items.
+ */
+async function ruledItems(
+  api: ApiClient,
+  id: string,
+  signal?: AbortSignal,
+): Promise<Ruled> {
+  const read = async (cursor: string | null, needs: "unpaired" | null) => {
+    const page = await api.call(
+      route(id, "items"),
+      { cursor, limit: 200, needs },
+      signal,
+    );
+    return {
+      items: (Array.isArray(page.items) ? page.items : []).map(readItem),
+      next: next(page),
+    };
+  };
+  const ruled: Ruled = {
+    duplicates: [],
+    candidates: [],
+    unpaired: [],
+    partial: false,
+  };
+  let cursor: string | null = null;
+  for (let page = 0; page < RULED_PAGES; page++) {
+    const { items, next: after } = await read(cursor, null);
+    for (const item of items) {
+      const kind = ruledKind(item);
+      if (kind === "duplicate") ruled.duplicates.push(item);
+      else if (kind === "candidate") ruled.candidates.push(item);
+    }
+    cursor = after;
+    if (!cursor) break;
+  }
+  ruled.partial = cursor !== null;
+  cursor = null;
+  for (let page = 0; page < RULED_PAGES; page++) {
+    const { items, next: after } = await read(cursor, "unpaired");
+    ruled.unpaired.push(...items);
+    cursor = after;
+    if (!cursor) break;
+  }
+  if (cursor) ruled.partial = true;
+  return ruled;
 }
 
 interface Upload {
@@ -288,7 +312,7 @@ const recordItems = (s: BatchSummary) =>
     ["已在库", s.records.matched + s.records.enriched],
     ["恢复", s.records.restored],
     ["冲突", s.records.conflicts],
-    ["可能重复", s.records.possible_duplicates],
+    ["疑似重复", s.records.possible_duplicates],
     ["书目不全", s.records.needs_metadata],
     ["未接纳", s.records.rejected],
   ] as const;
@@ -299,134 +323,70 @@ const batchItems = (c: IntakeBatch["counts"]) =>
     ["已在库", c.matched + c.enriched],
     ["恢复", c.restored],
     ["冲突", c.conflicts],
-    ["可能重复", c.possible_duplicates],
+    ["疑似重复", c.possible_duplicates],
     ["书目不全", c.needs_metadata],
     ["未接纳", c.rejected],
   ] as const;
 
-function decisionText(item: IntakeBatchItem): string | null {
-  const d = item.decision;
-  if (!d) return null;
-  if (d.kind === "merge") {
-    const target = item.possible_duplicates.find(
-      (c) => c.literature_id === d.literature_id,
-    );
-    return `并入：${target?.title ?? "库里的一篇"}`;
-  }
-  if (d.kind === "candidate") {
-    const target = item.recognition?.candidates.find(
-      (c) => c.candidate_id === d.candidate_id,
-    );
-    return `采用：${target?.title ?? "所选的一项"}`;
-  }
-  return {
-    new: "新增",
-    unrecognized: "都不是",
-    include: "作为单独的文献入库",
-    exclude: "不入库",
-  }[d.kind];
-}
+/** An item by the name it came with: its title, else its file. */
+const itemName = (item: IntakeBatchItem) =>
+  item.title ?? item.file_name ?? item.external_id ?? "无标题";
+const fileName = (item: IntakeBatchItem) =>
+  item.file_name ?? item.title ?? "未命名文件";
 
-/** One item to decide; the decision stands at the row's end and can change. */
-function DecisionRow({
-  item,
-  kind,
-  decide,
-  disabled,
+/**
+ * One fixed-rule part (page specs “批次页” 4): a small heading with the
+ * count and what was done, then each item and what it was set beside; no
+ * buttons to decide anything.
+ */
+function RuledPart({
+  label,
+  done,
+  count,
+  items,
+  name,
+  side,
+  action,
 }: {
-  item: IntakeBatchItem;
-  kind: DecisionKind;
-  decide: (item: IntakeBatchItem, decision: unknown) => void;
-  disabled: boolean;
+  label: string;
+  done: string;
+  count: number;
+  items: readonly IntakeBatchItem[];
+  name: (item: IntakeBatchItem) => string;
+  side?: (item: IntakeBatchItem) => string;
+  action?: ReactNode;
 }) {
-  const name =
-    kind === "duplicate"
-      ? (item.title ?? item.external_id ?? item.file_name ?? "无标题")
-      : (item.file_name ?? item.title ?? "未命名文件");
-  const chosen = decisionText(item);
+  if (!count && !items.length) return null;
   return (
-    <li className="intake-decision">
-      <span className="intake-decision-name">{name}</span>
-      <span className="intake-decision-actions">
-        {kind === "duplicate" ? (
-          <>
-            <Menu
-              label="并入"
-              indicator
-              items={item.possible_duplicates.slice(0, 3).map((c) => ({
-                id: c.literature_id,
-                label: candidateText(c),
-                disabled,
-                onAction: () =>
-                  decide(item, {
-                    kind: "merge",
-                    literature_id: c.literature_id,
-                  }),
-              }))}
-            />
-            <Button
-              size="compact"
-              isDisabled={disabled}
-              onPress={() => decide(item, { kind: "new" })}
-            >
-              新增
-            </Button>
-          </>
-        ) : kind === "candidate" ? (
-          <>
-            <Menu
-              label="采用"
-              indicator
-              items={(item.recognition?.candidates ?? [])
-                .slice(0, 3)
-                .map((c) => ({
-                  id: c.candidate_id,
-                  label: candidateText(c),
-                  disabled,
-                  onAction: () =>
-                    decide(item, {
-                      kind: "candidate",
-                      candidate_id: c.candidate_id,
-                    }),
-                }))}
-            />
-            <Button
-              size="compact"
-              isDisabled={disabled}
-              onPress={() => decide(item, { kind: "unrecognized" })}
-            >
-              都不是
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button
-              size="compact"
-              isDisabled={disabled}
-              onPress={() => decide(item, { kind: "include" })}
-            >
-              作为单独的文献入库
-            </Button>
-            <Button
-              size="compact"
-              isDisabled={disabled}
-              onPress={() => decide(item, { kind: "exclude" })}
-            >
-              不入库
-            </Button>
-          </>
-        )}
-      </span>
-      <span className="intake-decision-chosen">{chosen ?? "待决定"}</span>
-    </li>
+    <div className="intake-ruled" role="group" aria-label={label}>
+      <div className="intake-ruled-head">
+        <h4>
+          {label} {Math.max(count, items.length).toLocaleString()} · {done}
+        </h4>
+        {action}
+      </div>
+      {items.length ? (
+        <ul>
+          {items.map((item) => (
+            <li key={item.item_id} className="intake-ruled-item">
+              <span className="intake-ruled-name">{name(item)}</span>
+              {side ? (
+                <span className="intake-ruled-side">{side(item)}</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
 /**
- * One batch (page specs “批次页”): header, counts, the items to decide,
- * progress, the report and what can follow. Everything shown comes from the
- * service, so a reload shows the same; nothing networked or paid starts
- * unless its button is pressed.
+ * One batch (page specs “批次页”): header, counts, progress, the report with
+ * the items taken by a fixed rule, and what can follow. A batch runs to its
+ * end once started (ADR 0079): no confirmation, nothing to decide. Everything
+ * shown comes from the service, so a reload shows the same; nothing
+ * networked or paid starts unless its button is pressed.
  */
 export function BatchPage({ id }: { id: string }) {
   const api = useApi(),
@@ -444,7 +404,17 @@ export function BatchPage({ id }: { id: string }) {
   const imported = batch?.kind === "import";
   // Named lines (page specs “找文献 · 指定文献”) show line by line.
   const named = imported && batch?.request.format === "lookup";
-  const awaiting = batch?.state === "awaiting-confirmation";
+  // Still collecting: files being sent, or papers being recognized.
+  const collecting =
+    batch?.state === "collecting" || batch?.state === "awaiting-confirmation";
+  // Recognition started (the one preview was asked): read only from here on.
+  // A file batch tells it; named lines are asked once with their data.
+  const fileRecognition = batch?.recognition?.state ?? null;
+  const started =
+    named ||
+    fileRecognition === "running" ||
+    fileRecognition === "done" ||
+    fileRecognition === "cancelled";
   const preview = useQuery({
     queryKey: [...batchKey(id), "preview"],
     queryFn: async ({ signal }) => {
@@ -454,21 +424,12 @@ export function BatchPage({ id }: { id: string }) {
         recognition: readRecognition(value.recognition),
       };
     },
-    enabled: imported && awaiting,
-    // The preview carries recognition on; it is read again until it is done.
-    // Named lines are only known to be in the library once it is.
-    refetchInterval: (query) =>
-      pacedInterval(
-        query,
-        recognitionOpen(query.state.data?.recognition?.state, named)
-          ? 3000
-          : false,
-      ),
+    enabled: imported && collecting && started,
+    // Recognition goes on in the service; its progress is read until the
+    // batch is taken in.
+    refetchInterval: (query) => pacedInterval(query, collecting ? 3000 : false),
   });
-  const ended =
-    !!batch &&
-    batch.state !== "collecting" &&
-    batch.state !== "awaiting-confirmation";
+  const ended = !!batch && !collecting;
   const report = useQuery({
     queryKey: [...batchKey(id), "report", batch?.state],
     queryFn: async ({ signal }) => {
@@ -491,57 +452,40 @@ export function BatchPage({ id }: { id: string }) {
       !!batch &&
       (batch.state === "finished" || batch.state === "cancelled"),
   });
-  // Decisions: while awaiting confirmation, and later only those still pending.
-  const deciding =
+  // The items taken by a fixed rule, read once the batch is taken in and
+  // only when the counts say there are some.
+  const records = report.data?.summary.records;
+  const ruledWanted =
     imported &&
     !named &&
-    !!batch &&
-    (awaiting ||
-      ((batch.state === "running" || batch.state === "finished") &&
-        batch.counts.pending_decision > 0));
-  const items = useQuery({
-    // Before confirmation the preview pairs files and recognizes them, so the
-    // items are read after each preview.
-    queryKey: [...batchKey(id), "items", awaiting ? preview.dataUpdatedAt : 0],
-    queryFn: ({ signal }) => decisionItems(api, id, signal),
-    enabled: deciding && (!awaiting || !!preview.data),
+    ended &&
+    batch?.state !== "withdrawn" &&
+    !!report.data &&
+    (records!.possible_duplicates > 0 ||
+      records!.needs_metadata > 0 ||
+      report.data.summary.files.unpaired > 0);
+  const ruled = useQuery({
+    queryKey: [...batchKey(id), "ruled", batch?.state],
+    queryFn: ({ signal }) => ruledItems(api, id, signal),
+    enabled: ruledWanted,
     placeholderData: keepPreviousData,
-    refetchInterval: (query) =>
-      pacedInterval(
-        query,
-        preview.data?.recognition?.state === "running" ? 3000 : false,
-      ),
   });
-  // Every line of a lookup batch, read after each preview like the items.
+  // Every line of a lookup batch while it is recognized, read after each preview.
   const lines = useQuery({
     queryKey: [...batchKey(id), "lines", preview.dataUpdatedAt],
     queryFn: ({ signal }) => lookupItems(api, id, signal),
-    enabled: named && awaiting && !!preview.data,
+    enabled: named && collecting && !!preview.data,
     placeholderData: keepPreviousData,
   });
   const refresh = () =>
     void queries.invalidateQueries({ queryKey: batchKey(id) });
   const action = useMutation({
-    mutationFn: (name: "confirm" | "cancel" | "finish" | "preview/cancel") =>
+    mutationFn: (name: "cancel" | "finish" | "preview") =>
       api.call(route(id, name), {}),
     onSettled: () => {
       refresh();
       void queries.invalidateQueries({ queryKey: ["library"] });
     },
-  });
-  const decide = useMutation({
-    mutationFn: ({
-      item,
-      decision,
-    }: {
-      item: IntakeBatchItem;
-      decision: unknown;
-    }) =>
-      api.call(
-        `${route(id, "items")}/${encodeURIComponent(item.item_id)}/decide`,
-        { decision },
-      ),
-    onSettled: refresh,
   });
   const [editing, setEditing] = useState(false),
     [name, setName] = useState("");
@@ -587,25 +531,12 @@ export function BatchPage({ id }: { id: string }) {
     );
   const state = batch.state;
   const withdrawn = state === "withdrawn";
-  const recognizing = recognitionOpen(preview.data?.recognition?.state, named);
   const recognition = preview.data?.recognition;
-  const summary = awaiting ? preview.data?.summary : report.data?.summary;
-  const actual = !awaiting && state !== "collecting";
-  const decidable = (deciding ? (items.data ?? []) : []).flatMap((item) => {
-    const kind = decisionKind(item);
-    if (!kind) return [];
-    // Once confirmed, only the items left pending can still be decided.
-    if (!awaiting && item.disposition !== "pending-decision") return [];
-    return [{ item, kind }];
-  });
-  const groups = (["duplicate", "candidate", "unpaired"] as const)
-    .map((kind) => ({
-      kind,
-      rows: decidable.filter((entry) => entry.kind === kind),
-    }))
-    .filter((group) => group.rows.length);
+  const recognizing = collecting && started && recognition?.state === "running";
+  const summary = collecting ? preview.data?.summary : report.data?.summary;
+  const actual = !collecting;
   const parts =
-    named && awaiting && lines.data ? lookupParts(lines.data) : null;
+    named && collecting && lines.data ? lookupParts(lines.data) : null;
   const problems = (report.data?.items ?? []).filter(
     (item) =>
       item.disposition === "conflict" ||
@@ -620,9 +551,6 @@ export function BatchPage({ id }: { id: string }) {
   const followUp =
     state === "running" || state === "finished" || state === "cancelled";
   const left = unrecognized.get(id) ?? [];
-  const waitText = named
-    ? "正在识别，完成后才能确认"
-    : "正在识别文件，完成后才能确认";
   // A withdrawal or restoration done on this page shows its report.
   const known = withdrawalReports.get(id);
   return (
@@ -743,16 +671,33 @@ export function BatchPage({ id }: { id: string }) {
 
       <section className="intake-batch-part" aria-labelledby="batch-counts">
         <h3 id="batch-counts">
-          {awaiting ? "预览（估计，确认时按当时的文献库重新判定）" : "计数"}
+          {collecting && started
+            ? "估计（入库时按当时的文献库重新判定）"
+            : "计数"}
         </h3>
-        {state === "collecting" ? (
-          <p>还没有交来条目。</p>
+        {collecting && !started ? (
+          <div className="intake-batch-line">
+            <p>
+              {batch.file_items
+                ? `已交来 ${batch.file_items.toLocaleString()} 个文件，还没有开始认篇。`
+                : "还没有交来条目，或交到一半停下了。"}
+            </p>
+            {batch.initiated_by === "local:web" ? (
+              <Button
+                size="compact"
+                isDisabled={action.isPending}
+                onPress={() => action.mutate("preview")}
+              >
+                入库已交的
+              </Button>
+            ) : null}
+          </div>
         ) : !imported || withdrawn ? (
           <Counts items={batchItems(batch.counts)} label="书目计数" />
         ) : named && summary ? (
           <LookupCounts
             summary={summary}
-            records={awaiting ? null : recordItems(summary)}
+            records={collecting ? null : recordItems(summary)}
           />
         ) : summary ? (
           <Definitions>
@@ -764,7 +709,7 @@ export function BatchPage({ id }: { id: string }) {
                 keepZero
                 label="文件计数"
                 items={
-                  awaiting
+                  collecting
                     ? [
                         ["要上传", summary.files.upload],
                         ["只核对", summary.files.hash],
@@ -785,7 +730,7 @@ export function BatchPage({ id }: { id: string }) {
               <Definition term="批注">
                 <Annotations
                   detail={summary.annotations.detail}
-                  report={!awaiting}
+                  report={!collecting}
                 />
               </Definition>
             ) : null}
@@ -796,7 +741,8 @@ export function BatchPage({ id }: { id: string }) {
                   items={summary.unread.reasons}
                 />
                 <p className="intake-unread-note">
-                  这些文件{awaiting ? "会" : "已"}按文件名入库，标为“书目不全”。
+                  这些文件{collecting ? "会" : "已"}
+                  按文件名入库，标为“书目不全”。
                   入库后在文献库里选中它们，用“更多 → 识别书目”可以再认一次；
                   扫描件要先解析全文。
                 </p>
@@ -813,80 +759,24 @@ export function BatchPage({ id }: { id: string }) {
               </Definition>
             ) : null}
           </Definitions>
-        ) : (awaiting ? preview : report).isError ? (
+        ) : (collecting ? preview : report).isError ? (
           <ErrorNotice
-            message={errorMessage((awaiting ? preview : report).error)}
-            onRetry={() => void (awaiting ? preview : report).refetch()}
+            message={errorMessage((collecting ? preview : report).error)}
+            onRetry={() => void (collecting ? preview : report).refetch()}
           />
         ) : (
           <p role="status">正在读取…</p>
         )}
       </section>
 
-      {parts ? (
-        <LookupDecisions
-          parts={parts}
-          disabled={decide.isPending}
-          decide={(target, decision) =>
-            decide.mutate({ item: target, decision })
-          }
-          error={
-            decide.isError ? (
-              <ErrorNotice message={errorMessage(decide.error)} />
-            ) : null
-          }
-        />
-      ) : null}
-      {groups.length ? (
-        <section className="intake-batch-part" aria-labelledby="batch-decide">
-          <h3 id="batch-decide">需要决定（{decidable.length}）</h3>
-          {decide.isError ? (
-            <ErrorNotice message={errorMessage(decide.error)} />
-          ) : null}
-          {groups.map((group) => (
-            <div
-              key={group.kind}
-              className="intake-decision-group"
-              role="group"
-              aria-label={DECISION_GROUPS[group.kind]}
-            >
-              <h4>
-                {DECISION_GROUPS[group.kind]}（{group.rows.length}）
-              </h4>
-              <ul>
-                {group.rows.map(({ item, kind }) => (
-                  <DecisionRow
-                    key={item.item_id}
-                    item={item}
-                    kind={kind}
-                    disabled={decide.isPending}
-                    decide={(target, decision) =>
-                      decide.mutate({ item: target, decision })
-                    }
-                  />
-                ))}
-              </ul>
-            </div>
-          ))}
-        </section>
-      ) : null}
-
       {recognizing || (state === "running" && imported) ? (
         <section className="intake-batch-part" aria-labelledby="batch-progress">
           <h3 id="batch-progress">进度</h3>
           {recognizing && recognition ? (
             <p className="intake-batch-line" role="status">
-              {named ? "正在识别" : "正在识别文件"}{" "}
-              {recognition.recognized.toLocaleString()} /{" "}
+              正在认篇 {recognition.recognized.toLocaleString()} /{" "}
               {recognition.total.toLocaleString()}
-              {named ? " 行" : ""}
-              <Button
-                size="compact"
-                isDisabled={action.isPending}
-                onPress={() => action.mutate("preview/cancel")}
-              >
-                停止识别
-              </Button>
+              {named ? " 行" : ""}，认完即入库
             </p>
           ) : null}
           {state === "running" && progress ? (
@@ -987,7 +877,7 @@ export function BatchPage({ id }: { id: string }) {
             <LookupReport items={report.data?.items ?? []} />
           ) : problems.length ? (
             <DataTable
-              label="冲突、未接纳与待决定"
+              label="冲突与未接纳"
               rows={problems}
               getRowId={(item) => `${item.sequence}:${item.record_index}`}
               columns={[
@@ -1011,6 +901,63 @@ export function BatchPage({ id }: { id: string }) {
           ) : null}
           {report.data?.more ? (
             <p className="ui-description">只列出报告前 200 条中的问题。</p>
+          ) : null}
+          {!named && report.data ? (
+            <>
+              <RuledPart
+                label="疑似重复"
+                done="已作为新的一篇入库"
+                count={report.data.summary.records.possible_duplicates}
+                items={ruled.data?.duplicates ?? []}
+                name={itemName}
+                side={(item) =>
+                  `库里：${item.possible_duplicates
+                    .slice(0, 3)
+                    .map(candidateText)
+                    .join("；")}`
+                }
+                action={
+                  <Button
+                    variant="text"
+                    size="compact"
+                    onPress={() =>
+                      navigate(
+                        { view: "dups", literature: null, session: null },
+                        { clearSource: true },
+                      )
+                    }
+                  >
+                    去扫库
+                  </Button>
+                }
+              />
+              <RuledPart
+                label="可能是这一篇"
+                done="已按书目不全入库，可用“识别书目”再认"
+                count={0}
+                items={ruled.data?.candidates ?? []}
+                name={fileName}
+                side={(item) =>
+                  `候选：${(item.recognition?.candidates ?? [])
+                    .slice(0, 3)
+                    .map(candidateText)
+                    .join("；")}`
+                }
+              />
+              <RuledPart
+                label="未配对的文件"
+                done="没有入库"
+                count={report.data.summary.files.unpaired}
+                items={ruled.data?.unpaired ?? []}
+                name={fileName}
+              />
+              {ruled.data?.partial ? (
+                <p className="ui-description">
+                  条目很多，这里只列出前 {(RULED_PAGES * 200).toLocaleString()}{" "}
+                  条中的。
+                </p>
+              ) : null}
+            </>
           ) : null}
           {owed.length ? (
             <DataTable
@@ -1093,7 +1040,7 @@ export function BatchPage({ id }: { id: string }) {
               description:
                 state === "running"
                   ? "已入库的书目与 PDF 保留，余下的不再入库。"
-                  : "不会写入文献库。",
+                  : "交来的文件删除，不会写入文献库。",
               scope: batch.label,
               confirmLabel: "取消这一批",
             }}
@@ -1103,37 +1050,6 @@ export function BatchPage({ id }: { id: string }) {
           >
             取消
           </Button>
-        ) : null}
-        {awaiting && imported ? (
-          <>
-            <Button
-              variant="primary"
-              isDisabled={action.isPending || !preview.data}
-              disabledReason={recognizing ? waitText : undefined}
-              confirm={{
-                title: "确认入库",
-                description:
-                  "只新增，不删除、不替换已有 PDF；需要决定而没有决定的条目不入库。",
-                scope: batch.label,
-                confirmLabel: "确认入库",
-              }}
-              onPress={() => {
-                // Followed in “进行中” to its end; this page polls as before.
-                void confirmBatch(api, id, batch.label, () => {
-                  refresh();
-                  void queries.invalidateQueries({ queryKey: ["library"] });
-                });
-                setTimeout(refresh, 300);
-              }}
-            >
-              确认入库
-            </Button>
-            {recognizing ? (
-              <span className="ui-description intake-batch-wait">
-                {waitText}
-              </span>
-            ) : null}
-          </>
         ) : null}
       </div>
       {acquire ? (

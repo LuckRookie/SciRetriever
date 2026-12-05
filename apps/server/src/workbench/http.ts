@@ -455,6 +455,7 @@ function validUiLocation(url: URL): boolean {
         "lab",
         "gallery",
         "archive",
+        "dups",
         "tags",
         "snapshots",
       ],

@@ -1,0 +1,143 @@
+@layer pages {
+  /* 疑似重复 (page specs): as wide as the other tabs of 任务. */
+  .dups-page {
+    max-width: var(--page-max);
+    margin: 0;
+    padding: var(--space-6) var(--page-gutter) var(--space-5);
+  }
+  .dups-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    margin-block: 16px;
+  }
+  .dups-summary {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .dups-empty {
+    color: var(--fg2);
+  }
+  .dups-list {
+    display: grid;
+    gap: var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  /* One pair: a light grey block, the two papers side by side. */
+  .dup-pair {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--t-gray-bg);
+  }
+  /*
+   * Both sides share one grid of rows (subgrid), so the title, byline,
+   * identifier, material and button of the two papers stand at one height.
+   */
+  .dup-sides {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto);
+    column-gap: var(--space-5);
+  }
+  .dup-side {
+    display: grid;
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    row-gap: var(--space-1);
+    min-width: 0;
+  }
+  .dup-side + .dup-side {
+    padding-left: var(--space-5);
+    border-left: 1px solid var(--line);
+  }
+  .dup-side p {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dup-title {
+    justify-self: start;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition: var(--feedback);
+  }
+  .dup-title:hover {
+    color: var(--link, var(--fg));
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    transition: var(--feedback-hot);
+  }
+  .dup-byline,
+  .dup-ids,
+  .dup-material {
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
+  .dup-material {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+  .dup-count {
+    font-variant-numeric: tabular-nums;
+  }
+  .dup-keep {
+    justify-self: end;
+    align-self: end;
+    padding-top: var(--space-1);
+  }
+  .dup-reasons {
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .dups-more {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+  .dup-merge {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .dup-merge p,
+  .dup-merge ul {
+    margin: 0;
+  }
+  .dup-merge ul {
+    padding-left: var(--space-5);
+  }
+  /* Narrow: the two papers one above the other. */
+  @media (max-width: 720px) {
+    .dup-sides {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+      row-gap: var(--space-3);
+    }
+    .dup-side {
+      grid-row: auto;
+      grid-template-rows: none;
+    }
+    .dup-side + .dup-side {
+      padding-left: 0;
+      padding-top: var(--space-3);
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
+  }
+}

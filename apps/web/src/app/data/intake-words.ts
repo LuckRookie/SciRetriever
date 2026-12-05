@@ -8,8 +8,6 @@ import type { BadgeStatus } from "../components/status.js";
 export type IntakePhase =
   | "sending"
   | "recognizing"
-  | "confirming"
-  | "deciding"
   | "importing"
   | "discovering"
   | "imported"
@@ -22,8 +20,6 @@ export type IntakePhase =
 export const PHASE_WORDS: Readonly<Record<IntakePhase, string>> = {
   sending: "正在交文件",
   recognizing: "正在认篇",
-  confirming: "等你确认",
-  deciding: "等你决定",
   importing: "正在入库",
   discovering: "正在发现",
   imported: "已入库",
@@ -34,12 +30,10 @@ export const PHASE_WORDS: Readonly<Record<IntakePhase, string>> = {
   cancelled: "已取消",
   withdrawn: "已撤回",
 };
-/** Colour by design core rule 5: grey while working, the pen while it waits for you. */
+/** Colour by design core rule 5: grey while working, the result once ended. */
 export const PHASE_BADGES: Readonly<Record<IntakePhase, BadgeStatus>> = {
   sending: "running",
   recognizing: "running",
-  confirming: "pdf",
-  deciding: "pdf",
   importing: "running",
   discovering: "running",
   imported: "completed",
@@ -50,11 +44,6 @@ export const PHASE_BADGES: Readonly<Record<IntakePhase, BadgeStatus>> = {
   cancelled: "metadata",
   withdrawn: "metadata",
 };
-/** The phases a person is waiting on: no timer, the pen's rule. */
-export const WAITING_PHASES: ReadonlySet<IntakePhase> = new Set([
-  "confirming",
-  "deciding",
-]);
 
 /** What a batch summary says of its phase. */
 export interface PhaseOf {
@@ -62,30 +51,24 @@ export interface PhaseOf {
   readonly kind?: string;
   readonly state: string;
   readonly result: string | null;
-  readonly confirmation: string | null;
   readonly recognition?: { readonly state: string } | null;
-  readonly counts: { readonly pending_decision: number };
 }
 /**
- * A batch's phase: collecting is still sending files; recognition running
- * before confirmation is 正在认篇 (06 2.1.6 `recognition`); a batch
- * confirmed after recognition is taken in by the service once recognition
- * is done, and before any preview it is still being sent; a stopped
- * recognition, or a batch confirmed by a person, waits for you; a
- * confirmed batch with items left to decide waits for you.
+ * A batch's phase (ADR 0079: a batch runs to its end once started, with no
+ * confirmation and no decisions): while it is collecting it is still being
+ * sent, or recognized once a preview started that (06 2.1.6
+ * `recognition`); a finished recognition is taken in by the service. A
+ * batch kept as `awaiting-confirmation` from before reads the same way.
  */
 export function batchPhase(batch: PhaseOf): IntakePhase {
   switch (batch.state) {
     case "collecting":
-      return "sending";
     case "awaiting-confirmation": {
       const recognition = batch.recognition?.state ?? null;
-      if (recognition === "running") return "recognizing";
-      if (batch.confirmation !== "after-recognition") return "confirming";
-      return recognition === "done"
-        ? "importing"
-        : recognition === "cancelled"
-          ? "confirming"
+      return recognition === "running"
+        ? "recognizing"
+        : recognition === "done"
+          ? "importing"
           : "sending";
     }
     case "running":
@@ -93,7 +76,6 @@ export function batchPhase(batch: PhaseOf): IntakePhase {
         ? "discovering"
         : "importing";
     case "finished":
-      if (batch.counts.pending_decision > 0) return "deciding";
       return batch.result === "partial"
         ? "partial"
         : batch.result === "failed"

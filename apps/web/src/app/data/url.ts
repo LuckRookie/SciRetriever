@@ -10,6 +10,7 @@ import { viewSort } from "./library.js";
 export const sections = [
   "lib",
   "archive",
+  "dups",
   "tags",
   "snapshots",
   "disc",

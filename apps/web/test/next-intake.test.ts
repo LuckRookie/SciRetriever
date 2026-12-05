@@ -2,6 +2,7 @@ import { captureFeature } from "./next-feature-capture-fixture.js";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { importExport } from "./import-flow-fixture.js";
+import { routeDiscovery } from "./discovery-route-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { intakeStrings } from "../src/app/strings.js";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
@@ -20,28 +21,13 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
         .getByRole("tab")
         .allTextContents(),
     ).toEqual(["检索", "指定文献", "文件", "网页"]);
-    const discoveries: unknown[] = [];
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await w.page.route("**/api/discovery?*", async (route) => {
-      discoveries.push(route.request().postDataJSON());
-      // The first discovery stays open, as a slow source would keep it.
-      if (discoveries.length === 1) await held;
-      await route.fulfill({
-        status: 200,
-        json: {
-          report: {
-            discovery_run_id: "00000000-0000-0000-0000-000000000981",
-            status: "COMPLETED",
-            accepted_count: 0,
-            matched_count: 0,
-            source_results: [],
-            fixture: true,
-          },
-        },
-      });
+    // The first start stays open, as a slow server would keep it.
+    const { bodies: discoveries } = await routeDiscovery(w.page, {
+      hold: (index) => (index === 0 ? held : Promise.resolve()),
     });
     await w.page
       .getByRole("textbox", { name: "主题或检索式" })
@@ -56,7 +42,7 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       .getByRole("button", { name: "开始发现", exact: true })
       .click();
     await expect.poll(() => discoveries.length).toBe(1);
-    // The dialog closes at once; the running batch is followed in the records.
+    // The dialog closes at once; the run is followed in “进行中”.
     await w.page
       .getByRole("dialog", { name: "确认发现文献" })
       .waitFor({ state: "hidden" });
@@ -65,10 +51,20 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       exact: true,
     });
     expect(await running.isDisabled()).toBe(true);
-    expect(await w.page.getByText("正在查找，进度见下方批次记录").count()).toBe(
-      1,
-    );
+    expect(
+      await w.page
+        .getByText(
+          "正在查找，进度见右下角“进行中”与下方批次记录；关闭本页不影响查找。",
+        )
+        .count(),
+    ).toBe(1);
     release();
+    // Its task ended, the item says so and the button comes back.
+    await w.page
+      .getByRole("region", { name: "进行中" })
+      .getByText("已完成，结果见批次记录")
+      .first()
+      .waitFor({ timeout: 30_000 });
     await w.page
       .getByRole("button", { name: "开始发现", exact: true })
       .waitFor();
@@ -282,23 +278,7 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
-    const discoveries: unknown[] = [];
-    await page.route("**/api/discovery?*", async (route) => {
-      discoveries.push(route.request().postDataJSON());
-      await route.fulfill({
-        status: 200,
-        json: {
-          report: {
-            discovery_run_id: "00000000-0000-0000-0000-000000000982",
-            status: "COMPLETED",
-            accepted_count: 0,
-            matched_count: 0,
-            source_results: [],
-            fixture: true,
-          },
-        },
-      });
-    });
+    const { bodies: discoveries } = await routeDiscovery(page);
     await page.getByText("每个来源最多扫描的原始条数，不少于 1。").waitFor();
     await page.getByRole("textbox", { name: "主题或检索式" }).fill("halide");
     const limit = page.getByRole("textbox", { name: "逐来源扫描上限" });

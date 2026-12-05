@@ -41,6 +41,7 @@ export const SHARED_VIEW_LIMITS = Object.freeze({
 export const SHARED_VIEW_PAGES = [
   "lib",
   "archive",
+  "dups",
   "tags",
   "snapshots",
   "disc",

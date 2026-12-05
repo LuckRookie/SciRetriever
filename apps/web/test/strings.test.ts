@@ -97,7 +97,7 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
   // A task's states; two codes of one meaning share its word.
   for (const [status, word] of [
     ["running", "进行中"],
-    ["paused", "等你处理"],
+    ["paused", "已暂停"],
     ["interrupted", "已中断"],
     ["failed", "失败"],
     ["completed", "已完成"],

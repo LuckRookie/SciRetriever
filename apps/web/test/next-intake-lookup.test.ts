@@ -1,8 +1,5 @@
 import { expect, it } from "vitest";
-import {
-  FIXTURE_DOI,
-  FIXTURE_TITLE,
-} from "../../server/src/workbench/synthetic-fixture.js";
+import { FIXTURE_DOI } from "../../server/src/workbench/synthetic-fixture.js";
 import { lookupSources, work } from "./lookup-sources-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
@@ -18,7 +15,7 @@ const UNIQUE = work(
     "Other",
   );
 
-it("finds named papers line by line: recognized, in the library, to choose, refused; a chosen candidate goes in (page specs “找文献 · 指定文献”)", async () => {
+it("finds named papers line by line and takes them in: recognized, in the library, possible works left out with their candidates, refused (page specs “找文献 · 指定文献”)", async () => {
   const sources = lookupSources([UNIQUE, TWIN_A, TWIN_B]);
   const w = await nextWorkspace({
     path: "/?view=disc",
@@ -65,67 +62,47 @@ it("finds named papers line by line: recognized, in the library, to choose, refu
       .getByRole("heading", { name: "指定文献", exact: true })
       .waitFor();
     const part = (name: string) =>
-      view.getByRole("region", { name: new RegExp(`^${name}（\\d+）$`, "u") });
-    // Once recognition is done each line sits in its own part, by line number.
-    await part("认出的").waitFor();
-    expect(await part("认出的").locator("li").allInnerTexts()).toEqual([
-      expect.stringMatching(
-        /^1\s+https:\/\/doi\.org\/10\.5555\/lookup-unique\s+A uniquely titled synthetic survey · Ada Tester · 2026$/u,
-      ),
-    ]);
-    expect(await part("已在库的").locator("li").innerText()).toMatch(
-      new RegExp(
-        `^2\\s+doi:${FIXTURE_DOI.replace(/\./gu, "\\.")}\\s+${FIXTURE_TITLE}`,
-        "u",
-      ),
+      view.getByRole("region", {
+        name: new RegExp(`^${name}（\\d+）$`, "u"),
+      });
+    // Recognized, the batch is taken in by itself (ADR 0079): no
+    // confirmation, no choosing among possible works.
+    await view
+      .locator(".intake-batch-state .ui-badge")
+      .filter({ hasText: /^(完成|部分完成)$/u })
+      .waitFor({ timeout: 30_000 });
+    expect(
+      await view.getByRole("button", { name: "确认入库", exact: true }).count(),
+    ).toBe(0);
+    // The report puts each line in its own part, by line number.
+    expect(await part("认出的").locator("li").innerText()).toMatch(
+      /^1\s+https:\/\/doi\.org\/10\.5555\/lookup-unique$/u,
     );
-    const choose = view.getByRole("group", { name: "可能是这一篇" });
-    expect(await choose.locator("li").innerText()).toMatch(
-      /^4\s+Twin titled synthetic article[\s\S]*待决定$/u,
+    expect(await part("已在库的").locator("li").innerText()).toMatch(
+      new RegExp(`^2\\s+doi:${FIXTURE_DOI.replace(/\./gu, "\\.")}$`, "u"),
+    );
+    // The twin title has two possible works: left out, its candidates shown.
+    const twins = part("可能是这一篇 · 没有入库，请给 DOI 再加").locator("li");
+    expect(await twins.innerText()).toMatch(
+      /^4\s+Twin titled synthetic article\s+候选：.*Ada (Tester|Other)/u,
     );
     expect(await part("没有导入的内容").locator("li").innerText()).toMatch(
       /^5\s+https:\/\/example\.org\/some\/article\s+不支持这个网址/u,
     );
-    expect(await view.getByRole("group", { name: "没认出" }).count()).toBe(0);
-    expect(
-      (await view.getByLabel("各行计数").innerText()).replace(/\s+/gu, " "),
-    ).toBe("行数 4 认出 1 已在库 1 可能是这一篇 1 无法处理 1");
+    expect(await view.getByRole("region", { name: /^没认出/u }).count()).toBe(
+      0,
+    );
     // The library line was matched there: no source was asked about it.
     expect(sources.calls.some((call) => call.includes(FIXTURE_DOI))).toBe(
       false,
     );
-
-    // Adopt the OpenAlex work; the decision stands at the row's end.
-    await choose.getByRole("button", { name: "采用", exact: true }).click();
-    await page.getByRole("menuitem", { name: /Ada Other/u }).click();
-    await choose
-      .getByText("采用：Twin titled synthetic article · Ada Other · 2026", {
-        exact: true,
-      })
-      .waitFor();
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    await view
-      .locator(".intake-batch-state .ui-badge")
-      .filter({ hasText: /^(完成|部分完成)$/u })
-      .waitFor();
-    // The report names the line left out, with its number and text.
-    const left = view.getByRole("table", { name: "没有入库的行" });
-    await left.waitFor();
-    expect(await left.locator("tbody tr").count()).toBe(1);
-    expect(await left.locator("tbody tr").innerText()).toContain(
-      "https://example.org/some/article",
-    );
     await view.getByRole("button", { name: /^获取全文 \d+ 篇$/u }).waitFor();
 
-    // The papers named are in the library now: three found, one refused.
+    // The papers named are in the library now: two found, two left out.
     const id = new URL(page.url()).searchParams.get("session")!;
     const report = await w.env.app.importSessions.report(id, null, 200);
     const added = report.items.filter((item) => item.literature_id);
-    expect(added.map((item) => item.line?.number).sort()).toEqual([1, 2, 4]);
+    expect(added.map((item) => item.line?.number).sort()).toEqual([1, 2]);
     const dois = await Promise.all(
       added.map(async (item) =>
         (
@@ -135,14 +112,12 @@ it("finds named papers line by line: recognized, in the library, to choose, refu
           .join(","),
       ),
     );
-    expect(dois.sort()).toEqual(
-      [FIXTURE_DOI, "10.5555/lookup-unique", "10.5555/twin-b"].sort(),
-    );
+    expect(dois.sort()).toEqual([FIXTURE_DOI, "10.5555/lookup-unique"].sort());
     await view.getByRole("button", { name: "更多", exact: true }).click();
     await page
       .getByRole("menuitem", { name: "在文献库查看", exact: true })
       .click();
-    await expect.poll(() => page.locator(".paper-row").count()).toBe(3);
+    await expect.poll(() => page.locator(".paper-row").count()).toBe(2);
     expect(w.env.modelCalls).toBe(0);
     expect(w.errors).toEqual([]);
   } finally {

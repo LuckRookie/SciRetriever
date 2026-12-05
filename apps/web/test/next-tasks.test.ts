@@ -19,7 +19,7 @@ it("keeps active tasks discoverable beyond a full history page and confirms canc
             literature_ids: [env.parseRequest.literature_id],
           },
           policy_version: "react-history-fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: key,
         });
       activeId = (await create("old-active-react-task")).job_id;
@@ -80,7 +80,7 @@ it("keeps active tasks discoverable beyond a full history page and confirms canc
       })
       .toBe("paused");
     await drawer.getByRole("button", { name: "继续", exact: true }).waitFor();
-    await drawer.getByText("等你处理", { exact: true }).first().waitFor();
+    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
     await drawer.getByRole("button", { name: "取消任务", exact: true }).click();
     expect((await w.env.app.jobs!.getJob(activeId))?.status).toBe("paused");
     await w.page
@@ -116,7 +116,7 @@ it("words each task state and offers only the controls it can use (page specs �
     ["queued", true, "排队中", ["pause", "cancel"]],
     ["running", true, "进行中", ["pause", "cancel"]],
     ["running", false, "进行中", ["pause", "cancel"]],
-    ["paused", true, "等你处理", ["resume", "cancel"]],
+    ["paused", true, "已暂停", ["resume", "cancel"]],
     ["interrupted", false, "已中断", ["resume", "cancel"]],
     ["failed", false, "失败", ["retry"]],
     ["completed", true, "已完成", []],
@@ -200,7 +200,7 @@ it("lists each state's word, names tasks after their paper or count, draws progr
       "未启动",
       "排队中",
       "进行中",
-      "等你处理",
+      "已暂停",
       "已中断",
       "失败",
       "已完成",
@@ -281,7 +281,7 @@ it("says why a control was refused (processing-terminal, processing-resume-requi
             literature_ids: [env.parseRequest.literature_id],
           },
           policy_version: "react-conflict-fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: "react-conflict-task",
         })
       ).job_id;
@@ -307,12 +307,12 @@ it("says why a control was refused (processing-terminal, processing-resume-requi
       .getByRole("status")
       .filter({ hasText: "这个任务要用“继续”恢复" })
       .waitFor();
-    await drawer.getByText("等你处理", { exact: true }).first().waitFor();
+    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
     expect(await actions().allTextContents()).toEqual(["继续", "取消任务"]);
     // Then it ended elsewhere while the panel still offers 取消任务.
     freeze = await freezeDetail(page, id);
     await page.reload();
-    await drawer.getByText("等你处理", { exact: true }).first().waitFor();
+    await drawer.getByText("已暂停", { exact: true }).first().waitFor();
     await w.env.app.queue!.cancel(id);
     await freeze.thaw();
     await drawer.getByRole("button", { name: "取消任务", exact: true }).click();

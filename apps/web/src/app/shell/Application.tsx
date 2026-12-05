@@ -85,10 +85,10 @@ import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
-import { readWaitingBatches } from "../data/intake-batches.js";
+import { readCollectingBatches } from "../data/intake-batches.js";
 import { readSharedShows, startSharedView } from "../data/shared-view.js";
 import { syncSharedShows } from "../data/shared-show-progress.js";
-import { syncWaitingBatches } from "../data/intake-progress.js";
+import { syncCollectingBatches } from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
@@ -201,6 +201,7 @@ function warmPages(): () => void {
 const Tags = page(() => import("../features/tags/Tags.js"));
 const Snapshots = page(() => import("../features/archive/Snapshots.js"));
 const Archive = page(() => import("../features/archive/Archive.js"));
+const Duplicates = page(() => import("../features/tasks/Duplicates.js"));
 const Library = page(() => import("../features/library/Library.js"));
 const Reader = page(() => import("../features/reader/Reader.js"));
 const Lab = lazy(() => import("../features/lab/Lab.js"));
@@ -457,7 +458,7 @@ function Workspace({ api }: { api: ApiClient }) {
   // followed task the list no longer has is read once and ended.
   const shown = useProgress();
   const working = shown.items.filter((item) => !isEnded(item));
-  // The ring turns only while something runs; waiting is not running.
+  // The ring turns only while something runs; an Agent's “给你看” does not.
   const turning = working.some((item) => item.state === "running");
   useEffect(() => {
     const list = (tasks.data as { tasks?: unknown } | undefined)?.tasks;
@@ -471,14 +472,14 @@ function Workspace({ api }: { api: ApiClient }) {
         .catch(() => undefined);
     return () => controller.abort();
   }, [tasks.data, api]);
-  // Batches waiting for a person, whoever started them, stay in “进行中”
+  // Batches still being formed, whoever started them, stay in “进行中”
   // across reloads: read by state on open and now and then (page specs
-  // “进行中”: 等你的).
+  // “进行中”).
   const batches = useQuery({
-    queryKey: ["library", "intake-batches", "waiting"],
+    queryKey: ["library", "intake-batches", "collecting"],
     queryFn: async ({ signal }) => ({
       at: Date.now(),
-      items: await readWaitingBatches(api, signal),
+      items: await readCollectingBatches(api, signal),
     }),
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 15_000),
@@ -490,7 +491,7 @@ function Workspace({ api }: { api: ApiClient }) {
     const paths = new Map(
       folderPaths(folderItems ?? []).map((path) => [path.id, path.label]),
     );
-    syncWaitingBatches(
+    syncCollectingBatches(
       api,
       batches.data.items,
       batches.data.at,
@@ -824,6 +825,8 @@ function Workspace({ api }: { api: ApiClient }) {
       <Snapshots />
     ) : route.section === "archive" ? (
       <Archive />
+    ) : route.section === "dups" ? (
+      <Duplicates />
     ) : route.section === "lib" ? (
       <Library />
     ) : route.section === "lab" ? (

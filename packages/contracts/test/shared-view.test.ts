@@ -105,6 +105,7 @@ describe("shared-view contracts", () => {
     expect(SHARED_VIEW_PAGES).toEqual([
       "lib",
       "archive",
+      "dups",
       "tags",
       "snapshots",
       "disc",

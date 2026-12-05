@@ -49,7 +49,7 @@ const lookup = (patch: Record<string, unknown> = {}) => ({
   metadata,
   has_pdf: false,
   pdf_url: PDF,
-  possible_duplicates: [],
+  matched_by: null,
   ...patch,
 });
 const folders = [
@@ -351,11 +351,12 @@ it("forgets the key on “断开连接” and keeps the address", async () => {
   }
 }, 60000);
 
-it("says a paper is already in the library, with or without its PDF, and offers to add the PDF it lacks", async () => {
+it("takes a paper already in the library, or one similar to it, for that paper: no choice to make, its folder and PDF on “收藏” (ADR 0079 §3)", async () => {
   const held = await popup({
     library: library(
       lookup({
         found: true,
+        matched_by: "identity",
         literature_id: "00000000-0000-4000-8000-0000000000a1",
         library_title: "Argyrodite electrolyte one (library)",
         has_pdf: true,
@@ -368,21 +369,66 @@ it("says a paper is already in the library, with or without its PDF, and offers 
     await tab
       .getByRole("heading", { name: "Argyrodite electrolyte one (library)" })
       .waitFor();
-    expect(await tab.getByRole("button", { name: "补上 PDF" }).count()).toBe(0);
+    // Nothing to file and no PDF to add: “收藏” waits for a folder.
+    const collect = tab.getByRole("button", { name: "收藏", exact: true });
+    expect(await collect.isDisabled()).toBe(true);
+    expect(await collect.getAttribute("title")).toBe(
+      "已在库；选一个文件夹，可以把它放进去",
+    );
+    expect(await tab.getByLabel("连同 PDF").count()).toBe(0);
+    expect(await tab.getByText("按书目相似，当作库里的这一篇").count()).toBe(0);
+    expect(await tab.getByText(/并入|作为新文献/u).count()).toBe(0);
+    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    expect(await collect.isDisabled()).toBe(false);
     expect(await tab.locator("footer").textContent()).toContain(
       `已连接 ${ORIGIN}`,
     );
   } finally {
     await held.tab.context().close();
   }
-  const missing = await popup({
-    library: library(lookup({ found: true, library_title: "In library" })),
+  const similar = await popup({
+    library: library(
+      lookup({
+        found: true,
+        matched_by: "similarity",
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        library_title: "In library",
+      }),
+      {
+        disposition: "enriched",
+        matched_by: "similarity",
+        library_title: "In library",
+      },
+    ),
   });
   try {
-    await missing.tab.getByText("已在库 · 还没有 PDF").waitFor();
-    await missing.tab.getByRole("button", { name: "补上 PDF" }).waitFor();
+    const tab = similar.tab;
+    await tab.getByText("已在库 · 还没有 PDF").waitFor();
+    await tab.getByText("按书目相似，当作库里的这一篇").waitFor();
+    expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
+    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
+    if (shots) {
+      await tab.setViewportSize({ width: 360, height: 420 });
+      await tab.screenshot({ path: join(shots, "extension-in-library.png") });
+    }
+    await tab.getByRole("button", { name: "收藏", exact: true }).click();
+    await tab.getByText("已把库里的《In library》放进「电解质」。").waitFor();
+    await tab.getByText("PDF 已上传。").waitFor();
+    if (shots)
+      await tab.screenshot({
+        path: join(shots, "extension-in-library-done.png"),
+      });
+    const save = similar.seen.find(
+      (r) => r.path === "/api/v1/intake/pages/save",
+    )!;
+    const request = (save.body as { request: Record<string, unknown> }).request;
+    expect(request.folder_ids).toEqual([
+      "00000000-0000-4000-8000-0000000000f1",
+    ]);
+    expect(request).not.toHaveProperty("duplicate_decision");
   } finally {
-    await missing.tab.context().close();
+    await similar.tab.context().close();
   }
 }, 60000);
 

@@ -13,7 +13,6 @@ import {
   Dialog,
   Disclosure,
   ErrorNotice,
-  Select,
   TextField,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
@@ -67,7 +66,6 @@ export function AcquireDialog({
   const [key] = useState(randomId),
     [limitText, setLimitText] = useState(""),
     [limit, setLimit] = useState<number | null>(null),
-    [policy, setPolicy] = useState("never"),
     [attempts, setAttempts] = useState("1000"),
     [retries, setRetries] = useState("1"),
     [start, setStart] = useState(true),
@@ -116,7 +114,6 @@ export function AcquireDialog({
             idempotency_key: key,
             selector,
             policy: {
-              mode: policy,
               max_attempts: Number(attempts),
               max_retries: Number(retries),
             },
@@ -275,16 +272,6 @@ export function AcquireDialog({
             {/* Design core rule 9: rarely changed parameters, folded. */}
             <Disclosure title="高级选项">
               <div className="acquire-advanced">
-                <Select
-                  label="受阻时"
-                  value={policy}
-                  onChange={setPolicy}
-                  options={[
-                    { value: "never", label: "自动处理" },
-                    { value: "notify", label: "通知并继续" },
-                    { value: "pause", label: "暂停等待人工" },
-                  ]}
-                />
                 <TextField
                   label="尝试上限"
                   width="short"

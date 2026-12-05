@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import type { Page, Request } from "playwright";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { importExport } from "./import-flow-fixture.js";
+import { WORKBENCH_TEST_PASSWORD } from "../../server/test/workbench-auth-fixture.js";
 
 const record = (key: string, title: string) =>
   `@article{${key},title={${title}},year={2021},doi={10.5555/withdraw-${key}}}`;
@@ -160,14 +161,45 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
   try {
     const page = w.page;
     const sent = withdrawalLog(page);
-    // Awaiting confirmation: the entry is there but not usable, with why.
-    await page.getByRole("tab", { name: "文件", exact: true }).click();
-    await page.getByLabel("选择文件", { exact: true }).setInputFiles({
-      name: "waiting.bib",
-      mimeType: "text/plain",
-      buffer: Buffer.from(record("w", "Halide electrolyte three")),
+    // Still collecting (an Agent sent its data and has not started
+    // recognition): the entry is there but not usable, with why.
+    const call = async (path: string, request: unknown) => {
+      const response = await fetch(`${w.origin}/api/v1/intake/${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+          "Content-Type": "application/json",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: JSON.stringify({ protocol_version: 1, request }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const created = await fetch(`${w.origin}/api/v1/intake/batches`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${WORKBENCH_TEST_PASSWORD}`,
+        "Content-Type": "application/json",
+        "X-Sciretriever-Protocol-Version": "1",
+      },
+      body: JSON.stringify({
+        protocol_version: 1,
+        request: {
+          format: "bibtex",
+          source: null,
+          scope: "waiting.bib",
+          file_name: "waiting.bib",
+        },
+      }),
     });
-    await page.getByRole("button", { name: "继续", exact: true }).click();
+    const id = (
+      (await created.json()) as { result: { batch: { batch_id: string } } }
+    ).result.batch.batch_id;
+    await call(`batches/${id}/data`, {
+      sequence: 0,
+      data: record("w", "Halide electrolyte three"),
+    });
+    await page.goto(`${w.origin}/?view=disc&session=${id}`);
     const view = page.getByRole("region", { name: "批次", exact: true });
     await view.getByRole("heading", { name: "waiting.bib" }).waitFor();
     await more(page);
@@ -176,13 +208,13 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
     await entry.getByText("入库结束后才能撤回").waitFor();
     await page.keyboard.press("Escape");
     expect(sent).toEqual([]);
-    // Ended: a task on its papers keeps the withdraw button away.
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    await view.locator(".intake-batch-state").getByText("完成").waitFor();
+    // Ended: a task on its papers keeps the withdraw button away. Its
+    // preview starts recognition and the batch is taken in by itself.
+    await call(`batches/${id}/preview`, {});
+    await view
+      .locator(".intake-batch-state")
+      .getByText("完成")
+      .waitFor({ timeout: 30_000 });
     const reply = (status: number, code: string) => ({
       status,
       contentType: "application/json",

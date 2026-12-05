@@ -267,7 +267,7 @@ if (role === "source") {
     acquisitionAssembly: { resolver, doiLandingSource: source },
     metadataAssembly: { resolver },
   });
-  if (!app.jobs || !app.queue || !app.interventions || !app.execution)
+  if (!app.jobs || !app.queue || !app.execution)
     throw new Error("scale durable runtime missing");
   // Independent per-item transport failures must not impose the public source's
   // 30-second global cooldown on the entire synthetic corpus. This existing

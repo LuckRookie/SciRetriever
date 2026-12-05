@@ -20,8 +20,8 @@ const TOO_MANY = `一次最多 ${LOOKUP_LINE_LIMIT} 行，请分批`;
 
 /**
  * “指定文献” (page specs “找文献”): papers named one a line, by DOI, address
- * or full title. Looking them up forms a batch and opens its page; nothing is
- * written to the library until that batch is confirmed.
+ * or full title. Looking them up forms a batch and opens its page, where the
+ * lines are recognized and then taken in by the service (ADR 0079).
  */
 export function Lookup() {
   const api = useApi(),

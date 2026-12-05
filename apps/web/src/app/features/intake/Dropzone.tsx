@@ -76,7 +76,7 @@ export function Dropzone() {
       });
       return;
     }
-    // An export's format is shown first; the batch waits for 确认.
+    // An export's format is shown first; 继续 forms the batch and opens it.
     setDrop(sorted);
     setFormat(sorted.exports[0]?.format ?? "");
   };
