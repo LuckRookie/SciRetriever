@@ -555,7 +555,6 @@ export function createMcpServer(options: McpOptions = {}) {
       add_literatures: "import-lookup",
       discover_citations: "discover",
       create_task: "task-create",
-      resolve_intervention: "resolve-intervention",
       rebuild_index: "rebuild-index",
       refresh_index: "index-refresh",
       verify_index: "verify-index",
@@ -627,8 +626,8 @@ export function createMcpServer(options: McpOptions = {}) {
           ),
         },
         goal: "pdf",
-        policy_version: "mcp-pdf-v1",
-        policy: { mode: "never", max_retries: 0 },
+        policy_version: "mcp-pdf-v2",
+        policy: { max_retries: 0 },
         idempotency_key: args.idempotency_key as string,
       });
       await a.processingTasks.start(job.job_id);

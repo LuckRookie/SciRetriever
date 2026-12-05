@@ -38,7 +38,7 @@ it("keeps previously requested work queued when its session-scoped MCP Applicati
       },
       goal: "pdf",
       policy_version: "mcp-no-restore",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
       idempotency_key: "mcp-no-restore",
     });
     await env.app.jobs!.requestStart(job.job_id);
@@ -450,7 +450,7 @@ describe("formal MCP product adapter", () => {
         },
         goal: "parser",
         policy_version: "fixture",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
         idempotency_key: "raw-parser-failure",
       });
       await env.app.taskService!.runJob(job.job_id);

@@ -102,8 +102,8 @@ it("generates a valid 2000-paper scale library with product-readable material, t
       expect(
         await taskDatabase.getExecutionPolicy(library.jobs.running),
       ).toMatchObject({
-        mode: "never",
-        intervention_timeout_ms: expect.any(Number),
+        max_retries: 0,
+        max_attempts: expect.any(Number),
       });
     } finally {
       await taskDatabase.close();

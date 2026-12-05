@@ -34,12 +34,10 @@ export interface CreateExecutionJobInput {
 }
 
 const DEFAULT_POLICY: ExecutionPolicySnapshot = Object.freeze({
-  mode: "never",
   max_retries: 0,
   max_attempts: 1000,
   max_network_bytes: 1024 * 1024 * 1024,
   max_model_calls: 1000,
-  intervention_timeout_ms: 24 * 60 * 60 * 1000,
 });
 
 export function normalizeExecutionPolicy(
@@ -54,12 +52,10 @@ export function normalizeExecutionPolicy(
   const validInteger = (item: number, minimum: number, maximum: number) =>
     Number.isSafeInteger(item) && item >= minimum && item <= maximum;
   if (
-    !["never", "notify", "pause"].includes(policy.mode) ||
     !validInteger(policy.max_retries, 0, 100) ||
     !validInteger(policy.max_attempts, 1, 100000) ||
     !validInteger(policy.max_network_bytes, 1, 1_099_511_627_776) ||
-    !validInteger(policy.max_model_calls, 0, 100000) ||
-    !validInteger(policy.intervention_timeout_ms, 1000, 604_800_000)
+    !validInteger(policy.max_model_calls, 0, 100000)
   )
     throw new TypeError("execution policy is invalid");
   return Object.freeze(policy);

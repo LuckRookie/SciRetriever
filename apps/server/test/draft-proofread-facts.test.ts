@@ -56,7 +56,7 @@ it("preserves normalized request, selector and task bytes and resumes legacy cur
         goal: "draft",
         idempotency_key: "old-wire-fixture",
         policy_version: "wire-v1",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
       });
     expect({
       query: await sha256(canonicalJsonBytes(request.query)),
@@ -342,7 +342,7 @@ it("sorts nullable fact tuples with stable ties and cursors, including form-draf
       include_older_method: true,
       idempotency_key: "facts-selector",
       policy_version: "facts-v1",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
     });
     expect(
       (await e.f.e.app.jobs!.listTargets(job.job_id)).map(

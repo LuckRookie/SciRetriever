@@ -6,6 +6,16 @@ import {
   type MissingStep,
 } from "@sciretriever/contracts";
 
+const isUnresolvedReadinessIssue = (i: ArchiveState["issues"][number]) =>
+  i.affects_readiness &&
+  i.resolution !== "continue" &&
+  i.resolution !== "acknowledge" &&
+  i.step !== "translate" &&
+  !isArchiveTranslationStep(i.step) &&
+  i.step !== "align" &&
+  !isArchiveAlignmentStep(i.step) &&
+  i.step !== "layers";
+
 /** Current evidence, never the presence of an old summary, defines readiness. */
 export function deriveCurrentState(
   facts: ArchiveState,
@@ -18,8 +28,19 @@ export function deriveCurrentState(
     facts.mode === "full"
       ? [archiveProfile, "vlm-engine-markdown-only"]
       : ["vlm-engine-markdown-only"];
-  if (!accepted.some((p) => main.raw_profiles.includes(p)))
+  if (!accepted.some((p) => main.raw_profiles.includes(p))) {
+    if (
+      !facts.running &&
+      facts.issues.some(
+        (i) =>
+          i.part === "main" &&
+          i.step === "parse" &&
+          isUnresolvedReadinessIssue(i),
+      )
+    )
+      return { status: "ARCHIVE_FAILED", missing_step: "raw-parse" };
     return { status: "ASSET_READY", missing_step: "raw-parse" };
+  }
   if (!facts.started) return { status: "ASSET_READY", missing_step: "arrange" };
   const arranged = main.format === "arranged-v2";
   const missing: MissingStep | null =
@@ -49,24 +70,11 @@ export function deriveCurrentState(
   )
     return { status: "EXCLUDED", missing_step: null };
   // A translation, alignment or reading-layers issue never affects readiness (spec 9.3, 9.9, 10.3).
-  const failure = facts.issues.find(
-    (i) =>
-      i.affects_readiness &&
-      i.resolution !== "continue" &&
-      i.step !== "translate" &&
-      !isArchiveTranslationStep(i.step) &&
-      i.step !== "align" &&
-      !isArchiveAlignmentStep(i.step) &&
-      i.step !== "layers",
-  );
-  if (
-    failure &&
-    failure.step !== "translate" &&
-    !isArchiveTranslationStep(failure.step) &&
-    failure.step !== "align" &&
-    !isArchiveAlignmentStep(failure.step) &&
-    failure.step !== "layers"
-  )
-    return { status: "ARCHIVE_FAILED", missing_step: failure.step };
+  const failure = facts.issues.find(isUnresolvedReadinessIssue);
+  if (failure) {
+    const missingStep: MissingStep =
+      failure.step === "parse" ? "raw-parse" : (failure.step as MissingStep);
+    return { status: "ARCHIVE_FAILED", missing_step: missingStep };
+  }
   return { status: missing ? "ASSET_READY" : "READY", missing_step: missing };
 }

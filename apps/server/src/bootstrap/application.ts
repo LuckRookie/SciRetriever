@@ -87,7 +87,6 @@ import { FolderService } from "../literature/folders.js";
 import { LiteratureTrashService } from "../literature/trash.js";
 import { MarkService } from "../literature/marks.js";
 import { SnapshotService } from "../analysis/snapshots.js";
-import { InterventionService } from "../application/jobs/interventions.js";
 import {
   ProcessingTaskService,
   readProcessingTask,
@@ -370,7 +369,6 @@ export interface Application {
   readonly queue: ExecutionQueue | null;
   readonly jobService: ExecutionJobService | null;
   readonly taskService: ExecutionTaskService | null;
-  readonly interventions: InterventionService | null;
   readonly executionRecovery: {
     readonly recovered_attempts: number;
     readonly recovered_targets: number;
@@ -1505,14 +1503,12 @@ async function createApplicationOwned(
     let queue: ExecutionQueue | null = null;
     let jobService: ExecutionJobService | null = null;
     let taskService: ExecutionTaskService | null = null;
-    let interventions: InterventionService | null = null;
     {
       // Opening validates both execution schema identities. Counts belong to
       // explicit inspection and are unnecessary to assemble the runtime.
       await database.schema();
       jobs = new ExecutionRepository(database, admission);
       queue = new ExecutionQueue(jobs);
-      interventions = new InterventionService(jobs, admission);
       const transfers = new BrowserTransferCollector(files, database);
       const publisher = new CandidatePublisher(transfers, database);
       const executionValue: NonNullable<Application["execution"]> = {
@@ -1885,8 +1881,8 @@ async function createApplicationOwned(
         writes,
         draftBackfill ?? undefined,
       );
-    if (jobs && queue && interventions && databaseCompletion)
-      taskService = new ExecutionTaskService(jobs, queue, interventions, {
+    if (jobs && queue && databaseCompletion)
+      taskService = new ExecutionTaskService(jobs, queue, {
         completion: databaseCompletion,
         ...(draftBackfill ? { drafts: draftBackfill } : {}),
       });
@@ -2477,7 +2473,6 @@ async function createApplicationOwned(
       queue: protect(queue, ["recover", "resume"]),
       jobService: protect(jobService, ["create"]),
       taskService: protect(taskService, ["runJob"]),
-      interventions,
       executionRecovery,
       pdfAcquisition: protect(pdfAcquisition, ["acquire", "acquireCohort"]),
       databaseCompletion: protect(databaseCompletion, ["run"]),

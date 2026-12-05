@@ -298,12 +298,7 @@ export interface WorkbenchHttpOptions {
     events(jobId: string, after?: number, limit?: number): Promise<unknown>;
     policy(jobId: string): Promise<unknown>;
     budget(jobId: string): Promise<unknown>;
-    interventions(jobId: string, limit?: number): Promise<unknown>;
     run(jobId: string, signal?: AbortSignal): Promise<unknown>;
-    resolveIntervention(
-      interventionId: string,
-      resolution: "continue" | "skip" | "cancel",
-    ): Promise<unknown>;
     create(input: unknown): Promise<unknown>;
     pause(jobId: string): Promise<unknown>;
     resume(jobId: string): Promise<unknown>;
@@ -1666,12 +1661,6 @@ export async function startWorkbenchHttp(
           json(response, 200, { budget: await jobs.budget(id) });
           return;
         }
-        if (parts.length === 4 && parts[3] === "interventions") {
-          json(response, 200, {
-            interventions: await jobs.interventions(id, limit),
-          });
-          return;
-        }
         if (
           parts.length === 6 &&
           parts[3] === "targets" &&
@@ -2087,29 +2076,6 @@ export async function startWorkbenchHttp(
       }
       if (pathname.startsWith("/api/jobs/") && options.jobs) {
         const parts = pathname.split("/").filter(Boolean);
-        if (
-          parts.length === 6 &&
-          parts[3] === "interventions" &&
-          parts[5] === "resolve"
-        ) {
-          const command = object(value, ["resolution"]);
-          if (
-            !["continue", "skip", "cancel"].includes(
-              command.resolution as string,
-            )
-          )
-            invalidInput();
-          json(response, 200, {
-            intervention: await options.jobs.resolveIntervention(
-              parts[4]!,
-              command.resolution as "continue" | "skip" | "cancel",
-            ),
-          });
-          return;
-        }
-      }
-      if (pathname.startsWith("/api/jobs/") && options.jobs) {
-        const parts = pathname.split("/").filter(Boolean);
         if (parts.length === 4 && parts[3] === "run") {
           const id = parts[2] ?? "";
           if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(id)) {
@@ -2132,9 +2098,12 @@ export async function startWorkbenchHttp(
           }
           return;
         }
+        if (parts.length !== 4) {
+          json(response, 404, { code: "endpoint-not-found" });
+          return;
+        }
         const id = parts[2] ?? "";
         if (
-          parts.length !== 4 ||
           !/^[A-Za-z0-9._:-]{1,128}$/u.test(id) ||
           !["pause", "resume", "cancel"].includes(parts[3]!)
         ) {

@@ -1,10 +1,13 @@
-import { parseInterventionResolution } from "../application/jobs/interventions.js";
 import { randomUUID } from "node:crypto";
 import {
+  archiveAlignmentStepLanguage,
+  archiveTranslationStepLanguage,
   parseArchiveBuildRequest,
   parseArchiveIssueCount,
   parseDocumentTranslateRequest,
+  type ArchiveIssue,
   type DocumentTranslateResult,
+  type TranslationLanguage,
   parseLibraryQuery,
   parseLiteratureId,
   tagInteger,
@@ -271,24 +274,83 @@ export class ArchiveService extends ArchiveReader {
     if (
       !Array.isArray(r.issue_ids) ||
       !r.issue_ids.length ||
-      r.issue_ids.length > 100 ||
-      !["continue", "skip", "cancel"].includes(String(r.resolution))
+      r.issue_ids.length > 1000 ||
+      (r.resolution !== "redo" && r.resolution !== "acknowledge")
     )
       throw new ArchiveError("archive-invalid");
-    const resolution = parseInterventionResolution(r.resolution);
-    for (const id of r.issue_ids) {
-      const run = await this.database.archive<{
-        job_id: string;
-        status: string;
-      } | null>("resolve", { issue_id: tagText(id), resolution }, signal);
-      if (
-        resolution === "cancel" &&
-        run &&
-        ["queued", "running", "paused"].includes(run.status)
-      )
-        await this.tasks?.control(run.job_id, "cancel");
+    const ids: string[] = [];
+    try {
+      for (const id of r.issue_ids) ids.push(tagText(id));
+    } catch {
+      throw new ArchiveError("archive-invalid");
     }
-    // Resolution acknowledges the issue; only current facts can establish readiness.
-    return { resolved: r.issue_ids.length, resolution: r.resolution };
+    if (r.resolution === "acknowledge") {
+      const { issues } = await this.database.archive<{
+        issues: ArchiveIssue[];
+      }>("resolve", { issue_ids: ids, resolution: "acknowledge" }, signal);
+      return { issues };
+    }
+    if (!this.tasks) throw new ArchiveError("archive-task-unavailable");
+    const { issues } = await this.database.archive<{
+      issues: ArchiveIssue[];
+    }>("resolve", { issue_ids: ids, resolution: "redo" }, signal);
+    const byPaper = new Map<
+      string,
+      {
+        full: boolean;
+        onRequestLanguages: Set<TranslationLanguage>;
+      }
+    >();
+    for (const issue of issues) {
+      let entry = byPaper.get(issue.literature_id);
+      if (!entry) {
+        entry = { full: false, onRequestLanguages: new Set() };
+        byPaper.set(issue.literature_id, entry);
+      }
+      const onRequest =
+        archiveTranslationStepLanguage(issue.step) ??
+        archiveAlignmentStepLanguage(issue.step);
+      if (onRequest) entry.onRequestLanguages.add(onRequest);
+      else entry.full = true;
+    }
+    if (signal?.aborted) throw new ArchiveError("archive-cancelled");
+    const operations: {
+      operation: "build-archive";
+      request: ReturnType<typeof parseArchiveBuildRequest>;
+    }[] = [];
+    for (const [literatureId, plan] of byPaper) {
+      const current = await this.status(literatureId, signal);
+      if (plan.full) {
+        operations.push({
+          operation: "build-archive",
+          request: parseArchiveBuildRequest({
+            schema_version: 2,
+            literature_id: literatureId,
+            mode: current.mode,
+            from_step: null,
+          }),
+        });
+      }
+      for (const lang of plan.onRequestLanguages) {
+        operations.push({
+          operation: "build-archive",
+          request: parseArchiveBuildRequest({
+            schema_version: 2,
+            literature_id: literatureId,
+            mode: current.mode,
+            from_step: null,
+            translate_only: lang,
+          }),
+        });
+      }
+    }
+    if (signal?.aborted) throw new ArchiveError("archive-cancelled");
+    const job = await this.tasks.submit({
+      schema_version: 1,
+      idempotency_key: `archive-redo-${randomUUID()}`,
+      operations,
+    });
+    await this.tasks.start(job.job_id);
+    return { job };
   }
 }

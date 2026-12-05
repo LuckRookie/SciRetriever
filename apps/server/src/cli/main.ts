@@ -1276,7 +1276,6 @@ async function execute(
     "import lookup": "import-lookup",
     "discover request": "discover",
     "jobs create-request": "task-create",
-    "jobs resolve": "resolve-intervention",
     "extraction create": "extraction-operation",
     "extraction read": "extraction-operation-read",
     "extraction submit": "extraction-submit",
@@ -2302,8 +2301,8 @@ async function execute(
           kind: "query",
           query: query(argument(args, "--text"), args),
         },
-        policy_version: "cli-v1",
-        policy: { mode: "never", max_retries: 0 },
+        policy_version: "cli-v2",
+        policy: { max_retries: 0 },
         idempotency_key: idempotency,
       });
     });

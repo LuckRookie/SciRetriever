@@ -30,7 +30,6 @@ import {
   type DatabaseCompletionTargetOutcome,
   type FrozenCompletionTarget,
 } from "../../entry/database-completion.js";
-import type { InterventionService } from "./interventions.js";
 import type { DraftBackfillService } from "./drafts.js";
 
 export interface ExecutionRunResult {
@@ -697,13 +696,12 @@ export interface ExecutionTaskRuntime {
 /**
  * Adapts the complete Entry operation to the existing durable Job wire. The
  * operation owns cohort and report decisions; Jobs own leases, budgets,
- * attempts, intervention policy and events.
+ * attempts, policy snapshots and events.
  */
 export class ExecutionTaskService {
   constructor(
     private readonly repository: ExecutionRepository,
     _queue: ExecutionQueue,
-    private readonly interventions: InterventionService,
     private readonly runtime: ExecutionTaskRuntime,
   ) {
     // Keep the existing public constructor wire. The complete Entry operation
@@ -996,7 +994,7 @@ export class ExecutionTaskService {
     let disposition: ExecutionTarget["disposition"];
     let attemptStatus: ExecutionAttempt["status"];
     let eventKind: string;
-    let stopAdmission = !active;
+    const stopAdmission = !active;
     let nextEligibleAt: string | null = null;
     if (outcome.partition === "completed") {
       result = {
@@ -1034,33 +1032,19 @@ export class ExecutionTaskService {
       attemptStatus = "completed";
       eventKind = "attempt-skipped";
     } else {
-      // A pause or cancel can arrive while this target runs. Its committed
-      // materials survive, but no new operator request is created afterwards.
-      const intervention = active
-        ? await this.interventions.request(
-            {
-              job_id: jobId,
-              target_id: row.target_id,
-              failure: failure!,
-            },
-            true,
-          )
-        : null;
-      const pause =
-        intervention?.status === "open" && intervention.mode === "pause";
-      if (pause) {
-        stopAdmission = true;
-      }
-      if (active && intervention === null) stopAdmission = true;
+      // Runs never pause or open interventions for blocked targets (ADR 0079):
+      // exhausted targets settle as skipped(manual-pdf-required) and browser
+      // failures settle immediately with their stable failure so the job moves
+      // on to the next paper.
       result = {
         target_id: row.target_id,
-        outcome: pause ? "interrupted" : "skipped",
+        outcome: "skipped",
         failure,
       };
-      stage = pause ? "queued" : "skipped";
-      disposition = pause ? "pending" : "skipped";
-      attemptStatus = pause ? "interrupted" : "completed";
-      eventKind = pause ? "attempt-paused-for-assistance" : "attempt-skipped";
+      stage = "skipped";
+      disposition = "skipped";
+      attemptStatus = "completed";
+      eventKind = "attempt-skipped";
     }
     await this.repository.updateTarget(
       row.target_id,

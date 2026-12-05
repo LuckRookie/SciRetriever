@@ -134,7 +134,6 @@ export const MAINTENANCE_OPERATIONS = [
   "add-from-reference",
   "task-create",
   "form-drafts",
-  "resolve-intervention",
   "rebuild-index",
   "index-refresh",
   "verify-index",
@@ -165,9 +164,7 @@ export function executeMaintenance(
     recordOperation(app.database, operation, input, () =>
       performMaintenance(app, operation, input, signal).then(presentActors),
     );
-  return app.restartAdmission &&
-    operation !== "resolve-intervention" &&
-    operation !== "extraction-cancel"
+  return app.restartAdmission && operation !== "extraction-cancel"
     ? app.restartAdmission.newWork(work)
     : work();
 }
@@ -188,8 +185,8 @@ async function performMaintenance(
       selector: request.selector,
       include_older_method: request.include_older_method,
       idempotency_key: request.idempotency_key,
-      policy_version: "form-drafts-v1",
-      policy: { mode: "never", max_retries: 0, max_model_calls: 0 },
+      policy_version: "form-drafts-v2",
+      policy: { max_retries: 0, max_model_calls: 0 },
     });
     await app.processingTasks.start(job.job_id);
     return job;
@@ -417,28 +414,6 @@ async function performMaintenance(
       const tasks = createTaskOperations(app);
       if (!tasks) throw new ProductOperationError("processing-unavailable");
       return tasks.create(input);
-    }
-    case "resolve-intervention": {
-      const r = operationRecord(input, [
-        "job_id",
-        "intervention_id",
-        "resolution",
-      ]);
-      if (
-        typeof r.job_id !== "string" ||
-        typeof r.intervention_id !== "string" ||
-        !["continue", "skip", "cancel"].includes(String(r.resolution))
-      )
-        throw new ContractValidationError();
-      if (!app.jobs || !app.interventions)
-        throw new ProductOperationError("processing-unavailable");
-      const items = await app.jobs.listInterventions(r.job_id, 1000);
-      if (!items.some((i) => i.intervention_id === r.intervention_id))
-        throw new ProductOperationError("intervention-not-found");
-      return app.interventions.resolve(
-        r.intervention_id,
-        r.resolution as "continue" | "skip" | "cancel",
-      );
     }
     case "rebuild-index": {
       const value = operationRecord(input, [], ["background"]);

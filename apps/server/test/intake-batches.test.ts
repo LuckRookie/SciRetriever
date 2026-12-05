@@ -619,12 +619,9 @@ it("keeps explicit PDF and exhausted targets in preview and submission, and retr
         },
       },
     });
-    const runner = new ExecutionTaskService(
-      app.jobs!,
-      app.queue!,
-      app.interventions!,
-      { completion },
-    );
+    const runner = new ExecutionTaskService(app.jobs!, app.queue!, {
+      completion,
+    });
     const results = await runner.runJob(job.job_id);
     expect(results).toHaveLength(3);
     expect(acquired).toEqual([ids[1], ids[2]]);

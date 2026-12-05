@@ -240,8 +240,7 @@ export function taskHttpAdapters(
 ): Pick<WorkbenchHttpOptions, "tasks" | "jobs"> {
   const repository = app.jobs;
   const runtime = app.processingTasks;
-  if (!repository || !runtime || !app.jobService || !app.interventions)
-    return {};
+  if (!repository || !runtime || !app.jobService) return {};
   const tasks = createTaskOperations(app);
   if (!tasks) return {};
   return {
@@ -254,10 +253,7 @@ export function taskHttpAdapters(
       events: (id, after, limit) => repository.listEvents(id, after, limit),
       policy: (id) => repository.getPolicy(id),
       budget: (id) => repository.getBudget(id),
-      interventions: (id, limit) => repository.listInterventions(id, limit),
       run: (id, signal) => runtime.runResults(id, signal),
-      resolveIntervention: (id, resolution) =>
-        app.interventions!.resolve(id, resolution),
       create: (input) =>
         app.jobService!.create(
           input as Parameters<

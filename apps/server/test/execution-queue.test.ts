@@ -18,7 +18,7 @@ async function setup() {
     target_kind: "selector",
     selector: { status: "UNREVIEWED" },
     policy_version: "policy-queue-test",
-    policy: { mode: "never", max_retries: 1 },
+    policy: { max_retries: 1 },
     idempotency_key: "idempotency-queue-test",
     created_at: "2026-09-11T00:00:00.000Z",
   });

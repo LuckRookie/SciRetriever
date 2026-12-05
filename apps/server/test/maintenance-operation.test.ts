@@ -178,7 +178,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector,
         goal: "pdf",
         policy_version: "maintenance-published",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "maintenance-published",
       });
       const jobResults = await durable.app.taskService!.runJob(job.job_id);
@@ -242,7 +242,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector,
         goal: "pdf",
         policy_version: "maintenance-network-failure",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "maintenance-network-failure",
       });
       const jobResults = await durable.app.taskService!.runJob(job.job_id);
@@ -284,16 +284,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
       expect(await durable.app.jobs!.getJob(job.job_id)).toMatchObject({
         status: "completed",
       });
-      expect(
-        await durable.app.jobs!.listInterventions(job.job_id),
-      ).toMatchObject([
-        {
-          mode: "never",
-          status: "declined",
-          failure: { code: "pdf-network-failed" },
-          resolution: { kind: "policy-declined" },
-        },
-      ]);
+      expect(await durable.app.jobs!.listInterventions(job.job_id)).toEqual([]);
     } finally {
       await Promise.allSettled([direct.app.close(), durable.app.close()]);
       await Promise.all(
@@ -339,7 +330,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector,
         goal: "pdf",
         policy_version: "maintenance-three-entry",
-        policy: { mode: "never", max_attempts: 3, max_retries: 0 },
+        policy: { max_attempts: 3, max_retries: 0 },
         idempotency_key: "maintenance-three-entry",
       });
       const rows = await durable.app.jobs!.listTargets(job.job_id);
@@ -416,7 +407,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector,
         goal: "pdf",
         policy_version: "frozen-added-version",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "frozen-added-version",
       });
       await app.database.putLiterature(literature(later, "preprint"));
@@ -425,7 +416,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector,
         goal: "pdf",
         policy_version: "frozen-added-version",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "frozen-added-version",
       });
       expect(repeated.job_id).toBe(job.job_id);
@@ -453,7 +444,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           selector: { kind: "literatures", literature_ids: [first, second] },
           goal: "pdf",
           policy_version: key,
-          policy: { mode: "never", ...policy },
+          policy,
           idempotency_key: key,
         });
       const cancelled = await makeJob("frozen-cancelled", { max_attempts: 2 });
@@ -494,9 +485,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           literature_ids: [first, second, later],
         },
         goal: "pdf",
-        policy_version: "frozen-pause-boundary",
-        policy: { mode: "pause", max_retries: 0 },
-        idempotency_key: "frozen-pause-boundary",
+        policy_version: "frozen-no-pause",
+        policy: { max_retries: 0 },
+        idempotency_key: "frozen-no-pause",
       });
       const called: string[] = [];
       const completion = new DatabaseCompletionService({
@@ -512,43 +503,48 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           },
         },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       expect(await service.runJob(job.job_id)).toMatchObject([
         {
-          outcome: "interrupted",
+          outcome: "skipped",
+          failure: { code: "pdf-acquisition-required" },
+        },
+        {
+          outcome: "skipped",
+          failure: { code: "pdf-acquisition-required" },
+        },
+        {
+          outcome: "skipped",
           failure: { code: "pdf-acquisition-required" },
         },
       ]);
-      expect(called).toEqual([first]);
+      expect(called).toEqual([first, second, later]);
       expect(await app.jobs!.getJob(job.job_id)).toMatchObject({
-        status: "paused",
+        status: "completed",
       });
       expect(await app.jobs!.listTargets(job.job_id)).toMatchObject([
-        { stage: "queued" },
-        { stage: "queued" },
-        { stage: "queued" },
+        { stage: "skipped", disposition: "skipped" },
+        { stage: "skipped", disposition: "skipped" },
+        { stage: "skipped", disposition: "skipped" },
       ]);
-      expect(await app.jobs!.listInterventions(job.job_id)).toHaveLength(1);
+      expect(await app.jobs!.listInterventions(job.job_id)).toEqual([]);
       const firstAttempt = (
         await app.jobs!.listAttempts(
           (await app.jobs!.listTargets(job.job_id))[0]!.target_id,
         )
       )[0]!;
       expect(firstAttempt).toMatchObject({
-        status: "interrupted",
+        status: "completed",
         failure: { code: "pdf-acquisition-required" },
       });
       expect(
         (await app.jobs!.listEvents(job.job_id)).map((event) => event.kind),
-      ).toContain("attempt-paused-for-assistance");
+      ).not.toContain("attempt-paused-for-assistance");
       expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(true);
-      expect(await app.database.hasAutomaticPdfExhaustion(second)).toBe(false);
-      expect(await app.database.hasAutomaticPdfExhaustion(later)).toBe(false);
+      expect(await app.database.hasAutomaticPdfExhaustion(second)).toBe(true);
+      expect(await app.database.hasAutomaticPdfExhaustion(later)).toBe(true);
     } finally {
       await app.close();
       await rm(home, { recursive: true, force: true });
@@ -570,7 +566,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           selector: { kind: "literatures", literature_ids: [first, second] },
           goal: "pdf",
           policy_version: `external-${control}`,
-          policy: { mode: "pause", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: `external-${control}`,
         });
         const completion = new DatabaseCompletionService({
@@ -587,12 +583,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
             },
           },
         });
-        const service = new ExecutionTaskService(
-          app.jobs!,
-          app.queue!,
-          app.interventions!,
-          { completion },
-        );
+        const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+          completion,
+        });
         const pending = service.runJob(job.job_id);
         await vi.waitFor(() => expect(started).toBe(1));
         expect(await app.jobs!.getJob(job.job_id)).toMatchObject({
@@ -640,7 +633,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           selector: { kind: "literatures", literature_ids: [first, second] },
           goal: "pdf",
           policy_version: `before-lease-${control}`,
-          policy: { mode: "never" },
+          policy: {},
           idempotency_key: `before-lease-${control}`,
         });
         const acquire = app.jobs!.acquireLease.bind(app.jobs!);
@@ -681,7 +674,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector: { kind: "literatures", literature_ids: [first] },
         goal: "pdf",
         policy_version: "retry-event",
-        policy: { mode: "never", max_retries: 1 },
+        policy: { max_retries: 1 },
         idempotency_key: "retry-event",
       });
       const completion = new DatabaseCompletionService({
@@ -692,12 +685,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         max_concurrency: 1,
         acquisition: { acquire: async () => ({ kind: "cancelled" }) },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       expect(await service.runJob(job.job_id)).toMatchObject([
         {
           outcome: "interrupted",
@@ -721,63 +711,63 @@ describe("explicit maintenance operation across Application, CLI and durable Job
     }
   });
 
-  it("does not create an intervention after cancellation wins the settlement race", async () => {
+  it("settles browser assistance failures immediately without opening interventions and continues to the next paper", async () => {
     const { home, app } = await seeded();
-    let release!: () => void;
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let entering = false;
-    let pending: Promise<readonly unknown[]> | null = null;
     try {
       const job = await app.jobService!.create({
         target_kind: "selector",
-        selector: { kind: "literatures", literature_ids: [first] },
+        selector: { kind: "literatures", literature_ids: [first, second] },
         goal: "pdf",
-        policy_version: "cancel-before-intervention",
-        policy: { mode: "pause" },
-        idempotency_key: "cancel-before-intervention",
+        policy_version: "assistance-settle-immediate",
+        policy: {},
+        idempotency_key: "assistance-settle-immediate",
       });
-      const put = app.jobs!.putInterventionIfActive.bind(app.jobs!);
-      vi.spyOn(app.jobs!, "putInterventionIfActive").mockImplementationOnce(
-        async (intervention) => {
-          entering = true;
-          await blocked;
-          return put(intervention);
-        },
-      );
+      const called: string[] = [];
       const completion = new DatabaseCompletionService({
         library: app.library,
         database: app.database,
         writes: app.writes,
         completion: null,
         max_concurrency: 1,
-        acquisition: { acquire: async () => ({ kind: "exhausted" }) },
+        acquisition: {
+          acquire: async ({ literature_id }) => {
+            called.push(literature_id);
+            if (literature_id === first)
+              return {
+                kind: "assistance-required",
+                failure: {
+                  code: "assistance-required",
+                  reason: "Login or MFA required on publisher site.",
+                  action: "Upload PDF manually or retry after signing in.",
+                  retryable: true,
+                },
+              };
+            return { kind: "exhausted" };
+          },
+        },
       });
-      pending = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      ).runJob(job.job_id);
-      await vi.waitFor(() => expect(entering).toBe(true));
-      await app.queue!.cancel(job.job_id);
-      release();
-      await pending;
+      const results = await new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      }).runJob(job.job_id);
+      expect(called).toEqual([first, second]);
+      expect(results).toMatchObject([
+        { outcome: "skipped", failure: { code: "pdf-assistance-required" } },
+        { outcome: "skipped", failure: { code: "pdf-acquisition-required" } },
+      ]);
       expect(await app.jobs!.listInterventions(job.job_id)).toEqual([]);
       expect(await app.jobs!.getJob(job.job_id)).toMatchObject({
-        status: "cancelled",
+        status: "completed",
       });
+      expect(await app.database.hasAutomaticPdfExhaustion(first)).toBe(false);
+      expect(await app.database.hasAutomaticPdfExhaustion(second)).toBe(true);
     } finally {
-      release();
-      if (pending) await Promise.allSettled([pending]);
       vi.restoreAllMocks();
       await app.close();
       await rm(home, { recursive: true, force: true });
     }
   });
 
-  it("preserves an in-flight success when another target pauses admission", async () => {
+  it("continues parallel admission when one target exhausts while another succeeds", async () => {
     const { home, app } = await seeded();
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {
@@ -797,9 +787,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           literature_ids: [first, second, later],
         },
         goal: "pdf",
-        policy_version: "parallel-policy-pause",
-        policy: { mode: "pause", max_retries: 0 },
-        idempotency_key: "parallel-policy-pause",
+        policy_version: "parallel-no-pause",
+        policy: { max_retries: 0 },
+        idempotency_key: "parallel-no-pause",
       });
       const completion = new DatabaseCompletionService({
         library: app.library,
@@ -812,6 +802,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
             const literature_id = request.literature_id;
             if (literature_id === first) {
               await secondEntered;
+              return { kind: "exhausted" };
+            }
+            if (literature_id === later) {
               return { kind: "exhausted" };
             }
             expect(literature_id).toBe(second);
@@ -865,33 +858,30 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           },
         },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       const pending = service.runJob(job.job_id);
       await vi.waitFor(() => expect(secondStarted).toBe(true));
-      await vi.waitFor(async () =>
-        expect((await app.jobs!.getJob(job.job_id))?.status).toBe("paused"),
-      );
       release();
-      expect(await pending).toMatchObject([
-        {
-          outcome: "interrupted",
-          failure: { code: "pdf-acquisition-required" },
-        },
-        { outcome: "completed", failure: null },
-      ]);
+      expect(await pending).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            outcome: "skipped",
+            failure: expect.objectContaining({
+              code: "pdf-acquisition-required",
+            }),
+          }),
+          expect.objectContaining({ outcome: "completed", failure: null }),
+        ]),
+      );
       const rows = await app.jobs!.listTargets(job.job_id);
       expect(rows).toMatchObject([
-        { stage: "queued" },
+        { stage: "skipped" },
         { stage: "completed" },
-        { stage: "queued" },
+        { stage: "skipped" },
       ]);
-      expect(await app.jobs!.listAttempts(rows[2]!.target_id)).toEqual([]);
-      expect((await app.jobs!.getBudget(job.job_id))?.attempts).toBe(2);
+      expect((await app.jobs!.getBudget(job.job_id))?.attempts).toBe(3);
       expect(await app.library.detail(second)).toMatchObject({
         primary_pdf: { asset: { sha256: await sha256(workbenchPdf()) } },
       });
@@ -912,7 +902,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector: { kind: "literatures", literature_ids: [first, second] },
         goal: "pdf",
         policy_version: "frozen-in-flight-cancel",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
         idempotency_key: "frozen-in-flight-cancel",
       });
       const completion = new DatabaseCompletionService({
@@ -935,12 +925,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           },
         },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       const pending = service.runJob(job.job_id, { signal: stop.signal });
       await vi.waitFor(() => expect(started).toBe(2));
       stop.abort();
@@ -970,7 +957,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector: { kind: "literatures", literature_ids: [first, second] },
         goal: "pdf",
         policy_version: "frozen-stage-failure",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
         idempotency_key: "frozen-stage-failure",
       });
       const completion = new DatabaseCompletionService({
@@ -987,12 +974,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           },
         },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       expect(await service.runJob(job.job_id)).toMatchObject([
         { outcome: "skipped", failure: { code: "pdf-acquisition-required" } },
         {
@@ -1020,7 +1004,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
         selector: { kind: "literatures", literature_ids: [first, second] },
         goal: "pdf",
         policy_version: "finish-hook-fault",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "finish-hook-fault",
       });
       const append = app.jobs!.appendEvent.bind(app.jobs!);
@@ -1086,12 +1070,9 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           },
         },
       });
-      const service = new ExecutionTaskService(
-        app.jobs!,
-        app.queue!,
-        app.interventions!,
-        { completion },
-      );
+      const service = new ExecutionTaskService(app.jobs!, app.queue!, {
+        completion,
+      });
       expect(await service.runJob(job.job_id)).toMatchObject([
         { outcome: "failed", failure: { code: "completion-operation-failed" } },
       ]);
@@ -1145,7 +1126,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
           selector: { kind: "literatures", literature_ids: [first] },
         },
         policy_version: "existing-schema-one",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: "existing-schema-one",
         targets: [
           {

@@ -145,6 +145,7 @@ it("derives every readiness conjunction with explicit priority and no thresholds
     step: "tags" as const,
     reason: "tags-empty",
     detail: {},
+    skipped_steps: [] as readonly string[],
     affects_readiness: true,
     resolution: null,
   };
@@ -153,6 +154,48 @@ it("derives every readiness conjunction with explicit priority and no thresholds
       deriveCurrentState({ ...ready(), issues: [{ ...issue, resolution }] })
         .status,
     ).toBe("ARCHIVE_FAILED");
+  for (const resolution of ["continue", "acknowledge"] as const)
+    expect(
+      deriveCurrentState({ ...ready(), issues: [{ ...issue, resolution }] })
+        .status,
+    ).toBe("READY");
+  expect(
+    deriveCurrentState({
+      ...ready(),
+      tag_count: 0,
+      issues: [{ ...issue, resolution: "acknowledge" }],
+    }),
+  ).toEqual({ status: "ASSET_READY", missing_step: "tags" });
+  expect(
+    deriveCurrentState({
+      ...ready(),
+      parts: [{ ...ready().parts[0]!, raw_profiles: [] }],
+      issues: [
+        {
+          ...issue,
+          step: "parse" as const,
+          reason: "parser-unavailable",
+          skipped_steps: ["arrange", "proofread", "render"],
+          resolution: null,
+        },
+      ],
+    }),
+  ).toEqual({ status: "ARCHIVE_FAILED", missing_step: "raw-parse" });
+  expect(
+    deriveCurrentState({
+      ...ready(),
+      parts: [{ ...ready().parts[0]!, raw_profiles: [] }],
+      issues: [
+        {
+          ...issue,
+          step: "parse" as const,
+          reason: "parser-unavailable",
+          skipped_steps: ["arrange", "proofread", "render"],
+          resolution: "acknowledge",
+        },
+      ],
+    }),
+  ).toEqual({ status: "ASSET_READY", missing_step: "raw-parse" });
   expect(
     deriveCurrentState({
       ...ready(),

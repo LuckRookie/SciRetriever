@@ -1,16 +1,16 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   ExecutionQueue,
   QueueRetryableError,
 } from "../src/application/jobs/service.js";
-import { InterventionService } from "../src/application/jobs/interventions.js";
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 
-async function environment(mode: "never" | "notify" | "pause", attempts = 3) {
+async function environment(name: string, attempts = 3) {
   const root = await mkdtemp(
     join(tmpdir(), "sciretriever-execution-recovery-"),
   );
@@ -19,21 +19,19 @@ async function environment(mode: "never" | "notify" | "pause", attempts = 3) {
 
   const repository = new ExecutionRepository(database);
   const job = await repository.createJob({
-    job_id: `job-${mode}`,
+    job_id: `job-${name}`,
     target_kind: "selector",
     selector: { status: "UNREVIEWED" },
-    policy_version: `policy-${mode}`,
+    policy_version: `policy-${name}`,
     policy: {
-      mode,
       max_retries: 2,
       max_attempts: attempts,
-      intervention_timeout_ms: 1000,
     },
-    idempotency_key: `idempotency-${mode}`,
+    idempotency_key: `idempotency-${name}`,
     created_at: "2026-09-11T00:00:00.000Z",
   });
   await repository.putTarget({
-    target_id: `target-${mode}`,
+    target_id: `target-${name}`,
     job_id: job.job_id,
     ordinal: 0,
     literature_id: null,
@@ -54,7 +52,7 @@ const failure = {
 
 describe("persistent execution recovery", () => {
   it("does not reset the frozen attempt budget after restart", async () => {
-    const env = await environment("never", 1);
+    const env = await environment("budget", 1);
     try {
       const first = new ExecutionQueue(env.repository);
       await expect(
@@ -96,50 +94,105 @@ describe("persistent execution recovery", () => {
     }
   });
 
-  it("applies never, notify and pause without inventing an entitlement result", async () => {
-    for (const mode of ["never", "notify", "pause"] as const) {
-      const env = await environment(mode);
+  it("rejects retired policy fields on write while reading legacy policy snapshots", async () => {
+    const env = await environment("legacy-policy");
+    try {
+      await expect(
+        env.repository.createJob({
+          job_id: "job-rejected-mode",
+          target_kind: "selector",
+          selector: { status: "UNREVIEWED" },
+          policy_version: "policy-rejected-mode",
+          policy: {
+            mode: "pause",
+          } as unknown as Parameters<
+            ExecutionRepository["createJob"]
+          >[0]["policy"],
+          idempotency_key: "idempotency-rejected-mode",
+        }),
+      ).rejects.toThrow();
+      await expect(
+        env.repository.createJob({
+          job_id: "job-rejected-timeout",
+          target_kind: "selector",
+          selector: { status: "UNREVIEWED" },
+          policy_version: "policy-rejected-timeout",
+          policy: {
+            intervention_timeout_ms: 60_000,
+          } as unknown as Parameters<
+            ExecutionRepository["createJob"]
+          >[0]["policy"],
+          idempotency_key: "idempotency-rejected-timeout",
+        }),
+      ).rejects.toThrow();
+      await env.database.close();
+
+      // Simulate a pre-ADR-0079 catalog policy snapshot with mode + intervention_timeout_ms.
+      const db = new DatabaseSync(env.path);
       try {
-        const service = new InterventionService(env.repository);
-        const intervention = await service.request({
-          job_id: env.job.job_id,
-          target_id: `target-${mode}`,
-          failure,
-          created_at: "2026-09-11T00:00:00.000Z",
-        });
-        expect(intervention.status).toBe(
-          mode === "never" ? "declined" : "open",
+        db.prepare(
+          "INSERT INTO execution_policy_snapshots(policy_version,policy_sha256,policy_json,frozen_at) VALUES(?,?,?,?)",
+        ).run(
+          "processing-v1",
+          "a".repeat(64),
+          JSON.stringify({
+            mode: "pause",
+            max_retries: 1,
+            max_attempts: 50,
+            max_network_bytes: 1_000_000,
+            max_model_calls: 25,
+            intervention_timeout_ms: 60_000,
+          }),
+          "2026-09-11T00:00:00.000Z",
         );
-        expect(intervention.failure.code).toBe("access-needs-operator");
-        expect((await env.repository.getJob(env.job.job_id))?.status).toBe(
-          mode === "pause" ? "paused" : "queued",
+        db.prepare(
+          "INSERT INTO execution_jobs(job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?)",
+        ).run(
+          "job-legacy-row",
+          "selector",
+          "{}",
+          "processing-v1",
+          "completed",
+          "idempotency-legacy-row",
+          "2026-09-11T00:00:00.000Z",
+          "2026-09-11T00:01:00.000Z",
         );
-        if (mode === "pause") {
-          await service.resolve(
-            intervention.intervention_id,
-            "continue",
-            "2026-09-11T00:00:00.500Z",
-          );
-          expect((await env.repository.getJob(env.job.job_id))?.status).toBe(
-            "queued",
-          );
-        }
       } finally {
-        await env.database.close();
-        await rm(env.root, { recursive: true, force: true });
+        db.close();
       }
+
+      const reopened = new SqliteWorker(env.path);
+      try {
+        const repository = new ExecutionRepository(reopened);
+        expect(await repository.getPolicy("job-legacy-row")).toEqual({
+          max_retries: 1,
+          max_attempts: 50,
+          max_network_bytes: 1_000_000,
+          max_model_calls: 25,
+        });
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await env.database.close();
+      await rm(env.root, { recursive: true, force: true });
     }
   });
 
-  it("invalidates old leases and expires open assistance on a new boot", async () => {
-    const env = await environment("notify");
+  it("invalidates old leases and expires legacy open interventions on a new boot", async () => {
+    const env = await environment("legacy-boot");
     try {
-      const service = new InterventionService(env.repository);
-      const intervention = await service.request({
+      await env.repository.putIntervention({
+        intervention_id: "intervention-legacy-1",
         job_id: env.job.job_id,
-        target_id: "target-notify",
+        target_id: "target-legacy-boot",
+        mode: "notify",
+        status: "open",
         failure,
         created_at: "2026-09-11T00:00:00.000Z",
+        expires_at: "2026-09-11T00:00:01.000Z",
+        resolved_at: null,
+        resolution: null,
       });
       await env.repository.acquireLease({
         lease_id: "lease-old-boot",
@@ -158,7 +211,7 @@ describe("persistent execution recovery", () => {
       });
       expect(await env.repository.listInterventions(env.job.job_id)).toEqual([
         expect.objectContaining({
-          intervention_id: intervention.intervention_id,
+          intervention_id: "intervention-legacy-1",
           status: "expired",
         }),
       ]);

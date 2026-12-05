@@ -181,19 +181,13 @@ describe("authenticated loopback workbench API", () => {
         events: async (jobId) => [
           { job_id: jobId, sequence: 0, kind: "created" },
         ],
-        policy: async () => ({ mode: "never", max_retries: 0 }),
+        policy: async () => ({ max_retries: 0 }),
         budget: async (jobId) => ({
           job_id: jobId,
           attempts: 0,
           max_attempts: 10,
         }),
-        interventions: async () => [],
         run: async () => [],
-        resolveIntervention: async (interventionId, resolution) => ({
-          intervention_id: interventionId,
-          status: "resolved",
-          resolution: { kind: resolution },
-        }),
         create: async (input) => ({ job_id: "job-created", input }),
         pause: async (jobId) => ({ job_id: jobId, status: "paused" }),
         resume: async (jobId) => ({ job_id: jobId, status: "queued" }),
@@ -330,6 +324,28 @@ describe("authenticated loopback workbench API", () => {
       expect(JSON.parse(budget.text)).toMatchObject({
         budget: { job_id: "job-1", attempts: 0, max_attempts: 10 },
       });
+      // Retired intervention endpoints return 404 (ADR 0079).
+      expect(
+        (
+          await request(
+            server.origin,
+            `/api/v1/jobs/job-1/interventions${query}`,
+            "GET",
+            { Cookie: cookie },
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(
+            server.origin,
+            `/api/v1/jobs/job-1/interventions/int-1/resolve${query}`,
+            "POST",
+            commandHeaders,
+            { resolution: "continue" },
+          )
+        ).status,
+      ).toBe(404);
       const configuration = await request(
         server.origin,
         `/api/configuration/status${query}`,

@@ -138,7 +138,7 @@ describe("durable product processing tasks", () => {
           },
           goal: "parser",
           policy_version: "fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: `direct-${entry}`,
         });
         let entered = false;

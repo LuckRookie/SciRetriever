@@ -824,7 +824,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task targets, results, failures, events, acquisition_traces, interventions, policy and budget. acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    "Read task targets, results, failures, events, acquisition_traces, policy and budget. acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
     object({ job_id: text }),
   ),
   tool(
@@ -1126,7 +1126,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "archive_manage",
-    "Build, resume, or resolve issues for full-text parsing/archiving of papers. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'continue'|'skip'|'cancel'}. Returns the durable job or archive state.",
+    "Build, resume, or resolve full-text archiving issues. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'redo'|'acknowledge'} (redo merges per paper and returns {job}; acknowledge returns {issues}).",
     object({
       operation: { enum: ["build", "resume", "resolve"] },
       request: { type: "object" },
@@ -1467,16 +1467,6 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     WRITE_LOCAL,
   ),
   tool(
-    "resolve_intervention",
-    "Resolve a saved task intervention belonging to the named job. Does not implicitly run the task; use control_task afterward if required.",
-    object({
-      job_id: text,
-      intervention_id: text,
-      resolution: { enum: ["continue", "skip", "cancel"] },
-    }),
-    WRITE_LOCAL,
-  ),
-  tool(
     "refresh_index",
     "Schedule incremental index refresh in the existing background queue and immediately return IndexRefreshStatus. No download, parse or model calls.",
     object({}),
@@ -1724,12 +1714,11 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "tasks",
     title: "任务",
     summary:
-      "Read task details/runs, create or control durable jobs, resolve interventions, and estimate token/model usage.",
+      "Read task details/runs, create or control durable jobs, and estimate token/model usage.",
     tools: [
       "read_task",
       "task_run",
       "control_task",
-      "resolve_intervention",
       "create_task",
       "usage_estimate",
     ],

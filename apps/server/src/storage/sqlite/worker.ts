@@ -1046,12 +1046,10 @@ export interface ExecutionLease {
   readonly released_at: string | null;
 }
 export interface ExecutionPolicySnapshot {
-  readonly mode: "never" | "notify" | "pause";
   readonly max_retries: number;
   readonly max_attempts: number;
   readonly max_network_bytes: number;
   readonly max_model_calls: number;
-  readonly intervention_timeout_ms: number;
 }
 export interface ExecutionBudgetUsage {
   readonly attempts: number;
@@ -1073,7 +1071,7 @@ export interface ExecutionIntervention {
   readonly intervention_id: string;
   readonly job_id: string;
   readonly target_id: string | null;
-  readonly mode: ExecutionPolicySnapshot["mode"];
+  readonly mode: "never" | "notify" | "pause";
   readonly status: "open" | "resolved" | "expired" | "declined";
   readonly failure: {
     readonly code: string;
@@ -1257,12 +1255,28 @@ function parseExecutionAttempt(value: unknown): ExecutionAttempt {
   if (attempt.finished_at !== null) executionText(attempt.finished_at, 64);
   return attempt as ExecutionAttempt;
 }
-function parseExecutionPolicy(value: unknown): ExecutionPolicySnapshot {
+const POLICY_KEYS = new Set([
+  "max_retries",
+  "max_attempts",
+  "max_network_bytes",
+  "max_model_calls",
+]);
+const LEGACY_POLICY_KEYS = new Set([
+  ...POLICY_KEYS,
+  "mode",
+  "intervention_timeout_ms",
+]);
+function parseExecutionPolicy(
+  value: unknown,
+  allowLegacy = false,
+): ExecutionPolicySnapshot {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new SqliteWorkerError();
-  const policy = value as Partial<ExecutionPolicySnapshot>;
+  const policy = value as Record<string, unknown>;
+  const allowed = allowLegacy ? LEGACY_POLICY_KEYS : POLICY_KEYS;
+  if (Object.keys(policy).some((key) => !allowed.has(key)))
+    throw new SqliteWorkerError();
   if (
-    !["never", "notify", "pause"].includes(policy.mode as string) ||
     !Number.isSafeInteger(policy.max_retries) ||
     (policy.max_retries as number) < 0 ||
     (policy.max_retries as number) > 100 ||
@@ -1274,13 +1288,15 @@ function parseExecutionPolicy(value: unknown): ExecutionPolicySnapshot {
     (policy.max_network_bytes as number) > 1_099_511_627_776 ||
     !Number.isSafeInteger(policy.max_model_calls) ||
     (policy.max_model_calls as number) < 0 ||
-    (policy.max_model_calls as number) > 100000 ||
-    !Number.isSafeInteger(policy.intervention_timeout_ms) ||
-    (policy.intervention_timeout_ms as number) < 1000 ||
-    (policy.intervention_timeout_ms as number) > 604_800_000
+    (policy.max_model_calls as number) > 100000
   )
     throw new SqliteWorkerError();
-  return policy as ExecutionPolicySnapshot;
+  return {
+    max_retries: policy.max_retries as number,
+    max_attempts: policy.max_attempts as number,
+    max_network_bytes: policy.max_network_bytes as number,
+    max_model_calls: policy.max_model_calls as number,
+  };
 }
 function parseExecutionBudget(value: unknown): ExecutionBudget {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -2417,7 +2433,7 @@ export class SqliteWorker {
       kind: "execution_get_policy",
       jobId,
     });
-    return value === null ? null : parseExecutionPolicy(value);
+    return value === null ? null : parseExecutionPolicy(value, true);
   }
   async requestExecutionStart(
     jobId: string,

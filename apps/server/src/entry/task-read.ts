@@ -22,12 +22,10 @@ export function createTaskReader(repository: ExecutionRepository) {
   const read = async (id: string) => {
     const [
       { task, acquisition, technical, citation_cooldowns },
-      interventions,
       policy,
       budget,
     ] = await Promise.all([
       readProcessingTaskWithEvents(repository, id, true),
-      repository.listInterventions(id, 1000),
       repository.getPolicy(id),
       repository.getBudget(id),
     ]);
@@ -80,7 +78,9 @@ export function createTaskReader(repository: ExecutionRepository) {
       ...(citation_cooldowns.truncated
         ? { citation_source_cooldowns_truncated: true as const }
         : {}),
-      interventions,
+      // Tasks never open interventions (ADR 0079); keep an empty array until
+      // the untouched Web parser drops the required interventions list field.
+      interventions: [] as const,
       policy,
       budget,
     };
