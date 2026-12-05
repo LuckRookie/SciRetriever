@@ -1118,7 +1118,7 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 附件 `file_name` 取路径末段，相对引用的 `external_id` 使用还原转义后的相对路径，反斜杠归一为斜杠。绝对路径、Windows 盘符/UNC、本机 home 简写及 `internal-pdf://`、`file://` 只生成 `local-file:<分段序号>:<记录序号>:<附件序号>:<文件名>`，不返回本机目录；两种文件 URI 只解码一次百分号转义。引用继续受中性合同的 1,024 字符、控制字符、文件名及 `.`/`..` 路径组件校验；其他 URI、带 query/fragment 的文件 URI或不合法路径以 `invalid-file-reference` 计数，不使整条书目失败。适配器只产出引用，不尝试读取文件、下载或按文件名查找字节。
 
-来源库优先使用其全局唯一编号；只有本地编号时，限定在凭 Web 密钥接入的一个本地范围里（产品接口 [2.4.1](01-product-interface.md#241-机器接入web-密钥)）。来源键为 SHA-256(canonical JSON `["sciretriever.import-source.v1", system, scope, library_id]`)，scope 为 global 或 local；以前经设备连接导入的来源，scope 为 device:<connection_id>，照旧保留。Web/CLI/stdio 交本地编号时返回 `intake-local-identity-required`；不凭文件名或主机名伪造全局号。先以本地号、后以全局号导入会形成独立来源，不自动合并。
+来源库优先使用其全局唯一编号；只有本地编号时，限定在凭 Web 密钥接入的一个本地范围里（产品接口 [2.4.1](01-product-interface.md#241-机器接入配对的凭据与-web-密钥)）。来源键为 SHA-256(canonical JSON `["sciretriever.import-source.v1", system, scope, library_id]`)，scope 为 global 或 local；以前经设备连接导入的来源，scope 为 device:<connection_id>，照旧保留。Web/CLI/stdio 交本地编号时返回 `intake-local-identity-required`；不凭文件名或主机名伪造全局号。先以本地号、后以全局号导入会形成独立来源，不自动合并。
 
 外部编号对应先定位记录，再由同一保守身份规则核对稳定标识冲突与歧义；无 DOI 的记录也可以按对应继续导入。目标已删除时报告 external-target-missing，不猜测重绑。规范化记录哈希相同则不重复 observation，仅记录批次命中和补文件夹成员；变化形成新的不可变 user/import observation，source_record_id 为 `[library_key,external_id]` 的 JSON，input_sha256 为记录哈希。导入非空值按现有用户来源优先级处理，不能覆盖人工锁、READY 元数据或已有内容；当前统一值变化分 enriched，不变为 matched，首次无匹配为 created。
 
@@ -1490,9 +1490,9 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 **载体。**
 
-- Zotero 的数据只由 skill 里的 Zotero 导入程序读取。程序在装了 Zotero 的电脑上运行，由 Agent 代为运行，或由使用者自己运行。浏览器扩展不读 Zotero。
+- Zotero 的数据只由 skill 里的 Zotero 导入程序读取。程序在装了 Zotero 的电脑上运行，由那台电脑上的 Agent 运行；使用者只告诉 Agent 要导哪个库、哪些分类，并在网页上确认批次（批次出现在“进行中”的等你确认里），不运行命令。网页没有 Zotero 的入口；浏览器扩展不读 Zotero。
 - 程序只做搬运：读 Zotero 的接口，把返回的对象原样交给入库接口，不解读书目。它只读 Zotero，不写 Zotero，也不改它的设置。
-- 不用程序时，使用者从 Zotero 导出 BibTeX 或 RIS，连同附件文件夹交给网页，走书目格式的适配器与 [6.4.3](#643-只有文件的条目与配对) 的配对，不经本节。
+- 没有 Agent 时，使用者从 Zotero 导出 BibTeX 或 RIS，连同附件文件夹拖进网页的“找文献 → 文件”，走书目格式的适配器与 [6.4.3](#643-只有文件的条目与配对) 的配对，不经本节。
 
 **批次与分段。**
 
@@ -1562,7 +1562,7 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 - 上传以服务端的待交清单为准。
 - 程序在本地只存批次编号、所选的库和数据文件夹的位置，不存文件清单或进度；中断后重新读取待交清单，再继续。
-- 程序从本地的连接文件读取 Web 密钥（产品接口 [2.4.1](01-product-interface.md#241-机器接入web-密钥)），密钥不出现在命令行、输出与本地的进度记录里。
+- 程序从 Agent 保存的连接文件读取配对的凭据（产品接口 [2.4.1](01-product-interface.md#241-机器接入配对的凭据与-web-密钥)），凭据不出现在命令行、输出与本地的进度记录里；在 Windows、macOS、Linux 上都能运行。
 
 #### 6.4.10 条目、决定、文件与报告的字段
 

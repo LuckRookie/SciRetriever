@@ -726,7 +726,7 @@ interface DraftDifference {
 - 结果：`{document, segment_id, location, text_level, basis, encoding: "json-utf8", text, actual_range, total_bytes, continuation}`。`text` 是该片段差异列表（`DraftDifference[]`，可能为空）规范 JSON 的有界字节片段，不截断 UTF-8 字符；按 `continuation` 收集后再解析，可以无损读取。`location` 同片段读取，页码从 1 起。
 - 继续位置绑定版本、片段与字节位置，不能用于别的版本。
 - 版本不是初稿（`schema_version` 不是 3）时返回 `document-unsupported`；片段不存在时按请求无效拒绝。
-- HTTP 为 `POST /api/v1/query/document-draft-differences`，CLI 为 `sciretriever document draft-differences --request FILE|-`，MCP 为 `document_read` 的 `draft-differences` 操作。三者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 的 `document_read` 读取（[01 §2.4.1](01-product-interface.md#241-机器接入web-密钥)）。
+- HTTP 为 `POST /api/v1/query/document-draft-differences`，CLI 为 `sciretriever document draft-differences --request FILE|-`，MCP 为 `document_read` 的 `draft-differences` 操作。三者共用同一合同与上限。这条 HTTP 路由只对 Web 登录开放；Agent 凭 Web 密钥经 HTTP 版 MCP 的 `document_read` 读取（[01 §2.4.1](01-product-interface.md#241-机器接入配对的凭据与-web-密钥)）。
 - 读取不形成初稿，不打开页面工具，不调用模型。
 
 **长文档。** 长文档（6.5）里未逐页校订的页（`unreviewed`）的文字没有经过校订：

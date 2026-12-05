@@ -302,7 +302,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | HTTP MCP（Web 密钥）      | 读、写                                           | 写（`reading_open`） | 读、写、导出                  |
 | 入库 HTTP（Web 密钥）     | 经入库新建文件夹、加入成员；收藏时加入所选文件夹 | —                    | —（导入的批注当前只计数）     |
 
-- HTTP 版 MCP 与 stdio MCP `--maintenance` 的工具相同，见[机器接入](01-product-interface.md#241-机器接入web-密钥)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
+- HTTP 版 MCP 与 stdio MCP `--maintenance` 的工具相同，见[机器接入](01-product-interface.md#241-机器接入配对的凭据与-web-密钥)和 [HTTP 版 MCP](01-product-interface.md#http-版-mcp)。
 - Web 密钥不能调用 `/api/v1/query/*` 与 `/api/v1/maintenance/*`；这些 HTTP 路径只对 Web 登录开放。
 - Agent 删除文件夹或批注的效果与人相同：删除文件夹只解除成员，删除批注 30 天内可以恢复。
 
