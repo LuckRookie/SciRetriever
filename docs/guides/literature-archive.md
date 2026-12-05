@@ -50,7 +50,7 @@ CLI 等待所提交的持久任务结束；MCP 和 Web 应用边界返回任务�
 - `READY`：当前主 PDF 对应的校订稿、默认文档、结构、必填元数据和标签均满足要求；参考文献为空或疑点处置为无法确定不阻断就绪。
 - `EXCLUDED`：勘误、社论、观点或评论类文章。人工修改文章性质后重新推导。
 
-补充材料的缺失或失败不阻断正文就绪，问题条目标明 `affects_readiness: false`。人工整理修改使用 archive arrangement-edit；元数据和标签仍由各自命令维护。旧 document/structure 写请求返回 archive-contract-obsolete，历史固定结果照常读取。`archive resolve --request FILE` 接受 `{ "issue_ids": [...], "resolution": "continue" | "skip" | "cancel" }`，与任务介入使用相同的处理决定。确认或跳过问题不会补造缺失事实；取消会停止仍在运行的关联任务。
+补充材料的缺失或失败不阻断正文就绪，问题条目标明 `affects_readiness: false`。人工整理修改使用 archive arrangement-edit；元数据和标签仍由各自命令维护。旧 document/structure 写请求返回 archive-contract-obsolete，历史固定结果照常读取。建档中某一步出问题时，跳过这一步和依赖它的步骤，其余照做，不停下等人；跳过的步骤记在这一步的需处理条目里。`archive resolve --request FILE` 接受 `{ "issue_ids": [...], "resolution": "redo" | "acknowledge" }`：`redo` 为这些文献重做出问题与跳过的步骤，已做完且输入未变的不重做；`acknowledge` 忽略条目，不补造缺失事实。
 
 每个步骤保存输出和耗时。取消保留已完成的发布，恢复不重复执行输入、方法相同的模型步骤。单篇失败不阻断同批的其他文献。每批产生新标签后执行一次整理；整理失败单独记账，不撤销建档。
 

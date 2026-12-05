@@ -57,8 +57,8 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 使用者要“找某个主题的文献”或“把这几篇的参考文献、被引文献找出来”时：
 
 1. 问清范围：主题词或起点文献、要多少、引用扩展往外几层。范围越大带回的越多，一层引用扩展就可能是几千篇。
-2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
-3. 结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或用 `collection_scope: candidates` 检索）。
+2. 主题搜索用 `discover_metadata`，引用扩展用 `discover_citations`（一次 1–1,000 篇起点 `seed_literature_ids`，`direction` 取参考文献、被引或两个方向 `both`）。主题搜索要写明用哪些书目来源：先读 `status`，它的 `metadata_sources.topic_search` 列出当前可用的来源名；列表为空时告诉使用者先在设置里配置书目来源，不要自己猜一个名字。两者只存书目和引用关系，不下载 PDF。它们会访问外部的书目来源，使用者没有同意联网时先问。
+3. 提交后立即返回任务编号 `{job_id}`，按编号用 `read_task` 查进度与结果，不因等待而重复提交。结果是一份操作报告，不保证相关。带回来的文献是**候选**，不在文献库里：告诉使用者带回了多少篇、怎样看（网页“文献库”页顶部的候选篇数，或用 `collection_scope: candidates` 检索）。
 4. 不要替使用者把候选整批加入文献库。他挑出要的，再按下一节加入。
 
 ## 整理文献库
@@ -86,7 +86,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 1. 先用 `usage_estimate`（`kind: archive`）估算这一批的用量。没有历史数据时会返回未知，照实告诉使用者。
 2. 把篇数和估算交给使用者，得到同意后用 `archive_manage` 的 `build` 发起。只对有 PDF 的文献有效。
-3. 用 `archive_query` 或任务编号查进度，不因等待而重复提交。一篇文献可能停在“需处理”：读出问题，告诉使用者，由他决定继续、跳过还是取消，再用 `archive_manage` 的 `resolve`。
+3. 用 `archive_query` 或任务编号查进度，不因等待而重复提交。建档不会停下等人：某一步出问题时，跳过这一步和依赖它的步骤，其余照做，跳过的记进“需处理”。结束后读出“需处理”的条目，告诉使用者哪篇、哪一步、为什么；他改好条件（例如配置好模型）后用 `archive_manage` 的 `resolve {issue_ids, resolution: "redo"}` 重做这几步，已做完的不重做；他不打算处理的用 `resolution: "acknowledge"` 忽略。重做会再调用模型，先问。
 4. 中断的用 `resume` 接着做，不重新 `build`。
 
 ## 提交其他任务

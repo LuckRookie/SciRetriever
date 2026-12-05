@@ -355,9 +355,9 @@ it("executes every import.md skill command against a synthetic production HTTP l
       block
         .replaceAll("<BID>", bid)
         .replaceAll("<附件所在的文件夹>", `"${FILES_DIR}"`)
-        .replaceAll("<PDF 所在的文件夹或文件>", `"${FILES_DIR}"`);
+        .replaceAll("<文件或文件夹>", `"${FILES_DIR}"`);
 
-    await shell(intake[0]!);
+    await shell(intake[1]!);
     const reference = JSON.parse(
       await readFile(join(WORK_DIR, "instructions.json"), "utf8"),
     ).result;
@@ -385,18 +385,13 @@ it("executes every import.md skill command against a synthetic production HTTP l
         file_name: "synthetic.bib",
         metadata_only: metadataOnly,
       });
-      await shell(intake[1]!);
+      await shell(intake[2]!);
       const created = JSON.parse(
         await readFile(join(WORK_DIR, "created.json"), "utf8"),
       ).result.batch;
       lastBatch = created.batch_id;
-      await shell(fillPlaceholders(intake[2]!, lastBatch));
-      // ADR 0079 retired /confirm; skip any legacy /confirm line in import.md until Markdown is updated.
-      const statusStep = fillPlaceholders(intake[4]!, lastBatch)
-        .split("\n")
-        .filter((line) => !line.includes("/confirm"))
-        .join("\n");
-      if (statusStep.trim()) await shell(statusStep);
+      await shell(fillPlaceholders(intake[3]!, lastBatch));
+      await shell(fillPlaceholders(intake[4]!, lastBatch));
       await vi.waitFor(
         async () =>
           expect(
@@ -430,14 +425,9 @@ it("executes every import.md skill command against a synthetic production HTTP l
       }
     }
 
-    // import_pdfs.py is retired by 03 6.4.16; skip the legacy import_pdfs.py block in import.md
-    // until skill Markdown is updated, and run the packaged unified import_files.py end-to-end.
-    if (!intake[3]!.includes("import_pdfs.py")) {
-      await shell(fillPlaceholders(intake[3]!));
-    }
-    const pdfsOnly = await shell(
-      `python3 "$SKILL_DIR/scripts/import_files.py" "${FILES_DIR}"`,
-    );
+    // The first import.md block runs the unified import_files.py on plain PDFs.
+    expect(intake[0]).toContain("import_files.py");
+    const pdfsOnly = await shell(fillPlaceholders(intake[0]!));
     expect(pdfsOnly).toContain("批次编号：");
     expect(pdfsOnly).toContain("书目统计：");
     expect(pdfsOnly).toContain("全文取得情况：");

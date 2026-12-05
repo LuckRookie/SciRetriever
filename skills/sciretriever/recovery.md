@@ -1,9 +1,9 @@
 # 失败与恢复
 
-中断、出错或隔了一段时间后，先重新读批次状态、进度、待交文件与报告，再决定下一步。确认返回后仍可能在后台处理；文件清单在书目处理中可能增长，不能用第一次清单判断完成。
+中断、出错或隔了一段时间后，先重新读批次状态、进度、待交文件与报告，再决定下一步。提交返回后仍可能在后台处理；文件清单在书目处理中可能增长，不能用第一次清单判断完成。
 
 - 密钥失效（401 `login-failed`，通常是使用者换了固定密码，或删掉服务器上的 `~/.sciretriever/web-key` 后重启生成了新密钥；普通重启不再换密钥）：
-  - 若连接配置里记了 SSH 主机：skill 脚本（`upload_files.py`、`import_pdfs.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 "$SKILL_DIR/scripts/connection.py" refresh` 再重试一次；客户端重试仍是 401（它可能没有重新读请求头），本会话改用 `connection.py mcp` 调用，或请使用者重开会话。
+  - 若连接配置里记了 SSH 主机：skill 脚本（`upload_files.py`、`import_files.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 "$SKILL_DIR/scripts/connection.py" refresh` 再重试一次；客户端重试仍是 401（它可能没有重新读请求头），本会话改用 `connection.py mcp` 调用，或请使用者重开会话。
   - 自动拷贝失败（例如 SSH 需要输入密码）或重试仍为 401 时：立即停止，不要反复试错；把脚本给出的那一条 `scp` 拷贝命令交给使用者自己运行一次。
   - 与服务在同一台电脑（未记 SSH）时：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时按安装说明重新运行 `connection.py setup`。批次不属于某一次连接，换了密钥照样能续做。
 - 失败次数太多被锁定（429 `login-rate-limited`）：等 1 分钟再试，不要反复重试。
