@@ -99,7 +99,7 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     const first = service.views[0]!;
     expect(first.view_id).toMatch(/^[0-9a-f-]{36}$/u);
     expect(first.view.address).toMatch(/^\/(?:\?|$)/u);
-    expect(first.view.address).not.toContain("session=");
+    expect(first.view.address).not.toContain("client_id=");
     // Choosing a paper is sent within the half second.
     await page
       .locator(`.paper-row[data-literature-id="${missingId}"]`)
@@ -235,7 +235,14 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
       },
       {
         show_id: "show-scope",
-        target: { kind: "scope", query: { has_full_text: true } },
+        target: {
+          kind: "scope",
+          query: {
+            statuses: ["READY"],
+            publication_year_from: 2020,
+            publication_year_to: 2024,
+          },
+        },
         note: "有全文的这几篇。",
         state: "waiting",
         created_at: sent,
@@ -271,7 +278,9 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
         .locator(".progress-item-actions .ui-button")
         .allTextContents(),
     ).toEqual(["打开", "不用了"]);
-    await item("Agent 给你看 · 文献库 · 条件").waitFor();
+    await item(
+      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
+    ).waitFor();
     await item("Agent 给你看 · 任务").waitFor();
     // The page went nowhere by itself.
     expect(new URL(page.url()).searchParams.get("literature")).toBeNull();
@@ -289,14 +298,18 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     });
     await paper.waitFor({ state: "detached" });
     // 不用了: answered, and it folds.
-    await item("Agent 给你看 · 文献库 · 条件")
+    await item(
+      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
+    )
       .getByRole("button", { name: "不用了", exact: true })
       .click();
     expect(service.resolved).toContainEqual({
       show_id: "show-scope",
       action: "dismissed",
     });
-    await item("Agent 给你看 · 文献库 · 条件").waitFor({ state: "detached" });
+    await item(
+      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
+    ).waitFor({ state: "detached" });
     // Answered in another tab: it folds here at the next read.
     service.shows.find((s) => s.show_id === "show-address")!.state = "opened";
     await item("Agent 给你看 · 任务").waitFor({

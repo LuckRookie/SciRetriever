@@ -21,7 +21,7 @@ const ORIGIN = "http://127.0.0.1:4174";
 it("sends the page's own address without connection parameters, and each page's part", () => {
   expect(
     sharedAddress(`${ORIGIN}/?view=disc&session=b1&client_id=c1&query=%7B%7D`),
-  ).toBe("/?view=disc&query=%7B%7D");
+  ).toBe("/?view=disc&session=b1&query=%7B%7D");
   expect(sharedAddress(`${ORIGIN}/`)).toBe("/");
   setSharedPart("settings", () => "Agent 与扩展");
   expect(collectSharedView(`${ORIGIN}/?view=set`)).toEqual({
@@ -153,4 +153,46 @@ it("makes a waiting show an item that waits for you, answers it, and folds it on
     ctx,
   );
   expect(store.get().items).toHaveLength(0);
+});
+
+it("names a set of conditions as the library's condition bar does, and an empty one “文献库”", () => {
+  const store = createProgressStore();
+  const ctx = {
+    api: {} as ApiClient,
+    folderName: () => null,
+    openPaper: () => undefined,
+    changed: () => undefined,
+    store,
+  };
+  const scope = (show_id: string, query: unknown) => ({
+    show_id,
+    state: "waiting" as const,
+    note: "",
+    created_at: "2026-12-05T06:30:00.000Z",
+    target: {
+      kind: "scope" as const,
+      folder_id: null,
+      batch_id: null,
+      filter_id: null,
+      query,
+    },
+  });
+  syncSharedShows(
+    [
+      scope("q1", {}),
+      scope("q2", { statuses: ["READY"], publication_year_from: 2020 }),
+    ],
+    ctx,
+  );
+  expect(
+    store
+      .get()
+      .items.map((i) => i.title)
+      .sort(),
+  ).toEqual(
+    [
+      "Agent 给你看 · 文献库",
+      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020",
+    ].sort(),
+  );
 });

@@ -133,8 +133,11 @@ function viewId(): string {
   }
 }
 let fallbackId: string | undefined;
-/** Parameters of the connection, not of the place: left out of the address. */
-const CONNECTION_PARAMETERS = ["session", "client_id"];
+/**
+ * Parameters of the connection, not of the place: left out of the address.
+ * `session` stays: here it is the batch page's batch (page specs, 2026-12-05).
+ */
+const CONNECTION_PARAMETERS = ["client_id"];
 /** The page's own relative address, without connection parameters. */
 export function sharedAddress(href: string = location.href): string {
   const url = new URL(href);

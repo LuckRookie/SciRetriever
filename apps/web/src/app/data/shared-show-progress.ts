@@ -1,4 +1,8 @@
-import { parseLibrarySearchRequest } from "@sciretriever/contracts";
+import {
+  parseLibrarySearchRequest,
+  type LibraryQuery,
+} from "@sciretriever/contracts";
+import { conditionWords } from "../features/library/conditions.js";
 import type { ApiClient } from "./api.js";
 import { emptyQuery, readLiterature } from "./library.js";
 import { readIntakeBatch } from "./intake-batches.js";
@@ -41,7 +45,26 @@ function firstName(target: SharedShowTarget, ctx: ShowContext): string {
   if (target.folder_id) return ctx.folderName(target.folder_id) ?? "文件夹";
   if (target.batch_id) return "批次";
   if (target.filter_id) return "保存的筛选";
-  return "文献库 · 条件";
+  return scopeWords(target.query, ctx, "…");
+}
+/**
+ * A set of conditions in the words of the library page's condition bar
+ * (“文献库 · 有全文 · 起始年份：2020”); none: “文献库”. A folder in it is
+ * named first, in place of “文献库”.
+ */
+function scopeWords(query: unknown, ctx: ShowContext, batch: string): string {
+  let read: LibraryQuery;
+  try {
+    read = parseLibrarySearchRequest({ query, limit: 50, cursor: null }).query;
+  } catch {
+    return "文献库";
+  }
+  const where = read.folder
+    ? (ctx.folderName(read.folder.id) ?? "文件夹")
+    : read.recently_opened
+      ? "最近读过"
+      : "文献库";
+  return [where, ...conditionWords(read, batch)].join(" · ");
 }
 /** The page an address opens, by the workbench's own names. */
 function addressPage(address: string): string {
@@ -68,6 +91,15 @@ async function readName(
     return (
       (await listFilters(ctx.api)).find((f) => f.filter_id === target.filter_id)
         ?.name ?? null
+    );
+  // One batch among the conditions: by its name, as the chip shows it.
+  const ids = (target.query as { intake_batch_ids?: unknown } | null)
+    ?.intake_batch_ids;
+  if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string")
+    return scopeWords(
+      target.query,
+      ctx,
+      (await readIntakeBatch(ctx.api, ids[0])).label,
     );
   return null;
 }
@@ -100,7 +132,7 @@ async function open(target: SharedShowTarget, ctx: ShowContext) {
       layer: null,
     };
     for (const [key, value] of parameters)
-      if (key !== "session" && key !== "client_id") next[key] = value;
+      if (key !== "client_id") next[key] = value;
     navigate(next, { clearSource: true });
     return;
   }
