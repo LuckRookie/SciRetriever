@@ -504,10 +504,11 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     expect(await group.locator("h2").innerText()).toMatch(/^标签生成失败/u);
     const issue = group.locator(".archive-issue").first();
     expect(await issue.locator(".archive-issue-steps").innerText()).toBe(
-      "跳过：文献标签",
+      "出问题：文献标签",
     );
+    // A failed tags step skips nothing (technical 04 §6.8): no “连带跳过”.
     expect(await issue.locator(".ui-description").innerText()).toMatch(
-      /^(影响阅读|不影响阅读)/u,
+      /^(影响阅读|不影响阅读)$/u,
     );
     expect(
       await issue

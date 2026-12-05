@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 import { nextWorkspace, selectAllLoaded } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
+import { routeDiscovery } from "./discovery-route-fixture.js";
 
 const salt = "00000000-0000-0000-0000-000000005201";
 const cyclic = (n: number) =>
@@ -80,23 +81,7 @@ it("picks citation seeds from the library by search or pasted number, each once 
     const page = w.page;
     // The synthetic server is intercepted: this test checks the request the
     // form sends, not the server's acceptance of it.
-    const bodies: Record<string, unknown>[] = [];
-    await page.route("**/api/discovery?*", async (route) => {
-      bodies.push(route.request().postDataJSON());
-      await route.fulfill({
-        status: 200,
-        json: {
-          report: {
-            discovery_run_id: "00000000-0000-0000-0000-000000000991",
-            status: "COMPLETED",
-            accepted_count: 0,
-            matched_count: 0,
-            source_results: [],
-            fixture: true,
-          },
-        },
-      });
-    });
+    const { bodies } = await routeDiscovery(page);
     await page.getByRole("tab", { name: "引用扩展", exact: true }).click();
     // No number field: seeds are papers picked from the library (rule 8).
     expect(

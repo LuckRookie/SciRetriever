@@ -356,28 +356,31 @@ export function archiveStepName(step: string): string {
   );
 }
 /**
- * The step skipped, the steps skipped with it (“连带：…”), and whether the
- * paper can be read (page specs “需处理”; technical 04 §6.8).
+ * The step that went wrong, the steps skipped because of it (“连带跳过：…”,
+ * only when there are some), and whether the paper reads: page specs “需处
+ * 理” asks only 是否影响阅读; technical 04 §6.8 says a failed step skips
+ * only the steps that depend on it.
  */
 function issueHint(issue: Record<string, unknown>, stepName: string) {
   const skipped = Array.isArray(issue.skipped_steps)
     ? issue.skipped_steps.map((step) => archiveStepName(String(step)))
     : [];
-  const steps = `跳过：${stepName}${skipped.length ? `；连带：${skipped.join("、")}` : ""}`;
+  const steps = `出问题：${stepName}${skipped.length ? `；连带跳过：${skipped.join("、")}` : ""}`;
   // Technical 04 §9.3: a translation problem never holds the full text back.
   const translation = translationIssueHint(String(issue.reason));
   const reading =
-    translation ??
-    (issue.part === "supplementary"
+    issue.part === "supplementary"
       ? "补充材料的问题，不影响正文"
       : issue.affects_readiness !== false
-        ? "影响阅读：这篇还没有全文"
-        : "不影响阅读全文");
+        ? "影响阅读"
+        : translation
+          ? `不影响阅读。${translation}`
+          : "不影响阅读";
   return { steps, reading };
 }
 /**
- * One issue as a row: the paper, the step skipped and those skipped with
- * it, and whether it can be read; 重做 and 忽略 on the row. What must be
+ * One issue as a row: the paper, the step that went wrong and those skipped
+ * because of it, and whether it can be read; 重做 and 忽略 on the row. What must be
  * fixed first (an incomplete bibliography, the tags) is edited below the
  * row, then redone. The raw code stays in the technical details.
  */

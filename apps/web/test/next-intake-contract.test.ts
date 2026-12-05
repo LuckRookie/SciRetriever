@@ -20,7 +20,7 @@ import {
 import { importHttpRoutes } from "../../server/src/workbench/import-http.js";
 
 it(
-  "renders actual import and discovery receipts through HTTP without mocking business endpoints",
+  "renders actual import receipts and discovery batches through HTTP without mocking business endpoints",
   { timeout: 0 },
   async () => {
     let mode: "success" | "partial" | "failed" = "success";
@@ -96,7 +96,6 @@ it(
       const page = await browser.newPage();
       await loginWorkbenchPage(page, server.origin);
       await page.goto(server.origin + "/?view=disc");
-      const latest = page.locator(".intake-report").first();
       // Import goes through a real import session and reports from the owner.
       const file = {
         name: "fixture.bib",
@@ -110,13 +109,18 @@ it(
       await again.getByText(/^(已在库|补全) 1$/u).waitFor();
       expect(await again.getByText("新增 0").count()).toBe(1);
       await again.getByRole("button", { name: "返回找文献" }).click();
-      // Topic discovery is under “检索”, beside citation expansion.
-      await page.getByRole("tab", { name: "检索", exact: true }).click();
-      await page.getByRole("tab", { name: "主题发现", exact: true }).click();
-      await page
-        .getByRole("textbox", { name: "主题或检索式", exact: true })
-        .fill("synthetic");
+      // Discovery batches, named by the query, newest first.
+      const found = page
+        .locator(".intake-record")
+        .filter({ hasText: "synthetic" });
+      let runs = 0;
       const discover = async () => {
+        // Topic discovery is under “检索”, beside citation expansion.
+        await page.getByRole("tab", { name: "检索", exact: true }).click();
+        await page.getByRole("tab", { name: "主题发现", exact: true }).click();
+        await page
+          .getByRole("textbox", { name: "主题或检索式", exact: true })
+          .fill("synthetic");
         await page
           .getByRole("button", { name: "开始发现", exact: true })
           .click();
@@ -130,23 +134,36 @@ it(
           .getByRole("button", { name: "开始发现", exact: true })
           .click();
         const result = await response;
-        const receipt = await result.json();
+        const receipt = (await result.json()) as { job_id?: unknown };
         expect(result.status(), JSON.stringify(receipt)).toBe(200);
-        return receipt;
+        // ADR 0079: the start answers its task; the run goes on as one.
+        expect(typeof receipt.job_id).toBe("string");
+        await expect
+          .poll(
+            async () =>
+              (await env.app.processingTasks!.read(String(receipt.job_id))).job
+                .status,
+            { timeout: 30_000 },
+          )
+          .toMatch(/^(completed|failed)$/u);
+        // Its batch is the newest record, its state and counts read back.
+        await page.reload();
+        await expect.poll(() => found.count()).toBe(++runs);
       };
-      expect((await discover()).report.status).toBe("COMPLETED");
-      await expect
-        .poll(() => latest.textContent())
-        .toContain("已接纳 1 条元数据");
+      const latest = found.first();
+      const badge = () => latest.locator(".ui-badge").textContent();
+      await discover();
+      await expect.poll(badge, { timeout: 20_000 }).toBe("完成");
+      await expect.poll(() => latest.textContent()).toContain("新增 1");
       mode = "partial";
-      expect((await discover()).report.status).toBe("PARTIAL");
-      await expect.poll(() => latest.textContent()).toContain("部分完成");
+      await discover();
+      await expect.poll(badge, { timeout: 20_000 }).toBe("部分完成");
       await expect
         .poll(() => latest.textContent())
-        .toContain("arxiv 未完整返回结果");
+        .toContain("1 个来源未完整返回");
       mode = "failed";
-      expect((await discover()).report.status).toBe("FAILED");
-      await expect.poll(() => latest.textContent()).toContain("发现失败");
+      await discover();
+      await expect.poll(badge, { timeout: 20_000 }).toBe("失败");
       expect(await latest.innerText()).not.toContain(
         "synthetic provider failure",
       );

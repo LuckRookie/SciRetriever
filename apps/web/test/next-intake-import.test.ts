@@ -56,7 +56,7 @@ function intakeLog(page: Page) {
 const filesTab = async (page: Page) =>
   page.getByRole("tab", { name: "文件", exact: true }).click();
 
-it("shows an Agent's intake batch as an intake record, confirms it on its page, uploads matching PDFs from a folder and reports the rest", async () => {
+it("shows an Agent's intake batch as an intake record, takes it in once recognized, uploads matching PDFs from a folder and reports the rest", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   const folder = await mkdtemp(join(tmpdir(), "sciretriever-import-pdfs-"));
   try {
@@ -108,41 +108,24 @@ it("shows an Agent's intake batch as an intake record, confirms it on its page, 
       },
     });
 
+    // The Agent's first preview starts recognition; the service takes the
+    // batch in once it is recognized (ADR 0079), with no confirmation.
+    await call(`batches/${id}/preview`, {});
+
     // One kind of row: the Agent's batch shows who started it and its state.
     const row = page.locator(".intake-record", { hasText: batch.label });
     await row.getByText("Agent").waitFor();
-    await row.getByText("等你确认").waitFor();
     await row
       .getByRole("button", { name: `打开批次：${batch.label}`, exact: true })
       .click();
 
     const view = page.getByRole("region", { name: "批次", exact: true });
-    await view
-      .getByText("预览（估计，确认时按当时的文献库重新判定）")
-      .waitFor();
-    await view.getByLabel("书目计数").getByText("新增 2").waitFor();
-    await view.getByLabel("文件计数").getByText("要上传 2").waitFor();
-    // Preview writes nothing.
+    await view.getByText("正在入库").first().waitFor({ timeout: 30_000 });
     expect((await call(`batches/${id}/status`, {})).batch).toMatchObject({
-      state: "awaiting-confirmation",
-      result: null,
-      confirmed_at: null,
+      state: "running",
     });
     // A reload shows the same batch in the same state.
     await page.reload();
-    await view.getByLabel("书目计数").getByText("新增 2").waitFor();
-
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    const confirm = page.getByRole("dialog", { name: "确认入库" });
-    await confirm
-      .getByText(
-        "只新增，不删除、不替换已有 PDF；需要决定而没有决定的条目不入库。",
-      )
-      .waitFor();
-    await confirm
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    await view.getByText("正在入库").first().waitFor();
     await view.getByLabel("文件进度").getByText("待交 2").waitFor();
 
     // Only one of the two PDFs is in the folder the user picks.
@@ -213,7 +196,6 @@ it("takes PDFs alone in once recognized, each a file-only item, while you stay o
         format: "file",
         source: null,
         file_name: null,
-        confirmation: "after-recognition",
       },
     });
     expect(
@@ -226,6 +208,9 @@ it("takes PDFs alone in once recognized, each a file-only item, while you stay o
     ]);
     expect(sent.some((r) => r.path.endsWith("/data"))).toBe(false);
     expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
+    expect(
+      (create.body as { request: Record<string, unknown> }).request,
+    ).not.toHaveProperty("confirmation");
     // You stay where you were; the papers are in.
     expect(new URL(page.url()).searchParams.get("session")).toBeNull();
     await page.locator(".intake-dropzone").waitFor();
@@ -318,17 +303,12 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
     expect(items.map((r) => [r.name, r.relative])).toEqual([
       ["paired.pdf", "My Library/files/7/paired.pdf"],
     ]);
-    // Paired, the file is the record's own and not left to decide.
-    await view.getByLabel("书目计数").getByText("新增 1").waitFor();
-    expect(
-      await view.getByRole("group", { name: "未配对的文件" }).count(),
-    ).toBe(0);
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    await view.getByText(/^全文已取得 1 \/ 总数 1/u).waitFor();
+    // Paired, the file is the record's own; the batch is taken in by itself.
+    await view
+      .getByText(/^全文已取得 1 \/ 总数 1/u)
+      .waitFor({ timeout: 30_000 });
+    expect(await view.getByText(/未配对的文件/u).count()).toBe(0);
+    expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
     expect(w.errors).toEqual([]);
   } finally {
     await rm(root, { recursive: true, force: true });

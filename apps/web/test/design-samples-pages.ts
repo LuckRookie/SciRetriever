@@ -123,6 +123,13 @@ function sampleSessions(literature: string) {
     ),
   ];
 }
+/**
+ * Folds “进行中” to its chip: the fixture keeps two archive runs going, and
+ * the open area at the bottom right covers the controls a sample presses.
+ */
+async function foldProgress(p: Page) {
+  await p.getByRole("button", { name: "收起进行中", exact: true }).click();
+}
 /** Leaves one API response pending until the page closes: a loading state that stays put. */
 async function holdResponse(p: Page, path: string) {
   await p.route(
@@ -341,6 +348,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
         await rows.nth(n).focus();
         await p.keyboard.press("Space");
       }
+      await foldProgress(p);
       await p
         .getByRole("region", { name: "文献选择" })
         .getByRole("button", { name: "解析全文 2", exact: true })
@@ -1060,6 +1068,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: (ids) => `/?view=task&task=${ids.pdfTask}`,
     interaction: "展开渠道表现",
     prepare: async (p) => {
+      await foldProgress(p);
       await p.getByRole("button", { name: "渠道表现", exact: true }).click();
     },
     ready: ".source-bars",
@@ -1070,6 +1079,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: (ids) => `/?view=task&task=${ids.pdfTask}`,
     interaction: "展开渠道表现并切到表格",
     prepare: async (p) => {
+      await foldProgress(p);
       await p.getByRole("button", { name: "渠道表现", exact: true }).click();
       await p.getByRole("tab", { name: "表格" }).first().click();
     },
@@ -1236,6 +1246,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       });
       await p.reload({ waitUntil: "domcontentloaded" });
       await p.locator(".browser-sessions .ui-card").first().waitFor();
+      await foldProgress(p);
       for (const trigger of await p
         .locator('[aria-label="已结束"] .ui-disclosure-trigger')
         .all())
@@ -1342,6 +1353,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
           await rows.nth(n).focus();
           await p.keyboard.press("Space");
         }
+        await foldProgress(p);
         await p
           .getByRole("region", { name: "文献选择" })
           .getByRole("button", { name: /^获取 PDF/u })
