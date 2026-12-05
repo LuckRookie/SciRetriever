@@ -502,6 +502,18 @@
   /* Signing out is the page's last line, in no section. */
   /* The page's last part, in no section (page specs “设置”): a rule, the
      signed-in browsers one per line, then the two ways out. */
+  /* 共同视野: the switch, then its sentence and when an Agent last read. */
+  .settings-shared-view {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-1);
+  }
+  .settings-shared-view > p {
+    margin: 0;
+  }
+  .settings-shared-view > .ui-choice {
+    margin-bottom: var(--space-1);
+  }
   .settings-browsers {
     display: grid;
     gap: var(--space-2);

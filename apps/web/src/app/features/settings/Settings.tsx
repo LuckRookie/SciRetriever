@@ -8,7 +8,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseConfigurationReadiness } from "@sciretriever/contracts";
+import {
+  parseConfigurationReadiness,
+  SHARED_VIEW_SETTINGS_SECTIONS,
+} from "@sciretriever/contracts";
 import {
   Button,
   Checkbox,
@@ -59,6 +62,7 @@ import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
 import { AgentsAndExtension } from "./Agents.js";
 import { SignedInBrowsers } from "./Browsers.js";
+import { useSharedViewPart } from "../../data/shared-view.js";
 import {
   SourceDirectoryPanel,
   sourceDirectoryKey,
@@ -173,6 +177,12 @@ export default function Settings() {
     [message, setMessage] = useState(""),
     [refreshConfirm, setRefreshConfirm] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
+  // 共同视野: the section's id only, never a value being filled in.
+  useSharedViewPart(
+    "settings",
+    () => SHARED_VIEW_SETTINGS_SECTIONS.find((id) => id === section) ?? null,
+    section,
+  );
   const dirtyNow = useRef(dirty);
   dirtyNow.current = dirty;
   const savedNow = snapshot

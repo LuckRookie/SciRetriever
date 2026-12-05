@@ -1,4 +1,14 @@
 import {
+  DIFFERS_LABEL,
+  TEXT_LEVEL_LABELS,
+  queryConditions,
+  quickFilterFields,
+} from "./conditions.js";
+import {
+  SHARED_SELECTION_LIMIT,
+  useSharedViewPart,
+} from "../../data/shared-view.js";
+import {
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -31,6 +41,7 @@ import {
   type LibrarySort,
   type LibraryQuery,
   type TextLevel,
+  type LiteratureId,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
 import {
@@ -106,7 +117,7 @@ import {
   rows,
 } from "../../data/archive.js";
 import { record } from "../../data/wire.js";
-import { archiveReason, errorMessage, statusLabels } from "../../strings.js";
+import { archiveReason, errorMessage } from "../../strings.js";
 import { OperationDialog, download } from "./OperationDialog.js";
 import {
   BibliographyContent,
@@ -296,13 +307,7 @@ function searchWholeLibrary(text: string) {
   );
 }
 const rowMeasurements = new WeakMap<ApiClient, Map<string, VirtualItem[]>>();
-/** The draft-difference filter in words (page specs “界面用词”). */
-const DIFFERS_LABEL = "全文和 PDF 自带的文字不一样";
-/** Text levels in words (page specs “文献库”, reading-experience 3.4). */
-export const TEXT_LEVEL_LABELS = {
-  draft: "未校对",
-  proofread: "已校对",
-} as const satisfies Record<TextLevel, string>;
+export { TEXT_LEVEL_LABELS };
 /**
  * The draft mark on a row; sorted by a draft fact, followed by its count
  * (page specs “文献库”): “未校对 · 差异 12 段”, “未校对 · 扫描 3 页”.
@@ -377,105 +382,35 @@ export default function Library() {
       ? route.query.intake_batch_ids[0]!
       : null;
   const batch = useIntakeBatch(batchId);
-  const conditions = Object.entries(route.query).flatMap(([key, value]) => {
-    const names: Record<string, string> = {
-      author: "作者",
-      venue: "期刊",
-      keywords: "作者关键词",
-      subject_terms: "主题词",
-      intake_batch_ids: "批次",
-      identifiers: "标识符",
-      publication_year_from: "起始年份",
-      publication_year_to: "结束年份",
-      statuses: "状态",
-      publication_forms: "出版形式",
-      article_kinds: "文章性质",
-      tags: "标签",
-      needs_manual_pdf: statusLabels.UNAVAILABLE!,
-      has_primary_pdf: "主 PDF",
-      needs_metadata: "书目不全",
-      text_levels: "文本等级",
-      has_draft_differences: DIFFERS_LABEL,
-      has_image_only_pages: "含扫描页",
-    };
-    // Folder and "recently read" are the page's scope, shown in its title;
-    // the search words stay in the search box (page specs “文献库”).
-    if (
-      key === "text" ||
-      key === "folder" ||
-      key === "recently_opened" ||
-      key === "collection_scope" ||
-      value === null ||
-      (value === false &&
-        key !== "has_draft_differences" &&
-        key !== "has_image_only_pages" &&
-        key !== "has_primary_pdf") ||
-      (Array.isArray(value) && !value.length)
-    )
-      return [];
-    if (key === "tags" && !route.query.tags?.ids.length) return [];
-    const label =
-      key === "intake_batch_ids"
-        ? route.query.intake_batch_ids.length === 1
-          ? (batch.data?.label ?? "…")
-          : `${route.query.intake_batch_ids.length} 批`
-        : key === "tags"
-          ? `${route.query.tags!.ids.length} 个${route.query.tags!.mode === "primary" ? "主标签" : "标签"}`
-          : key === "identifiers"
-            ? route.query.identifiers.map((id) => id.value).join("、")
-            : key === "statuses"
-              ? route.query.statuses
-                  .map((status) => statusLabels[status])
-                  .join("、")
-              : key === "text_levels"
-                ? (route.query.text_levels ?? [])
-                    .map((level) => TEXT_LEVEL_LABELS[level])
-                    .join("、")
-                : key === "has_draft_differences" ||
-                    key === "has_image_only_pages" ||
-                    key === "has_primary_pdf"
-                  ? value
-                    ? "有"
-                    : "没有"
-                  : key === "needs_metadata"
-                    ? "是"
-                    : Array.isArray(value)
-                      ? value.join("、")
-                      : String(value);
-    return [
-      {
-        key,
-        label: `${names[key] ?? key}：${label}`,
-        clear: () => {
-          // “书目待补” is present or absent, never null.
-          if (key === "needs_metadata") {
-            const { needs_metadata: _drop, ...rest } = route.query;
-            void _drop;
-            return updateQuery(rest);
-          }
-          updateQuery({
-            ...route.query,
-            [key]:
-              key === "tags"
-                ? { ids: [], mode: "any" }
-                : Array.isArray(value)
-                  ? []
-                  : null,
-          });
-        },
+  const conditions = queryConditions(route.query, batch.data?.label ?? "…").map(
+    ({ key, label, value }) => ({
+      key,
+      label,
+      clear: () => {
+        // “书目待补” is present or absent, never null.
+        if (key === "needs_metadata") {
+          const { needs_metadata: _drop, ...rest } = route.query;
+          void _drop;
+          return updateQuery(rest);
+        }
+        updateQuery({
+          ...route.query,
+          [key]:
+            key === "tags"
+              ? { ids: [], mode: "any" }
+              : Array.isArray(value)
+                ? []
+                : null,
+        });
       },
-    ];
-  });
+    }),
+  );
   /**
    * The quick filter selected (“有 PDF”) shows as its selected chip alone:
    * no condition chip repeats it and “筛选 · n” does not count it, as the
    * search words stay in the search box (plan 25 block 30).
    */
-  const quickFields: ReadonlySet<string> =
-    typeof route.query.has_primary_pdf !== "boolean" &&
-    queryMaterialState(route.query)
-      ? new Set(["statuses", "needs_manual_pdf"])
-      : new Set();
+  const quickFields = quickFilterFields(route.query);
   const chips = conditions.filter((chip) => !quickFields.has(chip.key));
   /**
    * A filter narrows the page's scope (page specs “文献库”); the batch a
@@ -716,6 +651,40 @@ export default function Library() {
   // The paper shown beside or over the list: the current row, in the right
   // column or in the preview a row's “预览” opened.
   const shownPeek = docked || overlay ? current : null;
+  // 共同视野 (page specs “整体信息架构”): what this page lists, the paper in
+  // the right column and the chosen ones; nothing while a paper is read.
+  const chosen = [...shell.selected];
+  useSharedViewPart(
+    "library",
+    () =>
+      route.literature
+        ? null
+        : {
+            query: route.query,
+            folder_id: route.query.folder?.id ?? null,
+            batch_id:
+              route.query.intake_batch_ids.length === 1
+                ? route.query.intake_batch_ids[0]!
+                : null,
+            sort: route.sort,
+            focused_literature_id: shownPeek as LiteratureId | null,
+            selection: {
+              count: chosen.length,
+              literature_ids: chosen.slice(
+                0,
+                SHARED_SELECTION_LIMIT,
+              ) as LiteratureId[],
+            },
+          },
+    [
+      route.literature,
+      queryString,
+      route.sort,
+      shownPeek,
+      chosen.length,
+      chosen.slice(0, SHARED_SELECTION_LIMIT).join(" "),
+    ].join("|"),
+  );
   const firstPage = next.data?.pages[0];
   const total = firstPage?.total ?? 0,
     truncated = firstPage?.truncated ?? false;

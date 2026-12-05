@@ -28,7 +28,7 @@ import {
   useToast,
 } from "../components/index.js";
 import { MotionProvider } from "../motion/index.js";
-import { ApiClient, type EntryKind } from "../data/api.js";
+import { ApiClient, ApiError, type EntryKind } from "../data/api.js";
 import {
   ApiContext,
   subscribeInvalidation,
@@ -86,6 +86,8 @@ import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
 import { readWaitingBatches } from "../data/intake-batches.js";
+import { readSharedShows, startSharedView } from "../data/shared-view.js";
+import { syncSharedShows } from "../data/shared-show-progress.js";
 import { syncWaitingBatches } from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
@@ -314,6 +316,10 @@ export function Application() {
     </PageBoundary>
   );
 }
+/** A route this service does not have (an older service). */
+const absentRoute = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.code === "endpoint-not-found" || error.code === "http-404");
 function Workspace({ api }: { api: ApiClient }) {
   const notify = useToast();
   const route = useUrlState(),
@@ -496,6 +502,40 @@ function Workspace({ api }: { api: ApiClient }) {
       (id) => paths.get(id) ?? null,
     );
   }, [batches.data, folderItems, api, taskQueries]);
+  // 共同视野 (page specs “整体信息架构”): this tab hands the service what it
+  // shows; an Agent's “给你看” is read with “进行中”'s refresh.
+  useEffect(
+    () => (api.kind === "workspace" ? startSharedView(api) : undefined),
+    [api],
+  );
+  const shows = useQuery({
+    queryKey: ["shared-view", "shows"],
+    queryFn: ({ signal }) => readSharedShows(api, signal),
+    enabled: api.kind === "workspace",
+    // A service without the routes has nothing to show: asked no more.
+    retry: (failures, error) => !absentRoute(error) && failures < 3,
+    refetchInterval: (query) =>
+      absentRoute(query.state.error) ? false : pacedInterval(query, 5000),
+  });
+  // 打开 on a paper: the shell's own tab opening (set where it is made).
+  const openPaperRef = useRef<(id: string, mode?: ReaderMode) => void>(
+    () => undefined,
+  );
+  useEffect(() => {
+    if (!shows.data) return;
+    const paths = new Map(
+      folderPaths(folderItems ?? []).map((path) => [path.id, path.label]),
+    );
+    syncSharedShows(shows.data, {
+      api,
+      folderName: (id) => paths.get(id) ?? null,
+      openPaper: (id, mode) => openPaperRef.current(id, mode),
+      changed: () =>
+        void taskQueries.invalidateQueries({
+          queryKey: ["shared-view", "shows"],
+        }),
+    });
+  }, [shows.data, folderItems, api, taskQueries]);
   // 停止 on a task's item: the task page's own cancel.
   useEffect(
     () =>
@@ -566,6 +606,7 @@ function Workspace({ api }: { api: ApiClient }) {
     showPaper(...args);
     recordOpen(args[0]);
   };
+  openPaperRef.current = openPaper;
   /** Several at once: a tab each, in the given order; `show` (else the first) is shown. */
   const openPapers = (
     papers: readonly { id: string; title: string }[],
