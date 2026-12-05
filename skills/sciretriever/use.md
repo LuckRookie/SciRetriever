@@ -4,28 +4,16 @@
 
 在支持 Streamable HTTP 的客户端中配置 `<文献库地址>/mcp`，从私有文件加载密钥作为请求头（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。不把密钥粘贴进对话或示例配置。列出工具确认连通，实际工具和字段以服务端返回的定义为准。
 
-客户端不能在会话中途添加 MCP 服务器时，用 curl 直接走 Streamable HTTP。下面的写法在 bash 与 zsh 下都能用；请求头放进数组，不要拼成一个字符串（zsh 不拆词，会拼出一个畸形的头行，服务端回无正文的 400）：
+客户端不能在会话中途添加 MCP 服务器时，用 skill 自带的跨平台脚本直接走 Streamable HTTP（Windows 上把 `python3` 换成 `py` 或 `python`）。脚本直接从 `connection.json` 指向的密钥文件读请求头，密钥不出现在命令行或输出里；配置了 SSH 时，收到 401 会自动用 `scp -o BatchMode=yes` 重新拷贝密钥并重试一次：
 
 ```bash
-A=$(cat ~/.config/sciretriever/address)
-C=~/.config/sciretriever/curl.conf
-T=$(mktemp -d)
-H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
-# 开会话：回复头里的 Mcp-Session-Id 是会话号
-curl -sS --config "$C" "${H[@]}" -D "$T/h" -o "$T/b" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent","version":"1"}}}' "$A/mcp"
-SID=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$T/h" | tr -d '\r')
-H+=(-H "Mcp-Session-Id: $SID")
-curl -sS --config "$C" "${H[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$A/mcp"
-# 列出工具；调用一个工具
-curl -sS --config "$C" "${H[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$A/mcp"
-curl -sS --config "$C" "${H[@]}" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_library","arguments":{"query":{"text":"<检索词>"}}}}' "$A/mcp"
-# 用完关闭会话
-curl -sS --config "$C" -H "Mcp-Session-Id: $SID" -X DELETE "$A/mcp"; rm -r "$T"
+# 列出可用工具
+python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
+# 调用一个工具（参数可传 JSON 字符串，或 @文件路径）
+python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args '{"query":{"text":"<检索词>"}}'
 ```
 
-回复是一个 JSON-RPC 对象；工具的结果在 `result.structuredContent` 里。
+脚本每次调用都会打开会话、完成 `initialize`、执行调用并在结束时 `DELETE /mcp` 关闭会话；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
 
 入库数据与文件使用 HTTP 入库接口，不通过 MCP 传输。完整接口说明仍在 `GET <地址>/api/v1/intake/instructions`。
 

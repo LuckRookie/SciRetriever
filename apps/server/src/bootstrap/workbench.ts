@@ -22,6 +22,7 @@ import {
   validateWorkbenchAccess,
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
+import { resolveWebKeyFile } from "../workbench/web-key.js";
 import {
   SharedViewService,
   createSharedShowValidator,
@@ -493,6 +494,8 @@ async function startProductionWorkbenchOwned(
     return closing;
   };
   try {
+    // Validate and ensure web-key before initializing catalog or storage paths.
+    await resolveWebKeyFile(options.home, options.access?.password);
     const configuration =
       options.applicationOptions?.configurationSnapshot ??
       (await configurationOwner.ensureStoragePaths());

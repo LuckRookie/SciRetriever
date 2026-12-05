@@ -5,7 +5,7 @@ description: 代使用者入库、使用文献库。用户要求连接自己的 
 
 # SciRetriever 文献库
 
-你与使用者的浏览器连接同一个 SciRetriever 地址。HTTP 版 MCP（`/mcp`）与入库接口都凭文献库的 Web 密钥，密钥由使用者存在自己电脑的私有文件里，不进对话（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。按使用者给出的地址连接，不猜服务器地址或端口。
+你与使用者的浏览器连接同一个 SciRetriever 地址。HTTP 版 MCP（`/mcp`）与入库接口都凭文献库的 Web 密钥：服务启动时写入 `~/.sciretriever/web-key`，Agent 只引用密钥文件路径、不读出内容；在另一台电脑经 SSH 端口转发访问时，经 SSH 拷到本机 `~/.config/sciretriever/web-key`（见安装说明（`<地址>/agent/install.md`，与 GitHub 上 `docs/agent/install.md` 同一份））。按使用者给出的地址连接，不猜服务器地址或端口。
 
 ## 先读哪篇
 

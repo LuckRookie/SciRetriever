@@ -114,8 +114,13 @@ class Library:
         self.config = Path(root) / "connection"
         self.config.mkdir(mode=0o700)
         (self.config / "address").write_text("http://127.0.0.1:" + str(self.server.server_port))
-        (self.config / "curl.conf").write_text('header = "Authorization: Bearer ' + self.secret + '"\n')
-        (self.config / "curl.conf").chmod(0o600)
+        key_file = self.config / "web-key"
+        key_file.write_text(self.secret)
+        key_file.chmod(0o600)
+        (self.config / "connection.json").write_text(
+            json.dumps({"version": 1, "key_file": str(key_file)})
+        )
+        (self.config / "connection.json").chmod(0o600)
 
     def close(self):
         self.server.shutdown()

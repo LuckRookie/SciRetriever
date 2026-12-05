@@ -17,6 +17,7 @@ import { createLogger } from "../logging/index.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import { credentialInUrl } from "./machine-http.js";
+import { isValidWebKey, resolveWebKeyFile } from "./web-key.js";
 
 export interface WorkbenchAccessOptions {
   readonly host?: string;
@@ -234,9 +235,7 @@ export function validateWorkbenchAccess(options: WorkbenchAccessOptions): void {
     throw new WorkbenchAccessError("web-access-invalid");
   if (
     options.password !== undefined &&
-    (typeof options.password !== "string" ||
-      options.password.trim().length < 12 ||
-      Buffer.byteLength(options.password) > 1024)
+    (typeof options.password !== "string" || !isValidWebKey(options.password))
   )
     throw new WorkbenchAccessError("web-password-required");
 }
@@ -273,8 +272,10 @@ export type WorkbenchSecretCheck = "ok" | "invalid" | "rate-limited";
 /** Single-user transport authentication. Persists only salted secret fingerprint and session digests in `<home>/.sciretriever/web-sessions.json`. */
 export class WorkbenchAccess {
   readonly host: string;
-  /** Only generated credentials are returned to the startup caller for display. */
+  /** Only generated credentials are returned to in-process callers (tests/preview); CLI startup prints keyFile instead. */
   readonly apiKey: string | undefined;
+  /** Path to `<home>/.sciretriever/web-key` when `home` is provided. */
+  readonly keyFile: string | undefined;
   private readonly salt = randomBytes(16);
   private passwordHash: Buffer | undefined;
   private fingerprintSalt: Buffer | undefined;
@@ -302,12 +303,12 @@ export class WorkbenchAccess {
   private constructor(
     options: WorkbenchAccessOptions,
     private readonly revoked: (id: string) => void,
+    apiKey: string | undefined,
+    keyFile: string | undefined,
   ) {
     this.host = options.host ?? "0.0.0.0";
-    this.apiKey =
-      options.password === undefined
-        ? randomBytes(32).toString("base64url")
-        : undefined;
+    this.apiKey = apiKey;
+    this.keyFile = keyFile;
     this.cookieName = authCookieName(options.home);
     this.storePath =
       options.home === undefined ? undefined : webSessionsPath(options.home);
@@ -317,8 +318,22 @@ export class WorkbenchAccess {
     revoked: (id: string) => void,
   ) {
     validateWorkbenchAccess(options);
-    const access = new WorkbenchAccess(options, revoked);
-    const secret = options.password ?? access.apiKey!;
+    let secret: string;
+    let apiKey: string | undefined;
+    let keyFile: string | undefined;
+    if (options.home !== undefined) {
+      const resolved = await resolveWebKeyFile(options.home, options.password);
+      secret = resolved.key;
+      apiKey = options.password === undefined ? resolved.key : undefined;
+      keyFile = resolved.keyFile;
+    } else {
+      apiKey =
+        options.password === undefined
+          ? randomBytes(32).toString("base64url")
+          : undefined;
+      secret = options.password ?? apiKey!;
+    }
+    const access = new WorkbenchAccess(options, revoked, apiKey, keyFile);
     access.passwordHash = await derive(secret, access.salt);
     access.fingerprintSalt = Buffer.from(access.salt);
     access.fingerprintDigest = Buffer.from(access.passwordHash);

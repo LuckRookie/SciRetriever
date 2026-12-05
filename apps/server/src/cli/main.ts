@@ -96,6 +96,7 @@ import { ParsingFailure } from "../parsing/ports.js";
 import { ProcessorQueryError } from "../storage/processor-results.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WorkbenchAccessError } from "../workbench/access.js";
+import { WebKeyFileError } from "../workbench/web-key.js";
 import {
   MachineWorkbenchClient,
   MachineWorkbenchError,
@@ -171,7 +172,7 @@ function output(value: unknown, options: CliOptions): CliResult {
 function usage(options: CliOptions): CliResult {
   const text =
     "Usage: sciretriever <web|discover|complete|literature|document|form-drafts|analysis|context|extraction|import|export|config|storage|maintenance|jobs|browser|mcp> ...\n" +
-    "  web [--port 4174] [--host IPv4]  # login required; generates an API key unless SCIRETRIEVER_WEB_PASSWORD is set\n" +
+    "  web [--port 4174] [--host IPv4]  # login required; writes Web key to ~/.sciretriever/web-key (uses SCIRETRIEVER_WEB_PASSWORD if set)\n" +
     "  discover topic QUERY | discover citations --seed-literature-id ID\n" +
     "  metadata lookup ID[,ID] | sources statistics --request FILE|-\n" +
     "  complete pdf|parser [--literature-id ID] [--transfers ID,...]\n" +
@@ -1362,13 +1363,8 @@ async function execute(
               listen: ready.listen,
               url: ready.urls[0],
               urls: ready.urls,
-              ...(ready.api_key === undefined
-                ? {}
-                : { api_key: ready.api_key }),
-              login:
-                ready.api_key === undefined
-                  ? "Log in with the configured password."
-                  : "Log in with api_key. This key changes when the service restarts.",
+              key_file: ready.key_file,
+              login: `Web 密钥在 ${ready.key_file}`,
             },
             options,
           ),
@@ -2392,7 +2388,8 @@ export async function runCli(
     const configuration =
       error instanceof NetworkConfigurationError ||
       error instanceof ConfigurationOwnerError ||
-      error instanceof ConfigurationBoundaryError;
+      error instanceof ConfigurationBoundaryError ||
+      error instanceof WebKeyFileError;
     const business =
       error instanceof SourceConfigurationError ||
       error instanceof RestartAdmissionError ||
@@ -2426,7 +2423,8 @@ export async function runCli(
     const failure =
       error instanceof NetworkConfigurationError
         ? error.code
-        : error instanceof WorkbenchAccessError
+        : error instanceof WorkbenchAccessError ||
+            error instanceof WebKeyFileError
           ? error.code
           : error instanceof SourceConfigurationError ||
               error instanceof RestartAdmissionError ||
@@ -2478,18 +2476,23 @@ export async function runCli(
         ...(error instanceof CliInputError && error.nextAction
           ? { next_action: error.nextAction }
           : {}),
+        ...(error instanceof WebKeyFileError
+          ? { key_file: error.keyFile, reason: error.reason }
+          : {}),
         ...(args[0] === "web"
           ? {
               next_action:
-                error instanceof WorkbenchAccessError
-                  ? error.code === "web-password-required"
-                    ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to generate an API key."
-                    : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
-                  : configuration
-                    ? "Check sciretriever config status and the configured catalog/artifact paths."
-                    : catalog
-                      ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
-                      : "Check the local port, build assets and configuration before restarting Web.",
+                error instanceof WebKeyFileError
+                  ? `Web 密钥文件无效（${error.keyFile}，${error.reason}）；请删掉这个文件后重新启动服务。`
+                  : error instanceof WorkbenchAccessError
+                    ? error.code === "web-password-required"
+                      ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to use or generate web-key."
+                      : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
+                    : configuration
+                      ? "Check sciretriever config status and the configured catalog/artifact paths."
+                      : catalog
+                        ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
+                        : "Check the local port, build assets and configuration before restarting Web.",
             }
           : {}),
         ...(error instanceof ProcessorQueryError

@@ -2,14 +2,12 @@
 
 一次入库使用一个批次：建批次 → 交数据 → 预览 → 确认 → 读进度并交文件 → 读报告。使用者可以在网页“找文献”页的批次记录里查看进度。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。
 
-先取得文献库自己的接口说明，请求文件依照它生成：
+先取得文献库自己的接口说明，请求文件依照它生成（Windows 上把 `python3` 换成 `py` 或 `python`；脚本直接读取 `connection.json` 指向的密钥文件，不把密钥放进命令行）：
 
 ```bash
-ADDR=$(cat "$CONFIG_DIR/address")
 mkdir -p "$WORK_DIR"
-chmod 700 "$WORK_DIR"
-curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
-  "$ADDR/api/v1/intake/instructions" -o "$WORK_DIR/instructions.json"
+python3 "$SKILL_DIR/scripts/connection.py" --config-dir "$CONFIG_DIR" \
+  request GET /api/v1/intake/instructions -o "$WORK_DIR/instructions.json"
 ```
 
 不要从记忆拼字段、格式或限额。下面使用新接口演示顺序，`WORK_DIR` 中的 JSON 文件都是按说明生成的完整请求。
@@ -20,17 +18,15 @@ curl -sS --fail --config "$CONFIG_DIR/curl.conf" \
 
 只交书目时，创建批次设置 `metadata_only = true`：条目里的附件不进待交清单，而计入“不导入的内容”，不会因为没交这些文件而部分完成。需要交 PDF 时保持默认的 `false`。需要把本批接纳的文献直接放入指定文件夹时，建批次可带 `folder_ids`（最多 100 个已有文件夹 UUID，缺失返回 `intake-folder-target-missing`）。`confirmation` 默认为 `batch`；只交 PDF 且不带来源的文件批次（`format = "file"`、`source = null`）还支持 `confirmation = "after-recognition"`（请求预览后服务端认完自动确认）。查批次列表（`/batches/list` 与 MCP `intake_batches`）支持可选筛选 `states` 与 `needs_decision: true`（同时给出时取并集）。来源身份、数据格式与分段规则查接口说明；不要承诺再次入库必定无重复。
 
-定义一个从文件提交请求的帮助函数，然后创建批次；保存返回的批次编号供后续使用：
+定义一个从文件提交请求的帮助函数，然后创建批次；保存返回的批次编号供后续使用（Windows 上可直接运行 `py "$SKILL_DIR/scripts/connection.py" --config-dir "$CONFIG_DIR" request POST "/api/v1/intake<路径>" --data <JSON文件>`）：
 
 ```bash
-ADDR=$(cat "$CONFIG_DIR/address")
 post() {
-  curl -sS --fail-with-body --config "$CONFIG_DIR/curl.conf" \
-    -H 'Content-Type: application/json' --data-binary "@$2" \
-    "$ADDR/api/v1/intake$1"
+  python3 "$SKILL_DIR/scripts/connection.py" --config-dir "$CONFIG_DIR" \
+    request POST "/api/v1/intake$1" --data "$2"
 }
 post /batches "$WORK_DIR/create.json" > "$WORK_DIR/created.json"
-BID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["batch"]["batch_id"])' "$WORK_DIR/created.json")
+BID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["result"]["batch"]["batch_id"])' "$WORK_DIR/created.json")
 ```
 
 ## 交数据与预览

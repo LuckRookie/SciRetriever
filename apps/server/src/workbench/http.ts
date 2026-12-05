@@ -913,8 +913,10 @@ export interface WorkbenchHttpServer {
   readonly origin: string;
   readonly listenAddress: string;
   readonly urls: readonly string[];
-  /** Generated startup credential; absent when a password was supplied. Never serve over HTTP. */
+  /** Generated startup credential for in-process callers (tests/preview); never serve over HTTP or print from CLI. */
   readonly apiKey: string | undefined;
+  /** Path to `<home>/.sciretriever/web-key` when `home` is provided. */
+  readonly keyFile: string | undefined;
   close(): Promise<void>;
 }
 
@@ -2690,6 +2692,7 @@ export async function startWorkbenchHttp(
     listenAddress: access.listenAddress,
     urls: access.urls,
     apiKey: access.apiKey,
+    keyFile: access.keyFile,
     close: async () => {
       if (closing) return;
       closing = true;

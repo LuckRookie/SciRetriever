@@ -355,7 +355,7 @@ describe("Web session persistence and browser session management", () => {
     }
   });
 
-  it("invalidates all sessions when password changes or ephemeral api_key rotates", async () => {
+  it("invalidates all sessions when password changes or web-key is removed, but preserves sessions across normal restarts", async () => {
     const home = await makeTempHome();
 
     const s1 = await startServer(home, { password: PASSWORD });
@@ -388,24 +388,41 @@ describe("Web session persistence and browser session management", () => {
       await s3.close();
     }
 
-    // Ephemeral api_key mode (no fixed password): restart rotates key and invalidates login.
-    const homeEphemeral = await makeTempHome();
-    const e1 = await startServer(homeEphemeral);
-    let ephemeralCookie = "";
+    // Auto web-key mode (no fixed password): restart reuses ~/.sciretriever/web-key and preserves login.
+    const homeAuto = await makeTempHome();
+    const e1 = await startServer(homeAuto);
+    let autoCookie = "";
+    let firstKey = "";
     try {
       expect(e1.apiKey).toBeDefined();
-      ephemeralCookie = (await loginBrowser(e1.origin, e1.apiKey!)).authCookie;
+      firstKey = e1.apiKey!;
+      autoCookie = (await loginBrowser(e1.origin, firstKey)).authCookie;
     } finally {
       await e1.close();
     }
-    const e2 = await startServer(homeEphemeral);
+    const e2 = await startServer(homeAuto);
     try {
+      expect(e2.apiKey).toBe(firstKey);
       const status = await httpCall(e2.origin, "/auth/status", {
-        headers: { Cookie: ephemeralCookie },
+        headers: { Cookie: autoCookie },
+      });
+      expect(JSON.parse(status.text)).toMatchObject({ authenticated: true });
+    } finally {
+      await e2.close();
+    }
+
+    // Removing web-key rotates the key on restart and invalidates the saved session.
+    await rm(join(homeAuto, ".sciretriever", "web-key"));
+    const e3 = await startServer(homeAuto);
+    try {
+      expect(e3.apiKey).toBeDefined();
+      expect(e3.apiKey).not.toBe(firstKey);
+      const status = await httpCall(e3.origin, "/auth/status", {
+        headers: { Cookie: autoCookie },
       });
       expect(JSON.parse(status.text)).toMatchObject({ authenticated: false });
     } finally {
-      await e2.close();
+      await e3.close();
     }
   });
 

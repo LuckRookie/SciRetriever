@@ -175,6 +175,8 @@ describe("one authenticated Web service", () => {
                 listen: string;
                 url: string;
                 urls: string[];
+                key_file: string;
+                login: string;
                 api_key?: string;
               };
               check = (async () => {
@@ -183,25 +185,28 @@ describe("one authenticated Web service", () => {
                 expect(
                   value.urls.every((url) => !url.includes("0.0.0.0")),
                 ).toBe(true);
+                expect(value.api_key).toBeUndefined();
+                expect(value.key_file).toBe(
+                  join(home, ".sciretriever", "web-key"),
+                );
+                expect(value.login).toBe(`Web 密钥在 ${value.key_file}`);
+                const fileKey = await readFile(value.key_file, "utf8");
                 if (credential === "generated")
-                  expect(value.api_key).toMatch(/^[A-Za-z0-9_-]{43}$/);
-                else expect(value.api_key).toBeUndefined();
+                  expect(fileKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+                else expect(fileKey).toBe(PASSWORD);
+                expect(output).not.toContain(fileKey);
                 const origin = `http://127.0.0.1:${new URL(value.url).port}`;
                 expect((await request(origin, "/")).status).toBe(303);
-                expect(
-                  (await login(origin, value.api_key ?? PASSWORD)).status,
-                ).toBe(200);
+                expect((await login(origin, fileKey)).status).toBe(200);
                 // Binding all interfaces also accepts a second loopback address, with the same authentication.
                 const alias = origin.replace("127.0.0.1", "127.0.0.2");
                 expect((await request(alias, "/api/view")).status).toBe(401);
-                expect(
-                  (await login(alias, value.api_key ?? PASSWORD)).status,
-                ).toBe(200);
+                expect((await login(alias, fileKey)).status).toBe(200);
                 const config = await readFile(
                   join(home, ".sciretriever", "config.toml"),
                   "utf8",
                 );
-                expect(config).not.toContain(value.api_key ?? PASSWORD);
+                expect(config).not.toContain(fileKey);
               })().finally(() => stop.abort());
             },
           });
