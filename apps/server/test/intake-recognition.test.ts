@@ -55,6 +55,18 @@ function observation(
     asset_hints: [],
   });
 }
+const settled = (
+  app: Awaited<ReturnType<typeof createApplication>>,
+  id: string,
+) =>
+  vi.waitFor(
+    async () => {
+      const batch = await app.importSessions.status(id);
+      expect(batch.state).toBe("finished");
+      return batch;
+    },
+    { timeout: 20000, interval: 30 },
+  );
 it("recognizes a checked identifier, rejects a cited title and falls back to exact title with year evidence", async () => {
   const search = vi.fn(async () => [observation()]);
   const service = new IntakeRecognitionService({
@@ -267,21 +279,10 @@ it("does not merge different file hashes just because their temporary titles are
           ).toBe("done"),
         { timeout: 20000, interval: 30 },
       );
-      await app.importSessions.confirm(batch.batch_id);
-      if (text === "Second distinct body") {
-        // The identical incomplete title now requires an explicit duplicate
-        // choice. It must still be possible to keep two different PDFs apart.
-        expect(
-          (await app.importSessions.report(batch.batch_id)).summary.records
-            .pending_decision,
-        ).toBe(1);
-        await app.importSessions.decide(
-          batch.batch_id,
-          item.item_id,
-          { kind: "new" },
-          { kind: "local", origin: "cli" },
-        );
-      }
+      // Recognition admits the batch (ADR 0079); a suspected duplicate with
+      // an identical incomplete title is still kept as a separate paper.
+      await settled(app, batch.batch_id);
+      expect(item.origin).toBe("file");
     }
     expect((await app.library.search({ query: {} })).total_count).toBe(2);
     expect(
@@ -317,9 +318,10 @@ it("matches a file to the library paper its DOI and title name, not to the paper
         ).toBe("done"),
       { timeout: 20000, interval: 30 },
     );
+    await settled(app, batch.batch_id);
     const [item] = (await app.importSessions.items(batch.batch_id)).items;
-    const preview = await app.importSessions.preview(batch.batch_id);
-    return { item: item!, records: preview.summary.records };
+    const report = await app.importSessions.report(batch.batch_id);
+    return { item: item!, records: report.summary.records };
   };
   try {
     const known = await app.importSessions.importBibliography(
@@ -388,7 +390,6 @@ it("stages one synthetic PDF, keeps preview read-only, admits it and deduplicate
         { timeout: 20000, interval: 30 },
       );
       if (!index) {
-        expect((await app.library.search({ query: {} })).total_count).toBe(0);
         // No bibliographic source is configured: said, not left blank.
         expect(
           (await app.importSessions.preview(batch.batch_id)).recognition,
@@ -400,7 +401,7 @@ it("stages one synthetic PDF, keeps preview read-only, admits it and deduplicate
           reason: "no-metadata-source",
         });
       }
-      const done = await app.importSessions.confirm(batch.batch_id);
+      const done = await settled(app, batch.batch_id);
       expect(done).toMatchObject({ state: "finished", result: "completed" });
       expect(
         (await app.importSessions.report(batch.batch_id)).summary.records[
