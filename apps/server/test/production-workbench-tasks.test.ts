@@ -1088,10 +1088,13 @@ describe("production task workbench composition", () => {
         value: {
           task: {
             policy: { max_attempts: 3, max_model_calls: 8 },
-            interventions: [],
           },
         },
       });
+      // Tasks never stop for a person (ADR 0079): no interventions list.
+      expect(
+        (pdfTask.value as { task: Record<string, unknown> }).task,
+      ).not.toHaveProperty("interventions");
       expect(await env.call(`/api/jobs/${pdfId}/run`, {})).toMatchObject({
         status: 200,
       });

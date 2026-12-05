@@ -65,8 +65,8 @@ function isProcessor(task: TaskDetail) {
   );
 }
 /**
- * A task's state badge: 进行中 turns, 已完成 is green, 失败、已中断 and
- * 等你处理 are red (someone has to act), the rest grey (rule 5).
+ * A task's state badge: 进行中 turns, 已完成 is green, 失败 and 已中断
+ * are red, the rest (已暂停 by a person among them) grey (rule 5).
  */
 export function TaskBadge({ job }: { job: JsonRecord }) {
   const value = String(job.status);
@@ -77,7 +77,7 @@ export function TaskBadge({ job }: { job: JsonRecord }) {
           ? "running"
           : value === "completed"
             ? "completed"
-            : ["failed", "interrupted", "paused"].includes(value)
+            : ["failed", "interrupted"].includes(value)
               ? "failed"
               : "metadata"
       }
@@ -578,36 +578,6 @@ export function TaskDetails({ id }: { id: string }) {
       {task.runtime_failure ? (
         <ErrorNotice message={task.runtime_failure} />
       ) : null}
-      {task.interventions
-        .filter((item) => item.status === "open")
-        .map((item) => (
-          <Card key={String(item.intervention_id)} title="任务等你处理">
-            <p>{detailsText(item, task)}</p>
-            <div className="task-actions">
-              {[
-                ["continue", "继续任务"],
-                ["skip", "跳过此项"],
-                ["cancel", "取消任务"],
-              ].map(([resolution, label]) => (
-                <Button
-                  key={resolution}
-                  onPress={async () => {
-                    await api.request(
-                      `/api/v1/jobs/${encodeURIComponent(id)}/interventions/${encodeURIComponent(String(item.intervention_id))}/resolve`,
-                      { resolution },
-                    );
-                    await refresh();
-                  }}
-                >
-                  {label}
-                </Button>
-              ))}
-            </div>
-            <TechDetails>
-              <pre>{JSON.stringify(item, null, 2)}</pre>
-            </TechDetails>
-          </Card>
-        ))}
       <TaskSummary task={task} />
       {task.source_results && acquisitionTask(task.job) ? (
         task.source_results.pdf ? (
@@ -762,7 +732,7 @@ export function TaskDetails({ id }: { id: string }) {
         <p>任务编号：{id}</p>
         {!processor && task.budget && task.policy ? (
           <p>
-            重试策略 {String(task.policy.mode)} · 尝试{" "}
+            重试上限 {String(task.policy.max_retries ?? "—")} · 尝试{" "}
             {String(task.budget.attempts)} / {String(task.budget.max_attempts)}{" "}
             · 模型调用 {String(task.budget.model_calls)} /{" "}
             {String(task.budget.max_model_calls)}

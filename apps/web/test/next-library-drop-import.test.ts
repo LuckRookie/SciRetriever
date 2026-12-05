@@ -127,7 +127,6 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
               skipped: [],
               failures: [],
               events: [],
-              interventions: [],
             },
           },
         }),

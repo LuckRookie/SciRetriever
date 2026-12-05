@@ -6,7 +6,6 @@ import {
   type IntakeBatch,
   type IntakeBatchSummary,
   type IntakeBatchItem,
-  type IntakeDecision,
   type IntakeFileStatus,
   type IntakeItemResult,
   type IntakeLookupItem,
@@ -84,6 +83,12 @@ export interface BatchItemResult {
   reason: string | null;
   /** A `lookup` batch's line: its number and text as submitted. */
   line: { number: number; text: string } | null;
+  /** `lookup-candidates` lines only: the possible works, at most three. */
+  candidates: {
+    title: string | null;
+    first_author: string | null;
+    publication_year: number | null;
+  }[];
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -222,6 +227,18 @@ export function readResult(value: unknown): BatchItemResult {
             text: text((item.line as JsonRecord).text),
           }
         : null,
+    candidates: (Array.isArray(item.candidates) ? item.candidates : [])
+      .slice(0, 3)
+      .map((entry) => {
+        const c = record(entry, "candidate");
+        return {
+          title: typeof c.title === "string" ? c.title : null,
+          first_author:
+            typeof c.first_author === "string" ? c.first_author : null,
+          publication_year:
+            typeof c.publication_year === "number" ? c.publication_year : null,
+        };
+      }),
   };
 }
 
@@ -303,7 +320,8 @@ export const DISPOSITIONS: Record<IntakeDisposition, string> = {
   restored: "恢复",
   conflict: "冲突",
   rejected: "未接纳",
-  "pending-decision": "待决定",
+  // Kept on batches from before ADR 0079; nothing waits for one now.
+  "pending-decision": "没有入库",
   excluded: "不入库",
 };
 export const FILE_STATES: Record<IntakeFileState, string> = {
@@ -347,7 +365,7 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []);
 const nullable = (value: unknown) => (typeof value === "string" ? value : null);
 const year = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) ? value : null;
-/** One item of a batch, as its decisions need it (literature materials 6.4.10). */
+/** One item of a batch (literature materials 6.4.10). */
 export function readItem(value: unknown): IntakeBatchItem {
   const item = record(value, "intake item");
   const recognition =
@@ -404,16 +422,9 @@ export function readItem(value: unknown): IntakeBatchItem {
       };
     }),
     unpaired: item.unpaired === true,
-    needs_decision: item.needs_decision === true,
-    decision:
-      item.decision && typeof item.decision === "object"
-        ? (item.decision as IntakeDecision)
-        : null,
     disposition: Object.hasOwn(DISPOSITIONS, text(item.disposition))
       ? (item.disposition as IntakeDisposition)
       : null,
-    decided_by: nullable(item.decided_by),
-    decided_at: nullable(item.decided_at),
     ...(item.lookup && typeof item.lookup === "object"
       ? { lookup: readLookup(item.lookup as JsonRecord) }
       : {}),
@@ -449,7 +460,6 @@ function readLookup(value: JsonRecord): IntakeLookupItem {
     kind: oneOf(LOOKUP_KINDS, value.kind),
     reason: oneOf(LOOKUP_REFUSALS, value.reason),
     outcome: oneOf(LOOKUP_OUTCOMES, value.outcome) ?? "pending",
-    included: value.included === true,
     found: found
       ? {
           title: nullable(found.title),
@@ -460,19 +470,20 @@ function readLookup(value: JsonRecord): IntakeLookupItem {
       : null,
   };
 }
-/** The three kinds of item a person decides (page specs “批次页” 3). */
-export type DecisionKind = "duplicate" | "candidate" | "unpaired";
-export function decisionKind(item: IntakeBatchItem): DecisionKind | null {
+/**
+ * The three kinds of item taken by a fixed rule (ADR 0079; page specs “批次
+ * 页” 4): possible duplicates went in as new papers, files with several
+ * possible works went in with an incomplete bibliography, unpaired files
+ * did not go in.
+ */
+export type RuledKind = "duplicate" | "candidate" | "unpaired";
+export function ruledKind(item: IntakeBatchItem): RuledKind | null {
   if (item.unpaired) return "unpaired";
-  if (item.recognition?.state === "candidates") return "candidate";
+  if (item.origin === "file" && item.recognition?.state === "candidates")
+    return "candidate";
   if (item.possible_duplicates.length) return "duplicate";
   return null;
 }
-export const DECISION_GROUPS: Record<DecisionKind, string> = {
-  duplicate: "可能重复",
-  candidate: "可能是这一篇",
-  unpaired: "未配对的文件",
-};
 /** “Title · first author · year”, leaving out what is missing. */
 export const candidateText = (c: {
   title: string | null;

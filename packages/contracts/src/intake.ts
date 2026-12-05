@@ -1056,8 +1056,6 @@ export interface IntakeLookupItem {
     | "unrecognized"
     | "rejected"
     | "duplicate";
-  /** @deprecated Legacy field; omitted by server responses under ADR 0079. */
-  readonly included?: boolean;
   /** The recognized work; null unless outcome is recognized or existing. */
   readonly found: {
     readonly title: string | null;
@@ -1734,12 +1732,6 @@ export const INTAKE_ERROR_STATUSES = {
 } as const;
 export type IntakeErrorCode = keyof typeof INTAKE_ERROR_STATUSES;
 export type IntakeDisposition = IntakeItemResult["disposition"];
-/** @deprecated Retired under ADR 0079; kept type-only for legacy web/DB-read compatibility. */
-export type IntakeDecision =
-  | { readonly kind: "merge"; readonly literature_id: LiteratureId }
-  | { readonly kind: "new" }
-  | { readonly kind: "candidate"; readonly candidate_id: string }
-  | { readonly kind: "unrecognized" | "include" | "exclude" };
 export const INTAKE_RECOGNITION_REASONS = ["no-metadata-source"] as const;
 export type IntakeRecognitionReason =
   (typeof INTAKE_RECOGNITION_REASONS)[number];
@@ -1784,15 +1776,7 @@ export interface IntakeBatchItem {
     readonly similarity: number;
   }[];
   readonly unpaired: boolean;
-  /** @deprecated Retired under ADR 0079; omitted by server responses. */
-  readonly needs_decision?: boolean;
-  /** @deprecated Retired under ADR 0079; omitted by server responses. */
-  readonly decision?: IntakeDecision | null;
   readonly disposition: IntakeDisposition | null;
-  /** @deprecated Retired under ADR 0079; omitted by server responses. */
-  readonly decided_by?: string | null;
-  /** @deprecated Retired under ADR 0079; omitted by server responses. */
-  readonly decided_at?: string | null;
   /** Items of a `lookup` batch while it is not finished; absent otherwise. */
   readonly lookup?: IntakeLookupItem;
   /** Reference-added single-item batches only: originating paper and reference. */

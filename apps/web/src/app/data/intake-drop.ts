@@ -201,10 +201,8 @@ export const pickedFiles = (list: FileList | null): DroppedFile[] =>
     path: file.webkitRelativePath || null,
   }));
 
-/** How the batch is to be confirmed and where its papers go (2.4.2). */
+/** Where the batch's papers go (2.4.2), and the ways to follow it. */
 export interface DropOptions {
-  /** “after-recognition”: PDFs only, the service confirms once recognized. */
-  readonly confirmation?: "after-recognition";
   /** The folders the papers go into, kept on the batch. */
   readonly folderIds?: readonly string[];
   /** Stops sending files: 取消 while they go. */
@@ -215,8 +213,9 @@ export interface DropOptions {
 /**
  * One drop becomes one batch (page specs “入库 · 文件”): an export goes in as
  * its data and the PDFs beside it as file items the service pairs by path;
- * PDFs alone become file-only items. Nothing is written to the library here;
- * a batch confirmed after recognition is written by the service later.
+ * PDFs alone become file-only items. Once all is in, the one preview starts
+ * recognition, and the service takes the batch in by itself when it is done
+ * (ADR 0079; technical 03 6.4.2). Nothing is written to the library here.
  */
 export async function submitDrop(
   api: ApiClient,
@@ -236,9 +235,6 @@ export async function submitDrop(
         ? `网页上传 ${exported.file.name}`
         : `网页上传 ${drop.pdfs.length} 个 PDF`,
       file_name: exported ? exported.file.name : null,
-      ...(options.confirmation && !exported
-        ? { confirmation: options.confirmation }
-        : {}),
       ...(options.folderIds?.length
         ? { folder_ids: [...options.folderIds] }
         : {}),
@@ -263,5 +259,6 @@ export async function submitDrop(
     );
     progress(++sent, drop.pdfs.length);
   }
+  await api.call(intakeRoute(id, "preview"), {}, options.signal);
   return id;
 }

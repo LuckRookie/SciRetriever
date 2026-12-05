@@ -1,15 +1,7 @@
-import type { ReactNode } from "react";
 import type { IntakeLookupSummary } from "@sciretriever/contracts";
-import {
-  Button,
-  DataTable,
-  Definition,
-  Definitions,
-  Menu,
-} from "../../components/index.js";
+import { Definition, Definitions } from "../../components/index.js";
 import {
   candidateText,
-  DISPOSITIONS,
   type BatchItemResult,
   type BatchSummary,
 } from "../../data/imports.js";
@@ -25,13 +17,12 @@ const lineItems = (l: IntakeLookupSummary) =>
     ["已在库", l.existing],
     ["可能是这一篇", l.candidates],
     ["没认出", l.unrecognized],
-    ["其中仍然入库", l.included],
     ["无法处理", l.rejected],
     ["重复的行", l.duplicates],
     ["待识别", l.pending],
   ] as const;
 
-/** Counts of a `lookup` batch: its lines, and once confirmed what went in. */
+/** Counts of a `lookup` batch: its lines, and once taken in what went in. */
 export function LookupCounts({
   summary,
   records,
@@ -82,126 +73,6 @@ const unrecognizedWhy = (item: LookupItem) =>
     ? "识别停止时还没有查这一行"
     : "文献来源里没有找到这一篇";
 
-function candidateChosen(item: LookupItem) {
-  const d = item.decision;
-  if (d?.kind === "candidate") {
-    const chosen = item.recognition?.candidates.find(
-      (c) => c.candidate_id === d.candidate_id,
-    );
-    // Candidates may share a title; the author and year tell them apart.
-    return `采用：${chosen ? candidateText(chosen) : "所选的一项"}`;
-  }
-  return d?.kind === "unrecognized" ? "都不是" : "待决定";
-}
-
-/**
- * “需要决定” for a `lookup` batch: lines with possible works (adopt one, or
- * none), and lines not recognized (left out unless added as given). The
- * decision stands at the row's end and can change until confirmation.
- */
-export function LookupDecisions({
-  parts,
-  decide,
-  disabled,
-  error,
-}: {
-  parts: LookupParts;
-  decide: (item: LookupItem, decision: unknown) => void;
-  disabled: boolean;
-  error: ReactNode;
-}) {
-  const count = parts.candidates.length + parts.unrecognized.length;
-  if (!count) return null;
-  return (
-    <section className="intake-batch-part" aria-labelledby="batch-decide">
-      <h3 id="batch-decide">需要决定（{count}）</h3>
-      {error}
-      {parts.candidates.length ? (
-        <div
-          className="intake-decision-group"
-          role="group"
-          aria-label="可能是这一篇"
-        >
-          <h4>可能是这一篇（{parts.candidates.length}）</h4>
-          <ul>
-            {parts.candidates.map((item) => (
-              <li key={item.item_id} className="intake-decision">
-                <span className="intake-decision-name">
-                  <LineText item={item} />
-                </span>
-                <span className="intake-decision-actions">
-                  <Menu
-                    label="采用"
-                    indicator
-                    items={(item.recognition?.candidates ?? [])
-                      .slice(0, 3)
-                      .map((c) => ({
-                        id: c.candidate_id,
-                        label: candidateText(c),
-                        disabled,
-                        onAction: () =>
-                          decide(item, {
-                            kind: "candidate",
-                            candidate_id: c.candidate_id,
-                          }),
-                      }))}
-                  />
-                  <Button
-                    size="compact"
-                    isDisabled={disabled}
-                    onPress={() => decide(item, { kind: "unrecognized" })}
-                  >
-                    都不是
-                  </Button>
-                </span>
-                <span className="intake-decision-chosen">
-                  {candidateChosen(item)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {parts.unrecognized.length ? (
-        <div className="intake-decision-group" role="group" aria-label="没认出">
-          <h4>没认出（{parts.unrecognized.length}）</h4>
-          <ul>
-            {parts.unrecognized.map((item) => (
-              <li key={item.item_id} className="intake-decision">
-                <span className="intake-decision-name">
-                  <LineText item={item} />
-                  <span className="intake-lookup-why">
-                    {unrecognizedWhy(item)}
-                  </span>
-                </span>
-                <span className="intake-decision-actions">
-                  <Button
-                    size="compact"
-                    isDisabled={disabled}
-                    onPress={() => decide(item, { kind: "include" })}
-                  >
-                    仍然入库
-                  </Button>
-                  <Button
-                    size="compact"
-                    isDisabled={disabled}
-                    onPress={() => decide(item, { kind: "exclude" })}
-                  >
-                    不入库
-                  </Button>
-                </span>
-                <span className="intake-decision-chosen">
-                  {item.lookup.included ? "仍然入库" : "不入库"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
 function LinePart({
   id,
   title,
@@ -241,9 +112,15 @@ function LinePart({
   );
 }
 
+/** The possible works of a line, “标题 · 第一作者 · 年份”, at most three. */
+const candidatesText = (
+  candidates: readonly Parameters<typeof candidateText>[0][],
+) => `候选：${candidates.slice(0, 3).map(candidateText).join("；")}`;
+
 /**
- * The lines that need nothing from the reader: recognized, already in the
- * library, not looked up yet, and what will not be imported.
+ * The lines while they are recognized (ADR 0079: nothing to decide):
+ * recognized, already in the library, not looked up yet, possible works and
+ * not recognized (both stay out of the library), and what is not imported.
  */
 export function LookupLines({ parts }: { parts: LookupParts }) {
   return (
@@ -264,6 +141,18 @@ export function LookupLines({ parts }: { parts: LookupParts }) {
       />
       <LinePart id="lookup-pending" title="等待识别" items={parts.pending} />
       <LinePart
+        id="lookup-candidates"
+        title="可能是这一篇 · 不入库，请给 DOI 再加"
+        items={parts.candidates}
+        side={(item) => candidatesText(item.recognition?.candidates ?? [])}
+      />
+      <LinePart
+        id="lookup-unrecognized"
+        title="没认出 · 不入库"
+        items={parts.unrecognized}
+        side={unrecognizedWhy}
+      />
+      <LinePart
         id="lookup-refused"
         title="没有导入的内容"
         items={parts.refused}
@@ -279,40 +168,103 @@ export function LookupLines({ parts }: { parts: LookupParts }) {
   );
 }
 
-const ADMITTED = new Set(["created", "enriched", "matched", "restored"]);
-/** The report's lines that did not go in, each with its line, text and reason. */
-export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
-  const left = items
-    .filter((item) => !ADMITTED.has(item.disposition))
-    .sort((a, b) => (a.line?.number ?? 0) - (b.line?.number ?? 0));
-  if (!left.length) return null;
+/** A report line as the parts above show it. */
+function ReportPart({
+  id,
+  title,
+  items,
+  side,
+}: {
+  id: string;
+  title: string;
+  items: readonly BatchItemResult[];
+  side?: (item: BatchItemResult) => string;
+}) {
+  if (!items.length) return null;
   return (
-    <DataTable
-      label="没有入库的行"
-      rows={left}
-      getRowId={(item) => `${item.sequence}:${item.record_index}`}
-      columns={[
-        {
-          id: "line",
-          header: "行",
-          value: (item) => String(item.line?.number ?? item.record_index + 1),
-        },
-        {
-          id: "text",
-          header: "原文",
-          value: (item) => item.line?.text || item.external_id || "—",
-        },
-        {
-          id: "result",
-          header: "结果",
-          value: (item) => DISPOSITIONS[item.disposition],
-        },
-        {
-          id: "reason",
-          header: "原因",
-          value: (item) => (item.reason ? lookupReason(item.reason) : "—"),
-        },
-      ]}
-    />
+    <section className="intake-batch-part" aria-labelledby={id}>
+      <h3 id={id}>
+        {title}（{items.length}）
+      </h3>
+      <ul className="intake-lookup-list">
+        {items.map((item) => (
+          <li
+            key={`${item.sequence}:${item.record_index}`}
+            className="intake-lookup-item"
+          >
+            <span className="intake-lookup-text">
+              <span
+                className="intake-lookup-no"
+                aria-label={`第 ${item.line?.number ?? item.record_index + 1} 行`}
+              >
+                {item.line?.number ?? item.record_index + 1}
+              </span>
+              <span className="intake-lookup-given">
+                {item.line?.text || item.external_id || "—"}
+              </span>
+            </span>
+            {side ? (
+              <span className="intake-lookup-side">{side(item)}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const byLine = (a: BatchItemResult, b: BatchItemResult) =>
+  (a.line?.number ?? a.record_index) - (b.line?.number ?? b.record_index);
+/**
+ * A `lookup` batch's report (page specs “找文献 · 指定文献”): recognized and
+ * already in the library each in a part; the lines not taken in line by
+ * line with no buttons — possible works with their candidates (a DOI is
+ * asked for), lines not recognized with why, and what could not be handled.
+ */
+export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
+  const sorted = [...items].sort(byLine);
+  const of = (test: (item: BatchItemResult) => boolean) => sorted.filter(test);
+  return (
+    <>
+      <ReportPart
+        id="lookup-report-created"
+        title="认出的"
+        items={of(
+          (i) => i.disposition === "created" || i.disposition === "restored",
+        )}
+      />
+      <ReportPart
+        id="lookup-report-existing"
+        title="已在库的"
+        items={of(
+          (i) => i.disposition === "matched" || i.disposition === "enriched",
+        )}
+      />
+      <ReportPart
+        id="lookup-report-candidates"
+        title="可能是这一篇 · 没有入库，请给 DOI 再加"
+        items={of((i) => i.reason === "lookup-candidates")}
+        side={(item) =>
+          item.candidates.length ? candidatesText(item.candidates) : ""
+        }
+      />
+      <ReportPart
+        id="lookup-report-unrecognized"
+        title="没认出 · 没有入库"
+        items={of((i) => i.reason === "lookup-unrecognized")}
+        side={() => lookupReason("lookup-unrecognized")}
+      />
+      <ReportPart
+        id="lookup-report-refused"
+        title="没有导入的内容"
+        items={of(
+          (i) =>
+            i.disposition === "rejected" ||
+            i.disposition === "conflict" ||
+            i.reason === "duplicate-line",
+        )}
+        side={(item) => (item.reason ? lookupReason(item.reason) : "")}
+      />
+    </>
   );
 }

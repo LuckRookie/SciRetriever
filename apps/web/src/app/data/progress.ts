@@ -9,7 +9,7 @@ import { useSyncExternalStore } from "react";
 
 /**
  * What can be done on an item (design core “交互原则” 4: the way back is on
- * the item): a destination, a decision, or a way back — 取消, 停止, 撤销.
+ * the item): a destination, or a way back — 取消, 停止, 撤销.
  */
 export interface ProgressAction {
   readonly label: string;
@@ -29,7 +29,10 @@ export interface ProgressAction {
 export type ProgressState =
   /** Working; stage and elapsed time, a bar only from real counts. */
   | "running"
-  /** Stopped for a person's decision; the buttons are in the item. */
+  /**
+   * An Agent's “给你看” (page specs “进行中”: 给你看的): no clock, the
+   * buttons are in the item. Nothing that runs waits for a person (ADR 0079).
+   */
   | "waiting"
   | "done"
   | "failed";
@@ -43,15 +46,12 @@ export interface ProgressItem {
   readonly title: string;
   /** The one paper the work is on, when its title is still to be read. */
   readonly paper: string | null;
-  /** The intake batch it follows (待确认的批次 are kept by it). */
+  /** The intake batch it follows. */
   readonly batch: string | null;
-  /**
-   * The stage it is in now; what it wants from you while it waits; the
-   * result once it ended.
-   */
+  /** The stage it is in now; the Agent's sentence; the result once it ended. */
   readonly stage: string;
   readonly state: ProgressState;
-  /** Since when it has waited for you (“从 HH:mm 起等你”). */
+  /** When an Agent's “给你看” was sent (“HH:mm 发来”). */
   readonly waitingSince: number | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
@@ -72,6 +72,11 @@ export interface ProgressItem {
   readonly local: boolean;
   /** Seen in the expanded area after it ended; goes when the area folds. */
   readonly seen: boolean;
+  /**
+   * An ended item that stays until one of its buttons is pressed (a batch
+   * whose sending stopped: “入库已交的 · 取消”); never folded away.
+   */
+  readonly held: boolean;
 }
 export interface ProgressStart {
   readonly title: string;
@@ -128,7 +133,9 @@ export function createProgressStore(now: () => number = Date.now) {
   /** Newest first; the oldest ended items beyond the limit go. */
   const trim = (items: readonly ProgressItem[]) => {
     let kept = 0;
-    return items.filter((item) => !ended(item) || ++kept <= KEPT_RESULTS);
+    return items.filter(
+      (item) => !ended(item) || item.held || ++kept <= KEPT_RESULTS,
+    );
   };
   const change = (id: string, patch: (item: ProgressItem) => ProgressItem) =>
     emit({
@@ -166,6 +173,7 @@ export function createProgressStore(now: () => number = Date.now) {
         kind: input.kind,
         local: input.local ?? true,
         seen: false,
+        held: false,
       };
       emit({
         items: trim([item, ...snapshot.items]),
@@ -188,21 +196,27 @@ export function createProgressStore(now: () => number = Date.now) {
           : { ...next, waitingSince: null };
       });
     },
-    /** It ended well: one line of result and where to go. */
+    /**
+     * It ended well: one line of result and where to go; `held` keeps it
+     * until one of its buttons is pressed.
+     */
     finish(
       id: string,
       result: string,
       actions: readonly ProgressAction[] = [],
+      held = false,
     ) {
       change(id, (item) => ({
         ...item,
         state: "done",
         stage: result,
         actions,
+        count: held ? null : item.count,
         detail: "",
         waitingSince: null,
         endedAt: now(),
         seen: false,
+        held,
       }));
     },
     /** An ended item's result told anew (after 撤销, say). */
@@ -227,6 +241,7 @@ export function createProgressStore(now: () => number = Date.now) {
         waitingSince: null,
         endedAt: now(),
         seen: false,
+        held: false,
       }));
     },
     dismiss(id: string) {
@@ -248,7 +263,9 @@ export function createProgressStore(now: () => number = Date.now) {
       emit({
         collapsed,
         items: collapsed
-          ? snapshot.items.filter((item) => !(ended(item) && item.seen))
+          ? snapshot.items.filter(
+              (item) => !(ended(item) && item.seen && !item.held),
+            )
           : snapshot.items,
       });
     },

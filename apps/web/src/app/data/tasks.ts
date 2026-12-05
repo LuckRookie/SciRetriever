@@ -51,7 +51,7 @@ export function taskStateLabel(job: {
 export type TaskAction = "start" | "pause" | "resume" | "retry" | "cancel";
 /**
  * The controls each state can use (page specs “任务与 Agent 会话”): 未启动
- * 启动、取消; 排队中 and 进行中 暂停、取消; 等你处理 and 已中断 继续、取消;
+ * 启动、取消; 排队中 and 进行中 暂停、取消; 已暂停 and 已中断 继续、取消;
  * a failed task, or a finished one with skipped failures, 重试. An ended task
  * has nothing to cancel.
  */
@@ -151,6 +151,7 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "backfill-tags": "标签回溯",
   "recognize-literature": "识别书目",
   "read-bibliography-from-text": "从原文读书目",
+  "duplicate-scan": "扫描疑似重复",
 };
 
 /** The range a scoped PDF task fixed at creation: on the job in lists, inside its selector in detail. */
@@ -211,6 +212,12 @@ function taskSubject(job: Json): TaskSubject | string {
     const metadata =
       operations.length === 1 ? metadataTitle(operations[0]!) : null;
     if (metadata) return metadata;
+    // The whole library, no papers named (page specs “疑似重复”).
+    if (
+      operations.length === 1 &&
+      operations[0]!.operation === "duplicate-scan"
+    )
+      return operationLabels["duplicate-scan"]!;
     const name =
       request.schema_version === 2 &&
       typeof request.collection_name === "string"
@@ -315,7 +322,6 @@ export interface TaskDetail {
   readonly skipped: readonly Json[];
   readonly failures: readonly Json[];
   readonly events: readonly Json[];
-  readonly interventions: readonly Json[];
   readonly policy: Json | null;
   readonly budget: Json | null;
   readonly runtime_failure: string | null;
@@ -362,7 +368,6 @@ export function parseTaskDetail(value: unknown): TaskDetail {
     skipped: list("skipped"),
     failures: list("failures"),
     events: list("events"),
-    interventions: list("interventions"),
     events_truncated: task.events_truncated === true,
     policy: task.policy == null ? null : record(task.policy, "task policy"),
     budget: task.budget == null ? null : record(task.budget, "task budget"),

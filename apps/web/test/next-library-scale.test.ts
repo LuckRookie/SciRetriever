@@ -516,7 +516,7 @@ it("lists a citation expansion's rate-limited sources under the summary, with th
             literature_ids: [env.parseRequest.literature_id],
           },
           policy_version: "cooldown-fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: "cooldown-fixture-task",
         })
       ).job_id;

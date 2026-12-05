@@ -2,23 +2,20 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SourceDirectory } from "@sciretriever/contracts";
 import {
-  Badge,
   Button,
   Definition,
   Definitions,
   ErrorNotice,
-  ListRow,
   NumberField,
   SegmentedControl,
   Select,
-  TechDetails,
   TextField,
 } from "../../components/index.js";
 import type { LiteratureChoice } from "../../data/library.js";
 import { useApi } from "../../data/query.js";
-import type { ApiClient } from "../../data/api.js";
-import type { JsonRecord } from "../../data/wire.js";
-import { readIntakeReport, type IntakeReport } from "../../data/intake.js";
+import { isEnded, progress, useProgress } from "../../data/progress.js";
+import { trackTask } from "../../data/progress-tasks.js";
+import { navigate } from "../../data/url.js";
 import { errorMessage } from "../../strings.js";
 import { useShell } from "../../shell/context.js";
 import { addSeeds, Seeds } from "./Seeds.js";
@@ -26,11 +23,6 @@ import {
   readSourceDirectory,
   sourceDirectoryKey,
 } from "../sources/SourceDirectory.js";
-
-const reports = new WeakMap<
-  ApiClient,
-  { name: string; report: IntakeReport }[]
->();
 
 /**
  * “6 篇种子 · 1 层 · 不限条数”; a filled limit is written instead of
@@ -85,7 +77,8 @@ export function discoverySources(
 /**
  * “检索” (page specs “入库”): topic discovery and citation expansion, the
  * same two forms as before. A run confirms its scope and services first;
- * its batch is followed in the intake records below.
+ * the service answers with its task at once (`POST /api/discovery` →
+ * `{job_id}`), followed in “进行中”, and its batch shows in the records below.
  */
 export function Discovery({
   onRun,
@@ -112,7 +105,13 @@ export function Discovery({
     [depth, setDepth] = useState(1),
     [resultLimit, setResultLimit] = useState(Number.NaN),
     [citeScan, setCiteScan] = useState(Number.NaN),
-    [history, setHistory] = useState(() => reports.get(api) ?? []);
+    [task, setTask] = useState<string | null>(null);
+  // The run's task in “进行中”: the button stays “正在发现…” until it ends.
+  const { items } = useProgress();
+  const followed = task
+    ? items.find((item) => item.taskId === task)
+    : undefined;
+  const running = !!followed && !isEnded(followed);
   const directory = useQuery({
     queryKey: sourceDirectoryKey,
     queryFn: ({ signal }) => readSourceDirectory(api, signal),
@@ -130,8 +129,11 @@ export function Discovery({
         throw new Error("请填写研究主题或检索式。");
       if (mode === "cite" && !seeds.length) throw new Error("先选种子文献");
       onRun(true, null);
-      const response: JsonRecord = await api.request(
-        "/api/discovery",
+      const name =
+        mode === "cite"
+          ? `引用扩展 · ${seeds.length.toLocaleString()} 篇`
+          : `主题发现 · “${query.trim()}”`;
+      const request =
         mode === "cite"
           ? {
               kind: "citation",
@@ -148,32 +150,44 @@ export function Discovery({
               scan_limit: limit,
               year_from: from ? Number(from) : null,
               year_to: to ? Number(to) : null,
-            },
+            };
+      return trackTask(
+        { title: name, stage: "排队", kind: "discovery" },
+        async () => {
+          const response = await api.request("/api/discovery", request);
+          return typeof response.job_id === "string" ? response.job_id : null;
+        },
+        {
+          ending: () => {
+            void queries.invalidateQueries({ queryKey: ["library"] });
+            return {
+              result: "已完成，结果见批次记录",
+              actions: [
+                {
+                  label: "查看",
+                  run: () =>
+                    navigate({ view: "disc", session: null, literature: null }),
+                },
+              ],
+            };
+          },
+          store: progress,
+        },
       );
-      return readIntakeReport(response.report);
     },
-    onSuccess: (report) => {
-      const next = [
-        { name: mode === "cite" ? "引用扩展" : "主题发现", report },
-        ...history,
-      ].slice(0, 1);
-      reports.set(api, next);
-      setHistory(next);
-      onRun(
-        false,
-        typeof report.raw.intake_batch_id === "string"
-          ? report.raw.intake_batch_id
-          : null,
-      );
+    onSuccess: (id) => {
+      setTask(id);
+      onRun(false, null);
       void queries.invalidateQueries({ queryKey: ["library"] });
     },
     onError: () => onRun(false, null),
   });
+  const busy = mutation.isPending || running;
   useEffect(() => {
     if (!handed) return;
     // Taken once: coming back to this page later starts empty again.
     shell.takeCitationSeeds();
-    if (mutation.isPending) return;
+    if (busy) return;
     setMode("cite");
     setSeeds(addSeeds([], handed));
     mutation.reset();
@@ -185,7 +199,7 @@ export function Discovery({
         label="检索方式"
         value={mode}
         onChange={(value) => {
-          if (!mutation.isPending) {
+          if (!busy) {
             setMode(value);
             mutation.reset();
           }
@@ -260,11 +274,7 @@ export function Discovery({
                 term="种子文献"
                 description="从文献库里选，从这些文献出发扩展。"
               >
-                <Seeds
-                  seeds={seeds}
-                  onChange={setSeeds}
-                  isDisabled={mutation.isPending}
-                />
+                <Seeds seeds={seeds} onChange={setSeeds} isDisabled={busy} />
               </Definition>
               <Definition term="方向">
                 <Select
@@ -274,6 +284,7 @@ export function Discovery({
                   options={[
                     { value: "references", label: "参考文献" },
                     { value: "cited-by", label: "被引文献" },
+                    { value: "both", label: "参考文献与被引文献" },
                   ]}
                 />
               </Definition>
@@ -315,7 +326,7 @@ export function Discovery({
         <div className="intake-submit">
           <Button
             variant="primary"
-            isDisabled={mutation.isPending || unseeded}
+            isDisabled={busy || unseeded}
             confirm={{
               title: "确认发现文献",
               description:
@@ -332,25 +343,21 @@ export function Discovery({
                 : "已配置的文献来源",
               confirmLabel: mode === "cite" ? "开始扩展" : "开始发现",
             }}
-            // Discovery can take minutes; the dialog closes at once and the
-            // batch's progress shows in the records below.
+            // Discovery can take minutes; the dialog closes at once, the
+            // service answers with its task, followed in “进行中”.
             onPress={() => {
               mutation.mutate();
             }}
           >
-            {mutation.isPending
-              ? "正在发现…"
-              : mode === "cite"
-                ? "开始扩展"
-                : "开始发现"}
+            {busy ? "正在发现…" : mode === "cite" ? "开始扩展" : "开始发现"}
           </Button>
-          {unseeded && !mutation.isPending ? (
+          {unseeded && !busy ? (
             <span className="intake-submit-note">先选种子文献</span>
           ) : null}
         </div>
-        {mutation.isPending ? (
+        {busy ? (
           <p role="status">
-            正在查找，进度见下方批次记录；完成前请不要关闭本页。
+            正在查找，进度见右下角“进行中”与下方批次记录；关闭本页不影响查找。
           </p>
         ) : null}
         {mutation.isError ? (
@@ -359,40 +366,12 @@ export function Discovery({
             retained="表单已保留，尚未确认的结果请重试核对。"
           />
         ) : null}
-        {mutation.isSuccess ? (
+        {mutation.isSuccess && !running ? (
           <p role="status">
             操作已结束，结果见下方批次记录；未自动启动 PDF 获取。
           </p>
         ) : null}
       </div>
-      {history[0] ? (
-        <section className="intake-history" aria-label="刚才的提交">
-          <div className="intake-report">
-            <ListRow
-              title={history[0].name}
-              badge={
-                <Badge status={history[0].report.status}>
-                  {history[0].report.label}
-                </Badge>
-              }
-              bibliography={history[0].report.summary}
-            />
-            {history[0].report.notices.length ? (
-              <ul aria-label="运行提示">
-                {history[0].report.notices.map((notice, i) => (
-                  <li key={i}>{notice}</li>
-                ))}
-              </ul>
-            ) : null}
-            <TechDetails
-              copyText={JSON.stringify(history[0].report.raw, null, 2)}
-              title="运行明细"
-            >
-              <pre>{JSON.stringify(history[0].report.raw, null, 2)}</pre>
-            </TechDetails>
-          </div>
-        </section>
-      ) : null}
     </div>
   );
 }

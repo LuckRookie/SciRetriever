@@ -1,6 +1,6 @@
 import type { IntakeBatch, IntakeBatchSummary } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
-import { intakeRoute, readSummary } from "./imports.js";
+import { intakeRoute } from "./imports.js";
 import { readIntakeBatch } from "./intake-batches.js";
 import {
   dropProblem,
@@ -22,10 +22,10 @@ import { errorMessage } from "../strings.js";
 
 /**
  * Intake in “进行中” (page specs “进行中”, “把文件拖进网页”): files sent,
- * papers recognized, then taken in — by the service on its own for PDFs
- * dropped into the page (technical 03 “三种确认方式”), or once you confirm.
- * Every step has its way back on the item: 取消 while nothing is written,
- * 停止 while papers are written, 撤销 once they are in.
+ * papers recognized, then taken in by the service on its own (ADR 0079: no
+ * confirmation, no decisions; technical 03 6.4.2). Every step has its way
+ * back on the item: 取消 while nothing is written, 停止 while papers are
+ * written, 撤销 once they are in.
  */
 export interface FolderRef {
   readonly id: string;
@@ -51,36 +51,12 @@ const openBatchPage = (batch: string): ProgressAction => ({
   label: "打开批次",
   run: () => navigate({ view: "disc", literature: null, session: batch }),
 });
-/** The batch page, at its “需要决定”. */
-export function openDecisions(batch: string) {
-  navigate({ view: "disc", literature: null, session: batch });
-  const until = Date.now() + 5000;
-  const look = () => {
-    const heading = document.getElementById("batch-decide");
-    if (heading) heading.scrollIntoView({ block: "start" });
-    else if (Date.now() < until) setTimeout(look, 100);
-  };
-  setTimeout(look, 0);
-}
-const decide = (batch: string): ProgressAction => ({
-  label: "决定",
-  primary: true,
-  run: () => openDecisions(batch),
-});
 /** 撤销: the withdrawal of the whole batch, its estimate shown first. */
 const undo = (batch: string, label: string): ProgressAction => ({
   label: "撤销",
   run: () => {},
   withdraw: { batch, label },
 });
-
-/** The batch's name in an answer that carries the batch. */
-const batchLabel = (batch: unknown) =>
-  batch &&
-  typeof batch === "object" &&
-  typeof (batch as { label?: unknown }).label === "string"
-    ? (batch as { label: string }).label
-    : "";
 
 /** Technical 03 6.4.6, steps 1–3, in the page's words. */
 const STEPS: Readonly<Record<string, string>> = {
@@ -115,15 +91,6 @@ export function readRecognition(value: unknown): {
       current && typeof current.file_name === "string" ? current.file_name : "",
   };
 }
-/** “认出 a 篇，其中 b 篇已在文献库；c 篇等你决定”, zero clauses left out. */
-export function recognizedText(
-  found: number,
-  inLibrary: number,
-  deciding: number,
-) {
-  return `认出 ${found.toLocaleString()} 篇${inLibrary ? `，其中 ${inLibrary.toLocaleString()} 篇已在文献库` : ""}${deciding ? `；${deciding.toLocaleString()} 篇等你决定` : ""}`;
-}
-
 /** 取消 of a batch not yet written: nothing it holds stays. */
 function cancelBatch(
   api: ApiClient,
@@ -166,7 +133,10 @@ function stopBatch(api: ApiClient, batch: string): ProgressAction {
 export const intakeTitle = (label: string, folder: { label: string } | null) =>
   `导入 · ${label}${folder ? ` 到「${folder.label}」` : ""}`;
 
-/** “已入库 n 篇，放进了「X」，b 篇本来就在”, its clauses only when they hold. */
+/**
+ * “已入库 n 篇，放进了「X」，b 篇本来就在，其中 c 篇疑似重复”, its clauses
+ * only when they hold (page specs “把文件拖进网页”).
+ */
 export function importedText(
   counts: IntakeBatch["counts"],
   folder: FolderRef | null,
@@ -174,19 +144,22 @@ export function importedText(
   const taken =
     counts.created + counts.enriched + counts.matched + counts.restored;
   const already = counts.enriched + counts.matched;
+  const similar = counts.possible_duplicates;
   return {
     taken,
     text: `${PHASE_WORDS.imported} ${taken.toLocaleString()} 篇${
       folder && taken ? `，放进了「${folder.label}」` : ""
-    }${already ? `，${already.toLocaleString()} 篇本来就在` : ""}`,
+    }${already ? `，${already.toLocaleString()} 篇本来就在` : ""}${
+      similar ? `，其中 ${similar.toLocaleString()} 篇疑似重复` : ""
+    }`,
   };
 }
 
 /**
- * A batch followed until its end: recognition while it waits for the
- * service (or for you), the papers taken in, then the result with 查看 and
- * 撤销 — or, with items left to decide, an item that waits for you. The
- * service fills the batch's target folder; the page never does.
+ * A batch followed until its end: recognition, the papers taken in by the
+ * service, then the result with 查看 and 撤销. The service fills the batch's
+ * target folder; the page never does. Recognition has been started (the
+ * preview asked once) before this follows it.
  */
 export async function followIntake(
   api: ApiClient,
@@ -201,6 +174,8 @@ export async function followIntake(
     return !current || isEnded(current);
   };
   let wait = 1000;
+  // Reads of a collecting batch with nothing to recognize: it holds nothing.
+  let idle = 0;
   try {
     for (;;) {
       if (gone()) return;
@@ -214,22 +189,13 @@ export async function followIntake(
         status.state === "collecting" ||
         status.state === "awaiting-confirmation"
       ) {
-        // A stopped recognition is not started again by asking for it.
-        if (status.recognition?.state === "cancelled")
-          return waitForConfirmation(
-            api,
-            batch,
-            item,
-            folder,
-            null,
-            onChanged,
-            store,
-          );
+        // Read only: recognition goes on in the service by itself.
         const value = await previewOf(api, batch);
-        // Confirmed by the service since it was read: read it again.
+        // Taken in by the service since it was read: read it again.
         if (!value) continue;
         const recognition = readRecognition(value.recognition);
-        if (recognition.state === "running")
+        if (recognition.state === "running") {
+          idle = 0;
           store.update(item, {
             stage: PHASE_WORDS.recognizing,
             count:
@@ -239,17 +205,12 @@ export async function followIntake(
             detail: recognition.step,
             actions: [cancelBatch(api, () => batch, item, store)],
           });
-        else if (recognition.state === "cancelled") {
-          // Recognition was stopped: the service does not confirm on its own.
-          return waitForConfirmation(
-            api,
-            batch,
-            item,
-            folder,
-            value,
-            onChanged,
-            store,
-          );
+        } else if (++idle >= 10) {
+          // Recognized long since and still collecting: an empty batch
+          // stays so (technical 03 6.4.2); there is nothing to take in.
+          return store.fail(item, "没有交来可以入库的内容", [
+            cancelBatch(api, () => batch, item, store),
+          ]);
         } else
           store.update(item, {
             stage: PHASE_WORDS.importing,
@@ -282,8 +243,8 @@ export async function followIntake(
   }
 }
 /**
- * A batch's preview, or null once it is no longer open: the service
- * confirms a batch on its own once recognized, between a read and this.
+ * A batch's preview, or null once it is no longer collecting: the service
+ * takes a batch in on its own once recognized, between a read and this.
  */
 async function previewOf(api: ApiClient, batch: string) {
   try {
@@ -294,7 +255,7 @@ async function previewOf(api: ApiClient, batch: string) {
     throw error;
   }
 }
-/** The batch ended: the result with its way back, or what waits for you. */
+/** The batch ended: the result with its way back. */
 function endIntake(
   batch: string,
   item: string,
@@ -303,7 +264,6 @@ function endIntake(
   store: ProgressStore,
 ) {
   const { taken, text } = importedText(status.counts, folder);
-  const deciding = status.counts.pending_decision;
   const label = status.label;
   if (status.state === "withdrawn")
     return store.finish(item, PHASE_WORDS.withdrawn, [openBatchPage(batch)]);
@@ -320,14 +280,6 @@ function endIntake(
       `${PHASE_WORDS[status.result]}${taken ? `，${text}` : ""}`,
       [openBatchPage(batch)],
     );
-  if (deciding)
-    return store.update(item, {
-      state: "waiting",
-      stage: `${text}；${deciding.toLocaleString()} 篇${PHASE_WORDS.deciding}`,
-      count: null,
-      detail: "",
-      actions: [decide(batch), ...(taken ? [viewBatch(batch)] : [])],
-    });
   store.finish(
     item,
     text,
@@ -336,85 +288,10 @@ function endIntake(
 }
 
 /**
- * The earlier path and a stopped recognition: what was recognized, and the
- * item waits for 确认 or 取消.
+ * Starts recognition of a batch whose files are in (the one preview that
+ * does: technical 03 6.4.2), then follows it to its end.
  */
-function waitForConfirmation(
-  api: ApiClient,
-  batch: string,
-  item: string,
-  folder: FolderRef | null,
-  preview: Record<string, unknown> | null,
-  onChanged: () => void,
-  store: ProgressStore,
-) {
-  // Its recognition stopped and not read again: only that it waits.
-  if (!preview) {
-    store.update(item, {
-      state: "waiting",
-      stage: PHASE_WORDS.confirming,
-      count: null,
-      detail: "",
-      actions: [
-        confirmAction(api, batch, item, folder, onChanged, store),
-        cancelBatch(api, () => batch, item, store),
-        openBatchPage(batch),
-      ],
-    });
-    return;
-  }
-  const label = batchLabel(preview.batch);
-  if (label) store.update(item, { title: intakeTitle(label, folder) });
-  const records = readSummary(preview.summary).records;
-  const found =
-    records.created +
-    records.enriched +
-    records.matched +
-    records.pending_decision +
-    records.possible_duplicates;
-  const deciding = records.pending_decision + records.possible_duplicates;
-  store.update(item, {
-    state: "waiting",
-    // What it wants from you: 确认, and what waits apart for a decision.
-    stage: `${recognizedText(found, records.matched + records.enriched, 0)}，${PHASE_WORDS.confirming}${
-      deciding ? `；${deciding.toLocaleString()} 篇${PHASE_WORDS.deciding}` : ""
-    }`,
-    count: null,
-    detail: "",
-    actions: [
-      confirmAction(
-        api,
-        batch,
-        item,
-        folder,
-        onChanged,
-        store,
-        found - deciding,
-      ),
-      cancelBatch(api, () => batch, item, store),
-      openBatchPage(batch),
-    ],
-  });
-}
-/** 确认: only the items that need no decision; then followed to its end. */
-function confirmAction(
-  api: ApiClient,
-  batch: string,
-  item: string,
-  folder: FolderRef | null,
-  onChanged: () => void,
-  store: ProgressStore,
-  ready = 1,
-): ProgressAction {
-  return {
-    label: "确认",
-    primary: true,
-    ...(ready > 0 ? {} : { disabledReason: "没有可以直接入库的条目" }),
-    run: () => void confirmIntake(api, batch, item, folder, onChanged, store),
-  };
-}
-/** 确认 pressed here or on the batch page: the batch followed to its end. */
-export async function confirmIntake(
+export async function startIntake(
   api: ApiClient,
   batch: string,
   item: string,
@@ -424,88 +301,20 @@ export async function confirmIntake(
 ): Promise<void> {
   store.update(item, {
     state: "running",
-    stage: PHASE_WORDS.importing,
+    stage: PHASE_WORDS.recognizing,
     count: null,
     detail: "",
-    actions: [stopBatch(api, batch)],
-    notes: [],
+    actions: [cancelBatch(api, () => batch, item, store)],
   });
   try {
-    await api.call(intakeRoute(batch, "confirm"), {});
+    await api.call(intakeRoute(batch, "preview"), {});
   } catch (error) {
-    store.fail(item, `没有入库：${errorMessage(error)}`, [
+    store.fail(item, `认篇没有开始：${errorMessage(error)}`, [
       openBatchPage(batch),
     ]);
     return;
   }
   await followIntake(api, batch, item, folder, onChanged, store);
-}
-
-/**
- * 确认 from a batch row or the batch page: the batch's own item when it
- * waits in “进行中”, else a new one, followed to its end.
- */
-export function confirmBatch(
-  api: ApiClient,
-  batch: string,
-  label: string,
-  onChanged: () => void,
-  store: ProgressStore = shellProgress,
-): Promise<void> {
-  const waiting = store.byBatch(batch);
-  const item =
-    waiting && waiting.state === "waiting"
-      ? waiting.id
-      : store.start({
-          title: `确认入库 · ${label}`,
-          stage: PHASE_WORDS.importing,
-          kind: "confirm",
-          batch,
-        });
-  return confirmIntake(api, batch, item, null, onChanged, store);
-}
-
-/**
- * The earlier path for a drop: recognition read until done, then the item
- * waits for 确认.
- */
-async function recognizeIntake(
-  api: ApiClient,
-  batch: string,
-  item: string,
-  folder: FolderRef | null,
-  onChanged: () => void,
-  store: ProgressStore,
-): Promise<void> {
-  let wait = 1000;
-  for (;;) {
-    const current = store.get().items.find((i) => i.id === item);
-    if (!current || isEnded(current)) return;
-    const started = Date.now();
-    const value = await api.call(intakeRoute(batch, "preview"), {});
-    const recognition = readRecognition(value.recognition);
-    if (recognition.state !== "running")
-      return waitForConfirmation(
-        api,
-        batch,
-        item,
-        folder,
-        value,
-        onChanged,
-        store,
-      );
-    store.update(item, {
-      stage: PHASE_WORDS.recognizing,
-      count:
-        recognition.total > 0
-          ? { done: recognition.recognized, total: recognition.total }
-          : null,
-      detail: recognition.step,
-      actions: [cancelBatch(api, () => batch, item, store)],
-    });
-    wait = Math.max(1000, Math.min(10_000, (Date.now() - started) * 2));
-    await pause(wait);
-  }
 }
 
 /**
@@ -548,9 +357,6 @@ export async function importDropped(
     );
     return null;
   }
-  // PDFs only go in once recognized (technical 03 “三种确认方式”); with an
-  // export, the batch waits for 确认.
-  const auto = !exported;
   const sending = new AbortController();
   let batch: string | null = null;
   store.update(item, {
@@ -580,7 +386,6 @@ export async function importDropped(
           });
       },
       {
-        ...(auto ? { confirmation: "after-recognition" as const } : {}),
         // The target folder is the batch's: the service fills it.
         ...(folder ? { folderIds: [folder.id] } : {}),
         signal: sending.signal,
@@ -597,38 +402,26 @@ export async function importDropped(
   }
   if (!batch) return null;
   onChanged();
-  try {
-    store.update(item, {
-      stage: PHASE_WORDS.recognizing,
-      count: null,
-      actions: [cancelBatch(api, () => batch, item, store)],
-    });
-    if (auto) {
-      // The one request that starts recognition; the service goes on alone.
-      await api.call(intakeRoute(batch, "preview"), {});
-      await followIntake(api, batch, item, folder, onChanged, store);
-    } else await recognizeIntake(api, batch, item, folder, onChanged, store);
-  } catch (error) {
-    store.fail(item, `认篇没有完成：${errorMessage(error)}`, [
-      openBatchPage(batch),
-    ]);
-  }
+  // Its files are in and recognition started: the service goes on alone.
+  store.update(item, {
+    stage: PHASE_WORDS.recognizing,
+    count: null,
+    actions: [cancelBatch(api, () => batch, item, store)],
+  });
+  await followIntake(api, batch, item, folder, onChanged, store);
   return batch;
 }
 
-/** When the batch began to wait: decided items since it ended, else since it was made. */
-const sinceOf = (batch: IntakeBatchSummary) =>
-  Date.parse(batch.finished_at ?? batch.confirmed_at ?? batch.created_at) ||
-  Date.now();
 /**
- * The batches waiting for a person, whoever started them (page specs
- * “进行中”: 等你的), read from the service when the page opens and now and
- * then, so a reload keeps them. Recognition is never started again here:
- * the item says what the batch waits for, from the list alone. A batch no
- * longer in the list was decided, confirmed, cancelled or expired, and its
- * waiting item leaves.
+ * The batches still being formed, whoever started them, read from the
+ * service when the page opens and now and then, so a reload keeps them
+ * (page specs “进行中”): one being recognized or taken in runs and is
+ * followed to its end; one sent from this web page whose sending stopped
+ * (the page closed before recognition began) is a result held until
+ * “入库已交的” or “取消” is pressed. Recognition is never started here
+ * without that press. A held batch no longer in the list leaves.
  */
-export function syncWaitingBatches(
+export function syncCollectingBatches(
   api: ApiClient,
   batches: readonly IntakeBatchSummary[],
   readAt: number,
@@ -640,9 +433,9 @@ export function syncWaitingBatches(
   for (const item of store.get().items)
     if (
       item.batch &&
-      item.state === "waiting" &&
+      item.held &&
       !listed.has(item.batch) &&
-      (item.waitingSince ?? 0) < readAt
+      (item.endedAt ?? 0) < readAt
     )
       store.dismiss(item.id);
   for (const batch of batches) {
@@ -652,95 +445,63 @@ export function syncWaitingBatches(
     const named = folderId ? folderName(folderId) : null;
     const folder = folderId && named ? { id: folderId, label: named } : null;
     const title = intakeTitle(batch.label, folder);
-    const start = (
-      stage: string,
-      actions: (item: string) => ProgressAction[],
-      running = false,
-    ) => {
+    const recognition = batch.recognition?.state ?? null;
+    // Named lines are one part, recognized once asked: followed as running.
+    const lookup = batch.request.format === "lookup";
+    if (recognition === "running" || recognition === "done" || lookup) {
       const item = store.start({
         title,
-        stage,
+        stage:
+          recognition === "done"
+            ? PHASE_WORDS.importing
+            : PHASE_WORDS.recognizing,
         kind: "intake",
         batch: batch.batch_id,
         local: false,
-        ...(running
-          ? {}
-          : { state: "waiting" as const, waitingSince: sinceOf(batch) }),
       });
-      store.update(item, { actions: actions(item) });
-      return item;
-    };
-    const cancel = (item: string) =>
-      cancelBatch(api, () => batch.batch_id, item, store);
-    if (batch.counts.pending_decision > 0) {
-      start(
-        `${batch.counts.pending_decision.toLocaleString()} 篇${PHASE_WORDS.deciding}`,
-        () => [decide(batch.batch_id)],
-      );
+      void followIntake(api, batch.batch_id, item, folder, onChanged, store);
       continue;
     }
-    if (batch.state === "collecting") {
-      // Made, and no file came: nothing to take in.
-      start("还没有交来文件", (item) => [cancel(item)]);
-      continue;
-    }
+    // Another client still sending (an Agent, the CLI): not this page's.
+    if (batch.initiated_by !== "local:web") continue;
     const files = batch.file_items;
-    const recognition = batch.recognition?.state ?? null;
-    if (batch.confirmation === "after-recognition") {
-      if (recognition === "running" || recognition === "done") {
-        // The service is still recognizing, or about to take it in: it
-        // runs; followed from the batch alone.
-        const item = start(
-          recognition === "running"
-            ? PHASE_WORDS.recognizing
-            : PHASE_WORDS.importing,
-          (item) => [cancel(item)],
-          true,
-        );
-        void followIntake(api, batch.batch_id, item, folder, onChanged, store);
-        continue;
-      }
-      if (recognition !== "cancelled") {
-        // Its files were sent, and the page closed before recognition began.
-        start(`交了 ${files.toLocaleString()} 个文件后中断`, (item) => [
-          {
-            label: "入库已交的",
-            primary: true,
-            run: async () => {
-              store.update(item, {
-                state: "running",
-                stage: PHASE_WORDS.recognizing,
-                actions: [cancel(item)],
-              });
-              await api.call(intakeRoute(batch.batch_id, "preview"), {});
-              void followIntake(
-                api,
-                batch.batch_id,
-                item,
-                folder,
-                onChanged,
-                store,
-              );
-            },
+    const item = store.start({
+      title,
+      stage: PHASE_WORDS.sending,
+      kind: "intake",
+      batch: batch.batch_id,
+      local: false,
+    });
+    const cancel = cancelBatch(api, () => batch.batch_id, item, store);
+    store.finish(
+      item,
+      files ? `交了 ${files.toLocaleString()} 个文件后中断` : "交文件中途中断",
+      [
+        {
+          label: "入库已交的",
+          primary: true,
+          run: () => {
+            // Pressed: the held result leaves, and the batch runs anew.
+            store.dismiss(item);
+            const next = store.start({
+              title,
+              stage: PHASE_WORDS.recognizing,
+              kind: "intake",
+              batch: batch.batch_id,
+            });
+            return startIntake(
+              api,
+              batch.batch_id,
+              next,
+              folder,
+              onChanged,
+              store,
+            );
           },
-          cancel(item),
-        ]);
-        continue;
-      }
-    }
-    // Confirmed by a person: what it waits for, from the list alone.
-    const r = batch.recognition;
-    start(
-      r?.state === "running"
-        ? `${PHASE_WORDS.recognizing} ${r.recognized.toLocaleString()} / ${r.total.toLocaleString()}，认完${PHASE_WORDS.confirming}`
-        : files
-          ? `${files.toLocaleString()} 个文件${PHASE_WORDS.confirming}`
-          : PHASE_WORDS.confirming,
-      (item) => [
-        confirmAction(api, batch.batch_id, item, folder, onChanged, store),
-        cancel(item),
-        openBatchPage(batch.batch_id),
+        },
+        cancel,
       ],
+      true,
     );
   }
 }

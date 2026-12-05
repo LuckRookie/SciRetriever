@@ -17,9 +17,9 @@ import {
   type IntakeCluesUnread,
   type IntakeCluesUnreadReason,
   parseLiteratureId,
+  type LiteratureId,
   parseLiteratureMetadata,
   type IntakeBatchItem,
-  type IntakeDecision,
   type ImportRecord,
   type ImportFile,
   type IntakeExcluded,
@@ -70,6 +70,15 @@ export interface IntakeLookupWork {
     | "duplicate-line"
     | null;
 }
+/**
+ * A decision kept on item rows written before ADR 0079 retired decisions;
+ * read so old rows still project, never written by new work.
+ */
+type IntakeDecision =
+  | { readonly kind: "merge"; readonly literature_id: LiteratureId }
+  | { readonly kind: "new" }
+  | { readonly kind: "candidate"; readonly candidate_id: string }
+  | { readonly kind: "unrecognized" | "include" | "exclude" };
 export interface StoredIntakeItem extends IntakeBatchItem {
   readonly batch_id: string;
   readonly candidate_transfer_id: string | null;

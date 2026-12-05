@@ -11,7 +11,6 @@ import {
   sha256,
   withIdentifier,
   type CaptureResult,
-  type DuplicateDecision,
   type FileStatus,
   type Folder,
   type Lookup,
@@ -363,35 +362,56 @@ async function lookup(connection: Connection, page: WebPageData) {
         h("li", {}, `${id.namespace === "doi" ? "DOI" : "arXiv"} ${id.value}`),
       )
     : [h("li", {}, "没有读到 DOI 或 arXiv 号")];
+  const folder = folderSelect(folders);
+  const folderName = () =>
+    folders.find((f) => f.folder_id === folder.value)?.name ?? null;
+  const withPdf = h("input", {
+    id: "with-pdf",
+    type: "checkbox",
+    checked: true,
+  });
   if (found.found) {
+    // ADR 0079 §3: the same paper, or the most similar one, is taken for
+    // the library's; collecting files it, and adds the PDF it lacks.
+    const canPdf = !found.has_pdf && !!found.pdf_url;
+    const collect = button(
+      "收藏",
+      () =>
+        save(
+          client,
+          page,
+          found,
+          folder.value ? [folder.value] : [],
+          folderName(),
+          canPdf && withPdf.checked,
+        ),
+      "primary",
+    );
+    const idle = () => {
+      const nothing = !folder.value && !(canPdf && withPdf.checked);
+      collect.disabled = nothing;
+      if (nothing) collect.title = "已在库；选一个文件夹，可以把它放进去";
+      else collect.removeAttribute("title");
+    };
+    folder.addEventListener("change", idle);
+    withPdf.addEventListener("change", idle);
+    idle();
     show(
       badge(
         found.has_pdf ? "已在库 · 已有 PDF" : "已在库 · 还没有 PDF",
         "done",
       ),
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
-      h("ul", { class: "identifiers" }, ...ids),
-      !found.has_pdf && found.pdf_url
-        ? h(
-            "div",
-            { class: "actions" },
-            button(
-              "补上 PDF",
-              () => save(client, page, found, [], true, undefined),
-              "primary",
-            ),
-          )
+      found.matched_by === "similarity"
+        ? h("p", { class: "note" }, "按书目相似，当作库里的这一篇")
         : null,
+      h("label", { for: "folder" }, "文件夹"),
+      folder,
+      canPdf ? h("label", { class: "check" }, withPdf, "连同 PDF") : null,
+      h("div", { class: "actions" }, collect),
     );
     return;
   }
-  const withPdf = h("input", {
-    id: "with-pdf",
-    type: "checkbox",
-    checked: true,
-  });
-  const folder = folderSelect(folders);
-  let decision: DuplicateDecision | undefined;
   const collect = button(
     "收藏",
     () =>
@@ -400,68 +420,11 @@ async function lookup(connection: Connection, page: WebPageData) {
         page,
         found,
         folder.value ? [folder.value] : [],
+        folderName(),
         !!found.pdf_url && withPdf.checked,
-        decision,
       ),
     "primary",
   );
-  // Literature and materials 6.4.8: the paper may already be in the library;
-  // nothing is collected until the user chooses.
-  const candidates = found.possible_duplicates;
-  const choices: HTMLButtonElement[] = [];
-  const choose = (next: DuplicateDecision, chosen: HTMLButtonElement) => {
-    decision = next;
-    for (const choice of choices)
-      choice.setAttribute("aria-pressed", String(choice === chosen));
-    collect.disabled = false;
-    collect.textContent =
-      next.kind === "merge" ? "并入并收藏" : "作为新文献收藏";
-  };
-  let duplicates: HTMLElement | null = null;
-  if (candidates.length) {
-    collect.disabled = true;
-    const rows = candidates.map((candidate) => {
-      const merge: HTMLButtonElement = button(
-        "并入这一篇",
-        () =>
-          choose(
-            { kind: "merge", literature_id: candidate.literature_id },
-            merge,
-          ),
-        "text",
-      );
-      choices.push(merge);
-      return h(
-        "li",
-        {},
-        h(
-          "span",
-          {},
-          [
-            candidate.title,
-            candidate.first_author,
-            candidate.publication_year?.toString(),
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        ),
-        merge,
-      );
-    });
-    const asNew: HTMLButtonElement = button(
-      "作为新文献收藏",
-      () => choose({ kind: "new" }, asNew),
-      "text",
-    );
-    choices.push(asNew);
-    duplicates = h(
-      "section",
-      { class: "duplicates", "aria-label": "库里可能已有这篇" },
-      h("h2", {}, "库里可能已有这篇"),
-      h("ul", {}, ...rows),
-      asNew,
-    );
-  }
   show(
     h("h1", {}, found.metadata.title ?? page.title ?? "（页面上没有标题）"),
     found.metadata.authors.length || found.metadata.publication_year
@@ -473,7 +436,6 @@ async function lookup(connection: Connection, page: WebPageData) {
     found.pdf_url
       ? h("label", { class: "check" }, withPdf, "连同 PDF")
       : h("p", { class: "note" }, "页面上没有找到 PDF，只收藏书目。"),
-    duplicates,
     h("div", { class: "actions" }, collect),
   );
 }
@@ -513,8 +475,8 @@ async function save(
   page: WebPageData,
   preview: Lookup,
   folder_ids: string[],
+  folderName: string | null,
   withPdf: boolean,
-  decision: DuplicateDecision | undefined,
 ) {
   const title = preview.metadata.title ?? page.title;
   const status = h("p", { class: "note", role: "status" }, "正在收藏…");
@@ -548,7 +510,6 @@ async function save(
             source_url: pdf.source_url,
           }
         : null,
-      ...(decision ? { duplicate_decision: decision } : {}),
     });
   } catch (error) {
     if (refused(error)) return keyExpired();
@@ -571,22 +532,28 @@ async function save(
       pdfFailure = message("PDF 上传失败。")(error);
     }
   }
-  const merged =
-    decision?.kind === "merge"
-      ? preview.possible_duplicates.find(
-          (candidate) => candidate.literature_id === decision.literature_id,
-        )
-      : undefined;
   // The library forms one batch of collected pages per day.
   const day = new Date().toLocaleDateString("en-CA");
+  const known = result.disposition !== "created" && result.disposition !== null;
+  const named = `《${result.library_title ?? preview.library_title ?? title ?? "无标题"}》`;
+  const filed = folderName && !result.missing_folder_ids.length;
   show(
-    badge(
-      result.disposition === "created" ? "已收藏" : "已在库，已补充",
-      "done",
+    badge(known ? "已在库" : "已收藏", "done"),
+    h("h1", {}, (known ? result.library_title : null) ?? title ?? "已收藏"),
+    h(
+      "p",
+      {},
+      !known
+        ? `已收进“网页收藏 ${day}”。`
+        : filed
+          ? `已把库里的${named}放进「${folderName}」。`
+          : file && !pdfFailure
+            ? `已给库里的${named}补上 PDF。`
+            : `库里已有${named}。`,
     ),
-    h("h1", {}, title ?? "已收藏"),
-    h("p", {}, `已收进“网页收藏 ${day}”。`),
-    merged ? h("p", {}, `已并入库里的《${merged.title}》`) : null,
+    result.missing_folder_ids.length
+      ? h("p", { class: "note" }, "所选的文件夹已不在了，没有放进去。")
+      : null,
     h(
       "p",
       { class: "note" },

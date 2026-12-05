@@ -40,7 +40,7 @@ export async function seedSourceResultTasks(
     selector: { kind: "literatures", literature_ids: pdfPapers },
     goal: "pdf",
     policy_version: "design-sample",
-    policy: { mode: "never", max_retries: 0 },
+    policy: { max_retries: 0 },
     idempotency_key: "design-source-results-pdf",
   });
   const targets = await app.jobs!.listTargets(pdf.job_id, 100);

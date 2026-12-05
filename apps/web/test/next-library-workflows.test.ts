@@ -93,7 +93,7 @@ it("opens keyboard search and the task page without starting work, and preserves
         literature_ids: [parseLiteratureId(missingId)],
       },
       policy_version: "activity-fixture",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
       idempotency_key: "activity-fixture",
     });
     // No “活动” panel: background work is 任务 in the sidebar and its page.

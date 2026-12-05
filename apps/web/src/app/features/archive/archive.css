@@ -317,3 +317,8 @@
     display: none;
   }
 }
+/* 需处理: the step skipped and those skipped with it, above whether it reads. */
+.archive-issue p.archive-issue-steps {
+  margin-bottom: 2px;
+  font-size: var(--text-secondary);
+}

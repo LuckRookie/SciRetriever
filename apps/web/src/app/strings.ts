@@ -9,6 +9,7 @@ import {
 export const sectionLabels = {
   lib: "文献库",
   archive: "需处理",
+  dups: "疑似重复",
   tags: "标签词表",
   snapshots: "快照",
   disc: "找文献",
@@ -40,7 +41,7 @@ export const statusLabels: Readonly<Record<string, string>> = {
   queued: "排队中",
   pending: "排队中",
   running: "进行中",
-  paused: "等你处理",
+  paused: "已暂停",
   cancelled: "已取消",
   completed: "已完成",
   complete: "已完成",
@@ -74,7 +75,6 @@ export const archiveStrings = {
     backfill: "标签回溯",
   },
   metadata: "字段与来源",
-  continue: "继续解析全文",
   empty: "没有需要处理的问题",
   stats: "解析全文的用量",
   snapshot: "快照",
@@ -90,6 +90,7 @@ export const archiveStrings = {
     proofread: "校订",
     render: "全文发布",
     translate: "翻译",
+    align: "译文对应",
     layers: "分层",
     document: "全文发布（旧流程）",
     structure: "章节结构（旧流程）",
@@ -179,20 +180,20 @@ export function issueTitle(code: string, stepName: string): string {
 }
 /**
  * What a translation problem in 需处理 means for the paper and what to do
- * (technical 04 §9.3): the full text reads as before; resuming fills in only
+ * (technical 04 §9.3): the full text reads as before; 重做 fills in only
  * the paragraphs still missing. Null for any other problem.
  */
 export function translationIssueHint(code: string): string | null {
   return code === "translation-incomplete"
-    ? "全文照常可读，没有译文的段落显示原文。继续解析全文只补这些段落。"
+    ? "全文照常可读，没有译文的段落显示原文。重做只补这些段落。"
     : code === "translation-unavailable"
-      ? "全文照常可读，这篇还没有完整的译文。确认模型可用后继续解析全文即可补上。"
+      ? "全文照常可读，这篇还没有完整的译文。模型可用后重做即可补上。"
       : code === "layers-incomplete"
-        ? "全文照常可读，这篇没有概览与脉络：核对后留下的要点太少。继续解析全文会重做分层。"
+        ? "全文照常可读，这篇没有概览与脉络：核对后留下的要点太少。重做会重新分层。"
         : code === "layers-unavailable"
-          ? "全文照常可读，这篇还没有概览与脉络。确认模型可用后继续解析全文即可补上。"
+          ? "全文照常可读，这篇还没有概览与脉络。模型可用后重做即可补上。"
           : code === "layers-translation-incomplete"
-            ? "概览与脉络照常可读，只有原文一种读法。继续解析全文会补上它们的译文。"
+            ? "概览与脉络照常可读，只有原文一种读法。重做会补上它们的译文。"
             : null;
 }
 
@@ -433,9 +434,10 @@ const lookupReasons: Readonly<Record<string, string>> = {
   "lookup-too-short": "标题太短，不足 10 个字符",
   "lookup-too-long": "太长，超过 500 个字符，不像一个标题",
   "duplicate-line": "与前面的一行是同一篇",
-  "lookup-candidates": "有几篇可能是它，没有挑选",
-  "lookup-unrecognized": "没有认出，没有选择仍然入库",
-  excluded: "决定不入库",
+  "lookup-candidates": "有几篇可能是它，请给 DOI 再加",
+  "lookup-unrecognized": "文献来源里没有找到这一篇",
+  "unpaired-file": "没有与导出文件里的条目配对",
+  excluded: "没有入库",
 };
 export function lookupReason(code: string): string {
   return lookupReasons[code] ?? serviceMessage(code);
@@ -494,7 +496,7 @@ export function serviceMessage(code: string): string {
           "文献库的记录还在整理，暂时不能移出；请稍后再试。",
         "library-trash-busy":
           "其中有文献正在被任务处理，请等任务结束或取消后再删除。",
-        "intake-data-changed": "批次数据在确认前有变化，请重新预览后确认。",
+        "intake-data-changed": "批次数据有变化，请刷新后重试。",
         "intake-request-too-large":
           "导出文件太大，请拆成几个小于 7 MiB 的文件分别导入。",
         "intake-batch-limit":
@@ -502,9 +504,12 @@ export function serviceMessage(code: string): string {
         "intake-metadata-pending": "书目还没入库完，稍后再结束。",
         "intake-lookup-too-many":
           "一次最多 200 行（空行不算），请分成几批分别查找。",
-        "intake-recognition-pending": "还在识别，完成后才能确认。",
-        "intake-decision-invalid":
-          "这个决定已不适用于这一条，请刷新批次后重新决定。",
+        "duplicate-pair-stale":
+          "这一对里有一篇已删除、已撤回或已合并，请重新扫描。",
+        "duplicate-pair-busy":
+          "这一对里有文献正在被任务处理，请等任务结束或取消后再合并。",
+        "duplicate-pair-missing": "这一对不在最近一次扫描的清单里，请刷新。",
+        "duplicate-keep-invalid": "保留的一篇不在这一对里，请刷新后重试。",
         "intake-file-hash-required":
           "这篇文献已有 PDF，只需核对文件，不需上传。",
         "intake-input-invalid": "入库内容无效，请检查后重试。",

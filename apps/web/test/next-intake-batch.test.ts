@@ -133,11 +133,7 @@ const items = [
       },
     ],
     unpaired: false,
-    needs_decision: true,
-    decision: null,
-    disposition: null,
-    decided_by: null,
-    decided_at: null,
+    disposition: "created",
   },
   {
     item_id: "item-2",
@@ -174,11 +170,7 @@ const items = [
     },
     possible_duplicates: [],
     unpaired: false,
-    needs_decision: true,
-    decision: null,
-    disposition: null,
-    decided_by: null,
-    decided_at: null,
+    disposition: "created",
   },
   {
     item_id: "item-3",
@@ -191,151 +183,159 @@ const items = [
     recognition: null,
     possible_duplicates: [],
     unpaired: true,
-    needs_decision: false,
-    decision: null,
-    disposition: null,
-    decided_by: null,
-    decided_at: null,
+    disposition: "created",
   },
 ];
 
-it("shows a batch awaiting confirmation: estimated counts, recognition that blocks confirming, and decisions item by item (page specs “批次页”)", async () => {
+/** The batch read as still collecting, its recognition as given. */
+const collecting =
+  (recognition: Record<string, unknown>) =>
+  (batch: Record<string, unknown>) => ({
+    ...batch,
+    state: "collecting",
+    result: null,
+    finished_at: null,
+    confirmed_at: null,
+    progress: null,
+    file_items: 10,
+    recognition,
+  });
+/** The report of a finished batch, with the summary of these tests. */
+const reportOf = (more: Record<string, unknown> = {}) =>
+  ok({
+    batch: null,
+    estimated: false,
+    summary,
+    items: [],
+    next_cursor: null,
+    ...more,
+  });
+
+it("shows a batch while it is recognized, then its report: estimates, progress, and the items taken by a fixed rule with nothing to decide (page specs “批次页”, ADR 0079)", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
     const { view, id } = await exportBatch(page);
-    const decided: unknown[] = [],
-      cancelled: string[] = [];
-    let recognizing = true;
     const route = (action: string) => (url: URL) =>
       url.pathname === `/api/v1/intake/batches/${id}/${action}`;
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/\/(confirm|decide)$/u.test(path)) asked.push(path);
+    });
+    // Being recognized: the service goes on by itself; the page reads.
+    await patchBatch(
+      page,
+      collecting({ state: "running", recognized: 3, total: 10 }),
+    );
     await page.route(route("preview"), (r) =>
       r.fulfill(
         ok({
           batch: null,
           estimated: true,
           summary,
-          recognition: recognizing
-            ? { state: "running", recognized: 3, total: 10 }
-            : { state: "done", recognized: 10, total: 10 },
+          recognition: { state: "running", recognized: 3, total: 10 },
         }),
       ),
     );
-    await page.route(route("preview/cancel"), (r) => {
-      cancelled.push(r.request().url());
-      recognizing = false;
-      return r.fulfill(ok({ batch: null, recognition: null }));
-    });
-    await page.route(route("items"), (r) => {
-      const needs = (bodyOf(r).request as { needs?: string }).needs;
-      return r.fulfill(
-        ok({
-          items: items.filter((item) =>
-            needs === "unpaired" ? item.unpaired : item.needs_decision,
-          ),
-          next_cursor: null,
-        }),
-      );
-    });
-    await page.route(
-      (url) =>
-        url.pathname.startsWith(`/api/v1/intake/batches/${id}/items/`) &&
-        url.pathname.endsWith("/decide"),
-      (r) => {
-        const item = r.request().url().split("/items/")[1]!.split("/")[0]!;
-        decided.push([
-          item,
-          (bodyOf(r).request as { decision: unknown }).decision,
-        ]);
-        return r.fulfill(
-          ok({ item: { ...items.find((i) => i.item_id === item) } }),
-        );
-      },
-    );
     await page.reload();
-
-    // Counts, as estimates, in the spec's categories and order.
-    await view
-      .getByText("预览（估计，确认时按当时的文献库重新判定）")
-      .waitFor();
+    await view.getByText("估计（入库时按当时的文献库重新判定）").waitFor();
     await expect
       .poll(() => view.getByLabel("书目计数").textContent())
-      .toBe("新增 118已在库 30恢复 4冲突 2可能重复 3书目不全 5未接纳 1");
+      .toBe("新增 118已在库 30恢复 4冲突 2疑似重复 3书目不全 5未接纳 1");
     expect(await view.getByLabel("文件计数").textContent()).toBe(
       "要上传 118只核对 30",
     );
     expect(await view.getByLabel("批注计数").textContent()).toBe("可导入 7 条");
-    expect(
-      await view
-        .getByLabel("不导入的批注")
-        .getByRole("listitem")
-        .allTextContents(),
-    ).toEqual(["种类不支持（便笺、文字框、手绘）：2 条"]);
     expect(await view.getByLabel("不导入的内容计数").textContent()).toBe(
       "笔记 6",
     );
-    // Recognition runs: it can be stopped, and confirming waits for it.
-    await view.getByText("正在识别文件 3 / 10").waitFor();
-    const confirm = view.getByRole("button", { name: "确认入库", exact: true });
-    expect(await confirm.isDisabled()).toBe(true);
-    expect(await view.locator(".intake-batch-wait").textContent()).toBe(
-      "正在识别文件，完成后才能确认",
-    );
+    await view.getByText("正在认篇 3 / 10，认完即入库").waitFor();
+    const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
+    if (shots) {
+      await mkdir(shots, { recursive: true });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.screenshot({
+        path: join(shots, "batch-recognizing.png"),
+        fullPage: true,
+      });
+    }
+    // No confirmation, nothing to decide: only 取消.
+    for (const name of ["确认入库", "停止识别", "并入", "采用", "都不是"])
+      expect(await view.getByRole("button", { name }).count()).toBe(0);
+    expect(await view.getByText(/需要决定/u).count()).toBe(0);
+    await view.getByRole("button", { name: "取消", exact: true }).waitFor();
 
-    // Three kinds of decision, each headed with its count.
-    await view.getByRole("heading", { name: "需要决定（3）" }).waitFor();
-    const duplicates = view.getByRole("group", { name: "可能重复" }),
+    // Taken in: the report lists the three kinds, with no buttons to decide.
+    await page.unroute(route("preview"));
+    await patchBatch(page, (batch) => batch);
+    await page.route(route("report"), (r) => r.fulfill(reportOf()));
+    await page.route(route("items"), (r) => {
+      const needs = (bodyOf(r).request as { needs?: string }).needs;
+      return r.fulfill(
+        ok({
+          items: needs === "unpaired" ? items.filter((i) => i.unpaired) : items,
+          next_cursor: null,
+        }),
+      );
+    });
+    await page.reload();
+    const duplicates = view.getByRole("group", { name: "疑似重复" }),
       candidates = view.getByRole("group", { name: "可能是这一篇" }),
       unpaired = view.getByRole("group", { name: "未配对的文件" });
+    await duplicates
+      .getByRole("heading", { name: "疑似重复 3 · 已作为新的一篇入库" })
+      .waitFor();
     await duplicates.getByText("Solid electrolytes: a review").waitFor();
-    await duplicates.getByRole("button", { name: "并入" }).click();
-    expect(await page.getByRole("menuitem").allTextContents()).toEqual([
-      "Solid electrolytes, reviewed · Doe · 2020",
-      "Solid-state electrolytes · Roe · 2019",
-    ]);
-    await page
-      .getByRole("menuitem", { name: "Solid-state electrolytes · Roe · 2019" })
-      .click();
-    await duplicates.getByRole("button", { name: "新增", exact: true }).click();
-    await candidates.getByText("scan_0041.pdf").waitFor();
-    await candidates.getByRole("button", { name: "采用" }).click();
-    await page
-      .getByRole("menuitem", {
-        name: "Argyrodite electrolyte one · Ada Li · 2021",
-      })
-      .click();
+    await duplicates
+      .getByText(
+        "库里：Solid electrolytes, reviewed · Doe · 2020；Solid-state electrolytes · Roe · 2019",
+      )
+      .waitFor();
     await candidates
-      .getByRole("button", { name: "都不是", exact: true })
-      .click();
+      .getByRole("heading", {
+        name: "可能是这一篇 1 · 已按书目不全入库，可用“识别书目”再认",
+      })
+      .waitFor();
+    await candidates
+      .getByText("候选：Argyrodite electrolyte one · Ada Li · 2021")
+      .waitFor();
     await unpaired
-      .getByRole("button", { name: "作为单独的文献入库", exact: true })
-      .click();
-    await unpaired.getByRole("button", { name: "不入库", exact: true }).click();
-    await expect.poll(() => decided.length).toBe(6);
-    expect(decided).toEqual([
-      ["item-1", { kind: "merge", literature_id: literatureB }],
-      ["item-1", { kind: "new" }],
-      ["item-2", { kind: "candidate", candidate_id: candidate }],
-      ["item-2", { kind: "unrecognized" }],
-      ["item-3", { kind: "include" }],
-      ["item-3", { kind: "exclude" }],
-    ]);
-
-    // Stopping recognition lets the batch be confirmed.
-    await view.getByRole("button", { name: "停止识别", exact: true }).click();
-    await expect.poll(() => cancelled.length).toBe(1);
-    await expect.poll(() => confirm.isDisabled()).toBe(false);
+      .getByRole("heading", { name: "未配对的文件 1 · 没有入库" })
+      .waitFor();
+    await unpaired.getByText("supplement.pdf").waitFor();
+    if (shots) {
+      await view
+        .getByRole("heading", { name: "报告" })
+        .scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: join(shots, "batch-report.png"),
+        fullPage: true,
+      });
+    }
+    for (const group of [duplicates, candidates, unpaired])
+      expect(
+        await group
+          .getByRole("button", { name: /并入|新增|采用|都不是|入库/u })
+          .count(),
+      ).toBe(0);
+    // 去扫库 opens 任务 → 疑似重复.
+    await duplicates.getByRole("button", { name: "去扫库" }).click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("view"))
+      .toBe("dups");
+    await page.getByRole("tab", { name: "疑似重复", selected: true }).waitFor();
+    expect(asked).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
 }, 120000);
 
-it("confirms without blocking, follows the progress by polling, restores after a reload, and starts nothing networked by itself", async () => {
+it("runs to its end without anyone confirming, follows the progress by polling, restores after a reload, and starts nothing networked by itself", async () => {
   const w = await nextWorkspace({ path: "/?view=disc", ready: ".intake-form" });
   try {
     const page = w.page;
-    const { view, id } = await exportBatch(page);
     // Everything that could fetch, parse or spend.
     const started: string[] = [];
     page.on("request", (request) => {
@@ -345,12 +345,13 @@ it("confirms without blocking, follows the progress by polling, restores after a
       if (
         path.startsWith("/api/tasks") ||
         path.startsWith("/api/discovery") ||
-        path === "/api/v1/query/acquire-pdf-preview"
+        path === "/api/v1/query/acquire-pdf-preview" ||
+        /\/(confirm|decide)$/u.test(path)
       )
         started.push(`${request.method()} ${path}`);
     });
-    // Once confirmed, the batch reads as running for a while, one record
-    // processed and then both; then as it is. Polls every 3 s follow it.
+    // Taken in by the service, the batch reads as running for a while, one
+    // record processed and then both; then as it is. Polls every 3 s follow it.
     let since = 0;
     await patchBatch(page, (batch) => {
       if (batch.state !== "running" && batch.state !== "finished") return batch;
@@ -370,16 +371,8 @@ it("confirms without blocking, follows the progress by polling, restores after a
         },
       };
     });
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    // The dialog closes at once; the page keeps answering while it runs.
-    await page.getByRole("dialog", { name: "确认入库" }).waitFor({
-      state: "hidden",
-    });
-    await view.getByText(/^书目入库 · 已处理 1 \/ 2$/u).waitFor();
+    const { view, id } = await exportBatch(page);
+    await view.getByText(/^书目入库 · 已处理 [12] \/ 2$/u).waitFor();
     await view.getByText(/^书目入库 · 已处理 2 \/ 2$/u).waitFor();
     await view.getByRole("button", { name: "返回找文献" }).waitFor();
     // Then it finishes: the result, the report and what can follow.
@@ -403,6 +396,15 @@ it("confirms without blocking, follows the progress by polling, restores after a
     await expect
       .poll(() => dialog.locator(".acquire-scope").textContent())
       .toContain("批次：library.bib");
+    // No “受阻时” among its options (ADR 0079 §4).
+    await dialog.getByRole("button", { name: "高级选项" }).click();
+    await dialog.getByLabel("尝试上限").waitFor();
+    expect(await dialog.getByText("受阻时").count()).toBe(0);
+    const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
+    if (shots) {
+      await mkdir(shots, { recursive: true });
+      await page.screenshot({ path: join(shots, "acquire-dialog.png") });
+    }
     expect(started).toEqual(["POST /api/v1/query/acquire-pdf-preview"]);
     await dialog.getByRole("button", { name: "取消", exact: true }).click();
     expect(started).toEqual(["POST /api/v1/query/acquire-pdf-preview"]);
@@ -419,11 +421,7 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
   try {
     const page = w.page;
     const { view, id } = await exportBatch(page);
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
+    // Taken in by the service once recognized; nobody confirms.
     await view.getByText(/^全文已取得/u).waitFor();
     // Suppose two of its papers had PDFs not yet parsed.
     await patchBatch(page, (batch) => ({
@@ -491,10 +489,15 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
   try {
     const page = w.page;
     const { view } = await exportBatch(page);
-    // Collecting: nothing handed in yet, only “取消”.
-    await patchBatch(page, (batch) => ({ ...batch, state: "collecting" }));
+    // Collecting, recognition not begun: what was handed in, and 取消.
+    await view.getByText(/^全文已取得/u).waitFor();
+    await patchBatch(page, (batch) => ({
+      ...collecting({ state: "idle", recognized: 0, total: 3 })(batch),
+      file_items: 3,
+    }));
     await page.reload();
-    await view.getByText("还没有交来条目。").waitFor();
+    await view.getByText("已交来 3 个文件，还没有开始认篇。").waitFor();
+    await view.getByRole("button", { name: "入库已交的" }).waitFor();
     await view.getByText("正在交文件").first().waitFor();
     expect(
       await view.getByRole("button", { name: "确认入库", exact: true }).count(),
@@ -503,15 +506,7 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     expect(
       await view.getByRole("heading", { name: "接着做什么" }).count(),
     ).toBe(0);
-    // Confirm for real, then show it as still waiting for files.
-    await page.unroute(batchRead);
-    await page.reload();
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
-    await view.getByText(/^全文已取得/u).waitFor();
+    // Taken in, then shown as still waiting for files.
     await patchBatch(page, (batch) => ({
       ...batch,
       state: "running",
@@ -615,12 +610,15 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
     await shot("intake-drop-390", 390);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.reload();
-    // Awaiting confirmation, with recognition running and items to decide.
+    // Being recognized, then taken in by the service by itself.
     const { view, id } = await exportBatch(page);
     const route = (action: string) => (url: URL) =>
       url.pathname === `/api/v1/intake/batches/${id}/${action}`;
-    const previewRoute = route("preview"),
-      itemsRoute = route("items");
+    const previewRoute = route("preview");
+    await patchBatch(
+      page,
+      collecting({ state: "running", recognized: 3, total: 10 }),
+    );
     await page.route(previewRoute, (r) =>
       r.fulfill(
         ok({
@@ -631,36 +629,22 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
         }),
       ),
     );
-    await page.route(itemsRoute, (r) => {
-      const needs = (bodyOf(r).request as { needs?: string }).needs;
-      return r.fulfill(
-        ok({
-          items: items.filter((item) =>
-            needs === "unpaired" ? item.unpaired : item.needs_decision,
-          ),
-          next_cursor: null,
-        }),
-      );
-    });
     await page.reload();
-    await view.getByRole("heading", { name: "需要决定（3）" }).waitFor();
-    await shot("batch-awaiting");
-    await shot("batch-awaiting-390", 390);
+    await view.getByText("正在认篇 3 / 10，认完即入库").waitFor();
+    await shot("batch-recognizing");
+    await shot("batch-recognizing-390", 390);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.unroute(previewRoute);
-    await page.unroute(itemsRoute);
-    // Collecting.
-    await patchBatch(page, (batch) => ({ ...batch, state: "collecting" }));
+    // Collecting, recognition not begun.
+    await patchBatch(
+      page,
+      collecting({ state: "idle", recognized: 0, total: 10 }),
+    );
     await page.reload();
-    await view.getByText("还没有交来条目。").waitFor();
+    await view.getByText("已交来 10 个文件，还没有开始认篇。").waitFor();
     await shot("batch-collecting");
     await page.unroute(batchRead);
     await page.reload();
-    await view.getByRole("button", { name: "确认入库", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "确认入库" })
-      .getByRole("button", { name: "确认入库", exact: true })
-      .click();
     await view
       .locator(".intake-batch-state .ui-badge")
       .filter({ hasText: "完成" })
@@ -755,13 +739,17 @@ it("shows a Zotero batch's annotations as they stand: importable in a preview, i
       },
       excluded: [{ kind: "annotation-standalone-file", count: 3 }],
     };
+    await patchBatch(
+      page,
+      collecting({ state: "running", recognized: 9, total: 10 }),
+    );
     await page.route(route("preview"), (r) =>
       r.fulfill(
         ok({
           batch: null,
           estimated: true,
           summary: zotero,
-          recognition: { state: "done", recognized: 10, total: 10 },
+          recognition: { state: "running", recognized: 9, total: 10 },
         }),
       ),
     );

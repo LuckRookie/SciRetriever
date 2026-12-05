@@ -26,8 +26,13 @@ import {
   translationIssueHint,
 } from "../../strings.js";
 import { Assignment } from "../tags/Assignment.js";
-import { OperationDialog } from "../library/OperationDialog.js";
 import { MetadataFields } from "./MetadataFields.js";
+import {
+  answeredTask,
+  openPaperAction,
+  paperSubject,
+  trackTask,
+} from "../../data/progress-tasks.js";
 import { TaskPage } from "../tasks/TaskPage.js";
 import "./archive.css";
 function PaperName({ id }: { id: string }) {
@@ -48,8 +53,7 @@ export default function Archive() {
   const [offset, setOffset] = useState(0),
     [reason, setReason] = useState(""),
     [selected, setSelected] = useState<ReadonlySet<string>>(new Set()),
-    [editing, setEditing] = useState<string | null>(null),
-    [retryParse, setRetryParse] = useState<string | null>(null);
+    [editing, setEditing] = useState<string | null>(null);
   const query = useQuery({
     queryKey: ["archive", "issues", reason, offset],
     queryFn: async ({ signal }) =>
@@ -83,18 +87,55 @@ export default function Archive() {
   const issues = query.data ? rows(query.data) : [],
     groups = query.data ? rows(query.data, "groups") : [],
     reasons = groups.map((g) => String(g.reason));
-  const resolve = async () => {
-    await action.mutateAsync({
+  /**
+   * 重做 (technical 04 §6.8): the build again for these papers, the skipped
+   * steps done and what is done kept; followed in “进行中”. 忽略: the items
+   * leave the list, nothing made up for them.
+   */
+  const resolve = async (
+    ids: readonly string[],
+    resolution: "redo" | "acknowledge",
+  ) => {
+    const papers = [
+      ...new Set(
+        issues
+          .filter((issue) => ids.includes(String(issue.issue_id)))
+          .map((issue) => String(issue.literature_id)),
+      ),
+    ];
+    const request = {
       name: "archive",
       request: {
         operation: "resolve",
-        request: { issue_ids: [...selected], resolution: "continue" },
+        request: { issue_ids: [...ids], resolution },
       },
+    };
+    if (resolution === "acknowledge") await action.mutateAsync(request);
+    else
+      await trackTask(
+        {
+          ...paperSubject("重做解析全文", papers),
+          stage: "排队",
+          kind: "parse",
+          literatureIds: papers,
+        },
+        async () => answeredTask(await action.mutateAsync(request)),
+        {
+          noTask: "没有需要重做的步骤",
+          ending: () => ({
+            result: "已重做",
+            actions:
+              papers.length === 1 ? [openPaperAction(papers[0]!, "打开")] : [],
+          }),
+        },
+      );
+    setSelected((prior) => {
+      const next = new Set(prior);
+      for (const id of ids) next.delete(id);
+      return next;
     });
-    setSelected(new Set());
   };
-  const stepName = (step: string) =>
-    archiveStrings.steps[step as keyof typeof archiveStrings.steps] ?? step;
+  const stepName = archiveStepName;
   const byReason = [
     ...issues
       .reduce((map, issue) => {
@@ -147,12 +188,30 @@ export default function Archive() {
               共 {Number(query.data?.total_count ?? 0)} 项
             </span>
             {selected.size ? (
-              <Button
-                isDisabled={action.isPending}
-                onPress={() => void resolve().catch(() => {})}
-              >
-                确认已处理（{selected.size}）
-              </Button>
+              <>
+                <Button
+                  isDisabled={action.isPending}
+                  onPress={() =>
+                    void resolve([...selected], "redo").catch(() => {})
+                  }
+                >
+                  重做 {selected.size.toLocaleString()} 项
+                </Button>
+                <Button
+                  variant="text"
+                  isDisabled={action.isPending}
+                  confirm={{
+                    title: `忽略 ${selected.size.toLocaleString()} 项？`,
+                    description: "这些条目移出清单，缺少的内容不会补上。",
+                    confirmLabel: "忽略",
+                  }}
+                  onPress={() =>
+                    void resolve([...selected], "acknowledge").catch(() => {})
+                  }
+                >
+                  忽略 {selected.size.toLocaleString()} 项
+                </Button>
+              </>
             ) : null}
           </div>
           {selected.size ? (
@@ -190,15 +249,9 @@ export default function Archive() {
                       editing={editing === id}
                       pending={action.isPending}
                       onEdit={() => setEditing(editing === id ? null : id)}
-                      onRetryParse={() => setRetryParse(id)}
-                      onResume={() =>
-                        action.mutate({
-                          name: "archive",
-                          request: {
-                            operation: "resume",
-                            request: { literature_id: id },
-                          },
-                        })
+                      onRedo={() => void resolve([key], "redo").catch(() => {})}
+                      onIgnore={() =>
+                        void resolve([key], "acknowledge").catch(() => {})
                       }
                     />
                   );
@@ -292,37 +345,41 @@ export default function Archive() {
           <Skeleton label="正在读取解析全文的统计" />
         )}
       </Disclosure>
-      {retryParse ? (
-        <OperationDialog
-          kind="archive"
-          ids={[retryParse]}
-          onClose={() => setRetryParse(null)}
-        />
-      ) : null}
     </TaskPage>
   );
 }
-/** Reasons a fresh parse fixes: the row's main action generates the full text again. */
-const parseReason = (reason: string) =>
-  reason === "needs-parse" ||
-  reason.includes("raw-parse") ||
-  reason.includes("parse-failed") ||
-  reason.startsWith("parser-");
-/** Where the paper stopped and what that means for reading it, in words. */
-function issueHint(issue: Record<string, unknown>, stepName: string) {
-  // Technical 04 §9.3: a translation problem never holds the full text back.
-  const translation = translationIssueHint(String(issue.reason));
-  if (translation) return translation;
-  if (issue.affects_readiness !== false)
-    return `停在“${stepName}”这一步，这篇还没有全文`;
-  return issue.part === "supplementary"
-    ? `补充材料的“${stepName}”没有完成，不影响正文`
-    : `“${stepName}”没有完成，不影响阅读全文，可以稍后处理`;
+/** A step's name; the translation and alignment into one language as theirs. */
+export function archiveStepName(step: string): string {
+  const base = step.replace(/^(translate|align)-.+$/u, "$1");
+  return (
+    archiveStrings.steps[base as keyof typeof archiveStrings.steps] ?? step
+  );
 }
 /**
- * One issue as a row: the paper, where it stopped in words, one main action
- * and the rest in a menu; editing opens below the row. The raw code stays in
- * the technical details.
+ * The step skipped, the steps skipped with it (“连带：…”), and whether the
+ * paper can be read (page specs “需处理”; technical 04 §6.8).
+ */
+function issueHint(issue: Record<string, unknown>, stepName: string) {
+  const skipped = Array.isArray(issue.skipped_steps)
+    ? issue.skipped_steps.map((step) => archiveStepName(String(step)))
+    : [];
+  const steps = `跳过：${stepName}${skipped.length ? `；连带：${skipped.join("、")}` : ""}`;
+  // Technical 04 §9.3: a translation problem never holds the full text back.
+  const translation = translationIssueHint(String(issue.reason));
+  const reading =
+    translation ??
+    (issue.part === "supplementary"
+      ? "补充材料的问题，不影响正文"
+      : issue.affects_readiness !== false
+        ? "影响阅读：这篇还没有全文"
+        : "不影响阅读全文");
+  return { steps, reading };
+}
+/**
+ * One issue as a row: the paper, the step skipped and those skipped with
+ * it, and whether it can be read; 重做 and 忽略 on the row. What must be
+ * fixed first (an incomplete bibliography, the tags) is edited below the
+ * row, then redone. The raw code stays in the technical details.
  */
 function IssueRow({
   issue,
@@ -332,8 +389,8 @@ function IssueRow({
   editing,
   pending,
   onEdit,
-  onRetryParse,
-  onResume,
+  onRedo,
+  onIgnore,
 }: {
   issue: Record<string, unknown>;
   stepName: string;
@@ -342,43 +399,14 @@ function IssueRow({
   editing: boolean;
   pending: boolean;
   onEdit: () => void;
-  onRetryParse: () => void;
-  onResume: () => void;
+  onRedo: () => void;
+  onIgnore: () => void;
 }) {
   const id = String(issue.literature_id),
-    step = String(issue.step),
-    reason = String(issue.reason);
-  const edit =
-    step === "metadata" || step === "tags"
-      ? {
-          label: step === "metadata" ? "补全书目" : "编辑文献标签",
-          run: onEdit,
-        }
-      : {
-          label: "查看并修正",
-          run: () =>
-            navigate({
-              view: "lib",
-              literature: id,
-              reader: "edit",
-              asset: String(issue.asset_id),
-            }),
-        };
-  // Fixing the text does not fill in a translation; resuming does (spec 9.3).
-  const fixable = step !== "translate";
-  const actions = [
-    ...(parseReason(reason)
-      ? [{ id: "parse", label: "重新解析全文", run: onRetryParse }]
-      : []),
-    ...(step === "metadata" || step === "tags"
-      ? [{ id: "edit", ...edit }]
-      : []),
-    { id: "resume", label: archiveStrings.continue, run: onResume },
-    ...(step === "metadata" || step === "tags" || !fixable
-      ? []
-      : [{ id: "edit", ...edit }]),
-  ];
-  const [main, ...rest] = actions;
+    step = String(issue.step);
+  const hint = issueHint(issue, stepName);
+  // The text steps can be looked at and fixed in the editor first.
+  const textStep = ["arrange", "proofread", "render"].includes(step);
   return (
     <article className="archive-issue" data-selected={selected || undefined}>
       <Checkbox
@@ -390,25 +418,43 @@ function IssueRow({
         <h3>
           <PaperName id={id} />
         </h3>
-        <p className="ui-description">{issueHint(issue, stepName)}</p>
+        <p className="archive-issue-steps">{hint.steps}</p>
+        <p className="ui-description">{hint.reading}</p>
       </div>
       <div className="archive-issue-actions">
+        {step === "metadata" || step === "tags" ? (
+          <Button size="compact" variant="text" onPress={onEdit}>
+            {step === "metadata" ? "补全书目" : "编辑文献标签"}
+          </Button>
+        ) : null}
+        <Button size="compact" isDisabled={pending} onPress={onRedo}>
+          重做
+        </Button>
         <Button
           size="compact"
-          isPending={main!.id === "resume" && pending}
-          onPress={main!.run}
+          variant="text"
+          isDisabled={pending}
+          onPress={onIgnore}
         >
-          {main!.label}
+          忽略
         </Button>
-        {rest.length ? (
+        {textStep ? (
           <Menu
             label="其他操作"
             iconOnly
-            items={rest.map((item) => ({
-              id: item.id,
-              label: item.label,
-              onAction: item.run,
-            }))}
+            items={[
+              {
+                id: "edit",
+                label: "查看并修正",
+                onAction: () =>
+                  navigate({
+                    view: "lib",
+                    literature: id,
+                    reader: "edit",
+                    asset: String(issue.asset_id),
+                  }),
+              },
+            ]}
           />
         ) : null}
       </div>

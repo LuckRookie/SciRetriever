@@ -39,34 +39,31 @@ export async function listIntakeBatches(
   );
   return parseIntakeBatchSummaryPage(value.result);
 }
-/** States of a batch that waits for a person or is still being formed. */
-export const WAITING_STATES = [
+/**
+ * States of a batch still being formed (technical 03 6.4.2): collecting,
+ * and `awaiting-confirmation` kept on batches from before ADR 0079.
+ */
+export const COLLECTING_STATES = [
   "collecting",
   "awaiting-confirmation",
 ] as const satisfies readonly IntakeBatchState[];
 /**
- * The batches waiting for a person, whoever started them (product
- * interface 2.4.2 `/batches/list`: `states` and `needs_decision`, their
- * union, whole batches): still forming or awaiting confirmation, or
- * confirmed with papers left to decide.
+ * The batches still being formed, whoever started them (product interface
+ * 2.4.2 `/batches/list` `states`): files still being sent, papers being
+ * recognized, or a batch whose sending stopped when its page closed.
  */
-export async function readWaitingBatches(
+export async function readCollectingBatches(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<IntakeBatchSummary[]> {
   const rows: IntakeBatchSummary[] = [];
   let cursor: string | null = null;
-  // A few pages at most: each is a batch someone has to look at.
+  // A few pages at most: each is a batch on its way in.
   for (let page = 0; page < 5; page++) {
     const value = parseIntakeBatchPage(
       await api.call(
         "/api/v1/intake/batches/list",
-        {
-          cursor,
-          limit: 100,
-          states: [...WAITING_STATES],
-          needs_decision: true,
-        },
+        { cursor, limit: 100, states: [...COLLECTING_STATES] },
         signal,
       ),
     );
@@ -125,7 +122,7 @@ export async function previewAcquisition(
 
 /**
  * Every batch, newest first, a page at a time; refreshed every 3 s while one
- * is collecting, awaiting confirmation or running, or a submission is open.
+ * is collecting or running, or a submission is open.
  */
 export function useIntakeBatches(submitting = false) {
   const api = useApi();

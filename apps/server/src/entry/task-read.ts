@@ -78,9 +78,6 @@ export function createTaskReader(repository: ExecutionRepository) {
       ...(citation_cooldowns.truncated
         ? { citation_source_cooldowns_truncated: true as const }
         : {}),
-      // Tasks never open interventions (ADR 0079); keep an empty array until
-      // the untouched Web parser drops the required interventions list field.
-      interventions: [] as const,
       policy,
       budget,
     };

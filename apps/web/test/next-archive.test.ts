@@ -497,21 +497,36 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     failed.mockRestore();
     const p = w.page;
     await p.goto(`${w.origin}/?view=archive`);
-    // The group says the problem itself; the row says where the paper stopped
-    // and offers one main action, the rest in a menu (plan 25 block 31.5).
+    // The group says the problem itself; the row says the step skipped and
+    // whether the paper reads, with 重做 and 忽略 on it (ADR 0079 §5).
     const group = p.locator(".archive-group").first();
     await group.waitFor();
     expect(await group.locator("h2").innerText()).toMatch(/^标签生成失败/u);
     const issue = group.locator(".archive-issue").first();
+    expect(await issue.locator(".archive-issue-steps").innerText()).toBe(
+      "跳过：文献标签",
+    );
     expect(await issue.locator(".ui-description").innerText()).toMatch(
-      /^停在“文献标签”这一步|“文献标签”没有完成/u,
+      /^(影响阅读|不影响阅读)/u,
     );
     expect(
       await issue
         .locator(".archive-issue-actions")
-        .getByRole("button", { name: /^(?!其他操作)/u })
+        .getByRole("button")
         .allTextContents(),
-    ).toEqual(["编辑文献标签"]);
+    ).toEqual(["编辑文献标签", "重做", "忽略"]);
+    expect(await p.getByText(/继续|跳过此项|确认已处理/u).count()).toBe(0);
+    const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
+    if (shots) {
+      await issue.getByRole("checkbox").check({ force: true });
+      await p.getByRole("button", { name: "重做 1 项" }).waitFor();
+      await p.setViewportSize({ width: 1440, height: 900 });
+      await p.screenshot({
+        path: `${shots}/archive-issues.png`,
+        fullPage: true,
+      });
+      await issue.getByRole("checkbox").uncheck({ force: true });
+    }
     // The raw code is still there, in the technical details.
     await group.getByRole("button", { name: "技术详情", exact: true }).click();
     expect(await group.innerText()).toContain("tags-failed");
@@ -519,10 +534,7 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     await p
       .getByRole("region", { name: "文献标签编辑", exact: true })
       .waitFor();
-    await issue.getByRole("button", { name: "其他操作", exact: true }).click();
-    await p
-      .getByRole("menuitem", { name: "继续解析全文", exact: true })
-      .click();
+    await issue.getByRole("button", { name: "重做", exact: true }).click();
     await expect
       .poll(async () => (await e.app.archive.status(id)).status, {
         timeout: 20_000,

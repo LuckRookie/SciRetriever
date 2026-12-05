@@ -318,7 +318,7 @@ describe("durable task workbench", () => {
             literature_ids: [FIXTURE_LITERATURE.literature_id],
           },
           policy_version: "history-fixture",
-          policy: { mode: "never", max_retries: 0 },
+          policy: { max_retries: 0 },
           idempotency_key: key,
         });
       const olderActive = await createHistory(

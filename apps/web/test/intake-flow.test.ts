@@ -7,16 +7,17 @@ import type { ApiClient } from "../src/app/data/api.js";
 import { createProgressStore } from "../src/app/data/progress.js";
 import {
   importDropped,
-  syncWaitingBatches,
+  syncCollectingBatches,
 } from "../src/app/data/intake-progress.js";
-import { readWaitingBatches } from "../src/app/data/intake-batches.js";
+import { readCollectingBatches } from "../src/app/data/intake-batches.js";
 import { batchPhase, phaseWord } from "../src/app/data/intake-words.js";
 
 /**
- * Dropped PDFs enter the library once recognized (technical 03 “三种确认方
- * 式”), against the documented contract (product interface 2.4.2) with the
- * service stood in for; “进行中” never restarts recognition of a batch it
- * finds waiting; one set of words for a batch's state.
+ * Dropped files enter the library once recognized, with no confirmation and
+ * nothing to decide (ADR 0079; technical 03 6.4.2), against the documented
+ * contract (product interface 2.4.2) with the service stood in for;
+ * “进行中” never starts recognition of a batch it finds still collecting
+ * unless asked; one set of words for a batch's state.
  */
 const BATCH = "00000000-0000-4000-8000-0000000000b1";
 const FOLDER = "00000000-0000-4000-8000-0000000000f1";
@@ -53,7 +54,7 @@ function batchValue(
     finished_at: state === "finished" ? "2026-12-05T01:02:00.000Z" : null,
     state,
     result: state === "finished" ? "completed" : null,
-    confirmation: "after-recognition",
+    confirmation: null,
     confirmed_at:
       state === "running" || state === "finished"
         ? "2026-12-05T01:01:00.000Z"
@@ -78,7 +79,7 @@ function batchValue(
     estimates: { acquire_pdf: 0, parse: 0 },
     folder_ids: [],
     file_items: files,
-    // Before confirmation only, while it has files (06 2.1.6).
+    // While it is collecting, when it has files (06 2.1.6).
     recognition:
       open && files > 0 ? { state: "idle", recognized: 0, total: files } : null,
     ...more,
@@ -106,7 +107,7 @@ function fakeApi(states: ReturnType<typeof batchValue>[]) {
         return { batch: batchValue("collecting") };
       if (path.endsWith("/preview"))
         return {
-          batch: batchValue("awaiting-confirmation"),
+          batch: batchValue("collecting"),
           recognition: {
             state: "running",
             recognized: 1,
@@ -132,7 +133,7 @@ const pdf = (name: string) => ({
   path: null,
 });
 
-it("takes dropped PDFs in once recognized: the batch says how and where, the page neither confirms nor fills the folder", async () => {
+it("takes dropped PDFs in once recognized: the batch says where, the page neither confirms nor fills the folder", async () => {
   const store = createProgressStore();
   const { api, calls } = fakeApi([
     batchValue("running", { created: 1 }),
@@ -151,14 +152,11 @@ it("takes dropped PDFs in once recognized: the batch says how and where, the pag
     store,
   );
   const create = calls.find((c) => c.path === "/api/v1/intake/batches")!;
-  expect(create.body).toMatchObject({
-    format: "file",
-    confirmation: "after-recognition",
-    folder_ids: [FOLDER],
-  });
+  expect(create.body).toMatchObject({ format: "file", folder_ids: [FOLDER] });
+  expect(create.body).not.toHaveProperty("confirmation");
   // One preview starts recognition; no confirm, no folder from the page.
   expect(calls.filter((c) => c.path.endsWith("/preview"))).toHaveLength(1);
-  expect(calls.some((c) => c.path.endsWith("/confirm"))).toBe(false);
+  expect(calls.some((c) => /\/(confirm|decide)$/u.test(c.path))).toBe(false);
   expect(calls.some((c) => /folder/u.test(c.path))).toBe(false);
   stop();
   // Named by what was dropped until the batch has its name, then by it.
@@ -179,25 +177,25 @@ it("takes dropped PDFs in once recognized: the batch says how and where, the pag
   });
 }, 15_000);
 
-it("turns into an item that waits for you when some papers need a decision", async () => {
+it("takes possible duplicates in as new papers and says how many; nothing waits for you", async () => {
   const store = createProgressStore();
   const { api } = fakeApi([
-    batchValue("finished", { created: 1, pending_decision: 1 }),
+    batchValue("finished", { created: 2, possible_duplicates: 1 }),
   ]);
   await importDropped(api, [pdf("a.pdf"), pdf("b.pdf")], null, () => {}, store);
   const item = store.byBatch(BATCH)!;
   expect(item).toMatchObject({
-    state: "waiting",
-    stage: "已入库 1 篇；1 篇等你决定",
+    state: "done",
+    stage: "已入库 2 篇，其中 1 篇疑似重复",
+    waitingSince: null,
   });
-  expect(item.waitingSince).not.toBeNull();
-  expect(item.actions.map((a) => a.label)).toEqual(["决定", "查看"]);
+  expect(item.actions.map((a) => a.label)).toEqual(["查看", "撤销"]);
 });
 
 it("has a way back at every step: 取消 while sending and recognizing, 停止 (asked once) while writing", async () => {
   const store = createProgressStore();
   const { api, calls } = fakeApi([
-    batchValue("awaiting-confirmation"),
+    batchValue("collecting"),
     batchValue("running", { created: 1 }),
     batchValue("cancelled", { created: 1 }),
   ]);
@@ -254,114 +252,99 @@ it("has a way back at every step: 取消 while sending and recognizing, 停止 (
   expect(calls.some((c) => c.path.endsWith("/cancel"))).toBe(false);
 });
 
-it("reads the waiting batches by state, and keeps an old one waiting without starting recognition again", async () => {
+it("reads the collecting batches by state; one whose sending stopped is held until 入库已交的 or 取消, and recognition starts only when asked", async () => {
   const calls: Call[] = [];
+  const listed = [
+    // Its files sent from this web page, closed before recognition began.
+    batchValue(
+      "collecting",
+      {},
+      {
+        label: "c 等 4 个文件",
+        default_label: "c 等 4 个文件",
+        file_items: 4,
+        recognition: { state: "idle", recognized: 0, total: 4 },
+        folder_ids: [FOLDER],
+      },
+    ),
+    // An Agent still sending its batch: not this page's to show.
+    batchValue(
+      "collecting",
+      {},
+      {
+        batch_id: "00000000-0000-4000-8000-0000000000b2",
+        initiated_by: "web-key",
+        file_items: 0,
+        recognition: null,
+      },
+    ),
+  ];
   const api = {
     call: async (path: string, body: unknown) => {
       calls.push({ path, body });
-      return {
-        items: [
-          // Recognized nine hours ago, never confirmed; bound for a folder.
-          batchValue(
-            "awaiting-confirmation",
-            {},
-            {
-              confirmation: "batch",
-              label: "PhysRevB 等 3 个文件",
-              default_label: "PhysRevB 等 3 个文件",
-              created_at: "2026-12-04T16:00:00.000Z",
-              file_items: 3,
-              recognition: { state: "done", recognized: 3, total: 3 },
-              folder_ids: [FOLDER],
-            },
-          ),
-          // Its files sent, the page closed before recognition began.
-          batchValue(
-            "awaiting-confirmation",
-            {},
-            {
-              batch_id: "00000000-0000-4000-8000-0000000000b2",
-              label: "c 等 4 个文件",
-              default_label: "c 等 4 个文件",
-              file_items: 4,
-              recognition: { state: "idle", recognized: 0, total: 4 },
-            },
-          ),
-          // Taken in, two papers left to decide.
-          batchValue(
-            "finished",
-            { created: 3, pending_decision: 2 },
-            {
-              batch_id: "00000000-0000-4000-8000-0000000000b3",
-              label: "d",
-              default_label: "d",
-            },
-          ),
-        ],
-        next_cursor: null,
-      };
+      if (path.endsWith("/preview"))
+        return {
+          batch: batchValue("collecting"),
+          recognition: { state: "running", recognized: 1, total: 4 },
+          summary: {},
+        };
+      return { items: listed, next_cursor: null };
     },
+    query: async () => ({ result: batchValue("finished", { created: 4 }) }),
   } as unknown as ApiClient;
-  const batches = await readWaitingBatches(api);
+  const batches = await readCollectingBatches(api);
   expect(calls[0]).toEqual({
     path: "/api/v1/intake/batches/list",
     body: {
       cursor: null,
       limit: 100,
       states: ["collecting", "awaiting-confirmation"],
-      needs_decision: true,
     },
   });
   const store = createProgressStore();
   store.setCollapsed(true);
   const folderName = (id: string) => (id === FOLDER ? "含能材料" : null);
-  syncWaitingBatches(api, batches, Date.now(), () => {}, store, folderName);
+  syncCollectingBatches(api, batches, Date.now(), () => {}, store, folderName);
   // Nothing asked of the service: no preview, no recognition.
   expect(calls).toHaveLength(1);
-  const items = store.get().items;
-  expect(items.every((i) => i.state === "waiting")).toBe(true);
-  // Found on the server: listed without opening the area.
+  expect(store.get().items).toHaveLength(1);
+  // Found on the server: listed without opening the area, and kept when it folds.
   expect(store.get().collapsed).toBe(true);
-  const by = (id: string) => store.byBatch(id)!;
-  // Each names its batch, and the folder kept on it.
-  expect(by(BATCH)).toMatchObject({
-    title: "导入 · PhysRevB 等 3 个文件 到「含能材料」",
-    stage: "3 个文件等你确认",
-    waitingSince: Date.parse("2026-12-04T16:00:00.000Z"),
-  });
-  expect(by(BATCH).actions.map((a) => a.label)).toEqual([
-    "确认",
-    "取消",
-    "打开批次",
-  ]);
-  expect(by("00000000-0000-4000-8000-0000000000b2")).toMatchObject({
-    title: "导入 · c 等 4 个文件",
+  store.markSeen();
+  store.setCollapsed(true);
+  const item = store.byBatch(BATCH)!;
+  expect(item).toMatchObject({
+    title: "导入 · c 等 4 个文件 到「含能材料」",
+    state: "done",
+    held: true,
     stage: "交了 4 个文件后中断",
   });
-  expect(
-    by("00000000-0000-4000-8000-0000000000b2").actions.map((a) => a.label),
-  ).toEqual(["入库已交的", "取消"]);
-  expect(by("00000000-0000-4000-8000-0000000000b3")).toMatchObject({
-    title: "导入 · d",
-    stage: "2 篇等你决定",
-  });
-  // Read again: not twice. Gone from the list: decided or cancelled, it leaves.
-  syncWaitingBatches(api, batches, Date.now(), () => {}, store);
-  expect(store.get().items).toHaveLength(3);
-  syncWaitingBatches(api, batches.slice(1), Date.now(), () => {}, store);
-  expect(store.byBatch(BATCH)).toBeUndefined();
-  expect(store.get().items).toHaveLength(2);
-});
+  expect(item.actions.map((a) => a.label)).toEqual(["入库已交的", "取消"]);
+  // Read again: not twice.
+  syncCollectingBatches(api, batches, Date.now(), () => {}, store);
+  expect(store.get().items).toHaveLength(1);
+  // 入库已交的: one preview starts recognition, then it runs to its end.
+  await item.actions[0]!.run();
+  expect(calls.filter((c) => c.path.endsWith("/preview")).length).toBe(1);
+  await expect
+    .poll(() => store.byBatch(BATCH)?.stage, { timeout: 5000 })
+    .toBe("已入库 4 篇，放进了「含能材料」");
+  // A held batch no longer in the list leaves.
+  const other = createProgressStore();
+  syncCollectingBatches(api, batches, Date.now(), () => {}, other);
+  syncCollectingBatches(api, [], Date.now() + 1, () => {}, other);
+  expect(other.get().items).toHaveLength(0);
+}, 15_000);
 
 it("follows a batch the service is still recognizing, as running, not as interrupted", async () => {
   const store = createProgressStore();
   const { api } = fakeApi([
-    batchValue("awaiting-confirmation"),
+    batchValue("collecting"),
     batchValue("finished", { created: 2 }),
   ]);
   const listed = parseIntakeBatchSummary(
     summaryValue(
-      "awaiting-confirmation",
+      "collecting",
       {},
       { recognition: { state: "running", recognized: 1, total: 2 } },
     ),
@@ -371,7 +354,7 @@ it("follows a batch the service is still recognizing, as running, not as interru
     const item = store.get().items[0];
     if (item) seen.push(`${item.state} ${item.stage}`);
   });
-  syncWaitingBatches(api, [listed], Date.now(), () => {}, store);
+  syncCollectingBatches(api, [listed], Date.now(), () => {}, store);
   expect(store.byBatch(BATCH)).toMatchObject({
     state: "running",
     stage: "正在认篇",
@@ -381,39 +364,34 @@ it("follows a batch the service is still recognizing, as running, not as interru
     .poll(() => store.byBatch(BATCH)?.state, { timeout: 5000 })
     .toBe("done");
   stop();
-  expect(seen).not.toContain("waiting 交了 2 个文件后中断");
+  expect(seen).not.toContain("done 交了 2 个文件后中断");
   expect(store.byBatch(BATCH)!.stage).toBe("已入库 2 篇");
 }, 15_000);
 
-it("says a batch's state in one set of words", () => {
+it("says a batch's state in one set of words, with nothing that waits for you", () => {
   const phase = (state: string, more: Record<string, unknown> = {}) =>
     phaseWord({
       batch_id: "x",
       state,
       result: state === "finished" ? "completed" : null,
-      confirmation: "batch",
-      counts: { pending_decision: 0 },
       ...more,
     });
   expect(phase("collecting")).toBe("正在交文件");
-  expect(phase("awaiting-confirmation")).toBe("等你确认");
   expect(phase("running")).toBe("正在入库");
   expect(phase("running", { kind: "topic" })).toBe("正在发现");
   expect(phase("finished")).toBe("完成");
-  expect(phase("finished", { counts: { pending_decision: 2 } })).toBe(
-    "等你决定",
-  );
+  expect(phase("finished", { result: "partial" })).toBe("部分完成");
   expect(phase("cancelled")).toBe("已取消");
   expect(phase("withdrawn")).toBe("已撤回");
-  // Before confirmation, by the batch's recognition (06 2.1.6).
-  const pending = (recognition: string, confirmation = "after-recognition") =>
+  // While collecting, by the batch's recognition (06 2.1.6); a batch kept
+  // as awaiting-confirmation from before reads the same way.
+  const pending = (recognition: string, state = "collecting") =>
     batchPhase(
       parseIntakeBatch(
         batchValue(
-          "awaiting-confirmation",
+          state,
           {},
           {
-            confirmation,
             recognition: { state: recognition, recognized: 0, total: 2 },
           },
         ),
@@ -422,8 +400,5 @@ it("says a batch's state in one set of words", () => {
   expect(pending("idle")).toBe("sending");
   expect(pending("running")).toBe("recognizing");
   expect(pending("done")).toBe("importing");
-  expect(pending("cancelled")).toBe("confirming");
-  // Confirmed by a person: it waits for you once recognized.
-  expect(pending("done", "batch")).toBe("confirming");
-  expect(pending("running", "batch")).toBe("recognizing");
+  expect(pending("done", "awaiting-confirmation")).toBe("importing");
 });
