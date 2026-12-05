@@ -34,7 +34,7 @@ pnpm sciretriever web --port 4174
 - `api_key` 每次重启都会变。想用固定密码，启动前设置环境变量 `SCIRETRIEVER_WEB_PASSWORD`（至少 12 个字符）。
 - 服务在服务器上、人在自己电脑上时，直接访问 `http://服务器IP:4174/`；或者用 SSH 端口映射：`ssh -L 4174:localhost:4174 <服务器>`，然后打开 `http://localhost:4174/`。
 - 目前只有普通 HTTP，密码和文献在网络上不加密。请只在可信网络里用，或走 SSH 端口映射。
-- 登录 12 小时后过期，服务重启后也要重新登录。
+- 登录会记住这个浏览器，30 天不用才过期；规则见 [Web 指南](web-workbench.md#启动与数据库绑定)。
 
 第一次启动会自动建好空库，数据都在 `~/.sciretriever/` 下：`catalog.sqlite` 是文献数据库，`artifacts/` 是 PDF 等文件，`config.toml` 是配置。备份时这三样要一起备份。
 

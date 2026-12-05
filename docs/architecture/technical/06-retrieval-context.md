@@ -379,6 +379,8 @@ IntakeBatch
   pdf: has_pdf, unavailable, pending   # 读取时按当前库现算，按版本
   full_text: FullTextCounts            # 定义同 2.1.8，按论文，范围是批次成员，读取时现算
   progress: IntakeProgress | None      # 只有 running 的 import 批次有
+  file_items: int                      # 交来的只有文件的条目数（文献与材料 6.4.3），没有为 0
+  recognition: {state, recognized, total} | None   # 只有文件的条目在确认前的认篇状态，取值同文献与材料 6.4.6 的预览；没请求过预览为 idle，没有这类条目或已确认为 None
   estimates: {acquire_pdf: int, parse: int}   # 批次页“接着做什么”的两个预估数
   source_failures
 
