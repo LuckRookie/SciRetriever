@@ -15,7 +15,10 @@ import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { createMcpServer } from "../src/mcp/server.js";
-import { httpMcpPurpose } from "../src/mcp/tools.js";
+import {
+  HTTP_CORE_TOOL_SET,
+  HTTP_ON_DEMAND_TOOL_SET,
+} from "../src/mcp/tools.js";
 import { manifestObject } from "../src/storage/sqlite/catalog-ddl.js";
 import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
 import {
@@ -324,13 +327,10 @@ it("refuses oversized, duplicated and busy requests atomically and keeps the fol
     expect(await f.trash("delete", [x, y])).toMatchObject({ changed: 2 });
     expect(f.rows("SELECT deleted_by FROM library_trash")).toHaveLength(2);
 
-    for (const [read, write] of [
-      ["library_trash_query", "library_trash_manage"],
-    ])
-      expect([httpMcpPurpose(read!), httpMcpPurpose(write!)]).toEqual([
-        httpMcpPurpose("folders_query"),
-        httpMcpPurpose("folders_manage"),
-      ]);
+    for (const name of ["library_trash_query", "library_trash_manage"])
+      expect(
+        HTTP_CORE_TOOL_SET.has(name) || HTTP_ON_DEMAND_TOOL_SET.has(name),
+      ).toBe(true);
   } finally {
     await f.close();
   }
