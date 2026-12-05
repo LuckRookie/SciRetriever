@@ -1491,7 +1491,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 | 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reading`       | 阅读与全文 | `document_inspect`、`document_annotation`、`search_context`、`read_artifact_chunk`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                                                                                                                                    |
-| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_resolve`                                                                                               |
+| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`                                                                                                 |
 | `intake`        | 入库       | `intake_batch_report`、`intake_batch_rename`、`lookup_metadata`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                                                                                                                                                                                                     |
 | `tasks`         | 任务       | `read_task`、`task_run`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                         |
 | `processing`    | 加工与翻译 | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                                                                                                                                                     |
@@ -1512,11 +1512,11 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **疑似重复：扫库**：扫库的判定、运行与合并的做法见[文献与材料 6.4.17](03-literature-materials.md#6417-疑似重复扫库)，这里只写接口。三个工具在 `organize` 一类，与网页路由一一对应。网页路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 query 与 maintenance 路由的规则只认网页登录（[2.4.1](#241-机器接入web-密钥)）；Agent 用 MCP 工具。
 
-| 工具                 | HTTP                                          | 输入                                                                                        | 返回                                                                            |
-| -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `duplicates_scan`    | `POST /api/v1/maintenance/duplicates-scan`    | `{}`                                                                                        | `{job_id}`；已有一次扫描在跑时返回那一次的 `job_id`，不另起                     |
-| `duplicates_query`   | `POST /api/v1/query/duplicates`               | `{cursor?:pair_id\|null, limit?:number}`，默认 50，最多 200                                 | `{scan:{job_id, state, finished_at}\|null, items:DuplicatePair[], next_cursor}` |
-| `duplicates_resolve` | `POST /api/v1/maintenance/duplicates-resolve` | `{operation:"merge", pair_id, keep:LiteratureId}` 或 `{operation:"not-duplicate", pair_id}` | `{operation, pair_id, kept:LiteratureId\|null, removed:LiteratureId\|null}`     |
+| 工具               | HTTP                                        | 输入                                                        | 返回                                                                            |
+| ------------------ | ------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `duplicates_scan`  | `POST /api/v1/maintenance/duplicates-scan`  | `{}`                                                        | `{job_id}`；已有一次扫描在跑时返回那一次的 `job_id`，不另起                     |
+| `duplicates_query` | `POST /api/v1/query/duplicates`             | `{cursor?:pair_id\|null, limit?:number}`，默认 50，最多 200 | `{scan:{job_id, state, finished_at}\|null, items:DuplicatePair[], next_cursor}` |
+| `duplicates_merge` | `POST /api/v1/maintenance/duplicates-merge` | `{pair_id, keep:LiteratureId}`                              | `{pair_id, kept:LiteratureId, removed:LiteratureId}`                            |
 
 ```text
 DuplicatePair
@@ -1535,10 +1535,10 @@ DuplicateSide
   has_pdf: bool                      # 有没有主 PDF
 ```
 
-- `scan` 是最近一次扫描；从没扫过时为 null，`items` 为空。`state` 取任务状态；扫描在跑时 `items` 仍是上一份清单。清单按相似度从高到低、相同时按 `pair_id` 排序。
-- `duplicates_scan` 不改文献，不调用模型、不联网；`duplicates_query` 只读；`duplicates_resolve` 标注 `destructiveHint: true`。
-- `merge` 的 `keep` 必须是这一对中的一篇，否则返回 `mcp-input-invalid`（HTTP 400 `duplicate-keep-invalid`）。`pair_id` 不在当前清单里返回 404 `duplicate-pair-missing`；这一对中有一篇已删除、已撤回或已被合并时返回 409 `duplicate-pair-stale`，要重新扫描；有排队中或运行中的任务以其中一篇为目标时返回 409 `duplicate-pair-busy`，判断与 `library-trash-busy` 相同（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)）。
-- `merge` 返回 `kept` 为保留的一篇、`removed` 为进入最近删除的一篇；`not-duplicate` 两者都为 null。操作记录的操作名为 `duplicates-resolve` 与 `operation`。
+- `scan` 是最近一次完成的扫库任务，清单取自它的结果；从没扫过时为 null，`items` 为空。`state` 取任务状态；新的扫描在跑时 `items` 仍是上一次的清单。`pair_id` 只在这一次扫描里有效。清单按相似度从高到低、相同时按 `pair_id` 排序。
+- `duplicates_scan` 不改文献，不调用模型、不联网；`duplicates_query` 只读；`duplicates_merge` 标注 `destructiveHint: true`。
+- `keep` 必须是这一对中的一篇，否则返回 `mcp-input-invalid`（HTTP 400 `duplicate-keep-invalid`）。`pair_id` 不在最近一次扫描的清单里返回 404 `duplicate-pair-missing`；这一对中有一篇已删除、已撤回或已被合并时返回 409 `duplicate-pair-stale`，要重新扫描；有排队中或运行中的任务以其中一篇为目标时返回 409 `duplicate-pair-busy`，判断与 `library-trash-busy` 相同（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)）。
+- 返回 `kept` 为保留的一篇、`removed` 为进入最近删除的一篇。操作记录的操作名为 `duplicates-merge`，记下两篇与移过去的内容。
 
 **`archive_manage` 的 `resolve`**：`{operation:"resolve", request:{issue_ids, resolution:"redo"|"acknowledge"}}`，`issue_ids` 是需处理条目，1–1,000 条。`redo` 重做这些条目记下的出问题与被跳过的步骤，已经做完、输入没变的不重做，同一篇文献的几条合成一次，返回建档任务 `{job}`；`acknowledge` 是使用者确认已处理，条目移出清单，不补造缺失的事实，返回 `{issues}`。规则见[文档与证据 6.8](04-document-evidence.md#68-步骤出问题时)。`build` 与 `resume` 不变。
 
