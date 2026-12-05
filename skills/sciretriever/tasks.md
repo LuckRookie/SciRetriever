@@ -1,6 +1,6 @@
 # 任务、加工与翻译
 
-获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。提交只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。请求与返回的完整字段以工具定义为准。
+获取 PDF、解析全文、加工、翻译、识别书目都在后台以任务运行。提交只返回任务编号，不代表完成。按编号跟进，不因等待而重复提交。请求与返回的完整字段以工具定义为准。`list_tasks`、`inspect_task` 是核心工具；`read_task`、`task_run`、`control_task`、`resolve_intervention`、`usage_estimate` 在按需取用的 `tasks` 一类，加工与翻译的工具在 `processing` 一类（见 [SKILL.md](SKILL.md) 的约定）。
 
 ## 看任务
 

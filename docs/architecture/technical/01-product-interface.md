@@ -1482,7 +1482,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 #### 核心工具与按需取用
 
-按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md)，`tools/list` 只列核心工具与两个取用工具，其余工具不列出，经 `more_tools` 取定义、经 `call_tool` 调用。能做的事与 ADR 0075 相同。本机 stdio 版照旧列出它原有的全部工具，不提供 `more_tools`、`call_tool`；`document_read` 与 `document_inspect` 的拆分两边相同（工具定义只有一份）。
+按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md)，`tools/list` 只列核心工具与两个取用工具，其余工具不列出，经 `more_tools` 取定义、经 `call_tool` 调用。能做的事与 ADR 0075 相同。按需取用的工具虽然不列出，`tools/call` 直接按名称调用照样放行（与经 `call_tool` 相同），旧脚本不受影响。本机 stdio 版照旧列出它原有的全部工具，不提供 `more_tools`、`call_tool`；`document_read` 与 `document_inspect` 的拆分两边相同（工具定义只有一份）。
 
 **核心工具**（27 个，直接调用）：`status`、`search_library`、`read_literature`、`document_read`、`read_references`、`marks_query`、`marks_manage`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`uncollect_literatures`、`library_trash_manage`、`add_literatures`、`import_bibliography`、`intake_batches`、`intake_batch_status`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`、`acquire_pdf`、`archive_manage`、`list_tasks`、`inspect_task`、`export_bibliography`。
 
@@ -1513,6 +1513,8 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 - 输入 `{name, arguments}`。`name` 必须是上表里的工具；是核心工具、取用工具本身或不存在的名称时返回 `mcp-input-invalid`，`data.hint` 说明核心工具直接调用、或先用 `more_tools` 查名称。
 - 照被调工具自己的定义校验 `arguments`，执行与返回都与直接调用该工具相同（含错误码、`structuredContent` 与 `isError`）。操作记录、审计与共同视野的读取记录记下被调工具的名称。
 - 标注：`readOnlyHint: false`、`destructiveHint: true`、`openWorldHint: true`。
+
+**取用与读法错误的返回**：上面几处 `mcp-input-invalid` 都作为工具结果返回（`isError: true`，`structuredContent` 里是 `{protocol_version:1, result:{failure:{code, message, data:{hint}}}}`），不作为 JSON-RPC 协议错误，模型能看到并自己改正。参数校验失败时 `failure` 另带 `fields: [{path, reason}]`，不回显参数的值。
 
 **描述与总量**
 

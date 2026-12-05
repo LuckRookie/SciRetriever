@@ -152,7 +152,7 @@ LibrarySort =
 
 LibrarySearchRequest
   query: LibraryQuery
-  sort: LibrarySort = "publication-year-desc"
+  sort?: LibrarySort        # 省略时为 intake-desc；query.recently_opened 时为 opened-desc；经 MCP 且有 query.text 时为 relevance
   limit: int = 50
   cursor: str | None = None
   window_cursor?: str        # 上一页的 next_window_cursor，查更早的一窗；与 cursor 互斥

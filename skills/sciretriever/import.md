@@ -1,6 +1,6 @@
 # 代使用者入库
 
-一次入库使用一个批次：建批次 → 交数据 → 预览 → 确认 → 读进度并交文件 → 读报告。批次在网页“找文献”的批次记录里；等确认、等决定时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。先看下面几种常见情况有没有现成的办法，没有再走手动的批次。
+一次入库使用一个批次：建批次 → 交数据 → 预览 → 确认 → 读进度并交文件 → 读报告。批次在网页“找文献”的批次记录里；等确认、等决定时也出现在右下角“进行中”。单篇网页收藏交给扩展；Zotero 见 [source-zotero.md](source-zotero.md)。本篇的 `intake_batch_report` 与补交 PDF 的几个工具在按需取用的 `intake` 一类。先看下面几种常见情况有没有现成的办法，没有再走手动的批次。
 
 手动走批次时，先取得文献库自己的接口说明，请求文件依照它生成，不要从记忆拼字段、格式或限额（命令里的脚本只引用密钥文件，不把密钥放进命令行）：
 
@@ -58,7 +58,7 @@ python3 "$SKILL_DIR/scripts/connection.py" request POST /api/v1/intake/batches/<
 - 没认出的：默认不入库。告诉使用者是哪几行，请他给出 DOI 或更完整的标题；只有他明确要求时才决定入库。
 - 没有导入的行：不支持的网址、太短或太长的标题、重复的行，按行号原样告诉使用者。
 
-`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id, doi? }`，一次一篇。`reference_id` 是这篇文献参考文献表里的序号：用 `document_annotation` 读这篇的 `references`，取那一条的 `reference_index`，写成字符串。多篇时逐条调用，或把它们的 DOI 一起交给逐行的 `add_literatures`。它与 `text`、`lines` 互斥，从一篇文献已解析的参考文献里同步入库单篇：优先使用该条参考文献已解析出的 DOI（此时忽略可选的 `doi`）；若参考文献本身没有解析出 DOI，可使用请求里可选的 `doi`（须为合法 DOI 写法，按规范写法比较；不合法时拒绝），两样都没有时返回 `reference-without-doi`，归属不符返回 `reference-not-found`。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹。
+`add_literatures` 也支持传入 `from_reference: { literature_id, reference_id, doi? }`，一次一篇。`reference_id` 是这篇文献参考文献表里那一条的序号 `reference_index`，写成字符串；用按需取用的 `document_inspect` 的 `reference-texts` 读这篇的参考文献就能看到。多篇时逐条调用，或把它们的 DOI 一起交给逐行的 `add_literatures`。它与 `text`、`lines` 互斥，从一篇文献已解析的参考文献里同步入库单篇：优先使用该条参考文献已解析出的 DOI（此时忽略可选的 `doi`）；若参考文献本身没有解析出 DOI，可使用请求里可选的 `doi`（须为合法 DOI 写法，按规范写法比较；不合法时拒绝），两样都没有时返回 `reference-without-doi`，归属不符返回 `reference-not-found`。结果返回 `{ outcome, literature_id, batch_id, title }`：已在文献库为 `in-library`，原为候选则直接收入库为 `collected`（两者都不建批次），库内没有则建单条 `lookup` 批次同步查书目入库为 `added`（来源均无书目时以参考文献解析出的题名、作者、年份、期刊与 DOI 入库并标为书目待补）；不会自动获取 PDF 或加入文件夹。
 
 ## 只有 PDF，没有书目文件
 

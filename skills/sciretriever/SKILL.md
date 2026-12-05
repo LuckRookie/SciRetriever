@@ -11,6 +11,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 
 - `SKILL_DIR`：本文件所在的目录。`CONFIG_DIR`：连接设置的目录，默认 `~/.config/sciretriever`；脚本省略 `--config-dir` 时就用它。`WORK_DIR`：你自己选的一个私有临时目录。
 - Python 命令：Linux、macOS 用 `python3`，Windows 用 `py -3` 或 `python`。
+- **按需取用的工具**：HTTP 版 MCP 只列出常用的核心工具。文中提到的工具不在你的工具列表里时，它是按需取用的：`more_tools({})` 列出类别（阅读与全文 `reading`、整理 `organize`、入库 `intake`、任务 `tasks`、加工与翻译 `processing`、提取 `extraction`、校订 `proofread`、配置 `configuration`、维护 `maintenance`），`more_tools({topic})` 取那一类工具的定义，再用 `call_tool({name, arguments})` 调用。经 `call_tool` 调用与直接调用效果相同；客户端会对每次 `call_tool` 征求确认。
 - 调 MCP 工具时，客户端里已接上 MCP 就直接调；没接上时用 `python3 "$SKILL_DIR/scripts/connection.py" mcp <工具名> --args @<JSON 文件>`。参数写进文件再传，Windows 的 PowerShell 也不会弄坏引号。
 - 入库接口的请求文件外层都是 `{"protocol_version":1,"request":…}`；`empty.json` 指 `{"protocol_version":1,"request":{}}`。
 

@@ -121,6 +121,7 @@ PDF 上传按以下顺序调用（stdio 版只在 `--maintenance` 下提供）�
 - 凭密钥的会话只用于 MCP 与入库接口，不签发 Web 登录 Cookie。
 - 重启不换密钥。删掉密钥文件重新生成或换了固定密码后，旧密钥立即失效：经 SSH 拷贝的 Agent 收到 401 时自己再拷一次；SSH 要输密码时，请使用者运行一次拷贝命令。不能单独撤销某一个，要撤销就换密钥。
 - 装好之后，导入（含 Zotero）、检索、阅读与发起任务都按 skill（源文件在 [`skills/sciretriever/`](../../skills/sciretriever/SKILL.md)）与 MCP 的工具去做。HTTP 是明文，只在可信局域网、VPN 或 SSH 端口转发中使用。下面“连接正在运行的 Web 服务”是在服务器上用 CLI 与 stdio 版 MCP 的方式，两者并存。
+- HTTP 版 MCP 只列出 27 个核心工具与 `more_tools`、`call_tool`，其余工具按类别用 `more_tools({topic})` 取定义、用 `call_tool({name, arguments})` 调用，能力与本机维护版相同；`document_read` 只留概况、目录、阅读层、片段四种读法，其余在 `document_inspect`。名单见[产品接口](../architecture/technical/01-product-interface.md#核心工具与按需取用)，决定见 [ADR 0078](../architecture/decisions/0078-mcp-core-tools-and-on-demand.md)。
 - HTTP 版 MCP 另提供仅适用于连着网页工作台的两个共同视野工具（stdio 版不提供）：`shared_view_query`（只读，读取当前打开着的网页视野与待看列表，并记录最近读取时间）与 `shared_view_show`（把一篇文献/锚点/批注、范围或本工作台相对地址附一句话发到网页“进行中”等人点开）。合同见[产品接口 4.6](../architecture/technical/01-product-interface.md#46-共同视野)。
 
 ## 连接正在运行的 Web 服务

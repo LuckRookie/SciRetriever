@@ -9,6 +9,8 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp tools/list
 python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR/search.json"
 ```
 
+本篇用到的按需取用工具在 `reading`（`document_inspect`、`document_annotation`、`archive_query`）、`organize`（`library_trash_query`、`recognize_literatures`）、`intake`（`intake_batch_report`）与 `tasks`（`read_task`、`usage_estimate`）几类。
+
 其中 `search.json` 例如 `{"query":{"text":"<检索词>","collection_scope":"collected"},"sort":"relevance","limit":20}`。脚本每次调用都打开会话、执行、再关闭；输出是一个 JSON-RPC 对象，工具的结果在 `result.structuredContent` 里。
 
 ## 文献库与候选
@@ -26,6 +28,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 - 一篇文献有没有全文，先看文献详情（`read_literature`）：主 PDF 没有默认文本、缺的步骤是解析时，就是还没有全文。这时照实告诉使用者这篇还没有全文，要解析全文才有。读全文的工具报错时先看错误码：是请求写错（输入无效）就按提示改请求，不要说成“这篇没有全文”。
 - 一个连接复用同一个 MCP 会话，用完关闭。全库最多 64 个 MCP 会话，闲置 30 分钟后释放；超了返回 `mcp-session-limit`（429），按 `Retry-After` 等一会再试。
 - 打开阅读一篇候选不会让它进入文献库。
+- **读全文的顺序**：`document_read` 先 `describe`（看阅读层与译文的状态），再 `layers` 取概览（`part: "overview"`），需要时取脉络（`part: "outline"`，每页最多 50 条），最后用 `outline` 找节、用 `slice` 读原文片段。要译文或对照时，`slice` 带 `text: "translation"` 或 `"bilingual"`，可选 `target_language`（默认是文献库的语言）；没有译文时返回 `translation-unavailable`。其余读法（逐段 `segments`、译文单元 `translation`、图表 `figures`、参考文献原文 `reference-texts`、依据 `evidence` 等）在按需取用的 `document_inspect` 里，读法交错工具会提示该用哪个。
 - 解析过全文的文献可能带有译文（机器翻译，默认简体中文）。读全文时先看文档说明里的译文状态；使用者要中文或对照时，按接口定义用译文或对照的读法。**引用、摘录原话和给出处时一律用原文**，译文只用来帮助阅读，并向使用者说明它是机器翻译。没有译文时照实说，不要自己翻译后冒充库里的译文。
 - 解析过全文的文献通常还有**概览与脉络**：概览是提要、作者列的关键词、各节的节旨与主干段的批语、作者给出的数据和作者自己写出的局限；脉络是正文每一段一条批语和它在这一段原文里的依据。它们只复述原文，不含模型自己的评判。要判断一篇文献值不值得读、或要快速掌握它的内容时，先读文档说明里的阅读层状态，有就先取概览，需要时取脉络，再读全文。批语与提要是机器写的，向使用者转述时说明这一点；**引用和摘录用依据里的原文**。没有阅读层时照实说（长文档与很短的文献没有），不要自己总结后冒充库里的概览。
 - 入库后核对：读取批次状态、进度与报告（`intake_batch_status`、`intake_batch_report`），再按使用者要求检索新入库的文献。
