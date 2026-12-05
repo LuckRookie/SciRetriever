@@ -89,9 +89,12 @@ import {
   sharedViewChanged,
   takeReveal,
   useSharedViewPart,
-  type SharedReading,
-  type SharedReadingAnchor,
 } from "../../data/shared-view.js";
+import type {
+  LiteratureId,
+  SharedViewReading,
+  SharedViewReadingAnchor,
+} from "@sciretriever/contracts";
 import { download, OperationDialog } from "../library/OperationDialog.js";
 import { useLibraryRemoval } from "../library/Uncollect.js";
 import { ReaderInformation, ReaderRelations } from "./ReaderInformation.js";
@@ -678,26 +681,28 @@ export default function Reader() {
     () => {
       const material =
         mode === "pdf" ? "pdf" : mode === "doc" ? "document" : null;
+      // The engine's anchor (reading-experience 4.1) as 4.6 has it.
       const place = (
         anchor: ReturnType<NonNullable<ReaderFrame["anchor"]>>,
-      ): SharedReadingAnchor | null =>
+      ): SharedViewReadingAnchor | null =>
         !anchor
           ? null
           : anchor.kind === "doc"
-            ? {
-                material: "document",
-                document_version_id: versionShown,
-                start_utf8: anchor.start,
-                ratio: Number(anchor.ratio.toFixed(3)),
-              }
+            ? versionShown
+              ? {
+                  kind: "document",
+                  document_version_id: versionShown,
+                  start_utf8: anchor.start,
+                  ratio: Number(anchor.ratio.toFixed(4)),
+                }
+              : null
             : {
-                material: "pdf",
-                pdf_sha256: pdfSha,
+                kind: "pdf",
                 page: anchor.page,
-                ratio: Number(anchor.ratio.toFixed(3)),
+                ratio: Number(anchor.ratio.toFixed(4)),
               };
       return {
-        literature_id: id,
+        literature_id: id as LiteratureId,
         material,
         pdf_sha256: material === "pdf" ? pdfSha : null,
         document_version_id: material === "document" ? versionShown : null,
@@ -706,7 +711,7 @@ export default function Reader() {
         language: material ? shownText : null,
         anchor: material ? place(frame.current?.anchor?.() ?? null) : null,
         visible: material
-          ? visibleRange(body.current, material, pdfSha, versionShown)
+          ? visibleRange(body.current, material, versionShown)
           : null,
         ...marks.shared(),
       };
@@ -3624,9 +3629,8 @@ export default function Reader() {
 function visibleRange(
   host: HTMLElement | null,
   material: "pdf" | "document",
-  pdfSha: string | null,
   version: string | null,
-): SharedReading["visible"] {
+): SharedViewReading["visible"] {
   if (!host) return null;
   const area = host.getBoundingClientRect();
   const onScreen = (el: HTMLElement) => {
@@ -3637,9 +3641,8 @@ function visibleRange(
     const pages = [
       ...host.querySelectorAll<HTMLElement>(".reading-pdf-page[data-pdf-page]"),
     ].filter(onScreen);
-    const page = (el: HTMLElement): SharedReadingAnchor => ({
-      material: "pdf",
-      pdf_sha256: pdfSha,
+    const page = (el: HTMLElement): SharedViewReadingAnchor => ({
+      kind: "pdf",
       page: Number(el.dataset.pdfPage),
       ratio: 0,
     });
@@ -3652,8 +3655,9 @@ function visibleRange(
       ".reader-view:not([hidden]) article > section[data-byte-start]",
     ),
   ].filter(onScreen);
-  const block = (el: HTMLElement): SharedReadingAnchor => ({
-    material: "document",
+  if (!version) return null;
+  const block = (el: HTMLElement): SharedViewReadingAnchor => ({
+    kind: "document",
     document_version_id: version,
     start_utf8: Number(el.dataset.byteStart),
     ratio: 0,

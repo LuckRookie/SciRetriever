@@ -1,4 +1,20 @@
 import { useEffect, useRef } from "react";
+import {
+  parseSharedShow,
+  parseSharedViewSettings,
+  parseSharedViewUpsertRequest,
+  SHARED_VIEW_LIMITS,
+  SHARED_VIEW_PAGES,
+  type SharedShow,
+  type SharedShowLiteratureLocation,
+  type SharedShowResolveAction,
+  type SharedViewLibrary,
+  type SharedViewPage,
+  type SharedViewReading,
+  type SharedViewSettings,
+  type SharedViewSettingsSection,
+  type SharedViewUpsertRequest,
+} from "@sciretriever/contracts";
 import type { ApiClient } from "./api.js";
 
 /**
@@ -12,77 +28,17 @@ import type { ApiClient } from "./api.js";
  * `{enabled:false}` (the setting is off) it stops until `resumeSharedView`.
  */
 
-/** The library-like pages: what is listed, the paper beside it, the chosen. */
-export interface SharedLibrary {
-  readonly query: unknown;
-  readonly folder_id: string | null;
-  readonly batch_id: string | null;
-  readonly sort: string | null;
-  readonly focused_literature_id: string | null;
-  readonly selection: {
-    readonly count: number;
-    readonly literature_ids: readonly string[];
-  };
-}
-/** A selection or a location, shaped as a mark's anchor (user organization 5.2). */
-export interface SharedPdfAnchor {
-  readonly sha256: string;
-  readonly page: number;
-  readonly rects: readonly (readonly [number, number, number, number])[];
-}
-export interface SharedDocumentAnchor {
-  readonly document_version_id: string;
-  readonly start_utf8: number;
-  readonly end_utf8: number;
-}
-/** A reading position (reading-experience 4.1) as the service is told it. */
-export type SharedReadingAnchor =
-  | {
-      readonly material: "document";
-      readonly document_version_id: string | null;
-      readonly start_utf8: number;
-      readonly ratio: number;
-    }
-  | {
-      readonly material: "pdf";
-      readonly pdf_sha256: string | null;
-      readonly page: number;
-      readonly ratio: number;
-    };
-export interface SharedReading {
-  readonly literature_id: string;
-  readonly material: "pdf" | "document" | null;
-  readonly pdf_sha256: string | null;
-  readonly document_version_id: string | null;
-  readonly view: string;
-  readonly layer: string | null;
-  readonly language: string | null;
-  readonly anchor: SharedReadingAnchor | null;
-  readonly visible: {
-    readonly from: SharedReadingAnchor;
-    readonly to: SharedReadingAnchor;
-  } | null;
-  readonly selection: {
-    readonly quote: string;
-    readonly quote_prefix: string;
-    readonly quote_suffix: string;
-    readonly pdf: SharedPdfAnchor | null;
-    readonly document: SharedDocumentAnchor | null;
-  } | null;
-  readonly focused_mark_id: string | null;
-  readonly visible_mark_ids: readonly string[];
-}
 interface Parts {
-  library: SharedLibrary;
-  reading: SharedReading;
-  /** The settings page: its section's name, no value being filled in. */
-  settings: string;
+  library: SharedViewLibrary;
+  reading: SharedViewReading;
+  /** The settings page: its section's id, no value being filled in. */
+  settings: SharedViewSettingsSection;
 }
 export type SharedPartName = keyof Parts;
 /** At most this many chosen papers and visible marks (4.6). */
-export const SHARED_SELECTION_LIMIT = 1000;
-export const SHARED_VISIBLE_MARKS_LIMIT = 200;
-export const SHARED_QUOTE_LIMIT = 4000;
+export const SHARED_SELECTION_LIMIT = SHARED_VIEW_LIMITS.selection_literatures;
+export const SHARED_VISIBLE_MARKS_LIMIT = SHARED_VIEW_LIMITS.visible_marks;
+export const SHARED_QUOTE_LIMIT = SHARED_VIEW_LIMITS.quote;
 
 const parts = new Map<SharedPartName, () => unknown>();
 const listeners = new Set<() => void>();
@@ -145,9 +101,14 @@ export function sharedAddress(href: string = location.href): string {
   const search = url.searchParams.toString();
   return `/${search ? `?${search}` : ""}`;
 }
-/** The view as sent, without its two times. */
+/** The view as sent, without the time of the last interaction. */
 export function collectSharedView(href: string = location.href) {
-  const page = new URL(href).searchParams.get("view") ?? "lib";
+  const parameters = new URL(href).searchParams;
+  const view = parameters.get("view");
+  // The address's page; a paper open is the reader (4.6 `page`).
+  const page: SharedViewPage = parameters.get("literature")
+    ? "reader"
+    : (SHARED_VIEW_PAGES.find((p) => p === view) ?? "lib");
   const read = <K extends SharedPartName>(name: K) => {
     try {
       return (parts.get(name)?.() ?? null) as Parts[K] | null;
@@ -183,27 +144,36 @@ export function startSharedView(api: ApiClient): () => void {
     timer: ReturnType<typeof setTimeout> | null = null,
     beat: ReturnType<typeof setInterval> | null = null,
     lastSent = "",
-    updatedAt = new Date().toISOString(),
-    interactedAt = updatedAt,
+    interactedAt = new Date().toISOString(),
     sentInteraction = 0,
     stopped = false;
   const send = async (force: boolean) => {
     timer = null;
     if (!enabled || stopped) return;
     const content = JSON.stringify(collectSharedView());
-    if (content !== lastSent) updatedAt = new Date().toISOString();
-    else if (!force && Date.parse(interactedAt) <= sentInteraction) return;
+    if (
+      content === lastSent &&
+      !force &&
+      Date.parse(interactedAt) <= sentInteraction
+    )
+      return;
     lastSent = content;
     sentInteraction = Date.parse(interactedAt);
+    let request: SharedViewUpsertRequest;
     try {
-      const answer = await api.request("/api/shared-view", {
+      // The contract's own check: what it would refuse is not sent.
+      request = parseSharedViewUpsertRequest({
         view_id: id,
         view: {
           ...(JSON.parse(content) as object),
-          updated_at: updatedAt,
           interacted_at: interactedAt,
         },
       });
+    } catch {
+      return;
+    }
+    try {
+      const answer = await api.request("/api/shared-view", request);
       if (answer.enabled === false) pause();
     } catch (error) {
       // An older service has no shared view: nothing to send to.
@@ -267,169 +237,43 @@ export function startSharedView(api: ApiClient): () => void {
 }
 
 /** 设置 → Agent 与扩展 → 共同视野. */
-export interface SharedViewSettings {
-  readonly enabled: boolean;
-  readonly last_read_at: string | null;
-  readonly last_read_by: string | null;
-}
-const text = (v: unknown) => (typeof v === "string" && v ? v : null);
-function readSettings(value: Record<string, unknown>): SharedViewSettings {
-  return {
-    // A broken record reads as the default, on (4.6).
-    enabled: value.enabled !== false,
-    last_read_at: text(value.last_read_at),
-    last_read_by: text(value.last_read_by),
-  };
-}
 export async function readSharedViewSettings(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<SharedViewSettings> {
-  return readSettings(await api.read("/api/shared-view/settings", signal));
+  return parseSharedViewSettings(
+    await api.read("/api/shared-view/settings", signal),
+  );
 }
 export async function writeSharedViewSettings(
   api: ApiClient,
   enabled: boolean,
 ): Promise<SharedViewSettings> {
-  const value = readSettings(
+  const value = parseSharedViewSettings(
     await api.request("/api/shared-view/settings", { enabled }),
   );
   if (value.enabled) resumeSharedView();
   return value;
 }
 
-/** Where an Agent's “给你看” points (4.6 `SharedShow.target`). */
-export type SharedLocation =
-  | { readonly mark_id: string }
-  | { readonly pdf: SharedPdfAnchor }
-  | { readonly document: SharedDocumentAnchor };
-export type SharedShowTarget =
-  | {
-      readonly kind: "literature";
-      readonly literature_id: string;
-      readonly location: SharedLocation | null;
-    }
-  | {
-      readonly kind: "scope";
-      readonly folder_id: string | null;
-      readonly batch_id: string | null;
-      readonly filter_id: string | null;
-      readonly query: unknown;
-    }
-  | { readonly kind: "address"; readonly address: string };
-export interface SharedShow {
-  readonly show_id: string;
-  readonly target: SharedShowTarget;
-  readonly note: string;
-  readonly state: "waiting" | "opened" | "dismissed" | "expired";
-  readonly created_at: string;
-}
-const record = (v: unknown): Record<string, unknown> | null =>
-  v && typeof v === "object" && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null;
-const count = (v: unknown) =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
-function readRects(v: unknown): SharedPdfAnchor["rects"] | null {
-  if (!Array.isArray(v) || !v.length) return null;
-  const rects = v.flatMap((r) =>
-    Array.isArray(r) &&
-    r.length === 4 &&
-    r.every((n) => typeof n === "number" && Number.isFinite(n))
-      ? [r as unknown as readonly [number, number, number, number]]
-      : [],
-  );
-  return rects.length === v.length ? rects : null;
-}
-function readLocation(v: unknown): SharedLocation | null {
-  const r = record(v);
-  if (!r) return null;
-  if (text(r.mark_id)) return { mark_id: r.mark_id as string };
-  const pdf = record(r.pdf),
-    doc = record(r.document);
-  if (pdf && text(pdf.sha256) && count(pdf.page) && readRects(pdf.rects))
-    return {
-      pdf: {
-        sha256: pdf.sha256 as string,
-        page: pdf.page as number,
-        rects: readRects(pdf.rects)!,
-      },
-    };
-  if (
-    doc &&
-    text(doc.document_version_id) &&
-    count(doc.start_utf8) !== null &&
-    count(doc.end_utf8) !== null
-  )
-    return {
-      document: {
-        document_version_id: doc.document_version_id as string,
-        start_utf8: doc.start_utf8 as number,
-        end_utf8: doc.end_utf8 as number,
-      },
-    };
-  return null;
-}
-function readTarget(v: unknown): SharedShowTarget | null {
-  const r = record(v);
-  if (!r) return null;
-  if (r.kind === "literature" && text(r.literature_id))
-    return {
-      kind: "literature",
-      literature_id: r.literature_id as string,
-      location: readLocation(r.location),
-    };
-  if (r.kind === "scope") {
-    const scope = {
-      kind: "scope" as const,
-      folder_id: text(r.folder_id),
-      batch_id: text(r.batch_id),
-      filter_id: text(r.filter_id),
-      query: record(r.query),
-    };
-    return scope.folder_id || scope.batch_id || scope.filter_id || scope.query
-      ? scope
-      : null;
-  }
-  // Only this workbench's own relative addresses (4.6).
-  if (
-    r.kind === "address" &&
-    typeof r.address === "string" &&
-    /^\/(?:\?|$)/u.test(r.address)
-  )
-    return { kind: "address", address: r.address };
-  return null;
-}
-const SHOW_STATES = ["waiting", "opened", "dismissed", "expired"] as const;
-function readShow(v: unknown): SharedShow | null {
-  const r = record(v);
-  const target = readTarget(r?.target);
-  if (!r || !text(r.show_id) || !target) return null;
-  const state = SHOW_STATES.find((s) => s === r.state) ?? "waiting";
-  return {
-    show_id: r.show_id as string,
-    target,
-    // Shown as written, one line of plain text (4.6: at most 200 characters).
-    note: typeof r.note === "string" ? r.note.slice(0, 200) : "",
-    state,
-    created_at: typeof r.created_at === "string" ? r.created_at : "",
-  };
-}
-/** What Agents sent to be shown, newest first as the service keeps them. */
+/** What Agents sent to be shown, newest first; one it cannot read is left out. */
 export async function readSharedShows(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<SharedShow[]> {
   const value = await api.read("/api/shared-view/shows", signal);
   return (Array.isArray(value.shows) ? value.shows : []).flatMap((show) => {
-    const read = readShow(show);
-    return read ? [read] : [];
+    try {
+      return [parseSharedShow(show)];
+    } catch {
+      return [];
+    }
   });
 }
 export async function resolveSharedShow(
   api: ApiClient,
   showId: string,
-  action: "opened" | "dismissed",
+  action: SharedShowResolveAction,
 ): Promise<void> {
   await api.request("/api/shared-view/shows/resolve", {
     show_id: showId,
@@ -441,13 +285,18 @@ export async function resolveSharedShow(
  * A place in a paper to show once its reader is up (4.4's jump and flash):
  * set by 打开, taken by the reader of that paper.
  */
-const reveals = new Map<string, SharedLocation>();
+const reveals = new Map<string, SharedShowLiteratureLocation>();
 const revealListeners = new Set<() => void>();
-export function requestReveal(literatureId: string, location: SharedLocation) {
+export function requestReveal(
+  literatureId: string,
+  location: SharedShowLiteratureLocation,
+) {
   reveals.set(literatureId, location);
   for (const listener of revealListeners) listener();
 }
-export function pendingReveal(literatureId: string): SharedLocation | null {
+export function pendingReveal(
+  literatureId: string,
+): SharedShowLiteratureLocation | null {
   return reveals.get(literatureId) ?? null;
 }
 export function takeReveal(literatureId: string): void {

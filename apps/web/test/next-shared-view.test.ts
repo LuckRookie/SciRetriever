@@ -1,16 +1,17 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { Page, Route } from "playwright";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SharedViewPayload } from "@sciretriever/contracts";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
 /**
  * 共同视野 (page specs “整体信息架构”, “进行中” last bullet, “设置 → Agent
- * 与扩展”; product interface 4.6): the page hands the service what it
- * shows, an Agent's “给你看” waits in “进行中” until opened or dismissed,
- * and the setting turns the view off.
+ * 与扩展”; product interface 4.6), against the service itself: the page
+ * hands it what it shows, an Agent's “给你看” waits in “进行中” until opened
+ * or dismissed, and the setting turns the view off.
  */
 const SHOTS = process.env.SCIRETRIEVER_SHARED_VIEW_SHOTS;
 const shot = async (page: Page, name: string) => {
@@ -18,85 +19,54 @@ const shot = async (page: Page, name: string) => {
   await mkdir(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
-type View = Record<string, unknown> & {
-  page: string;
-  address: string;
-  library: Record<string, unknown> | null;
-  reading: Record<string, unknown> | null;
-  settings: string | null;
+const AGENT = "mcp:web-key";
+type Sent = {
+  view_id: string;
+  view: SharedViewPayload;
+  status: number;
+  enabled: boolean | null;
 };
-/**
- * The service's shared-view routes as 4.6 gives them, stood in for until the
- * backend (task 22) lands. Remove once the service has them.
- */
-async function standInSharedView(page: Page) {
-  const state = {
-    enabled: true,
-    lastReadAt: null as string | null,
-    views: [] as { view_id: string; view: View }[],
-    closed: [] as string[],
-    shows: [] as Record<string, unknown>[],
-    resolved: [] as { show_id: string; action: string }[],
-  };
-  const body = (route: Route) =>
-    route.request().postDataJSON() as Record<string, unknown>;
-  await page.route(
-    (url) => url.pathname.startsWith("/api/shared-view"),
-    async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      const post = route.request().method() === "POST";
-      if (path === "/api/shared-view" && post) {
-        if (state.enabled)
-          state.views.push(body(route) as (typeof state.views)[number]);
-        return route.fulfill({ json: { enabled: state.enabled } });
-      }
-      if (path === "/api/shared-view/close") {
-        state.closed.push(String(body(route).view_id));
-        return route.fulfill({ json: { closed: true } });
-      }
-      if (path === "/api/shared-view/settings") {
-        if (post) state.enabled = body(route).enabled === true;
-        return route.fulfill({
-          json: {
-            enabled: state.enabled,
-            last_read_at: state.lastReadAt,
-            last_read_by: state.lastReadAt ? "mcp:web-key" : null,
-          },
-        });
-      }
-      if (path === "/api/shared-view/shows")
-        return route.fulfill({ json: { shows: state.shows } });
-      if (path === "/api/shared-view/shows/resolve") {
-        const { show_id, action } = body(route) as {
-          show_id: string;
-          action: string;
-        };
-        state.resolved.push({ show_id, action });
-        const show = state.shows.find((s) => s.show_id === show_id);
-        if (show) show.state = action;
-        return route.fulfill({ json: { show_id, state: action } });
-      }
-      return route.fulfill({
-        status: 404,
-        json: { code: "endpoint-not-found" },
-      });
-    },
-  );
-  return state;
+/** What the page sent to the service, with its answer. */
+function sentViews(page: Page) {
+  const sent: Sent[] = [];
+  page.on("response", async (response) => {
+    const request = response.request();
+    if (
+      request.method() !== "POST" ||
+      new URL(request.url()).pathname !== "/api/shared-view"
+    )
+      return;
+    const body = request.postDataJSON() as Omit<Sent, "status" | "enabled">;
+    const answer = (await response.json().catch(() => null)) as {
+      enabled?: boolean;
+    } | null;
+    sent.push({
+      ...body,
+      status: response.status(),
+      enabled: answer?.enabled ?? null,
+    });
+  });
+  return sent;
 }
-const last = (views: { view: View }[]) => views.at(-1)?.view ?? null;
+/** The last view the service took. */
+const last = (sent: Sent[]) =>
+  sent.filter((s) => s.enabled === true).at(-1)?.view ?? null;
+const sectionTab = (page: Page, name: string) =>
+  page
+    .getByRole("navigation", { name: "设置分区导航" })
+    .getByRole("tab", { name, exact: true });
 
 it("hands the service the page's view: the library's chosen papers, the paper read and its place, the settings section; nothing once turned off", async () => {
   const w = await nextWorkspace();
   try {
-    const page = w.page;
-    const service = await standInSharedView(page);
+    const page = w.page,
+      sent = sentViews(page);
     await page.setViewportSize({ width: 1568, height: 900 });
     await page.reload();
     await page.locator(".paper-row").first().waitFor();
     // The library: the page, its address, nothing chosen yet.
-    await expect.poll(() => last(service.views)?.page).toBe("lib");
-    const first = service.views[0]!;
+    await expect.poll(() => last(sent)?.page).toBe("lib");
+    const first = sent[0]!;
     expect(first.view_id).toMatch(/^[0-9a-f-]{36}$/u);
     expect(first.view.address).toMatch(/^\/(?:\?|$)/u);
     expect(first.view.address).not.toContain("client_id=");
@@ -105,17 +75,9 @@ it("hands the service the page's view: the library's chosen papers, the paper re
       .locator(`.paper-row[data-literature-id="${missingId}"]`)
       .getByRole("checkbox")
       .check({ force: true });
-    await expect
-      .poll(
-        () =>
-          (last(service.views)?.library?.selection as { count: number })?.count,
-      )
-      .toBe(1);
-    expect(
-      (last(service.views)!.library!.selection as { literature_ids: string[] })
-        .literature_ids,
-    ).toEqual([missingId]);
-    expect(last(service.views)!.reading).toBeNull();
+    await expect.poll(() => last(sent)?.library?.selection?.count).toBe(1);
+    expect(last(sent)!.library!.selection!.literature_ids).toEqual([missingId]);
+    expect(last(sent)!.reading).toBeNull();
     await page.keyboard.press("Escape");
 
     // The reader: the paper, its material and view, the reading line's place.
@@ -127,33 +89,32 @@ it("hands the service the page's view: the library's chosen papers, the paper re
       .dblclick();
     await page.locator(".reader-workspace").waitFor();
     await expect
-      .poll(() => last(service.views)?.reading?.literature_id, {
-        timeout: 15_000,
-      })
+      .poll(() => last(sent)?.reading?.literature_id, { timeout: 15_000 })
       .toBe(FIXTURE_LITERATURE.literature_id);
     await expect
-      .poll(() => last(service.views)?.reading?.anchor, { timeout: 15_000 })
+      .poll(() => last(sent)?.reading?.anchor, { timeout: 15_000 })
       .toBeTruthy();
-    const reading = last(service.views)!.reading!;
+    const reading = last(sent)!.reading!;
+    expect(last(sent)!.page).toBe("reader");
     expect(reading.material === "pdf" || reading.material === "document").toBe(
       true,
     );
-    expect(last(service.views)!.library).toBeNull();
+    expect(reading.anchor!.kind).toBe(
+      reading.material === "pdf" ? "pdf" : "document",
+    );
+    expect(last(sent)!.library).toBeNull();
     // The same tab keeps its number through a reload.
     const id = first.view_id;
     await page.reload();
     await page.locator(".reader-workspace").waitFor();
-    await expect.poll(() => service.views.at(-1)?.view_id).toBe(id);
+    await expect.poll(() => sent.at(-1)?.view_id).toBe(id);
 
-    // Settings: the section's name only.
+    // Settings: the section's id only.
     await page.goto(`${w.origin}/?view=set`);
     await page.locator(".settings-content").waitFor();
-    await page
-      .getByRole("navigation", { name: "设置分区导航" })
-      .getByRole("tab", { name: "Agent 与扩展", exact: true })
-      .click();
-    await expect.poll(() => last(service.views)?.settings).toBe("Agent 与扩展");
-    expect(last(service.views)!.reading).toBeNull();
+    await sectionTab(page, "Agent 与扩展").click();
+    await expect.poll(() => last(sent)?.settings).toBe("agents");
+    expect(last(sent)!.reading).toBeNull();
     // The switch: on by default, with its two lines.
     const block = page.locator(".settings-shared-view");
     const toggle = block.getByRole("switch", {
@@ -179,37 +140,45 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     ).toBe(true);
     await block.scrollIntoViewIfNeeded();
     await shot(page, "settings-shared-view-on");
-    // Off: the second line says so; the page sends nothing more.
+    // Every view the page sent, the service took.
+    expect(sent.filter((s) => s.status !== 200)).toEqual([]);
+    // An Agent reads it: this tab, on the settings page, its section.
+    const read = await w.sharedView.queryViews({}, AGENT);
+    expect(read.enabled).toBe(true);
+    expect(read.views).toHaveLength(1);
+    expect(read.views[0]).toMatchObject({
+      view_id: id,
+      current: true,
+      page: "set",
+      settings: "agents",
+      reading: null,
+    });
+
+    // Off: the first line says so; the service holds and takes nothing.
     await toggle.click({ force: true });
-    await expect.poll(() => service.enabled).toBe(false);
+    await expect.poll(() => w.sharedView.getSettings().enabled).toBe(false);
     await expect
       .poll(() => block.locator("p").first().textContent())
       .toBe("Agent 现在看不到你在看什么；发给你看的内容照常出现在“进行中”。");
     await shot(page, "settings-shared-view-off");
-    const sent = service.views.length;
-    await page
-      .getByRole("navigation", { name: "设置分区导航" })
-      .getByRole("tab", { name: "外观", exact: true })
-      .click();
+    const taken = sent.filter((s) => s.enabled === true).length;
+    await sectionTab(page, "外观").click();
     await page.waitForTimeout(1500);
-    expect(service.views.length).toBe(sent);
+    expect(sent.filter((s) => s.enabled === true).length).toBe(taken);
+    expect((await w.sharedView.queryViews({}, AGENT)).views).toEqual([]);
     // On again: sent at once.
-    await page
-      .getByRole("navigation", { name: "设置分区导航" })
-      .getByRole("tab", { name: "Agent 与扩展", exact: true })
-      .click();
+    await sectionTab(page, "Agent 与扩展").click();
     await toggle.click({ force: true });
-    await expect.poll(() => service.views.length).toBeGreaterThan(sent);
+    await expect
+      .poll(() => sent.filter((s) => s.enabled === true).length)
+      .toBeGreaterThan(taken);
     // Read by an Agent: when, by rule 6.
-    service.lastReadAt = new Date().toISOString();
     await page.reload();
-    await page
-      .getByRole("navigation", { name: "设置分区导航" })
-      .getByRole("tab", { name: "Agent 与扩展", exact: true })
-      .click();
+    await sectionTab(page, "Agent 与扩展").click();
     await expect
       .poll(() => block.locator("p").nth(1).textContent())
       .toMatch(/^最近一次被 Agent 读取：\d\d:\d\d$/u);
+    expect(sent.filter((s) => s.status !== 200)).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -220,41 +189,29 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
   const w = await nextWorkspace();
   try {
     const page = w.page;
-    const service = await standInSharedView(page);
-    const sent = new Date(Date.now() - 60_000).toISOString();
-    service.shows.push(
-      {
-        show_id: "show-paper",
-        target: {
-          kind: "literature",
-          literature_id: FIXTURE_LITERATURE.literature_id,
-        },
-        note: "这一篇的第 3 节就是你问的那个表。",
-        state: "waiting",
-        created_at: sent,
-      },
-      {
-        show_id: "show-scope",
-        target: {
-          kind: "scope",
-          query: {
-            statuses: ["READY"],
-            publication_year_from: 2020,
-            publication_year_to: 2024,
-          },
-        },
-        note: "有全文的这几篇。",
-        state: "waiting",
-        created_at: sent,
-      },
-      {
-        show_id: "show-address",
-        target: { kind: "address", address: "/?view=task" },
-        note: "任务在这里。",
-        state: "waiting",
-        created_at: sent,
-      },
+    const show = (target: unknown, note: string) =>
+      w.sharedView.createShow({ target, note }, AGENT);
+    const paperShow = await show(
+      { kind: "literature", literature_id: FIXTURE_LITERATURE.literature_id },
+      "这一篇的第 3 节就是你问的那个表。",
     );
+    const scopeShow = await show(
+      {
+        kind: "scope",
+        query: {
+          statuses: ["READY"],
+          publication_year_from: 2020,
+          publication_year_to: 2024,
+        },
+      },
+      "有全文的这几篇。",
+    );
+    const addressShow = await show(
+      { kind: "address", address: "/?view=task" },
+      "任务在这里。",
+    );
+    const status = (showId: string) =>
+      w.sharedView.listShows().shows.find((s) => s.show_id === showId)?.status;
     await page.setViewportSize({ width: 1568, height: 900 });
     await page.reload();
     await page.locator(".paper-row").first().waitFor();
@@ -264,6 +221,8 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     const paper = item(
       `Agent 给你看 · 《${FIXTURE_LITERATURE.metadata.title}》`,
     );
+    const scopeTitle =
+      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024";
     await paper.waitFor({ timeout: 15_000 });
     // Two lines, the time it was sent, and 打开 · 不用了.
     expect(await paper.getAttribute("data-kind")).toBe("waiting");
@@ -278,9 +237,7 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
         .locator(".progress-item-actions .ui-button")
         .allTextContents(),
     ).toEqual(["打开", "不用了"]);
-    await item(
-      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
-    ).waitFor();
+    await item(scopeTitle).waitFor();
     await item("Agent 给你看 · 任务").waitFor();
     // The page went nowhere by itself.
     expect(new URL(page.url()).searchParams.get("literature")).toBeNull();
@@ -292,30 +249,84 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     await expect
       .poll(() => new URL(page.url()).searchParams.get("literature"))
       .toBe(FIXTURE_LITERATURE.literature_id);
-    expect(service.resolved).toContainEqual({
-      show_id: "show-paper",
-      action: "opened",
-    });
+    await expect.poll(() => status(paperShow.show_id)).toBe("opened");
     await paper.waitFor({ state: "detached" });
     // 不用了: answered, and it folds.
-    await item(
-      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
-    )
+    await item(scopeTitle)
       .getByRole("button", { name: "不用了", exact: true })
       .click();
-    expect(service.resolved).toContainEqual({
-      show_id: "show-scope",
-      action: "dismissed",
-    });
-    await item(
-      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024",
-    ).waitFor({ state: "detached" });
+    await expect.poll(() => status(scopeShow.show_id)).toBe("dismissed");
+    await item(scopeTitle).waitFor({ state: "detached" });
     // Answered in another tab: it folds here at the next read.
-    service.shows.find((s) => s.show_id === "show-address")!.state = "opened";
+    w.sharedView.resolveShow({
+      show_id: addressShow.show_id,
+      action: "opened",
+    });
     await item("Agent 给你看 · 任务").waitFor({
       state: "detached",
       timeout: 15_000,
     });
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120_000);
+
+it("opens a “给你看” with a place at that place: the reader shows the mark it names", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page,
+      paperId = w.env.parseRequest.literature_id;
+    const mark = (await w.env.app.marks.manage({
+      operation: "create",
+      request: {
+        literature_id: paperId,
+        kind: "highlight",
+        color: "green",
+        quote: "Synthetic",
+        pdf: {
+          sha256: w.env.parseRequest.asset_sha256,
+          page: 1,
+          rects: [[72, 72, 200, 14]],
+        },
+      },
+    })) as { mark_id: string };
+    const sent = await w.sharedView.createShow(
+      {
+        target: {
+          kind: "literature",
+          literature_id: paperId,
+          location: { mark_id: mark.mark_id },
+        },
+        note: "这条划线就是那个数。",
+      },
+      AGENT,
+    );
+    await page.setViewportSize({ width: 1568, height: 900 });
+    await page.reload();
+    await page.locator(".paper-row").first().waitFor();
+    const item = page
+      .getByRole("region", { name: "进行中" })
+      .getByRole("listitem", {
+        name: `Agent 给你看 · 《${FIXTURE_LITERATURE.metadata.title}》`,
+        exact: true,
+      });
+    await item.waitFor({ timeout: 15_000 });
+    await item.getByRole("button", { name: "打开", exact: true }).click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("literature"))
+      .toBe(paperId);
+    // The mark is shown as a jump shows it: its place flashes on its page.
+    await page
+      .locator(
+        '.reading-pdf-page[data-pdf-page="1"] .mark-flash[data-color="green"]',
+      )
+      .first()
+      .waitFor({ timeout: 15_000 });
+    expect(
+      w.sharedView.listShows().shows.find((s) => s.show_id === sent.show_id)
+        ?.status,
+    ).toBe("opened");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ApiClient } from "../src/app/data/api.js";
 import { createProgressStore } from "../src/app/data/progress.js";
+import { emptyQuery } from "../src/app/data/library.js";
 import {
   collectSharedView,
   readSharedShows,
@@ -18,20 +19,44 @@ import {
  */
 const ORIGIN = "http://127.0.0.1:4174";
 
+const ID = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+/** A show as the server lists it (4.6 SharedShow). */
+const show = (
+  n: number,
+  status: string,
+  target: unknown,
+  note = `第 ${n} 项`,
+) => ({
+  show_id: ID(n),
+  target,
+  note,
+  status,
+  created_at: "2026-12-05T06:30:00.000Z",
+  created_by: "agent",
+  resolved_at: status === "waiting" ? null : "2026-12-05T06:31:00.000Z",
+  expires_at: "2026-12-06T06:30:00.000Z",
+});
+type Shows = Parameters<typeof syncSharedShows>[0];
+
 it("sends the page's own address without connection parameters, and each page's part", () => {
   expect(
     sharedAddress(`${ORIGIN}/?view=disc&session=b1&client_id=c1&query=%7B%7D`),
   ).toBe("/?view=disc&session=b1&query=%7B%7D");
   expect(sharedAddress(`${ORIGIN}/`)).toBe("/");
-  setSharedPart("settings", () => "Agent 与扩展");
+  setSharedPart("settings", () => "agents");
   expect(collectSharedView(`${ORIGIN}/?view=set`)).toEqual({
     page: "set",
     address: "/?view=set",
     library: null,
     reading: null,
-    settings: "Agent 与扩展",
+    settings: "agents",
   });
   setSharedPart("settings", null);
+  // A paper open is the reader, whatever section is behind it.
+  expect(
+    collectSharedView(`${ORIGIN}/?view=lib&literature=${ID(1)}`).page,
+  ).toBe("reader");
   // A part that fails to read is left out, not the whole view.
   setSharedPart("library", () => {
     throw new Error("gone");
@@ -40,47 +65,36 @@ it("sends the page's own address without connection parameters, and each page's 
   setSharedPart("library", null);
 });
 
-it("reads only shows it can open: this workbench's addresses, known targets, a note of one line", async () => {
+it("reads the shows by the contract and leaves out one it cannot read", async () => {
   const api = {
     read: async () => ({
       shows: [
-        {
-          show_id: "a",
-          target: { kind: "address", address: "/?view=task" },
-          note: "x".repeat(300),
-          state: "waiting",
-          created_at: "2026-12-05T06:00:00.000Z",
-        },
-        // Another host, or no target the page knows: left out.
-        {
-          show_id: "b",
-          target: { kind: "address", address: "https://example.org/?view=lib" },
-          note: "",
-          state: "waiting",
-          created_at: "2026-12-05T06:00:00.000Z",
-        },
-        { show_id: "c", target: { kind: "scope" }, note: "", state: "waiting" },
-        {
-          show_id: "d",
-          target: {
+        show(1, "waiting", { kind: "address", address: "/?view=task" }),
+        // Another host, or a scope naming nothing: left out.
+        show(2, "waiting", {
+          kind: "address",
+          address: "https://example.org/?view=lib",
+        }),
+        show(3, "waiting", { kind: "scope" }),
+        show(
+          4,
+          "opened",
+          {
             kind: "literature",
-            literature_id: "00000000-0000-4000-8000-000000000001",
-            location: { mark_id: "m1" },
+            literature_id: ID(9),
+            location: { mark_id: ID(10) },
           },
-          note: "看这条划线",
-          state: "opened",
-          created_at: "2026-12-05T06:00:00.000Z",
-        },
+          "看这条划线",
+        ),
       ],
     }),
   } as unknown as ApiClient;
   const shows = await readSharedShows(api);
-  expect(shows.map((s) => s.show_id)).toEqual(["a", "d"]);
-  expect(shows[0]!.note).toHaveLength(200);
+  expect(shows.map((s) => s.show_id)).toEqual([ID(1), ID(4)]);
   expect(shows[1]!.target).toEqual({
     kind: "literature",
-    literature_id: "00000000-0000-4000-8000-000000000001",
-    location: { mark_id: "m1" },
+    literature_id: ID(9),
+    location: { mark_id: ID(10) },
   });
 });
 
@@ -96,38 +110,22 @@ it("makes a waiting show an item that waits for you, answers it, and folds it on
   const changed: string[] = [];
   const ctx = {
     api,
-    folderName: (id: string) => (id === "f1" ? "含能材料" : null),
+    folderName: (id: string) => (id === ID(20) ? "含能材料" : null),
     openPaper: () => undefined,
     changed: () => void changed.push("x"),
     store,
   };
-  const show = (show_id: string, state: string, target: unknown) => ({
-    show_id,
-    state,
-    target,
-    note: `第 ${show_id} 项`,
-    created_at: "2026-12-05T06:30:00.000Z",
-  });
   const shows = [
-    show("s1", "waiting", {
-      kind: "scope",
-      folder_id: "f1",
-      batch_id: null,
-      filter_id: null,
-      query: null,
-    }),
-    show("s2", "waiting", {
-      kind: "address",
-      address: "/?view=task",
-    }),
-    show("s3", "dismissed", { kind: "address", address: "/?view=set" }),
-  ] as Parameters<typeof syncSharedShows>[0];
+    show(1, "waiting", { kind: "scope", folder_id: ID(20) }),
+    show(2, "waiting", { kind: "address", address: "/?view=task" }),
+    show(3, "dismissed", { kind: "address", address: "/?view=set" }),
+  ] as Shows;
   syncSharedShows(shows, ctx);
   const items = store.get().items;
   expect(items.map((i) => [i.title, i.stage, i.state, i.kind]).sort()).toEqual(
     [
-      ["Agent 给你看 · 含能材料", "第 s1 项", "waiting", SHOW_KIND],
-      ["Agent 给你看 · 任务", "第 s2 项", "waiting", SHOW_KIND],
+      ["Agent 给你看 · 含能材料", "第 1 项", "waiting", SHOW_KIND],
+      ["Agent 给你看 · 任务", "第 2 项", "waiting", SHOW_KIND],
     ].sort(),
   );
   const folder = items.find((i) => i.title.endsWith("含能材料"))!;
@@ -139,19 +137,14 @@ it("makes a waiting show an item that waits for you, answers it, and folds it on
   // 不用了: answered, gone here.
   await folder.actions[1]!.run();
   expect(resolved).toEqual([
-    ["/api/shared-view/shows/resolve", { show_id: "s1", action: "dismissed" }],
+    ["/api/shared-view/shows/resolve", { show_id: ID(1), action: "dismissed" }],
   ]);
   expect(changed).toHaveLength(1);
   expect(store.get().items.map((i) => i.title)).toEqual([
     "Agent 给你看 · 任务",
   ]);
   // Answered in another tab: no longer waiting, it folds here too.
-  syncSharedShows(
-    [{ ...shows[1]!, state: "opened" }] as Parameters<
-      typeof syncSharedShows
-    >[0],
-    ctx,
-  );
+  syncSharedShows([{ ...shows[1]!, status: "opened" }] as Shows, ctx);
   expect(store.get().items).toHaveLength(0);
 });
 
@@ -164,24 +157,18 @@ it("names a set of conditions as the library's condition bar does, and an empty 
     changed: () => undefined,
     store,
   };
-  const scope = (show_id: string, query: unknown) => ({
-    show_id,
-    state: "waiting" as const,
-    note: "",
-    created_at: "2026-12-05T06:30:00.000Z",
-    target: {
-      kind: "scope" as const,
-      folder_id: null,
-      batch_id: null,
-      filter_id: null,
-      query,
-    },
+  const query = (extra: object) => ({
+    ...emptyQuery(),
+    ...extra,
   });
   syncSharedShows(
     [
-      scope("q1", {}),
-      scope("q2", { statuses: ["READY"], publication_year_from: 2020 }),
-    ],
+      show(31, "waiting", { kind: "scope", query: query({}) }),
+      show(32, "waiting", {
+        kind: "scope",
+        query: query({ statuses: ["READY"], publication_year_from: 2020 }),
+      }),
+    ] as Shows,
     ctx,
   );
   expect(

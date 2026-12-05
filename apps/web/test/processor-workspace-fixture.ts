@@ -22,6 +22,10 @@ import {
   type WorkbenchHttpOptions,
 } from "../../server/src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../../server/src/workbench/production-session.js";
+import {
+  createSharedShowValidator,
+  SharedViewService,
+} from "../../server/src/workbench/shared-view.js";
 import { machineBusinessRoutes } from "../../server/src/bootstrap/machine-routes.js";
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 
@@ -87,12 +91,19 @@ export async function workspace(
       throw new Error("unexpected browser action");
     });
     dispose.push(() => session.close());
+    // 共同视野: the service's own, so a test can send a “给你看” as an Agent.
+    const sharedView = await SharedViewService.create({
+      home: env.home,
+      validator: createSharedShowValidator(env.app),
+    });
+    dispose.push(() => sharedView.close());
     const assets = new Map<string, WorkbenchStaticAsset>(await readingAssets());
     for (const [path, asset] of options.assets) assets.set(path, asset);
     const server = await startWorkbenchHttp({
       access: workbenchTestAccess,
       ...taskHttpAdapters(env.app),
       session,
+      sharedView,
       maintenance: env.app.maintenance!,
       query: {
         application: query,
@@ -112,6 +123,7 @@ export async function workspace(
           env.app,
           query,
           pathToFileURL(`${env.home}/`),
+          { sharedView },
         ),
       },
       assets,
@@ -160,6 +172,7 @@ export async function workspace(
       .waitFor();
     return {
       env,
+      sharedView,
       page,
       parsed,
       setupCalls: { parser: env.parseCalls, model: env.modelCalls },

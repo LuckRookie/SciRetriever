@@ -41,6 +41,7 @@ import {
   type LibrarySort,
   type LibraryQuery,
   type TextLevel,
+  type LiteratureId,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
 import {
@@ -666,10 +667,13 @@ export default function Library() {
                 ? route.query.intake_batch_ids[0]!
                 : null,
             sort: route.sort,
-            focused_literature_id: shownPeek,
+            focused_literature_id: shownPeek as LiteratureId | null,
             selection: {
               count: chosen.length,
-              literature_ids: chosen.slice(0, SHARED_SELECTION_LIMIT),
+              literature_ids: chosen.slice(
+                0,
+                SHARED_SELECTION_LIMIT,
+              ) as LiteratureId[],
             },
           },
     [

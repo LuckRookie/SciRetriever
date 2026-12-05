@@ -8,7 +8,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseConfigurationReadiness } from "@sciretriever/contracts";
+import {
+  parseConfigurationReadiness,
+  SHARED_VIEW_SETTINGS_SECTIONS,
+} from "@sciretriever/contracts";
 import {
   Button,
   Checkbox,
@@ -174,10 +177,10 @@ export default function Settings() {
     [message, setMessage] = useState(""),
     [refreshConfirm, setRefreshConfirm] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
-  // 共同视野: the section's name only, never a value being filled in.
+  // 共同视野: the section's id only, never a value being filled in.
   useSharedViewPart(
     "settings",
-    () => SETTINGS_SECTIONS.find((tab) => tab.id === section)?.label ?? null,
+    () => SHARED_VIEW_SETTINGS_SECTIONS.find((id) => id === section) ?? null,
     section,
   );
   const dirtyNow = useRef(dirty);

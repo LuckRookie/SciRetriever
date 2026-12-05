@@ -1,6 +1,7 @@
-import {
-  parseLibrarySearchRequest,
-  type LibraryQuery,
+import type {
+  LibraryQuery,
+  SharedShow,
+  SharedShowTarget,
 } from "@sciretriever/contracts";
 import { conditionWords } from "../features/library/conditions.js";
 import type { ApiClient } from "./api.js";
@@ -9,12 +10,7 @@ import { readIntakeBatch } from "./intake-batches.js";
 import { listFilters } from "./saved-filters.js";
 import { navigate, sections, type ReaderMode } from "./url.js";
 import { progress as shellProgress, type ProgressStore } from "./progress.js";
-import {
-  requestReveal,
-  resolveSharedShow,
-  type SharedShow,
-  type SharedShowTarget,
-} from "./shared-view.js";
+import { requestReveal, resolveSharedShow } from "./shared-view.js";
 import { errorMessage, sectionLabels } from "../strings.js";
 
 /**
@@ -37,14 +33,17 @@ export interface ShowContext {
 }
 /** Each show's item, by show. */
 const items = new Map<string, string>();
+/** Relative addresses are read against a base of no consequence. */
+const BASE = "http://workbench.invalid";
 
 /** The object's name, as far as it is known without reading (“文献”). */
 function firstName(target: SharedShowTarget, ctx: ShowContext): string {
   if (target.kind === "literature") return "文献";
   if (target.kind === "address") return addressPage(target.address);
-  if (target.folder_id) return ctx.folderName(target.folder_id) ?? "文件夹";
-  if (target.batch_id) return "批次";
-  if (target.filter_id) return "保存的筛选";
+  if ("folder_id" in target)
+    return ctx.folderName(target.folder_id) ?? "文件夹";
+  if ("batch_id" in target) return "批次";
+  if ("filter_id" in target) return "保存的筛选";
   return scopeWords(target.query, ctx, "…");
 }
 /**
@@ -52,23 +51,21 @@ function firstName(target: SharedShowTarget, ctx: ShowContext): string {
  * (“文献库 · 有全文 · 起始年份：2020”); none: “文献库”. A folder in it is
  * named first, in place of “文献库”.
  */
-function scopeWords(query: unknown, ctx: ShowContext, batch: string): string {
-  let read: LibraryQuery;
-  try {
-    read = parseLibrarySearchRequest({ query, limit: 50, cursor: null }).query;
-  } catch {
-    return "文献库";
-  }
-  const where = read.folder
-    ? (ctx.folderName(read.folder.id) ?? "文件夹")
-    : read.recently_opened
+function scopeWords(
+  query: LibraryQuery,
+  ctx: ShowContext,
+  batch: string,
+): string {
+  const where = query.folder
+    ? (ctx.folderName(query.folder.id) ?? "文件夹")
+    : query.recently_opened
       ? "最近读过"
       : "文献库";
-  return [where, ...conditionWords(read, batch)].join(" · ");
+  return [where, ...conditionWords(query, batch)].join(" · ");
 }
 /** The page an address opens, by the workbench's own names. */
 function addressPage(address: string): string {
-  const parameters = new URL(address, "http://workbench.invalid").searchParams;
+  const parameters = new URL(address, BASE).searchParams;
   if (parameters.get("literature")) return "阅读页";
   const view = parameters.get("view");
   const section = sections.find((s) => s === view) ?? "lib";
@@ -85,21 +82,19 @@ async function readName(
     return title ? `《${title}》` : "未命名文献";
   }
   if (target.kind !== "scope") return null;
-  if (target.batch_id)
+  if ("batch_id" in target)
     return (await readIntakeBatch(ctx.api, target.batch_id)).label;
-  if (target.filter_id)
+  if ("filter_id" in target)
     return (
       (await listFilters(ctx.api)).find((f) => f.filter_id === target.filter_id)
         ?.name ?? null
     );
   // One batch among the conditions: by its name, as the chip shows it.
-  const ids = (target.query as { intake_batch_ids?: unknown } | null)
-    ?.intake_batch_ids;
-  if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string")
+  if ("query" in target && target.query.intake_batch_ids.length === 1)
     return scopeWords(
       target.query,
       ctx,
-      (await readIntakeBatch(ctx.api, ids[0])).label,
+      (await readIntakeBatch(ctx.api, target.query.intake_batch_ids[0]!)).label,
     );
   return null;
 }
@@ -121,8 +116,7 @@ async function open(target: SharedShowTarget, ctx: ShowContext) {
   }
   if (target.kind === "address") {
     // The workbench's own route: the address's parameters, as a link here.
-    const parameters = new URL(target.address, "http://workbench.invalid")
-      .searchParams;
+    const parameters = new URL(target.address, BASE).searchParams;
     const next: Record<string, string | null> = {
       view: null,
       literature: null,
@@ -136,16 +130,16 @@ async function open(target: SharedShowTarget, ctx: ShowContext) {
     navigate(next, { clearSource: true });
     return;
   }
-  let query: unknown = null,
+  let query: LibraryQuery,
     sort: string | null = null;
-  if (target.folder_id)
+  if ("folder_id" in target)
     query = {
       ...emptyQuery(),
       folder: { id: target.folder_id, include_descendants: true },
     };
-  else if (target.batch_id)
+  else if ("batch_id" in target)
     query = { ...emptyQuery(), intake_batch_ids: [target.batch_id] };
-  else if (target.filter_id) {
+  else if ("filter_id" in target) {
     const filter = (await listFilters(ctx.api)).find(
       (f) => f.filter_id === target.filter_id,
     );
@@ -153,17 +147,11 @@ async function open(target: SharedShowTarget, ctx: ShowContext) {
     query = filter.query;
     sort = filter.sort;
   } else query = target.query;
-  // Only a query the library reads: anything else is not opened.
-  const request = parseLibrarySearchRequest({
-    query,
-    limit: 50,
-    cursor: null,
-  });
   navigate(
     {
       view: "lib",
       literature: null,
-      query: JSON.stringify(request.query),
+      query: JSON.stringify(query),
       sort,
     },
     { clearSource: true },
@@ -181,7 +169,7 @@ export function syncSharedShows(
 ): void {
   const store = ctx.store ?? shellProgress;
   const waiting = new Map(
-    shows.filter((s) => s.state === "waiting").map((s) => [s.show_id, s]),
+    shows.filter((s) => s.status === "waiting").map((s) => [s.show_id, s]),
   );
   for (const [showId, itemId] of items) {
     const item = store.get().items.find((i) => i.id === itemId);
