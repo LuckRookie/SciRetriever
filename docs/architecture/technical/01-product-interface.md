@@ -121,9 +121,9 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 - 能力不可用时，`material-reading` 返回 `capability-unavailable`，不返回空结果冒充“没有加工”。
 - Bearer Web 密钥不能访问这两条路由（未登记于机器路由表，返回 403 `bearer-not-allowed`）；Agent 经 HTTP 版 MCP 的 `material_reading` 与 `status` 工具读取同样的内容。
 
-按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或将自动生成的 256 位 API key 仅返回启动调用方显示。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。远程 Agent 与浏览器扩展使用同一 Web 密钥接入 `/mcp` 与 `/api/v1/intake/*`（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，见下节），不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
+按 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md)，正式 Web 默认监听所有 IPv4 网卡，Web 访问统一登录，不存在本机免登录分支或固定公开 origin 配置。使用操作者指定的密码，或第一次启动时自动生成的 256 位 API key；两者都写进密钥文件 `~/.sciretriever/web-key`，启动终端只显示文件的位置（[ADR 0077](../decisions/0077-web-key-file-written-at-startup.md)，见 2.4.1）。HTTP access owner 在业务路由之前保护 HTML、资料、配置与流；Host 只接受 IPv4 字面地址/localhost，Web Origin 必须与请求 Host 一致，不信任转发头。tab grant 绑定登录会话，注销/过期撤销观看连接。远程 Agent 与浏览器扩展使用同一 Web 密钥接入 `/mcp` 与 `/api/v1/intake/*`（[ADR 0075](../decisions/0075-mcp-with-the-web-key.md)，见下节），不授予 Web 会话权限。没有远程多租户身份系统，已有 stdio MCP 与显式工作台连接保持原协议。
 
-网页登录记住当前浏览器：会话自最后一次使用起 30 天（滑动）有效，Cookie 保持 `HttpOnly; SameSite=Strict; Path=/` 并随最近使用刷新 `Max-Age`。服务端将当前登录密钥的加盐 `scrypt` 指纹与各会话的随机公开编号、令牌 SHA-256 摘要、actor、浏览器与系统简写（不保存完整 User-Agent 与 IP）、登录时间及最近使用时间持久化到 `<home>/.sciretriever/web-sessions.json`（权限 `0600`，临时文件 + 原子 rename；最近使用时间最多每小时写盘一次，有效会话上限 64 个）。服务启动读入时校验密钥指纹，换密码或未设固定密码重启生成新 `api_key` 时全部作废并清盘，已过期条目丢弃；文件损坏或不可读时记日志并视作无会话，不阻断启动。
+网页登录记住当前浏览器：会话自最后一次使用起 30 天（滑动）有效，Cookie 保持 `HttpOnly; SameSite=Strict; Path=/` 并随最近使用刷新 `Max-Age`。服务端将当前登录密钥的加盐 `scrypt` 指纹与各会话的随机公开编号、令牌 SHA-256 摘要、actor、浏览器与系统简写（不保存完整 User-Agent 与 IP）、登录时间及最近使用时间持久化到 `<home>/.sciretriever/web-sessions.json`（权限 `0600`，临时文件 + 原子 rename；最近使用时间最多每小时写盘一次，有效会话上限 64 个）。服务启动读入时校验密钥指纹，换固定密码或删掉密钥文件重新生成密钥时全部作废并清盘（重启本身不换密钥），已过期条目丢弃；文件损坏或不可读时记日志并视作无会话，不阻断启动。
 
 网页登录与已登录浏览器管理路由（仅接受网页登录；携带 `Authorization` 访问 `/api/auth/sessions*` 不核对密钥，直接返回 403 `bearer-not-allowed`）：
 
@@ -136,35 +136,35 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 | `/api/auth/sessions/revoke`     | POST `{ id }`，需网页登录、工作台 Cookie、`client_id`、同源 `Origin` 与 `X-Workbench-Csrf` | 退出指定会话并撤销其 tab grant；退出当前会话时同时清除 Cookie；返回 `{ revoked: true, current }`，不存在返回 404 |
 | `/api/auth/sessions/revoke-all` | POST `{}`，需网页登录、工作台 Cookie、`client_id`、同源 `Origin` 与 `X-Workbench-Csrf`     | 退出全部会话（含当前）、撤销所有 tab grant 并清除 Cookie；返回 `{ revoked, authenticated: false }`               |
 
-#### 2.4.1 机器接入：配对的凭据与 Web 密钥
+#### 2.4.1 机器接入：Web 密钥
 
-决定见 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（凭据放在请求头、接受的路径、权力与 Web 相同）与 [ADR 0077](../decisions/0077-agents-pair-with-a-one-time-code.md)（凭一次性配对码换各自的凭据，可以逐个撤销）。
+决定见 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订：只有 Web 密钥一种认证，设备连接撤掉）与 [ADR 0077](../decisions/0077-web-key-file-written-at-startup.md)（密钥写在文件里，Agent 引用文件）。
 
 **凭据**
 
-- 请求头 `Authorization: Bearer <凭据>` 接受两种凭据，权力相同：
-  - **配对的凭据**：Agent 与浏览器扩展用配对码换来的，每个一份（下面“配对”）。Agent 与扩展的安装只走这一种。
-  - **Web 密钥**：[ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 API key；服务器本机的 CLI 与 stdio MCP 经 `--workbench-url` 连接时用。
-- 下文的“机器凭据”指这两种之一。服务先按配对的凭据的摘要查找，查不到再按 Web 密钥核对；两种都不对按一次失败计数。
+- Agent 的 MCP 与脚本、浏览器扩展都凭 Web 密钥：`Authorization: Bearer <Web 密钥>`。密钥是 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时自动生成的 API key，都在密钥文件里（下面“密钥文件”）。
 - 比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual`；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝；有效请求不消耗失败配额）。密钥不对返回 401 `login-failed`。
 - 接受 Bearer 的路径只有：`/mcp`、`/api/v1/intake/*`（入库 HTTP 与下面的下载）。其余 query、maintenance、配置与 Web 管理路径不接受 Bearer，照旧只认 Web 登录。 带 Authorization 访问这些路径时，不核对密钥（不消耗登录失败次数），直接返回 403 `bearer-not-allowed`。
-- 带 Authorization 时只按机器凭据核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
+- 带 Authorization 时只按 Web 密钥核对，不回退同一请求的 Cookie；不签发 Web 登录 Cookie、client/CSRF，也不能观看 Browser WebSocket。
 - 认证材料只在请求头里。URL、路径或查询串里出现认证材料时在路由前拒绝，返回 400 `credential-in-url`。
 - Bearer 请求忽略 Origin/跨站提示，但保留 Host 地址检查，不信任转发头，也不宽开 CORS。
 - 日志、回执与错误里不出现密钥、它的长度或派生值。
 
-**配对**
+**密钥文件**
 
-- 网页生成配对码：POST `/api/auth/pairing-codes`（只认 Web 登录，带 CSRF 与同源检查；带 Authorization 返回 403 `bearer-not-allowed`）`{kind: "agent" | "extension"}` → `{code, expires_at}`。配对码 12 个字符（Crockford Base32，显示为 `XXXX-XXXX-XXXX`，比对时不分大小写、忽略连字符），10 分钟内有效，只能用一次；未过期的最多 5 个，再生成时最早的一个作废。
-- 换凭据：POST `/api/v1/agent/pair`（不带 Authorization；带了返回 400）`{code, name}` → `{credential, credential_id}`。`name` 是 Agent 或扩展自报的名称，1–60 个字符，如“Claude Code · Windows”。配对码不对、过期或用过返回 401 `pairing-code-invalid`，与登录共用失败计数与锁定（429 `login-rate-limited`）。
-- 凭据是 256 位随机值（`sra1_` 前缀加 Base64url），只在这次响应里出现一次。服务端与已登录的浏览器存在同一个文件（`~/.sciretriever/web-sessions.json`），只存 SHA-256 摘要、`credential_id`、`kind`、`name`、配对时间、最近使用时间与当时 Web 密钥的指纹；最近使用时间的写盘最多每小时一次。
-- 失效：90 天没有使用；Web 密钥的指纹与当前不符（换了固定密码，或没有固定密码时重启）；在网页上退出。失效的凭据返回 401 `login-failed`。全服务最多 64 个配对的凭据，满了时配对返回 409 `pairing-limit`，请人先在网页上退出不用的。
-- 列出与退出沿用网页登录的路由：GET `/api/auth/sessions` 的每一项加 `kind`（`browser`、`agent`、`extension`）与 `name`；POST `/api/auth/sessions/revoke` `{id}` 可以退出一个 Agent 或扩展；POST `/api/auth/sessions/revoke-all` 包括 Agent 与扩展。
+决定见 [ADR 0077](../decisions/0077-web-key-file-written-at-startup.md)。
+
+- 位置 `~/.sciretriever/web-key`，与 `web-sessions.json` 同一目录；权限 0600，临时文件加改名写入；内容是密钥本身（UTF-8，末尾不带换行）。
+- 启动时：设了 `SCIRETRIEVER_WEB_PASSWORD` 就用它，与文件内容不同时覆盖文件；没设时，文件存在就读它，不存在就生成 256 位随机密钥（Base64url）写入。重启不换密钥。
+- 文件是符号链接、不是普通单硬链接文件、为空或内容不是合法密钥（自动密钥 43 个字符的 Base64url，或满足固定密码规则）时拒绝启动，错误写明文件位置并提示删掉它再启动；权限宽于 0600 时收紧为 0600 并写日志。
+- 启动终端与程序组装接口的返回值不含密钥，只给文件位置：终端显示“Web 密钥在 ~/.sciretriever/web-key”。
+- 换密钥：删掉文件，重启。密钥指纹变化时已登录的浏览器全部作废（上面“网页登录记住当前浏览器”）。
+- Agent 只引用文件路径，不读出内容：同一台电脑上的 Agent 引用这个文件；另一台电脑上经 SSH 端口转发访问的 Agent 用同一条 SSH 把它拷到本机自己的配置目录（0600），收到 401 时再拷一次重试一次（[安装说明](../../agent/install.md)）。
 
 **身份**
 
-- 凭配对的凭据或 Web 密钥的请求就是登录 Web 的同一个使用者：入库 HTTP 上能看、能续做所有批次，不分发起者（[2.4.2](#242-入库-http)）。批次的 `initiated_by` 一律为 `web-key`（表示经机器接入，不改表）；扩展的单篇收藏每天合成一个开放批次。
-- 审计身份：配对的凭据在入库 HTTP 为 `agent:<credential_id>`，在 HTTP 版 MCP 为 `mcp:agent:<credential_id>`；Web 密钥照旧为 `web-key` 与 `mcp:web-key`。共同视野的 `last_read_by` 用同一个身份。
+- 凭 Web 密钥的请求就是登录 Web 的同一个使用者：入库 HTTP 上能看、能续做所有批次，不分发起者（[2.4.2](#242-入库-http)）。批次的 `initiated_by` 为 `web-key`；扩展的单篇收藏每天合成一个开放批次。
+- 审计身份：入库 HTTP 为 `web-key`，HTTP 版 MCP 为 `mcp:web-key`。
 
 **撤掉的设备连接**
 
@@ -182,8 +182,8 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 | GET `/api/v1/intake/skill`        | skill 包 `skill.zip`（8 MiB 上限）                               |
 | GET `/api/v1/intake/extension`    | 浏览器扩展安装包 `browser-extension.zip`（16 MiB 上限）          |
 
-- 凭机器凭据可以下载；未带 Authorization 的登录 Web 用户，也可通过原 Cookie、工作台 Cookie、client_id 和同源准入下载（GET 不要求 CSRF）。
-- 有 Authorization 时只按机器凭据核对，不回退 Cookie。
+- 凭 Web 密钥可以下载；未带 Authorization 的登录 Web 用户，也可通过原 Cookie、工作台 Cookie、client_id 和同源准入下载（GET 不要求 CSRF）。
+- 有 Authorization 时只按 Web 密钥核对，不回退 Cookie。
 - 后三项读取固定的构建产物 `apps/server/dist/agent-access/<文件名>`。产物不存在、空文件、符号链接、不是普通单硬链接文件、超限或读取中变化时，返回 `artifact-unavailable`（503），不读取个人文件。
 - 成功响应带 no-store/nosniff；Markdown 与 ZIP 都以附件交付，附件名加 `sciretriever-` 前缀。
 
@@ -201,12 +201,12 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 
 **准入**
 
-- 远程 Agent 与浏览器扩展以 `Authorization: Bearer <机器凭据>` 调用（[2.4.1](#241-机器接入配对的凭据与-web-密钥)）；登录 Web 用户经既有 Cookie、client_id、Origin 和 POST CSRF 规则调用同一处理函数。
-- 不带 Authorization 的请求走 Web 登录；带 Authorization 的请求只按机器凭据核对，不回退 Cookie。
+- 远程 Agent 与浏览器扩展以 `Authorization: Bearer <Web 密钥>` 调用（[2.4.1](#241-机器接入web-密钥)）；登录 Web 用户经既有 Cookie、client_id、Origin 和 POST CSRF 规则调用同一处理函数。
+- 不带 Authorization 的请求走 Web 登录；带 Authorization 的请求只按 Web 密钥核对，不回退 Cookie。
 
 **归属**
 
-- 凭机器凭据的请求就是登录 Web 的同一个使用者，能看到和操作全部批次，不再按发起者过滤。
+- 凭 Web 密钥的请求就是登录 Web 的同一个使用者，能看到和操作全部批次，不再按发起者过滤。
 - 新批次的 `initiated_by` 为 `web-key`；以前由设备连接发起的批次（`initiated_by` 为 `device:<connection_id>`）照常显示，凭 Web 密钥与网页登录都能续做。
 - HTTP 版 MCP 的读取工具同样能读到全部批次（[HTTP 版 MCP](#http-版-mcp)）。
 
@@ -216,7 +216,7 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 - 输入为 `{protocol_version:1,request}`，成功为 `{protocol_version:1,result}`；未知字段拒绝。
 - 请求含封套的上限：`/data` 为 8 MiB；`/pages/preview` 与 `/pages/save` 为 640 KiB；其余为 64 KiB。
 - 字节路由不带 JSON 封套，只接受 `application/pdf` 或 `application/octet-stream`，不接受压缩正文。
-- 文件名放在请求头 `X-Sciretriever-File-Name`，值为百分号编码的 UTF-8，解码后为 1–255 字节，不得含路径分隔符。从文件夹交来的文件另带请求头 `X-Sciretriever-Relative-Path`：百分号编码的 UTF-8，以 `/` 分段，解码后 1–1024 字节；不以 `/` 开头，没有空段、`.`、`..` 与反斜杠，最后一段等于文件名。它只用于[文献与材料 6.4.3](03-literature-materials.md#643-只有文件的条目与配对)的配对，不保存为来源地址；没有这个头时按文件名配对。Bearer 请求不允许带查询串（[2.4.1](#241-机器接入配对的凭据与-web-密钥)），所以文件名不放在地址里。
+- 文件名放在请求头 `X-Sciretriever-File-Name`，值为百分号编码的 UTF-8，解码后为 1–255 字节，不得含路径分隔符。从文件夹交来的文件另带请求头 `X-Sciretriever-Relative-Path`：百分号编码的 UTF-8，以 `/` 分段，解码后 1–1024 字节；不以 `/` 开头，没有空段、`.`、`..` 与反斜杠，最后一段等于文件名。它只用于[文献与材料 6.4.3](03-literature-materials.md#643-只有文件的条目与配对)的配对，不保存为来源地址；没有这个头时按文件名配对。Bearer 请求不允许带查询串（[2.4.1](#241-机器接入web-密钥)），所以文件名不放在地址里。
 
 **路由**
 
@@ -245,7 +245,7 @@ GET `/agent/install.md`：给 Agent 读的安装说明，与仓库 `docs/agent/i
 | POST `/folders`                                 | `{}`                                                                                                                                                       | `{items:[{folder_id,parent_id,name,position}]}`        |
 | POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                       | `IntakePagePreview`                                    |
 | POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null,duplicate_decision?:{kind:"merge",literature_id}\|{kind:"new"}}`               | `IntakePageResult`                                     |
-| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与机器凭据                                                                                                                     | `{batch_id,file}`                                      |
+| POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                     | `{batch_id,file}`                                      |
 | POST `/batches/:batch_id/withdrawal/preview`    | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalPreview}`           |
 | POST `/batches/:batch_id/withdraw`              | `{}`；只接受网页登录                                                                                                                                       | `{batch,withdrawal:IntakeWithdrawalReport}`            |
 | POST `/batches/:batch_id/withdrawal`            | `{}`；只接受网页登录，不写库；读取已撤回批次的撤回记录                                                                                                     | `{batch,withdrawal:IntakeWithdrawalReport\|null}`      |
@@ -314,7 +314,7 @@ IntakePageResult
 
 **补 PDF**
 
-`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与机器凭据，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict；候选文献补上 PDF 后进入文献库。
+`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing，不同记 conflict；候选文献补上 PDF 后进入文献库。
 
 **限制**
 
@@ -333,7 +333,7 @@ IntakePageResult
 
 **错误**
 
-失败响应为 `{protocol_version:1,code}`。机器接入与 Web 的认证码沿用 [2.4.1](#241-机器接入配对的凭据与-web-密钥)；传输码见 [2.4.3](#243-传输请求时长与-content-type)。入库错误合并为 `intake-*` 一套：
+失败响应为 `{protocol_version:1,code}`。机器接入与 Web 的认证码沿用 [2.4.1](#241-机器接入web-密钥)；传输码见 [2.4.3](#243-传输请求时长与-content-type)。入库错误合并为 `intake-*` 一套：
 
 | HTTP | code                                                                                                                                                                                                                                                                                                                                                   |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1466,11 +1466,11 @@ MCP 服务进程存续期间任务可在工具调用之间继续；关闭进程�
 
 ### HTTP 版 MCP
 
-按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订），正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求 `Authorization: Bearer <机器凭据>`，不以 Cookie 或 session ID 代替请求头，也不授予原 Web 登录 Cookie、client/CSRF 或其他非 `/mcp` 端点权限。密钥一律只放在请求头里；`/mcp` 拒绝携带任何查询串（返回 400 `credential-in-url`）。
+按 [ADR 0075](../decisions/0075-mcp-with-the-web-key.md)（2026-12-04 修订），正式与合成工作台的同一地址提供 `/mcp`（Streamable HTTP），使用仓库既有的 MCP SDK 1.27.1。POST 接受 MCP JSON-RPC，GET 是可选的 SDK SSE 通道，DELETE 关闭协议会话；每次请求都要求 `Authorization: Bearer <Web 密钥>`，不以 Cookie 或 session ID 代替请求头，也不授予原 Web 登录 Cookie、client/CSRF 或其他非 `/mcp` 端点权限。密钥一律只放在请求头里；`/mcp` 拒绝携带任何查询串（返回 400 `credential-in-url`）。
 
-`/mcp` 只接受机器凭据（[2.4.1](#241-机器接入配对的凭据与-web-密钥)）：配对的凭据，或 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时启动终端显示的 256 位 API key。比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual` 常数时间比较；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝，窗口过期后恢复；有效请求不消耗失败配额）。不在服务端登记成设备连接，不签发 Web Cookie，也不向日志、回执或错误中输出密钥、其长度或派生值；旧的 `srd1_` 令牌按 Web 密钥核对，不对，返回 401 `login-failed`。
+`/mcp` 只接受 Web 密钥（[2.4.1](#241-机器接入web-密钥)）：即 [ADR 0035](../decisions/0035-authenticated-remote-web-access.md) 的服务固定密码（`SCIRETRIEVER_WEB_PASSWORD`）或未设密码时自动生成的 256 位 API key（都在[密钥文件](#241-机器接入web-密钥)里）。比对、失败计数与锁定与 Web 登录共用 `workbench/access.ts` 的同一实现（加盐 `scrypt` 与 `timingSafeEqual` 常数时间比较；每 IP 60 秒内 10 次失败、全局 60 次失败后返回 429 `login-rate-limited` 与 `Retry-After: 60`，锁定期内正确密钥也拒绝，窗口过期后恢复；有效请求不消耗失败配额）。不在服务端登记成设备连接，不签发 Web Cookie，也不向日志、回执或错误中输出密钥、其长度或派生值；旧的 `srd1_` 令牌按 Web 密钥核对，不对，返回 401 `login-failed`。
 
-SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和机器凭据。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
+SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥。`Mcp-Protocol-Version`、初始化与取消通知由 SDK 处理；不保存 event store，断线不承诺重放旧响应，应按稳定任务/结果 ID 查询事实。协议会话只在进程内，重启后重新初始化，不形成业务状态或 catalog 表。
 
 工具声明与处理只维护在 `mcp/tools.ts` 和 `mcp/server.ts`。HTTP 版 MCP 只有完整权限，开放全部 `QUERY_TOOLS` 与 `MAINTENANCE_TOOLS`（读取、整理、导入、任务、维护，含 `configuration_*`、`import_bibliography`、`add_literatures`（含逐行 `text`/`lines` 与单条参考文献 `from_reference`）与全套 PDF 上传工具）；凭据接口照 Web 规则只给状态不给原文。HTTP 版 MCP 借用正在运行的 Web `Application` 与 `QueryApplication`（含其配置 owner），常规任务工具直接在该服务进程内执行，因此不另行暴露外部 stdio 代理用的 `browser_*` / `runtime_*`；stdio 的既有能力及 `--workbench-url` 保持（[3.1.2](#312-文献操作-cli-与-operator-入口)）。书目批量批次与大文件导入仍可经[入库 HTTP](#242-入库-http)；给已有文献补 PDF 可经入库 HTTP 的 `/literatures/:literature_id/pdf` 或 HTTP 版 MCP 的 `begin_pdf_upload` → `append_pdf_upload` → `supplement_pdf_upload`。
 
@@ -1478,7 +1478,7 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和机器凭据�
 
 MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具参数继续受原来 1 MiB+4 KiB 或该工具 9 MiB 限额，回执保持 4 MiB。协议会话全库最多 64；没有在途 HTTP/SSE 的会话空闲 30 分钟后清理（每分钟及新请求时检查）。服务关闭或显式 DELETE 会关闭连接，已经接纳的 durable 任务继续由业务 owner 管理。MCP 连接只借用 Web 的 Application/QueryApplication，不关闭共享 owner。审计身份固定为 `mcp:web-key`，不采用客户端自报名称；认证与 Cookie 不传给 SDK 请求上下文。
 
-认证失败沿用 [2.4.1](#241-机器接入配对的凭据与-web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
+认证失败沿用 [2.4.1](#241-机器接入web-密钥) 的错误封套（`login-failed` 为 401，`login-rate-limited` 为 429 与 `Retry-After: 60`，`credential-in-url` 为 400）。MCP 适配层返回标准 JSON-RPC error，data.code 为 mcp-input-invalid（400）、mcp-request-too-large（413）、mcp-session-required（400）、mcp-session-missing（404）、mcp-session-limit（429，Retry-After 60）或 mcp-unavailable（503）。SDK 的协议/版本错误保持其标准 JSON-RPC 响应。Web 密钥在每次请求时通过共享 `WorkbenchAccess` 复核。
 
 ### 显式连接现有运行时
 
