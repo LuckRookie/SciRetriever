@@ -10,12 +10,12 @@ import { Discovery } from "./Discovery.js";
 import { Dropzone } from "./Dropzone.js";
 import { WebIntake } from "./Extension.js";
 import { Lookup } from "./Lookup.js";
-import { ZoteroIntake } from "./Zotero.js";
 
 /**
- * The intake page (page specs “找文献”): five ways papers come in — 检索,
- * 指定文献, 文件, Zotero and 网页 — above every batch they formed. A batch opens on
- * this page, its id in the address.
+ * The intake page (page specs “找文献”): four ways papers come in — 检索,
+ * 指定文献, 文件 and 网页 — above every batch they formed. Importing from
+ * Zotero is an Agent's work, so it has no tab here. A batch opens on this
+ * page, its id in the address.
  */
 export default function Intake() {
   const api = useApi(),
@@ -56,7 +56,6 @@ export default function Intake() {
               { id: "search", label: "检索" },
               { id: "lookup", label: "指定文献" },
               { id: "files", label: "文件" },
-              { id: "zotero", label: "Zotero" },
               { id: "web", label: "网页" },
             ]}
           >
@@ -73,8 +72,6 @@ export default function Intake() {
               <Lookup />
             ) : tab === "files" ? (
               <Dropzone />
-            ) : tab === "zotero" ? (
-              <ZoteroIntake />
             ) : (
               <WebIntake />
             )}

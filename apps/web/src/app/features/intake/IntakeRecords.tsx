@@ -100,7 +100,7 @@ export function IntakeRecords({
       ) : (
         <EmptyState
           title="还没有批次记录"
-          description="用上方的检索、文件、Zotero 或网页带进文献后，每一批都会在这里留下一条记录。"
+          description="用上方的检索、指定文献、文件或网页带进文献后，每一批都会在这里留下一条记录。"
         />
       )}
       {batches.hasNextPage ? (

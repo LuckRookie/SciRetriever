@@ -1,14 +1,78 @@
 import { useState } from "react";
 import { Button } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { libraryAddress } from "../../data/agents.js";
-import { CopyButton, downloadPackage } from "../settings/Agents.js";
+import { ApiError, type ApiClient } from "../../data/api.js";
+import { copyText } from "../../../browser-platform.js";
+import { errorMessage, intakeStrings } from "../../strings.js";
+
+/** The page's own address with an explicit port, as the owner requires. */
+function libraryAddress(origin = location.origin): string {
+  const url = new URL(origin);
+  return `${url.protocol}//${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
+}
+
+/** The library's answer when the package has not been built. */
+const UNBUILT = new Set([
+  "artifact-unavailable",
+  "device-artifact-unavailable",
+]);
+/**
+ * The extension's package, saved as a file. Resolves to what to say beside
+ * its button: empty once saved, or why it was not.
+ */
+async function downloadExtension(api: ApiClient): Promise<string> {
+  try {
+    const response = await api.fetch("/api/v1/intake/extension");
+    if (!response.ok) await api.json(response);
+    const url = URL.createObjectURL(await response.blob()),
+      link = document.createElement("a");
+    link.href = url;
+    link.download = "sciretriever-browser-extension.zip";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return "";
+  } catch (error) {
+    return error instanceof ApiError && UNBUILT.has(error.code)
+      ? "扩展安装包尚未构建"
+      : errorMessage(error);
+  }
+}
+
+/** A button that copies its text and says so once copied. */
+function CopyButton({
+  text,
+  label,
+  done,
+}: {
+  text: string;
+  label: string;
+  done: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      size="compact"
+      onPress={async () => {
+        try {
+          await copyText(text);
+          setCopied(true);
+        } catch {
+          setCopied(false);
+        }
+      }}
+    >
+      {copied ? done : label}
+    </Button>
+  );
+}
 
 /**
  * “网页” (page specs “找文献 · 网页”): a paper's page is saved from the
  * extension's toolbar button, and three steps set the extension up, each
- * with its own button. The library does not register extensions (ADR 0075,
- * revised 2026-12-04), so no connection state is shown.
+ * with its own button. This is the one place the page offers the package;
+ * the library does not register extensions, so no connection state is
+ * shown. The key is not shown either: it is in the file the library wrote
+ * at startup (ADR 0077).
  */
 export function WebIntake() {
   const api = useApi();
@@ -22,9 +86,7 @@ export function WebIntake() {
           <span>下载扩展安装包。</span>
           <Button
             size="compact"
-            onPress={async () =>
-              setNote(await downloadPackage(api, "extension"))
-            }
+            onPress={async () => setNote(await downloadExtension(api))}
           >
             下载扩展安装包
           </Button>
@@ -45,6 +107,7 @@ export function WebIntake() {
             label="复制文献库地址"
             done="已复制文献库地址"
           />
+          <p className="ui-description">{intakeStrings.webKeyWhere}</p>
         </li>
       </ol>
     </div>

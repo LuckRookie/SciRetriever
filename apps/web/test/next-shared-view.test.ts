@@ -125,19 +125,6 @@ it("hands the service the page's view: the library's chosen papers, the paper re
       "Agent 能读到你此刻打开的页面、选中的文献、阅读的位置与选中的文字；只有这一刻，不留记录。",
       "还没有被 Agent 读取过",
     ]);
-    // Above 下载 skill.
-    expect(
-      await page.evaluate(() => {
-        const shared = document.querySelector(".settings-shared-view")!;
-        const skill = [...document.querySelectorAll("h2")].find(
-          (h) => h.textContent === "skill",
-        )!;
-        return !!(
-          shared.compareDocumentPosition(skill) &
-          Node.DOCUMENT_POSITION_FOLLOWING
-        );
-      }),
-    ).toBe(true);
     await block.scrollIntoViewIfNeeded();
     await shot(page, "settings-shared-view-on");
     // Every view the page sent, the service took.

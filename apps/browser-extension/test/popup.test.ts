@@ -249,6 +249,12 @@ it("asks for the address and the Web key when not connected, and needs the brows
     expect(await tab.getByLabel("Web 密钥").getAttribute("type")).toBe(
       "password",
     );
+    // One secondary line under the key: where it is kept (ADR 0077).
+    const where = tab.locator("#key + p.note");
+    expect(await where.textContent()).toBe(
+      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+    );
+    expect(await tab.locator("main").textContent()).not.toContain("api_key");
     const output = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
     if (output) {
       await mkdir(output, { recursive: true });

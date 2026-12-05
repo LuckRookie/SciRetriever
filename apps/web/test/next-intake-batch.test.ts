@@ -588,9 +588,6 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
     await shot("intake-search");
     await tab("文件");
     await shot("intake-files");
-    await tab("Zotero");
-    await page.getByText("在装了 Zotero 的电脑上", { exact: false }).waitFor();
-    await shot("intake-zotero");
     await tab("网页");
     await page.locator(".intake-extension-steps").waitFor();
     await shot("intake-web");

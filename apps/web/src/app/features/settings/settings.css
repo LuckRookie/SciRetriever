@@ -271,51 +271,6 @@
   .settings-network-note {
     color: var(--fg2);
   }
-  /* “Agent 与扩展”: two steps for an Agent, each with its own copy button;
-     the extension's package and the library's address. */
-  .settings-agents-steps {
-    display: grid;
-    gap: var(--space-4);
-    min-width: 0;
-    margin: 0;
-    padding-left: var(--space-5);
-    list-style: decimal;
-  }
-  /* Each step stays a list item, so its number shows. */
-  .settings-agents-steps > li {
-    min-width: 0;
-  }
-  .settings-agents-steps > li > * + * {
-    margin-top: var(--space-2);
-  }
-  .settings-agents-step,
-  .settings-agents-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .settings-agents-step {
-    justify-content: space-between;
-  }
-  .settings-agents-row + .settings-agents-row {
-    padding-top: var(--space-3);
-  }
-  .settings-agents-text {
-    margin: 0;
-    padding: var(--space-3);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    background: var(--surface-sunken);
-    font-family: var(--mono);
-    font-size: var(--text-secondary);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .settings-agents-address {
-    font-family: var(--mono);
-    user-select: all;
-  }
   /* “设置 → 外观” (design core “主题”): one card per theme. Each preview
      wears its theme through `data-theme-preview`, so it may use only the
      theme's base tokens; greys are its own ink at an alpha. */
