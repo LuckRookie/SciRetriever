@@ -27,6 +27,10 @@ export function operationScope(value: unknown): Record<string, unknown> {
     "revision",
     "change_version",
     "decision_id",
+    "pair_id",
+    "keep",
+    "kept",
+    "removed",
     "operation",
     "kind",
   ]);
@@ -59,6 +63,7 @@ export async function recordOperation<T>(
   operation: string,
   input: unknown,
   perform: () => Promise<T>,
+  auditResult?: (result: T) => Record<string, unknown>,
 ): Promise<T> {
   const operation_id = randomUUID(),
     actor = activityContext().actor;
@@ -84,7 +89,9 @@ export async function recordOperation<T>(
   await database.review("audit-finish", {
     operation_id,
     status: "completed",
-    result_json: JSON.stringify(operationScope(result)),
+    result_json: JSON.stringify(
+      auditResult ? auditResult(result) : operationScope(result),
+    ),
     finished_at: new Date().toISOString(),
   });
   return result;

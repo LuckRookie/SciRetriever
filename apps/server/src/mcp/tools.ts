@@ -655,6 +655,17 @@ export const QUERY_TOOLS: readonly Tool[] = [
     }),
   ),
   tool(
+    "duplicates_query",
+    "Read candidate duplicate pairs from the latest completed duplicate-scan task ({scan, items, next_cursor}). Skips pairs whose papers were deleted, withdrawn, or merged after scanning. Default limit 50 (max 200). Does not write.",
+    object(
+      {
+        cursor: nullable(text),
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      [],
+    ),
+  ),
+  tool(
     "marks_query",
     "Read one paper's reading marks (highlights, region captures and notes) in reading order, or export them. operation list request {literature_id}; export request {literature_id, format: markdown|json}. Does not write.",
     object({
@@ -1039,6 +1050,21 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
           items: id,
         },
       }),
+    }),
+    DESTRUCTIVE_LOCAL,
+  ),
+  tool(
+    "duplicates_scan",
+    "Start or reuse the single background duplicate-scan task across visible literatures; returns {job_id}. Read-only over literature facts, offline, no model calls. Read results with duplicates_query after the task finishes.",
+    object({}),
+    WRITE_LOCAL_IDEMPOTENT,
+  ),
+  tool(
+    "duplicates_merge",
+    "Merge one suspected duplicate pair from the latest scan, keeping literature keep and moving the other into recently deleted. Merges observations, folders, manual tags, supplementary assets, missing primary PDF, library collection, and same-sha256 marks; records duplicates-merge in operation history.",
+    object({
+      pair_id: text,
+      keep: id,
     }),
     DESTRUCTIVE_LOCAL,
   ),
@@ -1652,7 +1678,7 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 88 tools). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 90 tools). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",
@@ -1677,7 +1703,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "organize",
     title: "整理",
     summary:
-      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, and document structure edits.",
+      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, duplicate scanning/merging, and document structure edits.",
     tools: [
       "tags_manage",
       "filters_query",
@@ -1692,6 +1718,9 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "operation_history",
       "document_annotate",
       "archive_arrangement_edit",
+      "duplicates_scan",
+      "duplicates_query",
+      "duplicates_merge",
     ],
   },
   {

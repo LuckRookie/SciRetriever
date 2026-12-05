@@ -78,6 +78,12 @@ export interface ProcessingRuntime {
       signal: AbortSignal,
     ): Promise<OriginalTextBibliographyResult>;
   };
+  readonly duplicates?: {
+    runScan(
+      jobId: string,
+      signal: AbortSignal,
+    ): Promise<import("../../literature/duplicates.js").DuplicateScanRunResult>;
+  };
 }
 /** Recognition and original-text bibliography tasks carry their counts beside per-target results. */
 function recognitionReport(selector: unknown, results: readonly unknown[]) {
@@ -800,6 +806,7 @@ export class ProcessingTaskService {
                     "acquire-metadata",
                     "recognize-literature",
                     "read-bibliography-from-text",
+                    "duplicate-scan",
                   ].includes(request.operations[target.ordinal]!.operation)
                 ? "literature"
                 : "analysis",
@@ -934,6 +941,13 @@ export class ProcessingTaskService {
               assessment_id: r.assessment.assessment_id,
               status: r.assessment.status,
               published: r.published,
+            };
+          }
+          case "duplicate-scan": {
+            if (!this.runtime.duplicates)
+              throw new ProcessingTaskError("duplicate-scan-unavailable");
+            return {
+              ...(await this.runtime.duplicates.runScan(jobId, signal)),
             };
           }
         }

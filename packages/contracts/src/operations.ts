@@ -22,6 +22,10 @@ import {
 } from "./source-results.js";
 import { parseAcquirePdfSelector } from "./intake.js";
 import {
+  parseDuplicateScanOperationRequest,
+  type DuplicateScanOperationRequest,
+} from "./duplicates.js";
+import {
   parseLiteratureRecognizeOperationRequest,
   parseOriginalTextBibliographyOperationRequest,
   type LiteratureRecognizeOperationRequest,
@@ -106,6 +110,10 @@ export type ProcessingOperation =
   | {
       readonly operation: "read-bibliography-from-text";
       readonly request: OriginalTextBibliographyOperationRequest;
+    }
+  | {
+      readonly operation: "duplicate-scan";
+      readonly request: DuplicateScanOperationRequest;
     };
 export interface ProcessingTaskRequest {
   readonly schema_version: 1 | 2;
@@ -177,6 +185,11 @@ export async function parseProcessingOperation(
         operation: r.operation,
         request: parseOriginalTextBibliographyOperationRequest(r.request),
       };
+    case "duplicate-scan":
+      return {
+        operation: r.operation,
+        request: parseDuplicateScanOperationRequest(r.request),
+      };
     default:
       throw new ContractValidationError();
   }
@@ -219,6 +232,11 @@ export async function parseProcessingTaskRequest(
   if (
     r.schema_version === 2 &&
     operations.some((o) => o.operation !== "run-processor")
+  )
+    throw new ContractValidationError();
+  if (
+    operations.some((o) => o.operation === "duplicate-scan") &&
+    operations.length !== 1
   )
     throw new ContractValidationError();
   return Object.freeze({

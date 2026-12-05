@@ -85,6 +85,10 @@ import { ProcessorService } from "../analysis/processor.js";
 import { FilterService } from "../literature/filters.js";
 import { FolderService } from "../literature/folders.js";
 import { LiteratureTrashService } from "../literature/trash.js";
+import {
+  DuplicatesReader,
+  DuplicatesService,
+} from "../literature/duplicates.js";
 import { MarkService } from "../literature/marks.js";
 import { SnapshotService } from "../analysis/snapshots.js";
 import {
@@ -273,6 +277,7 @@ export interface Application {
   readonly snapshots: SnapshotService;
   readonly folders: FolderService;
   readonly trash: LiteratureTrashService;
+  readonly duplicates: DuplicatesService;
   readonly filters: FilterService;
   readonly marks: MarkService;
   /** Reader translation (ADR 0049); its cache lives outside the catalog. */
@@ -441,6 +446,7 @@ export interface QueryApplication {
   readonly archiveProfile?: "pipeline" | "vlm-engine";
   readonly folders?: Pick<FolderService, "query" | "withExportFile">;
   readonly trash?: Pick<LiteratureTrashService, "query">;
+  readonly duplicates?: Pick<DuplicatesReader, "query">;
   readonly filters?: Pick<FilterService, "query">;
   readonly marks?: Pick<MarkService, "query">;
   readonly snapshots?: Pick<
@@ -2013,6 +2019,9 @@ async function createApplicationOwned(
           tags,
           documents: documentProcessing,
           identity: articleIdentity,
+          duplicates: {
+            runScan: (jobId, signal) => duplicates.runScan(jobId, signal),
+          },
           recognition: {
             recognize: (literatureId, signal) => {
               if (!fileRecognition)
@@ -2068,6 +2077,11 @@ async function createApplicationOwned(
         jobs,
         processingTasks,
       );
+    const duplicates = new DuplicatesService(
+      database,
+      processingTasks,
+      metadataFields,
+    );
     const references = new ReferenceRepository(database);
     const metadata = options.metadata
       ? buildMetadataRegistry(options.metadata)
@@ -2279,6 +2293,7 @@ async function createApplicationOwned(
       ...(originalTextBibliography ? { originalTextBibliography } : {}),
       folders,
       trash: new LiteratureTrashService(database),
+      duplicates,
       filters,
       importSessions: guardRuntimeMethods(
         importSessions,
@@ -2889,6 +2904,7 @@ export async function createQueryApplication(
       ),
       folders: new FolderService(database),
       trash: new LiteratureTrashService(database),
+      duplicates: new DuplicatesReader(database),
       filters: new FilterService(database),
       marks: new MarkService(database, (id) => literature.detail(id), null),
       snapshots: new SnapshotService(database, literature),

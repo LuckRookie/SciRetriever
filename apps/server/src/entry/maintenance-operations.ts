@@ -32,6 +32,7 @@ import {
   type ExtractionDeliveryService,
 } from "../extraction/delivery.js";
 import { ArchiveReferenceError } from "../literature/archive-references.js";
+import { DuplicateError } from "../literature/duplicates.js";
 import { MetadataFieldError } from "../literature/metadata-service.js";
 import { ProofreadError } from "../proofread/service.js";
 import { TagError } from "../tags/rules.js";
@@ -115,6 +116,8 @@ export const MAINTENANCE_OPERATIONS = [
   "library-uncollect",
   "literature-recognize",
   "library-trash",
+  "duplicates-scan",
+  "duplicates-merge",
   "archive",
   "archive-arrangement-edit",
   "document-translate",
@@ -160,10 +163,41 @@ export function executeMaintenance(
     !Array.isArray(input)
   )
     input = { ...input, actor: activityContext().actor };
-  const work = () =>
-    recordOperation(app.database, operation, input, () =>
+  const work = () => {
+    if (operation === "duplicates-merge") {
+      let auditSummary: Record<string, unknown> | undefined;
+      return recordOperation(
+        app.database,
+        operation,
+        input,
+        async () => {
+          if (signal?.aborted)
+            throw new ProductOperationError("operation-cancelled");
+          try {
+            const merged = await app.duplicates.merge(input, signal);
+            auditSummary = merged as unknown as Record<string, unknown>;
+            return {
+              pair_id: merged.pair_id,
+              kept: merged.kept,
+              removed: merged.removed,
+            };
+          } catch (cause) {
+            if (
+              (cause instanceof Error && cause.name === "AbortError") ||
+              (cause instanceof WriteAdmissionError &&
+                cause.code === "write-admission-cancelled")
+            )
+              throw new ProductOperationError("operation-cancelled", { cause });
+            throw cause;
+          }
+        },
+        () => auditSummary ?? {},
+      );
+    }
+    return recordOperation(app.database, operation, input, () =>
       performMaintenance(app, operation, input, signal).then(presentActors),
     );
+  };
   return app.restartAdmission && operation !== "extraction-cancel"
     ? app.restartAdmission.newWork(work)
     : work();
@@ -267,6 +301,10 @@ async function performMaintenance(
         throw new ProductOperationError("operation-cancelled", { cause });
       throw cause;
     }
+  }
+  if (operation === "duplicates-scan") {
+    operationRecord(input, []);
+    return app.duplicates.scan(signal);
   }
   if (operation === "snapshot-rename")
     return app.snapshots.rename(input, signal);
@@ -468,9 +506,11 @@ export function isMaintenanceFailure(
   | TagError
   | MetadataFieldError
   | ArchiveReferenceError
+  | DuplicateError
   | RetrievalStorageError {
   return (
     error instanceof RetrievalStorageError ||
+    error instanceof DuplicateError ||
     error instanceof ExtractionDeliveryError ||
     error instanceof ProofreadError ||
     error instanceof SnapshotError ||

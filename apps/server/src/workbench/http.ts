@@ -2705,6 +2705,8 @@ const ARCHIVE_HTTP_WRITES = [
   "library-uncollect",
   "literature-recognize",
   "library-trash",
+  "duplicates-scan",
+  "duplicates-merge",
   "snapshot-rename",
   "archive",
   "document-translate",
@@ -2731,6 +2733,7 @@ const ARCHIVE_HTTP_READS = [
   "reading-status",
   "folders",
   "library-trash",
+  "duplicates",
   "filters",
   "marks",
   "library-counts",
@@ -3828,7 +3831,8 @@ function createQueryHttpHandler(
           else
             json(
               response,
-              code === "reference-not-found"
+              code === "reference-not-found" ||
+                code === "duplicate-pair-missing"
                 ? 404
                 : /conflict|stale|busy/.test(code) ||
                     code === "pdf-reader-missing" ||

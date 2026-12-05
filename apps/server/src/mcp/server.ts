@@ -1,4 +1,5 @@
 import { DocumentReadError } from "../document/read.js";
+import { DuplicateError } from "../literature/duplicates.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { withoutRestartAdmission } from "../application/restart-admission.js";
@@ -321,6 +322,12 @@ function formatFailureMessage(
       return "The parsed reference has no DOI and no fallback doi was supplied.";
     case "intake-lookup-too-many":
       return "Too many input lines. Submit at most 200 non-empty lines per call.";
+    case "duplicate-pair-missing":
+      return "The requested duplicate pair_id was not found in the latest completed duplicate-scan result.";
+    case "duplicate-pair-stale":
+      return "One or both papers in this duplicate pair have been deleted, withdrawn, or merged since the scan; run duplicates_scan again.";
+    case "duplicate-pair-busy":
+      return "One of the papers in this duplicate pair has an active queued or running task; wait for it to finish before merging.";
     case "query-unavailable":
     case "operation-unavailable":
       return "The requested operation is unavailable in this server mode or session state.";
@@ -541,6 +548,8 @@ export function createMcpServer(options: McpOptions = {}) {
       uncollect_literatures: "library-uncollect",
       recognize_literatures: "literature-recognize",
       library_trash_manage: "library-trash",
+      duplicates_scan: "duplicates-scan",
+      duplicates_merge: "duplicates-merge",
       archive_manage: "archive",
       translate_document: "document-translate",
       archive_arrangement_edit: "archive-arrangement-edit",
@@ -688,6 +697,8 @@ export function createMcpServer(options: McpOptions = {}) {
       return executeQuery(q, "folders", args, signal);
     if (name === "library_trash_query")
       return executeQuery(q, "library-trash", args, signal);
+    if (name === "duplicates_query")
+      return executeQuery(q, "duplicates", args, signal);
     if (name === "marks_query") return executeQuery(q, "marks", args, signal);
     if (name === "library_counts")
       return executeQuery(q, "library-counts", args, signal);
@@ -914,6 +925,23 @@ export function createMcpServer(options: McpOptions = {}) {
             },
           }),
         };
+      if (
+        error instanceof DuplicateError &&
+        error.code === "duplicate-keep-invalid"
+      ) {
+        const hint =
+          "Field 'keep' must match one of the two literature_ids in the specified duplicate pair.";
+        return {
+          isError: true,
+          ...result({
+            failure: {
+              code: "mcp-input-invalid",
+              data: { hint },
+              message: hint,
+            },
+          }),
+        };
+      }
       const code =
         error &&
         typeof error === "object" &&

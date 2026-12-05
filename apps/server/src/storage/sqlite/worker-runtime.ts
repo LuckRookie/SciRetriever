@@ -144,6 +144,14 @@ const libraryTrashModule = await import(
     import.meta.url,
   ).href
 );
+const duplicatesModule = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./duplicates-engine.ts"
+      : "./duplicates-engine.js",
+    import.meta.url,
+  ).href
+);
 const filterModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -5627,6 +5635,72 @@ port.on("message", (message: WorkerMessage) => {
             typeof error === "object" &&
             "code" in error &&
             error.code === "library-trash-busy"
+          )
+            value = { ok: false, code: error.code };
+          else throw error;
+        }
+        break;
+      case "duplicates":
+        try {
+          value = {
+            ok: true,
+            value: duplicatesModule.runDuplicateStorage(
+              db,
+              message.command.command,
+              {
+                writeMetadata: (
+                  literatureId: string,
+                  update: import("./duplicates-engine.js").DuplicateMergeMetadataUpdate,
+                ) => {
+                  writeMetadataAtRevision(
+                    literatureId,
+                    update.metadata,
+                    update.metadata_revision,
+                    update.metadata_sha256,
+                  );
+                  replaceFallbackIndex(
+                    literatureId,
+                    update.fallback_identity_sha256,
+                  );
+                  metadataFieldsModule.writeMetadataFields(
+                    db,
+                    literatureId,
+                    update.metadata_revision,
+                    update.metadata,
+                    update.field_states,
+                  );
+                },
+                storeObservation: (
+                  literatureId: string,
+                  copy: import("./duplicates-engine.js").DuplicateMergeObservationCopy,
+                ) => {
+                  storeObservation(copy.observation, literatureId);
+                  if (copy.user_semantic_sha256 !== null) {
+                    const existing = db
+                      .prepare(
+                        "SELECT semantic_sha256 FROM user_observation_semantic_indexes WHERE observation_id=?",
+                      )
+                      .get(copy.observation.observation_id);
+                    if (!existing)
+                      db.prepare(
+                        "INSERT INTO user_observation_semantic_indexes(observation_id,semantic_sha256) VALUES(?,?)",
+                      ).run(
+                        copy.observation.observation_id,
+                        copy.user_semantic_sha256,
+                      );
+                  }
+                },
+              },
+            ),
+          };
+        } catch (error) {
+          throwCatalogCorruption(error);
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            error.code.startsWith("duplicate-")
           )
             value = { ok: false, code: error.code };
           else throw error;
