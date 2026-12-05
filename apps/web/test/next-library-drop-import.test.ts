@@ -186,7 +186,8 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     // Released: sent, recognized, and in — no 确认入库 on the way.
     await hold(list, two);
     await release(list);
-    const imported = item("导入 2 个 PDF");
+    // Named by the batch once it has its name.
+    const imported = item("导入 · drop-a 等 2 个文件");
     await expect
       .poll(() => status(imported), { timeout: 30_000 })
       .toBe("已入库 2 篇");
@@ -251,7 +252,7 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     expect(await page.locator("[data-file-target]").count()).toBe(1);
     await shot(page, "drop-over-folder");
     expect(await release(folderRow)).toBe(true);
-    const intoFolder = item("导入 1 个 PDF 到「拖入」");
+    const intoFolder = item("导入 · drop-c 到「拖入」");
     await expect
       .poll(() => status(intoFolder), { timeout: 30_000 })
       .toBe("已入库 1 篇，放进了「拖入」");
@@ -309,7 +310,7 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     ];
     await hold(list, bib);
     await release(list);
-    const waiting = item("导入 1 个文件");
+    const waiting = item("导入 · library.bib");
     await waiting
       .getByRole("button", { name: "确认", exact: true })
       .waitFor({ timeout: 30_000 });
@@ -329,6 +330,7 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     expect(await status(restored)).toBe("等你确认");
     expect(await restored.locator(".progress-item-time").count()).toBe(0);
     expect(intake.previews.length).toBe(previewsBefore);
+    await shot(page, "progress-restored");
     // The waiting one first, before what runs.
     expect(
       await area.locator(".progress-item").first().getAttribute("aria-label"),
@@ -366,7 +368,7 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
       },
     ]);
     await release(list);
-    const second = item("导入 1 个文件");
+    const second = item("导入 · second.bib");
     await second
       .getByRole("button", { name: "确认", exact: true })
       .waitFor({ timeout: 30_000 });
@@ -376,6 +378,12 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
       async (route) => {
         const response = await route.fetch();
         const body = (await response.json()) as Record<string, unknown>;
+        const id = new URL(route.request().url()).pathname.split("/")[5]!;
+        intake.recognition.set(id, {
+          state: "running",
+          recognized: 1,
+          total: 3,
+        });
         await route.fulfill({
           response,
           json: {
@@ -399,7 +407,7 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     }));
     await hold(list, three);
     await release(list);
-    const counted = item("导入 3 个 PDF");
+    const counted = item("导入 · drop-d 等 3 个文件");
     await expect
       .poll(() => status(counted), { timeout: 30_000 })
       .toBe("正在认篇 1 / 3 · 用标识取书目");
@@ -476,7 +484,39 @@ it("takes dropped PDFs in once recognized, into a hovered folder, supplements a 
     expect(await record("library.bib").locator(".ui-badge").textContent()).toBe(
       "已撤回",
     );
+    // The state badges stand in one column; the buttons on line 2, right.
+    const lefts = await records
+      .locator(".intake-record .ui-badge")
+      .evaluateAll((badges) =>
+        badges.map((b) => Math.round(b.getBoundingClientRect().left)),
+      );
+    expect(lefts.length).toBeGreaterThan(3);
+    expect(new Set(lefts).size).toBe(1);
+    const lines = await record("second.bib").evaluate((row) => {
+      const box = (s: string) => row.querySelector(s)!.getBoundingClientRect();
+      return {
+        badge: box(".ui-badge").bottom,
+        next: box(".intake-record-next").top,
+        right: Math.round(row.getBoundingClientRect().right),
+        end: Math.round(box(".intake-record-next").right),
+      };
+    });
+    expect(lines.next).toBeGreaterThanOrEqual(lines.badge);
+    expect(lines.end).toBe(lines.right);
     await shot(page, "batch-records");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(300);
+    expect(
+      new Set(
+        await records
+          .locator(".intake-record .ui-badge")
+          .evaluateAll((badges) =>
+            badges.map((b) => Math.round(b.getBoundingClientRect().left)),
+          ),
+      ).size,
+    ).toBe(1);
+    await shot(page, "batch-records-1280");
+    await page.setViewportSize({ width: 2000, height: 1000 });
 
     // 7. The way back for what is left: 取消 the waiting one and the one
     // recognizing, the Agent's task ends; only results left, the area

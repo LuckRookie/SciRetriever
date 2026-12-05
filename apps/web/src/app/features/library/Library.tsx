@@ -315,6 +315,21 @@ function draftNote(item: LiteratureSearchItem, sort: LibrarySort) {
     return `未校对 · 扫描 ${facts.image_only_pages} 页`;
   return "未校对";
 }
+/**
+ * The selection bar floats over the list's foot: its height is kept on the
+ * page so the list leaves that much room below its last row (pages.css).
+ */
+function measureSelectionBar(bar: HTMLDivElement | null) {
+  const page = bar?.closest<HTMLElement>(".library-page");
+  if (!bar || !page) return;
+  const set = () =>
+    page.style.setProperty("--selection-bar-height", `${bar.offsetHeight}px`);
+  set();
+  const observer = new ResizeObserver(set);
+  observer.observe(bar);
+  return () => observer.disconnect();
+}
+
 export default function Library() {
   const api = useApi(),
     shell = useShell(),
@@ -2498,7 +2513,12 @@ export default function Library() {
             preset="toast"
             className="selection-wrap"
           >
-            <div className="selection-bar" role="region" aria-label="文献选择">
+            <div
+              ref={measureSelectionBar}
+              className="selection-bar"
+              role="region"
+              aria-label="文献选择"
+            >
               <b>已选 {shell.selected.size} 篇</b>
               <span className="selection-groups">
                 {SELECTION_GROUPS.filter(

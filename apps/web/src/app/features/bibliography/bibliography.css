@@ -10,14 +10,20 @@
     margin: 0;
   }
   .bibliography-kind,
-  .bibliography-source,
   .bibliography-authors,
-  .bibliography-terms,
   .bibliography-tag-origin {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
     color: var(--fg3);
+  }
+  /* Running text, not a row of boxes: a long journal name, its volume and
+     pages, or a list of terms wrap over the full width like a sentence. */
+  .bibliography-source,
+  .bibliography-terms {
+    display: block;
+    color: var(--fg3);
+    overflow-wrap: anywhere;
   }
   .bibliography-tag-reasons {
     display: grid;
@@ -83,6 +89,7 @@
   }
   .bibliography-terms > span:first-child {
     margin-inline-end: var(--space-2);
+    white-space: nowrap;
   }
   .bibliography-tags {
     display: flex;

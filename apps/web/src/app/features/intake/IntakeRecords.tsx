@@ -215,10 +215,12 @@ function Record({ batch, open }: { batch: IntakeBatchSummary; open: boolean }) {
 }
 
 /**
- * The row's right side (page specs “批次记录”): its state in the words
- * “进行中” uses and one sentence of counts; then, only when the batch has
- * members, the PDF sentence (and bar, for more than one); and only the
- * buttons that apply, 取消 and 停止 asked once.
+ * The row's state and what follows it (page specs “批次记录”): line 1 is
+ * the state in the words “进行中” uses, in a column of its own, then one
+ * sentence of counts; line 2, at the right, the PDF sentence (and bar, for
+ * more than one) only when the batch has members, and only the buttons
+ * that apply, 取消 and 停止 asked once. Placed on the row's grid
+ * (pages.css).
  */
 function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
   const api = useApi(),
@@ -228,7 +230,7 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
   const members = phase === "withdrawn" ? 0 : batch.counts.hits;
   const files =
     phase === "sending" || phase === "recognizing" || phase === "confirming"
-      ? filesOf(batch)
+      ? filesOf(batch.batch_id)
       : null;
   const changed = () => {
     void queries.invalidateQueries({ queryKey: ["library"] });
@@ -242,20 +244,18 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
     <div className="intake-record-side">
       <div className="intake-record-state">
         <BatchBadge batch={batch} />
-        {files ? (
-          <span className="intake-record-counts">
-            {files.toLocaleString()} 个文件
-          </span>
-        ) : (
-          <span className="intake-record-counts">
+        <span className="intake-record-counts">
+          {files ? (
+            `${files.toLocaleString()} 个文件`
+          ) : (
             <Counts items={recordCounts(batch.counts)} />
-          </span>
-        )}
-        {batch.source_failures ? (
-          <span className="intake-record-quiet">
-            {batch.source_failures} 个来源未完整返回
-          </span>
-        ) : null}
+          )}
+          {batch.source_failures ? (
+            <span className="intake-record-quiet">
+              {batch.source_failures} 个来源未完整返回
+            </span>
+          ) : null}
+        </span>
       </div>
       <div className="intake-record-next">
         {members > 0 ? (

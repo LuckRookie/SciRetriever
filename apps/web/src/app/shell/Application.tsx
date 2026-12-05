@@ -75,7 +75,12 @@ import {
 } from "../data/progress-tasks.js";
 import { ProgressArea } from "./ProgressArea.js";
 import { FileDrop } from "./FileDrop.js";
-import { LibraryFolders, withoutScope } from "../features/library/Folders.js";
+import {
+  folderPaths,
+  LibraryFolders,
+  useFolders,
+  withoutScope,
+} from "../features/library/Folders.js";
 import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
@@ -446,6 +451,8 @@ function Workspace({ api }: { api: ApiClient }) {
   // followed task the list no longer has is read once and ended.
   const shown = useProgress();
   const working = shown.items.filter((item) => !isEnded(item));
+  // The ring turns only while something runs; waiting is not running.
+  const turning = working.some((item) => item.state === "running");
   useEffect(() => {
     const list = (tasks.data as { tasks?: unknown } | undefined)?.tasks;
     if (!Array.isArray(list)) return;
@@ -470,13 +477,25 @@ function Workspace({ api }: { api: ApiClient }) {
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 15_000),
   });
+  // A restored batch names the folder kept on it.
+  const folderItems = useFolders().data?.items;
   useEffect(() => {
     if (!batches.data) return;
-    syncWaitingBatches(api, batches.data.items, batches.data.at, () => {
-      void taskQueries.invalidateQueries({ queryKey: ["library"] });
-      void taskQueries.invalidateQueries({ queryKey: ["folders"] });
-    });
-  }, [batches.data, api, taskQueries]);
+    const paths = new Map(
+      folderPaths(folderItems ?? []).map((path) => [path.id, path.label]),
+    );
+    syncWaitingBatches(
+      api,
+      batches.data.items,
+      batches.data.at,
+      () => {
+        void taskQueries.invalidateQueries({ queryKey: ["library"] });
+        void taskQueries.invalidateQueries({ queryKey: ["folders"] });
+      },
+      undefined,
+      (id) => paths.get(id) ?? null,
+    );
+  }, [batches.data, folderItems, api, taskQueries]);
   // 停止 on a task's item: the task page's own cancel.
   useEffect(
     () =>
@@ -667,7 +686,7 @@ function Workspace({ api }: { api: ApiClient }) {
             : (count.data?.collection_counts?.collected.toLocaleString() ?? "")}
         </span>
       )}
-      {section === "task" && taskCount && !working.length ? (
+      {section === "task" && taskCount && !turning ? (
         <span className="navigation-count">{taskCount}</span>
       ) : null}
     </Button>
@@ -687,19 +706,23 @@ function Workspace({ api }: { api: ApiClient }) {
       </div>
       <div className="navigation-footer navigation-group">
         {placeSections.map((section) =>
-          section === "task" && working.length ? (
+          section === "task" && turning ? (
             // While work runs, a small turning ring before the count; it
-            // opens “进行中” (page specs “侧栏”).
+            // opens “进行中” (page specs “侧栏”). The count is the task
+            // page's own: running tasks and issues, never the panel's items
+            // (what waits for you is said on the panel's chip).
             <div key={section} className="navigation-task">
               {sectionButton(section)}
               <button
                 type="button"
                 className="navigation-task-count"
-                aria-label={`进行中 ${working.length.toLocaleString()} 项，展开进行中`}
+                aria-label={
+                  taskCount ? `${taskCount}，展开进行中` : "展开进行中"
+                }
                 onClick={() => progress.setCollapsed(false)}
               >
                 <span className="progress-ring" aria-hidden="true" />
-                {taskCount || `${working.length.toLocaleString()} 进行中`}
+                {taskCount}
               </button>
             </div>
           ) : (

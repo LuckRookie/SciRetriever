@@ -1,5 +1,5 @@
 import type { BadgeStatus } from "../components/status.js";
-import { confirmationOf } from "./intake-mode.js";
+import { confirmationOf, extrasOf } from "./intake-mode.js";
 
 /**
  * One set of words for an intake batch wherever it shows (design core “交互
@@ -67,18 +67,30 @@ export interface PhaseOf {
   readonly counts: { readonly pending_decision: number };
 }
 /**
- * A batch's phase: collecting is still sending files; a batch confirmed
- * after recognition is being recognized until the service confirms it; a
+ * A batch's phase: collecting is still sending files; recognition running
+ * before confirmation is 正在认篇 (06 2.1.6 `recognition`); a batch
+ * confirmed after recognition is taken in by the service once recognition
+ * is done, and before any preview it is still being sent; a stopped
+ * recognition, or a batch confirmed by a person, waits for you; a
  * confirmed batch with items left to decide waits for you.
  */
 export function batchPhase(batch: PhaseOf): IntakePhase {
   switch (batch.state) {
     case "collecting":
       return "sending";
-    case "awaiting-confirmation":
-      return confirmationOf(batch) === "after-recognition"
-        ? "recognizing"
-        : "confirming";
+    case "awaiting-confirmation": {
+      const recognition = extrasOf(batch.batch_id)?.recognition?.state;
+      if (recognition === "running") return "recognizing";
+      if (confirmationOf(batch) !== "after-recognition") return "confirming";
+      return recognition === "done"
+        ? "importing"
+        : recognition === "cancelled"
+          ? "confirming"
+          : recognition === "idle"
+            ? "sending"
+            : // Without the field (an older service), it is being recognized.
+              "recognizing";
+    }
     case "running":
       return batch.kind === "topic" || batch.kind === "citation"
         ? "discovering"

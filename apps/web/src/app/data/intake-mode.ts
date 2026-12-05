@@ -25,17 +25,69 @@ export type BatchConfirmation =
   | "after-recognition"
   | null;
 const afterRecognition = new Set<string>();
+/**
+ * Recognition of a batch's file-only items before confirmation (06 2.1.6
+ * `recognition`, values as the preview's, technical 03 6.4.6): `idle` when
+ * no preview was ever asked for; absent once confirmed or without files.
+ */
+export interface BatchRecognition {
+  readonly state: "idle" | "running" | "done" | "cancelled";
+  readonly recognized: number;
+  readonly total: number;
+}
+/** What the batch carries that the contract's parser does not know yet. */
+export interface BatchExtras {
+  /** File-only items sent (06 2.1.6 `file_items`). */
+  readonly file_items: number;
+  readonly recognition: BatchRecognition | null;
+  /** The folders its papers go into (technical 03 “入库的目标文件夹”). */
+  readonly folder_ids: readonly string[];
+}
+const extras = new Map<string, BatchExtras>();
+const count = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+function readRecognition(value: unknown): BatchRecognition | null {
+  if (!value || typeof value !== "object") return null;
+  const r = value as Record<string, unknown>;
+  const state = ["idle", "running", "done", "cancelled"].includes(
+    String(r.state),
+  )
+    ? (r.state as BatchRecognition["state"])
+    : "idle";
+  return { state, recognized: count(r.recognized), total: count(r.total) };
+}
+function readExtras(batch: Record<string, unknown>): BatchExtras | null {
+  if (
+    batch.file_items === undefined &&
+    batch.recognition === undefined &&
+    batch.folder_ids === undefined
+  )
+    return null;
+  return {
+    file_items: count(batch.file_items),
+    recognition: readRecognition(batch.recognition),
+    folder_ids: Array.isArray(batch.folder_ids)
+      ? batch.folder_ids.filter((id): id is string => typeof id === "string")
+      : [],
+  };
+}
+/** The fields above for a batch read before, when the service sent them. */
+export const extrasOf = (batchId: string) => extras.get(batchId) ?? null;
 /** A batch value made readable by the contract's parser, its kind kept. */
 export function acceptBatch<T>(value: T): T {
   if (!value || typeof value !== "object") return value;
   const batch = { ...(value as Record<string, unknown>) };
-  // A field the contract does not know yet goes.
-  delete batch.folder_ids;
-  if (batch.confirmation === "after-recognition") {
-    if (typeof batch.batch_id === "string")
+  const more = readExtras(batch);
+  if (typeof batch.batch_id === "string") {
+    if (more) extras.set(batch.batch_id, more);
+    if (batch.confirmation === "after-recognition")
       afterRecognition.add(batch.batch_id);
-    batch.confirmation = "batch";
   }
+  // Fields the contract does not know yet go.
+  delete batch.folder_ids;
+  delete batch.file_items;
+  delete batch.recognition;
+  if (batch.confirmation === "after-recognition") batch.confirmation = "batch";
   return batch as T;
 }
 /** A page of batches, each made readable. */
@@ -59,7 +111,7 @@ export const rememberAfterRecognition = (batchId: string) =>
   void afterRecognition.add(batchId);
 
 /** What the batch list carries that “进行中” needs. */
-export interface WaitingBatch {
+export interface WaitingBatch extends BatchExtras {
   readonly batch_id: string;
   readonly label: string;
   readonly default_label: string;
@@ -87,9 +139,14 @@ function readWaiting(value: unknown): WaitingBatch | null {
   const b = value as Record<string, unknown>;
   if (typeof b.batch_id !== "string") return null;
   if (b.confirmation === "after-recognition") afterRecognition.add(b.batch_id);
+  const more = readExtras(b);
+  if (more) extras.set(b.batch_id, more);
   const counts = (b.counts ?? {}) as Record<string, unknown>;
   const request = (b.request ?? {}) as Record<string, unknown>;
   return {
+    file_items: more?.file_items ?? 0,
+    recognition: more?.recognition ?? null,
+    folder_ids: more?.folder_ids ?? [],
     batch_id: b.batch_id,
     label: text(b.label),
     default_label: text(b.default_label),
@@ -159,18 +216,5 @@ export async function readWaitingBatches(
   });
 }
 
-/**
- * How many files a file-only batch holds before it is confirmed. Its
- * default name says it (technical 03 “批次的默认名称”: “名 等 n 个文件”,
- * one file by its own name, “文件导入” before any file); the summary has no
- * count of its own yet.
- */
-export function filesOf(batch: {
-  readonly default_label: string;
-  readonly request: { readonly format?: string };
-}): number | null {
-  if (batch.request.format !== "file") return null;
-  const many = /等 (\d+) 个文件$/u.exec(batch.default_label);
-  if (many) return Number(many[1]);
-  return batch.default_label && batch.default_label !== "文件导入" ? 1 : 0;
-}
+/** How many files a batch holds before it is confirmed (06 2.1.6 `file_items`). */
+export const filesOf = (batchId: string) => extrasOf(batchId)?.file_items ?? 0;

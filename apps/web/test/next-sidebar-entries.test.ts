@@ -252,12 +252,22 @@ it("writes “n 进行中 · m 需处理” beside 任务, leaving out a zero", 
       });
     });
     await page.reload();
-    const tasks = page
-      .getByRole("complementary", { name: "主导航" })
-      .getByRole("button", { name: /^任务/u });
+    const navigation = page.getByRole("complementary", { name: "主导航" });
+    // While a task runs, the count sits after the turning ring, in the
+    // button that opens “进行中” (page specs “侧栏”).
+    const tasks = {
+      textContent: async () =>
+        `${await navigation
+          .getByRole("button", { name: /^任务/u })
+          .textContent()}${(await navigation.locator(".navigation-task-count").count()) ? await navigation.locator(".navigation-task-count").textContent() : ""}`,
+    };
     await expect
       .poll(() => tasks.textContent(), { timeout: 15_000 })
       .toBe("任务1 进行中 · 12 需处理");
+    // The ring turns only for running work, and the count is the tasks'.
+    expect(
+      await navigation.locator(".navigation-task .progress-ring").count(),
+    ).toBe(1);
     running = 0;
     await expect
       .poll(() => tasks.textContent(), { timeout: 15_000 })

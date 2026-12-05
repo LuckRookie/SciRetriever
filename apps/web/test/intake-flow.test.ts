@@ -5,7 +5,11 @@ import {
   importDropped,
   syncWaitingBatches,
 } from "../src/app/data/intake-progress.js";
-import { filesOf, readWaitingBatches } from "../src/app/data/intake-mode.js";
+import {
+  acceptBatch,
+  filesOf,
+  readWaitingBatches,
+} from "../src/app/data/intake-mode.js";
 import { batchPhase, phaseWord } from "../src/app/data/intake-words.js";
 
 /**
@@ -121,6 +125,11 @@ it("takes dropped PDFs in once recognized: the batch says how and where, the pag
     batchValue("running", { created: 1 }),
     batchValue("finished", { created: 2, matched: 1 }),
   ]);
+  const titles = new Set<string>();
+  const stop = store.subscribe(() => {
+    const title = store.get().items[0]?.title;
+    if (title) titles.add(title);
+  });
   await importDropped(
     api,
     [pdf("a.pdf"), pdf("b.pdf")],
@@ -138,9 +147,15 @@ it("takes dropped PDFs in once recognized: the batch says how and where, the pag
   expect(calls.filter((c) => c.path.endsWith("/preview"))).toHaveLength(1);
   expect(calls.some((c) => c.path.endsWith("/confirm"))).toBe(false);
   expect(calls.some((c) => /folder/u.test(c.path))).toBe(false);
+  stop();
+  // Named by what was dropped until the batch has its name, then by it.
+  expect([...titles]).toEqual([
+    "导入 2 个 PDF 到「含能材料」",
+    "导入 · a 等 2 个文件 到「含能材料」",
+  ]);
   const item = store.byBatch(BATCH)!;
   expect(item).toMatchObject({
-    title: "导入 2 个 PDF 到「含能材料」",
+    title: "导入 · a 等 2 个文件 到「含能材料」",
     state: "done",
     stage: "已入库 3 篇，放进了「含能材料」，1 篇本来就在",
   });
@@ -233,23 +248,29 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
       calls.push({ path, body });
       return {
         items: [
-          // Recognized nine hours ago, never confirmed.
+          // Recognized nine hours ago, never confirmed; bound for a folder.
           batchValue(
             "awaiting-confirmation",
             {},
             {
               confirmation: "batch",
-              label: "file",
+              label: "PhysRevB 等 3 个文件",
               default_label: "PhysRevB 等 3 个文件",
               created_at: "2026-12-04T16:00:00.000Z",
+              file_items: 3,
+              recognition: { state: "done", recognized: 3, total: 3 },
+              folder_ids: [FOLDER],
             },
           ),
           // Its files sent, the page closed before recognition began.
           {
             ...batchValue("awaiting-confirmation"),
             batch_id: "00000000-0000-4000-8000-0000000000b2",
-            label: "c",
+            label: "c 等 4 个文件",
             default_label: "c 等 4 个文件",
+            file_items: 4,
+            recognition: { state: "idle", recognized: 0, total: 4 },
+            folder_ids: [],
           },
           // Taken in, two papers left to decide.
           {
@@ -274,7 +295,8 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
   });
   const store = createProgressStore();
   store.setCollapsed(true);
-  syncWaitingBatches(api, batches, Date.now(), () => {}, store);
+  const folderName = (id: string) => (id === FOLDER ? "含能材料" : null);
+  syncWaitingBatches(api, batches, Date.now(), () => {}, store, folderName);
   // Nothing asked of the service: no preview, no recognition.
   expect(calls).toHaveLength(1);
   const items = store.get().items;
@@ -282,8 +304,9 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
   // Found on the server: listed without opening the area.
   expect(store.get().collapsed).toBe(true);
   const by = (id: string) => store.byBatch(id)!;
+  // Each names its batch, and the folder kept on it.
   expect(by(BATCH)).toMatchObject({
-    title: "导入 · file",
+    title: "导入 · PhysRevB 等 3 个文件 到「含能材料」",
     stage: "3 个文件等你确认",
     waitingSince: Date.parse("2026-12-04T16:00:00.000Z"),
   });
@@ -293,12 +316,14 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
     "打开批次",
   ]);
   expect(by("00000000-0000-4000-8000-0000000000b2")).toMatchObject({
+    title: "导入 · c 等 4 个文件",
     stage: "交了 4 个文件后中断",
   });
   expect(
     by("00000000-0000-4000-8000-0000000000b2").actions.map((a) => a.label),
   ).toEqual(["入库已交的", "取消"]);
   expect(by("00000000-0000-4000-8000-0000000000b3")).toMatchObject({
+    title: "导入 · d",
     stage: "2 篇等你决定",
   });
   // Read again: not twice. Gone from the list: decided or cancelled, it leaves.
@@ -308,6 +333,58 @@ it("reads the waiting batches by state, and keeps an old one waiting without sta
   expect(store.byBatch(BATCH)).toBeUndefined();
   expect(store.get().items).toHaveLength(2);
 });
+
+it("follows a batch the service is still recognizing, as running, not as interrupted", async () => {
+  const store = createProgressStore();
+  const { api } = fakeApi([
+    batchValue("awaiting-confirmation"),
+    batchValue("finished", { created: 2 }),
+  ]);
+  const listed = {
+    ...batchValue("awaiting-confirmation"),
+    batch_id: BATCH,
+    file_items: 2,
+    recognition: { state: "running", recognized: 1, total: 2 },
+    folder_ids: [],
+  };
+  // Read from the list the way readWaitingBatches keeps it.
+  acceptBatch(listed);
+  const seen: string[] = [];
+  const stop = store.subscribe(() => {
+    const item = store.get().items[0];
+    if (item) seen.push(`${item.state} ${item.stage}`);
+  });
+  syncWaitingBatches(
+    api,
+    [
+      {
+        ...listed,
+        request: { format: "file" },
+        counts: {
+          pending_decision: 0,
+          created: 0,
+          matched: 0,
+          enriched: 0,
+          restored: 0,
+        },
+      } as unknown as Parameters<typeof syncWaitingBatches>[1][number],
+    ],
+    Date.now(),
+    () => {},
+    store,
+  );
+  expect(store.byBatch(BATCH)).toMatchObject({
+    state: "running",
+    stage: "正在认篇",
+    title: "导入 · a 等 2 个文件",
+  });
+  await expect
+    .poll(() => store.byBatch(BATCH)?.state, { timeout: 5000 })
+    .toBe("done");
+  stop();
+  expect(seen).not.toContain("waiting 交了 2 个文件后中断");
+  expect(store.byBatch(BATCH)!.stage).toBe("已入库 2 篇");
+}, 15_000);
 
 it("says a batch's state in one set of words", () => {
   const phase = (state: string, more: Record<string, unknown> = {}) =>
@@ -336,17 +413,34 @@ it("says a batch's state in one set of words", () => {
   );
   expect(phase("cancelled")).toBe("已取消");
   expect(phase("withdrawn")).toBe("已撤回");
-  // A file batch's files before confirmation, from its default name.
-  expect(
-    filesOf({
-      default_label: "PhysRevB 等 3 个文件",
-      request: { format: "file" },
-    }),
-  ).toBe(3);
-  expect(
-    filesOf({ default_label: "PhysRevB", request: { format: "file" } }),
-  ).toBe(1);
-  expect(
-    filesOf({ default_label: "文件导入", request: { format: "file" } }),
-  ).toBe(0);
+  // Before confirmation, by the batch's recognition (06 2.1.6).
+  const pending = (id: string, recognition: string) => {
+    acceptBatch({
+      ...batchValue("awaiting-confirmation"),
+      batch_id: id,
+      file_items: 3,
+      recognition: { state: recognition, recognized: 0, total: 3 },
+      folder_ids: [],
+    });
+    return batchPhase({
+      ...batchValue("awaiting-confirmation"),
+      batch_id: id,
+      confirmation: "after-recognition",
+    });
+  };
+  expect(pending("00000000-0000-4000-8000-0000000000c1", "idle")).toBe(
+    "sending",
+  );
+  expect(pending("00000000-0000-4000-8000-0000000000c2", "running")).toBe(
+    "recognizing",
+  );
+  expect(pending("00000000-0000-4000-8000-0000000000c3", "done")).toBe(
+    "importing",
+  );
+  expect(pending("00000000-0000-4000-8000-0000000000c4", "cancelled")).toBe(
+    "confirming",
+  );
+  // A file batch's files from the batch's count, never from its name.
+  expect(filesOf("00000000-0000-4000-8000-0000000000c1")).toBe(3);
+  expect(filesOf("00000000-0000-4000-8000-0000000000c9")).toBe(0);
 });
