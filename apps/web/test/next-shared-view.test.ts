@@ -272,11 +272,32 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
   }
 }, 120_000);
 
-it("opens a “给你看” with a place at that place: the reader shows the mark it names", async () => {
+/**
+ * A “给你看” naming one mark, sent and opened from “进行中”. Each in a
+ * workspace of its own: a mark shown on the other material gains that
+ * material's anchor (the reader places it), and then has both.
+ */
+async function openShownMark(
+  material: "pdf" | "document",
+  check: (w: Awaited<ReturnType<typeof nextWorkspace>>) => Promise<void>,
+) {
   const w = await nextWorkspace();
   try {
     const page = w.page,
       paperId = w.env.parseRequest.literature_id;
+    const version = (await w.env.app.documentRead.default({
+      literature_id: paperId,
+      asset_id: w.env.parseRequest.asset_id,
+      asset_sha256: w.env.parseRequest.asset_sha256,
+    }))!.default!.document_version_id;
+    const segment = (
+      await w.env.app.documentRead.segments({
+        document_version_id: version,
+        section_id: null,
+        limit: 100,
+        cursor: null,
+      })
+    ).segments.find((s) => s.kind === "text")!;
     const mark = (await w.env.app.marks.manage({
       operation: "create",
       request: {
@@ -284,11 +305,21 @@ it("opens a “给你看” with a place at that place: the reader shows the mar
         kind: "highlight",
         color: "green",
         quote: "Synthetic",
-        pdf: {
-          sha256: w.env.parseRequest.asset_sha256,
-          page: 1,
-          rects: [[72, 72, 200, 14]],
-        },
+        ...(material === "pdf"
+          ? {
+              pdf: {
+                sha256: w.env.parseRequest.asset_sha256,
+                page: 1,
+                rects: [[72, 72, 200, 14]],
+              },
+            }
+          : {
+              document: {
+                document_version_id: version,
+                start_utf8: segment.start_utf8,
+                end_utf8: segment.end_utf8,
+              },
+            }),
       },
     })) as { mark_id: string };
     const sent = await w.sharedView.createShow(
@@ -302,6 +333,17 @@ it("opens a “给你看” with a place at that place: the reader shows the mar
       },
       AGENT,
     );
+    // The full text's flash is a highlight, gone within the second: kept here.
+    await page.addInitScript(() => {
+      const flashes: string[] = [];
+      (window as unknown as { flashes: string[] }).flashes = flashes;
+      const set = HighlightRegistry.prototype.set;
+      HighlightRegistry.prototype.set = function (name, highlight) {
+        if (name === "mark-flash")
+          for (const range of highlight) flashes.push(String(range));
+        return set.call(this, name, highlight);
+      };
+    });
     await page.setViewportSize({ width: 1568, height: 900 });
     await page.reload();
     await page.locator(".paper-row").first().waitFor();
@@ -316,19 +358,50 @@ it("opens a “给你看” with a place at that place: the reader shows the mar
     await expect
       .poll(() => new URL(page.url()).searchParams.get("literature"))
       .toBe(paperId);
-    // The mark is shown as a jump shows it: its place flashes on its page.
-    await page
-      .locator(
-        '.reading-pdf-page[data-pdf-page="1"] .mark-flash[data-color="green"]',
+    await check(w);
+    await expect
+      .poll(
+        () =>
+          w.sharedView.listShows().shows.find((s) => s.show_id === sent.show_id)
+            ?.status,
       )
-      .first()
-      .waitFor({ timeout: 15_000 });
-    expect(
-      w.sharedView.listShows().shows.find((s) => s.show_id === sent.show_id)
-        ?.status,
-    ).toBe("opened");
+      .toBe("opened");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
   }
+}
+const reader = (w: { page: Page }) =>
+  new URL(w.page.url()).searchParams.get("reader");
+
+it("opens a “给你看” of a mark with only a PDF anchor in the PDF, the mark flashing on its page", async () => {
+  await openShownMark("pdf", async (w) => {
+    await expect.poll(() => reader(w)).toBe("pdf");
+    await w.page
+      .locator(
+        '.reading-pdf-page[data-pdf-page="1"] .mark-flash[data-color="green"]',
+      )
+      .first()
+      .waitFor({ state: "attached", timeout: 15_000 });
+  });
+}, 120_000);
+
+it("opens a “给你看” of a mark with only a full-text anchor in the full text, the mark's passage flashing", async () => {
+  await openShownMark("document", async (w) => {
+    await expect.poll(() => reader(w)).toBe("doc");
+    const flashes = () =>
+      w.page.evaluate(
+        () => (window as unknown as { flashes: string[] }).flashes,
+      );
+    await expect.poll(flashes, { timeout: 15_000 }).toHaveLength(1);
+    const [flashed] = await flashes();
+    expect(flashed!.trim().length).toBeGreaterThan(0);
+    // The passage flashed is in the full text shown.
+    const shown = await w.page
+      .locator(".reader-engine:not([hidden]) .reader-view:not([hidden])")
+      .innerText();
+    expect(shown.replace(/\s+/gu, " ")).toContain(
+      flashed!.trim().replace(/\s+/gu, " ").slice(0, 20),
+    );
+  });
 }, 120_000);

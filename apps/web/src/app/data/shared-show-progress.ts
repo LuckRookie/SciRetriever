@@ -1,8 +1,11 @@
-import type {
-  LibraryQuery,
-  SharedShow,
-  SharedShowTarget,
+import {
+  parseReadingMark,
+  type LibraryQuery,
+  type SharedShow,
+  type SharedShowLiteratureLocation,
+  type SharedShowTarget,
 } from "@sciretriever/contracts";
+import { archiveQuery } from "./archive.js";
 import { conditionWords } from "../features/library/conditions.js";
 import type { ApiClient } from "./api.js";
 import { emptyQuery, readLiterature } from "./library.js";
@@ -99,17 +102,39 @@ async function readName(
   return null;
 }
 
+/**
+ * The material a place is on (page specs “共同视野”): only a PDF anchor opens
+ * the PDF, only a full-text anchor the full text; both, or a mark that cannot
+ * be read, the reader's usual choice.
+ */
+async function materialOf(
+  literatureId: string,
+  location: SharedShowLiteratureLocation | undefined,
+  api: ApiClient,
+): Promise<ReaderMode | undefined> {
+  if (!location) return undefined;
+  if ("pdf" in location) return "pdf";
+  if ("document" in location) return "doc";
+  try {
+    const listed = (await archiveQuery(api, "marks", {
+      operation: "list",
+      request: { literature_id: literatureId },
+    })) as { items?: unknown };
+    const mark = (Array.isArray(listed.items) ? listed.items : [])
+      .map(parseReadingMark)
+      .find((m) => m.mark_id === location.mark_id);
+    if (!mark || !!mark.pdf === !!mark.document) return undefined;
+    return mark.pdf ? "pdf" : "doc";
+  } catch {
+    return undefined;
+  }
+}
+
 /** 打开: to the object; never before the person asks. */
 async function open(target: SharedShowTarget, ctx: ShowContext) {
   if (target.kind === "literature") {
     const location = target.location;
-    // The material the place is in; a mark lets the reader pick.
-    const mode: ReaderMode | undefined =
-      location && "pdf" in location
-        ? "pdf"
-        : location && "document" in location
-          ? "doc"
-          : undefined;
+    const mode = await materialOf(target.literature_id, location, ctx.api);
     if (location) requestReveal(target.literature_id, location);
     ctx.openPaper(target.literature_id, mode);
     return;
