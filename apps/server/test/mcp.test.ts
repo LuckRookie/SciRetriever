@@ -38,7 +38,7 @@ it("keeps previously requested work queued when its session-scoped MCP Applicati
       },
       goal: "pdf",
       policy_version: "mcp-no-restore",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
       idempotency_key: "mcp-no-restore",
     });
     await env.app.jobs!.requestStart(job.job_id);
@@ -169,25 +169,32 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
       required: string[];
       properties: Record<string, Record<string, unknown>>;
     };
-    expect(schema.required).toEqual(["seed_literature_id", "direction"]);
+    expect(schema.required).toEqual(["seed_literature_ids", "direction"]);
+    expect(schema.properties.direction).toEqual({
+      enum: ["references", "cited-by", "both"],
+    });
     expect(schema.properties.max_depth).toMatchObject({ default: 1 });
     for (const name of ["scan_limit", "result_limit"])
       expect(schema.properties[name]).not.toHaveProperty("default");
     const response = await client.callTool({
       name: "discover_citations",
       arguments: {
-        seed_literature_id: env.parseRequest.literature_id,
+        seed_literature_ids: [env.parseRequest.literature_id],
         direction: "references",
       },
     });
     expect(response.isError, JSON.stringify(response)).not.toBe(true);
+    const { job_id } = (
+      response.structuredContent as { result: { job_id: string } }
+    ).result;
+    await vi.waitFor(async () => {
+      const detail = await env.app.processingTasks!.read(job_id);
+      expect(detail.job.status).toBe("completed");
+    });
+    const detail = await env.app.processingTasks!.read(job_id);
     const report = (
-      response.structuredContent as {
-        result: {
-          discovery_run_id: string;
-          job_id: string;
-          result_count: number;
-        };
+      detail.results[0] as {
+        result: { discovery_run_id: string; result_count: number };
       }
     ).result;
     expect(report.result_count).toBe(source.count);
@@ -205,7 +212,7 @@ it("expands citations to source exhaustion with nullable run budgets and optiona
     });
     const read = await client.callTool({
       name: "read_task",
-      arguments: { job_id: report.job_id },
+      arguments: { job_id },
     });
     expect(read.isError, JSON.stringify(read)).not.toBe(true);
     expect(read.structuredContent).toMatchObject({
@@ -281,7 +288,7 @@ it("accepts large metadata budgets in tool definitions and rejects unsafe intege
       {
         name: "discover_citations",
         input: {
-          seed_literature_id: env.parseRequest.literature_id,
+          seed_literature_ids: [env.parseRequest.literature_id],
           direction: "references",
           result_limit: 50000,
           scan_limit: 50000,
@@ -296,6 +303,9 @@ it("accepts large metadata budgets in tool definitions and rejects unsafe intege
       const { job_id } = (
         response.structuredContent as { result: { job_id: string } }
       ).result;
+      await vi.waitFor(async () => {
+        expect((await env.app.jobs!.getJob(job_id))!.status).toBe("completed");
+      });
       expect((await env.app.jobs!.getJob(job_id))!.selector).toMatchObject({
         request: {
           operations: [
@@ -450,7 +460,7 @@ describe("formal MCP product adapter", () => {
         },
         goal: "parser",
         policy_version: "fixture",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
         idempotency_key: "raw-parser-failure",
       });
       await env.app.taskService!.runJob(job.job_id);

@@ -5,7 +5,6 @@ import {
   parseLiteratureMetadata,
   type ImportAdapterItem,
   type ImportAdapterResult,
-  type IntakeDecision,
   type IntakeLookupItem,
   type IntakeLookupSummary,
   type IntakeReferenceSource,
@@ -22,7 +21,6 @@ import type {
   RecognitionResult,
 } from "../literature/intake-recognition.js";
 import { createLogger } from "../logging/index.js";
-import { ImportSessionError } from "./import-files.js";
 import { intakeDigest } from "./intake-digest.js";
 import type { IntakeFileItems } from "./intake-file-items.js";
 
@@ -65,7 +63,6 @@ export function lookupView(item: StoredIntakeItem): IntakeLookupItem | null {
               : state === "candidates"
                 ? "candidates"
                 : "unrecognized",
-    included: item.work?.included === true,
     found: found
       ? {
           title: found.title,
@@ -165,13 +162,12 @@ function recognitionPending(item: StoredIntakeItem) {
   return (
     !!item.work?.lookup &&
     !item.work.lookup.reason &&
-    (!item.work.result || item.work.result.recognition.state === "cancelled") &&
-    !item.decision
+    (!item.work.result || item.work.result.recognition.state === "cancelled")
   );
 }
 
 /**
- * Recognition, decisions and admission records for `lookup` lines
+ * Recognition and admission records for `lookup` lines
  * (literature materials 6.4.12). It shares the item store, the recognition
  * service and the progress and cancellation semantics of file items.
  */
@@ -179,7 +175,11 @@ export class IntakeLookupItems {
   private readonly logger = createLogger("intake-lookup-items");
   private readonly recognizing = new Map<
     string,
-    { stop: AbortController; promise: Promise<void> }
+    {
+      stop: AbortController;
+      promise: Promise<void>;
+      onDone?: () => void;
+    }
   >();
   constructor(
     private readonly items: IntakeFileItems,
@@ -296,8 +296,6 @@ export class IntakeLookupItems {
       record: { ...value.record, metadata: result.metadata },
     };
     if (result.recognition.state === "recognized") return admitted;
-    if (item.decision?.kind === "exclude")
-      return { ...value, record: null, reason: "excluded" };
     if (item.work?.included === true) return admitted;
     return {
       ...value,
@@ -334,11 +332,20 @@ export class IntakeLookupItems {
         : {}),
     };
   }
-  start(s: StoredImportSession, items: Iterable<StoredIntakeItem>) {
-    if (this.recognizing.has(s.batch_id)) return;
+  start(
+    s: StoredImportSession,
+    items: Iterable<StoredIntakeItem>,
+    onDone?: () => void,
+  ): boolean {
+    const running = this.recognizing.get(s.batch_id);
+    if (running) {
+      if (onDone && !running.onDone) running.onDone = onDone;
+      return true;
+    }
     const pending = [...items].filter(recognitionPending);
-    if (!pending.length) return;
+    if (!pending.length) return false;
     const stop = new AbortController();
+    let completed = false;
     const promise = new Promise<void>((resolve) => setImmediate(resolve))
       .then(async () => {
         for (const item of pending) {
@@ -363,7 +370,6 @@ export class IntakeLookupItems {
           }
           if (stop.signal.aborted) break;
           await this.writes.run(async () => {
-            // A decision may have arrived after the snapshot; keep it.
             const current = await this.items.read<StoredIntakeItem>({
               kind: "one",
               batch_id: s.batch_id,
@@ -375,19 +381,29 @@ export class IntakeLookupItems {
               batch_id: s.batch_id,
               item_id: item.item_id,
               work: { ...current.work!, result },
-              needs_decision: result.recognition.state === "candidates",
+              needs_decision: false,
               now: new Date(this.now()).toISOString(),
             });
           });
         }
+        if (!stop.signal.aborted) completed = true;
       })
-      .finally(() => this.recognizing.delete(s.batch_id));
-    this.recognizing.set(s.batch_id, { stop, promise });
+      .finally(() => {
+        const entry = this.recognizing.get(s.batch_id);
+        this.recognizing.delete(s.batch_id);
+        if (completed) entry?.onDone?.();
+      });
+    this.recognizing.set(s.batch_id, {
+      stop,
+      promise,
+      ...(onDone ? { onDone } : {}),
+    });
     void promise.catch(() =>
       this.logger.warn(
         "Lookup recognition interrupted; a later preview may retry",
       ),
     );
+    return true;
   }
   /** Local synchronous entries wait for the recognition a preview started. */
   async wait(batchId: string) {
@@ -416,83 +432,6 @@ export class IntakeLookupItems {
             now: new Date(this.now()).toISOString(),
           }),
         );
-  }
-  /**
-   * candidate adopts a listed candidate; unrecognized rejects them; include
-   * or exclude decide whether an unrecognized line is added as given. Any of
-   * the last three settles the line as unrecognized, keeping the candidates.
-   */
-  async decide(
-    s: StoredImportSession,
-    item: StoredIntakeItem,
-    decision: IntakeDecision,
-    actor: string,
-  ) {
-    if (!["collecting", "awaiting-confirmation"].includes(s.state))
-      throw new ImportSessionError("intake-batch-state");
-    const work = item.work!,
-      result = work.result;
-    if (work.lookup!.reason || !result)
-      throw new ImportSessionError("intake-decision-invalid");
-    const state = result.recognition.state;
-    let next: IntakeItemWork;
-    if (decision.kind === "candidate") {
-      const chosen = result.candidates.find(
-        (c) => c.candidate_id === decision.candidate_id,
-      );
-      if (!chosen) throw new ImportSessionError("intake-decision-invalid");
-      next = {
-        ...work,
-        included: false,
-        result: {
-          ...result,
-          metadata: chosen.observation.metadata,
-          observation: chosen.observation,
-          recognition: {
-            ...result.recognition,
-            state: "recognized",
-            literature_id: null,
-          },
-        },
-      };
-    } else if (
-      decision.kind === "unrecognized" ||
-      decision.kind === "include" ||
-      decision.kind === "exclude"
-    ) {
-      if (
-        state === "recognized" &&
-        (decision.kind !== "unrecognized" || !result.candidates.length)
-      )
-        throw new ImportSessionError("intake-decision-invalid");
-      next = {
-        ...work,
-        included: decision.kind === "include",
-        result: {
-          ...result,
-          metadata: lookupGiven(work),
-          observation: null,
-          recognition: {
-            ...result.recognition,
-            state: "unrecognized",
-            step: 4,
-            literature_id: null,
-          },
-        },
-      };
-    } else throw new ImportSessionError("intake-decision-invalid");
-    return this.writes.run(() =>
-      this.items.write<StoredIntakeItem>({
-        kind: "update",
-        batch_id: s.batch_id,
-        item_id: item.item_id,
-        decision,
-        actor,
-        work: next,
-        needs_decision: false,
-        now: new Date(this.now()).toISOString(),
-      }),
-    );
   }
   async close() {
     for (const r of this.recognizing.values()) r.stop.abort();

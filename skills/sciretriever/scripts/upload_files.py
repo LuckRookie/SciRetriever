@@ -240,6 +240,9 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
             current = client.call(base + "/status", {})["batch"]
             state = current["state"]
             metadata_running = state == "running" and (current.get("progress") or {}).get("phase") == "metadata"
+            if state == "collecting" and (current.get("recognition") or {}).get("state") == "running":
+                sleep(2)
+                continue
             if state in ("collecting", "awaiting-confirmation"):
                 raise RequestFailure("intake-not-confirmed")
             if state in ("cancelled", "withdrawn"):

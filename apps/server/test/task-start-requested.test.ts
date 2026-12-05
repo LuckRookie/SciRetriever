@@ -358,7 +358,7 @@ describe("durable background start requests", () => {
         },
         goal: "pdf",
         policy_version: "one-shot-foreground",
-        policy: { mode: "never", max_retries: 0 },
+        policy: { max_retries: 0 },
         idempotency_key: "explicit-foreground-only",
       });
       await env.app.close();

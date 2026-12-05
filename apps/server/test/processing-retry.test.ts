@@ -22,7 +22,7 @@ describe("processing skip diagnostics and explicit retry", () => {
         },
         goal: "pdf",
         policy_version: "fixture",
-        policy: { mode: "pause" },
+        policy: {},
         idempotency_key: "satisfied-pdf",
       });
       const result = await env.app.processingTasks!.run(job.job_id);
@@ -42,7 +42,7 @@ describe("processing skip diagnostics and explicit retry", () => {
     }
   });
 
-  it("preserves an explicit operator skip and a cancelled terminal task", async () => {
+  it("settles a parser failure immediately as skipped without pausing, supports retry, and preserves a cancelled terminal task", async () => {
     const env = await coreProcessingFixture({ analysisModel: false });
     env.setParseHook(async () => {
       throw new ParsingFailure("parser-unavailable");
@@ -56,32 +56,19 @@ describe("processing skip diagnostics and explicit retry", () => {
         },
         goal: "parser",
         policy_version: "fixture",
-        policy: { mode: "pause" },
-        idempotency_key: "operator-skip",
+        policy: {},
+        idempotency_key: "parser-failure-skip",
       });
-      expect((await env.app.processingTasks!.run(job.job_id)).job.status).toBe(
-        "paused",
-      );
-      const intervention = (
-        await env.app.jobs!.listInterventions(job.job_id)
-      )[0]!;
-      await env.app.interventions!.resolve(
-        intervention.intervention_id,
-        "skip",
-      );
-      await env.app.processingTasks!.control(job.job_id, "retry");
       const settled = await env.app.processingTasks!.run(job.job_id);
       expect(settled.job.status).toBe("completed");
       expect(settled.targets[0]?.stage).toBe("skipped");
+      expect(await env.app.jobs!.listInterventions(job.job_id)).toEqual([]);
       expect(
         await env.app.jobs!.listAttempts(settled.targets[0]!.target_id),
       ).toHaveLength(1);
       expect(settled.failures).toMatchObject([
         { failure: { code: "completion-parsing-failed" } },
       ]);
-      await expect(
-        env.app.processingTasks!.control(job.job_id, "retry"),
-      ).rejects.toMatchObject({ code: "processing-terminal" });
 
       const cancelled = await env.app.processingTasks!.submit({
         schema_version: 1,
@@ -185,7 +172,7 @@ describe("processing skip diagnostics and explicit retry", () => {
         target_kind: "selector",
         selector: {},
         policy_version: "fixture",
-        policy: { mode: "never" },
+        policy: {},
         idempotency_key: jobId,
         targets: cases.map((item, ordinal) => ({
           job_id: jobId,

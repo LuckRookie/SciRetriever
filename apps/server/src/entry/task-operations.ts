@@ -76,8 +76,7 @@ function taskSelector(value: unknown): LiteratureSelector {
 export function createTaskOperations(app: Application) {
   const repository = app.jobs,
     runtime = app.processingTasks;
-  if (!repository || !runtime || !app.jobService || !app.interventions)
-    return null;
+  if (!repository || !runtime || !app.jobService) return null;
   const reader = createTaskReader(repository);
   const read = reader.read;
   const startOwned = async (id: string) => {
@@ -160,23 +159,19 @@ export function createTaskOperations(app: Application) {
                 r.policy,
                 [],
                 [
-                  "mode",
                   "max_retries",
                   "max_attempts",
                   "max_network_bytes",
                   "max_model_calls",
-                  "intervention_timeout_ms",
                 ],
               );
         const full = normalizeExecutionPolicy(raw);
         policy = Object.hasOwn(raw, "max_attempts")
           ? full
           : {
-              mode: full.mode,
               max_retries: full.max_retries,
               max_network_bytes: full.max_network_bytes,
               max_model_calls: full.max_model_calls,
-              intervention_timeout_ms: full.intervention_timeout_ms,
             };
       } catch {
         throw new ContractValidationError();
@@ -186,7 +181,7 @@ export function createTaskOperations(app: Application) {
         selector: taskSelector(r.selector),
         goal: r.kind === "acquire-pdf" ? "pdf" : "parser",
         ...(r.kind === "parse-documents" ? { parse_only: true } : {}),
-        policy_version: "workbench-v1",
+        policy_version: "workbench-v2",
         policy,
         idempotency_key: r.idempotency_key,
       });

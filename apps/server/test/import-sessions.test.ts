@@ -338,7 +338,9 @@ it("replaces numbered parts, keeps preview read-only and rechecks the library on
     await f.app.importSessions.putData(s.batch_id, 0, data([record("first")]));
     const before = f.sql("SELECT * FROM literature_metadata");
     const revisions = f.sql("SELECT * FROM library_state_revision");
-    const preview = await f.app.importSessions.preview(s.batch_id);
+    const preview = await f.app.importSessions.preview(s.batch_id, {
+      autoAdmit: false,
+    });
     expect(preview.summary.records).toMatchObject({ created: 2, matched: 0 });
     expect(f.sql("SELECT * FROM literature_metadata")).toEqual(before);
     expect(f.sql("SELECT * FROM library_state_revision")).toEqual(revisions);
@@ -421,7 +423,7 @@ it("resumes persisted sessions and obeys seven-day cancellation/finish rules wit
     );
     await f.reopen();
     expect((await f.app.importSessions.status(cancelled.batch_id)).state).toBe(
-      "awaiting-confirmation",
+      "collecting",
     );
     await f.app.importSessions.cancel(cancelled.batch_id);
     expect((await f.app.importSessions.status(cancelled.batch_id)).state).toBe(
@@ -920,15 +922,14 @@ it("isolates local libraries by device, rejects concurrent libraries and reports
       },
       scope: "test",
     };
-    const a = await f.app.importSessions.create(local, {
-        kind: "device",
-        connection_id: randomUUID(),
-      }),
-      b = await f.app.importSessions.create(local, {
-        kind: "device",
-        connection_id: randomUUID(),
-      });
-    expect(a.batch_id).not.toBe(b.batch_id);
+    const a = await f.app.importSessions.create(local, { kind: "web-key" });
+    await expect(
+      f.app.importSessions.create(local, { kind: "web-key" }),
+    ).rejects.toMatchObject({ code: "intake-source-busy" });
+    await expect(
+      f.app.importSessions.create(local, { kind: "local", origin: "cli" }),
+    ).rejects.toMatchObject({ code: "intake-local-identity-required" });
+    expect(a.initiated_by).toBe("web-key");
     const s = await f.create("busy", "Busy", { import_user_tags: false });
     await expect(f.create("busy")).rejects.toMatchObject({
       code: "intake-source-busy",
@@ -1026,7 +1027,7 @@ it("uses one batch ID from collection through publication and keeps active in th
     expect(batch).toMatchObject({
       state: "collecting",
       result: null,
-      confirmation: "batch",
+      confirmation: null,
       initiated_by: "local:cli",
       source: { system: "synthetic" },
       progress: null,
@@ -1044,9 +1045,7 @@ it("uses one batch ID from collection through publication and keeps active in th
       0,
       data([pdfRecord("one-id")]),
     );
-    expect(rows()).toEqual([
-      { state: "awaiting-confirmation", result: null, active: 1 },
-    ]);
+    expect(rows()).toEqual([{ state: "collecting", result: null, active: 1 }]);
     const running = await f.app.importSessions.confirm(batch.batch_id);
     expect(running).toMatchObject({
       batch_id: batch.batch_id,

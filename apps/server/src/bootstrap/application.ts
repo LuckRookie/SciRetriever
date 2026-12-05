@@ -85,9 +85,12 @@ import { ProcessorService } from "../analysis/processor.js";
 import { FilterService } from "../literature/filters.js";
 import { FolderService } from "../literature/folders.js";
 import { LiteratureTrashService } from "../literature/trash.js";
+import {
+  DuplicatesReader,
+  DuplicatesService,
+} from "../literature/duplicates.js";
 import { MarkService } from "../literature/marks.js";
 import { SnapshotService } from "../analysis/snapshots.js";
-import { InterventionService } from "../application/jobs/interventions.js";
 import {
   ProcessingTaskService,
   readProcessingTask,
@@ -274,6 +277,7 @@ export interface Application {
   readonly snapshots: SnapshotService;
   readonly folders: FolderService;
   readonly trash: LiteratureTrashService;
+  readonly duplicates: DuplicatesService;
   readonly filters: FilterService;
   readonly marks: MarkService;
   /** Reader translation (ADR 0049); its cache lives outside the catalog. */
@@ -370,7 +374,6 @@ export interface Application {
   readonly queue: ExecutionQueue | null;
   readonly jobService: ExecutionJobService | null;
   readonly taskService: ExecutionTaskService | null;
-  readonly interventions: InterventionService | null;
   readonly executionRecovery: {
     readonly recovered_attempts: number;
     readonly recovered_targets: number;
@@ -443,6 +446,7 @@ export interface QueryApplication {
   readonly archiveProfile?: "pipeline" | "vlm-engine";
   readonly folders?: Pick<FolderService, "query" | "withExportFile">;
   readonly trash?: Pick<LiteratureTrashService, "query">;
+  readonly duplicates?: Pick<DuplicatesReader, "query">;
   readonly filters?: Pick<FilterService, "query">;
   readonly marks?: Pick<MarkService, "query">;
   readonly snapshots?: Pick<
@@ -455,7 +459,7 @@ export interface QueryApplication {
   readonly annotationRead?: AnnotationReadService | null;
   readonly proofreadRead?: Pick<
     ProofreadService,
-    "inspect" | "status" | "page" | "editor" | "readingStatus"
+    "inspect" | "status" | "page" | "pageBytes" | "editor" | "readingStatus"
   > | null;
   readonly rawParseRead?: Pick<SqliteRawParseStorage, "current"> | null;
   readonly processorRead?: ProcessorReader | null;
@@ -1505,14 +1509,12 @@ async function createApplicationOwned(
     let queue: ExecutionQueue | null = null;
     let jobService: ExecutionJobService | null = null;
     let taskService: ExecutionTaskService | null = null;
-    let interventions: InterventionService | null = null;
     {
       // Opening validates both execution schema identities. Counts belong to
       // explicit inspection and are unnecessary to assemble the runtime.
       await database.schema();
       jobs = new ExecutionRepository(database, admission);
       queue = new ExecutionQueue(jobs);
-      interventions = new InterventionService(jobs, admission);
       const transfers = new BrowserTransferCollector(files, database);
       const publisher = new CandidatePublisher(transfers, database);
       const executionValue: NonNullable<Application["execution"]> = {
@@ -1885,8 +1887,8 @@ async function createApplicationOwned(
         writes,
         draftBackfill ?? undefined,
       );
-    if (jobs && queue && interventions && databaseCompletion)
-      taskService = new ExecutionTaskService(jobs, queue, interventions, {
+    if (jobs && queue && databaseCompletion)
+      taskService = new ExecutionTaskService(jobs, queue, {
         completion: databaseCompletion,
         ...(draftBackfill ? { drafts: draftBackfill } : {}),
       });
@@ -2017,6 +2019,9 @@ async function createApplicationOwned(
           tags,
           documents: documentProcessing,
           identity: articleIdentity,
+          duplicates: {
+            runScan: (jobId, signal) => duplicates.runScan(jobId, signal),
+          },
           recognition: {
             recognize: (literatureId, signal) => {
               if (!fileRecognition)
@@ -2072,6 +2077,11 @@ async function createApplicationOwned(
         jobs,
         processingTasks,
       );
+    const duplicates = new DuplicatesService(
+      database,
+      processingTasks,
+      metadataFields,
+    );
     const references = new ReferenceRepository(database);
     const metadata = options.metadata
       ? buildMetadataRegistry(options.metadata)
@@ -2283,6 +2293,7 @@ async function createApplicationOwned(
       ...(originalTextBibliography ? { originalTextBibliography } : {}),
       folders,
       trash: new LiteratureTrashService(database),
+      duplicates,
       filters,
       importSessions: guardRuntimeMethods(
         importSessions,
@@ -2477,7 +2488,6 @@ async function createApplicationOwned(
       queue: protect(queue, ["recover", "resume"]),
       jobService: protect(jobService, ["create"]),
       taskService: protect(taskService, ["runJob"]),
-      interventions,
       executionRecovery,
       pdfAcquisition: protect(pdfAcquisition, ["acquire", "acquireCohort"]),
       databaseCompletion: protect(databaseCompletion, ["run"]),
@@ -2894,6 +2904,7 @@ export async function createQueryApplication(
       ),
       folders: new FolderService(database),
       trash: new LiteratureTrashService(database),
+      duplicates: new DuplicatesReader(database),
       filters: new FilterService(database),
       marks: new MarkService(database, (id) => literature.detail(id), null),
       snapshots: new SnapshotService(database, literature),

@@ -34,6 +34,25 @@ export function prepareMetadataTask(app: Application, value: unknown) {
       r.providers ?? selection.map((source) => ({ source, scan_limit: limit })),
   });
 }
+export async function submitMetadataTask(
+  app: Application,
+  value: unknown,
+  options: {
+    readonly start?: boolean;
+    readonly idempotencyKey?: string;
+  } = {},
+): Promise<{ readonly job_id: string }> {
+  const runtime = app.processingTasks;
+  if (!runtime) throw new ProcessingTaskError("metadata-unavailable");
+  const request = prepareMetadataTask(app, value);
+  const job = await runtime.submit({
+    schema_version: 1,
+    idempotency_key: options.idempotencyKey ?? `metadata-${randomUUID()}`,
+    operations: [{ operation: "acquire-metadata", request }],
+  });
+  if (options.start) await runtime.start(job.job_id);
+  return { job_id: job.job_id };
+}
 export async function runMetadataTask(
   app: Application,
   value: unknown,

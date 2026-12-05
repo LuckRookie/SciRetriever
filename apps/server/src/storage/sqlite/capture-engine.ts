@@ -255,26 +255,9 @@ export function writeCapture(
           old.literature_id !== null
         )
           fail("intake-batch-state");
-        const choice = r.decision;
-        if (r.candidates.length && !choice) fail("intake-decision-required");
-        if (
-          choice?.kind === "merge" &&
-          !r.candidates.some((c) => c.literature_id === choice.literature_id)
-        )
-          fail("intake-decision-invalid");
         db.prepare(
-          "UPDATE intake_items SET possible_duplicates_json=?,decision_json=?,decided_by=?,decided_at=? WHERE item_id=?",
-        ).run(
-          JSON.stringify(r.candidates),
-          choice ? JSON.stringify(choice) : null,
-          choice
-            ? r.connection_id === "web-key"
-              ? "web-key"
-              : `device:${r.connection_id}`
-            : null,
-          choice ? r.now : null,
-          r.item_id,
-        );
+          "UPDATE intake_items SET possible_duplicates_json=?,needs_decision=0 WHERE item_id=?",
+        ).run(JSON.stringify(r.candidates), r.item_id);
       } else if (r.op === "file-rejected") {
         const position = Number(
           db

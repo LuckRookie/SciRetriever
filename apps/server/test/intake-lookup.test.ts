@@ -113,25 +113,26 @@ async function fixture() {
       return batch.batch_id as string;
     },
     async ready(id: string) {
+      await app.importSessions.preview(id);
       await vi.waitFor(
         async () =>
-          expect((await app.importSessions.preview(id)).recognition.state).toBe(
-            "done",
-          ),
+          expect((await app.importSessions.status(id)).state).toBe("finished"),
         { timeout: 20000, interval: 20 },
       );
-      return app.importSessions.preview(id);
+      return app.importSessions.report(id, null, 200);
     },
     async items(id: string) {
       return (await app.importSessions.items(id, null, 200)).items.sort(
         (a, b) => a.lookup!.line - b.lookup!.line,
       );
     },
-    decide(id: string, item: string, decision: unknown) {
-      return app.importSessions.decide(id, item, decision as never, actor);
-    },
     async finish(id: string) {
-      await app.importSessions.confirm(id);
+      await app.importSessions.preview(id);
+      await vi.waitFor(
+        async () =>
+          expect((await app.importSessions.status(id)).state).toBe("finished"),
+        { timeout: 20000, interval: 20 },
+      );
       const report = await app.importSessions.report(id, null, 200);
       expect(report.batch.state).toBe("finished");
       return report;
@@ -226,12 +227,11 @@ it("classifies lookup lines in the specified order without any lookup", () => {
   ).toHaveLength(200);
 });
 
-it("previews the four outcomes, decides per line and admits into the library", async () => {
+it("recognizes lookup lines and automatically admits unique/existing hits while excluding ambiguous/unrecognized lines with report candidates", async () => {
   const f = await fixture();
   try {
     // One paper already collected, one only a candidate of a topic search.
     const kept = await f.batch("10.5555/kept");
-    await f.ready(kept);
     const keptId = (await f.finish(kept)).items[0]!.literature_id!;
     const topic = await startIntake(
       f.app.database,
@@ -284,7 +284,7 @@ it("previews the four outcomes, decides per line and admits into the library", a
       f.app.importSessions.putData(limited, 2, "10.5555/limit-one-more"),
     ).rejects.toMatchObject({ code: "intake-lookup-too-many" });
     expect((await f.app.importSessions.status(limited)).state).toBe(
-      "awaiting-confirmation",
+      "collecting",
     );
 
     sources.lookup.mockClear();
@@ -306,8 +306,9 @@ it("previews the four outcomes, decides per line and admits into the library", a
       ].join("\n"),
     );
     expect((await f.app.importSessions.status(id)).label).toBe("指定文献");
-    const preview = await f.ready(id);
-    expect(preview.summary.lookup).toEqual({
+    const report = await f.finish(id);
+    expect(report.batch.result).toBe("partial");
+    expect(report.summary.lookup).toEqual({
       lines: 12,
       recognized: 2,
       existing: 3,
@@ -318,8 +319,8 @@ it("previews the four outcomes, decides per line and admits into the library", a
       duplicates: 1,
       pending: 0,
     });
-    expect(preview.summary.records.rejected).toBe(2);
-    expect(preview.summary.excluded).toContainEqual({
+    expect(report.summary.records.rejected).toBe(2);
+    expect(report.summary.excluded).toContainEqual({
       kind: "duplicate-line",
       count: 1,
     });
@@ -340,21 +341,15 @@ it("previews the four outcomes, decides per line and admits into the library", a
       [11, "duplicate", "duplicate-line"],
       [12, "existing", null],
     ]);
+    // Decision fields and lookup.included are omitted under ADR 0079.
+    expect(items[3]).not.toHaveProperty("needs_decision");
+    expect(items[3]).not.toHaveProperty("decision");
+    expect(items[5]!.lookup).not.toHaveProperty("included");
     // Library papers are matched without asking any source.
     const asked = sources.lookup.mock.calls.flatMap(([ids]) =>
       ids.map((id) => id.value),
     );
     expect(asked.sort()).toEqual(["10.5555/known", "10.5555/missing"]);
-    expect(items[7]!.lookup!.found).toMatchObject({
-      title: CANDIDATE.metadata.title,
-    });
-    expect(items[0]!.lookup!.found).toMatchObject({
-      title: KNOWN.metadata.title,
-      first_author: "Ada Tester",
-      identifiers: [{ namespace: "doi", value: "10.5555/known" }],
-    });
-    expect(items[6]!.recognition!.literature_id).toBe(keptId);
-    expect(items[3]!.needs_decision).toBe(true);
     expect(items[3]!.recognition!.candidates.map((c) => c.identifiers)).toEqual(
       [
         [{ namespace: "doi", value: "10.5555/twin-a" }],
@@ -366,24 +361,6 @@ it("previews the four outcomes, decides per line and admits into the library", a
       "https://doi.org/10.5555/known",
       expect.anything(),
     );
-    await expect(
-      f.decide(id, items[0]!.item_id, { kind: "include" }),
-    ).rejects.toMatchObject({ code: "intake-decision-invalid" });
-    await expect(
-      f.decide(id, items[8]!.item_id, { kind: "include" }),
-    ).rejects.toMatchObject({ code: "intake-decision-invalid" });
-    const chosen = await f.decide(id, items[3]!.item_id, {
-      kind: "candidate",
-      candidate_id: items[3]!.recognition!.candidates[1]!.candidate_id,
-    });
-    expect(chosen.lookup!.outcome).toBe("recognized");
-    expect(
-      (await f.decide(id, items[5]!.item_id, { kind: "include" })).lookup,
-    ).toMatchObject({ outcome: "unrecognized", included: true });
-
-    const calls = sources.search.mock.calls.length;
-    const report = await f.finish(id);
-    expect(sources.search.mock.calls.length).toBe(calls);
     const byLine = new Map(report.items.map((i) => [i.line!.number, i]));
     expect(byLine.get(1)).toMatchObject({
       disposition: "created",
@@ -394,13 +371,33 @@ it("previews the four outcomes, decides per line and admits into the library", a
       disposition: "excluded",
       reason: "lookup-unrecognized",
     });
-    expect(byLine.get(4)).toMatchObject({ disposition: "created" });
+    expect(byLine.get(3)).toMatchObject({ disposition: "created" });
+    expect(byLine.get(4)).toMatchObject({
+      disposition: "excluded",
+      reason: "lookup-candidates",
+      candidates: [
+        expect.objectContaining({
+          title: "Twin titled synthetic article",
+          identifiers: [{ namespace: "doi", value: "10.5555/twin-a" }],
+        }),
+        expect.objectContaining({
+          title: "Twin titled synthetic article",
+          identifiers: [{ namespace: "doi", value: "10.5555/twin-b" }],
+        }),
+      ],
+    });
     expect(byLine.get(5)).toMatchObject({
       disposition: "excluded",
       reason: "lookup-candidates",
+      candidates: [
+        expect.objectContaining({
+          title: "A merely similar synthetic heading",
+          identifiers: [{ namespace: "doi", value: "10.5555/near" }],
+        }),
+      ],
     });
     expect(byLine.get(6)).toMatchObject({
-      disposition: "created",
+      disposition: "excluded",
       reason: "lookup-unrecognized",
     });
     expect(byLine.get(7)).toMatchObject({
@@ -429,27 +426,14 @@ it("previews the four outcomes, decides per line and admits into the library", a
       literature_id: deleted.literature_id,
     });
     expect(f.trashed(deleted.literature_id)).toBe(false);
-    expect(report.summary.lookup).toMatchObject({
-      recognized: 3,
-      existing: 3,
-      candidates: 1,
-      unrecognized: 2,
-      included: 1,
-    });
-    expect(report.summary.records.needs_metadata).toBe(1);
+    expect(report.summary.records.needs_metadata).toBe(0);
     expect(report.batch.kind).toBe("import");
     expect(sources.lookup.mock.calls.length).toBe(2);
-    for (const line of [1, 3, 4, 6, 7, 8, 12]) {
+    for (const line of [1, 3, 7, 8, 12]) {
       const literature = byLine.get(line)!.literature_id!;
       expect((await f.app.library.detail(literature)).collected).toBe(true);
     }
-    expect(f.needs(byLine.get(6)!.literature_id!)).toBe(true);
     expect(f.needs(byLine.get(3)!.literature_id!)).toBe(false);
-    const twin = await f.app.library.detail(byLine.get(4)!.literature_id!);
-    expect(twin.literature.metadata.identifiers).toContainEqual({
-      namespace: "doi",
-      value: "10.5555/twin-b",
-    });
   } finally {
     await f.close();
   }

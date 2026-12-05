@@ -11,7 +11,6 @@ import {
   parseAssetId,
   parseLiteratureId,
   parseStrictJsonObject,
-  parseIntakeDecision,
   parseIntakeBatchListFilters,
   parseIntakeFileName,
   parseIntakeRelativePath,
@@ -48,13 +47,13 @@ LiteratureMetadata = {title:string|null,authors:Author[],abstract:string|null,pu
 Author = {kind:person|organization|unknown,display_name:string,given_name:string|null,family_name:string|null,orcid:string|null,affiliations:{name:string,ror:string|null}[]}
 IntakeFile = {external_id:string,file_name:string,media_type:string,preferred:boolean,size_bytes?:number|null,sha256?:string|null}
 IntakeAnnotation = {external_id:string,file_external_id:string,kind:highlight|underline|region|note|text|ink,quote?:string,note?:string,color?:string|null,page_index?:number|null,coordinate_space?:pdf-bottom-left|normalized-top-left,rects?:[number,number,number,number][]}
-IntakeBatch = {batch_id:string,kind:topic|citation|import|legacy,source:{system:string,library_id:string,identity:global|local|adhoc,name:string}|null,confirmation:batch|per-item|after-recognition|null,folder_ids:string[],state:collecting|awaiting-confirmation|running|finished|cancelled|withdrawn,result:completed|partial|failed|interrupted|null,initiated_by:string,created_at:string,confirmed_at:string|null,finished_at:string|null,label:string,default_label:string,renamed:boolean,request:object,counts:{hits:number,created:number,enriched:number,matched:number,rejected:number,restored:number,conflicts:number,possible_duplicates:number,pending_decision:number,needs_metadata:number},pdf:{has_pdf:number,unavailable:number,pending:number},full_text:{total:number,obtained:number,missing:number,exhausted:number},estimates:{acquire_pdf:number,parse:number},progress:{phase:metadata|files|closing,processed_items:number,total_items:number,files:object}|null,file_items:number,recognition:{state:idle|running|done|cancelled,recognized:number,total:number}|null}
+IntakeBatch = {batch_id:string,kind:topic|citation|import|legacy,source:{system:string,library_id:string,identity:global|local|adhoc,name:string}|null,folder_ids:string[],state:collecting|running|finished|cancelled|withdrawn,result:completed|partial|failed|interrupted|null,initiated_by:string,created_at:string,confirmed_at:string|null,finished_at:string|null,label:string,default_label:string,renamed:boolean,request:object,counts:{hits:number,created:number,enriched:number,matched:number,rejected:number,restored:number,conflicts:number,possible_duplicates:number,needs_metadata:number},pdf:{has_pdf:number,unavailable:number,pending:number},full_text:{total:number,obtained:number,missing:number,exhausted:number},estimates:{acquire_pdf:number,parse:number},progress:{phase:metadata|files|closing,processed_items:number,total_items:number,files:object}|null,file_items:number,recognition:{state:idle|running|done|cancelled,recognized:number,total:number}|null}
 IntakeFileStatus = {file_id:string,external_id:string,record_external_id:string,literature_id:string,file_name:string,size_bytes:number|null,expected_sha256:string|null,action:upload|hash,status:pending|uploaded|existing|conflict,sha256:string|null,reason:string|null}
-IntakeItemResult = {sequence:number,record_index:number,external_id:string,disposition:created|enriched|matched|restored|conflict|rejected|pending-decision|excluded,literature_id:string|null,meta_literature_id:string|null,reason:string|null,line?:{number:number,text:string}}
-IntakeSummary = {full_text:{total:number,obtained:number,missing:number,exhausted:number},records:{created:number,enriched:number,matched:number,conflicts:number,rejected:number,restored:number,possible_duplicates:number,pending_decision:number,needs_metadata:number},files:{upload:number,hash:number,uploaded:number,existing:number,conflicts:number,missing:number,unpaired:number},annotations:{supported:number,unsupported:number,imported:number,deferred:number,importable?:number,by_reason?:{unsupported-kind,annotation-other-file,pdf-differs,file-missing,position-invalid,comment-too-long,quote-invalid,already-imported:number}},excluded:{kind:string,count:number}[],lookup?:IntakeLookupSummary}
-IntakeLookupSummary = {lines:number,recognized:number,existing:number,candidates:number,unrecognized:number,included:number,rejected:number,duplicates:number,pending:number}
+IntakeItemResult = {sequence:number,record_index:number,external_id:string,disposition:created|enriched|matched|restored|conflict|rejected|excluded,literature_id:string|null,meta_literature_id:string|null,reason:string|null,line?:{number:number,text:string},candidates?:{title:string|null,first_author:string|null,publication_year:number|null,identifiers:{namespace:string,value:string}[]}[]}
+IntakeSummary = {full_text:{total:number,obtained:number,missing:number,exhausted:number},records:{created:number,enriched:number,matched:number,conflicts:number,rejected:number,restored:number,possible_duplicates:number,needs_metadata:number},files:{upload:number,hash:number,uploaded:number,existing:number,conflicts:number,missing:number,unpaired:number},annotations:{supported:number,unsupported:number,imported:number,deferred:number,importable?:number,by_reason?:{unsupported-kind,annotation-other-file,pdf-differs,file-missing,position-invalid,comment-too-long,quote-invalid,already-imported:number}},excluded:{kind:string,count:number}[],lookup?:IntakeLookupSummary}
+IntakeLookupSummary = {lines:number,recognized:number,existing:number,candidates:number,unrecognized:number,rejected:number,duplicates:number,pending:number}
 IntakeRecognitionProgress = {state:idle|running|done|cancelled,recognized:number,total:number,current:{file_name:string,step:1|2|3}|null,reason?:no-metadata-source}
-IntakeBatchItem.lookup? = {line:number,text:string,kind:doi|arxiv|pmid|title|null,reason:lookup-unsupported-url|lookup-too-short|lookup-too-long|duplicate-line|null,outcome:pending|recognized|existing|candidates|unrecognized|rejected|duplicate,included:boolean,found:{title:string|null,first_author:string|null,publication_year:number|null,identifiers:{namespace:string,value:string}[]}|null}`;
+IntakeBatchItem.lookup? = {line:number,text:string,kind:doi|arxiv|pmid|title|null,reason:lookup-unsupported-url|lookup-too-short|lookup-too-long|duplicate-line|null,outcome:pending|recognized|existing|candidates|unrecognized|rejected|duplicate,found:{title:string|null,first_author:string|null,publication_year:number|null,identifiers:{namespace:string,value:string}[]}|null}`;
 const errorStatuses: Readonly<Record<string, number>> = INTAKE_ERROR_STATUSES;
 /** Complete create requests the instructions show; tests parse them. */
 export const INTAKE_CREATE_EXAMPLES = [
@@ -75,15 +74,6 @@ export const INTAKE_CREATE_EXAMPLES = [
     scope: "Zotero group, all collections",
     import_user_tags: true,
   },
-] as const;
-/** Every decision shape; IDs are placeholders from the item's own lists. */
-export const INTAKE_DECISION_EXAMPLES = [
-  { kind: "merge", literature_id: "<literature_id>" },
-  { kind: "new" },
-  { kind: "candidate", candidate_id: "<candidate_id>" },
-  { kind: "unrecognized" },
-  { kind: "include" },
-  { kind: "exclude" },
 ] as const;
 export function importInterface(formats: readonly string[]) {
   return {
@@ -110,29 +100,28 @@ export function importInterface(formats: readonly string[]) {
       }),
     ),
     semantics: [
-      `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Optional confirmation defaults to batch; after-recognition is only for sourceless file-only batches (format=file, source=null, metadata_only=false), rejects /data with intake-input-invalid, finishes recognition on the server once preview starts, and auto-confirms when recognition completes (unless /preview/cancel is called; never-previewed batches do not auto-confirm). Optional folder_ids lists up to ${IMPORT_LIMITS.folder_ids} existing folder UUIDs (missing IDs fail create with intake-folder-target-missing); admitted papers (including late pending decisions) are added to those folders, and folders deleted before admission are skipped and recorded in summary.excluded. Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
-      "List batches (/batches/list): optional states filters by IntakeBatchState[]; optional needs_decision=true selects confirmed batches with counts.pending_decision > 0. When both states and needs_decision=true are supplied, their union is returned in descending (created_at, batch_id) order with cursor pagination.",
-      `Decide one item: POST /api/v1/intake/batches/:batch_id/items/:item_id/decide {"protocol_version":1,"request":{"decision":D}} where D is one of ${INTAKE_DECISION_EXAMPLES.map((e) => JSON.stringify(e)).join(", ")}: merge names one of the item's possible_duplicates, candidate one of recognition.candidates, include or exclude an unpaired file or an unrecognized lookup line. Only a kind the item currently lists is accepted, else intake-decision-invalid. The response is the updated IntakeBatchItem with decided_by and decided_at.`,
+      `Create: scope is required plain text, 1 to 8192 characters without control characters, that says what this batch brings in words a person reads on the batch page (for example the library and collections chosen, the folder of PDFs, or the export file's name); it is stored and shown, never interpreted, so there is no fixed set of values and null or an object is invalid. source is null for a one-off file, folder or pasted lines, or {system,library_id,identity,name} for a source library. Batches have no confirmation step or per-item decisions: after submitting data/files, calling /preview once starts server-side recognition and automatically transitions the batch to running and admits items as soon as recognition completes (even if the webpage closes); never-previewed batches stay collecting and do not auto-admit. Optional folder_ids lists up to ${IMPORT_LIMITS.folder_ids} existing folder UUIDs (missing IDs fail create with intake-folder-target-missing); admitted papers are added to those folders, and folders deleted before admission are skipped and recorded in summary.excluded. Examples of a complete request: ${INTAKE_CREATE_EXAMPLES.map((e) => JSON.stringify({ protocol_version: 1, request: e })).join(" ; ")}.`,
+      "List batches (/batches/list): optional states filters by IntakeBatchState[], returned in descending (created_at, batch_id) order with cursor pagination.",
       'Usage estimates are a query operation, not part of intake: an Agent calls the HTTP MCP tool usage_estimate (the Web uses POST /api/v1/query/usage-estimate, the CLI usage estimate) with {"kind":"archive","request":{"selector":S}}. Select by search conditions with S = {"kind":"query","query":LibraryQuery}, for example {"kind":"query","query":{"intake_batch_ids":[batch_id]}} for this batch\'s papers (statuses may list only READY), or by IDs with {"kind":"literatures","literature_ids":[...]} (1 to 10000).',
       "records is a public format for neutral items. When a source has a dedicated adapter, send its original data instead of rewriting it into records.",
       `Single-page capture accepts {page:WebPageData}, never decoded metadata or web-page data segments. The server interprets tags and JSON-LD. Limits: ${WEB_PAGE_LIMITS.meta} meta tags, ${WEB_PAGE_LIMITS.json_ld} JSON-LD blocks, ${WEB_PAGE_LIMITS.json_ld_bytes} UTF-8 bytes per block, ${WEB_PAGE_LIMITS.bytes} canonical JSON bytes in total. Both page operations require Bearer Web-key auth; Web login receives intake-key-required.`,
-      "Create format=file for standalone PDFs and send file-items before preview. X-Sciretriever-File-Name is percent-encoded UTF-8; optional X-Sciretriever-Relative-Path is a safe relative path used only for pairing. Pairing takes the longest unique path suffix, then a unique filename with equal size when declared. Unpaired files default to exclusion; decide include explicitly to import one.",
-      `Create format=lookup with source=null and send the whole pasted text as data (a string) in one segment: one DOI (bare, doi:, doi.org or publisher address), arXiv ID (arXiv: or arxiv.org), PMID (PMID prefix or pubmed address) or title per line. Blank lines are ignored; a segment that would bring the batch above ${IMPORT_LIMITS.lookup_lines} other lines in all is rejected whole with intake-lookup-too-many, without truncation; accepted segments stay. Other http(s) addresses are rejected as lookup-unsupported-url, titles under 10 normalized code points as lookup-too-short and over ${IMPORT_LIMITS.lookup_title_codepoints} as lookup-too-long; a repeated identifier or normalized title keeps its first line and counts duplicate-line under excluded. Report items carry line {number,text}; items carry lookup while the batch is open. Preview recognizes each line: an identifier already in this library (matched by the identity rules, deleted or withdrawn papers included) is existing without any source query and is restored on admission when deleted or withdrawn; any other identifier is looked up directly, a title is adopted only when exactly one work matches it, several matches or merely similar titles list candidates. Recognized lines are admitted under the usual identity rules and enter the library, also when the paper was already a candidate. Unrecognized lines (and candidates without a choice) are excluded by default as lookup-unrecognized or lookup-candidates; decide candidate, unrecognized, include (add as given, needs_metadata) or exclude per line. summary.lookup counts recognized, existing, candidates, unrecognized, included, rejected, duplicates and pending lines.`,
+      "Create format=file for standalone PDFs and send file-items before preview. X-Sciretriever-File-Name is percent-encoded UTF-8; optional X-Sciretriever-Relative-Path is a safe relative path used only for pairing. Pairing takes the longest unique path suffix, then a unique filename with equal size when declared. Unpaired files are excluded (not admitted), listed in the report, and their staged bytes are deleted when the batch ends.",
+      `Create format=lookup with source=null and send the whole pasted text as data (a string) in one segment: one DOI (bare, doi:, doi.org or publisher address), arXiv ID (arXiv: or arxiv.org), PMID (PMID prefix or pubmed address) or title per line. Blank lines are ignored; a segment that would bring the batch above ${IMPORT_LIMITS.lookup_lines} other lines in all is rejected whole with intake-lookup-too-many, without truncation; accepted segments stay. Other http(s) addresses are rejected as lookup-unsupported-url, titles under 10 normalized code points as lookup-too-short and over ${IMPORT_LIMITS.lookup_title_codepoints} as lookup-too-long; a repeated identifier or normalized title keeps its first line and counts duplicate-line under excluded. Report items carry line {number,text}; items carry lookup while the batch is open. Preview recognizes each line: an identifier already in this library (matched by the identity rules, deleted or withdrawn papers included) is existing without any source query and is restored on admission when deleted or withdrawn; any other identifier is looked up directly, a title is adopted only when exactly one work matches it, several matches or merely similar titles list candidates. Recognized lines are admitted automatically once recognition ends under the usual identity rules and enter the library, also when the paper was already a candidate. Unrecognized lines and candidate lines are not admitted (disposition=excluded, reason=lookup-unrecognized or lookup-candidates with candidate details in the report). summary.lookup counts recognized, existing, candidates, unrecognized, rejected, duplicates and pending lines.`,
       "Create format=zotero-api with source {system:zotero,...} for one Zotero library. Each data segment is {items?:ZoteroItem[],collections?:ZoteroCollection[]}: the Zotero API objects exactly as returned (items with include=data,csljson; collections), pages concatenated; keep a parent item and all its children in one segment. Collections may come in any segment; a membership in a collection never sent is left out, not an error. Bibliography comes from csljson through the CSL JSON rules, else from the Zotero fields; Extra lines DOI:, arXiv:, PMID: add identifiers. Collections become groups; automatic tags (type 1) become author keywords, manual tags user tags. The preferred PDF is links.attachment, else the stored PDF (imported_file/imported_url) added first; its file reference is the attachment key with filename and md5. A standalone stored PDF is a file-only record: send its bytes to file-items before preview under its attachment filename, or it is excluded as standalone-file-missing. Annotations (itemType annotation, parentItem = the attachment) travel with the preferred PDF and are imported as reading marks when that file settles as the paper's main PDF with the same sha256; annotations on other attachments count as annotation-other-file, on a standalone PDF as annotation-standalone-file. Counted, not imported: note, additional-file, non-pdf-file, linked-file, linked-url, trashed-item, child-without-parent, invalid-file-reference.",
-      "Preview starts or resumes cancellable recognition and returns recognition progress. Confirmation rejects intake-recognition-pending while work is unfinished. Item decisions may choose a recognition candidate or unrecognized; no choice uses the fallback title and needs_metadata. Recognition never calls a model and does not validate article identity.",
+      "Preview starts recognition and returns recognition progress. Once recognition ends, the server automatically starts admission in the background. Calling /preview/cancel or /cancel during recognition stops recognition and cancels the batch. File items with possible candidates are admitted with fallback title and needs_metadata. Recognition never calls a model and does not validate article identity.",
       "For a PDF page, save returns a pending file with literature_id=null; upload to its returned file_id, which remains stable after recognition. file.source_url is the actual downloaded URL; only its normalized http(s) address without credentials, query or fragment is persisted. Title-only pages save immediately and recognize in the background; retrying the same request reads its completion.",
-      "Preview is estimated and writes batch work state only, never literature facts. It compares existing literature; sequential confirmation rechecks each record including admitted predecessors, so its possible-duplicate count may be higher.",
-      "Possible duplicates have no identifiers or source library ID and did not match strict identity. Items list up to three possible_duplicates. Submit merge with a listed literature_id or new to items/:item_id/decide; no choice means pending-decision and no admission. Choices can change before confirmation; finished batches accept only retained pending decisions, updating their original report and members. Decisions record web/cli/mcp or web-key and time.",
-      "pages/preview returns duplicate candidates. pages/save requires duplicate_decision when candidates exist (409 intake-decision-required); a merge outside the listed candidates is 400 intake-decision-invalid. A duplicate first discovered from PDF bytes is refused before admission; submit a new request_id with an explicit decision and resend from byte zero.",
-      "Batch confirmation returns running with progress immediately; the service resumes checkpoints and expires batches. Local CLI/stdio bibliography imports finish synchronously without recovering unrelated batches.",
+      "Preview is estimated and writes batch work state only, never literature facts. It compares existing literature; sequential admission rechecks each record including admitted predecessors, so its possible-duplicate count may be higher.",
+      "Suspected duplicates have no identifiers or source library ID and did not match strict identity. In batches they are admitted as new papers (created), counted in summary.records.possible_duplicates, and list up to three possible_duplicates candidates on the item for later library deduplication.",
+      "pages/preview returns found and matched_by (identity or similarity) with library_title. pages/save treats both exact matches and suspected duplicates as the best-matching existing paper (highest similarity, smallest literature_id), recording the page observation, collecting it if it is a candidate, adding it to folder_ids, and attaching a missing primary PDF without replacing an existing one.",
+      "Admission runs in the background with progress; the service resumes checkpoints and expires batches. Local CLI/stdio bibliography imports finish synchronously without recovering unrelated batches.",
       "The literature PDF supplement endpoint accepts Web login or Bearer Web-key auth, requires the percent-encoded UTF-8 X-Sciretriever-File-Name header and returns {batch_id,file}. It shares the streaming file channel and a per-entry (or shared web-key) daily open batch; an existing primary PDF is never overwritten (same sha256 settles as existing, different sha256 as conflict).",
-      "One active batch per source library. Repeating a sequence with identical data is idempotent; different data is rejected with intake-data-conflict, without replacing the staged part.",
+      "One active batch per source library. Repeating a sequence with identical data is idempotent; different data is rejected with intake-data-conflict, without replacing the staged part. After /preview is requested, /data and /file-items return intake-batch-state.",
       "Global source library IDs are global; local library IDs are scoped to this library. source=null creates an isolated one-off source; it cannot resume a source namespace and uses bibliographic-import semantics, except web-page fields retain user/web-capture provenance.",
       "Import adds observations, folders/members and missing primary PDFs. Web-only withdrawal preview, saved withdrawal read, restore preview, withdraw and restore do not accept Bearer auth and have no CLI/MCP operations. Withdrawal marks eligible objects without deleting immutable facts or files. registered=false means this batch predates ownership registration; folders and marks are outside its withdrawal scope. Re-import restores the original literature and reports restored.",
       "metadata_only defaults to false and is fixed in batch.request. When true, attachment references are counted as metadata-only-attachment without creating file entries; bibliography-only CLI/stdio/legacy Web wrappers always set it.",
       "Upload the preferred PDF only when action=upload; action=hash needs only sha256. Missing files are paginated; repeat uploads are idempotent.",
       "No file-size ceiling; data requests and batch items have the limits above. Interrupted files restart from byte zero; accepted files remain durable.",
-      "Unconfirmed batches cancel after seven days; running batches finish after seven days without a newly settled file. Raw staged data is deleted at the end, except undecided duplicate items and their PDFs retained for 30 days. Expiry discards that work and records decision-expired.",
+      "Unpreviewed collecting batches cancel after seven days; running batches finish after seven days without a newly settled file. Raw staged data and unpaired files are deleted when the batch ends.",
       "Outside zotero-api, supported annotations are counted and deferred; no reading marks are written. In zotero-api batches, summary.annotations gives importable (preview: waiting for their file; report: imported plus still waiting) and by_reason; highlight and underline become highlights with their text, image becomes a region, note/text/ink are unsupported-kind; positions use the page CropBox and /Rotate, never guessed; an annotation already imported from the same source library is already-imported, and a mark deleted here is not restored.",
       "POST /folders lists the full folder tree through the FolderService; it accepts Bearer Web-key or authenticated Web.",
       "Full-text counts deduplicate papers and inspect all current versions. Batch estimates count eligible versions; explicit acquire-pdf/parse-documents tasks freeze the batch query scope and do not run on import.",
@@ -387,11 +376,7 @@ export function importHttpRoutes(
             importObject(request, []);
             result = await service.listFolders();
           } else if (operation === "list") {
-            const r = importObject(
-              request,
-              [],
-              ["cursor", "limit", "states", "needs_decision"],
-            );
+            const r = importObject(request, [], ["cursor", "limit", "states"]);
             const filters = parseIntakeBatchListFilters(r);
             const p = page(
               {
@@ -435,7 +420,6 @@ export function importHttpRoutes(
             if (
               r.needs !== undefined &&
               r.needs !== null &&
-              r.needs !== "decision" &&
               r.needs !== "unpaired"
             )
               throw new ContractValidationError();
@@ -447,22 +431,12 @@ export function importHttpRoutes(
               id!,
               p.cursor,
               p.limit,
-              (r.needs ?? null) as "decision" | "unpaired" | null,
+              (r.needs ?? null) as "unpaired" | null,
             );
           } else if (operation === "item-status") {
             importObject(request, []);
             result = {
               item: await service.item(id!, parseAssetId(parameters.item_id)),
-            };
-          } else if (operation === "item-decide") {
-            const r = importObject(request, ["decision"]);
-            result = {
-              item: await service.decide(
-                id!,
-                parseAssetId(parameters.item_id),
-                parseIntakeDecision(r.decision),
-                actor,
-              ),
             };
           } else if (operation === "preview-cancel") {
             importObject(request, []);
@@ -473,8 +447,6 @@ export function importHttpRoutes(
               result = { batch: await service.status(id!) };
             else if (operation === "preview")
               result = await service.preview(id!);
-            else if (operation === "confirm")
-              result = { batch: await service.confirmInBackground(id!) };
             else if (operation === "finish")
               result = { batch: await service.finish(id!) };
             else if (operation === "withdrawal-read")

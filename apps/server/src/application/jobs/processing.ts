@@ -78,6 +78,12 @@ export interface ProcessingRuntime {
       signal: AbortSignal,
     ): Promise<OriginalTextBibliographyResult>;
   };
+  readonly duplicates?: {
+    runScan(
+      jobId: string,
+      signal: AbortSignal,
+    ): Promise<import("../../literature/duplicates.js").DuplicateScanRunResult>;
+  };
 }
 /** Recognition and original-text bibliography tasks carry their counts beside per-target results. */
 function recognitionReport(selector: unknown, results: readonly unknown[]) {
@@ -302,7 +308,8 @@ export class ProcessingTaskService {
       if (
         saved &&
         (saved.idempotency_key !== request.idempotency_key ||
-          saved.policy_version !== "processing-v1" ||
+          (saved.policy_version !== "processing-v1" &&
+            saved.policy_version !== "processing-v2") ||
           !Buffer.from(canonicalJsonBytes(saved.selector)).equals(
             Buffer.from(canonicalJsonBytes(selector)),
           ))
@@ -334,8 +341,8 @@ export class ProcessingTaskService {
         target_kind: "selector",
         selector,
         targets,
-        policy_version: "processing-v1",
-        policy: { mode: "never", max_retries: 0, max_attempts: 100000 },
+        policy_version: "processing-v2",
+        policy: { max_retries: 0, max_attempts: 100000 },
       });
     } catch (error) {
       // A concurrent identical submit may have created and started the job.
@@ -799,6 +806,7 @@ export class ProcessingTaskService {
                     "acquire-metadata",
                     "recognize-literature",
                     "read-bibliography-from-text",
+                    "duplicate-scan",
                   ].includes(request.operations[target.ordinal]!.operation)
                 ? "literature"
                 : "analysis",
@@ -933,6 +941,13 @@ export class ProcessingTaskService {
               assessment_id: r.assessment.assessment_id,
               status: r.assessment.status,
               published: r.published,
+            };
+          }
+          case "duplicate-scan": {
+            if (!this.runtime.duplicates)
+              throw new ProcessingTaskError("duplicate-scan-unavailable");
+            return {
+              ...(await this.runtime.duplicates.runScan(jobId, signal)),
             };
           }
         }

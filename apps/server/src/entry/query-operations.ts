@@ -1,5 +1,6 @@
 import { ArchiveContractObsoleteError } from "@sciretriever/contracts";
 import { ArchiveTextError } from "../archive/text-source.js";
+import { DuplicateError } from "../literature/duplicates.js";
 import { FilterError } from "../literature/filters.js";
 import { FolderError } from "../literature/folders.js";
 import { LiteratureTrashError } from "../literature/trash.js";
@@ -111,6 +112,7 @@ export const QUERY_OPERATIONS = [
   "library-exact-count",
   "folders",
   "library-trash",
+  "duplicates",
   "filters",
   "marks",
   "literature-read",
@@ -238,6 +240,16 @@ async function readQuery(
     if (!q.trash) unavailable();
     try {
       return await q.trash.query(value, signal);
+    } catch (cause) {
+      if (cause instanceof ContractValidationError)
+        throw new ProductOperationError("invalid-request", { cause });
+      throw cause;
+    }
+  }
+  if (operation === "duplicates") {
+    if (!q.duplicates) unavailable();
+    try {
+      return await q.duplicates.query(value, signal);
     } catch (cause) {
       if (cause instanceof ContractValidationError)
         throw new ProductOperationError("invalid-request", { cause });
@@ -743,6 +755,7 @@ export function isQueryFailure(
     error instanceof SnapshotError ||
     error instanceof FolderError ||
     error instanceof LiteratureTrashError ||
+    error instanceof DuplicateError ||
     error instanceof FilterError ||
     error instanceof ArchiveError ||
     error instanceof ArchiveTextError ||

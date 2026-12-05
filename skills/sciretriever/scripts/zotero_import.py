@@ -12,10 +12,11 @@ LIB is `user` (the personal library) or `group:<ID>`. Zotero is only read,
 never written. The library address and Web key come from the
 connection files in --config-dir (default ~/.config/sciretriever), exactly as
 for upload_files.py; no token is accepted on the command line or printed.
-`import` sends the data and the standalone PDFs, starts the preview and stops:
-the user confirms on the web. `files` then uploads the PDFs the library still
-lists as pending. Only the batch ID, the library and the data folder are kept
-locally (zotero-import.json in the config directory); re-running continues
+`import` sends the data and the standalone PDFs and starts the preview; once
+recognition finishes, the server automatically starts admission in the
+background without confirmation. `files` then uploads the PDFs the library
+still lists as pending. Only the batch ID, the library and the data folder are
+kept locally (zotero-import.json in the config directory); re-running continues
 from the library's pending list.
 """
 import argparse
@@ -451,13 +452,14 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         return 2
     parts, skipped = segments(items, collections)
     state = load_state(config_dir)
-    batch = None
+    batch, already_previewed = None, False
     if state and state.get("library") == library and isinstance(state.get("batch_id"), str):
         current = client.call("/api/v1/intake/batches/" + state["batch_id"] + "/status", {})["batch"]
         if current["state"] in ("collecting", "awaiting-confirmation"):
             batch = state["batch_id"]
+            already_previewed = ((current.get("recognition") or {}).get("state") in ("running", "done"))
         elif current["state"] == "running":
-            print("上次的批次已经确认，还有文件待交；请运行 files。", file=output)
+            print("上次的批次正在入库，还有文件待交；请运行 files。", file=output)
             return 1
     if batch is None:
         source = ({"system": "zotero", "library_id": "users/local", "identity": "local", "name": name}
@@ -470,49 +472,50 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                 "import_user_tags": True})["batch"]["batch_id"]
         except upload.RequestFailure as error:
             if error.code == "intake-source-busy":
-                print("这个库已有一个未结束的批次；请在网页上确认或取消它后再运行。", file=output)
+                print("这个库已有一个未结束的批次；请运行 files 续传，或先在网页上取消它后再运行。", file=output)
                 return 1
             raise
     save_state(config_dir, batch, library, data_dir)
     base = "/api/v1/intake/batches/" + batch
-    for sequence, part in enumerate(parts):
-        try:
-            client.call(base + "/data", {"sequence": sequence, "data": part})
-        except upload.RequestFailure as error:
-            if error.code == "intake-data-conflict":
-                print("Zotero 里的数据与上次交的不同；请在网页上取消这个批次后重新运行。", file=output)
-                return 1
-            raise
-    # Standalone PDFs go in before the preview; one already sent is not resent.
-    sent = counters.Counter()
-    cursor = None
-    while True:
-        page = client.call(base + "/items", {"cursor": cursor, "limit": 200})
-        sent.update(i.get("file_name") for i in page["items"] if i.get("origin") == "file")
-        cursor = page.get("next_cursor")
-        if not cursor:
-            break
-    finder = Finder(zotero, library, data_dir)
     delivered, missing = 0, counters.Counter()
-    try:
-        for item in standalone_pdfs(items):
-            name = _data(item)["filename"]
-            if sent[name]:
-                sent[name] -= 1
-                continue
-            path, reason = finder.find(_key(item), name)
-            if reason:
-                missing[reason] += 1
-                continue
+    if not already_previewed:
+        for sequence, part in enumerate(parts):
             try:
-                _post_file(client, batch, item, path)
-                delivered += 1
-            except upload.ConnectionLost:
-                raise
+                client.call(base + "/data", {"sequence": sequence, "data": part})
             except upload.RequestFailure as error:
-                missing[error.code] += 1
-    finally:
-        finder.close()
+                if error.code == "intake-data-conflict":
+                    print("Zotero 里的数据与上次交的不同；请在网页上取消这个批次后重新运行。", file=output)
+                    return 1
+                raise
+        # Standalone PDFs go in before the preview; one already sent is not resent.
+        sent = counters.Counter()
+        cursor = None
+        while True:
+            page = client.call(base + "/items", {"cursor": cursor, "limit": 200})
+            sent.update(i.get("file_name") for i in page["items"] if i.get("origin") == "file")
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+        finder = Finder(zotero, library, data_dir)
+        try:
+            for item in standalone_pdfs(items):
+                name = _data(item)["filename"]
+                if sent[name]:
+                    sent[name] -= 1
+                    continue
+                path, reason = finder.find(_key(item), name)
+                if reason:
+                    missing[reason] += 1
+                    continue
+                try:
+                    _post_file(client, batch, item, path)
+                    delivered += 1
+                except upload.ConnectionLost:
+                    raise
+                except upload.RequestFailure as error:
+                    missing[error.code] += 1
+        finally:
+            finder.close()
     preview = client.call(base + "/preview", {})
     records = preview.get("summary", {}).get("records", {})
     print(f"已交给文献库：{len(items)} 个 Zotero 对象，{len(collections)} 个分类，{len(parts)} 段；"
@@ -521,15 +524,21 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         print(f"有 {skipped} 个条目连同子条目超过一段的上限，没有交。", file=output)
     if missing:
         print("独立 PDF 没交成（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(missing.items())), file=output)
-    print("预览（估计）：新增 {} 篇，已在库 {} 篇，未接纳 {} 条；认篇在后台继续。".format(
+    print("预览（估计）：新增 {} 篇，已在库 {} 篇，未接纳 {} 条；认篇结束后会自动入库。".format(
         records.get("created", 0), records.get("matched", 0) + records.get("restored", 0),
         records.get("rejected", 0)), file=output)
     line = annotation_line(preview.get("summary"), True)
     if line:
         print(line, file=output)
     batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch, safe='')}"
-    print(f"请在网页上预览并确认：{batch_url}（找文献 → 批次记录，批次 {batch}）。", file=output)
-    print("确认之后运行：zotero_import.py files", file=output)
+    batch_state = (preview.get("batch") or {}).get("state")
+    if batch_state == "running":
+        print(f"已开始入库，进度与报告见：{batch_url}（找文献 → 批次记录，批次 {batch}）。", file=output)
+        print("接着运行上传待交文件：zotero_import.py files", file=output)
+    else:
+        print(f"认篇结束后服务端会自动入库，进度与报告见：{batch_url}（找文献 → 批次记录，批次 {batch}）。",
+              file=output)
+        print("接着运行上传待交文件：zotero_import.py files", file=output)
     return 0
 
 
@@ -762,11 +771,11 @@ def main(argv=None, output=sys.stdout):
     probe.add_argument("--library", type=library_argument, default="user")
     listing = commands.add_parser("libraries", help="列出库；带 --library 时列出它的分类")
     listing.add_argument("--library", type=library_argument)
-    importing = commands.add_parser("import", help="交数据与独立 PDF，触发预览后停下")
+    importing = commands.add_parser("import", help="交数据与独立 PDF，触发认篇并自动入库")
     importing.add_argument("--library", type=library_argument, required=True)
     importing.add_argument("--collection", action="append", default=[])
     importing.add_argument("--data-dir", type=Path)
-    uploading = commands.add_parser("files", help="确认之后上传待交的 PDF")
+    uploading = commands.add_parser("files", help="上传待交的 PDF")
     uploading.add_argument("--data-dir", type=Path)
     args = parser.parse_args(argv)
     config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"

@@ -287,12 +287,7 @@ if (role === "source") {
     acquisition,
     max_concurrency: 4,
   });
-  const runner = new ExecutionTaskService(
-    app.jobs,
-    app.queue,
-    app.interventions,
-    { completion },
-  );
+  const runner = new ExecutionTaskService(app.jobs, app.queue, { completion });
   const tasks = createTaskOperations(app)!;
   let reader: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
   let storageArmed = false,

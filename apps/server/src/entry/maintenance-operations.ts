@@ -32,6 +32,7 @@ import {
   type ExtractionDeliveryService,
 } from "../extraction/delivery.js";
 import { ArchiveReferenceError } from "../literature/archive-references.js";
+import { DuplicateError } from "../literature/duplicates.js";
 import { MetadataFieldError } from "../literature/metadata-service.js";
 import { ProofreadError } from "../proofread/service.js";
 import { TagError } from "../tags/rules.js";
@@ -115,6 +116,8 @@ export const MAINTENANCE_OPERATIONS = [
   "library-uncollect",
   "literature-recognize",
   "library-trash",
+  "duplicates-scan",
+  "duplicates-merge",
   "archive",
   "archive-arrangement-edit",
   "document-translate",
@@ -134,7 +137,6 @@ export const MAINTENANCE_OPERATIONS = [
   "add-from-reference",
   "task-create",
   "form-drafts",
-  "resolve-intervention",
   "rebuild-index",
   "index-refresh",
   "verify-index",
@@ -161,13 +163,42 @@ export function executeMaintenance(
     !Array.isArray(input)
   )
     input = { ...input, actor: activityContext().actor };
-  const work = () =>
-    recordOperation(app.database, operation, input, () =>
+  const work = () => {
+    if (operation === "duplicates-merge") {
+      let auditSummary: Record<string, unknown> | undefined;
+      return recordOperation(
+        app.database,
+        operation,
+        input,
+        async () => {
+          if (signal?.aborted)
+            throw new ProductOperationError("operation-cancelled");
+          try {
+            const merged = await app.duplicates.merge(input, signal);
+            auditSummary = merged as unknown as Record<string, unknown>;
+            return {
+              pair_id: merged.pair_id,
+              kept: merged.kept,
+              removed: merged.removed,
+            };
+          } catch (cause) {
+            if (
+              (cause instanceof Error && cause.name === "AbortError") ||
+              (cause instanceof WriteAdmissionError &&
+                cause.code === "write-admission-cancelled")
+            )
+              throw new ProductOperationError("operation-cancelled", { cause });
+            throw cause;
+          }
+        },
+        () => auditSummary ?? {},
+      );
+    }
+    return recordOperation(app.database, operation, input, () =>
       performMaintenance(app, operation, input, signal).then(presentActors),
     );
-  return app.restartAdmission &&
-    operation !== "resolve-intervention" &&
-    operation !== "extraction-cancel"
+  };
+  return app.restartAdmission && operation !== "extraction-cancel"
     ? app.restartAdmission.newWork(work)
     : work();
 }
@@ -188,8 +219,8 @@ async function performMaintenance(
       selector: request.selector,
       include_older_method: request.include_older_method,
       idempotency_key: request.idempotency_key,
-      policy_version: "form-drafts-v1",
-      policy: { mode: "never", max_retries: 0, max_model_calls: 0 },
+      policy_version: "form-drafts-v2",
+      policy: { max_retries: 0, max_model_calls: 0 },
     });
     await app.processingTasks.start(job.job_id);
     return job;
@@ -270,6 +301,10 @@ async function performMaintenance(
         throw new ProductOperationError("operation-cancelled", { cause });
       throw cause;
     }
+  }
+  if (operation === "duplicates-scan") {
+    operationRecord(input, []);
+    return app.duplicates.scan(signal);
   }
   if (operation === "snapshot-rename")
     return app.snapshots.rename(input, signal);
@@ -418,28 +453,6 @@ async function performMaintenance(
       if (!tasks) throw new ProductOperationError("processing-unavailable");
       return tasks.create(input);
     }
-    case "resolve-intervention": {
-      const r = operationRecord(input, [
-        "job_id",
-        "intervention_id",
-        "resolution",
-      ]);
-      if (
-        typeof r.job_id !== "string" ||
-        typeof r.intervention_id !== "string" ||
-        !["continue", "skip", "cancel"].includes(String(r.resolution))
-      )
-        throw new ContractValidationError();
-      if (!app.jobs || !app.interventions)
-        throw new ProductOperationError("processing-unavailable");
-      const items = await app.jobs.listInterventions(r.job_id, 1000);
-      if (!items.some((i) => i.intervention_id === r.intervention_id))
-        throw new ProductOperationError("intervention-not-found");
-      return app.interventions.resolve(
-        r.intervention_id,
-        r.resolution as "continue" | "skip" | "cancel",
-      );
-    }
     case "rebuild-index": {
       const value = operationRecord(input, [], ["background"]);
       const request = parseIndexRebuildRequest({ kind: "rebuild", ...value });
@@ -493,9 +506,11 @@ export function isMaintenanceFailure(
   | TagError
   | MetadataFieldError
   | ArchiveReferenceError
+  | DuplicateError
   | RetrievalStorageError {
   return (
     error instanceof RetrievalStorageError ||
+    error instanceof DuplicateError ||
     error instanceof ExtractionDeliveryError ||
     error instanceof ProofreadError ||
     error instanceof SnapshotError ||

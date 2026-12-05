@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import {
-  parseIntakeCreate,
-  parseIntakeDecision,
-} from "@sciretriever/contracts";
+import { parseIntakeCreate } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { createMetadataOperations } from "../src/entry/metadata-operations.js";
 import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
@@ -16,7 +13,6 @@ import { ProductionWorkbenchSession } from "../src/workbench/production-session.
 import {
   importInterface,
   INTAKE_CREATE_EXAMPLES,
-  INTAKE_DECISION_EXAMPLES,
 } from "../src/workbench/import-http.js";
 import {
   FIXTURE_LITERATURE,
@@ -39,8 +35,9 @@ it("describes metadata-only creation and idempotent, immutable data sequences", 
   expect(docs.semantics.join(" ")).not.toContain("replaces that part");
 });
 
-it("says what scope is, with complete create requests and every decision shape", () => {
-  const text = importInterface(["file"]).semantics.join(" ");
+it("says what scope is, with complete create requests and no confirm or decide routes", () => {
+  const docs = importInterface(["file"]);
+  const text = docs.semantics.join(" ");
   expect(text).toContain("scope is required plain text");
   expect(text).toContain("usage_estimate");
   expect(text).toContain(
@@ -52,16 +49,14 @@ it("says what scope is, with complete create requests and every decision shape",
     );
     expect(() => parseIntakeCreate(example)).not.toThrow();
   }
-  const id = "00000000-0000-4000-8000-000000000001";
-  for (const example of INTAKE_DECISION_EXAMPLES) {
-    expect(text).toContain(JSON.stringify(example));
-    const filled = JSON.parse(
-      JSON.stringify(example)
-        .replace("<literature_id>", id)
-        .replace("<candidate_id>", "a".repeat(64)),
-    );
-    expect(() => parseIntakeDecision(filled)).not.toThrow();
-  }
+  expect(
+    docs.endpoints.some(
+      (e) => e.operation === "confirm" || e.operation === "item-decide",
+    ),
+  ).toBe(false);
+  expect(docs.errors).not.toHaveProperty("intake-decision-invalid");
+  expect(docs.errors).not.toHaveProperty("intake-recognition-pending");
+  expect(docs.errors).not.toHaveProperty("intake-decision-required");
   // null and an object are refused, as the text says.
   expect(() =>
     parseIntakeCreate({ format: "file", source: null, scope: null }),
@@ -294,8 +289,19 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
       expect(response.status).toBe(200);
       const preview = await call(base + "/preview", {});
       expect(preview.status).toBe(200);
-      expect((await preview.json()).result.summary.files.upload).toBe(1);
-      expect((await call(base + "/confirm", {})).status).toBe(200);
+      const previewBody = await preview.json();
+      expect(previewBody.result.summary.files.upload).toBe(1);
+      expect(previewBody.result.batch.state).toBe("running");
+      // Retired /confirm and /items/:id/decide routes return 404 (Web) or 403 bearer-not-allowed (Web-key).
+      const retiredStatus = mode === "web" ? 404 : 403;
+      expect((await call(base + "/confirm", {})).status).toBe(retiredStatus);
+      expect(
+        (
+          await call(`${base}/items/${randomUUID()}/decide`, {
+            decision: { kind: "new" },
+          })
+        ).status,
+      ).toBe(retiredStatus);
       await vi.waitFor(
         async () =>
           expect(
@@ -364,7 +370,6 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
           ? { created: 1, matched: 0 }
           : { created: 0, matched: 1 },
       );
-      expect((await call(base + "/confirm", {})).status).toBe(200);
       await vi.waitFor(
         async () =>
           expect(
@@ -423,7 +428,7 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
     });
     expect(docs.status).toBe(200);
     const reference = (await docs.json()).result;
-    expect(reference.endpoints).toHaveLength(30);
+    expect(reference.endpoints).toHaveLength(28);
     const webOnly = [
       ["withdrawal-read", "withdrawal", "finished"],
       ["withdrawal-preview", "withdrawal/preview", "finished"],
@@ -567,15 +572,6 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
       (
         await send(
           `/api/v1/intake/batches/${legacyDeviceBatch}/preview`,
-          {},
-          keyHeaders,
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await send(
-          `/api/v1/intake/batches/${legacyDeviceBatch}/confirm`,
           {},
           keyHeaders,
         )

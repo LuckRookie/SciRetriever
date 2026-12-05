@@ -151,13 +151,64 @@ function archiveIssueSource(includeResolved: boolean, scoped = false) {
         AND la.role IN ('primary-pdf','supplementary-pdf') AND a.media_type='application/pdf')`;
 }
 
+function parseIssueDetail(raw: string): {
+  readonly detail: Record<string, unknown>;
+  readonly skipped_steps: readonly string[];
+  readonly resolution_kind: "acknowledge" | null;
+} {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { detail: {}, skipped_steps: [], resolution_kind: null };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const skipped_steps = Array.isArray(obj.skipped_steps)
+    ? obj.skipped_steps.filter((s): s is string => typeof s === "string")
+    : [];
+  const resolution_kind =
+    obj._resolution === "acknowledge" ? "acknowledge" : null;
+  const detail: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "_resolution" || k === "skipped_steps") continue;
+    detail[k] = v;
+  }
+  return { detail, skipped_steps, resolution_kind };
+}
+
+function autoCloseArchiveIssue(db: DatabaseSync, issueId: string, now: string) {
+  const existing = db
+    .prepare("SELECT detail_json FROM archive_issues WHERE issue_id=?")
+    .get(issueId) as { detail_json?: string } | undefined;
+  if (!existing) return;
+  const parsed = JSON.parse(String(existing.detail_json ?? "{}"));
+  const next =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { ...(parsed as Record<string, unknown>) }
+      : {};
+  delete next._resolution;
+  db.prepare(
+    "UPDATE archive_issues SET resolution='continue',detail_json=?,updated_at=? WHERE issue_id=?",
+  ).run(json(next), now, issueId);
+}
+
+function normalizeSkippedSteps(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((s): s is string => typeof s === "string" && s.length > 0)
+    : [];
+}
+
 function projectArchiveIssue(
   row: Record<string, unknown>,
   part: ArchiveIssue["part"],
   arranged: boolean,
 ): ArchiveIssue {
   const step = row.step as ArchiveIssue["step"],
-    reason = String(row.reason);
+    reason = String(row.reason),
+    parsed = parseIssueDetail(String(row.detail_json)),
+    rawResolution = row.resolution as "continue" | "skip" | "cancel" | null,
+    resolution: ArchiveIssue["resolution"] =
+      rawResolution === "continue" && parsed.resolution_kind === "acknowledge"
+        ? "acknowledge"
+        : rawResolution;
   return {
     issue_id: String(row.issue_id),
     literature_id: String(row.literature_id),
@@ -165,7 +216,8 @@ function projectArchiveIssue(
     part,
     step,
     reason,
-    detail: JSON.parse(String(row.detail_json)),
+    detail: parsed.detail,
+    skipped_steps: parsed.skipped_steps,
     affects_readiness:
       part === "main" &&
       step !== "references" &&
@@ -176,8 +228,42 @@ function projectArchiveIssue(
       step !== "layers" &&
       reason !== "page-content-missing" &&
       !(arranged && (step === "document" || step === "structure")),
-    resolution: row.resolution as ArchiveIssue["resolution"],
+    resolution,
   };
+}
+
+function readArchiveIssuesByIds(
+  db: DatabaseSync,
+  issueIds: readonly string[],
+): ArchiveIssue[] {
+  const unique = [...new Set(issueIds)];
+  const fetched = rows(
+    db,
+    `SELECT i.issue_id,i.literature_id,i.asset_id,i.step,i.reason,i.detail_json,i.resolution,
+      CASE WHEN EXISTS(SELECT 1 FROM literature_assets la WHERE la.literature_id=i.literature_id
+        AND la.asset_id=i.asset_id AND la.role='primary-pdf') THEN 'main' ELSE 'supplementary' END AS part,
+      EXISTS(SELECT 1 FROM archive_steps s WHERE s.literature_id=i.literature_id
+        AND s.asset_id=i.asset_id AND s.step='arrange') AS arranged
+    FROM archive_issues i
+    WHERE i.issue_id IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(unique),
+  );
+  const byId = new Map<string, ArchiveIssue>();
+  for (const row of fetched) {
+    const projected = projectArchiveIssue(
+      row,
+      row.part as ArchiveIssue["part"],
+      row.arranged === 1,
+    );
+    byId.set(projected.issue_id, projected);
+  }
+  const ordered: ArchiveIssue[] = [];
+  for (const id of unique) {
+    const found = byId.get(id);
+    if (!found) fail("archive-issue-missing");
+    ordered.push(found);
+  }
+  return ordered;
 }
 
 function readArchiveIssues(db: DatabaseSync, request: Record<string, unknown>) {
@@ -665,8 +751,16 @@ export function runArchiveStorage(
       return null;
     }
     // Parsing runs as the first archive step (Owner 2026-10-30). It keeps its own
-    // raw-parse attempts; here it only reports task progress, without a step row.
+    // raw-parse attempts; here it records parse issues/closures and reports task progress.
     if (action === "parse") {
+      const now = new Date().toISOString();
+      const literatureId = String(r.literature_id),
+        assetId = String(r.asset_id);
+      const parseIssueId = hash([literatureId, assetId, "parse"]);
+      if (r.clear === true) {
+        autoCloseArchiveIssue(db, parseIssueId, now);
+        return null;
+      }
       const receipt =
         r.receipt === undefined ? undefined : parseDocumentReceipt(r.receipt);
       if (
@@ -676,18 +770,32 @@ export function runArchiveStorage(
           receipt.asset_sha256 !==
             db
               .prepare("SELECT sha256 FROM assets WHERE asset_id=?")
-              .get(String(r.asset_id))?.sha256)
+              .get(assetId)?.sha256)
       )
         fail("archive-parse-receipt-invalid");
-      const now = new Date().toISOString(),
-        job = db
-          .prepare(
-            "SELECT job_id FROM archive_runs WHERE literature_id=? AND run_id=?",
-          )
-          .get(String(r.literature_id), String(r.run_id))?.job_id;
+      const status = String(r.status);
+      if (status === "failed" || status === "unavailable") {
+        const skipped = normalizeSkippedSteps(r.skipped_steps);
+        db.prepare(
+          "INSERT INTO archive_issues(issue_id,literature_id,asset_id,step,reason,detail_json,resolution,updated_at) VALUES(?,?,?,'parse',?,?,NULL,?) ON CONFLICT(issue_id) DO UPDATE SET reason=excluded.reason,detail_json=excluded.detail_json,resolution=NULL,updated_at=excluded.updated_at",
+        ).run(
+          parseIssueId,
+          literatureId,
+          assetId,
+          String(r.reason ?? "raw-parse-failed"),
+          json(skipped.length ? { skipped_steps: skipped } : {}),
+          now,
+        );
+      } else if (status === "done") {
+        autoCloseArchiveIssue(db, parseIssueId, now);
+      }
+      const job = db
+        .prepare(
+          "SELECT job_id FROM archive_runs WHERE literature_id=? AND run_id=?",
+        )
+        .get(literatureId, String(r.run_id))?.job_id;
       if (!job) return null;
-      const status = String(r.status),
-        elapsed = Math.max(0, Math.round(Number(r.elapsed_ms) || 0));
+      const elapsed = Math.max(0, Math.round(Number(r.elapsed_ms) || 0));
       db.prepare(
         "INSERT INTO task_steps(job_id,literature_id,asset_id,step,status,reason,calls,input_tokens,output_tokens,elapsed_ms,updated_at) VALUES(?,?,?,'parse',?,?,0,0,0,?,?) ON CONFLICT(job_id,literature_id,asset_id,step) DO UPDATE SET status=excluded.status,reason=excluded.reason,elapsed_ms=task_steps.elapsed_ms+excluded.elapsed_ms,updated_at=excluded.updated_at",
       ).run(
@@ -904,7 +1012,12 @@ export function runArchiveStorage(
         );
       }
       const issue = hash([s.literature_id, s.asset_id, s.step]);
-      if (s.status === "failed" || s.status === "unavailable")
+      if (s.status === "failed" || s.status === "unavailable") {
+        const skipped = normalizeSkippedSteps(r.skipped_steps);
+        const detail =
+          skipped.length > 0
+            ? { ...s.output, skipped_steps: skipped }
+            : s.output;
         db.prepare(
           "INSERT INTO archive_issues(issue_id,literature_id,asset_id,step,reason,detail_json,resolution,updated_at) VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(issue_id) DO UPDATE SET reason=excluded.reason,detail_json=excluded.detail_json,resolution=NULL,updated_at=excluded.updated_at",
         ).run(
@@ -913,33 +1026,42 @@ export function runArchiveStorage(
           s.asset_id,
           s.step,
           s.reason ?? "archive-step-failed",
-          json(s.output),
+          json(detail),
           now,
         );
-      else if (s.status === "done")
-        db.prepare(
-          "UPDATE archive_issues SET resolution='continue',updated_at=? WHERE issue_id=?",
-        ).run(now, issue);
+      } else if (s.status === "done") autoCloseArchiveIssue(db, issue, now);
       return null;
     }
     if (action === "resolve") {
-      const result = db
-        .prepare(
-          "UPDATE archive_issues SET resolution=?,updated_at=? WHERE issue_id=?",
-        )
-        .run(
-          String(r.resolution),
-          new Date().toISOString(),
-          String(r.issue_id),
-        );
-      if (!result.changes) fail("archive-issue-missing");
-      return (
-        db
-          .prepare(
-            "SELECT r.job_id,j.status FROM archive_issues i JOIN archive_runs r ON r.literature_id=i.literature_id JOIN execution_jobs j ON j.job_id=r.job_id WHERE i.issue_id=?",
-          )
-          .get(String(r.issue_id)) ?? null
+      const resolution = String(r.resolution);
+      const issueIds = Array.isArray(r.issue_ids)
+        ? r.issue_ids.map((id) => String(id))
+        : [];
+      if (!issueIds.length) fail("archive-invalid");
+      const found = readArchiveIssuesByIds(db, issueIds);
+      if (resolution === "redo") return { issues: found };
+      if (resolution !== "acknowledge") fail("archive-invalid");
+      const now = new Date().toISOString();
+      // Stored as resolution='continue' + detail_json._resolution='acknowledge'
+      // so the existing table CHECK constraint and archive_issues_unresolved
+      // partial index stay untouched without a schema migration (ADR 0079).
+      const loadDetail = db.prepare(
+        "SELECT detail_json FROM archive_issues WHERE issue_id=?",
       );
+      const updateIssue = db.prepare(
+        "UPDATE archive_issues SET resolution='continue',detail_json=?,updated_at=? WHERE issue_id=?",
+      );
+      for (const item of found) {
+        const row = loadDetail.get(item.issue_id) as { detail_json: string };
+        const parsed = JSON.parse(String(row.detail_json));
+        const next =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? { ...(parsed as Record<string, unknown>) }
+            : {};
+        next._resolution = "acknowledge";
+        updateIssue.run(json(next), now, item.issue_id);
+      }
+      return { issues: readArchiveIssuesByIds(db, issueIds) };
     }
     if (action === "hook") {
       if (r.state === "running")

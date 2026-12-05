@@ -4150,6 +4150,7 @@ export * from "./sentence-split.js";
 export * from "./key-terms.js";
 export * from "./reading-layers.js";
 export * from "./reading-layers-read.js";
+export * from "./duplicates.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */
 export interface MetadataSourcesInUse {

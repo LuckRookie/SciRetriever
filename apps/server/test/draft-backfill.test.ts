@@ -143,7 +143,7 @@ const create = (
     include_older_method: options.include_older_method ?? false,
     idempotency_key: key,
     policy_version: "synthetic-drafts-v1",
-    policy: { mode: "never", max_retries: 0 },
+    policy: { max_retries: 0 },
   });
 function rows(f: Fixture, sql: string) {
   const db = new DatabaseSync(join(f.home, "catalog.sqlite"), {
@@ -821,7 +821,7 @@ it("persists a distinct draft goal with the existing analysis stage and reads it
       target_kind: "selector",
       selector: { schema_version: 2, goal: "draft", scope },
       policy_version: "draft-stage-gate-v1",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
       targets: [
         {
           job_id: "draft-stage-gate",

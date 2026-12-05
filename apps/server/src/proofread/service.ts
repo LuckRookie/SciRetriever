@@ -786,10 +786,14 @@ export class ProofreadService {
       );
     });
   }
-  page(value: unknown, signal?: AbortSignal) {
+  pageBytes(value: unknown, signal?: AbortSignal) {
     const r = record(value, ["asset_id", "page"], ["region"]),
       id = parseAssetId(r.asset_id),
-      page = count(r.page, 9999);
+      page = count(r.page, 9999),
+      region =
+        r.region === undefined || r.region === null
+          ? null
+          : parsePageRegion(r.region);
     return this.run(signal, async (stop) => {
       if (!this.pages)
         throw new ProofreadError("proofread-page-tools-unavailable");
@@ -805,23 +809,36 @@ export class ProofreadService {
         id,
         v.part_sha256,
         page,
-        r.region === undefined || r.region === null
-          ? null
-          : parsePageRegion(r.region),
+        region,
         stop,
       );
-      if (image.data.byteLength > 2 * 1024 * 1024)
+      if (image.data.byteLength > 32 * 1024 * 1024)
         throw new ProofreadError("proofread-response-budget");
       return {
         asset_id: id,
         asset_sha256: v.part_sha256,
         page,
+        region,
         media_type: image.media_type,
         width: image.width,
         height: image.height,
-        image_base64: Buffer.from(image.data).toString("base64"),
+        data: image.data,
       };
     });
+  }
+  async page(value: unknown, signal?: AbortSignal) {
+    const rendered = await this.pageBytes(value, signal);
+    if (rendered.data.byteLength > 2 * 1024 * 1024)
+      throw new ProofreadError("proofread-response-budget");
+    return {
+      asset_id: rendered.asset_id,
+      asset_sha256: rendered.asset_sha256,
+      page: rendered.page,
+      media_type: rendered.media_type,
+      width: rendered.width,
+      height: rendered.height,
+      image_base64: Buffer.from(rendered.data).toString("base64"),
+    };
   }
   revoke(value: unknown, signal?: AbortSignal) {
     const r = record(value, [

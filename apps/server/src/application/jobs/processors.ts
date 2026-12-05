@@ -38,7 +38,8 @@ export class ProcessorBatchService {
     if (existing) {
       const snapshot = existing.selector as { request?: ProcessingTaskRequest };
       if (
-        existing.policy_version !== "processing-v1" ||
+        (existing.policy_version !== "processing-v1" &&
+          existing.policy_version !== "processing-v2") ||
         snapshot.request?.schema_version !== 2 ||
         snapshot.request.source_request_sha256 !== hash
       )

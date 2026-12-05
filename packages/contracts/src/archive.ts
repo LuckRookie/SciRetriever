@@ -173,6 +173,7 @@ export interface ArchiveIssue {
   readonly asset_id: string;
   readonly part: "main" | "supplementary";
   readonly step:
+    | "parse"
     | ArchiveStep
     | ArchiveTranslationStep
     | ArchiveAlignmentStep
@@ -180,8 +181,9 @@ export interface ArchiveIssue {
     | "structure";
   readonly reason: string;
   readonly detail: Readonly<Record<string, unknown>>;
+  readonly skipped_steps: readonly string[];
   readonly affects_readiness: boolean;
-  readonly resolution: "continue" | "skip" | "cancel" | null;
+  readonly resolution: "acknowledge" | "continue" | "skip" | "cancel" | null;
 }
 export interface ArchiveIssueCount {
   readonly total_count: number;

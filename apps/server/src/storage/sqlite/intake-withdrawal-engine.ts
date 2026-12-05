@@ -160,6 +160,9 @@ function plan(
       OR EXISTS(SELECT 1 FROM intake_items i WHERE json_extract(i.decision_json,'$.kind')='merge'
         AND json_extract(i.decision_json,'$.literature_id')=m.literature_id
         AND julianday(i.decided_at)>(SELECT julianday(finished_at) FROM batch))
+      OR EXISTS(SELECT 1 FROM operation_records op WHERE op.operation='duplicates-merge'
+        AND op.status='completed'
+        AND json_extract(op.result_json,'$.kept')=m.literature_id)
     ORDER BY literature_id,reason`;
   const reasons = new Map<string, IntakeWithdrawalReason[]>();
   for (const row of db.prepare(sql).all(batchId)) {

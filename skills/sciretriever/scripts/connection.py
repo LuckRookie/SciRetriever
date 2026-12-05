@@ -302,7 +302,7 @@ def read_key_file(path: Path) -> str:
 def load_connection(
     directory: Path | str | None = None,
 ) -> tuple[ConnectionConfig, str]:
-    """Shared entry point for mcp_headers.py, upload_files.py, import_pdfs.py, and zotero_import.py."""
+    """Shared entry point for mcp_headers.py, upload_files.py, import_files.py, and zotero_import.py."""
     config = load_config(directory)
     key = read_key_file(config.key_file)
     return config, key

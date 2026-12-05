@@ -297,10 +297,6 @@ export {
   type ExecutionTaskRuntime,
   type ExecutionTargetHandler,
 } from "./application/jobs/service.js";
-export {
-  InterventionService,
-  type InterventionResolution,
-} from "./application/jobs/interventions.js";
 export { runCli, type CliOptions, type CliResult } from "./cli/main.js";
 export {
   ExecutionPolicy,

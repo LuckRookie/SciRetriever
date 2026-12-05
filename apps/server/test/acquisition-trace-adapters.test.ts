@@ -123,7 +123,7 @@ it("persists per-article attempts and reads the same safe projection through HTT
       },
       goal: "pdf",
       policy_version: "fixture",
-      policy: { mode: "never", max_retries: 0 },
+      policy: { max_retries: 0 },
       idempotency_key: "trace-fixture",
     });
     await server.application.taskService!.runJob(job.job_id);

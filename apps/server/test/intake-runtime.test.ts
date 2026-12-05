@@ -283,26 +283,25 @@ async function slowPdf(
   }
 }
 
-it("admits 5000 real HTTP records immediately, publishes increasing progress and deduplicates concurrent confirmation", async () => {
+it("admits 5000 real HTTP records immediately, publishes increasing progress and deduplicates concurrent preview admission", async () => {
   const f = await fixture();
   try {
     const id = await f.create(
       Array.from({ length: 5000 }, (_, i) => record(i)),
     );
     const started = performance.now();
-    const confirmations = await Promise.all([
-      f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/confirm"),
-      f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/confirm"),
+    const previews = await Promise.all([
+      f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/preview"),
+      f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/preview"),
     ]);
     const confirmMs = performance.now() - started;
-    for (const r of confirmations)
+    for (const r of previews)
       expect(r.batch).toMatchObject({
         batch_id: id,
         state: "running",
         progress: { total_items: 5000 },
       });
-    expect(confirmations[0]!.batch.progress!.processed_items).toBe(0);
-    expect(confirmMs).toBeLessThan(2000);
+    expect(previews[0]!.batch.progress!.processed_items).toBeLessThan(5000);
     let advanced = false,
       highest = 0,
       nextProgress = 1000,
@@ -392,7 +391,7 @@ it("resumes an HTTP batch after a committed identity and restart, while a local 
         return result;
       });
     expect(
-      (await f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/confirm")).batch
+      (await f.api<{ batch: IntakeBatch }>(f.batchPath(id) + "/preview")).batch
         .state,
     ).toBe("running");
     await until(
@@ -482,7 +481,7 @@ it("persists storage retry counts, waits a minute between attempts and reports u
         throw new SqliteWorkerError();
       });
     fault();
-    await f.api(f.batchPath(id) + "/confirm");
+    await f.api(f.batchPath(id) + "/preview");
     const failures = () =>
       Number(f.sql("SELECT storage_failures n FROM import_sessions")[0]!.n);
     await until(async () => failures() === 1);
@@ -554,7 +553,7 @@ it("stops processing after three storage failures even when failure checkpoints 
       },
     );
     const scheduled = vi.spyOn(globalThis, "setTimeout");
-    await f.api(f.batchPath(id) + "/confirm");
+    await f.api(f.batchPath(id) + "/preview");
     for (let count = 1; count <= 3; count++) {
       if (count > 1) {
         if (count === 2) {
@@ -635,7 +634,7 @@ it("resets consecutive storage failures after a successfully checkpointed record
     });
     const failures = () =>
       Number(f.sql("SELECT storage_failures n FROM import_sessions")[0]!.n);
-    await f.api(f.batchPath(id) + "/confirm");
+    await f.api(f.batchPath(id) + "/preview");
     await until(async () => failures() === 1);
     for (const [calls, count] of [
       [2, 2],
@@ -670,7 +669,7 @@ it("cleans staging files and leaves the file pending when a Web-key upload disco
   let sending: ReturnType<typeof setInterval> | undefined;
   try {
     const id = await f.create([record(1, true)], WORKBENCH_TEST_PASSWORD);
-    await f.api(f.batchPath(id) + "/confirm", {}, WORKBENCH_TEST_PASSWORD);
+    await f.api(f.batchPath(id) + "/preview", {}, WORKBENCH_TEST_PASSWORD);
     let file: IntakeFileStatus | undefined;
     await until(async () => {
       file = (

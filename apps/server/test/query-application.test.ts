@@ -544,12 +544,10 @@ it("leaves pending recovery, execution, and publication state untouched on query
     ticketPath = join(env.app.files.root, ticket.reference);
 
     const policy = {
-      mode: "notify" as const,
       max_retries: 2,
       max_attempts: 20,
       max_network_bytes: 1_000_000,
       max_model_calls: 20,
-      intervention_timeout_ms: 60_000,
     };
     await env.app.database.createExecutionJob(
       {

@@ -151,7 +151,6 @@ export interface IntakeBatch {
 export type IntakeBatchSummary = Omit<IntakeBatch, "full_text" | "estimates">;
 export interface IntakeBatchListFilters {
   readonly states?: readonly IntakeBatchState[];
-  readonly needs_decision?: boolean;
 }
 export interface IntakeBatchListRequest extends IntakeBatchListFilters {
   readonly limit: number;
@@ -332,22 +331,12 @@ export function parseIntakeBatchListFilters(
     if (!Array.isArray(r.states) || r.states.length > 64) fail();
     states = [...new Set(r.states.map((s) => member(s, INTAKE_BATCH_STATES)))];
   }
-  let needs_decision: boolean | undefined;
-  if (r.needs_decision !== undefined) {
-    if (typeof r.needs_decision !== "boolean") fail();
-    needs_decision = r.needs_decision;
-  }
   return {
     ...(states === undefined ? {} : { states }),
-    ...(needs_decision === undefined ? {} : { needs_decision }),
   };
 }
 function parseIntakeBatchListRequest(value: unknown): IntakeBatchListRequest {
-  const input = tagRecord(
-    value,
-    [],
-    ["limit", "cursor", "states", "needs_decision"],
-  );
+  const input = tagRecord(value, [], ["limit", "cursor", "states"]);
   const limit = input.limit === undefined ? 50 : tagInteger(input.limit, 1);
   if (limit > 100) fail();
   const cursor =
@@ -1021,6 +1010,13 @@ export interface IntakeItemResult {
   readonly reason: string | null;
   /** `lookup` batches only: the submitted line (1-based number, trimmed text). */
   readonly line?: IntakeLookupLine;
+  /** `lookup-candidates` items only: possible works, at most three. */
+  readonly candidates?: readonly {
+    readonly title: string | null;
+    readonly first_author: string | null;
+    readonly publication_year: number | null;
+    readonly identifiers: LiteratureMetadata["identifiers"];
+  }[];
   /** Reference-added single-item batches only: originating paper and reference. */
   readonly source?: IntakeReferenceSource;
 }
@@ -1060,8 +1056,8 @@ export interface IntakeLookupItem {
     | "unrecognized"
     | "rejected"
     | "duplicate";
-  /** An unrecognized line the user decided to add as given (needs metadata). */
-  readonly included: boolean;
+  /** @deprecated Legacy field; omitted by server responses under ADR 0079. */
+  readonly included?: boolean;
   /** The recognized work; null unless outcome is recognized or existing. */
   readonly found: {
     readonly title: string | null;
@@ -1334,13 +1330,7 @@ export function parseIntakeCreate(value: unknown) {
   const r = importObject(
     value,
     ["format", "source", "scope"],
-    [
-      "import_user_tags",
-      "file_name",
-      "metadata_only",
-      "confirmation",
-      "folder_ids",
-    ],
+    ["import_user_tags", "file_name", "metadata_only", "folder_ids"],
   );
   if (
     r.import_user_tags !== undefined &&
@@ -1349,12 +1339,6 @@ export function parseIntakeCreate(value: unknown) {
     throw new ContractValidationError();
   if (r.metadata_only !== undefined && typeof r.metadata_only !== "boolean")
     throw new ContractValidationError();
-  let confirmation: "batch" | "after-recognition" = "batch";
-  if (r.confirmation !== undefined) {
-    if (r.confirmation !== "batch" && r.confirmation !== "after-recognition")
-      throw new ContractValidationError();
-    confirmation = r.confirmation;
-  }
   const folder_ids =
     r.folder_ids === undefined
       ? []
@@ -1390,11 +1374,6 @@ export function parseIntakeCreate(value: unknown) {
   }
   const format = importString(r.format, 64);
   const metadata_only = r.metadata_only === true;
-  if (
-    confirmation === "after-recognition" &&
-    (source !== null || format !== "file" || metadata_only)
-  )
-    throw new ContractValidationError();
   return {
     format,
     source,
@@ -1405,7 +1384,6 @@ export function parseIntakeCreate(value: unknown) {
         : importString(r.file_name, 1024),
     import_user_tags: r.import_user_tags !== false,
     metadata_only,
-    confirmation,
     folder_ids,
   };
 }
@@ -1584,7 +1562,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "POST",
     "/api/v1/intake/batches/:batch_id/items",
     "items",
-    "{cursor?:UUID|null,limit?:1..200,needs?:decision|unpaired|null}",
+    "{cursor?:UUID|null,limit?:1..200,needs?:unpaired|null}",
     "{items:IntakeBatchItem[],next_cursor:string|null}",
   ],
   [
@@ -1592,13 +1570,6 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "/api/v1/intake/batches/:batch_id/items/:item_id/status",
     "item-status",
     "{}",
-    "{item:IntakeBatchItem}",
-  ],
-  [
-    "POST",
-    "/api/v1/intake/batches/:batch_id/items/:item_id/decide",
-    "item-decide",
-    "{decision:IntakeDecision}",
     "{item:IntakeBatchItem}",
   ],
   [
@@ -1635,14 +1606,14 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "POST",
     "/api/v1/intake/batches",
     "create",
-    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean,confirmation?:batch|after-recognition,folder_ids?:UUID[]}",
+    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean,folder_ids?:UUID[]}",
     "{batch:IntakeBatch}",
   ],
   [
     "POST",
     "/api/v1/intake/batches/list",
     "list",
-    "{cursor?:batch_id|null,limit?:1..200,states?:IntakeBatchState[],needs_decision?:boolean}",
+    "{cursor?:batch_id|null,limit?:1..200,states?:IntakeBatchState[]}",
     "{items:IntakeBatch[],next_cursor:string|null}",
   ],
   [
@@ -1665,13 +1636,6 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "preview",
     "{}",
     "{batch:IntakeBatch,estimated:true,summary:IntakeSummary,recognition:IntakeRecognitionProgress}",
-  ],
-  [
-    "POST",
-    "/api/v1/intake/batches/:batch_id/confirm",
-    "confirm",
-    "{}",
-    "{batch:IntakeBatch}",
   ],
   [
     "POST",
@@ -1726,7 +1690,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "POST",
     "/api/v1/intake/pages/save",
     "page-save",
-    "{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile|null,duplicate_decision?:{kind:merge,literature_id}|{kind:new}}",
+    "{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile|null}",
     "IntakePageResult",
   ],
 ] as const;
@@ -1743,7 +1707,6 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-file-hash-mismatch": 400,
   "intake-file-size-mismatch": 400,
   "intake-upload-cancelled": 400,
-  "intake-decision-invalid": 400,
   "intake-key-required": 403,
   "intake-batch-missing": 404,
   "intake-item-missing": 404,
@@ -1752,7 +1715,6 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-source-busy": 409,
   "intake-batch-state": 409,
   "intake-data-changed": 409,
-  "intake-recognition-pending": 409,
   "intake-metadata-pending": 409,
   "intake-file-hash-required": 409,
   "intake-file-upload-required": 409,
@@ -1760,7 +1722,6 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-source-stale": 409,
   "intake-request-conflict": 409,
   "intake-identity-conflict": 409,
-  "intake-decision-required": 409,
   "intake-batch-busy": 409,
   "intake-request-too-large": 413,
   "intake-batch-limit": 413,
@@ -1773,32 +1734,12 @@ export const INTAKE_ERROR_STATUSES = {
 } as const;
 export type IntakeErrorCode = keyof typeof INTAKE_ERROR_STATUSES;
 export type IntakeDisposition = IntakeItemResult["disposition"];
+/** @deprecated Retired under ADR 0079; kept type-only for legacy web/DB-read compatibility. */
 export type IntakeDecision =
   | { readonly kind: "merge"; readonly literature_id: LiteratureId }
   | { readonly kind: "new" }
   | { readonly kind: "candidate"; readonly candidate_id: string }
   | { readonly kind: "unrecognized" | "include" | "exclude" };
-export function parseIntakeDecision(value: unknown): IntakeDecision {
-  const r = importObject(value, ["kind"], ["literature_id", "candidate_id"]);
-  if (r.kind === "merge") {
-    importObject(value, ["kind", "literature_id"]);
-    return { kind: r.kind, literature_id: parseLiteratureId(r.literature_id) };
-  }
-  if (r.kind === "candidate") {
-    importObject(value, ["kind", "candidate_id"]);
-    if (
-      typeof r.candidate_id !== "string" ||
-      !/^[a-f0-9]{64}$/u.test(r.candidate_id)
-    )
-      throw new ContractValidationError();
-    return { kind: r.kind, candidate_id: r.candidate_id };
-  }
-  if (["new", "unrecognized", "include", "exclude"].includes(String(r.kind))) {
-    importObject(value, ["kind"]);
-    return { kind: r.kind as "new" | "unrecognized" | "include" | "exclude" };
-  }
-  throw new ContractValidationError();
-}
 export const INTAKE_RECOGNITION_REASONS = ["no-metadata-source"] as const;
 export type IntakeRecognitionReason =
   (typeof INTAKE_RECOGNITION_REASONS)[number];
@@ -1843,11 +1784,15 @@ export interface IntakeBatchItem {
     readonly similarity: number;
   }[];
   readonly unpaired: boolean;
-  readonly needs_decision: boolean;
-  readonly decision: IntakeDecision | null;
+  /** @deprecated Retired under ADR 0079; omitted by server responses. */
+  readonly needs_decision?: boolean;
+  /** @deprecated Retired under ADR 0079; omitted by server responses. */
+  readonly decision?: IntakeDecision | null;
   readonly disposition: IntakeDisposition | null;
-  readonly decided_by: string | null;
-  readonly decided_at: string | null;
+  /** @deprecated Retired under ADR 0079; omitted by server responses. */
+  readonly decided_by?: string | null;
+  /** @deprecated Retired under ADR 0079; omitted by server responses. */
+  readonly decided_at?: string | null;
   /** Items of a `lookup` batch while it is not finished; absent otherwise. */
   readonly lookup?: IntakeLookupItem;
   /** Reference-added single-item batches only: originating paper and reference. */

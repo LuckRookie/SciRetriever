@@ -60,6 +60,9 @@ export const SQLITE_READ_LANES = {
       "folders.list",
       "library_trash.count",
       "library_trash.list",
+      "duplicates.active-scan",
+      "duplicates.query",
+      "duplicates.merge-prepare",
       "filters.list",
       "marks.list",
       "marks.place.check",
@@ -208,6 +211,7 @@ export const SQLITE_READ_LANES = {
       "citation_checkpoints",
       "execution_task_detail_events.replay",
       "draft_text_read.backfill-candidates",
+      "duplicates.scan-page",
     ],
   },
 } as const;
@@ -242,6 +246,8 @@ function readOperation(c: SqliteCommand): string {
     case "intake_withdrawal_read":
       return `${c.kind}.${c.command.operation}`;
     case "library_trash":
+      return `${c.kind}.${c.command.kind}`;
+    case "duplicates":
       return `${c.kind}.${c.command.kind}`;
     case "folders":
     case "filters":

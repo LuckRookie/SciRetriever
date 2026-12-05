@@ -664,6 +664,16 @@ describe("production task workbench composition", () => {
       expect(run).not.toHaveBeenCalled();
       const response = await env.call("/api/discovery", request);
       expect(response.status).toBe(200);
+      expect(response.value).toEqual({ job_id: expect.any(String) });
+      await vi.waitFor(async () => {
+        expect(
+          (
+            await env.server.application.jobs!.getJob(
+              String(response.value.job_id),
+            )
+          )?.status,
+        ).toBe("completed");
+      });
       expect(run).toHaveBeenCalledWith(
         expect.objectContaining({
           seed_literature_ids: [FIXTURE_LITERATURE.literature_id],
@@ -677,12 +687,24 @@ describe("production task workbench composition", () => {
       );
       const explicit = await env.call("/api/discovery", {
         ...request,
+        direction: "both",
         max_depth: 2,
         result_limit: 7,
       });
       expect(explicit.status).toBe(200);
+      expect(explicit.value).toEqual({ job_id: expect.any(String) });
+      await vi.waitFor(async () => {
+        expect(
+          (
+            await env.server.application.jobs!.getJob(
+              String(explicit.value.job_id),
+            )
+          )?.status,
+        ).toBe("completed");
+      });
       expect(run).toHaveBeenLastCalledWith(
         expect.objectContaining({
+          direction: "both",
           max_depth: 2,
           result_limit: 7,
           providers: expect.arrayContaining([
@@ -720,13 +742,17 @@ describe("production task workbench composition", () => {
         seed_literature_ids: [first, second, first, second],
       });
       expect(response.status, JSON.stringify(response.value)).toBe(200);
-      const report = response.value.report as {
-        job_id: string;
-        discovery_run_id: string;
-      };
+      const jobId = String(response.value.job_id);
+      await vi.waitFor(async () => {
+        expect((await jobs!.getJob(jobId))?.status).toBe("completed");
+      });
+      const detail = await env.server.application.processingTasks!.read(jobId);
+      const report = (
+        detail.results[0] as { result: { discovery_run_id: string } }
+      ).result;
       expect(await jobs!.listJobs()).toMatchObject([
         {
-          job_id: report.job_id,
+          job_id: jobId,
           status: "completed",
           selector: {
             request: {
@@ -940,22 +966,28 @@ describe("production task workbench composition", () => {
           selector: { kind: "all-pending", unexpected: true },
         }),
       ).toMatchObject({ status: 400 });
-      expect(
-        await env.call("/api/discovery", {
-          query: "synthetic",
-          scan_limit: 50000,
-        }),
-      ).toMatchObject({
+      const topicReply = await env.call("/api/discovery", {
+        query: "synthetic",
+        scan_limit: 50000,
+      });
+      expect(topicReply).toEqual({
         status: 200,
-        value: {
-          report: {
+        value: { job_id: expect.any(String) },
+      });
+      const topicJobId = String(topicReply.value.job_id);
+      await vi.waitFor(async () => {
+        const detail =
+          await env.server.application.processingTasks!.read(topicJobId);
+        expect(detail.job.status).toBe("completed");
+        expect(detail.results[0]).toMatchObject({
+          result: {
             status: "COMPLETED",
             accepted_count: 0,
             source_results: [
               { provider_name: "crossref", outcome: "EXHAUSTED" },
             ],
           },
-        },
+        });
       });
       expect(env.discoveryCalls).toBe(1);
       expect(env.server.application.browserHost()).toBeNull();
@@ -999,7 +1031,7 @@ describe("production task workbench composition", () => {
             start_requested: true,
             results: [{ operation: "parse-documents" }],
             failures: [],
-            policy: { mode: "never" },
+            policy: { max_retries: 0 },
           },
         },
       });
@@ -1026,6 +1058,20 @@ describe("production task workbench composition", () => {
           "X-Workbench-Csrf": "wrong",
         }),
       ).toMatchObject({ status: 403 });
+      // Retired policy fields (mode, intervention_timeout_ms) are rejected (ADR 0079).
+      expect(
+        (
+          await env.call("/api/tasks", {
+            kind: "acquire-pdf",
+            idempotency_key: "web-pdf-rejected-mode",
+            selector: {
+              kind: "literatures",
+              literature_ids: [parseRequest.literature_id],
+            },
+            policy: { mode: "pause", max_attempts: 3 },
+          })
+        ).status,
+      ).toBe(400);
       const pdf = await env.call("/api/tasks", {
         kind: "acquire-pdf",
         idempotency_key: "web-pdf",
@@ -1033,14 +1079,16 @@ describe("production task workbench composition", () => {
           kind: "literatures",
           literature_ids: [parseRequest.literature_id],
         },
-        policy: { mode: "pause", max_attempts: 3, max_model_calls: 8 },
+        policy: { max_attempts: 3, max_model_calls: 8 },
       });
       expect(pdf.status).toBe(201);
       const pdfId = (pdf.value.task as { job_id: string }).job_id;
-      expect(await env.call(`/api/tasks/${pdfId}`)).toMatchObject({
+      const pdfTask = await env.call(`/api/tasks/${pdfId}`);
+      expect(pdfTask).toMatchObject({
         value: {
           task: {
-            policy: { mode: "pause", max_attempts: 3, max_model_calls: 8 },
+            policy: { max_attempts: 3, max_model_calls: 8 },
+            interventions: [],
           },
         },
       });

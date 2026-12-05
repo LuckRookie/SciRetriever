@@ -50,12 +50,15 @@ it("retains earlier publications, surfaces each step failure and resumes after c
         ),
       ).toBe(true);
       const issue = failed.issues.find((i) => i.step === stage.step)!;
-      await e.app.archive.resolve({
+      const acknowledged = (await e.app.archive.resolve({
         issue_ids: [issue.issue_id],
-        resolution: "skip",
-      });
-      expect((await e.app.archive.status(e.id)).status).toBe(
-        stage.step === "references" ? "READY" : "ARCHIVE_FAILED",
+        resolution: "acknowledge",
+      })) as { issues: { issue_id: string; resolution: string | null }[] };
+      expect(acknowledged.issues).toMatchObject([
+        { issue_id: issue.issue_id, resolution: "acknowledge" },
+      ]);
+      expect((await e.app.archive.status(e.id)).status, stage.step).toBe(
+        ["tags", "references"].includes(stage.step) ? "READY" : "ASSET_READY",
       );
       // Stop the next step so every failure is reached without re-running successful model work.
     }

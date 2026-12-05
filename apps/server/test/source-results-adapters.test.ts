@@ -160,32 +160,49 @@ it("reads identical metadata task summaries and source statistics over HTTP, CLI
     expect(
       (await http("source-statistics", { range: "last-30-days" })) as unknown,
     ).toMatchObject({ history: "recorded-only" });
-    const discovered = await mcp("discover_metadata", {
+    const discovered = (await mcp("discover_metadata", {
       query: "synthetic",
       year_from: null,
       year_to: null,
       providers: [{ provider_name: "crossref", scan_limit: 50000 }],
-    });
-    expect(discovered).toMatchObject({
-      job_id: expect.any(String),
-      source_summary: { metadata: { returned: 1, merged: 1 } },
-    });
+    })) as { job_id: string };
+    expect(discovered).toEqual({ job_id: expect.any(String) });
+    await vi.waitFor(
+      async () => {
+        const inspected = (await mcp("inspect_task", {
+          job_id: discovered.job_id,
+        })) as { job: { status: string }; source_results: unknown };
+        expect(inspected.job.status).toBe("completed");
+        expect(inspected.source_results).toMatchObject({
+          metadata: { returned: 1, merged: 1 },
+        });
+      },
+      { timeout: 10_000 },
+    );
     const literatureId = (
       await app.database.findLiteratureByIdentifiers(
         FIXTURE_LITERATURE.metadata.identifiers,
       )
     )[0]!.literature_id;
-    const lookedUp = await mcp("lookup_metadata", {
+    const lookedUp = (await mcp("lookup_metadata", {
       literature_ids: [literatureId],
       scan_limit: 50000,
-    });
-    expect(lookedUp).toMatchObject({
-      source_summary: {
-        metadata: {
-          records: [{ purpose: "lookup", requested: true, result: "hit" }],
-        },
+    })) as { job_id: string };
+    expect(lookedUp).toEqual({ job_id: expect.any(String) });
+    await vi.waitFor(
+      async () => {
+        const inspected = (await mcp("inspect_task", {
+          job_id: lookedUp.job_id,
+        })) as { job: { status: string }; source_results: unknown };
+        expect(inspected.job.status).toBe("completed");
+        expect(inspected.source_results).toMatchObject({
+          metadata: {
+            records: [{ purpose: "lookup", requested: true, result: "hit" }],
+          },
+        });
       },
-    });
+      { timeout: 10_000 },
+    );
     const boot = vi
       .spyOn(applicationBootstrap, "createApplication")
       .mockResolvedValueOnce(app);
@@ -224,10 +241,10 @@ it("keeps citation limits null through CLI execution, stored Runs and read-only 
     indexRefreshIntervalMs: null,
   });
   await app.database.putLiterature(FIXTURE_LITERATURE);
-  const boot = vi
+  let boot = vi
     .spyOn(applicationBootstrap, "createApplication")
     .mockResolvedValueOnce(app);
-  let reply;
+  let reply, ran;
   try {
     reply = await runCli(
       [
@@ -241,13 +258,35 @@ it("keeps citation limits null through CLI execution, stored Runs and read-only 
       { home },
     );
     expect(reply.code).toBe(0);
+    const savedJobId = (reply.value as { job_id: string }).job_id;
+    expect(savedJobId).toEqual(expect.any(String));
+    boot.mockRestore();
+    // Reopen app because withApplication closed it after saving the durable task.
+    const appForRun = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { reference_query_ports: [source.port] },
+    });
+    boot = vi
+      .spyOn(applicationBootstrap, "createApplication")
+      .mockResolvedValueOnce(appForRun);
+    ran = await runCli(["jobs", "run", savedJobId, "--json"], { home });
+    expect(ran.code).toBe(0);
   } finally {
     boot.mockRestore();
   }
-  const report = reply.value as {
-    job_id: string;
-    discovery_run_id: string;
-    result_count: number;
+  const jobId = (reply.value as { job_id: string }).job_id;
+  const ranDetail = (
+    ran.value as {
+      results: {
+        results: {
+          result: { discovery_run_id: string; result_count: number };
+        }[];
+      };
+    }
+  ).results;
+  const report = {
+    job_id: jobId,
+    ...ranDetail.results[0]!.result,
   };
   expect(report.result_count).toBe(source.count);
   expect(source.stats).toEqual({

@@ -5,7 +5,6 @@ import {
   type ImportAdapterResult,
   type ImportFile,
   type IntakeBatchItem,
-  type IntakeDecision,
   type IntakeRecognitionCurrent,
   type IntakeRecognitionProgress,
   type IntakeRecognitionStep,
@@ -50,6 +49,10 @@ export function publicIntakeItem(item: StoredIntakeItem): IntakeBatchItem {
     literature_id,
     work,
     retain_until,
+    needs_decision,
+    decision,
+    decided_by,
+    decided_at,
     ...value
   } = item;
   void batch_id;
@@ -57,6 +60,10 @@ export function publicIntakeItem(item: StoredIntakeItem): IntakeBatchItem {
   void literature_id;
   void work;
   void retain_until;
+  void needs_decision;
+  void decision;
+  void decided_by;
+  void decided_at;
   const lookup = lookupView(item);
   const source = work?.reference_source
     ? { source: work.reference_source }
@@ -193,7 +200,8 @@ export class IntakeFileItems {
     if (
       (pageItem
         ? s.state !== "running"
-        : !["collecting", "awaiting-confirmation"].includes(s.state)) ||
+        : !["collecting", "awaiting-confirmation"].includes(s.state) ||
+          s.recognition_started) ||
       s.metadata_only
     )
       throw new ImportSessionError("intake-batch-state");
@@ -263,7 +271,7 @@ export class IntakeFileItems {
                 recognition: null,
                 possible_duplicates: [],
                 unpaired: s.format !== "file",
-                needs_decision: s.format !== "file",
+                needs_decision: false,
                 decision: null,
                 disposition: reason ? "rejected" : null,
                 literature_id: null,
@@ -355,11 +363,7 @@ export class IntakeFileItems {
               item_id: item.item_id,
               work: { ...item.work!, paired_to },
               unpaired,
-              needs_decision:
-                unpaired &&
-                item.decision?.kind !== "include" &&
-                !item.work?.included &&
-                item.decision?.kind !== "exclude",
+              needs_decision: false,
               now: new Date(this.now()).toISOString(),
             }),
           );
@@ -375,13 +379,7 @@ export class IntakeFileItems {
         items: standalone.map((item, record_index) => {
           const reason =
             item.work?.reason ??
-            (item.decision?.kind === "exclude"
-              ? "excluded"
-              : item.unpaired &&
-                  item.decision?.kind !== "include" &&
-                  !item.work?.included
-                ? "unpaired-file"
-                : null);
+            (item.unpaired && !item.work?.included ? "unpaired-file" : null);
           const metadata = item.work?.result?.metadata ?? {
             ...EMPTY_METADATA,
             title: item.title,
@@ -439,9 +437,7 @@ export class IntakeFileItems {
       (i) =>
         !i.work?.reason &&
         !i.work?.paired_to &&
-        (!i.unpaired ||
-          i.decision?.kind === "include" ||
-          i.work?.included === true),
+        (!i.unpaired || i.work?.included === true),
     );
     const running = this.recognizing.has(batchId);
     return {
@@ -478,9 +474,7 @@ export class IntakeFileItems {
         i.work &&
         !i.work.reason &&
         !i.work.paired_to &&
-        (!i.unpaired ||
-          i.decision?.kind === "include" ||
-          i.work?.included === true) &&
+        (!i.unpaired || i.work?.included === true) &&
         (!i.work.result || i.recognition?.state === "cancelled"),
     );
     if (!pending.length) return false;
@@ -548,7 +542,7 @@ export class IntakeFileItems {
               batch_id: s.batch_id,
               item_id: item.item_id,
               work: { ...item.work!, clues, result },
-              needs_decision: result.recognition.state === "candidates",
+              needs_decision: false,
               now: new Date(this.now()).toISOString(),
             }),
           );
@@ -624,64 +618,6 @@ export class IntakeFileItems {
           }),
         );
       }
-  }
-  async decide(
-    s: StoredImportSession,
-    itemId: string,
-    decision: IntakeDecision,
-    actor: string,
-  ) {
-    if (!["collecting", "awaiting-confirmation"].includes(s.state))
-      throw new ImportSessionError("intake-batch-state");
-    const item = await this.read<StoredIntakeItem>({
-      kind: "one",
-      batch_id: s.batch_id,
-      item_id: itemId,
-    });
-    if (!item.work || item.work.paired_to)
-      throw new ImportSessionError("intake-decision-invalid");
-    let work = item.work;
-    if (decision.kind === "include" || decision.kind === "exclude")
-      work = { ...work, included: decision.kind === "include" };
-    if (decision.kind === "candidate") {
-      const candidate = work.result?.candidates.find(
-        (c) => c.candidate_id === decision.candidate_id,
-      );
-      if (!candidate) throw new ImportSessionError("intake-decision-invalid");
-      work = {
-        ...work,
-        result: {
-          ...work.result!,
-          metadata: candidate.observation.metadata,
-          observation: candidate.observation,
-          recognition: { ...work.result!.recognition, state: "recognized" },
-        },
-      };
-    } else if (decision.kind === "unrecognized") {
-      if (!work.clues) throw new ImportSessionError("intake-decision-invalid");
-      work = {
-        ...work,
-        result: this.recognition.fallback(fileRecognitionClues(work.clues)),
-      };
-    } else if (
-      !["include", "exclude"].includes(decision.kind) ||
-      !item.unpaired
-    )
-      throw new ImportSessionError("intake-decision-invalid");
-    return publicIntakeItem(
-      await this.writes.run(() =>
-        this.write<StoredIntakeItem>({
-          kind: "update",
-          batch_id: s.batch_id,
-          item_id: itemId,
-          decision,
-          actor,
-          work,
-          needs_decision: false,
-          now: new Date(this.now()).toISOString(),
-        }),
-      ),
-    );
   }
   async cleanup(batchId: string, itemId?: string, preservePending = false) {
     const items = await this.read<StoredIntakeItem[]>({

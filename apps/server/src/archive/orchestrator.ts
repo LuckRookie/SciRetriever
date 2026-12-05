@@ -128,6 +128,26 @@ export class ArchiveOrchestrator {
     private readonly database: SqliteWorker,
     private readonly runtime: ArchiveRuntime,
   ) {}
+  private skippedStepsForFailure(
+    part: ArchivePart,
+    step: "parse" | ArchiveStep,
+  ): readonly ArchiveStep[] {
+    const applicable: ArchiveStep[] =
+      part.part === "main"
+        ? ARCHIVE_STEPS.filter(
+            (s) =>
+              (s !== "layers" || !!this.runtime.layers) &&
+              (s !== "translate" || !!this.runtime.translate) &&
+              (s !== "align" || !!this.runtime.align),
+          )
+        : ["arrange", "proofread", "render"];
+    if (step === "parse") return applicable;
+    if (step === "arrange" || step === "proofread" || step === "render") {
+      const index = applicable.indexOf(step);
+      return index < 0 ? [] : applicable.slice(index + 1);
+    }
+    return [];
+  }
   status(id: string, signal?: AbortSignal) {
     return this.database.archive<ArchiveStatus>(
       "state",
@@ -185,6 +205,7 @@ export class ArchiveOrchestrator {
               status: string,
               reason: string | null,
               receipt?: ParseDocumentReceipt,
+              skippedSteps: readonly ArchiveStep[] = [],
             ) =>
               this.database.archive("parse", {
                 run_id: runId,
@@ -193,6 +214,7 @@ export class ArchiveOrchestrator {
                 status,
                 reason,
                 ...(receipt ? { receipt } : {}),
+                ...(skippedSteps.length ? { skipped_steps: skippedSteps } : {}),
                 elapsed_ms:
                   status === "running" ? 0 : performance.now() - started,
               });
@@ -215,22 +237,12 @@ export class ArchiveOrchestrator {
             failure ? "failed" : "done",
             failure,
             parsedResult.receipt ?? undefined,
+            failure ? this.skippedStepsForFailure(part, "parse") : [],
           );
           if (signal?.aborted) throw new ArchiveError("archive-cancelled");
           if (failure) {
-            await this.save(
-              runId,
-              id,
-              part,
-              "arrange",
-              part.part === "main" ? "failed" : "unavailable",
-              "",
-              {},
-              failure,
-              0,
-              true,
-            );
-            if (part.part === "main") break;
+            // Parts are independent (spec 6.8): main parse failure skips the
+            // remaining steps of main without stopping supplementary parts.
             continue;
           }
           const parsed = (await this.status(id, signal)).parts.find(
@@ -239,24 +251,35 @@ export class ArchiveOrchestrator {
           if (parsed) part = parsed;
         }
         if (!profiles.some((p) => part.raw_profiles.includes(p))) {
-          await this.save(
-            runId,
-            id,
-            part,
-            "proofread",
-            "unavailable",
-            "",
-            {},
-            "needs-parse",
-            0,
-            false,
-          );
+          await this.database.archive("parse", {
+            run_id: runId,
+            literature_id: id,
+            asset_id: part.asset_id,
+            status: "unavailable",
+            reason: "needs-parse",
+            skipped_steps: this.skippedStepsForFailure(part, "parse"),
+            elapsed_ms: 0,
+          });
           continue;
         }
-        // After the text is rendered, an excluded paper or a stopped later
-        // step skips the remaining steps but `translate`: it rests on the
-        // text and its layers only, as when it ran before metadata.
-        let stopped = false;
+        if (
+          initial.issues.some(
+            (i) =>
+              i.asset_id === part.asset_id &&
+              i.step === "parse" &&
+              i.resolution === null,
+          )
+        ) {
+          await this.database.archive("parse", {
+            literature_id: id,
+            asset_id: part.asset_id,
+            clear: true,
+          });
+        }
+        // Excluded article kinds skip references and tags while keeping
+        // translate and align (spec 6.8). Step failures follow the dependency
+        // table instead of stopping unrelated steps.
+        let excluded = false;
         for (const step of ARCHIVE_STEPS) {
           if (
             part.part !== "main" &&
@@ -273,7 +296,7 @@ export class ArchiveOrchestrator {
           if (step === "translate" && !this.runtime.translate) continue;
           if (step === "align" && !this.runtime.align) continue;
           if (step === "layers" && !this.runtime.layers) continue;
-          if (stopped && step !== "translate" && step !== "align") continue;
+          if (excluded && step !== "translate" && step !== "align") continue;
           try {
             await withActivity(
               { operation: `archive-${step}`, literature_id: id },
@@ -285,10 +308,11 @@ export class ArchiveOrchestrator {
                 (await this.status(id, signal)).article_kind ?? "",
               )
             )
-              stopped = true;
+              excluded = true;
           } catch (error) {
             if (signal?.aborted) throw error;
             const state = await this.status(id);
+            const skippedSteps = this.skippedStepsForFailure(part, step);
             if (
               !state.issues.some(
                 (i) =>
@@ -315,17 +339,14 @@ export class ArchiveOrchestrator {
                 reason,
                 0,
                 true,
+                skippedSteps,
               );
             }
-            // Missing references, translation, alignment or reading layers are
-            // visible but block neither the later steps nor readiness (spec 9.3, 9.9, 10.3).
-            if (["references", "translate", "align", "layers"].includes(step))
-              continue;
-            // Without a rendered text nothing later can run.
+            // Without arrange/proofread/render, dependent steps of this part
+            // cannot run (spec 6.8); other parts still proceed.
             if (["arrange", "proofread", "render"].includes(step)) break;
-            // Metadata failures (e.g. missing publication_form on a preprint)
-            // still block READY, but references and tags do not depend on
-            // publication_form unless the paper is excluded by article_kind.
+            // Metadata failures still let references, tags, translate and align
+            // run using existing metadata, unless article_kind excludes them.
             if (step === "metadata") {
               if (
                 [
@@ -333,10 +354,10 @@ export class ArchiveOrchestrator {
                   "perspective-or-commentary",
                 ].includes(state.article_kind ?? "")
               )
-                stopped = true;
-              continue;
+                excluded = true;
             }
-            stopped = true;
+            // layers, metadata, references, tags, translate and align failures
+            // skip nothing (spec 6.8).
           }
         }
       }
@@ -366,7 +387,9 @@ export class ArchiveOrchestrator {
               : "failed",
       literature_id: id,
       status: state.status,
-      issues: state.issues.filter((i) => i.resolution !== "continue"),
+      issues: state.issues.filter(
+        (i) => i.resolution !== "continue" && i.resolution !== "acknowledge",
+      ),
       created_tags: after > before,
       vocabulary_from: before,
       vocabulary_through: after,
@@ -878,6 +901,7 @@ export class ArchiveOrchestrator {
         code,
         performance.now() - start,
         true,
+        signal?.aborted ? [] : this.skippedStepsForFailure(part, step),
       );
       throw error;
     }
@@ -893,6 +917,7 @@ export class ArchiveOrchestrator {
     reason: string | null,
     elapsed: number,
     record: boolean,
+    skippedSteps: readonly ArchiveStep[] = [],
   ) {
     const usage = output.usage as
       | Partial<import("@sciretriever/contracts").ArchiveModelUsage>
@@ -908,6 +933,7 @@ export class ArchiveOrchestrator {
     return this.database.archive("step", {
       run_id: run,
       record_attempt: record,
+      ...(skippedSteps.length ? { skipped_steps: skippedSteps } : {}),
       receipt: {
         literature_id: id,
         asset_id: part.asset_id,

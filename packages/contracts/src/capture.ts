@@ -14,10 +14,10 @@ import {
   importObject,
   parseIntakeData,
   type IntakeFileStatus,
-  type IntakeBatchItem,
 } from "./intake.js";
 
 export const INTAKE_PAGE_MAX_REQUEST_BYTES = 640 * 1024;
+export type IntakePageMatchedBy = "identity" | "similarity";
 export class IntakeItemEmptyError extends Error {
   readonly code = "intake-item-empty" as const;
   constructor() {
@@ -30,11 +30,7 @@ export function parseIntakePagePreview(value: unknown) {
   return { page: parseWebPageData(r.page) };
 }
 export function parseIntakePageSave(value: unknown) {
-  const r = importObject(
-    value,
-    ["request_id", "page"],
-    ["folder_ids", "file", "duplicate_decision"],
-  );
+  const r = importObject(value, ["request_id", "page"], ["folder_ids", "file"]);
   if (canonicalJsonBytes(r).byteLength > INTAKE_PAGE_MAX_REQUEST_BYTES)
     throw new ContractValidationError();
   const { page } = parseIntakePagePreview({ page: r.page });
@@ -68,29 +64,11 @@ export function parseIntakePageSave(value: unknown) {
     }).records[0]!.files[0]!;
     file = { ...parsedFile, source_url: intakeSourceUrl(source_url) };
   }
-  let duplicate_decision:
-    | { kind: "new" }
-    | { kind: "merge"; literature_id: string }
-    | null = null;
-  if (r.duplicate_decision !== undefined) {
-    const d = importObject(r.duplicate_decision, ["kind"], ["literature_id"]);
-    if (d.kind === "new") {
-      importObject(r.duplicate_decision, ["kind"]);
-      duplicate_decision = { kind: "new" };
-    } else if (d.kind === "merge") {
-      importObject(r.duplicate_decision, ["kind", "literature_id"]);
-      duplicate_decision = {
-        kind: "merge",
-        literature_id: parseAssetId(d.literature_id),
-      };
-    } else throw new ContractValidationError();
-  }
   return {
     request_id: parseAssetId(r.request_id),
     page,
     folder_ids: [...new Set(folderIds.map(parseAssetId))],
     file,
-    duplicate_decision,
   };
 }
 export interface IntakePageCompletion {
@@ -108,6 +86,8 @@ export interface IntakePageResult {
   readonly batch_id: string;
   readonly literature_id: string | null;
   readonly disposition: "created" | "enriched" | "matched" | "restored" | null;
+  readonly matched_by: IntakePageMatchedBy | null;
+  readonly library_title: string | null;
   readonly metadata: IntakePageCompletion;
   readonly missing_folder_ids: readonly string[];
   readonly file: IntakeFileStatus | IntakePendingPageFile | null;
@@ -119,10 +99,10 @@ export interface IntakePendingPageFile
 }
 export interface IntakePagePreview {
   readonly found: boolean;
+  readonly matched_by: IntakePageMatchedBy | null;
   readonly literature_id: string | null;
   readonly library_title: string | null;
   readonly metadata: LiteratureMetadata;
   readonly has_pdf: boolean;
   readonly pdf_url: string | null;
-  readonly possible_duplicates: IntakeBatchItem["possible_duplicates"];
 }

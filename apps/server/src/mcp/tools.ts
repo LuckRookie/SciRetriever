@@ -402,7 +402,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "intake_batches",
-    "Read persistent intake batches. request is {operation:list,request:{limit?,cursor?,states?,needs_decision?}} or {operation:get,request:{batch_id}}. When both states and needs_decision=true are provided, returns their union.",
+    "Read persistent intake batches. request is {operation:list,request:{limit?,cursor?,states?}} or {operation:get,request:{batch_id}}.",
     object({ request: { type: "object" } }),
   ),
   tool(
@@ -541,7 +541,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "proofread_page",
-    "Read an original PDF page or region as bounded PNG base64 without model calls or catalog writes. Pages are zero-based.",
+    "Read an original PDF page or region as MCP image content plus ImageDescription (without model calls or catalog writes). Pages are zero-based; images over 2 MiB are resized to <=2000px long edge (PNG if transparent, else JPEG q=85) or return image-too-large.",
     object(
       {
         asset_id: id,
@@ -655,6 +655,17 @@ export const QUERY_TOOLS: readonly Tool[] = [
     }),
   ),
   tool(
+    "duplicates_query",
+    "Read candidate duplicate pairs from the latest completed duplicate-scan task ({scan, items, next_cursor}). Skips pairs whose papers were deleted, withdrawn, or merged after scanning. Default limit 50 (max 200). Does not write.",
+    object(
+      {
+        cursor: nullable(text),
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      [],
+    ),
+  ),
+  tool(
     "marks_query",
     "Read one paper's reading marks (highlights, region captures and notes) in reading order, or export them. operation list request {literature_id}; export request {literature_id, format: markdown|json}. Does not write.",
     object({
@@ -746,7 +757,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "document_inspect",
-    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id, max_bytes, continuation}), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
+    "Inspect lower-level document structures, translations, evidence, resources, and audit details on fixed document versions (draft|proofread). Operations: segments ({document_version_id, section_id, limit, cursor, annotation_id?, roles?}), translation ({document_version_id, section_id, limit, cursor, target_language?}), figures/reference-texts ({document_version_id, annotation_id, max_bytes, continuation}), parts ({literature_id, offset, limit}), corrections/draft-differences ({document_version_id, segment_id, max_bytes, continuation}), parsing-status ({literature_id, asset_id}), default ({literature_id, asset_id, asset_sha256}), resources ({document_version_id, limit, cursor}), resource ({document_version_id, resource_id}; returns MCP image content + ImageDescription, max_bytes/continuation not applicable), evidence ({evidence, max_bytes, continuation}), material ({literature_id, asset_id}). Bounded and read-only.",
     object({
       operation: {
         enum: [...DOCUMENT_INSPECT_OPERATIONS],
@@ -824,7 +835,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task targets, results, failures, events, acquisition_traces, interventions, policy and budget. acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    "Read task targets, results, failures, events, acquisition_traces, policy and budget. acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
     object({ job_id: text }),
   ),
   tool(
@@ -1043,6 +1054,21 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     DESTRUCTIVE_LOCAL,
   ),
   tool(
+    "duplicates_scan",
+    "Start or reuse the single background duplicate-scan task across visible literatures; returns {job_id}. Read-only over literature facts, offline, no model calls. Read results with duplicates_query after the task finishes.",
+    object({}),
+    WRITE_LOCAL_IDEMPOTENT,
+  ),
+  tool(
+    "duplicates_merge",
+    "Merge one suspected duplicate pair from the latest scan, keeping literature keep and moving the other into recently deleted. Merges observations, folders, manual tags, supplementary assets, missing primary PDF, library collection, and same-sha256 marks; records duplicates-merge in operation history.",
+    object({
+      pair_id: text,
+      keep: id,
+    }),
+    DESTRUCTIVE_LOCAL,
+  ),
+  tool(
     "reading_open",
     "Explicitly record opening a paper for shared recent reading history. Queries themselves never update history.",
     object({ literature_id: id }),
@@ -1126,7 +1152,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "archive_manage",
-    "Build, resume, or resolve issues for full-text parsing/archiving of papers. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'continue'|'skip'|'cancel'}. Returns the durable job or archive state.",
+    "Build, resume, or resolve full-text archiving issues. build: {schema_version:2, selector, mode:'full'|'legacy-vlm-markdown', from_step:null|step, idempotency_key}; resume: {literature_id}; resolve: {issue_ids, resolution:'redo'|'acknowledge'} (redo merges per paper and returns {job}; acknowledge returns {issues}).",
     object({
       operation: { enum: ["build", "resume", "resolve"] },
       request: { type: "object" },
@@ -1309,7 +1335,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "discover_metadata",
-    "Perform USER-REQUESTED bounded topic discovery; saves metadata only. Does not download PDF. The result is an operation report, not a relevance guarantee.",
+    "Start a durable topic discovery task across chosen metadata providers and immediately return {job_id}. Saves metadata only; never downloads PDFs. Read progress, source_results, and counts via inspect_task or read_task.",
     object({
       query: text,
       year_from: nullable(positive),
@@ -1407,26 +1433,35 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "lookup_metadata",
-    "Explicitly complete bibliography for existing literatures through configured metadata sources; records a durable task, never downloads PDF.",
-    object({
-      literature_ids: {
-        type: "array",
-        items: id,
-        minItems: 1,
-        maxItems: 1000,
-        uniqueItems: true,
+    "Start a durable metadata lookup task for 1-1000 existing literature_ids through configured sources and immediately return {job_id}; never downloads PDFs. Read progress and counts via inspect_task or read_task.",
+    object(
+      {
+        literature_ids: {
+          type: "array",
+          items: id,
+          minItems: 1,
+          maxItems: 1000,
+          uniqueItems: true,
+        },
+        scan_limit: { type: "integer", minimum: 1 },
       },
-      scan_limit: { type: "integer", minimum: 1 },
-    }),
+      ["literature_ids"],
+    ),
     WRITE_EXTERNAL,
   ),
   tool(
     "discover_citations",
-    "Explicitly expand existing literature references or citations using configured sources. Saves metadata/relations, not PDFs.",
+    "Start a durable citation expansion task for 1-1000 seed_literature_ids (direction: references, cited-by, or both) and immediately return {job_id}. Saves metadata/relations only; never downloads PDFs. Read progress via inspect_task.",
     object(
       {
-        seed_literature_id: id,
-        direction: { enum: ["references", "cited-by"] },
+        seed_literature_ids: {
+          type: "array",
+          items: id,
+          minItems: 1,
+          maxItems: 1000,
+          uniqueItems: true,
+        },
+        direction: { enum: ["references", "cited-by", "both"] },
         max_depth: {
           type: "integer",
           minimum: 0,
@@ -1447,7 +1482,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
             "Optional per-source run-wide scan limit; omitted or null means unlimited.",
         }),
       },
-      ["seed_literature_id", "direction"],
+      ["seed_literature_ids", "direction"],
     ),
     WRITE_EXTERNAL,
   ),
@@ -1464,16 +1499,6 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     "create_task",
     "Save a durable Web-compatible task without executing it. request is {kind: processing, request: ProcessingTaskRequest}, {kind: metadata, idempotency_key, request: MetadataTaskRequest (providers optional)}, or {kind: acquire-pdf|parse-documents, idempotency_key, selector, policy?}. Scoped parsing selects only primary PDFs without the current deployment parse. Call control_task run explicitly after inspecting the saved scope.",
     object({ request: { type: "object" } }),
-    WRITE_LOCAL,
-  ),
-  tool(
-    "resolve_intervention",
-    "Resolve a saved task intervention belonging to the named job. Does not implicitly run the task; use control_task afterward if required.",
-    object({
-      job_id: text,
-      intervention_id: text,
-      resolution: { enum: ["continue", "skip", "cancel"] },
-    }),
     WRITE_LOCAL,
   ),
   tool(
@@ -1662,7 +1687,7 @@ export const HTTP_CORE_TOOL_NAMES: readonly string[] = [
   "export_bibliography",
 ] as const;
 
-/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 88 tools). */
+/** Single source of truth for HTTP MCP on-demand topics (ADR 0078, 9 topics / 90 tools). */
 export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
   {
     topic: "reading",
@@ -1687,7 +1712,7 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "organize",
     title: "整理",
     summary:
-      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, and document structure edits.",
+      "Manage tags, saved filters, metadata edits, trash listing, exact/faceted library counts, recognition, duplicate scanning/merging, and document structure edits.",
     tools: [
       "tags_manage",
       "filters_query",
@@ -1702,6 +1727,9 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "operation_history",
       "document_annotate",
       "archive_arrangement_edit",
+      "duplicates_scan",
+      "duplicates_query",
+      "duplicates_merge",
     ],
   },
   {
@@ -1724,12 +1752,11 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
     topic: "tasks",
     title: "任务",
     summary:
-      "Read task details/runs, create or control durable jobs, resolve interventions, and estimate token/model usage.",
+      "Read task details/runs, create or control durable jobs, and estimate token/model usage.",
     tools: [
       "read_task",
       "task_run",
       "control_task",
-      "resolve_intervention",
       "create_task",
       "usage_estimate",
     ],

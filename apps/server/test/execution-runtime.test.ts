@@ -34,12 +34,10 @@ const literature = {
 };
 
 const policy = {
-  mode: "notify" as const,
   max_retries: 2,
   max_attempts: 20,
   max_network_bytes: 1_000_000,
   max_model_calls: 20,
-  intervention_timeout_ms: 60_000,
 };
 
 describe("durable execution runtime", () => {
@@ -160,7 +158,7 @@ describe("durable execution runtime", () => {
           finished_at: null,
         },
         "b".repeat(64),
-        { ...policy, mode: "never" },
+        policy,
       );
       await database.acquireExecutionLease({
         lease_id: "lease-runtime-1",
@@ -219,19 +217,16 @@ describe("durable jobs use the shared completion target unit", () => {
           goal: "parser",
           policy_version: `policy-${key}`,
           policy: {
-            mode: "pause",
             max_retries: 0,
             max_attempts: 10,
-            intervention_timeout_ms: 60_000,
           },
           idempotency_key: key,
         });
 
-      const interventionJob = await createJob("t18-intervention");
+      const skippedJob = await createJob("t18-skipped");
       const withoutCompletion = new ExecutionTaskService(
         application.jobs!,
         application.queue!,
-        application.interventions!,
         {
           completion: new DatabaseCompletionService({
             library: application.library,
@@ -242,23 +237,23 @@ describe("durable jobs use the shared completion target unit", () => {
           }),
         },
       );
-      const paused = await withoutCompletion.runJob(interventionJob.job_id);
-      // The stable failure comes from the shared Entry target unit.
-      expect(paused).toMatchObject([
+      const settled = await withoutCompletion.runJob(skippedJob.job_id);
+      // The stable failure comes from the shared Entry target unit and settles
+      // immediately as skipped without opening an intervention (ADR 0079).
+      expect(settled).toMatchObject([
         {
-          outcome: "interrupted",
+          outcome: "skipped",
           failure: { code: "parser-completion-unavailable" },
         },
       ]);
       expect(
-        await application.jobs!.listInterventions(interventionJob.job_id),
-      ).toHaveLength(1);
+        await application.jobs!.listInterventions(skippedJob.job_id),
+      ).toHaveLength(0);
 
       const failureJob = await createJob("t18-storage-failure");
       const failing = new ExecutionTaskService(
         application.jobs!,
         application.queue!,
-        application.interventions!,
         {
           completion: new DatabaseCompletionService({
             library: application.library,

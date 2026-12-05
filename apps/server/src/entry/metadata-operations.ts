@@ -14,10 +14,12 @@ import {
   ProductOperationError,
 } from "./query-operations.js";
 import { ImportSessionError } from "./import-files.js";
-import { runMetadataTask } from "./metadata-task.js";
+import { submitMetadataTask } from "./metadata-task.js";
 export function createMetadataOperations(app: Application) {
   const operations = {
     discovery: async (value: unknown, signal?: AbortSignal) => {
+      if (signal?.aborted)
+        throw new ProductOperationError("operation-cancelled");
       if (
         value &&
         typeof value === "object" &&
@@ -44,21 +46,21 @@ export function createMetadataOperations(app: Application) {
         if (!Array.isArray(seeds) || seeds.length < 1 || seeds.length > 1000)
           throw new ContractValidationError();
         const seedIds = [...new Set(Array.from(seeds, parseLiteratureId))];
-        if (!["references", "cited-by"].includes(String(r.direction)))
+        if (!["references", "cited-by", "both"].includes(String(r.direction)))
           throw new ContractValidationError();
         if (!app.metadata.reference_selection.length)
           throw new ProcessingTaskError("metadata-unavailable");
-        return runMetadataTask(
+        return submitMetadataTask(
           app,
           {
             kind: "citation",
             seed_literature_ids: seedIds,
-            direction: r.direction as "references" | "cited-by",
+            direction: r.direction as "references" | "cited-by" | "both",
             max_depth: r.max_depth,
             result_limit: r.result_limit,
             scan_limit: r.scan_limit,
           },
-          signal,
+          { start: true },
         );
       }
       const r = inputRecord(
@@ -97,7 +99,7 @@ export function createMetadataOperations(app: Application) {
         throw new ContractValidationError();
       if (!app.metadata.topic_selection.length)
         throw new ProcessingTaskError("metadata-unavailable");
-      return runMetadataTask(
+      return submitMetadataTask(
         app,
         {
           kind: "topic",
@@ -106,7 +108,7 @@ export function createMetadataOperations(app: Application) {
           year_to: to,
           scan_limit: limit,
         },
-        signal,
+        { start: true },
       );
     },
     importBibliography: async (value: unknown) => {

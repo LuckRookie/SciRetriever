@@ -26,7 +26,7 @@ const offlineLiterature = parseLiterature({
 });
 
 describe("persistent service journey", () => {
-  it("keeps durable jobs and interventions across restart and explicit v2 setup", async () => {
+  it("keeps durable jobs and exhaustion facts across restart without pausing for interventions", async () => {
     const home = await mkdtemp(join(tmpdir(), "sciretriever-persistent-"));
     let app = await createApplication(home, {});
     try {
@@ -37,10 +37,8 @@ describe("persistent service journey", () => {
         goal: "pdf",
         policy_version: "policy-persistent-1",
         policy: {
-          mode: "pause",
           max_retries: 0,
           max_attempts: 10,
-          intervention_timeout_ms: 60_000,
         },
         idempotency_key: "persistent-journey-1",
       });
@@ -48,20 +46,18 @@ describe("persistent service journey", () => {
       const first = await app.taskService!.runJob(job.job_id);
       // The durable job runtime receives the same shared acquisition port as the CLI.
       // Offline every locator route ends normally, so Entry records the durable
-      // exhaustion fact and the target pauses for an explicit operator intervention
-      // instead of fabricating a route failure.
+      // exhaustion fact and settles the target as skipped without pausing or
+      // opening an intervention (ADR 0079).
       expect(first).toMatchObject([
         {
-          outcome: "interrupted",
+          outcome: "skipped",
           failure: { code: "pdf-acquisition-required" },
         },
       ]);
       expect(await app.jobs!.getJob(job.job_id)).toMatchObject({
-        status: "paused",
+        status: "completed",
       });
-      const interventions = await app.jobs!.listInterventions(job.job_id);
-      expect(interventions).toHaveLength(1);
-      expect(interventions[0]).toMatchObject({ status: "open", mode: "pause" });
+      expect(await app.jobs!.listInterventions(job.job_id)).toEqual([]);
     } finally {
       await app.close();
     }
@@ -71,14 +67,7 @@ describe("persistent service journey", () => {
       const jobs = await app.jobs!.listJobs();
       expect(jobs).toHaveLength(1);
       const job = jobs[0]!;
-      expect(job.status).toBe("paused");
-      const open = (await app.jobs!.listInterventions(job.job_id))[0]!;
-      await app.interventions!.resolve(open.intervention_id, "skip");
-      await app.queue!.resume(job.job_id);
-      expect(await app.taskService!.runJob(job.job_id)).toEqual([]);
-      expect(await app.jobs!.getJob(job.job_id)).toMatchObject({
-        status: "completed",
-      });
+      expect(job.status).toBe("completed");
       expect(await app.jobs!.listTargets(job.job_id)).toMatchObject([
         { stage: "skipped", disposition: "skipped" },
       ]);

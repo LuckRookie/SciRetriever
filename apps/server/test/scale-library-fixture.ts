@@ -374,7 +374,6 @@ function libraryOrganization(db: DatabaseSync, seed: number) {
 
 async function citationTasks(db: DatabaseSync, seed: number, records: number) {
   const policy = normalizeExecutionPolicy({
-    mode: "never",
     max_retries: 0,
     max_attempts: 100_000,
     max_network_bytes: 1099511627776,

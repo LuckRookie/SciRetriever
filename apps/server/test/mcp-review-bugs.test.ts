@@ -38,6 +38,7 @@ const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
   "metadata_edit",
   "archive_arrangement_edit",
   "archive_manage",
+  "duplicates_merge",
   "proofread_save",
   "discard_pdf_upload",
   "control_task",

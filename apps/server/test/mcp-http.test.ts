@@ -603,9 +603,17 @@ it("runs a discovery through the existing task owner with MCP/web-key attributio
       },
     });
     expect(response.isError).not.toBe(true);
+    const { job_id } = (structured(response) as { result: { job_id: string } })
+      .result;
+    expect(job_id).toEqual(expect.any(String));
+    await vi.waitFor(async () => {
+      const detail = await f.app.processingTasks!.read(job_id);
+      expect(detail.job.status).toBe("completed");
+    });
     expect(open).toHaveBeenCalledOnce();
+    const detail = await f.app.processingTasks!.read(job_id);
     const result = (
-      structured(response) as { result: { intake_batch_id: string } }
+      detail.results[0] as { result: { intake_batch_id: string } }
     ).result;
     expect(
       await f.app.library.intakeBatches({

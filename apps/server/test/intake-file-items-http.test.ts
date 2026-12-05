@@ -117,9 +117,8 @@ async function fixture(
     );
   }
   async function finish(id: string) {
-    const response = await post(`batches/${id}/confirm`);
-    expect(response.status).toBe(200);
-    expect(response.result.batch.state).toBe("running");
+    const preview = await post(`batches/${id}/preview`);
+    expect(preview.status).toBe(200);
     await vi.waitFor(
       async () =>
         expect((await post(`batches/${id}/status`)).result.batch.state).toBe(
@@ -188,7 +187,7 @@ function candidate(source: string, doi: string) {
     asset_hints: [],
   });
 }
-it("keeps include when a user chooses a recognition candidate and never queries again at confirmation", async () => {
+it("admits a file-only item with multiple recognition candidates using fallback title and needs_metadata without re-querying", async () => {
   let calls = 0;
   const crossref = candidate("crossref", "10.5555/choice"),
     openalex = candidate("openalex", "10.5555/alternative");
@@ -202,7 +201,7 @@ it("keeps include when a user chooses a recognition candidate and never queries 
     }),
   );
   try {
-    const id = await f.batch("records"),
+    const id = await f.batch("file"),
       uploaded = await f.upload(
         `batches/${id}/file-items`,
         recognitionPdf({
@@ -211,41 +210,28 @@ it("keeps include when a user chooses a recognition candidate and never queries 
         }),
       );
     const itemId = uploaded.result.item.item_id;
-    expect(
-      (
-        await f.post(`batches/${id}/items/${itemId}/decide`, {
-          decision: { kind: "include" },
-        })
-      ).status,
-    ).toBe(200);
-    await f.ready(id);
+    const report = await f.finish(id);
+    expect(report.result.batch.result).toBe("completed");
+    expect(report.result.summary.records.created).toBe(1);
+    expect(report.result.summary.records.needs_metadata).toBe(1);
+    expect(calls).toBeGreaterThan(0);
+    const after = calls;
+    await f.post(`batches/${id}/preview`);
+    expect(calls).toBe(after);
     const item = (await f.post(`batches/${id}/items/${itemId}/status`)).result
       .item;
     expect(item.recognition.state).toBe("candidates");
-    expect(
-      (
-        await f.post(`batches/${id}/items/${itemId}/decide`, {
-          decision: {
-            kind: "candidate",
-            candidate_id: item.recognition.candidates[0].candidate_id,
-          },
-        })
-      ).status,
-    ).toBe(200);
-    const before = calls;
-    expect((await f.finish(id)).result.summary.records.created).toBe(1);
-    expect(calls).toBe(before);
+    expect(item).not.toHaveProperty("needs_decision");
     const found = (await f.app.library.search({ query: {} })).items[0]!;
-    expect(found.literature.metadata.identifiers).toContainEqual({
-      namespace: "doi",
-      value: "10.5555/choice",
-    });
-    expect(found.needs_metadata).toBe(false);
+    expect(found.literature.metadata.title).toBe(
+      "A synthetic candidate article",
+    );
+    expect(found.needs_metadata).toBe(true);
   } finally {
     await f.close();
   }
 }, 40000);
-it("uploads a single PDF over HTTP, recognizes without library writes, confirms and matches its hash on a second batch", async () => {
+it("uploads a single PDF over HTTP, auto-admits after preview and matches its hash on a second batch", async () => {
   const f = await fixture();
   try {
     const pdf = recognitionPdf({ info: { title: "Synthetic HTTP file" } });
@@ -258,31 +244,7 @@ it("uploads a single PDF over HTTP, recognizes without library writes, confirms 
         unpaired: false,
         disposition: null,
       });
-      expect((await f.post(`batches/${id}/confirm`)).code).toBe(
-        "intake-recognition-pending",
-      );
-      const before = JSON.stringify(f.sql("SELECT * FROM literatures"));
-      const observations = JSON.stringify(
-        f.sql("SELECT * FROM metadata_observations"),
-      );
-      const stateSnapshot = () =>
-        Object.fromEntries(
-          [
-            "literature_metadata",
-            "literature_metadata_field_states",
-            "library_state_revision",
-            "library_state_changes",
-            "folders",
-            "folder_members",
-          ].map((table) => [table, f.sql(`SELECT * FROM ${table}`)]),
-        );
-      const beforeState = stateSnapshot();
-      await f.ready(id);
-      expect(JSON.stringify(f.sql("SELECT * FROM literatures"))).toBe(before);
-      expect(JSON.stringify(f.sql("SELECT * FROM metadata_observations"))).toBe(
-        observations,
-      );
-      expect(stateSnapshot()).toEqual(beforeState);
+      expect(uploaded.result.item).not.toHaveProperty("needs_decision");
       const report = await f.finish(id);
       expect(report.result.batch.result).toBe("completed");
       expect(report.result.summary.records[i ? "matched" : "created"]).toBe(1);
@@ -459,7 +421,7 @@ it("matches an existing supplementary PDF by hash without creating literature or
     await f.close();
   }
 }, 40000);
-it("cancels a running recognition query without library writes, then resumes it on a later preview", async () => {
+it("cancels a running recognition query and cancels the batch without library writes", async () => {
   let entered!: () => void;
   const reached = new Promise<void>((resolve) => {
     entered = resolve;
@@ -502,24 +464,25 @@ it("cancels a running recognition query without library writes, then resumes it 
       (await f.post(`batches/${id}/preview`)).result.recognition.state,
     ).toBe("running");
     await reached;
-    expect((await f.post(`batches/${id}/confirm`)).code).toBe(
-      "intake-recognition-pending",
-    );
-    expect(
-      (await f.post(`batches/${id}/preview/cancel`)).result.recognition.state,
-    ).toBe("cancelled");
+    const cancelRes = await f.post(`batches/${id}/preview/cancel`);
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.result.recognition.state).toBe("cancelled");
+    expect(cancelRes.result.batch.state).toBe("cancelled");
     expect(cancelled).toBe(true);
     expect(JSON.stringify(f.sql("SELECT * FROM metadata_observations"))).toBe(
       before,
     );
     expect(f.sql("SELECT * FROM literatures")).toEqual([]);
-    await f.ready(id);
-    expect((await f.finish(id)).result.batch.result).toBe("completed");
+    // Cancelled batch cannot be previewed again.
+    expect(await f.post(`batches/${id}/preview`)).toMatchObject({
+      status: 409,
+      code: "intake-batch-state",
+    });
   } finally {
     await f.close();
   }
 }, 40000);
-it("pairs relative paths, leaves unmatched PDFs out by default, and admits only an explicit include", async () => {
+it("pairs relative paths and excludes unmatched PDFs without admitting them, marking batch partial", async () => {
   const f = await fixture();
   try {
     const id = await f.batch("bibtex");
@@ -543,28 +506,34 @@ it("pairs relative paths, leaves unmatched PDFs out by default, and admits only 
     ).toBe(200);
     const extra = await f.upload(
       `batches/${id}/file-items`,
-      recognitionPdf({ info: { title: "Explicitly included" } }),
+      recognitionPdf({ info: { title: "Unmatched extra file" } }),
       "extra.pdf",
       "Export/extra.pdf",
     );
     expect(extra.status).toBe(200);
-    await f.ready(id);
+    const report = await f.finish(id);
+    expect(report.result.batch.result).toBe("partial");
+    expect(report.result.summary.records.created).toBe(1);
+    expect(report.result.summary.files.missing).toBe(0);
+    expect(
+      report.result.items.some(
+        (i: { disposition: string; reason: string }) =>
+          i.disposition === "excluded" && i.reason === "unpaired-file",
+      ),
+    ).toBe(true);
     const unpaired = await f.post(`batches/${id}/items`, { needs: "unpaired" });
     expect(unpaired.result.items).toHaveLength(1);
     expect(unpaired.result.items[0].item_id).toBe(extra.result.item.item_id);
-    expect(
-      (
-        await f.post(
-          `batches/${id}/items/${extra.result.item.item_id}/decide`,
-          { decision: { kind: "include" } },
-        )
-      ).status,
-    ).toBe(200);
-    await f.ready(id);
-    const report = await f.finish(id);
-    expect(report.result.summary.records.created).toBe(2);
-    expect(report.result.summary.files.missing).toBe(0);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    await vi.waitFor(
+      () =>
+        expect(
+          f.sql(
+            "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
+          ),
+        ).toHaveLength(0),
+      { timeout: 20000 },
+    );
   } finally {
     await f.close();
   }
@@ -583,7 +552,12 @@ it("discards unmatched files by default and deletes staged candidates on cancell
     expect(report.result.summary.records.created).toBe(0);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(0);
     await vi.waitFor(
-      () => expect(f.sql("SELECT * FROM execution_candidates")).toHaveLength(0),
+      () =>
+        expect(
+          f.sql(
+            "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
+          ),
+        ).toHaveLength(0),
       { timeout: 20000 },
     );
     for (const expired of [false, true]) {
@@ -960,7 +934,7 @@ async function duplicateBatch(
   ).toBe(200);
   return id;
 }
-it("rechecks sequential HTTP records against an admitted predecessor without creating preview literature", async () => {
+it("admits sequential similar HTTP records as created while recording possible_duplicates", async () => {
   const f = await fixture();
   try {
     const id = await f.batch("csl-json");
@@ -980,79 +954,66 @@ it("rechecks sequential HTTP records against an admitted predecessor without cre
       created: 2,
       possible_duplicates: 0,
     });
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(0);
-    expect(
-      f.sql("SELECT * FROM intake_items WHERE origin='data'"),
-    ).toHaveLength(2);
     const report = await f.finish(id);
+    expect(report.result.batch.result).toBe("completed");
     expect(report.result.summary.records).toMatchObject({
-      created: 1,
+      created: 2,
       possible_duplicates: 1,
-      pending_decision: 1,
+      pending_decision: 0,
     });
     const [first, second] = report.result.items;
     expect(first.disposition).toBe("created");
     expect(second).toMatchObject({
-      disposition: "pending-decision",
-      literature_id: null,
+      disposition: "created",
+      literature_id: expect.any(String),
     });
-    const items = (await f.post(`batches/${id}/items`, { needs: "decision" }))
-      .result.items;
-    expect(items).toHaveLength(1);
+    const items = (await f.post(`batches/${id}/items`)).result.items;
+    const flagged = items.filter(
+      (i: { possible_duplicates: unknown[] }) =>
+        i.possible_duplicates.length > 0,
+    );
+    expect(flagged).toHaveLength(1);
     expect(
-      items[0].possible_duplicates.map(
+      flagged[0].possible_duplicates.map(
         (c: { literature_id: string }) => c.literature_id,
       ),
     ).toEqual([first.literature_id]);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
   } finally {
     await f.close();
   }
 }, 30000);
-it("audits and revises HTTP duplicate decisions before confirmation, preserving strict and identified matches", async () => {
+it("admits suspected duplicate records as created while preserving strict and identified matches", async () => {
   const f = await fixture();
   try {
     const first = await duplicateBatch(f);
     const original = (await f.finish(first)).result.items[0].literature_id;
     const second = await duplicateBatch(f, duplicateTitle + "s");
-    expect(
-      (await f.post(`batches/${second}/preview`)).result.summary.records
-        .possible_duplicates,
-    ).toBe(1);
-    const item = (await f.post(`batches/${second}/items`)).result.items[0];
-    const path = `batches/${second}/items/${item.item_id}/decide`;
-    expect(
-      await f.post(path, {
-        decision: { kind: "merge", literature_id: randomUUID() },
-      }),
-    ).toMatchObject({ status: 400, code: "intake-decision-invalid" });
-    expect(
-      (await f.post(path, { decision: { kind: "new" } })).result.item,
-    ).toMatchObject({
-      decision: { kind: "new" },
-      decided_by: "web-key",
+    const preview = await f.post(`batches/${second}/preview`);
+    expect(preview.result.summary.records).toMatchObject({
+      created: 1,
+      possible_duplicates: 1,
     });
-    expect(
-      (
-        await f.post(path, {
-          decision: { kind: "merge", literature_id: original },
-        })
-      ).result.item,
-    ).toMatchObject({
-      decision: { kind: "merge", literature_id: original },
-      needs_decision: false,
+    const secondReport = await f.finish(second);
+    expect(secondReport.result.batch.result).toBe("completed");
+    expect(secondReport.result.summary.records).toMatchObject({
+      created: 1,
+      possible_duplicates: 1,
+      pending_decision: 0,
     });
-    expect((await f.finish(second)).result.items[0].literature_id).toBe(
-      original,
-    );
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
-    expect(f.sql("SELECT * FROM metadata_observations").length).toBeGreaterThan(
-      1,
-    );
+    expect(secondReport.result.items[0].literature_id).not.toBe(original);
+    const secondItem = (await f.post(`batches/${second}/items`)).result
+      .items[0];
+    expect(secondItem.possible_duplicates).toMatchObject([
+      { literature_id: original },
+    ]);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
     const strict = await duplicateBatch(f);
-    expect(
-      (await f.post(`batches/${strict}/preview`)).result.summary.records,
-    ).toMatchObject({ matched: 1, possible_duplicates: 0 });
+    const strictPreview = await f.post(`batches/${strict}/preview`);
+    expect(strictPreview.result.summary.records).toMatchObject({
+      matched: 1,
+      possible_duplicates: 0,
+    });
     expect((await f.finish(strict)).result.items[0].literature_id).toBe(
       original,
     );
@@ -1067,91 +1028,49 @@ it("audits and revises HTTP duplicate decisions before confirmation, preserving 
       (await f.post(`batches/${identified}/preview`)).result.summary.records
         .possible_duplicates,
     ).toBe(0);
+    await f.finish(identified);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(3);
   } finally {
     await f.close();
   }
 }, 30000);
-it("resolves pending HTTP decisions in their original finished batch and expires undecided work after thirty days", async () => {
+it("finishes suspected duplicate batches immediately without pending decisions or expiry after thirty days", async () => {
   const f = await fixture();
   try {
     const originalBatch = await duplicateBatch(f);
     const original = (await f.finish(originalBatch)).result.items[0]
       .literature_id;
-    const merged = await duplicateBatch(f, duplicateTitle + "s");
-    await f.finish(merged);
-    const item = (await f.post(`batches/${merged}/items`)).result.items[0];
-    const finished = (await f.post(`batches/${merged}/status`)).result.batch
-      .finished_at;
-    expect(
-      (
-        await f.post(`batches/${merged}/items/${item.item_id}/decide`, {
-          decision: { kind: "merge", literature_id: original },
-        })
-      ).status,
-    ).toBe(200);
-    const report = (await f.post(`batches/${merged}/report`)).result;
+    const dup = await duplicateBatch(f, duplicateTitle + "s");
+    const report = (await f.finish(dup)).result;
     expect(report.batch).toMatchObject({
-      batch_id: merged,
+      batch_id: dup,
       state: "finished",
       result: "completed",
-      finished_at: finished,
     });
-    expect(report.summary.records.pending_decision).toBe(0);
-    expect(report.items[0].literature_id).toBe(original);
-    expect(
-      f.sql(`SELECT * FROM intake_batch_members WHERE batch_id='${merged}'`),
-    ).toHaveLength(1);
-    const added = await duplicateBatch(
-      f,
-      duplicateTitle.replace("Solid", "Solud"),
-    );
-    await f.finish(added);
-    const addItem = (await f.post(`batches/${added}/items`)).result.items[0];
-    expect(
-      (
-        await f.post(`batches/${added}/items/${addItem.item_id}/decide`, {
-          decision: { kind: "new" },
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (await f.post(`batches/${added}/report`)).result.items[0].disposition,
-    ).toBe("created");
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
-    const expired = await duplicateBatch(
-      f,
-      duplicateTitle.replace("comprehensive", "comprehensiv"),
-    );
-    await f.finish(expired);
-    const expireItem = (await f.post(`batches/${expired}/items`)).result
-      .items[0];
+    expect(report.summary.records).toMatchObject({
+      created: 1,
+      possible_duplicates: 1,
+      pending_decision: 0,
+    });
+    const item = (await f.post(`batches/${dup}/items`)).result.items[0];
+    expect(item.possible_duplicates).toMatchObject([
+      { literature_id: original },
+    ]);
     for (let i = 0; i < 4; i++) f.advance();
     await f.app.importSessions.sweep();
     expect(
-      (await f.post(`batches/${expired}/report`)).result.items[0],
+      (await f.post(`batches/${dup}/report`)).result.items[0],
     ).toMatchObject({
-      disposition: "pending-decision",
-      reason: "decision-expired",
+      disposition: "created",
+      reason: null,
     });
-    expect(
-      f.sql(
-        `SELECT recognition_json FROM intake_items WHERE item_id='${expireItem.item_id}'`,
-      )[0]!.recognition_json,
-    ).toBeNull();
-    expect(
-      (
-        await f.post(`batches/${expired}/items/${expireItem.item_id}/decide`, {
-          decision: { kind: "new" },
-        })
-      ).status,
-    ).toBe(409);
-    expect(f.sql("SELECT * FROM intake_batches")).toHaveLength(4);
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
     expect(f.sql("PRAGMA foreign_key_check")).toEqual([]);
   } finally {
     await f.close();
   }
 }, 30000);
-it("requires a listed duplicate decision for single-page HTTP capture, with stable replay and explicit new", async () => {
+it("treats suspected duplicate as existing for single-page HTTP capture with stable replay and rejects duplicate_decision", async () => {
   const f = await fixture();
   try {
     const batch = await duplicateBatch(f);
@@ -1171,76 +1090,53 @@ it("requires a listed duplicate decision for single-page HTTP capture, with stab
       ],
     });
     const preview = await f.post("pages/preview", { page });
-    expect(preview.result.possible_duplicates).toMatchObject([
-      { literature_id: original },
-    ]);
+    expect(preview.result).toMatchObject({
+      found: true,
+      matched_by: "similarity",
+      literature_id: original,
+      library_title: duplicateTitle,
+    });
+    expect(preview.result).not.toHaveProperty("possible_duplicates");
     const request = {
       request_id: randomUUID(),
       page,
       folder_ids: [],
       file: null,
     };
-    expect(await f.post("pages/save", request)).toMatchObject({
-      status: 409,
-      code: "intake-decision-required",
-    });
-    expect(f.sql("SELECT * FROM intake_page_requests")).toEqual([]);
     expect(
       await f.post("pages/save", {
         ...request,
-        duplicate_decision: { kind: "merge", literature_id: randomUUID() },
+        duplicate_decision: { kind: "merge", literature_id: original },
       }),
-    ).toMatchObject({ status: 400, code: "intake-decision-invalid" });
-    const merge = {
-      ...request,
-      duplicate_decision: { kind: "merge", literature_id: original },
-    };
-    const saved = await f.post("pages/save", merge);
+    ).toMatchObject({ status: 400, code: "intake-input-invalid" });
+    const saved = await f.post("pages/save", request);
     expect(saved.status).toBe(200);
-    expect(saved.result.literature_id).toBe(original);
+    expect(saved.result).toMatchObject({
+      literature_id: original,
+      matched_by: "similarity",
+      library_title: duplicateTitle,
+    });
     await vi.waitFor(
       async () =>
-        expect((await f.post("pages/save", merge)).result.metadata.status).toBe(
-          "partial",
-        ),
+        expect(
+          (await f.post("pages/save", request)).result.metadata.status,
+        ).toBe("partial"),
       { timeout: 20000 },
     );
-    const settled = (await f.post("pages/save", merge)).result;
-    expect((await f.post("pages/save", merge)).result).toEqual(settled);
+    const settled = (await f.post("pages/save", request)).result;
+    expect((await f.post("pages/save", request)).result).toEqual(settled);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
-    const added = await f.post("pages/save", {
-      ...request,
-      request_id: randomUUID(),
-      page: {
-        ...page,
-        meta: page.meta.map((m) =>
-          m.key === "citation_title"
-            ? { ...m, content: duplicateTitle.replace("Solid", "Solud") }
-            : m,
-        ),
-      },
-      duplicate_decision: { kind: "new" },
-    });
-    expect(added.status).toBe(200);
-    expect(added.result.disposition).toBe("created");
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
+    const detail = await f.app.library.detail(original);
     expect(
-      f.sql(
-        "SELECT decided_by,decided_at FROM intake_items WHERE origin='page'",
+      detail.metadata_observations.some(
+        (o) => o.provenance.source_name === "web-capture",
       ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          decided_by: "web-key",
-          decided_at: expect.any(String),
-        }),
-      ]),
-    );
+    ).toBe(true);
   } finally {
     await f.close();
   }
 }, 30000);
-it("retains undecided PDF bytes, admits an explicit new decision in the original batch and discards expired bytes", async () => {
+it("admits suspected duplicate PDF file-items immediately with possible_duplicates and cleans up staged bytes", async () => {
   const f = await fixture();
   try {
     const first = await f.batch();
@@ -1249,67 +1145,34 @@ it("retains undecided PDF bytes, admits an explicit new decision in the original
       `batches/${first}/file-items`,
       recognitionPdf({ info: { title } }),
     );
-    await f.ready(first);
     await f.finish(first);
-    const pending = await f.batch();
+    const dup = await f.batch();
     await f.upload(
-      `batches/${pending}/file-items`,
+      `batches/${dup}/file-items`,
       recognitionPdf({ info: { title: title + "s" } }),
     );
-    await f.ready(pending);
-    expect(
-      (await f.post(`batches/${pending}/preview`)).result.summary.records
-        .possible_duplicates,
-    ).toBe(1);
-    expect(
-      (await f.finish(pending)).result.summary.records.pending_decision,
-    ).toBe(1);
-    const item = (await f.post(`batches/${pending}/items`)).result.items[0];
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(1);
-    expect(
-      (
-        await f.post(`batches/${pending}/items/${item.item_id}/decide`, {
-          decision: { kind: "new" },
-        })
-      ).status,
-    ).toBe(200);
-    const report = (await f.post(`batches/${pending}/report`)).result;
+    const report = (await f.finish(dup)).result;
     expect(report.batch.result).toBe("completed");
+    expect(report.summary.records).toMatchObject({
+      created: 1,
+      possible_duplicates: 1,
+      pending_decision: 0,
+    });
     expect(report.items[0].disposition).toBe("created");
+    const item = (await f.post(`batches/${dup}/items`)).result.items[0];
+    expect(item.possible_duplicates).toHaveLength(1);
     expect(
       f.sql("SELECT * FROM literature_assets WHERE role='primary-pdf'"),
     ).toHaveLength(2);
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(0);
-    const expired = await f.batch();
-    await f.upload(
-      `batches/${expired}/file-items`,
-      recognitionPdf({ info: { title: title.replace("Solid", "Solud") } }),
+    await vi.waitFor(
+      () =>
+        expect(
+          f.sql(
+            "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
+          ),
+        ).toHaveLength(0),
+      { timeout: 20000 },
     );
-    await f.ready(expired);
-    await f.finish(expired);
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(1);
-    for (let i = 0; i < 4; i++) f.advance();
-    await f.app.importSessions.sweep();
-    expect(
-      (await f.post(`batches/${expired}/report`)).result.items[0].reason,
-    ).toBe("decision-expired");
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(0);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
     expect(f.sql("PRAGMA foreign_key_check")).toEqual([]);
   } finally {
@@ -1386,78 +1249,19 @@ it("preserves different same-title papers and source-library matching without fu
     await f.close();
   }
 }, 30000);
-it("recovers a late new decision after its identity commits but its original-report checkpoint fails", async () => {
-  const f = await fixture();
-  try {
-    await f.finish(await duplicateBatch(f));
-    const id = await duplicateBatch(f, duplicateTitle + "s");
-    await f.finish(id);
-    const item = (await f.post(`batches/${id}/items`)).result.items[0];
-    const run = f.app.database.run.bind(f.app.database);
-    let interrupted = false;
-    const spy = vi
-      .spyOn(f.app.database, "run")
-      .mockImplementation(async (command, ...rest) => {
-        if (
-          !interrupted &&
-          command.kind === "import_write" &&
-          command.action.op === "resolve-result"
-        ) {
-          interrupted = true;
-          throw new Error("Synthetic late decision checkpoint failure");
-        }
-        return run(command, ...rest);
-      });
-    try {
-      await expect(
-        f.app.importSessions.decide(
-          id,
-          item.item_id,
-          { kind: "new" },
-          { kind: "local", origin: "mcp" },
-        ),
-      ).rejects.toThrow("Synthetic late decision checkpoint failure");
-    } finally {
-      spy.mockRestore();
-    }
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
-    expect(
-      (await f.post(`batches/${id}/report`)).result.items[0].disposition,
-    ).toBe("pending-decision");
-    const audit = (await f.post(`batches/${id}/items/${item.item_id}/status`))
-      .result.item;
-    const result = await f.app.importSessions.decide(
-      id,
-      item.item_id,
-      { kind: "new" },
-      { kind: "local", origin: "mcp" },
-    );
-    expect(result).toMatchObject({
-      disposition: "created",
-      decided_by: "mcp",
-      decided_at: audit.decided_at,
-    });
-    expect((await f.post(`batches/${id}/report`)).result.batch.result).toBe(
-      "completed",
-    );
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
-    expect(
-      f.sql(`SELECT * FROM intake_batch_members WHERE batch_id='${id}'`),
-    ).toHaveLength(1);
-  } finally {
-    await f.close();
-  }
-}, 30000);
-it("applies the same explicit duplicate choice to PDF-page preview, save and byte admission", async () => {
+it("matches a suspected duplicate automatically across PDF-page preview, save and byte admission", async () => {
   const f = await fixture();
   try {
     const original = (await f.finish(await duplicateBatch(f))).result.items[0]
       .literature_id;
     const title = duplicateTitle + "s";
     const page = { ...syntheticPage({ title }), is_pdf: true };
-    expect(
-      (await f.post("pages/preview", { page })).result.possible_duplicates,
-    ).toMatchObject([{ literature_id: original }]);
+    expect((await f.post("pages/preview", { page })).result).toMatchObject({
+      found: true,
+      matched_by: "similarity",
+      literature_id: original,
+      library_title: duplicateTitle,
+    });
     const data = recognitionPdf({ info: { title } });
     const request = {
       request_id: randomUUID(),
@@ -1470,14 +1274,7 @@ it("applies the same explicit duplicate choice to PDF-page preview, save and byt
         source_url: "https://synthetic.invalid/paper.pdf",
       },
     };
-    expect(await f.post("pages/save", request)).toMatchObject({
-      status: 409,
-      code: "intake-decision-required",
-    });
-    const saved = await f.post("pages/save", {
-      ...request,
-      duplicate_decision: { kind: "merge", literature_id: original },
-    });
+    const saved = await f.post("pages/save", request);
     expect(saved.status).toBe(200);
     expect(
       (
@@ -1487,6 +1284,12 @@ it("applies the same explicit duplicate choice to PDF-page preview, save and byt
         )
       ).status,
     ).toBe(200);
+    const replay = await f.post("pages/save", request);
+    expect(replay.result).toMatchObject({
+      literature_id: original,
+      matched_by: "similarity",
+      library_title: duplicateTitle,
+    });
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
     expect(
       f.sql("SELECT * FROM literature_assets WHERE role='primary-pdf'"),
@@ -1495,10 +1298,11 @@ it("applies the same explicit duplicate choice to PDF-page preview, save and byt
     await f.close();
   }
 }, 30000);
-it("refuses a newly discovered PDF-page duplicate before writing facts and accepts a new explicit request", async () => {
+it("merges a newly discovered PDF-page suspected duplicate into the existing paper without creating a second paper", async () => {
   const f = await fixture();
   try {
-    await f.finish(await duplicateBatch(f));
+    const original = (await f.finish(await duplicateBatch(f))).result.items[0]
+      .literature_id;
     const title = duplicateTitle + "s";
     const data = recognitionPdf({ info: { title } });
     const request = {
@@ -1514,37 +1318,35 @@ it("refuses a newly discovered PDF-page duplicate before writing facts and accep
     };
     const saved = await f.post("pages/save", request);
     expect(saved.status).toBe(200);
-    expect(
-      await f.upload(
-        `batches/${saved.result.batch_id}/files/${saved.result.file.file_id}/bytes`,
-        data,
-      ),
-    ).toMatchObject({ status: 409, code: "intake-decision-required" });
+    const uploaded = await f.upload(
+      `batches/${saved.result.batch_id}/files/${saved.result.file.file_id}/bytes`,
+      data,
+    );
+    expect(uploaded.status).toBe(200);
+    expect(uploaded.result.file).toMatchObject({
+      literature_id: original,
+      status: "uploaded",
+    });
+    const replay = await f.post("pages/save", request);
+    expect(replay.result).toMatchObject({
+      literature_id: original,
+      matched_by: "similarity",
+      library_title: duplicateTitle,
+    });
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
     expect(
       f.sql(
         "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
       ),
     ).toHaveLength(0);
-    const explicit = await f.post("pages/save", {
-      ...request,
-      request_id: randomUUID(),
-      duplicate_decision: { kind: "new" },
-    });
     expect(
-      (
-        await f.upload(
-          `batches/${explicit.result.batch_id}/files/${explicit.result.file.file_id}/bytes`,
-          data,
-        )
-      ).status,
-    ).toBe(200);
-    expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
+      f.sql("SELECT * FROM literature_assets WHERE role='primary-pdf'"),
+    ).toHaveLength(1);
   } finally {
     await f.close();
   }
 }, 30000);
-it("keeps a paired PDF with pending metadata and attaches it when a late decision creates the literature", async () => {
+it("attaches a paired PDF immediately when a suspected duplicate record is admitted", async () => {
   const f = await fixture();
   try {
     await f.finish(await duplicateBatch(f));
@@ -1605,30 +1407,23 @@ it("keeps a paired PDF with pending metadata and attaches it when a late decisio
       (await f.post(`batches/${id}/preview`)).result.summary.records
         .possible_duplicates,
     ).toBe(1);
-    await f.finish(id);
-    const [item] = (await f.post(`batches/${id}/items`, { needs: "decision" }))
-      .result.items;
-    expect(item.origin).toBe("data");
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(1);
-    expect(
-      (
-        await f.post(`batches/${id}/items/${item.item_id}/decide`, {
-          decision: { kind: "new" },
-        })
-      ).status,
-    ).toBe(200);
-    const report = (await f.post(`batches/${id}/report`)).result;
+    const report = (await f.finish(id)).result;
     expect(report.batch.result).toBe("completed");
+    expect(report.summary.records).toMatchObject({
+      created: 1,
+      possible_duplicates: 1,
+      pending_decision: 0,
+    });
     expect(report.summary.files.uploaded).toBe(1);
-    expect(
-      f.sql(
-        "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
-      ),
-    ).toHaveLength(0);
+    await vi.waitFor(
+      () =>
+        expect(
+          f.sql(
+            "SELECT * FROM execution_candidates WHERE transfer_id LIKE 'intake-%'",
+          ),
+        ).toHaveLength(0),
+      { timeout: 20000 },
+    );
     expect(
       f.sql(
         `SELECT * FROM literature_assets WHERE literature_id='${report.items[0].literature_id}' AND role='primary-pdf'`,
@@ -1639,23 +1434,21 @@ it("keeps a paired PDF with pending metadata and attaches it when a late decisio
     await f.close();
   }
 }, 30000);
-it("allows a decided finished item to receive its missing PDF and clears its temporary record after settlement", async () => {
+it("receives missing PDF for a suspected duplicate record immediately without stopping for a decision", async () => {
   const f = await fixture();
   try {
     await f.finish(await duplicateBatch(f));
     const id = await f.batch("bibtex");
     const text = `@article{k,title={${duplicateTitle}s},author={Doe, Jane},year={2020},journal={J},file={Full Text PDF:paper.pdf:application/pdf}}`;
     await f.post(`batches/${id}/data`, { sequence: 0, data: text });
-    await f.finish(id);
-    const item = (await f.post(`batches/${id}/items`, { needs: "decision" }))
-      .result.items[0];
-    expect(
-      (
-        await f.post(`batches/${id}/items/${item.item_id}/decide`, {
-          decision: { kind: "new" },
-        })
-      ).status,
-    ).toBe(200);
+    expect((await f.post(`batches/${id}/preview`)).status).toBe(200);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await f.post(`batches/${id}/status`)).result.batch.progress?.phase,
+        ).toBe("files"),
+      { timeout: 20000, interval: 30 },
+    );
     const [file] = (await f.post(`batches/${id}/files`, { pending: true }))
       .result.items;
     expect(file.status).toBe("pending");
@@ -1670,11 +1463,6 @@ it("allows a decided finished item to receive its missing PDF and clears its tem
     expect((await f.post(`batches/${id}/report`)).result.batch.result).toBe(
       "completed",
     );
-    expect(
-      f.sql(
-        `SELECT recognition_json FROM intake_items WHERE item_id='${item.item_id}'`,
-      )[0]!.recognition_json,
-    ).toBeNull();
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(2);
   } finally {
     await f.close();
@@ -1719,7 +1507,7 @@ it("clears materialized work after a failed background admission without undoing
     await f.close();
   }
 }, 30000);
-it("does not automatically admit concurrent similar page saves before a duplicate decision", async () => {
+it("serializes concurrent similar page saves into one existing paper matched by similarity", async () => {
   const f = await fixture();
   try {
     const results = await Promise.all(
@@ -1734,16 +1522,18 @@ it("does not automatically admit concurrent similar page saves before a duplicat
         }),
       ),
     );
-    expect(results.map((r) => r.status).sort()).toEqual([
-      200, 409, 409, 409, 409, 409, 409, 409,
-    ]);
-    expect(
-      results
-        .filter((r) => r.status === 409)
-        .every((r) => r.code === "intake-decision-required"),
-    ).toBe(true);
+    expect(results.every((r) => r.status === 200)).toBe(true);
+    const created = results.filter((r) => r.result.disposition === "created");
+    const matched = results.filter((r) => r.result.disposition !== "created");
+    expect(created).toHaveLength(1);
+    expect(created[0]!.result.matched_by).toBeNull();
+    expect(matched).toHaveLength(7);
+    expect(matched.every((r) => r.result.matched_by === "similarity")).toBe(
+      true,
+    );
+    expect(new Set(results.map((r) => r.result.literature_id)).size).toBe(1);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
-    expect(f.sql("SELECT * FROM intake_page_requests")).toHaveLength(1);
+    expect(f.sql("SELECT * FROM intake_page_requests")).toHaveLength(8);
   } finally {
     await f.close();
   }
@@ -1775,9 +1565,8 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
     expect(
       (await f.upload(`batches/${first}/file-items`, pdf1, "paper.pdf")).status,
     ).toBe(200);
-    await f.ready(first);
-    const preview1 = await f.post(`batches/${first}/preview`);
-    expect(preview1.result.summary.records).toMatchObject({
+    const report1 = await f.finish(first);
+    expect(report1.result.summary.records).toMatchObject({
       matched: 1,
       created: 0,
       possible_duplicates: 0,
@@ -1789,8 +1578,7 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
       literature_id: existingId,
     });
     expect(item1.possible_duplicates).toEqual([]);
-    expect(item1.needs_decision).toBe(false);
-    const report1 = await f.finish(first);
+    expect(item1).not.toHaveProperty("needs_decision");
     expect(report1.result.batch.result).toBe("completed");
     expect(report1.result.items[0]).toMatchObject({
       literature_id: existingId,
@@ -1855,15 +1643,12 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
       (await f.upload(`batches/${diff}/file-items`, pdf2, "paper-v2.pdf"))
         .status,
     ).toBe(200);
-    await f.ready(diff);
-    expect(
-      (await f.post(`batches/${diff}/preview`)).result.summary.records,
-    ).toMatchObject({
+    const reportDiff = await f.finish(diff);
+    expect(reportDiff.result.summary.records).toMatchObject({
       matched: 1,
       created: 0,
       possible_duplicates: 0,
     });
-    const reportDiff = await f.finish(diff);
     expect(reportDiff.result.batch.result).toBe("partial");
     expect(reportDiff.result.summary.files).toMatchObject({
       conflicts: 1,
@@ -1913,15 +1698,12 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
         )
       ).status,
     ).toBe(200);
-    await f.ready(scannedBatch);
-    expect(
-      (await f.post(`batches/${scannedBatch}/preview`)).result.summary.records,
-    ).toMatchObject({
+    const scannedReport = await f.finish(scannedBatch);
+    expect(scannedReport.result.summary.records).toMatchObject({
       created: 1,
       matched: 0,
       possible_duplicates: 0,
     });
-    const scannedReport = await f.finish(scannedBatch);
     expect(scannedReport.result.items[0]).toMatchObject({
       disposition: "created",
     });
@@ -1929,7 +1711,7 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
     expect((await f.app.library.detail(scannedId)).primary_pdf).toBeNull();
 
     // Boundary B: Existing DOI-less paper + PDF without DOI having matching
-    // title is flagged as a possible duplicate (needs decision), not matched.
+    // title is admitted as created and flagged with possible_duplicates (ADR 0079).
     const noDoiTitle = "Synthetic monograph without stable identifier";
     const noDoi = await f.app.importSessions.importBibliography(
       Buffer.from(
@@ -1953,17 +1735,16 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
         )
       ).status,
     ).toBe(200);
-    await f.ready(noDoiBatch);
-    expect(
-      (await f.post(`batches/${noDoiBatch}/preview`)).result.summary.records,
-    ).toMatchObject({
+    const noDoiReport = await f.finish(noDoiBatch);
+    expect(noDoiReport.result.summary.records).toMatchObject({
       matched: 0,
-      created: 0,
+      created: 1,
       possible_duplicates: 1,
+      pending_decision: 0,
     });
     const noDoiItem = (await f.post(`batches/${noDoiBatch}/items`)).result
       .items[0];
-    expect(noDoiItem.needs_decision).toBe(true);
+    expect(noDoiItem).not.toHaveProperty("needs_decision");
     expect(noDoiItem.possible_duplicates).toMatchObject([
       { literature_id: noDoiId },
     ]);
@@ -2296,7 +2077,7 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
   }
 }, 40000);
 
-it("keeps 0-file batches in collecting and cancels unconfirmed file batches explicitly or on 7-day expiry", async () => {
+it("keeps 0-file batches in collecting and cancels unpreviewed file batches explicitly or on 7-day expiry", async () => {
   const f = await fixture();
   try {
     // 1) A file batch with 0 uploaded files stays in collecting even after preview.
@@ -2310,44 +2091,41 @@ it("keeps 0-file batches in collecting and cancels unconfirmed file batches expl
       total: 0,
       current: null,
     });
-    expect((await f.post(`batches/${emptyId}/confirm`)).code).toBe(
-      "intake-batch-state",
-    );
+    expect((await f.post(`batches/${emptyId}/confirm`)).status).toBe(403);
     const emptyCancelled = await f.post(`batches/${emptyId}/cancel`);
     expect(emptyCancelled.status).toBe(200);
     expect(emptyCancelled.result.batch.state).toBe("cancelled");
 
-    // 2) An unconfirmed file batch holds its item in intake_items (record_count=1)
-    //    while batch.counts.hits stays 0 until confirmed; cancel or 7-day sweep ends it.
-    const unconfirmedId = await f.batch("file");
+    // 2) An unpreviewed file batch stays collecting (record_count=1, hits=0);
+    //    cancel or 7-day sweep ends it and removes its staged candidate transfer.
+    const unpreviewedId = await f.batch("file");
     expect(
       (
         await f.upload(
-          `batches/${unconfirmedId}/file-items`,
-          recognitionPdf({ pages: [[{ text: "Unconfirmed PDF" }]] }),
-          "Unconfirmed.pdf",
+          `batches/${unpreviewedId}/file-items`,
+          recognitionPdf({ pages: [[{ text: "Unpreviewed PDF" }]] }),
+          "Unpreviewed.pdf",
         )
       ).status,
     ).toBe(200);
-    await f.ready(unconfirmedId);
-    const status = (await f.post(`batches/${unconfirmedId}/status`)).result
+    const status = (await f.post(`batches/${unpreviewedId}/status`)).result
       .batch;
-    expect(status.state).toBe("awaiting-confirmation");
+    expect(status.state).toBe("collecting");
     expect(status.counts.hits).toBe(0);
     expect(
-      (await f.post(`batches/${unconfirmedId}/items`)).result.items,
+      (await f.post(`batches/${unpreviewedId}/items`)).result.items,
     ).toHaveLength(1);
 
-    // After 7 days, maintenance sweep cancels the awaiting-confirmation batch
+    // After 7 days, maintenance sweep cancels the unpreviewed collecting batch
     // and removes its staged candidate transfer.
     f.advance();
     await f.app.importSessions.sweep();
-    const expired = (await f.post(`batches/${unconfirmedId}/status`)).result
+    const expired = (await f.post(`batches/${unpreviewedId}/status`)).result
       .batch;
     expect(expired.state).toBe("cancelled");
     expect(
       f.sql(
-        `SELECT transfer_id FROM execution_candidates WHERE json_extract(record_json,'$.capture.session_id')='${unconfirmedId}'`,
+        `SELECT transfer_id FROM execution_candidates WHERE json_extract(record_json,'$.capture.session_id')='${unpreviewedId}'`,
       ),
     ).toEqual([]);
   } finally {
