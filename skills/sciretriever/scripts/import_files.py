@@ -297,7 +297,11 @@ def collect(paths):
             raise OSError("Not a file or folder")
         root = root.resolve()
         for directory, subdirs, names in os.walk(root, followlinks=False):
-            subdirs[:] = sorted(n for n in subdirs if not (Path(directory) / n).is_symlink())
+            subdirs[:] = sorted(
+                n
+                for n in subdirs
+                if not n.startswith(".") and not (Path(directory) / n).is_symlink()
+            )
             for name in sorted(names):
                 if name.startswith("."):
                     continue
@@ -326,8 +330,14 @@ def index_paths(paths):
         root = root.resolve()
         root_name = root.name.casefold() if root.name else ""
         for directory, subdirs, names in os.walk(root, followlinks=False):
-            subdirs[:] = [n for n in subdirs if not (Path(directory) / n).is_symlink()]
+            subdirs[:] = [
+                n
+                for n in subdirs
+                if not n.startswith(".") and not (Path(directory) / n).is_symlink()
+            ]
             for name in names:
+                if name.startswith("."):
+                    continue
                 full_path = Path(directory) / name
                 if full_path.is_symlink() or not full_path.is_file():
                     continue
@@ -629,6 +639,13 @@ def _print_report(
         f"未配对的文件 {fc('unpaired')} 个，未交的文件 {fc('missing')} 个。",
         file=output,
     )
+    path_folders = summary.get("path_folders")
+    if isinstance(path_folders, dict):
+        pf = lambda key: int(path_folders.get(key) or 0)  # noqa: E731
+        print(
+            f"层级文件夹：新建 {pf('created')} 个，沿用 {pf('reused')} 个，放入 {pf('placed')} 篇。",
+            file=output,
+        )
     print(
         f"全文取得情况：共 {ft('total')} 篇，已有全文 {ft('obtained')} 篇，"
         f"缺全文 {ft('missing')} 篇，已穷尽 {ft('exhausted')} 篇。",
@@ -755,11 +772,24 @@ def run(
                 raise
             clear_state(config_dir, saved_id)
 
+    has_folder = any(
+        not Path(p).expanduser().is_symlink() and Path(p).expanduser().is_dir()
+        for p in paths
+    )
+    use_path_folders = has_folder and exported is None
+
     if batch_id is None:
         try:
             folder_ids = resolve_folders(client, list(folders or []))
         except InputProblem as error:
             print(str(error), file=output)
+            return 2
+
+        if use_path_folders and len(folder_ids) > 1:
+            print(
+                "按文件夹层级建文件夹时，--folder 至多只能指定一个目标父文件夹。未建批次。",
+                file=output,
+            )
             return 2
 
         if exported is not None:
@@ -782,6 +812,8 @@ def run(
         }
         if folder_ids:
             create_req["folder_ids"] = folder_ids
+        if use_path_folders:
+            create_req["path_folders"] = True
         current = client.call("/api/v1/intake/batches", create_req)["batch"]
         batch_id = current["batch_id"]
         save_state(config_dir, batch_id, given)

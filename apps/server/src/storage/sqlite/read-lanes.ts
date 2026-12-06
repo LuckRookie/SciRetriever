@@ -44,6 +44,8 @@ export const SQLITE_READ_LANES = {
       "import_read.workflow",
       "import_read.file",
       "import_read.folder",
+      "import_read.folder-visible",
+      "import_read.folder-by-name",
       "import_read.result",
       "import_read.results",
       "import_read.files",

@@ -645,9 +645,10 @@ it("parses folder_ids and batch list states filters while rejecting removed conf
     import_user_tags: true,
     metadata_only: false,
     folder_ids: [f1, f2],
+    path_folders: false,
   });
 
-  // Defaults when folder_ids is omitted
+  // Defaults when folder_ids and path_folders are omitted
   expect(
     parseIntakeCreate({
       format: "bibtex",
@@ -656,7 +657,33 @@ it("parses folder_ids and batch list states filters while rejecting removed conf
     }),
   ).toMatchObject({
     folder_ids: [],
+    path_folders: false,
   });
+
+  // path_folders: true parsing & error status mapping
+  expect(
+    parseIntakeCreate({
+      format: "file",
+      source: null,
+      scope: "Folder tree",
+      folder_ids: [f1],
+      path_folders: true,
+    }),
+  ).toMatchObject({
+    folder_ids: [f1],
+    path_folders: true,
+  });
+  for (const bad of [null, 1, "true"]) {
+    expect(() =>
+      parseIntakeCreate({
+        format: "file",
+        source: null,
+        scope: "Folder tree",
+        path_folders: bad,
+      }),
+    ).toThrow();
+  }
+  expect(INTAKE_ERROR_STATUSES["intake-path-folders-parent"]).toBe(400);
 
   // Removed confirmation field and invalid folder_ids are rejected
   for (const bad of [

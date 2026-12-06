@@ -71,6 +71,7 @@ export interface StoredImportSession {
   readonly file_name: string | null;
   readonly import_user_tags: boolean;
   readonly metadata_only: boolean;
+  readonly path_folders: boolean;
   readonly state: IntakeBatch["state"];
   readonly confirmation: IntakeBatch["confirmation"];
   readonly folder_ids: readonly string[];
@@ -153,6 +154,13 @@ export type ImportRead =
   /** Settled files whose item still has annotations without a result (6.4.13). */
   | { op: "annotation-files"; batch_id: string }
   | { op: "folder"; folder_id: string | null; parent_id: string | null }
+  | { op: "folder-visible"; folder_id: string }
+  | {
+      op: "folder-by-name";
+      parent_id: string | null;
+      name: string;
+      batch_id: string;
+    }
   | { op: "intake-member"; batch_id: string; literature_id: string };
 export type ImportWrite =
   | { op: "items-write"; action: IntakeItemWrite }
@@ -258,7 +266,8 @@ export type ImportWrite =
       summary: ImportSummary | null;
       now: string;
     }
-  | { op: "retire-parts"; batch_id: string };
+  | { op: "retire-parts"; batch_id: string }
+  | { op: "restore-folder"; folder_id: string };
 function fail(code: string): never {
   throw Object.assign(new Error("Import storage rejected"), { code });
 }
@@ -277,7 +286,7 @@ function nullable(v: SQLOutputValue | undefined): string | null {
 function row(db: DatabaseSync, id: string): Row {
   const r = db
     .prepare(
-      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
+      "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,coalesce(json_extract(b.request_json,'$.path_folders'),0) AS path_folders,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE batch_id=?",
     )
     .get(id);
   if (!r) fail("intake-batch-state");
@@ -299,6 +308,7 @@ function session(db: DatabaseSync, r: Row): StoredImportSession {
     file_name: nullable(r.file_name),
     import_user_tags: r.import_user_tags === 1,
     metadata_only: r.metadata_only === 1,
+    path_folders: r.path_folders === 1,
     state: r.state as IntakeBatch["state"],
     confirmation: r.confirmation as IntakeBatch["confirmation"],
     folder_ids: JSON.parse(str(r.folder_ids_json)) as string[],
@@ -504,7 +514,7 @@ export function readImportStorage(
   if (r.op === "active")
     return db
       .prepare(
-        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
+        "SELECT s.batch_id,s.library_key,s.library_json,s.format,s.scope,s.file_name,s.import_user_tags,s.active,s.phase,s.storage_failures,s.created_at,s.updated_at,s.last_file_at,s.metadata_complete,s.record_count,s.summary_json,s.folder_ids_json,s.recognition_started,b.state,b.result,b.confirmation,b.confirmed_at,b.finished_at,b.initiated_by,b.origin,b.owner_pid,coalesce(json_extract(b.request_json,'$.metadata_only'),0) AS metadata_only,coalesce(json_extract(b.request_json,'$.path_folders'),0) AS path_folders,json_extract(b.request_json,'$.source') AS reference_source_json FROM import_sessions s JOIN intake_batches b USING(batch_id) WHERE s.active=1 ORDER BY s.created_at,s.batch_id",
       )
       .all()
       .map((r) => session(db, r));
@@ -604,6 +614,26 @@ export function readImportStorage(
         .all(r.parent_id)
         .map((v) => str(v.name)),
     };
+  if (r.op === "folder-visible")
+    return !!db
+      .prepare(
+        "SELECT 1 FROM folders WHERE folder_id=? AND NOT EXISTS(SELECT 1 FROM intake_withdrawn_objects w WHERE w.object_kind='folder' AND w.object_id=folders.folder_id)",
+      )
+      .get(r.folder_id);
+  if (r.op === "folder-by-name") {
+    const found = db
+      .prepare(
+        "SELECT folder_id,EXISTS(SELECT 1 FROM intake_withdrawn_objects w WHERE w.object_kind='folder' AND w.object_id=folders.folder_id) AS withdrawn,EXISTS(SELECT 1 FROM intake_batch_objects o WHERE o.batch_id=? AND o.object_kind='folder' AND o.object_id=folders.folder_id) AS owned FROM folders WHERE parent_id IS ? AND name=?",
+      )
+      .get(r.batch_id, r.parent_id, r.name);
+    return found
+      ? {
+          folder_id: str(found.folder_id),
+          withdrawn: found.withdrawn === 1,
+          owned: found.owned === 1,
+        }
+      : null;
+  }
   if (r.op === "intake-member")
     return (
       db
@@ -1110,7 +1140,7 @@ export function writeImportStorage(
       );
       insertImportFiles(db, r.batch_id, r.item_id, r.files);
       if (r.op === "resolve-result") resolvedBatchResult(db, r.batch_id);
-      if (r.op === "resolve-result" && r.summary !== undefined)
+      if (r.summary !== undefined)
         db.prepare(
           "UPDATE import_sessions SET storage_failures=0,updated_at=?,summary_json=? WHERE batch_id=?",
         ).run(r.now, summaryJson(r.summary), r.batch_id);
@@ -1219,6 +1249,10 @@ export function writeImportStorage(
           r.batch_id,
         );
       }
+    } else if (r.op === "restore-folder") {
+      db.prepare(
+        "DELETE FROM intake_withdrawn_objects WHERE object_kind='folder' AND object_id=?",
+      ).run(r.folder_id);
     } else {
       const s = live(db, r.batch_id, ["finished", "cancelled", "withdrawn"]);
       void s;
