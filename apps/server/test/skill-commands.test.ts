@@ -430,6 +430,7 @@ it("executes every import.md skill command against a synthetic production HTTP l
     const pdfsOnly = await shell(fillPlaceholders(intake[0]!));
     expect(pdfsOnly).toContain("批次编号：");
     expect(pdfsOnly).toContain("书目统计：");
+    expect(pdfsOnly).toContain("层级文件夹：新建 2 个，沿用 0 个，放入 1 篇。");
     expect(pdfsOnly).toContain("全文取得情况：");
     expect(pdfsOnly).toMatch(/\?view=disc&session=[0-9a-f-]+/u);
     expect(pdfsOnly.includes(FILES_DIR)).toBe(false);

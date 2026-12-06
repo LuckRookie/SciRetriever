@@ -32,6 +32,7 @@ import {
   type IntakeBatchListFilters,
   type IntakeLookupResult,
   type IntakeLookupSummary,
+  type IntakePathFoldersSummary,
   type MetadataObservation,
   type Identifier,
   type LiteratureMetadata,
@@ -196,7 +197,69 @@ function storageFailure(error: unknown): boolean {
   }
   return false;
 }
-function blank(): ImportSummary {
+interface PathFoldersCheckpoint {
+  readonly folders: Record<
+    string,
+    { readonly folder_id: string; readonly kind: "created" | "reused" }
+  >;
+  readonly placed: string[];
+  parent_missing?: boolean;
+}
+type SummaryWithCheckpoint = ImportSummary & {
+  readonly _path_folders_state?: PathFoldersCheckpoint;
+};
+function emptyPathFoldersSummary(): IntakePathFoldersSummary {
+  return { created: 0, reused: 0, placed: 0 };
+}
+function summarizePathFolders(
+  state: PathFoldersCheckpoint,
+): IntakePathFoldersSummary {
+  let created = 0;
+  let reused = 0;
+  for (const entry of Object.values(state.folders)) {
+    if (entry.kind === "created") created++;
+    else reused++;
+  }
+  return { created, reused, placed: state.placed.length };
+}
+function restorePathFoldersCheckpoint(
+  summary: Omit<ImportSummary, "full_text"> | null,
+): PathFoldersCheckpoint {
+  const saved = (
+    summary as
+      | (Omit<ImportSummary, "full_text"> & {
+          readonly _path_folders_state?: PathFoldersCheckpoint;
+        })
+      | null
+  )?._path_folders_state;
+  if (!saved) return { folders: {}, placed: [] };
+  const folders: PathFoldersCheckpoint["folders"] = {};
+  for (const [k, v] of Object.entries(saved.folders ?? {}))
+    folders[k] = { folder_id: v.folder_id, kind: v.kind };
+  return {
+    folders,
+    placed: Array.isArray(saved.placed) ? [...saved.placed] : [],
+    ...(saved.parent_missing ? { parent_missing: true } : {}),
+  };
+}
+function truncatePathFolderName(raw: string): string {
+  const normalized = raw.trim().normalize("NFC");
+  let result = "";
+  for (const character of normalized) {
+    if (result.length + character.length > 128) break;
+    result += character;
+  }
+  return result.trim();
+}
+function pathFolderSegments(relativePath: string | null | undefined): string[] {
+  if (!relativePath) return [];
+  return relativePath
+    .split("/")
+    .slice(0, -1)
+    .map(truncatePathFolderName)
+    .filter((segment) => segment.length > 0);
+}
+function blank(pathFolders = false): ImportSummary {
   return {
     full_text: { total: 0, obtained: 0, missing: 0, exhausted: 0 },
     records: {
@@ -222,6 +285,7 @@ function blank(): ImportSummary {
     },
     annotations: { supported: 0, unsupported: 0, imported: 0, deferred: 0 },
     excluded: [],
+    path_folders: pathFolders ? emptyPathFoldersSummary() : null,
   };
 }
 function selected(record: ImportRecord) {
@@ -231,15 +295,30 @@ function selected(record: ImportRecord) {
     ) ?? null
   );
 }
-/** Summaries saved before `clues_unread` existed report it as zero. */
+/** Summaries saved before `clues_unread` existed report it as zero; strips internal checkpoint state. */
 function withCluesUnread<T extends Pick<ImportSummary, "records">>(
   summary: T,
+  pathFolders?: boolean,
 ): T {
-  return summary.records.clues_unread
-    ? summary
+  const { _path_folders_state: _ignored, ...rest } = summary as T & {
+    readonly _path_folders_state?: unknown;
+  };
+  void _ignored;
+  const cleaned = rest as T & {
+    path_folders?: IntakePathFoldersSummary | null;
+  };
+  const nextPathFolders =
+    pathFolders === undefined
+      ? (cleaned.path_folders ?? null)
+      : pathFolders
+        ? (cleaned.path_folders ?? emptyPathFoldersSummary())
+        : null;
+  const base = { ...cleaned, path_folders: nextPathFolders } as T;
+  return base.records.clues_unread
+    ? base
     : {
-        ...summary,
-        records: { ...summary.records, clues_unread: emptyIntakeCluesUnread() },
+        ...base,
+        records: { ...base.records, clues_unread: emptyIntakeCluesUnread() },
       };
 }
 function addExcluded(summary: ImportSummary, kind: string, count = 1) {
@@ -316,7 +395,10 @@ export class ImportSessionReadService {
       op: "aggregate",
       batch_id: s.batch_id,
     });
-    return withCluesUnread({ ...blank(), ...s.summary, ...counts });
+    return withCluesUnread(
+      { ...blank(s.path_folders), ...s.summary, ...counts },
+      s.path_folders,
+    );
   }
   report(
     id: string,
@@ -336,8 +418,9 @@ export class ImportSessionReadService {
         cursor,
         limit,
       });
+      const pathFolders = batch.request.path_folders === true;
       const summary = {
-        ...blank(),
+        ...blank(pathFolders),
         ...storedSummary,
         ...counts,
         full_text: batch.full_text,
@@ -354,7 +437,7 @@ export class ImportSessionReadService {
       return {
         batch,
         estimated: false as const,
-        summary: withCluesUnread(summary),
+        summary: withCluesUnread(summary, pathFolders),
         // A lookup item is one submitted line: record_index + 1 and its text.
         items:
           batch.request.format === "lookup"
@@ -619,6 +702,9 @@ export class ImportSessionService extends ImportSessionReadService {
     // Zotero data is always one Zotero library (literature materials 6.4.9).
     if (r.format === "zotero-api" && r.source?.system !== "zotero")
       throw new ImportSessionError("intake-input-invalid");
+    // path_folders builds a hierarchy under at most one target parent folder (6.4.18).
+    if (r.path_folders && r.folder_ids.length > 1)
+      throw new ImportSessionError("intake-path-folders-parent");
     const adhoc = r.source === null;
     const source = r.source ?? {
       system: "file",
@@ -669,6 +755,7 @@ export class ImportSessionService extends ImportSessionReadService {
         format: r.format,
         file_name: r.file_name,
         metadata_only: r.metadata_only,
+        path_folders: r.path_folders,
         ...(overrides?.referenceSource
           ? { source: overrides.referenceSource }
           : {}),
@@ -853,7 +940,7 @@ export class ImportSessionService extends ImportSessionReadService {
       groups = new Map<string, ImportGroup>(),
       references = new Set<string>(),
       decoded = new Map<number, ImportAdapterResult>(),
-      summary = blank(),
+      summary = blank(s.path_folders),
       zotero = s.format === "zotero-api",
       zoteroAnnotations: {
         record: ImportRecord;
@@ -1797,7 +1884,10 @@ export class ImportSessionService extends ImportSessionReadService {
         const rec = this.progress(id, files, lookup);
         const summary =
           s.state === "running" && !s.metadata_complete
-            ? withCluesUnread({ ...blank(), ...s.summary })
+            ? withCluesUnread(
+                { ...blank(s.path_folders), ...s.summary },
+                s.path_folders,
+              )
             : await this.summary(s);
         return {
           batch,
@@ -2383,6 +2473,23 @@ export class ImportSessionService extends ImportSessionReadService {
       });
       s = await this.stored(id);
     });
+    const pathState = s.path_folders
+      ? restorePathFoldersCheckpoint(s.summary)
+      : null;
+    if (pathState) {
+      (
+        prepared.summary as { path_folders: IntakePathFoldersSummary | null }
+      ).path_folders = summarizePathFolders(pathState);
+      const savedMissing = s.summary?.excluded.find(
+        (e) => e.kind === "intake-folder-target-missing",
+      );
+      if (savedMissing && savedMissing.count > 0)
+        addExcluded(
+          prepared.summary,
+          "intake-folder-target-missing",
+          savedMissing.count,
+        );
+    }
     const groupCache = new Map<string, string>();
     for (const group of prepared.groups.keys())
       await this.writes.run(async () => {
@@ -2404,7 +2511,7 @@ export class ImportSessionService extends ImportSessionReadService {
       for (const item of prepared.decoded.get(sequence)!.items) {
         if (this.stop.signal.aborted || this.stopping.has(id))
           return this.project(await this.stored(id));
-        await this.admitItem(s, prepared, sequence, item);
+        await this.admitItem(s, prepared, sequence, item, pathState);
       }
     const current = await this.stored(id);
     if (
@@ -2422,7 +2529,10 @@ export class ImportSessionService extends ImportSessionReadService {
     await this.write({
       op: "metadata-done",
       batch_id: id,
-      summary: { ...prepared.summary, ...aggregate },
+      summary: withCluesUnread(
+        { ...prepared.summary, ...aggregate },
+        s.path_folders,
+      ),
       now: new Date(this.now()).toISOString(),
     });
     this.failures.delete(id);
@@ -2437,8 +2547,9 @@ export class ImportSessionService extends ImportSessionReadService {
     >,
     sequence: number,
     item: ImportAdapterResult["items"][number],
+    pathState: PathFoldersCheckpoint | null = null,
   ) {
-    await this.admitRecord(s, prepared, sequence, item);
+    await this.admitRecord(s, prepared, sequence, item, undefined, pathState);
     await this.admitRetainedFile(s.batch_id, prepared, sequence, item);
   }
   private async admitRecord(
@@ -2450,6 +2561,7 @@ export class ImportSessionService extends ImportSessionReadService {
     sequence: number,
     item: ImportAdapterResult["items"][number],
     resolving?: StoredIntakeItem,
+    pathState: PathFoldersCheckpoint | null = null,
   ) {
     const id = s.batch_id;
     await this.writes.run(async () => {
@@ -2750,19 +2862,44 @@ export class ImportSessionService extends ImportSessionReadService {
                     state: "settled",
                   };
             try {
-              const missingTargetFolders = await this.addFolders(
-                s,
-                record,
-                prepared.groups,
-                decision.literature_id,
-              );
-              if (missingTargetFolders > 0) {
-                addExcluded(
-                  prepared.summary,
-                  "intake-folder-target-missing",
-                  missingTargetFolders,
+              const pathSegments =
+                pathState && sequence === IMPORT_LIMITS.parts
+                  ? pathFolderSegments(retained?.work?.relative_path)
+                  : [];
+              if (pathState && pathSegments.length > 0) {
+                const parentMissing = await this.addPathFolders(
+                  s,
+                  pathState,
+                  pathSegments,
+                  decision.literature_id,
                 );
+                if (parentMissing)
+                  addExcluded(
+                    prepared.summary,
+                    "intake-folder-target-missing",
+                    1,
+                  );
+                (
+                  prepared.summary as {
+                    path_folders: IntakePathFoldersSummary | null;
+                  }
+                ).path_folders = summarizePathFolders(pathState);
                 summaryUpdated = true;
+              } else {
+                const missingTargetFolders = await this.addFolders(
+                  s,
+                  record,
+                  prepared.groups,
+                  decision.literature_id,
+                );
+                if (missingTargetFolders > 0) {
+                  addExcluded(
+                    prepared.summary,
+                    "intake-folder-target-missing",
+                    missingTargetFolders,
+                  );
+                  summaryUpdated = true;
+                }
               }
             } catch (error) {
               if (
@@ -2825,7 +2962,17 @@ export class ImportSessionService extends ImportSessionReadService {
         title: record?.metadata.title ?? null,
         mapping,
         files,
-        ...(resolving && summaryUpdated ? { summary: prepared.summary } : {}),
+        ...(summaryUpdated
+          ? {
+              summary:
+                !resolving && pathState
+                  ? ({
+                      ...prepared.summary,
+                      _path_folders_state: pathState,
+                    } as SummaryWithCheckpoint)
+                  : prepared.summary,
+            }
+          : {}),
         now: new Date(this.now()).toISOString(),
       });
       this.failures.delete(id);
@@ -2982,6 +3129,98 @@ export class ImportSessionService extends ImportSessionReadService {
     );
     cache.set(id, folder);
     return folder;
+  }
+  private async addPathFolders(
+    s: StoredImportSession,
+    pathState: PathFoldersCheckpoint,
+    segments: readonly string[],
+    literatureId: string,
+  ): Promise<boolean> {
+    let parentMissingNow = false;
+    let rootParentId: string | null = null;
+    if (s.folder_ids.length === 1) {
+      if (!pathState.parent_missing) {
+        const visible = await this.read<boolean>({
+          op: "folder-visible",
+          folder_id: s.folder_ids[0]!,
+        });
+        if (visible) rootParentId = s.folder_ids[0]!;
+        else {
+          pathState.parent_missing = true;
+          parentMissingNow = true;
+        }
+      }
+    }
+    let parentId: string | null = rootParentId;
+    for (let depth = 0; depth < segments.length; depth++) {
+      const segment = segments[depth]!;
+      const key = JSON.stringify([
+        rootParentId ?? "",
+        ...segments.slice(0, depth + 1),
+      ]);
+      const cached = pathState.folders[key];
+      if (
+        cached &&
+        (await this.read<boolean>({
+          op: "folder-visible",
+          folder_id: cached.folder_id,
+        }))
+      ) {
+        parentId = cached.folder_id;
+        continue;
+      }
+      const found = await this.read<{
+        folder_id: string;
+        withdrawn: boolean;
+        owned: boolean;
+      } | null>({
+        op: "folder-by-name",
+        parent_id: parentId,
+        name: segment,
+        batch_id: s.batch_id,
+      });
+      if (found) {
+        if (found.withdrawn)
+          await this.write({
+            op: "restore-folder",
+            folder_id: found.folder_id,
+          });
+        pathState.folders[key] = {
+          folder_id: found.folder_id,
+          kind: found.owned ? "created" : "reused",
+        };
+        parentId = found.folder_id;
+        continue;
+      }
+      const folderId = randomUUID();
+      const command = parseFolderOperation({
+        operation: "create",
+        request: { parent_id: parentId, name: segment, position: null },
+      });
+      await this.database.folders({
+        ...command,
+        folder_id: folderId,
+        intake_batch_id: s.batch_id,
+        actor: activityContext().actor,
+        now: new Date(this.now()).toISOString(),
+      });
+      pathState.folders[key] = { folder_id: folderId, kind: "created" };
+      parentId = folderId;
+    }
+    await this.folders.manage(
+      {
+        operation: "add",
+        request: {
+          folder_id: parentId!,
+          literature_ids: [literatureId],
+        },
+      },
+      undefined,
+      s.batch_id,
+    );
+    if (!pathState.placed.includes(literatureId))
+      pathState.placed.push(literatureId);
+    return parentMissingNow;
   }
   private async addFolders(
     s: StoredImportSession,
@@ -3976,6 +4215,7 @@ export class ImportSessionService extends ImportSessionReadService {
           import_user_tags: false,
           metadata_only: false,
           folder_ids: [],
+          path_folders: false,
         },
         { kind: "local", origin },
         { label: batchLabel, referenceSource },

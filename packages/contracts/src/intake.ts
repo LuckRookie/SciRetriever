@@ -125,6 +125,7 @@ export interface IntakeBatch {
     readonly format?: string;
     readonly file_name?: string | null;
     readonly metadata_only?: boolean;
+    readonly path_folders?: boolean;
     readonly providers?: readonly string[];
     readonly source?: IntakeReferenceSource;
   };
@@ -727,7 +728,7 @@ function parseIntakeBatchFields(
       : kind === "citation"
         ? ["seed_literature_id", "direction", "providers"]
         : kind === "import"
-          ? ["format", "file_name", "metadata_only", "source"]
+          ? ["format", "file_name", "metadata_only", "path_folders", "source"]
           : [],
   );
   const request: IntakeBatch["request"] = {
@@ -746,6 +747,12 @@ function parseIntakeBatchFields(
       : {
           metadata_only:
             typeof q.metadata_only === "boolean" ? q.metadata_only : fail(),
+        }),
+    ...(q.path_folders === undefined
+      ? {}
+      : {
+          path_folders:
+            typeof q.path_folders === "boolean" ? q.path_folders : fail(),
         }),
     ...(q.file_name === undefined
       ? {}
@@ -1229,8 +1236,15 @@ export interface IntakeSummary {
     readonly by_reason?: Readonly<Record<IntakeAnnotationReason, number>>;
   };
   readonly excluded: readonly IntakeExcluded[];
+  /** Folder hierarchy built from uploaded relative paths (6.4.18), or null when path_folders is off. */
+  readonly path_folders: IntakePathFoldersSummary | null;
   /** `lookup` batches only. */
   readonly lookup?: IntakeLookupSummary;
+}
+export interface IntakePathFoldersSummary {
+  readonly created: number;
+  readonly reused: number;
+  readonly placed: number;
 }
 export type IntakeRecognitionStep = 1 | 2 | 3;
 export interface IntakeRecognitionCurrent {
@@ -1328,7 +1342,13 @@ export function parseIntakeCreate(value: unknown) {
   const r = importObject(
     value,
     ["format", "source", "scope"],
-    ["import_user_tags", "file_name", "metadata_only", "folder_ids"],
+    [
+      "import_user_tags",
+      "file_name",
+      "metadata_only",
+      "folder_ids",
+      "path_folders",
+    ],
   );
   if (
     r.import_user_tags !== undefined &&
@@ -1336,6 +1356,8 @@ export function parseIntakeCreate(value: unknown) {
   )
     throw new ContractValidationError();
   if (r.metadata_only !== undefined && typeof r.metadata_only !== "boolean")
+    throw new ContractValidationError();
+  if (r.path_folders !== undefined && typeof r.path_folders !== "boolean")
     throw new ContractValidationError();
   const folder_ids =
     r.folder_ids === undefined
@@ -1372,6 +1394,7 @@ export function parseIntakeCreate(value: unknown) {
   }
   const format = importString(r.format, 64);
   const metadata_only = r.metadata_only === true;
+  const path_folders = r.path_folders === true;
   return {
     format,
     source,
@@ -1383,6 +1406,7 @@ export function parseIntakeCreate(value: unknown) {
     import_user_tags: r.import_user_tags !== false,
     metadata_only,
     folder_ids,
+    path_folders,
   };
 }
 export function parseIntakeData(value: unknown): IntakeData {
@@ -1604,7 +1628,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "POST",
     "/api/v1/intake/batches",
     "create",
-    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean,folder_ids?:UUID[]}",
+    "{format,source:null|{system,library_id,identity:global|local,name},scope,import_user_tags?:boolean,file_name?:string|null,metadata_only?:boolean,folder_ids?:UUID[],path_folders?:boolean}",
     "{batch:IntakeBatch}",
   ],
   [
@@ -1702,6 +1726,7 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-group-cycle": 400,
   "intake-group-depth": 400,
   "intake-folder-target-missing": 400,
+  "intake-path-folders-parent": 400,
   "intake-file-hash-mismatch": 400,
   "intake-file-size-mismatch": 400,
   "intake-upload-cancelled": 400,

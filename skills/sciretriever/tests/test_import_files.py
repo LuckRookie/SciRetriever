@@ -69,6 +69,8 @@ class FakeLibrary:
                     return self.ok({"items": list(library.folders)})
                 if self.path == "/api/v1/intake/batches":
                     req = json.loads(raw)["request"]
+                    if req.get("path_folders") and len(req.get("folder_ids") or []) > 1:
+                        return self.send_json(400, {"code": "intake-path-folders-parent"})
                     library.created.append(req)
                     library.state = "collecting"
                     library.result = None
@@ -284,6 +286,12 @@ class FakeLibrary:
             return summary
         rejected = sum(1 for i in self.file_items if i.get("disposition") == "rejected")
         created = len(self.file_items) - rejected
+        last_req = self.created[-1] if self.created else {}
+        path_folders = (
+            {"created": 2, "reused": 1, "placed": created}
+            if last_req.get("path_folders")
+            else None
+        )
         return {
             "records": {
                 "created": created,
@@ -306,6 +314,7 @@ class FakeLibrary:
             },
             "full_text": self._full_text_counts(),
             "excluded": [],
+            "path_folders": path_folders,
         }
 
     def close(self):
@@ -335,6 +344,8 @@ class ImportFilesTests(unittest.TestCase):
     def test_pdfs_only_collects_without_symlinks_and_prints_full_report(self):
         folder = self.root / "papers"
         (folder / "sub").mkdir(parents=True)
+        (folder / ".hidden_dir").mkdir(parents=True)
+        (folder / ".hidden_dir" / "ignored.pdf").write_bytes(PDF)
         (folder / "sub" / "one.pdf").write_bytes(PDF)
         (folder / "two.PDF").write_bytes(PDF)
         (folder / "broken.pdf").write_bytes(b"not a pdf")
@@ -351,6 +362,7 @@ class ImportFilesTests(unittest.TestCase):
         self.assertEqual(len(self.library.created), 1)
         self.assertEqual(self.library.created[0]["format"], "file")
         self.assertIsNone(self.library.created[0]["source"])
+        self.assertTrue(self.library.created[0].get("path_folders"))
         self.assertEqual(
             sorted(i["relative"] for i in self.library.file_items),
             ["papers/broken.pdf", "papers/sub/one.pdf", "papers/two.PDF"],
@@ -363,11 +375,14 @@ class ImportFilesTests(unittest.TestCase):
         self.assertIn("不接纳 1 篇", text)
         self.assertIn("书目待补 1 篇", text)
         self.assertIn("未配对的文件 0 个，未交的文件 0 个", text)
+        self.assertIn("层级文件夹：新建 2 个，沿用 1 个，放入 2 篇。", text)
         self.assertIn("全文取得情况：共 2 篇，已有全文 1 篇，缺全文 1 篇，已穷尽 0 篇", text)
         self.assertIn("broken.pdf（pdf-invalid）", text)
         self.assertIn("未识别的文件（未提交，共 1 个）", text)
         self.assertIn("  readme.md", text)
         self.assertNotIn(".DS_Store", text)
+        self.assertNotIn(".hidden_dir", text)
+        self.assertNotIn("ignored.pdf", text)
         self.assertNotIn("secret.pdf", text)
         # Local state is cleared once finished report has been printed.
         self.assertFalse((self.library.config / imp.STATE_FILE).exists())
@@ -451,6 +466,8 @@ class ImportFilesTests(unittest.TestCase):
         code, text = self.run_cli(str(bundle))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.library.created[0]["format"], "bibtex")
+        self.assertFalse(self.library.created[0].get("path_folders", False))
+        self.assertNotIn("层级文件夹：", text)
         self.assertEqual(self.library.created[0]["file_name"], "refs.bib")
         self.assertEqual(len(self.library.data_parts), 1)
         self.assertEqual(self.library.data_parts[0]["data"], bib)
@@ -493,6 +510,24 @@ class ImportFilesTests(unittest.TestCase):
         code, text = self.run_cli("--folder", "课题组/共享名", str(pdf))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.library.created[0]["folder_ids"], [FOLDER_DUP1])
+        self.assertFalse(self.library.created[0].get("path_folders", False))
+
+        # Folder import without export enables path_folders and rejects >1 --folder without creating a batch.
+        self.library.created.clear()
+        pdf_dir = self.root / "tree"
+        pdf_dir.mkdir()
+        (pdf_dir / "a.pdf").write_bytes(PDF)
+        code, text = self.run_cli("--folder", "课题组", "--folder", FOLDER_B, str(pdf_dir))
+        self.assertEqual(code, 2, text)
+        self.assertIn("至多只能指定一个", text)
+        self.assertEqual(self.library.created, [])
+
+        # Single --folder with folder import succeeds and passes both folder_ids and path_folders: true.
+        code, text = self.run_cli("--folder", "课题组", str(pdf_dir))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertEqual(self.library.created[0]["folder_ids"], [FOLDER_A])
+        self.assertTrue(self.library.created[0].get("path_folders"))
 
     def test_format_detection_gb18030_and_export_guards(self):
         # GB18030 CNKI NoteExpress .txt is detected and decoded cleanly.
