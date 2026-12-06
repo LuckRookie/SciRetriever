@@ -242,7 +242,7 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
     await view.getByText("估计（入库时按当时的文献库重新判定）").waitFor();
     await expect
       .poll(() => view.getByLabel("书目计数").textContent())
-      .toBe("新增 118已在库 30恢复 4冲突 2疑似重复 3书目不全 5未接纳 1");
+      .toBe("新增 118已在库 30恢复 4冲突 2疑似重复 3书目不全 5未入库 1");
     expect(await view.getByLabel("文件计数").textContent()).toBe(
       "要上传 118只核对 30",
     );
@@ -250,7 +250,7 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
     expect(await view.getByLabel("不导入的内容计数").textContent()).toBe(
       "笔记 6",
     );
-    await view.getByText("正在认篇 3 / 10，认完即入库").waitFor();
+    await view.getByText("正在识别 3 / 10，识别完成后即入库").waitFor();
     const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
     if (shots) {
       await mkdir(shots, { recursive: true });
@@ -281,27 +281,27 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
     });
     await page.reload();
     const duplicates = view.getByRole("group", { name: "疑似重复" }),
-      candidates = view.getByRole("group", { name: "可能是这一篇" }),
+      candidates = view.getByRole("group", { name: "可能匹配" }),
       unpaired = view.getByRole("group", { name: "未配对的文件" });
     await duplicates
-      .getByRole("heading", { name: "疑似重复 3 · 已作为新的一篇入库" })
+      .getByRole("heading", { name: "疑似重复 3 · 已作为新文献入库" })
       .waitFor();
     await duplicates.getByText("Solid electrolytes: a review").waitFor();
     await duplicates
       .getByText(
-        "库里：Solid electrolytes, reviewed · Doe · 2020；Solid-state electrolytes · Roe · 2019",
+        "文献库中：Solid electrolytes, reviewed · Doe · 2020；Solid-state electrolytes · Roe · 2019",
       )
       .waitFor();
     await candidates
       .getByRole("heading", {
-        name: "可能是这一篇 1 · 已按书目不全入库，可用“识别书目”再认",
+        name: "可能匹配 1 · 已按书目不全入库，可用“识别书目”重新识别",
       })
       .waitFor();
     await candidates
       .getByText("候选：Argyrodite electrolyte one · Ada Li · 2021")
       .waitFor();
     await unpaired
-      .getByRole("heading", { name: "未配对的文件 1 · 没有入库" })
+      .getByRole("heading", { name: "未配对的文件 1 · 未入库" })
       .waitFor();
     await unpaired.getByText("supplement.pdf").waitFor();
     if (shots) {
@@ -320,7 +320,7 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
           .count(),
       ).toBe(0);
     // 去扫库 opens 任务 → 疑似重复.
-    await duplicates.getByRole("button", { name: "去扫库" }).click();
+    await duplicates.getByRole("button", { name: "查看疑似重复" }).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("view"))
       .toBe("dups");
@@ -376,13 +376,13 @@ it("runs to its end without anyone confirming, follows the progress by polling, 
     await view.getByText(/^书目入库 · 已处理 2 \/ 2$/u).waitFor();
     await view.getByRole("button", { name: "返回找文献" }).waitFor();
     // Then it finishes: the result, the report and what can follow.
-    await view.getByText("完成").first().waitFor();
+    await view.getByText("已完成").first().waitFor();
     await view.getByText(/^全文已取得 0 \/ 总数 2，未取得 2/u).waitFor();
     const acquire = view.getByRole("button", { name: "获取全文 2 篇" }),
       parse = view.getByRole("button", { name: "解析并形成未校对的全文 0 篇" });
     await acquire.waitFor();
     expect(await parse.isDisabled()).toBe(true);
-    await view.getByText("会联网，可能花费。").waitFor();
+    await view.getByText("将联网，可能产生费用。").waitFor();
     // A reload shows the same finished batch.
     await page.reload();
     await view.getByText(/^全文已取得 0 \/ 总数 2/u).waitFor();
@@ -453,7 +453,7 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
     await dialog.getByText("批次：library.bib").waitFor();
     await dialog
       .getByText(
-        "会把 PDF 交给 MinerU 解析，可能花费；解析完成后自动形成未校对的全文，不调用模型。",
+        "将调用 MinerU 解析 PDF，可能产生费用；解析完成后自动形成未校对的全文，不调用模型。",
       )
       .waitFor();
     expect(tasks).toEqual([]);
@@ -496,16 +496,16 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
       file_items: 3,
     }));
     await page.reload();
-    await view.getByText("已交来 3 个文件，还没有开始认篇。").waitFor();
-    await view.getByRole("button", { name: "入库已交的" }).waitFor();
-    await view.getByText("正在交文件").first().waitFor();
+    await view.getByText("已上传 3 个文件，尚未开始识别。").waitFor();
+    await view.getByRole("button", { name: "入库已上传的文件" }).waitFor();
+    await view.getByText("正在上传文件").first().waitFor();
     expect(
       await view.getByRole("button", { name: "确认入库", exact: true }).count(),
     ).toBe(0);
     await view.getByRole("button", { name: "取消", exact: true }).waitFor();
-    expect(
-      await view.getByRole("heading", { name: "接着做什么" }).count(),
-    ).toBe(0);
+    expect(await view.getByRole("heading", { name: "后续操作" }).count()).toBe(
+      0,
+    );
     // Taken in, then shown as still waiting for files.
     await patchBatch(page, (batch) => ({
       ...batch,
@@ -522,11 +522,11 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     await page.reload();
     await view.getByText("等待文件 · 已处理 2 / 2").waitFor();
     expect(await view.getByLabel("文件进度").textContent()).toBe(
-      "已上传 1已有 1冲突 1待交 3",
+      "已上传 1已有 1冲突 1待上传 3",
     );
     await view.getByLabel("选择文件夹").waitFor();
     await view.getByRole("button", { name: "结束入库", exact: true }).waitFor();
-    await view.getByRole("heading", { name: "接着做什么" }).waitFor();
+    await view.getByRole("heading", { name: "后续操作" }).waitFor();
     // Cancelled: the report and what can follow, no actions.
     await patchBatch(page, (batch) => ({
       ...batch,
@@ -536,7 +536,7 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     await page.reload();
     await view.getByText("已取消").first().waitFor();
     await view.getByRole("heading", { name: "报告" }).waitFor();
-    await view.getByRole("heading", { name: "接着做什么" }).waitFor();
+    await view.getByRole("heading", { name: "后续操作" }).waitFor();
     expect(
       await view.getByRole("button", { name: "取消", exact: true }).count(),
     ).toBe(0);
@@ -546,9 +546,9 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
     await view.getByText("已撤回").first().waitFor();
     await view.getByLabel("书目计数").getByText("新增 2").waitFor();
     expect(await view.getByRole("heading", { name: "报告" }).count()).toBe(0);
-    expect(
-      await view.getByRole("heading", { name: "接着做什么" }).count(),
-    ).toBe(0);
+    expect(await view.getByRole("heading", { name: "后续操作" }).count()).toBe(
+      0,
+    );
     // In the records, the same row whatever the state.
     await view.getByRole("button", { name: "返回找文献" }).click();
     await page
@@ -630,7 +630,7 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
       ),
     );
     await page.reload();
-    await view.getByText("正在认篇 3 / 10，认完即入库").waitFor();
+    await view.getByText("正在识别 3 / 10，识别完成后即入库").waitFor();
     await shot("batch-recognizing");
     await shot("batch-recognizing-390", 390);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -641,13 +641,13 @@ it("shows the intake page's four parts, the drop zone and the batch page in each
       collecting({ state: "idle", recognized: 0, total: 10 }),
     );
     await page.reload();
-    await view.getByText("已交来 10 个文件，还没有开始认篇。").waitFor();
+    await view.getByText("已上传 10 个文件，尚未开始识别。").waitFor();
     await shot("batch-collecting");
     await page.unroute(batchRead);
     await page.reload();
     await view
       .locator(".intake-batch-state .ui-badge")
-      .filter({ hasText: "完成" })
+      .filter({ hasText: "已完成" })
       .waitFor();
     // Finished.
     await shot("batch-finished");
@@ -764,9 +764,9 @@ it("shows a Zotero batch's annotations as they stand: importable in a preview, i
         .allTextContents(),
     ).toEqual([
       "种类不支持（便笺、文字框、手绘）：1 条",
-      "在这篇文献的其他附件上：2 条",
-      "Zotero 里的 PDF 与库里的主 PDF 不同：3 条",
-      "PDF 文件没有交来：4 条",
+      "在本文献的其他附件上：2 条",
+      "Zotero 中的 PDF 与文献库中的主 PDF 不同：3 条",
+      "未上传 PDF 文件：4 条",
       "位置无法确定：5 条",
       "评论超过 20,000 个字符：6 条",
       "原文为空或超过 4,000 个字符：7 条",
@@ -818,7 +818,7 @@ it("shows a Zotero batch's annotations as they stand: importable in a preview, i
     await page.reload();
     await expect
       .poll(() => view.getByLabel("批注计数").textContent())
-      .toBe("已导入 9 条等文件 3 条");
+      .toBe("已导入 9 条等待文件 3 条");
     expect(
       await view.getByLabel("不导入的批注").getByRole("listitem").count(),
     ).toBe(7);

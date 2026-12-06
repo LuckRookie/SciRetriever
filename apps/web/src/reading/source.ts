@@ -112,7 +112,7 @@ export function readFixedSource(
       };
     case "metadata": {
       const revision = integer("metadataRevision");
-      if (revision < 1) throw new Error("元数据版本无效");
+      if (revision < 1) throw new Error("书目版本无效，请刷新后重试");
       return {
         kind: "metadata",
         literature_id: parseLiteratureId(get("literature")),

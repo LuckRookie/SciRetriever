@@ -134,8 +134,7 @@ export function Button({
         onOpenChange={setConfirming}
         title={confirmation?.title ?? "确认加工"}
         description={
-          confirmation?.description ??
-          "这项操作将处理已选择的材料，请确认后继续。"
+          confirmation?.description ?? "此操作将处理所选材料，请确认后继续。"
         }
         {...(confirmation?.scope ? { scope: confirmation.scope } : {})}
         {...(confirmation?.service ? { service: confirmation.service } : {})}

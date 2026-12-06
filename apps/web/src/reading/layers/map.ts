@@ -248,7 +248,7 @@ export function createMap(
             return `<li data-side="${k.number}">${numberHTML(k, paragraphNo(model, k.number), "rl-gang-no")}<span lang="${langOf(w.text)}">${richHTML(w.text, w.terms)}</span></li>`;
           })
           .join("")}</ul>` +
-        `<p class="rl-ms-hint">指针移到一段上，这里显示它的批语、被批的句子和图表。</p>`;
+        `<p class="rl-ms-hint">指针移到某段上，此处显示该段的批语、被批的句子和图表。</p>`;
       return;
     }
     const w = pointWords(p, mode);
@@ -302,7 +302,7 @@ export function createMap(
           return `<figure class="rl-ms-plate"><img alt="${escape(name)}" data-image="${id}" data-zoom="${id}"><figcaption>${captionHTML(name, parts.rest)}</figcaption></figure>`;
         })
         .join("") +
-      `<p class="rl-ms-go"><a data-leave="outline" data-point="${p.number}">到脉络里读</a><a data-leave="full" data-point="${p.number}">到全文里读</a><a data-side="">本文提要</a></p>`;
+      `<p class="rl-ms-go"><a data-leave="outline" data-point="${p.number}">在脉络中阅读</a><a data-leave="full" data-point="${p.number}">在全文中阅读</a><a data-side="">本文提要</a></p>`;
     fillImages(side);
     side.scrollTop = 0;
   };

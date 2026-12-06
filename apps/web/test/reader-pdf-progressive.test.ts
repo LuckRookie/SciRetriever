@@ -539,7 +539,7 @@ it("replaces a PDF whose whole check fails with “文件与记录不一致”, 
       .poll(() => notice.innerText(), { timeout: 30_000 })
       .toContain("文件与记录不一致");
     expect(tampered).toBeGreaterThan(0);
-    expect(await notice.innerText()).toContain("重试会重新下载这份 PDF");
+    expect(await notice.innerText()).toContain("重试将重新下载此 PDF");
     // The pages are released and nothing of the file is offered.
     expect(await w.page.locator(".reading-pdf-page").count()).toBe(0);
     expect(await w.page.locator(".reader-engine-body canvas").count()).toBe(0);

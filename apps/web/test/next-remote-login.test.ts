@@ -153,9 +153,7 @@ describe("IP-address HTTP login and workspace", () => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(`${PUBLIC_ORIGIN}/?view=lib`);
-      expect(await page.locator("body").textContent()).toContain(
-        "打开你的文献库",
-      );
+      expect(await page.locator("body").textContent()).toContain("打开文献库");
       await page.locator("#access-password").waitFor();
       expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
       expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe(

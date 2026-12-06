@@ -318,7 +318,7 @@ export function LibraryFolders({
               const added = "changed_ids" in result ? result.changed_ids : [];
               setLanded(id);
               if (!added.length) {
-                toast(`这些文献已在「${label}」中`);
+                toast(`所选文献已在「${label}」中`);
                 return;
               }
               toast({
@@ -505,7 +505,7 @@ export function LibraryFolders({
   const exporting = useMutation({
     mutationFn: () => exportFolders(api),
     onSuccess: (blob) => download(blob, "sciretriever-folders.json"),
-    onError: (error) => shell.notify(`没有导出分组。${errorMessage(error)}`),
+    onError: (error) => shell.notify(`导出分组失败：${errorMessage(error)}`),
   });
   const recent = route.section === "lib" && route.query.recently_opened;
   const topLevel = tree.get(null) ?? [];
@@ -602,7 +602,7 @@ export function LibraryFolders({
           文件夹读取失败，重试
         </Button>
       ) : folders.data && !topLevel.length ? (
-        <p className="folder-empty">还没有文件夹。新建一个，再把文献拖进来。</p>
+        <p className="folder-empty">尚无文件夹。可新建文件夹，并将文献拖入。</p>
       ) : (
         level(null, 1)
       )}
@@ -692,7 +692,7 @@ export function LibraryFolders({
                 ? `及其 ${impact.data!.descendant_count} 个子文件夹`
                 : ""}
               。其中的 {impact.data!.literature_count.toLocaleString()}{" "}
-              篇文献只会移出这些文件夹，文献本身不会删除。
+              篇文献仅移出上述文件夹，文献本身不会删除。
             </p>
           )
         }
@@ -782,7 +782,7 @@ export function MoveToFolderDialog({
       if (leaves) shell.setSelected(new Set());
       shell.notify(
         leaves
-          ? `已把 ${ids.length.toLocaleString()} 篇移动到「${name}」`
+          ? `已移动 ${ids.length.toLocaleString()} 篇文献到「${name}」`
           : `已放入「${name}」：新增 ${changed.toLocaleString()} 篇`,
       );
       onClose();
@@ -801,7 +801,7 @@ export function MoveToFolderDialog({
           isPending={move.isPending}
           disabledReason={
             same
-              ? "这些文献已经在这个文件夹里。"
+              ? "所选文献已在此文件夹中。"
               : chosen || created.trim()
                 ? undefined
                 : "请选择或新建一个文件夹。"
@@ -814,14 +814,14 @@ export function MoveToFolderDialog({
     >
       <p>
         {from
-          ? `把已选的 ${ids.length.toLocaleString()} 篇文献从「${from.label}」移动到另一个文件夹。`
-          : `把已选的 ${ids.length.toLocaleString()} 篇文献放进文件夹。它们仍在文献库里。`}
+          ? `将已选的 ${ids.length.toLocaleString()} 篇文献从「${from.label}」移动到另一个文件夹。`
+          : `将已选的 ${ids.length.toLocaleString()} 篇文献放入文件夹。它们仍在文献库中。`}
       </p>
       <Select
         label="文件夹"
         value={chosen}
         onChange={setChosen}
-        placeholder={paths.length ? "请选择" : "还没有文件夹"}
+        placeholder={paths.length ? "请选择" : "尚无文件夹"}
         options={paths.map((path) => ({ value: path.id, label: path.label }))}
       />
       <TextField

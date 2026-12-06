@@ -36,7 +36,7 @@ export function ParseDialog({
       (await trackTask(
         {
           title: `解析全文 · ${count.toLocaleString()} 篇`,
-          stage: "排队",
+          stage: "排队中",
           kind: "parse",
         },
         () =>
@@ -113,7 +113,7 @@ export function ParseDialog({
               variant="primary"
               isPending={submit.isPending}
               disabledReason={
-                count === 0 ? "这一批没有需要解析的 PDF。" : undefined
+                count === 0 ? "本批次无待解析的 PDF。" : undefined
               }
               onPress={() => {
                 if (guard.current) return;
@@ -133,12 +133,12 @@ export function ParseDialog({
           <dd>批次：{batch.label}</dd>
           <dt>处理</dt>
           <dd role="status">
-            <b>{count.toLocaleString()} 篇</b>有 PDF、还没有解析的文献（预估）
+            <b>{count.toLocaleString()} 篇</b>有 PDF、尚未解析的文献（预估）
           </dd>
         </dl>
         <p className="muted">
-          会把 PDF 交给 MinerU
-          解析，可能花费；解析完成后自动形成未校对的全文，不调用模型。
+          将调用 MinerU 解析
+          PDF，可能产生费用；解析完成后自动形成未校对的全文，不调用模型。
         </p>
         {submit.isError ? (
           <ErrorNotice message={`任务未提交：${errorMessage(submit.error)}`} />

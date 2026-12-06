@@ -153,7 +153,7 @@ it(
       const latest = found.first();
       const badge = () => latest.locator(".ui-badge").textContent();
       await discover();
-      await expect.poll(badge, { timeout: 20_000 }).toBe("完成");
+      await expect.poll(badge, { timeout: 20_000 }).toBe("已完成");
       await expect.poll(() => latest.textContent()).toContain("新增 1");
       mode = "partial";
       await discover();

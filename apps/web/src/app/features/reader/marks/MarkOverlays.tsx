@@ -210,7 +210,7 @@ export function NotePopover({
         ref={area}
         value={text}
         maxLength={20000}
-        placeholder="写下你的想法，用 #标签 归类"
+        placeholder="输入笔记内容，用 #标签 归类"
         aria-label="笔记"
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {

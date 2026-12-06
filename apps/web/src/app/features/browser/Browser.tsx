@@ -63,16 +63,16 @@ const phases: Readonly<Record<string, string>> = {
   deciding: "Agent 推理中",
   waiting: "等待页面或控制权",
   downloading: "下载中",
-  validating: "验收文件中",
+  validating: "正在校验文件",
   "candidate-ready": "等待入库",
-  closing: "结清资源中",
+  closing: "正在清理资源",
   closed: "已结束",
 };
 const IDLE_RETURN_MS = 10_000;
 const actors: Readonly<Record<WorkbenchActionRecord["actor"], string>> = {
   agent: "Agent",
-  human: "你",
-  platform: "平台",
+  human: "人工",
+  platform: "系统",
 };
 /** Publisher titles may carry inline markup such as <sub>; show it as text. */
 const plain = (text: string) =>
@@ -106,9 +106,9 @@ function actionText(action: WorkbenchActionRecord) {
     case "download-failed":
       return `下载失败${label ? `：${reasonText(label)}` : ""}`;
     case "validation-passed":
-      return "文件验收通过";
+      return "文件校验通过";
     case "validation-failed":
-      return `文件验收未通过${label ? `：${reasonText(label)}` : ""}`;
+      return `文件校验未通过${label ? `：${reasonText(label)}` : ""}`;
     case "flow-stopped":
       return "流程停止";
     default:
@@ -229,7 +229,7 @@ export default function Browser() {
         );
       const current = api.view;
       if (!current || current.session_id !== session)
-        throw new Error("会话已经变化，请刷新后重试。");
+        throw new Error("会话已变化，请刷新后重试。");
       setSelected({ session, article: current.article_id });
     },
     [api],
@@ -357,7 +357,7 @@ export default function Browser() {
         </section>
       ) : null}
       {!view.isPending && !sessions.length ? (
-        <EmptyState title="没有正在使用的会话。获取任务进入浏览器阶段后，会话会显示在这里。" />
+        <EmptyState title="尚无使用中的会话。获取任务进入浏览器阶段后，会话将显示在此处。" />
       ) : null}
       {selected && view.data ? (
         <Viewer
@@ -369,8 +369,8 @@ export default function Browser() {
         />
       ) : null}
       <PageNote>
-        只显示当前服务持有的会话，服务重启后清空；更早的记录在任务页。点开会话可以看
-        Agent 操作页面，直接点击画面即可操作，停手 10 秒后 Agent 继续。
+        仅显示当前服务持有的会话，服务重启后清空；更早的记录见任务页。打开会话可观看
+        Agent 操作页面；点击画面即可接管操作，停止操作 10 秒后 Agent 继续。
       </PageNote>
     </TaskPage>
   );
@@ -431,7 +431,7 @@ function PriorAttempts({ session }: { session: Session }) {
   if (!attempts?.length) return null;
   return (
     <p className="browser-prior" title={attemptsDetail(attempts)}>
-      已尝试：{attemptsLine(attempts)} → 交给 Agent
+      已尝试：{attemptsLine(attempts)} → 转交 Agent
     </p>
   );
 }
@@ -476,7 +476,7 @@ function Viewer({
       current.session_id !== sessionId ||
       current.article_id !== articleId
     )
-      throw new Error("当前文章或会话已经变化，旧画面已停止接受输入。");
+      throw new Error("当前文献或会话已变化，旧画面已停止接受输入。");
     return current;
   }, [api, articleId, sessionId]);
   const mine = () =>
@@ -552,7 +552,7 @@ function Viewer({
           if (stillMine()) throw new Error("交还未确认");
         } catch (error) {
           throw new Error(
-            `交还未完成：${errorMessage(error)}。请重试，或保留页面。`,
+            `交还未完成：${errorMessage(error)}。请重试，或保持当前页面打开。`,
             { cause: error },
           );
         }
@@ -579,7 +579,7 @@ function Viewer({
           return true;
         } catch (error) {
           setFeedback(
-            `交还未完成：${errorMessage(error)}。请重试，或保留页面。`,
+            `交还未完成：${errorMessage(error)}。请重试，或保持当前页面打开。`,
           );
           return false;
         } finally {
@@ -657,7 +657,7 @@ function Viewer({
       !!view.control.controller_id &&
       !view.control.controller_id.startsWith("agent-"));
   const status = !active
-    ? "文章会话已切换"
+    ? "文献会话已切换"
     : otherController
       ? "另一个窗口正在操作"
       : current
@@ -725,7 +725,7 @@ function Viewer({
         {human ? (
           <>
             <p className="browser-control-note" role="status">
-              你在操作 · Agent 已暂停 · 停手 {secondsLeft} 秒后继续
+              人工操作中 · Agent 已暂停 · 停止操作 {secondsLeft} 秒后继续
             </p>
             <Button
               onPress={() =>
@@ -735,7 +735,7 @@ function Viewer({
                 })
               }
             >
-              现在继续
+              立即继续
             </Button>
           </>
         ) : cast?.control === "returning" ? (
@@ -791,7 +791,7 @@ function Viewer({
             <p className="ui-description">页签列表暂不可用</p>
           ) : null}
           {!active ? (
-            <ErrorNotice message="文章会话已经切换；旧画面已停止接受输入。" />
+            <ErrorNotice message="文献会话已切换；旧画面已停止接受输入。" />
           ) : (
             <ScreencastStage
               ref={stage}
@@ -839,7 +839,7 @@ function Viewer({
             {view.session_phase
               ? ` · ${phases[view.session_phase] ?? view.session_phase}`
               : ""}
-            {observed?.capture_state === "CAPTURED" ? " · 已捕获候选 PDF" : ""}
+            {observed?.capture_state === "CAPTURED" ? " · 已获取候选文件" : ""}
           </p>
           {observed ? (
             <p className="ui-description">
@@ -862,13 +862,13 @@ function Viewer({
               ))}
             </ol>
           ) : (
-            <p className="ui-description">还没有动作。</p>
+            <p className="ui-description">尚无动作。</p>
           )}
           {current?.phase === "closed" &&
           current.outcome?.kind !== "published" ? (
             <>
               <p className="browser-stop">
-                流程停止：{stopText(current) || "没有获取到 PDF"}
+                流程停止：{stopText(current) || "未获取 PDF"}
               </p>
               {current.stop?.explanation ? null : (
                 <ProblemDetails problem={stopProblem(current)} />
@@ -940,7 +940,7 @@ function Viewer({
                 ))}
             </div>
             <p className="browser-page-text">
-              {observed?.text ?? "暂无可读页面"}
+              {observed?.text ?? "尚无可读页面"}
             </p>
             <form
               onSubmit={(event) => {
@@ -964,7 +964,7 @@ function Viewer({
               }}
             >
               <TextArea
-                label="给当前文章的指导"
+                label="对当前文献的指导"
                 value={guidance}
                 onChange={setGuidance}
                 maxLength={4096}
@@ -981,7 +981,7 @@ function Viewer({
               isDisabled={busy || ended(view)}
               confirm={{
                 title: "取消当前浏览器会话？",
-                description: "该会话将停止；已经接纳的 PDF 会保留。",
+                description: "该会话将停止；已采用的 PDF 保留。",
                 confirmLabel: "取消会话",
               }}
               onPress={() =>
@@ -994,7 +994,7 @@ function Viewer({
               取消会话
             </Button>
           </Disclosure>
-          <Disclosure title={`下载与接纳 · ${view.candidates.length}`}>
+          <Disclosure title={`下载与采用 · ${view.candidates.length}`}>
             {view.candidates.length ? (
               view.candidates.map((candidate) => (
                 <Card
@@ -1009,8 +1009,8 @@ function Viewer({
                     <div className="browser-controls">
                       {(
                         [
-                          ["accept", "发布到当前文献"],
-                          ["abandon", "放弃候选"],
+                          ["accept", "采用此文件"],
+                          ["abandon", "放弃此文件"],
                         ] as const
                       ).map(([action, label]) => (
                         <Button

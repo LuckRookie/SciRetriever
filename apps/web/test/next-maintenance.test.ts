@@ -179,7 +179,7 @@ it("selects the current Library PDF and validates the raw parsing receipt in Chr
         manifest: { items: [] },
       }),
     );
-    await confirm(page, "创建 operation");
+    await confirm(page, "创建交付操作");
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求失败");
@@ -202,7 +202,7 @@ it("selects the current Library PDF and validates the raw parsing receipt in Chr
       .getByRole("searchbox", { name: "文献", exact: true })
       .fill(FIXTURE_LITERATURE.literature_id);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -328,7 +328,7 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       .getByRole("searchbox", { name: "文献", exact: true })
       .fill(FIXTURE_LITERATURE.literature_id);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -337,7 +337,7 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       mimeType: "application/pdf",
       buffer: Buffer.from("<html>Not a PDF</html>"),
     });
-    await confirm(page, "接纳 PDF");
+    await confirm(page, "采用 PDF");
     await expect
       .poll(() => page.getByRole("alert").textContent())
       .toContain("有效的 PDF");
@@ -358,10 +358,10 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       mimeType: "application/pdf",
       buffer: Buffer.from(workbenchPdf("", "", false)),
     });
-    await confirm(page, "接纳 PDF");
+    await confirm(page, "采用 PDF");
     await expect
       .poll(() => page.locator(".maintenance-grid").textContent())
-      .toContain("PDF 已接纳");
+      .toContain("PDF 已采用");
     expect(new Set(routes)).toEqual(
       new Set(["/api/v1/maintenance/ingest-pdf"]),
     );
@@ -413,7 +413,7 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       .getByRole("searchbox", { name: "文献", exact: true })
       .fill(FIXTURE_LITERATURE.literature_id);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -422,7 +422,7 @@ it("accepts a selected PDF in Chromium, reads the same fact, and reports rejecti
       mimeType: "application/pdf",
       buffer: Buffer.from(workbenchPdf("", "", false)),
     });
-    await confirm(page, "接纳 PDF");
+    await confirm(page, "采用 PDF");
     await expect
       .poll(() => page.getByRole("alert").textContent())
       .toContain("已有主 PDF");

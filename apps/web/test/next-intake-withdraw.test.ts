@@ -51,8 +51,8 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
 
     // The estimate first: what goes, what stays and why.
     await more(page);
-    await page.getByRole("menuitem", { name: "撤回这一批" }).click();
-    const dialog = page.getByRole("dialog", { name: "撤回这一批" });
+    await page.getByRole("menuitem", { name: "撤回此批次" }).click();
+    const dialog = page.getByRole("dialog", { name: "撤回此批次" });
     await expect
       .poll(() => dialog.getByLabel("将移除").textContent())
       .toBe("文献 1文件 0文件夹 0文件夹成员 0批注 0");
@@ -65,12 +65,12 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
       await dialog.getByRole("list", { name: "保留的文献" }).textContent(),
     ).toBe("Argyrodite electrolyte one入库前已在库");
     await dialog
-      .getByText("撤回只是从文献库中移除，可以恢复；文件不会被删除。")
+      .getByText("撤回仅从文献库中移除，可恢复；文件不会被删除。")
       .waitFor();
     // Registered: no word about folders and marks left out.
     expect(
       await dialog
-        .getByText("本批在登记之前形成，文件夹与批注不在撤回范围内。")
+        .getByText("本批次在登记前形成，文件夹与批注不在撤回范围内。")
         .count(),
     ).toBe(0);
     expect(sent).toEqual(["withdrawal/preview"]);
@@ -83,7 +83,7 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
 
     // Then the withdrawal: state, the line at the top and the report.
     await more(page);
-    await page.getByRole("menuitem", { name: "撤回这一批" }).click();
+    await page.getByRole("menuitem", { name: "撤回此批次" }).click();
     await dialog.getByText("保留文献 1 篇").waitFor();
     await dialog.getByRole("button", { name: "撤回", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
@@ -93,22 +93,22 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
       "withdraw",
     ]);
     await view.locator(".intake-batch-state").getByText("已撤回").waitFor();
-    await view.getByText(/^这一批已于 .+ 撤回$/u).waitFor();
+    await view.getByText(/^此批次已于 .+ 撤回$/u).waitFor();
     const report = view.getByRole("region", { name: "撤回报告" });
     expect(await report.getByLabel("移除").textContent()).toBe(
       "文献 1文件 0文件夹 0文件夹成员 0批注 0",
     );
     await report.getByText("保留文献 1 篇").waitFor();
-    expect(
-      await view.getByRole("heading", { name: "接着做什么" }).count(),
-    ).toBe(0);
+    expect(await view.getByRole("heading", { name: "后续操作" }).count()).toBe(
+      0,
+    );
     expect((await w.env.app.library.search({ query: {} })).total_count).toBe(
       before - 1,
     );
     // No way to withdraw again, nor any other way around the estimate.
     await more(page);
     expect(
-      await page.getByRole("menuitem", { name: "撤回这一批" }).count(),
+      await page.getByRole("menuitem", { name: "撤回此批次" }).count(),
     ).toBe(0);
     await page.keyboard.press("Escape");
     expect(
@@ -116,7 +116,7 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
     ).toBe(0);
     // After a reload, the same: read back from the service.
     await page.reload();
-    await view.getByText(/^这一批已于 .+ 撤回$/u).waitFor();
+    await view.getByText(/^此批次已于 .+ 撤回$/u).waitFor();
     expect(
       await view
         .getByRole("region", { name: "撤回报告" })
@@ -132,18 +132,18 @@ it("withdraws a batch only after its estimate, keeps what came before it, report
     });
     await later.getByLabel("书目计数").getByText("恢复 1").waitFor();
     await page.goto(second);
-    await view.getByText(/^这一批已于 .+ 撤回$/u).waitFor();
+    await view.getByText(/^此批次已于 .+ 撤回$/u).waitFor();
 
     // Restoration: said first, then done; the batch returns as it was.
-    await view.getByRole("button", { name: "恢复这一批", exact: true }).click();
-    const confirm = page.getByRole("dialog", { name: "恢复这一批" });
+    await view.getByRole("button", { name: "恢复此批次", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "恢复此批次" });
     await expect
       .poll(() => confirm.getByLabel("将恢复").textContent())
       .toBe("文献 0文件 0文件夹 0文件夹成员 0批注 0");
-    await confirm.getByText("已被后来的入库恢复的 1 篇不计。").waitFor();
+    await confirm.getByText("已被之后的入库恢复的 1 篇不计入。").waitFor();
     expect(sent.at(-1)).toBe("restore/preview");
     await confirm.getByRole("button", { name: "恢复", exact: true }).click();
-    await view.locator(".intake-batch-state").getByText("完成").waitFor();
+    await view.locator(".intake-batch-state").getByText("已完成").waitFor();
     expect(sent.at(-1)).toBe("restore");
     const restored = view.getByRole("region", { name: "恢复报告" });
     await restored.getByLabel("恢复").waitFor();
@@ -203,9 +203,9 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
     const view = page.getByRole("region", { name: "批次", exact: true });
     await view.getByRole("heading", { name: "waiting.bib" }).waitFor();
     await more(page);
-    const entry = page.getByRole("menuitem", { name: /^撤回这一批/u });
+    const entry = page.getByRole("menuitem", { name: /^撤回此批次/u });
     expect(await entry.getAttribute("aria-disabled")).toBe("true");
-    await entry.getByText("入库结束后才能撤回").waitFor();
+    await entry.getByText("入库结束后可撤回").waitFor();
     await page.keyboard.press("Escape");
     expect(sent).toEqual([]);
     // Ended: a task on its papers keeps the withdraw button away. Its
@@ -213,7 +213,7 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
     await call(`batches/${id}/preview`, {});
     await view
       .locator(".intake-batch-state")
-      .getByText("完成")
+      .getByText("已完成")
       .waitFor({ timeout: 30_000 });
     const reply = (status: number, code: string) => ({
       status,
@@ -226,10 +226,10 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
       r.fulfill(reply(409, "intake-batch-busy")),
     );
     await more(page);
-    await page.getByRole("menuitem", { name: "撤回这一批" }).click();
-    const dialog = page.getByRole("dialog", { name: "撤回这一批" });
+    await page.getByRole("menuitem", { name: "撤回此批次" }).click();
+    const dialog = page.getByRole("dialog", { name: "撤回此批次" });
     await dialog
-      .getByText("这一批有文献正在被任务处理，请等任务结束或取消后再撤回。")
+      .getByText("本批次有文献正在被任务处理，任务结束或取消后方可撤回。")
       .waitFor();
     expect(
       await dialog.getByRole("button", { name: "撤回", exact: true }).count(),
@@ -251,16 +251,16 @@ it("offers withdrawal only once a batch has ended, and says so when a task or th
       r.fulfill(reply(409, "intake-batch-state")),
     );
     await more(page);
-    await page.getByRole("menuitem", { name: "撤回这一批" }).click();
+    await page.getByRole("menuitem", { name: "撤回此批次" }).click();
     await dialog
-      .getByText("本批在登记之前形成，文件夹与批注不在撤回范围内。")
+      .getByText("本批次在登记前形成，文件夹与批注不在撤回范围内。")
       .waitFor();
     await dialog.getByRole("button", { name: "撤回", exact: true }).click();
     await dialog
-      .getByText("没有撤回：批次状态已变化，请刷新后再操作。")
+      .getByText("撤回失败：批次状态已变化，请刷新后再操作。")
       .waitFor();
     await dialog.getByRole("button", { name: "取消", exact: true }).click();
-    await view.locator(".intake-batch-state").getByText("完成").waitFor();
+    await view.locator(".intake-batch-state").getByText("已完成").waitFor();
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -291,8 +291,8 @@ it("shows the estimate, the withdrawal report and a withdrawn batch (plan 25 blo
       ].join("\n"),
     });
     await more(page);
-    await page.getByRole("menuitem", { name: "撤回这一批" }).click();
-    const dialog = page.getByRole("dialog", { name: "撤回这一批" });
+    await page.getByRole("menuitem", { name: "撤回此批次" }).click();
+    const dialog = page.getByRole("dialog", { name: "撤回此批次" });
     await dialog.getByText("保留文献 1 篇").waitFor();
     await dialog.getByRole("button", { name: /^逐篇列出/u }).click();
     await shot("withdraw-estimate");
@@ -300,7 +300,7 @@ it("shows the estimate, the withdrawal report and a withdrawn batch (plan 25 blo
     await view.getByRole("region", { name: "撤回报告" }).waitFor();
     await shot("withdraw-report");
     await page.reload();
-    await view.getByText(/^这一批已于 .+ 撤回$/u).waitFor();
+    await view.getByText(/^此批次已于 .+ 撤回$/u).waitFor();
     await view.getByRole("region", { name: "撤回报告" }).waitFor();
     await shot("withdrawn-batch");
     expect(w.errors).toEqual([]);

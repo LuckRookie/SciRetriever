@@ -126,7 +126,7 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
     });
     // A reload shows the same batch in the same state.
     await page.reload();
-    await view.getByLabel("文件进度").getByText("待交 2").waitFor();
+    await view.getByLabel("文件进度").getByText("待上传 2").waitFor();
 
     // Only one of the two PDFs is in the folder the user picks.
     await writeFile(
@@ -134,8 +134,8 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
       workbenchPdf("10.5555/import-one"),
     );
     await view.getByLabel("选择文件夹").setInputFiles(folder);
-    await view.getByText("文件夹里没找到 1 个文件").waitFor();
-    await view.getByText("本次已交 1 个文件。").waitFor();
+    await view.getByText("文件夹中未找到 1 个文件").waitFor();
+    await view.getByText("本次已上传 1 个文件。").waitFor();
 
     await view.getByRole("button", { name: "结束入库", exact: true }).click();
     await page
@@ -143,8 +143,8 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
       .getByRole("button", { name: "结束入库", exact: true })
       .click();
     await view.getByLabel("文件计数").getByText("已上传 1").waitFor();
-    await view.getByLabel("文件计数").getByText("未交 1").waitFor();
-    const owed = view.getByRole("table", { name: "冲突与未交的文件" });
+    await view.getByLabel("文件计数").getByText("未上传 1").waitFor();
+    const owed = view.getByRole("table", { name: "冲突与未上传的文件" });
     await owed.getByRole("row", { name: /two\.pdf/u }).waitFor();
     await view.getByText(/^全文已取得 1 \/ 总数 2，未取得 1/u).waitFor();
     expect(w.errors).toEqual([]);
@@ -295,7 +295,9 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
     );
     await filesTab(page);
     await page.getByLabel("选择文件夹", { exact: true }).setInputFiles(folder);
-    await page.getByText(/一同放入 1 个 PDF，按导出里写的路径配对/u).waitFor();
+    await page
+      .getByText(/同时放入 1 个 PDF，按导出文件中的路径配对/u)
+      .waitFor();
     await page.getByRole("button", { name: "继续", exact: true }).click();
     const view = page.getByRole("region", { name: "批次", exact: true });
     await view.getByRole("heading", { name: "My Library.bib" }).waitFor();
@@ -334,9 +336,9 @@ it("lists files it cannot recognize, names the supported formats, and sends noth
         buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       },
     ]);
-    const unknown = page.getByRole("list", { name: "没有识别的文件" });
-    await unknown.getByText("没有识别出这个文件的格式：notes.txt").waitFor();
-    await unknown.getByText("没有识别出这个文件的格式：figure.png").waitFor();
+    const unknown = page.getByRole("list", { name: "无法识别的文件" });
+    await unknown.getByText("无法识别此文件的格式：notes.txt").waitFor();
+    await unknown.getByText("无法识别此文件的格式：figure.png").waitFor();
     await unknown
       .getByText(
         "支持 PDF；BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（.enw、.xml）、NoteExpress（.net）导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本。",
@@ -351,7 +353,7 @@ it("lists files it cannot recognize, names the supported formats, and sends noth
       mimeType: "application/xml",
       buffer: Buffer.from('<?xml version="1.0"?>\n<catalog/>'),
     });
-    await page.getByText("没能识别格式，请选一个。").waitFor();
+    await page.getByText("未能识别格式，请选择。").waitFor();
     const proceed = page.getByRole("button", { name: "继续", exact: true });
     expect(await proceed.isDisabled()).toBe(true);
     await page.getByRole("button", { name: "格式" }).click();
@@ -426,7 +428,7 @@ it("reads a GB18030 NoteExpress text from 知网 as its format, says how it was 
     await page.getByRole("option", { name: "CSL JSON", exact: true }).click();
     await page
       .getByRole("alert")
-      .getByText(/^这个文件不是 UTF-8 编码，CSL JSON 只接受 UTF-8/u)
+      .getByText(/^此文件不是 UTF-8 编码，CSL JSON 仅接受 UTF-8/u)
       .waitFor();
     const proceed = page.getByRole("button", { name: "继续", exact: true });
     expect(await proceed.isDisabled()).toBe(true);

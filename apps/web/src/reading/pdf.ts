@@ -92,7 +92,7 @@ export async function renderPdf(
   const controls = document.createElement("div");
   controls.className = "reading-controls";
   controls.innerHTML =
-    '<button class="btn q sm" id="reader-previous">上一页</button><input id="reader-page" type="number" min="1" value="1" aria-label="PDF 页码"><span id="reader-page-count"></span><button class="btn q sm" id="reader-next">下一页</button><select id="reader-zoom" aria-label="PDF 缩放"><option value="fit">适宽</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select>';
+    '<button class="btn q sm" id="reader-previous">上一页</button><input id="reader-page" type="number" min="1" value="1" aria-label="PDF 页码"><span id="reader-page-count"></span><button class="btn q sm" id="reader-next">下一页</button><select id="reader-zoom" aria-label="PDF 缩放"><option value="fit">适合宽度</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select>';
   if (!frame.onPdfControls) frame.controls.prepend(controls);
   const pageInput = node<HTMLInputElement>("#reader-page", controls),
     zoom = node<HTMLSelectElement>("#reader-zoom", controls);
@@ -418,7 +418,7 @@ export async function renderPdf(
     source.complete();
     readerProblem(
       frame,
-      "此 PDF 需要密码，当前未提供解密输入。可下载同一份已核验文件。",
+      "此 PDF 需要密码，暂不支持输入密码。可下载同一份已核验文件。",
     );
     dispose();
   };
@@ -430,7 +430,7 @@ export async function renderPdf(
       source.complete();
       readerProblem(
         frame,
-        "PDF 阅读组件未能加载。可以重试，或下载同一份已核验文件。",
+        "PDF 阅读组件未能加载。可重试，或下载同一份已核验文件。",
         () => ctx.refresh(),
       );
       dispose();
@@ -972,7 +972,7 @@ export async function renderPdf(
     }
     // Full text → PDF: the block's page and region, else the nearest earlier block's.
     if (!anchor.pdf) {
-      frame.onNote?.("PDF 中找不到此段落的对应位置。");
+      frame.onNote?.("PDF 中未找到此段落的对应位置。");
       return;
     }
     place(anchor.pdf.page, anchor.pdf.ratio);
@@ -981,7 +981,7 @@ export async function renderPdf(
     frame.onNote?.(
       anchor.pdf.exact
         ? null
-        : `PDF 中找不到此段落的对应位置，已停在最接近处（第 ${anchor.pdf.page} 页）。`,
+        : `PDF 中未找到此段落的对应位置，已停在最接近处（第 ${anchor.pdf.page} 页）。`,
     );
     if (anchor.pdf.exact && anchor.text) {
       confirm = {
@@ -1069,7 +1069,7 @@ export async function renderPdf(
     if (closed) return;
     frame.outline.replaceChildren();
     if (!outline?.length) {
-      frame.outline.textContent = "此 PDF 没有内嵌目录。可使用页码或查找。";
+      frame.outline.textContent = "此 PDF 无内嵌目录，可使用页码或查找。";
       frame.onOutlineEmpty?.(frame.outline.textContent);
     }
     const appendOutline = (items: NonNullable<typeof outline>, level = 0) => {
@@ -1082,7 +1082,7 @@ export async function renderPdf(
               ? await pdf.getDestination(item.dest)
               : item.dest;
           if (!dest?.length) {
-            frame.onNote?.("此目录项没有可定位的内部页码。");
+            frame.onNote?.("此目录项无可定位的内部页码。");
             return;
           }
           const value = dest[0];
@@ -1160,7 +1160,7 @@ export async function renderPdf(
           "无结果",
           hasText
             ? undefined
-            : { text: "此 PDF 没有自带的文字可以检索，可能是扫描文件。" },
+            : { text: "此 PDF 无自带的文字可供检索，可能是扫描件。" },
         );
         for (const [n, entry] of rendered) highlight(entry.text, n);
       }

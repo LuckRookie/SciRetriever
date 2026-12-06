@@ -43,7 +43,7 @@ export function DataTable<T extends object>({
   selected,
   highlighted,
   onSelectionChange,
-  empty = "当前范围没有结果。",
+  empty = "当前范围无结果。",
 }: DataTableProps<T>) {
   const columns = useMemo<ColumnDef<typeof features, T>[]>(
     () =>

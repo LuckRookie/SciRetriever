@@ -65,7 +65,7 @@ it(
       await expect.poll(aborted).toBe(true);
       await expect(
         palette
-          .getByRole("button", { name: /^在文献库中查看全部 \d+ 条$/u })
+          .getByRole("button", { name: /^在文献库中查看全部 \d+ 篇$/u })
           .count(),
       ).resolves.toBe(1);
 

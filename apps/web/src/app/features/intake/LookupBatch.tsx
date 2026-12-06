@@ -13,10 +13,10 @@ import { Counts } from "./batch-parts.js";
 const lineItems = (l: IntakeLookupSummary) =>
   [
     ["行数", l.lines],
-    ["认出", l.recognized],
+    ["已识别", l.recognized],
     ["已在库", l.existing],
-    ["可能是这一篇", l.candidates],
-    ["没认出", l.unrecognized],
+    ["可能匹配", l.candidates],
+    ["未识别", l.unrecognized],
     ["无法处理", l.rejected],
     ["重复的行", l.duplicates],
     ["待识别", l.pending],
@@ -36,7 +36,7 @@ export function LookupCounts({
         {summary.lookup ? (
           <Counts items={lineItems(summary.lookup)} label="各行计数" />
         ) : (
-          <span className="ui-description">没有行数。</span>
+          <span className="ui-description">无行数据。</span>
         )}
       </Definition>
       {records ? (
@@ -70,8 +70,8 @@ function LineText({ item }: { item: LookupItem }) {
 /** Why an unrecognized line was not recognized, in the reader's words. */
 const unrecognizedWhy = (item: LookupItem) =>
   item.recognition?.state === "cancelled"
-    ? "识别停止时还没有查这一行"
-    : "文献来源里没有找到这一篇";
+    ? "识别停止时尚未查询该行"
+    : "文献来源中未找到该文献";
 
 function LinePart({
   id,
@@ -127,7 +127,7 @@ export function LookupLines({ parts }: { parts: LookupParts }) {
     <>
       <LinePart
         id="lookup-recognized"
-        title="认出的"
+        title="已识别的"
         items={parts.recognized}
         side={foundText}
         literature
@@ -142,19 +142,19 @@ export function LookupLines({ parts }: { parts: LookupParts }) {
       <LinePart id="lookup-pending" title="等待识别" items={parts.pending} />
       <LinePart
         id="lookup-candidates"
-        title="可能是这一篇 · 不入库，请给 DOI 再加"
+        title="可能匹配 · 未入库，补充 DOI 后可重新加入"
         items={parts.candidates}
         side={(item) => candidatesText(item.recognition?.candidates ?? [])}
       />
       <LinePart
         id="lookup-unrecognized"
-        title="没认出 · 不入库"
+        title="未识别 · 未入库"
         items={parts.unrecognized}
         side={unrecognizedWhy}
       />
       <LinePart
         id="lookup-refused"
-        title="没有导入的内容"
+        title="未导入的内容"
         items={parts.refused}
         side={(item) =>
           lookupReason(
@@ -228,7 +228,7 @@ export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
     <>
       <ReportPart
         id="lookup-report-created"
-        title="认出的"
+        title="已识别的"
         items={of(
           (i) => i.disposition === "created" || i.disposition === "restored",
         )}
@@ -242,7 +242,7 @@ export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
       />
       <ReportPart
         id="lookup-report-candidates"
-        title="可能是这一篇 · 没有入库，请给 DOI 再加"
+        title="可能匹配 · 未入库，补充 DOI 后可重新加入"
         items={of((i) => i.reason === "lookup-candidates")}
         side={(item) =>
           item.candidates.length ? candidatesText(item.candidates) : ""
@@ -250,13 +250,13 @@ export function LookupReport({ items }: { items: readonly BatchItemResult[] }) {
       />
       <ReportPart
         id="lookup-report-unrecognized"
-        title="没认出 · 没有入库"
+        title="未识别 · 未入库"
         items={of((i) => i.reason === "lookup-unrecognized")}
         side={() => lookupReason("lookup-unrecognized")}
       />
       <ReportPart
         id="lookup-report-refused"
-        title="没有导入的内容"
+        title="未导入的内容"
         items={of(
           (i) =>
             i.disposition === "rejected" ||

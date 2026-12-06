@@ -47,39 +47,37 @@ export function runtimeStatus(value: JsonRecord) {
     value.runtime_configuration_current === false;
   if (ordinaryConfigurationPending)
     messages.push(
-      "普通配置已保存；当前 Application 的 Browser/Jobs 运行时仍使用启动时快照，需重启服务后生效。Probe 会读取已保存配置。",
+      "配置已保存；当前服务的浏览器与任务运行仍使用启动时的配置，重启服务后生效。连接测试读取已保存的配置。",
     );
   else if (value.runtime_configuration_current === true)
     messages.push(
-      "当前普通配置与 Application 启动快照一致。每次 Probe 都会读取最新配置和凭据。",
+      "当前配置与服务启动时的配置一致。每次连接测试均读取最新配置和凭据。",
     );
   if (parserNeedsRestart)
     messages.push(
-      "当前 Application 启动时缺少 MinerU 凭据，未组装 Parser。保存凭据后 Probe 可验证当前服务；实际解析需重启服务重新组装。",
+      "服务启动时缺少 MinerU 凭据，解析服务未启用。保存凭据后，连接测试可验证当前服务；实际解析须重启服务后生效。",
     );
   else if (parserRuntime?.assembled === false)
     messages.push(
       parserRuntime.unavailable_reason === "catalog-upgrade-required"
-        ? "当前文献库尚未支持双模式解析。请先备份并使用 CLI 的 storage schema-upgrade 升级，再重启服务。"
+        ? "当前文献库尚不支持双模式解析。请备份后使用 CLI 的 storage schema-upgrade 升级文献库，并重启服务。"
         : parserRuntime.unavailable_reason === "configuration-incomplete"
-          ? "当前 Application 启动时未组装 Parser；请补齐解析配置后重新检查。"
-          : "当前 Application 未组装 Parser；请检查当前解析配置与服务状态。",
+          ? "服务启动时解析服务未启用；请补全解析配置后重新检查。"
+          : "当前解析服务未启用；请检查解析配置与服务状态。",
     );
   if (sourceNeedsRestart)
     messages.push(
-      `当前 Application 启动时未能组装已选来源（${unavailableSources.join("、")}）。保存凭据后 Probe 会读取当前凭据；来源功能需重启服务后重新组装。`,
+      `服务启动时未能启用所选来源（${unavailableSources.join("、")}）。保存凭据后，连接测试读取当前凭据；来源功能须重启服务后生效。`,
     );
   else if (runtimeCapabilities === null)
-    messages.push(
-      "当前 Application 的运行能力状态不可确认。Probe 仍读取当前保存配置。",
-    );
+    messages.push("当前服务的运行状态无法确认。连接测试仍读取已保存的配置。");
   if (value.credential_effective_at === "next-external-request")
     messages.push(
-      "凭据已保存；已组装能力的下一次外部请求会按当前文件重新核验，已进入传输的请求可结算。",
+      "凭据已保存；已启用功能的下一次外部请求将按当前文件重新核验，已在传输中的请求不受影响。",
     );
   if (!messages.length)
     messages.push(
-      "Probe 每次重新读取配置和凭据；当前 Application 运行快照状态不可确认。",
+      "连接测试每次重新读取配置和凭据；当前服务的运行状态无法确认。",
     );
   const state =
     value.application_restart_required === true

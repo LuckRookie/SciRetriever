@@ -69,7 +69,8 @@ export function useMarks(
         ),
         "marks",
       );
-      if (!Array.isArray(value.items)) throw new Error("批注回执无效");
+      if (!Array.isArray(value.items))
+        throw new Error("批注返回的数据无效，请刷新后重试");
       return value.items.map(parseReadingMark);
     },
   });
@@ -129,7 +130,7 @@ export function useMarks(
     },
     onError: (_error, _command, context) => {
       if (context?.before) queries.setQueryData(key, context.before);
-      notify("批注没有保存，已恢复到之前的状态。");
+      notify("批注未能保存，已恢复为之前的状态。");
     },
     onSuccess: (saved, command, context) => {
       if (context && issued.current.get(context.id) !== context.turn) return;

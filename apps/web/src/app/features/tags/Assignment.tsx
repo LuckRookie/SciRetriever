@@ -264,7 +264,7 @@ export function Assignment({ id }: { id: string }) {
         value={segment}
         onChange={setSegment}
         options={[
-          { value: "", label: "先选择并核对原文证据" },
+          { value: "", label: "选择原文证据" },
           ...(docs.data?.segments ?? []).map((s, index) => ({
             value: s.segment_id,
             label: `片段 ${index + 1}${s.page ? ` · 第 ${s.page} 页` : ""}`,
@@ -316,7 +316,7 @@ export function Assignment({ id }: { id: string }) {
       >
         添加并锁定
       </Button>
-      {!docs.data ? <p>需要这篇已有全文才能选择标签的支持证据。</p> : null}
+      {!docs.data ? <p>本文献有全文后，方可选择标签的支持证据。</p> : null}
       <Button
         variant="text"
         onPress={() => navigate({ view: "tags", literature: null })}

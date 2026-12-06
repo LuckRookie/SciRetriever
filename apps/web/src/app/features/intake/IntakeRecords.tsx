@@ -43,9 +43,7 @@ export function timeText(batch: IntakeBatchSummary) {
 }
 /** Who started it; the batch formed from earlier papers names that instead. */
 export function startedBy(batch: IntakeBatchSummary) {
-  return batch.kind === "legacy"
-    ? "迁移前已有，没有逐次记录"
-    : initiator(batch);
+  return batch.kind === "legacy" ? "迁移前已有，无逐次记录" : initiator(batch);
 }
 /**
  * “新增 · 已在库 · 恢复 · 冲突 · 疑似重复 · 未接纳”, zeros left out; the
@@ -58,7 +56,7 @@ export const recordCounts = (c: IntakeBatchSummary["counts"]) =>
     ["恢复", c.restored],
     ["冲突", c.conflicts],
     ["疑似重复", c.possible_duplicates],
-    ["未接纳", c.rejected],
+    ["未入库", c.rejected],
   ] as const;
 /** “有 PDF n · 待获取 n”, zeros left out; “全部有 PDF” when all have one. */
 export function pdfSentence(batch: IntakeBatchSummary) {
@@ -107,8 +105,8 @@ export function IntakeRecords({
         </ol>
       ) : (
         <EmptyState
-          title="还没有批次记录"
-          description="用上方的检索、指定文献、文件或网页带进文献后，每一批都会在这里留下一条记录。"
+          title="尚无批次记录"
+          description="通过上方的检索、指定文献、文件或网页导入文献后，每个批次都会在此记录一条。"
         />
       )}
       {batches.hasNextPage ? (
@@ -170,7 +168,7 @@ function Record({ batch, open }: { batch: IntakeBatchSummary; open: boolean }) {
                 isDisabled={rename.isPending}
                 onPress={() => rename.mutate(null)}
               >
-                恢复默认名
+                恢复默认名称
               </Button>
             ) : null}
             <Button
@@ -199,7 +197,7 @@ function Record({ batch, open }: { batch: IntakeBatchSummary; open: boolean }) {
                 variant="text"
                 size="compact"
                 className="intake-record-edit"
-                aria-label={`改名：${batch.label}`}
+                aria-label={`重命名：${batch.label}`}
                 onPress={() => setEditing(true)}
               >
                 改名
@@ -288,8 +286,8 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
               variant="text"
               size="compact"
               confirm={{
-                title: "取消这次导入？",
-                description: "交来的文件删除，文献库里什么也不留。",
+                title: "取消本次导入？",
+                description: "已上传的文件将删除，文献库不保留任何内容。",
                 scope: batch.label,
                 confirmLabel: "取消导入",
               }}
@@ -303,8 +301,8 @@ function RecordSide({ batch }: { batch: IntakeBatchSummary }) {
               variant="text"
               size="compact"
               confirm={{
-                title: "停止这一批？",
-                description: "已经入库的文献留下，其余的不再入库。",
+                title: "停止此批次？",
+                description: "已入库的文献保留，其余不再入库。",
                 scope: batch.label,
                 confirmLabel: "停止",
               }}

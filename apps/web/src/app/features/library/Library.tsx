@@ -426,7 +426,7 @@ export default function Library() {
       route.query.recently_opened ? "最近读过" : "",
       route.query.text ? `搜索：${route.query.text}` : "",
       route.query.text && route.query.collection_scope === "collected"
-        ? "只看文献库里的"
+        ? "仅限文献库"
         : "",
       ...conditions.map((chip) => chip.label),
     ]
@@ -740,9 +740,9 @@ export default function Library() {
   // order. Only the object read changes; the sentences stay the same.
   const members = scanSide === "members";
   const owner = route.query.folder
-    ? "这个文件夹"
+    ? "此文件夹"
     : route.query.intake_batch_ids.length
-      ? "这个批次"
+      ? "此批次"
       : "";
   /** “最近写入索引的 75,000 条命中”, “这个文件夹最近入库的 8,000 篇”, and their earlier batches. */
   const windowPhrase =
@@ -774,15 +774,15 @@ export default function Library() {
     route.sort === "relevance" ? (windowPage?.relevanceScored ?? null) : null;
   const scoredNote = (() => {
     if (relevanceScored === null) return null;
-    const narrow = "；先加条件，或缩小范围，可全部按相关度排";
+    const narrow = "；添加条件或缩小范围后，可对全部文献按相关度排序";
     if (relevanceScored === 0)
-      return `没有按相关度排序，按${order}时间从近到远排列${narrow}`;
+      return `未按相关度排序，按${order}时间从近到远排列${narrow}`;
     // A count stopped at 10,000, or a lower bound, gives no remainder.
     const rest =
       truncated || scanIncomplete
         ? ""
         : ` ${libraryCount(Math.max(0, total - relevanceScored), false)} 篇`;
-    return `按相关度排了最近${order}的 ${libraryCount(relevanceScored, false)} 篇，其余${rest}按${order}时间排在后面${narrow}`;
+    return `已按相关度排序最近${order}的 ${libraryCount(relevanceScored, false)} 篇，其余${rest}按${order}时间排在其后${narrow}`;
   })();
   const sortLimited = firstPage
     ? overCountLimit(total, truncated) || scanIncomplete || windowNumber > 1
@@ -1149,7 +1149,7 @@ export default function Library() {
               ? `《${paperTitle(known.get(ids[0]!)!)}》`
               : null,
           ),
-          stage: "排队",
+          stage: "排队中",
           kind: "recognize",
           literatureIds: ids,
         },
@@ -1162,13 +1162,10 @@ export default function Library() {
         {
           ending: (detail) => {
             const counts = detail.literature_recognition;
-            const recognized =
-              counts?.outcomes.find(([label]) =>
-                label.startsWith("认出并"),
-              )?.[1] ?? 0;
+            const recognized = counts?.recognized ?? 0;
             return {
               result: counts
-                ? `认出 ${recognized.toLocaleString()} 篇，共 ${counts.total.toLocaleString()} 篇`
+                ? `已识别 ${recognized.toLocaleString()} 篇，共 ${counts.total.toLocaleString()} 篇`
                 : "已识别",
               actions: [openTask(String(detail.job.job_id))],
             };
@@ -1289,7 +1286,7 @@ export default function Library() {
         .filter((each) => !candidateRef.current(each))
         .slice(0, 1000);
       if (!ids.length) {
-        notifyRef.current("候选要先加入文献库，才能放进文件夹");
+        notifyRef.current("候选加入文献库后可放入文件夹");
         return false;
       }
       // A press on the title or its text would otherwise drag that text.
@@ -1341,19 +1338,19 @@ export default function Library() {
     groups[group].length === 0
       ? none
       : groups[group].length > 1000
-        ? "最多处理 1,000 篇，请减少选择。"
+        ? "一次最多处理 1,000 篇，请减少选择。"
         : undefined;
   const acquireReason = batchReason("no-pdf", "所选文献都已有 PDF"),
     archivingReason = batchReason(
       "unarchived",
-      "所选文献没有要解析全文的；解析全文需要先有 PDF",
+      "所选文献中无可解析全文者；解析全文须已有 PDF",
     ),
-    runReason = batchReason("ready", "所选文献都还没有全文");
+    runReason = batchReason("ready", "所选文献均尚无全文");
   // Candidates join the library before they go into a folder.
   const moveReason = discovered.length
-    ? `所选里有 ${discovered.length.toLocaleString()} 篇候选，先加入文献库再移动。`
+    ? `所选含 ${discovered.length.toLocaleString()} 篇候选，加入文献库后可移动。`
     : shell.selected.size > 1000
-      ? "最多一次移动 1,000 篇，请减少选择。"
+      ? "一次最多移动 1,000 篇，请减少选择。"
       : undefined;
   // With candidates chosen, adding them is the bar's one primary action.
   const primary = discovered.length
@@ -1374,12 +1371,12 @@ export default function Library() {
           ...(recognizable.length === 0
             ? {
                 disabled: true,
-                description: "所选的书目不全的文献都还没有 PDF",
+                description: "所选书目不全的文献均尚无 PDF",
               }
             : recognizable.length > 1000
               ? {
                   disabled: true,
-                  description: "最多一次识别 1,000 篇，请减少选择。",
+                  description: "一次最多识别 1,000 篇，请减少选择。",
                 }
               : {}),
           onAction: () => setRecognizing(recognizable),
@@ -1400,8 +1397,8 @@ export default function Library() {
             ids: groups["no-pdf"],
             label:
               groups["no-pdf"].length === shell.selected.size
-                ? `勾选的 ${shell.selected.size.toLocaleString()} 篇`
-                : `勾选的 ${shell.selected.size.toLocaleString()} 篇中还没有 PDF 的 ${groups["no-pdf"].length.toLocaleString()} 篇`,
+                ? `已选的 ${shell.selected.size.toLocaleString()} 篇`
+                : `已选的 ${shell.selected.size.toLocaleString()} 篇中尚无 PDF 的 ${groups["no-pdf"].length.toLocaleString()} 篇`,
           },
     );
   selectionItemsRef.current = (on) => {
@@ -1494,7 +1491,7 @@ export default function Library() {
         onAction: () =>
           setRunner({
             scope: { kind: "literatures", ids: groups.ready },
-            label: `已选中有全文的 ${groups.ready.length} 篇`,
+            label: `已选文献中有全文的 ${groups.ready.length} 篇`,
           }),
       },
     ];
@@ -1506,7 +1503,7 @@ export default function Library() {
     : total > 1000 || truncated
       ? {
           disabled: true,
-          description: `当前 ${libraryCount(total, truncated, "篇")}，超过 1,000 篇上限；请先筛选或选择。`,
+          description: `当前 ${libraryCount(total, truncated, "篇")}，超过 1,000 篇上限；请缩小筛选范围或选择部分文献。`,
         }
       : {};
   // What the current results hold, for the batch menu: an action none of them
@@ -1529,7 +1526,7 @@ export default function Library() {
             ...(noPdf === 0
               ? {
                   disabled: true,
-                  description: "这些文献的自动途径都已试过，没找到 PDF",
+                  description: "当前结果中的文献均已试过自动途径，没找到 PDF",
                 }
               : {}),
             onAction: () => {
@@ -1554,7 +1551,7 @@ export default function Library() {
             ...(withPdf === 0
               ? {
                   disabled: true,
-                  description: "这些文献还没有 PDF；解析全文需要先有 PDF",
+                  description: "当前结果中的文献尚无 PDF，无法解析全文",
                 }
               : overLimit),
             onAction: () => {
@@ -1586,7 +1583,7 @@ export default function Library() {
       id: "run",
       label: "运行算子…",
       ...(withText === 0
-        ? { disabled: true, description: "这些文献还没有全文" }
+        ? { disabled: true, description: "当前结果中的文献尚无全文" }
         : overLimit),
       onAction: () => {
         setMobileTools(false);
@@ -1643,7 +1640,7 @@ export default function Library() {
                 // Spec “文献库”: the current condition and order replace
                 // this filter's; its name stays (user organization 9.1).
                 id: "update",
-                label: "用当前条件更新这项筛选",
+                label: "以当前条件更新此筛选",
                 onAction: () => {
                   void updateFilter(api, activeView, {
                     query: route.query,
@@ -1680,7 +1677,7 @@ export default function Library() {
             void exportFilters(api)
               .then((blob) => download(blob, "sciretriever-filters.json"))
               .catch((error: unknown) =>
-                shell.notify(`没有导出筛选。${errorMessage(error)}`),
+                shell.notify(`导出筛选失败：${errorMessage(error)}`),
               );
           },
         },
@@ -1690,7 +1687,7 @@ export default function Library() {
           ? [
               {
                 id: "import-browser",
-                label: `导入这个浏览器里保存的筛选（${pendingImport.length} 项）`,
+                label: `导入此浏览器中保存的筛选（${pendingImport.length} 项）`,
                 divider: true,
                 onAction: () => void importBrowserFilters(),
               },
@@ -1771,7 +1768,9 @@ export default function Library() {
       <IconButton
         className="library-pin"
         variant="text"
-        aria-label={controlsPinned ? "取消固定" : "滚动时固定搜索与筛选"}
+        aria-label={
+          controlsPinned ? "取消固定搜索与筛选" : "滚动时固定搜索与筛选"
+        }
         aria-pressed={controlsPinned}
         icon={<Icon name="pin" />}
         onPress={() => setControlsPinned(!controlsPinned)}
@@ -1852,7 +1851,7 @@ export default function Library() {
               ? "文献库尚未初始化"
               : "文献库暂不可用"
           }
-          description="只读查询不会创建、迁移或修复数据库。请先通过显式维护准备文献库。"
+          description="只读查询不会创建、迁移或修复数据库。请通过维护操作准备文献库。"
         />
       </section>
     );
@@ -1896,7 +1895,7 @@ export default function Library() {
           incomplete={lowerBound}
           exact={windowNumber === 1}
           // An earlier window counts its own hits.
-          prefix={windowNumber > 1 ? "这一批 " : ""}
+          prefix={windowNumber > 1 ? "本页结果 " : ""}
           suffix="符合"
         />
       ) : undefined;
@@ -2094,7 +2093,7 @@ export default function Library() {
                 change (page specs “超过一万篇”). */}
           {counts.data?.status_updating || firstPage?.statusUpdating ? (
             <span className="library-status-updating" role="status">
-              状态正在更新，数字可能不准
+              状态正在更新，数字可能不准确
             </span>
           ) : null}
         </div>
@@ -2119,7 +2118,7 @@ export default function Library() {
               })
             }
           >
-            只看本层
+            仅显示本层
           </Switch>
         ) : null}
       </div>
@@ -2310,7 +2309,7 @@ export default function Library() {
                       updateQuery(inScope(route.query, "collected"))
                     }
                   >
-                    只看文献库里的
+                    仅限文献库
                   </Button>
                 ) : null}
               </>
@@ -2329,7 +2328,7 @@ export default function Library() {
                   )}
                 </span>
                 <span className="paper-section-note">
-                  发现任务找到、还没有加入文献库的文献
+                  发现任务找到、尚未加入文献库的文献
                 </span>
               </>
             ) : null
@@ -2347,7 +2346,7 @@ export default function Library() {
             ) : scanIncomplete && continueWindow && windowPhrase ? (
               // Nothing in this window is not nothing in the library.
               <EmptyState
-                title={`${windowPhrase}里没有，更早的还没查`}
+                title={`${windowPhrase}中无结果，更早的尚未查询`}
                 action={
                   <Button
                     variant="text"
@@ -2360,10 +2359,10 @@ export default function Library() {
               />
             ) : view === "collected" && !narrowed ? (
               <EmptyState
-                title="文献库里还没有文献"
+                title="文献库中尚无文献"
                 {...((libraryTotals.data?.collection_counts?.discovered_only ??
                   0) > 0
-                  ? { description: "在上方搜索，也会列出候选" }
+                  ? { description: "在上方搜索时，结果同时列出候选" }
                   : {})}
                 action={
                   mutable ? (
@@ -2377,14 +2376,14 @@ export default function Library() {
                         )
                       }
                     >
-                      去找文献
+                      前往找文献
                     </Button>
                   ) : undefined
                 }
               />
             ) : (
               <EmptyState
-                title="没有符合条件的文献"
+                title="无符合条件的文献"
                 action={
                   narrowed || view === "search" ? (
                     <Button
@@ -2407,7 +2406,7 @@ export default function Library() {
               items.length >= firstPage.relevanceLimit ? (
                 <p className="library-relevance-end" role="status">
                   相关度排序只显示前 {firstPage.relevanceLimit.toLocaleString()}{" "}
-                  条；加条件或换个检索词可以看到其余的
+                  条；添加条件或更换检索词可查看其余结果
                 </p>
               ) : null}
               {/* The library has hits and this window of the index has no
@@ -2419,7 +2418,7 @@ export default function Library() {
               windowPhrase ? (
                 <p className="library-candidates-none" role="status">
                   <b>候选</b>
-                  {windowPhrase}里没有，更早的还没查
+                  {windowPhrase}中无结果，更早的尚未查询
                 </p>
               ) : null}
               {/* At the end of a window, the way on to the earlier hits. */}
@@ -2778,17 +2777,17 @@ export default function Library() {
         {...(recognize.isError
           ? { errorMessage: errorMessage(recognize.error) }
           : {})}
-        scope={`书目不全并且有 PDF 的 ${(recognizing?.length ?? 0).toLocaleString()} 篇`}
-        service="已启用的元数据来源（如 Crossref、OpenAlex）"
+        scope={`书目不全且有 PDF 的 ${(recognizing?.length ?? 0).toLocaleString()} 篇`}
+        service="已启用的书目来源（如 Crossref、OpenAlex）"
         description={
           <>
             <p>
-              重新读这些文献的 PDF，按其中的 DOI
-              和标题到元数据来源查它们是哪一篇。
+              重新读取所选文献的 PDF，按其中的 DOI
+              和标题到书目来源核对，以识别各文献。
             </p>
             <p>
-              认出的补全作者、期刊、年份等书目；没认出但 PDF
-              里有标题的，把现在的文件名换成这个标题。不调用模型。
+              识别成功的，补全作者、期刊、年份等书目；未识别但 PDF
+              含标题的，将当前文件名替换为该标题。不调用模型。
             </p>
           </>
         }
@@ -2830,7 +2829,9 @@ function rowMenuItems(
           {
             id: "recognize",
             label: "识别书目…",
-            ...unless(status === "UNREVIEWED" ? "需要先有 PDF" : null),
+            ...unless(
+              status === "UNREVIEWED" ? "尚无 PDF，无法识别书目" : null,
+            ),
             onAction: () => act("recognize"),
           },
         ]
@@ -2842,7 +2843,7 @@ function rowMenuItems(
             label: "获取 PDF",
             ...unless(
               item.needs_manual_pdf
-                ? "自动途径都已试过，没找到 PDF；可以把 PDF 拖到这一行上传"
+                ? "自动途径均已试过，没找到 PDF；可将 PDF 拖到该行上传"
                 : null,
             ),
             onAction: () => act("acquire"),
@@ -2857,7 +2858,7 @@ function rowMenuItems(
             label: "解析全文",
             ...unless(
               status === "UNREVIEWED"
-                ? "需要先有 PDF"
+                ? "尚无 PDF，无法解析全文"
                 : status === "ARCHIVING"
                   ? "正在解析全文"
                   : null,
@@ -2873,7 +2874,7 @@ function rowMenuItems(
     {
       id: "run",
       label: "运行算子…",
-      ...unless(status === "READY" ? null : "需要先有全文"),
+      ...unless(status === "READY" ? null : "尚无全文，无法运行算子"),
       onAction: () => act("run"),
     },
   ];
@@ -3832,14 +3833,14 @@ const LibraryRow = memo(function LibraryRow({
                 <small>
                   {item.missing_step
                     ? archiveReason(item.missing_step)
-                    : "正在执行"}
+                    : "正在解析全文"}
                 </small>
               ) : null}
               {item.literature.status === "EXCLUDED" ? (
                 <small>
                   {item.literature.metadata.article_kind
                     ? ARTICLE_KIND_LABELS[item.literature.metadata.article_kind]
-                    : "待改判"}
+                    : "文章性质待确认"}
                 </small>
               ) : null}
               {item.literature.status === "ARCHIVE_FAILED" ? (
@@ -3891,11 +3892,11 @@ const processingHeading: MenuOption = {
   onAction: () => {},
 };
 
-/** A yes/no filter that may be left open: 不限, 有, 没有. */
+/** A yes/no filter that may be left open: 不限, 有, 无. */
 const FLAG_OPTIONS = [
   { value: "", label: "不限" },
   { value: "yes", label: "有" },
-  { value: "no", label: "没有" },
+  { value: "no", label: "无" },
 ];
 const flag = (value: boolean | null | undefined) =>
   value === true ? "yes" : value === false ? "no" : "";
@@ -4258,8 +4259,8 @@ const IMPORT_STATUS: Record<string, string> = {
   invalid: "未导入",
 };
 const IMPORT_REASON: Record<string, string> = {
-  "filter-condition-invalid": "条件不合格",
-  "invalid-contract": "名称或格式不合格",
+  "filter-condition-invalid": "条件无效",
+  "invalid-contract": "名称或格式无效",
 };
 /** User organization 9.1: what became of each item this browser had saved. */
 function ImportReport({
@@ -4301,11 +4302,11 @@ function ImportReport({
 }
 
 /** The same words in the sort menu, the table heads and the list (page specs “超过一万篇”). */
-const SORT_LIMIT_REASON = "超过 1 万篇时只能按这几种排序；先加条件，或缩小范围";
+const SORT_LIMIT_REASON = "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围";
 /** Where an only-discovered paper came from (page specs “搜索结果”). */
 const ORIGIN_LABELS = {
   citation: "来自引用扩展",
-  topic: "来自主题搜索",
+  topic: "来自主题发现",
 } as const;
 /** The working set a search began in. */
 interface SearchOrigin {
@@ -4508,7 +4509,7 @@ function SearchScope({
           onChange={() => onChange(inScope(query, "all"))}
           onRemove={() => onChange(inScope(query, "all"))}
         >
-          只看文献库里的
+          仅限文献库
         </FilterChip>
       ) : (
         <span />

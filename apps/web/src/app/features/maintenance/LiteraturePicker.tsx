@@ -141,13 +141,13 @@ export function LiteratureSearch({
           {errorMessage(results.error)}
         </p>
       ) : term && results.isSuccess && !items.length ? (
-        <p className="literature-picker-empty">文献库里没有找到这篇。</p>
+        <p className="literature-picker-empty">文献库中未找到匹配的文献。</p>
       ) : null}
       {items.length ? (
         <ul
           id={list}
           role="listbox"
-          aria-label="文献候选"
+          aria-label="匹配的文献"
           {...(chosen ? { "aria-multiselectable": true } : {})}
           className="literature-picker-list"
         >
@@ -208,7 +208,7 @@ export function LiteraturePicker({
             onChange("");
           }}
         >
-          换一篇
+          更换文献
         </Button>
       </div>
     );

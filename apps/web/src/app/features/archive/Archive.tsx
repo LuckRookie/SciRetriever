@@ -115,13 +115,13 @@ export default function Archive() {
       await trackTask(
         {
           ...paperSubject("重做解析全文", papers),
-          stage: "排队",
+          stage: "排队中",
           kind: "parse",
           literatureIds: papers,
         },
         async () => answeredTask(await action.mutateAsync(request)),
         {
-          noTask: "没有需要重做的步骤",
+          noTask: "无需重做的步骤",
           ending: () => ({
             result: "已重做",
             actions:
@@ -202,7 +202,7 @@ export default function Archive() {
                   isDisabled={action.isPending}
                   confirm={{
                     title: `忽略 ${selected.size.toLocaleString()} 项？`,
-                    description: "这些条目移出清单，缺少的内容不会补上。",
+                    description: "所选条目将移出清单，缺少的内容不会补全。",
                     confirmLabel: "忽略",
                   }}
                   onPress={() =>
@@ -269,7 +269,7 @@ export default function Archive() {
               </section>
             ))}
             {!issues.length ? (
-              <p className="archive-empty">此原因下没有待处理的问题。</p>
+              <p className="archive-empty">此原因下无待处理的问题。</p>
             ) : null}
           </div>
           {paging ? (
@@ -365,7 +365,7 @@ function issueHint(issue: Record<string, unknown>, stepName: string) {
   const skipped = Array.isArray(issue.skipped_steps)
     ? issue.skipped_steps.map((step) => archiveStepName(String(step)))
     : [];
-  const steps = `出问题：${stepName}${skipped.length ? `；连带跳过：${skipped.join("、")}` : ""}`;
+  const steps = `问题步骤：${stepName}${skipped.length ? `；连带跳过：${skipped.join("、")}` : ""}`;
   // Technical 04 §9.3: a translation problem never holds the full text back.
   const translation = translationIssueHint(String(issue.reason));
   const reading =

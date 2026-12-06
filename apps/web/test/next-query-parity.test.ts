@@ -173,7 +173,7 @@ it("reads, searches, follows references and downloads through the query-only pag
         required_capabilities: ["material-file-v1"],
       }),
     );
-    await page.getByLabel("显式输入 JSON 数组", { exact: true }).fill(
+    await page.getByLabel("手动输入 JSON 数组", { exact: true }).fill(
       JSON.stringify([
         {
           input_id: "source-1",
@@ -228,7 +228,7 @@ it("reads, searches, follows references and downloads through the query-only pag
       await page.getByLabel("规范 JSON", { exact: true }).isDisabled(),
     ).toBe(true);
     expect(
-      await page.getByLabel("显式输入 JSON 数组", { exact: true }).isDisabled(),
+      await page.getByLabel("手动输入 JSON 数组", { exact: true }).isDisabled(),
     ).toBe(true);
     await page
       .getByRole("button", { name: "检查规范并固定输入", exact: true })
@@ -342,10 +342,10 @@ it("reads, searches, follows references and downloads through the query-only pag
     ).toBe(previousPreparations);
     await page.getByLabel("规范 JSON", { exact: true }).fill(originalSpec);
     const originalInputs = await page
-      .getByLabel("显式输入 JSON 数组", { exact: true })
+      .getByLabel("手动输入 JSON 数组", { exact: true })
       .inputValue();
     await page
-      .getByLabel("显式输入 JSON 数组", { exact: true })
+      .getByLabel("手动输入 JSON 数组", { exact: true })
       .fill(
         originalInputs.replace(
           '"document_version_id":null',
@@ -369,7 +369,7 @@ it("reads, searches, follows references and downloads through the query-only pag
       .toContain("请求失败");
     await page.unroute("**/api/v1/query/extraction-prepare");
     await page
-      .getByLabel("显式输入 JSON 数组", { exact: true })
+      .getByLabel("手动输入 JSON 数组", { exact: true })
       .fill(originalInputs);
     await page.goto(`${workbench.origin}/`);
     await showAllLibraryStatuses(page);
@@ -454,7 +454,7 @@ it("reads, searches, follows references and downloads through the query-only pag
     await page
       .getByRole("button", { name: "来源证据（1）", exact: true })
       .click();
-    await page.getByText("元数据参考文献第 1 项", { exact: true }).waitFor();
+    await page.getByText("书目参考文献第 1 条", { exact: true }).waitFor();
     await page
       .getByRole("button", {
         name: "Query reader reference target",

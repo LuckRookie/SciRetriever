@@ -48,7 +48,7 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
     // a quiet line under it says how to start.
     const root = folders(p).locator(".folder-root");
     expect(await folders(p).locator(".folder-empty").textContent()).toBe(
-      "还没有文件夹。新建一个，再把文献拖进来。",
+      "尚无文件夹。可新建文件夹，并将文献拖入。",
     );
     await root.getByRole("button", { name: "新建文件夹" }).click();
     await createFolder(p, "表面界面");
@@ -193,7 +193,7 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
       .getByRole("button", { name: "文件夹操作：文献库", exact: true })
       .click();
     await p.getByRole("menuitem", { name: "导出分组", exact: true }).click();
-    await toast.filter({ hasText: "没有导出分组。" }).waitFor();
+    await toast.filter({ hasText: "导出分组失败：" }).waitFor();
     p.off("download", count);
     expect(saved).toBe(0);
     // A parent folder includes its subfolders unless "only this level" is on.
@@ -202,7 +202,7 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
       .click();
     await p.getByRole("heading", { name: "表面界面", exact: true }).waitFor();
     await expect.poll(() => rows.count()).toBe(2);
-    await p.locator(".library-quick").getByText("只看本层").click();
+    await p.locator(".library-quick").getByText("仅显示本层").click();
     await expect.poll(() => rows.count()).toBe(1);
     expect(await rows.first().getAttribute("aria-label")).toBe(first);
 

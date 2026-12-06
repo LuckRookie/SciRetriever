@@ -252,7 +252,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
           indexMark: mark,
           // With no hits the empty state below says so; this line only counts.
           status: items.length
-            ? `${items.length} 条结果${bundle.truncated ? " · 当前结果包含部分片段，可以继续读取。" : ""}`
+            ? `${items.length} 条结果${bundle.truncated ? " · 当前结果包含部分片段，可继续读取。" : ""}`
             : indexed
               ? ""
               : "0 条结果",
@@ -445,7 +445,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
             state.answerIndex !== "corrupt" && (
               // Page specs “全文检索”: one sentence and one suggestion.
               <EmptyState
-                title={`没有找到与“${state.current.query}”匹配的片段。`}
+                title={`未找到与“${state.current.query}”匹配的片段。`}
                 description={retrievalStrings.noHitsHint}
               />
             )}

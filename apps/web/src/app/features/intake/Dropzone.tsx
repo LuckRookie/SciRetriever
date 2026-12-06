@@ -103,7 +103,7 @@ export function Dropzone() {
         }}
       >
         <p className="intake-dropzone-lead">
-          把 PDF、文件夹或导出文件拖到这里，或
+          将 PDF、文件夹或导出文件拖放到此处，或
           <Button
             size="compact"
             isDisabled={submit.isPending}
@@ -155,7 +155,7 @@ export function Dropzone() {
               ? ` · ${intakeStrings.gb18030}`
               : ""}
             {drop!.pdfs.length
-              ? ` · 一同放入 ${drop!.pdfs.length.toLocaleString()} 个 PDF，按导出里写的路径配对`
+              ? ` · 同时放入 ${drop!.pdfs.length.toLocaleString()} 个 PDF，按导出文件中的路径配对`
               : ""}
           </span>
           <Select
@@ -163,7 +163,7 @@ export function Dropzone() {
             value={format}
             onChange={setFormat}
             options={[{ value: "", label: "请选择" }, ...IMPORT_FORMATS]}
-            {...(format ? {} : { description: "没能识别格式，请选一个。" })}
+            {...(format ? {} : { description: "未能识别格式，请选择。" })}
           />
           <Button
             variant="primary"
@@ -179,16 +179,16 @@ export function Dropzone() {
       ) : null}
       {sent ? (
         <p role="status">
-          正在交文件 {sent.done.toLocaleString()} /{" "}
+          正在上传文件 {sent.done.toLocaleString()} /{" "}
           {sent.total.toLocaleString()}…
         </p>
       ) : null}
       {problem ? <p role="alert">{problem}</p> : null}
       {drop?.unknown.length ? (
-        <ul className="intake-drop-unknown" aria-label="没有识别的文件">
+        <ul className="intake-drop-unknown" aria-label="无法识别的文件">
           {drop.unknown.map((item, index) => (
             <li key={`${item.path ?? item.file.name}:${index}`}>
-              没有识别出这个文件的格式：{item.file.name}
+              无法识别此文件的格式：{item.file.name}
             </li>
           ))}
           <li className="ui-description">{intakeStrings.supported}。</li>
@@ -197,7 +197,7 @@ export function Dropzone() {
       {submit.isError ? (
         <ErrorNotice
           message={errorMessage(submit.error)}
-          retained="文献库没有变化；重新放入即可再试。"
+          retained="文献库未变化；重新放入即可重试。"
         />
       ) : null}
     </div>

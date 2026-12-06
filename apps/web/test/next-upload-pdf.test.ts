@@ -63,7 +63,7 @@ it("uploads a PDF from the reader's “更多” through intake: streamed, over 
     expect((await w.env.app.library.detail(missingId)).primary_pdf).toBeNull();
     await page.getByRole("button", { name: "上传 PDF", exact: true }).click();
     await page
-      .getByText("已补上 PDF", { exact: true })
+      .getByText("已补充 PDF", { exact: true })
       .first()
       .waitFor({ timeout: 60_000 });
     expect(sent).toEqual([
@@ -103,7 +103,7 @@ it("says why a supplement was refused and keeps the paper as it was", async () =
       buffer: Buffer.from("<html>Sign in to read</html>"),
     });
     await page.getByRole("button", { name: "上传 PDF", exact: true }).click();
-    await page.getByText("这个文件不是可接受的 PDF。").waitFor();
+    await page.getByText("此文件不是可接受的 PDF。").waitFor();
     expect(sent.map((r) => r.path)).toEqual([
       `/api/v1/intake/literatures/${missingId}/pdf`,
     ]);
@@ -127,7 +127,7 @@ it("accepts a PDF from the workspace's advanced tools through intake as well", a
       .getByRole("searchbox", { name: "文献", exact: true })
       .fill(missingId);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -137,13 +137,13 @@ it("accepts a PDF from the workspace's advanced tools through intake as well", a
       mimeType: "application/pdf",
       buffer: bytes,
     });
-    await page.getByRole("button", { name: "接纳 PDF", exact: true }).click();
+    await page.getByRole("button", { name: "采用 PDF", exact: true }).click();
     await page
       .getByRole("dialog")
-      .getByRole("button", { name: "接纳 PDF", exact: true })
+      .getByRole("button", { name: "采用 PDF", exact: true })
       .click();
     await page
-      .getByText("PDF 已上传，归入今天的“补充文件”批次；原有材料保留。")
+      .getByText("PDF 已上传，归入今日「补充文件」批次；原有材料保留。")
       .first()
       .waitFor({ timeout: 60_000 });
     expect(sent).toEqual([

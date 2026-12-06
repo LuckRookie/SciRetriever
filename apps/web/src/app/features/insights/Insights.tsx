@@ -93,7 +93,8 @@ export default function Insights() {
           items.push(...page.items);
           cursor = page.cursor;
           if (cursor) {
-            if (seen.has(cursor)) throw new Error("统计续读游标重复");
+            if (seen.has(cursor))
+              throw new Error("统计分页读取出现重复，请刷新后重试");
             seen.add(cursor);
           }
         } while (cursor && items.length < 1000);
@@ -141,7 +142,7 @@ export default function Insights() {
     enabled: tab === "network" && papers.isSuccess,
   });
   const apply = (kind: string, label: string) => {
-    if (label === "未提供") return;
+    if (label === MISSING) return;
     const changed =
       kind === "year"
         ? {
@@ -292,11 +293,11 @@ export default function Insights() {
                 {groups.keyword.length ? (
                   <Figure
                     number={groups.venue.length ? 4 : 3}
-                    title="元数据关键词"
+                    title="书目关键词"
                     meta="前 10"
                   >
                     {asTable ? (
-                      <CountTable title="元数据关键词" rows={groups.keyword} />
+                      <CountTable title="书目关键词" rows={groups.keyword} />
                     ) : (
                       <Ranking
                         rows={groups.keyword}
@@ -321,7 +322,7 @@ export default function Insights() {
                   : ""}
                 {groups.keyword.length
                   ? ""
-                  : "；暂无关键词元数据，未生成关键词分布"}
+                  : "；尚无书目关键词，未生成关键词分布"}
                 。点击图中的条目可在文献库中查看对应文献。
               </PageNote>
             </>
@@ -530,15 +531,15 @@ function CitationMap({
         个节点、{network.edges.length} 条已确认关系。
       </p>
       <p className="muted">
-        引用来自已保存的元数据关系，不要求 PDF 已解析或分析。
+        引用来自已保存的书目关系，不要求 PDF 已解析或分析。
         {network.coverage.truncation.length
           ? "本次显示已达到读取或图规模上限；这不是全库引用图。"
-          : "当前范围以外的关系未在这里全部展示。"}
+          : "当前范围以外的关系未全部展示。"}
       </p>
       {!network.edges.length ? (
         <EmptyState
           title="此范围暂未显示引用连线"
-          description="未找到当前范围内的关系，不表示全库没有引用。可选择包含一跳邻居或其他文献范围。"
+          description="未找到当前范围内的关系，不表示全库无引用。可选择包含一跳邻居或其他文献范围。"
         />
       ) : (
         <svg
@@ -620,7 +621,7 @@ function CitationMap({
               size="compact"
               onPress={() => onCenter(node.item)}
             >
-              以这篇为中心
+              以此文献为中心
             </Button>
           </li>
         ))}

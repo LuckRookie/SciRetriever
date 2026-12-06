@@ -52,9 +52,9 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
         request: { folder_id: folder.id, literature_ids: [paper] },
       });
       changed();
-      toast(`已把《${title}》放进《${folder.label}》`);
+      toast(`已将《${title}》放入「${folder.label}」`);
     } catch (error) {
-      toast(`没有放进文件夹：${errorMessage(error)}`);
+      toast(`放入文件夹失败：${errorMessage(error)}`);
     }
   };
   const added = (added: ReferenceAdded, undone: () => void) => {
@@ -72,7 +72,7 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
         undone();
         toast(`已撤回《${title}》`);
       } catch (error) {
-        toast(`没有撤回：${errorMessage(error)}`);
+        toast(`撤回失败：${errorMessage(error)}`);
       }
     };
     const into = [...mine];
@@ -84,14 +84,14 @@ export function useReferenceAdded(readingFolders: readonly string[]): {
         ...(into.length === 1
           ? [
               {
-                label: `放进《${into[0]!.label}》`,
+                label: `放入「${into[0]!.label}」`,
                 onPress: () => void put(paper, title, into[0]!),
               },
             ]
           : into.length > 1
             ? [
                 {
-                  label: "放进文件夹…",
+                  label: "放入文件夹…",
                   onPress: () => setChoose({ paper, title, folders: into }),
                 },
               ]
@@ -143,7 +143,7 @@ function ChooseFolder({
   });
   return (
     <Dialog
-      title="放进文件夹"
+      title="放入文件夹"
       isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -155,11 +155,11 @@ function ChooseFolder({
           disabledReason={chosen ? undefined : "请选择一个文件夹。"}
           onPress={() => put.mutate()}
         >
-          放进
+          放入
         </Button>
       }
     >
-      <p>将《{title}》放进本文献所在的文件夹。</p>
+      <p>将《{title}》放入本文献所在的文件夹。</p>
       <Select
         label="文件夹"
         value={chosen}

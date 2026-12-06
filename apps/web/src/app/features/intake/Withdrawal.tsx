@@ -25,15 +25,15 @@ import { Counts } from "./batch-parts.js";
 /** The reasons a paper stays (literature materials 6.4.11), in the spec's words. */
 export const KEEP_REASONS: Record<IntakeWithdrawalReason, string> = {
   "pre-existing": "入库前已在库",
-  "hit-by-later-batch": "之后被别的批次命中",
-  "folder-changed": "加入过别的文件夹",
+  "hit-by-later-batch": "之后被其他批次收录",
+  "folder-changed": "曾加入其他文件夹",
   annotated: "有批注",
-  opened: "打开过",
-  processed: "加工过",
-  "metadata-edited": "改过书目",
-  "identity-merged": "与别的文献合并",
+  opened: "曾打开",
+  processed: "曾加工",
+  "metadata-edited": "曾修改书目",
+  "identity-merged": "已与其他文献合并",
 };
-const UNREGISTERED = "本批在登记之前形成，文件夹与批注不在撤回范围内。";
+const UNREGISTERED = "本批次在登记前形成，文件夹与批注不在撤回范围内。";
 const countItems = (c: IntakeWithdrawalCounts) =>
   [
     ["文献", c.literatures],
@@ -195,7 +195,7 @@ export function WithdrawDialog({
     preview.error.code === "intake-batch-busy";
   return (
     <Dialog
-      title="撤回这一批"
+      title="撤回此批次"
       isOpen
       onOpenChange={(open) => {
         if (!open && !withdraw.isPending) onClose();
@@ -227,7 +227,7 @@ export function WithdrawDialog({
           <p role="status">正在核对将移除与将保留的内容…</p>
         ) : busy ? (
           <p role="alert">
-            这一批有文献正在被任务处理，请等任务结束或取消后再撤回。
+            本批次有文献正在被任务处理，任务结束或取消后方可撤回。
           </p>
         ) : preview.isError ? (
           <ErrorNotice
@@ -245,11 +245,11 @@ export function WithdrawDialog({
               />
             </div>
             <Kept value={preview.data} />
-            <p>撤回只是从文献库中移除，可以恢复；文件不会被删除。</p>
+            <p>撤回仅从文献库中移除，可恢复；文件不会被删除。</p>
           </>
         )}
         {withdraw.isError ? (
-          <ErrorNotice message={`没有撤回：${errorMessage(withdraw.error)}`} />
+          <ErrorNotice message={`撤回失败：${errorMessage(withdraw.error)}`} />
         ) : null}
       </div>
     </Dialog>
@@ -306,7 +306,7 @@ function RestoreDialog({
   const already = preview.data?.already_restored.literatures ?? 0;
   return (
     <Dialog
-      title="恢复这一批"
+      title="恢复此批次"
       isOpen
       onOpenChange={(open) => {
         if (!open && !restore.isPending) onClose();
@@ -352,13 +352,13 @@ function RestoreDialog({
               />
             </div>
             {already ? (
-              <p>已被后来的入库恢复的 {already.toLocaleString()} 篇不计。</p>
+              <p>已被之后的入库恢复的 {already.toLocaleString()} 篇不计入。</p>
             ) : null}
             <p>恢复之后，批次回到撤回之前的状态。</p>
           </>
         )}
         {restore.isError ? (
-          <ErrorNotice message={`没有恢复：${errorMessage(restore.error)}`} />
+          <ErrorNotice message={`恢复失败：${errorMessage(restore.error)}`} />
         ) : null}
       </div>
     </Dialog>
@@ -390,9 +390,9 @@ export function Withdrawn({ batch }: { batch: IntakeBatch }) {
     <>
       <div className="intake-withdrawn" role="status">
         <span>
-          {report ? `这一批已于 ${shortTime(report.at)} 撤回` : "这一批已撤回"}
+          {report ? `此批次已于 ${shortTime(report.at)} 撤回` : "此批次已撤回"}
         </span>
-        <Button onPress={() => setRestoring(true)}>恢复这一批</Button>
+        <Button onPress={() => setRestoring(true)}>恢复此批次</Button>
       </div>
       {record.isError ? (
         <ErrorNotice

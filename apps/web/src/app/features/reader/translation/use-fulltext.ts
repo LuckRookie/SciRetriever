@@ -22,10 +22,9 @@ function message(error: unknown, language: string): string {
   if (error instanceof ApiError) {
     if (error.code === "translation-not-archived")
       return translationUnavailable("none", language)!;
-    if (error.code === "translation-unavailable")
-      return "当前服务没有开启翻译。";
+    if (error.code === "translation-unavailable") return "当前服务未开启翻译。";
   }
-  return "译文没有读完，可以重试。";
+  return "译文未读取完整，请重试。";
 }
 
 /**

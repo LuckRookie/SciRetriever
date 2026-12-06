@@ -1523,7 +1523,7 @@ export default function Reader() {
   };
   const downloadMarkdown = async (text: DocumentSliceText = "original") => {
     const documentRef = sources.data?.document;
-    if (!documentRef) throw new Error("请先打开全文，固定要下载的文档版本。");
+    if (!documentRef) throw new Error("请先打开全文，以固定要下载的文档版本。");
     const controller = new AbortController(),
       ctx: ReadingContext = {
         api,
@@ -1553,7 +1553,7 @@ export default function Reader() {
     let continuation: string | null = null,
       offset = 0,
       markdownText = "";
-    if (!end) throw new Error("没有可下载的正文");
+    if (!end) throw new Error("无可下载的正文");
     do {
       const part: DocumentReadResultMap["slice"] = await readDocument(
         ctx,
@@ -1955,7 +1955,7 @@ export default function Reader() {
     return (
       <ErrorNotice
         message={
-          source.error ?? "元数据版本已变化，不能用当前内容代替原检索来源。"
+          source.error ?? "书目版本已变化，无法以当前内容替代原检索来源。"
         }
       />
     );
@@ -2091,7 +2091,7 @@ export default function Reader() {
                         paired: false,
                       },
                   pair: {
-                    reason: pairFits ? null : "窗口太窄，放不下两页",
+                    reason: pairFits ? null : "窗口过窄，无法并排显示两页",
                   },
                   onChange: (next: BallState) => {
                     if (next.paired) {
@@ -2619,7 +2619,7 @@ export default function Reader() {
                     translating === missingLanguage || translatingItem
                       ? {
                           id: "translate-paper",
-                          label: "翻译中",
+                          label: "正在翻译",
                           description: translatingItem?.stage ?? "",
                           disabled: true,
                           onAction: () => undefined,
@@ -2670,7 +2670,7 @@ export default function Reader() {
             acquiringItem
               ? {
                   id: "acquire",
-                  label: "获取中",
+                  label: "正在获取",
                   description: acquiringItem.stage,
                   disabled: true,
                   onAction: () => undefined,
@@ -3234,7 +3234,7 @@ export default function Reader() {
                 }}
               >
                 <SegmentedControl
-                  label="读到多细"
+                  label="阅读详略"
                   value={layer === "full" ? "doc" : layer}
                   onChange={changeMode}
                   items={[
@@ -3369,7 +3369,7 @@ export default function Reader() {
                       <p className="reader-outline-note">
                         {mode === "know"
                           ? "总结按条目呈现，点击短证据编号核对原文。"
-                          : outlineNote || "暂无可靠章节目录。"}
+                          : outlineNote || "尚无可靠的章节目录。"}
                       </p>
                     }
                   />
@@ -3442,16 +3442,16 @@ export default function Reader() {
               mode !== "results" && (
                 <div className="reading-scroll">
                   <article className="reading-article">
-                    <p className="reader-eyebrow">固定元数据来源</p>
+                    <p className="reader-eyebrow">固定书目来源</p>
                     <h1>
                       <RichTitle parts={paperTitleParts(detail.data)} />
                     </h1>
                     <p>
                       {detail.data.literature.metadata.abstract ||
-                        "此版本元数据没有摘要。"}
+                        "此版本书目无摘要。"}
                     </p>
                     <p className="ui-description">
-                      此处核对的是原检索引用的元数据版本，不是解析全文。
+                      此处核对的是原检索引用的书目版本，而非解析全文。
                     </p>
                     <Button
                       onPress={() =>
@@ -3532,7 +3532,7 @@ export default function Reader() {
         <RunOperatorDialog
           fixed={{
             scope: { kind: "literatures", ids: [id] },
-            label: `本篇：${paperTitle(detail.data)}`,
+            label: `本文献：${paperTitle(detail.data)}`,
           }}
           onClose={() => setRunner(false)}
         />

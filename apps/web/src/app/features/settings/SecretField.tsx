@@ -53,19 +53,19 @@ export function SecretField({
     const value = secret.current?.value ?? "";
     if (secret.current) secret.current.value = "";
     if (!value) {
-      setMessage("请填写后再保存。");
+      setMessage("未填写内容，无法保存。");
       return;
     }
     if (await submit({ namespace, target, kind: "set", value })) {
       setEditing(false);
-      setMessage("已保存，下一次请求这个服务时生效。");
+      setMessage("已保存，下一次请求该服务时生效。");
     }
   };
   if (!editing)
     return (
       <span className="settings-secret" data-saved={saved}>
         <span className="settings-secret-state">
-          {saved ? "已保存" : "未填"}
+          {saved ? "已保存" : "未填写"}
         </span>
         <Button
           size="compact"
@@ -84,7 +84,7 @@ export function SecretField({
             isDisabled={pending}
             confirm={{
               title: "清除密钥",
-              description: "清除后，请求这个服务时不再带上密钥。",
+              description: "清除后，请求该服务时不再携带密钥。",
               confirmLabel: "清除",
             }}
             onPress={async () => {

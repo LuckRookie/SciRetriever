@@ -118,7 +118,8 @@ export default function Tasks() {
         `/api/tasks?limit=100${group ? `&status_group=${encodeURIComponent(group)}` : ""}${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`,
         signal,
       );
-      if (!Array.isArray(value.tasks)) throw new Error("任务列表回执无效");
+      if (!Array.isArray(value.tasks))
+        throw new Error("任务列表返回的数据无效，请刷新后重试");
       return {
         items: value.tasks.map(jobRecord),
         cursor:
@@ -206,7 +207,7 @@ export default function Tasks() {
       ) : jobs.isError ? (
         <ErrorNotice
           message={errorMessage(jobs.error)}
-          retained={items.length ? "已经显示的任务仍然保留。" : ""}
+          retained={items.length ? "已显示的任务仍保留。" : ""}
           onRetry={async () => {
             await jobs.refetch();
           }}
@@ -278,8 +279,8 @@ export default function Tasks() {
         </table>
       ) : !jobs.isPending ? (
         <EmptyState
-          title={text ? "没有符合筛选的任务" : "当前没有任务"}
-          description="从文献库选择材料并启动处理后，可以在这里查看进度。"
+          title={text ? "无符合筛选条件的任务" : "尚无任务"}
+          description="从文献库选择材料并启动处理后，可在此处查看进度。"
           action={
             text ? undefined : (
               <Button
@@ -454,8 +455,8 @@ function detailsText(value: JsonRecord, task: TaskDetail): string {
 }
 /** What a refused control means, in words (31.6). */
 const TASK_CONFLICTS: Readonly<Record<string, string>> = {
-  "processing-terminal": "这个任务已经结束，不能再操作。已刷新它的状态。",
-  "processing-resume-required": "这个任务要用“继续”恢复。已刷新它的状态。",
+  "processing-terminal": "该任务已结束，无法再操作；状态已刷新。",
+  "processing-resume-required": "该任务需通过“继续”恢复；状态已刷新。",
 };
 export function TaskDetails({ id }: { id: string }) {
   const api = useApi(),
@@ -557,9 +558,8 @@ export function TaskDetails({ id }: { id: string }) {
             {...(action === "cancel"
               ? {
                   confirm: {
-                    title: "取消这个任务？",
-                    description:
-                      "未完成的操作将停止，已经接纳的材料和结果会保留。",
+                    title: "取消此任务？",
+                    description: "未完成的操作将停止，已保存的材料和结果保留。",
                     confirmLabel: "取消任务",
                   },
                 }
@@ -602,7 +602,7 @@ export function TaskDetails({ id }: { id: string }) {
             ))}
             {task.literature_recognition.unread.length ? (
               <li>
-                PDF 的内容没读出来：
+                未读出内容的 PDF：
                 {task.literature_recognition.unread
                   .map(([label, n]) => `${label} ${n.toLocaleString()}`)
                   .join("、")}
@@ -691,7 +691,7 @@ export function TaskDetails({ id }: { id: string }) {
                   <>
                     <p>
                       分析模型尚未配置或配置不可用。请在设置中配置模型与角色，保存并重启
-                      Web 后，再回到此任务重试。直接重试不会修复配置。
+                      Web 后，回到此任务重试；未修复配置时重试仍会失败。
                     </p>
                     <Button
                       onPress={() =>

@@ -168,7 +168,7 @@ async function open(target: SharedShowTarget, ctx: ShowContext) {
     const filter = (await listFilters(ctx.api)).find(
       (f) => f.filter_id === target.filter_id,
     );
-    if (!filter) throw new Error("这个保存的筛选已不在了。");
+    if (!filter) throw new Error("该保存的筛选已不存在。");
     query = filter.query;
     sort = filter.sort;
   } else query = target.query;
@@ -205,7 +205,7 @@ export function syncSharedShows(
   }
   for (const show of waiting.values()) {
     if (items.has(show.show_id)) continue;
-    const title = (name: string) => `Agent 给你看 · ${name}`;
+    const title = (name: string) => `Agent 展示 · ${name}`;
     const item = store.start({
       title: title(firstName(show.target, ctx)),
       stage: show.note,
@@ -236,7 +236,7 @@ export function syncSharedShows(
             await answer("opened");
           },
         },
-        { label: "不用了", run: () => answer("dismissed") },
+        { label: "忽略", run: () => answer("dismissed") },
       ],
     });
     void readName(show.target, ctx)

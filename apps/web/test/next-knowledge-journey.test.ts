@@ -142,7 +142,7 @@ it("keeps parsing separate from document publication and reads existing verified
       .poll(async () =>
         JSON.parse(
           await page
-            .getByRole("textbox", { name: "显式输入 JSON 数组" })
+            .getByRole("textbox", { name: "手动输入 JSON 数组" })
             .inputValue(),
         ),
       )

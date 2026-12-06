@@ -380,7 +380,9 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     await expect.poll(() => inView(box)).toBe(true);
     await p.reload();
     await p.locator(".paper-row").first().waitFor();
-    await p.getByRole("button", { name: "取消固定", exact: true }).waitFor();
+    await p
+      .getByRole("button", { name: "取消固定搜索与筛选", exact: true })
+      .waitFor();
     expect(w.errors).toEqual([]);
     expect(w.env.modelCalls).toBe(0);
   } finally {
@@ -677,7 +679,7 @@ it("writes the scope's total once beside the title, “符合 n 篇 / 共 m 篇�
       .getByRole("searchbox", { name: "在「全文范围」里搜索" })
       .fill("nothing-at-all");
     const empty = page.locator(".library-empty");
-    await empty.getByText("没有符合条件的文献", { exact: true }).waitFor();
+    await empty.getByText("无符合条件的文献", { exact: true }).waitFor();
     expect(
       await page.getByRole("checkbox", { name: "全选已加载" }).count(),
     ).toBe(0);

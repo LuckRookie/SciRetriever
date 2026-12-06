@@ -493,7 +493,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     release();
     await expect
       .poll(() => toast.textContent())
-      .toContain("没有加入文献库：本文献的参考文献已更新");
+      .toContain("加入文献库失败：本文献的参考文献已更新");
     await expect.poll(() => add.textContent()).toBe("加入文献库");
     expect(await add.isDisabled()).toBe(false);
     await toast.getByRole("button", { name: "关闭提示" }).click();
@@ -519,7 +519,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
       await toast
         .getByRole("button")
         .evaluateAll((all) => all.map((b) => b.textContent?.trim())),
-    ).toEqual(["撤回", "放进《含能材料》", "获取 PDF", ""]);
+    ).toEqual(["撤回", "放入「含能材料」", "获取 PDF", ""]);
     await addShot(page, "added");
     await toast.getByRole("button", { name: "撤回" }).click();
     await expect
@@ -565,7 +565,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
         r.url().includes("/api/v1/maintenance/folders") &&
         (r.postData() ?? "").includes('"operation":"add"'),
     );
-    await toast.getByRole("button", { name: "放进《含能材料》" }).click();
+    await toast.getByRole("button", { name: "放入「含能材料」" }).click();
     expect(
       (
         (await into).postDataJSON() as {
@@ -575,7 +575,7 @@ it("adds a reference entry from the preview in one step, with its prompt, and ch
     ).toEqual({ folder_id: folder, literature_ids: [paper] });
     await expect
       .poll(() => toast.locator("span").first().textContent())
-      .toBe("已把《A reference title》放进《含能材料》");
+      .toBe("已将《A reference title》放入「含能材料」");
     await hover();
     replies.push(result("collected", null));
     await add.click();
@@ -913,7 +913,7 @@ it("finds what a link names when every destination is the whole page: figures wi
     };
 
     // 1. Feedback: the hand and the tint at once, under the pointer itself;
-    // the preview says “正在取…” until its picture is drawn.
+    // the preview says “正在获取…” until its picture is drawn.
     const fig1 = await hover(0);
     await expect
       .poll(() => internal.nth(0).getAttribute("data-hover"))
@@ -930,7 +930,7 @@ it("finds what a link names when every destination is the whole page: figures wi
         .evaluate((a) => getComputedStyle(a).backgroundColor),
     ).not.toBe("rgba(0, 0, 0, 0)");
     const loading = page.locator(".pdf-link-preview .pdf-link-loading");
-    await expect.poll(() => loading.textContent()).toBe("正在取…");
+    await expect.poll(() => loading.textContent()).toBe("正在获取…");
     await foundShot(page, "loading");
     delay.ms = 0;
 

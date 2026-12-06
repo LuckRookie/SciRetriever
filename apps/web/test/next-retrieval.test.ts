@@ -224,7 +224,7 @@ async function search(page: Page, query: string, kind = "all") {
       async () =>
         `${await page.locator('[data-testid="retrieval-status"]').textContent()}${await page.getByRole("region", { name: "检索结果" }).textContent()}`,
     )
-    .toMatch(/条结果|没有找到与/u);
+    .toMatch(/条结果|未找到与/u);
 }
 
 /** The kind of every shown hit: source, metadata, knowledge or synthesis. */
@@ -315,7 +315,7 @@ it("searches source and knowledge in all three modes, paginates, and explains Ch
         w.page.getByRole("region", { name: "检索结果" }).textContent(),
       )
       .toBe(
-        "没有找到与“石墨烯”匹配的片段。可以换成全文里的用词，或在高级检索选项里放宽范围。",
+        "未找到与“石墨烯”匹配的片段。可改用全文中的用词，或在高级检索选项中放宽范围。",
       );
     expect(
       await w.page.locator('[data-testid="retrieval-result"]').count(),
@@ -404,7 +404,7 @@ it("groups hits by paper with their place in it, folds after three, opens the co
         w.page.getByRole("region", { name: "检索结果" }).textContent(),
       )
       .toBe(
-        "没有找到与“nonexistentfixtureword”匹配的片段。可以换成全文里的用词，或在高级检索选项里放宽范围。",
+        "未找到与“nonexistentfixtureword”匹配的片段。可改用全文中的用词，或在高级检索选项中放宽范围。",
       );
     expect(
       (await w.page.getByTestId("retrieval-status").textContent())!.trim(),
@@ -663,7 +663,7 @@ it("explains an unavailable material index while retaining result searches witho
         .poll(() =>
           w.page.locator('[data-testid="retrieval-index"]').textContent(),
         )
-        .toContain("还没有全文索引");
+        .toContain("尚无全文索引");
       expect(
         await w.page.locator('[data-testid="retrieval-status"]').textContent(),
       ).not.toContain("未匹配当前关键词");

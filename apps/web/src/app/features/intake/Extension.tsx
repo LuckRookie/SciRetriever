@@ -80,7 +80,7 @@ export function WebIntake() {
   const address = libraryAddress();
   return (
     <div className="intake-extension">
-      <p>在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。</p>
+      <p>在出版社或预印本的文献页面，点击浏览器工具栏中的扩展按钮即可收藏。</p>
       <ol className="intake-extension-steps">
         <li>
           <span>下载扩展安装包。</span>
@@ -101,7 +101,7 @@ export function WebIntake() {
           />
         </li>
         <li>
-          <span>在扩展里填文献库地址 {address} 与 Web 密钥。</span>
+          <span>在扩展中填写文献库地址 {address} 与 Web 密钥。</span>
           <CopyButton
             text={address}
             label="复制文献库地址"

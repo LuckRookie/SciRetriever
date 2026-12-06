@@ -115,7 +115,7 @@ function Sample() {
     <div className="sample-inspection">
       <Card title="候选与证据">
         <div id="candidate-empty" hidden={candidate}>
-          <p>尚未生成候选。先演示获取，再核对证据。</p>
+          <p>尚未生成候选；演示获取后可核对证据。</p>
         </div>
         <div id="candidate-result" hidden={!candidate}>
           <h3>Synthetic research article</h3>
@@ -210,8 +210,8 @@ function Sample() {
                   event(
                     draft,
                     draft.operator
-                      ? "你已接管页面，自动操作停止"
-                      : "你已释放页面控制权",
+                      ? "已人工接管页面，自动操作已停止"
+                      : "已释放页面控制权",
                   );
                 });
               }}
@@ -272,7 +272,7 @@ function Sample() {
           </Card>
           <p id="observation-text">
             {state.phase === "blocked"
-              ? "示例目标地址未通过网络策略检查，尚未接收文件。可以切换其他样本场景后重试，或取消会话。"
+              ? "示例目标地址未通过网络策略检查，尚未接收文件。可切换其他样本场景后重试，或取消会话。"
               : state.phase === "uncertain"
                 ? "标题与目标匹配，但缺少版本证据。"
                 : candidate

@@ -85,7 +85,7 @@ export function SignedInBrowsers() {
           confirm={{
             title: "退出所有浏览器？",
             description:
-              "这里列出的浏览器都要重新登录，包括当前这一个；已提交的后台任务继续运行。",
+              "所列浏览器均须重新登录，包括当前浏览器；已提交的后台任务继续运行。",
             confirmLabel: "全部退出",
           }}
           onPress={() => everyone.mutate()}
@@ -100,7 +100,7 @@ export function SignedInBrowsers() {
           退出登录
         </Button>
         <span className="ui-description">
-          退出登录只退出当前这个浏览器；已提交的后台任务继续运行。
+          退出登录仅退出当前浏览器；已提交的后台任务继续运行。
         </span>
       </div>
       {failure ? <ErrorNotice message={errorMessage(failure)} /> : null}

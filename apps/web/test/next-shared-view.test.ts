@@ -122,8 +122,8 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     });
     expect(await toggle.isChecked()).toBe(true);
     expect(await block.locator("p").allTextContents()).toEqual([
-      "Agent 能读到你此刻打开的页面、选中的文献、阅读的位置与选中的文字；只有这一刻，不留记录。",
-      "还没有被 Agent 读取过",
+      "Agent 可读取当前打开的页面、所选文献、阅读位置与所选文字；仅限当前时刻，不留记录。",
+      "尚无 Agent 读取记录",
     ]);
     await block.scrollIntoViewIfNeeded();
     await shot(page, "settings-shared-view-on");
@@ -146,7 +146,7 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     await expect.poll(() => w.sharedView.getSettings().enabled).toBe(false);
     await expect
       .poll(() => block.locator("p").first().textContent())
-      .toBe("Agent 现在看不到你在看什么；发给你看的内容照常出现在“进行中”。");
+      .toBe("Agent 无法读取当前查看的内容；Agent 展示的内容仍显示在“进行中”。");
     await shot(page, "settings-shared-view-off");
     const taken = sent.filter((s) => s.enabled === true).length;
     await sectionTab(page, "外观").click();
@@ -205,11 +205,9 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     const area = page.getByRole("region", { name: "进行中" });
     const item = (title: string) =>
       area.getByRole("listitem", { name: title, exact: true });
-    const paper = item(
-      `Agent 给你看 · 《${FIXTURE_LITERATURE.metadata.title}》`,
-    );
+    const paper = item(`Agent 展示 · 《${FIXTURE_LITERATURE.metadata.title}》`);
     const scopeTitle =
-      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024";
+      "Agent 展示 · 文献库 · 有全文 · 起始年份：2020 · 结束年份：2024";
     await paper.waitFor({ timeout: 15_000 });
     // Two lines, the time it was sent, and 打开 · 不用了.
     expect(await paper.getAttribute("data-kind")).toBe("waiting");
@@ -223,9 +221,9 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
       await paper
         .locator(".progress-item-actions .ui-button")
         .allTextContents(),
-    ).toEqual(["打开", "不用了"]);
+    ).toEqual(["打开", "忽略"]);
     await item(scopeTitle).waitFor();
-    await item("Agent 给你看 · 任务").waitFor();
+    await item("Agent 展示 · 任务").waitFor();
     // The page went nowhere by itself.
     expect(new URL(page.url()).searchParams.get("literature")).toBeNull();
     await page.mouse.move(10, 500);
@@ -240,7 +238,7 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
     await paper.waitFor({ state: "detached" });
     // 不用了: answered, and it folds.
     await item(scopeTitle)
-      .getByRole("button", { name: "不用了", exact: true })
+      .getByRole("button", { name: "忽略", exact: true })
       .click();
     await expect.poll(() => status(scopeShow.show_id)).toBe("dismissed");
     await item(scopeTitle).waitFor({ state: "detached" });
@@ -249,7 +247,7 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
       show_id: addressShow.show_id,
       action: "opened",
     });
-    await item("Agent 给你看 · 任务").waitFor({
+    await item("Agent 展示 · 任务").waitFor({
       state: "detached",
       timeout: 15_000,
     });
@@ -337,7 +335,7 @@ async function openShownMark(
     const item = page
       .getByRole("region", { name: "进行中" })
       .getByRole("listitem", {
-        name: `Agent 给你看 · 《${FIXTURE_LITERATURE.metadata.title}》`,
+        name: `Agent 展示 · 《${FIXTURE_LITERATURE.metadata.title}》`,
         exact: true,
       });
     await item.waitFor({ timeout: 15_000 });

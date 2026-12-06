@@ -548,7 +548,7 @@ it("pairs the PDF's translated page with the original page, marks the original f
     // Pressed, the mark's note opens.
     const drawn = await pointOf(page, `${twin} .ft-block`, "工作台");
     await page.mouse.click(drawn.x, drawn.y);
-    const pop = page.getByRole("dialog", { name: "这段的 1 条批注" });
+    const pop = page.getByRole("dialog", { name: "本段的 1 条批注" });
     await pop.waitFor();
     await page.keyboard.press("Escape");
     await pop.waitFor({ state: "detached" });

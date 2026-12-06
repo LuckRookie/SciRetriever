@@ -20,7 +20,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
   let baseline = "";
   const w = await nextWorkspace({
     path: "/?view=set&setting=sources",
-    ready: 'label:has-text("元数据结果上限")',
+    ready: 'label:has-text("书目结果上限")',
     setup: async (env) => {
       owner = new TypeScriptConfigurationOwner(env.home);
       const initial = await owner.read();
@@ -106,7 +106,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       });
     // The form-level limit keeps what the directory saved.
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("37");
     await save("保存来源配置");
     expect(await sources()).toMatchObject({
@@ -132,7 +132,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     // An invalid limit is refused and nothing is written.
     const beforeInvalid = (await owner!.read()).revision;
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("0");
     await page
       .getByRole("button", { name: "保存来源配置", exact: true })
@@ -142,12 +142,12 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       .toBeGreaterThan(0);
     expect((await owner!.read()).revision).toBe(beforeInvalid);
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("37");
     // A source missing a required value says so on its row until it is filled.
     await expect
       .poll(() => row("Unpaywall").textContent())
-      .toContain("缺联系邮箱");
+      .toContain("缺少联系邮箱");
     await row("Unpaywall").locator(".source-config-toggle").click();
     await editor
       .getByRole("textbox", { name: "联系邮箱", exact: true })
@@ -253,7 +253,7 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     ]);
     expect(results).toEqual([
       "测试通过，连接正常。",
-      "测试结果：失败。模型服务拒绝了 API key，请在“模型服务”里检查这个服务的密钥。",
+      "测试结果：失败。模型服务拒绝了 API key，请在“模型服务”中检查该服务的密钥。",
     ]);
     expect((await owner!.read()).revision).toBe(beforeProbe);
     await tab("高级");

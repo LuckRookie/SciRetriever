@@ -168,7 +168,7 @@ it("takes dropped PDFs in once recognized: the batch says where, the page neithe
   expect(item).toMatchObject({
     title: "导入 · a 等 2 个文件 到「含能材料」",
     state: "done",
-    stage: "已入库 3 篇，放进了「含能材料」，1 篇本来就在",
+    stage: "已入库 3 篇，已放入「含能材料」，1 篇原已在文献库中",
   });
   expect(item.actions.map((a) => a.label)).toEqual(["查看", "撤销"]);
   expect(item.actions[1]!.withdraw).toEqual({
@@ -233,7 +233,7 @@ it("builds a dropped folder's layout under the one target folder and says how ma
   expect(calls.filter((c) => c.path.endsWith("/file-items"))).toHaveLength(2);
   expect(store.byBatch(BATCH)).toMatchObject({
     state: "done",
-    stage: "已入库 3 篇，按文件夹的层级放好，新建了 2 个文件夹",
+    stage: "已入库 3 篇，已按文件夹层级归入，新建 2 个文件夹",
   });
   // Loose PDFs build nothing: the batch is made as before.
   const loose = fakeApi([batchValue("finished", { created: 1 })]);
@@ -258,8 +258,8 @@ it("has a way back at every step: 取消 while sending and recognizing, 停止 (
   });
   await importDropped(api, [pdf("a.pdf")], null, () => {}, store);
   stop();
-  expect(seen).toContainEqual(["正在交文件", "取消"]);
-  expect(seen).toContainEqual(["正在认篇", "取消"]);
+  expect(seen).toContainEqual(["正在上传文件", "取消"]);
+  expect(seen).toContainEqual(["正在识别", "取消"]);
   expect(seen).toContainEqual(["正在入库", "停止"]);
   const item = store.get().items[0]!;
   // Stopped with one paper in: it stays, and can still be undone.
@@ -303,7 +303,7 @@ it("has a way back at every step: 取消 while sending and recognizing, 停止 (
   expect(calls.some((c) => c.path.endsWith("/cancel"))).toBe(false);
 });
 
-it("reads the collecting batches by state; one whose sending stopped is held until 入库已交的 or 取消, and recognition starts only when asked", async () => {
+it("reads the collecting batches by state; one whose sending stopped is held until 入库已上传的文件 or 取消, and recognition starts only when asked", async () => {
   const calls: Call[] = [];
   const listed = [
     // Its files sent from this web page, closed before recognition began.
@@ -368,18 +368,21 @@ it("reads the collecting batches by state; one whose sending stopped is held unt
     title: "导入 · c 等 4 个文件 到「含能材料」",
     state: "done",
     held: true,
-    stage: "交了 4 个文件后中断",
+    stage: "已上传 4 个文件后中断",
   });
-  expect(item.actions.map((a) => a.label)).toEqual(["入库已交的", "取消"]);
+  expect(item.actions.map((a) => a.label)).toEqual([
+    "入库已上传的文件",
+    "取消",
+  ]);
   // Read again: not twice.
   syncCollectingBatches(api, batches, Date.now(), () => {}, store);
   expect(store.get().items).toHaveLength(1);
-  // 入库已交的: one preview starts recognition, then it runs to its end.
+  // 入库已上传的文件: one preview starts recognition, then it runs to its end.
   await item.actions[0]!.run();
   expect(calls.filter((c) => c.path.endsWith("/preview")).length).toBe(1);
   await expect
     .poll(() => store.byBatch(BATCH)?.stage, { timeout: 5000 })
-    .toBe("已入库 4 篇，放进了「含能材料」");
+    .toBe("已入库 4 篇，已放入「含能材料」");
   // A held batch no longer in the list leaves.
   const other = createProgressStore();
   syncCollectingBatches(api, batches, Date.now(), () => {}, other);
@@ -408,14 +411,14 @@ it("follows a batch the service is still recognizing, as running, not as interru
   syncCollectingBatches(api, [listed], Date.now(), () => {}, store);
   expect(store.byBatch(BATCH)).toMatchObject({
     state: "running",
-    stage: "正在认篇",
+    stage: "正在识别",
     title: "导入 · a 等 2 个文件",
   });
   await expect
     .poll(() => store.byBatch(BATCH)?.state, { timeout: 5000 })
     .toBe("done");
   stop();
-  expect(seen).not.toContain("done 交了 2 个文件后中断");
+  expect(seen).not.toContain("done 已上传 2 个文件后中断");
   expect(store.byBatch(BATCH)!.stage).toBe("已入库 2 篇");
 }, 15_000);
 
@@ -427,10 +430,10 @@ it("says a batch's state in one set of words, with nothing that waits for you", 
       result: state === "finished" ? "completed" : null,
       ...more,
     });
-  expect(phase("collecting")).toBe("正在交文件");
+  expect(phase("collecting")).toBe("正在上传文件");
   expect(phase("running")).toBe("正在入库");
   expect(phase("running", { kind: "topic" })).toBe("正在发现");
-  expect(phase("finished")).toBe("完成");
+  expect(phase("finished")).toBe("已完成");
   expect(phase("finished", { result: "partial" })).toBe("部分完成");
   expect(phase("cancelled")).toBe("已取消");
   expect(phase("withdrawn")).toBe("已撤回");

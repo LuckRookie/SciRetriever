@@ -10,7 +10,7 @@ function Difference({ difference }: { difference: DraftDifference }) {
   if (difference.kind === "elsewhere")
     return (
       <p>
-        这段文字在本页 PDF 自带的文字里找不到，出现在第{" "}
+        此段文字在本页 PDF 自带的文字中未找到，出现在第{" "}
         {(difference.other_page_index ?? 0) + 1} 页。
       </p>
     );

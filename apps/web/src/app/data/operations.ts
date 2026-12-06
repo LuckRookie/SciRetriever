@@ -21,7 +21,8 @@ export async function createTask(
   start = true,
 ): Promise<string> {
   const job = record((await ctx.api.request("/api/tasks", value)).task, "task");
-  if (typeof job.job_id !== "string") throw new Error("任务回执无效");
+  if (typeof job.job_id !== "string")
+    throw new Error("任务返回的数据无效，请刷新后重试");
   ctx.onTasksChanged();
   try {
     if (start)
@@ -53,7 +54,7 @@ export async function identityOperation(
     (await ctx.api.query("document-default", selected, ctx.signal)).result,
     selected,
   );
-  if (!current.default) throw new Error("请先显式解析已有 PDF");
+  if (!current.default) throw new Error("尚未解析已有 PDF，请解析全文后重试");
   const described = parseDocumentReadRequest("describe", {
     document_version_id: current.default.document_version_id,
   });

@@ -59,13 +59,13 @@ export function ResultState({
               return (
                 <li key={index}>
                   {r.kind === "description-version-changed"
-                    ? "所用的元数据或标签已变化"
+                    ? "所用的书目或标签已变化"
                     : "所读取部分的内容或章节角色已变化"}
                 </li>
               );
             })}
           </ul>
-          <p>现有结果仍保留。请选择当前文献或生成新快照后显式运行。</p>
+          <p>现有结果仍保留。请选择当前文献或生成新快照后手动运行。</p>
         </Disclosure>
       ) : null}
     </section>

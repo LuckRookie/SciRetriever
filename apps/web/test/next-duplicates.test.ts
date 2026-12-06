@@ -6,7 +6,7 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
 
 /**
  * 任务 → 疑似重复 (page specs “疑似重复”, ADR 0079 §2): the last scan's
- * pairs side by side, “保留这一篇” asked first, a stale pair said in words.
+ * pairs side by side, “保留此文献” asked first, a stale pair said in words.
  * The service's three routes are stood in for; the rest is the real page.
  */
 const ok = (result: unknown) => ({
@@ -130,7 +130,7 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
       },
     );
     // A batch sent from this web page and closed before recognition began:
-    // “进行中” holds it until 入库已交的 or 取消 (page specs “进行中”).
+    // “进行中” holds it until 入库已上传的文件 or 取消 (page specs “进行中”).
     await page.route(
       (url: URL) => url.pathname === "/api/v1/intake/batches/list",
       (route) => route.fulfill(ok({ items: [stopped], next_cursor: null })),
@@ -142,10 +142,10 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     await page.getByText(/^最近一次扫描 .+ · 共 1 对$/u).waitFor();
     // The two papers side by side, the rules they met beneath.
     await list.getByText("DOI 10.1016/j.jpowsour.2020.1").waitFor();
-    await list.getByText("没有标识").waitFor();
-    await list.getByText("没有 PDF").waitFor();
+    await list.getByText("无标识").waitFor();
+    await list.getByText("尚无 PDF").waitFor();
     await list.getByText("标题相似 96% · 第一作者同姓 · 年份相差 1").waitFor();
-    expect(await list.getByRole("button", { name: "保留这一篇" }).count()).toBe(
+    expect(await list.getByRole("button", { name: "保留此文献" }).count()).toBe(
       2,
     );
     // No “不是重复”: a pair that is not one paper needs nothing.
@@ -159,17 +159,17 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
       });
     }
 
-    // 保留这一篇 asks first and says what happens to the other.
-    await list.getByRole("button", { name: "保留这一篇" }).first().click();
+    // 保留此文献 asks first and says what happens to the other.
+    await list.getByRole("button", { name: "保留此文献" }).first().click();
     const dialog = page.getByRole("dialog", { name: "合并疑似重复" });
     await dialog
       .getByText(
-        "保留《Solid electrolytes: a review》，把《Solid electrolytes — a review》并进来；《Solid electrolytes — a review》移到“最近删除”。",
+        "保留《Solid electrolytes: a review》，并入《Solid electrolytes — a review》；《Solid electrolytes — a review》移至“最近删除”。",
       )
       .waitFor();
     await dialog
       .getByText(
-        "30 天内可以在“最近删除”里恢复《Solid electrolytes — a review》，恢复后它是独立的一篇。",
+        "30 天内可在“最近删除”中恢复《Solid electrolytes — a review》，恢复后为独立文献。",
       )
       .waitFor();
     if (shots)
@@ -181,7 +181,7 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     // A stale pair: said in words, nothing merged.
     await dialog.getByRole("button", { name: "合并", exact: true }).click();
     await dialog
-      .getByText("这一对里有一篇已删除、已撤回或已合并，请重新扫描。")
+      .getByText("该文献对中有一篇已删除、已撤回或已合并，请重新扫描。")
       .waitFor();
     await dialog.getByRole("button", { name: "合并", exact: true }).click();
     await page.getByText("已合并到《Solid electrolytes: a review》").waitFor();
@@ -195,10 +195,10 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
         request: { pair_id: pair.pair_id, keep: kept },
       },
     ]);
-    await page.getByText("最近一次扫描没有找到疑似重复。").waitFor();
+    await page.getByText("最近一次扫描未发现疑似重复。").waitFor();
 
     // 扫一遍: one scan task, the button busy while it runs.
-    await page.getByRole("button", { name: "扫一遍", exact: true }).click();
+    await page.getByRole("button", { name: "开始扫描", exact: true }).click();
     await expect.poll(() => scans.length).toBe(1);
     const busy = page.getByRole("button", { name: "正在扫描", exact: true });
     await busy.waitFor();
@@ -206,8 +206,8 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     const area = page.getByRole("region", { name: "进行中" });
     await area.getByText("扫描疑似重复").waitFor();
     // The batch whose sending stopped: a result held with its two buttons.
-    await area.getByText("交了 3 个文件后中断").waitFor();
-    await area.getByRole("button", { name: "入库已交的" }).waitFor();
+    await area.getByText("已上传 3 个文件后中断").waitFor();
+    await area.getByRole("button", { name: "入库已上传的文件" }).waitFor();
     expect(await area.getByText(/等你|确认|决定/u).count()).toBe(0);
     if (shots) {
       await page.setViewportSize({ width: 1440, height: 900 });

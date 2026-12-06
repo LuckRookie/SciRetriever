@@ -889,11 +889,11 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
       .allInnerTexts();
     expect(sources).toEqual(
       expect.arrayContaining([
-        "和 PDF 自带的文字不一样",
-        "没有 PDF 自带的文字可以对照",
+        "与 PDF 自带的文字不一致",
+        "无 PDF 自带的文字可供对照",
       ]),
     );
-    expect(sources).not.toContain("和 PDF 自带的文字一致");
+    expect(sources).not.toContain("与 PDF 自带的文字一致");
     expect(
       await w.page.locator(`${shown} section[data-byte-start]:has(p)`).count(),
     ).toBeGreaterThan(sources.length);
@@ -911,7 +911,7 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
     expect(text).toContain("PDF 自带的文字：findings");
     expect(text).toContain("未校对的全文：results");
     expect(text).toContain(
-      "这段文字在本页 PDF 自带的文字里找不到，出现在第 3 页。",
+      "此段文字在本页 PDF 自带的文字中未找到，出现在第 3 页。",
     );
     await w.page.keyboard.press("Escape");
     // Reading forms, parses and runs nothing.

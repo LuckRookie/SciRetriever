@@ -125,7 +125,7 @@ export function Runs() {
         </ul>
       ) : null}
       {list.data && !rows(list.data.pages[0]).length ? (
-        <EmptyState title="没有匹配的运行记录。" />
+        <EmptyState title="无匹配的运行记录" />
       ) : null}
       {list.hasNextPage ? (
         <Button

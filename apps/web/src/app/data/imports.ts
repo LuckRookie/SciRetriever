@@ -31,7 +31,7 @@ export type IntakeDisposition = IntakeItemResult["disposition"];
 export type IntakeFileState = IntakeFileStatus["status"];
 /** Why a PDF's own words could not be read (technical 03 6.4.10), as said to a reader. */
 const UNREAD_REASONS: Readonly<Record<string, string>> = {
-  "reader-unavailable": "服务器读不了 PDF",
+  "reader-unavailable": "服务器无法读取 PDF",
   "reader-timeout": "读取超时",
   "reader-failed": "读取失败",
   "encrypted-pdf": "加密",
@@ -323,16 +323,16 @@ export async function sha256(file: Blob): Promise<string> {
 export const DISPOSITIONS: Record<IntakeDisposition, string> = {
   created: "新增",
   enriched: "补全",
-  matched: "已在库",
+  matched: "已在文献库",
   restored: "恢复",
   conflict: "冲突",
-  rejected: "未接纳",
+  rejected: "未入库",
   // Kept on batches from before ADR 0079; nothing waits for one now.
-  "pending-decision": "没有入库",
+  "pending-decision": "未入库",
   excluded: "不入库",
 };
 export const FILE_STATES: Record<IntakeFileState, string> = {
-  pending: "待交",
+  pending: "待上传",
   uploaded: "已上传",
   existing: "已有",
   conflict: "冲突",

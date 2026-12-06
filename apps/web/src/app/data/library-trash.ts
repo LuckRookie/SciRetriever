@@ -31,7 +31,9 @@ export async function trashLiteratures(
     );
     if (!Number.isSafeInteger(result.changed))
       throw new Error(
-        operation === "delete" ? "删除的回执无效" : "恢复的回执无效",
+        operation === "delete"
+          ? "删除操作返回的数据无效，请刷新后重试"
+          : "恢复操作返回的数据无效，请刷新后重试",
       );
     changed += Number(result.changed);
   }
@@ -62,7 +64,7 @@ export async function listTrash(
     !Array.isArray(page.items) ||
     (page.next_cursor !== null && typeof page.next_cursor !== "string")
   )
-    throw new Error("最近删除的回执无效");
+    throw new Error("最近删除返回的数据无效，请刷新后重试");
   return {
     items: page.items.map((value) => {
       const item = record(value, "library trash item"),
@@ -71,7 +73,7 @@ export async function listTrash(
         typeof literature.literature_id !== "string" ||
         typeof item.deleted_at !== "string"
       )
-        throw new Error("最近删除的回执无效");
+        throw new Error("最近删除返回的数据无效，请刷新后重试");
       return {
         literature_id: literature.literature_id,
         title: typeof literature.title === "string" ? literature.title : null,

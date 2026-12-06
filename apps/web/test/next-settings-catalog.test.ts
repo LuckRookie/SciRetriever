@@ -128,7 +128,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     };
     await tab("获取 PDF");
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("777");
     await tab("模型服务");
     await page
@@ -167,7 +167,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     await tab("获取 PDF");
     expect(
       await page
-        .getByRole("textbox", { name: "元数据结果上限", exact: true })
+        .getByRole("textbox", { name: "书目结果上限", exact: true })
         .inputValue(),
     ).toBe("777");
     await tab("获取 PDF");
@@ -254,7 +254,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     await page
       .getByRole("button", { name: "保存模型服务", exact: true })
       .click();
-    await message("当前保存的浏览器配置仍引用");
+    await message("已保存的浏览器配置仍引用");
     expect((await owner!.read()).revision).toBe(beforeReferenced);
     await save("保存角色绑定");
     await message("运行配置已保存");
@@ -280,7 +280,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     await page
       .getByRole("button", { name: "移除模型服务", exact: true })
       .click();
-    await message("这个模型服务仍有模型引用");
+    await message("该模型服务下仍有模型");
     expect((await owner!.read()).configuration.providers).toHaveProperty(
       "vision-fixture",
     );

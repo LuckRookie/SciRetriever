@@ -56,7 +56,7 @@ const RESULTS: Readonly<Record<AcquisitionAttempt["result"], string>> = {
   failed: "错误",
   cooldown: "冷却中",
   rejected: "候选被拒",
-  escalated: "交给 Agent",
+  escalated: "转交 Agent",
 };
 /** A platform code in words; unknown codes stay visible as codes. */
 function codeText(code: string) {
@@ -72,7 +72,7 @@ export function attemptsLine(attempts: readonly AcquisitionAttempt[]) {
   return attempts
     .map((attempt) =>
       attempt.result === "escalated"
-        ? "→ 交给 Agent"
+        ? "→ 转交 Agent"
         : `${sourceName(attempt.source)} ${RESULTS[attempt.result]}`,
     )
     .join(" · ")

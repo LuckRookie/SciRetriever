@@ -150,7 +150,7 @@ export function EvidencePreview({
             dangerouslySetInnerHTML={{
               __html: markdown.parse(
                 result.data?.pages.map((page) => page.text ?? "").join("") ||
-                  "此证据来自原始材料，没有可显示的解析片段。",
+                  "此证据来自原始材料，无可显示的解析片段。",
               ),
             }}
           />
@@ -163,7 +163,7 @@ export function EvidencePreview({
           {result.error && (
             <ErrorNotice
               message={errorMessage(result.error)}
-              retained="已读取证据保留。"
+              retained="已读取的证据仍保留。"
             />
           )}
           {result.hasNextPage && (
@@ -282,7 +282,7 @@ export function SummaryView({
         {
           title: `运行算子「${processorName("summary")}」`,
           paper: id,
-          stage: "排队",
+          stage: "排队中",
           kind: "operator",
           literatureIds: [id],
         },
@@ -381,7 +381,7 @@ export function SummaryView({
       {!saved ? (
         <EmptyState
           title="尚无已保存总结"
-          description="解析全文后可以手动生成总结；阅读不会触发模型调用。"
+          description="解析全文后可手动生成总结；阅读不会调用模型。"
         />
       ) : null}
       {saved?.freshness.state === "stale" ? (

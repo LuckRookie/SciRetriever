@@ -69,13 +69,13 @@ export const archiveStrings = {
     undo: "撤销",
   },
   tagActors: {
-    tagging: "自动打标",
+    tagging: "自动添加标签",
     consolidation: "词表整理",
     manual: "人工",
     backfill: "标签回溯",
   },
   metadata: "字段与来源",
-  empty: "没有需要处理的问题",
+  empty: "无需处理的问题",
   stats: "解析全文的用量",
   snapshot: "快照",
   createSnapshot: "从当前筛选生成快照",
@@ -94,7 +94,7 @@ export const archiveStrings = {
     layers: "分层",
     document: "全文发布（旧流程）",
     structure: "章节结构（旧流程）",
-    metadata: "元数据",
+    metadata: "书目",
     references: "引用关系",
     tags: "文献标签",
   },
@@ -112,9 +112,9 @@ export const dropReasons: Readonly<Record<string, string>> = {
 
 /** Why a processing task left a paper untouched, with what to do next. */
 export const skipReasons: Readonly<Record<string, string>> = {
-  "needs-parse": "还没有解析 PDF。点“解析全文”会先解析 PDF，再校订成全文。",
-  "needs-pdf": "还没有 PDF。先获取或补充 PDF。",
-  blocked: "所需的前一步还没有完成，这一项暂时不能处理。",
+  "needs-parse": "尚未解析 PDF。执行“解析全文”将先解析 PDF，再校订为全文。",
+  "needs-pdf": "尚无 PDF，请获取或补充 PDF。",
+  blocked: "前置步骤尚未完成，暂不能处理。",
   excluded: "文章性质为观点、评论、勘误或社论，不解析全文。",
 };
 /**
@@ -130,21 +130,21 @@ export function problemPhrase(code: string): string | null {
         "raw-parse": "原始解析",
         "primary-pdf": "获取 PDF",
         "tags-failed": "标签生成失败",
-        "needs-parse": "还没有解析 PDF",
-        "parser-unavailable": "解析服务连不上",
-        "parse-failed": "解析 PDF 没有完成",
-        "proofread-incomplete": "校订没有完成",
-        "correction-model-unconfigured": "还没有配置矫正模型",
-        "correction-budget-exhausted": "矫正预算用完了",
-        "page-content-missing": "有页面没解析出正文",
+        "needs-parse": "尚未解析 PDF",
+        "parser-unavailable": "无法连接解析服务",
+        "parse-failed": "PDF 解析未完成",
+        "proofread-incomplete": "校订未完成",
+        "correction-model-unconfigured": "尚未配置矫正模型",
+        "correction-budget-exhausted": "矫正预算已用尽",
+        "page-content-missing": "有页面未解析出正文",
         "validation-repeated": "同一校验错误反复出现",
-        "no-progress": "模型多次没有进展",
-        "page-tools-unavailable": "页面图像读不到",
+        "no-progress": "模型多次未取得进展",
+        "page-tools-unavailable": "无法读取页面图像",
         "model-failed": "模型调用失败",
-        "request-too-large": "单次请求太大",
-        "response-too-large": "模型回复太大",
-        "source-integrity": "原始材料校验没通过",
-        "publication-conflict": "内容被其他操作改过",
+        "request-too-large": "单次请求过大",
+        "response-too-large": "模型回复过大",
+        "source-integrity": "原始材料校验未通过",
+        "publication-conflict": "内容已被其他操作修改",
         "render-failed": "全文渲染失败",
         "input-stale": "原始解析已变化",
         "input-missing": "缺少原始解析",
@@ -153,16 +153,16 @@ export function problemPhrase(code: string): string | null {
         "manual-conflict": "人工修订与新解析冲突",
         "metadata-incomplete": "书目缺少必填项",
         "structure-unsatisfied": "章节结构待确认",
-        "tags-empty": "还没有有效标签",
+        "tags-empty": "尚无有效标签",
         "part-unavailable": "补充材料暂不可用",
         "model-unavailable": "模型不可用",
         "metadata-missing": "书目缺少必填项",
-        "translation-incomplete": "有段落没有译文",
+        "translation-incomplete": "有段落尚无译文",
         "translation-unavailable": "翻译时模型不可用",
         // Technical 04 §10.3, §10.5.
-        "layers-incomplete": "概览与脉络的要点太少",
+        "layers-incomplete": "概览与脉络的要点过少",
         "layers-unavailable": "分层时模型不可用",
-        "layers-translation-incomplete": "概览与脉络没有译文",
+        "layers-translation-incomplete": "概览与脉络尚无译文",
       } as Record<string, string>
     )[code] ?? null
   );
@@ -176,7 +176,7 @@ export function archiveReason(code: string): string {
  * (such as “archive-step-failed”) the step that did not finish.
  */
 export function issueTitle(code: string, stepName: string): string {
-  return problemPhrase(code) ?? `“${stepName}”没有完成`;
+  return problemPhrase(code) ?? `“${stepName}”未完成`;
 }
 /**
  * What a translation problem in 需处理 means for the paper and what to do
@@ -185,15 +185,15 @@ export function issueTitle(code: string, stepName: string): string {
  */
 export function translationIssueHint(code: string): string | null {
   return code === "translation-incomplete"
-    ? "全文照常可读，没有译文的段落显示原文。重做只补这些段落。"
+    ? "全文仍可阅读，无译文的段落显示原文。重做仅补译缺少译文的段落。"
     : code === "translation-unavailable"
-      ? "全文照常可读，这篇还没有完整的译文。模型可用后重做即可补上。"
+      ? "全文仍可阅读，本文献尚无完整译文。模型可用后重做即可补全。"
       : code === "layers-incomplete"
-        ? "全文照常可读，这篇没有概览与脉络：核对后留下的要点太少。重做会重新分层。"
+        ? "全文仍可阅读，本文献无概览与脉络：核对后保留的要点过少。重做将重新分层。"
         : code === "layers-unavailable"
-          ? "全文照常可读，这篇还没有概览与脉络。模型可用后重做即可补上。"
+          ? "全文仍可阅读，本文献尚无概览与脉络。模型可用后重做即可补全。"
           : code === "layers-translation-incomplete"
-            ? "概览与脉络照常可读，只有原文一种读法。重做会补上它们的译文。"
+            ? "概览与脉络仍可阅读，仅有原文一种读法。重做将补全其译文。"
             : null;
 }
 
@@ -204,47 +204,47 @@ export function translationIssueHint(code: string): string | null {
  */
 export const retrievalStrings = {
   hanNote:
-    "按词匹配，不扩展同义词。解析全文时存下的译文也在索引里，用中文可以搜到英文资料。",
+    "按词匹配，不扩展同义词。解析全文时保存的译文也已建入索引，可用中文检索英文文献。",
   translated: "译文",
-  translatedLabel: "命中的是库中的译文，出处是原文的这一段",
+  translatedLabel: "命中的是文献库中的译文，出处为原文的对应段落",
   /** Before a translated hit's text in the copied context. */
   translatedNote: (language: string) =>
     `译文（机器翻译，${translationLanguageName(language)}）；引用请以出处的原文为准。`,
   kindsAll: "全文与知识",
   kindsSource: "仅全文",
   kindsKnowledge: "仅知识",
-  noHitsHint: "可以换成全文里的用词，或在高级检索选项里放宽范围。",
-  indexMissing: "还没有全文索引，全文和书目都搜不到。",
+  noHitsHint: "可改用全文中的用词，或在高级检索选项中放宽范围。",
+  indexMissing: "尚无全文索引，全文与书目均无法检索。",
   indexMissingBuild:
-    "还没有全文索引，全文和书目都搜不到。建立约需几分钟，可以离开本页。",
+    "尚无全文索引，全文与书目均无法检索。建立约需几分钟，可离开本页。",
   indexCorruptRebuild:
-    "将从已有材料重新建立全文索引，约需几分钟，可以离开本页。完成前全文和书目都搜不到。",
+    "将从已有材料重新建立全文索引，约需几分钟，可离开本页。完成前全文与书目均无法检索。",
   indexRebuildSource:
-    "从已保存的书目、全文与库中的译文重新建立全文索引，不下载 PDF、解析材料或调用模型。平时索引会随文献变化自动更新，只在索引缺失、损坏或检索结果明显不对时需要重建。",
+    "从已保存的书目、全文与文献库中的译文重新建立全文索引，不下载 PDF、解析材料或调用模型。通常索引随文献变化自动更新，仅在索引缺失、损坏或检索结果明显异常时需要重建。",
   ruleOld: "检索规则已更新，需要重建索引。",
   languageChanged: "译文语言已更改，需要重建索引。",
   rebuild: "重建索引",
   rebuildTitle: "重建全文索引？",
   rebuildDescription:
-    "将按当前规则从已有材料重新建立全文索引，约需几分钟，在后台进行，期间旧索引照常可搜。可以离开本页，完成后自动生效。",
-  libraryOld: "书目检索按旧规则，中文的部分词查不到。",
+    "将按当前规则从已有材料重新建立全文索引，约需几分钟，在后台进行，期间旧索引仍可检索。可离开本页，完成后自动生效。",
+  libraryOld: "书目检索仍按旧规则，部分中文词无法检索。",
   libraryRewrite: "重写书目检索",
   libraryRewriteTitle: "重写书目检索？",
   libraryRewriteDescription:
-    "按当前规则重写全部文献的书目检索，不改动书目本身；文献多时需要一些时间，完成前照常可搜。",
-  libraryRewriting: "正在重写书目检索，完成前照常可搜。",
+    "按当前规则重写全部文献的书目检索，不改动书目本身；文献较多时需要一些时间，完成前仍可检索。",
+  libraryRewriting: "正在重写书目检索，完成前仍可检索。",
   libraryRewritten: (count: number) =>
     `书目检索已按新规则重写，共 ${count.toLocaleString("zh-CN")} 篇。`,
-  libraryFailed: "书目检索没有重写完，可以重试。",
+  libraryFailed: "书目检索重写未完成，请重试。",
 } as const;
 /** 找文献 (page specs “找文献”): the words its tabs share. */
 export const intakeStrings = {
   /** Where the Web key is kept (ADR 0077); the page never shows the key. */
   webKeyWhere:
-    "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+    "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
   /** 找文献 → 文件: a Zotero export is dropped here too (page specs “找文献 · 文件”). */
   zoteroExport:
-    "从 Zotero 导出的 BibTeX、RIS（勾选导出文件）连同附件文件夹也拖到这里；分类的层级与批注带不过来，要带上它们，请 Agent 从 Zotero 导入。",
+    "从 Zotero 导出的 BibTeX、RIS（须勾选导出文件）及附件文件夹也可拖入此处；分类层级与批注无法随之导入，如需导入，请让 Agent 从 Zotero 导入。",
   /** 找文献 → 文件: what a drop may hold (literature materials 6.4.14). */
   supported:
     "支持 PDF；BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（.enw、.xml）、NoteExpress（.net）导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本",
@@ -262,19 +262,19 @@ export const intakeStrings = {
   },
   gb18030: "按 GB18030 编码读出",
   encodingRefused: (format: string) =>
-    `这个文件不是 UTF-8 编码，${format} 只接受 UTF-8；请另存为 UTF-8 后再放入，或选择别的格式。`,
-  undecodable: "这个文件既不是 UTF-8 也不是 GB18030 编码，读不出文字。",
+    `此文件不是 UTF-8 编码，${format} 仅接受 UTF-8；请另存为 UTF-8 后再放入，或选择其他格式。`,
+  undecodable: "此文件既不是 UTF-8 也不是 GB18030 编码，无法读取文字。",
   /** A batch's “批注” item (literature materials 6.4.13). */
   annotationsImportable: "可导入",
   annotationsImported: "已导入",
-  annotationsWaiting: "等文件",
+  annotationsWaiting: "等待文件",
   annotationsUnit: "条",
   annotationsSkipped: "不导入的批注",
   annotationReasons: {
     "unsupported-kind": "种类不支持（便笺、文字框、手绘）",
-    "annotation-other-file": "在这篇文献的其他附件上",
-    "pdf-differs": "Zotero 里的 PDF 与库里的主 PDF 不同",
-    "file-missing": "PDF 文件没有交来",
+    "annotation-other-file": "在本文献的其他附件上",
+    "pdf-differs": "Zotero 中的 PDF 与文献库中的主 PDF 不同",
+    "file-missing": "未上传 PDF 文件",
     "position-invalid": "位置无法确定",
     "comment-too-long": "评论超过 20,000 个字符",
     "quote-invalid": "原文为空或超过 4,000 个字符",
@@ -305,8 +305,8 @@ export const fullTextStrings = {
   /** The right-margin sign of a paragraph with marks, in the translation reading. */
   marks: (count: number) => `批注 ${count}`,
   marksAction: (count: number) =>
-    `这段有 ${count} 条批注，切到对照并定位到这一段`,
-  loadFailed: "译文没有读到，按原文显示。",
+    `本段有 ${count} 条批注，切换到对照并定位到本段`,
+  loadFailed: "未能读取译文，已按原文显示。",
   download: "下载全文",
   downloadAs: {
     original: "原文",
@@ -317,19 +317,19 @@ export const fullTextStrings = {
   stored: "库中的译文",
   /** The 翻译 tab of a deployment without a translation service (stored translations only). */
   storedOnly:
-    "没有配置翻译服务，划词翻译不可用。段落上右键“翻译本段”显示库中的译文。",
-  storedPlaceholder: "库中的译文会显示在这里。",
-  noStored: "这一段没有库中的译文。",
+    "未配置翻译服务，划词翻译不可用。右键点击段落并选择“翻译本段”，可显示文献库中的译文。",
+  storedPlaceholder: "文献库中的译文将显示在此处。",
+  noStored: "本段尚无文献库中的译文。",
   pdfReading: (done: number, total: number) =>
     `正在读取译文 ${done} / ${total} 页`,
-  pdfFailed: (count: number) => `${count} 页的译文没有读到`,
+  pdfFailed: (count: number) => `${count} 页的译文未能读取`,
   pdfRetry: "重试",
   settingsTitle: "翻译",
   settingsDescription:
-    "解析全文的“翻译”一步把校订好的全文逐段译成这种语言，存进文献库；阅读页的“译文”“对照”与 PDF 的对照翻译读的都是它。",
+    "解析全文的“翻译”步骤将校订后的全文逐段译为该语言，并保存到文献库；阅读页的“译文”“对照”与 PDF 的对照翻译均读取该译文。",
   settingsLanguage: "译文语言",
   settingsLanguageHelp:
-    "在配置文件的 [translation] 一节改 target_language，重启服务后生效。只影响以后的解析全文，已有的译文保留。",
+    "在配置文件的 [translation] 一节修改 target_language，重启服务后生效。仅影响此后的解析全文，已有译文保留。",
 } as const;
 /**
  * The reading layers (reading-experience 3.1–3.3.3, 3.8, 3.9; ADR 0069):
@@ -360,35 +360,34 @@ export function translationUnavailable(
 ): string | null {
   if (state === "complete" || state === "partial") return null;
   if ((state === "none" || state === null) && level === "proofread")
-    return "解析全文时尚未翻译；重新解析全文即可补上译文";
+    return "解析全文时尚未翻译；重新解析全文后可生成译文";
   if (state === "same-language")
     return `本文献原文即为${translationLanguageName(language)}`;
   if (state === "stale")
-    return "全文已修改，译文尚未更新；重新解析全文即可补上";
+    return "全文已修改，译文尚未更新；重新解析全文后可更新译文";
   return "译文在解析全文时产生";
 }
 
 const valueCheckReasons: Readonly<Record<string, string>> = {
   "synthesis-requires-interpretation":
-    "这是综合结论，不做原文比对；请查看所链接来源结果各自的核对状态。",
+    "此为综合结论，不做原文比对；请查看所链接来源结果各自的核对状态。",
   "corrected-fragment-unavailable":
     "所引片段在当前已校对的全文中已不存在，无法比对。",
-  "value-not-reported": "原文未报告这个值。",
+  "value-not-reported": "原文未报告该值。",
   "cited-values-present":
     "值中的数字、单位或文字能在所引的已校对片段中找到；这只核对抄录，不判断科学解释。",
   "cited-value-missing": "值未能在所引的已校对片段中找到，请对照原文确认。",
-  "value-evidence-missing": "没有提供这个值所依据的原文。",
+  "value-evidence-missing": "未提供该值所依据的原文。",
 };
 export function valueCheckReason(code: string): string {
   return (
-    valueCheckReasons[code] ??
-    "这份结果没有可识别的核对原因，请查看对应原文确认。"
+    valueCheckReasons[code] ?? "此结果无可识别的核对原因，请查看对应原文确认。"
   );
 }
 export const valueCheckLabels: Readonly<Record<ProcessorCheckStatus, string>> =
   {
     found: "可找到",
-    "not-found": "找不到",
+    "not-found": "未找到",
     "value-null": "值为空",
     "no-citation": "无引用",
     "citation-unavailable": "引用片段不可用",
@@ -402,26 +401,26 @@ export const valueCheckBasisLabels: Readonly<Record<ProofreadBasis, string>> = {
 
 const probeReasons: Readonly<Record<string, string>> = {
   "model-authentication-rejected":
-    "模型服务拒绝了 API key，请在“模型服务”里检查这个服务的密钥。",
-  "model-quota-limited": "模型服务限流或额度已用完，稍后再试或检查账户余额。",
-  "model-provider-unavailable": "模型服务出错（5xx），稍后再试。",
+    "模型服务拒绝了 API key，请在“模型服务”中检查该服务的密钥。",
+  "model-quota-limited": "模型服务限流或额度已用尽，请稍后重试或检查账户余额。",
+  "model-provider-unavailable": "模型服务返回错误（5xx），请稍后重试。",
   "model-request-rejected":
-    "模型服务拒绝了请求：远程名称可能写错，或这个模型不支持结构化输出。",
-  "model-timeout": "模型服务超时没有回应，稍后再试。",
-  "model-network-failed": "连不上模型服务，请检查网络或服务地址。",
+    "模型服务拒绝了请求：远程名称可能有误，或该模型不支持结构化输出。",
+  "model-timeout": "模型服务响应超时，请稍后重试。",
+  "model-network-failed": "无法连接模型服务，请检查网络或服务地址。",
   "model-identity-mismatch": "服务返回的模型名称与登记的远程名称不一致。",
   "model-response-invalid": "模型的回复不符合要求，请检查模型声明。",
-  "model-request-invalid": "请求没有发出：请检查服务商声明与凭据。",
-  "model-capability-unsupported": "这个模型不具备所需能力，请换一个模型。",
+  "model-request-invalid": "请求未发出，请检查服务商声明与凭据。",
+  "model-capability-unsupported": "该模型不具备所需能力，请更换模型。",
   "model-probe-cancelled": "测试被中断，请重试。",
   "probe-not-authorized": "测试需要确认后才会访问外部服务。",
-  "proxy-unavailable": "连不上代理，或代理拒绝了连接。请在“网络”分区测试代理。",
-  "proxy-test-target-unavailable": "测试用的公网主机暂时无法解析，稍后再试。",
-  "network-proxy-required": "还没有保存代理地址。",
+  "proxy-unavailable": "无法连接代理，或代理拒绝连接。请在“网络”分区测试代理。",
+  "proxy-test-target-unavailable": "测试用的公网主机暂时无法解析，请稍后重试。",
+  "network-proxy-required": "尚未保存代理地址。",
 };
 /** Why a configuration probe did not pass; an unknown reason shows its code. */
 export function probeReason(code: string): string {
-  return probeReasons[code] ?? `没有通过（${code}）。`;
+  return probeReasons[code] ?? `未通过（${code}）。`;
 }
 
 /**
@@ -430,14 +429,14 @@ export function probeReason(code: string): string {
  */
 const lookupReasons: Readonly<Record<string, string>> = {
   "lookup-unsupported-url":
-    "不支持这个网址：网址里要有 DOI，或者是 arXiv、PubMed 的文献页",
-  "lookup-too-short": "标题太短，不足 10 个字符",
-  "lookup-too-long": "太长，超过 500 个字符，不像一个标题",
-  "duplicate-line": "与前面的一行是同一篇",
-  "lookup-candidates": "有几篇可能是它，请给 DOI 再加",
-  "lookup-unrecognized": "文献来源里没有找到这一篇",
-  "unpaired-file": "没有与导出文件里的条目配对",
-  excluded: "没有入库",
+    "不支持此网址：网址须含 DOI，或为 arXiv、PubMed 的文献页",
+  "lookup-too-short": "标题过短，不足 10 个字符",
+  "lookup-too-long": "过长，超过 500 个字符，不是有效标题",
+  "duplicate-line": "与前面的行为同一文献",
+  "lookup-candidates": "有多篇可能匹配，请补充 DOI 后重试",
+  "lookup-unrecognized": "文献来源中未找到匹配的文献",
+  "unpaired-file": "未与导出文件中的条目配对",
+  excluded: "未入库",
 };
 export function lookupReason(code: string): string {
   return lookupReasons[code] ?? serviceMessage(code);
@@ -454,67 +453,64 @@ export function serviceMessage(code: string): string {
         "command-rejected": "任务操作未被接受，请刷新任务状态后重试。",
         "configuration-conflict": "配置已被其他操作修改，请刷新后核对草稿。",
         "manual-pdf-invalid": "文件不是可读取的 PDF，请选择有效的 PDF 文件。",
-        "primary-asset-conflict": "这篇文献已有主 PDF，不能直接替换。",
+        "primary-asset-conflict": "本文献已有主 PDF，不能替换。",
         "folder-name-conflict": "同一层已有同名文件夹，请换一个名称。",
         "filter-name-conflict": "已有同名的筛选，请换一个名称。",
-        "filter-limit": "保存的筛选已达 200 项上限，请先删除不用的筛选。",
+        "filter-limit":
+          "保存的筛选已达 200 项上限，请删除不再使用的筛选后重试。",
         "filter-not-found": "这项筛选已不存在，请刷新后重试。",
-        "filter-condition-invalid": "当前筛选条件不合格，未保存。",
-        "folder-cycle": "不能把文件夹移到它自己或它的子文件夹中。",
+        "filter-condition-invalid": "当前筛选条件无效，未保存。",
+        "folder-cycle": "不能将文件夹移到其自身或其子文件夹中。",
         "folder-not-found": "文件夹已不存在，请刷新后重试。",
-        "literature-not-found": "有文献已不存在，请刷新后重试。",
-        "operation-not-open": "这项交付操作已关闭，不能再提交。",
-        "knowledge-index-unavailable":
-          "知识检索索引不可用，请先检查或重建索引。",
+        "literature-not-found": "部分文献已不存在，请刷新后重试。",
+        "operation-not-open": "此交付操作已关闭，无法再提交。",
+        "knowledge-index-unavailable": "知识检索索引不可用，请检查或重建索引。",
         "browser-network-drain-timeout":
           "浏览器网络连接未能及时关闭，请查看服务日志。",
         "browser-page-runtime":
-          "页面操作没能执行（控件可能已变化或不可见），流程停止。",
+          "页面操作未能执行（控件可能已变化或不可见），流程已停止。",
         "browser-navigation-failed": "打开新页面时导航失败，流程停止。",
         "browser-navigation-retry-limit":
-          "同一个链接连续两次没能打开，流程停止。",
+          "同一链接连续两次未能打开，流程已停止。",
         "publication-disk-full": "存储空间不足，材料发布未完成。",
         "artifact-unavailable": "安装包尚未构建。",
         "intake-format-unsupported":
           "不支持这种导出格式，请选择 BibTeX、RIS 或 CSL JSON。",
         "local-identity-required":
-          "这个来源只给出了本地库号，请让 Agent 经入库接口入库。",
-        "intake-batch-missing": "这个批次已不存在，请刷新后重试。",
-        "intake-file-missing": "清单里已没有这个文件，请刷新批次。",
+          "此来源仅提供本地库号，请让 Agent 通过入库接口入库。",
+        "intake-batch-missing": "此批次已不存在，请刷新后重试。",
+        "intake-file-missing": "清单中已无此文件，请刷新批次。",
         "intake-source-busy":
-          "同一个来源库已有进行中的批次，请先结束或取消它。",
+          "同一来源库已有进行中的批次，请结束或取消该批次后重试。",
         "intake-batch-state": "批次状态已变化，请刷新后再操作。",
         "intake-batch-busy":
-          "这一批有文献正在被任务处理，请等任务结束或取消后再撤回。",
+          "该批次有文献正在被任务处理，任务结束或取消后方可撤回。",
         "pdf-reader-missing":
-          "这台服务器读不了 PDF（缺少 MuPDF），不能识别书目。请管理员在程序目录执行 pnpm build 后重启服务。",
+          "本服务器无法读取 PDF（缺少 MuPDF），不能识别书目。请管理员在程序目录执行 pnpm build 后重启服务。",
         "recognize-selection-too-large":
           "书目不全的文献超过 10,000 篇，请分批选择后再识别。",
-        "recognize-selection-empty":
-          "没有可以识别的文献：要书目不全并且有 PDF。",
+        "recognize-selection-empty": "无可识别的文献：须书目不全且有 PDF。",
         "library-collection-pending":
-          "文献库的记录还在整理，暂时不能移出；请稍后再试。",
+          "文献库记录仍在整理，暂不能移出；请稍后重试。",
         "library-trash-busy":
-          "其中有文献正在被任务处理，请等任务结束或取消后再删除。",
+          "所选文献中有文献正在被任务处理，任务结束或取消后方可删除。",
         "intake-data-changed": "批次数据有变化，请刷新后重试。",
         "intake-request-too-large":
-          "导出文件太大，请拆成几个小于 7 MiB 的文件分别导入。",
+          "导出文件过大，请拆分为小于 7 MiB 的多个文件分别导入。",
         "intake-batch-limit":
           "超出一个批次的记录或数据上限，请拆分后分别导入。",
-        "intake-metadata-pending": "书目还没入库完，稍后再结束。",
-        "intake-lookup-too-many":
-          "一次最多 200 行（空行不算），请分成几批分别查找。",
+        "intake-metadata-pending": "书目尚未全部入库，请稍后再结束。",
+        "intake-lookup-too-many": "一次最多 200 行（不计空行），请分批查找。",
         "duplicate-pair-stale":
-          "这一对里有一篇已删除、已撤回或已合并，请重新扫描。",
+          "该文献对中有一篇已删除、已撤回或已合并，请重新扫描。",
         "duplicate-pair-busy":
-          "这一对里有文献正在被任务处理，请等任务结束或取消后再合并。",
-        "duplicate-pair-missing": "这一对不在最近一次扫描的清单里，请刷新。",
-        "duplicate-keep-invalid": "保留的一篇不在这一对里，请刷新后重试。",
-        "intake-file-hash-required":
-          "这篇文献已有 PDF，只需核对文件，不需上传。",
+          "该文献对中有文献正在被任务处理，任务结束或取消后方可合并。",
+        "duplicate-pair-missing": "该文献对不在最近一次扫描的清单中，请刷新。",
+        "duplicate-keep-invalid": "保留的一篇不在该文献对中，请刷新后重试。",
+        "intake-file-hash-required": "本文献已有 PDF，只需核对文件，无需上传。",
         "intake-input-invalid": "入库内容无效，请检查后重试。",
-        "intake-item-empty": "没有标识、标题或文件，无法收藏。",
-        "intake-pdf-invalid": "这个文件不是可接受的 PDF。",
+        "intake-item-empty": "缺少标识、标题或文件，无法收藏。",
+        "intake-pdf-invalid": "此文件不是可接受的 PDF。",
         "intake-disk-space": "存储空间不足，入库未完成。",
         "intake-unavailable": "入库暂不可用，请查看服务日志。",
         "invalid-request": "请求内容无效，请检查填写的内容。",
@@ -527,7 +523,7 @@ export function serviceMessage(code: string): string {
         "model-unavailable": "模型尚不可用，请检查模型配置。",
         "proofread-manual-stale":
           "全文已被其他操作修改。当前草稿仍保留，请对照最新版本后再保存。",
-        "proofread-missing": "此材料还没有全文，请先解析全文。",
+        "proofread-missing": "此材料尚无全文，请解析全文。",
         "proofread-manual-input-conflict":
           "原始解析已变化，现有人工修订不会被自动覆盖，请先核对原稿。",
         "proofread-edit-pages-invalid":
@@ -540,14 +536,14 @@ export function serviceMessage(code: string): string {
         "request-cancelled": "操作已取消。",
         "network-proxy-invalid": "代理地址只接受 http://主机:端口。",
         "network-proxy-required":
-          "有服务选择了走代理，代理地址不能为空。请先取消这些选择，或填写代理地址。",
-        "network-source-unknown": "走代理的来源中有未知项，请刷新配置后重试。",
+          "有服务设为使用代理，代理地址不能为空。请取消相应设置，或填写代理地址。",
+        "network-source-unknown":
+          "使用代理的来源中有未知项，请刷新配置后重试。",
         "network-provider-unknown":
-          "走代理的模型服务中有已删除的模型服务，请刷新配置后重试。",
-        "network-local-target":
-          "本机或局域网上的服务始终直连，不能选择走代理。",
+          "使用代理的模型服务中有已删除项，请刷新配置后重试。",
+        "network-local-target": "本机或局域网上的服务始终直连，不能使用代理。",
         "network-target-unresolved":
-          "无法解析所选服务的域名，暂时不能确认它不在局域网内，请稍后再试。",
+          "无法解析所选服务的域名，暂时无法确认该服务不在局域网内，请稍后重试。",
         "archive-tagging": "解析全文时自动生成标签",
         "correction-failed": "本次矫正未完成",
         "correction-edit-conflict": "矫正与当前文字存在冲突，请重新核对",
@@ -602,7 +598,7 @@ export function agentRoleName(role: string) {
       {
         analysis: "分析与总结",
         summary: "文献总结",
-        "archive-metadata": "元数据补全",
+        "archive-metadata": "书目补全",
         "archive-structure": "章节角色",
         "archive-tags": "文献标签",
         proofreading: "原文校订",
@@ -645,7 +641,7 @@ export function estimateStageName(kind: string) {
         layers: "分层",
         references: "引用关系",
         structure: "结构",
-        metadata: "元数据",
+        metadata: "书目",
         tags: "标签",
         backfill: "标签回溯",
         consolidate: "词表整理",

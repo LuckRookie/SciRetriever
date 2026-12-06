@@ -61,7 +61,7 @@ export function OperationDialog(props: OperationProps) {
         label:
           props.label ??
           (props.ids.length === 1
-            ? "这篇文献"
+            ? "本文献"
             : `${props.ids.length.toLocaleString()} 篇文献`),
       }}
       onClose={props.onClose}
@@ -144,7 +144,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
             result,
             actions: [openPaperAction(unique[0]!, "打开", { reader: "pdf" })],
           }),
-          (error) => ({ reason: `没有补上：${errorMessage(error)}` }),
+          (error) => ({ reason: `补充 PDF 失败：${errorMessage(error)}` }),
         ).then(changed);
         return null;
       }
@@ -152,7 +152,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
         void trackTask(
           {
             ...paperSubject("解析全文", unique, label),
-            stage: "排队",
+            stage: "排队中",
             kind: "parse",
             literatureIds: unique,
           },
@@ -170,7 +170,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
               }),
             ),
           {
-            noTask: "没有需要解析的文献",
+            noTask: "无待解析的文献",
             ending: () => ({
               result: "已解析全文",
               actions:
@@ -320,10 +320,10 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
         {kind === "export"
           ? "导出已有书目信息，不改动文献库。"
           : kind === "archive"
-            ? "还没有解析的 PDF 先由解析服务读出版面和文字，已有解析直接复用；然后整理、逐页校订、补全元数据与标签，会调用模型。"
+            ? "尚未解析的 PDF 由解析服务读取版面与文字，已有解析结果将被复用；随后整理、逐页校订并补全书目与标签，需调用模型。"
             : kind === "upload"
-              ? "将文件接纳到所选文献，现有主 PDF 不会被覆盖。"
-              : "将使用配置的模型处理已有材料；缺少的输入逐项说明，不自动生成前序材料。"}
+              ? "将该文件补充为所选文献的 PDF，现有主 PDF 不会被覆盖。"
+              : "将使用已配置的模型处理已有材料；缺少的材料逐项说明，不会自动生成。"}
       </p>
       {kind === "export" && (
         <Select
@@ -365,7 +365,7 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
             />
           )}
           <p className="muted">
-            DSH 在同一会话中阅读原文、图像与证据后提交结果。
+            Agent 在同一会话中阅读原文、图像与证据后提交结果。
           </p>
         </>
       )}

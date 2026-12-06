@@ -18,7 +18,8 @@ export async function listFolders(api: ApiClient, signal?: AbortSignal) {
     ),
     "folders",
   );
-  if (!Array.isArray(r.items)) throw new Error("文件夹列表回执无效");
+  if (!Array.isArray(r.items))
+    throw new Error("文件夹列表返回的数据无效，请刷新后重试");
   return { items: r.items.map(parseFolderNode) };
 }
 /**
@@ -43,7 +44,7 @@ export async function exportFolders(api: ApiClient): Promise<Blob> {
     );
     throw failure instanceof ApiError
       ? failure
-      : new Error(`服务没有给出文件（HTTP ${response.status}）。`);
+      : new Error(`服务未返回文件（HTTP ${response.status}）。`);
   }
   // A stream cut short rejects here, so a partial file is never saved.
   return response.blob();
@@ -86,7 +87,7 @@ export async function manageFolder(
       r.changed_ids.length !== Number(r.changed) ||
       !r.changed_ids.every((id) => typeof id === "string")
     )
-      throw new Error("文件夹成员回执无效");
+      throw new Error("文件夹成员返回的数据无效，请刷新后重试");
     return {
       folder_id: command.request.folder_id,
       changed: Number(r.changed),
@@ -115,7 +116,7 @@ export async function recordReadingOpen(
     !Number.isSafeInteger(r.open_count) ||
     Number(r.open_count) < 1
   )
-    throw new Error("阅读记录回执无效");
+    throw new Error("阅读记录返回的数据无效，请刷新后重试");
   return {
     literature_id,
     last_opened_at: parseUtcTimestamp(r.last_opened_at),

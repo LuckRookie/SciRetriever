@@ -61,7 +61,7 @@ export class ApiClient {
         !["ready", "not-initialized", "unavailable"].includes(String(readiness))
       )
         throw new ApiError(
-          "文献库状态回执无效。",
+          "文献库状态返回的数据无效，请刷新后重试",
           "invalid-readiness",
           "business",
         );
@@ -267,7 +267,7 @@ export class ApiClient {
           record(await auth.json(), "authentication").authenticated === true;
       } catch (error) {
         throw new ApiError(
-          "暂时连不上服务，请稍后重试。",
+          "暂时无法连接服务，请稍后重试。",
           "server-unavailable",
           "retryable",
           { cause: error },
@@ -281,7 +281,7 @@ export class ApiClient {
       });
       if (!page.ok)
         throw new ApiError(
-          "暂时连不上服务，请稍后重试。",
+          "暂时无法连接服务，请稍后重试。",
           "server-unavailable",
           "retryable",
         );

@@ -136,7 +136,7 @@ export function AcquireDialog({
             : {
                 title: `获取 PDF · ${(counts?.process ?? ids.length).toLocaleString()} 篇`,
               }),
-          stage: "排队",
+          stage: "排队中",
           kind: "acquire",
           literatureIds: ids,
         },
@@ -194,11 +194,11 @@ export function AcquireDialog({
               isPending={submit.isPending}
               disabledReason={
                 limitInvalid
-                  ? "本次最多需要填正整数，或留空表示不限。"
+                  ? "“本次最多”须为正整数，留空表示不限。"
                   : !counts
                     ? "正在核对范围…"
                     : process === 0
-                      ? "范围内没有需要获取 PDF 的文献。"
+                      ? "范围内无待获取 PDF 的文献。"
                       : undefined
               }
               onPress={() => {
@@ -224,7 +224,7 @@ export function AcquireDialog({
             ) : counts ? (
               <>
                 <b>{process.toLocaleString()} 篇</b>
-                {scope.kind === "query" ? "还没有 PDF 的文献" : null}
+                {scope.kind === "query" ? "尚无 PDF 的文献" : null}
               </>
             ) : (
               "—"
@@ -257,17 +257,17 @@ export function AcquireDialog({
                   onChange={setLimitText}
                   placeholder="不限"
                   {...(limitInvalid
-                    ? { errorMessage: "填正整数，或留空表示不限" }
+                    ? { errorMessage: "须为正整数，留空表示不限" }
                     : {})}
                 />
                 <span className="muted">
-                  篇，按“{SORT_LABELS[scope.sort]}”顺序取前面的
+                  篇，按“{SORT_LABELS[scope.sort]}”顺序取靠前的
                 </span>
               </div>
             ) : null}
             <p className="muted">
-              将使用配置的文献来源获取 PDF，必要时调用 Browser
-              Agent；成员在提交时固定，之后入库的文献不会加入。
+              将使用已配置的文献来源获取 PDF，必要时调用 Browser
+              Agent；范围内的文献在提交时确定，此后入库的文献不会加入。
             </p>
             {/* Design core rule 9: rarely changed parameters, folded. */}
             <Disclosure title="高级选项">
@@ -277,14 +277,14 @@ export function AcquireDialog({
                   width="short"
                   value={attempts}
                   onChange={setAttempts}
-                  description="每篇最多尝试几个来源。调小会更快结束，但可能错过后面的来源。"
+                  description="每篇最多尝试的来源数。调小可更快结束，但可能漏掉靠后的来源。"
                 />
                 <TextField
                   label="重试上限"
                   width="short"
                   value={retries}
                   onChange={setRetries}
-                  description="同一来源出错后再试几次。调大更耐心，也更慢。"
+                  description="同一来源出错后的重试次数。调大可提高成功率，但耗时更长。"
                 />
                 <Checkbox
                   label="保存后立即执行"

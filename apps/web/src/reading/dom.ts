@@ -111,9 +111,9 @@ export const BLOCK_SOURCE_LABELS: Readonly<Record<string, string>> = {
   "image-only": "原图核对",
   manual: "人工核对",
   // A draft's three (technical 04 §8.3).
-  "text-layer-match": "和 PDF 自带的文字一致",
-  "text-layer-differs": "和 PDF 自带的文字不一样",
-  "no-text-layer": "没有 PDF 自带的文字可以对照",
+  "text-layer-match": "与 PDF 自带的文字一致",
+  "text-layer-differs": "与 PDF 自带的文字不一致",
+  "no-text-layer": "无 PDF 自带的文字可供对照",
 };
 export const BLOCK_SOURCE_FALLBACK = "查看来源",
   BLOCK_SOURCE_PAGE_ONLY = " · 仅页级定位";

@@ -45,7 +45,7 @@ function Login() {
         SciRetriever
       </header>
       <main className="auth-main">
-        <h1>打开你的文献库</h1>
+        <h1>打开文献库</h1>
         <p className="auth-intro">
           输入访问密码，或启动终端显示的 API key，继续阅读与处理文献。
         </p>

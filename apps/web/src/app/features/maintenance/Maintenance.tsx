@@ -148,7 +148,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
       const result = await action();
       setOutput(result);
       if (result === null) {
-        setStatus("未知或已过期；无法恢复历史候选载荷。");
+        setStatus("未知或已过期，无法恢复历史候选数据。");
         return;
       }
       const value = record(result, "extraction result");
@@ -166,7 +166,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
       setStatus("请求已完成；请保存当前回执。");
     } catch (failure) {
       setError(errorMessage(failure));
-      setStatus("请求失败，已接纳的材料不受影响。");
+      setStatus("请求失败，已入库的材料不受影响。");
     } finally {
       lock.current = false;
       setBusy(false);
@@ -179,7 +179,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
   return (
     <div className="maintenance-grid">
       <Tool title="准备提取输入">
-        <p>这里只读取已经接纳的资料。缺少的能力会作为缺口返回。</p>
+        <p>此处只读取已入库的材料。缺少的能力将作为缺口返回。</p>
         <Button
           isDisabled={busy}
           onPress={async () => change(setInputs)(await onUseSelected())}
@@ -196,7 +196,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
           isDisabled={busy}
         />
         <TextArea
-          label="显式输入 JSON 数组"
+          label="手动输入 JSON 数组"
           width="full"
           value={inputs}
           onChange={change(setInputs)}
@@ -242,7 +242,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
               if (!response.ok)
                 throw new Error(String(envelope.code ?? "准备失败"));
               if (envelope.protocol_version !== 1)
-                throw new Error("准备回执无效");
+                throw new Error("准备返回的数据无效，请刷新后重试");
               const result = await parseExtractionPreparationResult(
                 envelope.result,
                 request,
@@ -258,7 +258,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
       {write ? (
         <Tool title="提取候选交付">
           <p>
-            回执保留检查摘要和证据保护；领域接纳由下游负责，不托管历史候选载荷。
+            回执保留检查摘要和证据保护；领域数据的入库由下游负责，不保存历史候选数据。
           </p>
           <TextField
             label="调用方 namespace"
@@ -281,7 +281,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
               title: "创建交付操作？",
               description:
                 "将固定调用方、提取规范和输入版本，建立候选交付记录。",
-              confirmLabel: "创建 operation",
+              confirmLabel: "创建交付操作",
             }}
             onPress={() =>
               run(async () => {
@@ -297,7 +297,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
               })
             }
           >
-            创建 operation
+            创建交付操作
           </Button>
           <TextField
             label="Operation ID"
@@ -319,7 +319,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
               confirm={{
                 title: "提交候选批次？",
                 description:
-                  "将核对规范、固定输入与字段证据，接纳后返回交付回执。",
+                  "将核对规范、固定输入与字段证据，采用后返回交付回执。",
                 confirmLabel: "提交候选批次",
               }}
               onPress={() =>
@@ -329,7 +329,7 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
                     "submission",
                   );
                   if (value.operation_id !== operation.trim())
-                    throw new Error("批次 operation_id 与当前选择不一致");
+                    throw new Error("候选批次所属的交付操作与当前选择不一致");
                   return post("submit", value);
                 })
               }
@@ -338,8 +338,8 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
             </Button>
             {(
               [
-                ["close", "关闭 operation"],
-                ["cancel", "取消 operation"],
+                ["close", "关闭交付操作"],
+                ["cancel", "取消交付操作"],
               ] as const
             ).map(([action, label]) => (
               <Button
@@ -463,7 +463,7 @@ function Materials() {
       if (!controller.signal.aborted) setStatus(message);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setStatus("请求失败；已经保存的材料和结果仍保留。");
+        setStatus("请求失败；已保存的材料和结果仍保留。");
         throw error;
       }
     } finally {
@@ -476,7 +476,7 @@ function Materials() {
   };
   return (
     <div className="maintenance-grid">
-      <Tool title="接纳与解析材料">
+      <Tool title="采用与解析材料">
         {/* Chosen from the library, not typed as a machine number. */}
         <LiteraturePicker
           value={literature}
@@ -500,16 +500,16 @@ function Materials() {
             active
               ? undefined
               : !literature
-                ? "先选择一篇文献。"
+                ? "请选择文献。"
                 : !file
-                  ? "先选择 PDF 文件。"
+                  ? "请选择 PDF 文件。"
                   : undefined
           }
           isDisabled={!!active}
           confirm={{
-            title: "接纳这个 PDF？",
-            description: "文件将接纳到选定文献，已有资产保留。",
-            confirmLabel: "接纳 PDF",
+            title: "采用此 PDF？",
+            description: "文件将作为所选文献的 PDF 采用，已有文件保留。",
+            confirmLabel: "采用 PDF",
           }}
           onPress={() =>
             run(async (signal) => {
@@ -532,10 +532,10 @@ function Materials() {
                     ? (result.file as { status?: unknown }).status
                     : null;
                 return status === "existing"
-                  ? "库里已有相同的 PDF，没有重复保存。"
+                  ? "文献库已有相同的 PDF，未重复保存。"
                   : status === "conflict"
-                    ? "这篇文献已有另一份 PDF，没有替换。"
-                    : "PDF 已上传，归入今天的“补充文件”批次；原有材料保留。";
+                    ? "本文献已有另一份 PDF，未替换。"
+                    : "PDF 已上传，归入今日「补充文件」批次；原有材料保留。";
               }
               if (!file || file.size < 1 || file.size > 16 * 1024 * 1024)
                 throw new Error("请选择不超过 16 MiB 的非空 PDF。");
@@ -561,15 +561,15 @@ function Materials() {
               );
               await api.json(response);
               context.onTasksChanged();
-              return "PDF 已接纳，原有材料保留。";
+              return "PDF 已采用，原有材料保留。";
             })
           }
         >
-          接纳 PDF
+          采用 PDF
         </Button>
         <Button
           isDisabled={!!active}
-          disabledReason={!literature ? "先选择一篇文献。" : undefined}
+          disabledReason={!literature ? "请选择文献。" : undefined}
           onPress={() =>
             run(async (signal) => {
               const detail = await readLiterature(
@@ -578,7 +578,7 @@ function Materials() {
                   signal,
                 ),
                 asset = detail.primary_pdf?.asset;
-              if (!asset) throw new Error("该文献没有已接纳的主 PDF");
+              if (!asset) throw new Error("该文献尚无已采用的主 PDF");
               setMaterial({
                 literature_id: literature.trim(),
                 asset_id: asset.asset_id,
@@ -603,13 +603,13 @@ function Materials() {
           isDisabled={!!active}
           options={[
             { value: "reuse-current", label: "补齐解析（复用已有结果）" },
-            { value: "reparse", label: "明确重解析" },
+            { value: "reparse", label: "重新解析" },
           ]}
         />
         <Button
           isDisabled={!!active || !material}
           confirm={{
-            title: mode === "reparse" ? "重新解析这个 PDF？" : "解析这个 PDF？",
+            title: mode === "reparse" ? "重新解析此 PDF？" : "解析此 PDF？",
             description:
               mode === "reparse"
                 ? "将调用已配置的解析服务，并保留已有解析版本。"
@@ -640,7 +640,7 @@ function Materials() {
                 receipt.literature_id !== request.literature_id ||
                 receipt.asset_sha256 !== request.asset_sha256
               )
-                throw new Error("解析回执与当前材料不匹配");
+                throw new Error("解析结果与当前材料不匹配，请刷新后重试");
               setResult(receipt);
               context.onTasksChanged();
               return receipt.profiles
@@ -655,10 +655,10 @@ function Materials() {
           解析 PDF
         </Button>
       </Tool>
-      <Tool title="DSH 单篇分析">
+      <Tool title="Agent 单篇分析">
         <p>
-          使用上面所选文献已校对的全文。DSH
-          持续读取正文和图片；调用模型必须显式确认。
+          使用所选文献已校对的全文。Agent
+          持续读取正文和图像；调用模型须明确确认。
         </p>
         <Select
           label="总结用途"
@@ -702,7 +702,7 @@ function Materials() {
         <Button
           isDisabled={!!active || !literature}
           confirm={{
-            title: "启动 DSH 分析？",
+            title: "启动 Agent 分析？",
             description:
               "将读取固定文档和图片，调用已配置的模型并发布有证据的分析结果。",
             confirmLabel: "启动分析",
@@ -749,7 +749,7 @@ function Materials() {
             onPress={() => {
               active.abort();
               setStatus(
-                "当前请求已取消；已经提交的材料或产物仍保留，请在文献库核对。",
+                "当前请求已取消；已提交的材料或结果仍保留，请在文献库核对。",
               );
             }}
           >
@@ -776,7 +776,7 @@ function IndexCard() {
   let text = "";
   if (rebuilding) {
     const done = rebuildProgress(index);
-    text = `正在重建全文索引${done && `，${done}`}。期间照常可搜，可以离开本页。`;
+    text = `正在重建全文索引${done && `，${done}`}。期间仍可检索，可离开本页。`;
   } else if (index && working(index)) text = "全文索引正在更新最近变化的文献。";
   else if (
     asked !== undefined &&
@@ -785,9 +785,9 @@ function IndexCard() {
   )
     text =
       index.status === "failed"
-        ? "重建没有完成，旧索引仍照常可搜。可以重试。"
+        ? "重建未完成，原索引仍可检索。可重试。"
         : `全文索引已重建${index.last_refresh_ms ? `，用时 ${Math.max(1, Math.round(index.last_refresh_ms / 1000))} 秒` : ""}。`;
-  else if (index?.index_state === "missing") text = "还没有全文索引。";
+  else if (index?.index_state === "missing") text = "尚无全文索引。";
   else if (index?.index_state === "corrupt")
     text = "全文索引已损坏，需要重建。";
   return (
@@ -798,7 +798,7 @@ function IndexCard() {
         confirm={{
           title: "重建全文索引？",
           description:
-            "约需几分钟，在后台进行，期间旧索引照常可搜。可以离开本页，完成后自动生效。",
+            "约需数分钟，在后台进行，期间原索引仍可检索。可离开本页，完成后自动生效。",
           confirmLabel: "重建全文索引",
         }}
         onPress={async () => {
@@ -856,7 +856,7 @@ function Indexes() {
               title: "提交加工任务？",
               description: start
                 ? "任务保存后立即执行，请核对请求中的操作与输入。"
-                : "只保存任务，后续可在任务页显式启动。",
+                : "仅保存任务，可在任务页手动启动。",
               confirmLabel: "提交任务",
             }}
             onPress={async () => {

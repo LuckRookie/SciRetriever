@@ -84,7 +84,7 @@ function TagReasons({ item }: { item: LiteratureSearchItem }) {
   if (detail.error) return <ErrorNotice message={errorMessage(detail.error)} />;
   if (!detail.data) return <Skeleton label="正在读取标签依据" rows={2} />;
   if (!detail.data.items.length)
-    return <p className="bibliography-note">这篇文献没有标签依据。</p>;
+    return <p className="bibliography-note">本文献尚无标签依据。</p>;
   return (
     <ul className="bibliography-tag-reasons" aria-label="标签依据">
       {detail.data.items.map((tag) => (
@@ -137,10 +137,10 @@ function TagPassage({ tag }: { tag: TagAssignmentDetailItem }) {
           {excerpt.data.truncated ? "…" : ""}
         </blockquote>
       ) : excerpt.error ? (
-        <p className="bibliography-note">依据的原文片段读不到。</p>
+        <p className="bibliography-note">无法读取依据的原文片段。</p>
       ) : null}
       <p className="bibliography-note">
-        {count > 1 ? `共引用 ${count} 处原文，这里是第一处。` : ""}
+        {count > 1 ? `共引用 ${count} 处原文，此处为第一处。` : ""}
         {tag.evidence_stale ? "依据来自较早的全文版本。" : ""}
       </p>
     </>

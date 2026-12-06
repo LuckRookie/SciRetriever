@@ -65,8 +65,8 @@ export const setTaskStop = (stop: (taskId: string) => Promise<void>) => {
 export const stopAction = (taskId: string): ProgressAction => ({
   label: "停止",
   confirm: {
-    title: "停止这个任务？",
-    description: "已经完成的部分留下，其余的不再做。",
+    title: "停止此任务？",
+    description: "已完成的部分予以保留，其余不再执行。",
     confirmLabel: "停止",
   },
   run: async () => {
@@ -102,16 +102,16 @@ export function taskCount(job: Json): { done: number; total: number } | null {
  * single-paper task by its stage, “排队 → 获取中 …”).
  */
 const TARGET_STAGES: Readonly<Record<string, string>> = {
-  queued: "排队",
-  acquisition: "获取中",
-  parsing: "解析 PDF",
-  analysis: "处理中",
-  literature: "保存结果",
+  queued: "排队中",
+  acquisition: "正在获取",
+  parsing: "正在解析 PDF",
+  analysis: "正在处理",
+  literature: "正在保存结果",
 };
 /** A task's stage from the list: queued, paused, or running (detail says more). */
 const taskStage = (job: Json) =>
   job.status === "queued"
-    ? "排队"
+    ? "排队中"
     : job.status === "running"
       ? "进行中"
       : taskStateLabel(job);
@@ -130,7 +130,7 @@ function operationName(operation: Json): string {
       const into = request.translate_only;
       if (typeof into !== "string") return "解析全文";
       const language = TRANSLATION_LANGUAGES.find((l) => l.code === into);
-      return `翻译成${language?.label ?? into}`;
+      return `翻译为${language?.label ?? into}`;
     }
     case "run-processor": {
       const id = object(request.processor).id;
@@ -144,7 +144,7 @@ function operationName(operation: Json): string {
           ? "引用扩展"
           : kind === "lookup"
             ? "补全书目"
-            : "获取元数据";
+            : "获取书目";
     }
     default:
       return operationLabels[String(operation.operation)] ?? "材料加工";
@@ -373,7 +373,7 @@ export function endTask(
     if (failed)
       return store.fail(
         item.id,
-        `已结束，${failed.toLocaleString()} 项没有完成`,
+        `已结束，${failed.toLocaleString()} 项未完成`,
         [openTask(taskId)],
       );
     const end = ending?.(detail) ?? {
@@ -387,8 +387,8 @@ export function endTask(
     status === "cancelled"
       ? "已取消"
       : detail.runtime_failure
-        ? `没有完成：${detail.runtime_failure}`
-        : "没有完成",
+        ? `未完成：${detail.runtime_failure}`
+        : "未完成",
     [openTask(taskId)],
   );
 }
@@ -429,7 +429,7 @@ export async function trackTask(
     else store.finish(item, options.noTask ?? "已完成");
     return taskId;
   } catch (error) {
-    store.fail(item, `没有开始：${errorMessage(error)}`);
+    store.fail(item, `启动失败：${errorMessage(error)}`);
     throw error;
   }
 }

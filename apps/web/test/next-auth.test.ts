@@ -72,7 +72,7 @@ it.each(["no-preference", "reduce"] as const)(
           violations.push(message.text());
       });
       await page.goto(`${server.origin}/?view=web`);
-      await page.getByRole("heading", { name: "打开你的文献库" }).waitFor();
+      await page.getByRole("heading", { name: "打开文献库" }).waitFor();
       const fontStatus = await page.evaluate(async () => {
         const families = [
           "IBM Plex Sans",

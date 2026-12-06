@@ -388,7 +388,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     name: "文献库 · 搜索结果（含候选）",
     route: route("lib", `&query=${query({ text: "Synthetic" })}`),
     interaction:
-      "搜索文献；第一页的候选的行排到前面，分别标为来自引用扩展、来自主题搜索与没有来历（来历与排列为模拟）；指针停在第一行候选的文献上",
+      "搜索文献；第一页的候选的行排到前面，分别标为来自引用扩展、来自主题发现与没有来历（来历与排列为模拟）；指针停在第一行候选的文献上",
     // The sample's discovered papers have no discovery batch; the origins
     // are given in the service's shape for this page.
     prepare: async (p) => {
@@ -827,7 +827,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       );
       await p.reload();
     },
-    ready: '.reader-bibliography-fulltext:has-text("自动找过")',
+    ready: '.reader-bibliography-fulltext:has-text("已自动查找")',
   },
   {
     id: "reader-type-panel",

@@ -159,7 +159,7 @@ export function ResultEvidence({
           />
         ))
       ) : (
-        <p>该字段没有可定位的原文依据，不能从缺少证据推断否定结论。</p>
+        <p>该字段无可定位的原文依据，不能从缺少证据推断否定结论。</p>
       )}
       <TechDetails copyText={JSON.stringify(citation, null, 2)}>
         <pre>{JSON.stringify(citation, null, 2)}</pre>
@@ -205,7 +205,7 @@ function Passage({
       {data.isError ? (
         <ErrorNotice
           message={processingError(data.error)}
-          retained="已读取证据保留；固定来源没有替换。"
+          retained="已读取的证据保留；固定来源未替换。"
           onRetry={() =>
             (data.hasNextPage ? data.fetchNextPage() : data.refetch()).then(
               () => {},
@@ -215,7 +215,7 @@ function Passage({
       ) : null}
       {first?.granularity === "file" ? (
         <>
-          <p>证据指向原始文件，没有正文片段定位。</p>
+          <p>证据指向原始文件，无正文片段定位。</p>
           {first.material ? (
             <Button
               onPress={() =>
@@ -311,7 +311,7 @@ function PeekBody({ citation }: { citation: ProcessorCitation }) {
   if (!first)
     return (
       <p className="evidence-peek-note">
-        {data.data.missing || "该字段没有可定位的原文依据。"}
+        {data.data.missing || "该字段无可定位的原文依据。"}
       </p>
     );
   return <PeekPassage evidence={first} count={data.data.evidence.length} />;
@@ -339,9 +339,7 @@ function PeekPassage({
       ) : data.isError ? (
         <p className="evidence-peek-note">{processingError(data.error)}</p>
       ) : page?.granularity === "file" ? (
-        <p className="evidence-peek-note">
-          证据指向原始文件，没有正文片段定位。
-        </p>
+        <p className="evidence-peek-note">证据指向原始文件，无正文片段定位。</p>
       ) : text ? (
         <blockquote
           dangerouslySetInnerHTML={{

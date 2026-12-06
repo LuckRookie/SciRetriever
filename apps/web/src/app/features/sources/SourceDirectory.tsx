@@ -91,7 +91,7 @@ function configurationSummary(row: SourceDirectoryRow) {
   if (row.configuration.state === "missing")
     return {
       tone: "missing",
-      text: spaced("缺", missing.map(fieldName).join("、")),
+      text: spaced("缺少", missing.map(fieldName).join("、")),
     };
   if (configured.length)
     return {
@@ -99,7 +99,10 @@ function configurationSummary(row: SourceDirectoryRow) {
       text: spaced(configured.map(fieldName).join("、"), "已配置"),
     };
   if (row.configuration.state === "optional-enhancement" && optional.length)
-    return { tone: "optional", text: spaced("可加", fieldName(optional[0]!)) };
+    return {
+      tone: "optional",
+      text: spaced("可添加", fieldName(optional[0]!)),
+    };
   return { tone: "none", text: "无需配置" };
 }
 
@@ -117,9 +120,9 @@ const mark = (cell: SourceUseCell | SourcePdfCell, bound: boolean) =>
     cell.ready)
     ? { symbol: "在用", label: "在用" }
     : cell.state === "available"
-      ? { symbol: "未启用", label: "能用，未启用" }
+      ? { symbol: "未启用", label: "可用，未启用" }
       : cell.state === "hint"
-        ? { symbol: "线索", label: "只提供 PDF 链接" }
+        ? { symbol: "仅链接", label: "只提供 PDF 链接" }
         : { symbol: "—", label: "不提供" };
 
 export function SourceDirectoryPanel() {
@@ -265,9 +268,9 @@ export function SourceDirectoryPanel() {
     <section className="source-directory" aria-label="文献来源">
       <div className="source-modes">
         <div className="source-mode">
-          <span>元数据</span>
+          <span>书目</span>
           <SegmentedControl
-            label="元数据来源方式"
+            label="书目来源方式"
             value={d.saved.metadata.mode}
             onChange={(mode) =>
               void selectSources(
@@ -347,7 +350,7 @@ export function SourceDirectoryPanel() {
           <tr className="source-table-group">
             <th />
             <th colSpan={3} scope="colgroup">
-              元数据
+              书目
             </th>
             <th colSpan={3} />
           </tr>
@@ -432,7 +435,7 @@ export function SourceDirectoryPanel() {
       </table>
       {browser ? (
         <div className="source-builtin">
-          <span>Browser Agent 运行时</span>
+          <span>Browser Agent 运行环境</span>
           <TestCell
             slot={browser.test}
             disabled={busy}
@@ -559,12 +562,12 @@ function SourceEditor({
         ).result,
       );
       if (result.status === "partial") {
-        setMessage("只保存了部分配置，请重新核对后再保存其余项。");
+        setMessage("仅保存了部分配置；请核对后保存其余项。");
         setProblem(result.problem);
       } else {
         setMessage(
           result.test_problem
-            ? "已保存；自动测试没有启动，可以手动测试。"
+            ? "已保存；自动测试未启动，可手动测试。"
             : "已保存，正在测试。",
         );
         setTouched(false);
@@ -579,8 +582,8 @@ function SourceEditor({
         error.code === "source-configuration-conflict";
       setMessage(
         conflict
-          ? "配置刚被其他操作改过，已重新读取。请重新填写后再保存。"
-          : `没有保存：${errorMessage(error)}`,
+          ? "配置已被其他操作修改，已重新读取。请重新填写并保存。"
+          : `未保存：${errorMessage(error)}`,
       );
       if (conflict) onDone();
       if (error && typeof error === "object" && "problem" in error)

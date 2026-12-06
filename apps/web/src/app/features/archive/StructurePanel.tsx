@@ -45,7 +45,7 @@ export function StructurePanel({
           "annotation",
         );
         if (typeof r.text !== "string" || typeof r.annotation_id !== "string")
-          throw new Error("章节注释回执无效");
+          throw new Error("章节注释返回的数据无效，请刷新后重试");
         if (annotation_id && annotation_id !== r.annotation_id)
           throw new Error("章节版本变化");
         annotation_id = r.annotation_id;
@@ -90,8 +90,8 @@ export function StructurePanel({
       <h3>章节角色</h3>
       <p className="ui-description">
         {a.schema_version === 2
-          ? "章节归属来自整理结果，不调用模型。要调整某段内容的归属，请在全文里恢复或改动它。"
-          : "这是旧流程判定的章节角色，只能查看。重新解析全文后按新的章节归属显示。"}
+          ? "章节归属来自整理结果，不调用模型。如需调整某段内容的归属，请在全文中恢复或修改该段。"
+          : "此为旧流程判定的章节角色，仅可查看。重新解析全文后将按新的章节归属显示。"}
       </p>
       <dl className="structure-roles">
         {a.sections.map((section, index) => (
@@ -143,7 +143,7 @@ export function StructurePanel({
                   })
                 }
               >
-                在库中查找
+                在文献库中查找
               </Button>
             ) : null}
           </p>

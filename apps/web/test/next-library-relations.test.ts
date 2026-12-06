@@ -162,7 +162,7 @@ it("restores search and detail history and reads more than 25 references with th
       .click();
     await expect
       .poll(() => page.locator(".reader-relations").textContent())
-      .toContain("由元数据供应商提供的关系");
+      .toContain("由书目来源提供的关系");
     await page
       .getByRole("button", { name: "加载更多引用", exact: true })
       .click();

@@ -84,7 +84,7 @@ it("keeps active tasks discoverable beyond a full history page and confirms canc
     await drawer.getByRole("button", { name: "取消任务", exact: true }).click();
     expect((await w.env.app.jobs!.getJob(activeId))?.status).toBe("paused");
     await w.page
-      .getByRole("dialog", { name: "取消这个任务？" })
+      .getByRole("dialog", { name: "取消此任务？" })
       .getByRole("button", { name: "取消任务", exact: true })
       .click();
     // Background work started here can outlast the 1 s poll default under Full load.
@@ -305,7 +305,7 @@ it("says why a control was refused (processing-terminal, processing-resume-requi
     await drawer.getByRole("button", { name: "启动", exact: true }).click();
     await drawer
       .getByRole("status")
-      .filter({ hasText: "这个任务要用“继续”恢复" })
+      .filter({ hasText: "该任务需通过“继续”恢复" })
       .waitFor();
     await drawer.getByText("已暂停", { exact: true }).first().waitFor();
     expect(await actions().allTextContents()).toEqual(["继续", "取消任务"]);
@@ -317,12 +317,12 @@ it("says why a control was refused (processing-terminal, processing-resume-requi
     await freeze.thaw();
     await drawer.getByRole("button", { name: "取消任务", exact: true }).click();
     await page
-      .getByRole("dialog", { name: "取消这个任务？" })
+      .getByRole("dialog", { name: "取消此任务？" })
       .getByRole("button", { name: "取消任务", exact: true })
       .click();
     await drawer
       .getByRole("status")
-      .filter({ hasText: "这个任务已经结束" })
+      .filter({ hasText: "该任务已结束" })
       .waitFor();
     await drawer.getByText("已取消", { exact: true }).first().waitFor();
     expect(await actions().count()).toBe(0);

@@ -148,7 +148,7 @@ it("selects the correct live article, explicitly returns control on close, while
     await page.getByRole("button", { name: "暂停 Agent", exact: true }).click();
     await expect
       .poll(() => page.locator(".browser-control-note").textContent())
-      .toContain("你在操作 · Agent 已暂停");
+      .toContain("人工操作中 · Agent 已暂停");
     const client = workbench.view().control.controller_id!;
     const aEpoch = workbench.view().control.epoch;
     const step = b.step();
@@ -159,7 +159,7 @@ it("selects the correct live article, explicitly returns control on close, while
       .poll(() => page.locator('[data-session="web-session-b"]').textContent())
       .toContain("下载中");
     await page
-      .getByLabel("给当前文章的指导", { exact: true })
+      .getByLabel("对当前文献的指导", { exact: true })
       .fill("This draft only belongs to article A.");
     await page
       .getByRole("button", { name: "返回会话列表", exact: true })
@@ -175,7 +175,7 @@ it("selects the correct live article, explicitly returns control on close, while
       .poll(() => page.locator(".browser-document-title").textContent())
       .toBe("Synthetic article B");
     expect(
-      await page.getByLabel("给当前文章的指导", { exact: true }).inputValue(),
+      await page.getByLabel("对当前文献的指导", { exact: true }).inputValue(),
     ).toBe("");
     await expect
       .poll(() => page.locator(".browser-log").textContent())
@@ -219,7 +219,7 @@ it("selects the correct live article, explicitly returns control on close, while
     b.candidateReady();
     expect(await b.step()).toMatchObject({ kind: "candidate", candidate });
     await b.close({ kind: "retained", code: "publication-disk-full" });
-    await page.getByRole("button", { name: /下载与接纳 · 1/ }).click();
+    await page.getByRole("button", { name: /下载与采用 · 1/ }).click();
     await expect
       .poll(() => page.locator(".browser-log .ui-card").count())
       .toBe(1);
@@ -245,7 +245,7 @@ it("selects the correct live article, explicitly returns control on close, while
     await page.getByRole("button", { name: "暂停 Agent", exact: true }).click();
     await expect
       .poll(() => page.locator(".browser-control-note").textContent())
-      .toContain("你在操作 · Agent 已暂停");
+      .toContain("人工操作中 · Agent 已暂停");
     expect(
       await page.locator(".browser-log > .ui-description").textContent(),
     ).toContain("30 次模型调用");

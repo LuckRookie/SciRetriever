@@ -37,7 +37,8 @@ export async function readDroppedLeaves(
     "cursor",
     signal,
   );
-  if (!Array.isArray(value)) throw new Error("整理数据回执无效");
+  if (!Array.isArray(value))
+    throw new Error("整理数据返回的数据无效，请刷新后重试");
   const leaves = value.map((v) => {
     const row = record(v, "leaf row"),
       leaf = record(row.leaf, "leaf"),

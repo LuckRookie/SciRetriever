@@ -148,7 +148,7 @@ it("delivers a v5 extraction batch through the real Chromium maintenance form an
     await page
       .getByLabel("输入准备结果 JSON", { exact: true })
       .fill(JSON.stringify(prepared));
-    await confirm("创建 operation");
+    await confirm("创建交付操作");
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求已完成");
@@ -337,7 +337,7 @@ it("delivers a v5 extraction batch through the real Chromium maintenance form an
       }),
     );
     expect(await output()).toBe("");
-    await confirm("关闭 operation");
+    await confirm("关闭交付操作");
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求已完成");
@@ -345,14 +345,14 @@ it("delivers a v5 extraction batch through the real Chromium maintenance form an
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("交付操作已关闭");
-    await confirm("创建 operation");
+    await confirm("创建交付操作");
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求已完成");
     const cancelledId = await page
       .getByLabel("Operation ID", { exact: true })
       .inputValue();
-    await confirm("取消 operation");
+    await confirm("取消交付操作");
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求已完成");

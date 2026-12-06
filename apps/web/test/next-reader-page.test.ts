@@ -163,7 +163,7 @@ it("sets a paper without a PDF as its bibliography page with the ways to its ful
     await page.reload();
     await expect
       .poll(() => page.locator(".reader-bibliography-fulltext p").innerText())
-      .toBe("自动找过，没找到 PDF。可以自己上传。");
+      .toBe("已自动查找，没找到 PDF。可手动上传。");
     const exhausted = page.locator(".reader-bibliography-fulltext");
     expect(
       await exhausted
@@ -540,7 +540,7 @@ it("shows translation only when asked, and not at all where it is not set up (bl
       // Selecting translates nothing and opens no card.
       await page.waitForTimeout(600);
       expect(await page.getByLabel("划词翻译").count()).toBe(0);
-      expect(await page.getByText("当前服务没有开启翻译").count()).toBe(0);
+      expect(await page.getByText("当前服务未开启翻译").count()).toBe(0);
       expect(translated).toEqual([]);
       const button = bar.getByRole("button", { name: "翻译选中文字" });
       if (translation) {

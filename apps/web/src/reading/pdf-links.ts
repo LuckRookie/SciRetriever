@@ -232,7 +232,7 @@ export interface LinkTarget {
   /** The reference entry, when it is one. */
   readonly entry: ReferenceEntry | null;
 }
-const NOWHERE = "这个链接在 PDF 里没有可定位的位置";
+const NOWHERE = "此链接在 PDF 中无可定位的位置";
 /**
  * The PDF's links for one mount: each drawn page gets its layer; the
  * pointer over the pages is read for the link under it.
@@ -868,7 +868,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
     // takes its place (spec 3.5 “反馈”).
     const waiting = document.createElement("div");
     waiting.className = "pdf-link-loading";
-    waiting.textContent = "正在取…";
+    waiting.textContent = "正在获取…";
     box.append(waiting);
     if (!attach()) return;
     const target = await locate(a);

@@ -21,7 +21,7 @@ const modelName = (reference: string) =>
   reference.slice(reference.indexOf("/") + 1);
 
 function copy(text: string, what: string, notify: (message: string) => void) {
-  if (!text.trim()) return notify(`没有可复制的${what}`);
+  if (!text.trim()) return notify(`无可复制的${what}`);
   void copyText(text)
     .then(() => notify(`已复制${what}`))
     .catch(() => notify("浏览器未允许写入剪贴板。"));
@@ -125,7 +125,7 @@ export function TranslationPopover({
     >
       <header
         className="translation-handle"
-        title="拖动可移开"
+        title="拖动可移动位置"
         onPointerDown={start}
         onPointerMove={move}
         onPointerUp={end}
@@ -232,10 +232,13 @@ export function TranslationPanel({
         <Select
           label="模型"
           value={model ?? ""}
-          placeholder={catalog ? "没有可用的模型" : "正在读取模型…"}
+          placeholder={catalog ? "无可用的模型" : "正在读取模型…"}
           isDisabled={!catalog?.models.length}
           {...(catalog && !catalog.models.length
-            ? { description: "先在设置中登记模型，重启服务后可选。" }
+            ? {
+                description:
+                  "尚无已登记的模型；在设置中登记并重启服务后可选用。",
+              }
             : {})}
           onChange={(value) => setSettings({ model: value })}
           options={(catalog?.models ?? []).map((reference) => ({
@@ -247,7 +250,7 @@ export function TranslationPanel({
           }))}
         />
         <Select
-          label="译成"
+          label="译为"
           value={settings.language}
           onChange={(value) =>
             setSettings({ language: value as typeof settings.language })
@@ -265,7 +268,7 @@ export function TranslationPanel({
           value={source}
           rows={6}
           maxLength={catalog?.max_chars ?? 4000}
-          placeholder="在正文里选中文字，或在这里粘贴要翻译的内容"
+          placeholder="在正文中选中文字，或在此粘贴要翻译的内容"
           onChange={translation.setSource}
         />
         <Button
@@ -291,7 +294,7 @@ export function TranslationPanel({
             <Meta entry={result} />
           </>
         ) : (
-          <p className="translation-placeholder">译文会显示在这里。</p>
+          <p className="translation-placeholder">译文将显示在此处。</p>
         )}
       </section>
       <div className="translation-options">
@@ -302,7 +305,7 @@ export function TranslationPanel({
           在选区旁显示划词翻译
         </Checkbox>
         <p className="ui-description">
-          选中文字后，点工具条上的“翻译”。同一句话再次翻译直接取缓存。
+          选中文字后，点击工具条上的“翻译”。同一句文字再次翻译时使用缓存。
         </p>
       </div>
       <div className="translation-copy" role="group" aria-label="复制">
@@ -313,7 +316,7 @@ export function TranslationPanel({
           onPress={() =>
             copy(
               output ? `${source.trim()}\n\n${output}` : "",
-              "原文和译文",
+              "原文与译文",
               notify,
             )
           }

@@ -109,7 +109,7 @@ export function MetadataFields({ id }: { id: string }) {
         !Array.isArray(r.fields) ||
         !Number.isSafeInteger(r.metadata_revision)
       )
-        throw new Error("字段回执无效");
+        throw new Error("字段返回的数据无效，请刷新后重试");
       return {
         metadata: parseLiteratureMetadata(r.metadata),
         revision: r.metadata_revision as number,
@@ -152,13 +152,13 @@ export function MetadataFields({ id }: { id: string }) {
       : state?.evidence.source === "manual"
         ? "人工编辑"
         : state
-          ? "元数据来源"
+          ? "书目来源"
           : "尚无记录";
   return (
-    <section aria-label="元数据字段与来源" className="archive-fields">
+    <section aria-label="书目字段与来源" className="archive-fields">
       <h3>{archiveStrings.metadata}</h3>
       <p className="ui-description">
-        编辑会锁定字段，自动解析全文时保留你的修改；解锁后允许重新提议。
+        编辑会锁定字段，自动解析全文时保留已作的修改；解锁后允许重新提议。
       </p>
       {failure || action.error ? (
         <ErrorNotice message={failure || errorMessage(action.error)} />
@@ -257,7 +257,7 @@ export function MetadataFields({ id }: { id: string }) {
                     {text(field, c.value)} ·{" "}
                     {c.evidence.source === "proofread"
                       ? "已校对的全文"
-                      : "元数据来源"}
+                      : "书目来源"}
                   </p>
                 ))}
               </Disclosure>

@@ -55,7 +55,7 @@ export default function Processing() {
           ? {
               fixed: {
                 scope: { kind: "literatures", ids: [...shell.selected] },
-                label: `已选的 ${shell.selected.size} 篇`,
+                label: `已选 ${shell.selected.size} 篇`,
               },
             }
           : null,
@@ -142,7 +142,7 @@ function OperatorCatalog({
     <>
       <Section
         title="内置算子"
-        description="每个算子读取什么、产出什么由算子定义决定；运行时只需要选择范围并填写规范。"
+        description="每个算子读取与产出的内容由算子定义决定；运行时仅需选择范围并填写规范。"
       >
         {registry.isPending ? <Skeleton rows={3} /> : null}
         {registry.error ? (
@@ -193,7 +193,7 @@ function OperatorCatalog({
       </Section>
       <Section
         title="规范与外部交付"
-        description="管理保存的提取规范，或把规范交给外部工具执行后交回结果。"
+        description="管理已保存的提取规范，或将规范交由外部工具执行并导入结果。"
       >
         <Suspense fallback={<Skeleton />}>
           <Maintenance deliveryOnly />

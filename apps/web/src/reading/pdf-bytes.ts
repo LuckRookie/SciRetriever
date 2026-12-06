@@ -44,14 +44,14 @@ export function pdfProblem(error: unknown): {
   if (error instanceof PdfMismatchError)
     return {
       message:
-        "文件与记录不一致：这份 PDF 的内容与库中的记录不符，已停止显示。",
+        "文件与记录不一致：此 PDF 的内容与文献库中的记录不符，已停止显示。",
       retained:
-        "重试会重新下载这份 PDF；仍不一致时，库中的文件可能已损坏，需要重新获取 PDF。",
+        "重试将重新下载此 PDF；仍不一致时，文献库中的文件可能已损坏，需重新获取 PDF。",
       detail: error.detail,
     };
   return {
     message: "PDF 未能读取完整，已停止显示。",
-    retained: "可以重试。",
+    retained: "可重试。",
     detail:
       error instanceof PdfReadError
         ? error.detail
@@ -374,7 +374,7 @@ class Loader {
       into = whole ? 0 : start,
       length = whole ? this.size : end - start;
     const reader = response.body?.getReader();
-    if (!reader) throw this.fail(new PdfMismatchError("响应没有字节"));
+    if (!reader) throw this.fail(new PdfMismatchError("响应无内容"));
     let offset = 0,
       done = false;
     try {

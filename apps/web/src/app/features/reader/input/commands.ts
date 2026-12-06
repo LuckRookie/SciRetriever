@@ -205,12 +205,12 @@ export const COMMANDS = {
   },
   start: {
     group: "scroll",
-    labels: ["到开头"],
+    labels: ["跳到开头"],
     keys: [{ keys: ["Home"], shift: false, scope: "scroll", label: "Home" }],
   },
   end: {
     group: "scroll",
-    labels: ["到末尾"],
+    labels: ["跳到末尾"],
     keys: [{ keys: ["End"], shift: false, scope: "scroll", label: "End" }],
   },
   "next-part": {

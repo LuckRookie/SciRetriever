@@ -43,7 +43,7 @@ export async function listSnapshots(
     !Array.isArray(r.items) ||
     (r.next_after !== null && typeof r.next_after !== "string")
   )
-    throw new Error("快照列表回执无效");
+    throw new Error("快照列表返回的数据无效，请刷新后重试");
   return {
     items: r.items.map(parseSnapshotHeader),
     next_after: r.next_after as string | null,
@@ -72,7 +72,7 @@ export async function readSnapshot(
     (r.next_offset !== null &&
       (!Number.isSafeInteger(r.next_offset) || Number(r.next_offset) < 0))
   )
-    throw new Error("快照回执无效");
+    throw new Error("快照返回的数据无效，请刷新后重试");
   return {
     ...header(r),
     members: r.members.map(parseSnapshotMember),

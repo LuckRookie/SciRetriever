@@ -35,8 +35,8 @@ export function useLibraryRemoval(
       toast({
         message:
           ids.length === 1
-            ? `已把${label}移出文献库`
-            : `已把 ${removed.toLocaleString()} 篇移出文献库`,
+            ? `已将${label}移出文献库`
+            : `已移出文献库 ${removed.toLocaleString()} 篇`,
         replace: "library-uncollect",
       });
     },
@@ -63,9 +63,9 @@ export function useLibraryRemoval(
         : {})}
       description={
         <>
-          <p>将把{pending?.label}移出文献库。</p>
+          <p>将{pending?.label}移出文献库。</p>
           <p>
-            它们回到候选：不再列在文献库和文件夹里，仍然能搜索到，书目、PDF、全文、批注和标签都保留。以后再加入文献库时，原来所在的文件夹不会恢复。
+            它们将变为候选：不再列于文献库和文件夹中，仍可检索，书目、PDF、全文、批注和标签均保留。再次加入文献库时，不会恢复原所在的文件夹。
           </p>
         </>
       }

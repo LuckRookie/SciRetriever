@@ -29,7 +29,7 @@ export async function readAgentConversation(
     (r.next_after !== null &&
       (!Number.isSafeInteger(r.next_after) || Number(r.next_after) < 0))
   )
-    throw new Error("会话事件回执无效");
+    throw new Error("会话事件返回的数据无效，请刷新后重试");
   const events = r.events.map((v) => {
     const e = record(v, "event");
     if (

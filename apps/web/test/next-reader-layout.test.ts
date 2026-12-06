@@ -609,7 +609,7 @@ it("puts the reader under one top bar: navigation in a drawer, the views, find, 
       await w.page.getByRole("button", { name: "导图", exact: true }).count(),
     ).toBe(0);
     expect(
-      await w.page.getByRole("tablist", { name: "读到多细" }).count(),
+      await w.page.getByRole("tablist", { name: "阅读详略" }).count(),
     ).toBe(0);
     await w.page.locator('.reader-ball-row[data-ball="read"]').waitFor();
     expect(await w.page.getByPlaceholder("向这份资料提问").count()).toBe(0);
@@ -1058,7 +1058,7 @@ it("opens the side panel closed by default, docked from a 1440 px window and flo
     for (const button of [
       "复制引用",
       "导出书目",
-      "编辑元数据",
+      "编辑书目",
       "编辑标签",
       "技术详情",
     ])

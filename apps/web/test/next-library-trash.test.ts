@@ -46,7 +46,7 @@ it("deletes a paper to 最近删除 with an undo, confirms several, and restores
     await p.getByRole("menuitem", { name: "删除 2 篇…", exact: true }).click();
     const confirm = p.getByRole("dialog", { name: "删除文献", exact: true });
     expect(await confirm.textContent()).toContain("已选的 2 篇文献");
-    expect(await confirm.textContent()).toContain("都保留");
+    expect(await confirm.textContent()).toContain("均保留");
     await confirm.getByRole("button", { name: "删除", exact: true }).click();
     await confirm.waitFor({ state: "detached" });
     await expect.poll(() => rows.count()).toBe(total - 2);
@@ -139,8 +139,8 @@ it("takes a paper out of the library to the candidates and adds it back from a s
     await p.getByRole("menuitem", { name: "移出文献库…", exact: true }).click();
     const confirm = p.getByRole("dialog", { name: "移出文献库", exact: true });
     expect(await confirm.textContent()).toContain(`《${title}》`);
-    expect(await confirm.textContent()).toContain("回到候选");
-    expect(await confirm.textContent()).toContain("文件夹不会恢复");
+    expect(await confirm.textContent()).toContain("将变为候选");
+    expect(await confirm.textContent()).toContain("不会恢复原所在的文件夹");
     await confirm.getByRole("button", { name: "移出", exact: true }).click();
     await confirm.waitFor({ state: "detached" });
     await expect

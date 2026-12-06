@@ -155,7 +155,7 @@ function Byline({ side }: { side: Side }) {
         ? parts.flatMap((part, index) =>
             index ? [<span key={`s${index}`}> · </span>, part] : [part],
           )
-        : "没有作者与出处"}
+        : "无作者与出处"}
     </p>
   );
 }
@@ -199,14 +199,14 @@ function SideCard({
         {side.title || "无标题"}
       </button>
       <Byline side={side} />
-      <p className="dup-ids">{side.doi ? `DOI ${side.doi}` : "没有标识"}</p>
+      <p className="dup-ids">{side.doi ? `DOI ${side.doi}` : "无标识"}</p>
       <p className="dup-material">
         {side.has_pdf && paper.data ? (
           <MaterialBadge item={paper.data} />
         ) : side.has_pdf ? (
           "有 PDF"
         ) : (
-          "没有 PDF"
+          "尚无 PDF"
         )}
         {folders ? (
           <span className="dup-count">文件夹 {folders.toLocaleString()}</span>
@@ -214,7 +214,7 @@ function SideCard({
       </p>
       <div className="dup-keep">
         <Button size="compact" isDisabled={pending} onPress={onKeep}>
-          保留这一篇
+          保留此文献
         </Button>
       </div>
     </div>
@@ -274,7 +274,7 @@ function MergeDialog({
     >
       <div className="dup-merge">
         <p>
-          保留{a}，把{b}并进来；{b}移到“最近删除”。
+          保留{a}，并入{b}；{b}移至“最近删除”。
         </p>
         {removed || read.isError ? (
           // Without the other paper's detail, what is known from the pair.
@@ -282,21 +282,21 @@ function MergeDialog({
             <ul>
               {lines.map(([name, n]) => (
                 <li key={String(name)}>
-                  {name} {Number(n).toLocaleString()} 个并到{a}
+                  {name} {Number(n).toLocaleString()} 个并入{a}
                 </li>
               ))}
-              {pdf ? <li>用{b}的 PDF 作为主 PDF</li> : null}
+              {pdf ? <li>以{b}的 PDF 作为主 PDF</li> : null}
             </ul>
           ) : removed ? (
-            <p>{b}没有要并过来的书目来源、文件夹、标签或文件。</p>
+            <p>{b}无可并入的书目来源、文件夹、标签或文件。</p>
           ) : null
         ) : (
           <p className="ui-description" role="status">
-            正在读取要并过来的内容…
+            正在读取待并入的内容…
           </p>
         )}
         <p className="ui-description">
-          30 天内可以在“最近删除”里恢复{b}，恢复后它是独立的一篇。
+          30 天内可在“最近删除”中恢复{b}，恢复后为独立文献。
         </p>
         {error ? (
           <p className="ui-error-text" role="alert">
@@ -347,7 +347,7 @@ export default function Duplicates() {
     mutationFn: async () => {
       setStarted(true);
       await trackTask(
-        { title: "扫描疑似重复", stage: "排队", kind: "duplicate-scan" },
+        { title: "扫描疑似重复", stage: "排队中", kind: "duplicate-scan" },
         async () =>
           text(
             record(await archiveWrite(api, "duplicates-scan", {}), "scan")
@@ -401,7 +401,7 @@ export default function Duplicates() {
           isDisabled={scanning || scan.isPending}
           onPress={() => scan.mutate()}
         >
-          {scanning ? "正在扫描" : "扫一遍"}
+          {scanning ? "正在扫描" : "开始扫描"}
         </Button>
         {first?.scan?.finished_at ? (
           <span className="dups-summary" role="status">
@@ -421,9 +421,9 @@ export default function Duplicates() {
       {listing.isPending ? (
         <Skeleton label="正在读取疑似重复" />
       ) : !first?.scan ? (
-        <p className="dups-empty">还没有扫描过。</p>
+        <p className="dups-empty">尚未扫描。</p>
       ) : !pairs.length ? (
-        <p className="dups-empty">最近一次扫描没有找到疑似重复。</p>
+        <p className="dups-empty">最近一次扫描未发现疑似重复。</p>
       ) : (
         <ol className="dups-list" aria-label="疑似重复的文献">
           {pairs.map((pair) => (

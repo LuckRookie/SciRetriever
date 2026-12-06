@@ -82,7 +82,7 @@ export function Seeds({
       />
       {full ? (
         <p className="intake-submit-note">
-          已选满 {SEED_LIMIT.toLocaleString()} 篇种子，移除一些才能再加。
+          已选满 {SEED_LIMIT.toLocaleString()} 篇种子；移除部分后可继续添加。
         </p>
       ) : null}
       {seeds.length ? (

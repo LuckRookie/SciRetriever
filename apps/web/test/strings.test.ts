@@ -130,6 +130,15 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
     "运行中断",
     "Catalog 路径",
     "资产目录",
+    // Page specs “说法的细则” (2026-12-07).
+    "认篇",
+    "交来",
+    "回执无效",
+    "元数据",
+    "走代理",
+    "打标签",
+    "去扫库",
+    "接着做什么",
   ];
   const found: string[] = [];
   const root = fileURLToPath(new URL("../src/", import.meta.url));
@@ -148,12 +157,12 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
 });
 
 it("names each 需处理 group by the problem, as a short phrase, never the code (plan 25 block 31.5)", () => {
-  expect(archiveReason("parser-unavailable")).toBe("解析服务连不上");
+  expect(archiveReason("parser-unavailable")).toBe("无法连接解析服务");
   expect(archiveReason("metadata-incomplete")).toBe("书目缺少必填项");
   expect(archiveReason("tags-failed")).toBe("标签生成失败");
   expect(issueTitle("metadata-missing", "元数据")).toBe("书目缺少必填项");
   // A code without a phrase is named by the step that did not finish.
-  expect(issueTitle("archive-step-failed", "整理")).toBe("“整理”没有完成");
+  expect(issueTitle("archive-step-failed", "整理")).toBe("“整理”未完成");
   for (const code of [
     "needs-parse",
     "parse-failed",
@@ -189,27 +198,27 @@ it("names the full text's readings and the translation step, and says why a pape
   );
   // A proofread text parsed before translating was a step.
   expect(translationUnavailable("none", "zh-Hans", "proofread")).toBe(
-    "解析全文时尚未翻译；重新解析全文即可补上译文",
+    "解析全文时尚未翻译；重新解析全文后可生成译文",
   );
   expect(translationUnavailable("stale", "zh-Hans", "proofread")).toBe(
-    "全文已修改，译文尚未更新；重新解析全文即可补上",
+    "全文已修改，译文尚未更新；重新解析全文后可更新译文",
   );
   expect(translationUnavailable("same-language", "zh-Hans")).toBe(
     "本文献原文即为简体中文",
   );
   expect(translationUnavailable("stale", "zh-Hans")).toBe(
-    "全文已修改，译文尚未更新；重新解析全文即可补上",
+    "全文已修改，译文尚未更新；重新解析全文后可更新译文",
   );
   // The step in progress, 需处理 and the usage estimate.
   expect(archiveStrings.steps.translate).toBe("翻译");
   expect(estimateStageName("translate")).toBe("翻译");
-  expect(archiveReason("translation-incomplete")).toBe("有段落没有译文");
+  expect(archiveReason("translation-incomplete")).toBe("有段落尚无译文");
   expect(archiveReason("translation-unavailable")).toBe("翻译时模型不可用");
   expect(translationIssueHint("translation-incomplete")).toContain(
-    "只补这些段落",
+    "仅补译缺少译文的段落",
   );
   expect(translationIssueHint("translation-unavailable")).toContain(
-    "全文照常可读",
+    "全文仍可阅读",
   );
   expect(translationIssueHint("parse-failed")).toBeNull();
 });

@@ -502,9 +502,9 @@ export function useReaderMarks({
       if (block && hidden.current)
         void hidden.current(markId, block).then(() => {
           if (!surface.current?.reveal(markId))
-            notify("当前视图中找不到此批注对应的文字。");
+            notify("当前视图中未找到此批注对应的文字。");
         });
-      else notify("当前视图中找不到此批注对应的文字。");
+      else notify("当前视图中未找到此批注对应的文字。");
     },
     [notify],
   );
@@ -925,7 +925,7 @@ export function useReaderMarks({
         }
       >
         <p className="ui-description">
-          按页排列，引文保留页码与颜色含义，可直接粘进笔记软件。
+          按页排列，引文保留页码与颜色含义，可粘贴到笔记软件。
         </p>
         <pre className="marks-export">{exported}</pre>
       </Dialog>

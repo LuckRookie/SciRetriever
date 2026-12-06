@@ -31,7 +31,7 @@ import {
 } from "./dropped-leaves.js";
 
 const MAPPING_CONFLICT =
-  "这处修改对应不到原文区块，没有保存。这里只能改已有段落里的文字；新增段落、调整顺序或改章节标题，请撤回这处修改。草稿仍保留。";
+  "此处修改无法对应到原文区块，未保存。仅可修改已有段落中的文字；新增段落、调整顺序或修改章节标题，请撤回此处修改。草稿仍保留。";
 export function ProofreadEditor({
   id,
   asset,
@@ -162,14 +162,14 @@ export function ProofreadEditor({
         return;
       }
       if (response.saved !== true || typeof response.proofread_id !== "string")
-        throw new Error("没有收到校订保存确认，草稿仍保留。");
+        throw new Error("未收到校订保存确认，草稿仍保留。请检查网络后重试。");
       setDirty(false);
       const rebuilt = record(response.rebuild, "rebuild");
       setMessage(
         !response.changed
-          ? "内容没有变化。"
+          ? "内容未变化。"
           : rebuilt.status === "failed"
-            ? "修订已保存；全文没有重新生成，可从“单步处理”发布全文。"
+            ? "修订已保存；全文未重新生成，可从“单步处理”发布全文。"
             : "修订已保存，全文已重新生成。",
       );
       await reload(response.proofread_id, "修订已保存");
@@ -205,7 +205,7 @@ export function ProofreadEditor({
         "restored leaf",
       );
       if (typeof response.proofread_id !== "string")
-        throw new Error("没有收到恢复确认。");
+        throw new Error("未收到恢复确认，请检查网络后重试。");
       const pending = Array.isArray(response.pending_page_indexes)
         ? response.pending_page_indexes.map(Number)
         : [];
@@ -213,9 +213,9 @@ export function ProofreadEditor({
       const rebuilt = record(response.rebuild, "rebuild");
       setMessage(
         pending.length
-          ? `已恢复并锁定。第 ${pending.map((p) => p + 1).join("、")} 页要重新校订，之后才会出现在全文里。`
+          ? `已恢复并锁定。第 ${pending.map((p) => p + 1).join("、")} 页重新校订后，方可出现在全文中。`
           : rebuilt.status === "failed"
-            ? "已恢复并锁定；全文没有重新生成，可从“单步处理”发布全文。"
+            ? "已恢复并锁定；全文未重新生成，可从“单步处理”发布全文。"
             : "已恢复并锁定，全文已重新生成。",
       );
       await reload(response.proofread_id, "已恢复");
@@ -234,7 +234,7 @@ export function ProofreadEditor({
         {
           title: "重新校订",
           paper: id,
-          stage: "排队",
+          stage: "排队中",
           kind: "proofread",
           literatureIds: [id],
         },
@@ -252,7 +252,7 @@ export function ProofreadEditor({
             }),
           ),
         {
-          noTask: "没有需要重新校订的页",
+          noTask: "无待重新校订的页",
           ending: () => ({
             result: "已重新校订",
             actions: [openPaperAction(id, "打开", { reader: "doc" })],
@@ -260,7 +260,7 @@ export function ProofreadEditor({
         },
       );
       setPendingPages([]);
-      setMessage("只重新校订待处理的页，其余页复用；进度在“进行中”。");
+      setMessage("仅重新校订待处理的页，其余页沿用；进度见“进行中”。");
       invalidateMaterials(queries);
     } catch (error) {
       setFailure(errorMessage(error));
@@ -276,7 +276,7 @@ export function ProofreadEditor({
   const restoreBlocked = busy
     ? "正在保存"
     : dirty
-      ? "先保存或放弃当前修订，再恢复已删除的内容。"
+      ? "保存或放弃当前修订后，方可恢复已删除的内容。"
       : !editable
         ? "此全文无法编辑。"
         : null;
@@ -447,7 +447,7 @@ export function ProofreadEditor({
           </>
         }
       >
-        <p>当前修订还没有保存。离开后这些改动会丢失。</p>
+        <p>当前修订尚未保存，离开后改动将丢失。</p>
       </Dialog>
     </section>
   );

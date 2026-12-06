@@ -196,7 +196,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     const nothing = item("导入 1 个文件");
     await expect
       .poll(() => status(nothing))
-      .toBe("没有可以导入的文件：只接受 PDF 和书目导出文件。");
+      .toBe("无可导入的文件：仅接受 PDF 和书目导出文件。");
     expect(
       await nothing.locator(".progress-item-notes").textContent(),
     ).toContain("notes.txt");
@@ -236,7 +236,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     const intoFolder = item("导入 · drop-c 到「拖入」");
     await expect
       .poll(() => status(intoFolder), { timeout: 30_000 })
-      .toBe("已入库 1 篇，放进了「拖入」");
+      .toBe("已入库 1 篇，已放入「拖入」");
     // The folder is the batch's: the service fills it, not the page.
     expect(intake.created.at(-1)).toMatchObject({ folder_ids: [folderId] });
     await expect
@@ -280,7 +280,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     await hold(row);
     await expect
       .poll(() => label.textContent())
-      .toBe("松开把这个 PDF 补给这一篇");
+      .toBe("松开后将此 PDF 补充到该文献");
     expect(await row.getAttribute("data-file-target")).toBe("");
     await shot(page, "drop-over-row");
     await hold(row, [...pdf, ...one]);
@@ -296,7 +296,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     const supplement = item("补充 PDF · 《Unparsed source》");
     await expect
       .poll(() => status(supplement), { timeout: 30_000 })
-      .toBe("已补上 PDF");
+      .toBe("已补充 PDF");
 
     // 4. A bibliography export goes in the same way (ADR 0079): nothing
     // waits for you.
@@ -321,7 +321,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     expect(await restored.getAttribute("data-kind")).not.toBe("waiting");
     // 撤销: the withdrawal's estimate, then done; it can be restored.
     await restored.getByRole("button", { name: "撤销", exact: true }).click();
-    const withdraw = page.getByRole("dialog", { name: "撤回这一批" });
+    const withdraw = page.getByRole("dialog", { name: "撤回此批次" });
     await withdraw.getByText("将移除").waitFor();
     await withdraw.getByRole("button", { name: "撤回", exact: true }).click();
     await expect.poll(() => status(restored)).toBe("已撤回 1 篇");
@@ -352,7 +352,9 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
       .poll(() => status(counted), { timeout: 30_000 })
       .toBe("已入库 3 篇");
     const agent = item("获取 PDF · 《Unparsed source》");
-    await expect.poll(() => status(agent), { timeout: 15_000 }).toBe("获取中");
+    await expect
+      .poll(() => status(agent), { timeout: 15_000 })
+      .toBe("正在获取");
     expect(await agent.locator(".progress-bar").count()).toBe(0);
     expect(
       await agent
@@ -383,7 +385,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
       .poll(() =>
         record("drop-d 等 3 个文件").locator(".ui-badge").textContent(),
       )
-      .toBe("完成");
+      .toBe("已完成");
     expect(
       await record("drop-d 等 3 个文件")
         .locator(".intake-record-actions .ui-button")
@@ -394,7 +396,7 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     ).toBe("新增 1");
     expect(
       await record("drop-a 等 2 个文件").locator(".ui-badge").textContent(),
-    ).toBe("完成");
+    ).toBe("已完成");
     expect(
       await record("drop-a 等 2 个文件")
         .locator(".intake-record-actions .ui-button")
@@ -612,7 +614,7 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     const label = page.locator(".file-drop-label");
     await expect
       .poll(() => label.textContent())
-      .toBe("松开导入到「拖入」· 按文件夹的层级建文件夹");
+      .toBe("松开导入到「拖入」· 按文件夹层级建立文件夹");
     expect(await target.getAttribute("data-file-target")).toBe("");
     await shot(page, "folder-drop-label");
     await holdFolder(target, true);
@@ -626,7 +628,9 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     });
     const area = page.getByRole("region", { name: "进行中" });
     await area
-      .getByText("已入库 2 篇，按文件夹的层级放好，新建了 4 个文件夹", { exact: true })
+      .getByText("已入库 2 篇，已按文件夹层级归入，新建 4 个文件夹", {
+        exact: true,
+      })
       .waitFor({ timeout: 30_000 });
 
     // The tree is read again: 拖入 › 论文集 › 含能 › 四唑, 呋咱; each paper
@@ -666,17 +670,14 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     await row("含能").locator(".folder-open").click();
     await page.getByRole("heading", { name: /含能$/u }).waitFor();
     await expect.poll(() => rows.count()).toBe(2);
-    await page.locator(".library-quick").getByText("只看本层").click();
+    await page.locator(".library-quick").getByText("仅显示本层").click();
     await expect.poll(() => rows.count()).toBe(0);
 
     // The batch page says where they went.
     await page.goto(`${w.origin}/?view=disc&session=${made[0]!.id}`);
-    const line = page.getByText(
-      "按文件夹的层级放好 2 篇，新建 4 个文件夹",
-      {
-        exact: true,
-      },
-    );
+    const line = page.getByText("已按文件夹层级归入 2 篇，新建 4 个文件夹", {
+      exact: true,
+    });
     await line.waitFor({ timeout: 15_000 });
     await line.scrollIntoViewIfNeeded();
     await shot(page, "folder-drop-batch");

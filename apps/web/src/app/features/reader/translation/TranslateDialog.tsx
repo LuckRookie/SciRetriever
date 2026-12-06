@@ -13,7 +13,7 @@ import {
 } from "../../../data/progress-tasks.js";
 
 const refusals: Readonly<Record<string, string>> = {
-  "translation-needs-proofread": "本文献尚无已校对的全文，请先解析全文。",
+  "translation-needs-proofread": "本文献尚无已校对的全文，解析全文后可翻译。",
   "archive-busy": "全文正在解析，完成后即可翻译。",
 };
 const numbers = (range: unknown) =>
@@ -74,9 +74,9 @@ export function TranslateDialog({
       let outcome: "queued" | "skipped" = "queued";
       await trackTask(
         {
-          title: `翻译成${name}`,
+          title: `翻译为${name}`,
           paper: literatureId,
-          stage: "排队",
+          stage: "排队中",
           kind: "translate",
           literatureIds: [literatureId],
         },
@@ -91,7 +91,7 @@ export function TranslateDialog({
         {
           noTask: `已有${name}译文`,
           ending: () => ({
-            result: `已翻译成${name}`,
+            result: `已翻译为${name}`,
             actions: [openPaperAction(literatureId, "打开", { reader: "doc" })],
           }),
         },

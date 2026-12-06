@@ -69,7 +69,7 @@ export function useRebuildIndex() {
   return async () => {
     const item = progress.start({
       title: "重建全文索引",
-      stage: "排队",
+      stage: "排队中",
       kind: "index",
     });
     try {
@@ -85,7 +85,7 @@ export function useRebuildIndex() {
         ),
       );
     } catch (error) {
-      progress.fail(item, `没有开始：${errorMessage(error)}`);
+      progress.fail(item, `启动失败：${errorMessage(error)}`);
       throw error;
     }
     void followRebuild(api, queries, item);
@@ -115,13 +115,13 @@ async function followRebuild(
     queries.setQueryData(statusKey, status);
     if (working(status)) {
       progress.update(item, {
-        stage: status.status === "running" ? "正在重建" : "排队",
+        stage: status.status === "running" ? "正在重建" : "排队中",
         count: status.progress ?? null,
       });
       continue;
     }
     if (status.status === "failed")
-      progress.fail(item, "重建没有完成", [
+      progress.fail(item, "重建未完成", [
         { label: "重试", run: () => void retryRebuild(api, queries) },
       ]);
     else
@@ -140,13 +140,13 @@ async function retryRebuild(
 ) {
   const item = progress.start({
     title: "重建全文索引",
-    stage: "排队",
+    stage: "排队中",
     kind: "index",
   });
   try {
     await maintain(api, "rebuild-index", { kind: "rebuild", background: true });
   } catch (error) {
-    progress.fail(item, `没有开始：${errorMessage(error)}`);
+    progress.fail(item, `启动失败：${errorMessage(error)}`);
     return;
   }
   void followRebuild(api, queries, item);
@@ -243,8 +243,8 @@ export function IndexLine({
       progress = done && `，${done}`;
     text =
       state === "ready"
-        ? `正在重建全文索引${progress}。期间照常可搜，完成后自动生效。`
-        : `正在建立全文索引${progress}。可以离开本页，完成后自动生效。`;
+        ? `正在重建全文索引${progress}。期间仍可检索，完成后自动生效。`
+        : `正在建立全文索引${progress}。可离开本页，完成后自动生效。`;
   } else if (state === "missing") {
     tone = "problem";
     text = canMaintain ? t.indexMissingBuild : t.indexMissing;
@@ -256,7 +256,7 @@ export function IndexLine({
       );
   } else if (state === "corrupt") {
     tone = "problem";
-    text = "全文索引已损坏，需要重建后才能检索。";
+    text = "全文索引已损坏，重建后可恢复检索。";
     if (canMaintain)
       action = (
         <Button
@@ -296,12 +296,12 @@ export function IndexLine({
   } else if (status && working(status)) {
     const pending = status.pending_literatures;
     text = pending
-      ? `全文索引正在更新，还有 ${pending.toLocaleString("zh-CN")} 篇的最新内容暂时搜不到。`
-      : "全文索引正在更新，最近变化的文献暂时搜不到最新内容。";
+      ? `全文索引正在更新，另有 ${pending.toLocaleString("zh-CN")} 篇的最新内容暂不可检索。`
+      : "全文索引正在更新，最近变化的文献暂不可检索到最新内容。";
   } else if (status?.status === "failed") {
     tone = "problem";
     text =
-      "全文索引上次更新没有完成，最近变化的文献暂时搜不到最新内容；其余内容照常可搜。";
+      "全文索引上次更新未完成，最近变化的文献暂不可检索到最新内容；其余内容仍可检索。";
     if (canMaintain)
       action = (
         <Button
@@ -319,7 +319,7 @@ export function IndexLine({
   } else if (answer === "stale" && !caughtUp) {
     // The server schedules the catch-up when it sees the gap; the next poll
     // shows it running.
-    text = "全文索引正在更新，最近变化的文献暂时搜不到最新内容。";
+    text = "全文索引正在更新，最近变化的文献暂不可检索到最新内容。";
   }
   // The index caught up after the shown results were read from an older one.
   if (!text && caughtUp && answer !== null && answer !== "current") {

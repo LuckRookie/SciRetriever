@@ -139,13 +139,13 @@ it("tops the library with one search box and no band, counts the collected in th
         page.url(),
       ).href,
     );
-    const only = page.getByRole("button", { name: /只看文献库里的/u });
+    const only = page.getByRole("button", { name: /仅限文献库/u });
     await only.first().waitFor();
-    await page.getByText("没有符合条件的文献", { exact: true }).waitFor();
+    await page.getByText("无符合条件的文献", { exact: true }).waitFor();
     expect(await heads.count()).toBe(0);
     // Taking it off lists the candidates again, with the same words.
     await page
-      .getByRole("button", { name: "移除只看文献库里的", exact: true })
+      .getByRole("button", { name: "移除仅限文献库", exact: true })
       .click();
     await expect.poll(() => query(page).collection_scope ?? null).toBeNull();
     expect(query(page).text).toBe("Discovered sulfide");
@@ -305,7 +305,7 @@ it("marks only-discovered rows with where they came from and collects one in pla
     });
     await page.reload();
     await row(DISCOVERED[0][0])
-      .getByRole("button", { name: /来自主题搜索$/u })
+      .getByRole("button", { name: /来自主题发现$/u })
       .click();
     await expect.poll(() => query(page).intake_batch_ids).toEqual([BATCH]);
     expect(query(page).text ?? null).toBeNull();
@@ -387,7 +387,7 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
           .textContent(),
       )
       .toBe("1 万+");
-    expect(await quick.textContent()).toContain("状态正在更新，数字可能不准");
+    expect(await quick.textContent()).toContain("状态正在更新，数字可能不准确");
     await count
       .getByRole("button", { name: "算出准确数", exact: true })
       .click();
@@ -456,7 +456,7 @@ it("beyond 10,000 keeps only the view's own sort, and offers it in words when th
     const notice = page.locator(".library-sort-limit");
     await notice.waitFor();
     expect(await notice.locator("p").textContent()).toBe(
-      "超过 1 万篇时只能按这几种排序；先加条件，或缩小范围",
+      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     expect(sort(page)).toBe("title-asc");
     await notice
@@ -484,7 +484,7 @@ it("beyond 10,000 keeps only the view's own sort, and offers it in words when th
         .every(([, disabled]) => disabled),
     ).toBe(true);
     expect(await page.getByRole("listbox").textContent()).toContain(
-      "超过 1 万篇时只能按这几种排序；先加条件，或缩小范围",
+      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     await page.keyboard.press("Escape");
     // The table's heads do not sort either.
@@ -851,7 +851,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
       states.filter(([label]) => label !== "相关度").every(([, off]) => off),
     ).toBe(true);
     expect(await page.getByRole("listbox").textContent()).toContain(
-      "超过 1 万篇时只能按这几种排序；先加条件，或缩小范围",
+      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     await page.keyboard.press("Escape");
 
@@ -860,7 +860,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     await end
       .getByRole("button", { name: "在更早的命中里继续找", exact: true })
       .click();
-    await expect.poll(() => count.textContent()).toBe("这一批 2 篇符合");
+    await expect.poll(() => count.textContent()).toBe("本页结果 2 篇符合");
     await expect
       .poll(() =>
         asked.filter((a) => a.window === "window-2").map((a) => a.name),
@@ -903,11 +903,11 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     );
     const empty = page.locator(".library-empty");
     await empty
-      .getByText("最近写入索引的 75,000 条命中里没有，更早的还没查", {
+      .getByText("最近写入索引的 75,000 条命中中无结果，更早的尚未查询", {
         exact: true,
       })
       .waitFor();
-    expect(await empty.getByText("没有符合条件的文献").count()).toBe(0);
+    expect(await empty.getByText("无符合条件的文献").count()).toBe(0);
     // No “至少 0 篇”, and the line beside the sort keeps quiet: the list says it.
     expect(await page.locator(".ui-page-header .ui-page-count").count()).toBe(
       0,
@@ -1077,7 +1077,7 @@ it("says when relevance ranked only part of a working set, with the set's own or
     await expect
       .poll(() => note.textContent())
       .toBe(
-        "按相关度排了最近新增的 1 篇，其余 1 篇按新增时间排在后面；先加条件，或缩小范围，可全部按相关度排",
+        "已按相关度排序最近新增的 1 篇，其余 1 篇按新增时间排在其后；添加条件或缩小范围后，可对全部文献按相关度排序",
       );
     // A quiet line where the ranked rows end.
     const rows = page.locator(".paper-row");
@@ -1109,7 +1109,7 @@ it("says when relevance ranked only part of a working set, with the set's own or
     await expect
       .poll(() => note.textContent())
       .toBe(
-        "没有按相关度排序，按加入时间从近到远排列；先加条件，或缩小范围，可全部按相关度排",
+        "未按相关度排序，按加入时间从近到远排列；添加条件或缩小范围后，可对全部文献按相关度排序",
       );
     await rows.first().waitFor();
     expect(await page.locator(".paper-unranked").count()).toBe(0);
@@ -1153,7 +1153,7 @@ it("says what a large working set's window reads: its newest members in its own 
     await inFolder("Discovered");
     await expect
       .poll(() => line.textContent())
-      .toBe("在这个文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
+      .toBe("在此文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
     // Relevance and the set's own order can be paged; the others cannot.
     await page
       .getByRole("button", { name: /排序/u })
@@ -1168,7 +1168,7 @@ it("says what a large working set's window reads: its newest members in its own 
     );
     expect(open.sort()).toEqual(["最近新增", "相关度"].sort());
     expect(await page.getByRole("listbox").textContent()).toContain(
-      "超过 1 万篇时只能按这几种排序；先加条件，或缩小范围",
+      "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     await page.keyboard.press("Escape");
     // The earlier members, and back.
@@ -1177,19 +1177,19 @@ it("says what a large working set's window reads: its newest members in its own 
       .click();
     await expect
       .poll(() => line.textContent())
-      .toBe("在这个文件夹更早新增的第 2 批 8,000 篇里查找回到最近新增的文献");
+      .toBe("在此文件夹更早新增的第 2 批 8,000 篇里查找回到最近新增的文献");
     await line
       .getByRole("button", { name: "回到最近新增的文献", exact: true })
       .click();
     await expect
       .poll(() => line.textContent())
-      .toBe("在这个文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
+      .toBe("在此文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
 
     // Nothing among them: said of the members, with the way on.
     await inFolder("Nothing");
     const empty = page.locator(".library-empty");
     await empty
-      .getByText("这个文件夹最近新增的 8,000 篇里没有，更早的还没查", {
+      .getByText("此文件夹最近新增的 8,000 篇中无结果，更早的尚未查询", {
         exact: true,
       })
       .waitFor();
@@ -1204,7 +1204,7 @@ it("says what a large working set's window reads: its newest members in its own 
     await expect
       .poll(() => line.textContent())
       .toBe(
-        "在这个文件夹最近新增的 8,000 篇里，按相关度排了最近新增的 1 篇，其余按新增时间排在后面；先加条件，或缩小范围，可全部按相关度排在更早新增的文献里继续找",
+        "在此文件夹最近新增的 8,000 篇里，已按相关度排序最近新增的 1 篇，其余按新增时间排在其后；添加条件或缩小范围后，可对全部文献按相关度排序在更早新增的文献里继续找",
       );
     expect(w.errors).toEqual([]);
   } finally {

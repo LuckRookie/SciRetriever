@@ -97,8 +97,8 @@ function outcome(trace: AcquisitionTaskTrace): PaperOutcome {
       : failure?.problem
         ? problemText(failure.problem.display)
         : attempts.length
-          ? "各渠道都没有拿到"
-          : "没有记录到尝试",
+          ? "各渠道均未获取"
+          : "未记录到尝试",
     ms: attempts.length ? finished - started : NaN,
   };
 }
@@ -160,8 +160,8 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           <p className="task-summary-headline">
             {idle
               ? total > 1
-                ? `共 ${count.format(total)} 项，还没有开始`
-                : "还没有开始"
+                ? `共 ${count.format(total)} 项，尚未开始`
+                : "尚未开始"
               : running && total <= 1
                 ? "正在处理"
                 : running
@@ -234,9 +234,9 @@ function PdfSummary({
   return (
     <>
       <p className="task-summary-headline">
-        {running ? "目前" : ""}拿到 {count.format(pdf.obtained)} 篇 PDF
+        {running ? "目前" : ""}已获取 {count.format(pdf.obtained)} 篇 PDF
         {pdf.not_obtained
-          ? `，没拿到 ${count.format(pdf.not_obtained)} 篇`
+          ? `，未获取 ${count.format(pdf.not_obtained)} 篇`
           : ""}
         {pdf.unknown ? `，${count.format(pdf.unknown)} 篇未核实` : ""}
       </p>
@@ -299,7 +299,7 @@ function PdfSummary({
           ) : null}
           {reasons.size ? (
             <>
-              <dt>没拿到的原因</dt>
+              <dt>未获取的原因</dt>
               <dd>
                 {[...reasons.entries()]
                   .sort((a, b) => b[1] - a[1])
@@ -349,7 +349,7 @@ function PaperRow({ paper }: { paper: PaperOutcome }) {
         className="task-paper-path"
         title={attemptsDetail(paper.trace.attempts)}
       >
-        {attemptsLine(paper.trace.attempts) || "没有记录到来源尝试"}
+        {attemptsLine(paper.trace.attempts) || "未记录到来源尝试"}
         {paper.trace.truncated ? " · 更早的尝试已省略" : ""}
       </p>
     </li>

@@ -18,15 +18,15 @@ export type IntakePhase =
   | "cancelled"
   | "withdrawn";
 export const PHASE_WORDS: Readonly<Record<IntakePhase, string>> = {
-  sending: "正在交文件",
-  recognizing: "正在认篇",
+  sending: "正在上传文件",
+  recognizing: "正在识别",
   importing: "正在入库",
   discovering: "正在发现",
   imported: "已入库",
-  completed: "完成",
+  completed: "已完成",
   partial: "部分完成",
   failed: "失败",
-  interrupted: "中断",
+  interrupted: "已中断",
   cancelled: "已取消",
   withdrawn: "已撤回",
 };

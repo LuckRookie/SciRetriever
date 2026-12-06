@@ -22,7 +22,7 @@ export interface ScreencastState {
 }
 export class ScreencastInputError extends Error {
   constructor(readonly problem: SourceProblem | null) {
-    super("页面没有接受这次操作");
+    super("页面未接受此操作");
   }
 }
 interface Pending {
@@ -110,7 +110,7 @@ export class ScreencastClient {
       this.subscription = null;
       this.takeover = null;
       for (const p of this.pending.values())
-        p.reject(new Error("连接已断开，这次操作没有确认"));
+        p.reject(new Error("连接已断开，该操作未确认，请重试"));
       this.pending.clear();
       if (this.closed) return;
       // A dropped controller loses control and the Agent stays paused until someone acts.
@@ -193,7 +193,7 @@ export class ScreencastClient {
     const frame = this.frame,
       subscription = this.subscription;
     if (!frame || !subscription)
-      return Promise.reject(new Error("还没有画面，暂不能操作"));
+      return Promise.reject(new Error("尚无画面，暂不能操作"));
     return this.request((seq) => ({
       type: "input",
       subscription_id: subscription,

@@ -71,7 +71,7 @@ export function useDeletion() {
     },
     onError: (error) => {
       // One paper has no dialog to carry the failure; several do.
-      if (!pending) toast(`没有删除。${errorMessage(error)}`);
+      if (!pending) toast(`删除失败：${errorMessage(error)}`);
     },
   });
   const request = useCallback(
@@ -101,7 +101,7 @@ export function useDeletion() {
         <>
           <p>将删除{pending?.label}。</p>
           <p>
-            它们会从文献库、文件夹和搜索结果里移走，放进“最近删除”；书目、PDF、全文和批注都保留，可以在那里恢复。
+            它们将从文献库、文件夹和搜索结果中移除，放入“最近删除”；书目、PDF、全文和批注均保留，可在“最近删除”中恢复。
           </p>
         </>
       }
@@ -154,7 +154,7 @@ function TrashDialog({ onClose }: { onClose: () => void }) {
       invalidateMaterials(queries);
       toast(`已恢复 ${restored.toLocaleString()} 篇`);
     },
-    onError: (error) => toast(`没有恢复。${errorMessage(error)}`),
+    onError: (error) => toast(`恢复失败：${errorMessage(error)}`),
   });
   const items = pages.data?.pages.flatMap((page) => page.items) ?? [];
   return (
@@ -166,7 +166,7 @@ function TrashDialog({ onClose }: { onClose: () => void }) {
       }}
     >
       <p>
-        删除的文献放在这里，书目、PDF、全文和批注都还在。恢复后回到原来的文件夹。
+        已删除的文献保存在此处，书目、PDF、全文和批注均予保留。恢复后回到原文件夹。
       </p>
       {pages.isError ? (
         <p className="ui-error-text" role="alert">
@@ -175,13 +175,13 @@ function TrashDialog({ onClose }: { onClose: () => void }) {
       ) : pages.isPending ? (
         <p>正在读取…</p>
       ) : !items.length ? (
-        <p>这里没有文献。</p>
+        <p>尚无已删除的文献。</p>
       ) : (
         <ul className="trash-list">
           {items.map((item) => (
             <li key={item.literature_id}>
               <span className="trash-title">
-                {item.title ?? "（没有题名）"}
+                {item.title ?? "（无题名）"}
                 {item.year ? `（${item.year}）` : ""}
               </span>
               <time

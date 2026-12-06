@@ -66,13 +66,13 @@ export function readLayers(
     };
     const overview = await ask("overview", null);
     if (overview.format !== "json" || overview.part !== "overview")
-      throw new Error("阅读层回执无效：overview");
+      throw new Error("阅读层返回的数据无效，请刷新后重试");
     const points: ReadLayersPoint[] = [];
     let cursor: string | null = null;
     do {
       const page = await ask("outline", cursor);
       if (page.format !== "json" || page.part !== "outline")
-        throw new Error("阅读层回执无效：outline");
+        throw new Error("阅读层返回的数据无效，请刷新后重试");
       points.push(...page.points);
       cursor = page.next_cursor;
       if (points.length > LAYERS_POINTS_MAX)

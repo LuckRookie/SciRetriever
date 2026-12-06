@@ -27,7 +27,7 @@ const sheet = ".reader-view:not([hidden])[data-view='doc']";
 /** A stop of the depth bar under the reading copy. */
 const view = (page: Page, name: string) =>
   page
-    .getByRole("tablist", { name: "读到多细" })
+    .getByRole("tablist", { name: "阅读详略" })
     .getByRole("tab", { name, exact: true });
 const mapButton = (page: Page) =>
   page.getByRole("button", { name: "导图", exact: true });
@@ -811,7 +811,7 @@ it("opens on the PDF and swaps or pairs with the two balls (reading-experience 1
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await expect.poll(() => page.url()).toContain("reader=pdf");
     await expect.poll(() => ball(page, "read").textContent()).toBe("读");
-    expect(await page.getByRole("tablist", { name: "读到多细" }).count()).toBe(
+    expect(await page.getByRole("tablist", { name: "阅读详略" }).count()).toBe(
       0,
     );
     await shot(page, "12-pdf-first");
@@ -1004,7 +1004,7 @@ it("reads layers published after the paper was first opened in the session (read
     await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     await page.locator(`${sheet} article`).waitFor();
-    expect(await page.getByRole("tablist", { name: "读到多细" }).count()).toBe(
+    expect(await page.getByRole("tablist", { name: "阅读详略" }).count()).toBe(
       0,
     );
     fake.state = "complete";

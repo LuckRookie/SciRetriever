@@ -126,13 +126,13 @@ export function NetworkSettings({
     <>
       <Section
         title="代理"
-        description="只支持 HTTP CONNECT。填写地址不改变任何请求，哪些服务走代理在下一节选择。"
+        description="仅支持 HTTP CONNECT。填写地址不改变任何请求，使用代理的服务在下一节选择。"
         footer={proxyAction}
       >
         <Definitions>
           <Definition
             term="代理地址"
-            description="http://主机:端口，可以是本机或局域网地址。"
+            description="http://主机:端口，可为本机或局域网地址。"
           >
             <TextField
               label="代理地址"
@@ -144,7 +144,7 @@ export function NetworkSettings({
           </Definition>
           <Definition
             term="测试代理"
-            description="用已保存的地址连接一个公网主机，只检查代理能否连通。"
+            description="使用已保存的地址连接一台公网主机，仅检查代理能否连通。"
           >
             <ProxyTest configured={!!savedProxy} />
           </Definition>
@@ -160,15 +160,15 @@ export function NetworkSettings({
               />
             ) : (
               <span className="settings-network-note">
-                保存代理地址后可以填写。
+                保存代理地址后可填写。
               </span>
             )}
           </Definition>
         </Definitions>
       </Section>
       <Section
-        title="走代理"
-        description="选中的服务经代理连接，其余直连。本机或局域网上的服务始终直连，不在这里列出。"
+        title="使用代理的服务"
+        description="所选服务经代理连接，其余直接连接。本机或局域网上的服务始终直接连接，不在此列出。"
         footer={routesAction}
       >
         {savedProxy ? (
@@ -223,7 +223,7 @@ export function NetworkSettings({
                 </span>
               ) : (
                 <span className="settings-network-note">
-                  没有远程模型服务，本机服务始终直连。
+                  无远程模型服务，本机服务始终直连。
                 </span>
               )}
             </Definition>
@@ -240,7 +240,7 @@ export function NetworkSettings({
                 </Checkbox>
               ) : (
                 <span className="settings-network-note">
-                  没有远程 MinerU，本机服务始终直连。
+                  无远程 MinerU，本机服务始终直连。
                 </span>
               )}
             </Definition>
@@ -257,7 +257,7 @@ export function NetworkSettings({
             </Definition>
           </Definitions>
         ) : (
-          <p className="settings-network-empty">先填写并保存代理地址。</p>
+          <p className="settings-network-empty">填写并保存代理地址后可选择。</p>
         )}
       </Section>
     </>

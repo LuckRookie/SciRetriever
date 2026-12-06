@@ -179,9 +179,8 @@ export function processingError(error: unknown) {
   const code = error instanceof Error ? error.message : String(error);
   const messages: Record<string, string> = {
     "processor-input-changed":
-      "固定处理结果无法验证。来源引用与当前回执不一致，未使用其它结果替代。",
-    "catalog-v10-required":
-      "此文献库需要显式升级后才能使用处理器；已有文献仍可阅读。",
+      "固定处理结果无法验证。来源引用与当前结果不一致，未使用其它结果替代。",
+    "catalog-v10-required": "此文献库升级后方可使用处理器；已有文献仍可阅读。",
     "agent-role-unconfigured": "尚未配置分析模型，请在设置中配置后重启服务。",
     "agent-unconfigured": "尚未配置分析模型，请在设置中配置后重启服务。",
     "knowledge-unconfigured": "尚未配置分析模型，请在设置中配置后重启服务。",
@@ -189,7 +188,7 @@ export function processingError(error: unknown) {
     "processor-unknown": "当前服务不支持所选处理器版本，请刷新后核对。",
     "processor-spec": "处理规范不受支持，请核对问题、字段类型与读取范围。",
     "processor-index-stale":
-      "结果索引需要维护。已有结果仍保留；请通过 CLI/MCP 显式重建结果索引后重试，此页面不会自动重建。",
+      "结果索引需要维护。已有结果仍保留；请通过 CLI 或 MCP 手动重建结果索引后重试，本页不会自动重建。",
   };
   return (
     messages[code] ??

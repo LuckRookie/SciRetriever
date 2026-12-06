@@ -229,7 +229,7 @@ function Foundations() {
       </Example>
       <Example
         title="阅读页"
-        usage="案头上一张纸页，用蓝笔批过；这些颜色只在阅读页里用。"
+        usage="案头上一张纸页，用蓝笔批过；此组颜色仅用于阅读页。"
       >
         <ul className="lab-swatches">
           {readerTokens.map((role) => (
@@ -308,7 +308,7 @@ export default function Gallery() {
     <div className="lab-page">
       <PageHeader
         title="组件画廊"
-        description="与文献库共用的控件、状态与主题。这里的交互仅使用合成示例，不访问服务。"
+        description="与文献库共用的控件、状态与主题。此处的交互仅使用合成示例，不访问服务。"
       />
       <AppearanceControls />
       <Foundations />
@@ -327,7 +327,7 @@ export default function Gallery() {
       </Example>
       <Example
         title="动作"
-        usage="主操作、次要操作与显式加工使用同一尺寸；加工会先确认，取消不执行。"
+        usage="主操作、次要操作与加工操作使用同一尺寸；加工前须确认，取消则不执行。"
       >
         <div className="lab-inline">
           <Button variant="primary" onPress={() => toast("示例操作已完成")}>
@@ -380,7 +380,7 @@ export default function Gallery() {
           </Button>
           <output aria-label="反馈示例提交次数">{submissionCount}</output>
           <Button isPending>正在提交</Button>
-          <Button isDisabled disabledReason="没有已接纳的 PDF，无法解析。">
+          <Button isDisabled disabledReason="尚无已采用的 PDF，无法解析。">
             解析
           </Button>
           <IconButton aria-label="刷新示例" onPress={() => toast("示例已刷新")}>
@@ -452,8 +452,8 @@ export default function Gallery() {
             label="研究问题"
             value={area}
             onChange={setArea}
-            placeholder="可以输入多行内容。"
-            description="保留未提交的文字，直到你明确执行。"
+            placeholder="可输入多行内容。"
+            description="未提交的文字将保留，直至明确执行。"
           />
         </div>
         <div className="lab-inline">
@@ -503,7 +503,7 @@ export default function Gallery() {
             {tab === "library"
               ? "当前文献库"
               : tab === "materials"
-                ? "已接纳材料"
+                ? "已入库材料"
                 : "材料来源"}
           </p>
         </Tabs>
@@ -555,7 +555,7 @@ export default function Gallery() {
       </Example>
       <Example
         title="浮层与反馈"
-        usage="菜单用来选择动作；对话框保护需要确认的操作；提示不会替代任务回执。"
+        usage="菜单用来选择动作；对话框保护需要确认的操作；提示不会替代任务记录。"
       >
         <div className="lab-inline">
           <Menu
@@ -582,7 +582,7 @@ export default function Gallery() {
             ]}
           />
           <Popover label="查看证据" trigger="证据 [1]">
-            <p>这是固定原文片段的展示示例，不对应任何真实论文。</p>
+            <p>此为固定原文片段的展示示例，不对应任何真实文献。</p>
             <Button variant="text" onPress={() => toast("证据跳转示例")}>
               在原文核对
             </Button>
@@ -615,14 +615,14 @@ export default function Gallery() {
         </Dialog>
         <Drawer title="活动示例" isOpen={drawer} onOpenChange={setDrawer}>
           <EmptyState
-            title="没有进行中的任务"
-            description="显式提交加工后，可在这里查看状态。"
+            title="无进行中的任务"
+            description="提交加工后，可在此查看状态。"
           />
         </Drawer>
       </Example>
       <Example
         title="内容与证据"
-        usage="普通内容保持平面；技术信息折叠但可以核对，错误保留已读材料。"
+        usage="普通内容保持平面；技术信息折叠但可核对，错误保留已读材料。"
       >
         <ErrorNotice
           message="后续内容暂时读取失败。"
@@ -659,7 +659,7 @@ export default function Gallery() {
         </TechDetails>
         <Skeleton label="合成加载状态" rows={2} />
         <EmptyState
-          title="当前筛选没有文献"
+          title="无符合条件的文献"
           description="清除筛选后查看已有材料。"
           action={<Button onPress={() => setFilter(false)}>清除筛选</Button>}
         />

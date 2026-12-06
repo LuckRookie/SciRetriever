@@ -46,7 +46,7 @@ export function TaskRun({
   if (query.isPending) return <Skeleton label="正在读取运行过程" />;
   if (query.error) return <ErrorNotice message={errorMessage(query.error)} />;
   const first = query.data?.pages[0];
-  if (!first) return <p>找不到这次运行。</p>;
+  if (!first) return <p>未找到该次运行。</p>;
   const job = record(first.job, "job"),
     usage = record(first.usage, "usage");
   const calls = Number(usage.calls);
@@ -56,7 +56,7 @@ export function TaskRun({
         由「{String(job.actor_label ?? job.actor ?? "历史记录未保存身份")}」发起
         {calls
           ? ` · 模型调用 ${calls.toLocaleString()} 次，输入 ${Number(usage.input_tokens).toLocaleString()} / 输出 ${Number(usage.output_tokens).toLocaleString()} token`
-          : " · 没有调用模型"}
+          : " · 未调用模型"}
       </p>
       {targets &&
         query
@@ -363,7 +363,7 @@ const stepStatus: Readonly<Record<string, string>> = {
   running: "进行中",
   pending: "等待",
   unavailable: "暂不可用",
-  failed: "停下",
+  failed: "已停止",
 };
 /** Flow X steps for one paper: page progress, actual usage and why a step stopped. */
 function ArchiveSteps({ value }: { value: Record<string, unknown> }) {
@@ -398,7 +398,7 @@ function ArchiveSteps({ value }: { value: Record<string, unknown> }) {
                 ·{" "}
                 {step === "parse" && !s && all.some((r) => r.asset_id === asset)
                   ? "复用已有解析"
-                  : (stepStatus[String(s?.status ?? "pending")] ?? "停下")}
+                  : (stepStatus[String(s?.status ?? "pending")] ?? "已停止")}
                 {pages && Number(pages.unreviewed) > 0 ? (
                   <span>
                     {" "}
@@ -412,7 +412,7 @@ function ArchiveSteps({ value }: { value: Record<string, unknown> }) {
                     {" "}
                     · {Number(pages.accepted)} / {Number(pages.required)} 页
                     {Number(pages.failed)
-                      ? `，${Number(pages.failed)} 页停下`
+                      ? `，${Number(pages.failed)} 页已停止`
                       : ""}
                   </span>
                 ) : null}
@@ -449,16 +449,16 @@ function StopReason({ stop }: { stop: Record<string, unknown> }) {
     progress = stop.progress ? record(stop.progress, "progress") : null;
   return (
     <p className="archive-stop">
-      停下原因：{archiveReason(String(stop.code))}
+      停止原因：{archiveReason(String(stop.code))}
       {typeof stop.page_index === "number"
         ? `（第 ${stop.page_index + 1} 页）`
         : ""}
       {validation
-        ? `。同一错误连续 ${Number(validation.consecutive)} 次，达到 ${Number(validation.threshold)} 次即停。`
+        ? `。同一错误连续出现 ${Number(validation.consecutive)} 次，达到 ${Number(validation.threshold)} 次时停止。`
         : progress
-          ? `。连续 ${Number(progress.consecutive_calls)} 次调用没有进展，达到 ${Number(progress.threshold)} 次即停。`
+          ? `。连续 ${Number(progress.consecutive_calls)} 次调用无进展，达到 ${Number(progress.threshold)} 次时停止。`
           : "。"}
-      {stop.retryable ? "可以继续解析全文。" : ""}
+      {stop.retryable ? "可继续解析全文。" : ""}
     </p>
   );
 }

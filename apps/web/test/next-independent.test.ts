@@ -81,7 +81,7 @@ it("reuses a fixed parsed material from the React maintenance entry under its or
       .getByRole("searchbox", { name: "文献", exact: true })
       .fill(env.parseRequest.literature_id);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -91,7 +91,7 @@ it("reuses a fixed parsed material from the React maintenance entry under its or
     await page.getByText("已选择当前 PDF。", { exact: true }).waitFor();
     await page.getByRole("button", { name: "解析 PDF", exact: true }).click();
     await page
-      .getByRole("dialog", { name: "解析这个 PDF？" })
+      .getByRole("dialog", { name: "解析此 PDF？" })
       .getByRole("button", { name: "解析 PDF", exact: true })
       .click();
     await expect

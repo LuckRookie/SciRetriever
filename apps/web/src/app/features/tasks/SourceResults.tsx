@@ -128,7 +128,7 @@ function PdfResults({ pdf }: { pdf: PdfSourceSummary }) {
             <tr>
               <th scope="col">渠道</th>
               <th scope="col">尝试</th>
-              <th scope="col">拿到</th>
+              <th scope="col">已获取</th>
               <th scope="col">错误</th>
             </tr>
           </thead>
@@ -229,9 +229,7 @@ function MetadataResults({ metadata }: { metadata: MetadataSourceSummary }) {
 /** A task's own numbers by channel or source; tasks from before per-source records say so. */
 export function SourceResults({ value }: { value: TaskSourceResults }) {
   if (value.availability === "unrecorded")
-    return (
-      <p className="source-results-unrecorded">这个任务没有逐来源记录。</p>
-    );
+    return <p className="source-results-unrecorded">该任务无逐来源记录。</p>;
   return (
     <section className="source-results" aria-label="来源结果">
       {value.pdf ? <PdfResults pdf={value.pdf} /> : null}

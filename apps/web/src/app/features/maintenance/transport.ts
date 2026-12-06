@@ -11,7 +11,7 @@ export async function maintain(
 ) {
   const session = await api.read("/api/v1/maintenance/session", signal);
   if (session.protocol_version !== 1 || typeof session.csrf !== "string")
-    throw new Error("维护会话无效");
+    throw new Error("维护会话无效，请刷新页面后重试");
   const response = await api.fetch(`/api/v1/maintenance/${operation}`, {
     method: "POST",
     headers: {
@@ -32,12 +32,13 @@ export async function maintain(
     ),
     "maintenance response",
   );
-  if (value.protocol_version !== 1) throw new Error("维护回执无效");
+  if (value.protocol_version !== 1)
+    throw new Error("维护返回的数据无效，请刷新后重试");
   if (!response.ok)
     throw new Error(
       typeof value.reason === "string"
         ? value.reason
-        : String(value.code ?? "维护请求未完成"),
+        : String(value.code ?? "维护请求未完成，请重试"),
     );
   return value;
 }

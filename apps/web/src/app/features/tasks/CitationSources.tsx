@@ -142,7 +142,7 @@ function PendingItem({ id, purpose }: { id: string; purpose: string }) {
         {detail.data ? (
           <RichTitle parts={paperTitleParts(detail.data)} />
         ) : detail.isError ? (
-          "标题暂时读不到"
+          "尚无法读取标题"
         ) : (
           "正在读取标题…"
         )}

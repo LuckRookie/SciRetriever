@@ -15,7 +15,7 @@ const formatted = (range: unknown) =>
           .join("–")
       : null;
 const unknownReasons: Readonly<Record<string, string>> = {
-  "no-matching-history": "没有同方法、同模型的历史",
+  "no-matching-history": "无同方法、同模型的历史用量",
   "pages-unknown": "页数未知",
   "source-missing": "缺少原始解析",
   "model-unavailable": "模型未配置",
@@ -38,7 +38,7 @@ function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
       </p>
       <p className="usage-estimate-total">
         {formatted(total.calls) === null
-          ? "合计暂无法预估"
+          ? "合计暂时无法预估"
           : `合计约 ${formatted(total.calls)} 次模型调用 · 输入 ${formatted(total.input_tokens) ?? "未知"} / 输出 ${formatted(total.output_tokens) ?? "未知"} token`}
       </p>
       <table className="usage-estimate-table">
@@ -79,7 +79,7 @@ function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
       <p className="ui-description">
         范围取同方法、同模型成功历史的中位数至第 90
         百分位。不设调用上限：整理与校订在同一校验错误连续出现 3 次，或连续 8
-        次调用没有进展时停下。
+        次调用无进展时停止。
       </p>
     </section>
   );

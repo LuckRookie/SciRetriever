@@ -135,7 +135,7 @@ export function StepActions({ id }: { id: string }) {
               };
     action.mutate(operation, {
       onSuccess: () => {
-        setNotice("此步骤已完成。后续步骤由你按需启动。");
+        setNotice("此步骤已完成。后续步骤可按需启动。");
         void state.refetch();
       },
     });
@@ -198,8 +198,8 @@ export function StepActions({ id }: { id: string }) {
         {!allowed && !state.isPending ? (
           <p>
             {part && !arrangementId
-              ? "所选部分还没有按新流程整理，请先解析全文。"
-              : "所选部分尚不具备此步骤需要的材料，请先完成前置步骤。"}
+              ? "所选部分尚未按新流程整理，解析全文后可执行。"
+              : "所选部分尚不具备此步骤所需的材料，完成前置步骤后可执行。"}
           </p>
         ) : null}
         {notice ? <p role="status">{notice}</p> : null}

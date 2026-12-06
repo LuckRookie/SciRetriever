@@ -50,7 +50,7 @@ const running: WorkbenchView = {
 
 describe("candidate feedback shown by the live workbench", () => {
   it("only describes an uncommitted production candidate as waiting while its operation runs", () => {
-    expect(candidateStatus(running, candidate)).toContain("等待提交");
+    expect(candidateStatus(running, candidate)).toContain("待设为主 PDF");
     for (const state of ["failed", "cancelled", "finished"] as const) {
       expect(
         candidateStatus(
@@ -64,7 +64,7 @@ describe("candidate feedback shown by the live workbench", () => {
           },
           candidate,
         ),
-      ).toBe("操作已结束，本次候选未确认提交；请查看最终报告");
+      ).toBe("操作已结束，候选文件未确认设为主 PDF；请查看最终报告");
     }
   });
 
@@ -83,7 +83,7 @@ describe("candidate feedback shown by the live workbench", () => {
         },
         candidate,
       ),
-    ).toBe("已接纳并提交为当前主 PDF；文章身份未验证");
+    ).toBe("已设为当前主 PDF；文章身份未验证");
     expect(candidateStatus({ ...running, mode: "synthetic" }, candidate)).toBe(
       "文件检查已通过，文章身份未验证",
     );

@@ -306,7 +306,7 @@ function FolderPicker({ onPick }: { onPick: (files: File[]) => void }) {
 }
 
 /**
- * “按文件夹的层级放好 n 篇，新建 c 个文件夹，沿用 r 个已有的文件夹”, the
+ * “已按文件夹层级归入 n 篇，新建 c 个文件夹，沿用 r 个已有文件夹”, the
  * last two clauses only when not 0, when the batch built the
  * folders' layout and placed papers (technical 03 6.4.18); nothing else.
  */
@@ -315,7 +315,7 @@ function layoutLine(layout: BatchSummary["path_folders"]) {
   const n = (value: number) => value.toLocaleString();
   return (
     <p className="intake-batch-line">
-      {`按文件夹的层级放好 ${n(layout.placed)} 篇${layout.created ? `，新建 ${n(layout.created)} 个文件夹` : ""}${layout.reused ? `，沿用 ${n(layout.reused)} 个已有的文件夹` : ""}`}
+      {`已按文件夹层级归入 ${n(layout.placed)} 篇${layout.created ? `，新建 ${n(layout.created)} 个文件夹` : ""}${layout.reused ? `，沿用 ${n(layout.reused)} 个已有文件夹` : ""}`}
     </p>
   );
 }
@@ -329,7 +329,7 @@ const recordItems = (s: BatchSummary) =>
     ["冲突", s.records.conflicts],
     ["疑似重复", s.records.possible_duplicates],
     ["书目不全", s.records.needs_metadata],
-    ["未接纳", s.records.rejected],
+    ["未入库", s.records.rejected],
   ] as const;
 /** The same categories from the batch alone (batches without an import report). */
 const batchItems = (c: IntakeBatch["counts"]) =>
@@ -340,7 +340,7 @@ const batchItems = (c: IntakeBatch["counts"]) =>
     ["冲突", c.conflicts],
     ["疑似重复", c.possible_duplicates],
     ["书目不全", c.needs_metadata],
-    ["未接纳", c.rejected],
+    ["未入库", c.rejected],
   ] as const;
 
 /** An item by the name it came with: its title, else its file. */
@@ -552,7 +552,7 @@ export function BatchPage({ id }: { id: string }) {
     return (
       <section className="intake-batch">
         {back}
-        <p role="status">正在读取这一批…</p>
+        <p role="status">正在读取批次…</p>
       </section>
     );
   const state = batch.state;
@@ -650,12 +650,12 @@ export function BatchPage({ id }: { id: string }) {
                   : [
                       {
                         id: "withdraw",
-                        label: "撤回这一批",
+                        label: "撤回此批次",
                         ...(state === "finished" || state === "cancelled"
                           ? {}
                           : {
                               disabled: true,
-                              description: "入库结束后才能撤回",
+                              description: "入库结束后可撤回",
                             }),
                         onAction: () => setWithdrawing(true),
                       },
@@ -668,7 +668,7 @@ export function BatchPage({ id }: { id: string }) {
           {[
             `来源 ${batchSource(batch)}`,
             batch.kind === "legacy"
-              ? "迁移前已有，没有逐次记录"
+              ? "迁移前已有，无逐次记录"
               : initiator(batch),
             shortTime(batch.created_at),
           ].join(" · ")}
@@ -682,12 +682,12 @@ export function BatchPage({ id }: { id: string }) {
         <WithdrawalReport report={known.report} kind="restored" />
       ) : null}
       {left.length ? (
-        <ul className="intake-drop-unknown" aria-label="没有识别的文件">
+        <ul className="intake-drop-unknown" aria-label="无法识别的文件">
           {left.map((file, index) => (
-            <li key={`${file}:${index}`}>没有识别出这个文件的格式：{file}</li>
+            <li key={`${file}:${index}`}>无法识别此文件的格式：{file}</li>
           ))}
           <li className="ui-description">
-            {intakeStrings.supported}。这些文件没有交给服务端。
+            {intakeStrings.supported}。以上文件未上传。
           </li>
         </ul>
       ) : null}
@@ -705,8 +705,8 @@ export function BatchPage({ id }: { id: string }) {
           <div className="intake-batch-line">
             <p>
               {batch.file_items
-                ? `已交来 ${batch.file_items.toLocaleString()} 个文件，还没有开始认篇。`
-                : "还没有交来条目，或交到一半停下了。"}
+                ? `已上传 ${batch.file_items.toLocaleString()} 个文件，尚未开始识别。`
+                : "尚无已上传的条目，或上传中途已停止。"}
             </p>
             {batch.initiated_by === "local:web" ? (
               <Button
@@ -714,7 +714,7 @@ export function BatchPage({ id }: { id: string }) {
                 isDisabled={action.isPending}
                 onPress={() => action.mutate("preview")}
               >
-                入库已交的
+                入库已上传的文件
               </Button>
             ) : null}
           </div>
@@ -745,7 +745,7 @@ export function BatchPage({ id }: { id: string }) {
                         ["已有", summary.files.existing],
                         ["冲突", summary.files.conflicts],
                         [
-                          isActive(batch) ? "待交" : "未交",
+                          isActive(batch) ? "待上传" : "未上传",
                           isActive(batch) ? pending : summary.files.missing,
                         ],
                       ]
@@ -761,16 +761,13 @@ export function BatchPage({ id }: { id: string }) {
               </Definition>
             ) : null}
             {summary.unread.total ? (
-              <Definition term="没读出内容的 PDF">
+              <Definition term="未读出内容的 PDF">
                 <Counts
-                  label="没读出内容的 PDF 计数"
+                  label="未读出内容的 PDF 计数"
                   items={summary.unread.reasons}
                 />
                 <p className="intake-unread-note">
-                  这些文件{collecting ? "会" : "已"}
-                  按文件名入库，标为“书目不全”。
-                  入库后在文献库里选中它们，用“更多 → 识别书目”可以再认一次；
-                  扫描件要先解析全文。
+                  {`以上文件${collecting ? "将" : "已"}按文件名入库，标为“书目不全”。入库后可在文献库中选中相应文献，通过“更多 → 识别书目”重新识别；扫描件须解析全文后方可识别。`}
                 </p>
               </Definition>
             ) : null}
@@ -800,9 +797,9 @@ export function BatchPage({ id }: { id: string }) {
           <h3 id="batch-progress">进度</h3>
           {recognizing && recognition ? (
             <p className="intake-batch-line" role="status">
-              正在认篇 {recognition.recognized.toLocaleString()} /{" "}
+              正在识别 {recognition.recognized.toLocaleString()} /{" "}
               {recognition.total.toLocaleString()}
-              {named ? " 行" : ""}，认完即入库
+              {named ? " 行" : ""}，识别完成后即入库
             </p>
           ) : null}
           {state === "running" && progress ? (
@@ -819,7 +816,7 @@ export function BatchPage({ id }: { id: string }) {
                   progress.files.conflicts +
                   progress.files.pending
                 }
-                label={`文件：已上传 ${progress.files.uploaded}，已有 ${progress.files.existing}，冲突 ${progress.files.conflicts}，待交 ${pending}`}
+                label={`文件：已上传 ${progress.files.uploaded}，已有 ${progress.files.existing}，冲突 ${progress.files.conflicts}，待上传 ${pending}`}
                 parts={[
                   {
                     part: "has",
@@ -845,7 +842,7 @@ export function BatchPage({ id }: { id: string }) {
                   ["已上传", progress.files.uploaded],
                   ["已有", progress.files.existing],
                   ["冲突", progress.files.conflicts],
-                  ["待交", pending],
+                  ["待上传", pending],
                 ]}
               />
             </>
@@ -858,13 +855,13 @@ export function BatchPage({ id }: { id: string }) {
                     ? upload.current
                       ? `正在上传 ${upload.current}（已完成 ${upload.done.toLocaleString()} 个）`
                       : `已完成 ${upload.done.toLocaleString()} 个文件，正在读取清单…`
-                    : `本次已交 ${upload.done.toLocaleString()} 个文件。`}
+                    : `本次已上传 ${upload.done.toLocaleString()} 个文件。`}
                 </p>
               ) : null}
               {upload?.error ? (
                 <ErrorNotice
                   message={upload.error}
-                  retained="已交的文件不会重复上传，重新选择文件夹即可继续。"
+                  retained="已上传的文件不会重复上传，重新选择文件夹即可继续。"
                 />
               ) : null}
               {pending > 0 && !upload?.running ? (
@@ -878,7 +875,7 @@ export function BatchPage({ id }: { id: string }) {
               {upload?.unmatched.length ? (
                 <details>
                   <summary>
-                    文件夹里没找到 {upload.unmatched.length.toLocaleString()}{" "}
+                    文件夹中未找到 {upload.unmatched.length.toLocaleString()}{" "}
                     个文件
                   </summary>
                   <ul>
@@ -904,7 +901,7 @@ export function BatchPage({ id }: { id: string }) {
             <LookupReport items={report.data?.items ?? []} />
           ) : problems.length ? (
             <DataTable
-              label="冲突与未接纳"
+              label="冲突与未入库"
               rows={problems}
               getRowId={(item) => `${item.sequence}:${item.record_index}`}
               columns={[
@@ -933,12 +930,12 @@ export function BatchPage({ id }: { id: string }) {
             <>
               <RuledPart
                 label="疑似重复"
-                done="已作为新的一篇入库"
+                done="已作为新文献入库"
                 count={report.data.summary.records.possible_duplicates}
                 items={ruled.data?.duplicates ?? []}
                 name={itemName}
                 side={(item) =>
-                  `库里：${item.possible_duplicates
+                  `文献库中：${item.possible_duplicates
                     .slice(0, 3)
                     .map(candidateText)
                     .join("；")}`
@@ -954,13 +951,13 @@ export function BatchPage({ id }: { id: string }) {
                       )
                     }
                   >
-                    去扫库
+                    查看疑似重复
                   </Button>
                 }
               />
               <RuledPart
-                label="可能是这一篇"
-                done="已按书目不全入库，可用“识别书目”再认"
+                label="可能匹配"
+                done="已按书目不全入库，可用“识别书目”重新识别"
                 count={0}
                 items={ruled.data?.candidates ?? []}
                 name={fileName}
@@ -973,22 +970,22 @@ export function BatchPage({ id }: { id: string }) {
               />
               <RuledPart
                 label="未配对的文件"
-                done="没有入库"
+                done="未入库"
                 count={report.data.summary.files.unpaired}
                 items={ruled.data?.unpaired ?? []}
                 name={fileName}
               />
               {ruled.data?.partial ? (
                 <p className="ui-description">
-                  条目很多，这里只列出前 {(RULED_PAGES * 200).toLocaleString()}{" "}
-                  条中的。
+                  条目较多，此处仅列出前 {(RULED_PAGES * 200).toLocaleString()}{" "}
+                  条。
                 </p>
               ) : null}
             </>
           ) : null}
           {owed.length ? (
             <DataTable
-              label="冲突与未交的文件"
+              label="冲突与未上传的文件"
               rows={owed}
               getRowId={(file) => file.file_id}
               columns={[
@@ -998,7 +995,7 @@ export function BatchPage({ id }: { id: string }) {
                   header: "结果",
                   value: (file) =>
                     file.status === "pending"
-                      ? "未交"
+                      ? "未上传"
                       : FILE_STATES[file.status],
                 },
                 {
@@ -1014,12 +1011,12 @@ export function BatchPage({ id }: { id: string }) {
 
       {followUp ? (
         <section className="intake-batch-part" aria-labelledby="batch-next">
-          <h3 id="batch-next">接着做什么</h3>
+          <h3 id="batch-next">后续操作</h3>
           <div className="intake-batch-next">
             <Button
               disabledReason={
                 batch.estimates.acquire_pdf === 0
-                  ? "这一批没有需要获取全文的文献"
+                  ? "本批次无待获取全文的文献"
                   : undefined
               }
               onPress={() => setAcquire(true)}
@@ -1028,15 +1025,13 @@ export function BatchPage({ id }: { id: string }) {
             </Button>
             <Button
               disabledReason={
-                batch.estimates.parse === 0
-                  ? "这一批没有需要解析的 PDF"
-                  : undefined
+                batch.estimates.parse === 0 ? "本批次无待解析的 PDF" : undefined
               }
               onPress={() => setParse(true)}
             >
               解析并形成未校对的全文 {batch.estimates.parse.toLocaleString()} 篇
             </Button>
-            <span className="ui-description">会联网，可能花费。</span>
+            <span className="ui-description">将联网，可能产生费用。</span>
           </div>
         </section>
       ) : null}
@@ -1047,7 +1042,7 @@ export function BatchPage({ id }: { id: string }) {
             isDisabled={action.isPending || !!upload?.running}
             confirm={{
               title: "结束入库",
-              description: "还没交来的文件记为未交，写进报告。",
+              description: "尚未上传的文件记为未上传，并写入报告。",
               scope: batch.label,
               confirmLabel: "结束入库",
             }}
@@ -1063,13 +1058,13 @@ export function BatchPage({ id }: { id: string }) {
             variant="danger"
             isDisabled={action.isPending}
             confirm={{
-              title: "取消这一批",
+              title: "取消此批次",
               description:
                 state === "running"
-                  ? "已入库的书目与 PDF 保留，余下的不再入库。"
-                  : "交来的文件删除，不会写入文献库。",
+                  ? "已入库的书目与 PDF 保留，其余不再入库。"
+                  : "已上传的文件将删除，不会写入文献库。",
               scope: batch.label,
-              confirmLabel: "取消这一批",
+              confirmLabel: "取消此批次",
             }}
             onPress={async () => {
               await action.mutateAsync("cancel");

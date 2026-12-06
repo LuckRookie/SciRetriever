@@ -205,7 +205,7 @@ it("continues fixed Unicode Markdown without rebuilding stable blocks and recove
       .toContain("正文续读位置失效，请重新打开。");
     expect(
       await w.page.locator(".reader-surface .ui-tech-details").textContent(),
-    ).toContain("缺少续读游标");
+    ).toContain("缺少续读位置");
     expect(await article.locator("[data-preserved=yes]").count()).toBe(1);
     await w.page.getByRole("button", { name: "重试", exact: true }).click();
     await expect.poll(() => reads).toBeGreaterThan(3);
@@ -358,7 +358,7 @@ it("keeps the latest outline target, text settings and reading position across a
     // Only part of the text is read: the layer's second line says so.
     expect(
       await w.page.locator(".reader-find [role=status]").textContent(),
-    ).toContain("只查了已加载的部分");
+    ).toContain("仅检索已加载的部分");
     // Only the words are marked (spec 2.5): the match's own text.
     expect(
       await w.page.evaluate(() =>
@@ -402,7 +402,7 @@ it("explains scan-only PDFs and refuses bytes whose immutable hash changed", asy
       .press("Enter");
     await expect
       .poll(() => w.page.locator(".reader-find").innerText())
-      .toContain("没有自带的文字可以检索");
+      .toContain("无自带的文字可供检索");
     await w.page.route(
       (url) => url.pathname.startsWith("/api/v1/query/material-bytes/"),
       async (route) => {

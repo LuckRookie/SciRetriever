@@ -93,14 +93,14 @@ export function taskCountText(running: number, issues: number): string {
     .join(" · ");
 }
 const RECOGNITION_OUTCOMES = [
-  ["recognized", "认出并补全了书目"],
-  ["title_replaced", "没认出，标题换成了 PDF 里的标题"],
-  ["candidates", "只有相近的候选，没有采用"],
-  ["conflicts", "认出了，但库里已有同一篇"],
-  ["unrecognized", "没认出"],
+  ["recognized", "已识别并补全书目"],
+  ["title_replaced", "未识别，标题已改为 PDF 中的标题"],
+  ["candidates", "仅有相近的候选，未采用"],
+  ["conflicts", "已识别，但文献库中已有同一文献"],
+  ["unrecognized", "未识别"],
 ] as const;
 const RECOGNITION_UNREAD: Readonly<Record<string, string>> = {
-  "reader-unavailable": "服务器读不了 PDF",
+  "reader-unavailable": "服务器无法读取 PDF",
   "reader-timeout": "读取超时",
   "reader-failed": "读取失败",
   "encrypted-pdf": "加密",
@@ -109,7 +109,7 @@ const RECOGNITION_UNREAD: Readonly<Record<string, string>> = {
 };
 const RECOGNITION_SKIPPED: Readonly<Record<string, string>> = {
   "not-marked": "书目已经完整",
-  "no-pdf": "没有 PDF",
+  "no-pdf": "尚无 PDF",
   trashed: "已删除",
   withdrawn: "已撤回",
   missing: "已不存在",
@@ -134,6 +134,8 @@ function recognitionCounts(value: Record<string, unknown>) {
   return {
     total: number(value.total),
     processed: number(value.processed),
+    // Read by key, never by the wording of its label.
+    recognized: number(value.recognized),
     outcomes: RECOGNITION_OUTCOMES.map(
       ([key, label]) => [label, number(value[key])] as const,
     ).filter(([, n]) => n > 0),
@@ -142,7 +144,7 @@ function recognitionCounts(value: Record<string, unknown>) {
   };
 }
 export const operationLabels: Readonly<Record<string, string>> = {
-  "acquire-metadata": "获取元数据",
+  "acquire-metadata": "获取书目",
   "parse-documents": "解析 PDF",
   "assess-article-identity": "核验材料身份",
   synthesize: "集合综合",
@@ -150,7 +152,7 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "build-archive": "解析全文",
   "backfill-tags": "标签回溯",
   "recognize-literature": "识别书目",
-  "read-bibliography-from-text": "从原文读书目",
+  "read-bibliography-from-text": "从原文识别书目",
   "duplicate-scan": "扫描疑似重复",
 };
 
@@ -308,6 +310,8 @@ export interface TaskDetail {
   readonly literature_recognition?: {
     readonly total: number;
     readonly processed: number;
+    /** Recognized and completed, read by its key. */
+    readonly recognized: number;
     readonly outcomes: readonly (readonly [string, number])[];
     readonly unread: readonly (readonly [string, number])[];
     readonly skipped: readonly (readonly [string, number])[];

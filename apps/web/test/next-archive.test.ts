@@ -120,7 +120,7 @@ it("archives a paper straight from its PDF, then exposes ready state and metadat
     expect(w.env.parseCalls).toBeGreaterThan(initial);
     await p.goto(`${w.origin}/?literature=${missingId}&reader=doc`);
     await readerPanel(p);
-    await p.getByRole("button", { name: "编辑元数据", exact: true }).click();
+    await p.getByRole("button", { name: "编辑书目", exact: true }).click();
     await p.getByRole("button", { name: "编辑标题", exact: true }).click();
     await p
       .getByRole("textbox", { name: "标题", exact: true })
@@ -293,7 +293,7 @@ it("previews undo dependencies before reverting a vocabulary change", async () =
       name: "确认撤销词表变更",
       exact: true,
     });
-    await dialog.getByText(/没有后续依赖/).waitFor();
+    await dialog.getByText(/无后续依赖/).waitFor();
     await dialog.getByRole("button", { name: "确认撤销", exact: true }).click();
     await expect
       .poll(async () => (await tags.get(tag.tag_id))!.tag.definition.includes)
@@ -504,7 +504,7 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
     expect(await group.locator("h2").innerText()).toMatch(/^标签生成失败/u);
     const issue = group.locator(".archive-issue").first();
     expect(await issue.locator(".archive-issue-steps").innerText()).toBe(
-      "出问题：文献标签",
+      "问题步骤：文献标签",
     );
     // A failed tags step skips nothing (technical 04 §6.8): no “连带跳过”.
     expect(await issue.locator(".ui-description").innerText()).toMatch(

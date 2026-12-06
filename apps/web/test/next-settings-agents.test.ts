@@ -40,7 +40,7 @@ it("keeps only 共同视野 on “Agent 与扩展”: no command, sentence, down
     for (const gone of [
       "终端",
       "命令",
-      "交给 Agent",
+      "转交 Agent",
       "skill",
       "扩展安装包",
       "web-key",

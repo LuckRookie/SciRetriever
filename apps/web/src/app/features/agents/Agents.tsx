@@ -127,8 +127,8 @@ export default function Agents() {
             ))}
             {list.data && !sessions.length ? (
               <EmptyState
-                title={filter === "running" ? "没有正在运行的会话" : "没有会话"}
-                description="发起需要模型的处理后，会话会出现在这里。"
+                title={filter === "running" ? "尚无运行中的会话" : "尚无会话"}
+                description="发起需调用模型的处理后，会话将显示在此处。"
               />
             ) : null}
           </div>
@@ -151,7 +151,7 @@ export default function Agents() {
           ) : (
             <EmptyState
               title="选择一个会话"
-              description="查看它读了什么、提交了什么。"
+              description="查看该会话读取与提交的内容。"
             />
           )
         }

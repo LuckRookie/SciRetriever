@@ -135,7 +135,7 @@ describe("formal Web launch and database binding", () => {
             page.getByLabel("文献列表", { exact: true }).textContent(),
           )
           // A new library has nothing collected yet (page specs “文献库”).
-          .toContain("文献库里还没有文献");
+          .toContain("文献库中尚无文献");
         // 找文献 is in the sidebar; the library header has no button for it.
         await page
           .getByRole("complementary", { name: "主导航" })
@@ -182,7 +182,7 @@ describe("formal Web launch and database binding", () => {
           .click();
         await expect
           .poll(() => page.locator("main").textContent())
-          .toContain("当前进程继续使用启动时的数据库");
+          .toContain("当前服务仍使用启动时的数据库");
         expect((await owner.read()).configuration.paths).toMatchObject({
           catalog_path: nextCatalog,
           artifact_root: nextArtifacts,

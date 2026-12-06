@@ -60,9 +60,9 @@ const undo = (batch: string, label: string): ProgressAction => ({
 
 /** Technical 03 6.4.6, steps 1–3, in the page's words. */
 const STEPS: Readonly<Record<string, string>> = {
-  "1": "找标识",
-  "2": "用标识取书目",
-  "3": "用标题找",
+  "1": "查找标识",
+  "2": "按标识获取书目",
+  "3": "按标题查找",
 };
 /** `recognition` of a preview answer: how far, and the current step if told. */
 export function readRecognition(value: unknown): {
@@ -102,8 +102,8 @@ function cancelBatch(
   return {
     label: "取消",
     confirm: {
-      title: "取消这次导入？",
-      description: "交来的文件删除，文献库里什么也不留。",
+      title: "取消本次导入？",
+      description: "已上传的文件将删除，文献库中不保留任何内容。",
       confirmLabel: "取消导入",
     },
     run: async () => {
@@ -120,7 +120,7 @@ function stopBatch(api: ApiClient, batch: string): ProgressAction {
     label: "停止",
     confirm: {
       title: "停止入库？",
-      description: "已经入库的文献留下，其余的不再入库。",
+      description: "已入库的文献予以保留，其余不再入库。",
       confirmLabel: "停止",
     },
     run: async () => {
@@ -136,7 +136,7 @@ export const intakeTitle = (label: string, folder: { label: string } | null) =>
 /**
  * “已入库 n 篇，放进了「X」，b 篇本来就在，其中 c 篇疑似重复”, its clauses
  * only when they hold (page specs “把文件拖进网页”). A batch that built the
- * folders' layout says “按文件夹的层级放好，新建了 c 个文件夹” instead of
+ * folders' layout says “已按文件夹层级归入，新建 c 个文件夹” instead of
  * the target's name, the new-folder clause only when c > 0 (technical 03
  * 6.4.18).
  */
@@ -153,14 +153,14 @@ export function importedText(
   const placed = !taken
     ? ""
     : layout && built
-      ? `，按文件夹的层级放好${layout.created ? `，新建了 ${layout.created.toLocaleString()} 个文件夹` : ""}`
+      ? `，已按文件夹层级归入${layout.created ? `，新建 ${layout.created.toLocaleString()} 个文件夹` : ""}`
       : folder
-        ? `，放进了「${folder.label}」`
+        ? `，已放入「${folder.label}」`
         : "";
   return {
     taken,
     text: `${PHASE_WORDS.imported} ${taken.toLocaleString()} 篇${placed}${
-      already ? `，${already.toLocaleString()} 篇本来就在` : ""
+      already ? `，${already.toLocaleString()} 篇原已在文献库中` : ""
     }${similar ? `，其中 ${similar.toLocaleString()} 篇疑似重复` : ""}`,
   };
 }
@@ -234,7 +234,7 @@ export async function followIntake(
         } else if (++idle >= 10) {
           // Recognized long since and still collecting: an empty batch
           // stays so (technical 03 6.4.2); there is nothing to take in.
-          return store.fail(item, "没有交来可以入库的内容", [
+          return store.fail(item, "未上传可入库的内容", [
             cancelBatch(api, () => batch, item, store),
           ]);
         } else
@@ -270,7 +270,7 @@ export async function followIntake(
       await pause(wait);
     }
   } catch (error) {
-    store.fail(item, `没有入库：${errorMessage(error)}`, [
+    store.fail(item, `入库失败：${errorMessage(error)}`, [
       openBatchPage(batch),
     ]);
   }
@@ -343,7 +343,7 @@ export async function startIntake(
   try {
     await api.call(intakeRoute(batch, "preview"), {});
   } catch (error) {
-    store.fail(item, `认篇没有开始：${errorMessage(error)}`, [
+    store.fail(item, `启动识别失败：${errorMessage(error)}`, [
       openBatchPage(batch),
     ]);
     return;
@@ -378,7 +378,7 @@ export async function importDropped(
   });
   const sorted = await sortDrop(visible);
   const unknown = sorted.unknown.map(
-    (entry) => `没有识别出这个文件的格式：${entry.file.name}`,
+    (entry) => `无法识别此文件的格式：${entry.file.name}`,
   );
   const problem = dropProblem(sorted);
   const exported = sorted.exports[0];
@@ -387,7 +387,7 @@ export async function importDropped(
     store.fail(
       item,
       problem ??
-        "没能识别导出文件的格式，请到“找文献 → 文件”里选择格式后再放入。",
+        "无法识别导出文件的格式；请在“找文献 → 文件”中选择格式后再放入。",
     );
     return null;
   }
@@ -431,7 +431,7 @@ export async function importDropped(
     );
   } catch (error) {
     if (!sending.signal.aborted)
-      store.fail(item, `没有导入：${errorMessage(error)}`);
+      store.fail(item, `导入失败：${errorMessage(error)}`);
     return batch;
   }
   if (!batch) return null;
@@ -509,10 +509,12 @@ export function syncCollectingBatches(
     const cancel = cancelBatch(api, () => batch.batch_id, item, store);
     store.finish(
       item,
-      files ? `交了 ${files.toLocaleString()} 个文件后中断` : "交文件中途中断",
+      files
+        ? `已上传 ${files.toLocaleString()} 个文件后中断`
+        : "上传文件中途中断",
       [
         {
-          label: "入库已交的",
+          label: "入库已上传的文件",
           primary: true,
           run: () => {
             // Pressed: the held result leaves, and the batch runs anew.

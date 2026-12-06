@@ -121,14 +121,15 @@ export default function Tags() {
         { operation: "changes", request: { since: pageParam, limit: 100 } },
         signal,
       );
-      if (!Array.isArray(result)) throw new Error("词表日志无效");
+      if (!Array.isArray(result))
+        throw new Error("词表变更记录无效，请刷新后重试");
       return result.map((v) => record(v, "change"));
     },
     getNextPageParam: (p) =>
       p.length === 100 ? Number(p.at(-1)!.version) : undefined,
   });
   const change = async (mutation: unknown, why = reason) => {
-    if (!state.data) throw new Error("请先读取词表版本");
+    if (!state.data) throw new Error("词表版本尚未读取，请刷新后重试");
     await action.mutateAsync({
       name: "tags",
       request: {
@@ -195,7 +196,7 @@ export default function Tags() {
               .map((t) => ({ value: t.tag_id, label: tagName(t) })),
           ]}
         />
-        <p>原标签会保留合并去向；人工锁定的赋值会受保护。</p>
+        <p>原标签保留合并去向；人工锁定的文献标签不受影响。</p>
         <Button
           isDisabled={!merge || busy}
           onPress={() =>
@@ -246,7 +247,7 @@ export default function Tags() {
                 await trackTask(
                   {
                     title: `标签回溯 · ${name ? tagName(name) : "标签"}`,
-                    stage: "排队",
+                    stage: "排队中",
                     kind: "backfill",
                   },
                   () =>
@@ -597,7 +598,7 @@ export default function Tags() {
           依赖链：
           {Array.isArray(undo?.dependencies) && undo.dependencies.length
             ? undo.dependencies.map((v) => `第 ${v} 版`).join(" → ")
-            : "没有后续依赖"}
+            : "无后续依赖"}
           。后来的人工修改不会被覆盖；发生冲突时会拒绝整个操作。
         </p>
       </Dialog>

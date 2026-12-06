@@ -56,8 +56,8 @@ export type Operator = "summary" | "records" | "labels" | "knowledge-synthesis";
 type Step = "scope" | "operator" | "spec" | "confirm";
 export const OPERATORS: readonly { id: Operator; description: string }[] = [
   { id: "summary", description: "逐篇生成带证据的结构化总结。" },
-  { id: "records", description: "按你定义的字段，从每篇抽取记录。" },
-  { id: "labels", description: "对每篇回答同一个问题。" },
+  { id: "records", description: "按所定义的字段，从每篇文献抽取记录。" },
+  { id: "labels", description: "对每篇文献回答同一个问题。" },
   {
     id: "knowledge-synthesis",
     description: "在一个快照的全部文献上综合回答一个问题。",
@@ -203,7 +203,8 @@ export function RunOperatorDialog({
             : scope.kind === "selection"
               ? selected
               : await scopeIds(api, route.query, route.sort, signal);
-      if (!ids.length) throw new Error("当前范围没有文献，请先从文献库选择。");
+      if (!ids.length)
+        throw new Error("当前范围无文献，请在文献库中选择文献。");
       if (ids.length > 1000)
         throw new Error("当前范围超过 1,000 篇，请缩小范围。");
       const gaps: string[] = [];
@@ -216,11 +217,11 @@ export function RunOperatorDialog({
               paper = await readLiterature(api, id, signal),
               asset = paper.primary_pdf?.asset;
             if (paper.literature.status !== "READY") {
-              gaps.push(`${paperTitle(paper)} · 还没有全文`);
+              gaps.push(`${paperTitle(paper)} · 尚无全文`);
               continue;
             }
             if (!asset) {
-              gaps.push(`${paperTitle(paper)} · 无 PDF`);
+              gaps.push(`${paperTitle(paper)} · 尚无 PDF`);
               continue;
             }
             const request = {
@@ -274,7 +275,7 @@ export function RunOperatorDialog({
     try {
       if (at === "scope" || at === "operator") {
         if (!resolved.data)
-          throw new FormProblem("scope", "请先读取文献范围。");
+          throw new FormProblem("scope", "文献范围尚未读取，请稍后重试。");
       }
       if (at === "operator") {
         if (!version(operator))
@@ -333,7 +334,7 @@ export function RunOperatorDialog({
         : inputs.length === 1
           ? { title: name, paper: inputs[0]! }
           : { title: `${name} · ${inputs.length.toLocaleString()} 篇` }),
-      stage: "排队",
+      stage: "排队中",
       kind: "operator",
       literatureIds: papers,
     });
@@ -351,7 +352,7 @@ export function RunOperatorDialog({
           ],
         }));
     } catch (error) {
-      progress.fail(item, `没有开始：${processingError(error)}`);
+      progress.fail(item, `启动失败：${processingError(error)}`);
       throw error;
     }
   };
@@ -392,10 +393,10 @@ export function RunOperatorDialog({
                 "任务已保存并请求启动，可在任务页核对实际进度。";
             } catch {
               submission.note =
-                "任务已保存，启动状态未确认。请查看任务后显式启动或继续。";
+                "任务已保存，启动状态未确认。请在任务页查看后手动启动或继续。";
             }
           } else
-            submission.note = "该请求已经保存，复用原任务；请查看任务进度。";
+            submission.note = "该请求已保存，将复用原任务；请查看任务进度。";
         } catch (error) {
           submission.note = processingError(error);
           throw new Error(processingError(error), { cause: error });
@@ -417,7 +418,7 @@ export function RunOperatorDialog({
       const jobId = String(jobRecord(response.task).job_id);
       setOutcome({
         jobId,
-        note: "任务已保存并启动；进度在“进行中”，未就绪文献将作为缺口显示。",
+        note: "任务已保存并启动；进度见“进行中”，未就绪的文献将作为缺口显示。",
       });
       return { jobId, started: true };
     }
@@ -440,7 +441,7 @@ export function RunOperatorDialog({
             ),
         )}」`
       : scope.kind === "selection"
-        ? `已选的 ${selected.length} 篇`
+        ? `已选 ${selected.length} 篇`
         : "文献库当前筛选";
   const busy = submit.isPending;
   return (
@@ -722,7 +723,7 @@ export function RunOperatorDialog({
           {submit.isError ? (
             <ErrorNotice
               message={processingError(submit.error)}
-              retained="规范已保留，可直接重试。"
+              retained="规范已保留，可重试。"
             />
           ) : null}
         </div>
@@ -827,9 +828,7 @@ function SpecFields({
               : {})}
           />
           <h3>需要哪些字段</h3>
-          <p className="ui-description">
-            每个值保留对应证据；没有依据时值为空。
-          </p>
+          <p className="ui-description">每个值保留对应证据；无依据时值为空。</p>
           {draft.fields.map((field, index) => (
             <section className="processor-field" key={index}>
               <TextField
@@ -900,7 +899,7 @@ function SpecFields({
       ) : (
         <>
           <TextArea
-            label="对每篇文献问一个问题"
+            label="对每篇文献提出一个问题"
             value={draft.question}
             onChange={(value) => set("question", value)}
             isRequired
@@ -971,7 +970,7 @@ function SpecFields({
           label="片段关键词"
           value={draft.readingQuery}
           onChange={(value) => set("readingQuery", value)}
-          description="仅处理匹配片段，未匹配内容不据此判定为没有信息。"
+          description="仅处理匹配片段，未匹配内容不据此判定为无信息。"
           {...(error("readingQuery")
             ? { errorMessage: error("readingQuery")! }
             : {})}

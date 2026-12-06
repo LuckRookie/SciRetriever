@@ -20,7 +20,7 @@ export async function importExport(
   // it has a result.
   await view
     .locator(".intake-batch-state .ui-badge")
-    .filter({ hasText: /^(完成|部分完成|失败|中断)$/u })
+    .filter({ hasText: /^(已完成|部分完成|失败|已中断)$/u })
     .waitFor({ timeout: 30_000 });
   return view;
 }

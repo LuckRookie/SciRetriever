@@ -27,7 +27,7 @@ export const SORT_LABELS: Record<LibrarySort, string> = {
   "draft-differences-desc": "与 PDF 自带文字的差异：多到少",
   "image-only-pages-desc": "扫描页：多到少",
   "citing-results-desc": "被结果引用：多到少",
-  "unfound-citations-desc": "找不到的引用：多到少",
+  "unfound-citations-desc": "未找到的引用：多到少",
 };
 /**
  * Sorts offered in the library menu (page specs “文献库”). The two sorts by
@@ -73,7 +73,7 @@ export async function searchLibrary(
     Number(page.total_count) < 0 ||
     (page.next_cursor !== null && typeof page.next_cursor !== "string")
   )
-    throw new Error("文献列表回执无效");
+    throw new Error("文献列表返回的数据无效，请刷新后重试");
   const total = Number(page.total_count);
   return {
     items: page.items.map(parseLiteratureSearchItem),
@@ -213,13 +213,12 @@ export async function scopeItems(
     if (page.scanIncomplete)
       throw new Error(scanIncompleteReason(page.scanSide));
     if (page.total > 1000 || page.truncated)
-      throw new Error("当前范围超过 1,000 篇，请先筛选或选择。");
+      throw new Error("当前范围超过 1,000 篇，请缩小筛选范围或选择部分文献。");
     for (const item of page.items)
       items.set(item.literature.literature_id, item);
     cursor = page.cursor;
     if (cursor) {
-      if (cursors.has(cursor))
-        throw new Error("文献续读游标重复，请重新查询。");
+      if (cursors.has(cursor)) throw new Error("分页位置重复，请重新查询。");
       cursors.add(cursor);
     }
   } while (cursor);
@@ -294,9 +293,9 @@ export const scanIncompleteReason = (side: "hits" | "members" | null) =>
   side === "members" ? SCAN_INCOMPLETE_MEMBERS_REASON : SCAN_INCOMPLETE_REASON;
 /** The same for a large working set read by its newest members. */
 export const SCAN_INCOMPLETE_MEMBERS_REASON =
-  "这次搜索只查了这个范围里最近的一部分文献，更早的还没查；请先加条件缩小范围。";
+  "本次搜索仅查询了此范围内最近的一部分文献，更早的尚未查询；请添加条件缩小范围。";
 export const SCAN_INCOMPLETE_REASON =
-  "这次搜索只查了最近写入索引的命中，更早的还没查；请先加条件缩小范围。";
+  "本次搜索仅查询了最近写入索引的命中，更早的尚未查询；请添加条件缩小范围。";
 /** Beyond 10,000 papers only the sorts with an index remain (technical 06 2.1.2). */
 export const overCountLimit = (total: number, truncated: boolean) =>
   truncated || total > LIBRARY_COUNT_LIMIT;
@@ -364,7 +363,7 @@ export async function collectLiteratures(
     !Number.isSafeInteger(result.target_count) ||
     !Number.isSafeInteger(result.newly_collected)
   )
-    throw new Error("加入文献库的回执无效");
+    throw new Error("加入文献库返回的数据无效，请刷新后重试");
   return {
     target_count: Number(result.target_count),
     newly_collected: Number(result.newly_collected),
@@ -391,7 +390,7 @@ export async function uncollectLiteratures(
       "uncollect result",
     );
     if (!Number.isSafeInteger(result.removed))
-      throw new Error("移出文献库的回执无效");
+      throw new Error("移出文献库返回的数据无效，请刷新后重试");
     removed += Number(result.removed);
   }
   return removed;
@@ -411,6 +410,7 @@ export async function exactSearchTotal(
       )
     ).result,
   );
-  if (value.kind !== "search-total") throw new Error("准确数回执无效");
+  if (value.kind !== "search-total")
+    throw new Error("准确数返回的数据无效，请刷新后重试");
   return { total: value.total_count, at: value.snapshot_at };
 }

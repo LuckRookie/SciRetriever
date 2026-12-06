@@ -329,7 +329,7 @@ export default function Settings() {
       /** A group save: only these fields were published; the rest keep the draft. */
       fields?: readonly (readonly [string, string])[];
     }) => {
-      if (!snapshot) throw new Error("请先读取当前配置。");
+      if (!snapshot) throw new Error("当前配置尚未读取，请刷新后重试。");
       return api.request("/api/configuration/publish-json", {
         configuration,
         baseline: snapshot.revision,
@@ -386,7 +386,7 @@ export default function Settings() {
         return left;
       });
       const text = variables.sections.includes("paths")
-        ? "数据库绑定已保存。当前进程继续使用启动时的数据库；重启服务后生效。已有数据没有移动。"
+        ? "文献库位置已保存。当前服务仍使用启动时的数据库，重启服务后生效；已有数据未移动。"
         : `${variables.sections.includes("sources") ? "来源配置" : variables.sections.includes("providers") ? "模型服务" : variables.sections.includes("network") ? "网络设置" : "运行配置"}已保存并重新读取。${result.application_restart_required === true ? "当前服务需重启后应用新配置。" : ""}`;
       setMessage(text);
       shell.notify(text);
@@ -402,7 +402,7 @@ export default function Settings() {
           staleTime: 0,
         });
       } catch {
-        setMessage(`${text} 状态读取失败，可刷新状态重试；保存已完成。`);
+        setMessage(`保存已完成，但${text}状态读取失败，请刷新状态后重试。`);
       }
     },
     onError: (error) =>
@@ -410,7 +410,7 @@ export default function Settings() {
         error instanceof Error &&
           "code" in error &&
           error.code === "configuration-conflict"
-          ? "保存遇到 revision 冲突；草稿仍保留。请刷新当前保存值后再修正。"
+          ? "保存冲突：配置已被其他操作修改，草稿仍保留。请重新读取配置后再修改。"
           : `保存结果未确认：${errorMessage(error)}。草稿仍保留，请核对后重试。`,
       ),
     onSettled: () => {
@@ -521,11 +521,13 @@ export default function Settings() {
           savedRef = savedConfig ? record(savedConfig[role], role).model : null;
         if (savedRef && !Object.hasOwn(nextModels, String(savedRef)))
           throw new Error(
-            `当前保存的${role === "browser" ? "浏览器" : "分析"}配置仍引用这个模型，请先调整并保存角色绑定。`,
+            `已保存的${role === "browser" ? "浏览器" : "分析"}配置仍引用该模型，请调整并保存角色绑定。`,
           );
         const ref = value(role, "model");
         if (ref && !Object.hasOwn(nextModels, String(ref)))
-          throw new Error(`模型仍绑定 ${role}，请先保存新的角色绑定。`);
+          throw new Error(
+            `模型仍绑定于${role === "browser" ? "浏览器" : "分析"}角色，请保存新的角色绑定。`,
+          );
         if (
           role === "browser" &&
           ref &&
@@ -555,7 +557,7 @@ export default function Settings() {
       <Button
         variant={isDirty ? "primary" : "secondary"}
         isPending={isDirty && publish.isPending}
-        disabledReason={isDirty ? undefined : "还没有改动"}
+        disabledReason={isDirty ? undefined : "尚无改动"}
         onPress={onPress}
       >
         {label}
@@ -647,7 +649,7 @@ export default function Settings() {
         <Definitions>
           <Definition
             term="名称"
-            description="在模型选择和角色绑定里用这个名字指代它。"
+            description="模型选择与角色绑定中以此名称指代该服务。"
           >
             <TextField
               label={`模型服务 ${index + 1} 名称`}
@@ -672,7 +674,10 @@ export default function Settings() {
               }}
             />
           </Definition>
-          <Definition term="协议" description="服务使用的接口；要与服务一致。">
+          <Definition
+            term="协议"
+            description="服务使用的接口协议，须与服务一致。"
+          >
             <Select
               label={`模型服务 ${index + 1} 协议`}
               value={row.api}
@@ -689,7 +694,7 @@ export default function Settings() {
           </Definition>
           <Definition
             term="地址"
-            description="服务的 Base URL。密钥只发往这个地址。"
+            description="服务的 Base URL。密钥仅发送至此地址。"
           >
             <TextField
               label={`模型服务 ${index + 1} 服务地址`}
@@ -712,15 +717,13 @@ export default function Settings() {
               namespace="model"
               target={row.name.trim()}
               baseline={str(snapshot?.revision)}
-              disabledReason={
-                stored ? undefined : "先保存这个模型服务，再填密钥。"
-              }
+              disabledReason={stored ? undefined : "保存模型服务后可填写密钥。"}
               onResult={onCredential}
             />
           </Definition>
           <Definition
             term="模型"
-            description="这个服务上可用的模型：远程名称、推理强度与能力。"
+            description="该服务提供的模型：远程名称、推理强度与能力。"
           >
             <div className="settings-models">
               {own.map(({ model, position }) => (
@@ -770,7 +773,7 @@ export default function Settings() {
                           value("analyze", "model") === ref
                         ) {
                           setMessage(
-                            "模型仍有角色绑定，请先调整并保存角色绑定。",
+                            "该模型仍有角色绑定，请调整并保存角色绑定后再移除。",
                           );
                           return;
                         }
@@ -812,7 +815,7 @@ export default function Settings() {
           variant="text"
           onPress={() => {
             if (models.some((model) => model.provider === row.name)) {
-              setMessage("这个模型服务仍有模型引用，请先移除或调整模型。");
+              setMessage("该模型服务下仍有模型，请移除或调整模型后再操作。");
               return;
             }
             setProviders(providers.filter((item) => item.id !== row.id));
@@ -827,13 +830,13 @@ export default function Settings() {
   const rolesSection = (
     <Section
       title="角色绑定"
-      description="每类工作用哪个模型。"
+      description="为每类工作指定所用的模型。"
       footer={groupFooter("roles", "保存角色绑定")}
     >
       <Definitions>
         <Definition
           term="分析模型"
-          description="单篇总结、补全书目与判断章节时使用；标签任务没有单独指定时也用它。"
+          description="用于单篇总结、补全书目与判断章节；标签任务未单独指定时同样使用。"
         >
           <Select
             label="分析模型"
@@ -844,7 +847,7 @@ export default function Settings() {
         </Definition>
         <Definition
           term="校订矫正模型"
-          description="逐页校订全文时使用，须支持图片与工具；不选则沿用分析模型。"
+          description="用于逐页校订全文，须支持图像与工具；未选择时使用分析模型。"
         >
           <Select
             label="校订矫正模型"
@@ -854,9 +857,13 @@ export default function Settings() {
           />
         </Definition>
         {[
-          ["model", "文献打标模型", "给每篇文献打标签；不选则沿用分析模型。"],
+          [
+            "model",
+            "文献标签模型",
+            "为每篇文献添加标签；未选择时使用分析模型。",
+          ],
           ["consolidation_model", "词表整理模型", "合并、整理标签词表。"],
-          ["backfill_model", "标签回溯模型", "给已有文献补打新加的标签。"],
+          ["backfill_model", "标签回溯模型", "为已有文献补充新增的标签。"],
         ].map(([key, label, description]) => (
           <Definition key={key} term={label!} description={description!}>
             <Select
@@ -869,7 +876,7 @@ export default function Settings() {
         ))}
         <Definition
           term="浏览器模型"
-          description="Browser Agent 看网页、找 PDF 时使用，须支持图像。"
+          description="Browser Agent 浏览网页、查找 PDF 时使用，须支持图像。"
         >
           <Select
             label="浏览器模型"
@@ -926,7 +933,7 @@ export default function Settings() {
                   <Definitions>
                     <Definition
                       term="重新读取配置"
-                      description="从配置文件读回已保存的值；本页未保存的改动会被替换。"
+                      description="从配置文件重新读取已保存的值；本页未保存的改动将被替换。"
                     >
                       <Button
                         isDisabled={publish.isPending}
@@ -955,7 +962,7 @@ export default function Settings() {
                   <>
                     <Section
                       title="模型服务"
-                      description="每个服务一块：地址、密钥、模型与测试都在这里。"
+                      description="每个服务一组，含地址、密钥、模型与连接测试。"
                       footer={saveButton(
                         ["providers", "models"],
                         "保存模型服务",
@@ -963,7 +970,7 @@ export default function Settings() {
                       )}
                     >
                       {providers.length ? null : (
-                        <p className="settings-empty">还没有模型服务。</p>
+                        <p className="settings-empty">尚无模型服务。</p>
                       )}
                       {providers.map(providerBlock)}
                       <div className="settings-provider-add">
@@ -1009,11 +1016,11 @@ export default function Settings() {
                     >
                       <Definitions>
                         <Definition
-                          term="元数据结果上限"
-                          description="每个来源每次检索最多读取的条数。调大找得更全，但更慢、更占来源的配额。"
+                          term="书目结果上限"
+                          description="每个来源每次检索最多读取的条数。调大则结果更全，但耗时更长、占用的来源配额更多。"
                         >
                           <TextField
-                            label="元数据结果上限"
+                            label="书目结果上限"
                             width="short"
                             value={String(
                               record(
@@ -1041,13 +1048,13 @@ export default function Settings() {
                     </Section>
                     <Section
                       title="受控浏览器"
-                      description="自动途径拿不到 PDF 时，Browser Agent 用它打开出版社页面。"
+                      description="自动途径未能获取 PDF 时，Browser Agent 使用它打开出版社页面。"
                       footer={groupFooter("browser", "保存浏览器设置")}
                     >
                       <Definitions>
                         <Definition
                           term="启用浏览器"
-                          description="关闭后获取 PDF 只走 API 与公开网站，不打开浏览器。"
+                          description="关闭后仅通过 API 与公开网站获取 PDF，不打开浏览器。"
                         >
                           <Switch
                             isSelected={value("browser", "enabled") === true}
@@ -1060,7 +1067,7 @@ export default function Settings() {
                         </Definition>
                         <Definition
                           term="浏览器个人资料"
-                          description="浏览器保存登录与 Cookie 的目录；用已登录机构账号的资料能拿到更多全文。"
+                          description="浏览器保存登录状态与 Cookie 的目录；使用已登录机构账号的个人资料可获取更多全文。"
                         >
                           <TextField
                             label="浏览器个人资料"
@@ -1073,7 +1080,7 @@ export default function Settings() {
                         </Definition>
                         <Definition
                           term="浏览器模型"
-                          description="与“模型服务”里的角色绑定是同一项，须支持图像。"
+                          description="与“模型服务”中的角色绑定为同一项，须支持图像。"
                         >
                           <Select
                             label="浏览器模型"
@@ -1086,7 +1093,7 @@ export default function Settings() {
                         </Definition>
                         <Definition
                           term="连接测试"
-                          description="用已保存的配置和密钥试一次，可能消耗模型额度。"
+                          description="使用已保存的配置和密钥测试一次，可能消耗模型额度。"
                         >
                           <Probe owner="browser-model" image />
                         </Definition>
@@ -1098,7 +1105,7 @@ export default function Settings() {
                   <>
                     <Section
                       title="解析服务"
-                      description="MinerU 把 PDF 读成版面与文字，是解析全文的第一步。"
+                      description="MinerU 将 PDF 识别为版面与文字，是解析全文的第一步。"
                       footer={groupFooter("parser", "保存解析服务")}
                     >
                       <Definitions>
@@ -1117,7 +1124,7 @@ export default function Settings() {
                         </Definition>
                         <Definition
                           term="连接方式"
-                          description="本机服务走 loopback；远程服务须用 HTTPS 并填访问令牌。"
+                          description="本机服务使用 loopback；远程服务须使用 HTTPS 并填写访问令牌。"
                         >
                           <Select
                             label="MinerU 连接模式"
@@ -1173,11 +1180,11 @@ export default function Settings() {
                         (d) => d.code === "configuration-option-removed",
                       ) ? (
                         <PageNote>
-                          配置文件里还有已删除的“每篇矫正调用上限”（
+                          配置文件中仍有已删除的“每篇矫正调用上限”（
                           <code>proofread.max_calls_per_document</code>
-                          ）。它不再生效：整理与校订在同一校验错误连续出现 3
+                          ）。该项已不再生效：整理与校订在同一校验错误连续出现 3
                           次，或连续 8
-                          次调用没有进展时停下。可以从配置文件中删去这一行。
+                          次调用无进展时停止。可从配置文件中删除该行。
                         </PageNote>
                       ) : null}
                       <Definitions>
@@ -1188,21 +1195,21 @@ export default function Settings() {
                               "每篇标签上限",
                               1,
                               32,
-                              "每篇文献最多打几个标签。调大标签更细，也更杂。",
+                              "每篇文献最多添加的标签数。调大则标签更细，但也更杂。",
                             ],
                             [
                               "candidate_k",
                               "候选检索数量",
                               1,
                               64,
-                              "打标签前先从词表里挑出多少个候选。调大更不易漏，但每次调用更长、更贵。",
+                              "添加标签前从词表中筛选出的候选数量。调大则不易遗漏，但每次调用更长、费用更高。",
                             ],
                             [
                               "backfill_batch",
                               "回溯批量",
                               1,
                               64,
-                              "补打新标签时一次处理几篇。调大更快完成，单次失败影响的篇数也更多。",
+                              "补充新标签时每批处理的文献篇数。调大则完成更快，但单次失败影响的篇数也更多。",
                             ],
                           ] as const
                         ).map(([key, label, min, max, description]) => (
@@ -1261,7 +1268,7 @@ export default function Settings() {
                 {section === "paths" && (
                   <Section
                     title="文献库文件"
-                    description="改动后要重启服务才生效；已有文件不会移动。"
+                    description="改动须重启服务后生效；已有文件不会移动。"
                     footer={saveButton(["paths"], "保存文献库位置")}
                   >
                     <Definitions>
@@ -1314,7 +1321,7 @@ export default function Settings() {
                     )}
                     routesAction={saveButton(
                       [networkMarks.via_proxy],
-                      "保存走代理",
+                      "保存代理范围",
                       () => saveNetwork("via_proxy"),
                     )}
                     onProxy={(proxy) => editNetwork("proxy", proxy)}
@@ -1391,7 +1398,7 @@ export default function Settings() {
           </>
         }
       >
-        <p>当前设置中有未保存的修改。切换到其他页面会丢弃这些草稿。</p>
+        <p>当前设置中有未保存的修改。切换到其他页面将丢弃上述修改。</p>
       </Dialog>
       <Dialog
         title="重新读取配置"
@@ -1439,10 +1446,10 @@ function Appearance() {
         </Definition>
         {shell.theme === "system" ? (
           <>
-            <Definition term="白天" description="系统为浅色时。">
+            <Definition term="日间" description="系统为浅色时。">
               <ThemeTimeSelect time="day" />
             </Definition>
-            <Definition term="夜里" description="系统为深色时。">
+            <Definition term="夜间" description="系统为深色时。">
               <ThemeTimeSelect time="night" />
             </Definition>
           </>
@@ -1529,7 +1536,7 @@ function Probe({
       </Button>
       {probe.isError && (
         <p role="alert">
-          测试未完成：{errorMessage(probe.error)}。配置没有改变。
+          测试未完成：{errorMessage(probe.error)}。配置未改变。
         </p>
       )}
       {probe.data && <ProbeResult value={probe.data.result} />}

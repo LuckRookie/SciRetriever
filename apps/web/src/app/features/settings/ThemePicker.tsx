@@ -10,8 +10,8 @@ import { useShell } from "../../shell/context.js";
 
 const themeName = (id: ThemeId) => THEMES.find((t) => t.id === id)!.name;
 const timeName: Readonly<Record<ThemeTime, string>> = {
-  day: "白天",
-  night: "夜里",
+  day: "日间",
+  night: "夜间",
 };
 
 /**
@@ -94,7 +94,7 @@ export function ThemeTimeSelect({ time }: { time: ThemeTime }) {
   const shell = useShell();
   return (
     <Select
-      label={`${timeName[time]}用的主题`}
+      label={`${timeName[time]}主题`}
       value={shell.themes[time]}
       onChange={(value) => shell.setThemeTime(time, value as ThemeId)}
       options={THEMES.map((t) => ({ value: t.id, label: t.name }))}

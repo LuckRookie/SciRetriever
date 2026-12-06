@@ -35,7 +35,7 @@ const OUTCOMES = ["in-library", "collected", "added"] as const;
 const refusal = (error: unknown) => {
   const code = error instanceof Error ? error.message : "";
   return code === "reference-without-doi"
-    ? "此参考文献没有 DOI，无法直接加入文献库。"
+    ? "此参考文献无 DOI，无法加入文献库。"
     : code === "reference-not-found"
       ? "本文献的参考文献已更新，请刷新后重试。"
       : errorMessage(error);
@@ -304,9 +304,9 @@ export function pdfLinkServices(options: {
           !(r.batch_id === null || typeof r.batch_id === "string") ||
           !(r.title === null || typeof r.title === "string")
         )
-          throw new Error("加入文献库的回执无效");
+          throw new Error("加入文献库返回的数据无效，请刷新后重试");
       } catch (error) {
-        options.notify(`没有加入文献库：${refusal(error)}`);
+        options.notify(`加入文献库失败：${refusal(error)}`);
         throw error;
       }
       const id = r.literature_id;

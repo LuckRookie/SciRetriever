@@ -39,8 +39,8 @@ function SharedViewSetting() {
         </Switch>
         <p className="ui-description">
           {on
-            ? "Agent 能读到你此刻打开的页面、选中的文献、阅读的位置与选中的文字；只有这一刻，不留记录。"
-            : "Agent 现在看不到你在看什么；发给你看的内容照常出现在“进行中”。"}
+            ? "Agent 可读取当前打开的页面、所选文献、阅读位置与所选文字；仅限当前时刻，不留记录。"
+            : "Agent 无法读取当前查看的内容；Agent 展示的内容仍显示在“进行中”。"}
         </p>
         <p className="ui-description">
           {read ? (
@@ -49,7 +49,7 @@ function SharedViewSetting() {
               <span title={localTime(read)}>{shortTime(read)}</span>
             </>
           ) : value ? (
-            "还没有被 Agent 读取过"
+            "尚无 Agent 读取记录"
           ) : null}
         </p>
         {settings.isError || change.isError ? (

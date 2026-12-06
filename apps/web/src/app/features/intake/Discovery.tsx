@@ -36,7 +36,7 @@ export function citationScope(
 ): string {
   const limits = [
     Number.isFinite(scanLimit)
-      ? `每来源最多 ${scanLimit.toLocaleString()} 条`
+      ? `每个来源最多 ${scanLimit.toLocaleString()} 条`
       : null,
     Number.isFinite(resultLimit)
       ? `结果最多 ${resultLimit.toLocaleString()} 条`
@@ -127,7 +127,7 @@ export function Discovery({
     mutationFn: async () => {
       if (mode === "topic" && !query.trim())
         throw new Error("请填写研究主题或检索式。");
-      if (mode === "cite" && !seeds.length) throw new Error("先选种子文献");
+      if (mode === "cite" && !seeds.length) throw new Error("请选择种子文献");
       onRun(true, null);
       const name =
         mode === "cite"
@@ -152,7 +152,7 @@ export function Discovery({
               year_to: to ? Number(to) : null,
             };
       return trackTask(
-        { title: name, stage: "排队", kind: "discovery" },
+        { title: name, stage: "排队中", kind: "discovery" },
         async () => {
           const response = await api.request("/api/discovery", request);
           return typeof response.job_id === "string" ? response.job_id : null;
@@ -215,7 +215,7 @@ export function Discovery({
             <>
               <Definition
                 term="主题或检索式"
-                description="按已配置的文献来源查找，只接纳元数据。"
+                description="按已配置的文献来源查找，仅入库书目。"
               >
                 <TextField
                   label="主题或检索式"
@@ -272,7 +272,7 @@ export function Discovery({
             <>
               <Definition
                 term="种子文献"
-                description="从文献库里选，从这些文献出发扩展。"
+                description="从文献库中选择，以所选文献为起点扩展。"
               >
                 <Seeds seeds={seeds} onChange={setSeeds} isDisabled={busy} />
               </Definition>
@@ -288,7 +288,7 @@ export function Discovery({
                   ]}
                 />
               </Definition>
-              <Definition term="层数" description="从种子往外扩展几层引用。">
+              <Definition term="层数" description="自种子向外扩展的引用层数。">
                 <NumberField
                   label="层数"
                   value={depth}
@@ -299,7 +299,7 @@ export function Discovery({
                   maxValue={32}
                 />
               </Definition>
-              <Definition term="结果上限" description="选填，不填则不限。">
+              <Definition term="结果上限" description="选填，留空则不限。">
                 <NumberField
                   label="结果上限"
                   value={resultLimit}
@@ -310,7 +310,7 @@ export function Discovery({
               </Definition>
               <Definition
                 term="扫描上限"
-                description="每个来源最多扫描的原始条数。选填，不填则不限。"
+                description="每个来源最多扫描的原始条数。选填，留空则不限。"
               >
                 <NumberField
                   label="扫描上限"
@@ -330,16 +330,16 @@ export function Discovery({
             confirm={{
               title: "确认发现文献",
               description:
-                "将通过下列文献来源查找并接纳元数据，不会自动获取 PDF。",
+                "将通过下列文献来源查找并入库书目，不会自动获取 PDF。",
               scope:
                 mode === "cite"
                   ? citationScope(depth, resultLimit, citeScan, seeds.length)
-                  : `每来源最多 ${limit} 条`,
+                  : `每个来源最多 ${limit} 条`,
               // Page specs “入库”: the sources this run will ask, by name.
               service: sources
                 ? sources.length
                   ? sources.join("、")
-                  : "没有在用的来源，可在“设置 · 获取 PDF”里补上配置"
+                  : "尚无在用的来源，请在“设置 · 获取 PDF”中补充配置。"
                 : "已配置的文献来源",
               confirmLabel: mode === "cite" ? "开始扩展" : "开始发现",
             }}
@@ -352,7 +352,7 @@ export function Discovery({
             {busy ? "正在发现…" : mode === "cite" ? "开始扩展" : "开始发现"}
           </Button>
           {unseeded && !busy ? (
-            <span className="intake-submit-note">先选种子文献</span>
+            <span className="intake-submit-note">请选择种子文献</span>
           ) : null}
         </div>
         {busy ? (
@@ -363,7 +363,7 @@ export function Discovery({
         {mutation.isError ? (
           <ErrorNotice
             message={errorMessage(mutation.error)}
-            retained="表单已保留，尚未确认的结果请重试核对。"
+            retained="表单内容已保留；本次发现的结果尚未确认，请重试并核对。"
           />
         ) : null}
         {mutation.isSuccess && !running ? (

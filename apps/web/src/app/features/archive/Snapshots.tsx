@@ -195,7 +195,7 @@ export default function Snapshots() {
         });
         return;
       }
-      if (!chosen) throw new Error("请先选择可用算子。");
+      if (!chosen) throw new Error("请选择可用的算子。");
       if (
         rerunId &&
         (!rerun.data ||
@@ -215,7 +215,7 @@ export default function Snapshots() {
               return open ? name(open) : "";
             })() || "当前快照"
           }」`,
-          stage: "排队",
+          stage: "排队中",
           kind: "operator",
         },
         async () =>
@@ -368,7 +368,7 @@ export default function Snapshots() {
       ) : null}
       {rerunId ? (
         <p>
-          沿用原结果的算子规范；先生成当前版本的新快照，再确认启动。旧结果保持不变。
+          沿用原结果的算子规范；生成当前版本的新快照并确认后启动。旧结果保持不变。
         </p>
       ) : null}
       {action.data ? (
@@ -391,7 +391,7 @@ export default function Snapshots() {
                 <p>
                   {Number(definition.member_count)} 篇就绪文献；创建时排除{" "}
                   {Number(definition.excluded_count)}{" "}
-                  篇。快照中的版本不会随库更新。
+                  篇。快照中的版本不会随文献库更新。
                 </p>
               </>
             ) : null}
@@ -490,7 +490,7 @@ export default function Snapshots() {
             <h2>运行算子</h2>
             {rerunId ? null : (
               <>
-                <p>以这个快照的固定成员为范围，选择算子、填写规范并确认。</p>
+                <p>以此快照的固定成员为范围，选择算子、填写规范并确认。</p>
                 <div className="form-actions">
                   <Button
                     variant="primary"
@@ -711,7 +711,7 @@ export default function Snapshots() {
           ) : null}
           {!snapshots.isPending && !items.length ? (
             <p className="snapshot-empty">
-              还没有快照。在文献库应用筛选后，从“批量操作”生成快照。
+              尚无快照。在文献库应用筛选后，通过“批量操作”生成快照。
             </p>
           ) : null}
           {snapshots.hasNextPage ? (

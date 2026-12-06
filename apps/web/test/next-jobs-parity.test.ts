@@ -115,7 +115,7 @@ describe("durable task workbench", () => {
       page.on("pageerror", (error) => errors.push(error.message));
       await loginWorkbenchPage(page, server.origin);
       await page.goto(`${server.origin}/?view=task`);
-      await page.getByText("当前没有任务", { exact: true }).waitFor();
+      await page.getByText("尚无任务", { exact: true }).waitFor();
       const drawer = page.getByRole("region", {
         name: "任务详情",
         exact: true,
@@ -128,7 +128,7 @@ describe("durable task workbench", () => {
         }
         await page
           .getByLabel("主导航", { exact: true })
-          .getByRole("button", { name: /文献库/ })
+          .getByRole("button", { name: /^文献库( \d+)?$/u })
           .click();
         await showAllLibraryStatuses(page);
         await selectAllLoaded(page);
@@ -194,7 +194,7 @@ describe("durable task workbench", () => {
       expect(await control("继续").isEnabled()).toBe(true);
       await control("取消任务").click();
       await page
-        .getByRole("dialog", { name: "取消这个任务？", exact: true })
+        .getByRole("dialog", { name: "取消此任务？", exact: true })
         .getByRole("button", { name: "取消任务", exact: true })
         .click();
       await drawer.getByText("已取消", { exact: true }).first().waitFor();

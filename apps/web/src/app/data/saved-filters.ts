@@ -28,7 +28,8 @@ export async function listFilters(
     ),
     "filters",
   );
-  if (!Array.isArray(r.items)) throw new Error("筛选列表回执无效");
+  if (!Array.isArray(r.items))
+    throw new Error("筛选列表返回的数据无效，请刷新后重试");
   return r.items.map(parseSavedFilter);
 }
 export async function createFilter(api: ApiClient, input: FilterInput) {
@@ -51,7 +52,8 @@ export async function updateFilter(
       request: { filter_id, ...condition },
     }),
   );
-  if (saved.filter_id !== filter_id) throw new Error("更新筛选的回执无效");
+  if (saved.filter_id !== filter_id)
+    throw new Error("更新筛选返回的数据无效，请刷新后重试");
   return saved;
 }
 /**
@@ -81,7 +83,8 @@ export async function deleteFilter(api: ApiClient, filter_id: string) {
     }),
     "filter delete",
   );
-  if (r.filter_id !== filter_id) throw new Error("删除筛选的回执无效");
+  if (r.filter_id !== filter_id)
+    throw new Error("删除筛选返回的数据无效，请刷新后重试");
 }
 export async function importFilters(
   api: ApiClient,
@@ -94,7 +97,8 @@ export async function importFilters(
     }),
     "filter import",
   );
-  if (!Array.isArray(r.items)) throw new Error("导入筛选的回执无效");
+  if (!Array.isArray(r.items))
+    throw new Error("导入筛选返回的数据无效，请刷新后重试");
   return r.items.map((value: unknown) => {
     const v = record(value, "filter import item");
     const status = v.status;
@@ -105,7 +109,7 @@ export async function importFilters(
         status !== "skipped" &&
         status !== "invalid")
     )
-      throw new Error("导入筛选的回执无效");
+      throw new Error("导入筛选返回的数据无效，请刷新后重试");
     return {
       index: Number(v.index),
       status,

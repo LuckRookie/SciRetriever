@@ -152,7 +152,7 @@ export function MarksPanel({
           }
         />
       ) : !shown.length ? (
-        <EmptyState title="没有符合条件的批注" />
+        <EmptyState title="无符合条件的批注" />
       ) : (
         <div className="marks-list" onPointerLeave={() => onHot(null)}>
           {groups.map((group) => (
@@ -168,7 +168,7 @@ export function MarksPanel({
                       ? "仅全文"
                       : // 9.4: a region is never looked for on another file.
                         !placed.has(m.mark_id) && m.kind === "region"
-                        ? "属于原来那份文件"
+                        ? "属于原 PDF 文件"
                         : approximate.has(m.mark_id)
                           ? "近似位置"
                           : null

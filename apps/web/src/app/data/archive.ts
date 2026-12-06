@@ -44,7 +44,8 @@ export function useArchiveAction() {
 }
 export function rows(value: unknown, key = "items") {
   const result = record(value, "page");
-  if (!Array.isArray(result[key])) throw new Error("列表回执无效");
+  if (!Array.isArray(result[key]))
+    throw new Error("列表返回的数据无效，请刷新后重试");
   return result[key].map((v) => record(v, "item"));
 }
 /** Archive V2 reads return one JSON value split into UTF-8 windows; only the joined text parses. */
@@ -71,7 +72,7 @@ export async function archiveJsonStream(
       "archive stream",
     );
     if (typeof page.text !== "string" || page.encoding !== "json-utf8")
-      throw new Error("整理数据回执无效");
+      throw new Error("整理数据返回的数据无效，请刷新后重试");
     header ??= page;
     text += page.text;
     next =

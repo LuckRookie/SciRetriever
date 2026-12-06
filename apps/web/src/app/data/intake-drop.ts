@@ -114,13 +114,13 @@ export function encodingProblem(
 /** Why a drop cannot form a batch, or null when it can. */
 export function dropProblem(drop: SortedDrop): string | null {
   if (drop.exports.length > 1)
-    return `一次只接受一个导出文件，这次放进了 ${drop.exports.length} 个。`;
+    return `一次只能放入一个导出文件，本次放入了 ${drop.exports.length} 个。`;
   const exported = drop.exports[0];
   if (exported && exported.file.size > IMPORT_FILE_LIMIT)
-    return "导出文件超过 7 MiB，请拆成几个文件分别放入。";
+    return "导出文件超过 7 MiB，请拆分为多个文件分别放入。";
   // Nothing usable makes no batch: an empty one would wait forever.
   if (!exported && !drop.pdfs.length)
-    return "没有可以导入的文件：只接受 PDF 和书目导出文件。";
+    return "无可导入的文件：仅接受 PDF 和书目导出文件。";
   return null;
 }
 

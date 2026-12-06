@@ -58,7 +58,7 @@ it("restores current theme, panel width and saved view through application start
     )
       // The browser's saved view is no filter now: it waits to be imported (user organization 9.1).
       .getByRole("menuitem", {
-        name: "导入这个浏览器里保存的筛选（1 项）",
+        name: "导入此浏览器中保存的筛选（1 项）",
         exact: true,
       })
       .waitFor();
@@ -81,7 +81,7 @@ it("restores current theme, panel width and saved view through application start
     )
       // The browser's saved view is no filter now: it waits to be imported (user organization 9.1).
       .getByRole("menuitem", {
-        name: "导入这个浏览器里保存的筛选（1 项）",
+        name: "导入此浏览器中保存的筛选（1 项）",
         exact: true,
       })
       .waitFor();

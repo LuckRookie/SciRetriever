@@ -80,7 +80,7 @@ it("keeps discovery and import explicit and uploads a selected PDF without hidde
       .getByRole("searchbox", { name: "种子文献", exact: true })
       .fill(w.env.parseRequest.literature_id);
     await w.page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -223,7 +223,7 @@ it("gives the extension's three steps on 网页 without a connection state, the 
     const note = panel.getByText(intakeStrings.zoteroExport, { exact: true });
     await note.waitFor();
     expect(intakeStrings.zoteroExport).toBe(
-      "从 Zotero 导出的 BibTeX、RIS（勾选导出文件）连同附件文件夹也拖到这里；分类的层级与批注带不过来，要带上它们，请 Agent 从 Zotero 导入。",
+      "从 Zotero 导出的 BibTeX、RIS（须勾选导出文件）及附件文件夹也可拖入此处；分类层级与批注无法随之导入，如需导入，请让 Agent 从 Zotero 导入。",
     );
     expect(await note.getAttribute("class")).toBe("ui-description");
     expect(
@@ -237,7 +237,7 @@ it("gives the extension's three steps on 网页 without a connection state, the 
     await page.getByRole("tab", { name: "网页", exact: true }).click();
     await panel
       .getByText(
-        "在出版社或预印本的文献页面上，点浏览器工具栏里的扩展按钮即可收藏。",
+        "在出版社或预印本的文献页面，点击浏览器工具栏中的扩展按钮即可收藏。",
       )
       .waitFor();
     const steps = panel.locator(".intake-extension-steps > li");
@@ -254,7 +254,7 @@ it("gives the extension's three steps on 网页 without a connection state, the 
     const address = new URL(w.origin);
     const shown = `${address.protocol}//${address.hostname}:${address.port}`;
     expect(await steps.nth(2).textContent()).toContain(
-      `在扩展里填文献库地址 ${shown} 与 Web 密钥。`,
+      `在扩展中填写文献库地址 ${shown} 与 Web 密钥。`,
     );
     await steps
       .nth(2)
@@ -263,7 +263,7 @@ it("gives the extension's three steps on 网页 without a connection state, the 
     // Under the third step, where the key is; the key itself is never shown.
     const where = steps.nth(2).locator("p.ui-description");
     expect(await where.textContent()).toBe(
-      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
     );
     expect(await panel.getByText(/已连接|没有连接|连接码|设备/u).count()).toBe(
       0,
@@ -286,7 +286,7 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
     await limit.press("Tab");
     await page.getByRole("button", { name: "开始发现", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "确认发现文献" });
-    await dialog.getByText("每来源最多 50000 条").waitFor();
+    await dialog.getByText("每个来源最多 50000 条").waitFor();
     await dialog.getByRole("button", { name: "开始发现", exact: true }).click();
     await expect.poll(() => discoveries.length).toBe(1);
     expect(discoveries[0]).toMatchObject({
@@ -296,12 +296,14 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
     // Citation expansion is bounded by depth: 1 by default, and its count
     // limits are left out unless filled in, meaning no limit (ADR 0064).
     await page.getByRole("tab", { name: "引用扩展", exact: true }).click();
-    await page.getByText("从种子往外扩展几层引用。", { exact: true }).waitFor();
+    await page
+      .getByText("自种子向外扩展的引用层数。", { exact: true })
+      .waitFor();
     await page
       .getByRole("searchbox", { name: "种子文献", exact: true })
       .fill(w.env.parseRequest.literature_id);
     await page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option")
       .first()
       .click();
@@ -349,7 +351,7 @@ it("takes any scan limit of at least 1, 50,000 included, as the discovery's scan
     await cited.press("Tab");
     await page.getByRole("button", { name: "开始扩展", exact: true }).click();
     await expand
-      .getByText("处理范围：1 篇种子 · 3 层 · 每来源最多 50,000 条")
+      .getByText("处理范围：1 篇种子 · 3 层 · 每个来源最多 50,000 条")
       .waitFor();
     await expand.getByRole("button", { name: "开始扩展", exact: true }).click();
     await expect.poll(() => discoveries.length).toBe(3);

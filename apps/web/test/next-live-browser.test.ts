@@ -125,7 +125,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           await page
             .getByRole("button", { name: "更多操作", exact: true })
             .click();
-          await page.getByRole("button", { name: /下载与接纳 ·/ }).click();
+          await page.getByRole("button", { name: /下载与采用 ·/ }).click();
         };
         await desktop.setViewportSize({ width: 1440, height: 1000 });
         const errors: string[] = [];
@@ -150,12 +150,12 @@ describe("live workbench on the installed Cloak runtime", () => {
           .poll(() => desktop.locator(".browser-control-note").innerText(), {
             timeout: 20_000,
           })
-          .toContain("你在操作 · Agent 已暂停");
+          .toContain("人工操作中 · Agent 已暂停");
         await clickAcceptedAction(desktop, "Download PDF");
         await expect
           .poll(
             () =>
-              desktop.getByRole("button", { name: /下载与接纳 ·/ }).innerText(),
+              desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
             {
               timeout: 20_000,
             },
@@ -178,7 +178,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           .toContain("已发布到当前文献");
         await expect
           .poll(() => desktop.locator(".browser-log").innerText())
-          .toContain("已捕获候选 PDF");
+          .toContain("已获取候选文件");
         const published = workbench.session.view().candidates[0]!.publication!;
         expect(published.sha256).toBe(candidate.sha256);
         expect(
@@ -200,7 +200,7 @@ describe("live workbench on the installed Cloak runtime", () => {
         await expect
           .poll(
             () =>
-              desktop.getByRole("button", { name: /下载与接纳 ·/ }).innerText(),
+              desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
             {
               timeout: 20_000,
             },
@@ -248,12 +248,12 @@ describe("live workbench on the installed Cloak runtime", () => {
         ).toBe(true);
         await expect
           .poll(() => mobile.locator(".browser-log").innerText())
-          .toContain("已捕获候选 PDF");
+          .toContain("已获取候选文件");
         await clickAcceptedAction(mobile, "Unverified PDF");
         await expect
           .poll(
             () =>
-              mobile.getByRole("button", { name: /下载与接纳 ·/ }).innerText(),
+              mobile.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
             {
               timeout: 20_000,
             },
@@ -262,12 +262,12 @@ describe("live workbench on the installed Cloak runtime", () => {
         const unverified = workbench.session.view().candidates.at(-1)!;
         expect(unverified.disposition).toBe("accepted");
         await mobile
-          .getByRole("button", { name: "放弃候选", exact: true })
+          .getByRole("button", { name: "放弃此文件", exact: true })
           .last()
           .click();
         await expect
           .poll(() =>
-            mobile.getByRole("button", { name: /下载与接纳 ·/ }).innerText(),
+            mobile.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
           )
           .toContain("· 2");
         expect(
@@ -331,7 +331,7 @@ describe("live workbench on the installed Cloak runtime", () => {
         await openWatch(desktop);
         await expect
           .poll(() =>
-            desktop.getByRole("button", { name: /下载与接纳 ·/ }).innerText(),
+            desktop.getByRole("button", { name: /下载与采用 ·/ }).innerText(),
           )
           .toContain("· 2");
         await desktop
@@ -377,7 +377,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           .toBe(0);
         await desktop
           .getByLabel("主导航", { exact: true })
-          .getByRole("button", { name: /文献库/ })
+          .getByRole("button", { name: /^文献库( \d+)?$/u })
           .click();
         await searchLibrary(desktop, "QueryBank");
         // The count is said once, beside the title (page specs “文献库”).
@@ -456,7 +456,7 @@ describe("live workbench on the installed Cloak runtime", () => {
           .click();
         await mobile
           .getByRole("dialog", { name: "导航", exact: true })
-          .getByRole("button", { name: /文献库/ })
+          .getByRole("button", { name: /^文献库( \d+)?$/u })
           .click();
         expect(new URL(mobile.url()).searchParams.get("view")).toBe("lib");
         await mobile

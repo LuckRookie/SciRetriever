@@ -23,7 +23,7 @@ const PDF_WORDS =
   "Kissinger analysis gave Ea = 138 to 171 kJ mol−1 at four heating rates.";
 const view = (page: Page, name: string) =>
   page
-    .getByRole("tablist", { name: "读到多细" })
+    .getByRole("tablist", { name: "阅读详略" })
     .getByRole("tab", { name, exact: true });
 const shows = (page: Page, layer: string) =>
   page.locator(`${sheet}[data-layer="${layer}"]`).waitFor();
@@ -273,7 +273,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     const status = page.locator(".reader-find [role=status]");
     await expect
       .poll(() => status.textContent())
-      .toMatch(/^\d+ \/ \d+另 \d+ 处在不排进概览的段里，到脉络里看$/u);
+      .toMatch(/^\d+ \/ \d+另有 \d+ 处位于未纳入概览的段落中，在脉络中查看$/u);
     // A floating layer: the paper is not pushed down.
     const layer = page.locator(".reader-find");
     expect(await layer.evaluate((el) => getComputedStyle(el).position)).toBe(
@@ -297,7 +297,7 @@ it("draws, makes and counts marks and finds on 概览 and 脉络 (reading-experi
     await page.setViewportSize({ width: 390, height: 844 });
     await shot(page, "F-overview-find-390");
     await page.setViewportSize({ width: 1440, height: 900 });
-    await status.getByRole("button", { name: "到脉络里看" }).click();
+    await status.getByRole("button", { name: "在脉络中查看" }).click();
     await shows(page, "outline");
     await settled(page);
     await expect.poll(() => status.textContent()).toMatch(/^\d+ \/ \d+$/u);

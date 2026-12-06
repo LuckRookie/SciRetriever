@@ -33,15 +33,15 @@ it("adds an item at once, moves it on, ends it with a result and a destination, 
   const time = clock();
   const store = createProgressStore(time.now);
   const id = store.start({
-    title: "翻译成中文 · 题名",
-    stage: "排队",
+    title: "翻译为中文 · 题名",
+    stage: "排队中",
     kind: "translate",
     literatureIds: ["p1"],
   });
   expect(store.get().items).toHaveLength(1);
   expect(store.get().items[0]).toMatchObject({
     state: "running",
-    stage: "排队",
+    stage: "排队中",
     count: null,
     startedAt: time.now(),
     endedAt: null,
@@ -53,40 +53,40 @@ it("adds an item at once, moves it on, ends it with a result and a destination, 
   });
   time.add(65_000);
   let opened = false;
-  store.finish(id, "已翻译成中文", [
+  store.finish(id, "已翻译为中文", [
     { label: "打开", run: () => (opened = true) },
   ]);
   const ended = store.get().items[0]!;
-  expect(ended).toMatchObject({ state: "done", stage: "已翻译成中文" });
+  expect(ended).toMatchObject({ state: "done", stage: "已翻译为中文" });
   expect(ended.endedAt! - ended.startedAt).toBe(65_000);
   expect(elapsedText(ended.endedAt! - ended.startedAt)).toBe("1 分 05 秒");
   ended.actions[0]!.run();
   expect(opened).toBe(true);
   // An ended item takes no more updates.
   store.update(id, { stage: "认篇" });
-  expect(store.get().items[0]!.stage).toBe("已翻译成中文");
+  expect(store.get().items[0]!.stage).toBe("已翻译为中文");
 
   const failed = store.start({
     title: "导入 1 个 PDF",
-    stage: "正在交文件",
+    stage: "正在上传文件",
     kind: "intake",
   });
-  store.fail(failed, "没有导入：磁盘已满", [{ label: "重试", run: () => {} }]);
+  store.fail(failed, "导入失败：磁盘已满", [{ label: "重试", run: () => {} }]);
   expect(store.get().items[0]).toMatchObject({
     state: "failed",
-    stage: "没有导入：磁盘已满",
+    stage: "导入失败：磁盘已满",
   });
 });
 
 it("keeps the newest ten results, folds to a chip, and lets results go once seen; it outlives the page that started it", () => {
   const store = createProgressStore();
   for (let i = 0; i < KEPT_RESULTS + 3; i++) {
-    const id = store.start({ title: `第 ${i} 项`, stage: "排队", kind: "x" });
+    const id = store.start({ title: `第 ${i} 项`, stage: "排队中", kind: "x" });
     store.finish(id, "已完成");
   }
   const running = store.start({
     title: "进行中的一项",
-    stage: "排队",
+    stage: "排队中",
     kind: "x",
   });
   expect(store.get().items.filter((i) => i.state === "done")).toHaveLength(
@@ -109,7 +109,7 @@ it("keeps the newest ten results, folds to a chip, and lets results go once seen
     local: false,
   });
   expect(store.get().collapsed).toBe(true);
-  store.start({ title: "刚点下的", stage: "排队", kind: "x" });
+  store.start({ title: "刚点下的", stage: "排队中", kind: "x" });
   expect(store.get().collapsed).toBe(false);
   // The store is module state: nothing in it depends on a page or a route.
   const subscriber = { calls: 0 };
@@ -147,7 +147,7 @@ it("tracks a promise and a server task: added before the answer, following the t
   await trackTask(
     {
       title: "解析全文 · 《题名》",
-      stage: "排队",
+      stage: "排队中",
       kind: "parse",
       literatureIds: ["p1"],
     },
@@ -213,7 +213,7 @@ it("tracks a promise and a server task: added before the answer, following the t
     stage: "已解析全文",
   });
 
-  const other = store.start({ title: "x", stage: "排队", kind: "x" });
+  const other = store.start({ title: "x", stage: "排队中", kind: "x" });
   followTask(other, "job-2", undefined, store);
   endTask(
     {
@@ -224,7 +224,7 @@ it("tracks a promise and a server task: added before the answer, following the t
   );
   expect(store.byTask("job-2")).toMatchObject({
     state: "failed",
-    stage: "已结束，2 项没有完成",
+    stage: "已结束，2 项未完成",
   });
   expect(store.byTask("job-2")!.actions.map((a) => a.label)).toEqual([
     "打开任务",
@@ -250,7 +250,7 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
   // Resting long enough on a row without a PDF, with one PDF: the row.
   const still = dropTarget(one, row(false, t - ROW_DWELL_MS), null, t);
   expect(still).toEqual({ kind: "row", id: "p1", title: "Unparsed source" });
-  expect(dropLabel(still, one)).toBe("松开把这个 PDF 补给这一篇");
+  expect(dropLabel(still, one)).toBe("松开后将此 PDF 补充到该文献");
   // Only passing over it, a row with a PDF, two files, or not a PDF: import.
   for (const target of [
     dropTarget(one, row(false, t - ROW_DWELL_MS + 1), null, t),
@@ -284,10 +284,10 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
   ]);
   expect(folderHeld).toEqual({ files: 2, pdfs: 1, folders: 1 });
   expect(dropLabel(root, folderHeld)).toBe(
-    "松开导入文献库 · 按文件夹的层级建文件夹",
+    "松开导入文献库 · 按文件夹层级建立文件夹",
   );
   expect(dropLabel(library, folderHeld)).toBe(
-    "松开导入到「拖入」· 按文件夹的层级建文件夹",
+    "松开导入到「拖入」· 按文件夹层级建立文件夹",
   );
   // A sidebar folder under the pointer wins, whatever is held.
   const folder = dropTarget(
@@ -327,7 +327,7 @@ it("names a task by its kind and object, and a single-paper task by its stage", 
         },
       ]),
     ).title,
-  ).toBe("翻译成日本語");
+  ).toBe("翻译为日本語");
   expect(
     progressSubject(
       job(
@@ -380,8 +380,8 @@ it("names a task by its kind and object, and a single-paper task by its stage", 
     }) as unknown as TaskDetail;
   expect(
     detailProgress(detail([{ status: "running", stage: "acquisition" }])),
-  ).toEqual({ stage: "获取中", count: null });
+  ).toEqual({ stage: "正在获取", count: null });
   expect(
     detailProgress(detail([{ status: "queued", stage: "queued" }])).stage,
-  ).toBe("排队");
+  ).toBe("排队中");
 });

@@ -75,7 +75,7 @@ function Relations({
         !Array.isArray(p.items) ||
         (p.next_cursor !== null && typeof p.next_cursor !== "string")
       )
-        throw new Error("引用分页回执无效");
+        throw new Error("引用分页返回的数据无效，请刷新后重试");
       return {
         items: p.items.map((raw) => {
           const r = record(raw, "reference");
@@ -134,7 +134,7 @@ function Relations({
         ))}
       {!query.isPending &&
         !query.data?.pages.some((page) => page.items.length) && (
-          <p>没有已保存的关系；这不表示原文没有参考文献。</p>
+          <p>尚无已保存的关系，不代表原文无参考文献。</p>
         )}
       {query.hasNextPage && (
         <Button
@@ -153,9 +153,9 @@ function Relations({
             {evidence.data.supports.map((support, index) => (
               <li key={index}>
                 {support.source.kind === "provider_relation"
-                  ? "由元数据供应商提供的关系"
+                  ? "由书目来源提供的关系"
                   : support.source.kind === "metadata_reference_text"
-                    ? `元数据参考文献第 ${support.source.reference_index + 1} 项`
+                    ? `书目参考文献第 ${support.source.reference_index + 1} 条`
                     : `全文参考文献第 ${support.source.reference_index + 1} 项`}
               </li>
             ))}
@@ -476,7 +476,7 @@ export function ReaderInformation({
   ];
   return (
     <>
-      <section className="reader-info-metadata" aria-label="元数据">
+      <section className="reader-info-metadata" aria-label="书目">
         {/* The title is already on the tab and the page; the panel adds the rest. */}
         <dl className="reader-fields">
           {fields.map(([label, value]) => (
@@ -517,7 +517,7 @@ export function ReaderInformation({
               setEditing((value) => (value === "metadata" ? null : "metadata"))
             }
           >
-            {editing === "metadata" ? "收起元数据编辑" : "编辑元数据"}
+            {editing === "metadata" ? "收起书目编辑" : "编辑书目"}
           </Button>
         </div>
         {editing === "metadata" ? <MetadataFields id={id} /> : null}
@@ -540,8 +540,8 @@ export function ReaderInformation({
         ) : (
           <p className="reader-quiet">
             {detail.literature.status === "READY"
-              ? "元数据里没有摘要，可在“编辑元数据”中补上。"
-              : "元数据里没有摘要，解析全文时会从全文补上。"}
+              ? "书目中无摘要，可在“编辑书目”中补充。"
+              : "书目中无摘要，解析全文时将从全文补充。"}
           </p>
         )}
       </section>
@@ -664,7 +664,7 @@ export function ReaderInformation({
               {
                 READY: statusLabels.READY!,
                 ARCHIVING: statusLabels.ARCHIVING!,
-                ARCHIVE_FAILED: "全文解析失败，可以重新生成",
+                ARCHIVE_FAILED: "全文解析失败，可重新解析",
               } as Record<string, string>
             )[detail.literature.status] ??
               (next && !unparsed ? "已解析 PDF，尚无全文" : "尚无全文")}
@@ -782,11 +782,11 @@ export function ReaderInformation({
             <p>
               {/* Reading-experience 3.4: what archiving adds to a draft. */}
               {detail.text_level === "draft"
-                ? "已有未校对的全文，可以阅读和翻译；解析全文后得到已校对的全文，可以改字和运行算子。"
-                : "解析全文后可以读全文、翻译和运行算子。"}
+                ? "已有未校对的全文，可阅读和翻译；解析全文后得到已校对的全文，可编辑文字和运行算子。"
+                : "解析全文后可阅读全文、翻译和运行算子。"}
               {unparsed
-                ? "会先用 MinerU 解析版面，再调用模型校订全文、补全元数据。"
-                : "会调用模型校订全文、补全元数据。"}
+                ? "将使用 MinerU 解析版面，并调用模型校订全文、补全书目。"
+                : "将调用模型校订全文、补全书目。"}
             </p>
           </div>
         ) : null}
@@ -826,9 +826,9 @@ export function ReaderInformation({
         <dl>
           <dt>文献标识</dt>
           <dd>{id}</dd>
-          <dt>元数据修订</dt>
+          <dt>书目修订</dt>
           <dd>{detail.metadata_revision}</dd>
-          <dt>元数据指纹</dt>
+          <dt>书目指纹</dt>
           <dd>{detail.metadata_sha256}</dd>
           {document && (
             <>
@@ -839,7 +839,7 @@ export function ReaderInformation({
             </>
           )}
         </dl>
-        <h4>元数据来源</h4>
+        <h4>书目来源</h4>
         {detail.metadata_observations.map((observation) => (
           <section className="reader-source" key={observation.observation_id}>
             <h4>{observation.provenance.source_name}</h4>

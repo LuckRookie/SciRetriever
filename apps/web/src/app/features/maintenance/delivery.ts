@@ -60,7 +60,7 @@ export function extractionTransport(api: ApiClient) {
           : await extractionPost("operation-read", {
               operation_id: submission.operation_id,
             });
-      if (!selected) throw new Error("operation 未知或已过期");
+      if (!selected) throw new Error("交付操作未知或已过期");
       expectedHash = await extractionSubmissionHash(
         selected as ExtractionOperationResult,
         submission,
@@ -71,7 +71,7 @@ export function extractionTransport(api: ApiClient) {
         expectedManifest.manifest_sha256 !==
         (selected as ExtractionOperationResult).manifest_sha256
       )
-        throw new Error("manifest 与 operation 不匹配");
+        throw new Error("清单与交付操作不匹配");
     }
     const session = await api.fetch("/api/v1/maintenance/session");
     if (!session.ok) throw new Error("维护会话不可用");
@@ -113,7 +113,8 @@ export function extractionTransport(api: ApiClient) {
       parseStrictJsonValue(responseBytes),
       "extraction response",
     );
-    if (envelope.protocol_version !== 1) throw new Error("交付回执无效");
+    if (envelope.protocol_version !== 1)
+      throw new Error("交付返回的数据无效，请刷新后重试");
     if (!response.ok) {
       if (
         Object.keys(envelope).some(
@@ -134,7 +135,7 @@ export function extractionTransport(api: ApiClient) {
       Object.keys(envelope).sort().join() !==
       ["protocol_version", "result"].sort().join()
     )
-      throw new Error("交付回执无效");
+      throw new Error("交付返回的数据无效，请刷新后重试");
     if (
       path === "operation" ||
       path === "operation-read" ||
@@ -151,9 +152,9 @@ export function extractionTransport(api: ApiClient) {
           result.manifest_sha256 !==
             record(selected.manifest, "manifest").manifest_sha256)
       )
-        throw new Error("operation 与请求不匹配");
+        throw new Error("交付操作与请求不匹配");
       if (path !== "operation" && result.operation_id !== selected.operation_id)
-        throw new Error("operation 与当前选择不匹配");
+        throw new Error("交付操作与当前选择不匹配");
       selectedExtractionOperation = result;
       return result;
     }
@@ -169,7 +170,7 @@ export function extractionTransport(api: ApiClient) {
       if (envelope.result === null) return null;
       const result = parseExtractionReceiptResult(envelope.result);
       if (result.receipt_id !== record(request, "receipt request").receipt_id)
-        throw new Error("回执与当前选择不匹配");
+        throw new Error("返回的结果与当前选择不匹配，请刷新后重试");
       return result;
     }
     const cleanup = record(envelope.result, "cleanup result");

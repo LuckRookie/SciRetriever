@@ -393,7 +393,7 @@ it("finds marks of another PDF again, records the place once, and never looks fo
     await readerPanel(page, "批注");
     await expect
       .poll(() => page.locator(".reader-information").innerText())
-      .toContain("属于原来那份文件");
+      .toContain("属于原 PDF 文件");
     // A second opening reads the record: drawn, and nothing more recorded.
     await open();
     await page.locator('[data-pdf-page="1"] .mark-highlight').first().waitFor();

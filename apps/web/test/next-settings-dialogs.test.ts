@@ -179,9 +179,9 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
         .getByRole("button", { name: "保存模型服务", exact: true })
         .isDisabled(),
     ).toBe(true);
-    // The key: only “已保存” or “未填”, never the value.
+    // The key: only “已保存” or “未填写”, never the value.
     expect(await service.locator(".settings-secret-state").textContent()).toBe(
-      "未填",
+      "未填写",
     );
     const secret = "synthetic-service-key-never-shown";
     await service.getByRole("button", { name: "填写", exact: true }).click();
@@ -364,10 +364,10 @@ it("shows one page for an invalid address with the way back to the library", asy
     const notFound = page.locator(".page-not-found");
     await notFound.waitFor();
     expect(await notFound.getByRole("heading").textContent()).toBe(
-      "找不到这个页面",
+      "未找到此页面",
     );
     expect(await notFound.textContent()).toContain(
-      "地址可能写错了，或者这项内容已经不在了。",
+      "地址可能有误，或该内容已不存在。",
     );
     // The invalid parameters are never written back to the reader.
     expect(await page.locator("main").textContent()).not.toContain(

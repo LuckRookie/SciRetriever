@@ -218,7 +218,7 @@ export function FileDrop() {
             result,
             actions: [openPaperAction(target.id, "打开", { reader: "pdf" })],
           }),
-          (error) => ({ reason: `没有补上：${errorMessage(error)}` }),
+          (error) => ({ reason: `补充 PDF 失败：${errorMessage(error)}` }),
         ).then(changed);
         return;
       }

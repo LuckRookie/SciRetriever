@@ -63,7 +63,7 @@ export function ApplyConfiguration() {
       {state.state === "waiting" ? (
         <>
           <span role="status">
-            将在任务结束后生效{work ? `（还有 ${work} 项）` : ""}
+            将在任务结束后生效{work ? `（另有 ${work} 项）` : ""}
           </span>
           {state.can_cancel ? (
             <Button

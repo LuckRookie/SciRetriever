@@ -194,7 +194,7 @@ it("opens the conditions at one press: author, journal, years and tag first, the
         "文章性质",
         "标签范围",
         "文本等级",
-        "全文和 PDF 自带的文字不一样",
+        "全文与 PDF 自带的文字不一致",
         "含扫描页",
         "书目不全",
       ]),
@@ -273,8 +273,8 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "运行算子…（停用）",
     ]);
     const menu = page.getByRole("menu");
-    expect(await menu.innerText()).toContain("需要先有 PDF");
-    expect(await menu.innerText()).toContain("需要先有全文");
+    expect(await menu.innerText()).toContain("尚无 PDF，无法解析全文");
+    expect(await menu.innerText()).toContain("尚无全文，无法运行算子");
     await page.keyboard.press("Escape");
     // Right-click opens the same menu at the pointer; “导出…” acts on the row.
     await row("Unparsed source")

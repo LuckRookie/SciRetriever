@@ -199,7 +199,8 @@ export function ResultList() {
       );
       const envelope = results ? record(response.result, "result list") : null;
       const rows = results ? listField(envelope!, "items") : response.result;
-      if (!Array.isArray(rows)) throw new Error("结果列表回执无效。");
+      if (!Array.isArray(rows))
+        throw new Error("结果列表返回的数据无效，请刷新后重试");
       return {
         rows: rows.map((value) => record(value, "result list entry")),
         next: envelope?.next_after ?? null,
@@ -319,7 +320,7 @@ export function ResultList() {
             })}
             {!data.data.rows.length ? (
               <EmptyState
-                title="没有匹配的已保存结果"
+                title="无匹配的已保存结果"
                 description="调整关键词或检索范围后重试。"
               />
             ) : null}
@@ -403,7 +404,7 @@ function Detail({
           ).result,
         );
         if (collection.collection_id !== collectionId)
-          throw new Error("固定结果集合身份不匹配。");
+          throw new Error("固定的结果集合与当前请求不一致，请刷新后重试。");
         for (const member of collection.members)
           if (member.result) refs.set(member.result.result_id, member.result);
       } else {
@@ -427,7 +428,7 @@ function Detail({
     if (fixed.data?.standalone?.ref.result_id === id)
       return fixed.data.standalone;
     const ref = fixed.data?.refs.get(id);
-    if (!ref) throw new Error("查询结果不属于固定集合。");
+    if (!ref) throw new Error("查询结果不属于该固定集合，请刷新后重试。");
     return queries.fetchQuery({
       queryKey: ["processors", "verified", ref],
       queryFn: () => readProcessorResult(api, ref, signal),
@@ -507,7 +508,8 @@ function Detail({
         }),
       );
       const fields = listField(response, "fields").map((value) => {
-        if (typeof value !== "string") throw new Error("字段回执无效。");
+        if (typeof value !== "string")
+          throw new Error("字段返回的数据无效，请刷新后重试");
         return value;
       });
       const next = response.next_offset;
@@ -517,7 +519,7 @@ function Detail({
           !Number.isSafeInteger(next) ||
           next !== state.offset + state.pageSize)
       )
-        throw new Error("记录分页回执无效。");
+        throw new Error("记录分页返回的数据无效，请刷新后重试");
       return {
         rows,
         descriptions,
@@ -623,7 +625,7 @@ function Detail({
               <span>
                 {ids[0]
                   ? (data.titles.get(ids[0]) ?? "书目暂不可读")
-                  : "没有已验证来源"}
+                  : "无已验证来源"}
               </span>
               <p className="ui-description">
                 {ids.length} 篇来源文献 · {row.record_id}
@@ -818,7 +820,7 @@ function Detail({
         submission.note = "任务已保存，可到任务页核对实际进度。";
       } catch (error) {
         submission.note = submission.jobId
-          ? "任务已保存，启动状态未确认；请查看任务后显式继续。"
+          ? "任务已保存，启动状态未确认；请在任务页查看后手动继续。"
           : `${processingError(error)} 重试同一草稿将核对原提交标识。`;
         throw error;
       } finally {
@@ -1036,7 +1038,7 @@ function Detail({
         </p>
       ) : null}
       <p role="status" className="result-meta">
-        {state.filters.length ? "已应用筛选；修改条件后点击应用筛选。" : null}
+        {state.filters.length ? "已应用筛选；修改条件后须重新应用。" : null}
       </p>
       {problem ? <ErrorNotice message={problem} /> : null}
       {state.selected.size ? (
@@ -1106,7 +1108,7 @@ function Detail({
                   },
                 }
               : {})}
-            empty="当前范围没有匹配记录；空结果不代表全文没有相关信息。"
+            empty="当前范围无匹配记录；空结果不代表全文无相关信息。"
           />
           <div className="result-pagination">
             <span>
@@ -1143,7 +1145,7 @@ function Detail({
       )}
       {standalone ? (
         <Button onPress={() => setExportRef(standalone.ref)}>
-          导出这份完整结果
+          导出完整结果
         </Button>
       ) : null}
       <Drawer
@@ -1163,13 +1165,13 @@ function Detail({
         ) : null}
       </Drawer>
       <Dialog
-        title="导出这份完整结果"
+        title="导出完整结果"
         isOpen={exportRef !== null}
         onOpenChange={(open) => {
           if (!open) setExportRef(null);
         }}
       >
-        <p>导出整份已保存产物，不受当前筛选、页码或选中项影响。</p>
+        <p>导出完整的已保存结果，不受当前筛选、页码或所选项影响。</p>
         <p>
           CSV / Markdown 与覆盖、来源说明一起下载为 ZIP；JSON
           保留完整不可变结果。
@@ -1240,7 +1242,7 @@ function Detail({
           value={state.policy}
           onChange={(policy) => patch({ policy })}
           options={[
-            { value: "require-all", label: "全部输入有效才执行" },
+            { value: "require-all", label: "全部输入有效时执行" },
             { value: "allow-partial", label: "允许部分输入，保留缺口" },
           ]}
         />

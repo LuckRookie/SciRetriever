@@ -88,8 +88,8 @@ function PdfTable({ pdf }: { pdf: Statistics["pdf"] }) {
       <div className="source-statistics-heading">
         <h2 id="source-statistics-pdf">PDF 获取</h2>
         <p>
-          {count.format(pdf.documents)} 篇 · 拿到 {count.format(pdf.obtained)} ·
-          未获取 {count.format(pdf.not_obtained)}
+          {count.format(pdf.documents)} 篇 · 已获取 {count.format(pdf.obtained)}{" "}
+          · 未获取 {count.format(pdf.not_obtained)}
         </p>
       </div>
       {sources.length ? (
@@ -98,8 +98,8 @@ function PdfTable({ pdf }: { pdf: Statistics["pdf"] }) {
             <tr>
               <th scope="col">来源</th>
               <th scope="col">尝试</th>
-              <th scope="col">拿到</th>
-              <th scope="col">拿到比例</th>
+              <th scope="col">获取</th>
+              <th scope="col">获取比例</th>
               <th scope="col">错误</th>
             </tr>
           </thead>
@@ -124,7 +124,7 @@ function PdfTable({ pdf }: { pdf: Statistics["pdf"] }) {
           </tbody>
         </table>
       ) : (
-        <p className="source-statistics-since">没有 PDF 来源记录。</p>
+        <p className="source-statistics-since">尚无 PDF 来源记录。</p>
       )}
     </section>
   );
@@ -137,7 +137,7 @@ function MetadataTable({ metadata }: { metadata: Statistics["metadata"] }) {
   return (
     <section aria-labelledby="source-statistics-metadata">
       <div className="source-statistics-heading">
-        <h2 id="source-statistics-metadata">元数据获取</h2>
+        <h2 id="source-statistics-metadata">书目获取</h2>
         <p>
           检索 {count.format(metadata.topic_searches)} 次 · 补全{" "}
           {count.format(metadata.lookup_documents)} 篇 · 引用{" "}
@@ -196,7 +196,7 @@ function MetadataTable({ metadata }: { metadata: Statistics["metadata"] }) {
           </tbody>
         </table>
       ) : (
-        <p className="source-statistics-since">没有元数据来源记录。</p>
+        <p className="source-statistics-since">尚无书目来源记录。</p>
       )}
     </section>
   );
@@ -248,8 +248,8 @@ export default function SourceStatistics() {
         <div className="source-statistics">
           <p className="source-statistics-since">
             {value.recorded_since
-              ? `统计起点 ${new Date(value.recorded_since).toLocaleDateString("zh-CN")}，更早的任务没有逐来源记录`
-              : "还没有带逐来源记录的任务"}
+              ? `统计起点 ${new Date(value.recorded_since).toLocaleDateString("zh-CN")}，更早的任务无逐来源记录`
+              : "尚无带逐来源记录的任务"}
           </p>
           <PdfTable pdf={value.pdf} />
           <MetadataTable metadata={value.metadata} />

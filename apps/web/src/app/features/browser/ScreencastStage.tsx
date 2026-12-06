@@ -116,7 +116,7 @@ export const ScreencastStage = forwardRef<
     void current.input(input).catch((error: unknown) => {
       onFeedback(
         error instanceof ScreencastInputError
-          ? `页面没有接受这次操作：${problemText(error.problem?.display ?? "error")}`
+          ? `页面未接受此操作：${problemText(error.problem?.display ?? "error")}`
           : errorMessage(error),
       );
     });
@@ -175,7 +175,7 @@ export const ScreencastStage = forwardRef<
     : state.status === "reconnecting"
       ? "连接中断，正在重新连接…"
       : state.status === "no-frame"
-        ? `这个${pageKinds[state.pageKind ?? ""] ?? "页面"}暂时没有画面`
+        ? `该${pageKinds[state.pageKind ?? ""] ?? "页面"}尚无画面`
         : state.status === "closed"
           ? "会话已结束"
           : !state.painted
@@ -192,7 +192,7 @@ export const ScreencastStage = forwardRef<
         ref={canvas}
         className="browser-frame"
         role="img"
-        aria-label="Browser 页面实时画面"
+        aria-label="浏览器页面实时画面"
         data-readonly={readOnly || undefined}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={(event) => {

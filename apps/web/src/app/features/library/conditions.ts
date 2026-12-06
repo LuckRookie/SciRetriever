@@ -11,7 +11,7 @@ import { statusLabels } from "../../strings.js";
  * chip clears; 共同视野 names a scope an Agent sends with the same words.
  */
 /** The draft-difference filter in words (page specs “界面用词”). */
-export const DIFFERS_LABEL = "全文和 PDF 自带的文字不一样";
+export const DIFFERS_LABEL = "全文与 PDF 自带的文字不一致";
 /** Text levels in words (page specs “文献库”, reading-experience 3.4). */
 export const TEXT_LEVEL_LABELS = {
   draft: "未校对",
@@ -84,7 +84,7 @@ export function queryConditions(
                     key === "has_primary_pdf"
                   ? value
                     ? "有"
-                    : "没有"
+                    : "无"
                   : key === "needs_metadata"
                     ? "是"
                     : Array.isArray(value)

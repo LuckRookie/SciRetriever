@@ -88,7 +88,7 @@ it.each(["no-preference", "reduce"] as const)(
       await page
         .getByRole("button", { name: "观看 Agent", exact: true })
         .click();
-      const picture = page.getByRole("img", { name: "Browser 页面实时画面" });
+      const picture = page.getByRole("img", { name: "浏览器页面实时画面" });
       await expect.poll(() => painted(page)).toBeGreaterThan(0);
       // Watching, even with the pointer over the picture, never takes control.
       await picture.hover({ position: { x: 60, y: 60 } });
@@ -99,7 +99,7 @@ it.each(["no-preference", "reduce"] as const)(
       await expect.poll(() => source.inputs).toBeGreaterThanOrEqual(2);
       await expect
         .poll(() => page.locator(".browser-control-note").textContent())
-        .toContain("你在操作 · Agent 已暂停");
+        .toContain("人工操作中 · Agent 已暂停");
       const controller = session.view().control.controller_id;
       expect(controller).not.toBeNull();
 
@@ -137,7 +137,7 @@ it.each(["no-preference", "reduce"] as const)(
       await picture.click({ position: { x: 40, y: 40 } });
       await expect
         .poll(() => page.locator(".browser-feedback").textContent())
-        .toContain("页面没有接受这次操作");
+        .toContain("页面未接受此操作");
       // The Agent is paused by the attempt, but the press never reached the new page.
       expect(source.inputs).toBe(before);
       holdFrames = false;

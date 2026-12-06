@@ -261,7 +261,7 @@ export function ProgressArea({
               : `已完成 ${unseen.toLocaleString()}`}
             {waiting ? (
               <span className="progress-chip-waiting">
-                {` · ${waiting.toLocaleString()} 项给你看`}
+                {` · ${waiting.toLocaleString()} 项待查看`}
               </span>
             ) : null}
           </button>

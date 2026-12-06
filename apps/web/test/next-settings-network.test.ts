@@ -44,7 +44,9 @@ it("saves the proxy and the requesters that use it separately, tests the proxy, 
   try {
     const page = w.page;
     // Without a saved address nothing can be routed, tested or authenticated.
-    expect(await page.getByText("先填写并保存代理地址。").count()).toBe(1);
+    expect(await page.getByText("填写并保存代理地址后可选择。").count()).toBe(
+      1,
+    );
     expect(
       await page
         .getByRole("button", { name: "测试代理", exact: true })
@@ -67,7 +69,9 @@ it("saves the proxy and the requesters that use it separately, tests the proxy, 
     await page
       .getByRole("textbox", { name: "代理地址", exact: true })
       .fill("http://127.0.0.1:7891");
-    await page.getByRole("button", { name: "保存走代理", exact: true }).click();
+    await page
+      .getByRole("button", { name: "保存代理范围", exact: true })
+      .click();
     await expect
       .poll(async () => (await owner!.read()).configuration.network.via_proxy)
       .toMatchObject({ sources: ["semantic-scholar"], browser: true });
@@ -83,7 +87,7 @@ it("saves the proxy and the requesters that use it separately, tests the proxy, 
     // have nothing left to save, the address edit still does.
     expect(
       await page
-        .getByRole("button", { name: "保存走代理", exact: true })
+        .getByRole("button", { name: "保存代理范围", exact: true })
         .isDisabled(),
     ).toBe(true);
     expect(

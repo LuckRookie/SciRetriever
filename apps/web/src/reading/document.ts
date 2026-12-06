@@ -65,6 +65,9 @@ import {
 import { readLayers } from "./layers/read.js";
 import { attachLayers, type LayersView } from "./layers/view.js";
 
+/** A continuation that no longer fits the fixed range; the reader says so by its kind, not its words. */
+class ContinuationError extends Error {}
+
 export async function renderDocument(
   ctx: ReadingContext,
   frame: ReaderFrame,
@@ -316,8 +319,8 @@ export async function renderDocument(
   const labels = frame.textLabels ?? {
     untranslated: "未译",
     marks: (count: number) => `批注 ${count}`,
-    marksAction: (count: number) => `这段有 ${count} 条批注`,
-    loadFailed: "译文没有读到，按原文显示。",
+    marksAction: (count: number) => `本段有 ${count} 条批注`,
+    loadFailed: "未读取到译文，已按原文显示。",
   };
   /**
    * Reads the version's translation, kept once read; false when it could
@@ -1315,13 +1318,13 @@ export async function renderDocument(
         result.actual_range.start_utf8 !== end ||
         result.actual_range.end_utf8 <= end
       )
-        throw new Error("正文续读范围不连续");
+        throw new ContinuationError("正文续读范围不连续");
       const nextEnd = result.actual_range.end_utf8;
-      if (nextEnd > total) throw new Error("正文续读超出固定范围");
+      if (nextEnd > total) throw new ContinuationError("正文续读超出固定范围");
       if (!result.continuation && nextEnd !== total)
-        throw new Error("正文尚未完整，缺少续读游标");
+        throw new ContinuationError("正文尚未完整，缺少续读位置");
       if (result.continuation && nextEnd === total)
-        throw new Error("完整正文范围不应仍有续读游标");
+        throw new ContinuationError("正文范围已完整，但仍带续读位置");
       // Commit progress only after all range checks, so a rejected response
       // cannot poison the cursor or make an explicit retry a no-op.
       text += result.text;
@@ -1346,7 +1349,7 @@ export async function renderDocument(
         // its technical details.
         const detail = error instanceof Error ? error.message : String(error);
         frame.onIssue?.(
-          /续读/u.test(detail)
+          error instanceof ContinuationError
             ? "正文续读位置失效，请重新打开。"
             : readerErrorMessage(error, "正文无法完成读取或校验，请重试。"),
           async () => {
@@ -1457,7 +1460,7 @@ export async function renderDocument(
       await load();
     const found = pdfToText(blocksOf(), pageNumber, ratio);
     if (!found) {
-      frame.onNote?.(`全文中找不到第 ${pageNumber} 页的对应段落。`);
+      frame.onNote?.(`全文中未找到第 ${pageNumber} 页的对应段落。`);
       return;
     }
     const segment = segments[found.index]!;
@@ -1477,7 +1480,7 @@ export async function renderDocument(
     frame.onNote?.(
       found.exact
         ? null
-        : `全文中找不到第 ${pageNumber} 页的对应段落，已停在最接近处。`,
+        : `全文中未找到第 ${pageNumber} 页的对应段落，已停在最接近处。`,
     );
   };
   let pendingFollow: { anchor: ReadingAnchor; done: () => void } | null = null;
@@ -1593,7 +1596,7 @@ export async function renderDocument(
     cursor = page.next_cursor;
   } while (cursor);
   if (!frame.onOutline && !frame.outline.childElementCount)
-    frame.outline.textContent = "没有可靠章节目录；正文仍可连续阅读。";
+    frame.outline.textContent = "尚无可靠的章节目录，正文仍可连续阅读。";
   while (!finished && end < targetEnd && initialRevision === jumpRevision)
     await load();
   if (initialRevision === jumpRevision) {
@@ -1663,9 +1666,9 @@ export async function renderDocument(
         found.here ? `${i >= 0 ? i + 1 : "–"} / ${found.here}` : "无结果",
         found.away && found.awayStart !== null
           ? {
-              text: `另 ${found.away} 处在不排进${shown === "overview" ? "概览" : "脉络"}的段里，`,
+              text: `另有 ${found.away} 处位于未纳入${shown === "overview" ? "概览" : "脉络"}的段落中，`,
               action: {
-                label: shown === "overview" ? "到脉络里看" : "到全文里看",
+                label: shown === "overview" ? "在脉络中查看" : "在全文中查看",
                 run: () => {
                   const start = found.awayStart!;
                   pendingFrom = start;
@@ -1753,7 +1756,7 @@ export async function renderDocument(
         !hits.length
           ? "无结果"
           : `${index < 0 ? "–" : index + 1} / ${hits.length}`,
-        finished ? undefined : { text: "只查了已加载的部分" },
+        finished ? undefined : { text: "仅检索已加载的部分" },
       );
     };
     status();
@@ -1940,7 +1943,7 @@ export async function renderDocument(
     if (!ctx.signal.aborted) {
       frame.onLayers?.(false);
       frame.onNote?.(
-        readerErrorMessage(error, "概览与脉络没有读到，按全文显示。"),
+        readerErrorMessage(error, "未读取到概览与脉络，已按全文显示。"),
       );
     }
   }

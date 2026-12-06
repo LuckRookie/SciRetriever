@@ -146,7 +146,7 @@ export async function resolveReadingSources(
         asset_id: assetId,
       });
       if (result.evidence.target_kind !== "material")
-        throw new Error("原始材料回执无效");
+        throw new Error("原始材料返回的数据无效，请刷新后重试");
       material = result.evidence.material;
       if (!expectedHash || material.asset_sha256 !== expectedHash)
         throw new Error("固定 PDF 与来源 hash 不匹配");
@@ -312,7 +312,8 @@ export async function readDraftDifferences(
     at += b.length;
   }
   const list: unknown = JSON.parse(new TextDecoder().decode(all));
-  if (!Array.isArray(list)) throw new Error("未校对全文的差异回执无效");
+  if (!Array.isArray(list))
+    throw new Error("未校对全文的差异返回的数据无效，请刷新后重试");
   return list.map((item) => parseDraftDifference(item));
 }
 /**

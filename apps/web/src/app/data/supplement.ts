@@ -23,8 +23,8 @@ export async function supplementPdf(
       ? (result.file as { status?: unknown })
       : null;
   return answer?.status === "existing"
-    ? "库里已有相同的 PDF，没有重复保存。"
+    ? "文献库中已有相同的 PDF，未重复保存。"
     : answer?.status === "conflict"
-      ? "这篇文献已有另一份 PDF，没有替换。"
-      : "已补上 PDF";
+      ? "本文献已有另一份 PDF，未替换。"
+      : "已补充 PDF";
 }

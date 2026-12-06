@@ -50,13 +50,15 @@ it("recognizes PDFs by name or content, exports by the contract's rules, and not
     "notes.txt",
     "figure.png",
   ]);
-  expect(dropProblem(sorted)).toBe("一次只接受一个导出文件，这次放进了 4 个。");
+  expect(dropProblem(sorted)).toBe(
+    "一次只能放入一个导出文件，本次放入了 4 个。",
+  );
   expect(
     dropProblem({ pdfs: [], unknown: [], exports: sorted.exports.slice(0, 1) }),
   ).toBeNull();
   // Only files it cannot take: no batch at all.
   expect(dropProblem({ pdfs: [], unknown: sorted.unknown, exports: [] })).toBe(
-    "没有可以导入的文件：只接受 PDF 和书目导出文件。",
+    "无可导入的文件：仅接受 PDF 和书目导出文件。",
   );
 });
 
@@ -128,7 +130,7 @@ it("leaves a loose XML it cannot read to a format chosen by hand, and says why a
   ).exports;
   expect([json!.format, json!.encoding]).toEqual(["csl-json", "gb18030"]);
   expect(encodingProblem(json!, "csl-json")).toBe(
-    "这个文件不是 UTF-8 编码，CSL JSON 只接受 UTF-8；请另存为 UTF-8 后再放入，或选择别的格式。",
+    "此文件不是 UTF-8 编码，CSL JSON 仅接受 UTF-8；请另存为 UTF-8 后再放入，或选择其他格式。",
   );
   expect(encodingProblem(json!, "ris")).toBeNull();
 });

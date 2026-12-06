@@ -399,7 +399,7 @@ function notes(
   pop.className = "ui-popover ft-mark-pop";
   pop.popover = "auto";
   pop.setAttribute("role", "dialog");
-  pop.setAttribute("aria-label", `这段的 ${inside.length} 条批注`);
+  pop.setAttribute("aria-label", `本段的 ${inside.length} 条批注`);
   for (const m of inside) {
     const item = document.createElement("div");
     item.className = "ft-mark-note";

@@ -29,7 +29,7 @@ it("explains citation scope and keeps a late graph response from replacing stati
     );
     expect(await page.locator(".citation-map").count()).toBe(0);
     expect(await page.locator(".ui-empty").textContent()).toContain(
-      "不表示全库没有引用",
+      "不表示全库无引用",
     );
     await page
       .getByRole("button", { name: "查看整个文献库", exact: true })
@@ -87,8 +87,8 @@ it("shows one figure per available distribution, switches all figures to tables 
     expect(await page.getByRole("tab", { name: "表格" }).count()).toBe(0);
     const note = (await page.locator(".ui-page-note").textContent()) ?? "";
     expect(note).toContain("不做推断");
-    if (!titles.includes("元数据关键词"))
-      expect(note).toContain("暂无关键词元数据");
+    if (!titles.includes("书目关键词"))
+      expect(note).toContain("尚无书目关键词");
     const years = figures.filter({ hasText: "年份分布" });
     const columns = await years.locator(".year-column").count();
     expect(columns).toBeGreaterThan(0);

@@ -124,13 +124,13 @@ it("makes a waiting show an item that waits for you, answers it, and folds it on
   const items = store.get().items;
   expect(items.map((i) => [i.title, i.stage, i.state, i.kind]).sort()).toEqual(
     [
-      ["Agent 给你看 · 含能材料", "第 1 项", "waiting", SHOW_KIND],
-      ["Agent 给你看 · 任务", "第 2 项", "waiting", SHOW_KIND],
+      ["Agent 展示 · 含能材料", "第 1 项", "waiting", SHOW_KIND],
+      ["Agent 展示 · 任务", "第 2 项", "waiting", SHOW_KIND],
     ].sort(),
   );
   const folder = items.find((i) => i.title.endsWith("含能材料"))!;
   expect(folder.waitingSince).toBe(Date.parse("2026-12-05T06:30:00.000Z"));
-  expect(folder.actions.map((a) => a.label)).toEqual(["打开", "不用了"]);
+  expect(folder.actions.map((a) => a.label)).toEqual(["打开", "忽略"]);
   // Read again: not twice.
   syncSharedShows(shows, ctx);
   expect(store.get().items).toHaveLength(2);
@@ -140,9 +140,7 @@ it("makes a waiting show an item that waits for you, answers it, and folds it on
     ["/api/shared-view/shows/resolve", { show_id: ID(1), action: "dismissed" }],
   ]);
   expect(changed).toHaveLength(1);
-  expect(store.get().items.map((i) => i.title)).toEqual([
-    "Agent 给你看 · 任务",
-  ]);
+  expect(store.get().items.map((i) => i.title)).toEqual(["Agent 展示 · 任务"]);
   // Answered in another tab: no longer waiting, it folds here too.
   syncSharedShows([{ ...shows[1]!, status: "opened" }] as Shows, ctx);
   expect(store.get().items).toHaveLength(0);
@@ -178,8 +176,8 @@ it("names a set of conditions as the library's condition bar does, and an empty 
       .sort(),
   ).toEqual(
     [
-      "Agent 给你看 · 文献库",
-      "Agent 给你看 · 文献库 · 有全文 · 起始年份：2020",
+      "Agent 展示 · 文献库",
+      "Agent 展示 · 文献库 · 有全文 · 起始年份：2020",
     ].sort(),
   );
 });

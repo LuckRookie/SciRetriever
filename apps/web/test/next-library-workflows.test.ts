@@ -167,7 +167,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
       .waitFor();
     // No old data in this browser: no way to import.
     expect(
-      await views.getByRole("menuitem", { name: /^导入这个浏览器/u }).count(),
+      await views.getByRole("menuitem", { name: /^导入此浏览器/u }).count(),
     ).toBe(0);
     // Applying a filter reads only: nothing in the catalog changes.
     const before = JSON.stringify(await list());
@@ -178,14 +178,14 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
       .poll(() => new URL(page.url()).searchParams.get("sort"))
       .toBe("title-desc");
     expect(JSON.stringify(await list())).toBe(before);
-    // “用当前条件更新这项筛选”: the current condition replaces the saved one; the name stays.
+    // “以当前条件更新此筛选”: the current condition replaces the saved one; the name stays.
     await searchLibrary(page, "Synthetic");
     await expect
       .poll(() => new URL(page.url()).searchParams.get("query") ?? "")
       .toContain("Synthetic");
     views = await openSavedViews(page);
     await views
-      .getByRole("menuitem", { name: "用当前条件更新这项筛选", exact: true })
+      .getByRole("menuitem", { name: "以当前条件更新此筛选", exact: true })
       .click();
     await expect
       .poll(
@@ -301,7 +301,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
       .click();
     await page
       .locator(".ui-toast")
-      .filter({ hasText: "没有导出筛选。" })
+      .filter({ hasText: "导出筛选失败：" })
       .waitFor();
     page.off("download", counted);
     expect(downloads).toBe(0);
@@ -329,7 +329,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
     views = await openSavedViews(page);
     await views
       .getByRole("menuitem", {
-        name: "导入这个浏览器里保存的筛选（5 项）",
+        name: "导入此浏览器中保存的筛选（5 项）",
         exact: true,
       })
       .click();
@@ -342,7 +342,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
       "导入 1 项，改名 1 项，跳过 1 项，未导入 2 项。",
     );
     expect(await report.innerText()).toContain("已改名导入：Existing (2)");
-    expect(await report.innerText()).toContain("未导入：条件不合格");
+    expect(await report.innerText()).toContain("未导入：条件无效");
     await page.keyboard.press("Escape");
     // The old data stays, each item marked; the entry is gone.
     const stored = JSON.parse(
@@ -361,7 +361,7 @@ it("keeps saved filters in the catalog: the menu applies, saves and deletes thro
     views = await openSavedViews(page);
     await views.getByRole("menuitem", { name: "Mine", exact: true }).waitFor();
     expect(
-      await views.getByRole("menuitem", { name: /^导入这个浏览器/u }).count(),
+      await views.getByRole("menuitem", { name: /^导入此浏览器/u }).count(),
     ).toBe(0);
     await page.keyboard.press("Escape");
     // The same data again creates nothing.
@@ -468,7 +468,7 @@ it("marks draft rows, filters and sorts by the draft facts, and hands the result
       ]),
     );
     expect(sorts).not.toContain("被结果引用：多到少");
-    expect(sorts).not.toContain("找不到的引用：多到少");
+    expect(sorts).not.toContain("未找到的引用：多到少");
     await page.keyboard.press("Escape");
     await select(page, "排序", "与 PDF 自带文字的差异：多到少");
     expect(new URL(page.url()).searchParams.get("sort")).toBe(
@@ -485,14 +485,14 @@ it("marks draft rows, filters and sorts by the draft facts, and hands the result
     // The draft facts are among “更多条件”.
     await openMoreConditions(page);
     await select(page, "文本等级", "未校对");
-    await select(page, "全文和 PDF 自带的文字不一样", "没有");
+    await select(page, "全文与 PDF 自带的文字不一致", "无");
     await expect.poll(() => page.locator(".paper-row").count()).toBe(1);
     expect(
       JSON.parse(new URL(page.url()).searchParams.get("query")!),
     ).toMatchObject({ text_levels: ["draft"], has_draft_differences: false });
     const chips = await page.locator(".library-applied").innerText();
     expect(chips).toContain("文本等级：未校对");
-    expect(chips).toContain("全文和 PDF 自带的文字不一样：没有");
+    expect(chips).toContain("全文与 PDF 自带的文字不一致：无");
     // “批量操作 → 解析全文…” opens the archiving scope with its count.
     await page.getByRole("button", { name: "批量操作", exact: true }).click();
     await page
@@ -573,7 +573,7 @@ it("shows the filter menu with the import entry and the import report (plan 25 b
       await page.keyboard.press("Escape");
     }
     const views = await openSavedViews(page);
-    await views.getByRole("menuitem", { name: /^导入这个浏览器/u }).click();
+    await views.getByRole("menuitem", { name: /^导入此浏览器/u }).click();
     await page.getByRole("dialog", { name: "导入的筛选" }).waitFor();
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(output, "import-report-dark.png") });

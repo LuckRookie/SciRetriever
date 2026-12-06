@@ -89,13 +89,13 @@ it("picks citation seeds from the library by search or pasted number, each once 
     ).toBe(0);
     const start = page.getByRole("button", { name: "开始扩展", exact: true });
     expect(await start.isDisabled()).toBe(true);
-    await page.getByText("先选种子文献", { exact: true }).waitFor();
+    await page.getByText("请选择种子文献", { exact: true }).waitFor();
     const search = page.getByRole("searchbox", {
       name: "种子文献",
       exact: true,
     });
     const options = page
-      .getByRole("listbox", { name: "文献候选" })
+      .getByRole("listbox", { name: "匹配的文献" })
       .getByRole("option");
     // By title: 标题 · 第一作者 · 年份.
     await search.fill("Nitrogen-rich");
@@ -110,9 +110,9 @@ it("picks citation seeds from the library by search or pasted number, each once 
       0,
     );
     expect(await start.isDisabled()).toBe(false);
-    expect(await page.getByText("先选种子文献", { exact: true }).count()).toBe(
-      0,
-    );
+    expect(
+      await page.getByText("请选择种子文献", { exact: true }).count(),
+    ).toBe(0);
     // By keyboard: ↓ from the search goes into the results, Enter picks.
     await search.fill("Unparsed");
     await expect
@@ -165,7 +165,7 @@ it("picks citation seeds from the library by search or pasted number, each once 
     await start.waitFor();
     // 全部移除 empties the list and returns to the search.
     await seeds.getByRole("button", { name: "全部移除" }).click();
-    await page.getByText("先选种子文献", { exact: true }).waitFor();
+    await page.getByText("请选择种子文献", { exact: true }).waitFor();
     expect(await start.isDisabled()).toBe(true);
     await expect.poll(() => focused(page)).toBe("INPUT");
     expect(w.errors).toEqual([]);

@@ -160,7 +160,7 @@ function ViewText({
         <button
           type="button"
           className="reader-page-header-page"
-          aria-label={`第 ${pdf.page} / ${pdf.total} 页，跳到页`}
+          aria-label={`第 ${pdf.page} / ${pdf.total} 页，跳转到指定页`}
           onClick={() => setEditing(true)}
         >
           第 {pdf.page} / {pdf.total} 页

@@ -109,9 +109,9 @@ it("downloads a complete large result in the browser and rejects altered transfe
     await w.page.goto(url.href);
     await expect
       .poll(() => w.page.getByRole("main").textContent(), { timeout: 20000 })
-      .toContain("导出这份完整结果");
+      .toContain("导出完整结果");
     await w.page
-      .getByRole("button", { name: "导出这份完整结果", exact: true })
+      .getByRole("button", { name: "导出完整结果", exact: true })
       .click();
     await w.page.getByRole("button", { name: /导出格式/ }).click();
     await w.page.getByRole("option", { name: "JSON", exact: true }).click();
@@ -142,7 +142,7 @@ it("downloads a complete large result in the browser and rejects altered transfe
       .toContain("校验失败");
     expect(
       await w.page
-        .getByRole("button", { name: "导出这份完整结果", exact: true })
+        .getByRole("button", { name: "导出完整结果", exact: true })
         .count(),
     ).toBe(0);
     expect(w.env.modelCalls).toBe(0);

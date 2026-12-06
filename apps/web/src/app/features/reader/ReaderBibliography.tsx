@@ -69,7 +69,7 @@ export function ReaderBibliography({
           >
             <p>
               {exhausted
-                ? "自动找过，没找到 PDF。可以自己上传。"
+                ? "已自动查找，没找到 PDF。可手动上传。"
                 : "尚无全文。"}
             </p>
             {canAct && !exhausted ? (

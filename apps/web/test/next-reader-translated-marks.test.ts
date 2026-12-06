@@ -175,7 +175,7 @@ it("draws marks on the translated page as colour bars beside their block, with t
 
     // A bar opens the block's notes; Esc closes them, the view stays.
     await bars.first().click();
-    const pop = page.getByRole("dialog", { name: "这段的 2 条批注" });
+    const pop = page.getByRole("dialog", { name: "本段的 2 条批注" });
     await pop.waitFor();
     await pop.getByText("Check the DOI.").waitFor();
     expect(

@@ -83,7 +83,7 @@ async function labels(page: Page) {
   await chooseOperator(page, "问答标注");
   await next(page);
   await page
-    .getByRole("textbox", { name: "对每篇文献问一个问题" })
+    .getByRole("textbox", { name: "对每篇文献提出一个问题" })
     .fill("Does the source report a measurement?");
 }
 /** Confirm the specification and start; the final press is the only model trigger. */
@@ -351,7 +351,7 @@ it("retains drafts and idempotent requests after a lost save receipt and a faile
     await reopen(w.page);
     expect(
       await w.page
-        .getByRole("textbox", { name: "对每篇文献问一个问题" })
+        .getByRole("textbox", { name: "对每篇文献提出一个问题" })
         .inputValue(),
     ).toContain("measurement");
     await w.page.route(
@@ -416,7 +416,7 @@ it("preserves a valid form and reports a durable model configuration failure wit
     await reopen(w.page);
     expect(
       await w.page
-        .getByRole("textbox", { name: "对每篇文献问一个问题" })
+        .getByRole("textbox", { name: "对每篇文献提出一个问题" })
         .inputValue(),
     ).toContain("measurement");
     expect(await w.env.app.jobs!.listJobs(10)).toHaveLength(1);
@@ -561,7 +561,7 @@ it("keeps cross-page selections and fixed evidence while exporting every origina
       await w.env.app.processorRead!.byId(ref.result_id),
     );
     await w.page
-      .getByRole("dialog", { name: "导出这份完整结果" })
+      .getByRole("dialog", { name: "导出完整结果" })
       .getByRole("button", { name: "关闭对话框", exact: true })
       .click();
     const original = await w.env.app.processorRead!.byId(ref.result_id);
@@ -667,7 +667,7 @@ it("cancels an explicit processor task and refuses its late model response", asy
     await w.page.getByRole("button", { name: "查看任务", exact: true }).click();
     await w.page.getByRole("button", { name: "取消任务", exact: true }).click();
     await w.page
-      .getByRole("dialog", { name: "取消这个任务？" })
+      .getByRole("dialog", { name: "取消此任务？" })
       .getByRole("button", { name: "取消任务", exact: true })
       .click();
     release();

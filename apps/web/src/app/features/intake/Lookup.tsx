@@ -73,17 +73,17 @@ export function Lookup() {
           variant="primary"
           isPending={submit.isPending}
           disabledReason={
-            !lines ? "先在上面贴入要找的文献" : over ? TOO_MANY : undefined
+            !lines ? "请在上方输入要查找的文献" : over ? TOO_MANY : undefined
           }
           onPress={() => submit.mutate(text)}
         >
-          查找这些文献
+          查找文献
         </Button>
       </div>
       {submit.isError ? (
         <ErrorNotice
           message={errorMessage(submit.error)}
-          retained="输入的内容还在，改好后可以再查找；文献库没有变化。"
+          retained="输入内容已保留，修改后可重新查找；文献库未变化。"
         />
       ) : null}
     </div>

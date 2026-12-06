@@ -99,7 +99,7 @@ it("preserves drafts across section publications and conflicts, explains restart
       .getByRole("textbox", { name: "浏览器个人资料", exact: true })
       .fill("synthetic-unsaved-profile");
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("501");
     armStatus = true;
     await page
@@ -129,17 +129,17 @@ it("preserves drafts across section publications and conflicts, explains restart
     };
     await owner!.publishConfiguration(updated, saved.revision, ["sources"]);
     await page
-      .getByRole("textbox", { name: "元数据结果上限", exact: true })
+      .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("43");
     await page
       .getByRole("button", { name: "保存来源配置", exact: true })
       .click();
     await expect
       .poll(() => page.getByRole("alert").allTextContents())
-      .toContainEqual(expect.stringContaining("revision 冲突"));
+      .toContainEqual(expect.stringContaining("保存冲突"));
     expect(
       await page
-        .getByRole("textbox", { name: "元数据结果上限", exact: true })
+        .getByRole("textbox", { name: "书目结果上限", exact: true })
         .inputValue(),
     ).toBe("43");
     expect((await owner!.read()).configuration.sources.metadata.limit).toBe(88);
@@ -159,7 +159,7 @@ it("preserves drafts across section publications and conflicts, explains restart
     await expect
       .poll(() =>
         page
-          .getByRole("textbox", { name: "元数据结果上限", exact: true })
+          .getByRole("textbox", { name: "书目结果上限", exact: true })
           .inputValue(),
       )
       .toBe("88");
@@ -179,7 +179,7 @@ it("preserves drafts across section publications and conflicts, explains restart
       exact: true,
     });
     const core = directory.getByRole("row").filter({ hasText: "CORE" });
-    await core.getByRole("button", { name: /缺 API Key/ }).click();
+    await core.getByRole("button", { name: /缺少 API Key/ }).click();
     const syntheticSecret = "synthetic-ui-secret-never-returned";
     const secret = directory.locator(".source-secret input").first();
     await secret.fill(syntheticSecret);

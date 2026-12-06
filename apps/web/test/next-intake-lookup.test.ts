@@ -30,7 +30,7 @@ it("finds named papers line by line and takes them in: recognized, in the librar
       name: "每行一篇：DOI、文献的网址，或完整的标题。",
     });
     const find = panel.getByRole("button", {
-      name: "查找这些文献",
+      name: "查找文献",
       exact: true,
     });
     const count = panel.locator(".intake-lookup-count");
@@ -69,27 +69,29 @@ it("finds named papers line by line and takes them in: recognized, in the librar
     // confirmation, no choosing among possible works.
     await view
       .locator(".intake-batch-state .ui-badge")
-      .filter({ hasText: /^(完成|部分完成)$/u })
+      .filter({ hasText: /^(已完成|部分完成)$/u })
       .waitFor({ timeout: 30_000 });
     expect(
       await view.getByRole("button", { name: "确认入库", exact: true }).count(),
     ).toBe(0);
     // The report puts each line in its own part, by line number.
-    expect(await part("认出的").locator("li").innerText()).toMatch(
+    expect(await part("已识别的").locator("li").innerText()).toMatch(
       /^1\s+https:\/\/doi\.org\/10\.5555\/lookup-unique$/u,
     );
     expect(await part("已在库的").locator("li").innerText()).toMatch(
       new RegExp(`^2\\s+doi:${FIXTURE_DOI.replace(/\./gu, "\\.")}$`, "u"),
     );
     // The twin title has two possible works: left out, its candidates shown.
-    const twins = part("可能是这一篇 · 没有入库，请给 DOI 再加").locator("li");
+    const twins = part("可能匹配 · 未入库，补充 DOI 后可重新加入").locator(
+      "li",
+    );
     expect(await twins.innerText()).toMatch(
       /^4\s+Twin titled synthetic article\s+候选：.*Ada (Tester|Other)/u,
     );
-    expect(await part("没有导入的内容").locator("li").innerText()).toMatch(
-      /^5\s+https:\/\/example\.org\/some\/article\s+不支持这个网址/u,
+    expect(await part("未导入的内容").locator("li").innerText()).toMatch(
+      /^5\s+https:\/\/example\.org\/some\/article\s+不支持此网址/u,
     );
-    expect(await view.getByRole("region", { name: /^没认出/u }).count()).toBe(
+    expect(await view.getByRole("region", { name: /^未识别/u }).count()).toBe(
       0,
     );
     // The library line was matched there: no source was asked about it.

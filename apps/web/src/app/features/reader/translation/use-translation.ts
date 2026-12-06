@@ -57,16 +57,16 @@ function readSettings(): TranslationSettings {
 }
 /** What went wrong in the model call behind a failed translation. */
 const FAILURES: Readonly<Record<string, string>> = {
-  "agent-auth": "模型服务拒绝了 API key：在设置中检查这个模型的密钥。",
-  "agent-credentials": "没有读到这个模型的 API key：在设置中填写后重试。",
+  "agent-auth": "模型服务拒绝了 API key，请在设置中检查该模型的密钥。",
+  "agent-credentials": "未读取到该模型的 API key，请在设置中填写后重试。",
   "agent-quota": "模型服务限流或额度已用完，请稍后重试，或检查账户余额。",
   "agent-request":
-    "模型服务拒绝了这次请求：这个模型可能不支持结构化输出，换一个模型试试。",
-  "agent-remote": "模型服务出错，稍后重试。",
-  "agent-network": "连不上模型服务，请检查网络或服务地址。",
-  "agent-timeout": "模型服务超时没有回应，稍后重试。",
+    "模型服务拒绝了本次请求，该模型可能不支持结构化输出，请更换模型后重试。",
+  "agent-remote": "模型服务出错，请稍后重试。",
+  "agent-network": "无法连接模型服务，请检查网络或服务地址。",
+  "agent-timeout": "模型服务响应超时，请稍后重试。",
   "agent-truncated": "译文超出模型的输出长度，请缩小选区。",
-  "agent-refusal": "模型拒绝翻译这段文字。",
+  "agent-refusal": "模型拒绝翻译所选文字。",
 };
 /** A failed model call by its reason; null when the error is something else. */
 export function translationFailure(error: unknown): string | null {
@@ -76,7 +76,7 @@ export function translationFailure(error: unknown): string | null {
     FAILURES[error.message] ??
     (error.message === error.code
       ? null
-      : `模型的回复无法使用（${error.message}），可以重试或换一个模型。`)
+      : `模型返回的内容无法使用（${error.message}），请重试或更换模型。`)
   );
 }
 function message(error: unknown): string {
@@ -84,13 +84,12 @@ function message(error: unknown): string {
   if (failure) return failure;
   if (error instanceof ApiError) {
     if (error.code === "translation-model-unavailable")
-      return "所选模型不可用：换一个模型，或在设置中登记模型后重启服务。";
-    if (error.code === "translation-unavailable")
-      return "当前服务没有开启翻译。";
+      return "所选模型不可用，请更换模型，或在设置中登记模型后重启服务。";
+    if (error.code === "translation-unavailable") return "当前服务未开启翻译。";
     if (error.code === "invalid-command")
       return `选中的文字过长或为空，一次最多 ${TRANSLATION_MAX_CHARS} 字。`;
   }
-  return "翻译没有完成，请重试。";
+  return "翻译未完成，请重试。";
 }
 const parseResult = (value: unknown): TranslationResult => {
   const r = record(value, "translation");
@@ -100,7 +99,7 @@ const parseResult = (value: unknown): TranslationResult => {
     !isTranslationLanguage(r.target_language) ||
     typeof r.cached !== "boolean"
   )
-    throw new Error("翻译回执无效");
+    throw new Error("翻译返回的数据无效，请刷新后重试");
   return {
     translation: r.translation,
     model: r.model,

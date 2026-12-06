@@ -86,14 +86,14 @@ export function dropTarget(
 }
 
 /** Said after the label while folders are held (technical 03 6.4.18). */
-export const LAYOUT_WORDS = "按文件夹的层级建文件夹";
+export const LAYOUT_WORDS = "按文件夹层级建立文件夹";
 /**
  * The label beside the pointer: exactly what releasing will do. Held
  * folders add that their layout is built; their files are not counted
  * while dragging, so the count is left out then.
  */
 export function dropLabel(target: DropTarget, held: HeldFiles): string {
-  if (target.kind === "row") return "松开把这个 PDF 补给这一篇";
+  if (target.kind === "row") return "松开后将此 PDF 补充到该文献";
   const folder = target.folder;
   const layout = held.folders > 0;
   // After a closing quote the dot needs no space before it (page specs).

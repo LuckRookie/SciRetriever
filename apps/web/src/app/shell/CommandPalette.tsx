@@ -193,13 +193,13 @@ function Palette({ onClose }: { onClose: () => void }) {
         </p>
       ) : results.data && !items.length ? (
         <p className="command-empty" role="status">
-          {term ? "没有找到匹配的文献。" : "还没有最近读过的文献。"}
+          {term ? "未找到匹配的文献。" : "尚无最近读过的文献。"}
         </p>
       ) : null}
       <footer className="command-footer">
         <button type="button" onClick={showAll}>
           {term && results.data
-            ? `在文献库中查看全部 ${results.data.total.toLocaleString()} 条`
+            ? `在文献库中查看全部 ${results.data.total.toLocaleString()} 篇`
             : "在文献库中查看全部"}
         </button>
         <span aria-hidden="true">
