@@ -160,7 +160,7 @@ builtin。镜像按顺序而非并发尝试，不自动发现，也不接受 Key
 
 ### 生产观看、指导和接管
 
-已有当前结构的 catalog、已配置 Browser/模型和已验证 Cloak runtime 时，可在安装了 `@sciretriever/server` 的 Node 22.19.0 环境中启动生产工作台。`literature_id` 必须是已存在的具体 Literature；打开页面只建立本机界面，不会开始获取。进入页面后，点击“获取这篇文献的 PDF”才调用同一 Application 的正式 `ASSET_READY` 补全流程：
+已有当前结构的 catalog、已配置 Browser/模型和已验证 Cloak runtime 时，可在安装了 `@sciretriever/server` 的 Node 22.19.0 环境中启动生产工作台。`literature_id` 必须是已存在的具体 Literature；打开页面只建立本机界面，不会开始获取。进入页面后，点击“获取本文献的 PDF”才调用同一 Application 的正式 `ASSET_READY` 补全流程：
 
 ```bash
 node --input-type=module <<'NODE'
