@@ -988,7 +988,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
         if (found) await p.locator(".retrieval-result").first().waitFor();
         else
           await p
-            .getByText(/没有找到与/)
+            .getByText(/未找到与/)
             .first()
             .waitFor();
       },
