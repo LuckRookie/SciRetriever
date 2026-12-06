@@ -44,8 +44,15 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
       )
       .toMatch(/全部 \d+/);
 
-    await folders(p).getByRole("button", { name: "新建文件夹" }).click();
+    // The library is the tree's root (page specs “侧栏”): with no folder yet
+    // a quiet line under it says how to start.
+    const root = folders(p).locator(".folder-root");
+    expect(await folders(p).locator(".folder-empty").textContent()).toBe(
+      "还没有文件夹。新建一个，再把文献拖进来。",
+    );
+    await root.getByRole("button", { name: "新建文件夹" }).click();
     await createFolder(p, "表面界面");
+    await folders(p).locator(".folder-empty").waitFor({ state: "detached" });
     await folderRow(p, "表面界面")
       .getByRole("button", { name: "文件夹操作：表面界面", exact: true })
       .click();
@@ -137,7 +144,7 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
       p.on("request", watch);
       const downloading = p.waitForEvent("download");
       await folders(p)
-        .getByRole("button", { name: "文件夹一组的操作", exact: true })
+        .getByRole("button", { name: "文件夹操作：文献库", exact: true })
         .click();
       await p.getByRole("menuitem", { name: "导出分组", exact: true }).click();
       const file = await downloading;
@@ -183,7 +190,7 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
     const count = () => saved++;
     p.on("download", count);
     await folders(p)
-      .getByRole("button", { name: "文件夹一组的操作", exact: true })
+      .getByRole("button", { name: "文件夹操作：文献库", exact: true })
       .click();
     await p.getByRole("menuitem", { name: "导出分组", exact: true }).click();
     await toast.filter({ hasText: "没有导出分组。" }).waitFor();
@@ -235,6 +242,31 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
         .textContent(),
     ).toBe("排序：最近读过");
 
+    // A folder dropped on the library row moves to the top level; a paper
+    // row dropped there does nothing.
+    const parentOf = (name: string) =>
+      folderRow(p, name).evaluate(
+        (row) =>
+          row.parentElement?.parentElement
+            ?.closest("li")
+            ?.querySelector(".folder-name")?.textContent ?? null,
+      );
+    expect(await parentOf("碳链")).toBe("表面界面");
+    await folders(p)
+      .getByRole("button", { name: /^最近读过/ })
+      .click();
+    await expect.poll(() => rows.count()).toBe(1);
+    await rows.first().focus();
+    await p.keyboard.press("Space");
+    await rows.first().dragTo(root);
+    await expect.poll(() => folderRow(p, "碳链").textContent()).toBe("碳链1");
+    await p
+      .getByRole("region", { name: "文献选择" })
+      .getByRole("button", { name: "取消选择", exact: true })
+      .click();
+    await folderRow(p, "碳链").dragTo(root);
+    await expect.poll(() => parentOf("碳链")).toBeNull();
+
     // Deleting a folder previews the impact and only removes memberships.
     // A right-click on the row opens the same menu as its “⋯” button.
     await folderRow(p, "表面界面").click({ button: "right" });
@@ -242,12 +274,29 @@ it("organizes papers into nested folders by dialog and drag, scopes the library,
     const remove = p.getByRole("dialog", { name: "删除文件夹", exact: true });
     await expect
       .poll(() => remove.textContent())
-      .toContain("及其 1 个子文件夹");
+      .toContain("将删除「表面界面」");
+    expect(await remove.textContent()).not.toContain("子文件夹");
     expect(await remove.textContent()).toContain("文献本身不会删除");
     await remove
       .getByRole("button", { name: "删除文件夹", exact: true })
       .click();
-    await expect.poll(() => folders(p).locator(".folder-row").count()).toBe(0);
+    const folderRows = folders(p).locator(".folder-row[data-folder-id]");
+    await expect.poll(() => folderRows.count()).toBe(1);
+
+    // The library row folds its folders away, and stays folded on reload.
+    await root
+      .getByRole("button", { name: "收起 文献库", exact: true })
+      .click();
+    await expect.poll(() => folderRows.count()).toBe(0);
+    await p.reload();
+    await root
+      .getByRole("button", { name: "展开 文献库", exact: true })
+      .waitFor();
+    expect(await folderRows.count()).toBe(0);
+    await root
+      .getByRole("button", { name: "展开 文献库", exact: true })
+      .click();
+    await expect.poll(() => folderRows.count()).toBe(1);
     await p
       .getByLabel("主导航", { exact: true })
       .getByRole("button", { name: /^文献库/ })

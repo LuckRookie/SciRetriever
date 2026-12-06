@@ -709,6 +709,10 @@ function Workspace({ api }: { api: ApiClient }) {
             route.query.intake_batch_ids.length ||
             route.query.collection_scope === "candidates")
         );
+  // The collected papers, not the whole library (page specs “整体信息架构”).
+  const libraryCount = count.isPending
+    ? "…"
+    : (count.data?.collection_counts?.collected.toLocaleString() ?? "");
   const sectionButton = (section: Section) => (
     <Button
       variant="text"
@@ -718,13 +722,7 @@ function Workspace({ api }: { api: ApiClient }) {
     >
       {sectionLabels[section]}
       {section === "lib" && (
-        <span className="navigation-count">
-          {/* The collected papers, not the whole library (page specs
-              “整体信息架构”). */}
-          {count.isPending
-            ? "…"
-            : (count.data?.collection_counts?.collected.toLocaleString() ?? "")}
-        </span>
+        <span className="navigation-count">{libraryCount}</span>
       )}
       {section === "task" && taskCount && !turning ? (
         <span className="navigation-count">{taskCount}</span>
@@ -738,9 +736,18 @@ function Workspace({ api }: { api: ApiClient }) {
           bottom whatever the folders' number (page specs “侧栏”). */}
       <div className="navigation-content">
         <div className="navigation-group navigation-library">
-          {available("lib") ? sectionButton("lib") : null}
           {api.kind === "workspace" ? (
-            <LibraryFolders onNavigate={closeDrawer} />
+            // The library is the folder tree's root (page specs “侧栏”).
+            <LibraryFolders
+              library={{
+                current: isCurrent("lib"),
+                count: libraryCount,
+                open: openLibrary,
+              }}
+              onNavigate={closeDrawer}
+            />
+          ) : available("lib") ? (
+            sectionButton("lib")
           ) : null}
         </div>
       </div>

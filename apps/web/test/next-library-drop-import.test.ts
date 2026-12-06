@@ -246,6 +246,24 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
       .toBe("1");
     await page.mouse.move(10, 500);
     await shot(page, "drop-into-folder");
+    // The library row, the tree's root, takes files into the library and no
+    // folder, even with a folder open (page specs “侧栏”).
+    await folderRow.locator(".folder-open").click();
+    await page.getByRole("heading", { name: "拖入", exact: true }).waitFor();
+    await hold(list, one);
+    await expect.poll(() => label.textContent()).toBe("松开导入到「拖入」");
+    const root = folders.locator(".folder-root");
+    await hold(root);
+    await expect
+      .poll(() => label.textContent())
+      .toBe("松开导入文献库 · 1 个文件");
+    expect(await root.getAttribute("data-file-target")).toBe("");
+    expect(await page.locator("[data-file-target]").count()).toBe(1);
+    await page.keyboard.press("Escape");
+    await label.waitFor({ state: "detached" });
+    await root.locator(".folder-open").click();
+    await page.getByRole("heading", { name: "文献库", exact: true }).waitFor();
+    await libraryStatus(page, "全部");
 
     // 3. A row without a PDF takes one PDF only after the pointer rests on it.
     const row = page.locator(`.paper-row[data-literature-id="${missingId}"]`);

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from "react";
 import {
   useMutation,
   useQuery,
@@ -42,6 +48,10 @@ import { TrashEntry } from "./Trash.js";
 export const LITERATURE_DRAG = "application/x-sciretriever-literature";
 const FOLDER_DRAG = "application/x-sciretriever-folder";
 const EXPANDED_KEY = "sciretriever:folders:expanded:v1";
+/** The library row, the tree's root, folded away on this machine. */
+const ROOT_FOLDED_KEY = "sciretriever:folders:root-folded:v1";
+/** The opening timer's id for the library row, which has no folder id. */
+const ROOT = "";
 
 export function useFolders() {
   const api = useApi();
@@ -140,8 +150,28 @@ function dragKind(event: DragEvent) {
       : null;
 }
 
-/** The library's folder tree in the sidebar: recent papers, folders, management. */
-export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
+/** The sidebar's library entry, drawn as the root of the folder tree. */
+export interface LibraryRoot {
+  /** The library page with no folder, batch or “recently read” scope. */
+  readonly current: boolean;
+  /** The collected papers' count, as the sidebar writes it. */
+  readonly count: ReactNode;
+  readonly open: () => void;
+}
+
+/**
+ * The sidebar's upper part (page specs “侧栏”): 最近读过, then the library as
+ * the root of the folder tree with the top-level folders indented under it,
+ * then 最近删除 at the library's level. The root is only a look: opening it
+ * lists every paper, as the library entry always did.
+ */
+export function LibraryFolders({
+  library,
+  onNavigate,
+}: {
+  library: LibraryRoot;
+  onNavigate: () => void;
+}) {
   const api = useApi(),
     route = useUrlState(),
     shell = useShell(),
@@ -167,6 +197,14 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
       return new Set();
     }
   });
+  const [folded, setFolded] = useState(
+    () => preferences.read(ROOT_FOLDED_KEY) === "1",
+  );
+  const fold = (value: boolean) => {
+    setFolded(value);
+    if (value) preferences.write(ROOT_FOLDED_KEY, "1");
+    else preferences.remove(ROOT_FOLDED_KEY);
+  };
   const [editing, setEditing] = useState<{
     parent: string | null;
     folder?: FolderNode;
@@ -227,7 +265,17 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
     });
   const dragOver = (id: string | null) => (event: DragEvent) => {
     const kind = dragKind(event);
-    if (!kind || (kind === "literature" && id === null)) return;
+    if (!kind) return;
+    // A folded library opens under a held paper too, so its folders can be
+    // reached; the paper itself is not taken by the library row.
+    if (id === null && folded && opening.current?.id !== ROOT) {
+      stopOpening();
+      opening.current = {
+        id: ROOT,
+        timer: setTimeout(() => fold(false), 650),
+      };
+    }
+    if (kind === "literature" && id === null) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = kind === "literature" ? "copy" : "move";
     setTarget(id);
@@ -295,7 +343,15 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
             },
           },
         );
-    } else if (folder && folder !== id) {
+    } else if (
+      folder &&
+      folder !== id &&
+      // Already at the top level: the library row has nothing to do.
+      !(
+        id === null &&
+        items.find((node) => node.folder_id === folder)?.parent_id === null
+      )
+    ) {
       move(folder, id, tree.get(id)?.length ?? 0);
       if (id) toggle(id, true);
     }
@@ -448,12 +504,12 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
     onError: (error) => shell.notify(`没有导出分组。${errorMessage(error)}`),
   });
   const recent = route.section === "lib" && route.query.recently_opened;
+  const topLevel = tree.get(null) ?? [];
   return (
     <div
       className="folder-navigation"
       role="group"
       aria-label="文献文件夹"
-      data-drop={target === null || undefined}
       onDragOver={(event) => {
         // Dropping a folder on empty tree space moves it to the top level.
         if (event.target === event.currentTarget) dragOver(null)(event);
@@ -477,8 +533,37 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
           {counts.data?.recently_opened.toLocaleString() ?? ""}
         </span>
       </Button>
-      <div className="folder-heading">
-        <span className="navigation-group-name">文件夹</span>
+      {/* The library row, the tree's root. A folder dropped here goes to the
+          top level; files dropped here go into the library and no folder
+          (FileDrop reads data-library-root); a paper row does nothing. */}
+      <div
+        className="folder-row folder-root"
+        data-library-root=""
+        data-current={library.current || undefined}
+        data-drop={target === null || undefined}
+        onDragOver={dragOver(null)}
+        onDragLeave={leave}
+        onDrop={drop(null)}
+      >
+        <IconButton
+          className="folder-toggle"
+          size="inline"
+          variant="text"
+          aria-label={`${folded ? "展开" : "收起"} 文献库`}
+          aria-expanded={!folded}
+          data-open={!folded || undefined}
+          icon={<Icon name="chevron" />}
+          onPress={() => fold(!folded)}
+        />
+        <Button
+          variant="text"
+          className="folder-open"
+          aria-current={library.current ? "page" : false}
+          onPress={library.open}
+        >
+          <span className="folder-name">文献库</span>
+          <span className="navigation-count">{library.count}</span>
+        </Button>
         <IconButton
           size="inline"
           variant="text"
@@ -493,7 +578,7 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
         <Menu
           iconOnly
           className="folder-menu"
-          label="文件夹一组的操作"
+          label="文件夹操作：文献库"
           items={[
             {
               id: "export",
@@ -504,14 +589,18 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
           ]}
         />
       </div>
-      {folders.isError ? (
-        <Button variant="text" onPress={() => void folders.refetch()}>
+      {folded ? null : folders.isError ? (
+        <Button
+          variant="text"
+          className="folder-retry"
+          onPress={() => void folders.refetch()}
+        >
           文件夹读取失败，重试
         </Button>
-      ) : folders.data && !(tree.get(null) ?? []).length ? (
+      ) : folders.data && !topLevel.length ? (
         <p className="folder-empty">还没有文件夹。新建一个，再把文献拖进来。</p>
       ) : (
-        level(null, 0)
+        level(null, 1)
       )}
       <TrashEntry />
       <Dialog
@@ -546,6 +635,8 @@ export function LibraryFolders({ onNavigate }: { onNavigate: () => void }) {
                 {
                   onSuccess: () => {
                     if (editing?.parent) toggle(editing.parent, true);
+                    // A new top-level folder shows under a folded library.
+                    else if (!editing?.folder) fold(false);
                     setEditing(null);
                   },
                 },

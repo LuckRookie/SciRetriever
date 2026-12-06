@@ -122,18 +122,18 @@
     align-items: center;
     gap: var(--space-2);
   }
-  /* Folder tree under the library entry: recent papers, folders, create. */
+  /* The sidebar's upper part: 最近读过, the library as the folder tree's
+     root with its folders under it, 最近删除 (page specs “侧栏”). */
   .folder-navigation {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 1px;
-    border-radius: var(--radius-md);
   }
-  .folder-navigation[data-drop] {
-    background: var(--sel);
-  }
+  /* One column no wider than the sidebar: a long name ends in an ellipsis
+     and every row keeps its count and menu in view. */
   .folder-tree {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1px;
     margin: 0;
     padding: 0;
@@ -191,39 +191,56 @@
     font-family: var(--serif);
     color: var(--fg2);
   }
-  .navigation-content .folder-row > .ui-button,
-  .navigation-content .folder-heading > .ui-button {
+  .navigation-content .folder-row > .ui-button {
     width: auto;
+  }
+  /* The library row starts where the entries above and below do; its
+     folders hang one step in. */
+  .folder-root {
+    padding-inline-start: var(--space-2);
   }
   .navigation-content .folder-row > .folder-open {
     flex: 1;
     min-width: 0;
     padding-inline-start: 6px;
   }
-  .navigation .folder-row > .folder-toggle {
+  .navigation-content .folder-row > .folder-toggle {
     width: 24px;
   }
   /* A folder's row is one target: the arrow sits where the entries above
      have their icon, and hover and the current mark cover the whole row. */
-  .navigation .folder-row:hover {
+  .navigation-content .folder-row:hover {
     background: var(--hover-soft);
   }
-  .navigation .folder-row[data-current],
-  .navigation .folder-row[data-current]:hover {
+  .navigation-content .folder-row[data-current],
+  .navigation-content .folder-row[data-current]:hover {
     background: var(--active);
   }
-  .navigation .folder-row > .folder-open,
-  .navigation .folder-row > .folder-open[data-hovered],
-  .navigation .folder-row > .folder-open[aria-current="page"] {
+  .navigation-content .folder-row > .folder-open,
+  .navigation-content .folder-row > .folder-open[data-hovered],
+  .navigation-content .folder-row > .folder-open[aria-current="page"] {
     background: transparent;
   }
-  .navigation .folder-navigation .ui-button > svg {
+  /* The library and its folders are places, not inline actions: sidebar
+     ink, not the pen, in the docked sidebar and in the drawer alike. */
+  .navigation-content .folder-open {
+    color: var(--side-fg);
+    font-weight: 400;
+  }
+  .navigation-content .folder-open[data-hovered] {
+    color: var(--fg);
+  }
+  .navigation-content .folder-open[aria-current="page"] {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .navigation-content .folder-navigation .ui-button > svg {
     width: 16px;
     height: 16px;
   }
   /* 最近读过 and 最近删除 are entries like the pages': the same 18 px icon
      box, so their words start where the other entries' do. */
-  .navigation .folder-navigation > .ui-button > svg {
+  .navigation-content .folder-navigation > .ui-button > svg {
     width: 18px;
     height: 18px;
   }
@@ -252,14 +269,11 @@
     opacity: 0;
     transition: opacity var(--dur-out) var(--ease-out);
   }
-  .folder-row:hover .folder-menu,
-  .folder-heading:hover .folder-menu {
+  .folder-row:hover .folder-menu {
     transition-duration: 0ms;
   }
   .folder-row:hover .folder-menu,
   .folder-row:focus-within .folder-menu,
-  .folder-heading:hover .folder-menu,
-  .folder-heading:focus-within .folder-menu,
   /* The open folder keeps its menu in view, so its actions can be found. */
   .folder-row[data-current] .folder-menu,
   .folder-menu[aria-expanded="true"] {
@@ -270,23 +284,16 @@
       opacity: 1;
     }
   }
-  /* The folders group's title row; its menu holds the group's actions. */
-  .folder-heading {
-    display: flex;
-    align-items: center;
-    margin-top: var(--space-2);
-  }
-  .folder-heading > .navigation-group-name {
-    flex: 1;
-    min-width: 0;
-    padding-bottom: 0;
-  }
-  .navigation .folder-heading > .folder-create {
+  /* “新建文件夹” stays in view on the library row, quieter than its name. */
+  .navigation-content .folder-root > .folder-create {
     flex: none;
     color: var(--fg3);
   }
+  /* Under the library, where a first folder's name would start: one tree
+     step, the arrow's 24 px and the name's 6 px. */
   .folder-empty {
-    margin: var(--space-1) var(--space-3) 0;
+    margin: var(--space-1) var(--space-2) var(--space-1)
+      calc(var(--space-2) + 14px + 24px + 6px);
     color: var(--fg3);
     font-size: var(--text-caption);
     line-height: var(--lh-caption);

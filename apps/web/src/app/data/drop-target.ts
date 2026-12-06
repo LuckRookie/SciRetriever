@@ -19,6 +19,8 @@ export interface HeldFiles {
 }
 /** What the pointer is over. */
 export interface DropSpot {
+  /** The sidebar's library row, the folder tree's root. */
+  readonly root?: boolean;
   readonly folder: FolderRef | null;
   readonly row: {
     readonly id: string;
@@ -49,10 +51,11 @@ export function heldFiles(
 }
 
 /**
- * The target: a folder under the pointer; a row only when it has no PDF,
- * exactly one file is held and it is a PDF, and the pointer has stayed on
- * it {@link ROW_DWELL_MS}; otherwise the library (or the open folder).
- * Several files never supplement a row.
+ * The target: the library and no folder on the sidebar's library row, even
+ * with a folder open (page specs “侧栏”); a folder under the pointer; a row
+ * only when it has no PDF, exactly one file is held and it is a PDF, and the
+ * pointer has stayed on it {@link ROW_DWELL_MS}; otherwise the library (or
+ * the open folder). Several files never supplement a row.
  */
 export function dropTarget(
   held: HeldFiles,
@@ -60,6 +63,7 @@ export function dropTarget(
   openFolder: FolderRef | null,
   now: number,
 ): DropTarget {
+  if (spot.root) return { kind: "library", folder: null };
   if (spot.folder) return { kind: "folder", folder: spot.folder };
   const row = spot.row;
   if (

@@ -266,6 +266,16 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
   const library = dropTarget(two, { folder: null, row: null }, open, t);
   expect(library).toEqual({ kind: "library", folder: open });
   expect(dropLabel(library, two)).toBe("松开导入到「拖入」");
+  // The sidebar's library row takes them into the library and no folder,
+  // even with a folder open (page specs “侧栏”).
+  const root = dropTarget(
+    two,
+    { root: true, folder: null, row: null },
+    open,
+    t,
+  );
+  expect(root).toEqual({ kind: "library", folder: null });
+  expect(dropLabel(root, two)).toBe("松开导入文献库 · 2 个文件");
   // A sidebar folder under the pointer wins, whatever is held.
   const folder = dropTarget(
     two,

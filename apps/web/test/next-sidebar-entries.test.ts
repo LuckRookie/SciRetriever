@@ -16,8 +16,9 @@ const entryNames = (scope: Locator, selector: string) =>
         ).trim(),
       ),
     );
+/** 最近读过, the library (the folder tree's root) and the pages below. */
 const topLevel =
-  ".navigation-library > .ui-button, .navigation-footer > .ui-button";
+  ".folder-recent, .folder-root > .folder-open, .navigation-footer > .ui-button";
 
 /** The open menu's items, with each group title in brackets. */
 async function menuContent(page: Page) {
@@ -44,6 +45,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     const page = w.page;
     const nav = page.getByRole("complementary", { name: "主导航" });
     expect(await entryNames(nav, topLevel)).toEqual([
+      "最近读过",
       "文献库",
       "找文献",
       "全文检索",
@@ -51,10 +53,11 @@ it("keeps the library and its folders above and the other pages fixed below, wit
       "加工",
       "设置",
     ]);
-    // No group titles, and the three entries that moved are gone.
+    // No group titles: the library is the folders' root, with no “文件夹”
+    // row of its own (page specs “侧栏”); the entries that moved are gone.
     expect(
       await nav.locator(".navigation-group-name").allTextContents(),
-    ).toEqual(["文件夹"]);
+    ).toEqual([]);
     // Neither the open papers nor the intake batches hang in the sidebar.
     expect(await nav.getByRole("group", { name: "正在读" }).count()).toBe(0);
     expect(await nav.getByRole("group", { name: "最近入库" }).count()).toBe(0);
@@ -115,6 +118,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     const readerDrawer = page.getByRole("dialog", { name: "导航" });
     await readerDrawer.waitFor();
     expect(await entryNames(readerDrawer, topLevel)).toEqual([
+      "最近读过",
       "文献库",
       "找文献",
       "全文检索",
@@ -130,6 +134,7 @@ it("keeps the library and its folders above and the other pages fixed below, wit
     const drawer = page.getByRole("dialog", { name: "导航" });
     await drawer.waitFor();
     expect(await entryNames(drawer, topLevel)).toEqual([
+      "最近读过",
       "文献库",
       "找文献",
       "全文检索",
@@ -161,6 +166,7 @@ it("puts 需处理, 浏览器 and Agent 会话 in the task page's tabs; old addr
     expect(await tablist.getByRole("tab").allTextContents()).toEqual([
       "任务",
       "需处理",
+      "疑似重复",
       "浏览器",
       "Agent 会话",
       "来源统计",

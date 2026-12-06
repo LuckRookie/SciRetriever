@@ -24,12 +24,15 @@ import "./progress.css";
 const carriesFiles = (event: DragEvent) =>
   !!event.dataTransfer?.types.includes("Files");
 
-/** What is under the pointer: a sidebar folder, or a library row. */
+/** What is under the pointer: the library row, a sidebar folder, or a paper row. */
 function spotAt(
   target: EventTarget | null,
   previous: DropSpot["row"],
 ): { spot: DropSpot; element: HTMLElement | null } {
   const element = target instanceof Element ? target : null;
+  const root = element?.closest<HTMLElement>("[data-library-root]");
+  if (root)
+    return { spot: { root: true, folder: null, row: null }, element: root };
   const folder = element?.closest<HTMLElement>(".folder-row[data-folder-id]");
   if (folder)
     return {
@@ -129,7 +132,11 @@ export function FileDrop() {
         latest.current.openFolder,
         Date.now(),
       );
-      return { held, target, element: found.element };
+      // Only the target is outlined and flashes: the library row, a folder,
+      // or a row that takes the PDF; the library elsewhere is the window.
+      const element =
+        target.kind !== "library" || found.spot.root ? found.element : null;
+      return { held, target, element, root: !!found.spot.root };
     };
     const over = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -140,20 +147,21 @@ export function FileDrop() {
         return;
       }
       event.dataTransfer!.dropEffect = "copy";
-      const { held, target, element } = decide(event);
-      // Only the target is outlined: a folder, or a row that takes the PDF.
-      mark(target.kind === "library" ? null : element);
-      // A folder the pointer rests on opens its subfolders.
-      if (target.kind === "folder") {
-        if (folderSince?.id !== target.folder.id)
-          folderSince = { id: target.folder.id, at: Date.now() };
+      const { held, target, element, root } = decide(event);
+      mark(element);
+      // A folder (or the folded library row) the pointer rests on opens.
+      const resting =
+        target.kind === "folder" ? target.folder.id : root ? "" : null;
+      if (resting !== null) {
+        if (folderSince?.id !== resting)
+          folderSince = { id: resting, at: Date.now() };
         else if (Date.now() - folderSince.at >= FOLDER_DWELL_MS) {
           element
             ?.querySelector<HTMLElement>(
               '.folder-toggle[aria-expanded="false"]',
             )
             ?.click();
-          folderSince = { id: target.folder.id, at: Infinity };
+          folderSince = { id: resting, at: Infinity };
         }
       } else folderSince = null;
       const { clientX: x, clientY: y } = event;
@@ -193,7 +201,7 @@ export function FileDrop() {
       cancelled = false;
       stop();
       if (wasCancelled) return;
-      flash(target.kind === "library" ? null : element);
+      flash(element);
       const changed = () => invalidateLibraryContents(queries);
       if (target.kind === "row") {
         const file = transfer.files[0];
