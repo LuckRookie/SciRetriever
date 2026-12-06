@@ -233,7 +233,7 @@ it("builds a dropped folder's layout under the one target folder and says how ma
   expect(calls.filter((c) => c.path.endsWith("/file-items"))).toHaveLength(2);
   expect(store.byBatch(BATCH)).toMatchObject({
     state: "done",
-    stage: "已入库 3 篇，放进了 3 个文件夹（新建 2 个）",
+    stage: "已入库 3 篇，按文件夹的层级放好，新建了 2 个文件夹",
   });
   // Loose PDFs build nothing: the batch is made as before.
   const loose = fakeApi([batchValue("finished", { created: 1 })]);

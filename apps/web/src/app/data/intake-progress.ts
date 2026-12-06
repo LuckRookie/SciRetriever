@@ -136,8 +136,9 @@ export const intakeTitle = (label: string, folder: { label: string } | null) =>
 /**
  * “已入库 n 篇，放进了「X」，b 篇本来就在，其中 c 篇疑似重复”, its clauses
  * only when they hold (page specs “把文件拖进网页”). A batch that built the
- * folders' layout says “放进了 k 个文件夹（新建 c 个）” instead of the
- * target's name (technical 03 6.4.18).
+ * folders' layout says “按文件夹的层级放好，新建了 c 个文件夹” instead of
+ * the target's name, the new-folder clause only when c > 0 (technical 03
+ * 6.4.18).
  */
 export function importedText(
   counts: IntakeBatch["counts"],
@@ -152,7 +153,7 @@ export function importedText(
   const placed = !taken
     ? ""
     : layout && built
-      ? `，放进了 ${built.toLocaleString()} 个文件夹（新建 ${layout.created.toLocaleString()} 个）`
+      ? `，按文件夹的层级放好${layout.created ? `，新建了 ${layout.created.toLocaleString()} 个文件夹` : ""}`
       : folder
         ? `，放进了「${folder.label}」`
         : "";

@@ -626,7 +626,7 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     });
     const area = page.getByRole("region", { name: "进行中" });
     await area
-      .getByText("已入库 2 篇，放进了 4 个文件夹（新建 4 个）", { exact: true })
+      .getByText("已入库 2 篇，按文件夹的层级放好，新建了 4 个文件夹", { exact: true })
       .waitFor({ timeout: 30_000 });
 
     // The tree is read again: 拖入 › 论文集 › 含能 › 四唑, 呋咱; each paper
@@ -672,7 +672,7 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
     // The batch page says where they went.
     await page.goto(`${w.origin}/?view=disc&session=${made[0]!.id}`);
     const line = page.getByText(
-      "放进 4 个文件夹 2 篇（新建 4 个，沿用 0 个）",
+      "按文件夹的层级放好 2 篇，新建 4 个文件夹",
       {
         exact: true,
       },

@@ -306,7 +306,8 @@ function FolderPicker({ onPick }: { onPick: (files: File[]) => void }) {
 }
 
 /**
- * “放进 k 个文件夹 n 篇（新建 c 个，沿用 r 个）” when the batch built the
+ * “按文件夹的层级放好 n 篇，新建 c 个文件夹，沿用 r 个已有的文件夹”, the
+ * last two clauses only when not 0, when the batch built the
  * folders' layout and placed papers (technical 03 6.4.18); nothing else.
  */
 function layoutLine(layout: BatchSummary["path_folders"]) {
@@ -314,7 +315,7 @@ function layoutLine(layout: BatchSummary["path_folders"]) {
   const n = (value: number) => value.toLocaleString();
   return (
     <p className="intake-batch-line">
-      {`放进 ${n(layout.created + layout.reused)} 个文件夹 ${n(layout.placed)} 篇（新建 ${n(layout.created)} 个，沿用 ${n(layout.reused)} 个）`}
+      {`按文件夹的层级放好 ${n(layout.placed)} 篇${layout.created ? `，新建 ${n(layout.created)} 个文件夹` : ""}${layout.reused ? `，沿用 ${n(layout.reused)} 个已有的文件夹` : ""}`}
     </p>
   );
 }
