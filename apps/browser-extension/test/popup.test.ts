@@ -252,7 +252,7 @@ it("asks for the address and the Web key when not connected, and needs the brows
     // One secondary line under the key: where it is kept (ADR 0077).
     const where = tab.locator("#key + p.note");
     expect(await where.textContent()).toBe(
-      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
     );
     expect(await tab.locator("main").textContent()).not.toContain("api_key");
     const output = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
@@ -264,7 +264,7 @@ it("asks for the address and the Web key when not connected, and needs the brows
     // The browser asks for the library's address; refused, it cannot connect.
     await fillIn(tab, "http://localhost:4174", "secret");
     await tab
-      .getByText("没有访问 http://localhost:4174 的权限，扩展无法连接")
+      .getByText("未获得访问 http://localhost:4174 的权限，无法连接")
       .waitFor();
     expect(
       await tab.evaluate(
@@ -287,12 +287,12 @@ it("tries the Web key once and keeps it only when the library accepts it; a wron
   });
   try {
     await fillIn(tab, ORIGIN, "wrong");
-    await tab.getByText("密钥不对", { exact: true }).waitFor();
+    await tab.getByText("密钥无效，请重新填写", { exact: true }).waitFor();
     expect(await memory(tab)).toEqual({});
     answer = 429;
     await fillIn(tab, ORIGIN, "wrong");
     await tab
-      .getByText("尝试次数太多，请 1 分钟后再试", { exact: true })
+      .getByText("尝试次数过多，请 1 分钟后重试", { exact: true })
       .waitFor();
     expect(await memory(tab)).toEqual({});
     answer = 200;
@@ -373,10 +373,12 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
     const collect = tab.getByRole("button", { name: "收藏", exact: true });
     expect(await collect.isDisabled()).toBe(true);
     expect(await collect.getAttribute("title")).toBe(
-      "已在库；选一个文件夹，可以把它放进去",
+      "已在库；选择文件夹后可将其放入",
     );
     expect(await tab.getByLabel("连同 PDF").count()).toBe(0);
-    expect(await tab.getByText("按书目相似，当作库里的这一篇").count()).toBe(0);
+    expect(
+      await tab.getByText("按书目相似度匹配到文献库中的文献").count(),
+    ).toBe(0);
     expect(await tab.getByText(/并入|作为新文献/u).count()).toBe(0);
     await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
     expect(await collect.isDisabled()).toBe(false);
@@ -403,8 +405,8 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
   });
   try {
     const tab = similar.tab;
-    await tab.getByText("已在库 · 还没有 PDF").waitFor();
-    await tab.getByText("按书目相似，当作库里的这一篇").waitFor();
+    await tab.getByText("已在库 · 尚无 PDF").waitFor();
+    await tab.getByText("按书目相似度匹配到文献库中的文献").waitFor();
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
     await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
     const shots = process.env.SCIRETRIEVER_WEB_0079_SHOTS;
@@ -413,7 +415,7 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
       await tab.screenshot({ path: join(shots, "extension-in-library.png") });
     }
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText("已把库里的《In library》放进「电解质」。").waitFor();
+    await tab.getByText("已将《In library》放入文件夹「电解质」。").waitFor();
     await tab.getByText("PDF 已上传。").waitFor();
     if (shots)
       await tab.screenshot({
@@ -446,7 +448,7 @@ it("shows a paper not in the library: title, three authors and “等”, year, 
     );
     expect(
       await tab.getByLabel("文件夹").locator("option").allTextContents(),
-    ).toEqual(["不放进文件夹", "电解质", "　硫化物"]);
+    ).toEqual(["不放入文件夹", "电解质", "　硫化物"]);
     expect(await tab.getByLabel("连同 PDF").isChecked()).toBe(true);
     await tab.getByRole("button", { name: "收藏", exact: true }).waitFor();
     // The page went to the library as it is, with the Web key only.
@@ -480,7 +482,7 @@ it("collects the page with its PDF into the day's batch and uploads the PDF, the
   try {
     await tab.getByLabel("文件夹").selectOption({ label: "　硫化物" });
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText(`已收进“网页收藏 ${today()}”。`).waitFor();
+    await tab.getByText(`已收藏到「网页收藏 ${today()}」。`).waitFor();
     await tab.getByText("PDF 已上传。").waitFor();
     await tab.getByText("已收藏", { exact: true }).waitFor();
     const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
@@ -515,8 +517,8 @@ it("keeps the bibliography when the PDF cannot be had, and says why", async () =
   });
   try {
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText(`已收进“网页收藏 ${today()}”。`).waitFor();
-    await tab.getByText("PDF 没有收进来：网站返回 403。").waitFor();
+    await tab.getByText(`已收藏到「网页收藏 ${today()}」。`).waitFor();
+    await tab.getByText("PDF 未收藏：网站返回 403。").waitFor();
     const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
     expect((save.body as { request: { file: unknown } }).request.file).toBe(
       null,
@@ -538,9 +540,7 @@ it("keeps the bibliography when the PDF cannot be had, and says why", async () =
   try {
     await html.tab.getByRole("button", { name: "收藏", exact: true }).click();
     await html.tab
-      .getByText(
-        "PDF 没有收进来：下载到的不是 PDF，可能需要先登录或没有全文权限。",
-      )
+      .getByText("PDF 未收藏：下载内容不是 PDF，可能需要登录，或无全文权限。")
       .waitFor();
   } finally {
     await html.tab.context().close();

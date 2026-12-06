@@ -7,12 +7,12 @@ export function normalizeAddress(value: string): string {
     url = new URL(value.trim());
   } catch {
     throw new CaptureError(
-      "地址格式不对，例如 http://localhost:4174",
+      "地址格式有误，示例：http://localhost:4174",
       "address",
     );
   }
   if (url.protocol !== "http:" && url.protocol !== "https:")
-    throw new CaptureError("地址要以 http:// 开头", "address");
+    throw new CaptureError("地址须以 http:// 或 https:// 开头", "address");
   return url.origin;
 }
 
@@ -131,14 +131,15 @@ export interface CaptureResult {
 export const KEY_REFUSED = "login-failed";
 const MESSAGES: Record<string, string> = {
   [KEY_REFUSED]: "密钥已失效，请重新填写",
-  "login-rate-limited": "尝试次数太多，请 1 分钟后再试",
+  "login-rate-limited": "尝试次数过多，请 1 分钟后重试",
   "credential-in-url": "地址里不能带密钥，请只填写地址。",
-  "intake-item-empty": "这一页没有读到书目，无法收藏。",
-  "intake-identity-conflict": "这个标识在库里对应多篇文献，请到文献库处理。",
-  "intake-request-conflict": "这次收藏与之前的请求不一致，请重新打开弹窗。",
+  "intake-item-empty": "未在此页面读取到书目，无法收藏。",
+  "intake-identity-conflict":
+    "该标识在文献库中对应多篇文献，请前往文献库处理。",
+  "intake-request-conflict": "本次收藏与之前的请求不一致，请重新打开弹窗。",
   "intake-pdf-invalid": "下载到的文件不是可读的 PDF。",
   "intake-disk-space": "文献库所在磁盘空间不足。",
-  "intake-request-too-large": "页面上的书目信息太长，没能保存。",
+  "intake-request-too-large": "页面上的书目信息过长，未保存。",
 };
 
 /**
@@ -169,7 +170,7 @@ export class LibraryClient {
         },
       });
     } catch {
-      throw new CaptureError(`连不上 ${this.address}`, "unreachable");
+      throw new CaptureError(`无法连接 ${this.address}`, "unreachable");
     }
     const body = (await response.json().catch(() => null)) as {
       code?: unknown;
@@ -233,7 +234,7 @@ export class LibraryClient {
 }
 const fileRoute = (saved: CaptureResult) => {
   if (!saved.file)
-    throw new CaptureError("这次收藏没有登记 PDF。", "invalid-reply");
+    throw new CaptureError("本次收藏未登记 PDF。", "invalid-reply");
   return `/api/v1/intake/batches/${encodeURIComponent(saved.batch_id)}/files/${encodeURIComponent(saved.file.file_id)}`;
 };
 

@@ -117,7 +117,7 @@ async function connect(note: string | null = null) {
       try {
         origin = normalizeAddress(address.value);
       } catch (error) {
-        status.textContent = message("地址格式不对。")(error);
+        status.textContent = message("地址格式有误。")(error);
         return;
       }
       if (!key.value) {
@@ -131,7 +131,7 @@ async function connect(note: string | null = null) {
           origins: [originPattern(origin)],
         }))
       ) {
-        status.textContent = `没有访问 ${origin} 的权限，扩展无法连接`;
+        status.textContent = `未获得访问 ${origin} 的权限，无法连接`;
         return;
       }
       submit.disabled = true;
@@ -144,9 +144,9 @@ async function connect(note: string | null = null) {
         submit.disabled = false;
         status.textContent =
           error instanceof CaptureError && error.code === "unreachable"
-            ? `${error.message}。文献库在服务器上时，请检查端口映射是否开着。`
+            ? `${error.message}。文献库部署在服务器上时，请检查端口映射是否已开启。`
             : refused(error)
-              ? "密钥不对"
+              ? "密钥无效，请重新填写"
               : message("连接失败。")(error);
       }
     },
@@ -161,7 +161,7 @@ async function connect(note: string | null = null) {
     h(
       "p",
       { class: "note" },
-      "密钥在运行文献库那台电脑的 ~/.sciretriever/web-key，可以问你的 Agent",
+      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
     ),
     h("div", { class: "actions" }, submit),
     status,
@@ -181,7 +181,7 @@ function settings(connection: Connection) {
     h("h1", {}, "设置"),
     h("label", { for: "address" }, "文献库地址"),
     input,
-    h("p", { class: "note" }, "端口映射变了时改这里，不需要重新连接。"),
+    h("p", { class: "note" }, "端口映射变更后在此修改地址，无需重新连接。"),
     h(
       "div",
       { class: "actions" },
@@ -197,7 +197,7 @@ function settings(connection: Connection) {
           try {
             address = normalizeAddress(input.value);
           } catch (error) {
-            status.textContent = message("地址格式不对。")(error);
+            status.textContent = message("地址格式有误。")(error);
             return;
           }
           if (
@@ -205,7 +205,7 @@ function settings(connection: Connection) {
               origins: [originPattern(address)],
             }))
           ) {
-            status.textContent = `没有访问 ${address} 的权限。`;
+            status.textContent = `未获得访问 ${address} 的权限。`;
             return;
           }
           await chrome.storage.local.set({ address });
@@ -224,12 +224,12 @@ function unreachable(connection: Connection, error: unknown) {
   );
   if (refused(error)) return void keyExpired();
   show(
-    h("h1", {}, reachable ? "出错了" : `连不上 ${connection.address}`),
+    h("h1", {}, reachable ? "出现错误" : `无法连接 ${connection.address}`),
     h(
       "p",
       { class: "note" },
       reachable
-        ? message("文献库没有给出可识别的回复。")(error)
+        ? message("文献库的回复无法识别。")(error)
         : "文献库在服务器上时，请检查端口映射是否开着。",
     ),
     h(
@@ -265,11 +265,11 @@ async function start() {
   const page = await readCurrentPage();
   if (!page) {
     show(
-      h("h1", {}, "读不了这个页面"),
+      h("h1", {}, "无法读取此页面"),
       h(
         "p",
         { class: "note" },
-        "浏览器自带的页面和扩展商店不能读取，请在文献页面上使用。",
+        "浏览器内置页面与扩展商店页面无法读取，请在文献页面使用。",
       ),
     );
     return;
@@ -285,8 +285,8 @@ function askIdentifier(connection: Connection, page: WebPageData) {
   });
   const status = h("p", { class: "note", role: "status" });
   show(
-    h("h1", {}, "这一页没有读到书目，无法收藏"),
-    h("p", { class: "note" }, "填上 DOI 或 arXiv 号后再查一次。"),
+    h("h1", {}, "未在此页面读取到书目，无法收藏"),
+    h("p", { class: "note" }, "填写 DOI 或 arXiv 号后重新查询。"),
     h("label", { for: "identifier" }, "DOI 或 arXiv 号"),
     input,
     h(
@@ -297,7 +297,7 @@ function askIdentifier(connection: Connection, page: WebPageData) {
         async () => {
           const identifier = manualIdentifier(input.value);
           if (!identifier) {
-            status.textContent = "没认出 DOI 或 arXiv 号，请检查。";
+            status.textContent = "无法识别 DOI 或 arXiv 号，请检查。";
             return;
           }
           await lookup(connection, withIdentifier(page, identifier));
@@ -328,7 +328,7 @@ function folderSelect(folders: Folder[]) {
   return h(
     "select",
     { id: "folder" },
-    h("option", { value: "" }, "不放进文件夹"),
+    h("option", { value: "" }, "不放入文件夹"),
     ...folderTree(folders).map(({ folder, depth }) =>
       h(
         "option",
@@ -361,7 +361,7 @@ async function lookup(connection: Connection, page: WebPageData) {
     ? identifiers.map((id) =>
         h("li", {}, `${id.namespace === "doi" ? "DOI" : "arXiv"} ${id.value}`),
       )
-    : [h("li", {}, "没有读到 DOI 或 arXiv 号")];
+    : [h("li", {}, "未读取到 DOI 或 arXiv 号")];
   const folder = folderSelect(folders);
   const folderName = () =>
     folders.find((f) => f.folder_id === folder.value)?.name ?? null;
@@ -390,20 +390,17 @@ async function lookup(connection: Connection, page: WebPageData) {
     const idle = () => {
       const nothing = !folder.value && !(canPdf && withPdf.checked);
       collect.disabled = nothing;
-      if (nothing) collect.title = "已在库；选一个文件夹，可以把它放进去";
+      if (nothing) collect.title = "已在库；选择文件夹后可将其放入";
       else collect.removeAttribute("title");
     };
     folder.addEventListener("change", idle);
     withPdf.addEventListener("change", idle);
     idle();
     show(
-      badge(
-        found.has_pdf ? "已在库 · 已有 PDF" : "已在库 · 还没有 PDF",
-        "done",
-      ),
+      badge(found.has_pdf ? "已在库 · 已有 PDF" : "已在库 · 尚无 PDF", "done"),
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
       found.matched_by === "similarity"
-        ? h("p", { class: "note" }, "按书目相似，当作库里的这一篇")
+        ? h("p", { class: "note" }, "按书目相似度匹配到文献库中的文献")
         : null,
       h("label", { for: "folder" }, "文件夹"),
       folder,
@@ -426,7 +423,7 @@ async function lookup(connection: Connection, page: WebPageData) {
     "primary",
   );
   show(
-    h("h1", {}, found.metadata.title ?? page.title ?? "（页面上没有标题）"),
+    h("h1", {}, found.metadata.title ?? page.title ?? "（页面无标题）"),
     found.metadata.authors.length || found.metadata.publication_year
       ? h("p", { class: "byline" }, authorsLine(found.metadata))
       : null,
@@ -435,7 +432,7 @@ async function lookup(connection: Connection, page: WebPageData) {
     folder,
     found.pdf_url
       ? h("label", { class: "check" }, withPdf, "连同 PDF")
-      : h("p", { class: "note" }, "页面上没有找到 PDF，只收藏书目。"),
+      : h("p", { class: "note" }, "页面上未找到 PDF，仅收藏书目。"),
     h("div", { class: "actions" }, collect),
   );
 }
@@ -446,7 +443,7 @@ async function downloadPdf(
 ): Promise<{ bytes: ArrayBuffer; source_url: string } | { failure: string }> {
   const origin = originPattern(url);
   if (!(await chrome.permissions.request({ origins: [origin] })))
-    return { failure: `没有访问 ${new URL(url).host} 的权限` };
+    return { failure: `未获得访问 ${new URL(url).host} 的权限` };
   try {
     const response = await fetch(url, {
       credentials: "include",
@@ -457,17 +454,17 @@ async function downloadPdf(
     const head = new TextDecoder().decode(new Uint8Array(bytes.slice(0, 5)));
     return head === "%PDF-"
       ? { bytes, source_url: response.url || url }
-      : { failure: "下载到的不是 PDF，可能需要先登录或没有全文权限" };
+      : { failure: "下载内容不是 PDF，可能需要登录，或无全文权限" };
   } catch {
-    return { failure: "网络请求失败" };
+    return { failure: "网络请求失败，请检查网络后重试" };
   }
 }
 
 const FILE_RESULTS: Record<FileStatus["status"], string> = {
   uploaded: "PDF 已上传。",
-  existing: "库里已有相同的 PDF。",
-  conflict: "库里已有另一份 PDF，没有替换。",
-  pending: "PDF 还没交上去，可以再试一次。",
+  existing: "文献库已有相同的 PDF。",
+  conflict: "文献库已有另一份 PDF，未替换。",
+  pending: "PDF 尚未上传，可重试。",
 };
 
 async function save(
@@ -513,7 +510,7 @@ async function save(
     });
   } catch (error) {
     if (refused(error)) return keyExpired();
-    status.textContent = message("收藏失败。")(error);
+    status.textContent = message("收藏失败，请重试。")(error);
     return;
   }
   let file = result.file;
@@ -529,7 +526,7 @@ async function save(
             );
     } catch (error) {
       if (refused(error)) return keyExpired();
-      pdfFailure = message("PDF 上传失败。")(error);
+      pdfFailure = message("PDF 上传失败，请重试。")(error);
     }
   }
   // The library forms one batch of collected pages per day.
@@ -544,30 +541,30 @@ async function save(
       "p",
       {},
       !known
-        ? `已收进“网页收藏 ${day}”。`
+        ? `已收藏到「网页收藏 ${day}」。`
         : filed
-          ? `已把库里的${named}放进「${folderName}」。`
+          ? `已将${named}放入文件夹「${folderName}」。`
           : file && !pdfFailure
-            ? `已给库里的${named}补上 PDF。`
-            : `库里已有${named}。`,
+            ? `已为${named}添加 PDF。`
+            : `文献库已有${named}。`,
     ),
     result.missing_folder_ids.length
-      ? h("p", { class: "note" }, "所选的文件夹已不在了，没有放进去。")
+      ? h("p", { class: "note" }, "所选文件夹已不存在，未放入。")
       : null,
     h(
       "p",
       { class: "note" },
       pdfFailure
-        ? `PDF 没有收进来：${pdfFailure}。`
+        ? `PDF 未收藏：${pdfFailure}。`
         : file
           ? FILE_RESULTS[file.status]
           : withPdf
             ? ""
-            : "只收藏了书目。",
+            : "仅收藏书目。",
     ),
     ["completed", "pending"].includes(result.metadata.status)
       ? null
-      : h("p", { class: "note" }, "文献信息来源暂时没能补全，书目已保存。"),
+      : h("p", { class: "note" }, "文献来源暂时无法补全书目，现有书目已保存。"),
   );
 }
 

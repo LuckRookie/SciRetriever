@@ -218,14 +218,14 @@ it("sends the Web key as Bearer on every request, never a cookie, and says what 
     await wrong.folders().catch(() => undefined);
     await expect(wrong.lookup(page)).rejects.toMatchObject({
       code: "login-rate-limited",
-      message: "尝试次数太多，请 1 分钟后再试",
+      message: "尝试次数过多，请 1 分钟后重试",
     });
     // An address nobody listens on reads as unreachable, naming the address.
     await expect(
       new LibraryClient("http://127.0.0.1:9", "synthetic-web-key").lookup(page),
     ).rejects.toMatchObject({
       code: "unreachable",
-      message: "连不上 http://127.0.0.1:9",
+      message: "无法连接 http://127.0.0.1:9",
     });
   } finally {
     await library.close();
