@@ -305,6 +305,20 @@ function FolderPicker({ onPick }: { onPick: (files: File[]) => void }) {
   );
 }
 
+/**
+ * “放进 k 个文件夹 n 篇（新建 c 个，沿用 r 个）” when the batch built the
+ * folders' layout and placed papers (technical 03 6.4.18); nothing else.
+ */
+function layoutLine(layout: BatchSummary["path_folders"]) {
+  if (!layout || layout.placed <= 0) return null;
+  const n = (value: number) => value.toLocaleString();
+  return (
+    <p className="intake-batch-line">
+      {`放进 ${n(layout.created + layout.reused)} 个文件夹 ${n(layout.placed)} 篇（新建 ${n(layout.created)} 个，沿用 ${n(layout.reused)} 个）`}
+    </p>
+  );
+}
+
 /** The record categories of page specs “批次页” 2, in their order. */
 const recordItems = (s: BatchSummary) =>
   [
@@ -883,6 +897,7 @@ export function BatchPage({ id }: { id: string }) {
       {actual && !withdrawn ? (
         <section className="intake-batch-part" aria-labelledby="batch-report">
           <h3 id="batch-report">报告</h3>
+          {layoutLine(report.data?.summary.path_folders ?? null)}
           <p className="intake-batch-line">{fullTextLine(batch.full_text)}</p>
           {named ? (
             <LookupReport items={report.data?.items ?? []} />

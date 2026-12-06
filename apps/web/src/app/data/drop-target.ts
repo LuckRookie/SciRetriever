@@ -16,6 +16,12 @@ export type DropTarget =
 export interface HeldFiles {
   readonly files: number;
   readonly pdfs: number;
+  /**
+   * Items that look like folders: a file item with no type. The browser
+   * names no entry during a drag, so this is the best it tells; a file of
+   * a type it does not know looks the same.
+   */
+  readonly folders: number;
 }
 /** What the pointer is over. */
 export interface DropSpot {
@@ -40,14 +46,16 @@ export function heldFiles(
   items: ArrayLike<{ kind: string; type: string }>,
 ): HeldFiles {
   let files = 0,
-    pdfs = 0;
+    pdfs = 0,
+    folders = 0;
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     if (item.kind !== "file") continue;
     files++;
     if (item.type === "application/pdf") pdfs++;
+    else if (!item.type) folders++;
   }
-  return { files, pdfs };
+  return { files, pdfs, folders };
 }
 
 /**
@@ -77,10 +85,20 @@ export function dropTarget(
   return { kind: "library", folder: openFolder };
 }
 
-/** The label beside the pointer: exactly what releasing will do. */
+/** Said after the label while folders are held (technical 03 6.4.18). */
+export const LAYOUT_WORDS = "按文件夹的层级建文件夹";
+/**
+ * The label beside the pointer: exactly what releasing will do. Held
+ * folders add that their layout is built; their files are not counted
+ * while dragging, so the count is left out then.
+ */
 export function dropLabel(target: DropTarget, held: HeldFiles): string {
   if (target.kind === "row") return "松开把这个 PDF 补给这一篇";
   const folder = target.folder;
-  if (folder) return `松开导入到「${folder.label}」`;
+  const layout = held.folders > 0;
+  // After a closing quote the dot needs no space before it (page specs).
+  if (folder)
+    return `松开导入到「${folder.label}」${layout ? `· ${LAYOUT_WORDS}` : ""}`;
+  if (layout) return `松开导入文献库 · ${LAYOUT_WORDS}`;
   return `松开导入文献库 · ${held.files.toLocaleString()} 个文件`;
 }

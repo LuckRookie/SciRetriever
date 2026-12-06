@@ -240,7 +240,7 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
     { kind: "file", type: "application/pdf" },
   ]);
   const notPdf = heldFiles([{ kind: "file", type: "text/plain" }]);
-  expect(one).toEqual({ files: 1, pdfs: 1 });
+  expect(one).toEqual({ files: 1, pdfs: 1, folders: 0 });
   const t = 50_000;
   const row = (hasPdf: boolean, since: number) => ({
     folder: null,
@@ -276,6 +276,19 @@ it("decides where dropped files go: a folder; a row only for one PDF held still 
   );
   expect(root).toEqual({ kind: "library", folder: null });
   expect(dropLabel(root, two)).toBe("松开导入文献库 · 2 个文件");
+  // A held folder (a file item with no type) builds its layout; its files
+  // are not counted while dragging (technical 03 6.4.18).
+  const folderHeld = heldFiles([
+    { kind: "file", type: "" },
+    { kind: "file", type: "application/pdf" },
+  ]);
+  expect(folderHeld).toEqual({ files: 2, pdfs: 1, folders: 1 });
+  expect(dropLabel(root, folderHeld)).toBe(
+    "松开导入文献库 · 按文件夹的层级建文件夹",
+  );
+  expect(dropLabel(library, folderHeld)).toBe(
+    "松开导入到「拖入」· 按文件夹的层级建文件夹",
+  );
   // A sidebar folder under the pointer wins, whatever is held.
   const folder = dropTarget(
     two,

@@ -1,10 +1,13 @@
 import { expect, it } from "vitest";
 import {
+  buildsFolders,
   dropProblem,
   encodingProblem,
   fileHeaders,
   hiddenInFolder,
   sortDrop,
+  type DroppedExport,
+  type DroppedFile,
 } from "../src/app/data/intake-drop.js";
 import { initiator, readSummary } from "../src/app/data/imports.js";
 
@@ -220,6 +223,34 @@ it("names each file and gives its folder path only in the form the service takes
   expect(hiddenInFolder({ file: file(".DS_Store", ""), path: null })).toBe(
     false,
   );
+  // So is everything in a hidden folder (technical 03 6.4.18).
+  expect(
+    hiddenInFolder({ file: pdf, path: "papers/.trash/paired one.pdf" }),
+  ).toBe(true);
+  expect(hiddenInFolder({ file: pdf, path: "papers/a/paired one.pdf" })).toBe(
+    false,
+  );
+});
+
+it("builds the folders' layout only for PDFs from a folder with no export beside them (technical 03 6.4.18)", () => {
+  const pdf = file("a.pdf", "%PDF-");
+  const loose = { file: pdf, path: null },
+    inFolder = { file: pdf, path: "papers/sub/a.pdf" };
+  const exported = {
+    file: file("library.bib", "@article{a,}"),
+    path: "papers/library.bib",
+    text: "@article{a,}",
+    format: "bibtex" as const,
+    encoding: null,
+  };
+  const drop = (pdfs: DroppedFile[], exports: DroppedExport[] = []) => ({
+    pdfs,
+    exports,
+    unknown: [],
+  });
+  expect(buildsFolders(drop([loose, inFolder]))).toBe(true);
+  expect(buildsFolders(drop([loose]))).toBe(false);
+  expect(buildsFolders(drop([inFolder], [exported]))).toBe(false);
 });
 
 it("names who started a batch: with the Web key the extension for collected pages and an Agent otherwise, a device of before as such", () => {

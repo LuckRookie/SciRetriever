@@ -156,9 +156,22 @@ const acceptedName = (name: string) =>
   !name.includes("/") &&
   !name.includes("\\");
 
-/** System files a folder carries (`.DS_Store` and the like) are left out. */
+/**
+ * System files and folders a folder carries (`.DS_Store`, `.git` and the
+ * like) are left out: any part of the path starting with a dot (technical
+ * 03 6.4.18).
+ */
 export const hiddenInFolder = (dropped: DroppedFile) =>
-  !!dropped.path && dropped.file.name.startsWith(".");
+  !!dropped.path &&
+  dropped.path.split("/").some((part) => part.startsWith("."));
+
+/**
+ * The batch builds the folders' layout (technical 03 6.4.18): PDFs came in
+ * a folder (a path with a folder part) and no export came with them, whose
+ * PDFs are its attachments, not the reader's own order.
+ */
+export const buildsFolders = (drop: SortedDrop) =>
+  !drop.exports.length && drop.pdfs.some((pdf) => !!pdf.path?.includes("/"));
 
 /** Files from a drag, folders walked level by level. */
 export async function droppedFiles(
@@ -188,7 +201,10 @@ export async function droppedFiles(
         reader.readEntries(resolve, reject),
       );
       if (!batch.length) break;
-      for (const child of batch) await walk(child, true);
+      // A hidden folder is not walked at all.
+      for (const child of batch)
+        if (child.isFile || !child.name.startsWith("."))
+          await walk(child, true);
     }
   };
   for (const entry of entries) await walk(entry, false);
@@ -235,6 +251,8 @@ export async function submitDrop(
         ? `网页上传 ${exported.file.name}`
         : `网页上传 ${drop.pdfs.length} 个 PDF`,
       file_name: exported ? exported.file.name : null,
+      // Under the one target folder, or at the top level (6.4.18).
+      ...(buildsFolders(drop) ? { path_folders: true } : {}),
       ...(options.folderIds?.length
         ? { folder_ids: [...options.folderIds] }
         : {}),

@@ -448,3 +448,240 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     await w.close();
   }
 }, 300_000);
+
+it("builds a dropped folder's layout under the sidebar folder it lands on, papers in their own level (technical 03 6.4.18)", async () => {
+  const w = await nextWorkspace({
+    core: { metadata: { lookup_ports: [], topic_search_ports: [] } },
+  });
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 2000, height: 1000 });
+    const made: { request: Record<string, unknown>; id: string }[] = [];
+    page.on("response", async (response) => {
+      const request = response.request();
+      if (
+        new URL(request.url()).pathname === "/api/v1/intake/batches" &&
+        request.method() === "POST"
+      ) {
+        const body = (await response.json()) as {
+          batch?: { batch_id: string };
+          result?: { batch: { batch_id: string } };
+        };
+        made.push({
+          request: (
+            request.postDataJSON() as { request: Record<string, unknown> }
+          ).request,
+          id: (body.batch ?? body.result?.batch)!.batch_id,
+        });
+      }
+    });
+    const folders = page.getByRole("group", {
+      name: "文献文件夹",
+      exact: true,
+    });
+    await folders.getByRole("button", { name: "新建文件夹" }).click();
+    const create = page.getByRole("dialog", {
+      name: "新建文件夹",
+      exact: true,
+    });
+    await create
+      .getByRole("textbox", { name: "文件夹名称", exact: true })
+      .fill("拖入");
+    await create.getByRole("button", { name: "创建", exact: true }).click();
+    await create.waitFor({ state: "detached" });
+    const row = (name: string) =>
+      folders.locator(".folder-row[data-folder-id]").filter({
+        has: page.locator(".folder-name", {
+          hasText: new RegExp(`^${name}$`, "u"),
+        }),
+      });
+    const target = row("拖入");
+
+    // A folder held over a sidebar folder: the browser shows it as a file
+    // item with no type and gives its entries only on the drop, so the
+    // entries are stood in for: 论文集/含能/{四唑,呋咱}, one PDF in each
+    // leaf, and a hidden folder whose file is never sent.
+    const leaves = [
+      {
+        path: "论文集/含能/四唑/tetrazole.pdf",
+        bytes: paperPdf("Tetrazole salts in a leaf folder", "10.5555/leaf-a"),
+      },
+      {
+        path: "论文集/含能/呋咱/furazan.pdf",
+        bytes: paperPdf("Furazan salts in a leaf folder", "10.5555/leaf-b"),
+      },
+      {
+        path: "论文集/.cache/hidden.pdf",
+        bytes: paperPdf("A hidden copy", "10.5555/leaf-hidden"),
+      },
+    ];
+    const holdFolder = (at: Locator, drop: boolean) =>
+      at.evaluate(
+        (element, { leaves, drop }) => {
+          interface Entry {
+            isFile: boolean;
+            isDirectory: boolean;
+            name: string;
+            fullPath: string;
+            children: Entry[];
+            file?: (ok: (f: File) => void) => void;
+            createReader?: () => {
+              readEntries: (ok: (e: Entry[]) => void) => void;
+            };
+          }
+          const w = window as unknown as {
+            __held?: DataTransfer;
+            __root?: Entry;
+          };
+          if (!w.__held) {
+            const directory = (fullPath: string): Entry => {
+              const children: Entry[] = [];
+              let read = false;
+              return {
+                isFile: false,
+                isDirectory: true,
+                name: fullPath.split("/").pop()!,
+                fullPath,
+                children,
+                createReader: () => ({
+                  readEntries: (ok) => {
+                    ok(read ? [] : children);
+                    read = true;
+                  },
+                }),
+              };
+            };
+            const root = directory("/论文集");
+            const dirs = new Map<string, Entry>([["/论文集", root]]);
+            for (const leaf of leaves) {
+              const parts = leaf.path.split("/");
+              let parent = root;
+              for (let i = 2; i < parts.length; i++) {
+                const fullPath = `/${parts.slice(0, i).join("/")}`;
+                if (!dirs.has(fullPath)) {
+                  const made = directory(fullPath);
+                  dirs.set(fullPath, made);
+                  parent.children.push(made);
+                }
+                parent = dirs.get(fullPath)!;
+              }
+              const file = new File(
+                [new Uint8Array(leaf.bytes)],
+                parts.at(-1)!,
+                { type: "application/pdf" },
+              );
+              parent.children.push({
+                isFile: true,
+                isDirectory: false,
+                name: file.name,
+                fullPath: `/${leaf.path}`,
+                children: [],
+                file: (ok) => ok(file),
+              });
+            }
+            w.__root = root;
+            const original = DataTransferItem.prototype.webkitGetAsEntry;
+            DataTransferItem.prototype.webkitGetAsEntry = function (
+              this: DataTransferItem,
+            ) {
+              return this.getAsFile()?.name === "论文集"
+                ? (w.__root as unknown as FileSystemEntry)
+                : original.call(this);
+            };
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([], "论文集", { type: "" }));
+            w.__held = transfer;
+          }
+          const box = element.getBoundingClientRect();
+          const at = {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: w.__held,
+            clientX: box.left + Math.min(80, box.width / 2),
+            clientY: box.top + box.height / 2,
+          };
+          if (drop) element.dispatchEvent(new DragEvent("drop", at));
+          else {
+            element.dispatchEvent(new DragEvent("dragenter", at));
+            element.dispatchEvent(new DragEvent("dragover", at));
+          }
+        },
+        { leaves, drop },
+      );
+    await holdFolder(target, false);
+    const label = page.locator(".file-drop-label");
+    await expect
+      .poll(() => label.textContent())
+      .toBe("松开导入到「拖入」· 按文件夹的层级建文件夹");
+    expect(await target.getAttribute("data-file-target")).toBe("");
+    await shot(page, "folder-drop-label");
+    await holdFolder(target, true);
+
+    // One batch with the layout asked, under that one folder.
+    await expect.poll(() => made.length).toBe(1);
+    expect(made[0]!.request).toMatchObject({
+      format: "file",
+      path_folders: true,
+      folder_ids: [await target.getAttribute("data-folder-id")],
+    });
+    const area = page.getByRole("region", { name: "进行中" });
+    await area
+      .getByText("已入库 2 篇，放进了 4 个文件夹（新建 4 个）", { exact: true })
+      .waitFor({ timeout: 30_000 });
+
+    // The tree is read again: 拖入 › 论文集 › 含能 › 四唑, 呋咱; each paper
+    // in its own leaf, none in the levels above.
+    for (const name of ["拖入", "论文集", "含能"]) {
+      const opening = row(name).getByRole("button", { name: `展开 ${name}` }),
+        open = row(name).getByRole("button", { name: `收起 ${name}` });
+      await opening.or(open).waitFor({ timeout: 15_000 });
+      if (await opening.count()) await opening.click();
+    }
+    const parent = (name: string) =>
+      row(name).evaluate(
+        (element) =>
+          element.parentElement?.parentElement
+            ?.closest("li")
+            ?.querySelector(".folder-name")?.textContent ?? null,
+      );
+    expect(await parent("论文集")).toBe("拖入");
+    expect(await parent("含能")).toBe("论文集");
+    expect(await parent("四唑")).toBe("含能");
+    expect(await parent("呋咱")).toBe("含能");
+    expect(await folders.getByText(".cache").count()).toBe(0);
+    const count = (name: string) =>
+      row(name).locator(".navigation-count").first().textContent();
+    expect(await count("四唑")).toBe("1");
+    expect(await count("呋咱")).toBe("1");
+    expect(await count("拖入")).toBe("2");
+    await page.mouse.move(1900, 900);
+    await shot(page, "folder-drop-tree");
+    await row("四唑").locator(".folder-open").click();
+    await page.getByRole("heading", { name: /四唑$/u }).waitFor();
+    const rows = page.locator(".paper-row");
+    await expect.poll(() => rows.count()).toBe(1);
+    expect(await rows.first().getAttribute("aria-label")).toBe(
+      "Tetrazole salts in a leaf folder",
+    );
+    await row("含能").locator(".folder-open").click();
+    await page.getByRole("heading", { name: /含能$/u }).waitFor();
+    await expect.poll(() => rows.count()).toBe(2);
+    await page.locator(".library-quick").getByText("只看本层").click();
+    await expect.poll(() => rows.count()).toBe(0);
+
+    // The batch page says where they went.
+    await page.goto(`${w.origin}/?view=disc&session=${made[0]!.id}`);
+    const line = page.getByText(
+      "放进 4 个文件夹 2 篇（新建 4 个，沿用 0 个）",
+      {
+        exact: true,
+      },
+    );
+    await line.waitFor({ timeout: 15_000 });
+    await line.scrollIntoViewIfNeeded();
+    await shot(page, "folder-drop-batch");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120_000);

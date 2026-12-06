@@ -10,6 +10,7 @@ import {
   type IntakeItemResult,
   type IntakeLookupItem,
   type IntakeLookupSummary,
+  type IntakePathFoldersSummary,
   type IntakeSummary,
 } from "@sciretriever/contracts";
 import { intakeStrings } from "../strings.js";
@@ -65,6 +66,8 @@ export interface BatchSummary {
   excluded: { kind: string; count: number }[];
   /** A `lookup` batch's line counts (literature materials 6.4.10); null otherwise. */
   lookup: IntakeLookupSummary | null;
+  /** Folders built from the files' layout (technical 03 6.4.18); null when not asked. */
+  path_folders: IntakePathFoldersSummary | null;
 }
 export interface BatchFile {
   file_id: string;
@@ -191,6 +194,10 @@ export function readSummary(value: unknown): BatchSummary {
     lookup:
       item.lookup && typeof item.lookup === "object"
         ? counts(item.lookup, LOOKUP_COUNTS)
+        : null,
+    path_folders:
+      item.path_folders && typeof item.path_folders === "object"
+        ? counts(item.path_folders, ["created", "reused", "placed"] as const)
         : null,
   };
 }

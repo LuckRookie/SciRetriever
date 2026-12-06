@@ -1,6 +1,6 @@
 import type { IntakeBatch, IntakeBatchSummary } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
-import { intakeRoute } from "./imports.js";
+import { intakeRoute, readSummary, type BatchSummary } from "./imports.js";
 import { readIntakeBatch } from "./intake-batches.js";
 import {
   dropProblem,
@@ -135,24 +135,49 @@ export const intakeTitle = (label: string, folder: { label: string } | null) =>
 
 /**
  * “已入库 n 篇，放进了「X」，b 篇本来就在，其中 c 篇疑似重复”, its clauses
- * only when they hold (page specs “把文件拖进网页”).
+ * only when they hold (page specs “把文件拖进网页”). A batch that built the
+ * folders' layout says “放进了 k 个文件夹（新建 c 个）” instead of the
+ * target's name (technical 03 6.4.18).
  */
 export function importedText(
   counts: IntakeBatch["counts"],
   folder: FolderRef | null,
+  layout: BatchSummary["path_folders"] = null,
 ) {
   const taken =
     counts.created + counts.enriched + counts.matched + counts.restored;
   const already = counts.enriched + counts.matched;
   const similar = counts.possible_duplicates;
+  const built = layout ? layout.created + layout.reused : 0;
+  const placed = !taken
+    ? ""
+    : layout && built
+      ? `，放进了 ${built.toLocaleString()} 个文件夹（新建 ${layout.created.toLocaleString()} 个）`
+      : folder
+        ? `，放进了「${folder.label}」`
+        : "";
   return {
     taken,
-    text: `${PHASE_WORDS.imported} ${taken.toLocaleString()} 篇${
-      folder && taken ? `，放进了「${folder.label}」` : ""
-    }${already ? `，${already.toLocaleString()} 篇本来就在` : ""}${
-      similar ? `，其中 ${similar.toLocaleString()} 篇疑似重复` : ""
-    }`,
+    text: `${PHASE_WORDS.imported} ${taken.toLocaleString()} 篇${placed}${
+      already ? `，${already.toLocaleString()} 篇本来就在` : ""
+    }${similar ? `，其中 ${similar.toLocaleString()} 篇疑似重复` : ""}`,
   };
+}
+/** The folders a batch built from the files' layout, read from its report. */
+async function layoutOf(
+  api: ApiClient,
+  status: IntakeBatch,
+): Promise<BatchSummary["path_folders"]> {
+  if (!status.request.path_folders) return null;
+  try {
+    const value = await api.call(intakeRoute(status.batch_id, "report"), {
+      limit: 1,
+    });
+    return readSummary(value.summary).path_folders;
+  } catch {
+    // The result still says what came in; the folders are in the sidebar.
+    return null;
+  }
 }
 
 /**
@@ -231,7 +256,14 @@ export async function followIntake(
         });
       } else {
         onChanged();
-        return endIntake(batch, item, folder, status, store);
+        return endIntake(
+          batch,
+          item,
+          folder,
+          status,
+          store,
+          await layoutOf(api, status),
+        );
       }
       wait = Math.max(1000, Math.min(10_000, (Date.now() - started) * 2));
       await pause(wait);
@@ -262,8 +294,9 @@ function endIntake(
   folder: FolderRef | null,
   status: IntakeBatch,
   store: ProgressStore,
+  layout: BatchSummary["path_folders"],
 ) {
-  const { taken, text } = importedText(status.counts, folder);
+  const { taken, text } = importedText(status.counts, folder, layout);
   const label = status.label;
   if (status.state === "withdrawn")
     return store.finish(item, PHASE_WORDS.withdrawn, [openBatchPage(batch)]);

@@ -84,7 +84,10 @@
     background: var(--hover-soft);
     color: var(--fg);
   }
-  .navigation .ui-button > svg {
+  /* The pages at the bottom keep the same 18 px icons in the drawer, so
+     their words start where the folder tree's entries do. */
+  .navigation .ui-button > svg,
+  .navigation-footer .ui-button > svg {
     width: 18px;
     height: 18px;
   }

@@ -192,6 +192,57 @@ it("takes possible duplicates in as new papers and says how many; nothing waits 
   expect(item.actions.map((a) => a.label)).toEqual(["查看", "撤销"]);
 });
 
+it("builds a dropped folder's layout under the one target folder and says how many folders took the papers (technical 03 6.4.18)", async () => {
+  const store = createProgressStore();
+  const { api, calls } = fakeApi([
+    batchValue(
+      "finished",
+      { created: 3 },
+      { request: { format: "file", file_name: null, path_folders: true } },
+    ),
+  ]);
+  // The report gives the folders built: two new, one already there.
+  const answer = api.call.bind(api);
+  (api as { call: ApiClient["call"] }).call = (async (
+    path: string,
+    body: unknown,
+  ) => {
+    if (!path.endsWith("/report")) return answer(path, body);
+    calls.push({ path, body });
+    return { summary: { path_folders: { created: 2, reused: 1, placed: 3 } } };
+  }) as ApiClient["call"];
+  const inFolder = (path: string) => ({ ...pdf(path.split("/").pop()!), path });
+  await importDropped(
+    api,
+    [
+      inFolder("papers/a.pdf"),
+      inFolder("papers/tetrazoles/b.pdf"),
+      // A hidden folder is left out, its files never sent.
+      inFolder("papers/.cache/c.pdf"),
+    ],
+    { id: FOLDER, label: "含能材料" },
+    () => {},
+    store,
+  );
+  const create = calls.find((c) => c.path === "/api/v1/intake/batches")!;
+  expect(create.body).toMatchObject({
+    format: "file",
+    path_folders: true,
+    folder_ids: [FOLDER],
+  });
+  expect(calls.filter((c) => c.path.endsWith("/file-items"))).toHaveLength(2);
+  expect(store.byBatch(BATCH)).toMatchObject({
+    state: "done",
+    stage: "已入库 3 篇，放进了 3 个文件夹（新建 2 个）",
+  });
+  // Loose PDFs build nothing: the batch is made as before.
+  const loose = fakeApi([batchValue("finished", { created: 1 })]);
+  await importDropped(loose.api, [pdf("a.pdf")], null, () => {}, store);
+  expect(
+    loose.calls.find((c) => c.path === "/api/v1/intake/batches")!.body,
+  ).not.toHaveProperty("path_folders");
+});
+
 it("has a way back at every step: 取消 while sending and recognizing, 停止 (asked once) while writing", async () => {
   const store = createProgressStore();
   const { api, calls } = fakeApi([

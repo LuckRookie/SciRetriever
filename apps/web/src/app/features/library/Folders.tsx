@@ -479,7 +479,11 @@ export function LibraryFolders({
                 onPress={() => open(node)}
               >
                 <span className="folder-name">{node.name}</span>
-                <span className="navigation-count">
+                <span
+                  className="navigation-count"
+                  // An empty folder's 0 is quieter than its name.
+                  data-zero={node.total_count === 0 || undefined}
+                >
                   {node.total_count.toLocaleString()}
                 </span>
               </Button>
