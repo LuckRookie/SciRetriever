@@ -33,6 +33,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -607,25 +608,31 @@ class Finder:
         self.temporary = tempfile.mkdtemp(prefix="sciretriever-zotero-")
         os.chmod(self.temporary, 0o700)
         self.reasons = counters.Counter()
+        self._lock = threading.Lock()
 
     def linked_base(self):
-        if not self._linked_base_checked:
-            self._linked_base = discover_linked_base()
-            self._linked_base_checked = True
-        return self._linked_base
+        with self._lock:
+            if not self._linked_base_checked:
+                self._linked_base = discover_linked_base()
+                self._linked_base_checked = True
+            return self._linked_base
 
     def attachment_data(self, key):
-        if key in self.attachments:
-            return self.attachments[key]
-        if self.zotero is None:
+        with self._lock:
+            if key in self.attachments:
+                return self.attachments[key]
+            zotero = self.zotero
+        if zotero is None:
             return None
         try:
-            obj = self.zotero.item(self.library, key)
+            obj = zotero.item(self.library, key)
         except ZoteroUnavailable:
-            self.zotero = None
+            with self._lock:
+                self.zotero = None
             return None
         data = _data(obj) if obj is not None else None
-        self.attachments[key] = data
+        with self._lock:
+            self.attachments[key] = data
         return data
 
     def __call__(self, item):
@@ -634,19 +641,23 @@ class Finder:
         if path and size is not None and os.path.getsize(path) != size:
             path, reason = None, "size-mismatch"
         if reason:
-            self.reasons[reason] += 1
+            with self._lock:
+                self.reasons[reason] += 1
         return path, reason
 
     def find(self, key, name):
         if not KEY.fullmatch(key or ""):
             return None, "file-reference-not-zotero"
-        if self.zotero is not None:
+        with self._lock:
+            zotero = self.zotero
+        if zotero is not None:
             try:
-                path = self.zotero.file(self.library, key, self.temporary)
+                path = zotero.file(self.library, key, self.temporary)
                 if path:
                     return path, None
             except ZoteroUnavailable:
-                self.zotero = None
+                with self._lock:
+                    self.zotero = None
         data = self.attachment_data(key)
         if data and data.get("linkMode") == "linked_file":
             return from_linked(data.get("path"), self.linked_base())
@@ -818,7 +829,16 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     return 0
 
 
-def files(client, zotero, config_dir, data_dir, output, *, linked_base=None):
+def files(
+    client,
+    zotero,
+    config_dir,
+    data_dir,
+    output,
+    *,
+    linked_base=None,
+    workers=upload.DEFAULT_WORKERS,
+):
     state = load_state(config_dir)
     if not state or not isinstance(state.get("batch_id"), str) or not state.get("library"):
         print("没有找到上次的导入记录；请先运行 import。", file=output)
@@ -831,7 +851,15 @@ def files(client, zotero, config_dir, data_dir, output, *, linked_base=None):
     finder = Finder(zotero, state["library"], data_dir, linked_base=saved_linked_base)
     failures = {}
     try:
-        result = upload.run(client, state["batch_id"], [], output=output, locate=finder, failures=failures)
+        result = upload.run(
+            client,
+            state["batch_id"],
+            [],
+            output=output,
+            locate=finder,
+            failures=failures,
+            workers=workers,
+        )
     finally:
         finder.close()
     if failures:
@@ -1134,6 +1162,12 @@ def main(argv=None, output=sys.stdout):
     uploading = commands.add_parser("files", help="上传待交的 PDF")
     uploading.add_argument("--data-dir", type=Path)
     uploading.add_argument("--linked-base", type=Path, help="Zotero 链接附件根目录")
+    uploading.add_argument(
+        "--workers",
+        type=int,
+        default=upload.DEFAULT_WORKERS,
+        help=f"并发上传数（1–{upload.MAX_WORKERS}，默认 {upload.DEFAULT_WORKERS}）",
+    )
     args = parser.parse_args(argv)
     config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"
     try:
@@ -1168,8 +1202,15 @@ def main(argv=None, output=sys.stdout):
         except ZoteroUnavailable:
             print("Zotero 本地接口不可用，只在数据文件夹里找文件。", file=output)
             zotero = None
-        return files(client, zotero, config_dir, args.data_dir, output,
-                     linked_base=args.linked_base)
+        return files(
+            client,
+            zotero,
+            config_dir,
+            args.data_dir,
+            output,
+            linked_base=args.linked_base,
+            workers=args.workers,
+        )
     except ZoteroUnavailable as error:
         print(f"读取 Zotero 失败（{error.code}）。" + (ENABLE_HINT if error.code == "zotero-unreachable" else ""),
               file=output)

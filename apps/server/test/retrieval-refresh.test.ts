@@ -631,3 +631,66 @@ it("observes idle scalar lag, coalesces status reads and retries a temporarily b
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("defers background refresh while bulk import is active and resumes immediately on idle without blocking explicit refresh", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sciretriever-index-defer-")),
+    catalog = join(root, "catalog.sqlite");
+  let source = 2,
+    indexed = 1,
+    importing = true,
+    calls = 0;
+  const service = new IndexRefreshService(
+    catalog,
+    {
+      refresh: async () => {
+        calls++;
+        indexed = source;
+        return generation(indexed);
+      },
+      build: async () => generation(source),
+    },
+    async () => source,
+    {
+      inspect: async () => ({
+        source_revision: source,
+        generation: { source_revision: indexed },
+      }),
+      interval_ms: 25,
+    },
+    undefined,
+    undefined,
+    () => importing,
+  );
+  try {
+    await service.start();
+    await service.schedule();
+    await new Promise((r) => setTimeout(r, 250));
+    expect(calls).toBe(0);
+    expect(indexed).toBe(1);
+
+    importing = false;
+    service.resumeDeferred();
+    await vi.waitFor(
+      async () =>
+        expect(await service.status()).toMatchObject({
+          status: "updated",
+          indexed_revision: 2,
+        }),
+      { timeout: 20_000 },
+    );
+    expect(calls).toBe(1);
+
+    // Explicit synchronous refresh must not be blocked even if importing is true.
+    importing = true;
+    source = 3;
+    const explicit = await service.refresh();
+    expect(explicit).toMatchObject({
+      status: "updated",
+      indexed_revision: 3,
+    });
+    expect(calls).toBe(2);
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

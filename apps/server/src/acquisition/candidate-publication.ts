@@ -66,6 +66,7 @@ export class CandidatePublisher {
   constructor(
     private readonly collector: BrowserTransferCollector,
     private readonly repository: CandidatePublicationRepository,
+    private readonly withWriteLock?: <T>(fn: () => Promise<T>) => Promise<T>,
   ) {}
 
   async publish(
@@ -92,7 +93,7 @@ export class CandidatePublisher {
         intent.target,
       );
       try {
-        return await settlePreparedPublication(prepared, () =>
+        const settle = () =>
           this.collector.withPublication(async () => {
             const replay = await this.repository.prepareReceipt(intent);
             if (replay) {
@@ -113,7 +114,9 @@ export class CandidatePublisher {
                 await this.repository.commitReceipt(intent, published.created),
               )
             );
-          }),
+          });
+        return await settlePreparedPublication(prepared, () =>
+          this.withWriteLock ? this.withWriteLock(settle) : settle(),
         );
       } finally {
         await this.collector.releasePrepared(prepared);

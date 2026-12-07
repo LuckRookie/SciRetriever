@@ -149,7 +149,9 @@ export class ImportFileChannel {
     const acceptance = new CandidateAcceptanceService(
       this.database,
       transfers,
-      new CandidatePublisher(transfers, this.database),
+      new CandidatePublisher(transfers, this.database, (fn) =>
+        this.writes.run(fn),
+      ),
       id,
     );
     const abandonment = new CandidateAbandonmentService(

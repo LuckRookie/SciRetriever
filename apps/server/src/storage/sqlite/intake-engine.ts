@@ -1,4 +1,12 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+const { prepared }: typeof import("./catalog-write.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./catalog-write.ts"
+      : "./catalog-write.js",
+    import.meta.url,
+  ).href
+);
 const { recordIntakeObject }: typeof import("./intake-objects.js") =
   await import(
     new URL(
@@ -89,9 +97,10 @@ export function recordIntakeMember(
     );
     return;
   }
-  const batch = db
-    .prepare("SELECT state FROM intake_batches WHERE batch_id=?")
-    .get(member.batch_id);
+  const batch = prepared(
+    db,
+    "SELECT state FROM intake_batches WHERE batch_id=?",
+  ).get(member.batch_id);
   if (batch?.state !== "running")
     throw new Error("intake batch is not running");
   insertIntakeMember(db, member);
@@ -103,24 +112,23 @@ export function recordResolvedIntakeMember(
   itemId: string,
   now: string,
 ): void {
-  const pending = db
-    .prepare(
-      "SELECT 1 FROM intake_items i JOIN intake_batches b USING(batch_id) WHERE i.batch_id=? AND i.item_id=? AND b.state='finished' AND i.disposition='pending-decision' AND i.retain_until>? AND json_extract(i.decision_json,'$.kind') IN ('new','merge') AND json_array_length(i.possible_duplicates_json)>0",
-    )
-    .get(member.batch_id, itemId, now);
+  const pending = prepared(
+    db,
+    "SELECT 1 FROM intake_items i JOIN intake_batches b USING(batch_id) WHERE i.batch_id=? AND i.item_id=? AND b.state='finished' AND i.disposition='pending-decision' AND i.retain_until>? AND json_extract(i.decision_json,'$.kind') IN ('new','merge') AND json_array_length(i.possible_duplicates_json)>0",
+  ).get(member.batch_id, itemId, now);
   if (!pending)
     throw new Error("intake item is not awaiting a retained decision");
   insertIntakeMember(db, member);
 }
 function insertIntakeMember(db: DatabaseSync, member: IntakeMember): void {
-  const discovery = !!db
-    .prepare(
-      "SELECT 1 FROM intake_batches WHERE batch_id=? AND kind IN ('topic','citation')",
-    )
-    .get(member.batch_id);
+  const discovery = !!prepared(
+    db,
+    "SELECT 1 FROM intake_batches WHERE batch_id=? AND kind IN ('topic','citation')",
+  ).get(member.batch_id);
   if (restoreWithdrawnLiterature(db, member.literature_id, discovery))
     member = { ...member, disposition: "restored" };
-  db.prepare(
+  prepared(
+    db,
     `INSERT INTO intake_batch_members(batch_id,literature_id,disposition) VALUES(?,?,?) ON CONFLICT(batch_id,literature_id) DO UPDATE SET disposition=${member.authoritative ? "excluded.disposition" : "CASE WHEN disposition='restored' OR excluded.disposition='restored' THEN 'restored' WHEN disposition='created' OR excluded.disposition='created' THEN 'created' WHEN disposition='enriched' OR excluded.disposition='enriched' THEN 'enriched' ELSE 'matched' END"}`,
   ).run(member.batch_id, member.literature_id, member.disposition);
   if (member.disposition === "created")
@@ -137,10 +145,16 @@ export function readIntakeBatch(
   db: DatabaseSync,
   id: string,
   profile = "vlm-engine",
+  plan?: BatchSummaryPlan,
 ): IntakeBatch {
-  const { fields, parse } = readIntakeBatchFields(db, id, profile);
+  const facts = plan ?? probeBatchCatalogFacts(db);
+  const { fields, parse } = readIntakeBatchFields(db, id, profile, facts);
   return parseIntakeBatch({
-    full_text: intakeBatchFullTextCounts(db, id),
+    full_text: intakeBatchFullTextCounts(db, id, {
+      hasPrimaryPdfs: facts.hasPrimaryPdfs,
+      hasExhaustions: facts.hasExhaustions,
+      hasWithdrawals: facts.hasWithdrawals,
+    }),
     estimates: { acquire_pdf: fields.pdf.pending, parse },
     ...fields,
   });
@@ -149,77 +163,131 @@ export function readIntakeBatch(
 const BATCH_SUMMARY_PDF_PROBE_LIMIT = 1024;
 interface BatchSummaryPlan {
   readonly sparsePrimaryPdfs: boolean;
+  readonly hasPrimaryPdfs: boolean;
   readonly hasNeedsMetadata: boolean;
   readonly hasExhaustions: boolean;
+  readonly hasDocuments: boolean;
+  readonly hasWithdrawals: boolean;
 }
+
+function probeBatchCatalogFacts(db: DatabaseSync): BatchSummaryPlan {
+  const facts = prepared(
+    db,
+    `SELECT NOT EXISTS(SELECT 1 FROM literature_assets
+        INDEXED BY one_primary_pdf_per_literature WHERE role='primary-pdf' LIMIT 1 OFFSET ?) AS sparse_pdf,
+      EXISTS(SELECT 1 FROM literature_assets
+        INDEXED BY one_primary_pdf_per_literature WHERE role='primary-pdf' LIMIT 1) AS has_pdf,
+      EXISTS(SELECT 1 FROM literature_needs_metadata LIMIT 1) AS has_needs_metadata,
+      EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions LIMIT 1) AS has_exhaustions,
+      EXISTS(SELECT 1 FROM raw_parse_current WHERE raw_parse_id IS NOT NULL LIMIT 1) AS has_documents,
+      (EXISTS(SELECT 1 FROM intake_withdrawn_objects LIMIT 1) OR EXISTS(SELECT 1 FROM library_trash LIMIT 1)) AS has_withdrawals`,
+  ).get(BATCH_SUMMARY_PDF_PROBE_LIMIT)!;
+  return {
+    sparsePrimaryPdfs: Boolean(facts.sparse_pdf),
+    hasPrimaryPdfs: Boolean(facts.has_pdf),
+    hasNeedsMetadata: Boolean(facts.has_needs_metadata),
+    hasExhaustions: Boolean(facts.has_exhaustions),
+    hasDocuments: Boolean(facts.has_documents),
+    hasWithdrawals: Boolean(facts.has_withdrawals),
+  };
+}
+
+/** Exact SQL equivalent of StoredLibraryState.get(id)?.status ?? null with UDF fallback when absent/dirty. */
+const INLINE_STATUS_UNREVIEWED_SQL = `COALESCE(
+  (SELECT s.status FROM library_literature_states s
+   JOIN library_state_progress p ON p.singleton=1 AND s.generation=p.generation
+   WHERE s.literature_id=m.literature_id
+     AND NOT EXISTS(SELECT 1 FROM library_state_dirty d WHERE d.literature_id=s.literature_id)),
+  sr_status(m.literature_id)
+)='UNREVIEWED'`;
 
 function readIntakeBatchFields(
   db: DatabaseSync,
   id: string,
   parseProfile: string | null,
-  summary?: BatchSummaryPlan,
+  plan?: BatchSummaryPlan,
 ) {
-  const row = db
-    .prepare(
-      "SELECT batch_id,kind,default_label,label,origin,created_at,finished_at,state,result,confirmation,confirmed_at,initiated_by,request_json,discovery_run_id,rejected,source_failures,owner_pid FROM intake_batches WHERE batch_id=?",
-    )
-    .get(id);
+  const facts = plan ?? probeBatchCatalogFacts(db);
+  const row = prepared(
+    db,
+    "SELECT batch_id,kind,default_label,label,origin,created_at,finished_at,state,result,confirmation,confirmed_at,initiated_by,request_json,discovery_run_id,rejected,source_failures,owner_pid FROM intake_batches WHERE batch_id=?",
+  ).get(id);
   if (!row)
     throw Object.assign(new Error("intake batch not found"), {
       code: "intake-batch-missing",
     });
-  // The member scan already probes primary PDF links. Estimate parsing from
-  // those same links, without building a second set of all the member IDs.
-  const parseEstimate =
-    parseProfile === null
-      ? ""
-      : `, count(*) FILTER (WHERE p.asset_id IS NOT NULL AND EXISTS(SELECT 1 FROM assets a
-          WHERE a.asset_id=p.asset_id AND NOT ${CURRENT_PARSE_SQL})) AS parse`;
-  const sparsePrimaryPdfs = summary?.sparsePrimaryPdfs === true;
-  const hasNeedsMetadata = summary?.hasNeedsMetadata !== false;
-  const exhaustion = `EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex
-    WHERE ex.literature_id=m.literature_id)`;
-  const unavailablePdf = sparsePrimaryPdfs
-    ? `${exhaustion} AND NOT EXISTS(SELECT 1 FROM literature_assets pdf
-        WHERE pdf.literature_id=m.literature_id AND pdf.role='primary-pdf')`
-    : `p.literature_id IS NULL AND ${exhaustion}`;
-  // The member's foreign key already guarantees the Literature exists.
-  const counts = db
-    .prepare(
-      `SELECT count(*) AS hits,
-        count(*) FILTER (WHERE m.disposition='created') AS created,
-        count(*) FILTER (WHERE m.disposition='enriched') AS enriched,
-        count(*) FILTER (WHERE m.disposition='matched') AS matched,
-        count(*) FILTER (WHERE m.disposition='restored') AS restored,
-        ${hasNeedsMetadata ? "count(n.literature_id)" : "0"} AS needs_metadata,
-        ${sparsePrimaryPdfs ? "0" : "count(p.literature_id)"} AS has_pdf,
-        ${summary?.hasExhaustions === false ? "0" : `count(*) FILTER (WHERE ${unavailablePdf} AND sr_status(m.literature_id)='UNREVIEWED')`} AS unavailable${parseEstimate}
-      FROM intake_batch_members m
-      ${summary ? "" : "CROSS JOIN literatures l USING(literature_id)"}
-      ${sparsePrimaryPdfs ? "" : "LEFT JOIN literature_assets p ON p.literature_id=m.literature_id AND p.role='primary-pdf'"}
-      ${hasNeedsMetadata ? "LEFT JOIN literature_needs_metadata n ON n.literature_id=m.literature_id" : ""}
-      WHERE m.batch_id=?`,
-    )
-    .get(...(parseProfile === null ? [id] : [parseProfile, id]))!;
-  const { has_pdf: joinedPdfs, unavailable, parse, ...members } = counts;
-  const has_pdf = sparsePrimaryPdfs
-    ? db
-        .prepare(
-          `SELECT count(*) AS has_pdf
-           FROM literature_assets p INDEXED BY one_primary_pdf_per_literature
-           CROSS JOIN intake_batch_members m ON m.literature_id=p.literature_id AND m.batch_id=?
-           WHERE p.role='primary-pdf'`,
-        )
-        .get(id)!.has_pdf
-    : joinedPdfs;
   const imported =
     row.kind === "import"
-      ? db
-          .prepare(
-            "SELECT library_json,phase,record_count,folder_ids_json,file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
-          )
-          .get(id)
+      ? prepared(
+          db,
+          "SELECT library_json,phase,record_count,folder_ids_json,file_items_count,recognition_summary_json FROM import_sessions WHERE batch_id=?",
+        ).get(id)
       : undefined;
+
+  const needParse = parseProfile !== null && facts.hasPrimaryPdfs;
+  const parseEstimate = !needParse
+    ? ", 0 AS parse"
+    : !facts.hasDocuments
+      ? ", count(p.asset_id) AS parse"
+      : `, count(*) FILTER (WHERE p.asset_id IS NOT NULL AND EXISTS(SELECT 1 FROM assets a
+          WHERE a.asset_id=p.asset_id AND NOT ${CURRENT_PARSE_SQL})) AS parse`;
+  const sparsePrimaryPdfs = facts.sparsePrimaryPdfs && parseProfile === null;
+  const hasPrimaryPdfs = facts.hasPrimaryPdfs;
+  const hasNeedsMetadata = facts.hasNeedsMetadata;
+  const hasExhaustions = facts.hasExhaustions;
+  const exhaustion = `EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions ex
+    WHERE ex.literature_id=m.literature_id)`;
+  const unavailablePdf =
+    !hasPrimaryPdfs || sparsePrimaryPdfs
+      ? sparsePrimaryPdfs
+        ? `${exhaustion} AND NOT EXISTS(SELECT 1 FROM literature_assets pdf
+            WHERE pdf.literature_id=m.literature_id AND pdf.role='primary-pdf')`
+        : exhaustion
+      : `p.literature_id IS NULL AND ${exhaustion}`;
+  const joinPdf = hasPrimaryPdfs && !sparsePrimaryPdfs;
+  const countArgs: SQLInputValue[] =
+    needParse && facts.hasDocuments ? [parseProfile!, id] : [id];
+
+  // The member's foreign key already guarantees the Literature exists.
+  const counts = prepared(
+    db,
+    `SELECT count(*) AS hits,
+      count(*) FILTER (WHERE m.disposition='created') AS created,
+      count(*) FILTER (WHERE m.disposition='enriched') AS enriched,
+      count(*) FILTER (WHERE m.disposition='matched') AS matched,
+      count(*) FILTER (WHERE m.disposition='restored') AS restored,
+      ${hasNeedsMetadata ? "count(n.literature_id)" : "0"} AS needs_metadata,
+      ${joinPdf ? "count(p.literature_id)" : "0"} AS has_pdf,
+      ${!hasExhaustions ? "0" : `count(*) FILTER (WHERE ${unavailablePdf} AND ${INLINE_STATUS_UNREVIEWED_SQL})`} AS unavailable${parseEstimate}
+    FROM intake_batch_members m
+    ${joinPdf ? "LEFT JOIN literature_assets p ON p.literature_id=m.literature_id AND p.role='primary-pdf'" : ""}
+    ${hasNeedsMetadata ? "LEFT JOIN literature_needs_metadata n ON n.literature_id=m.literature_id" : ""}
+    WHERE m.batch_id=?`,
+  ).get(...countArgs)!;
+
+  const actualHits = Number(counts.hits);
+  const has_pdf =
+    sparsePrimaryPdfs && hasPrimaryPdfs
+      ? Number(
+          prepared(
+            db,
+            `SELECT count(*) AS has_pdf
+             FROM literature_assets p INDEXED BY one_primary_pdf_per_literature
+             CROSS JOIN intake_batch_members m ON m.literature_id=p.literature_id AND m.batch_id=?
+             WHERE p.role='primary-pdf'`,
+          ).get(id)!.has_pdf,
+        )
+      : Number(counts.has_pdf);
+  const unavailable = Number(counts.unavailable);
+  const parse = Number(counts.parse);
+  const members = {
+    hits: actualHits,
+    created: Number(counts.created),
+    enriched: Number(counts.enriched),
+    matched: Number(counts.matched),
+    restored: Number(counts.restored),
+    needs_metadata: Number(counts.needs_metadata),
+  };
   let state = row.state,
     result = row.result;
   if (state === "running" && !imported && row.owner_pid !== null) {
@@ -312,32 +380,28 @@ function readIntakeBatchFields(
       }
     }
   }
-  const records = db
-    .prepare(
-      "SELECT count(*) AS processed,coalesce(sum(disposition='rejected'),0) AS rejected,coalesce(sum(disposition='conflict'),0) AS conflicts,coalesce(sum(disposition='pending-decision'),0) AS pending_decision FROM import_record_results WHERE batch_id=?",
-    )
-    .get(id)!;
-  const items = db
-    .prepare(
-      "SELECT coalesce(sum(json_array_length(possible_duplicates_json)>0),0) AS possible_duplicates FROM intake_items WHERE batch_id=?",
-    )
-    .get(id)!;
+  const records = prepared(
+    db,
+    "SELECT count(*) AS processed,coalesce(sum(disposition='rejected'),0) AS rejected,coalesce(sum(disposition='conflict'),0) AS conflicts,coalesce(sum(disposition='pending-decision'),0) AS pending_decision FROM import_record_results WHERE batch_id=?",
+  ).get(id)!;
+  const items = prepared(
+    db,
+    "SELECT count(*) AS possible_duplicates FROM intake_items WHERE batch_id=? AND possible_duplicates_json IS NOT NULL AND possible_duplicates_json<>'[]' AND json_array_length(possible_duplicates_json)>0",
+  ).get(id)!;
   const progress =
     state === "running" && imported
       ? {
           phase: imported.phase,
           processed_items: records.processed,
           total_items: imported.record_count,
-          files: db
-            .prepare(
-              "SELECT coalesce(sum(status='uploaded'),0) AS uploaded,coalesce(sum(status='existing'),0) AS existing,coalesce(sum(status='conflict'),0) AS conflicts,coalesce(sum(status='pending'),0) AS pending FROM import_files WHERE batch_id=?",
-            )
-            .get(id)!,
+          files: prepared(
+            db,
+            "SELECT coalesce(sum(status='uploaded'),0) AS uploaded,coalesce(sum(status='existing'),0) AS existing,coalesce(sum(status='conflict'),0) AS conflicts,coalesce(sum(status='pending'),0) AS pending FROM import_files WHERE batch_id=?",
+          ).get(id)!,
         }
       : null;
   // Query acquisition skips exactly the two categories already counted here.
-  const pendingPdf =
-    Number(counts.hits) - Number(has_pdf) - Number(unavailable);
+  const pendingPdf = actualHits - has_pdf - unavailable;
   const fields = {
     batch_id: row.batch_id,
     kind: row.kind,
@@ -361,9 +425,9 @@ function readIntakeBatchFields(
     counts: {
       ...members,
       rejected: imported ? Number(records.rejected) : Number(row.rejected),
-      conflicts: records.conflicts,
-      pending_decision: records.pending_decision,
-      possible_duplicates: items.possible_duplicates,
+      conflicts: Number(records.conflicts),
+      pending_decision: Number(records.pending_decision),
+      possible_duplicates: Number(items.possible_duplicates),
     },
     pdf: {
       has_pdf,
@@ -381,10 +445,11 @@ export function queryIntakeBatches(
   profile = "vlm-engine",
 ) {
   const q = parseIntakeBatchQuery(value);
+  const facts = probeBatchCatalogFacts(db);
   if (q.operation === "get")
-    return readIntakeBatch(db, q.request.batch_id, profile);
+    return readIntakeBatch(db, q.request.batch_id, profile, facts);
   return readIntakeBatchPage(db, q.request, (id) =>
-    readIntakeBatch(db, id, profile),
+    readIntakeBatch(db, id, profile, facts),
   );
 }
 export function queryIntakeBatchSummaries(
@@ -393,19 +458,7 @@ export function queryIntakeBatchSummaries(
 ): IntakeBatchSummaryPage {
   // Probe once in the page snapshot. A small PDF index costs less to intersect
   // with each batch than a PDF lookup for every member of that batch.
-  const facts = db
-    .prepare(
-      `SELECT NOT EXISTS(SELECT 1 FROM literature_assets
-      INDEXED BY one_primary_pdf_per_literature WHERE role='primary-pdf' LIMIT 1 OFFSET ?) AS sparse_pdf,
-    EXISTS(SELECT 1 FROM literature_needs_metadata LIMIT 1) AS has_needs_metadata,
-    EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions LIMIT 1) AS has_exhaustions`,
-    )
-    .get(BATCH_SUMMARY_PDF_PROBE_LIMIT)!;
-  const summary = {
-    sparsePrimaryPdfs: Boolean(facts.sparse_pdf),
-    hasNeedsMetadata: Boolean(facts.has_needs_metadata),
-    hasExhaustions: Boolean(facts.has_exhaustions),
-  };
+  const summary = probeBatchCatalogFacts(db);
   return readIntakeBatchPage(db, request, (id) =>
     parseIntakeBatchSummary(
       readIntakeBatchFields(db, id, null, summary).fields,

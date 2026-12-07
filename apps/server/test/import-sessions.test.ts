@@ -1124,3 +1124,445 @@ it("keeps conflicting items distinct from rejected items in the unified batch co
     await f.close();
   }
 }, 30000);
+
+it("commits multi-record chunks atomically and resumes identically to single-item admission after mid-batch interruption", async () => {
+  const buildDataset = () => {
+    const groups: ImportData["groups"] = [
+      { external_id: "g-root", parent_external_id: null, name: "Root Group" },
+      {
+        external_id: "g-child",
+        parent_external_id: "g-root",
+        name: "Child Group",
+      },
+    ];
+    const mkMeta = (
+      title: string,
+      doi: string | null,
+      year: number,
+      authorName: string,
+      abstract: string | null = null,
+    ) => ({
+      ...FIXTURE_LITERATURE.metadata,
+      title,
+      abstract,
+      identifiers: doi ? [{ namespace: "doi", value: doi }] : [],
+      authors: [
+        {
+          kind: "person" as const,
+          display_name: authorName,
+          given_name: authorName.split(" ")[0] ?? null,
+          family_name: authorName.split(" ")[1] ?? null,
+          orcid: null,
+          affiliations: [],
+        },
+      ],
+      publication_year: year,
+      publication_date: String(year),
+      publication_form: "journal-article",
+    });
+    const seedRecords: ImportRecord[] = [
+      {
+        external_id: "seed-doi-match",
+        metadata: mkMeta(
+          "Seed DOI Match",
+          "10.5555/seed-match",
+          2021,
+          "Alice Smith",
+        ),
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "seed-doi-enrich",
+        metadata: mkMeta(
+          "Seed DOI Enrich",
+          "10.5555/seed-enrich",
+          2022,
+          "Bob Chen",
+        ),
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "seed-fb-match",
+        metadata: mkMeta("Seed Fallback Match", null, 2020, "Cara Novak"),
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "seed-fb-enrich",
+        metadata: mkMeta("Seed Fallback Enrich", null, 2019, "Dan Patel"),
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+    ];
+    const withdrawnSeedRecord: ImportRecord = {
+      external_id: "seed-withdrawn",
+      metadata: mkMeta(
+        "Seed Withdrawn Paper",
+        "10.5555/seed-withdrawn",
+        2018,
+        "Eva Park",
+      ),
+      source_type: null,
+      groups: [],
+      user_tags: [],
+      files: [],
+      annotations: [],
+    };
+    const priorConflictRecord: ImportRecord = {
+      external_id: "imp-conflict",
+      metadata: mkMeta(
+        "Seed DOI Match",
+        "10.5555/seed-match",
+        2021,
+        "Alice Smith",
+      ),
+      source_type: null,
+      groups: [],
+      user_tags: [],
+      files: [],
+      annotations: [],
+    };
+    const records: ImportRecord[] = [
+      // Pre-existing overlaps (DOI + fallback, matched + enriched + restored + conflict)
+      {
+        external_id: "imp-restored",
+        metadata: mkMeta(
+          "Seed Withdrawn Paper",
+          "10.5555/seed-withdrawn",
+          2018,
+          "Eva Park",
+        ),
+        source_type: null,
+        groups: ["g-root"],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-conflict",
+        metadata: mkMeta(
+          "Seed DOI Enrich",
+          "10.5555/seed-enrich",
+          2022,
+          "Bob Chen",
+        ),
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-doi-match",
+        metadata: mkMeta(
+          "Seed DOI Match",
+          "10.5555/seed-match",
+          2021,
+          "Alice Smith",
+        ),
+        source_type: null,
+        groups: ["g-root"],
+        user_tags: ["topic-overlap"],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-doi-enrich",
+        metadata: mkMeta(
+          "Seed DOI Enrich",
+          "10.5555/seed-enrich",
+          2022,
+          "Bob Chen",
+          "Added abstract on DOI match.",
+        ),
+        source_type: null,
+        groups: ["g-child"],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-fb-match",
+        metadata: mkMeta("Seed Fallback Match", null, 2020, "Cara Novak"),
+        source_type: null,
+        groups: ["g-root"],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-fb-enrich",
+        metadata: mkMeta(
+          "Seed Fallback Enrich",
+          null,
+          2019,
+          "Dan Patel",
+          "Added abstract on fallback match.",
+        ),
+        source_type: null,
+        groups: ["g-child"],
+        user_tags: ["topic-overlap"],
+        files: [],
+        annotations: [],
+      },
+      // Invalid record (rejected)
+      {
+        external_id: "imp-rejected",
+        metadata: {
+          ...FIXTURE_LITERATURE.metadata,
+          title: null,
+          identifiers: [],
+          authors: [],
+          publication_year: null,
+        },
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+    ];
+    // 28 new records (spanning multiple chunks) with mix of DOI, fallback, groups, tags, and PDFs
+    for (let i = 0; i < 28; i++) {
+      const ext = `imp-new-${String(i).padStart(2, "0")}`;
+      const hasDoi = i % 5 < 3;
+      records.push({
+        external_id: ext,
+        metadata: mkMeta(
+          `Chunked paper ${i}`,
+          hasDoi ? `10.5555/chunked-${i}` : null,
+          2000 + (i % 25),
+          `Author${i} Last${i}`,
+        ),
+        source_type: null,
+        groups: [i % 2 === 0 ? "g-root" : "g-child"],
+        user_tags: i % 3 === 0 ? [`tag-${i % 4}`] : [],
+        files:
+          i % 7 === 0
+            ? [
+                {
+                  external_id: `file-${ext}`,
+                  file_name: `${ext}.pdf`,
+                  media_type: "application/pdf",
+                  preferred: true,
+                  size_bytes: null,
+                  sha256: null,
+                },
+              ]
+            : [],
+        annotations: [],
+      });
+    }
+    // Intra-batch duplicates (same DOI and same fallback key as earlier new records)
+    records.push(
+      {
+        external_id: "imp-dup-doi",
+        metadata: mkMeta(
+          "Chunked paper 0",
+          "10.5555/chunked-0",
+          2000,
+          "Author0 Last0",
+        ),
+        source_type: null,
+        groups: ["g-child"],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "imp-dup-fb",
+        metadata: mkMeta("Chunked paper 3", null, 2003, "Author3 Last3"),
+        source_type: null,
+        groups: ["g-root"],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+    );
+    return {
+      groups,
+      seedRecords,
+      withdrawnSeedRecord,
+      priorConflictRecord,
+      records,
+    };
+  };
+
+  const snapshot = async (
+    f: Awaited<ReturnType<typeof fixture>>,
+    batchId: string,
+  ) => {
+    const report = await f.app.importSessions.report(batchId, null, 200);
+    const missing = await f.app.importSessions.missingFiles(batchId, null, 200);
+    const items = report.items
+      .map((item) => ({
+        external_id: item.external_id,
+        disposition: item.disposition,
+        reason: item.reason,
+        has_literature: item.literature_id !== null,
+      }))
+      .sort((a, b) => a.external_id.localeCompare(b.external_id));
+    const folderMembers = f.sql<{ name: string; n: number }[]>(
+      "SELECT f.name, count(m.literature_id) AS n FROM folders f LEFT JOIN folder_members m USING(folder_id) GROUP BY f.folder_id ORDER BY f.name, n",
+    );
+    const mappedIds = f.sql<
+      {
+        object_kind: string;
+        external_id: string;
+        content_sha256: string | null;
+        state: string;
+      }[]
+    >(
+      "SELECT object_kind, external_id, content_sha256, state FROM external_object_mappings WHERE library_key LIKE '%lib-chunk-test%' ORDER BY object_kind, external_id",
+    );
+    return {
+      summaryRecords: report.summary.records,
+      summaryFiles: report.summary.files,
+      items,
+      literatures: f.sql<{ n: number }[]>(
+        "SELECT count(*) n FROM literatures",
+      )[0]!.n,
+      observations: f.sql<{ n: number }[]>(
+        "SELECT count(*) n FROM metadata_observations",
+      )[0]!.n,
+      mappedIds,
+      folderMembers,
+      missingFiles: missing.items
+        .map((m) => ({
+          external_id: m.external_id,
+          file_name: m.file_name,
+          status: m.status,
+        }))
+        .sort((a, b) => a.external_id.localeCompare(b.external_id)),
+      fkCheck: f.sql("PRAGMA foreign_key_check"),
+    };
+  };
+
+  const dataset = buildDataset();
+  const ref = await fixture();
+  const chunked = await fixture();
+  const seedBoth = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    const seed = await f.create("seed-lib", "Seed");
+    await f.app.importSessions.putData(
+      seed.batch_id,
+      0,
+      data(dataset.seedRecords),
+    );
+    await f.app.importSessions.confirm(seed.batch_id);
+    // Withdrawn paper to exercise `restored`.
+    const wd = await f.create("seed-withdrawn-lib", "Withdrawn Seed");
+    await f.app.importSessions.putData(
+      wd.batch_id,
+      0,
+      data([dataset.withdrawnSeedRecord]),
+    );
+    await f.app.importSessions.confirm(wd.batch_id);
+    await f.app.importSessions.withdraw(wd.batch_id);
+    // Prior mapping on `lib-chunk-test` to exercise `conflict`.
+    const prior = await f.create("lib-chunk-test", "Chunk Test Prior");
+    await f.app.importSessions.putData(
+      prior.batch_id,
+      0,
+      data([dataset.priorConflictRecord]),
+    );
+    await f.app.importSessions.confirm(prior.batch_id);
+  };
+
+  try {
+    // 1. Reference run: 1 record per part forces single-item admitItem path.
+    await seedBoth(ref);
+    const refBatch = await ref.create("lib-chunk-test", "Chunk Test", {
+      import_user_tags: true,
+    });
+    for (let i = 0; i < dataset.records.length; i++) {
+      await ref.app.importSessions.putData(
+        refBatch.batch_id,
+        i,
+        data([dataset.records[i]!], i === 0 ? dataset.groups : []),
+      );
+    }
+    await ref.app.importSessions.confirm(refBatch.batch_id);
+
+    // 2. Chunked run: all records in one part, interrupted on 2nd import_admit_batch,
+    //    then reopened and resumed via sweep().
+    await seedBoth(chunked);
+    const chBatch = await chunked.create("lib-chunk-test", "Chunk Test", {
+      import_user_tags: true,
+    });
+    await chunked.app.importSessions.putData(
+      chBatch.batch_id,
+      0,
+      data(dataset.records, dataset.groups),
+    );
+
+    const originalRun = chunked.app.database.run.bind(chunked.app.database);
+    let batchWriteCalls = 0;
+    const spy = vi
+      .spyOn(chunked.app.database, "run")
+      .mockImplementation(async (command, signal) => {
+        if (command.kind === "import_admit_batch") {
+          batchWriteCalls++;
+          if (batchWriteCalls === 2)
+            throw new Error("Synthetic mid-batch interruption");
+        }
+        return originalRun(command, signal);
+      });
+    await expect(
+      chunked.app.importSessions.confirm(chBatch.batch_id),
+    ).rejects.toThrow("Synthetic mid-batch interruption");
+    spy.mockRestore();
+
+    // Verify chunk 1 committed cleanly before interruption.
+    expect(batchWriteCalls).toBe(2);
+    const midStatus = await chunked.app.importSessions.status(chBatch.batch_id);
+    expect(midStatus.state).toBe("running");
+    expect(midStatus.progress?.phase).toBe("metadata");
+    expect(midStatus.progress?.processed_items ?? 0).toBeGreaterThan(0);
+    expect(midStatus.progress?.processed_items ?? 0).toBeLessThan(
+      dataset.records.length,
+    );
+    expect(chunked.sql("PRAGMA foreign_key_check")).toEqual([]);
+
+    // Reopen application and resume from committed chunk.
+    await chunked.reopen();
+    await chunked.app.importSessions.sweep();
+    await vi.waitFor(
+      async () => {
+        const st = await chunked.app.importSessions.status(chBatch.batch_id);
+        expect(st.state === "finished" || st.progress?.phase === "files").toBe(
+          true,
+        );
+      },
+      { timeout: 20_000 },
+    );
+
+    const refSnap = await snapshot(ref, refBatch.batch_id);
+    const chSnap = await snapshot(chunked, chBatch.batch_id);
+    expect(chSnap).toEqual(refSnap);
+    expect(chSnap.summaryRecords.restored).toBe(1);
+    expect(chSnap.summaryRecords.conflicts).toBe(1);
+    expect(chSnap.summaryRecords.rejected).toBe(1);
+    expect(chSnap.summaryRecords.enriched).toBeGreaterThanOrEqual(2);
+    expect(chSnap.summaryRecords.matched).toBeGreaterThanOrEqual(2);
+    expect(chSnap.fkCheck).toEqual([]);
+    expect(chSnap.items).toHaveLength(dataset.records.length);
+  } finally {
+    vi.restoreAllMocks();
+    await ref.close();
+    await chunked.close();
+  }
+}, 45000);

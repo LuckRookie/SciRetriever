@@ -38,6 +38,14 @@ const {
     import.meta.url,
   ).href
 );
+const { prepared }: typeof import("./catalog-write.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./catalog-write.ts"
+      : "./catalog-write.js",
+    import.meta.url,
+  ).href
+);
 
 export interface RetrievalSchemaConfig {
   readonly schema_version: typeof SCHEMA_VERSION;
@@ -530,6 +538,8 @@ export interface RetrievalChangeSnapshot {
   readonly position: number;
   readonly tail: number;
   readonly pending: number;
+  readonly has_retired_generations?: boolean;
+  readonly has_prunable_changes?: boolean;
 }
 export interface RetrievalChange {
   readonly position: number;
@@ -683,11 +693,10 @@ export class RetrievalStorageEngine {
   }
   revision(): number {
     this.refreshReader();
-    const row = this.db
-      .prepare(
-        "SELECT revision FROM retrieval_source_revision WHERE singleton=1",
-      )
-      .get() as { revision?: unknown } | undefined;
+    const row = prepared(
+      this.db,
+      "SELECT revision FROM retrieval_source_revision WHERE singleton=1",
+    ).get() as { revision?: unknown } | undefined;
     if (!row || !Number.isSafeInteger(row.revision))
       throw new RetrievalStorageError("index-corrupt");
     return row.revision as number;
@@ -714,9 +723,9 @@ export class RetrievalStorageEngine {
   }
   /** Only indexed scalar fingerprints: no artifact, body or FTS access. */
   private *sourceStamps(literature?: string): Generator<SourceStamp> {
-    const rows = this.db
-      .prepare(
-        `
+    const rows = prepared(
+      this.db,
+      `
       SELECT l.literature_id,l.meta_literature_id,m.metadata_revision,m.metadata_sha256,'metadata' AS kind,NULL AS document_version_id,NULL AS representation_sha256,NULL AS source_asset_id,NULL AS source_asset_sha256,1 AS is_default
       FROM literatures l JOIN literature_metadata m USING(literature_id) WHERE ${visibleLiteratureSql("l.literature_id")} ${literature === undefined ? "" : "AND l.literature_id=?"}
       UNION ALL
@@ -731,23 +740,21 @@ export class RetrievalStorageEngine {
       WHERE t.target_language=? AND t.translated_count>0 AND EXISTS(SELECT 1 FROM literature_assets p WHERE p.literature_id=v.literature_id AND p.asset_id=v.source_asset_id AND p.role='primary-pdf') AND ${visibleLiteratureSql("v.literature_id")} ${literature === undefined ? "" : "AND v.literature_id=?"}
       ORDER BY literature_id,kind,document_version_id
     `,
-      )
-      .iterate(
-        ...(literature === undefined
-          ? [this.translationLanguage]
-          : [literature, literature, this.translationLanguage, literature]),
-      );
+    ).iterate(
+      ...(literature === undefined
+        ? [this.translationLanguage]
+        : [literature, literature, this.translationLanguage, literature]),
+    );
     for (const row of rows) yield Object.values(row) as unknown as SourceStamp;
   }
   private *indexedStamps(
     generation: string,
     literature?: string,
   ): Generator<SourceStamp> {
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT literature_id,meta_literature_id,metadata_revision,metadata_sha256,CASE WHEN translation_sha256 IS NULL THEN kind ELSE 'translation' END AS stamp_kind,document_version_id,COALESCE(translation_sha256,representation_sha256) AS stamp_sha256,source_asset_id,source_asset_sha256,is_default FROM retrieval_entries WHERE generation_id=? ${literature === undefined ? "" : "AND kind IN ('metadata','document') AND literature_id=?"} ORDER BY literature_id,stamp_kind,document_version_id`,
-      )
-      .iterate(generation, ...(literature === undefined ? [] : [literature]));
+    const rows = prepared(
+      this.db,
+      `SELECT DISTINCT literature_id,meta_literature_id,metadata_revision,metadata_sha256,CASE WHEN translation_sha256 IS NULL THEN kind ELSE 'translation' END AS stamp_kind,document_version_id,COALESCE(translation_sha256,representation_sha256) AS stamp_sha256,source_asset_id,source_asset_sha256,is_default FROM retrieval_entries WHERE generation_id=? ${literature === undefined ? "" : "AND kind IN ('metadata','document') AND literature_id=?"} ORDER BY literature_id,stamp_kind,document_version_id`,
+    ).iterate(generation, ...(literature === undefined ? [] : [literature]));
     for (const row of rows) yield Object.values(row) as unknown as SourceStamp;
   }
   /** Sources are metadata and document versions; a translation is not one. */
@@ -808,11 +815,10 @@ export class RetrievalStorageEngine {
     }
   }
   private changePosition(): number | null {
-    const position = this.db
-      .prepare(
-        "SELECT processed_position FROM retrieval_change_state WHERE singleton=1",
-      )
-      .get()?.processed_position;
+    const position = prepared(
+      this.db,
+      "SELECT processed_position FROM retrieval_change_state WHERE singleton=1",
+    ).get()?.processed_position;
     if (position === null) return null;
     if (
       typeof position !== "number" ||
@@ -823,11 +829,10 @@ export class RetrievalStorageEngine {
     return position;
   }
   private changeTail(): number {
-    const tail = this.db
-      .prepare(
-        "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='retrieval_changes'),0) AS tail",
-      )
-      .get()?.tail;
+    const tail = prepared(
+      this.db,
+      "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='retrieval_changes'),0) AS tail",
+    ).get()?.tail;
     if (typeof tail !== "number" || !Number.isSafeInteger(tail) || tail < 0)
       fail();
     return tail;
@@ -841,18 +846,32 @@ export class RetrievalStorageEngine {
         throw new RetrievalStorageError("index-reconcile-required");
       const tail = this.changeTail();
       if (position > tail) fail();
+      const generation = this.active();
+      const hasRetiredGenerations = Boolean(
+        prepared(
+          this.db,
+          "SELECT 1 FROM retrieval_generations WHERE generation_id IS NOT ? LIMIT 1",
+        ).get(generation?.generation_id ?? null),
+      );
+      const hasPrunableChanges = Boolean(
+        prepared(
+          this.db,
+          "SELECT 1 FROM retrieval_changes WHERE position<=? LIMIT 1",
+        ).get(position),
+      );
       return {
-        generation: this.active(),
+        generation,
         revision: this.revision(),
         position,
         tail,
         pending: Number(
-          this.db
-            .prepare(
-              "SELECT count(DISTINCT literature_id) AS n FROM retrieval_changes WHERE position>? AND position<=?",
-            )
-            .get(position, tail)!.n,
+          prepared(
+            this.db,
+            "SELECT count(DISTINCT literature_id) AS n FROM retrieval_changes WHERE position>? AND position<=?",
+          ).get(position, tail)!.n,
         ),
+        has_retired_generations: hasRetiredGenerations,
+        has_prunable_changes: hasPrunableChanges,
       };
     } finally {
       this.db.exec("RELEASE retrieval_changes_snapshot");
@@ -860,15 +879,14 @@ export class RetrievalStorageEngine {
   }
   changePage(after: number, tail: number, limit: number): RetrievalChange[] {
     this.refreshReader();
-    const rows = this.db
-      .prepare(
-        `WITH page AS MATERIALIZED (
+    const rows = prepared(
+      this.db,
+      `WITH page AS MATERIALIZED (
          SELECT position,literature_id FROM retrieval_changes WHERE position>? AND position<=? ORDER BY position LIMIT ?
        )
        SELECT min(position) AS position,literature_id,(SELECT max(position) FROM page) AS tail
        FROM page GROUP BY literature_id ORDER BY position`,
-      )
-      .all(after, tail, limit) as unknown as (RetrievalChange & {
+    ).all(after, tail, limit) as unknown as (RetrievalChange & {
       tail: number;
     })[];
     // A batch may commit before the end of this page. Until then, only cover
@@ -1209,10 +1227,12 @@ export class RetrievalStorageEngine {
           return false;
         }
       }
-      const dropFts = this.db.prepare(
+      const dropFts = prepared(
+        this.db,
         "DELETE FROM retrieval_fts WHERE rowid IN (SELECT entry_id FROM retrieval_entries WHERE generation_id=? AND kind IN ('metadata','document') AND literature_id=?)",
       );
-      const drop = this.db.prepare(
+      const drop = prepared(
+        this.db,
         "DELETE FROM retrieval_entries WHERE generation_id=? AND kind IN ('metadata','document') AND literature_id=?",
       );
       const insert = this.entryWriter();
@@ -1239,20 +1259,19 @@ export class RetrievalStorageEngine {
         for (const entry of entries) insert(generation, entry);
       }
       if (changed)
-        this.db
-          .prepare(
-            "UPDATE retrieval_generations SET entry_count=entry_count+?,fts_count=fts_count+?,source_count=source_count+?,content_sha256=?,posting_sha256=? WHERE generation_id=?",
-          )
-          .run(
-            entryDelta,
-            entryDelta,
-            sourceDelta,
-            RETRIEVAL_UNVERIFIED,
-            createHash("sha256")
-              .update(`retrieval-mutation-v1:${randomUUID()}`)
-              .digest("hex"),
-            generation,
-          );
+        prepared(
+          this.db,
+          "UPDATE retrieval_generations SET entry_count=entry_count+?,fts_count=fts_count+?,source_count=source_count+?,content_sha256=?,posting_sha256=? WHERE generation_id=?",
+        ).run(
+          entryDelta,
+          entryDelta,
+          sourceDelta,
+          RETRIEVAL_UNVERIFIED,
+          createHash("sha256")
+            .update(`retrieval-mutation-v1:${randomUUID()}`)
+            .digest("hex"),
+          generation,
+        );
       this.advanceChanges(active, checkpoint);
       this.db.exec("COMMIT");
       return true;
@@ -1273,11 +1292,10 @@ export class RetrievalStorageEngine {
       position > this.changeTail()
     )
       throw new RetrievalStorageError("index-stale");
-    this.db
-      .prepare(
-        "UPDATE retrieval_change_state SET processed_position=? WHERE singleton=1",
-      )
-      .run(position);
+    prepared(
+      this.db,
+      "UPDATE retrieval_change_state SET processed_position=? WHERE singleton=1",
+    ).run(position);
     if (revision === null) return active;
     if (
       !Number.isSafeInteger(revision) ||
@@ -1286,11 +1304,10 @@ export class RetrievalStorageEngine {
     )
       throw new RetrievalStorageError("index-stale");
     // Only the captured prefix is covered. Later commits remain in the journal.
-    this.db
-      .prepare(
-        "UPDATE retrieval_generations SET source_revision=? WHERE generation_id=?",
-      )
-      .run(revision, active.generation_id);
+    prepared(
+      this.db,
+      "UPDATE retrieval_generations SET source_revision=? WHERE generation_id=?",
+    ).run(revision, active.generation_id);
     return { ...active, source_revision: revision };
   }
   finishIncremental(
@@ -1313,16 +1330,15 @@ export class RetrievalStorageEngine {
   }
   pruneChangeBatch(): boolean {
     this.refreshReader();
-    const limit = 2048;
+    const limit = 1024;
     const position = this.changePosition();
     if (position === null) return true;
     return (
       Number(
-        this.db
-          .prepare(
-            "DELETE FROM retrieval_changes WHERE position IN (SELECT position FROM retrieval_changes WHERE position<=? ORDER BY position LIMIT ?)",
-          )
-          .run(position, limit).changes,
+        prepared(
+          this.db,
+          "DELETE FROM retrieval_changes WHERE position IN (SELECT position FROM retrieval_changes WHERE position<=? ORDER BY position LIMIT ?)",
+        ).run(position, limit).changes,
       ) < limit
     );
   }
@@ -1499,10 +1515,12 @@ export class RetrievalStorageEngine {
     return id;
   }
   private entryWriter() {
-    const insert = this.db.prepare(
+    const insert = prepared(
+      this.db,
       "INSERT INTO retrieval_entries(generation_id,kind,literature_id,meta_literature_id,metadata_revision,metadata_sha256,document_version_id,representation_sha256,source_asset_id,source_asset_sha256,unit_start_utf8,unit_end_utf8,unit_sha256,section_id,unit_ordinal,is_default,translation_language,translation_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     );
-    const fts = this.db.prepare(
+    const fts = prepared(
+      this.db,
       "INSERT INTO retrieval_fts(rowid,title,body) VALUES(?,?,?)",
     );
     return (generationId: string, e: RetrievalEntry, target = fts) => {
@@ -1688,16 +1706,14 @@ export class RetrievalStorageEngine {
   }
   active(): RetrievalGeneration | null {
     this.refreshReader();
-    const pointer = this.db
-      .prepare(
-        "SELECT generation_id FROM retrieval_active_generation WHERE singleton=1",
-      )
-      .get();
-    const row = this.db
-      .prepare(
-        "SELECT g.generation_id,g.source_revision,g.entry_count,g.fts_count,g.source_count,g.status,g.posting_sha256 FROM retrieval_active_generation a JOIN retrieval_generations g ON g.generation_id=a.generation_id WHERE a.singleton=1",
-      )
-      .get() as
+    const pointer = prepared(
+      this.db,
+      "SELECT generation_id FROM retrieval_active_generation WHERE singleton=1",
+    ).get();
+    const row = prepared(
+      this.db,
+      "SELECT g.generation_id,g.source_revision,g.entry_count,g.fts_count,g.source_count,g.status,g.posting_sha256 FROM retrieval_active_generation a JOIN retrieval_generations g ON g.generation_id=a.generation_id WHERE a.singleton=1",
+    ).get() as
       | (RetrievalGeneration & {
           fts_count: number;
           status: string;

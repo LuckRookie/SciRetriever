@@ -13,6 +13,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 const {
   beginCatalogWrite,
   commitCatalogWrite,
+  prepared,
 }: typeof import("./catalog-write.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -188,6 +189,51 @@ function readExport(db: DatabaseSync, value: unknown): FolderExportStoragePage {
     throw error;
   }
 }
+export function isFolderVisible(db: DatabaseSync, folderId: string): boolean {
+  return Boolean(
+    prepared(
+      db,
+      `SELECT 1 FROM folders WHERE folder_id=? AND ${visibleObjectSql("folder", "folder_id")}`,
+    ).get(folderId),
+  );
+}
+
+export function addFolderMemberInTransaction(
+  db: DatabaseSync,
+  folderId: string,
+  literatureId: string,
+  now: string,
+  actor: string,
+  intakeBatchId: string | undefined,
+): "added" | "exists" | "folder-not-found" {
+  const existing = prepared(
+    db,
+    `SELECT 1 FROM folders WHERE folder_id=? AND ${visibleObjectSql("folder", "folder_id")}`,
+  ).get(folderId);
+  if (!existing) return "folder-not-found";
+  const lit = prepared(
+    db,
+    `SELECT 1 FROM literatures WHERE literature_id=? AND ${visibleLiteratureSql("literature_id")}`,
+  ).get(literatureId);
+  if (!lit) fail("literature-not-found");
+  const changed = Number(
+    prepared(
+      db,
+      "INSERT INTO folder_members(folder_id,literature_id,added_at,actor) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+    ).run(folderId, literatureId, now, actor).changes,
+  );
+  if (changed > 0) {
+    recordIntakeObject(
+      db,
+      intakeBatchId,
+      "folder-member",
+      intakeMemberObjectId(folderId, literatureId),
+    );
+    return "added";
+  }
+  return "exists";
+}
+
 export function runFolderStorage(db: DatabaseSync, value: unknown): unknown {
   const r = value as {
     operation: string;

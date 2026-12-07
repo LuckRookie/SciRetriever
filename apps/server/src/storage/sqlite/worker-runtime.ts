@@ -1,6 +1,7 @@
 const {
   beginCatalogWrite,
   commitCatalogWrite,
+  prepared,
 }: typeof import("./catalog-write.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -601,12 +602,19 @@ function putLiterature(
   }
   return true;
 }
-function replaceFallbackIndex(literatureId: Dynamic, digest: Dynamic): Dynamic {
-  db.prepare(
-    "DELETE FROM literature_fallback_identity_indexes WHERE literature_id=?",
-  ).run(literatureId);
+function replaceFallbackIndex(
+  literatureId: Dynamic,
+  digest: Dynamic,
+  isNew = false,
+): Dynamic {
+  if (!isNew)
+    prepared(
+      db,
+      "DELETE FROM literature_fallback_identity_indexes WHERE literature_id=?",
+    ).run(literatureId);
   if (digest !== null)
-    db.prepare(
+    prepared(
+      db,
       "INSERT INTO literature_fallback_identity_indexes(literature_id,fallback_identity_sha256) VALUES(?,?)",
     ).run(literatureId, digest);
 }
@@ -615,16 +623,16 @@ function writeMetadata(
   m: Dynamic,
   metadataSha256: Dynamic,
 ): Dynamic {
-  const current = db
-    .prepare(
-      "SELECT metadata_revision FROM literature_metadata WHERE literature_id=?",
-    )
-    .get(literatureId);
+  const current = prepared(
+    db,
+    "SELECT metadata_revision FROM literature_metadata WHERE literature_id=?",
+  ).get(literatureId);
   writeMetadataAtRevision(
     literatureId,
     m,
-    current ? current.metadata_revision + 1 : 1,
+    current ? Number(current.metadata_revision) + 1 : 1,
     metadataSha256,
+    !current,
   );
 }
 function writeMetadataAtRevision(
@@ -632,8 +640,10 @@ function writeMetadataAtRevision(
   m: Dynamic,
   revision: Dynamic,
   metadataSha256: Dynamic,
+  isNew = false,
 ): Dynamic {
-  db.prepare(
+  prepared(
+    db,
     "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title,abstract,publication_date,publication_year,publication_form,article_kind,language,venue,publisher,volume,issue,pages) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(literature_id) DO UPDATE SET metadata_revision=excluded.metadata_revision,metadata_sha256=excluded.metadata_sha256,title=excluded.title,abstract=excluded.abstract,publication_date=excluded.publication_date,publication_year=excluded.publication_year,publication_form=excluded.publication_form,article_kind=excluded.article_kind,language=excluded.language,venue=excluded.venue,publisher=excluded.publisher,volume=excluded.volume,issue=excluded.issue,pages=excluded.pages",
   ).run(
     literatureId,
@@ -652,80 +662,113 @@ function writeMetadataAtRevision(
     m.issue,
     m.pages,
   );
-  db.prepare(
-    "DELETE FROM literature_metadata_authors WHERE literature_id=?",
-  ).run(literatureId);
-  db.prepare(
-    "DELETE FROM literature_metadata_identifiers WHERE literature_id=?",
-  ).run(literatureId);
-  db.prepare(
-    "DELETE FROM literature_metadata_keywords WHERE literature_id=?",
-  ).run(literatureId);
-  const author = db.prepare(
-    "INSERT INTO literature_metadata_authors(literature_id,ordinal,kind,display_name,given_name,family_name,orcid) VALUES(?,?,?,?,?,?,?)",
-  );
-  for (let i = 0; i < m.authors.length; i++) {
-    const a = m.authors[i];
-    author.run(
-      literatureId,
-      i,
-      a.kind,
-      a.display_name,
-      a.given_name,
-      a.family_name,
-      a.orcid,
+  if (!isNew) {
+    prepared(
+      db,
+      "DELETE FROM literature_metadata_authors WHERE literature_id=?",
+    ).run(literatureId);
+    prepared(
+      db,
+      "DELETE FROM literature_metadata_identifiers WHERE literature_id=?",
+    ).run(literatureId);
+    prepared(
+      db,
+      "DELETE FROM literature_metadata_keywords WHERE literature_id=?",
+    ).run(literatureId);
+    prepared(
+      db,
+      "DELETE FROM literature_metadata_subject_terms WHERE literature_id=?",
+    ).run(literatureId);
+  }
+  if (m.authors.length) {
+    const author = prepared(
+      db,
+      "INSERT INTO literature_metadata_authors(literature_id,ordinal,kind,display_name,given_name,family_name,orcid) VALUES(?,?,?,?,?,?,?)",
     );
-    for (let j = 0; j < a.affiliations.length; j++) {
-      const f = a.affiliations[j];
-      db.prepare(
-        "INSERT INTO literature_metadata_author_affiliations(literature_id,author_ordinal,affiliation_ordinal,name,ror) VALUES(?,?,?,?,?)",
-      ).run(literatureId, i, j, f.name, f.ror);
+    for (let i = 0; i < m.authors.length; i++) {
+      const a = m.authors[i];
+      author.run(
+        literatureId,
+        i,
+        a.kind,
+        a.display_name,
+        a.given_name,
+        a.family_name,
+        a.orcid,
+      );
+      if (a.affiliations.length) {
+        const aff = prepared(
+          db,
+          "INSERT INTO literature_metadata_author_affiliations(literature_id,author_ordinal,affiliation_ordinal,name,ror) VALUES(?,?,?,?,?)",
+        );
+        for (let j = 0; j < a.affiliations.length; j++) {
+          const f = a.affiliations[j];
+          aff.run(literatureId, i, j, f.name, f.ror);
+        }
+      }
     }
   }
-  const identifier = db.prepare(
-    "INSERT INTO literature_metadata_identifiers(literature_id,ordinal,namespace,value) VALUES(?,?,?,?)",
-  );
-  for (let i = 0; i < m.identifiers.length; i++) {
-    const x = m.identifiers[i];
-    identifier.run(literatureId, i, x.namespace, x.value);
-  }
-  db.prepare(
-    "DELETE FROM literature_metadata_subject_terms WHERE literature_id=?",
-  ).run(literatureId);
-  const subject = db.prepare(
-    "INSERT INTO literature_metadata_subject_terms(literature_id,ordinal,term,normalized_term) VALUES(?,?,?,?)",
-  );
-  for (const [i, term] of (m.subject_terms ?? []).entries())
-    subject.run(
-      literatureId,
-      i,
-      term,
-      queryTextModule.normalizeQueryText(term),
+  if (m.identifiers.length) {
+    const identifier = prepared(
+      db,
+      "INSERT INTO literature_metadata_identifiers(literature_id,ordinal,namespace,value) VALUES(?,?,?,?)",
     );
-  const keyword = db.prepare(
-    "INSERT INTO literature_metadata_keywords(literature_id,ordinal,keyword) VALUES(?,?,?)",
-  );
-  for (let i = 0; i < m.keywords.length; i++)
-    keyword.run(literatureId, i, m.keywords[i]);
-  indexMetadata(literatureId, m);
+    for (let i = 0; i < m.identifiers.length; i++) {
+      const x = m.identifiers[i];
+      identifier.run(literatureId, i, x.namespace, x.value);
+    }
+  }
+  const subjectTerms = m.subject_terms ?? [];
+  if (subjectTerms.length) {
+    const subject = prepared(
+      db,
+      "INSERT INTO literature_metadata_subject_terms(literature_id,ordinal,term,normalized_term) VALUES(?,?,?,?)",
+    );
+    for (const [i, term] of subjectTerms.entries())
+      subject.run(
+        literatureId,
+        i,
+        term,
+        queryTextModule.normalizeQueryText(term),
+      );
+  }
+  if (m.keywords.length) {
+    const keyword = prepared(
+      db,
+      "INSERT INTO literature_metadata_keywords(literature_id,ordinal,keyword) VALUES(?,?,?)",
+    );
+    for (let i = 0; i < m.keywords.length; i++)
+      keyword.run(literatureId, i, m.keywords[i]);
+  }
+  indexMetadata(literatureId, m, isNew);
 }
-function indexMetadata(literatureId: Dynamic, m: Dynamic): Dynamic {
-  // Deleted papers keep their search rows; reads exclude them.
-  if (visibilityModule.intakeWithdrawnLiterature(db, literatureId)) return;
-  const rowIds = literatureSearchRows.literatureSearchRowIds(db, literatureId);
-  const first = rowIds[0];
-  const contentBody =
-    first === undefined
-      ? ""
-      : db
-          .prepare(
-            "SELECT content_body FROM literature_search_fts WHERE rowid=?",
-          )
-          .get(first)?.content_body || "";
-  literatureSearchRows.deleteLiteratureSearchRows(db, rowIds);
+function indexMetadata(
+  literatureId: Dynamic,
+  m: Dynamic,
+  isNew = false,
+): Dynamic {
+  let contentBody = "";
+  if (!isNew) {
+    // Deleted papers keep their search rows; reads exclude them.
+    if (visibilityModule.intakeWithdrawnLiterature(db, literatureId)) return;
+    const rowIds = literatureSearchRows.literatureSearchRowIds(
+      db,
+      literatureId,
+    );
+    const first = rowIds[0];
+    if (first !== undefined) {
+      contentBody = String(
+        prepared(
+          db,
+          "SELECT content_body FROM literature_search_fts WHERE rowid=?",
+        ).get(first)?.content_body || "",
+      );
+      literatureSearchRows.deleteLiteratureSearchRows(db, rowIds);
+    }
+  }
   const index = (value: string): string =>
     queryTextModule.ftsIndexText(value || "");
-  db.prepare(literatureSearchRows.INSERT_LITERATURE_SEARCH_ROW).run(
+  prepared(db, literatureSearchRows.INSERT_LITERATURE_SEARCH_ROW).run(
     literatureId,
     index(m.title),
     index(m.abstract),
@@ -2068,14 +2111,16 @@ function storeObservation(o: Dynamic, literatureId = o.literature_id): Dynamic {
     )
       fail();
     if (literatureId !== undefined)
-      db.prepare(
+      prepared(
+        db,
         "INSERT INTO literature_metadata_observations(literature_id,observation_id) VALUES(?,?) ON CONFLICT DO NOTHING",
       ).run(literatureId, o.observation_id);
     return true;
   }
   const p = o.provenance;
   insertExact("provenances", p, "provenance_id");
-  db.prepare(
+  prepared(
+    db,
     "INSERT INTO metadata_observations(observation_id,source_type,source_type_mapping_version,provenance_id,version_role,reference_count,cited_by_count,title,abstract,publication_date,publication_year,publication_form,article_kind,language,venue,publisher,volume,issue,pages) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_id) DO NOTHING",
   ).run(
     o.observation_id,
@@ -2098,57 +2143,80 @@ function storeObservation(o: Dynamic, literatureId = o.literature_id): Dynamic {
     o.metadata.issue,
     o.metadata.pages,
   );
-  const author = db.prepare(
-    "INSERT INTO metadata_observation_authors(observation_id,ordinal,kind,display_name,given_name,family_name,orcid) VALUES(?,?,?,?,?,?,?) ON CONFLICT(observation_id,ordinal) DO NOTHING",
-  );
-  for (let i = 0; i < o.metadata.authors.length; i++) {
-    const a = o.metadata.authors[i];
-    author.run(
-      o.observation_id,
-      i,
-      a.kind,
-      a.display_name,
-      a.given_name,
-      a.family_name,
-      a.orcid,
+  if (o.metadata.authors.length) {
+    const author = prepared(
+      db,
+      "INSERT INTO metadata_observation_authors(observation_id,ordinal,kind,display_name,given_name,family_name,orcid) VALUES(?,?,?,?,?,?,?) ON CONFLICT(observation_id,ordinal) DO NOTHING",
     );
-    for (let j = 0; j < a.affiliations.length; j++) {
-      const f = a.affiliations[j];
-      db.prepare(
-        "INSERT INTO metadata_observation_author_affiliations(observation_id,author_ordinal,affiliation_ordinal,name,ror) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
-      ).run(o.observation_id, i, j, f.name, f.ror);
+    for (let i = 0; i < o.metadata.authors.length; i++) {
+      const a = o.metadata.authors[i];
+      author.run(
+        o.observation_id,
+        i,
+        a.kind,
+        a.display_name,
+        a.given_name,
+        a.family_name,
+        a.orcid,
+      );
+      if (a.affiliations.length) {
+        const aff = prepared(
+          db,
+          "INSERT INTO metadata_observation_author_affiliations(observation_id,author_ordinal,affiliation_ordinal,name,ror) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+        );
+        for (let j = 0; j < a.affiliations.length; j++) {
+          const f = a.affiliations[j];
+          aff.run(o.observation_id, i, j, f.name, f.ror);
+        }
+      }
     }
   }
-  const identifier = db.prepare(
-    "INSERT INTO metadata_observation_identifiers(observation_id,ordinal,namespace,value) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-  );
-  for (let i = 0; i < o.metadata.identifiers.length; i++) {
-    const x = o.metadata.identifiers[i];
-    identifier.run(o.observation_id, i, x.namespace, x.value);
+  if (o.metadata.identifiers.length) {
+    const identifier = prepared(
+      db,
+      "INSERT INTO metadata_observation_identifiers(observation_id,ordinal,namespace,value) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+    );
+    for (let i = 0; i < o.metadata.identifiers.length; i++) {
+      const x = o.metadata.identifiers[i];
+      identifier.run(o.observation_id, i, x.namespace, x.value);
+    }
   }
-  const keyword = db.prepare(
-    "INSERT INTO metadata_observation_keywords(observation_id,ordinal,keyword) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-  );
-  for (let i = 0; i < o.metadata.keywords.length; i++)
-    keyword.run(o.observation_id, i, o.metadata.keywords[i]);
-  const subject = db.prepare(
-    "INSERT INTO metadata_observation_subject_terms(observation_id,ordinal,term) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-  );
-  for (const [i, term] of o.metadata.subject_terms.entries())
-    subject.run(o.observation_id, i, term);
-  const declared = db.prepare(
-    "INSERT INTO metadata_observation_declared_keywords(observation_id,ordinal,keyword) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-  );
-  for (let i = 0; i < o.declared_keywords.length; i++)
-    declared.run(o.observation_id, i, o.declared_keywords[i]);
-  const reference = db.prepare(
-    "INSERT INTO metadata_observation_reference_texts(observation_id,reference_index,reference_text) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-  );
-  for (let i = 0; i < o.reference_texts.length; i++)
-    reference.run(o.observation_id, i, o.reference_texts[i]);
+  if (o.metadata.keywords.length) {
+    const keyword = prepared(
+      db,
+      "INSERT INTO metadata_observation_keywords(observation_id,ordinal,keyword) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+    );
+    for (let i = 0; i < o.metadata.keywords.length; i++)
+      keyword.run(o.observation_id, i, o.metadata.keywords[i]);
+  }
+  if (o.metadata.subject_terms.length) {
+    const subject = prepared(
+      db,
+      "INSERT INTO metadata_observation_subject_terms(observation_id,ordinal,term) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+    );
+    for (const [i, term] of o.metadata.subject_terms.entries())
+      subject.run(o.observation_id, i, term);
+  }
+  if (o.declared_keywords.length) {
+    const declared = prepared(
+      db,
+      "INSERT INTO metadata_observation_declared_keywords(observation_id,ordinal,keyword) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+    );
+    for (let i = 0; i < o.declared_keywords.length; i++)
+      declared.run(o.observation_id, i, o.declared_keywords[i]);
+  }
+  if (o.reference_texts.length) {
+    const reference = prepared(
+      db,
+      "INSERT INTO metadata_observation_reference_texts(observation_id,reference_index,reference_text) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+    );
+    for (let i = 0; i < o.reference_texts.length; i++)
+      reference.run(o.observation_id, i, o.reference_texts[i]);
+  }
   for (let i = 0; i < (o.asset_hints || []).length; i++) {
     const h = o.asset_hints[i];
-    db.prepare(
+    prepared(
+      db,
       "INSERT INTO metadata_observation_asset_hints(observation_id,hint_ordinal,url,kind,media_type,asset_role,version_role,access_status,license) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
     ).run(
       o.observation_id,
@@ -2164,18 +2232,21 @@ function storeObservation(o: Dynamic, literatureId = o.literature_id): Dynamic {
   }
   for (let i = 0; i < (o.version_links || []).length; i++) {
     const link = o.version_links[i];
-    db.prepare(
+    prepared(
+      db,
       "INSERT INTO metadata_observation_version_links(observation_id,link_ordinal,record_id) VALUES(?,?,?) ON CONFLICT DO NOTHING",
     ).run(o.observation_id, i, link.record_id);
     for (let j = 0; j < link.identifiers.length; j++) {
       const x = link.identifiers[j];
-      db.prepare(
+      prepared(
+        db,
         "INSERT INTO metadata_observation_version_link_identifiers(observation_id,link_ordinal,ordinal,namespace,value) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
       ).run(o.observation_id, i, j, x.namespace, x.value);
     }
   }
   if (literatureId !== undefined)
-    db.prepare(
+    prepared(
+      db,
       "INSERT INTO literature_metadata_observations(literature_id,observation_id) VALUES(?,?) ON CONFLICT DO NOTHING",
     ).run(literatureId, o.observation_id);
   return true;
@@ -2290,217 +2361,218 @@ function getObservation(id: Dynamic): Dynamic {
   };
 }
 function identityRead(r: Dynamic): Dynamic {
-  return readTransaction(() => {
+  return readTransaction(() => identityReadBody(r));
+}
+function identityReadBody(r: Dynamic): Dynamic {
+  if (
+    !r ||
+    typeof r.observation_id !== "string" ||
+    !Array.isArray(r.stable_identifier_keys) ||
+    r.stable_identifier_keys.length > 128 ||
+    !Array.isArray(r.version_link_keys) ||
+    r.version_link_keys.length > 128
+  )
+    fail();
+  const seeds = new Set<Dynamic>();
+  if (r.target_literature_id !== undefined) {
     if (
-      !r ||
-      typeof r.observation_id !== "string" ||
-      !Array.isArray(r.stable_identifier_keys) ||
-      r.stable_identifier_keys.length > 128 ||
-      !Array.isArray(r.version_link_keys) ||
-      r.version_link_keys.length > 128
+      typeof r.target_literature_id !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
+        r.target_literature_id,
+      )
     )
       fail();
-    const seeds = new Set<Dynamic>();
-    if (r.target_literature_id !== undefined) {
-      if (
-        typeof r.target_literature_id !== "string" ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
-          r.target_literature_id,
+    if (
+      db
+        .prepare("SELECT 1 FROM literatures WHERE literature_id=?")
+        .get(r.target_literature_id)
+    )
+      seeds.add(r.target_literature_id);
+  }
+  const addOwners = (ids: Dynamic) => {
+    for (const observationId of ids) {
+      const owner = db
+        .prepare(
+          "SELECT literature_id FROM literature_metadata_observations WHERE observation_id=?",
         )
-      )
-        fail();
-      if (
-        db
-          .prepare("SELECT 1 FROM literatures WHERE literature_id=?")
-          .get(r.target_literature_id)
-      )
-        seeds.add(r.target_literature_id);
+        .all(observationId);
+      const exists = db
+        .prepare("SELECT 1 FROM metadata_observations WHERE observation_id=?")
+        .get(observationId);
+      if (owner.length > 1 || (exists && owner.length !== 1)) fail();
+      if (owner.length === 1) seeds.add(owner[0].literature_id);
     }
-    const addOwners = (ids: Dynamic) => {
-      for (const observationId of ids) {
-        const owner = db
-          .prepare(
-            "SELECT literature_id FROM literature_metadata_observations WHERE observation_id=?",
-          )
-          .all(observationId);
-        const exists = db
-          .prepare("SELECT 1 FROM metadata_observations WHERE observation_id=?")
-          .get(observationId);
-        if (owner.length > 1 || (exists && owner.length !== 1)) fail();
-        if (owner.length === 1) seeds.add(owner[0].literature_id);
-      }
-    };
-    addOwners([r.observation_id]);
-    if (r.provider_record_key !== null) {
-      const k = r.provider_record_key;
-      if (
-        !k ||
-        typeof k.source_name !== "string" ||
-        typeof k.source_record_id !== "string"
+  };
+  addOwners([r.observation_id]);
+  if (r.provider_record_key !== null) {
+    const k = r.provider_record_key;
+    if (
+      !k ||
+      typeof k.source_name !== "string" ||
+      typeof k.source_record_id !== "string"
+    )
+      fail();
+    addOwners(
+      db
+        .prepare(
+          "SELECT o.observation_id FROM metadata_observations o JOIN provenances p ON p.provenance_id=o.provenance_id WHERE p.source_kind='metadata-provider' AND p.source_name=? AND p.source_record_id=? ORDER BY o.observation_id",
+        )
+        .all(k.source_name, k.source_record_id)
+        .map((x: Dynamic) => x.observation_id),
+    );
+  }
+  for (const key of r.stable_identifier_keys) {
+    if (
+      !Array.isArray(key) ||
+      key.length !== 2 ||
+      typeof key[0] !== "string" ||
+      typeof key[1] !== "string"
+    )
+      fail();
+    for (const row of db
+      .prepare(
+        "SELECT literature_id FROM literature_metadata_identifiers WHERE namespace=? AND value=? ORDER BY literature_id",
       )
-        fail();
-      addOwners(
+      .all(key[0], key[1]))
+      seeds.add(row.literature_id);
+  }
+  if (r.fallback_identity_sha256 !== null) {
+    if (typeof r.fallback_identity_sha256 !== "string") fail();
+    for (const row of db
+      .prepare(
+        "SELECT literature_id FROM literature_fallback_identity_indexes WHERE fallback_identity_sha256=? ORDER BY literature_id",
+      )
+      .all(r.fallback_identity_sha256))
+      seeds.add(row.literature_id);
+  }
+  if (r.user_observation_semantic_sha256 !== null) {
+    if (typeof r.user_observation_semantic_sha256 !== "string") fail();
+    addOwners(
+      db
+        .prepare(
+          "SELECT observation_id FROM user_observation_semantic_indexes WHERE semantic_sha256=? ORDER BY observation_id",
+        )
+        .all(r.user_observation_semantic_sha256)
+        .map((x: Dynamic) => x.observation_id),
+    );
+  }
+  for (const key of r.version_link_keys) {
+    if (
+      !key ||
+      typeof key.source_name !== "string" ||
+      (key.record_id !== null && typeof key.record_id !== "string") ||
+      !Array.isArray(key.stable_identifier_keys) ||
+      key.stable_identifier_keys.length > 128
+    )
+      fail();
+    let candidates = null;
+    if (key.record_id !== null)
+      candidates = new Set<Dynamic>(
         db
           .prepare(
             "SELECT o.observation_id FROM metadata_observations o JOIN provenances p ON p.provenance_id=o.provenance_id WHERE p.source_kind='metadata-provider' AND p.source_name=? AND p.source_record_id=? ORDER BY o.observation_id",
           )
-          .all(k.source_name, k.source_record_id)
+          .all(key.source_name, key.record_id)
           .map((x: Dynamic) => x.observation_id),
       );
-    }
-    for (const key of r.stable_identifier_keys) {
+    for (const stable of key.stable_identifier_keys) {
       if (
-        !Array.isArray(key) ||
-        key.length !== 2 ||
-        typeof key[0] !== "string" ||
-        typeof key[1] !== "string"
+        !Array.isArray(stable) ||
+        stable.length !== 2 ||
+        typeof stable[0] !== "string" ||
+        typeof stable[1] !== "string"
       )
         fail();
-      for (const row of db
-        .prepare(
-          "SELECT literature_id FROM literature_metadata_identifiers WHERE namespace=? AND value=? ORDER BY literature_id",
-        )
-        .all(key[0], key[1]))
-        seeds.add(row.literature_id);
-    }
-    if (r.fallback_identity_sha256 !== null) {
-      if (typeof r.fallback_identity_sha256 !== "string") fail();
-      for (const row of db
-        .prepare(
-          "SELECT literature_id FROM literature_fallback_identity_indexes WHERE fallback_identity_sha256=? ORDER BY literature_id",
-        )
-        .all(r.fallback_identity_sha256))
-        seeds.add(row.literature_id);
-    }
-    if (r.user_observation_semantic_sha256 !== null) {
-      if (typeof r.user_observation_semantic_sha256 !== "string") fail();
-      addOwners(
+      const matches = new Set<Dynamic>(
         db
           .prepare(
-            "SELECT observation_id FROM user_observation_semantic_indexes WHERE semantic_sha256=? ORDER BY observation_id",
+            "SELECT observation_id FROM metadata_observation_identifiers WHERE namespace=? AND value=? ORDER BY observation_id",
           )
-          .all(r.user_observation_semantic_sha256)
+          .all(stable[0], stable[1])
           .map((x: Dynamic) => x.observation_id),
       );
+      candidates =
+        candidates === null
+          ? matches
+          : new Set<Dynamic>(
+              [...candidates].filter((id: Dynamic) => matches.has(id)),
+            );
     }
-    for (const key of r.version_link_keys) {
-      if (
-        !key ||
-        typeof key.source_name !== "string" ||
-        (key.record_id !== null && typeof key.record_id !== "string") ||
-        !Array.isArray(key.stable_identifier_keys) ||
-        key.stable_identifier_keys.length > 128
+    addOwners(candidates === null ? [] : [...candidates]);
+  }
+  if (!seeds.size)
+    return {
+      literatures: [],
+      meta_literatures: [],
+      observations: [],
+      facts: [],
+    };
+  const metaIds = new Set<Dynamic>();
+  for (const id of [...seeds].sort()) {
+    const row = db
+      .prepare(
+        "SELECT meta_literature_id FROM literatures WHERE literature_id=?",
       )
-        fail();
-      let candidates = null;
-      if (key.record_id !== null)
-        candidates = new Set<Dynamic>(
-          db
-            .prepare(
-              "SELECT o.observation_id FROM metadata_observations o JOIN provenances p ON p.provenance_id=o.provenance_id WHERE p.source_kind='metadata-provider' AND p.source_name=? AND p.source_record_id=? ORDER BY o.observation_id",
-            )
-            .all(key.source_name, key.record_id)
-            .map((x: Dynamic) => x.observation_id),
-        );
-      for (const stable of key.stable_identifier_keys) {
-        if (
-          !Array.isArray(stable) ||
-          stable.length !== 2 ||
-          typeof stable[0] !== "string" ||
-          typeof stable[1] !== "string"
+      .get(id);
+    if (!row) fail();
+    metaIds.add(row.meta_literature_id);
+  }
+  const memberIds = [];
+  for (const metaId of [...metaIds].sort())
+    for (const row of db
+      .prepare(
+        "SELECT literature_id FROM literatures WHERE meta_literature_id=? ORDER BY literature_id",
+      )
+      .all(metaId))
+      memberIds.push(row.literature_id);
+  const literatures = memberIds.map((id) => getLiterature(id, true));
+  if (literatures.some((x: Dynamic) => !x)) fail();
+  const meta_literatures = [...metaIds]
+    .sort()
+    .map((metaId: Dynamic) =>
+      db
+        .prepare(
+          "SELECT meta_literature_id,representative_literature_id FROM meta_literatures WHERE meta_literature_id=?",
         )
-          fail();
-        const matches = new Set<Dynamic>(
-          db
-            .prepare(
-              "SELECT observation_id FROM metadata_observation_identifiers WHERE namespace=? AND value=? ORDER BY observation_id",
-            )
-            .all(stable[0], stable[1])
-            .map((x: Dynamic) => x.observation_id),
-        );
-        candidates =
-          candidates === null
-            ? matches
-            : new Set<Dynamic>(
-                [...candidates].filter((id: Dynamic) => matches.has(id)),
-              );
-      }
-      addOwners(candidates === null ? [] : [...candidates]);
+        .get(metaId),
+    );
+  if (meta_literatures.some((x: Dynamic) => !x)) fail();
+  const observations = [];
+  for (const literatureId of memberIds)
+    for (const row of db
+      .prepare(
+        "SELECT observation_id FROM literature_metadata_observations WHERE literature_id=? ORDER BY observation_id",
+      )
+      .all(literatureId)) {
+      const stored = getObservation(row.observation_id);
+      if (!stored) fail();
+      const { literature_id, ...observation } = stored;
+      if (literature_id !== literatureId) fail();
+      observations.push({ literature_id: literatureId, observation });
     }
-    if (!seeds.size)
-      return {
-        literatures: [],
-        meta_literatures: [],
-        observations: [],
-        facts: [],
-      };
-    const metaIds = new Set<Dynamic>();
-    for (const id of [...seeds].sort()) {
-      const row = db
-        .prepare(
-          "SELECT meta_literature_id FROM literatures WHERE literature_id=?",
-        )
-        .get(id);
-      if (!row) fail();
-      metaIds.add(row.meta_literature_id);
-    }
-    const memberIds = [];
-    for (const metaId of [...metaIds].sort())
-      for (const row of db
-        .prepare(
-          "SELECT literature_id FROM literatures WHERE meta_literature_id=? ORDER BY literature_id",
-        )
-        .all(metaId))
-        memberIds.push(row.literature_id);
-    const literatures = memberIds.map((id) => getLiterature(id, true));
-    if (literatures.some((x: Dynamic) => !x)) fail();
-    const meta_literatures = [...metaIds]
-      .sort()
-      .map((metaId: Dynamic) =>
-        db
-          .prepare(
-            "SELECT meta_literature_id,representative_literature_id FROM meta_literatures WHERE meta_literature_id=?",
-          )
-          .get(metaId),
-      );
-    if (meta_literatures.some((x: Dynamic) => !x)) fail();
-    const observations = [];
-    for (const literatureId of memberIds)
-      for (const row of db
-        .prepare(
-          "SELECT observation_id FROM literature_metadata_observations WHERE literature_id=? ORDER BY observation_id",
-        )
-        .all(literatureId)) {
-        const stored = getObservation(row.observation_id);
-        if (!stored) fail();
-        const { literature_id, ...observation } = stored;
-        if (literature_id !== literatureId) fail();
-        observations.push({ literature_id: literatureId, observation });
-      }
-    const facts = literatures.map((literature: Dynamic) => {
-      const metadata = db
-        .prepare(
-          "SELECT metadata_revision,metadata_sha256 FROM literature_metadata WHERE literature_id=?",
-        )
-        .get(literature.literature_id);
-      if (!metadata) fail();
-      return {
-        literature,
-        metadata_revision: metadata.metadata_revision,
-        metadata_sha256: metadata.metadata_sha256,
-        content_ready: literature.status === "READY",
-        withdrawn: visibilityModule.literatureWithdrawn(
-          db,
-          literature.literature_id,
-        ),
-        field_states: metadataFieldsModule.readMetadataFields(
-          db,
-          literature.literature_id,
-        ),
-      };
-    });
-    return { literatures, meta_literatures, observations, facts };
+  const facts = literatures.map((literature: Dynamic) => {
+    const metadata = db
+      .prepare(
+        "SELECT metadata_revision,metadata_sha256 FROM literature_metadata WHERE literature_id=?",
+      )
+      .get(literature.literature_id);
+    if (!metadata) fail();
+    return {
+      literature,
+      metadata_revision: metadata.metadata_revision,
+      metadata_sha256: metadata.metadata_sha256,
+      content_ready: literature.status === "READY",
+      withdrawn: visibilityModule.literatureWithdrawn(
+        db,
+        literature.literature_id,
+      ),
+      field_states: metadataFieldsModule.readMetadataFields(
+        db,
+        literature.literature_id,
+      ),
+    };
   });
+  return { literatures, meta_literatures, observations, facts };
 }
 function checkIdentityToken(token: Dynamic): Dynamic {
   const row = db
@@ -2611,204 +2683,424 @@ function normalizeDiscoveryMemberships(
       fail();
 }
 function publishIdentityObservation(p: Dynamic): Dynamic {
-  return transaction(() => {
+  return transaction(() => publishIdentityObservationBody(p));
+}
+function publishIdentityObservationBody(p: Dynamic): Dynamic {
+  if (
+    !p ||
+    !Array.isArray(p.literatures) ||
+    !Array.isArray(p.meta_literatures) ||
+    !Array.isArray(p.expected_literatures) ||
+    !Array.isArray(p.expected_meta_literatures) ||
+    !Array.isArray(p.retired_meta_literature_ids) ||
+    !Array.isArray(p.clear_automatic_pdf_exhaustion_for)
+  )
+    fail();
+  if (p.document_condition) {
+    const c = p.document_condition;
     if (
-      !p ||
-      !Array.isArray(p.literatures) ||
-      !Array.isArray(p.meta_literatures) ||
-      !Array.isArray(p.expected_literatures) ||
-      !Array.isArray(p.expected_meta_literatures) ||
-      !Array.isArray(p.retired_meta_literature_ids) ||
-      !Array.isArray(p.clear_automatic_pdf_exhaustion_for)
+      !db
+        .prepare(
+          "SELECT 1 FROM document_versions d JOIN document_defaults f ON f.document_version_id=d.document_version_id JOIN structure_annotation_current a ON a.document_version_id=d.document_version_id JOIN literature_assets l ON l.literature_id=d.literature_id AND l.asset_id=d.source_asset_id AND l.role='primary-pdf' WHERE d.literature_id=? AND d.document_version_id=? AND d.schema_version=2 AND f.revision=? AND a.annotation_id=?",
+        )
+        .get(
+          c.literature_id,
+          c.document_version_id,
+          c.default_revision,
+          c.annotation_id,
+        )
     )
       fail();
-    if (p.document_condition) {
-      const c = p.document_condition;
-      if (
-        !db
-          .prepare(
-            "SELECT 1 FROM document_versions d JOIN document_defaults f ON f.document_version_id=d.document_version_id JOIN structure_annotation_current a ON a.document_version_id=d.document_version_id JOIN literature_assets l ON l.literature_id=d.literature_id AND l.asset_id=d.source_asset_id AND l.role='primary-pdf' WHERE d.literature_id=? AND d.document_version_id=? AND d.schema_version=2 AND f.revision=? AND a.annotation_id=?",
-          )
-          .get(
-            c.literature_id,
-            c.document_version_id,
-            c.default_revision,
-            c.annotation_id,
-          )
-      )
-        fail();
+  }
+  const expectedLiteratures = new Map<Dynamic, Dynamic>();
+  for (const token of p.expected_literatures) {
+    if (expectedLiteratures.has(token.literature_id)) fail();
+    checkIdentityToken(token);
+    expectedLiteratures.set(token.literature_id, token);
+  }
+  const expectedMetas = new Map<Dynamic, Dynamic>();
+  for (const token of p.expected_meta_literatures) {
+    if (expectedMetas.has(token.meta_literature_id)) fail();
+    checkMetaIdentityToken(token);
+    expectedMetas.set(token.meta_literature_id, token);
+  }
+  const metas = new Set<Dynamic>();
+  for (const meta of p.meta_literatures) {
+    if (metas.has(meta.meta_literature_id)) fail();
+    metas.add(meta.meta_literature_id);
+    const existing = prepared(
+      db,
+      "SELECT representative_literature_id FROM meta_literatures WHERE meta_literature_id=?",
+    ).get(meta.meta_literature_id);
+    if (existing && !expectedMetas.has(meta.meta_literature_id)) fail();
+    if (existing)
+      prepared(
+        db,
+        "UPDATE meta_literatures SET representative_literature_id=? WHERE meta_literature_id=?",
+      ).run(meta.representative_literature_id, meta.meta_literature_id);
+    else
+      prepared(
+        db,
+        "INSERT INTO meta_literatures(meta_literature_id,representative_literature_id) VALUES(?,?)",
+      ).run(meta.meta_literature_id, meta.representative_literature_id);
+  }
+  const changedIds = new Set<Dynamic>();
+  const existingChangedIds: Dynamic[] = [];
+  const newIds = new Set<Dynamic>();
+  for (const item of p.literatures) {
+    const l = item.literature;
+    if (changedIds.has(l.literature_id)) fail();
+    changedIds.add(l.literature_id);
+    const existing = prepared(
+      db,
+      "SELECT meta_literature_id,version_role FROM literatures WHERE literature_id=?",
+    ).get(l.literature_id);
+    if (existing && !expectedLiteratures.has(l.literature_id)) fail();
+    if (!existing && expectedLiteratures.has(l.literature_id)) fail();
+    if (existing) {
+      existingChangedIds.push(l.literature_id);
+      prepared(
+        db,
+        "UPDATE literatures SET meta_literature_id=?,version_role=? WHERE literature_id=?",
+      ).run(l.meta_literature_id, l.version_role, l.literature_id);
+    } else {
+      newIds.add(l.literature_id);
+      prepared(
+        db,
+        "INSERT INTO literatures(literature_id,meta_literature_id,version_role) VALUES(?,?,?)",
+      ).run(l.literature_id, l.meta_literature_id, l.version_role);
     }
-    const expectedLiteratures = new Map<Dynamic, Dynamic>();
-    for (const token of p.expected_literatures) {
-      if (expectedLiteratures.has(token.literature_id)) fail();
-      checkIdentityToken(token);
-      expectedLiteratures.set(token.literature_id, token);
-    }
-    const expectedMetas = new Map<Dynamic, Dynamic>();
-    for (const token of p.expected_meta_literatures) {
-      if (expectedMetas.has(token.meta_literature_id)) fail();
-      checkMetaIdentityToken(token);
-      expectedMetas.set(token.meta_literature_id, token);
-    }
-    const metas = new Set<Dynamic>();
-    for (const meta of p.meta_literatures) {
-      if (metas.has(meta.meta_literature_id)) fail();
-      metas.add(meta.meta_literature_id);
-      const existing = db
-        .prepare(
-          "SELECT representative_literature_id FROM meta_literatures WHERE meta_literature_id=?",
-        )
-        .get(meta.meta_literature_id);
-      if (existing && !expectedMetas.has(meta.meta_literature_id)) fail();
-      if (existing)
-        db.prepare(
-          "UPDATE meta_literatures SET representative_literature_id=? WHERE meta_literature_id=?",
-        ).run(meta.representative_literature_id, meta.meta_literature_id);
-      else
-        db.prepare(
-          "INSERT INTO meta_literatures(meta_literature_id,representative_literature_id) VALUES(?,?)",
-        ).run(meta.meta_literature_id, meta.representative_literature_id);
-    }
-    const changedIds = new Set<Dynamic>();
-    for (const item of p.literatures) {
-      const l = item.literature;
-      if (changedIds.has(l.literature_id)) fail();
-      changedIds.add(l.literature_id);
-      const existing = db
-        .prepare(
-          "SELECT meta_literature_id,version_role FROM literatures WHERE literature_id=?",
-        )
-        .get(l.literature_id);
-      if (existing && !expectedLiteratures.has(l.literature_id)) fail();
-      if (!existing && expectedLiteratures.has(l.literature_id)) fail();
-      if (existing)
-        db.prepare(
-          "UPDATE literatures SET meta_literature_id=?,version_role=? WHERE literature_id=?",
-        ).run(l.meta_literature_id, l.version_role, l.literature_id);
-      else
-        db.prepare(
-          "INSERT INTO literatures(literature_id,meta_literature_id,version_role) VALUES(?,?,?)",
-        ).run(l.literature_id, l.meta_literature_id, l.version_role);
-      writeMetadataAtRevision(
-        l.literature_id,
-        l.metadata,
-        item.metadata_revision,
-        item.metadata_sha256,
-      );
-      replaceFallbackIndex(l.literature_id, item.fallback_identity_sha256);
-    }
+    writeMetadataAtRevision(
+      l.literature_id,
+      l.metadata,
+      item.metadata_revision,
+      item.metadata_sha256,
+      !existing,
+    );
+    replaceFallbackIndex(
+      l.literature_id,
+      item.fallback_identity_sha256,
+      !existing,
+    );
+  }
+  if (existingChangedIds.length || p.retired_meta_literature_ids.length)
     normalizeDiscoveryMemberships(
-      [...changedIds],
+      existingChangedIds,
       p.retired_meta_literature_ids,
     );
-    if (p.observation !== null) {
-      const link = p.observation;
-      if (
-        !db
-          .prepare("SELECT 1 FROM literatures WHERE literature_id=?")
-          .get(link.literature_id)
+  if (p.observation !== null) {
+    const link = p.observation;
+    if (
+      !newIds.has(link.literature_id) &&
+      !prepared(db, "SELECT 1 FROM literatures WHERE literature_id=?").get(
+        link.literature_id,
       )
+    )
+      fail();
+    storeObservation(link.observation, link.literature_id);
+    if (link.user_semantic_sha256 !== null) {
+      const existing = prepared(
+        db,
+        "SELECT semantic_sha256 FROM user_observation_semantic_indexes WHERE observation_id=?",
+      ).get(link.observation.observation_id);
+      if (existing && existing.semantic_sha256 !== link.user_semantic_sha256)
         fail();
-      storeObservation(link.observation, link.literature_id);
-      if (link.user_semantic_sha256 !== null) {
-        const existing = db
-          .prepare(
-            "SELECT semantic_sha256 FROM user_observation_semantic_indexes WHERE observation_id=?",
-          )
-          .get(link.observation.observation_id);
-        if (existing && existing.semantic_sha256 !== link.user_semantic_sha256)
-          fail();
-        if (!existing)
-          db.prepare(
-            "INSERT INTO user_observation_semantic_indexes(observation_id,semantic_sha256) VALUES(?,?)",
-          ).run(link.observation.observation_id, link.user_semantic_sha256);
+      if (!existing)
+        prepared(
+          db,
+          "INSERT INTO user_observation_semantic_indexes(observation_id,semantic_sha256) VALUES(?,?)",
+        ).run(link.observation.observation_id, link.user_semantic_sha256);
+    }
+  }
+  for (const item of p.literatures)
+    metadataFieldsModule.writeMetadataFields(
+      db,
+      item.literature.literature_id,
+      item.metadata_revision,
+      item.literature.metadata,
+      item.field_states,
+      newIds.has(item.literature.literature_id),
+    );
+  for (const meta of p.meta_literatures)
+    if (
+      !prepared(
+        db,
+        "SELECT 1 FROM literatures WHERE literature_id=? AND meta_literature_id=?",
+      ).get(meta.representative_literature_id, meta.meta_literature_id)
+    )
+      fail();
+  for (const metaId of p.retired_meta_literature_ids) {
+    if (
+      !expectedMetas.has(metaId) ||
+      prepared(db, "SELECT 1 FROM literatures WHERE meta_literature_id=?").get(
+        metaId,
+      )
+    )
+      fail();
+    prepared(db, "DELETE FROM meta_literatures WHERE meta_literature_id=?").run(
+      metaId,
+    );
+  }
+  for (const literatureId of p.clear_automatic_pdf_exhaustion_for) {
+    if (newIds.has(literatureId)) continue;
+    if (
+      !prepared(db, "SELECT 1 FROM literatures WHERE literature_id=?").get(
+        literatureId,
+      )
+    )
+      fail();
+    prepared(
+      db,
+      "DELETE FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
+    ).run(literatureId);
+  }
+  if (p.intake_member) intakeModule.recordIntakeMember(db, p.intake_member);
+  if (p.observation && !newIds.has(p.observation.literature_id)) {
+    const observation = p.observation.observation;
+    const manualTitle =
+      observation.provenance.source_name === "manual-metadata" &&
+      p.literatures.some((item: Dynamic) =>
+        item.field_states.some(
+          (state: Dynamic) =>
+            state.field === "title" &&
+            state.evidence.observation_id === observation.observation_id &&
+            state.locked,
+        ),
+      );
+    if (
+      manualTitle ||
+      (observation.provenance.source_kind === "analysis" &&
+        observation.provenance.source_name === "original-text") ||
+      (observation.metadata.identifiers.length &&
+        (p.intake_member ||
+          observation.provenance.source_name === "post-parse-recognition" ||
+          observation.provenance.source_name === "file-recognition" ||
+          observation.provenance.source_name === "original-text-recognition"))
+    )
+      prepared(
+        db,
+        "DELETE FROM literature_needs_metadata WHERE literature_id=?",
+      ).run(p.observation.literature_id);
+  }
+  if (p.document_condition) {
+    const proofreadTitle = p.literatures.some(
+      (item: Dynamic) =>
+        item.literature.literature_id === p.document_condition.literature_id &&
+        item.literature.metadata.title !== null &&
+        item.field_states.some(
+          (state: Dynamic) =>
+            state.field === "title" && state.evidence.source === "proofread",
+        ),
+    );
+    if (proofreadTitle)
+      db.prepare(
+        "DELETE FROM literature_needs_metadata WHERE literature_id=?",
+      ).run(p.document_condition.literature_id);
+  }
+  return true;
+}
+function importAdmitPrepare(command: Dynamic): Dynamic {
+  return readTransaction(() => {
+    const tStart = performance.now();
+    const sessionRow = db
+      .prepare("SELECT state FROM intake_batches WHERE batch_id=?")
+      .get(command.batch_id);
+    if (!sessionRow || sessionRow.state !== "running") {
+      return {
+        running: false,
+        items: [],
+        folders: {},
+        target_folders: {},
+        timing: { read_ms: performance.now() - tStart, match_ms: 0 },
+      };
+    }
+    const stmtResult = db.prepare(
+      "SELECT 1 FROM import_record_results WHERE batch_id=? AND sequence=? AND record_index=?",
+    );
+    const stmtObsExists = db.prepare(
+      "SELECT 1 FROM metadata_observations WHERE observation_id=?",
+    );
+    const stmtMember = db.prepare(
+      "SELECT disposition FROM intake_batch_members WHERE batch_id=? AND literature_id=?",
+    );
+    const stmtHasPrimary = db.prepare(
+      "SELECT 1 FROM literature_assets la JOIN assets a USING(asset_id) WHERE la.literature_id=? AND la.role='primary-pdf' AND a.media_type='application/pdf'",
+    );
+    const stmtFolderExists = db.prepare(
+      "SELECT 1 FROM folders WHERE folder_id=?",
+    );
+    let matchMs = 0;
+    const preparedItems = [];
+    for (const item of command.items) {
+      const alreadyRecorded = Boolean(
+        stmtResult.get(command.batch_id, item.sequence, item.record_index),
+      );
+      if (alreadyRecorded || !item.identity_request) {
+        preparedItems.push({
+          already_recorded: alreadyRecorded,
+          mapping: null,
+          context: null,
+          observation_exists: false,
+          replay_members: {},
+          has_primary_asset: {},
+        });
+        continue;
+      }
+      const mapping =
+        item.external_id !== null
+          ? importModule.readImportMappingRow(
+              db,
+              command.library_key,
+              "record",
+              item.external_id,
+            )
+          : null;
+      const req = mapping
+        ? {
+            ...item.identity_request,
+            target_literature_id: mapping.internal_id,
+          }
+        : item.identity_request;
+      const tMatch = performance.now();
+      const context = identityReadBody(req);
+      matchMs += performance.now() - tMatch;
+      const observationExists = item.observation_id
+        ? Boolean(stmtObsExists.get(item.observation_id))
+        : false;
+      const hasPrimaryAsset: Record<string, boolean> = {};
+      const replayMembers: Record<string, string | null> = {};
+      for (const lit of context.literatures) {
+        const litId = lit.literature_id;
+        hasPrimaryAsset[litId] = Boolean(stmtHasPrimary.get(litId));
+        if (observationExists) {
+          const member = stmtMember.get(command.batch_id, litId);
+          replayMembers[litId] = member ? String(member.disposition) : null;
+        }
+      }
+      preparedItems.push({
+        already_recorded: false,
+        mapping,
+        context,
+        observation_exists: observationExists,
+        replay_members: replayMembers,
+        has_primary_asset: hasPrimaryAsset,
+      });
+    }
+    const folders: Record<
+      string,
+      { folder_id: string | null; exists: boolean; state: string | null }
+    > = {};
+    for (const key of command.folder_keys) {
+      const m = importModule.readImportMappingRow(
+        db,
+        command.library_key,
+        "group",
+        key,
+      );
+      const exists = m ? Boolean(stmtFolderExists.get(m.internal_id)) : false;
+      folders[key] = {
+        folder_id: m ? m.internal_id : null,
+        exists,
+        state: m ? m.state : null,
+      };
+    }
+    const targetFolders: Record<string, boolean> = {};
+    for (const folderId of command.target_folder_ids)
+      targetFolders[folderId] = folderModule.isFolderVisible(db, folderId);
+    const totalMs = performance.now() - tStart;
+    return {
+      running: true,
+      items: preparedItems,
+      folders,
+      target_folders: targetFolders,
+      timing: {
+        read_ms: Math.max(0, totalMs - matchMs),
+        match_ms: matchMs,
+      },
+    };
+  });
+}
+function importAdmitBatch(command: Dynamic): Dynamic {
+  beginCatalogWrite(db);
+  try {
+    importModule.assertImportSessionLive(db, command.batch_id, ["running"]);
+    const tCatalog0 = performance.now();
+    let missingTargetFolders = 0;
+    for (const entry of command.items) {
+      if (entry.publication) {
+        publishIdentityObservationBody(entry.publication);
+      } else if (entry.intake_member) {
+        intakeModule.recordIntakeMember(db, entry.intake_member);
+      }
+      if (entry.literature_id) {
+        for (const folderId of entry.target_folder_ids) {
+          const status = folderModule.addFolderMemberInTransaction(
+            db,
+            folderId,
+            entry.literature_id,
+            command.now,
+            command.actor,
+            command.batch_id,
+          );
+          if (status === "folder-not-found") missingTargetFolders++;
+        }
+        for (const folderId of entry.source_folder_ids) {
+          const status = folderModule.addFolderMemberInTransaction(
+            db,
+            folderId,
+            entry.literature_id,
+            command.now,
+            command.actor,
+            command.batch_id,
+          );
+          if (status === "folder-not-found") missingTargetFolders++;
+        }
       }
     }
-    for (const item of p.literatures)
-      metadataFieldsModule.writeMetadataFields(
+    const tResult0 = performance.now();
+    for (const entry of command.items)
+      importModule.writeImportRecordResultBody(
         db,
-        item.literature.literature_id,
-        item.metadata_revision,
-        item.literature.metadata,
-        item.field_states,
+        command.batch_id,
+        entry.result,
+        command.now,
       );
-    for (const meta of p.meta_literatures)
-      if (
-        !db
-          .prepare(
-            "SELECT 1 FROM literatures WHERE literature_id=? AND meta_literature_id=?",
-          )
-          .get(meta.representative_literature_id, meta.meta_literature_id)
-      )
-        fail();
-    for (const metaId of p.retired_meta_literature_ids) {
-      if (
-        !expectedMetas.has(metaId) ||
-        db
-          .prepare("SELECT 1 FROM literatures WHERE meta_literature_id=?")
-          .get(metaId)
-      )
-        fail();
-      db.prepare("DELETE FROM meta_literatures WHERE meta_literature_id=?").run(
-        metaId,
+    let summary = command.summary;
+    if (missingTargetFolders > 0 && command.summary_on_missing) {
+      const excluded = [...command.summary_on_missing.excluded];
+      const existing = excluded.find(
+        (e: Dynamic) => e.kind === "intake-folder-target-missing",
       );
+      if (existing) existing.count += missingTargetFolders;
+      else
+        excluded.push({
+          kind: "intake-folder-target-missing",
+          count: missingTargetFolders,
+        });
+      summary = { ...command.summary_on_missing, excluded };
     }
-    for (const literatureId of p.clear_automatic_pdf_exhaustion_for) {
-      if (
-        !db
-          .prepare("SELECT 1 FROM literatures WHERE literature_id=?")
-          .get(literatureId)
-      )
-        fail();
-      db.prepare(
-        "DELETE FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
-      ).run(literatureId);
-    }
-    if (p.intake_member) intakeModule.recordIntakeMember(db, p.intake_member);
-    if (p.observation) {
-      const observation = p.observation.observation;
-      const manualTitle =
-        observation.provenance.source_name === "manual-metadata" &&
-        p.literatures.some((item: Dynamic) =>
-          item.field_states.some(
-            (state: Dynamic) =>
-              state.field === "title" &&
-              state.evidence.observation_id === observation.observation_id &&
-              state.locked,
-          ),
-        );
-      if (
-        manualTitle ||
-        (observation.provenance.source_kind === "analysis" &&
-          observation.provenance.source_name === "original-text") ||
-        (observation.metadata.identifiers.length &&
-          (p.intake_member ||
-            observation.provenance.source_name === "post-parse-recognition" ||
-            observation.provenance.source_name === "file-recognition" ||
-            observation.provenance.source_name === "original-text-recognition"))
-      )
-        db.prepare(
-          "DELETE FROM literature_needs_metadata WHERE literature_id=?",
-        ).run(p.observation.literature_id);
-    }
-    if (p.document_condition) {
-      const proofreadTitle = p.literatures.some(
-        (item: Dynamic) =>
-          item.literature.literature_id ===
-            p.document_condition.literature_id &&
-          item.literature.metadata.title !== null &&
-          item.field_states.some(
-            (state: Dynamic) =>
-              state.field === "title" && state.evidence.source === "proofread",
-          ),
-      );
-      if (proofreadTitle)
-        db.prepare(
-          "DELETE FROM literature_needs_metadata WHERE literature_id=?",
-        ).run(p.document_condition.literature_id);
-    }
-    return true;
-  });
+    importModule.touchImportSessionAfterResults(
+      db,
+      command.batch_id,
+      command.now,
+      summary,
+    );
+    const tCommit0 = performance.now();
+    commitCatalogWrite(db);
+    const tEnd = performance.now();
+    return {
+      committed: command.items.length,
+      missing_target_folders: missingTargetFolders,
+      timing: {
+        catalog_ms: tResult0 - tCatalog0,
+        result_ms: tCommit0 - tResult0,
+        commit_ms: tEnd - tCommit0,
+      },
+    };
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 function acceptObservation(c: Dynamic): Dynamic {
   try {
@@ -2906,7 +3198,8 @@ function acceptObservation(c: Dynamic): Dynamic {
 }
 function insertExact(table: Dynamic, values: Dynamic, key: Dynamic): Dynamic {
   const columns = Object.keys(values);
-  db.prepare(
+  const res = prepared(
+    db,
     "INSERT INTO " +
       table +
       "(" +
@@ -2916,12 +3209,12 @@ function insertExact(table: Dynamic, values: Dynamic, key: Dynamic): Dynamic {
       ") ON CONFLICT(" +
       key +
       ") DO NOTHING",
-  ).run(...Object.values(values));
-  const row = db
-    .prepare(
-      "SELECT " + columns.join(",") + " FROM " + table + " WHERE " + key + "=?",
-    )
-    .get(values[key]);
+  ).run(...(Object.values(values) as Dynamic[]));
+  if (Number(res.changes) === 1) return;
+  const row = prepared(
+    db,
+    "SELECT " + columns.join(",") + " FROM " + table + " WHERE " + key + "=?",
+  ).get(values[key]);
   if (!row || columns.some((column: Dynamic) => row[column] !== values[column]))
     fail();
 }
@@ -4356,20 +4649,20 @@ function prepareReceipt(intent: Dynamic): Dynamic {
     )
       fail();
     if (
-      !db
-        .prepare("SELECT 1 FROM literatures WHERE literature_id=?")
-        .get(intent.literature_id)
+      !prepared(db, "SELECT 1 FROM literatures WHERE literature_id=?").get(
+        intent.literature_id,
+      )
     )
       fail();
     const record = JSON.stringify(intent);
-    db.prepare(
+    prepared(
+      db,
       "INSERT INTO execution_receipts(receipt_id,transfer_id,intent_json) VALUES(?,?,?) ON CONFLICT(receipt_id) DO NOTHING",
     ).run(intent.receipt_id, intent.candidate.transfer_id, record);
-    const row = db
-      .prepare(
-        "SELECT intent_json,result_json FROM execution_receipts WHERE receipt_id=?",
-      )
-      .get(intent.receipt_id);
+    const row = prepared(
+      db,
+      "SELECT intent_json,result_json FROM execution_receipts WHERE receipt_id=?",
+    ).get(intent.receipt_id) as Dynamic;
     if (row.intent_json !== record) fail();
     if (!row.result_json) requireMetadataSnapshot(intent);
     return row.result_json ? JSON.parse(row.result_json) : null;
@@ -4378,20 +4671,18 @@ function prepareReceipt(intent: Dynamic): Dynamic {
 function commitReceipt(intent: Dynamic, created: Dynamic): Dynamic {
   requireExecution();
   return transaction(() => {
-    const row = db
-      .prepare(
-        "SELECT intent_json,result_json FROM execution_receipts WHERE receipt_id=?",
-      )
-      .get(intent.receipt_id);
+    const row = prepared(
+      db,
+      "SELECT intent_json,result_json FROM execution_receipts WHERE receipt_id=?",
+    ).get(intent.receipt_id) as Dynamic;
     if (!row || row.intent_json !== JSON.stringify(intent)) fail();
     if (row.result_json) return JSON.parse(row.result_json);
     requireMetadataSnapshot(intent);
     const c = intent.candidate;
-    const existing = db
-      .prepare(
-        "SELECT a.asset_id,a.sha256,a.size_bytes,a.relative_path FROM literature_assets l JOIN assets a ON a.asset_id=l.asset_id WHERE l.literature_id=? AND l.role='primary-pdf'",
-      )
-      .get(intent.literature_id);
+    const existing = prepared(
+      db,
+      "SELECT a.asset_id,a.sha256,a.size_bytes,a.relative_path FROM literature_assets l JOIN assets a ON a.asset_id=l.asset_id WHERE l.literature_id=? AND l.role='primary-pdf'",
+    ).get(intent.literature_id) as Dynamic;
     if (existing) {
       if (
         existing.asset_id !== intent.asset_id ||
@@ -4419,7 +4710,8 @@ function commitReceipt(intent: Dynamic, created: Dynamic): Dynamic {
         provenance: intent.provenance,
         source_url: intent.source_url,
       });
-    db.prepare(
+    prepared(
+      db,
       "DELETE FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
     ).run(intent.literature_id);
     const result = {
@@ -6127,6 +6419,38 @@ port.on("message", (message: WorkerMessage) => {
                     intakeModule.writeIntakeBatch,
                   ),
           };
+        } catch (error) {
+          throwCatalogCorruption(error);
+          const code =
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            error.code.startsWith("intake-")
+              ? error.code
+              : "intake-unavailable";
+          value = { ok: false, code };
+        }
+        break;
+      case "import_admit_prepare":
+        try {
+          value = { ok: true, value: importAdmitPrepare(message.command) };
+        } catch (error) {
+          throwCatalogCorruption(error);
+          const code =
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            error.code.startsWith("intake-")
+              ? error.code
+              : "intake-unavailable";
+          value = { ok: false, code };
+        }
+        break;
+      case "import_admit_batch":
+        try {
+          value = { ok: true, value: importAdmitBatch(message.command) };
         } catch (error) {
           throwCatalogCorruption(error);
           const code =

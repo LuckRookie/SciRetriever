@@ -836,6 +836,8 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 **后台调度与状态**：拥有 IndexRefreshService 的 Application 在启动时核对源与 active 水位，运行中每 5 秒再核对；其自身的 indexRefreshStatus 读取也触发同一有界核对。这只读单例和代头，不扫描来源指纹。发现落后或有源而尚无索引时，将请求并入同一持久队列；因此入库、元数据编辑及其它受触发器覆盖的变更不依赖下一次文档发布。文档发布仍显式 schedule 并返回 index_status=scheduled，建档与 READY 不等索引。100 ms 合并窗口只保留最新目标，重复水位不重复排队；真正执行 refresh 时才比较标量指纹，内容未变则直接推进水位。5 秒是检测间隔，不是大规模刷新完成时间上限。
 
+**批量导入时让路**（2026-12-07，导入提速）：书目导入的入库阶段进行时，后台刷新暂停，不与导入争写锁。这段时间里，搜索看不到刚入库的文献。改动照常记在 `retrieval_changes` 里，不丢；导入结束时立即唤醒刷新补齐（35 万篇库、3000 条导入后实测约 20 s）。没收到结束通知时，每秒重查一次是否仍有导入，没有就恢复刷新。显式 refresh 与 rebuild 不让路。每批改动按约 40 ms 持锁预算处理，没有旧代或可删日志时，不为清理拿写锁。
+
 临时的 generation 写入竞争保留 scheduled 并按检测间隔重试；重试定时器在写入准入作用域外创建，不能继承已结束的准入能力。显式 rebuild 与后台刷新共用工作者锁，不互相抢占。其它相同输入的重复失败不循环执行，失败可见且保留已接受文献；新来源或显式维护可重试。关闭停止监测、保留未完成请求，下次 Application 恢复。QueryApplication、只读 CLI/MCP 查询及其 index-status 不启动或排队刷新；Web 由它持有的 Application 监测追赶，不把写入职责放进查询连接。
 
 状态保存在 `<catalog>.index-refresh.json`，属于非秘密的可重建投影队列，不是资产、配置或业务事实。继续要求当前用户 0600 普通单链接文件，拒绝符号链接，独立短锁及 fsync/rename 保证原子替换；worker 锁和 catalog admission 分开。原状态 idle/scheduled/running/updated/failed、request_sequence、requested_revision、indexed_revision、三个时间戳与 technical_details.code 保留。可选 `pending_literatures` 是最近一次指纹比对后尚未接纳的篇数，新请求未比对时为 null；`last_refresh_ms` 是最近一次已结算刷新尝试的墙钟耗时，含失败/取消，不含队列等待。状态读取不重新比对来源，也不能把源水位差当作篇数。旧状态文件没有新增键仍可读。

@@ -415,6 +415,50 @@ export type SqliteCommand =
       readonly kind: "import_write";
       readonly action: import("./import-engine.js").ImportWrite;
     }
+  | {
+      readonly kind: "import_admit_prepare";
+      readonly batch_id: string;
+      readonly library_key: string;
+      readonly items: readonly {
+        readonly sequence: number;
+        readonly record_index: number;
+        readonly external_id: string | null;
+        readonly identity_request: IdentityReadRequest | null;
+        readonly observation_id: string | null;
+      }[];
+      readonly folder_keys: readonly string[];
+      readonly target_folder_ids: readonly string[];
+    }
+  | {
+      readonly kind: "import_admit_batch";
+      readonly batch_id: string;
+      readonly now: string;
+      readonly actor: string;
+      readonly items: readonly {
+        readonly publication:
+          | (IdentityPublicationCommand & {
+              readonly intake_member?: import("./intake-engine.js").IntakeMember;
+            })
+          | null;
+        readonly intake_member:
+          | import("./intake-engine.js").IntakeMember
+          | null;
+        readonly literature_id: string | null;
+        readonly target_folder_ids: readonly string[];
+        readonly source_folder_ids: readonly string[];
+        readonly result: {
+          readonly item: import("@sciretriever/contracts").ImportRecordResult;
+          readonly item_id: string;
+          readonly title: string | null;
+          readonly mapping:
+            | import("@sciretriever/contracts").ExternalObjectMapping
+            | null;
+          readonly files: readonly import("@sciretriever/contracts").ImportFileStatus[];
+        };
+      }[];
+      readonly summary?: import("@sciretriever/contracts").ImportSummary;
+      readonly summary_on_missing?: import("@sciretriever/contracts").ImportSummary;
+    }
   | { readonly kind: "intake_read"; readonly value: unknown }
   | {
       readonly kind: "intake_summary_read";
@@ -4442,10 +4486,7 @@ export class SqliteWorker {
   getObservation(observationId: string): Promise<MetadataObservation | null> {
     return this.run({ kind: "get_observation", observationId });
   }
-  async readIdentity(
-    request: IdentityReadRequest,
-  ): Promise<IdentityReadContext> {
-    const value = await this.run<unknown>({ kind: "identity_read", request });
+  private parseIdentityContext(value: unknown): IdentityReadContext {
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new SqliteWorkerError();
     const { literatures, meta_literatures, observations, facts } =
@@ -4502,6 +4543,137 @@ export class SqliteWorker {
         ),
       }),
     );
+  }
+  async readIdentity(
+    request: IdentityReadRequest,
+  ): Promise<IdentityReadContext> {
+    const value = await this.run<unknown>({ kind: "identity_read", request });
+    return this.parseIdentityContext(value);
+  }
+  async importAdmitPrepare(request: {
+    readonly batch_id: string;
+    readonly library_key: string;
+    readonly items: readonly {
+      readonly sequence: number;
+      readonly record_index: number;
+      readonly external_id: string | null;
+      readonly identity_request: IdentityReadRequest | null;
+      readonly observation_id: string | null;
+    }[];
+    readonly folder_keys: readonly string[];
+    readonly target_folder_ids: readonly string[];
+  }): Promise<{
+    readonly running: boolean;
+    readonly items: readonly {
+      readonly already_recorded: boolean;
+      readonly mapping:
+        | import("@sciretriever/contracts").ExternalObjectMapping
+        | null;
+      readonly context: IdentityReadContext | null;
+      readonly observation_exists: boolean;
+      readonly replay_members: Readonly<Record<string, string | null>>;
+      readonly has_primary_asset: Readonly<Record<string, boolean>>;
+    }[];
+    readonly folders: Readonly<
+      Record<
+        string,
+        {
+          readonly folder_id: string | null;
+          readonly exists: boolean;
+          readonly state: string | null;
+        }
+      >
+    >;
+    readonly target_folders: Readonly<Record<string, boolean>>;
+    readonly timing: { readonly read_ms: number; readonly match_ms: number };
+  }> {
+    const reply = await this.run<{
+      ok: boolean;
+      value?: {
+        running: boolean;
+        items: {
+          already_recorded: boolean;
+          mapping:
+            | import("@sciretriever/contracts").ExternalObjectMapping
+            | null;
+          context: unknown;
+          observation_exists: boolean;
+          replay_members: Record<string, string | null>;
+          has_primary_asset: Record<string, boolean>;
+        }[];
+        folders: Record<
+          string,
+          { folder_id: string | null; exists: boolean; state: string | null }
+        >;
+        target_folders: Record<string, boolean>;
+        timing: { read_ms: number; match_ms: number };
+      };
+      code?: string;
+    }>({ kind: "import_admit_prepare", ...request });
+    if (!reply.ok || !reply.value)
+      throw Object.assign(new Error("Import storage rejected"), {
+        code: reply.code ?? "intake-unavailable",
+      });
+    return {
+      ...reply.value,
+      items: reply.value.items.map((item) => ({
+        ...item,
+        context:
+          item.context === null
+            ? null
+            : this.parseIdentityContext(item.context),
+      })),
+    };
+  }
+  async importAdmitBatch(request: {
+    readonly batch_id: string;
+    readonly now: string;
+    readonly actor: string;
+    readonly items: readonly {
+      readonly publication:
+        | (IdentityPublicationCommand & {
+            readonly intake_member?: import("./intake-engine.js").IntakeMember;
+          })
+        | null;
+      readonly intake_member: import("./intake-engine.js").IntakeMember | null;
+      readonly literature_id: string | null;
+      readonly target_folder_ids: readonly string[];
+      readonly source_folder_ids: readonly string[];
+      readonly result: {
+        readonly item: import("@sciretriever/contracts").ImportRecordResult;
+        readonly item_id: string;
+        readonly title: string | null;
+        readonly mapping:
+          | import("@sciretriever/contracts").ExternalObjectMapping
+          | null;
+        readonly files: readonly import("@sciretriever/contracts").ImportFileStatus[];
+      };
+    }[];
+    readonly summary?: import("@sciretriever/contracts").ImportSummary;
+    readonly summary_on_missing?: import("@sciretriever/contracts").ImportSummary;
+  }): Promise<{
+    readonly committed: number;
+    readonly missing_target_folders: number;
+    readonly timing: {
+      readonly catalog_ms: number;
+      readonly result_ms: number;
+      readonly commit_ms: number;
+    };
+  }> {
+    const reply = await this.run<{
+      ok: boolean;
+      value?: {
+        committed: number;
+        missing_target_folders: number;
+        timing: { catalog_ms: number; result_ms: number; commit_ms: number };
+      };
+      code?: string;
+    }>({ kind: "import_admit_batch", ...request });
+    if (!reply.ok || !reply.value)
+      throw Object.assign(new Error("Import storage rejected"), {
+        code: reply.code ?? "intake-unavailable",
+      });
+    return reply.value;
   }
   publishIdentityObservation(
     publication: IdentityPublicationCommand,

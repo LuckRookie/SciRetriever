@@ -514,7 +514,10 @@ class ZoteroImportTests(unittest.TestCase):
         client.post = interrupt
         output = io.StringIO()
         self.assertEqual(zi.files(client, None, self.library.config, None, output), 130)
-        self.assertEqual(len(self.library.uploads), 76)
+        # With 4 workers, the uploads in flight at the interrupt may or may not
+        # land: the count is near 76, and the resume below must not repeat any.
+        self.assertGreaterEqual(len(self.library.uploads), 76 - 4)
+        self.assertLessEqual(len(self.library.uploads), 76 + 4)
         client.post = original
         output = io.StringIO()
         self.assertEqual(zi.files(client, None, self.library.config, None, output), 0, output.getvalue())

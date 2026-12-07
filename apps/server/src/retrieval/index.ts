@@ -239,15 +239,21 @@ export class RetrievalIndexService {
   refresh(
     signal?: AbortSignal,
     progress?: (pending: number) => Promise<void>,
+    shouldYield?: () => boolean,
   ): Promise<RetrievalGeneration> {
     return this.track(async (active) => {
       const scan = await this.store.changesSnapshot();
+      if (shouldYield?.() && scan.generation) return scan.generation;
       const generation =
         scan.generation ?? (await this.store.ensureActive(active));
-      await this.pruneRetired(active);
+      if (scan.has_retired_generations !== false)
+        await this.pruneRetired(active);
       await progress?.(scan.pending);
       const generationId = generation.generation_id;
       let position = scan.position;
+      let yielded = false;
+      let processedChanges = false;
+      let batchLimit = 32;
       const checkpoint = (last: number): RetrievalCheckpoint => ({
         previous: position,
         position: last,
@@ -256,14 +262,20 @@ export class RetrievalIndexService {
       if (
         position === scan.tail &&
         scan.revision !== generation.source_revision
-      )
+      ) {
+        if (shouldYield?.()) return generation;
         await this.store.finishIncremental(
           generationId,
           checkpoint(position),
           active,
         );
+      }
       readChanges: while (position < scan.tail) {
         check(active);
+        if (shouldYield?.()) {
+          yielded = true;
+          break;
+        }
         const page = await this.store.changePage(
           position,
           scan.tail,
@@ -277,6 +289,12 @@ export class RetrievalIndexService {
         const flush = async () => {
           if (!updates.size) return true;
           check(active);
+          if (shouldYield?.()) {
+            yielded = true;
+            return false;
+          }
+          const flushed = updates.size;
+          const started = performance.now();
           if (
             !(await this.store.commitLiteratureBatch(
               generationId,
@@ -286,7 +304,19 @@ export class RetrievalIndexService {
             ))
           )
             return false;
+          const elapsed = performance.now() - started;
+          if (elapsed > 45)
+            batchLimit = Math.max(
+              4,
+              Math.floor((flushed * 28) / Math.max(1, elapsed - 10)),
+            );
+          else if (elapsed < 26 && flushed >= batchLimit)
+            batchLimit = Math.min(
+              BATCH,
+              Math.max(batchLimit + 8, Math.floor(batchLimit * 1.4)),
+            );
           position = last;
+          processedChanges = true;
           updates.clear();
           bytes = count = 0;
           return true;
@@ -294,11 +324,22 @@ export class RetrievalIndexService {
         for (const change of page) {
           const id = change.literature_id;
           check(active);
+          if (shouldYield?.()) {
+            yielded = true;
+            break readChanges;
+          }
           const source = await this.store.literatureSources(id, generationId);
           try {
             const small = await this.smallLiteratureUpdate(source, active);
             if (!small) {
-              if (!(await flush())) continue readChanges;
+              if (!(await flush())) {
+                if (yielded) break readChanges;
+                continue readChanges;
+              }
+              if (shouldYield?.()) {
+                yielded = true;
+                break readChanges;
+              }
               if (
                 !(await this.stageLiterature(
                   generationId,
@@ -310,14 +351,19 @@ export class RetrievalIndexService {
               )
                 continue readChanges;
               position = last = change.position;
+              processedChanges = true;
               continue;
             }
             if (
-              updates.size >= BATCH ||
-              count + small.entries.length > BATCH ||
+              updates.size >= batchLimit ||
+              count + small.entries.length > batchLimit ||
               bytes + small.bytes > MAX_SPOOL_BATCH_BYTES
-            )
-              if (!(await flush())) continue readChanges;
+            ) {
+              if (!(await flush())) {
+                if (yielded) break readChanges;
+                continue readChanges;
+              }
+            }
             updates.set(id, {
               literature_id: id,
               fingerprint: source.fingerprint,
@@ -338,11 +384,15 @@ export class RetrievalIndexService {
             continue readChanges;
           }
         }
-        if (!(await flush())) continue;
+        if (!(await flush())) {
+          if (yielded) break;
+          continue;
+        }
         await yieldToEventLoop();
       }
       check(active);
-      await this.pruneChanges(active);
+      if (!yielded && (processedChanges || scan.has_prunable_changes !== false))
+        await this.pruneChanges(active);
       return (await this.store.active())!;
     }, signal);
   }

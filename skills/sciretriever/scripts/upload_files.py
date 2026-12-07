@@ -7,6 +7,7 @@ accepted on the command line. Re-running reads the library's current pending
 list; interrupted files restart from byte zero, accepted files are skipped.
 """
 import argparse
+import concurrent.futures
 import hashlib
 import http.client
 import importlib.util
@@ -16,6 +17,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,11 +30,14 @@ _CONN_SPEC = importlib.util.spec_from_file_location(
     "sciretriever_connection", Path(__file__).resolve().with_name("connection.py")
 )
 connection = importlib.util.module_from_spec(_CONN_SPEC)
-_CONN_SPEC.loader.exec_module(connection)
+_SPEC_LOADER = _CONN_SPEC.loader
+_SPEC_LOADER.exec_module(connection)
 
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_RETRIES = 3
 MAX_RETRY_WAIT = 300
+DEFAULT_WORKERS = 4
+MAX_WORKERS = 8
 
 
 class RequestFailure(Exception):
@@ -94,6 +99,7 @@ class Client:
         self.opener = urllib.request.build_opener(*handlers)
         self.sleep = sleep
         self.scp_runner = scp_runner
+        self._auth_lock = threading.Lock()
 
     def post(self, path, body, content_type="application/json", length=None, extra=None):
         waited = 0
@@ -102,7 +108,9 @@ class Client:
         while attempt <= MAX_RETRIES:
             if hasattr(body, "seek"):
                 body.seek(0)
-            headers = {**self.headers, **(extra or {}), "Content-Type": content_type}
+            with self._auth_lock:
+                base_headers = dict(self.headers)
+            headers = {**base_headers, **(extra or {}), "Content-Type": content_type}
             if length is not None:
                 headers["Content-Length"] = str(length)
             request = urllib.request.Request(self.address + path, data=body, headers=headers, method="POST")
@@ -130,16 +138,19 @@ class Client:
                 if status == 401:
                     if not ssh_refreshed and self.config.ssh_host:
                         ssh_refreshed = True
-                        ok, _ = connection.refresh_key_via_ssh(
-                            self.config, runner=self.scp_runner
-                        )
-                        if ok:
-                            try:
-                                new_key = connection.read_key_file(self.config.key_file)
-                                self.headers["Authorization"] = "Bearer " + new_key
+                        with self._auth_lock:
+                            if self.headers.get("Authorization") != base_headers.get("Authorization"):
                                 continue
-                            except connection.ConnectionConfigError:
-                                pass
+                            ok, _ = connection.refresh_key_via_ssh(
+                                self.config, runner=self.scp_runner
+                            )
+                            if ok:
+                                try:
+                                    new_key = connection.read_key_file(self.config.key_file)
+                                    self.headers["Authorization"] = "Bearer " + new_key
+                                    continue
+                                except connection.ConnectionConfigError:
+                                    pass
                     raise ConnectionLost(
                         code,
                         status,
@@ -223,15 +234,86 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=None, failures=None):
+def run(
+    client,
+    batch,
+    folders,
+    *,
+    output=sys.stdout,
+    sleep=time.sleep,
+    locate=None,
+    failures=None,
+    workers=DEFAULT_WORKERS,
+):
     """locate(item) -> (path, reason) replaces the folder search; failures, when
-    given, collects {file_id: (file_name, reason)} for the caller."""
+    given, collects {file_id: (file_name, reason)} for the caller.
+
+    Uploads run with bounded concurrency (default 4) to overlap local file lookup,
+    HTTP transfer, and server-side PDF validation while bounding write-lock load.
+    """
+    workers = max(1, min(MAX_WORKERS, int(workers)))
     base = "/api/v1/intake/batches/" + batch
     failures = {} if failures is None else failures
     tried, successful = set(), 0
+    auth_verified = False
     state = "unknown"
     stopped = None
     pending = None
+    state_lock = threading.Lock()
+    stop_event = threading.Event()
+
+    def process_one(item, batch_state):
+        nonlocal successful, pending
+        if stop_event.is_set():
+            return
+        key, name = item["file_id"], item["file_name"]
+        reason = None
+        try:
+            if batch_state == "finished":
+                raise RequestFailure("intake-batch-finished")
+            path, reason = locate(item)
+            if reason is None:
+                route = base + "/files/" + urllib.parse.quote(key, safe="")
+                digest = sha256(path) if (item.get("expected_sha256") or item["action"] == "hash") else None
+                if item.get("expected_sha256") and digest != item["expected_sha256"]:
+                    raise RequestFailure("sha256-mismatch")
+                if item["action"] == "hash":
+                    result = client.call(route + "/hash", {"sha256": digest})
+                elif item["action"] == "upload":
+                    with open(path, "rb") as stream:
+                        result = client.post(
+                            route + "/bytes",
+                            stream,
+                            "application/pdf",
+                            os.fstat(stream.fileno()).st_size,
+                        )
+                else:
+                    raise RequestFailure("file-action-invalid")
+                settled = result["file"]
+                if settled["status"] in ("uploaded", "existing"):
+                    with state_lock:
+                        successful += 1
+                        pending -= 1
+                        print(settled["status"] + "\t" + name, file=output)
+                elif settled["status"] == "conflict":
+                    reason = "intake-file-conflict"
+                    with state_lock:
+                        pending -= 1
+                else:
+                    reason = "file-response-invalid"
+        except ConnectionLost:
+            stop_event.set()
+            raise
+        except RequestFailure as error:
+            reason = error.code
+        except OSError:
+            reason = "local-file-unreadable"
+        except (KeyError, TypeError, ValueError):
+            reason = "response-invalid"
+        if reason:
+            with state_lock:
+                failures[key] = (name, reason)
+
     try:
         if locate is None:
             indexed = index(folders)
@@ -250,49 +332,43 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
             cursor, pending, fresh = None, 0, False
             while True:
                 page = client.call(base + "/files", {"cursor": cursor, "limit": 200, "pending": True})
+                batch_items = []
                 for item in page["items"]:
                     pending += 1
-                    key, name = item["file_id"], item["file_name"]
+                    key = item["file_id"]
                     if key in tried:
                         continue
                     tried.add(key)
                     fresh = True
-                    reason = None
-                    try:
-                        if state == "finished":
-                            raise RequestFailure("intake-batch-finished")
-                        path, reason = locate(item)
-                        if reason is None:
-                            route = base + "/files/" + urllib.parse.quote(key, safe="")
-                            if item.get("expected_sha256") and sha256(path) != item["expected_sha256"]:
-                                raise RequestFailure("sha256-mismatch")
-                            if item["action"] == "hash":
-                                result = client.call(route + "/hash", {"sha256": sha256(path)})
-                            elif item["action"] == "upload":
-                                with open(path, "rb") as stream:
-                                    result = client.post(route + "/bytes", stream, "application/pdf", os.fstat(stream.fileno()).st_size)
-                            else:
-                                raise RequestFailure("file-action-invalid")
-                            settled = result["file"]
-                            if settled["status"] in ("uploaded", "existing"):
-                                successful += 1
-                                pending -= 1
-                                print(settled["status"] + "\t" + name, file=output)
-                            elif settled["status"] == "conflict":
-                                reason = "intake-file-conflict"
-                                pending -= 1
-                            else:
-                                reason = "file-response-invalid"
-                    except ConnectionLost:
-                        raise
-                    except RequestFailure as error:
-                        reason = error.code
-                    except OSError:
-                        reason = "local-file-unreadable"
-                    except (KeyError, TypeError, ValueError):
-                        reason = "response-invalid"
-                    if reason:
-                        failures[key] = (name, reason)
+                    batch_items.append(item)
+                if workers == 1 or len(batch_items) <= 1:
+                    for item in batch_items:
+                        process_one(item, state)
+                    if batch_items:
+                        auth_verified = True
+                else:
+                    # Verify authentication on the first file before fanning out
+                    # concurrent uploads so a revoked/invalid key stops immediately.
+                    if not auth_verified and batch_items:
+                        process_one(batch_items[0], state)
+                        auth_verified = True
+                        batch_items = batch_items[1:]
+                    if batch_items:
+                        pool = concurrent.futures.ThreadPoolExecutor(
+                            max_workers=min(workers, len(batch_items))
+                        )
+                        futures = [pool.submit(process_one, item, state) for item in batch_items]
+                        try:
+                            for future in concurrent.futures.as_completed(futures):
+                                future.result()
+                        except BaseException:
+                            stop_event.set()
+                            for future in futures:
+                                future.cancel()
+                            pool.shutdown(wait=False, cancel_futures=True)
+                            raise
+                        else:
+                            pool.shutdown(wait=True)
                 cursor = page.get("next_cursor")
                 if not cursor:
                     break
@@ -337,6 +413,12 @@ def run(client, batch, folders, *, output=sys.stdout, sleep=time.sleep, locate=N
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config-dir", type=Path, help="含 address 与 connection.json 的连接配置目录")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"并发上传数（1–{MAX_WORKERS}，默认 {DEFAULT_WORKERS}）",
+    )
     parser.add_argument("batch_id")
     parser.add_argument("folders", nargs="+")
     args = parser.parse_args(argv)
@@ -348,7 +430,7 @@ def main(argv=None):
     except RequestFailure as error:
         print(error.hint or ("连接文件不可用（" + error.code + "）；请按安装说明（<地址>/agent/install.md）第二部分第 1 步配置连接。"), file=sys.stderr)
         return 2
-    return run(client, args.batch_id, args.folders)
+    return run(client, args.batch_id, args.folders, workers=args.workers)
 
 
 if __name__ == "__main__":

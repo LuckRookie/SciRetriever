@@ -1,6 +1,7 @@
 const {
   beginCatalogWrite,
   commitCatalogWrite,
+  prepared,
 }: typeof import("./catalog-write.js") = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -411,8 +412,114 @@ function result(r: Row): ImportRecordResult {
     ...(candidates !== undefined ? { candidates } : {}),
   };
 }
+export function writeImportRecordResultBody(
+  db: DatabaseSync,
+  batchId: string,
+  r: {
+    readonly item: ImportRecordResult;
+    readonly item_id: string;
+    readonly title: string | null;
+    readonly mapping: ExternalObjectMapping | null;
+    readonly files: readonly ImportFileStatus[];
+  },
+  now: string,
+) {
+  const i = r.item;
+  prepared(
+    db,
+    "INSERT INTO intake_items(item_id,batch_id,origin,sequence,record_index,external_id,title,disposition,literature_id,created_at) VALUES(?,?,'data',?,?,?,?,?,?,?) ON CONFLICT(item_id) DO NOTHING",
+  ).run(
+    r.item_id,
+    batchId,
+    i.sequence,
+    i.record_index,
+    i.external_id,
+    r.title,
+    i.disposition,
+    i.literature_id,
+    now,
+  );
+  prepared(
+    db,
+    "INSERT INTO import_record_results(batch_id,sequence,record_index,item_id,external_id,disposition,literature_id,meta_literature_id,reason) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+  ).run(
+    batchId,
+    i.sequence,
+    i.record_index,
+    r.item_id,
+    i.external_id,
+    i.disposition,
+    i.literature_id,
+    i.meta_literature_id,
+    i.reason,
+  );
+  if (r.mapping) map(db, r.mapping);
+  prepared(
+    db,
+    "UPDATE intake_items SET sequence=?,record_index=?,disposition=?,literature_id=?,needs_decision=CASE WHEN ?='pending-decision' THEN needs_decision ELSE 0 END WHERE item_id=?",
+  ).run(
+    i.sequence,
+    i.record_index,
+    i.disposition,
+    i.literature_id,
+    i.disposition,
+    r.item_id,
+  );
+  insertImportFiles(db, batchId, r.item_id, r.files);
+}
+
+export function assertImportSessionLive(
+  db: DatabaseSync,
+  batchId: string,
+  states: readonly string[],
+) {
+  return live(db, batchId, states);
+}
+
+export function touchImportSessionAfterResults(
+  db: DatabaseSync,
+  batchId: string,
+  now: string,
+  summary?: ImportSummary,
+) {
+  if (summary !== undefined)
+    prepared(
+      db,
+      "UPDATE import_sessions SET storage_failures=0,updated_at=?,summary_json=? WHERE batch_id=?",
+    ).run(now, summaryJson(summary), batchId);
+  else
+    prepared(
+      db,
+      "UPDATE import_sessions SET storage_failures=0,updated_at=? WHERE batch_id=?",
+    ).run(now, batchId);
+}
+
+export function readImportMappingRow(
+  db: DatabaseSync,
+  libraryKey: string,
+  objectKind: ExternalObjectMapping["object_kind"],
+  externalId: string,
+): ExternalObjectMapping | null {
+  const m = prepared(
+    db,
+    "SELECT library_key,object_kind,external_id,internal_id,content_sha256,observation_id,state FROM external_object_mappings WHERE library_key=? AND object_kind=? AND external_id=?",
+  ).get(libraryKey, objectKind, externalId);
+  return m
+    ? {
+        library_key: str(m.library_key),
+        object_kind: str(m.object_kind) as ExternalObjectMapping["object_kind"],
+        external_id: str(m.external_id),
+        internal_id: str(m.internal_id),
+        content_sha256: nullable(m.content_sha256),
+        observation_id: nullable(m.observation_id),
+        state: str(m.state) as ExternalObjectMapping["state"],
+      }
+    : null;
+}
+
 function map(db: DatabaseSync, m: ExternalObjectMapping) {
-  db.prepare(
+  prepared(
+    db,
     "INSERT INTO external_object_mappings(library_key,object_kind,external_id,internal_id,content_sha256,observation_id,state) VALUES(?,?,?,?,?,?,?) ON CONFLICT(library_key,object_kind,external_id) DO UPDATE SET internal_id=excluded.internal_id,content_sha256=excluded.content_sha256,observation_id=excluded.observation_id,state=excluded.state",
   ).run(
     m.library_key,
@@ -780,10 +887,13 @@ export function insertImportFiles(
   itemId: string,
   files: readonly ImportFileStatus[],
 ) {
+  if (!files.length) return;
+  const stmt = prepared(
+    db,
+    "INSERT INTO import_files(file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(batch_id,external_id) DO NOTHING",
+  );
   for (const f of files)
-    db.prepare(
-      "INSERT INTO import_files(file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(batch_id,external_id) DO NOTHING",
-    ).run(
+    stmt.run(
       f.file_id,
       batchId,
       itemId,
@@ -1100,54 +1210,9 @@ export function writeImportStorage(
           "DELETE FROM import_record_results WHERE item_id=? AND disposition='pending-decision'",
         ).run(r.item_id);
       }
-      const i = r.item;
-      db.prepare(
-        "INSERT INTO intake_items(item_id,batch_id,origin,sequence,record_index,external_id,title,disposition,literature_id,created_at) VALUES(?,?,'data',?,?,?,?,?,?,?) ON CONFLICT(item_id) DO NOTHING",
-      ).run(
-        r.item_id,
-        r.batch_id,
-        i.sequence,
-        i.record_index,
-        i.external_id,
-        r.title,
-        i.disposition,
-        i.literature_id,
-        r.now,
-      );
-      db.prepare(
-        "INSERT INTO import_record_results(batch_id,sequence,record_index,item_id,external_id,disposition,literature_id,meta_literature_id,reason) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-      ).run(
-        r.batch_id,
-        i.sequence,
-        i.record_index,
-        r.item_id,
-        i.external_id,
-        i.disposition,
-        i.literature_id,
-        i.meta_literature_id,
-        i.reason,
-      );
-      if (r.mapping) map(db, r.mapping);
-      db.prepare(
-        "UPDATE intake_items SET sequence=?,record_index=?,disposition=?,literature_id=?,needs_decision=CASE WHEN ?='pending-decision' THEN needs_decision ELSE 0 END WHERE item_id=?",
-      ).run(
-        i.sequence,
-        i.record_index,
-        i.disposition,
-        i.literature_id,
-        i.disposition,
-        r.item_id,
-      );
-      insertImportFiles(db, r.batch_id, r.item_id, r.files);
+      writeImportRecordResultBody(db, r.batch_id, r, r.now);
       if (r.op === "resolve-result") resolvedBatchResult(db, r.batch_id);
-      if (r.summary !== undefined)
-        db.prepare(
-          "UPDATE import_sessions SET storage_failures=0,updated_at=?,summary_json=? WHERE batch_id=?",
-        ).run(r.now, summaryJson(r.summary), r.batch_id);
-      else
-        db.prepare(
-          "UPDATE import_sessions SET storage_failures=0,updated_at=? WHERE batch_id=?",
-        ).run(r.now, r.batch_id);
+      touchImportSessionAfterResults(db, r.batch_id, r.now, r.summary);
     } else if (r.op === "resolved-file") {
       live(db, r.batch_id, ["finished"]);
       const old = db
@@ -1187,17 +1252,18 @@ export function writeImportStorage(
       );
     } else if (r.op === "file-result") {
       const s = live(db, r.batch_id, ["running"]);
-      const old = db
-        .prepare(
-          "SELECT file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url FROM import_files WHERE batch_id=? AND file_id=?",
-        )
-        .get(r.batch_id, r.file_id);
+      const old = prepared(
+        db,
+        "SELECT file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url FROM import_files WHERE batch_id=? AND file_id=?",
+      ).get(r.batch_id, r.file_id);
       if (!old) fail("intake-file-missing");
       if (old.status === "pending") {
-        db.prepare(
+        prepared(
+          db,
           "UPDATE import_files SET status=?,sha256=?,reason=? WHERE file_id=?",
         ).run(r.status, r.sha256, r.reason, r.file_id);
-        db.prepare(
+        prepared(
+          db,
           "UPDATE import_sessions SET updated_at=?,last_file_at=? WHERE batch_id=?",
         ).run(r.now, r.now, r.batch_id);
         if (
@@ -1215,6 +1281,15 @@ export function writeImportStorage(
             state: "settled",
           });
       }
+      const updated = prepared(
+        db,
+        "SELECT file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url FROM import_files WHERE batch_id=? AND file_id=?",
+      ).get(r.batch_id, r.file_id)!;
+      const hasPending = !!prepared(
+        db,
+        "SELECT 1 FROM import_files WHERE batch_id=? AND status='pending' LIMIT 1",
+      ).get(r.batch_id);
+      value = { file: file(updated), has_pending: hasPending };
     } else if (r.op === "finish") {
       const s = row(db, r.batch_id);
       if (!["finished", "cancelled", "withdrawn"].includes(str(s.state))) {

@@ -351,6 +351,147 @@ export class LiteratureIdentityService {
     );
   }
 
+  /** Build the indexed identity lookup request for an observation without running I/O. */
+  async buildReadRequest(
+    value: unknown,
+    targetLiteratureId?: string,
+    digest = fallbackDigests(),
+  ): Promise<{
+    readonly observation: MetadataObservation;
+    readonly request: IdentityReadRequest;
+    readonly stable: readonly (readonly [string, string])[];
+    readonly fallback: string | null;
+    readonly digest: FallbackDigest;
+  }> {
+    const observation = this.database.withMetadataValidation(() =>
+      parseMetadataObservation(value),
+    );
+    const target =
+      targetLiteratureId === undefined
+        ? undefined
+        : parseLiteratureId(targetLiteratureId);
+    const { stable, fallback } = this.database.withMetadataValidation(() => {
+      const stable = stableIdentifierIndex(observation.metadata);
+      const fallback = stable.length
+        ? null
+        : fallbackIdentityKey(observation.metadata);
+      return { stable, fallback };
+    });
+    const fallbackPromise = digest(fallback);
+    const request: IdentityReadRequest = {
+      ...(await identityReadRequest(observation, stable, fallbackPromise)),
+      ...(target ? { target_literature_id: target } : {}),
+    };
+    return {
+      observation,
+      request,
+      stable,
+      fallback: request.fallback_identity_sha256,
+      digest,
+    };
+  }
+
+  /** Purely compute the identity decision and storage mutation from an already-read context. */
+  async planObservation(
+    observation: MetadataObservation,
+    context: IdentityReadContext,
+    options: {
+      readonly intake_batch_id?: import("@sciretriever/contracts").IntakeBatchId;
+      readonly intake_resolution?: IntakeMember["resolution"];
+      readonly intake_exclude_ids?: readonly string[];
+      readonly target_literature_id?: string;
+      readonly digest?: FallbackDigest;
+    } = {},
+  ): Promise<{
+    readonly decision: LiteratureIdentityDecision;
+    readonly publication:
+      | (IdentityPublicationCommand & {
+          readonly intake_member?: IntakeMember;
+        })
+      | null;
+    readonly intake_member: IntakeMember | null;
+    readonly deduplicated: boolean;
+  }> {
+    const target =
+      options.target_literature_id === undefined
+        ? undefined
+        : parseLiteratureId(options.target_literature_id);
+    const digest = options.digest ?? fallbackDigests();
+    const assessment = this.database.withMetadataValidation(() =>
+      this.assessContext(observation, context, target),
+    );
+    if ("disposition" in assessment)
+      return {
+        decision: assessment,
+        publication: null,
+        intake_member: null,
+        deduplicated: false,
+      };
+    const { current, currentFact, acceptance } = assessment;
+    const publication = current
+      ? await this.existingPublication(
+          context,
+          current,
+          currentFact!,
+          acceptance.observation,
+          acceptance.projection,
+          acceptance.deduplicated,
+          digest,
+        )
+      : await this.newPublication(
+          context,
+          acceptance.observation,
+          acceptance.projection,
+          digest,
+        );
+    const excludeIds = options.intake_exclude_ids ?? [];
+    const intake_member =
+      options.intake_batch_id &&
+      !excludeIds.includes(publication.result.literature_id)
+        ? {
+            batch_id: options.intake_batch_id,
+            literature_id: publication.result.literature_id,
+            ...(options.intake_resolution
+              ? { resolution: options.intake_resolution }
+              : {}),
+            disposition:
+              current === null
+                ? ("created" as const)
+                : acceptance.deduplicated
+                  ? ("matched" as const)
+                  : ("enriched" as const),
+          }
+        : null;
+    const outcome =
+      currentFact?.withdrawn && options.intake_batch_id
+        ? ("restored" as const)
+        : current === null
+          ? "created"
+          : acceptance.projection.observations_projection_changed &&
+              !acceptance.deduplicated
+            ? "enriched"
+            : "matched";
+    const { result: _result, ...pubCommand } = publication;
+    void _result;
+    return {
+      decision: {
+        disposition: "accepted",
+        literature_id: publication.result.literature_id,
+        meta_literature_id: publication.result.meta_literature_id,
+        outcome,
+        created: current === null,
+      },
+      publication: acceptance.deduplicated
+        ? null
+        : {
+            ...pubCommand,
+            ...(intake_member ? { intake_member } : {}),
+          },
+      intake_member: acceptance.deduplicated ? intake_member : null,
+      deduplicated: acceptance.deduplicated,
+    };
+  }
+
   /** Read-only identity assessment: never publishes observations, projections or batches. */
   async preview(value: unknown, targetLiteratureId?: string) {
     const assessment = await this.assess(

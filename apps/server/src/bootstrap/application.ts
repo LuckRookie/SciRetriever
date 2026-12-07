@@ -1789,32 +1789,30 @@ async function createApplicationOwned(
       }, 10_000);
       walTimer.unref();
     }
+    const indexStorage = new RetrievalStorageClient(
+      indexDatabase,
+      configuration.translation.target_language,
+    );
     retrievalIndex = new RetrievalIndexService(
-      new RetrievalStorageClient(
-        indexDatabase,
-        configuration.translation.target_language,
-      ),
+      indexStorage,
       documentRead,
-      library,
+      new LiteratureQueryService(indexDatabase),
       writes,
       { store: translationStore, annotations: translationAnnotations },
-    );
-    const refreshState = new RetrievalStorageClient(
-      database,
-      configuration.translation.target_language,
     );
     indexRefresh = new IndexRefreshService(
       catalogPath,
       retrievalIndex,
-      () => refreshState.revision(),
+      () => indexStorage.revision(),
       options.indexRefreshIntervalMs === null
         ? undefined
         : {
-            inspect: () => refreshState.state(),
+            inspect: () => indexStorage.state(),
             interval_ms: options.indexRefreshIntervalMs ?? 5000,
           },
-      () => refreshState.active(),
-      () => refreshState.ruleStatus(),
+      () => indexStorage.active(),
+      () => indexStorage.ruleStatus(),
+      () => importSessions?.isMetadataImportActive() === true,
     );
     await indexRefresh.start();
     // One process-wide acquisition port, built here and shared by every caller: the
@@ -2137,6 +2135,10 @@ async function createApplicationOwned(
         ...options.importSessions,
         clueReader,
         recognition: intakeRecognition,
+        onMetadataImportIdle: () => {
+          options.importSessions?.onMetadataImportIdle?.();
+          indexRefresh?.resumeDeferred();
+        },
         onBatchNeedsMetadata:
           options.importSessions?.onBatchNeedsMetadata ??
           (async (batchId, literatureIds) => {

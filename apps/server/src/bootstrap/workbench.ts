@@ -237,6 +237,9 @@ function configurationHttpAdapter(
 /** HTTP adapters use the one Application-owned durable runtime for both task generations. */
 export function taskHttpAdapters(
   app: Application,
+  readTasks?: NonNullable<
+    Awaited<ReturnType<typeof createQueryApplication>>["tasks"]
+  >,
 ): Pick<WorkbenchHttpOptions, "tasks" | "jobs"> {
   const repository = app.jobs;
   const runtime = app.processingTasks;
@@ -244,7 +247,14 @@ export function taskHttpAdapters(
   const tasks = createTaskOperations(app);
   if (!tasks) return {};
   return {
-    tasks,
+    tasks: readTasks
+      ? {
+          ...tasks,
+          list: readTasks.list,
+          read: readTasks.read,
+          sourceStatistics: readTasks.sourceStatistics,
+        }
+      : tasks,
     jobs: {
       list: (limit) => repository.listJobs(limit),
       get: (id) => repository.getJob(id),
@@ -570,7 +580,7 @@ async function startProductionWorkbenchOwned(
       access: { home: options.home, ...options.access },
       session,
       acquisition: session,
-      ...taskHttpAdapters(app),
+      ...taskHttpAdapters(app, query.tasks ?? undefined),
       ...createMetadataOperations(app),
       translation: app.translation,
       fullTextTranslation: app.fullTextTranslation,

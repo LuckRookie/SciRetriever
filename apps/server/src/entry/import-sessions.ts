@@ -161,6 +161,11 @@ export interface ImportSessionOptions {
     batchId: string,
     literatureIds: readonly string[],
   ) => Promise<void> | void;
+  /**
+   * Called when active bulk metadata admission drops back to zero so deferred
+   * background index refresh can resume immediately.
+   */
+  readonly onMetadataImportIdle?: () => void;
 }
 /** `annotation-<reason>` adapter counts are annotation reasons (6.4.13). */
 function annotationReasonKind(kind: string): IntakeAnnotationReason | null {
@@ -562,6 +567,8 @@ export class ImportSessionService extends ImportSessionReadService {
   private readonly annotations: SqliteAnnotationStorage;
   private readonly pageFrames: NonNullable<ImportSessionOptions["pageFrames"]>;
   private readonly onBatchNeedsMetadata: ImportSessionOptions["onBatchNeedsMetadata"];
+  private readonly onMetadataImportIdle: ImportSessionOptions["onMetadataImportIdle"];
+  private activeMetadataAdmissions = 0;
   private readonly annotationRuns = new Map<string, Promise<void>>();
   private readonly cleanups = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -579,6 +586,7 @@ export class ImportSessionService extends ImportSessionReadService {
     this.adapters = importAdapters(options.adapters);
     this.now = options.now ?? Date.now;
     this.onBatchNeedsMetadata = options.onBatchNeedsMetadata;
+    this.onMetadataImportIdle = options.onMetadataImportIdle;
     // Creating a mark reads neither the paper's detail nor its page count.
     this.marks =
       options.marks ??
@@ -1349,19 +1357,33 @@ export class ImportSessionService extends ImportSessionReadService {
    * frames of that PDF; each mark through the marks owner, registered to this
    * batch, then its external mapping.
    */
-  private importAnnotations(id: string, fileId: string): Promise<void> {
+  private importAnnotations(
+    id: string,
+    fileId: string,
+    session?: StoredImportSession,
+  ): Promise<void> {
     const key = `${id}\u0000${fileId}`;
     const running = this.annotationRuns.get(key);
     if (running) return running;
-    const pending = this.importAnnotationsOwned(id, fileId).finally(() =>
-      this.annotationRuns.delete(key),
+    const pending = this.importAnnotationsOwned(id, fileId, session).finally(
+      () => this.annotationRuns.delete(key),
     );
     this.annotationRuns.set(key, pending);
     return pending;
   }
-  private async importAnnotationsOwned(id: string, fileId: string) {
-    const s = await this.stored(id);
+  private async importAnnotationsOwned(
+    id: string,
+    fileId: string,
+    session?: StoredImportSession,
+  ) {
+    const s = session ?? (await this.stored(id));
     if (s.format !== "zotero-api" || s.state !== "running") return;
+    if (
+      s.metadata_complete &&
+      s.summary !== null &&
+      s.summary.annotations.supported === 0
+    )
+      return;
     const itemId = await this.read<string | null>({
       op: "file-item",
       batch_id: id,
@@ -2436,7 +2458,19 @@ export class ImportSessionService extends ImportSessionReadService {
     );
     return pending;
   }
+  isMetadataImportActive(): boolean {
+    return this.activeMetadataAdmissions > 0;
+  }
   private async confirmOwned(id: string): Promise<IntakeBatch> {
+    this.activeMetadataAdmissions++;
+    try {
+      return await this.confirmOwnedBody(id);
+    } finally {
+      this.activeMetadataAdmissions--;
+      if (this.activeMetadataAdmissions === 0) this.onMetadataImportIdle?.();
+    }
+  }
+  private async confirmOwnedBody(id: string): Promise<IntakeBatch> {
     let s = await this.stored(id);
     if (
       s.state === "finished" ||
@@ -2501,7 +2535,9 @@ export class ImportSessionService extends ImportSessionReadService {
         );
     }
     const groupCache = new Map<string, string>();
-    for (const group of prepared.groups.keys())
+    const groupKeys = [...prepared.groups.keys()];
+    for (let offset = 0; offset < groupKeys.length; offset += 20) {
+      const slice = groupKeys.slice(offset, offset + 20);
       await this.writes.run(async () => {
         if (
           this.stop.signal.aborted ||
@@ -2509,20 +2545,66 @@ export class ImportSessionService extends ImportSessionReadService {
           (await this.stored(id)).state !== "running"
         )
           return;
-        try {
-          await this.sourceGroup(s, prepared.groups, group, groupCache);
-        } catch (error) {
-          if (!(error instanceof ImportSessionError) || storageFailure(error))
-            throw error;
-          addExcluded(prepared.summary, error.code);
+        for (const group of slice) {
+          if (this.stop.signal.aborted || this.stopping.has(id)) return;
+          try {
+            await this.sourceGroup(s, prepared.groups, group, groupCache);
+          } catch (error) {
+            if (!(error instanceof ImportSessionError) || storageFailure(error))
+              throw error;
+            addExcluded(prepared.summary, error.code);
+          }
         }
       });
-    for (const sequence of prepared.sequences)
-      for (const item of prepared.decoded.get(sequence)!.items) {
+    }
+    let chunkSize = 12;
+    let chunksRun = 0;
+    for (const sequence of prepared.sequences) {
+      const items = prepared.decoded.get(sequence)!.items;
+      let cursor = 0;
+      while (cursor < items.length) {
         if (this.stop.signal.aborted || this.stopping.has(id))
           return this.project(await this.stored(id));
-        await this.admitItem(s, prepared, sequence, item, pathState);
+        const item = items[cursor]!;
+        if (
+          items.length <= 1 ||
+          !this.canBatchAdmit(s, prepared, sequence, item, pathState)
+        ) {
+          await this.admitItem(s, prepared, sequence, item, pathState);
+          cursor++;
+          continue;
+        }
+        if (chunksRun > 0 || this.writes.hasQueuedForegroundWrites(true))
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        const outcome = await this.admitChunk(
+          s,
+          prepared,
+          sequence,
+          items,
+          cursor,
+          chunkSize,
+        );
+        chunksRun++;
+        if (outcome.stopped) return this.project(await this.stored(id));
+        cursor += outcome.consumed;
+        if (outcome.holdMs > 0 && outcome.committed > 0) {
+          if (outcome.holdMs > 40)
+            chunkSize = Math.max(
+              1,
+              Math.floor(outcome.committed * (32 / outcome.holdMs)),
+            );
+          else if (
+            outcome.holdMs < 28 &&
+            outcome.committed >= chunkSize &&
+            !this.writes.hasQueuedForegroundWrites(true)
+          )
+            chunkSize = Math.min(
+              40,
+              Math.max(chunkSize + 2, Math.floor(chunkSize * 1.4)),
+            );
+        }
       }
+    }
     const current = await this.stored(id);
     if (
       this.stop.signal.aborted ||
@@ -2549,6 +2631,494 @@ export class ImportSessionService extends ImportSessionReadService {
     await this.finishIfComplete(id);
     return this.project(await this.stored(id));
   }
+  private canBatchAdmit(
+    s: StoredImportSession,
+    prepared: Pick<
+      Awaited<ReturnType<ImportSessionService["prepare"]>>,
+      "fileItems" | "groups" | "summary"
+    >,
+    sequence: number,
+    item: ImportAdapterResult["items"][number],
+    pathState: PathFoldersCheckpoint | null,
+  ): boolean {
+    if (sequence === IMPORT_LIMITS.parts || s.format === "lookup" || pathState)
+      return false;
+    const record = item.record;
+    if (!record) return true;
+    if (prepared.fileItems.paired.has(record.external_id)) return false;
+    if (s.format === "zotero-api" && record.annotations.length > 0)
+      return false;
+    if (
+      s.source.identity === "adhoc" &&
+      record.metadata.identifiers.length === 0
+    )
+      return false;
+    return true;
+  }
+
+  private async admitChunk(
+    s: StoredImportSession,
+    prepared: Pick<
+      Awaited<ReturnType<ImportSessionService["prepare"]>>,
+      "fileItems" | "groups" | "summary"
+    >,
+    sequence: number,
+    items: readonly ImportAdapterResult["items"][number][],
+    start: number,
+    maxCount: number,
+  ): Promise<{
+    readonly consumed: number;
+    readonly committed: number;
+    readonly holdMs: number;
+    readonly stopped: boolean;
+  }> {
+    const id = s.batch_id;
+    const seenExternal = new Set<string>();
+    const seenStable = new Set<string>();
+    const seenFallback = new Set<string>();
+    const seenVersionKeys = new Set<string>();
+    interface PreparedChunkEntry {
+      readonly item: ImportAdapterResult["items"][number];
+      readonly item_id: string;
+      readonly content: string | null;
+      readonly built: Awaited<
+        ReturnType<LiteratureIdentityService["buildReadRequest"]>
+      > | null;
+      readonly sourceFolderKeys: readonly string[];
+    }
+    const chunk: PreparedChunkEntry[] = [];
+    const folderKeySet = new Set<string>();
+
+    for (
+      let index = start;
+      index < items.length && chunk.length < maxCount;
+      index++
+    ) {
+      const item = items[index]!;
+      if (!this.canBatchAdmit(s, prepared, sequence, item, null)) break;
+      const record = item.record;
+      const itemId = intakeId(["intake-item", id, sequence, item.record_index]);
+      if (!record) {
+        chunk.push({
+          item,
+          item_id: itemId,
+          content: null,
+          built: null,
+          sourceFolderKeys: [],
+        });
+        continue;
+      }
+      if (seenExternal.has(record.external_id)) break;
+      const content = this.content(s, record);
+      const observation = this.observation(s, record);
+      const built = await this.identity.buildReadRequest(observation);
+      const stableKeys = built.stable.map(([ns, val]) => `${ns}\0${val}`);
+      if (stableKeys.some((k) => seenStable.has(k))) break;
+      if (built.fallback && seenFallback.has(built.fallback)) break;
+      const versionKeys: string[] = [];
+      for (const vk of built.request.version_link_keys) {
+        if (vk.record_id !== null)
+          versionKeys.push(`r:${vk.source_name}\0${vk.record_id}`);
+        for (const [ns, val] of vk.stable_identifier_keys)
+          versionKeys.push(`i:${ns}\0${val}`);
+      }
+      if (versionKeys.some((k) => seenVersionKeys.has(k))) break;
+      seenExternal.add(record.external_id);
+      for (const k of stableKeys) seenStable.add(k);
+      if (built.fallback) seenFallback.add(built.fallback);
+      for (const k of versionKeys) seenVersionKeys.add(k);
+
+      const sourceFolderKeys: string[] = [];
+      if (
+        s.source.identity !== "adhoc" &&
+        (record.groups.length > 0 ||
+          (s.import_user_tags && record.user_tags.length > 0))
+      ) {
+        folderKeySet.add("root");
+        for (const groupId of record.groups) {
+          const fk = `source:${groupId}`;
+          folderKeySet.add(fk);
+          sourceFolderKeys.push(fk);
+        }
+        if (s.import_user_tags && record.user_tags.length > 0) {
+          folderKeySet.add("user-tags");
+          for (const tag of new Set(record.user_tags)) {
+            const fk = `tag:${hash(tag)}`;
+            folderKeySet.add(fk);
+            sourceFolderKeys.push(fk);
+          }
+        }
+      }
+      chunk.push({
+        item,
+        item_id: itemId,
+        content,
+        built,
+        sourceFolderKeys,
+      });
+    }
+    if (!chunk.length)
+      return { consumed: 0, committed: 0, holdMs: 0, stopped: false };
+
+    let consumed = 0;
+    let committed = 0;
+    let holdMs = 0;
+    let stopped = false;
+    await this.writes.run(async () => {
+      const lockStart = performance.now();
+      try {
+        if (this.stop.signal.aborted || this.stopping.has(id)) {
+          stopped = true;
+          return;
+        }
+        const prep = await this.database.importAdmitPrepare({
+          batch_id: id,
+          library_key: s.library_key,
+          items: chunk.map((entry) => ({
+            sequence,
+            record_index: entry.item.record_index,
+            external_id: entry.item.record?.external_id ?? null,
+            identity_request: entry.built?.request ?? null,
+            observation_id: entry.built?.observation.observation_id ?? null,
+          })),
+          folder_keys: [...folderKeySet],
+          target_folder_ids: s.folder_ids,
+        });
+        if (!prep.running) {
+          stopped = true;
+          return;
+        }
+        const folderStatus = new Map(Object.entries(prep.folders));
+        const resolvedFolderIds = new Map<string, string>();
+        for (const [fk, info] of folderStatus)
+          if (info.folder_id && info.exists && info.state === "settled")
+            resolvedFolderIds.set(fk, info.folder_id);
+        const touchedLitIds = new Set<string>();
+        const touchedMetaIds = new Set<string>();
+        const commitItems: Parameters<
+          SqliteWorker["importAdmitBatch"]
+        >[0]["items"][number][] = [];
+        let summaryUpdated = false;
+        const batchIdTyped = parseIntakeBatchId(id);
+
+        for (let i = 0; i < chunk.length; i++) {
+          const entry = chunk[i]!;
+          const state = prep.items[i]!;
+          if (state.already_recorded) {
+            consumed = i + 1;
+            continue;
+          }
+          const record = entry.item.record;
+          if (record && state.context) {
+            let overlaps = false;
+            if (state.mapping && touchedLitIds.has(state.mapping.internal_id))
+              overlaps = true;
+            for (const lit of state.context.literatures)
+              if (
+                touchedLitIds.has(lit.literature_id) ||
+                touchedMetaIds.has(lit.meta_literature_id)
+              ) {
+                overlaps = true;
+                break;
+              }
+            for (const meta of state.context.meta_literatures)
+              if (touchedMetaIds.has(meta.meta_literature_id)) {
+                overlaps = true;
+                break;
+              }
+            if (overlaps) break;
+            if (state.mapping) touchedLitIds.add(state.mapping.internal_id);
+            for (const lit of state.context.literatures) {
+              touchedLitIds.add(lit.literature_id);
+              touchedMetaIds.add(lit.meta_literature_id);
+            }
+            for (const meta of state.context.meta_literatures)
+              touchedMetaIds.add(meta.meta_literature_id);
+          }
+
+          let result: ImportRecordResult = {
+            sequence,
+            record_index: entry.item.record_index,
+            external_id:
+              record?.external_id ??
+              entry.item.external_id ??
+              `rejected:${sequence}:${entry.item.record_index}`,
+            disposition:
+              entry.item.reason === "unpaired-file"
+                ? "excluded"
+                : entry.item.reason === "excluded" ||
+                    NOT_ADMITTED.has(entry.item.reason ?? "")
+                  ? "excluded"
+                  : "rejected",
+            literature_id: null,
+            meta_literature_id: null,
+            reason: entry.item.reason ?? "malformed-record",
+          };
+          let publication: Parameters<
+            SqliteWorker["importAdmitBatch"]
+          >[0]["items"][number]["publication"] = null;
+          let intakeMember: Parameters<
+            SqliteWorker["importAdmitBatch"]
+          >[0]["items"][number]["intake_member"] = null;
+          let mapping: ExternalObjectMapping | null = null;
+          const files: ImportFileStatus[] = [];
+          const targetFolderIds: string[] = [];
+          const sourceFolderIds: string[] = [];
+
+          if (record && entry.built && state.context) {
+            const existing = state.mapping;
+            const unchanged =
+              existing !== null && existing.content_sha256 === entry.content;
+            let accepted: {
+              readonly literature_id: string;
+              readonly meta_literature_id: string;
+              readonly outcome: "created" | "enriched" | "matched" | "restored";
+              readonly created: boolean;
+            } | null = null;
+
+            if (unchanged) {
+              const fact = state.context.facts.find(
+                (f) => f.literature.literature_id === existing.internal_id,
+              );
+              if (!fact) {
+                result = {
+                  ...result,
+                  disposition: "conflict",
+                  reason: "external-target-missing",
+                };
+              } else {
+                const disposition = fact.withdrawn ? "restored" : "matched";
+                intakeMember = {
+                  batch_id: batchIdTyped,
+                  literature_id: existing.internal_id,
+                  disposition,
+                };
+                accepted = {
+                  literature_id: existing.internal_id,
+                  meta_literature_id: fact.literature.meta_literature_id,
+                  outcome: disposition,
+                  created: false,
+                };
+              }
+            } else {
+              let plan: Awaited<
+                ReturnType<LiteratureIdentityService["planObservation"]>
+              > | null = null;
+              try {
+                plan = await this.identity.planObservation(
+                  entry.built.observation,
+                  state.context,
+                  {
+                    intake_batch_id: batchIdTyped,
+                    ...(existing
+                      ? { target_literature_id: existing.internal_id }
+                      : {}),
+                    digest: entry.built.digest,
+                  },
+                );
+              } catch (error) {
+                if (s.source.identity !== "adhoc" || storageFailure(error))
+                  throw error;
+                result = {
+                  ...result,
+                  disposition: "rejected",
+                  reason: "identity-failed",
+                };
+              }
+              if (plan) {
+                if (plan.decision.disposition !== "accepted") {
+                  const adhocIdentifierOnly =
+                    s.source.identity === "adhoc" &&
+                    record.metadata.identifiers.length > 0;
+                  result = {
+                    ...result,
+                    disposition: adhocIdentifierOnly
+                      ? plan.decision.disposition === "rejected"
+                        ? "rejected"
+                        : "conflict"
+                      : plan.decision.reason === "missing-title-or-doi"
+                        ? "rejected"
+                        : "conflict",
+                    reason: plan.decision.reason,
+                  };
+                } else {
+                  publication = plan.publication;
+                  intakeMember = plan.intake_member;
+                  accepted = {
+                    literature_id: plan.decision.literature_id,
+                    meta_literature_id: plan.decision.meta_literature_id,
+                    outcome: plan.decision.outcome,
+                    created: plan.decision.created,
+                  };
+                }
+              }
+            }
+
+            if (accepted) {
+              const replayDisposition =
+                state.observation_exists && !unchanged
+                  ? (state.replay_members[accepted.literature_id] as
+                      | "created"
+                      | "enriched"
+                      | "matched"
+                      | "restored"
+                      | null
+                      | undefined)
+                  : null;
+              result = {
+                ...result,
+                disposition: replayDisposition ?? accepted.outcome,
+                literature_id: accepted.literature_id,
+                meta_literature_id: accepted.meta_literature_id,
+                reason: null,
+              };
+              mapping =
+                s.source.identity === "adhoc"
+                  ? null
+                  : {
+                      library_key: s.library_key,
+                      object_kind: "record",
+                      external_id: record.external_id,
+                      internal_id: accepted.literature_id,
+                      content_sha256: entry.content,
+                      observation_id: entry.built.observation.observation_id,
+                      state: "settled",
+                    };
+              for (const targetFolderId of s.folder_ids)
+                targetFolderIds.push(targetFolderId);
+              if (entry.sourceFolderKeys.length > 0) {
+                try {
+                  let rootId = resolvedFolderIds.get("root");
+                  if (!rootId) {
+                    rootId = await this.ensureFolder(
+                      s,
+                      "root",
+                      s.source.name,
+                      null,
+                    );
+                    resolvedFolderIds.set("root", rootId);
+                  }
+                  const groupCacheLocal = new Map<string, string>();
+                  for (const groupId of record.groups) {
+                    const fk = `source:${groupId}`;
+                    let folderId = resolvedFolderIds.get(fk);
+                    if (!folderId) {
+                      folderId = await this.sourceGroup(
+                        s,
+                        prepared.groups,
+                        groupId,
+                        groupCacheLocal,
+                      );
+                      resolvedFolderIds.set(fk, folderId);
+                    }
+                    sourceFolderIds.push(folderId);
+                  }
+                  if (s.import_user_tags && record.user_tags.length > 0) {
+                    let tagsRootId = resolvedFolderIds.get("user-tags");
+                    if (!tagsRootId) {
+                      tagsRootId = await this.ensureFolder(
+                        s,
+                        "user-tags",
+                        "标签",
+                        rootId,
+                      );
+                      resolvedFolderIds.set("user-tags", tagsRootId);
+                    }
+                    for (const tagName of new Set(record.user_tags)) {
+                      const fk = `tag:${hash(tagName)}`;
+                      let folderId = resolvedFolderIds.get(fk);
+                      if (!folderId) {
+                        folderId = await this.ensureFolder(
+                          s,
+                          fk,
+                          tagName,
+                          tagsRootId,
+                        );
+                        resolvedFolderIds.set(fk, folderId);
+                      }
+                      sourceFolderIds.push(folderId);
+                    }
+                  }
+                } catch (error) {
+                  if (
+                    (!(error instanceof ImportSessionError) &&
+                      !(error instanceof FolderError)) ||
+                    storageFailure(error)
+                  )
+                    throw error;
+                  addExcluded(
+                    prepared.summary,
+                    error instanceof FolderError
+                      ? "intake-folder-target-missing"
+                      : error.code,
+                  );
+                  summaryUpdated = true;
+                }
+              }
+              const primary = s.metadata_only ? null : selected(record);
+              if (primary) {
+                const hasPrimary =
+                  !accepted.created &&
+                  state.has_primary_asset[accepted.literature_id] === true;
+                files.push({
+                  file_id: intakeId([id, primary.external_id]),
+                  external_id: primary.external_id,
+                  record_external_id: record.external_id,
+                  literature_id: accepted.literature_id,
+                  file_name: primary.file_name,
+                  size_bytes: primary.size_bytes,
+                  expected_sha256: primary.sha256,
+                  action: hasPrimary ? "hash" : "upload",
+                  status: "pending",
+                  sha256: null,
+                  reason: null,
+                });
+              }
+            }
+          }
+
+          commitItems.push({
+            publication,
+            intake_member: intakeMember,
+            literature_id: result.literature_id,
+            target_folder_ids: targetFolderIds,
+            source_folder_ids: sourceFolderIds,
+            result: {
+              item: result,
+              item_id: entry.item_id,
+              title: record?.metadata.title ?? null,
+              mapping,
+              files,
+            },
+          });
+          consumed = i + 1;
+        }
+
+        if (commitItems.length > 0) {
+          const written = await this.database.importAdmitBatch({
+            batch_id: id,
+            now: new Date(this.now()).toISOString(),
+            actor: activityContext().actor,
+            items: commitItems,
+            ...(summaryUpdated ? { summary: prepared.summary } : {}),
+            summary_on_missing: prepared.summary,
+          });
+          if (written.missing_target_folders > 0)
+            addExcluded(
+              prepared.summary,
+              "intake-folder-target-missing",
+              written.missing_target_folders,
+            );
+          committed = written.committed;
+          this.failures.delete(id);
+        }
+      } finally {
+        holdMs = performance.now() - lockStart;
+      }
+    });
+    return { consumed, committed, holdMs, stopped };
+  }
+
   private async admitItem(
     s: StoredImportSession,
     prepared: Pick<
@@ -3526,6 +4096,9 @@ export class ImportSessionService extends ImportSessionReadService {
     asset: { asset_id: string; sha256: string } | null,
     uploaded: boolean,
   ) {
+    let settledSession: StoredImportSession | null = null;
+    let wasResolving = false;
+    let hasPending = true;
     const result = await this.writes.run(async () => {
       // Another upload/hash request may have settled this file while we waited.
       const current = await this.read<ImportFileStatus>({
@@ -3536,11 +4109,17 @@ export class ImportSessionService extends ImportSessionReadService {
       if (current.status !== "pending") {
         return settleFileState(current, sha256, asset, uploaded);
       }
-      const resolving = await this.resolutionFile(id, file.file_id);
-      if ((await this.stored(id)).state !== "running" && !resolving)
+      const s = await this.stored(id);
+      settledSession = s;
+      const resolving =
+        s.state === "running"
+          ? null
+          : await this.resolutionFile(id, file.file_id);
+      if (s.state !== "running" && !resolving)
         throw new ImportSessionError("intake-batch-state");
       const settled = settleFileState(current, sha256, asset, uploaded);
-      if (resolving)
+      if (resolving) {
+        wasResolving = true;
         await this.write({
           op: "resolved-file",
           batch_id: id,
@@ -3551,33 +4130,42 @@ export class ImportSessionService extends ImportSessionReadService {
           reason: settled.reason,
           now: new Date(this.now()).toISOString(),
         });
-      else
-        await this.write({
-          op: "file-result",
+        return this.read<ImportFileStatus>({
+          op: "file",
           batch_id: id,
           file_id: current.file_id,
-          status: settled.status as "conflict" | "uploaded" | "existing",
-          sha256,
-          internal_id: settled.status === "conflict" ? null : asset!.asset_id,
-          reason: settled.reason,
-          now: new Date(this.now()).toISOString(),
         });
-      return this.read<ImportFileStatus>({
-        op: "file",
+      }
+      const updated = await this.write<{
+        readonly file: ImportFileStatus;
+        readonly has_pending: boolean;
+      }>({
+        op: "file-result",
         batch_id: id,
         file_id: current.file_id,
+        status: settled.status as "conflict" | "uploaded" | "existing",
+        sha256,
+        internal_id: settled.status === "conflict" ? null : asset!.asset_id,
+        reason: settled.reason,
+        now: new Date(this.now()).toISOString(),
       });
+      hasPending = updated.has_pending;
+      return updated.file;
     });
     if (result.status !== "pending")
       try {
-        await this.importAnnotations(id, result.file_id);
+        await this.importAnnotations(
+          id,
+          result.file_id,
+          settledSession ?? undefined,
+        );
       } catch (error) {
         // The file stays settled; the batch end imports what is left.
         if (this.stop.signal.aborted) throw error;
         this.logger.warn("Annotation import failed; retried at batch end");
       }
-    await this.finishIfComplete(id);
-    if (await this.resolutionFile(id, file.file_id)) await this.cleanParts(id);
+    if (!hasPending) await this.finishIfComplete(id);
+    if (wasResolving) await this.cleanParts(id);
     return result;
   }
   private resolutionFile(id: string, fileId: string) {
@@ -3683,24 +4271,29 @@ export class ImportSessionService extends ImportSessionReadService {
           throw new ImportSessionError("intake-file-conflict");
         return this.pagePdfHandler(await this.stored(id), item, chunks, active);
       }
+      const session = await this.stored(id);
+      let checkedBeforeUpload = false;
       return this.fileChannel.upload(
         id,
         file,
         chunks,
         active,
         async () => {
+          if (this.stopping.has(id))
+            throw new ImportSessionError("intake-batch-state");
+          const current = checkedBeforeUpload ? await this.stored(id) : session;
+          checkedBeforeUpload = true;
           if (
-            this.stopping.has(id) ||
-            ((await this.stored(id)).state !== "running" &&
-              !(await this.resolutionFile(id, fileId)))
+            current.state !== "running" &&
+            !(await this.resolutionFile(id, fileId))
           )
             throw new ImportSessionError("intake-batch-state");
         },
         (file, sha, asset, uploaded) =>
           this.settleFile(id, file, sha, asset, uploaded),
-        (await this.stored(id)).format === "web-page"
+        session.format === "web-page"
           ? "web-capture"
-          : (await this.stored(id)).format === "pdf"
+          : session.format === "pdf"
             ? "manual-pdf"
             : "import",
         onAccepted,

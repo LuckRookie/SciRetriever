@@ -67,13 +67,16 @@ export class IndexRefreshService {
   private timer: ReturnType<typeof setInterval> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryDelay: number | undefined;
+  private deferredRetry = false;
   private observing: Promise<void> | undefined;
+  private explicitWaiting = 0;
   constructor(
     catalog: string,
     private readonly index: {
       refresh(
         signal?: AbortSignal,
         progress?: (pending: number) => Promise<void>,
+        shouldYield?: () => boolean,
       ): Promise<RetrievalGenerationReceipt>;
       build(
         signal?: AbortSignal,
@@ -90,6 +93,7 @@ export class IndexRefreshService {
     },
     private readonly activeIndex?: () => Promise<unknown | null>,
     private readonly rules?: IndexRuleProbe,
+    private readonly deferBackground?: () => boolean,
   ) {
     if (
       monitor &&
@@ -132,9 +136,24 @@ export class IndexRefreshService {
       this.timer.unref();
     }
   }
+  private shouldDeferBackground(): boolean {
+    return this.explicitWaiting === 0 && this.deferBackground?.() === true;
+  }
+  /** Wake deferred background indexing immediately once foreground bulk work ends. */
+  resumeDeferred(): void {
+    if (this.stopped) return;
+    if (this.retryTimer && this.deferredRetry) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.deferredRetry = false;
+    }
+    if (this.monitor) void this.checkLag();
+    this.kick();
+  }
   /** Coalesced scalar-only observation; query-only applications do not own it. */
   private checkLag(firstStart = false): Promise<void> {
-    if (!this.monitor || this.stopped) return Promise.resolve();
+    if (!this.monitor || this.stopped || this.shouldDeferBackground())
+      return Promise.resolve();
     if (this.observing) return this.observing;
     this.observing = (async () => {
       const snapshot = await this.monitor!.inspect();
@@ -220,17 +239,30 @@ export class IndexRefreshService {
         throw error;
       });
     this.failure = null;
+    if (
+      this.retryTimer &&
+      (operation === "rebuild" || !this.shouldDeferBackground())
+    ) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
     this.kick();
   }
   /** Short-lived CLI retains ownership until the accepted queue work settles. */
   async refresh(signal?: AbortSignal): Promise<IndexRefreshStatus> {
-    await this.request("refresh");
-    for (;;) {
-      signal?.throwIfAborted();
-      if (this.stopped) throw new Error("index-refresh-closed");
-      const state = await this.status();
-      if (state.status === "updated" || state.status === "failed") return state;
-      await delay(25, undefined, { ...(signal ? { signal } : {}) });
+    this.explicitWaiting++;
+    try {
+      await this.request("refresh");
+      for (;;) {
+        signal?.throwIfAborted();
+        if (this.stopped) throw new Error("index-refresh-closed");
+        const state = await this.status();
+        if (state.status === "updated" || state.status === "failed")
+          return state;
+        await delay(25, undefined, { ...(signal ? { signal } : {}) });
+      }
+    } finally {
+      this.explicitWaiting--;
     }
   }
   private kick() {
@@ -254,9 +286,16 @@ export class IndexRefreshService {
         // inside that scope would inherit an expired admission capability.
         if (!this.stopped && this.retryDelay !== undefined) {
           const milliseconds = this.retryDelay;
+          const wasDeferred = this.deferredRetry;
           this.retryDelay = undefined;
+          if (wasDeferred && !this.shouldDeferBackground()) {
+            this.deferredRetry = false;
+            this.kick();
+            return;
+          }
           this.retryTimer = setTimeout(() => {
             this.retryTimer = undefined;
+            this.deferredRetry = false;
             this.kick();
           }, milliseconds);
           this.retryTimer.unref();
@@ -290,6 +329,11 @@ export class IndexRefreshService {
               rebuildSequence > (state.rebuild_settled ?? 0)
                 ? "rebuild"
                 : "refresh";
+            if (operation === "refresh" && this.shouldDeferBackground()) {
+              this.retryDelay = 1000;
+              this.deferredRetry = true;
+              return;
+            }
             const attemptedRevision = await this.revision();
             this.failure = null;
             await this.store.update((latest) => ({
@@ -329,6 +373,7 @@ export class IndexRefreshService {
                           pending_literatures: pending,
                         }));
                       },
+                      () => this.shouldDeferBackground(),
                     );
               // A different process can publish without requesting a refresh.
               const sourceRevision =
