@@ -1,5 +1,6 @@
 import { SHOW_KIND } from "../data/shared-show-progress.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { IntakeBatchId } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../components/index.js";
@@ -10,6 +11,7 @@ import {
   elapsedText,
   isEnded,
   progress as shellProgress,
+  readerProgressSlot,
   useProgress,
   type ProgressAction,
   type ProgressItem,
@@ -174,13 +176,38 @@ function Item({
  * back; kept across pages; folded to a chip, by itself 5 s after only
  * results are left. Nothing shows when nothing runs or waits and no result
  * is unseen.
+ *
+ * On the reader page (Owner 2026-12-07) it stays folded to its chip, set
+ * right above the 读 and 译 balls: work added there only changes the
+ * chip's number. Pressed, it opens over the balls; 收起 or Esc folds it
+ * again. Away from the reader the rules above hold.
  */
 export function ProgressArea({
   store = shellProgress,
+  reader = false,
 }: {
   store?: ProgressStore;
+  /** The reader page shows: folded unless opened here. */
+  reader?: boolean;
 }) {
-  const { items, collapsed } = useProgress(store);
+  const { items, collapsed: storeCollapsed } = useProgress(store);
+  const slot = useSyncExternalStore(
+    readerProgressSlot.subscribe,
+    readerProgressSlot.get,
+    () => null,
+  );
+  // Opened by the person on the reader page; leaving it forgets that.
+  const [readerOpen, setReaderOpen] = useState(false);
+  if (!reader && readerOpen) setReaderOpen(false);
+  const collapsed = reader ? !readerOpen : storeCollapsed;
+  const fold = () => {
+    setReaderOpen(false);
+    store.setCollapsed(true);
+  };
+  const unfold = () => {
+    if (reader) setReaderOpen(true);
+    store.setCollapsed(false);
+  };
   const running = items.some((item) => item.state === "running");
   const now = useNow(running);
   const waiting = items.filter((item) => item.state === "waiting").length;
@@ -205,18 +232,32 @@ export function ProgressArea({
   useEffect(() => {
     if (!onlyResults || undoing) return;
     let timer = 0;
-    const fold = () => {
+    const foldLater = () => {
       const element = panel.current;
       if (
         element?.matches(":hover") ||
         element?.contains(document.activeElement)
       )
-        timer = window.setTimeout(fold, 1000);
-      else store.setCollapsed(true);
+        timer = window.setTimeout(foldLater, 1000);
+      else {
+        setReaderOpen(false);
+        store.setCollapsed(true);
+      }
     };
-    timer = window.setTimeout(fold, FOLD_AFTER_MS);
+    timer = window.setTimeout(foldLater, FOLD_AFTER_MS);
     return () => clearTimeout(timer);
   }, [onlyResults, undoing, items, store]);
+  // Opened on the reader page: Esc folds it back to the chip.
+  useEffect(() => {
+    if (!reader || !readerOpen) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setReaderOpen(false);
+      store.setCollapsed(true);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [reader, readerOpen, store]);
   const dialog = undoing ? (
     <WithdrawDialog
       batch={{ batch_id: undoing.batch as IntakeBatchId, label: undoing.label }}
@@ -243,32 +284,39 @@ export function ProgressArea({
     />
   ) : null;
   if (!items.length || (collapsed && !active && !unseen)) return dialog;
-  if (collapsed)
+  if (collapsed) {
+    const chip = (
+      <div
+        className={reader && slot ? "progress-reader-chip" : "progress-area"}
+        data-collapsed=""
+      >
+        <button
+          type="button"
+          className="progress-chip"
+          aria-expanded={false}
+          onClick={unfold}
+        >
+          {running ? (
+            <span className="progress-ring" aria-hidden="true" />
+          ) : null}
+          {active
+            ? `进行中 ${active.toLocaleString()}`
+            : `已完成 ${unseen.toLocaleString()}`}
+          {waiting ? (
+            <span className="progress-chip-waiting">
+              {` · ${waiting.toLocaleString()} 项待查看`}
+            </span>
+          ) : null}
+        </button>
+      </div>
+    );
     return (
       <>
-        <div className="progress-area" data-collapsed="">
-          <button
-            type="button"
-            className="progress-chip"
-            aria-expanded={false}
-            onClick={() => store.setCollapsed(false)}
-          >
-            {running ? (
-              <span className="progress-ring" aria-hidden="true" />
-            ) : null}
-            {active
-              ? `进行中 ${active.toLocaleString()}`
-              : `已完成 ${unseen.toLocaleString()}`}
-            {waiting ? (
-              <span className="progress-chip-waiting">
-                {` · ${waiting.toLocaleString()} 项待查看`}
-              </span>
-            ) : null}
-          </button>
-        </div>
+        {reader && slot ? createPortal(chip, slot) : chip}
         {dialog}
       </>
     );
+  }
   const ordered = [...items].sort((a, b) => group(a) - group(b));
   return (
     <>
@@ -280,7 +328,7 @@ export function ProgressArea({
             className="progress-fold"
             aria-expanded
             aria-label="收起进行中"
-            onClick={() => store.setCollapsed(true)}
+            onClick={fold}
           >
             收起
           </button>

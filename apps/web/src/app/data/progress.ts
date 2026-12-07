@@ -286,6 +286,26 @@ export type ProgressStore = ReturnType<typeof createProgressStore>;
 /** The shell's store. */
 export const progress = createProgressStore();
 
+/**
+ * On the reader page “进行中” folds to its chip right above the 读 and 译
+ * balls (Owner 2026-12-07): the reader hands over that place here, the shell
+ * reads it. Null where the page shows no balls.
+ */
+let readerSlot: HTMLElement | null = null;
+const readerSlotListeners = new Set<() => void>();
+export const readerProgressSlot = {
+  set(element: HTMLElement | null) {
+    if (readerSlot === element) return;
+    readerSlot = element;
+    for (const listener of readerSlotListeners) listener();
+  },
+  get: (): HTMLElement | null => readerSlot,
+  subscribe(listener: () => void) {
+    readerSlotListeners.add(listener);
+    return () => void readerSlotListeners.delete(listener);
+  },
+};
+
 export const isEnded = (item: ProgressItem) =>
   item.state === "done" || item.state === "failed";
 

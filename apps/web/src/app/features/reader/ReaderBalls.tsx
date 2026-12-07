@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { readerProgressSlot } from "../../data/progress.js";
 import {
   ballLabel,
   pressBall,
@@ -96,14 +97,31 @@ function Ball({ ball }: { ball: ReaderBall }) {
   );
 }
 
-/** The balls at the desk's lower right: 读 above 译. */
+/** Hands the reader's chip place to “进行中”, and takes it back when it goes. */
+const holdSlot = (element: HTMLDivElement | null) => {
+  if (element) readerProgressSlot.set(element);
+  else if (readerProgressSlot.get()?.isConnected === false)
+    readerProgressSlot.set(null);
+};
+
+/**
+ * The balls at the desk's lower right: 读 above 译; above them, right-aligned,
+ * the place where “进行中” folds to its chip on the reader page.
+ */
 export function ReaderBalls({ balls }: { balls: readonly ReaderBall[] }) {
   if (!balls.length) return null;
   return (
-    <div className="reader-balls" role="group" aria-label="PDF、全文与译文">
-      {balls.map((ball) => (
-        <Ball key={ball.id} ball={ball} />
-      ))}
+    <div className="reader-balls">
+      <div className="reader-progress-slot" ref={holdSlot} />
+      <div
+        className="reader-ball-rows"
+        role="group"
+        aria-label="PDF、全文与译文"
+      >
+        {balls.map((ball) => (
+          <Ball key={ball.id} ball={ball} />
+        ))}
+      </div>
     </div>
   );
 }

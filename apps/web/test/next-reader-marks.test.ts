@@ -265,6 +265,88 @@ it("draws a full-text mark as a light wash of its colour, its note in the right 
   }
 }, 120000);
 
+it("puts a reader's note below its paragraph on an annotated copy when the machine's notes would push it far from its line (spec 2.5, Owner 2026-12-07)", async () => {
+  // The workspace's paper has its reading layers: every paragraph has a
+  // machine's note in the right margin.
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) =>
+      env.setText(
+        Array.from(
+          { length: 60 },
+          (_, i) =>
+            `Paragraph ${i}: a reported measurement with conditions and evidence.\n\n`,
+        ).join(""),
+      ),
+  });
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(
+      `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=doc`,
+    );
+    const sheet = ".reader-view:not([hidden])[data-view='doc']";
+    await page
+      .locator(`${sheet}[data-annotated="true"] .rl-side .rl-pi`)
+      .first()
+      .waitFor();
+    await page.evaluate(() => {
+      const block = [
+        ...document.querySelectorAll<HTMLElement>(
+          ".reader-view:not([hidden]) article > section[data-byte-start]",
+        ),
+      ].find((b) => (b.textContent ?? "").includes("Paragraph 3:"))!;
+      // The annotated copy marks key words in spans: the paragraph's
+      // first words that stand in one text node.
+      const walker = document.createTreeWalker(
+        block.querySelector("p")!,
+        NodeFilter.SHOW_TEXT,
+      );
+      let text = walker.nextNode() as Text | null;
+      while (text && text.data.trim().length < 8)
+        text = walker.nextNode() as Text | null;
+      const range = document.createRange();
+      const at = text!.data.search(/\S/u);
+      range.setStart(text!, at);
+      range.setEnd(text!, at + 8);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      block.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      block.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    await page.getByRole("toolbar", { name: "选中文字" }).waitFor();
+    await page.keyboard.press("n");
+    const field = page.getByRole("textbox", { name: "笔记" });
+    await field.fill("Check the conditions.");
+    await field.press("Control+Enter");
+    // Below its own paragraph, in full, not folded far down the margin.
+    const paragraph = page
+      .locator(`${sheet} article > section[data-byte-start]`)
+      .filter({ hasText: "Paragraph 3:" })
+      .first();
+    const note = paragraph.locator(".reading-margin-note-below");
+    await note.waitFor();
+    expect(await note.locator(".reading-margin-note-text").innerText()).toBe(
+      "Check the conditions.",
+    );
+    expect(
+      await page
+        .locator(`${sheet} .reading-margin-notes .reading-margin-note`)
+        .count(),
+    ).toBe(0);
+    expect(await note.isVisible()).toBe(true);
+    const text = paragraph.locator("p").first();
+    const [p, n] = await Promise.all([text.boundingBox(), note.boundingBox()]);
+    // Its distance from the marked paragraph's top: at most the paragraph's
+    // height and 40 px.
+    expect(n!.y - p!.y).toBeLessThanOrEqual(p!.height + 40);
+    expect(n!.y).toBeGreaterThanOrEqual(p!.y + p!.height - 1);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120000);
+
 it("finds marks of another PDF again, records the place once, and never looks for a region (user organization 9.4)", async () => {
   const other = "e".repeat(64);
   const highlightId = "00000000-0000-4000-8000-0000000000a1",

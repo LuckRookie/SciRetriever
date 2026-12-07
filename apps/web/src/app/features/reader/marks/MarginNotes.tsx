@@ -132,7 +132,7 @@ export function MarginNotes({
         column,
         width,
         left: column + (annotated ? gutter : 24),
-        places: layoutMargin(items, taken).map((p) => ({
+        places: layoutMargin(items, taken, annotated).map((p) => ({
           ...p,
           line: lines.get(p.id)!,
         })),
@@ -189,10 +189,32 @@ export function MarginNotes({
       </>
     );
   const left = layout.left;
-  return createPortal(
+  // On an annotated copy a note the machine's notes would push far off its
+  // line stands below its paragraph (reading-experience 2.5).
+  const under = layout.places.flatMap((p) => {
+    const mark = p.below ? byId.get(p.id) : undefined;
+    const block = mark ? blockOf(p.id) : null;
+    return mark && block
+      ? [
+          createPortal(
+            <div className="reading-margin-note-below" key={p.id}>
+              <Note
+                mark={mark}
+                onOpen={() => onOpen(p.id)}
+                onHover={(hot) => onHover(hot ? p.id : null)}
+              />
+            </div>,
+            block,
+            p.id,
+          ),
+        ]
+      : [];
+  });
+  const beside = layout.places.filter((p) => !p.below);
+  const margin = createPortal(
     <div className="reading-margin-notes" aria-label="页边批注">
       <svg className="reading-margin-leaders" aria-hidden="true">
-        {layout.places
+        {beside
           .filter((p) => byId.has(p.id))
           .map((p) => (
             <path
@@ -201,7 +223,7 @@ export function MarginNotes({
             />
           ))}
       </svg>
-      {layout.places.map((p) => {
+      {beside.map((p) => {
         // The layout is measured after a render; a mark that has just lost
         // its note or its place waits for the next measure, off the margin.
         const mark = byId.get(p.id);
@@ -224,5 +246,11 @@ export function MarginNotes({
       })}
     </div>,
     layout.sheet,
+  );
+  return (
+    <>
+      {margin}
+      {under}
+    </>
   );
 }

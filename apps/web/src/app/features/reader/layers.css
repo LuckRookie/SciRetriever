@@ -1273,8 +1273,23 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 10px;
+    /* “进行中” folded to its chip, 12 px above the balls (Owner 2026-12-07). */
+    gap: 12px;
     pointer-events: none;
+  }
+  .reader-ball-rows {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+  }
+  .reader-progress-slot {
+    display: flex;
+    justify-content: flex-end;
+    pointer-events: auto;
+  }
+  .reader-progress-slot:empty {
+    display: none;
   }
   .reader-ball-row {
     display: flex;

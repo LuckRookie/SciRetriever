@@ -132,3 +132,59 @@ it("titles 任务 and Agent 会话 with the running tasks only, not the queued o
     await w.close();
   }
 }, 60000);
+
+it("keeps “进行中” folded to its chip above the reader's balls while a task runs: the balls stay pressable, nothing overlaps, and the chip opens and Esc folds it (Owner 2026-12-07)", async () => {
+  const w = await nextWorkspace({ ready: "body" });
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route("**/api/tasks?*", (route) =>
+      new URL(route.request().url()).searchParams.get("status_group") ===
+      "active"
+        ? route.fulfill({
+            json: { tasks: [task(1, "running")], next_cursor: null },
+          })
+        : route.continue(),
+    );
+    await page.goto(
+      `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=pdf`,
+    );
+    await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    // The running task shows only as the chip, right above the balls.
+    const chip = page.locator(".reader-progress-slot .progress-chip");
+    await expect
+      .poll(() => chip.textContent(), { timeout: 15_000 })
+      .toBe("进行中 1");
+    expect(await page.getByRole("region", { name: "进行中" }).count()).toBe(0);
+    const read = page.locator(
+      '.reader-ball-row[data-ball="read"] .reader-ball',
+    );
+    const [c, b, r] = await Promise.all([
+      chip.boundingBox(),
+      read.boundingBox(),
+      page.locator(".reader-ball-rows").boundingBox(),
+    ]);
+    // Right edges aligned, 12 px apart, the chip clear of the balls and of
+    // their 并排 tags.
+    expect(Math.abs(c!.x + c!.width - (b!.x + b!.width))).toBeLessThanOrEqual(
+      1,
+    );
+    expect(Math.abs(r!.y - (c!.y + c!.height) - 12)).toBeLessThanOrEqual(1);
+    expect(c!.y + c!.height).toBeLessThanOrEqual(r!.y);
+    // The ball takes the press: nothing lies over it.
+    await read.click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("reader"))
+      .toBe("doc");
+    // Pressed, the chip opens “进行中”; Esc folds it back to the chip.
+    await chip.click();
+    const area = page.getByRole("region", { name: "进行中" });
+    await area.waitFor();
+    await page.keyboard.press("Escape");
+    await area.waitFor({ state: "detached" });
+    await chip.waitFor();
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 90000);

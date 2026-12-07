@@ -17,14 +17,23 @@ export interface MarginPlace {
   top: number;
   want: number;
   folded: boolean;
+  /**
+   * Set where `below` asks for it: pushed more than `far` from its line, the
+   * note goes below its paragraph instead and takes no room in the margin.
+   */
+  below?: boolean;
 }
 /**
  * `taken`: stretches of the margin something else stands in (the machine's
  * notes of an annotated copy, ADR 0070): a reader's note goes below them.
+ * `below`: on an annotated copy a note pushed more than `far` from its line
+ * goes below its paragraph rather than further down the margin
+ * (reading-experience 2.5, Owner 2026-12-07).
  */
 export function layoutMargin(
   items: readonly MarginItem[],
   taken: readonly { top: number; bottom: number }[] = [],
+  below = false,
 ): MarginPlace[] {
   const sorted = [...items].sort((a, b) => a.want - b.want);
   const blocks = [...taken].sort((a, b) => a.top - b.top);
@@ -39,6 +48,16 @@ export function layoutMargin(
       )
         top = block.bottom + MARGIN.gap;
     const folded = top - item.want > MARGIN.far;
+    if (folded && below) {
+      out.push({
+        id: item.id,
+        top: item.want,
+        want: item.want,
+        folded: false,
+        below,
+      });
+      continue;
+    }
     out.push({ id: item.id, top, want: item.want, folded });
     bottom = top + (folded ? item.firstLine : item.height);
   }

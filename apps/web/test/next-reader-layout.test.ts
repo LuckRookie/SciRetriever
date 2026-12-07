@@ -1092,6 +1092,100 @@ it("opens the side panel closed by default, docked from a 1440 px window and flo
   }
 }, 120000);
 
+it("narrows an annotated copy's notes when the side panel docks: the text column keeps its width and nothing overlaps (spec 1.4, Owner 2026-12-07)", async () => {
+  // The workspace's paper has its reading layers: an annotated copy.
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) =>
+      env.setText(
+        Array.from(
+          { length: 60 },
+          (_, i) =>
+            `Paragraph ${i}: a reported measurement with conditions and evidence.\n\n`,
+        ).join(""),
+      ),
+  });
+  try {
+    const page = w.page;
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(
+      `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=doc`,
+    );
+    const sheet = ".reader-view:not([hidden])[data-view='doc']";
+    await page
+      .locator(`${sheet}[data-annotated="true"] .rl-side .rl-pi`)
+      .first()
+      .waitFor();
+    const measure = () =>
+      page.evaluate((sheet) => {
+        const view = document.querySelector<HTMLElement>(sheet)!;
+        const column = view
+          .querySelector(".reading-article")!
+          .getBoundingClientRect();
+        const notes = [
+          ...view.querySelectorAll<HTMLElement>(".rl-side > .rl-pi"),
+        ].map((el) => el.getBoundingClientRect());
+        const panel = document
+          .querySelector('[role="complementary"][aria-label="右侧面板"]')
+          ?.getBoundingClientRect();
+        return {
+          noteWidth: parseFloat(
+            getComputedStyle(view).getPropertyValue("--sheet-note-width"),
+          ),
+          column: { left: column.left, right: column.right },
+          notes: notes.map((r) => ({
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+          })),
+          panelLeft: panel && panel.width ? panel.left : null,
+        };
+      }, sheet);
+    const before = await measure();
+    await readerPanel(page);
+    const panel = page.getByRole("complementary", { name: "右侧面板" });
+    await panel.evaluate((el) =>
+      Promise.all(
+        el
+          .closest(".react-reader")!
+          .getAnimations({ subtree: true })
+          .map((a) => a.finished),
+      ),
+    );
+    expect(
+      await panel.evaluate((el) =>
+        el.classList.contains("reader-information-floating"),
+      ),
+    ).toBe(false);
+    await expect
+      .poll(async () => (await measure()).noteWidth)
+      .toBeLessThan(before.noteWidth);
+    const after = await measure();
+    // The text column keeps its width; the notes stand right of it, clear
+    // of one another and of the docked panel.
+    expect(
+      Math.abs(
+        after.column.right -
+          after.column.left -
+          (before.column.right - before.column.left),
+      ),
+    ).toBeLessThanOrEqual(1);
+    expect(after.notes.length).toBeGreaterThan(0);
+    const ordered = [...after.notes].sort((a, b) => a.top - b.top);
+    for (const [i, note] of ordered.entries()) {
+      expect(note.left).toBeGreaterThanOrEqual(after.column.right);
+      expect(note.right - note.left).toBeLessThanOrEqual(after.noteWidth + 1);
+      if (after.panelLeft !== null)
+        expect(note.right).toBeLessThanOrEqual(after.panelLeft);
+      if (i) expect(note.top).toBeGreaterThanOrEqual(ordered[i - 1]!.bottom);
+    }
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 120000);
+
 it("draws the spine 8 px beside the sheet, keeps it there with the panel docked, opens its hint inside the window, and the outline beside it (spec 1.5, 1.6)", async () => {
   const w = await nextWorkspace({
     ready: "body",

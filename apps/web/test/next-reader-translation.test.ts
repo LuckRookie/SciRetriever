@@ -497,3 +497,160 @@ it("reads translations in the language chosen in 更多 → 译文语言, and of
     await w.close();
   }
 }, 180000);
+
+it("writes “批注 n” below its paragraph on an annotated copy read in translation, clear of the machine's notes, and pressing it goes to 对照 (reading-experience 9, Owner 2026-12-07)", async () => {
+  // The workspace's paper has its reading layers: the right margin holds
+  // the machine's notes.
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(TEXT),
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page);
+    await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
+    await page
+      .locator(`${sheet}[data-annotated="true"] .rl-side .rl-pi`)
+      .first()
+      .waitFor();
+    await shows(page, "original");
+    // A mark on paragraph 5's first words.
+    await page.evaluate(() => {
+      const block = [
+        ...document.querySelectorAll<HTMLElement>(
+          ".reader-view:not([hidden]) article > section[data-byte-start]",
+        ),
+      ].find((b) => /Paragraph 5:/u.test(b.textContent ?? ""))!;
+      block.scrollIntoView({ block: "center" });
+      const walker = document.createTreeWalker(
+        block.querySelector("p")!,
+        NodeFilter.SHOW_TEXT,
+      );
+      let text = walker.nextNode() as Text | null;
+      while (text && text.data.trim().length < 8)
+        text = walker.nextNode() as Text | null;
+      const range = document.createRange();
+      const at = text!.data.search(/\S/u);
+      range.setStart(text!, at);
+      range.setEnd(text!, at + 8);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      block.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      block.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    await page
+      .getByRole("toolbar", { name: "选中文字" })
+      .locator(".mark-swatch")
+      .first()
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => CSS.highlights.size))
+      .toBeGreaterThan(0);
+    await readerLanguage(page, "translation");
+    await shows(page, "translation");
+    const paragraph = section(page, "Paragraph 5:");
+    const sign = paragraph.locator(".reading-translation-marks");
+    await expect.poll(() => sign.innerText()).toBe("批注 1");
+    // Below the paragraph's text, inside the column, clear of every note.
+    const boxes = await page.evaluate((sheet) => {
+      const view = document.querySelector<HTMLElement>(sheet)!;
+      const block = [
+        ...view.querySelectorAll<HTMLElement>(
+          "article > section[data-byte-start]",
+        ),
+      ].find((b) => /Paragraph 5:/u.test(b.textContent ?? ""))!;
+      const box = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      };
+      return {
+        sign: box(block.querySelector(".reading-translation-marks")!),
+        text: box(block.querySelector(".reading-translation") ?? block),
+        column: box(view.querySelector(".reading-article")!),
+        notes: [...view.querySelectorAll(".rl-side > .rl-pi")].map(box),
+      };
+    }, sheet);
+    expect(boxes.sign.top).toBeGreaterThanOrEqual(boxes.text.bottom - 1);
+    expect(boxes.sign.right).toBeLessThanOrEqual(boxes.column.right + 1);
+    for (const note of boxes.notes)
+      expect(
+        boxes.sign.right <= note.left ||
+          boxes.sign.left >= note.right ||
+          boxes.sign.bottom <= note.top ||
+          boxes.sign.top >= note.bottom,
+      ).toBe(true);
+    // Pressed, 对照 at that paragraph.
+    await sign.click();
+    await shows(page, "bilingual");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);
+
+it("puts the PDF's pages back where they were, as wide, when a pair ends: 读 beside the full text, and 原/译 beside the translated pages (reading-experience 1.9)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(TEXT),
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    const pdfPage = page
+      .locator(
+        ".reader-surface > .reader-engine-body:not(.reader-beside) .reader-view:not([hidden]) .reading-pdf-page",
+      )
+      .first();
+    await page
+      .locator('.reading-pdf-page[data-rendered="true"]')
+      .first()
+      .waitFor();
+    const place = async () => {
+      const box = (await pdfPage.boundingBox())!;
+      return { left: box.x, width: box.width };
+    };
+    const before = await place();
+    const back = async () => {
+      await expect
+        .poll(async () => {
+          const now = await place().catch(() => null);
+          return (
+            !!now &&
+            Math.abs(now.left - before.left) <= 2 &&
+            Math.abs(now.width - before.width) <= 2
+          );
+        })
+        .toBe(true);
+    };
+    // 读 doubled: the PDF beside the full text; pressed again, the PDF alone.
+    const read = readerBall(page, "read");
+    await read.dblclick();
+    const beside = page.locator(
+      ".reader-surface[data-paired] > .reader-beside",
+    );
+    await beside.waitFor();
+    await page.waitForTimeout(500);
+    await read.click();
+    await beside.waitFor({ state: "detached" });
+    await back();
+    // 原/译 on the PDF: the translated pages beside; taken back, the pages
+    // stand where and as wide as before.
+    await page.waitForTimeout(500);
+    await readerLanguage(page, "bilingual");
+    await page.locator(".ft-twin").first().waitFor();
+    expect((await place()).width).toBeLessThan(before.width - 100);
+    await page.waitForTimeout(500);
+    await readerLanguage(page, "original");
+    await expect.poll(() => page.locator(".ft-twin").count()).toBe(0);
+    await back();
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);

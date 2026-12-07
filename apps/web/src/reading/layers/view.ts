@@ -1695,6 +1695,9 @@ export function attachLayers(
     else place();
   });
   resized.observe(sheet);
+  // The notes' own width (a docked side panel narrows it, spec 1.4): taller
+  // notes are set apart again (reading-experience 9.5, never overlapping).
+  resized.observe(side);
   void document.fonts?.ready.then(() => place());
 
   // The layer asked for at the start, without a move.

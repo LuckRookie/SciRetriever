@@ -1312,7 +1312,7 @@ function Workspace({ api }: { api: ApiClient }) {
       </Drawer>
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
       <FileDrop />
-      <ProgressArea />
+      <ProgressArea reader={!!route.literature && route.section !== "web"} />
       {(route.section === "lab" || route.section === "gallery") && (
         <div className="review-theme">
           <Select

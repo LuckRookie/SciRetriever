@@ -2615,8 +2615,11 @@
   .react-reader .reading-article .reading-translation-marks:hover {
     text-decoration: underline;
   }
+  /* Below its paragraph where there is no free right margin: the narrow
+     tiers, and an annotated copy, whose margin holds the machine's notes
+     (reading-experience 9, Owner 2026-12-07). */
   .react-reader
-    [data-notes="below"]
+    :is([data-notes="below"], .reader-view[data-annotated="true"])
     .reading-article
     .reading-translation-marks {
     position: static;

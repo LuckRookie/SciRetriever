@@ -236,6 +236,9 @@ it("shows an Agent's “给你看” as an item that waits for you, opens it onl
       .toBe(FIXTURE_LITERATURE.literature_id);
     await expect.poll(() => status(paperShow.show_id)).toBe("opened");
     await paper.waitFor({ state: "detached" });
+    // On the reader “进行中” is its chip above the balls; opened when asked.
+    await area.waitFor({ state: "detached" });
+    await page.locator(".reader-progress-slot .progress-chip").click();
     // 不用了: answered, and it folds.
     await item(scopeTitle)
       .getByRole("button", { name: "忽略", exact: true })
