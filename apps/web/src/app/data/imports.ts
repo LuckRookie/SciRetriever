@@ -2,6 +2,7 @@ import {
   INTAKE_ANNOTATION_REASONS,
   INTAKE_BIBLIOGRAPHY_FORMATS,
   parseIntakeBatch,
+  sha256 as bytesSha256,
   type IntakeAnnotationReason,
   type IntakeBatch,
   type IntakeBatchSummary,
@@ -310,14 +311,9 @@ export function matchFile(
   );
 }
 
+/** The shared hash, which also works on a plain-HTTP workbench (no SubtleCrypto). */
 export async function sha256(file: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    await file.arrayBuffer(),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return bytesSha256(new Uint8Array(await file.arrayBuffer()));
 }
 
 export const DISPOSITIONS: Record<IntakeDisposition, string> = {

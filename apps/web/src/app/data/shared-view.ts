@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { randomId } from "../../browser-platform.js";
 import {
   parseSharedShow,
   parseSharedViewSettings,
@@ -76,16 +77,16 @@ export function useSharedViewPart<K extends SharedPartName>(
 }
 
 const VIEW_ID_KEY = "sciretriever:shared-view:id";
-/** The tab's own number, kept through a reload (sessionStorage). */
+/** The tab's own number, kept through a reload (sessionStorage); plain HTTP has no randomUUID. */
 function viewId(): string {
   try {
     const kept = sessionStorage.getItem(VIEW_ID_KEY);
     if (kept) return kept;
-    const made = crypto.randomUUID();
+    const made = randomId();
     sessionStorage.setItem(VIEW_ID_KEY, made);
     return made;
   } catch {
-    return (fallbackId ??= crypto.randomUUID());
+    return (fallbackId ??= randomId());
   }
 }
 let fallbackId: string | undefined;

@@ -475,6 +475,11 @@ export default function Reader() {
       ].join("|")
     : null;
   const publishedSeen = useRef<string | null>(null);
+  // While a new text version is only offered (“有新版本文本。”), the text on
+  // screen is the older one: what is published for the new version waits
+  // for “切换”, and background refresh never replaces the text shown
+  // (reading-experience 5.2).
+  const offering = useRef(false);
   useEffect(() => {
     if (publishedKey === null) return;
     const before = publishedSeen.current;
@@ -483,7 +488,8 @@ export default function Reader() {
     if (
       before !== null &&
       before !== publishedKey &&
-      before.split("|")[0] === publishedKey.split("|")[0]
+      before.split("|")[0] === publishedKey.split("|")[0] &&
+      !offering.current
     )
       retry((value) => value + 1);
   }, [publishedKey]);
@@ -852,6 +858,7 @@ export default function Reader() {
   const [update, setUpdate] = useState<ReaderUpdate | null>(null),
     [note, setNote] = useState<string | null>(null),
     [historyBack, setHistoryBack] = useState<{ label: string } | null>(null);
+  offering.current = update !== null;
   const changeModeRef = useRef<(value: string) => void>(() => {});
   const coverRef = useRef<() => void>(() => {});
   // ADR 0071: the PDF beside the reading copy is an engine of its own, in a

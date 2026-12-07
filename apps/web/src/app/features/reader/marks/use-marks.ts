@@ -1,5 +1,6 @@
 import { placeRequest } from "../../../../reading/mark-relocate.js";
 import { useCallback, useMemo, useRef } from "react";
+import { randomId } from "../../../../browser-platform.js";
 import {
   useMutation,
   useQuery,
@@ -150,7 +151,7 @@ export function useMarks(
       const now = new Date().toISOString(),
         note = draft.note ?? "";
       const mark: ReadingMark = {
-        mark_id: crypto.randomUUID(),
+        mark_id: randomId(),
         literature_id: literatureId,
         kind: draft.kind,
         color: draft.color,
