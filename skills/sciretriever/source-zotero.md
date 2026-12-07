@@ -13,7 +13,7 @@
 
 ## 步骤
 
-1. **只在第一次或出错时探测**：`python3 "$SKILL_DIR/scripts/zotero_import.py" probe`。输出一份 JSON，只有字段名、类型、计数与枚举值，没有标题、作者、文件名或路径，可以原样交给使用者或维护者。`checks` 里每一项为 `confirmed`、`differs` 或 `unknown`；有 `differs` 时把这份输出交给使用者，先不要导入。
+1. **只在第一次或出错时探测**：`python3 "$SKILL_DIR/scripts/zotero_import.py" probe`。输出一份 JSON，只有字段名、类型、计数与枚举值，没有标题、作者、文件名或路径，可以原样交给使用者或维护者。`checks` 里每一项为 `confirmed`、`differs` 或 `unknown`，并标明 `blocking`（是否挡住导入）与 `detail`（退路或原因）；只有 `blocking_differs > 0` 时把这份输出交给使用者、先不要导入，其余非挡路差异照常导入并在给使用者的摘要里列出。
 2. **列出库**：`python3 "$SKILL_DIR/scripts/zotero_import.py" libraries`，每行是库的代号（`user` 或 `group:<编号>`）、名称与条目数。要按分类导入时，再列出分类：`libraries --library <代号>`，每行是分类编号与它的完整路径。把名称给使用者选，用代号与编号运行。
 3. **交数据**：`python3 "$SKILL_DIR/scripts/zotero_import.py" import --library <代号> [--collection <分类编号>]…（要几个分类就写几次 `--collection`，每次一个编号） [--data-dir <数据文件夹>] [--linked-base <链接附件根目录>]`。选了分类时包括它的子分类。程序建批次、分段交条目与分类、把独立 PDF（存储附件与链接 PDF 附件）交上去、触发预览，打印批次编号与批次页的地址。文献库随后认篇并自动入库。
 4. **传文件**：`python3 "$SKILL_DIR/scripts/zotero_import.py" files [--data-dir <数据文件夹>] [--linked-base <链接附件根目录>]`。只上传文献库待交清单里的文件：先用 Zotero 接口给出的文件；接口没给出时，存储附件找数据文件夹里的 `storage/<附件编号>/`，链接附件按 `data.path` 找（绝对路径直接用，`attachments:` 开头的相对路径按 `--linked-base` 或 Zotero profile 的 `prefs.js` 里的 `extensions.zotero.baseAttachmentPath` 还原）。只接受普通 `.pdf` 文件且不跟随符号链接，找不到就计为未交并按原因汇总，不猜。

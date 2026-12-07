@@ -23,6 +23,8 @@ directory); re-running continues from the library's pending list.
 import argparse
 import collections as counters
 import configparser
+import errno
+import http.client
 import importlib.util
 import json
 import os
@@ -31,6 +33,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +52,22 @@ SEGMENT_BYTES = 6 * 1024 * 1024
 KEY = re.compile(r"[A-Z0-9]{8}")
 ENABLE_HINT = ("请在 Zotero 里打开本地接口：设置 → 高级 → 勾选“允许此计算机上的其他应用程序与 Zotero 通讯”，"
                "然后重新运行。本程序不会改动 Zotero 的设置，也不会尝试别的地址。")
+ZOTERO_RETRY_BACKOFF = (1, 2, 4, 8, 8)
+ZOTERO_RETRY_MAX_WAIT = 30.0
+
+
+def _is_transient_zotero_error(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError,
+                           BrokenPipeError, TimeoutError, socket.timeout,
+                           http.client.RemoteDisconnected, http.client.BadStatusLine,
+                           http.client.IncompleteRead)):
+        return True
+    if isinstance(reason, OSError) and reason.errno in (
+        errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED, errno.ETIMEDOUT, errno.EPIPE
+    ):
+        return True
+    return False
 
 
 class ZoteroUnavailable(Exception):
@@ -71,7 +90,7 @@ class ZoteroLocal:
     HEADERS = {"Zotero-API-Version": "3", "Zotero-Allowed-Request": "1"}
     PAGE = 100
 
-    def __init__(self, address=DEFAULT_ZOTERO, timeout=30):
+    def __init__(self, address=DEFAULT_ZOTERO, timeout=30, *, sleep=None):
         parsed = urllib.parse.urlsplit(address.rstrip("/"))
         if (parsed.scheme not in ("http", "https") or not parsed.hostname
                 or parsed.username is not None or parsed.password is not None
@@ -79,6 +98,7 @@ class ZoteroLocal:
             raise ZoteroUnavailable("zotero-address-invalid")
         self.base = address.rstrip("/") + "/api"
         self.timeout = timeout
+        self._sleep = sleep
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeepRedirect())
 
     @staticmethod
@@ -86,17 +106,43 @@ class ZoteroLocal:
         return "/users/0" if library == "user" else "/groups/" + library.split(":", 1)[1]
 
     def request(self, path, query=None):
-        """GET without following redirects: (status, headers, response or None)."""
+        """GET without following redirects: (status, headers, response or None).
+
+        Retries transient startup failures (connection refused/reset, timeout,
+        or HTTP 503) with 1, 2, 4, 8 s backoff up to ZOTERO_RETRY_MAX_WAIT s.
+        Explicit HTTP responses (e.g. 404, 403) are returned without retrying.
+        """
         url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
-        try:
-            response = self.opener.open(urllib.request.Request(url, headers=self.HEADERS), timeout=self.timeout)
-            return response.status, response.headers, response
-        except urllib.error.HTTPError as error:
-            headers, status = error.headers, error.code
-            error.close()
-            return status, headers, None
-        except (urllib.error.URLError, socket.timeout, OSError):
-            raise ZoteroUnavailable("zotero-unreachable") from None
+        sleep_fn = self._sleep if self._sleep is not None else time.sleep
+        waited = 0.0
+        started = time.monotonic()
+        attempt = 0
+        while True:
+            try:
+                response = self.opener.open(urllib.request.Request(url, headers=self.HEADERS), timeout=self.timeout)
+                return response.status, response.headers, response
+            except urllib.error.HTTPError as error:
+                headers, status = error.headers, error.code
+                error.close()
+                if status == 503 and attempt < len(ZOTERO_RETRY_BACKOFF):
+                    delay = ZOTERO_RETRY_BACKOFF[attempt]
+                    if (waited + delay <= ZOTERO_RETRY_MAX_WAIT
+                            and (time.monotonic() - started) + delay <= ZOTERO_RETRY_MAX_WAIT):
+                        sleep_fn(delay)
+                        waited += delay
+                        attempt += 1
+                        continue
+                return status, headers, None
+            except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as error:
+                if _is_transient_zotero_error(error) and attempt < len(ZOTERO_RETRY_BACKOFF):
+                    delay = ZOTERO_RETRY_BACKOFF[attempt]
+                    if (waited + delay <= ZOTERO_RETRY_MAX_WAIT
+                            and (time.monotonic() - started) + delay <= ZOTERO_RETRY_MAX_WAIT):
+                        sleep_fn(delay)
+                        waited += delay
+                        attempt += 1
+                        continue
+                raise ZoteroUnavailable("zotero-unreachable") from None
 
     def json(self, path, query=None):
         status, headers, response = self.request(path, query)
@@ -660,6 +706,13 @@ def _post_file(client, batch, item, path):
 def import_library(client, zotero, config_dir, library, chosen, data_dir, output, *, linked_base=None):
     name = library_name(zotero, library)
     items, collections = zotero.items(library), zotero.collections(library)
+    trash_unlisted = False
+    if not any(_data(i).get("deleted") for i in items):
+        try:
+            trash_total = zotero.total(zotero.library_path(library) + "/items/trash")
+            trash_unlisted = bool(trash_total and trash_total > 0)
+        except ZoteroUnavailable:
+            pass
     try:
         items, collections = select(items, collections, chosen)
     except ValueError:
@@ -745,6 +798,8 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         print("独立 PDF 没交成（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(missing.items())), file=output)
         if missing.get("linked-base-unknown"):
             print(LINKED_BASE_HINT, file=output)
+    if trash_unlisted:
+        print("说明：Zotero 的 /items 未返回回收站条目，回收站条目不会被导入；排除计数中回收站条目未列出。", file=output)
     print("预览（估计）：新增 {} 篇，已在库 {} 篇，未接纳 {} 条；认篇结束后会自动入库。".format(
         records.get("created", 0), records.get("matched", 0) + records.get("restored", 0),
         records.get("rejected", 0)), file=output)
@@ -826,8 +881,15 @@ def _fields(objects):
     return {k: sorted(v) for k, v in sorted(found.items())}
 
 
-def _check(name, assumption, result, evidence):
-    return {"check": name, "assumption": assumption, "result": result, "evidence": evidence}
+def _check(name, assumption, result, evidence, *, blocking, detail):
+    return {
+        "check": name,
+        "assumption": assumption,
+        "result": result,
+        "blocking": blocking,
+        "detail": detail,
+        "evidence": evidence,
+    }
 
 
 def _probe_file_endpoint(zotero, base, key):
@@ -900,6 +962,36 @@ def probe_library(zotero, library):
     trash = []
     if paths["trash"]["status"] == 200:
         trash, _ = zotero.json(base + "/items/trash", {"limit": 25})
+    item_keys = {_key(i) for i in items if _key(i)}
+    unmarked_item_keys = {_key(i) for i in items if _key(i) and not _data(i).get("deleted")}
+    trash_keys = {_key(t) for t in trash if _key(t)}
+    trash_sample_in_items = len(trash_keys & item_keys)
+    trash_sample_unmarked_in_items = len(trash_keys & unmarked_item_keys)
+    trash_result = (
+        "unknown" if not trash and not trashed_in_items else
+        "confirmed" if trashed_in_items and trash_sample_unmarked_in_items == 0
+        and all(_data(t).get("deleted") for t in trash) else
+        "differs"
+    )
+    trash_blocking = trash_result == "differs" and trash_sample_unmarked_in_items > 0
+    if trash_blocking:
+        trash_detail = "/items 返回了未带 data.deleted 标记的回收站条目，继续导入会误导入回收站内容，没有退路。"
+    elif trash_result == "differs":
+        trash_detail = "/items 不返回回收站条目，因此回收站条目不会被导入；排除计数中回收站条目未列出。"
+    elif trash_result == "confirmed":
+        trash_detail = "回收站条目带有 data.deleted，服务端会自动排除并计入 trashed-item。"
+    else:
+        trash_detail = "当前未见回收站条目；若后续 /items 不返回它们，也不会被误导入（排除计数中回收站条目未列出）。"
+    trash_evidence = {
+        "trash_status": paths["trash"]["status"],
+        "trash_sample": len(trash),
+        "trash_sample_with_deleted": sum(1 for t in trash if _data(t).get("deleted")),
+        "items_with_deleted": trashed_in_items,
+        "trash_sample_in_items": trash_sample_in_items,
+        "trash_sample_unmarked_in_items": trash_sample_unmarked_in_items,
+    }
+    if trash_result == "differs" and not trash_blocking:
+        trash_evidence["trashed_items_excluded_count"] = "回收站条目未列出"
     iso = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
     dates = [d.get("dateAdded") for d in data if "dateAdded" in d]
     checks = [
@@ -907,18 +999,24 @@ def probe_library(zotero, library):
                "unknown" if not items else "confirmed" if all(
                    isinstance(i.get("key"), str) and isinstance(i.get("data"), dict)
                    and isinstance(i.get("links"), dict) for i in items) else "differs",
-               {"items": len(items)}),
+               {"items": len(items)},
+               blocking=True,
+               detail="条目缺少 key、data 或 links 结构时服务端无法解析，没有退路。"),
         _check("csljson", "include=data,csljson 给出 csljson（对象）",
                "unknown" if not regular else "confirmed" if all(
                    isinstance(i.get("csljson"), dict) for i in regular) else "differs",
                {"regular_items": len(regular),
-                "with_csljson": sum(1 for i in regular if isinstance(i.get("csljson"), dict))}),
+                "with_csljson": sum(1 for i in regular if isinstance(i.get("csljson"), dict))},
+               blocking=False,
+               detail="缺少 csljson 时服务端自动改用 Zotero 原始字段映射书目，不影响导入。"),
         _check("attachment-link", "父条目的 links.attachment.href 以 /items/<8 位编号> 结尾",
                "unknown" if not preferred else "confirmed" if all(
                    re.search(r"/items/[A-Z0-9]{8}$", str(p.get("href", ""))) for p in preferred) else "differs",
                {"with_links_attachment": len(preferred),
                 "href_schemes": sorted(counters.Counter(
-                    urllib.parse.urlsplit(str(p.get("href", ""))).scheme for p in preferred))}),
+                    urllib.parse.urlsplit(str(p.get("href", ""))).scheme for p in preferred))},
+               blocking=False,
+               detail="links.attachment.href 不符合预期时，服务端自动退回按最早 dateAdded 与附件编号升序选首选 PDF。"),
         _check("attachment-size", "links.attachment.attachmentSize 或附件的 links.enclosure.length 给出大小",
                "unknown" if not preferred and not enclosures else "confirmed" if all(
                    isinstance(p.get("attachmentSize"), int) for p in preferred) and all(
@@ -926,38 +1024,51 @@ def probe_library(zotero, library):
                {"links_attachment_with_size": sum(1 for p in preferred if isinstance(p.get("attachmentSize"), int)),
                 "links_attachment": len(preferred),
                 "enclosure_with_length": sum(1 for e in enclosures if isinstance(e.get("length"), int)),
-                "enclosures": len(enclosures)}),
+                "enclosures": len(enclosures)},
+               blocking=False,
+               detail="缺少附件大小时 size_bytes 留空，脚本按附件编号与文件名照常找文件并跳过大小比对。"),
         _check("trash-marker", "回收站里的条目带 data.deleted，且 /items 会带上它们",
-               "unknown" if not trash and not trashed_in_items else "confirmed" if trashed_in_items and all(
-                   _data(t).get("deleted") for t in trash) else "differs",
-               {"trash_status": paths["trash"]["status"], "trash_sample": len(trash),
-                "trash_sample_with_deleted": sum(1 for t in trash if _data(t).get("deleted")),
-                "items_with_deleted": trashed_in_items}),
+               trash_result, trash_evidence,
+               blocking=trash_blocking, detail=trash_detail),
         _check("date-added-iso", "dateAdded 是 ISO 8601（YYYY-MM-DDThh:mm:ssZ）",
                "unknown" if not dates else "confirmed" if all(
                    isinstance(d, str) and iso.fullmatch(d) for d in dates) else "differs",
-               {"with_date_added": len(dates)}),
+               {"with_date_added": len(dates)},
+               blocking=False,
+               detail="dateAdded 不是标准 ISO 8601 时仅影响无 links.attachment 的多 PDF 排序，仍按字符串序与附件编号选首选 PDF。"),
         _check("local-paths", "本地接口路径 /api/users/0/items、/collections、/groups 与 /api/groups/<编号>/…",
                "confirmed" if all(paths[k]["status"] == 200 for k in ("items", "collections", "groups"))
-               else "differs", {k: v["status"] for k, v in paths.items()}),
+               else "differs", {k: v["status"] for k, v in paths.items()},
+               blocking=True,
+               detail="/items、/collections 或 /groups 任一路径不可用时无法读取文库，没有退路。"),
         _check("paging", "start/limit 分页，响应带 Total-Results",
                "unknown" if len(items) < 2 else "confirmed" if paging and paths["items"]["total_results"]
-               else "differs", {"distinct_pages": paging}),
+               else "differs", {"distinct_pages": paging},
+               blocking=True,
+               detail="start/limit 分页或 Total-Results 异常会导致分页死循环、漏条目或重复条目，没有退路。"),
         _check("version", "响应带 Last-Modified-Version",
                "confirmed" if paths["items"]["last_modified_version"] else "differs",
-               {"shape": paths["items"]["last_modified_version"]}),
+               {"shape": paths["items"]["last_modified_version"]},
+               blocking=False,
+               detail="导入流程不依赖 Last-Modified-Version 响应头，缺失不影响导入。"),
         _check("file-endpoint", "/items/<编号>/file 跳转到 file:// 地址，或直接给出文件",
                "unknown" if file_form is None else "confirmed" if (
                    (file_form["redirect"] and file_form["location_scheme"] == "file")
-                   or file_form["status"] == 200) else "differs", file_form),
+                   or file_form["status"] == 200) else "differs", file_form,
+               blocking=False,
+               detail="/items/<编号>/file 不可用时，脚本自动退回从数据文件夹的 storage/<附件编号>/ 找存储 PDF。"),
         _check("linked-file-endpoint", "链接 PDF 的 /items/<编号>/file 能否直接给出文件（否则按 data.path 找）",
                "unknown" if linked_file_form is None else "confirmed" if (
                    (linked_file_form["redirect"] and linked_file_form["location_scheme"] == "file")
-                   or linked_file_form["status"] == 200) else "differs", linked_file_form),
+                   or linked_file_form["status"] == 200) else "differs", linked_file_form,
+               blocking=False,
+               detail="链接 PDF 的 /items/<编号>/file 不可用时，脚本自动退回按 data.path（绝对路径或 --linked-base / prefs.js 还原的相对路径）找文件。"),
     ]
+    blocking_differs = sum(1 for c in checks if c["result"] == "differs" and c["blocking"])
     return {
         "probe": "zotero-local-api",
         "library": "user" if library == "user" else "group",
+        "blocking_differs": blocking_differs,
         "requests": paths,
         "items": {
             "count": len(items),

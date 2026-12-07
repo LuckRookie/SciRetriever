@@ -14,6 +14,7 @@ import socket
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -96,6 +97,9 @@ class Zotero:
     def __init__(self, root, items=None):
         self.items = items if items is not None else user_items()
         self.collections = collections()
+        self.trash_items = []
+        self.status_overrides = {}
+        self.fail_next_statuses = []
         self.group_items = [item("GGGG0001", {"itemType": "journalArticle", "title": "Group article",
                                               "collections": []},
                                  library={"type": "group", "id": GROUP, "name": "synthetic-group"})]
@@ -116,9 +120,13 @@ class Zotero:
 
             def do_GET(self):
                 zotero.requests.append(("GET", self.path))
+                if zotero.fail_next_statuses:
+                    return self.send_error(zotero.fail_next_statuses.pop(0))
                 url = urllib.parse.urlsplit(self.path)
                 query = dict(urllib.parse.parse_qsl(url.query))
                 path = url.path
+                if path in zotero.status_overrides:
+                    return self.send_error(zotero.status_overrides[path])
                 for prefix, values, groups in (("/api/users/0", zotero.items, zotero.collections),
                                                (f"/api/groups/{GROUP}", zotero.group_items, [])):
                     if not path.startswith(prefix):
@@ -134,7 +142,7 @@ class Zotero:
                         return self.send_json(found, 1)
                     listing = {"/items": values,
                                "/items/top": [v for v in values if not v["data"].get("parentItem")],
-                               "/items/trash": [], "/collections": groups,
+                               "/items/trash": zotero.trash_items, "/collections": groups,
                                "/groups": [{"id": GROUP, "data": {"name": "synthetic-group"}}]}.get(rest)
                     if listing is None:
                         break
@@ -367,11 +375,15 @@ class ZoteroImportTests(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
+        sleeps = []
         output = io.StringIO()
-        code = zi.main(["--config-dir", str(self.library.config), "--zotero", f"http://127.0.0.1:{port}",
-                        "libraries"], output=output)
+        with mock.patch.object(zi.time, "sleep", side_effect=sleeps.append):
+            code = zi.main(["--config-dir", str(self.library.config), "--zotero", f"http://127.0.0.1:{port}",
+                            "libraries"], output=output)
         self.assertEqual(code, 3)
         self.assertIn("设置 → 高级", output.getvalue())
+        self.assertEqual(sleeps, list(zi.ZOTERO_RETRY_BACKOFF))
+        self.assertLessEqual(sum(sleeps), zi.ZOTERO_RETRY_MAX_WAIT)
         self.assertEqual(self.zotero.requests, [])
 
     def test_import_sends_segments_standalone_pdfs_and_stops_at_preview(self):
@@ -522,6 +534,11 @@ class ZoteroImportTests(unittest.TestCase):
                                        "trash-marker", "date-added-iso", "local-paths", "paging", "version",
                                        "file-endpoint", "linked-file-endpoint"})
         self.assertTrue(set(checks.values()) <= {"confirmed", "differs", "unknown"})
+        for entry in report["checks"]:
+            self.assertIsInstance(entry["blocking"], bool)
+            self.assertIsInstance(entry["detail"], str)
+            self.assertTrue(entry["detail"].strip())
+        self.assertEqual(report["blocking_differs"], 0)
         self.assertEqual(checks["attachment-link"], "confirmed")
         self.assertEqual(checks["trash-marker"], "unknown")
         self.assertEqual(checks["csljson"], "differs")  # Only one regular item carries csljson.
@@ -704,6 +721,121 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(self.library.file_items[0]["bytes"], PDF + b"SOLOLINK")
         saved = json.loads((self.library.config / zi.STATE_FILE).read_text())
         self.assertEqual(saved["linked_base"], str(linked_base))
+
+    def test_probe_non_blocking_differs_and_blocking_differs_count(self):
+        # Reproduce real Zotero 7 local API: no csljson, missing attachment size,
+        # and /items omits trashed items while /items/trash has one.
+        parent = item("AAAA0001", {"itemType": "journalArticle", "title": "Paper without csl"},
+                      attachment="PDFA0001")
+        del parent["links"]["attachment"]["attachmentSize"]
+        attachment = item("PDFA0001", {"itemType": "attachment", "linkMode": "imported_file",
+                                       "contentType": "application/pdf", "filename": "a.pdf"},
+                          parent="AAAA0001")
+        trashed = item("TRSH0001", {"itemType": "journalArticle", "title": "Deleted paper", "deleted": 1})
+        self.zotero.items = [parent, attachment]
+        self.zotero.trash_items = [trashed]
+        code, text = self.main("probe")
+        self.assertEqual(code, 0, text)
+        report = json.loads(text)
+        by_name = {c["check"]: c for c in report["checks"]}
+        for name in ("csljson", "attachment-size", "trash-marker"):
+            self.assertEqual(by_name[name]["result"], "differs", name)
+            self.assertFalse(by_name[name]["blocking"], name)
+            self.assertTrue(by_name[name]["detail"])
+        self.assertEqual(report["blocking_differs"], 0)
+        self.assertIn("回收站条目未列出", by_name["trash-marker"]["detail"])
+        self.assertEqual(by_name["trash-marker"]["evidence"]["trashed_items_excluded_count"], "回收站条目未列出")
+        self.assertEqual(by_name["trash-marker"]["evidence"]["trash_sample_in_items"], 0)
+        self.assertEqual(by_name["trash-marker"]["evidence"]["trash_sample_unmarked_in_items"], 0)
+        # Importing the same library does not send TRSH0001 and states trashed items were not listed.
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        sent = {i["key"] for part in self.library.parts.values() for i in part.get("items", [])}
+        self.assertNotIn("TRSH0001", sent)
+        self.assertIn("回收站条目未列出", text)
+        # Blocking case 1: /items leaks a trashed item without data.deleted.
+        unmarked = item("TRSH0001", {"itemType": "journalArticle", "title": "Deleted without flag"})
+        self.zotero.items = [parent, attachment, unmarked]
+        report = json.loads(self.main("probe")[1])
+        by_name = {c["check"]: c for c in report["checks"]}
+        self.assertEqual(by_name["trash-marker"]["result"], "differs")
+        self.assertTrue(by_name["trash-marker"]["blocking"])
+        self.assertEqual(report["blocking_differs"], 1)
+        # Blocking case 2: broken items-shape and missing /groups path.
+        broken = {"key": "BROKEN01", "data": {"key": "BROKEN01", "itemType": "journalArticle"}}
+        self.zotero.items = [parent, broken]
+        self.zotero.trash_items = []
+        self.zotero.status_overrides["/api/users/0/groups"] = 404
+        report = json.loads(self.main("probe")[1])
+        by_name = {c["check"]: c for c in report["checks"]}
+        self.assertEqual(by_name["items-shape"]["result"], "differs")
+        self.assertTrue(by_name["items-shape"]["blocking"])
+        self.assertEqual(by_name["local-paths"]["result"], "differs")
+        self.assertTrue(by_name["local-paths"]["blocking"])
+        self.assertEqual(report["blocking_differs"], 2)
+
+    def test_startup_retry_recovers_after_two_connection_refused_and_503(self):
+        # First two calls fail with ConnectionRefusedError; third succeeds and probe passes.
+        sleeps = []
+        attempts = [0]
+        original_open = urllib.request.OpenerDirector.open
+
+        def flaky_open(opener_self, request, *args, **kwargs):
+            attempts[0] += 1
+            if attempts[0] <= 2:
+                raise urllib.error.URLError(ConnectionRefusedError("Zotero starting"))
+            return original_open(opener_self, request, *args, **kwargs)
+
+        with mock.patch.object(urllib.request.OpenerDirector, "open", flaky_open), \
+                mock.patch.object(zi.time, "sleep", side_effect=sleeps.append):
+            code, text = self.main("probe")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(sleeps, [1, 2])
+        self.assertEqual(json.loads(text)["blocking_differs"], 0)
+        # Transient ConnectionResetError, TimeoutError, and HTTP 503 also retry and succeed.
+        for label, error_factory in (
+            ("reset", lambda: ConnectionResetError("reset")),
+            ("timeout", lambda: TimeoutError("timed out")),
+        ):
+            with self.subTest(kind=label):
+                sleeps.clear()
+                calls = [0]
+                client = zi.ZoteroLocal(self.zotero.address, sleep=sleeps.append)
+                orig = client.opener.open
+
+                def fail_twice(req, *args, **kwargs):
+                    calls[0] += 1
+                    if calls[0] <= 2:
+                        raise error_factory()
+                    return orig(req, *args, **kwargs)
+
+                client.opener.open = fail_twice
+                status, _, resp = client.request("/users/0/items", {"limit": 1})
+                if resp is not None:
+                    resp.close()
+                self.assertEqual(status, 200)
+                self.assertEqual(sleeps, [1, 2])
+        sleeps.clear()
+        self.zotero.fail_next_statuses = [503, 503]
+        client = zi.ZoteroLocal(self.zotero.address, sleep=sleeps.append)
+        status, _, resp = client.request("/users/0/items", {"limit": 1})
+        if resp is not None:
+            resp.close()
+        self.assertEqual(status, 200)
+        self.assertEqual(sleeps, [1, 2])
+
+    def test_explicit_http_errors_404_and_403_do_not_retry(self):
+        self.zotero.status_overrides["/api/users/0/forbidden"] = 403
+        for path, expected in (("/users/0/items/NOPE0001", 404), ("/users/0/forbidden", 403)):
+            with self.subTest(status=expected):
+                sleeps = []
+                before = len(self.zotero.requests)
+                client = zi.ZoteroLocal(self.zotero.address, sleep=sleeps.append)
+                status, _, resp = client.request(path)
+                self.assertIsNone(resp)
+                self.assertEqual(status, expected)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(len(self.zotero.requests) - before, 1)
 
 
 if __name__ == "__main__":
