@@ -150,7 +150,8 @@ it.each([SCHEMA_VERSION])(
         path: ["abstract"],
       });
 
-      const read = vi.spyOn(app.database, "librarySnapshot");
+      const readSnapshot = vi.spyOn(app.database, "withReadSnapshot");
+      const fullSnapshot = vi.spyOn(app.database, "librarySnapshot");
       const selected = await app.library.selectionSnapshot({
         ...emptyQuery,
         discovery_run_ids: [id(300)],
@@ -161,7 +162,8 @@ it.each([SCHEMA_VERSION])(
       expect(
         selected.members.map((item) => item.literature.literature_id),
       ).toEqual([id(1), id(2)]);
-      expect(read).toHaveBeenCalledTimes(1);
+      expect(readSnapshot).toHaveBeenCalledTimes(1);
+      expect(fullSnapshot).not.toHaveBeenCalled();
       const combined = await app.library.selectionSnapshot({
         ...emptyQuery,
         discovery_run_ids: [id(300), id(301)],

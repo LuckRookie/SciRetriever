@@ -55,10 +55,11 @@ import {
   ArtifactExportError,
   exportArtifact,
   exportBytes,
+  exportStream,
 } from "../entry/artifact-export.js";
 import {
   BibliographyExportError,
-  prepareBibliographyExport,
+  streamBibliographyExport,
   type BibliographyExportSelector,
 } from "../entry/bibliography-export.js";
 import {
@@ -1996,20 +1997,28 @@ async function execute(
                 kind: "query",
                 query: query(argument(args, "--query"), args),
               };
-      const prepared = await withQueryApplication(options, (app) =>
-        prepareBibliographyExport(app.query, selector, format),
-      );
       if (target === "-") {
-        options.stdoutBytes?.(prepared.bytes);
+        await withQueryApplication(options, (app) =>
+          streamBibliographyExport(app.query, selector, format, (chunk) => {
+            options.stdoutBytes?.(chunk);
+          }),
+        );
         return { code: 0 };
-      } else
-        await exportBytes(prepared.bytes, target, {
-          overwrite: args.includes("--overwrite"),
-        });
+      }
+      const exported = await withQueryApplication(options, (app) =>
+        exportStream(
+          (write) =>
+            streamBibliographyExport(app.query, selector, format, write),
+          target,
+          {
+            overwrite: args.includes("--overwrite"),
+          },
+        ),
+      );
       return output(
         {
           format,
-          exported: prepared.selected_literature_ids.length,
+          exported: exported.exported_count,
           path: target,
         },
         options,

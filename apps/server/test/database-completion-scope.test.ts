@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import {
   parseAsset,
@@ -275,7 +276,8 @@ describe("database completion scope and cancellation", () => {
       await env.put(2, 1, "published", "Sibling paper");
       await env.put(3, 3, "preprint", "Needle paper");
       await env.put(4, 3, "published", "Unrelated sibling");
-      const read = vi.spyOn(env.app.database, "librarySnapshot");
+      const readSnapshot = vi.spyOn(env.app.database, "withReadSnapshot");
+      const fullSnapshot = vi.spyOn(env.app.database, "librarySnapshot");
       const snapshot = await env.app.library.selectionSnapshot(
         query({
           text: "Needle",
@@ -289,7 +291,8 @@ describe("database completion scope and cancellation", () => {
         snapshot.members.map((item) => item.literature.literature_id),
       ).toEqual([id(1), id(2)]);
       // Splitting membership and matches across two reads would permit a mixed snapshot.
-      expect(read).toHaveBeenCalledTimes(1);
+      expect(readSnapshot).toHaveBeenCalledTimes(1);
+      expect(fullSnapshot).not.toHaveBeenCalled();
       expect(Object.isFrozen(snapshot)).toBe(true);
       expect(Object.isFrozen(snapshot.matches)).toBe(true);
       expect(Object.isFrozen(snapshot.members)).toBe(true);
@@ -766,4 +769,136 @@ describe("database completion scope and cancellation", () => {
       }
     },
   );
+
+  it("lets a foreground tag write finish within 1 second during a 50,000-literature whole-library freeze", async () => {
+    const home = await mkdtemp(
+      join(tmpdir(), "sciretriever-completion-freeze-50k-"),
+    );
+    const count = 50_000;
+    let app = await createApplication(home);
+    try {
+      const createdTag = await app.tags.change({
+        mutation: {
+          op: "create",
+          tag: {
+            name_zh: "",
+            name_en: "Concurrent Before",
+            aliases: [],
+            definition: { includes: "Concurrent", excludes: "" },
+            parent_id: null,
+            category: "Synthetic",
+            kind: "topic",
+          },
+        },
+        expected_version: (await app.tags.state()).version,
+        reason: "Seed tag",
+      });
+      const tagId = createdTag.inverse[0]!.tag_id;
+      const versionBefore = (await app.tags.state()).version;
+      await app.close();
+
+      const db = new DatabaseSync(join(home, "catalog.sqlite"));
+      try {
+        db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = OFF; BEGIN;");
+        const genRow = db
+          .prepare(
+            "SELECT generation FROM library_state_progress WHERE singleton=1",
+          )
+          .get() as { generation: number } | undefined;
+        const generation = genRow?.generation ?? 1;
+        const insertMeta = db.prepare(
+          "INSERT INTO meta_literatures(meta_literature_id,representative_literature_id) VALUES(?,?)",
+        );
+        const insertLit = db.prepare(
+          "INSERT INTO literatures(literature_id,meta_literature_id,version_role) VALUES(?,?,?)",
+        );
+        const insertMetaRow = db.prepare(
+          "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title,abstract,publication_date,publication_year,publication_form,article_kind,language,venue,publisher,volume,issue,pages) VALUES(?,1,?,?,NULL,NULL,?,'journal-article','research-article','en','Synthetic Journal','Synthetic Press',NULL,NULL,NULL)",
+        );
+        const insertIntake = db.prepare(
+          "INSERT OR REPLACE INTO literature_intake(literature_id,intake_at) VALUES(?,?)",
+        );
+        const insertState = db.prepare(
+          "INSERT OR REPLACE INTO library_literature_states(literature_id,status,missing_step,generation,intake_at) VALUES(?,'UNREVIEWED','primary-pdf',?,?)",
+        );
+        const sha = "b".repeat(64);
+        for (let i = 1; i <= count; i++) {
+          const litId = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+          const metaId = `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`;
+          insertMeta.run(metaId, litId);
+          insertLit.run(litId, metaId, "published");
+          insertMetaRow.run(litId, sha, `Freeze paper ${i}`, 1950 + (i % 77));
+          insertIntake.run(litId, "2026-12-01T00:00:00.000Z");
+          insertState.run(litId, generation, "2026-12-01T00:00:00.000Z");
+        }
+        db.exec("DELETE FROM library_state_dirty;");
+        db.exec("COMMIT;");
+      } finally {
+        db.close();
+      }
+
+      app = await createApplication(home);
+      const collectSpy = vi.spyOn(app.database, "collectLiteraturesSegmented");
+      const completionService = new DatabaseCompletionService({
+        library: app.library,
+        database: app.database,
+        writes: app.writes,
+        selectionWrites: app.database,
+        completion: null,
+        acquisition: {
+          acquire: async () => ({ kind: "exhausted" }),
+        },
+        max_concurrency: 1,
+      });
+
+      const controller = new AbortController();
+      let scopeLength = 0;
+      const freezePromise = completionService.run(
+        { selector: { kind: "all-pending" }, goal: "ASSET_READY" },
+        {
+          signal: controller.signal,
+          on_scope: (scope) => {
+            scopeLength = scope.length;
+            // Stop immediately after freeze + segmented registration completes.
+            controller.abort();
+          },
+        },
+      );
+
+      // Issue a normal foreground tag write mid-freeze and assert it finishes well under 1 s.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const writeStarted = performance.now();
+      await app.tags.change({
+        mutation: {
+          op: "rename",
+          tag_id: tagId,
+          name_zh: "并发修改",
+          name_en: "Concurrent After",
+          aliases: [],
+        },
+        expected_version: versionBefore,
+        reason: "Concurrent tag edit during 50k freeze",
+      });
+      const writeElapsedMs = performance.now() - writeStarted;
+
+      await freezePromise;
+      expect(scopeLength).toBe(count);
+      expect(writeElapsedMs).toBeLessThan(1_000);
+      expect(collectSpy).toHaveBeenCalledTimes(1);
+      const collectMetrics = await collectSpy.mock.results[0]!.value;
+      console.info(
+        "freeze-50k-concurrent-write",
+        JSON.stringify({
+          count,
+          writeElapsedMs,
+          segments: collectMetrics.segments,
+          maxSegmentMs: collectMetrics.max_segment_ms,
+        }),
+      );
+      expect(collectMetrics.max_segment_ms).toBeLessThan(350);
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

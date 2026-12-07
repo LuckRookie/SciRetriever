@@ -47,6 +47,11 @@ import {
   type LibraryMemberPosition,
 } from "./library-workset-order.js";
 import { ftsQueryPhrases, normalizeQueryText } from "./unicode-casefold.js";
+import type {
+  CompletionCandidateRow,
+  CompletionSelectionPage,
+  ExportLiteratureRecord,
+} from "../storage/sqlite/worker.js";
 
 export interface SearchSnapshotRow {
   readonly item: LiteratureSearchItem;
@@ -137,6 +142,56 @@ export interface LibraryQueryRepository {
     tags?: LibraryQuery["tags"],
     scope?: LibraryQuery,
   ): Promise<readonly SearchSnapshotRow[]>;
+  withReadSnapshot?<T>(
+    consume: (reader: LibraryQueryRepository) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T>;
+  libraryCompletionPage?(
+    query: LibraryQuery,
+    ftsQuery: string | null,
+    afterLiteratureId: string | null,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<CompletionSelectionPage>;
+  openSelectionCursor?(
+    options: {
+      readonly mode: "search" | "selection" | "export";
+      readonly query: LibraryQuery;
+      readonly ftsQuery: string | null;
+      readonly sort: "publication-year-desc" | "relevance";
+      readonly deduplicateByMeta?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<string>;
+  nextSelectionCursor?(
+    cursorId: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        readonly mode: "search";
+        readonly rows: readonly SearchSnapshotRow[];
+        readonly done: boolean;
+      }
+    | {
+        readonly mode: "selection";
+        readonly matches: readonly SearchSnapshotRow[];
+        readonly members: readonly SearchSnapshotRow[];
+        readonly done: boolean;
+      }
+    | {
+        readonly mode: "export";
+        readonly items: readonly ExportLiteratureRecord[];
+        readonly done: boolean;
+      }
+  >;
+  closeSelectionCursor?(cursorId: string): Promise<void>;
+  libraryExportTargets?(
+    selection:
+      | { readonly literatureIds: readonly string[] }
+      | { readonly metaLiteratureIds: readonly string[] },
+    signal?: AbortSignal,
+  ): Promise<readonly ExportLiteratureRecord[]>;
   referenceQuerySnapshot(
     selection:
       | {
@@ -1166,19 +1221,48 @@ export class LiteratureQueryService {
       "literature_ids" in selection ? selection.literature_ids : [];
     const metaLiteratureIds =
       "meta_literature_ids" in selection ? selection.meta_literature_ids : [];
-    const rows = await this.repository.librarySnapshot(
-      null,
-      [],
-      false,
-      literatureIds,
-      metaLiteratureIds,
-    );
-    const items = Object.freeze(rows.map((row) => row.item));
-    return Object.freeze({
-      items,
-      total_count: items.length,
-      next_cursor: null,
-    });
+    const batchSize = 500;
+    const totalIds = literatureIds.length || metaLiteratureIds.length;
+    if (totalIds <= batchSize) {
+      const rows = await this.repository.librarySnapshot(
+        null,
+        [],
+        false,
+        literatureIds,
+        metaLiteratureIds,
+      );
+      const items = Object.freeze(rows.map((row) => row.item));
+      return Object.freeze({
+        items,
+        total_count: items.length,
+        next_cursor: null,
+      });
+    }
+    const readAll = async (repo: LibraryQueryRepository) => {
+      const items: LiteratureSearchItem[] = [];
+      for (let offset = 0; offset < totalIds; offset += batchSize) {
+        const rows = await repo.librarySnapshot(
+          null,
+          [],
+          false,
+          literatureIds.length
+            ? literatureIds.slice(offset, offset + batchSize)
+            : [],
+          metaLiteratureIds.length
+            ? metaLiteratureIds.slice(offset, offset + batchSize)
+            : [],
+        );
+        for (const row of rows) items.push(row.item);
+      }
+      return Object.freeze({
+        items: Object.freeze(items),
+        total_count: items.length,
+        next_cursor: null,
+      });
+    };
+    return this.repository.withReadSnapshot
+      ? this.repository.withReadSnapshot(readAll)
+      : readAll(this.repository);
   }
   async references(value: unknown): Promise<LiteratureReferencePage> {
     const request = parseLiteratureReferenceRequest(value);
@@ -1405,6 +1489,7 @@ export class LiteratureQueryService {
   /** Entry decides target eligibility; this read only supplies the complete version view. */
   async selectionSnapshot(
     value: unknown,
+    signal?: AbortSignal,
   ): Promise<LiteratureSelectionSnapshot> {
     const query = parseLibraryQuery(value);
     const terms = query.text === null ? null : queryTerms(query.text);
@@ -1413,8 +1498,43 @@ export class LiteratureQueryService {
         matches: Object.freeze([]),
         members: Object.freeze([]),
       });
+    const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
+    const sort = query.text === null ? "publication-year-desc" : "relevance";
+    if (
+      this.repository.openSelectionCursor &&
+      this.repository.nextSelectionCursor &&
+      this.repository.closeSelectionCursor
+    ) {
+      const readAll = async (repo: LibraryQueryRepository) => {
+        const cursorId = await repo.openSelectionCursor!(
+          { mode: "selection", query, ftsQuery, sort },
+          signal,
+        );
+        const matchedItems: LiteratureSearchItem[] = [];
+        const memberItems: LiteratureSearchItem[] = [];
+        try {
+          for (;;) {
+            signal?.throwIfAborted();
+            const page = await repo.nextSelectionCursor!(cursorId, 500, signal);
+            if (page.mode !== "selection") fail();
+            for (const row of page.matches) matchedItems.push(row.item);
+            for (const row of page.members) memberItems.push(row.item);
+            if (page.done) break;
+          }
+        } finally {
+          await repo.closeSelectionCursor!(cursorId).catch(() => undefined);
+        }
+        return Object.freeze({
+          matches: Object.freeze(matchedItems),
+          members: Object.freeze(memberItems),
+        });
+      };
+      return this.repository.withReadSnapshot
+        ? this.repository.withReadSnapshot(readAll, signal)
+        : readAll(this.repository);
+    }
     const rows = await this.repository.librarySnapshot(
-      query.text === null ? null : ftsMatchQuery(query.text),
+      ftsQuery,
       query.discovery_run_ids,
       true,
       [],
@@ -1429,15 +1549,13 @@ export class LiteratureQueryService {
         ? query
         : undefined,
     );
-    // A sibling included for completeness may not match FTS or the other query
-    // fields. It must not become a new seed for the selected scope.
+    // Fallback for minimal non-SQLite test repositories that only implement librarySnapshot.
     const selected = rows.filter(
       (row) =>
         (terms === null || row.relevance !== null) &&
         row.scope_match !== false &&
         matches(row, query),
     );
-    const sort = query.text === null ? "publication-year-desc" : "relevance";
     selected.sort((a, b) =>
       compare(position(a, sort), position(b, sort), sort),
     );
@@ -1453,7 +1571,204 @@ export class LiteratureQueryService {
       ),
     });
   }
+
+  /** Stream bounded, DB-filtered and DB-sorted selection pages from one WAL read snapshot. */
+  async forEachSelectionPage(
+    value: unknown,
+    consume: (items: readonly LiteratureSearchItem[]) => Promise<void> | void,
+    options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<void> {
+    const query = parseLibraryQuery(value);
+    const terms = query.text === null ? null : queryTerms(query.text);
+    if (terms?.length === 0) return;
+    const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
+    const sort = query.text === null ? "publication-year-desc" : "relevance";
+    const pageSize = options.pageSize ?? 500;
+    const signal = options.signal;
+    if (
+      this.repository.openSelectionCursor &&
+      this.repository.nextSelectionCursor &&
+      this.repository.closeSelectionCursor
+    ) {
+      const stream = async (repo: LibraryQueryRepository) => {
+        const cursorId = await repo.openSelectionCursor!(
+          { mode: "search", query, ftsQuery, sort },
+          signal,
+        );
+        try {
+          for (;;) {
+            signal?.throwIfAborted();
+            const page = await repo.nextSelectionCursor!(
+              cursorId,
+              pageSize,
+              signal,
+            );
+            if (page.mode !== "search") fail();
+            if (page.rows.length)
+              await consume(page.rows.map((row) => row.item));
+            if (page.done) break;
+          }
+        } finally {
+          await repo.closeSelectionCursor!(cursorId).catch(() => undefined);
+        }
+      };
+      if (this.repository.withReadSnapshot)
+        await this.repository.withReadSnapshot(stream, signal);
+      else await stream(this.repository);
+      return;
+    }
+    let cursor: string | null = null;
+    for (;;) {
+      signal?.throwIfAborted();
+      const page = await this.search(
+        { query, sort, limit: pageSize, cursor },
+        signal,
+        "selection",
+      );
+      if (page.items.length) await consume(page.items);
+      if (page.next_cursor === null) break;
+      cursor = page.next_cursor;
+    }
+  }
+
+  /** Stream primary-key-paginated completion candidates inside one WAL read snapshot. */
+  async forEachCompletionPage(
+    value: unknown,
+    consume: (page: CompletionSelectionPage) => Promise<void> | void,
+    options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<boolean> {
+    if (!this.repository.libraryCompletionPage) return false;
+    const query = parseLibraryQuery(value);
+    const terms = query.text === null ? null : queryTerms(query.text);
+    if (terms?.length === 0) return true;
+    const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
+    const pageSize = options.pageSize ?? 500;
+    const signal = options.signal;
+    const stream = async (repo: LibraryQueryRepository) => {
+      let after: string | null = null;
+      for (;;) {
+        signal?.throwIfAborted();
+        const page = await repo.libraryCompletionPage!(
+          query,
+          ftsQuery,
+          after,
+          pageSize,
+          signal,
+        );
+        if (page.matched_meta_ids.length || page.members.length)
+          await consume(page);
+        if (page.next_after_literature_id === null) break;
+        after = page.next_after_literature_id;
+      }
+    };
+    if (this.repository.withReadSnapshot)
+      await this.repository.withReadSnapshot(stream, signal);
+    else await stream(this.repository);
+    return true;
+  }
+
+  /** Stream lightweight bibliography export pages inside one WAL read snapshot. */
+  async forEachExportPage(
+    selection:
+      | { readonly kind: "query"; readonly query: LibraryQuery }
+      | {
+          readonly kind: "literatures";
+          readonly literature_ids: readonly LiteratureId[];
+        }
+      | {
+          readonly kind: "meta-literatures";
+          readonly meta_literature_ids: readonly MetaLiteratureId[];
+        },
+    consume: (items: readonly ExportLiteratureRecord[]) => Promise<void> | void,
+    options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<boolean> {
+    const pageSize = options.pageSize ?? 250;
+    const signal = options.signal;
+    if (selection.kind === "query") {
+      if (
+        !this.repository.openSelectionCursor ||
+        !this.repository.nextSelectionCursor ||
+        !this.repository.closeSelectionCursor
+      )
+        return false;
+      const query = parseLibraryQuery(selection.query);
+      const terms = query.text === null ? null : queryTerms(query.text);
+      if (terms?.length === 0) return true;
+      const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);
+      const sort = query.text === null ? "publication-year-desc" : "relevance";
+      const stream = async (repo: LibraryQueryRepository) => {
+        const cursorId = await repo.openSelectionCursor!(
+          {
+            mode: "export",
+            query,
+            ftsQuery,
+            sort,
+            deduplicateByMeta: true,
+          },
+          signal,
+        );
+        try {
+          for (;;) {
+            signal?.throwIfAborted();
+            const page = await repo.nextSelectionCursor!(
+              cursorId,
+              pageSize,
+              signal,
+            );
+            if (page.mode !== "export") fail();
+            if (page.items.length) await consume(page.items);
+            if (page.done) break;
+          }
+        } finally {
+          await repo.closeSelectionCursor!(cursorId).catch(() => undefined);
+        }
+      };
+      if (this.repository.withReadSnapshot)
+        await this.repository.withReadSnapshot(stream, signal);
+      else await stream(this.repository);
+      return true;
+    }
+    if (!this.repository.libraryExportTargets) return false;
+    const streamTargeted = async (repo: LibraryQueryRepository) => {
+      if (selection.kind === "literatures") {
+        const ids = selection.literature_ids;
+        for (let offset = 0; offset < ids.length; offset += pageSize) {
+          signal?.throwIfAborted();
+          const chunk = ids.slice(offset, offset + pageSize);
+          const items = await repo.libraryExportTargets!(
+            { literatureIds: chunk },
+            signal,
+          );
+          if (items.length !== chunk.length)
+            throw new LiteratureNotFoundError();
+          await consume(items);
+        }
+        return;
+      }
+      const metaIds = selection.meta_literature_ids;
+      for (let offset = 0; offset < metaIds.length; offset += pageSize) {
+        signal?.throwIfAborted();
+        const chunk = metaIds.slice(offset, offset + pageSize);
+        const items = await repo.libraryExportTargets!(
+          { metaLiteratureIds: chunk },
+          signal,
+        );
+        if (items.length !== chunk.length)
+          throw new Error("selector MetaLiterature was not found");
+        await consume(items);
+      }
+    };
+    if (this.repository.withReadSnapshot)
+      await this.repository.withReadSnapshot(streamTargeted, signal);
+    else await streamTargeted(this.repository);
+    return true;
+  }
 }
+export type {
+  CompletionCandidateRow,
+  CompletionSelectionPage,
+  ExportLiteratureRecord,
+};
 
 interface ReferencePosition {
   readonly related_literature_id: string;

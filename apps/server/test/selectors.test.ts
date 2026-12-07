@@ -380,4 +380,90 @@ describe("six Literature selectors", () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  it("uses targeted lookups for explicit ID lists without falling back to full-library scans", async () => {
+    const home = await mkdtemp(
+      join(tmpdir(), "sciretriever-selectors-targeted-"),
+    );
+    const app = await createApplication(home);
+    try {
+      for (const n of [1, 2, 3]) {
+        await app.database.putLiterature(
+          parseLiterature({
+            ...FIXTURE_LITERATURE,
+            literature_id: id(n),
+            meta_literature_id: id(1_000 + n),
+            metadata: {
+              ...FIXTURE_LITERATURE.metadata,
+              title: `Targeted paper ${n}`,
+              identifiers: [
+                { namespace: "doi", value: `10.1000/targeted.${n}` },
+              ],
+            },
+          }),
+        );
+      }
+      let searchCalls = 0;
+      let targetedCalls = 0;
+      const guarded = {
+        search: async () => {
+          searchCalls += 1;
+          throw new Error("explicit IDs must not trigger full-library search");
+        },
+        targetedSnapshot: async (
+          selection:
+            | {
+                readonly literature_ids: readonly ReturnType<
+                  typeof parseLiteratureId
+                >[];
+              }
+            | {
+                readonly meta_literature_ids: readonly ReturnType<
+                  typeof parseMetaLiteratureId
+                >[];
+              },
+        ) => {
+          targetedCalls += 1;
+          return app.library.targetedSnapshot(selection);
+        },
+      };
+      const byLit = await selectLiteratures(guarded, {
+        kind: "literatures",
+        literature_ids: [parseLiteratureId(id(2)), parseLiteratureId(id(1))],
+      });
+      expect(byLit.items.map((item) => item.literature.literature_id)).toEqual([
+        id(2),
+        id(1),
+      ]);
+      const byMeta = await selectLiteratures(guarded, {
+        kind: "meta-literatures",
+        meta_literature_ids: [parseMetaLiteratureId(id(1_003))],
+      });
+      expect(
+        byMeta.items.map((item) => item.literature.meta_literature_id),
+      ).toEqual([id(1_003)]);
+      expect(searchCalls).toBe(0);
+      expect(targetedCalls).toBe(2);
+
+      // Without targetedSnapshot, explicit IDs reject rather than scanning the catalog.
+      await expect(
+        selectLiteratures(
+          {
+            search: async () => {
+              searchCalls += 1;
+              throw new Error("should not scan");
+            },
+          },
+          {
+            kind: "literatures",
+            literature_ids: [parseLiteratureId(id(1))],
+          },
+        ),
+      ).rejects.toThrow("targeted literature lookup is unavailable");
+      expect(searchCalls).toBe(0);
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });

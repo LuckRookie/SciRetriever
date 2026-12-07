@@ -848,6 +848,35 @@ export type SqliteCommand =
       readonly scope?: LibraryPageQuery["query"];
     }
   | {
+      readonly kind: "library_completion_page";
+      readonly query: LibraryPageQuery["query"];
+      readonly ftsQuery: string | null;
+      readonly afterLiteratureId: string | null;
+      readonly limit: number;
+    }
+  | {
+      readonly kind: "library_selection_cursor_open";
+      readonly mode: "search" | "selection" | "export";
+      readonly query: LibraryPageQuery["query"];
+      readonly ftsQuery: string | null;
+      readonly sort: "publication-year-desc" | "relevance";
+      readonly deduplicateByMeta?: boolean;
+    }
+  | {
+      readonly kind: "library_selection_cursor_next";
+      readonly cursorId: string;
+      readonly limit: number;
+    }
+  | {
+      readonly kind: "library_selection_cursor_close";
+      readonly cursorId: string;
+    }
+  | {
+      readonly kind: "library_export_targets";
+      readonly literatureIds?: readonly string[];
+      readonly metaLiteratureIds?: readonly string[];
+    }
+  | {
       readonly kind: "library_search_reproject";
       readonly after: string | null;
       readonly limit: number;
@@ -1393,6 +1422,24 @@ export interface LiteraturePage {
   readonly items: readonly Literature[];
   readonly next_cursor: string | null;
 }
+export interface CompletionCandidateRow {
+  readonly literature_id: import("@sciretriever/contracts").LiteratureId;
+  readonly meta_literature_id: import("@sciretriever/contracts").MetaLiteratureId;
+  readonly version_role: import("@sciretriever/contracts").VersionRole;
+  readonly missing_step: LiteratureSearchItem["missing_step"];
+  readonly needs_manual_pdf: boolean;
+}
+export interface CompletionSelectionPage {
+  readonly matched_meta_ids: readonly import("@sciretriever/contracts").MetaLiteratureId[];
+  readonly members: readonly CompletionCandidateRow[];
+  readonly next_after_literature_id: string | null;
+}
+export interface ExportLiteratureRecord {
+  readonly literature: Pick<
+    Literature,
+    "literature_id" | "meta_literature_id" | "version_role" | "metadata"
+  >;
+}
 
 interface Reply {
   readonly id: number;
@@ -1660,6 +1707,7 @@ export class SqliteWorker {
     write: (expired: () => boolean) => Promise<T>,
     commands: ReadonlySet<string>,
     signal?: AbortSignal,
+    onLockDuration?: (heldMs: number) => void,
   ): Promise<T> {
     const admission = this.admission;
     if (this.readOnly || !admission || this.metadataWrites.getStore())
@@ -1685,7 +1733,8 @@ export class SqliteWorker {
       this.metadataWrite = scope;
       try {
         return await this.metadataWrites.run(scope, async () => {
-          const deadline = performance.now() + METADATA_WRITE_BUDGET_MS;
+          const lockStarted = performance.now();
+          const deadline = lockStarted + METADATA_WRITE_BUDGET_MS;
           await this.send({ kind: "metadata_write_begin" });
           const remoteYield = performance.now() + METADATA_REMOTE_YIELD_MS;
           try {
@@ -1703,6 +1752,7 @@ export class SqliteWorker {
               kind: "metadata_write_commit",
               events: scope.events,
             });
+            onLockDuration?.(performance.now() - lockStarted);
             return result;
           } catch (error) {
             await this.send({ kind: "metadata_write_rollback" }).catch(() => {
@@ -1753,6 +1803,7 @@ export class SqliteWorker {
       policy?.lane === "long" &&
       this.path !== ":memory:" &&
       command.kind !== "begin_read_snapshot" &&
+      command.kind !== "library_selection_cursor_open" &&
       !this.admission?.ownsWriteAdmission
     )
       return this.options.readLane;
@@ -2088,6 +2139,7 @@ export class SqliteWorker {
   ): Promise<T> {
     signal?.throwIfAborted();
     if (this.closed || this.failed) throw new SqliteWorkerError();
+    if (this.path === ":memory:") return consume(this);
     const reader = this.snapshotReader();
     try {
       await reader.run({ kind: "begin_read_snapshot" }, signal);
@@ -3784,6 +3836,65 @@ export class SqliteWorker {
         signal,
       );
   }
+  /** Register collected literatures in bounded write segments (<= ~150 ms write
+   * lock hold each) so foreground writes never queue behind a large freeze. */
+  async collectLiteraturesSegmented(
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ readonly segments: number; readonly max_segment_ms: number }> {
+    if (!ids.length) return { segments: 0, max_segment_ms: 0 };
+    const validated = ids.map(parseLiteratureId);
+    const chunk = 256;
+    const maxPerSegment = 2048;
+    const workBudgetMs = 90;
+    let offset = 0;
+    let segments = 0;
+    let maxSegmentMs = 0;
+    while (offset < validated.length) {
+      signal?.throwIfAborted();
+      let lockMs = 0;
+      if (this.admission && !this.metadataWrites.getStore()) {
+        offset = await this.writeSegment(
+          async (expired) => {
+            const segmentStarted = performance.now();
+            let next = offset;
+            let written = 0;
+            while (next < validated.length) {
+              const batch = validated.slice(next, next + chunk);
+              await this.send({ kind: "library_collect", ids: batch });
+              next += batch.length;
+              written += batch.length;
+              if (
+                next < validated.length &&
+                (written >= maxPerSegment ||
+                  performance.now() - segmentStarted >= workBudgetMs ||
+                  expired())
+              )
+                break;
+            }
+            lockMs = performance.now() - segmentStarted;
+            return next;
+          },
+          LIBRARY_SELECTION_COMMANDS,
+          signal,
+          (heldMs) => {
+            lockMs = heldMs;
+          },
+        );
+      } else {
+        const started = performance.now();
+        const batch = validated.slice(offset, offset + chunk);
+        await this.run({ kind: "library_collect", ids: batch }, signal);
+        lockMs = performance.now() - started;
+        offset += batch.length;
+      }
+      segments += 1;
+      if (lockMs > maxSegmentMs) maxSegmentMs = lockMs;
+      if (offset < validated.length)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return { segments, max_segment_ms: maxSegmentMs };
+  }
   /** Null when an explicit ID is absent or hidden; `collection-pending`
    * while library membership is still derived from historical evidence. */
   async uncollectLiteratures(
@@ -3956,6 +4067,135 @@ export class SqliteWorker {
       ...(scope ? { scope } : {}),
     });
     return this.parseSearchRows(value);
+  }
+  async libraryCompletionPage(
+    query: LibraryPageQuery["query"],
+    ftsQuery: string | null,
+    afterLiteratureId: string | null,
+    limit = 500,
+    signal?: AbortSignal,
+  ): Promise<CompletionSelectionPage> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      throw new SqliteWorkerError();
+    if (afterLiteratureId !== null) parseLiteratureId(afterLiteratureId);
+    const value = await this.run<CompletionSelectionPage>(
+      {
+        kind: "library_completion_page",
+        query,
+        ftsQuery,
+        afterLiteratureId,
+        limit,
+      },
+      signal,
+    );
+    return value;
+  }
+  async openSelectionCursor(
+    options: {
+      readonly mode: "search" | "selection" | "export";
+      readonly query: LibraryPageQuery["query"];
+      readonly ftsQuery: string | null;
+      readonly sort: "publication-year-desc" | "relevance";
+      readonly deduplicateByMeta?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const value = await this.run<{ readonly cursorId: string }>(
+      {
+        kind: "library_selection_cursor_open",
+        mode: options.mode,
+        query: options.query,
+        ftsQuery: options.ftsQuery,
+        sort: options.sort,
+        ...(options.deduplicateByMeta ? { deduplicateByMeta: true } : {}),
+      },
+      signal,
+    );
+    if (!value || typeof value.cursorId !== "string" || !value.cursorId)
+      throw new SqliteWorkerError();
+    return value.cursorId;
+  }
+  async nextSelectionCursor(
+    cursorId: string,
+    limit = 500,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        readonly mode: "search";
+        readonly rows: readonly SearchSnapshotRow[];
+        readonly done: boolean;
+      }
+    | {
+        readonly mode: "selection";
+        readonly matches: readonly SearchSnapshotRow[];
+        readonly members: readonly SearchSnapshotRow[];
+        readonly done: boolean;
+      }
+    | {
+        readonly mode: "export";
+        readonly items: readonly ExportLiteratureRecord[];
+        readonly done: boolean;
+      }
+  > {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      throw new SqliteWorkerError();
+    const raw = await this.run<Record<string, unknown>>(
+      { kind: "library_selection_cursor_next", cursorId, limit },
+      signal,
+    );
+    if (!raw || typeof raw !== "object") throw new SqliteWorkerError();
+    if (raw.mode === "search")
+      return {
+        mode: "search",
+        rows: this.parseSearchRows(raw.rows),
+        done: Boolean(raw.done),
+      };
+    if (raw.mode === "selection")
+      return {
+        mode: "selection",
+        matches: this.parseSearchRows(raw.matches),
+        members: this.parseSearchRows(raw.members),
+        done: Boolean(raw.done),
+      };
+    if (raw.mode === "export")
+      return {
+        mode: "export",
+        items: raw.items as readonly ExportLiteratureRecord[],
+        done: Boolean(raw.done),
+      };
+    throw new SqliteWorkerError();
+  }
+  async closeSelectionCursor(cursorId: string): Promise<void> {
+    await this.run({ kind: "library_selection_cursor_close", cursorId });
+  }
+  async libraryExportTargets(
+    selection:
+      | { readonly literatureIds: readonly string[] }
+      | { readonly metaLiteratureIds: readonly string[] },
+    signal?: AbortSignal,
+  ): Promise<readonly ExportLiteratureRecord[]> {
+    const ids =
+      "literatureIds" in selection
+        ? selection.literatureIds
+        : selection.metaLiteratureIds;
+    if (!Array.isArray(ids) || ids.length > 1000) throw new SqliteWorkerError();
+    if (ids.length === 0) return [];
+    const value = await this.run<readonly ExportLiteratureRecord[]>(
+      "literatureIds" in selection
+        ? {
+            kind: "library_export_targets",
+            literatureIds: selection.literatureIds.map(parseLiteratureId),
+          }
+        : {
+            kind: "library_export_targets",
+            metaLiteratureIds: selection.metaLiteratureIds.map(
+              parseMetaLiteratureId,
+            ),
+          },
+      signal,
+    );
+    if (!Array.isArray(value)) throw new SqliteWorkerError();
+    return value;
   }
   private parseSearchRows(value: unknown): readonly SearchSnapshotRow[] {
     if (!Array.isArray(value)) throw new SqliteWorkerError();

@@ -492,6 +492,9 @@ export interface QueryApplication {
     | "intakeBatchSummaries"
     | "facets"
     | "pdfSelection"
+    | "targetedSnapshot"
+    | "forEachExportPage"
+    | "forEachSelectionPage"
   > | null;
   readonly literatureArtifacts: LiteratureArtifactService | null;
   readonly indexRefreshStatus?: () => Promise<

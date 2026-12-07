@@ -28,6 +28,7 @@ import {
 } from "../acquisition/tiered.js";
 import {
   LiteratureNotFoundError,
+  type CompletionCandidateRow,
   type LiteratureQueryService,
 } from "../literature/query.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
@@ -47,6 +48,7 @@ import {
 import {
   explicitRetryLiteratureIds,
   selectCompletionLiteratures,
+  selectorQuery,
   type LiteratureSelector,
 } from "./selectors.js";
 import { randomUUID } from "node:crypto";
@@ -120,11 +122,15 @@ export interface DatabaseCompletionPorts extends DatabaseCompletionTargetPorts {
   readonly selectionWrites?: Pick<
     SqliteWorker,
     "writeLibrarySelection" | "collectLiteratures"
-  >;
+  > &
+    Partial<Pick<SqliteWorker, "collectLiteraturesSegmented">>;
   readonly library: Pick<
     LiteratureQueryService,
     "search" | "selectionSnapshot" | "detail"
-  >;
+  > &
+    Partial<
+      Pick<LiteratureQueryService, "targetedSnapshot" | "forEachCompletionPage">
+    >;
   readonly writes: Pick<CatalogWriteAdmission, "run">;
   /** Bootstrap supplies the existing execution setting; direct callers default to one. */
   readonly max_concurrency?: number;
@@ -195,8 +201,20 @@ function stableFailure(
   return Object.freeze({ code, reason, action, retryable });
 }
 
+interface CandidateShape {
+  readonly literature_id: LiteratureId;
+  readonly version_role: VersionRole;
+  readonly missing_step: LiteratureSearchItem["missing_step"];
+  readonly needs_manual_pdf: boolean;
+}
+
 async function goalSatisfied(
-  item: LiteratureSearchItem,
+  item: Pick<LiteratureSearchItem, "missing_step"> & {
+    readonly literature: Pick<
+      LiteratureSearchItem["literature"],
+      "literature_id"
+    >;
+  },
   goal: BatchGoal,
   completion: DatabaseCompletionTargetPorts["completion"],
   signal?: AbortSignal,
@@ -207,30 +225,35 @@ async function goalSatisfied(
     : false;
 }
 
+async function goalSatisfiedCandidate(
+  item: CandidateShape,
+  goal: BatchGoal,
+  completion: DatabaseCompletionTargetPorts["completion"],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (goal === "ASSET_READY") return item.missing_step !== "primary-pdf";
+  return completion ? completion.isReady(item.literature_id, signal) : false;
+}
+
 function stepRank(step: LiteratureSearchItem["missing_step"]): number {
   if (step === null) return 0;
   return step === "primary-pdf" ? 3 : step === "raw-parse" ? 2 : 1;
 }
 
-function candidateRank(item: LiteratureSearchItem): readonly number[] {
-  return [
-    stepRank(item.missing_step),
-    VERSION_RANK[item.literature.version_role],
-  ];
+function candidateRank(item: CandidateShape): readonly number[] {
+  return [stepRank(item.missing_step), VERSION_RANK[item.version_role]];
 }
 
 function compareCandidates(
-  left: LiteratureSearchItem,
-  right: LiteratureSearchItem,
+  left: CandidateShape,
+  right: CandidateShape,
 ): number {
   const a = candidateRank(left);
   const b = candidateRank(right);
   for (let index = 0; index < a.length; index += 1) {
     if (a[index] !== b[index]) return a[index]! - b[index]!;
   }
-  return left.literature.literature_id < right.literature.literature_id
-    ? -1
-    : 1;
+  return left.literature_id < right.literature_id ? -1 : 1;
 }
 
 function acquisitionFailure(failure: AcquisitionBatchFailure): StableFailure {
@@ -964,18 +987,20 @@ export class DatabaseCompletionService {
     if (goal !== "ASSET_READY" && goal !== "PARSER_RESULT_READY")
       throw new TypeError("completion goal is invalid");
     const transferIds = this.normalizeTransfers(request.transfer_ids ?? []);
-    // Freeze once under admission; network/model/file preparation must not hold
-    // the catalog lock. Each publication owns its short admission and CAS.
+    // Freeze once inside a consistent read-only WAL snapshot (no write lock
+    // held while paging targets). Register collected IDs in bounded write
+    // segments (<= 150 ms each) so concurrent foreground writes never queue
+    // behind a large freeze; each publication still owns its short CAS write.
     const selection = this.ports.selectionWrites;
-    const targets = await (selection
-      ? selection.writeLibrarySelection(
-          () =>
-            this.freeze(request.selector, goal, (ids) =>
-              selection.collectLiteratures(ids),
-            ),
+    const { targets, collectedIds } = await this.freeze(request.selector, goal);
+    if (selection && collectedIds.length) {
+      if (selection.collectLiteraturesSegmented)
+        await selection.collectLiteraturesSegmented(
+          collectedIds,
           options.signal,
-        )
-      : this.ports.writes.run(() => this.freeze(request.selector, goal)));
+        );
+      else await selection.collectLiteratures(collectedIds, options.signal);
+    }
     return this.runAdmitted(targets, goal, transferIds, options);
   }
 
@@ -989,9 +1014,7 @@ export class DatabaseCompletionService {
     )
       throw new TypeError("completion goal is invalid");
     this.normalizeTransfers(request.transfer_ids ?? []);
-    return this.ports.writes.run(() =>
-      this.freeze(request.selector, request.goal),
-    );
+    return (await this.freeze(request.selector, request.goal)).targets;
   }
 
   /** Run exactly the persisted targets, without re-expanding their original selector. */
@@ -1160,35 +1183,114 @@ export class DatabaseCompletionService {
   private async freeze(
     selector: LiteratureSelector,
     goal: BatchGoal,
-    collect?: (ids: readonly LiteratureId[]) => Promise<void>,
-  ): Promise<readonly FrozenTarget[]> {
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly targets: readonly FrozenTarget[];
+    readonly collectedIds: readonly LiteratureId[];
+  }> {
+    const query = selectorQuery(selector);
+    if (query !== null && this.ports.library.forEachCompletionPage) {
+      const seenMetas = new Set<MetaLiteratureId>();
+      const targets: FrozenTarget[] = [];
+      const collectedIds: LiteratureId[] = [];
+      const streamed = await this.ports.library.forEachCompletionPage(
+        query,
+        async (page) => {
+          const byMeta = new Map<MetaLiteratureId, CompletionCandidateRow[]>();
+          for (const member of page.members) {
+            const list = byMeta.get(member.meta_literature_id);
+            if (list) list.push(member);
+            else byMeta.set(member.meta_literature_id, [member]);
+          }
+          for (const meta of page.matched_meta_ids) {
+            if (seenMetas.has(meta)) continue;
+            seenMetas.add(meta);
+            const members = byMeta.get(meta) ?? [];
+            for (const member of members)
+              collectedIds.push(member.literature_id);
+            let satisfied = false;
+            for (const member of members) {
+              if (
+                await goalSatisfiedCandidate(
+                  member,
+                  goal,
+                  this.ports.completion,
+                  signal,
+                )
+              ) {
+                satisfied = true;
+                break;
+              }
+            }
+            if (satisfied) continue;
+            const ordered = members
+              .filter(
+                (item) =>
+                  selector.kind !== "all-pending" || !item.needs_manual_pdf,
+              )
+              .sort(compareCandidates);
+            if (!ordered.length) continue;
+            targets.push(
+              Object.freeze({
+                target: Object.freeze({
+                  kind: "meta-literature",
+                  meta_literature_id: meta,
+                } as const),
+                candidates: Object.freeze(
+                  ordered.map((item) => item.literature_id),
+                ),
+                clear_exhaustion: false,
+              }),
+            );
+          }
+        },
+        { pageSize: 500, ...(signal ? { signal } : {}) },
+      );
+      if (streamed) {
+        return {
+          targets: Object.freeze(targets),
+          collectedIds,
+        };
+      }
+    }
     const page = await selectCompletionLiteratures(
       this.ports.library,
       selector,
     );
-    await collect?.(page.items.map((item) => item.literature.literature_id));
+    const collectedIds = page.items.map(
+      (item) => item.literature.literature_id,
+    );
     if (selector.kind === "literatures") {
       const explicit = new Set(explicitRetryLiteratureIds(selector));
-      return Object.freeze(
-        page.items.map((item) => {
-          const id = item.literature.literature_id;
-          return Object.freeze({
-            target: Object.freeze({
-              kind: "literature",
-              literature_id: id,
-            } as const),
-            candidates: Object.freeze([id]),
-            clear_exhaustion: explicit.has(id),
-          });
-        }),
-      );
+      return {
+        targets: Object.freeze(
+          page.items.map((item) => {
+            const id = item.literature.literature_id;
+            return Object.freeze({
+              target: Object.freeze({
+                kind: "literature",
+                literature_id: id,
+              } as const),
+              candidates: Object.freeze([id]),
+              clear_exhaustion: explicit.has(id),
+            });
+          }),
+        ),
+        collectedIds,
+      };
     }
-    const groups = new Map<MetaLiteratureId, LiteratureSearchItem[]>();
+    const groups = new Map<MetaLiteratureId, CandidateShape[]>();
     for (const item of page.items) {
       const meta = item.literature.meta_literature_id;
+      const shape: CandidateShape = {
+        literature_id: item.literature.literature_id,
+        version_role: item.literature.version_role,
+        missing_step: item.missing_step,
+        needs_manual_pdf: item.needs_manual_pdf,
+      };
       const group = groups.get(meta);
-      if (group) group.push(item);
-      else groups.set(meta, [item]);
+      if (group) group.push(shape);
+      else groups.set(meta, [shape]);
     }
     const targets: FrozenTarget[] = [];
     for (const [meta, members] of groups) {
@@ -1196,7 +1298,7 @@ export class DatabaseCompletionService {
         (
           await Promise.all(
             members.map((item) =>
-              goalSatisfied(item, goal, this.ports.completion),
+              goalSatisfiedCandidate(item, goal, this.ports.completion, signal),
             ),
           )
         ).some(Boolean)
@@ -1214,14 +1316,12 @@ export class DatabaseCompletionService {
             kind: "meta-literature",
             meta_literature_id: meta,
           } as const),
-          candidates: Object.freeze(
-            ordered.map((item) => item.literature.literature_id),
-          ),
+          candidates: Object.freeze(ordered.map((item) => item.literature_id)),
           clear_exhaustion: false,
         }),
       );
     }
-    return Object.freeze(targets);
+    return { targets: Object.freeze(targets), collectedIds };
   }
 
   private async completeTarget(

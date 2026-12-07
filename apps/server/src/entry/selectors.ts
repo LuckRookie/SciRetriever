@@ -60,27 +60,58 @@ function uniqueNonEmpty<T>(values: readonly T[], name: string): readonly T[] {
   return result;
 }
 
-async function searchAll(
-  service: Pick<LiteratureQueryService, "search">,
-  query: LibraryQuery,
-): Promise<LibrarySearchPage> {
-  const page = await service.search(
-    {
-      query,
-      sort: query.text !== null ? "relevance" : "publication-year-desc",
-      limit: Number.MAX_SAFE_INTEGER,
-      cursor: null,
-    },
-    undefined,
-    "selection",
-  );
-  if (page.next_cursor !== null || page.items.length !== page.total_count)
-    throw new Error("selector snapshot is incomplete");
-  return page;
-}
+const SELECTION_PAGE_SIZE = 500;
 
 type SelectionService = Pick<LiteratureQueryService, "search"> &
-  Partial<Pick<LiteratureQueryService, "targetedSnapshot">>;
+  Partial<
+    Pick<LiteratureQueryService, "targetedSnapshot" | "forEachSelectionPage">
+  >;
+
+async function searchAll(
+  service: SelectionService,
+  query: LibraryQuery,
+  signal?: AbortSignal,
+): Promise<LibrarySearchPage> {
+  if (service.forEachSelectionPage) {
+    const items: LibrarySearchPage["items"][number][] = [];
+    await service.forEachSelectionPage(
+      query,
+      (pageItems) => {
+        for (const item of pageItems) items.push(item);
+      },
+      { pageSize: SELECTION_PAGE_SIZE, ...(signal ? { signal } : {}) },
+    );
+    return Object.freeze({
+      items: Object.freeze(items),
+      total_count: items.length,
+      next_cursor: null,
+    });
+  }
+  const sort = query.text !== null ? "relevance" : "publication-year-desc";
+  const items: LibrarySearchPage["items"][number][] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    signal?.throwIfAborted();
+    const page = await service.search(
+      {
+        query,
+        sort,
+        limit: SELECTION_PAGE_SIZE,
+        cursor,
+      },
+      signal,
+      "selection",
+    );
+    for (const item of page.items) items.push(item);
+    if (page.next_cursor === null) break;
+    cursor = page.next_cursor;
+  }
+  return Object.freeze({
+    items: Object.freeze(items),
+    total_count: items.length,
+    next_cursor: null,
+  });
+}
 
 /**
  * The targets an Entry may treat as an explicit retry that clears the automatic acquisition
@@ -99,7 +130,9 @@ export function explicitRetryLiteratureIds(
   ]);
 }
 
-function selectorQuery(selector: LiteratureSelector): LibraryQuery | null {
+export function selectorQuery(
+  selector: LiteratureSelector,
+): LibraryQuery | null {
   if (!selector || typeof selector !== "object")
     throw new TypeError("selector is invalid");
   if (selector.kind === "all-pending") {
@@ -135,9 +168,9 @@ export async function selectLiteratures(
   if (query !== null) return searchAll(service, query);
   if (selector.kind === "literatures") {
     const ids = uniqueNonEmpty(selector.literature_ids, "literature_ids");
-    const snapshot = service.targetedSnapshot
-      ? await service.targetedSnapshot({ literature_ids: ids })
-      : await searchAll(service, emptyQuery());
+    if (!service.targetedSnapshot)
+      throw new Error("targeted literature lookup is unavailable");
+    const snapshot = await service.targetedSnapshot({ literature_ids: ids });
     const byId = new Map(
       snapshot.items.map((item) => [item.literature.literature_id, item]),
     );
@@ -160,9 +193,9 @@ export async function selectLiteratures(
       selector.meta_literature_ids,
       "meta_literature_ids",
     );
-    const all = service.targetedSnapshot
-      ? await service.targetedSnapshot({ meta_literature_ids: ids })
-      : await searchAll(service, emptyQuery());
+    if (!service.targetedSnapshot)
+      throw new Error("targeted literature lookup is unavailable");
+    const all = await service.targetedSnapshot({ meta_literature_ids: ids });
     const byMeta = new Map<MetaLiteratureId, typeof all.items>();
     for (const id of ids) byMeta.set(id, []);
     for (const item of all.items) {

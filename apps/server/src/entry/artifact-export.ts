@@ -30,16 +30,33 @@ export async function exportBytes(
   target: string,
   options: { readonly overwrite?: boolean } = {},
 ): Promise<void> {
-  if (
-    !(bytes instanceof Uint8Array) ||
-    !isAbsolute(target) ||
-    target !== resolve(target)
-  )
+  if (!(bytes instanceof Uint8Array)) throw new ArtifactExportError();
+  await exportStream(
+    async (write) => {
+      await write(bytes);
+    },
+    target,
+    options,
+  );
+}
+
+/** Stream caller-produced byte chunks to an external file with atomic,
+ * no-clobber publication semantics without buffering the whole payload in RAM. */
+export async function exportStream<T>(
+  produce: (write: (chunk: Uint8Array) => Promise<void>) => Promise<T>,
+  target: string,
+  options: { readonly overwrite?: boolean } = {},
+): Promise<T> {
+  if (!isAbsolute(target) || target !== resolve(target))
     throw new ArtifactExportError();
   const parentPath = dirname(target);
   let parent: FileHandle | undefined;
   let stage: FileHandle | undefined;
   let stagePath: string | undefined;
+  let position = 0;
+  let result!: T;
+  let producerError: unknown;
+  let hasProducerError = false;
   let failed = false;
   try {
     parent = await directory(parentPath);
@@ -54,16 +71,26 @@ export async function exportBytes(
         constants.O_NOFOLLOW,
       0o600,
     );
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const { bytesWritten } = await stage.write(
-        bytes,
-        offset,
-        bytes.byteLength - offset,
-        offset,
-      );
-      if (!bytesWritten) throw new ArtifactExportError();
-      offset += bytesWritten;
+    try {
+      result = await produce(async (chunk) => {
+        if (!(chunk instanceof Uint8Array)) throw new ArtifactExportError();
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const { bytesWritten } = await stage!.write(
+            chunk,
+            offset,
+            chunk.byteLength - offset,
+            position,
+          );
+          if (!bytesWritten) throw new ArtifactExportError();
+          offset += bytesWritten;
+          position += bytesWritten;
+        }
+      });
+    } catch (error) {
+      producerError = error;
+      hasProducerError = true;
+      throw error;
     }
     await stage.sync();
     const targetPath = join(anchored, basename(target));
@@ -85,7 +112,9 @@ export async function exportBytes(
     await stage?.close().catch(() => undefined);
     await parent?.close().catch(() => undefined);
   }
+  if (hasProducerError) throw producerError;
   if (failed) throw new ArtifactExportError();
+  return result;
 }
 export interface ArtifactExportOptions extends ArtifactReadOptions {
   readonly overwrite?: boolean;

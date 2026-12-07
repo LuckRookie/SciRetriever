@@ -284,6 +284,23 @@ const libraryPageModule = await import(
   ).href
 );
 const libraryRankings = new libraryPageModule.LibraryRelevanceCache();
+interface OpenSelectionCursor {
+  readonly mode: "search" | "selection" | "export";
+  readonly iterator: Iterator<Record<string, Dynamic>>;
+  readonly seenMetas?: Set<string>;
+}
+const selectionCursors = new Map<string, OpenSelectionCursor>();
+let nextSelectionCursorId = 1;
+function closeAllSelectionCursors(): void {
+  for (const cursor of selectionCursors.values()) {
+    try {
+      cursor.iterator.return?.();
+    } catch {
+      // Ignore cleanup errors on closed databases.
+    }
+  }
+  selectionCursors.clear();
+}
 const pagingSuffix = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const { libraryPagingReady }: typeof import("./library-paging-state.js") =
   await import(
@@ -1486,6 +1503,420 @@ function librarySearchPage(
     return { ...summary, rows };
   });
 }
+function loadExportLiteratures(ids: readonly string[]): Dynamic[] {
+  if (!ids.length) return [];
+  if (ids.length > 1000) fail();
+  const json = JSON.stringify(ids);
+  const roots = db
+    .prepare(
+      `SELECT l.literature_id,l.meta_literature_id,l.version_role,m.title,m.abstract,m.publication_date,m.publication_year,m.publication_form,m.article_kind,m.language,m.venue,m.publisher,m.volume,m.issue,m.pages
+       FROM literatures l
+       JOIN literature_metadata m ON m.literature_id=l.literature_id
+       WHERE ${visibilityModule.visibleLiteratureSql("l.literature_id")}
+         AND l.literature_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(json);
+  const authors = db
+    .prepare(
+      "SELECT a.literature_id,a.ordinal,a.kind,a.display_name,a.given_name,a.family_name,a.orcid FROM literature_metadata_authors a WHERE a.literature_id IN (SELECT value FROM json_each(?)) ORDER BY a.literature_id,a.ordinal",
+    )
+    .all(json);
+  const identifiers = db
+    .prepare(
+      "SELECT i.literature_id,i.ordinal,i.namespace,i.value FROM literature_metadata_identifiers i WHERE i.literature_id IN (SELECT value FROM json_each(?)) ORDER BY i.literature_id,i.ordinal",
+    )
+    .all(json);
+  const keywords = db
+    .prepare(
+      "SELECT k.literature_id,k.ordinal,k.keyword FROM literature_metadata_keywords k WHERE k.literature_id IN (SELECT value FROM json_each(?)) ORDER BY k.literature_id,k.ordinal",
+    )
+    .all(json);
+  const authorMap = new Map<string, Dynamic[]>();
+  for (const a of authors) {
+    const id = String(a.literature_id);
+    let list = authorMap.get(id);
+    if (!list) {
+      list = [];
+      authorMap.set(id, list);
+    }
+    list.push({
+      kind: a.kind,
+      display_name: a.display_name,
+      given_name: a.given_name,
+      family_name: a.family_name,
+      orcid: a.orcid,
+      affiliations: [],
+    });
+  }
+  const identifierMap = new Map<string, Dynamic[]>();
+  for (const item of identifiers) {
+    const id = String(item.literature_id);
+    let list = identifierMap.get(id);
+    if (!list) {
+      list = [];
+      identifierMap.set(id, list);
+    }
+    list.push({ namespace: item.namespace, value: item.value });
+  }
+  const keywordMap = new Map<string, string[]>();
+  for (const item of keywords) {
+    const id = String(item.literature_id);
+    let list = keywordMap.get(id);
+    if (!list) {
+      list = [];
+      keywordMap.set(id, list);
+    }
+    list.push(String(item.keyword));
+  }
+  const byId = new Map<string, Dynamic>();
+  for (const row of roots) {
+    const literatureId = String(row.literature_id);
+    const { literature_id, meta_literature_id, version_role, ...metadata } =
+      row;
+    byId.set(literatureId, {
+      literature: {
+        literature_id,
+        meta_literature_id,
+        version_role,
+        metadata: {
+          ...metadata,
+          authors: authorMap.get(literatureId) ?? [],
+          identifiers: identifierMap.get(literatureId) ?? [],
+          keywords: keywordMap.get(literatureId) ?? [],
+          subject_terms: [],
+        },
+      },
+    });
+  }
+  const ordered: Dynamic[] = [];
+  for (const id of ids) {
+    const found = byId.get(id);
+    if (found) ordered.push(found);
+  }
+  return ordered;
+}
+function materializeSearchSnapshotRows(
+  pageRows: readonly {
+    readonly literature_id: string;
+    readonly relevance: number | null;
+  }[],
+): Dynamic[] {
+  if (!pageRows.length) return [];
+  const ids = pageRows.map((row) => row.literature_id);
+  const textLevels = primaryDocumentTexts(ids);
+  return pageRows.map((row) => ({
+    item: searchItem(row.literature_id, undefined, textLevels),
+    relevance: row.relevance,
+    has_pdf_exhaustion: !!db
+      .prepare(
+        "SELECT 1 FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
+      )
+      .get(row.literature_id),
+    discovery_run_ids: db
+      .prepare(
+        `SELECT discovery_run_id FROM topic_discovery_causes WHERE actual_literature_id=? UNION SELECT discovery_run_id FROM citation_discovery_causes WHERE ${visibilityModule.visibleCitationSql()} AND actual_literature_id=?`,
+      )
+      .all(row.literature_id, row.literature_id)
+      .map((r: Dynamic) => r.discovery_run_id),
+  }));
+}
+function libraryCompletionPage(
+  query: import("@sciretriever/contracts").LibraryQuery,
+  ftsQuery: string | null,
+  afterLiteratureId: string | null,
+  limit: number,
+): Dynamic {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) fail();
+  return readTransaction(() => {
+    validateDiscoveryCauses(query.discovery_run_ids);
+    const filter = libraryPageModule.librarySelectionFilter(
+      db,
+      query,
+      ftsQuery,
+    );
+    const cursorClause =
+      afterLiteratureId !== null ? " AND l.literature_id > ?" : "";
+    const args =
+      afterLiteratureId !== null
+        ? [...filter.args, afterLiteratureId, limit + 1]
+        : [...filter.args, limit + 1];
+    const matched = db
+      .prepare(
+        `SELECT l.literature_id, l.meta_literature_id ${filter.from} ${filter.where}${cursorClause} ORDER BY l.literature_id ASC LIMIT ?`,
+      )
+      .all(...args);
+    const hasMore = matched.length > limit;
+    const page = hasMore ? matched.slice(0, limit) : matched;
+    const nextAfter =
+      hasMore && page.length
+        ? String(page[page.length - 1]!.literature_id)
+        : null;
+    const metaIds: string[] = [];
+    const seen = new Set<string>();
+    for (const row of page) {
+      const meta = String(row.meta_literature_id);
+      if (!seen.has(meta)) {
+        seen.add(meta);
+        metaIds.push(meta);
+      }
+    }
+    if (!metaIds.length) {
+      return {
+        matched_meta_ids: [],
+        members: [],
+        next_after_literature_id: nextAfter,
+      };
+    }
+    const plan = libraryState.readPlan();
+    const siblingRows = db
+      .prepare(
+        `SELECT l.literature_id, l.meta_literature_id, l.version_role,
+                ls.status AS stored_status, ls.missing_step AS stored_missing, ls.generation AS stored_gen,
+                sd.literature_id AS dirty_id,
+                EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions e WHERE e.literature_id=l.literature_id) AS has_exhaustion
+         FROM literatures l
+         LEFT JOIN library_literature_states ls ON ls.literature_id=l.literature_id
+         LEFT JOIN library_state_dirty sd ON sd.literature_id=l.literature_id
+         WHERE l.meta_literature_id IN (SELECT value FROM json_each(?))
+           AND ${visibilityModule.visibleLiteratureSql("l.literature_id")}
+         ORDER BY l.meta_literature_id, l.literature_id`,
+      )
+      .all(JSON.stringify(metaIds));
+    const members = siblingRows.map((row: Dynamic) => {
+      const id = String(row.literature_id);
+      const useStored =
+        row.stored_status !== null &&
+        (plan.indexed ||
+          (row.stored_gen === plan.generation && row.dirty_id === null));
+      let status: string;
+      let missingStep: string | null;
+      if (useStored) {
+        status = String(row.stored_status);
+        missingStep =
+          row.stored_missing === null ? null : String(row.stored_missing);
+      } else {
+        const computed = libraryState.get(id);
+        if (!computed) fail();
+        status = computed.status;
+        missingStep = computed.missing_step;
+      }
+      return {
+        literature_id: id,
+        meta_literature_id: String(row.meta_literature_id),
+        version_role: String(row.version_role),
+        missing_step: missingStep,
+        needs_manual_pdf:
+          status === "UNREVIEWED" && Boolean(row.has_exhaustion),
+      };
+    });
+    return {
+      matched_meta_ids: metaIds,
+      members,
+      next_after_literature_id: nextAfter,
+    };
+  });
+}
+function openLibrarySelectionCursor(
+  command: Extract<SqliteCommand, { kind: "library_selection_cursor_open" }>,
+): Dynamic {
+  const { mode, query, ftsQuery, sort, deduplicateByMeta } = command;
+  validateDiscoveryCauses(query.discovery_run_ids);
+  const filter = libraryPageModule.librarySelectionFilter(db, query, ftsQuery);
+  const sortValueExpr =
+    sort === "relevance" ? "bm25(literature_search_fts)" : "m.publication_year";
+  const sortDir = sort === "relevance" ? "ASC" : "DESC";
+  const relevanceExpr =
+    ftsQuery === null ? "NULL" : "bm25(literature_search_fts)";
+  const sql =
+    mode === "export" && deduplicateByMeta
+      ? `WITH hits AS (
+           SELECT
+             l.literature_id,
+             l.meta_literature_id,
+             CASE l.version_role
+               WHEN 'published' THEN 0
+               WHEN 'accepted-manuscript' THEN 1
+               WHEN 'preprint' THEN 2
+               ELSE 3
+             END AS role_rank,
+             ${sortValueExpr} AS sort_value
+           ${filter.from}
+           ${filter.where}
+         ),
+         matched AS (
+           SELECT
+             literature_id,
+             meta_literature_id,
+             role_rank,
+             ROW_NUMBER() OVER (ORDER BY sort_value IS NULL, sort_value ${sortDir}, literature_id ASC) AS match_order
+           FROM hits
+         ),
+         ranked AS (
+           SELECT
+             literature_id,
+             MIN(match_order) OVER (PARTITION BY meta_literature_id) AS first_order,
+             ROW_NUMBER() OVER (PARTITION BY meta_literature_id ORDER BY role_rank ASC, literature_id ASC) AS rep_rank
+           FROM matched
+         )
+         SELECT literature_id FROM ranked WHERE rep_rank = 1 ORDER BY first_order ASC`
+      : `WITH hits AS (
+           SELECT
+             l.literature_id,
+             l.meta_literature_id,
+             ${sortValueExpr} AS sort_value,
+             ${relevanceExpr} AS relevance
+           ${filter.from}
+           ${filter.where}
+         )
+         SELECT literature_id, meta_literature_id, relevance
+         FROM hits
+         ORDER BY sort_value IS NULL, sort_value ${sortDir}, literature_id ASC`;
+  const iterator = db.prepare(sql).iterate(...filter.args);
+  const cursorId = `sel-${nextSelectionCursorId++}`;
+  selectionCursors.set(cursorId, {
+    mode,
+    iterator,
+    ...(mode === "selection" ? { seenMetas: new Set<string>() } : {}),
+  });
+  return { cursorId };
+}
+function nextLibrarySelectionCursor(cursorId: string, limit: number): Dynamic {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) fail();
+  const cursor = selectionCursors.get(cursorId);
+  if (!cursor) fail();
+  const rawRows: {
+    literature_id: string;
+    meta_literature_id: string;
+    relevance: number | null;
+  }[] = [];
+  let done = false;
+  while (rawRows.length < limit) {
+    const step = cursor.iterator.next();
+    if (step.done) {
+      done = true;
+      break;
+    }
+    const row = step.value;
+    rawRows.push({
+      literature_id: String(row.literature_id),
+      meta_literature_id:
+        row.meta_literature_id === undefined
+          ? ""
+          : String(row.meta_literature_id),
+      relevance:
+        row.relevance === undefined || row.relevance === null
+          ? null
+          : Number(row.relevance),
+    });
+  }
+  if (done) {
+    selectionCursors.delete(cursorId);
+    try {
+      cursor.iterator.return?.();
+    } catch {
+      // Ignore already-exhausted iterator close errors.
+    }
+  }
+  if (cursor.mode === "export") {
+    return {
+      mode: "export",
+      items: loadExportLiteratures(rawRows.map((r) => r.literature_id)),
+      done,
+    };
+  }
+  if (cursor.mode === "search") {
+    return {
+      mode: "search",
+      rows: materializeSearchSnapshotRows(rawRows),
+      done,
+    };
+  }
+  // mode === "selection": materialize matched rows and all visible siblings
+  // for newly-encountered meta_literature_ids inside the same read snapshot.
+  const matches = materializeSearchSnapshotRows(rawRows);
+  const newMetas: string[] = [];
+  for (const row of rawRows) {
+    if (!cursor.seenMetas!.has(row.meta_literature_id)) {
+      cursor.seenMetas!.add(row.meta_literature_id);
+      newMetas.push(row.meta_literature_id);
+    }
+  }
+  let members: Dynamic[] = [];
+  if (newMetas.length) {
+    const siblingIds = db
+      .prepare(
+        `SELECT literature_id FROM literatures
+         WHERE meta_literature_id IN (SELECT value FROM json_each(?))
+           AND ${visibilityModule.visibleLiteratureSql("literature_id")}
+         ORDER BY literature_id`,
+      )
+      .all(JSON.stringify(newMetas))
+      .map((r: Dynamic) => ({
+        literature_id: String(r.literature_id),
+        relevance: null,
+      }));
+    members = materializeSearchSnapshotRows(siblingIds);
+  }
+  return { mode: "selection", matches, members, done };
+}
+function closeLibrarySelectionCursor(cursorId: string): Dynamic {
+  const cursor = selectionCursors.get(cursorId);
+  if (cursor) {
+    selectionCursors.delete(cursorId);
+    try {
+      cursor.iterator.return?.();
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+  return true;
+}
+function libraryExportTargets(
+  literatureIds?: readonly string[],
+  metaLiteratureIds?: readonly string[],
+): Dynamic {
+  return readTransaction(() => {
+    if (literatureIds?.length) {
+      if (literatureIds.length > 1000) fail();
+      return loadExportLiteratures(literatureIds);
+    }
+    if (metaLiteratureIds?.length) {
+      if (metaLiteratureIds.length > 1000) fail();
+      const rows = db
+        .prepare(
+          `WITH ranked AS (
+             SELECT
+               l.literature_id,
+               l.meta_literature_id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY l.meta_literature_id
+                 ORDER BY CASE l.version_role
+                   WHEN 'published' THEN 0
+                   WHEN 'accepted-manuscript' THEN 1
+                   WHEN 'preprint' THEN 2
+                   ELSE 3
+                 END ASC, l.literature_id ASC
+               ) AS rep_rank
+             FROM literatures l
+             WHERE l.meta_literature_id IN (SELECT value FROM json_each(?))
+               AND ${visibilityModule.visibleLiteratureSql("l.literature_id")}
+           )
+           SELECT literature_id, meta_literature_id FROM ranked WHERE rep_rank = 1`,
+        )
+        .all(JSON.stringify(metaLiteratureIds));
+      const repByMeta = new Map<string, string>();
+      for (const r of rows)
+        repByMeta.set(String(r.meta_literature_id), String(r.literature_id));
+      const orderedIds: string[] = [];
+      for (const metaId of metaLiteratureIds) {
+        const rep = repByMeta.get(metaId);
+        if (rep) orderedIds.push(rep);
+      }
+      return loadExportLiteratures(orderedIds);
+    }
+    return [];
+  });
+}
 function collectLibrarySelection(
   request: import("../../literature/query.js").LibraryCollectRequest,
 ): import("@sciretriever/contracts").CollectLiteraturesResult | null {
@@ -2591,7 +3022,12 @@ function refreshLibraryState(
   }
 }
 function readTransaction(operation: Dynamic): Dynamic {
-  if (metadataWrite) return operation();
+  if (metadataWrite || db.isTransaction) {
+    queryCheckpoint();
+    const value = operation();
+    queryCheckpoint();
+    return value;
+  }
   db.exec("BEGIN");
   try {
     queryCheckpoint();
@@ -5551,6 +5987,7 @@ port.on("message", (message: WorkerMessage) => {
           // validate its event prefix against their new SQLite snapshot.
           if (catalogChanged) {
             taskDetails.clear();
+            closeAllSelectionCursors();
             libraryRankings.clear();
           }
           db.close();
@@ -6541,6 +6978,32 @@ port.on("message", (message: WorkerMessage) => {
           message.command.scope,
         );
         break;
+      case "library_completion_page":
+        value = libraryCompletionPage(
+          message.command.query,
+          message.command.ftsQuery,
+          message.command.afterLiteratureId,
+          message.command.limit,
+        );
+        break;
+      case "library_selection_cursor_open":
+        value = openLibrarySelectionCursor(message.command);
+        break;
+      case "library_selection_cursor_next":
+        value = nextLibrarySelectionCursor(
+          message.command.cursorId,
+          message.command.limit,
+        );
+        break;
+      case "library_selection_cursor_close":
+        value = closeLibrarySelectionCursor(message.command.cursorId);
+        break;
+      case "library_export_targets":
+        value = libraryExportTargets(
+          message.command.literatureIds,
+          message.command.metaLiteratureIds,
+        );
+        break;
       case "candidate_cleanup_snapshot":
         value = readTransaction(candidateCleanupSnapshot);
         break;
@@ -6628,6 +7091,7 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "begin_read_snapshot":
         if (!data.read_only || db.isTransaction) fail();
+        if (data.path !== ":memory:") db.exec("PRAGMA temp_store = FILE");
         db.exec("BEGIN");
         db.prepare("SELECT singleton FROM schema_identity").get();
         value = true;

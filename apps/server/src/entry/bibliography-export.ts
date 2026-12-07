@@ -1,10 +1,19 @@
-import type { LiteratureSearchItem } from "@sciretriever/contracts";
+import type {
+  LiteratureId,
+  LiteratureSearchItem,
+  MetaLiteratureId,
+} from "@sciretriever/contracts";
 import {
-  exportBibliographyBatch,
+  createBibliographyStreamEncoder,
   type BibliographyFormat,
+  type BibliographySource,
 } from "../literature/bibliography.js";
 import type { LiteratureQueryService } from "../literature/query.js";
-import { selectLiteratures, type LiteratureSelector } from "./selectors.js";
+import {
+  selectLiteratures,
+  selectorQuery,
+  type LiteratureSelector,
+} from "./selectors.js";
 
 export type BibliographyExportSelector = Extract<
   LiteratureSelector,
@@ -14,10 +23,25 @@ export type BibliographyExportSelector = Extract<
   | { readonly kind: "literatures" }
 >;
 
+export type BibliographyExportLibrary = Pick<
+  LiteratureQueryService,
+  "search" | "targetedSnapshot"
+> &
+  Partial<
+    Pick<LiteratureQueryService, "forEachExportPage" | "forEachSelectionPage">
+  >;
+
 export interface PreparedBibliographyExport {
   readonly format: BibliographyFormat;
   readonly selected_literature_ids: readonly string[];
   readonly bytes: Uint8Array;
+}
+
+export interface StreamedBibliographyExport {
+  readonly format: BibliographyFormat;
+  readonly exported_count: number;
+  readonly byte_size: number;
+  readonly selected_literature_ids?: readonly string[];
 }
 
 export class BibliographyExportError extends Error {
@@ -34,6 +58,8 @@ const ROLE_ORDER = new Map([
   ["preprint", 2],
   ["other", 3],
 ] as const);
+
+const EXPORT_PAGE_SIZE = 250;
 
 function compareRepresentatives(
   left: LiteratureSearchItem,
@@ -65,22 +91,132 @@ function representatives(
   );
 }
 
-/** Read and encode one complete SQLite snapshot; query/meta scopes emit one representative per work. */
-export async function prepareBibliographyExport(
-  library: Pick<LiteratureQueryService, "search">,
+function uniqueNonEmpty<T>(values: readonly T[], name: string): readonly T[] {
+  if (!Array.isArray(values)) throw new TypeError(`${name} must be an array`);
+  const result = [...new Set(values)];
+  if (!result.length) throw new TypeError(`${name} must be non-empty`);
+  return result;
+}
+
+/** Stream one consistent SQLite snapshot page-by-page without holding the whole
+ * export in RAM or blocking the event loop; output bytes match the batch encoder. */
+export async function streamBibliographyExport(
+  library: BibliographyExportLibrary,
   selector: BibliographyExportSelector,
   format: BibliographyFormat,
-): Promise<PreparedBibliographyExport> {
-  const page = await selectLiteratures(library, selector);
-  if (page.items.length === 0) throw new BibliographyExportError();
-  const selected =
-    selector.kind === "literatures" ? page.items : representatives(page.items);
-  const bytes = exportBibliographyBatch(selected, format);
+  write: (chunk: Uint8Array) => Promise<void> | void,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly collectIds?: boolean;
+    readonly pageSize?: number;
+  } = {},
+): Promise<StreamedBibliographyExport> {
+  const pageSize = options.pageSize ?? EXPORT_PAGE_SIZE;
+  const encoder = createBibliographyStreamEncoder(format);
+  const selectedIds: string[] = [];
+  let exportedCount = 0;
+  let byteSize = 0;
+
+  const emitPage = async (records: readonly BibliographySource[]) => {
+    if (!records.length) return;
+    const chunk = encoder.encode(records);
+    exportedCount += records.length;
+    if (options.collectIds) {
+      for (const record of records)
+        selectedIds.push(record.literature.literature_id);
+    }
+    if (chunk.byteLength) {
+      byteSize += chunk.byteLength;
+      await write(chunk);
+    }
+  };
+
+  let streamed = false;
+  const exportOptions = {
+    pageSize,
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+  if (library.forEachExportPage) {
+    const query = selectorQuery(selector);
+    if (query !== null) {
+      streamed = await library.forEachExportPage(
+        { kind: "query", query },
+        emitPage,
+        exportOptions,
+      );
+    } else if (selector.kind === "literatures") {
+      const ids = uniqueNonEmpty<LiteratureId>(
+        selector.literature_ids,
+        "literature_ids",
+      );
+      streamed = await library.forEachExportPage(
+        { kind: "literatures", literature_ids: ids },
+        emitPage,
+        exportOptions,
+      );
+    } else if (selector.kind === "meta-literatures") {
+      const ids = uniqueNonEmpty<MetaLiteratureId>(
+        selector.meta_literature_ids,
+        "meta_literature_ids",
+      );
+      streamed = await library.forEachExportPage(
+        { kind: "meta-literatures", meta_literature_ids: ids },
+        emitPage,
+        exportOptions,
+      );
+    }
+  }
+
+  if (!streamed) {
+    const page = await selectLiteratures(library, selector);
+    const selected =
+      selector.kind === "literatures"
+        ? page.items
+        : representatives(page.items);
+    for (let offset = 0; offset < selected.length; offset += pageSize) {
+      options.signal?.throwIfAborted();
+      await emitPage(selected.slice(offset, offset + pageSize));
+      if (offset + pageSize < selected.length)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  if (exportedCount === 0) throw new BibliographyExportError();
+  const trailer = encoder.finish();
+  if (trailer.byteLength) {
+    byteSize += trailer.byteLength;
+    await write(trailer);
+  }
   return Object.freeze({
     format,
-    selected_literature_ids: Object.freeze(
-      selected.map((item) => item.literature.literature_id),
-    ),
-    bytes,
+    exported_count: exportedCount,
+    byte_size: byteSize,
+    ...(options.collectIds
+      ? { selected_literature_ids: Object.freeze(selectedIds) }
+      : {}),
+  });
+}
+
+/** Read and encode one complete SQLite snapshot; query/meta scopes emit one representative per work. */
+export async function prepareBibliographyExport(
+  library: BibliographyExportLibrary,
+  selector: BibliographyExportSelector,
+  format: BibliographyFormat,
+  signal?: AbortSignal,
+): Promise<PreparedBibliographyExport> {
+  const chunks: Uint8Array[] = [];
+  const summary = await streamBibliographyExport(
+    library,
+    selector,
+    format,
+    (chunk) => {
+      chunks.push(chunk);
+    },
+    { collectIds: true, ...(signal ? { signal } : {}) },
+  );
+  return Object.freeze({
+    format,
+    selected_literature_ids: summary.selected_literature_ids!,
+    bytes: new Uint8Array(Buffer.concat(chunks)),
   });
 }

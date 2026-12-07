@@ -497,6 +497,14 @@ function libraryFilter(
   };
 }
 
+export function librarySelectionFilter(
+  db: DatabaseSync,
+  q: LibraryQuery,
+  ftsQuery: string | null,
+) {
+  return libraryFilter(db, q, ftsQuery, { textScope: true });
+}
+
 type Filter = ReturnType<typeof libraryFilter>;
 type Sql = { sql: string; args: SQLInputValue[] };
 const FTS = "literature_search_fts";

@@ -65,8 +65,10 @@ export {
 export {
   BibliographyExportError,
   prepareBibliographyExport,
+  streamBibliographyExport,
   type BibliographyExportSelector,
   type PreparedBibliographyExport,
+  type StreamedBibliographyExport,
 } from "./entry/bibliography-export.js";
 export {
   selectLiteratures,

@@ -5,6 +5,12 @@ import type {
 
 export type BibliographyFormat = "bibtex" | "biblatex" | "ris" | "csl-json";
 export type BibliographySource =
+  | {
+      readonly literature: Pick<
+        LiteratureDetail["literature"],
+        "literature_id" | "metadata"
+      >;
+    }
   | Pick<LiteratureDetail, "literature">
   | LiteratureSearchItem;
 
@@ -48,10 +54,59 @@ function citationKey(detail: BibliographySource): string {
   return `${stem || "sciretriever"}${year}${detail.literature.literature_id.slice(-8)}`;
 }
 
-export function exportBibliography(
+function cslJsonObject(detail: BibliographySource): Record<string, unknown> {
+  const metadata = detail.literature.metadata;
+  const identifiers = Object.fromEntries(
+    metadata.identifiers.map((item) => [item.namespace, item.value]),
+  );
+  const primaryAuthor = metadata.authors.map((author) => {
+    const family = author.family_name ?? null;
+    const given = author.given_name ?? null;
+    return author.kind === "organization"
+      ? { literal: author.display_name }
+      : {
+          ...(given ? { given } : {}),
+          ...(family ? { family } : {}),
+          ...(!given && !family ? { literal: author.display_name } : {}),
+        };
+  });
+  return {
+    id: detail.literature.literature_id,
+    type: metadata.publication_form
+      ? (
+          {
+            "journal-article": "article-journal",
+            "conference-paper": "paper-conference",
+            "book-or-chapter": "book",
+            thesis: "thesis",
+            patent: "patent",
+            "report-or-standard": "report",
+            dataset: "dataset",
+          } as const
+        )[metadata.publication_form]
+      : "article",
+    ...(metadata.title ? { title: metadata.title } : {}),
+    ...(primaryAuthor.length ? { author: primaryAuthor } : {}),
+    ...(metadata.publication_year !== null
+      ? { issued: { "date-parts": [[metadata.publication_year]] } }
+      : {}),
+    ...(metadata.venue ? { "container-title": metadata.venue } : {}),
+    ...(metadata.publisher ? { publisher: metadata.publisher } : {}),
+    ...(metadata.volume ? { volume: metadata.volume } : {}),
+    ...(metadata.issue ? { issue: metadata.issue } : {}),
+    ...(metadata.pages ? { page: metadata.pages } : {}),
+    ...(identifiers.doi ? { DOI: identifiers.doi } : {}),
+    ...(metadata.abstract ? { abstract: metadata.abstract } : {}),
+    ...(metadata.keywords.length
+      ? { keyword: metadata.keywords.join(", ") }
+      : {}),
+  };
+}
+
+function encodeSingleRecordText(
   detail: BibliographySource,
-  format: BibliographyFormat,
-): Uint8Array {
+  format: Exclude<BibliographyFormat, "csl-json">,
+): string {
   const metadata = detail.literature.metadata;
   if (format === "bibtex" || format === "biblatex") {
     const fields: [string, string | null][] = [
@@ -78,57 +133,7 @@ export function exportBibliography(
       .filter((entry): entry is [string, string] => entry[1] !== null)
       .map(([key, value]) => `  ${key} = {${bibValue(value)}},`)
       .join("\n");
-    return new TextEncoder().encode(
-      `@${metadata.publication_form ? ({ "journal-article": "article", "conference-paper": "inproceedings", "book-or-chapter": "book", thesis: "phdthesis", patent: "misc", "report-or-standard": "techreport", dataset: "misc" } as const)[metadata.publication_form] : "misc"}{${citationKey(detail)},\n${body}\n}\n`,
-    );
-  }
-  if (format === "csl-json") {
-    const identifiers = Object.fromEntries(
-      metadata.identifiers.map((item) => [item.namespace, item.value]),
-    );
-    const primaryAuthor = metadata.authors.map((author) => {
-      const family = author.family_name ?? null;
-      const given = author.given_name ?? null;
-      return author.kind === "organization"
-        ? { literal: author.display_name }
-        : {
-            ...(given ? { given } : {}),
-            ...(family ? { family } : {}),
-            ...(!given && !family ? { literal: author.display_name } : {}),
-          };
-    });
-    const value = {
-      id: detail.literature.literature_id,
-      type: metadata.publication_form
-        ? (
-            {
-              "journal-article": "article-journal",
-              "conference-paper": "paper-conference",
-              "book-or-chapter": "book",
-              thesis: "thesis",
-              patent: "patent",
-              "report-or-standard": "report",
-              dataset: "dataset",
-            } as const
-          )[metadata.publication_form]
-        : "article",
-      ...(metadata.title ? { title: metadata.title } : {}),
-      ...(primaryAuthor.length ? { author: primaryAuthor } : {}),
-      ...(metadata.publication_year !== null
-        ? { issued: { "date-parts": [[metadata.publication_year]] } }
-        : {}),
-      ...(metadata.venue ? { "container-title": metadata.venue } : {}),
-      ...(metadata.publisher ? { publisher: metadata.publisher } : {}),
-      ...(metadata.volume ? { volume: metadata.volume } : {}),
-      ...(metadata.issue ? { issue: metadata.issue } : {}),
-      ...(metadata.pages ? { page: metadata.pages } : {}),
-      ...(identifiers.doi ? { DOI: identifiers.doi } : {}),
-      ...(metadata.abstract ? { abstract: metadata.abstract } : {}),
-      ...(metadata.keywords.length
-        ? { keyword: metadata.keywords.join(", ") }
-        : {}),
-    };
-    return new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
+    return `@${metadata.publication_form ? ({ "journal-article": "article", "conference-paper": "inproceedings", "book-or-chapter": "book", thesis: "phdthesis", patent: "misc", "report-or-standard": "techreport", dataset: "misc" } as const)[metadata.publication_form] : "misc"}{${citationKey(detail)},\n${body}\n}\n`;
   }
   if (format !== "ris") throw new Error("unsupported bibliography format");
   const risType = metadata.publication_form
@@ -163,7 +168,67 @@ export function exportBibliography(
   add("AB", metadata.abstract);
   for (const keyword of metadata.keywords) add("KW", keyword);
   lines.push("ID  - " + detail.literature.literature_id, "ER  - ", "");
-  return new TextEncoder().encode(lines.join("\r\n"));
+  return lines.join("\r\n");
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function exportBibliography(
+  detail: BibliographySource,
+  format: BibliographyFormat,
+): Uint8Array {
+  if (format === "csl-json")
+    return utf8Encoder.encode(
+      `${JSON.stringify(cslJsonObject(detail), null, 2)}\n`,
+    );
+  return utf8Encoder.encode(encodeSingleRecordText(detail, format));
+}
+
+export interface BibliographyStreamEncoder {
+  encode(records: readonly BibliographySource[]): Uint8Array;
+  finish(): Uint8Array;
+}
+
+/** Incrementally encodes pages of bibliography records, producing bytes
+ * identical to `exportBibliographyBatch` without buffering the whole batch. */
+export function createBibliographyStreamEncoder(
+  format: BibliographyFormat,
+): BibliographyStreamEncoder {
+  if (!["bibtex", "biblatex", "ris", "csl-json"].includes(format))
+    throw new Error("unsupported bibliography format");
+  let count = 0;
+  return {
+    encode(records: readonly BibliographySource[]): Uint8Array {
+      if (!records.length) return new Uint8Array(0);
+      if (format === "csl-json") {
+        const parts: string[] = [];
+        for (const record of records) {
+          parts.push(count === 0 ? "[\n" : ",\n");
+          count += 1;
+          parts.push(
+            JSON.stringify(cslJsonObject(record), null, 2).replace(
+              /^/gmu,
+              "  ",
+            ),
+          );
+        }
+        return utf8Encoder.encode(parts.join(""));
+      }
+      const parts: string[] = [];
+      for (const record of records) {
+        count += 1;
+        parts.push(encodeSingleRecordText(record, format));
+      }
+      return utf8Encoder.encode(parts.join(""));
+    },
+    finish(): Uint8Array {
+      if (count === 0)
+        throw new TypeError("bibliography export selection is empty");
+      return format === "csl-json"
+        ? utf8Encoder.encode("\n]\n")
+        : new Uint8Array(0);
+    },
+  };
 }
 
 /** Encode one already-frozen selection without performing further catalog reads. */
@@ -173,25 +238,12 @@ export function exportBibliographyBatch(
 ): Uint8Array {
   if (!Array.isArray(records) || records.length === 0)
     throw new TypeError("bibliography export selection is empty");
-  if (format === "csl-json") {
-    const values = records.map((record) =>
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          exportBibliography(record, format),
-        ),
-      ),
-    );
-    return new TextEncoder().encode(`${JSON.stringify(values, null, 2)}\n`);
-  }
-  return new Uint8Array(
-    Buffer.from(
-      records
-        .map((record) =>
-          new TextDecoder("utf-8", { fatal: true }).decode(
-            exportBibliography(record, format),
-          ),
-        )
-        .join(""),
-    ),
-  );
+  const stream = createBibliographyStreamEncoder(format);
+  const body = stream.encode(records);
+  const trailer = stream.finish();
+  if (!trailer.byteLength) return body;
+  const combined = new Uint8Array(body.byteLength + trailer.byteLength);
+  combined.set(body, 0);
+  combined.set(trailer, body.byteLength);
+  return combined;
 }
