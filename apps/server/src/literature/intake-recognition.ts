@@ -293,6 +293,31 @@ function withCandidates(
         },
       };
 }
+async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    signal.throwIfAborted();
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } catch (error) {
+    if (signal.aborted) {
+      void work.catch(() => undefined);
+      signal.throwIfAborted();
+    }
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 export class IntakeRecognitionService {
   constructor(private readonly sources: RecognitionSources) {}
   /** False when no bibliographic source at all is configured. */
@@ -333,11 +358,20 @@ export class IntakeRecognitionService {
     signal: AbortSignal,
   ): AsyncGenerator<readonly MetadataObservation[]> {
     if (this.sources.lookupBatches) {
-      for await (const batch of this.sources.lookupBatches(ids, signal))
-        yield batch;
+      const iterable = this.sources.lookupBatches(ids, signal);
+      const iterator = iterable[Symbol.asyncIterator]();
+      try {
+        for (;;) {
+          const next = await raceAbort(iterator.next(), signal);
+          if (next.done) break;
+          yield next.value;
+        }
+      } finally {
+        if (signal.aborted) void iterator.return?.().catch(() => undefined);
+      }
       return;
     }
-    yield await this.sources.lookup(ids, signal);
+    yield await raceAbort(this.sources.lookup(ids, signal), signal);
   }
   /**
    * A paper the user named by one identifier or one title (literature
@@ -379,7 +413,7 @@ export class IntakeRecognitionService {
     }
     let found: readonly MetadataObservation[] = [];
     try {
-      found = await this.sources.search(named.title, signal);
+      found = await raceAbort(this.sources.search(named.title, signal), signal);
     } catch {
       check();
     }
@@ -528,7 +562,7 @@ export class IntakeRecognitionService {
       check();
       let found: readonly MetadataObservation[] = [];
       try {
-        found = await this.sources.search(title, signal);
+        found = await raceAbort(this.sources.search(title, signal), signal);
       } catch {
         check();
       }
@@ -648,15 +682,18 @@ export function metadataRecognitionSources(
         registry.topic_selection.includes(p),
       );
       if (!providers.length) return [];
-      const results = await Promise.allSettled(
-        providers.map((provider) =>
-          registry.service.searchTopicProvider(
-            provider,
-            { query: title, year_from: null, year_to: null },
-            5,
-            signal,
+      const results = await raceAbort(
+        Promise.allSettled(
+          providers.map((provider) =>
+            registry.service.searchTopicProvider(
+              provider,
+              { query: title, year_from: null, year_to: null },
+              5,
+              signal,
+            ),
           ),
         ),
+        signal,
       );
       signal.throwIfAborted();
       const observations: MetadataObservation[] = [];

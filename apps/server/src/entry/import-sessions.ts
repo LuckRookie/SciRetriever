@@ -1740,6 +1740,7 @@ export class ImportSessionService extends ImportSessionReadService {
     items: readonly StoredIntakeItem[],
     autoAdmit = true,
   ) {
+    if (this.stop.signal.aborted || this.stopping.has(s.batch_id)) return;
     const hasPending = items.some(
       (i) =>
         i.work &&
@@ -1753,11 +1754,18 @@ export class ImportSessionService extends ImportSessionReadService {
         previewed: true,
         running_pid: hasPending ? process.pid : null,
       });
+    if (this.stop.signal.aborted || this.stopping.has(s.batch_id)) {
+      if (items.length && hasPending)
+        await this.setRecognitionState(s.batch_id, { running_pid: null });
+      return;
+    }
     const onDone = autoAdmit
       ? () => this.autoAdmitAfterRecognition(s.batch_id)
       : undefined;
-    const onFinish = () =>
-      this.setRecognitionState(s.batch_id, { running_pid: null });
+    const onFinish = () => {
+      if (this.stopping.has(s.batch_id)) return;
+      return this.setRecognitionState(s.batch_id, { running_pid: null });
+    };
     const started = this.fileItems.start(s, items, onDone, onFinish);
     if (!started && hasPending)
       await this.setRecognitionState(s.batch_id, { running_pid: null });
@@ -1901,12 +1909,17 @@ export class ImportSessionService extends ImportSessionReadService {
           },
         };
       }
-      if (!["collecting", "awaiting-confirmation"].includes(s.state))
+      if (
+        this.stopping.has(id) ||
+        !["collecting", "awaiting-confirmation"].includes(s.state)
+      )
         throw new ImportSessionError("intake-batch-state");
       const prepared = await this.prepare(s),
         summary = prepared.summary,
         hasContent =
           prepared.parts.length > 0 || prepared.fileItems.items.length > 0;
+      if (this.stopping.has(id))
+        throw new ImportSessionError("intake-batch-state");
       if (hasContent && !s.recognition_started) {
         await this.writes.run(() =>
           this.write({
@@ -1918,7 +1931,14 @@ export class ImportSessionService extends ImportSessionReadService {
         );
         s = await this.stored(id);
       }
+      if (
+        this.stopping.has(id) ||
+        !["collecting", "awaiting-confirmation"].includes(s.state)
+      )
+        throw new ImportSessionError("intake-batch-state");
       await this.startFileRecognition(s, prepared.fileItems.items, autoAdmit);
+      if (this.stopping.has(id))
+        throw new ImportSessionError("intake-batch-state");
       this.lookupItems.start(
         s,
         prepared.lookup.values(),
@@ -2118,6 +2138,8 @@ export class ImportSessionService extends ImportSessionReadService {
         prepared.fileItems.items,
         prepared.lookup.values(),
       );
+      if (this.stopping.has(id))
+        throw new ImportSessionError("intake-batch-state");
       const batch =
         autoAdmit && hasContent && recognition.state === "done"
           ? await this.confirmInBackground(id)
@@ -2218,36 +2240,29 @@ export class ImportSessionService extends ImportSessionReadService {
       const s = await this.stored(id);
       if (!["collecting", "awaiting-confirmation"].includes(s.state))
         throw new ImportSessionError("intake-batch-state");
-      if (s.recognition_started)
-        await this.writes.run(() =>
-          this.write({
-            op: "recognition-started",
-            batch_id: id,
-            started: false,
-            now: new Date(this.now()).toISOString(),
-          }),
-        );
-      await this.fileItems.cancel(s);
-      await this.setRecognitionState(id, {
-        previewed: true,
-        running_pid: null,
-      });
-      await this.lookupItems.cancel(s);
-      const items = await this.fileItems.read<StoredIntakeItem[]>({
-        kind: "all",
-        batch_id: id,
-      });
-      const recognition =
-        s.format === "lookup"
-          ? this.progress(
-              id,
-              items.filter((i) => i.origin === "file"),
-              items.filter((i) => i.origin === "data" && i.work?.lookup),
-            )
-          : this.fileItems.progress(id, items);
       // ADR 0079 (03 6.4.2): stopping recognition cancels the batch; there is no paused state.
-      const batch = await this.terminate(id, "cancelled");
-      return { batch, recognition };
+      let recognition: ReturnType<ImportSessionService["progress"]> | undefined;
+      const batch = await this.terminate(id, "cancelled", {
+        previewCancel: true,
+        onBeforeClean: async (before) => {
+          const items = await this.fileItems.read<StoredIntakeItem[]>({
+            kind: "all",
+            batch_id: id,
+          });
+          recognition =
+            before.format === "lookup"
+              ? this.progress(
+                  id,
+                  items.filter((i) => i.origin === "file"),
+                  items.filter((i) => i.origin === "data" && i.work?.lookup),
+                )
+              : this.fileItems.progress(id, items);
+        },
+      });
+      return {
+        batch,
+        recognition: recognition ?? this.fileItems.progress(id, []),
+      };
     });
   }
   /** Background admission started automatically once preview recognition ends. */
@@ -3319,24 +3334,23 @@ export class ImportSessionService extends ImportSessionReadService {
             op: "parts",
             batch_id: id,
           });
-          if (!parts.length) return;
-          const ticket = await this.recovery.prepare(
-            parts.map((p) => ({
-              reference: p.reference,
-              artifact: p.artifact,
-            })),
-          );
-          await this.write({ op: "retire-parts", batch_id: id });
-          await this.recovery.complete(ticket);
-        });
-        await this.fileItems.cleanup(id, undefined, false);
-        await this.writes.run(() =>
-          this.fileItems.write({
+          if (parts.length) {
+            const ticket = await this.recovery.prepare(
+              parts.map((p) => ({
+                reference: p.reference,
+                artifact: p.artifact,
+              })),
+            );
+            await this.write({ op: "retire-parts", batch_id: id });
+            await this.recovery.complete(ticket);
+          }
+          await this.fileItems.cleanup(id, undefined, false);
+          await this.fileItems.write({
             kind: "discard-settled-work",
             batch_id: id,
             now: new Date(this.now()).toISOString(),
-          }),
-        );
+          });
+        });
       });
     this.cleanups.set(id, next);
     void next.finally(() => {
@@ -3354,15 +3368,46 @@ export class ImportSessionService extends ImportSessionReadService {
     )
       await this.finishOwned(id, "finished");
   }
-  private async finishOwned(id: string, state: "finished" | "cancelled") {
+  private async finishOwned(
+    id: string,
+    state: "finished" | "cancelled",
+    options?: {
+      readonly cancelRecognition?: boolean;
+      readonly previewCancel?: boolean;
+      readonly onBeforeClean?: (
+        session: StoredImportSession,
+      ) => Promise<void> | void;
+    },
+  ) {
     try {
       await this.recoverAnnotations(id);
     } catch (error) {
       if (this.stop.signal.aborted) throw error;
       this.logger.warn("Annotation import at batch end failed");
     }
+    let sessionBeforeFinish!: StoredImportSession;
     await this.writes.run(async () => {
       const s = await this.stored(id);
+      sessionBeforeFinish = s;
+      const now = new Date(this.now()).toISOString();
+      if (options?.cancelRecognition) {
+        await this.fileItems.markCancelledLocked(s);
+        await this.lookupItems.markCancelledLocked(s);
+        if (s.recognition_started)
+          await this.write({
+            op: "recognition-started",
+            batch_id: id,
+            started: false,
+            now,
+          });
+        await this.write({
+          op: "recognition-state",
+          batch_id: id,
+          ...(options.previewCancel ? { previewed: true } : {}),
+          running_pid: null,
+          now,
+        });
+      }
       const summary = await this.summary(s);
       const annotations = summary.annotations;
       await this.write({
@@ -3387,9 +3432,11 @@ export class ImportSessionService extends ImportSessionReadService {
                 },
               }
             : summary,
-        now: new Date(this.now()).toISOString(),
+        now,
       });
     });
+    if (options?.onBeforeClean)
+      await options.onBeforeClean(sessionBeforeFinish);
     this.failures.delete(id);
     await this.cleanParts(id);
     if (state === "finished" && this.onBatchNeedsMetadata) {
@@ -3407,26 +3454,44 @@ export class ImportSessionService extends ImportSessionReadService {
     }
     return this.project(await this.stored(id));
   }
-  private async terminate(id: string, state: "finished" | "cancelled") {
+  private async terminate(
+    id: string,
+    state: "finished" | "cancelled",
+    options?: {
+      readonly previewCancel?: boolean;
+      readonly onBeforeClean?: (
+        session: StoredImportSession,
+      ) => Promise<void> | void;
+    },
+  ) {
     this.stopping.add(id);
     this.preparedConfirmations.delete(id);
-    await this.fileItems.cancel(await this.stored(id));
-    await this.lookupItems.cancel(await this.stored(id));
     const retry = this.retries.get(id);
     if (retry) {
       clearTimeout(retry);
       this.retries.delete(id);
     }
+    // Synchronously abort in-flight recognition and uploads before any await.
+    this.fileItems.abort(id);
+    this.lookupItems.abort(id);
     for (const stop of this.uploadStops.get(id) ?? []) stop.abort();
     try {
       const admission = this.admissions.get(id);
       const confirmation = this.confirmations.get(id);
       await Promise.allSettled([
+        this.fileItems.stopRecognition(id),
+        this.lookupItems.stopRecognition(id),
         ...(this.uploads.get(id) ?? []),
         ...(admission ? [admission] : []),
         ...(confirmation ? [confirmation] : []),
       ]);
-      return await this.finishOwned(id, state);
+      return await this.finishOwned(id, state, {
+        cancelRecognition: true,
+        ...(options?.previewCancel ? { previewCancel: true } : {}),
+        ...(options?.onBeforeClean
+          ? { onBeforeClean: options.onBeforeClean }
+          : {}),
+      });
     } finally {
       this.stopping.delete(id);
     }

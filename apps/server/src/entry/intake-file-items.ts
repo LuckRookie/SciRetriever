@@ -125,6 +125,32 @@ export function pairIntakeFile(
     ? names[0]!
     : null;
 }
+async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    signal.throwIfAborted();
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } catch (error) {
+    if (signal.aborted) {
+      void work.catch(() => undefined);
+      signal.throwIfAborted();
+    }
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export class IntakeFileItems {
   private readonly logger = createLogger("intake-file-items");
   readonly transfers: BrowserTransferCollector;
@@ -512,23 +538,29 @@ export class IntakeFileItems {
           if (!candidate) throw new ImportSessionError("intake-file-missing");
           const clues =
             item.work?.clues ??
-            (await this.transfers.withCandidate(candidate, (file) =>
-              this.clues.read(file, item.file_name!, stop.signal),
+            (await raceAbort(
+              this.transfers.withCandidate(candidate, (file) =>
+                this.clues.read(file, item.file_name!, stop.signal),
+              ),
+              stop.signal,
             ));
           const input = fileRecognitionClues(clues);
           let result;
           try {
-            result = await this.recognition.recognize(
-              input,
+            result = await raceAbort(
+              this.recognition.recognize(
+                input,
+                stop.signal,
+                false,
+                this.library
+                  ? (id) => this.library!(s, id, input.fallback)
+                  : undefined,
+                (step) => {
+                  const entry = active.get(item.item_id);
+                  if (entry) entry.step = step;
+                },
+              ),
               stop.signal,
-              false,
-              this.library
-                ? (id) => this.library!(s, id, input.fallback)
-                : undefined,
-              (step) => {
-                const entry = active.get(item.item_id);
-                if (entry) entry.step = step;
-              },
             );
           } catch (error) {
             if (stop.signal.aborted) break;
@@ -581,22 +613,29 @@ export class IntakeFileItems {
     );
     return true;
   }
-  async cancel(s: StoredImportSession) {
-    const current = this.recognizing.get(s.batch_id);
+  abort(batchId: string): void {
+    this.recognizing.get(batchId)?.stop.abort();
+  }
+  async stopRecognition(batchId: string): Promise<void> {
+    const current = this.recognizing.get(batchId);
     current?.stop.abort();
     if (current) await current.promise.catch(() => undefined);
+  }
+  async markCancelledLocked(s: StoredImportSession): Promise<void> {
+    if (!["collecting", "awaiting-confirmation", "running"].includes(s.state))
+      return;
     const items = await this.read<StoredIntakeItem[]>({
       kind: "all",
       batch_id: s.batch_id,
     });
+    const now = new Date(this.now()).toISOString();
     for (const i of items)
       if (
         i.origin === "file" &&
         i.work &&
         !i.work.result &&
         !i.work.reason &&
-        !i.work.paired_to &&
-        ["collecting", "awaiting-confirmation", "running"].includes(s.state)
+        !i.work.paired_to
       ) {
         const input = {
           identifiers: [],
@@ -605,19 +644,23 @@ export class IntakeFileItems {
           corroboration: "",
           fallback: i.title ?? i.file_name ?? "document",
         };
-        await this.writes.run(() =>
-          this.write({
-            kind: "update",
-            batch_id: s.batch_id,
-            item_id: i.item_id,
-            work: {
-              ...i.work!,
-              result: this.recognition.fallback(input, "cancelled"),
-            },
-            now: new Date(this.now()).toISOString(),
-          }),
-        );
+        await this.write({
+          kind: "update",
+          batch_id: s.batch_id,
+          item_id: i.item_id,
+          work: {
+            ...i.work!,
+            result: this.recognition.fallback(input, "cancelled"),
+          },
+          now,
+        });
       }
+  }
+  async cancel(s: StoredImportSession) {
+    await this.stopRecognition(s.batch_id);
+    if (!["collecting", "awaiting-confirmation", "running"].includes(s.state))
+      return;
+    await this.writes.run(() => this.markCancelledLocked(s));
   }
   async cleanup(batchId: string, itemId?: string, preservePending = false) {
     const items = await this.read<StoredIntakeItem[]>({
@@ -649,50 +692,48 @@ export class IntakeFileItems {
           ...(i.work?.retained_item_id ? [i.work.retained_item_id] : []),
         ]),
     );
-    for (const item of items) {
-      if (itemId && item.item_id !== itemId) continue;
-      if (kept.has(item.item_id)) continue;
-      const transferId =
-        item.candidate_transfer_id ?? item.work?.retiring_transfer_id;
-      if (!transferId) continue;
-      const candidate = await this.transfers.recover(transferId);
-      await this.writes.run(() =>
-        this.write({
+    await this.writes.run(async () => {
+      for (const item of items) {
+        if (itemId && item.item_id !== itemId) continue;
+        if (kept.has(item.item_id)) continue;
+        const transferId =
+          item.candidate_transfer_id ?? item.work?.retiring_transfer_id;
+        if (!transferId) continue;
+        const candidate = await this.transfers.recover(transferId);
+        await this.write({
           kind: "detach",
           batch_id: batchId,
           item_id: item.item_id,
-        }),
-      );
-      if (candidate)
-        await this.abandonment.abandon({
-          article_id: item.item_id,
-          transfer_id: candidate.transfer_id,
-          sha256: candidate.sha256,
         });
-      await this.writes.run(() =>
-        this.write({
+        if (candidate)
+          await this.abandonment.abandon({
+            article_id: item.item_id,
+            transfer_id: candidate.transfer_id,
+            sha256: candidate.sha256,
+          });
+        await this.write({
           kind: "retired",
           batch_id: batchId,
           item_id: item.item_id,
-        }),
-      );
-    }
-    // A process can stop after a transfer commits but before its item is linked.
-    // The immutable capture scope also owns these unpublished orphan candidates.
-    const orphans = await this.read<
-      import("@sciretriever/contracts").DurableCandidate[]
-    >({
-      kind: "batch-candidates",
-      batch_id: batchId,
-      ...(itemId ? { item_id: itemId } : {}),
-    });
-    for (const candidate of orphans)
-      if (candidate.capture && !kept.has(candidate.capture.article_id))
-        await this.abandonment.abandon({
-          article_id: candidate.capture.article_id,
-          transfer_id: candidate.transfer_id,
-          sha256: candidate.sha256,
         });
+      }
+      // A process can stop after a transfer commits but before its item is linked.
+      // The immutable capture scope also owns these unpublished orphan candidates.
+      const orphans = await this.read<
+        import("@sciretriever/contracts").DurableCandidate[]
+      >({
+        kind: "batch-candidates",
+        batch_id: batchId,
+        ...(itemId ? { item_id: itemId } : {}),
+      });
+      for (const candidate of orphans)
+        if (candidate.capture && !kept.has(candidate.capture.article_id))
+          await this.abandonment.abandon({
+            article_id: candidate.capture.article_id,
+            transfer_id: candidate.transfer_id,
+            sha256: candidate.sha256,
+          });
+    });
   }
   async recognizeItem(item: StoredIntakeItem, signal: AbortSignal) {
     if (!item.candidate_transfer_id)

@@ -631,8 +631,13 @@ export async function requestFollowingRedirects(
         maxRetries: retryLimit,
       }))
     : undefined;
+  const signal = options.signal ?? options.budget?.signal;
+  if (signal?.aborted) invalid("cancelled");
   let retries = 0;
-  let destination = await resolveDestination(url, resolver, policy);
+  let destination = await raceAbort(
+    resolveDestination(url, resolver, policy),
+    signal,
+  );
   let headers = options.headers ?? [];
   let credentialQuery = options.credentialQuery ?? [];
   let method = options.method ?? "GET";
@@ -725,8 +730,9 @@ export async function requestFollowingRedirects(
       ) {
         if (usage) usage.consumeRetry();
         retries += 1;
+        if (signal?.aborted) invalid("cancelled");
         if (retryDelayMs !== undefined && !options.budget)
-          await waitForRetry(retryDelayMs, options.signal);
+          await waitForRetry(retryDelayMs, signal);
         continue;
       }
       if (![301, 302, 303, 307, 308].includes(response.status))
@@ -758,11 +764,9 @@ export async function requestFollowingRedirects(
         if (!options.allowRedirect(new URL(destination.url.url), target))
           invalid("response-protocol");
       }
-      const redirect = await evaluateRedirect(
-        destination,
-        locations[0]!,
-        resolver,
-        policy,
+      const redirect = await raceAbort(
+        evaluateRedirect(destination, locations[0]!, resolver, policy),
+        signal,
       );
       if (!redirect.forward_credentials) {
         headers = [];
@@ -795,6 +799,36 @@ export async function requestFollowingRedirects(
         retryAfterMs: observedRetryAfterMs,
       });
     throw error;
+  }
+}
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    invalid("cancelled");
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new NetworkHttpError("cancelled"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } catch (error) {
+    if (signal.aborted) {
+      void promise.catch(() => undefined);
+      invalid("cancelled", error);
+    }
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 

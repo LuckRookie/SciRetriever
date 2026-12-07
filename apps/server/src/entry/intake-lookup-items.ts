@@ -171,6 +171,32 @@ function recognitionPending(item: StoredIntakeItem) {
  * (literature materials 6.4.12). It shares the item store, the recognition
  * service and the progress and cancellation semantics of file items.
  */
+async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    signal.throwIfAborted();
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } catch (error) {
+    if (signal.aborted) {
+      void work.catch(() => undefined);
+      signal.throwIfAborted();
+    }
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export class IntakeLookupItems {
   private readonly logger = createLogger("intake-lookup-items");
   private readonly recognizing = new Map<
@@ -359,9 +385,12 @@ export class IntakeLookupItems {
             const known = identifier ? await this.library(s, work) : null;
             result = known
               ? libraryMatch(known.literature_id, known.metadata)
-              : await this.recognition.recognizeNamed(
-                  identifier ? { identifier } : { title: seed.title! },
-                  fallback,
+              : await raceAbort(
+                  this.recognition.recognizeNamed(
+                    identifier ? { identifier } : { title: seed.title! },
+                    fallback,
+                    stop.signal,
+                  ),
                   stop.signal,
                 );
           } catch {
@@ -409,29 +438,39 @@ export class IntakeLookupItems {
   async wait(batchId: string) {
     await this.recognizing.get(batchId)?.promise.catch(() => undefined);
   }
-  async cancel(s: StoredImportSession) {
-    const current = this.recognizing.get(s.batch_id);
+  abort(batchId: string): void {
+    this.recognizing.get(batchId)?.stop.abort();
+  }
+  async stopRecognition(batchId: string): Promise<void> {
+    const current = this.recognizing.get(batchId);
     current?.stop.abort();
     if (current) await current.promise.catch(() => undefined);
+  }
+  async markCancelledLocked(s: StoredImportSession): Promise<void> {
     if (!["collecting", "awaiting-confirmation", "running"].includes(s.state))
       return;
+    const now = new Date(this.now()).toISOString();
     for (const item of (await this.read(s.batch_id)).values())
       if (item.work?.lookup && !item.work.lookup.reason && !item.work.result)
-        await this.writes.run(() =>
-          this.items.write({
-            kind: "update",
-            batch_id: s.batch_id,
-            item_id: item.item_id,
-            work: {
-              ...item.work!,
-              result: this.recognition.unrecognized(
-                lookupGiven(item.work!),
-                "cancelled",
-              ),
-            },
-            now: new Date(this.now()).toISOString(),
-          }),
-        );
+        await this.items.write({
+          kind: "update",
+          batch_id: s.batch_id,
+          item_id: item.item_id,
+          work: {
+            ...item.work!,
+            result: this.recognition.unrecognized(
+              lookupGiven(item.work!),
+              "cancelled",
+            ),
+          },
+          now,
+        });
+  }
+  async cancel(s: StoredImportSession) {
+    await this.stopRecognition(s.batch_id);
+    if (!["collecting", "awaiting-confirmation", "running"].includes(s.state))
+      return;
+    await this.writes.run(() => this.markCancelledLocked(s));
   }
   async close() {
     for (const r of this.recognizing.values()) r.stop.abort();

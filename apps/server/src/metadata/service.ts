@@ -96,6 +96,35 @@ function relationMatches(
       : citing || cited;
 }
 
+async function runWithSignal<T>(
+  action: () => Promise<T> | T,
+  signal?: AbortSignal,
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) return { aborted: false, value: await action() };
+  if (signal.aborted) return { aborted: true };
+  const pending = Promise.resolve(requestSignalContext.run(signal, action));
+  let onAbort: (() => void) | undefined;
+  try {
+    const outcome = await Promise.race([
+      pending.then((value) => ({ aborted: false as const, value })),
+      new Promise<{ readonly aborted: true }>((resolve) => {
+        onAbort = () => resolve({ aborted: true });
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+    if (outcome.aborted) void pending.catch(() => undefined);
+    return outcome;
+  } catch (error) {
+    if (signal.aborted) return { aborted: true };
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function* scanItems(
   provider_name: string,
   scan_limit: number | null,
@@ -121,10 +150,19 @@ async function* scanItems(
     };
     return;
   }
-  const withSignal = <T>(action: () => Promise<T> | T): Promise<T> | T =>
-    signal ? requestSignalContext.run(signal, action) : action();
   try {
-    const session = await withSignal(open);
+    const opened = await runWithSignal(open, signal);
+    if (opened.aborted) {
+      yield {
+        kind: "end",
+        provider_name,
+        raw_item_count,
+        outcome: "INTERRUPTED",
+        failure: null,
+      };
+      return;
+    }
+    const session = opened.value;
     while (scan_limit === null || raw_item_count < scan_limit) {
       if (signal?.aborted) {
         yield {
@@ -136,7 +174,18 @@ async function* scanItems(
         };
         return;
       }
-      const delivery = await withSignal(() => session.pull_raw_item());
+      const pulled = await runWithSignal(() => session.pull_raw_item(), signal);
+      if (pulled.aborted) {
+        yield {
+          kind: "end",
+          provider_name,
+          raw_item_count,
+          outcome: "INTERRUPTED",
+          failure: null,
+        };
+        return;
+      }
+      const delivery = pulled.value;
       if (delivery === null) break;
       raw_item_count += 1;
       const batch = referenceQuery
@@ -202,6 +251,16 @@ async function* scanItems(
       if (delivery.source_exhausted_after) break;
     }
   } catch (error) {
+    if (signal?.aborted) {
+      yield {
+        kind: "end",
+        provider_name,
+        raw_item_count,
+        outcome: "INTERRUPTED",
+        failure: null,
+      };
+      return;
+    }
     const detail =
       error instanceof MetadataProviderFailure
         ? error.failure
