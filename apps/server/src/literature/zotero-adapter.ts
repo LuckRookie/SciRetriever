@@ -277,23 +277,51 @@ function decodeCsl(records: readonly Json[]) {
 const linkMode = (data: Json) => string(data.linkMode);
 const isPdf = (data: Json) =>
   string(data.contentType)?.toLowerCase() === "application/pdf";
-/** Only stored copies are files Zotero can hand over. */
-const isStoredPdf = (data: Json) =>
+/** Stored copies and linked local PDFs can both be handed over by the import script. */
+const isUploadablePdf = (data: Json) =>
   isPdf(data) &&
-  (linkMode(data) === "imported_file" || linkMode(data) === "imported_url");
+  (linkMode(data) === "imported_file" ||
+    linkMode(data) === "imported_url" ||
+    linkMode(data) === "linked_file");
 
-function fileOf(parent: Json, attachment: Json): ImportFile | null {
-  const data = attachment.data as Json,
-    key = ZoteroShape.key(attachment)!,
-    name = string(data.filename);
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function fileNameOf(data: Json): string | null {
+  let name = string(data.filename);
+  if (!name && linkMode(data) === "linked_file") {
+    const raw = string(data.path);
+    if (!raw) return null;
+    const stripped = raw.startsWith("attachments:")
+      ? raw.slice("attachments:".length)
+      : raw;
+    if (!stripped || /[/\\]$/u.test(stripped)) return null;
+    const last = (stripped.split(/[/\\]/u).pop() ?? "").trim();
+    if (!last || /^[a-zA-Z]:/u.test(last)) return null;
+    name = last;
+  }
   if (
     !name ||
     /[/\\]/u.test(name) ||
+    hasControlChar(name) ||
     name === "." ||
     name === ".." ||
     name.length > 1024
   )
     return null;
+  return name;
+}
+
+function fileOf(parent: Json, attachment: Json): ImportFile | null {
+  const data = attachment.data as Json,
+    key = ZoteroShape.key(attachment)!,
+    name = fileNameOf(data);
+  if (!name) return null;
   const md5 = string(data.md5);
   return {
     external_id: key,
@@ -463,8 +491,8 @@ export const zoteroAdapter: ImportAdapter = {
         });
         return;
       }
-      // Files: Zotero's preferred attachment, else the first stored PDF by
-      // dateAdded and key; other PDFs and the rest are only counted.
+      // Files: Zotero's preferred attachment, else the first stored or linked
+      // PDF by dateAdded and key; other PDFs and the rest are only counted.
       const own = children.get(key) ?? [];
       const pdfs: Json[] = [];
       for (const child of own) {
@@ -472,9 +500,8 @@ export const zoteroAdapter: ImportAdapter = {
           type = string(c.itemType);
         if (type === "note") count("note");
         else if (type !== "attachment") count("child-without-parent");
-        else if (linkMode(c) === "linked_file") count("linked-file");
         else if (linkMode(c) === "linked_url") count("linked-url");
-        else if (!isStoredPdf(c)) count("non-pdf-file");
+        else if (!isUploadablePdf(c)) count("non-pdf-file");
         else pdfs.push(child);
       }
       const wanted = ZoteroShape.preferredKey(item);
@@ -522,13 +549,12 @@ export const zoteroAdapter: ImportAdapter = {
         },
       });
     });
-    // A standalone stored PDF is only its file (ADR 0063 section 2).
+    // A standalone stored or linked PDF is only its file (ADR 0063 section 2).
     for (const { index, item } of standalone) {
       const data = item.data as Json,
         key = ZoteroShape.key(item)!;
-      if (linkMode(data) === "linked_file") count("linked-file");
-      else if (linkMode(data) === "linked_url") count("linked-url");
-      else if (!isStoredPdf(data)) count("non-pdf-file");
+      if (linkMode(data) === "linked_url") count("linked-url");
+      else if (!isUploadablePdf(data)) count("non-pdf-file");
       else {
         const file = fileOf(item, item);
         if (!file) count("invalid-file-reference");

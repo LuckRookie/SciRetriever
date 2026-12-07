@@ -5,8 +5,9 @@ Usage:
   zotero_import.py [--config-dir DIR] [--zotero URL] probe [--library LIB]
   zotero_import.py [--config-dir DIR] [--zotero URL] libraries [--library LIB]
   zotero_import.py [--config-dir DIR] [--zotero URL] import --library LIB
-                   [--collection KEY ...] [--data-dir DIR]
+                   [--collection KEY ...] [--data-dir DIR] [--linked-base DIR]
   zotero_import.py [--config-dir DIR] [--zotero URL] files [--data-dir DIR]
+                   [--linked-base DIR]
 
 LIB is `user` (the personal library) or `group:<ID>`. Zotero is only read,
 never written. The library address and Web key come from the
@@ -15,12 +16,13 @@ for upload_files.py; no token is accepted on the command line or printed.
 `import` sends the data and the standalone PDFs and starts the preview; once
 recognition finishes, the server automatically starts admission in the
 background without confirmation. `files` then uploads the PDFs the library
-still lists as pending. Only the batch ID, the library and the data folder are
-kept locally (zotero-import.json in the config directory); re-running continues
-from the library's pending list.
+still lists as pending. Only the batch ID, the library, the data folder and an
+explicit --linked-base are kept locally (zotero-import.json in the config
+directory); re-running continues from the library's pending list.
 """
 import argparse
 import collections as counters
+import configparser
 import importlib.util
 import json
 import os
@@ -32,7 +34,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 _SPEC = importlib.util.spec_from_file_location(
     "sciretriever_upload_files", Path(__file__).resolve().with_name("upload_files.py")
@@ -146,11 +148,27 @@ class ZoteroLocal:
         value = headers.get("Total-Results")
         return int(value) if value and value.isdigit() else None
 
+    def item(self, library, key):
+        """Fetch one item's JSON object, or None when absent (404)."""
+        status, _, response = self.request(self.library_path(library) + "/items/" + key)
+        if status == 200 and response is not None:
+            with response:
+                try:
+                    value = json.loads(response.read())
+                    return value if isinstance(value, dict) else None
+                except ValueError:
+                    raise ZoteroUnavailable("zotero-response-invalid") from None
+        if response is not None:
+            response.close()
+        if status == 404:
+            return None
+        raise ZoteroUnavailable("zotero-http-" + str(status), status)
+
     def file(self, library, key, directory):
         """The attachment's bytes as a local path, or None when the API gives none.
 
-        A redirect to file:// names the stored file on this computer; a 200
-        response is the file itself, kept in `directory` until the upload ends.
+        A redirect to file:// names the file on this computer; a 200 response
+        is the file itself, kept in `directory` until the upload ends.
         """
         status, headers, response = self.request(self.library_path(library) + "/items/" + key + "/file")
         if response is not None and status == 200:
@@ -166,8 +184,8 @@ class ZoteroLocal:
             if parsed.scheme == "file":
                 path = urllib.request.url2pathname(parsed.path)
                 # Only a plain .pdf file; anything else is no file from the API.
-                if (path.lower().endswith(".pdf") and os.path.isfile(path)
-                        and not os.path.islink(path)):
+                if (path.lower().endswith(".pdf") and not os.path.islink(path)
+                        and os.path.isfile(path)):
                     return path
         return None
 
@@ -199,14 +217,17 @@ def load_state(directory):
         return None
 
 
-def save_state(directory, batch_id, library, data_dir):
+def save_state(directory, batch_id, library, data_dir, linked_base=None):
     path = Path(directory) / STATE_FILE
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
+    state = {"batch_id": batch_id, "library": library, "data_dir": str(data_dir)}
+    if linked_base is not None:
+        state["linked_base"] = str(linked_base)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)
-        json.dump({"batch_id": batch_id, "library": library, "data_dir": str(data_dir)}, stream)
+        json.dump(state, stream)
 
 
 # --- Selection and segments ------------------------------------------------
@@ -335,18 +356,184 @@ def annotation_line(summary, estimated):
     return head + ("；不导入：" + "，".join(reasons) if reasons else "") + "。"
 
 
+def _attachment_filename(data):
+    filename = data.get("filename")
+    name = filename.strip() if isinstance(filename, str) and filename.strip() else None
+    if not name and data.get("linkMode") == "linked_file":
+        raw = data.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        raw = raw.strip()
+        stripped = raw[len("attachments:"):] if raw.startswith("attachments:") else raw
+        if not stripped or stripped.endswith(("/", "\\")):
+            return None
+        last = re.split(r"[/\\]", stripped)[-1].strip()
+        if not last or re.match(r"^[a-zA-Z]:", last):
+            return None
+        name = last
+    if (not name or "/" in name or "\\" in name or name in (".", "..")
+            or len(name) > 1024 or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+        return None
+    return name
+
+
 def standalone_pdfs(items):
     return sorted(
         (i for i in items
          if _data(i).get("itemType") == "attachment" and not _data(i).get("parentItem")
          and not _data(i).get("deleted")
          and str(_data(i).get("contentType", "")).lower() == "application/pdf"
-         and _data(i).get("linkMode") in ("imported_file", "imported_url")
-         and isinstance(_data(i).get("filename"), str) and _data(i)["filename"]),
+         and _data(i).get("linkMode") in ("imported_file", "imported_url", "linked_file")
+         and _attachment_filename(_data(i)) is not None),
         key=lambda i: _key(i))
 
 
 # --- Finding a file ---------------------------------------------------------
+
+_BASE_ATTACHMENT_PREF = re.compile(
+    r'^\s*user_pref\(\s*"extensions\.zotero\.baseAttachmentPath"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)\s*;\s*$'
+)
+LINKED_BASE_HINT = ("提示：有相对路径的链接附件找不到根目录；"
+                    "请查看 Zotero 设置 → 高级 → 文件和文件夹 → 链接附件根目录，"
+                    "用 --linked-base <目录> 重新运行。")
+
+
+def default_profile_roots():
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Application Support" / "Zotero"]
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return [base / "Zotero" / "Zotero"]
+    return [Path.home() / ".zotero" / "zotero"]
+
+
+def _prefs_candidates(root):
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        return []
+    candidates, seen = [], set()
+
+    def add(path):
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(path)
+
+    ini = root / "profiles.ini"
+    if ini.is_file() and not ini.is_symlink():
+        parser = configparser.RawConfigParser()
+        try:
+            parser.read(ini, encoding="utf-8")
+        except (OSError, configparser.Error):
+            parser = None
+        if parser is not None:
+            for section in parser.sections():
+                if section.startswith("Install") and parser.has_option(section, "Default"):
+                    rel = parser.get(section, "Default").strip()
+                    if rel:
+                        add(root / rel / "prefs.js")
+            profiles = []
+            for section in parser.sections():
+                if not section.startswith("Profile") or not parser.has_option(section, "Path"):
+                    continue
+                raw_path = parser.get(section, "Path").strip()
+                if not raw_path:
+                    continue
+                is_rel = parser.get(section, "IsRelative", fallback="1").strip() != "0"
+                is_default = parser.get(section, "Default", fallback="0").strip() == "1"
+                profile_dir = (root / raw_path) if is_rel else Path(raw_path)
+                profiles.append((0 if is_default else 1, section, profile_dir / "prefs.js"))
+            for _, _, prefs_path in sorted(profiles):
+                add(prefs_path)
+    for pattern in ("prefs.js", "*.default*/prefs.js", "Profiles/*.default*/prefs.js"):
+        for match in sorted(root.glob(pattern)):
+            add(match)
+    return candidates
+
+
+def read_base_attachment_path(prefs_file):
+    """Read ONLY `extensions.zotero.baseAttachmentPath` from a Zotero prefs.js file."""
+    path = Path(prefs_file)
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return None
+    found = None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                match = _BASE_ATTACHMENT_PREF.match(line)
+                if not match:
+                    continue
+                raw = match.group(1).replace("\\'", "'")
+                try:
+                    value = json.loads('"' + raw + '"')
+                except ValueError:
+                    continue
+                found = value.strip() if isinstance(value, str) and value.strip() else None
+    except OSError:
+        return None
+    return found
+
+
+def discover_linked_base(profile_roots=None):
+    roots = default_profile_roots() if profile_roots is None else profile_roots
+    for root in roots:
+        for prefs in _prefs_candidates(root):
+            value = read_base_attachment_path(prefs)
+            if value:
+                return Path(value)
+    return None
+
+
+def _is_abs_linked_path(raw_path):
+    if os.path.isabs(raw_path):
+        return True
+    if sys.platform == "win32":
+        return PureWindowsPath(raw_path).is_absolute()
+    return False
+
+
+def _check_plain_linked_pdf(target):
+    if target.is_symlink():
+        return None, "linked-file-symlink"
+    if not target.exists():
+        return None, "linked-file-missing"
+    if not target.is_file() or target.suffix.lower() != ".pdf":
+        return None, "linked-file-not-pdf"
+    return str(target), None
+
+
+def from_linked(raw_path, linked_base):
+    """Resolve a linked_file attachment's data.path without following symlinks."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None, "linked-file-missing"
+    raw = raw_path.strip()
+    if raw.startswith("attachments:"):
+        if linked_base is None or not str(linked_base).strip():
+            return None, "linked-base-unknown"
+        rel = raw[len("attachments:"):]
+        if not rel or rel.startswith(("/", "\\")):
+            return None, "linked-file-invalid"
+        parts = re.split(r"[/\\]", rel)
+        if any(part in ("", ".", "..") or re.match(r"^[a-zA-Z]:", part) for part in parts):
+            return None, "linked-file-invalid"
+        base = Path(linked_base).expanduser()
+        if base.is_symlink():
+            return None, "linked-file-symlink"
+        if not base.is_dir():
+            return None, "linked-file-missing"
+        current = base
+        for part in parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                return None, "linked-file-symlink"
+            if not current.is_dir():
+                return None, "linked-file-missing"
+        return _check_plain_linked_pdf(current / parts[-1])
+    if not _is_abs_linked_path(raw):
+        return None, "linked-file-missing"
+    return _check_plain_linked_pdf(Path(raw))
+
 
 def from_storage(data_dir, key, name):
     """storage/<key>/: its only PDF, else the one named like the attachment."""
@@ -364,13 +551,36 @@ def from_storage(data_dir, key, name):
 
 
 class Finder:
-    """6.4.9 "文件": the API's file first, then the data folder; never a guess."""
+    """6.4.9 "文件": the API's file first, then linked data.path or storage/; never a guess."""
 
-    def __init__(self, zotero, library, data_dir):
+    def __init__(self, zotero, library, data_dir, *, linked_base=None, attachments=None):
         self.zotero, self.library, self.data_dir = zotero, library, data_dir
+        self._linked_base = linked_base
+        self._linked_base_checked = linked_base is not None
+        self.attachments = dict(attachments) if attachments else {}
         self.temporary = tempfile.mkdtemp(prefix="sciretriever-zotero-")
         os.chmod(self.temporary, 0o700)
         self.reasons = counters.Counter()
+
+    def linked_base(self):
+        if not self._linked_base_checked:
+            self._linked_base = discover_linked_base()
+            self._linked_base_checked = True
+        return self._linked_base
+
+    def attachment_data(self, key):
+        if key in self.attachments:
+            return self.attachments[key]
+        if self.zotero is None:
+            return None
+        try:
+            obj = self.zotero.item(self.library, key)
+        except ZoteroUnavailable:
+            self.zotero = None
+            return None
+        data = _data(obj) if obj is not None else None
+        self.attachments[key] = data
+        return data
 
     def __call__(self, item):
         path, reason = self.find(item.get("external_id", ""), item.get("file_name", ""))
@@ -391,6 +601,9 @@ class Finder:
                     return path, None
             except ZoteroUnavailable:
                 self.zotero = None
+        data = self.attachment_data(key)
+        if data and data.get("linkMode") == "linked_file":
+            return from_linked(data.get("path"), self.linked_base())
         return from_storage(self.data_dir, key, name)
 
     def close(self):
@@ -432,17 +645,19 @@ def libraries(zotero, library, output):
 
 
 def _post_file(client, batch, item, path):
-    name = _data(item)["filename"]
+    data = _data(item)
+    name = _attachment_filename(data)
+    prefix = "linked/" if data.get("linkMode") == "linked_file" else "storage/"
     with open(path, "rb") as stream:
         return client.post(
             "/api/v1/intake/batches/" + batch + "/file-items", stream, "application/pdf",
             os.fstat(stream.fileno()).st_size,
             {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe=""),
              "X-Sciretriever-Relative-Path": urllib.parse.quote(
-                 "storage/" + _key(item) + "/" + name, safe="")})
+                 prefix + _key(item) + "/" + name, safe="")})
 
 
-def import_library(client, zotero, config_dir, library, chosen, data_dir, output):
+def import_library(client, zotero, config_dir, library, chosen, data_dir, output, *, linked_base=None):
     name = library_name(zotero, library)
     items, collections = zotero.items(library), zotero.collections(library)
     try:
@@ -475,7 +690,10 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                 print("这个库已有一个未结束的批次；请运行 files 续传，或先在网页上取消它后再运行。", file=output)
                 return 1
             raise
-    save_state(config_dir, batch, library, data_dir)
+    saved_linked_base = linked_base
+    if saved_linked_base is None and state and state.get("batch_id") == batch and state.get("linked_base"):
+        saved_linked_base = Path(state["linked_base"])
+    save_state(config_dir, batch, library, data_dir, saved_linked_base)
     base = "/api/v1/intake/batches/" + batch
     delivered, missing = 0, counters.Counter()
     if not already_previewed:
@@ -496,10 +714,11 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
             cursor = page.get("next_cursor")
             if not cursor:
                 break
-        finder = Finder(zotero, library, data_dir)
+        attachments = {_key(i): _data(i) for i in items if _data(i).get("itemType") == "attachment"}
+        finder = Finder(zotero, library, data_dir, linked_base=saved_linked_base, attachments=attachments)
         try:
             for item in standalone_pdfs(items):
-                name = _data(item)["filename"]
+                name = _attachment_filename(_data(item))
                 if sent[name]:
                     sent[name] -= 1
                     continue
@@ -524,6 +743,8 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         print(f"有 {skipped} 个条目连同子条目超过一段的上限，没有交。", file=output)
     if missing:
         print("独立 PDF 没交成（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(missing.items())), file=output)
+        if missing.get("linked-base-unknown"):
+            print(LINKED_BASE_HINT, file=output)
     print("预览（估计）：新增 {} 篇，已在库 {} 篇，未接纳 {} 条；认篇结束后会自动入库。".format(
         records.get("created", 0), records.get("matched", 0) + records.get("restored", 0),
         records.get("rejected", 0)), file=output)
@@ -542,14 +763,17 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     return 0
 
 
-def files(client, zotero, config_dir, data_dir, output):
+def files(client, zotero, config_dir, data_dir, output, *, linked_base=None):
     state = load_state(config_dir)
     if not state or not isinstance(state.get("batch_id"), str) or not state.get("library"):
         print("没有找到上次的导入记录；请先运行 import。", file=output)
         return 2
     data_dir = data_dir or Path(state.get("data_dir") or default_data_dir())
-    save_state(config_dir, state["batch_id"], state["library"], data_dir)
-    finder = Finder(zotero, state["library"], data_dir)
+    saved_linked_base = linked_base
+    if saved_linked_base is None and state.get("linked_base"):
+        saved_linked_base = Path(state["linked_base"])
+    save_state(config_dir, state["batch_id"], state["library"], data_dir, saved_linked_base)
+    finder = Finder(zotero, state["library"], data_dir, linked_base=saved_linked_base)
     failures = {}
     try:
         result = upload.run(client, state["batch_id"], [], output=output, locate=finder, failures=failures)
@@ -558,6 +782,8 @@ def files(client, zotero, config_dir, data_dir, output):
     if failures:
         reasons = counters.Counter(reason for _, reason in failures.values())
         print("未交（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(reasons.items())), file=output)
+        if reasons.get("linked-base-unknown"):
+            print(LINKED_BASE_HINT, file=output)
     # Annotations are imported by the library as each PDF settles.
     if result == 130:
         return result
@@ -604,6 +830,19 @@ def _check(name, assumption, result, evidence):
     return {"check": name, "assumption": assumption, "result": result, "evidence": evidence}
 
 
+def _probe_file_endpoint(zotero, base, key):
+    status, headers, response = zotero.request(base + "/items/" + key + "/file")
+    if response is not None:
+        response.close()
+    location = headers.get("Location") if headers else None
+    return {
+        "status": status,
+        "redirect": 300 <= status < 400,
+        "location_scheme": urllib.parse.urlsplit(location).scheme if location else None,
+        "content_type": headers.get("Content-Type") if headers and status == 200 else None,
+    }
+
+
 def probe_library(zotero, library):
     """Structure only: field names, types, counts and enumerations (plan 28 block 14)."""
     base = zotero.library_path(library)
@@ -648,18 +887,15 @@ def probe_library(zotero, library):
     second, _ = zotero.json(base + "/items", {"start": 1, "limit": 1})
     paging = (isinstance(first, list) and isinstance(second, list) and len(first) == 1 and len(second) == 1
               and _key(first[0]) != _key(second[0]))
-    # File endpoint: one stored PDF, redirects not followed, Location's scheme only.
+    # File endpoint: one stored PDF and one linked PDF, redirects not followed, Location's scheme only.
     stored = [i for i in attachments if _data(i).get("linkMode") in ("imported_file", "imported_url")
               and str(_data(i).get("contentType", "")).lower() == "application/pdf"]
-    file_form = None
-    if stored:
-        status, headers, response = zotero.request(base + "/items/" + _key(stored[0]) + "/file")
-        if response is not None:
-            response.close()
-        location = headers.get("Location") if headers else None
-        file_form = {"status": status, "redirect": 300 <= status < 400,
-                     "location_scheme": urllib.parse.urlsplit(location).scheme if location else None,
-                     "content_type": headers.get("Content-Type") if headers and status == 200 else None}
+    linked = [i for i in attachments if _data(i).get("linkMode") == "linked_file"]
+    linked_pdfs = [i for i in linked if str(_data(i).get("contentType", "")).lower() == "application/pdf"]
+    linked_relative = sum(1 for i in linked_pdfs
+                          if isinstance(_data(i).get("path"), str) and _data(i)["path"].startswith("attachments:"))
+    file_form = _probe_file_endpoint(zotero, base, _key(stored[0])) if stored else None
+    linked_file_form = _probe_file_endpoint(zotero, base, _key(linked_pdfs[0])) if linked_pdfs else None
     trashed_in_items = sum(1 for d in data if d.get("deleted"))
     trash = []
     if paths["trash"]["status"] == 200:
@@ -714,6 +950,10 @@ def probe_library(zotero, library):
                "unknown" if file_form is None else "confirmed" if (
                    (file_form["redirect"] and file_form["location_scheme"] == "file")
                    or file_form["status"] == 200) else "differs", file_form),
+        _check("linked-file-endpoint", "链接 PDF 的 /items/<编号>/file 能否直接给出文件（否则按 data.path 找）",
+               "unknown" if linked_file_form is None else "confirmed" if (
+                   (linked_file_form["redirect"] and linked_file_form["location_scheme"] == "file")
+                   or linked_file_form["status"] == 200) else "differs", linked_file_form),
     ]
     return {
         "probe": "zotero-local-api",
@@ -742,6 +982,9 @@ def probe_library(zotero, library):
                 str(_data(a).get("contentType")) for a in attachments).items())),
             "standalone": sum(1 for a in attachments if not _data(a).get("parentItem")),
             "with_md5": sum(1 for a in attachments if _data(a).get("md5")),
+            "linked_files": len(linked),
+            "linked_pdfs": len(linked_pdfs),
+            "linked_pdfs_relative": linked_relative,
             "links_attachment_fields": _fields(preferred),
             "enclosure_fields": _fields(enclosures),
         },
@@ -758,6 +1001,7 @@ def probe_library(zotero, library):
         "collections": {"count": len(collections), "max_depth": max((depth(k) for k in parent), default=0),
                         "fields": _fields(collections), "data_fields": _fields(_data(c) for c in collections)},
         "file_endpoint": file_form,
+        "linked_file_endpoint": linked_file_form,
         "checks": checks,
     }
 
@@ -775,8 +1019,10 @@ def main(argv=None, output=sys.stdout):
     importing.add_argument("--library", type=library_argument, required=True)
     importing.add_argument("--collection", action="append", default=[])
     importing.add_argument("--data-dir", type=Path)
+    importing.add_argument("--linked-base", type=Path, help="Zotero 链接附件根目录")
     uploading = commands.add_parser("files", help="上传待交的 PDF")
     uploading.add_argument("--data-dir", type=Path)
+    uploading.add_argument("--linked-base", type=Path, help="Zotero 链接附件根目录")
     args = parser.parse_args(argv)
     config_dir = args.config_dir if args.config_dir is not None else Path.home() / ".config" / "sciretriever"
     try:
@@ -804,13 +1050,15 @@ def main(argv=None, output=sys.stdout):
             return 2
         if args.command == "import":
             return import_library(client, zotero, config_dir, args.library, args.collection,
-                                  args.data_dir or default_data_dir(), output)
+                                  args.data_dir or default_data_dir(), output,
+                                  linked_base=args.linked_base)
         try:
             zotero.check()
         except ZoteroUnavailable:
             print("Zotero 本地接口不可用，只在数据文件夹里找文件。", file=output)
             zotero = None
-        return files(client, zotero, config_dir, args.data_dir, output)
+        return files(client, zotero, config_dir, args.data_dir, output,
+                     linked_base=args.linked_base)
     except ZoteroUnavailable as error:
         print(f"读取 Zotero 失败（{error.code}）。" + (ENABLE_HINT if error.code == "zotero-unreachable" else ""),
               file=output)

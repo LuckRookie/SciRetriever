@@ -3400,7 +3400,10 @@ export class ImportSessionService extends ImportSessionReadService {
       if (options?.cancelRecognition) {
         await this.fileItems.markCancelledLocked(s);
         await this.lookupItems.markCancelledLocked(s);
-        if (s.recognition_started)
+        if (
+          s.recognition_started &&
+          (s.state === "collecting" || s.state === "awaiting-confirmation")
+        )
           await this.write({
             op: "recognition-started",
             batch_id: id,

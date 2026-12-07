@@ -12,8 +12,10 @@ import {
   GROUP,
   GROUP_COLLECTIONS,
   GROUP_ITEM,
+  LINKED_B,
   PDF_A,
   PDF_A2,
+  PREPRINT,
   STANDALONE,
   TRASHED,
   TRASHED_PDF,
@@ -68,7 +70,7 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
       md5: "0f343b0931126a20f133d67c2b018a3b",
     },
   ]);
-  // CSL refused (string year): Zotero fields, and the arXiv ID from Extra.
+  // CSL refused (string year): Zotero fields, the arXiv ID from Extra, and its linked PDF.
   const preprint = record(result, "BBBB0002").record!;
   expect(preprint.metadata).toMatchObject({
     title: "Synthetic furazan preprint B",
@@ -76,7 +78,17 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
     publisher: "arXiv",
     identifiers: [{ namespace: "arxiv", value: "2501.01234" }],
   });
-  expect(preprint.files).toEqual([]);
+  expect(preprint.files).toEqual([
+    {
+      external_id: "LINKB001",
+      file_name: "2501.01234.pdf",
+      media_type: "application/pdf",
+      preferred: true,
+      size_bytes: null,
+      sha256: null,
+      md5: null,
+    },
+  ]);
   const book = record(result, "CCCC0003").record!;
   expect(book.metadata.identifiers).toEqual([
     { namespace: "doi", value: "10.5555/synth.book.0003" },
@@ -105,7 +117,6 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
   ).toEqual({
     "additional-file": 1,
     note: 1,
-    "linked-file": 1,
     "linked-url": 1,
     "non-pdf-file": 1,
     "trashed-item": 2,
@@ -267,12 +278,13 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
     );
     await vi.waitFor(
       async () =>
-        expect((await app.importSessions.preview(id)).recognition.state).toBe(
-          "done",
-        ),
+        expect(
+          (await app.importSessions.preview(id, { autoAdmit: false }))
+            .recognition.state,
+        ).toBe("done"),
       { timeout: 20000, interval: 30 },
     );
-    const preview = await app.importSessions.preview(id);
+    const preview = await app.importSessions.preview(id, { autoAdmit: false });
     expect(preview.summary.records).toMatchObject({ created: 5, rejected: 0 });
     expect(preview.summary.files.unpaired).toBe(0);
     await app.importSessions.confirm(id);
@@ -282,11 +294,13 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
       expect.arrayContaining([
         { kind: "additional-file", count: 1 },
         { kind: "note", count: 1 },
-        { kind: "linked-file", count: 1 },
         { kind: "linked-url", count: 1 },
         { kind: "non-pdf-file", count: 1 },
         { kind: "trashed-item", count: 2 },
       ]),
+    );
+    expect(report.summary.excluded.map((e) => e.kind)).not.toContain(
+      "linked-file",
     );
     expect(report.summary.excluded.map((e) => e.kind)).not.toContain(
       "annotation",
@@ -302,8 +316,13 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
     });
     const files = (await app.importSessions.missingFiles(id)).items;
     expect(
-      files.map((f) => [f.external_id, f.file_name, f.size_bytes]),
-    ).toEqual([["PDFA0001", "Lin 2024 synthetic.pdf", 482113]]);
+      files.map((f) => [f.external_id, f.file_name, f.size_bytes]).sort(),
+    ).toEqual(
+      [
+        ["LINKB001", "2501.01234.pdf", null],
+        ["PDFA0001", "Lin 2024 synthetic.pdf", 482113],
+      ].sort(),
+    );
     const folders = (
       (await app.folders.query({ operation: "list", request: {} })) as {
         items: unknown[];
@@ -416,12 +435,13 @@ it("pairs two standalone PDFs of the same file name by their attachment IDs", as
       );
     await vi.waitFor(
       async () =>
-        expect((await app.importSessions.preview(id)).recognition.state).toBe(
-          "done",
-        ),
+        expect(
+          (await app.importSessions.preview(id, { autoAdmit: false }))
+            .recognition.state,
+        ).toBe("done"),
       { timeout: 20000, interval: 30 },
     );
-    const preview = await app.importSessions.preview(id);
+    const preview = await app.importSessions.preview(id, { autoAdmit: false });
     expect(preview.summary.files.unpaired).toBe(0);
     expect(preview.summary.records.created).toBe(2);
     const items = (await app.importSessions.items(id)).items;
@@ -488,6 +508,220 @@ it("leaves out a membership in a collection the batch never received", async () 
       ].sort(),
     );
     expect(folders.find((f) => f.name === "Tetrazoles")!.own_count).toBe(1);
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 60000);
+
+it("selects linked PDFs under the same preferred-attachment rule and merges non-PDF linked files into non-pdf-file", () => {
+  const linkedOnA = {
+    ...LINKED_B,
+    key: "LINKA001",
+    data: {
+      ...LINKED_B.data,
+      key: "LINKA001",
+      parentItem: "AAAA0001",
+      path: String.raw`C:\Papers\Lin 2024 linked.pdf`,
+      dateAdded: "2025-01-01T00:00:00Z",
+    },
+  };
+  const linkedDoc = {
+    ...LINKED_B,
+    key: "LINKDOC1",
+    data: {
+      ...LINKED_B.data,
+      key: "LINKDOC1",
+      parentItem: "AAAA0001",
+      contentType: "application/msword",
+      path: "attachments:notes.docx",
+    },
+  };
+  // links.attachment pointing to PDFA0001 wins over an earlier linked PDF.
+  const storedWins = decode({ items: [A, PDF_A, linkedOnA, linkedDoc] });
+  expect(record(storedWins, "AAAA0001").record!.files).toEqual([
+    expect.objectContaining({
+      external_id: "PDFA0001",
+      file_name: "Lin 2024 synthetic.pdf",
+    }),
+  ]);
+  expect(
+    Object.fromEntries(storedWins.excluded.map((e) => [e.kind, e.count])),
+  ).toEqual({
+    "additional-file": 1,
+    "non-pdf-file": 1,
+  });
+
+  // links.attachment pointing to the linked PDF wins over a stored PDF.
+  const preferLinked = {
+    ...A,
+    links: {
+      ...A.links,
+      attachment: {
+        href: `https://api.zotero.org/users/${USER}/items/LINKA001`,
+        type: "application/json",
+        attachmentType: "application/pdf",
+      },
+    },
+  };
+  const linkedByLink = decode({ items: [preferLinked, PDF_A, linkedOnA] });
+  expect(record(linkedByLink, "AAAA0001").record!.files).toEqual([
+    {
+      external_id: "LINKA001",
+      file_name: "Lin 2024 linked.pdf",
+      media_type: "application/pdf",
+      preferred: true,
+      size_bytes: null,
+      sha256: null,
+      md5: null,
+    },
+  ]);
+  expect(JSON.stringify(linkedByLink)).not.toContain("Papers");
+
+  // Without links.attachment: earliest dateAdded wins, then ascending key.
+  const { links, ...bareA } = A;
+  void links;
+  expect(
+    record(decode({ items: [bareA, PDF_A, linkedOnA] }), "AAAA0001").record!
+      .files[0]!.external_id,
+  ).toBe("LINKA001");
+  const laterLinked = {
+    ...linkedOnA,
+    data: { ...linkedOnA.data, dateAdded: "2026-06-01T00:00:00Z" },
+  };
+  expect(
+    record(decode({ items: [bareA, PDF_A, laterLinked] }), "AAAA0001").record!
+      .files[0]!.external_id,
+  ).toBe("PDFA0001");
+  const sameDateLinked = {
+    ...linkedOnA,
+    data: { ...linkedOnA.data, dateAdded: PDF_A.data.dateAdded },
+  };
+  // LINKA001 < PDFA0001 by ascending key.
+  expect(
+    record(decode({ items: [bareA, PDF_A, sameDateLinked] }), "AAAA0001")
+      .record!.files[0]!.external_id,
+  ).toBe("LINKA001");
+
+  // Standalone linked PDF becomes a file_only record; standalone non-PDF linked file is non-pdf-file.
+  const { parentItem: _p1, ...linkedNoParent } = LINKED_B.data;
+  const { parentItem: _p2, ...docNoParent } = linkedDoc.data;
+  void _p1;
+  void _p2;
+  const standaloneLinked = {
+    ...LINKED_B,
+    key: "LNKSL001",
+    data: {
+      ...linkedNoParent,
+      key: "LNKSL001",
+      path: "/Users/example/Papers/standalone linked.pdf",
+    },
+  };
+  const standaloneNonPdf = {
+    ...linkedDoc,
+    key: "LNKSL002",
+    data: {
+      ...docNoParent,
+      key: "LNKSL002",
+    },
+  };
+  const standaloneResult = decode({
+    items: [PREPRINT, LINKED_B, standaloneLinked, standaloneNonPdf],
+  });
+  expect(record(standaloneResult, "LNKSL001").record).toMatchObject({
+    file_only: true,
+    metadata: { title: null, identifiers: [] },
+    files: [
+      {
+        external_id: "LNKSL001",
+        file_name: "standalone linked.pdf",
+        media_type: "application/pdf",
+        preferred: true,
+      },
+    ],
+  });
+  expect(standaloneResult.excluded).toEqual([
+    { kind: "non-pdf-file", count: 1 },
+  ]);
+  expect(JSON.stringify(standaloneResult)).not.toContain("/Users/example");
+});
+
+it("pairs a standalone linked PDF before preview and excludes it when its bytes are missing", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-zotero-linked-"));
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  const actor = { kind: "local" as const, origin: "web" as const };
+  const { parentItem: _parent, ...linkedBaseData } = LINKED_B.data;
+  void _parent;
+  const standaloneLinked = {
+    ...LINKED_B,
+    key: "LNKSL001",
+    data: {
+      ...linkedBaseData,
+      key: "LNKSL001",
+      path: "attachments:scans/linked scan.pdf",
+    },
+  };
+  const missingLinked = {
+    ...LINKED_B,
+    key: "LNKSL002",
+    data: {
+      ...linkedBaseData,
+      key: "LNKSL002",
+      path: "attachments:scans/missing scan.pdf",
+    },
+  };
+  async function* bytes(value: Uint8Array) {
+    yield value;
+  }
+  try {
+    const batch = await app.importSessions.create(
+      {
+        format: "zotero-api",
+        source: {
+          system: "zotero",
+          library_id: `users/${USER}`,
+          identity: "global",
+          name: "synthetic-user",
+        },
+        scope: "Standalone linked PDFs",
+      },
+      actor,
+    );
+    const id = batch.batch_id;
+    await app.importSessions.putData(id, 0, {
+      items: [standaloneLinked, missingLinked],
+    });
+    await app.importSessions.receiveFileItem(
+      id,
+      "linked scan.pdf",
+      "linked/LNKSL001/linked scan.pdf",
+      bytes(recognitionPdf({ info: { title: "Synthetic standalone linked" } })),
+    );
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await app.importSessions.preview(id, { autoAdmit: false }))
+            .recognition.state,
+        ).toBe("done"),
+      { timeout: 20000, interval: 30 },
+    );
+    const preview = await app.importSessions.preview(id, { autoAdmit: false });
+    expect(preview.summary.files.unpaired).toBe(0);
+    await app.importSessions.confirm(id);
+    const report = await app.importSessions.report(id, null, 200);
+    expect(report.summary.records).toMatchObject({ created: 1, rejected: 0 });
+    expect(report.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          external_id: "LNKSL002",
+          disposition: "excluded",
+          reason: "standalone-file-missing",
+        }),
+      ]),
+    );
   } finally {
     await app.close();
     await rm(home, { recursive: true, force: true });

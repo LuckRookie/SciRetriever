@@ -14,7 +14,14 @@ import {
   pageFrame,
 } from "../src/literature/zotero-annotations.js";
 import type { ScopedFileReader } from "../src/storage/files/reader.js";
-import { A, PDF_A, USER, annotation } from "./zotero-fixture.js";
+import {
+  A,
+  LINKED_B,
+  PDF_A,
+  PREPRINT,
+  USER,
+  annotation,
+} from "./zotero-fixture.js";
 
 /** A complete PDF whose pages carry the given page-dictionary entries. */
 function pdf(pages: readonly string[]): Buffer {
@@ -464,6 +471,103 @@ describe("importing Zotero annotations through an intake batch", () => {
           keep: { literatures: 1, by_reason: { annotated: 1 } },
         },
       });
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("imports annotations on a preferred linked PDF identically to a stored PDF", async () => {
+    const home = await mkdtemp(
+      join(tmpdir(), "sciretriever-zotero-linked-marks-"),
+    );
+    const app = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { lookup_ports: [], topic_search_ports: [] },
+    });
+    const bytes = pdf([...PAGES]);
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const linkedAnnotations = [
+      annotation(
+        "ANNOL001",
+        "highlight",
+        { pageIndex: 2, rects: [HIGHLIGHT] },
+        {
+          annotationText: "synthetic linked highlight",
+          annotationComment: "from #linked",
+        },
+        "LINKB001",
+      ),
+      annotation(
+        "ANNOL002",
+        "image",
+        { pageIndex: 4, rects: [[90, 300, 400, 520]] },
+        { annotationColor: "#a28ae5" },
+        "LINKB001",
+      ),
+    ];
+    try {
+      const s = await app.importSessions.create(
+        {
+          format: "zotero-api",
+          source: source(`users/${USER}`),
+          scope: "Linked PDF annotations",
+        },
+        actor,
+      );
+      await app.importSessions.putData(s.batch_id, 0, {
+        items: [PREPRINT, LINKED_B, ...linkedAnnotations],
+      });
+      const preview = await app.importSessions.preview(s.batch_id);
+      expect(preview.summary.annotations).toMatchObject({
+        supported: 2,
+        unsupported: 0,
+        imported: 0,
+        deferred: 2,
+        importable: 2,
+      });
+      await app.importSessions.confirm(s.batch_id);
+      const [pending] = (await app.importSessions.missingFiles(s.batch_id))
+        .items;
+      expect(pending).toMatchObject({
+        external_id: "LINKB001",
+        file_name: "2501.01234.pdf",
+        action: "upload",
+      });
+      await app.importSessions.upload(
+        s.batch_id,
+        pending!.file_id,
+        chunks(bytes),
+      );
+      const report = await app.importSessions.report(s.batch_id, null, 200);
+      expect(report.batch.state).toBe("finished");
+      expect(report.summary.annotations).toMatchObject({
+        supported: 2,
+        imported: 2,
+        deferred: 0,
+        importable: 2,
+      });
+      const literature = report.items[0]!.literature_id!;
+      const marks = await marksOf(app, literature);
+      expect(
+        marks.map((m) => [m.kind, m.color, m.note, m.quote, m.pdf]),
+      ).toEqual([
+        [
+          "highlight",
+          "yellow",
+          "from #linked",
+          "synthetic linked highlight",
+          { sha256: sha, page: 3, rects: [[72, 140, 228.5, 11.8]] },
+        ],
+        [
+          "region",
+          "purple",
+          "",
+          "",
+          { sha256: sha, page: 5, rects: [[264, 54, 220, 310]] },
+        ],
+      ]);
+      expect(marks[0]!.tags).toEqual(["linked"]);
     } finally {
       await app.close();
       await rm(home, { recursive: true, force: true });

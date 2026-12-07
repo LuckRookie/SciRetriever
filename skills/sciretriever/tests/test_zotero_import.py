@@ -8,6 +8,7 @@ python3 -I -B -m unittest discover -s skills/sciretriever/tests -p 'test_*.py'
 import importlib.util
 import io
 import json
+import os
 import secrets
 import socket
 import tempfile
@@ -16,6 +17,7 @@ import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     "zotero_import", Path(__file__).resolve().parents[1] / "scripts" / "zotero_import.py"
@@ -97,7 +99,8 @@ class Zotero:
         self.group_items = [item("GGGG0001", {"itemType": "journalArticle", "title": "Group article",
                                               "collections": []},
                                  library={"type": "group", "id": GROUP, "name": "synthetic-group"})]
-        self.file_mode, self.files_dir, self.requests = "missing", Path(root) / "zotero-elsewhere", []
+        self.file_mode, self.linked_file_mode = "missing", None
+        self.files_dir, self.requests = Path(root) / "zotero-elsewhere", []
         self.files_dir.mkdir()
         zotero = self
 
@@ -122,7 +125,13 @@ class Zotero:
                         continue
                     rest = path[len(prefix):]
                     if rest.startswith("/items/") and rest.endswith("/file"):
-                        return self.file(rest.split("/")[2])
+                        return self.file(rest.split("/")[2], values)
+                    parts = rest.strip("/").split("/")
+                    if len(parts) == 2 and parts[0] == "items" and parts[1] not in ("top", "trash"):
+                        found = next((v for v in values if v.get("key") == parts[1]), None)
+                        if found is None:
+                            return self.send_error(404)
+                        return self.send_json(found, 1)
                     listing = {"/items": values,
                                "/items/top": [v for v in values if not v["data"].get("parentItem")],
                                "/items/trash": [], "/collections": groups,
@@ -137,22 +146,35 @@ class Zotero:
                     return self.send_json(listing[start:start + limit], len(listing))
                 self.send_error(404)
 
-            def file(self, key):
+            def file(self, key, values):
+                found = next((v for v in values if v.get("key") == key), None)
+                is_linked = found is not None and found.get("data", {}).get("linkMode") == "linked_file"
+                mode = zotero.linked_file_mode if (is_linked and zotero.linked_file_mode is not None) else zotero.file_mode
                 target = zotero.files_dir / (key + ".pdf")
-                if zotero.file_mode == "redirect-other":
+                if mode == "redirect-other":
                     other = zotero.files_dir / (key + ".txt")
                     other.write_bytes(b"not a pdf")
                     self.send_response(302)
                     self.send_header("Location", other.as_uri())
                     self.send_header("Content-Length", "0")
                     self.end_headers()
-                elif zotero.file_mode == "redirect":
+                elif mode == "redirect-symlink":
+                    real = zotero.files_dir / (key + "-real.pdf")
+                    real.write_bytes(PDF + key.encode())
+                    link = zotero.files_dir / (key + "-link.pdf")
+                    if not link.exists() and not link.is_symlink():
+                        os.symlink(real, link)
+                    self.send_response(302)
+                    self.send_header("Location", link.as_uri())
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif mode == "redirect":
                     target.write_bytes(PDF + key.encode())
                     self.send_response(302)
                     self.send_header("Location", target.as_uri())
                     self.send_header("Content-Length", "0")
                     self.end_headers()
-                elif zotero.file_mode == "bytes":
+                elif mode == "bytes":
                     body = PDF + key.encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/pdf")
@@ -299,6 +321,11 @@ class ZoteroImportTests(unittest.TestCase):
         self.zotero, self.library = Zotero(self.root), Library(self.root)
         self.data = self.root / "Zotero"
         (self.data / "storage").mkdir(parents=True)
+        self.profile_root = self.root / "zotero-profile"
+        self.profile_root.mkdir()
+        patcher = mock.patch.object(zi, "default_profile_roots", return_value=[self.profile_root])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.zotero.close()
@@ -493,20 +520,190 @@ class ZoteroImportTests(unittest.TestCase):
         checks = {c["check"]: c["result"] for c in report["checks"]}
         self.assertEqual(set(checks), {"items-shape", "csljson", "attachment-link", "attachment-size",
                                        "trash-marker", "date-added-iso", "local-paths", "paging", "version",
-                                       "file-endpoint"})
+                                       "file-endpoint", "linked-file-endpoint"})
         self.assertTrue(set(checks.values()) <= {"confirmed", "differs", "unknown"})
         self.assertEqual(checks["attachment-link"], "confirmed")
         self.assertEqual(checks["trash-marker"], "unknown")
         self.assertEqual(checks["csljson"], "differs")  # Only one regular item carries csljson.
         self.assertEqual(report["items"]["item_types"]["attachment"], 5)
         self.assertEqual(report["attachments"]["link_modes"]["linked_file"], 1)
+        self.assertEqual(report["attachments"]["linked_files"], 1)
+        self.assertEqual(report["attachments"]["linked_pdfs"], 1)
+        self.assertEqual(report["attachments"]["linked_pdfs_relative"], 1)
         self.assertEqual(report["file_endpoint"]["status"], 404)
+        self.assertEqual(report["linked_file_endpoint"]["status"], 404)
         self.assertEqual(checks["file-endpoint"], "differs")
+        self.assertEqual(checks["linked-file-endpoint"], "differs")
         self.zotero.file_mode = "redirect"
+        self.zotero.linked_file_mode = "missing"
         report = json.loads(self.main("probe")[1])
         self.assertEqual(report["file_endpoint"]["location_scheme"], "file")
+        self.assertEqual(report["linked_file_endpoint"]["status"], 404)
         self.assertEqual({c["check"]: c["result"] for c in report["checks"]}["file-endpoint"], "confirmed")
+        self.assertEqual({c["check"]: c["result"] for c in report["checks"]}["linked-file-endpoint"], "differs")
+        self.zotero.linked_file_mode = "redirect"
+        probe_text = self.main("probe")[1]
+        self.assertNotIn("x.pdf", probe_text)
+        report = json.loads(probe_text)
+        self.assertEqual(report["linked_file_endpoint"]["location_scheme"], "file")
+        self.assertEqual({c["check"]: c["result"] for c in report["checks"]}["linked-file-endpoint"], "confirmed")
         self.assertTrue(all(method == "GET" for method, _ in self.zotero.requests))
+
+    def test_linked_pdf_uses_api_first_then_absolute_and_relative_paths(self):
+        linked_base = self.root / "LinkedPapers"
+        (linked_base / "sub").mkdir(parents=True)
+        rel_pdf = linked_base / "sub" / "rel.pdf"
+        rel_pdf.write_bytes(PDF + b"REL")
+        abs_pdf = self.root / "elsewhere" / "abs.pdf"
+        abs_pdf.parent.mkdir(parents=True)
+        abs_pdf.write_bytes(PDF + b"ABS")
+        self.zotero.items = [
+            item("AAAA0001", {"itemType": "journalArticle", "title": "Paper A"}),
+            item("LINKR001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:sub/rel.pdf"},
+                 parent="AAAA0001"),
+            item("BBBB0002", {"itemType": "journalArticle", "title": "Paper B"}),
+            item("LINKA002", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": str(abs_pdf)},
+                 parent="BBBB0002"),
+        ]
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        self.library.confirm([("LINKR001", "rel.pdf"), ("LINKA002", "abs.pdf")])
+        # 1) When Zotero 7's /items/<key>/file serves linked PDFs, upload directly without --linked-base.
+        self.zotero.linked_file_mode = "redirect"
+        code, text = self.main("files")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.uploads), 2)
+        self.assertTrue(any(p.endswith("/LINKR001/file") for _, p in self.zotero.requests))
+        # 2) When /file returns 404, fall back to data.path with --linked-base and absolute path.
+        self.zotero.linked_file_mode = "missing"
+        for f in self.library.pending.values():
+            f["status"] = "pending"
+        self.library.state = "running"
+        self.library.uploads.clear()
+        code, text = self.main("files", "--linked-base", str(linked_base))
+        self.assertEqual(code, 0, text)
+        uploaded = sorted(v[0] for v in self.library.uploads.values())
+        self.assertEqual(uploaded, sorted([PDF + b"REL", PDF + b"ABS"]))
+
+    def test_linked_base_reads_only_base_attachment_path_from_zotero_prefs(self):
+        linked_base = self.root / "PrefsLinkedBase"
+        (linked_base / "Novak").mkdir(parents=True)
+        (linked_base / "Novak" / "2501.01234.pdf").write_bytes(PDF + b"PREFS")
+        profile_dir = self.profile_root / "abcd1234.default"
+        profile_dir.mkdir()
+        (self.profile_root / "profiles.ini").write_text(
+            "[Install1234]\nDefault=abcd1234.default\n\n[Profile0]\nName=default\nIsRelative=1\nPath=abcd1234.default\nDefault=1\n",
+            encoding="utf-8",
+        )
+        escaped = json.dumps(str(linked_base))
+        (profile_dir / "prefs.js").write_text(
+            'user_pref("extensions.zotero.sync.server.username", "should-never-read");\n'
+            f'user_pref("extensions.zotero.baseAttachmentPath", {escaped});\n',
+            encoding="utf-8",
+        )
+        self.zotero.items = [
+            item("BBBB0002", {"itemType": "preprint", "title": "Preprint B"}),
+            item("LINKB001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:Novak/2501.01234.pdf"},
+                 parent="BBBB0002"),
+        ]
+        self.zotero.linked_file_mode = "missing"
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        self.library.confirm([("LINKB001", "2501.01234.pdf")])
+        code, text = self.main("files")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("should-never-read", text)
+        self.assertEqual([v[0] for v in self.library.uploads.values()], [PDF + b"PREFS"])
+
+    def test_linked_file_failure_reasons_unknown_base_missing_and_symlink(self):
+        linked_base = self.root / "LinkedErrors"
+        linked_base.mkdir()
+        real_pdf = self.root / "outside.pdf"
+        real_pdf.write_bytes(PDF + b"REAL")
+        sym_pdf = linked_base / "sym.pdf"
+        os.symlink(real_pdf, sym_pdf)
+        real_dir = self.root / "outside-dir"
+        real_dir.mkdir()
+        (real_dir / "nested.pdf").write_bytes(PDF + b"NESTED")
+        os.symlink(real_dir, linked_base / "symdir")
+        abs_sym = self.root / "abs-sym.pdf"
+        os.symlink(real_pdf, abs_sym)
+        not_pdf = linked_base / "notes.txt"
+        not_pdf.write_bytes(b"plain text")
+        self.zotero.items = [
+            item("P0000001", {"itemType": "journalArticle", "title": "Paper 1"}),
+            item("LINKU001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:need-base.pdf"},
+                 parent="P0000001"),
+            item("LINKM001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:missing.pdf"},
+                 parent="P0000001"),
+            item("LINKS001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:sym.pdf"},
+                 parent="P0000001"),
+            item("LINKS002", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:symdir/nested.pdf"},
+                 parent="P0000001"),
+            item("LINKS003", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": str(abs_sym)},
+                 parent="P0000001"),
+            item("LINKT001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:notes.txt"},
+                 parent="P0000001"),
+        ]
+        # 1) No --linked-base and no prefs.js -> linked-base-unknown with --linked-base hint.
+        self.zotero.linked_file_mode = "missing"
+        self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.library.confirm([("LINKU001", "need-base.pdf")])
+        code, text = self.main("files")
+        self.assertEqual(code, 1)
+        self.assertIn("linked-base-unknown 1", text)
+        self.assertIn("--linked-base", text)
+        # 2) With --linked-base -> distinct missing, symlink (file/dir/abs + redirect-symlink) and non-pdf reasons.
+        self.library.pending.clear()
+        self.library.uploads.clear()
+        self.library.confirm([
+            ("LINKM001", "missing.pdf"),
+            ("LINKS001", "sym.pdf"),
+            ("LINKS002", "nested.pdf"),
+            ("LINKS003", "abs-sym.pdf"),
+            ("LINKT001", "notes.txt"),
+        ])
+        self.zotero.linked_file_mode = "redirect-symlink"
+        code, text = self.main("files", "--linked-base", str(linked_base))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.library.uploads, {})
+        self.assertIn("linked-file-missing 1", text)
+        self.assertIn("linked-file-not-pdf 1", text)
+        self.assertIn("linked-file-symlink 3", text)
+
+    def test_standalone_linked_pdf_is_delivered_before_preview_and_warns_when_base_unknown(self):
+        linked_base = self.root / "StandaloneBase"
+        (linked_base / "scans").mkdir(parents=True)
+        (linked_base / "scans" / "linked scan.pdf").write_bytes(PDF + b"SOLOLINK")
+        self.zotero.items = [
+            item("LNKSL001", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/pdf", "path": "attachments:scans/linked scan.pdf"}),
+        ]
+        self.zotero.linked_file_mode = "missing"
+        # Without --linked-base: reported with linked-base-unknown and hint.
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.library.file_items, [])
+        self.assertIn("linked-base-unknown 1", text)
+        self.assertIn("--linked-base", text)
+        # Re-run with --linked-base: standalone linked PDF is delivered under linked/<key>/<name>.
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data),
+                               "--linked-base", str(linked_base))
+        self.assertEqual(code, 0, text)
+        self.assertEqual([f["path"] for f in self.library.file_items],
+                         ["linked/LNKSL001/linked scan.pdf"])
+        self.assertEqual(self.library.file_items[0]["bytes"], PDF + b"SOLOLINK")
+        saved = json.loads((self.library.config / zi.STATE_FILE).read_text())
+        self.assertEqual(saved["linked_base"], str(linked_base))
 
 
 if __name__ == "__main__":

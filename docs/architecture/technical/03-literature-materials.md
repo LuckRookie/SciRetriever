@@ -1521,7 +1521,7 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 **首选附件。**
 
-- 只有存进 Zotero 的 PDF 才可能成为首选附件：`contentType = application/pdf`，并且 `linkMode` 为 `imported_file` 或 `imported_url`。链接附件不当首选。
+- 能交出文件的 PDF 才可能成为首选附件：`contentType = application/pdf`，并且 `linkMode` 为 `imported_file`、`imported_url` 或 `linked_file`。链接附件里的 PDF 与存进 Zotero 的同等对待（Owner 2026-12-07：“改成一样上传”）；ADR 0057 只列入报告的做法，是因为当时由浏览器上传、只能读到 `storage` 文件夹，这条路已在 2026-12-04 取消。`linked_url` 没有文件，不当首选。
 - 父条目的 `links.attachment` 指向这样一个附件时，用它。
 - 否则按 `dateAdded` 最早、附件编号升序取第一个。
 - 文件的引用名是附件编号；文件名、大小（Zotero 给出时）与 md5 随附。md5 只帮程序找到文件，服务端仍以 sha256 为准（6.4.7）。
@@ -1529,22 +1529,22 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 **独立 PDF。**
 
-- 没有父条目、存进 Zotero 的 PDF，按 ADR 0063 第 2 节成为只有文件的条目（`file_only`）。
+- 没有父条目、能交出文件的 PDF（存进 Zotero 的或链接的），按 ADR 0063 第 2 节成为只有文件的条目（`file_only`）。
 - 它的字节要在预览之前交到 `/file-items`，相对路径写 `storage/<附件编号>/<文件名>`，按 6.4.3 配对。配上后与其他只有文件的条目一样认篇，默认入库。
 - 预览时还没交来的，计为 excluded，原因 `standalone-file-missing`。
 
 **不导入的内容。** 下列各项只按种类计入 `summary.excluded`，进入预览与报告：
 
-| 种类                         | 含义                                                                                         |
-| ---------------------------- | -------------------------------------------------------------------------------------------- |
-| `note`                       | 笔记                                                                                         |
-| `annotation-standalone-file` | 独立 PDF 上的批注（首版不导入）；其余批注不在这张表里，见 [6.4.13](#6413-从-zotero-导入批注) |
-| `additional-file`            | 同一条目里首选附件以外的 PDF                                                                 |
-| `non-pdf-file`               | 不是 PDF 的附件，如网页快照                                                                  |
-| `linked-file`、`linked-url`  | 链接附件                                                                                     |
-| `trashed-item`               | 回收站里的条目及其子条目（按 `data.deleted` 判断，待探测）                                   |
-| `child-without-parent`       | 父条目不在这一段里的子条目                                                                   |
-| `invalid-file-reference`     | 附件没有可用的文件名                                                                         |
+| 种类                         | 含义                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `note`                       | 笔记                                                                                                                |
+| `annotation-standalone-file` | 独立 PDF 上的批注（首版不导入）；其余批注不在这张表里，见 [6.4.13](#6413-从-zotero-导入批注)                        |
+| `additional-file`            | 同一条目里首选附件以外的 PDF                                                                                        |
+| `non-pdf-file`               | 不是 PDF 的附件，如网页快照                                                                                         |
+| `linked-url`                 | 网址链接附件（没有文件）；不是 PDF 的链接文件计入 `non-pdf-file`。2026-12-07 前的批次报告里还可能出现 `linked-file` |
+| `trashed-item`               | 回收站里的条目及其子条目（按 `data.deleted` 判断，待探测）                                                          |
+| `child-without-parent`       | 父条目不在这一段里的子条目                                                                                          |
+| `invalid-file-reference`     | 附件没有可用的文件名                                                                                                |
 
 **程序怎样读 Zotero。**
 
@@ -1559,7 +1559,7 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
   1. 接口给出的文件：`/items/<编号>/file` 直接给出字节，或跳转到本机的 `file://` 地址（待探测）；
   2. Zotero 数据文件夹里的 `storage/<附件编号>/`：只有一个 PDF 时取它；有多个时取文件名与附件 `filename` 相同的那个；都不符合时计为未交，不猜。
 - 数据文件夹取 Zotero 的默认位置（`~/Zotero`），可以用参数改。
-- 链接附件不在 `storage` 里，只列入报告。
+- 链接附件：接口不给文件时，按附件的 `data.path` 找。绝对路径直接用；`attachments:` 开头的相对路径按“链接附件根目录”还原，根目录取参数 `--linked-base`，没给时只从 Zotero 配置 `prefs.js` 读 `extensions.zotero.baseAttachmentPath` 这一项。只接受普通 `.pdf` 文件，不跟随符号链接；根目录未知、文件缺失、是符号链接或不是 PDF 时计为未交并写明原因，不猜。
 
 **续传。**
 
