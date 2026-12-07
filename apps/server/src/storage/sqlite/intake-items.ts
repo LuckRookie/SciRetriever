@@ -9,6 +9,19 @@ const {
     import.meta.url,
   ).href
 );
+const {
+  buildPossibleDuplicateTitleQuery,
+  POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
+  POSSIBLE_DUPLICATE_LAG_LIMIT,
+  POSSIBLE_DUPLICATE_UNINDEXED_LIMIT,
+}: typeof import("../../literature/possible-duplicate-query.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "../../literature/possible-duplicate-query.ts"
+      : "../../literature/possible-duplicate-query.js",
+    import.meta.url,
+  ).href
+);
 import {
   IMPORT_LIMITS,
   EMPTY_METADATA,
@@ -91,7 +104,8 @@ export interface StoredIntakeItem extends IntakeBatchItem {
   readonly retain_until?: string | null;
 }
 export type IntakeItemRead =
-  | { kind: "duplicate-candidates" }
+  | { kind: "possible-duplicate-candidates"; title: string }
+  | { kind: "possible-duplicate-revision" }
   | { kind: "pending-resolution-files"; batch_id: string; now: string }
   | { kind: "resolution-file"; batch_id: string; file_id: string; now: string }
   | { kind: "batch-candidates"; batch_id: string; item_id?: string }
@@ -288,6 +302,112 @@ export interface RecognitionState {
 const CLUES_UNREAD_SQL = `coalesce(json_extract(recognition_json,'$.clues.unread'),CASE WHEN json_extract(recognition_json,'$.clues.status')='image-only' THEN 'image-only' WHEN json_extract(recognition_json,'$.clues.reason')='clues-timeout' THEN 'reader-timeout' WHEN json_extract(recognition_json,'$.clues.reason')='encrypted-pdf' THEN 'encrypted-pdf' WHEN json_extract(recognition_json,'$.clues.reason') IN ('pdf-invalid','non-pdf-file') THEN 'invalid-pdf' ELSE 'reader-failed' END)`;
 const LIVE_LITERATURE_SQL = (column: string) =>
   `NOT EXISTS(SELECT 1 FROM intake_withdrawn_objects w WHERE w.object_kind='literature' AND w.object_id=${column}) AND NOT EXISTS(SELECT 1 FROM library_trash t WHERE t.literature_id=${column})`;
+
+export function readPossibleDuplicateRevision(db: DatabaseSync): number {
+  const row = db
+    .prepare("SELECT revision FROM retrieval_source_revision WHERE singleton=1")
+    .get() as { revision?: number | bigint } | undefined;
+  return Number(row?.revision ?? 0);
+}
+
+/**
+ * Bounded candidate projection for possible-duplicate checks (no full-table scan):
+ * 1. Top BM25 title matches from `literature_search_fts` (capped at 50);
+ * 2. Recently changed literatures after `retrieval_change_state.processed_position`
+ *    (bounded tail of `retrieval_changes`, capped at 50 distinct IDs);
+ * 3. Recent `literature_intake` rows (and `intake_at IS NULL` rows) still absent
+ *    from `literature_search_fts_content` (bounded inner scan of 200 each).
+ * Finally hydrates only those candidate IDs from `literature_metadata` + authors,
+ * excluding withdrawn and trashed literatures.
+ */
+export function queryPossibleDuplicateCandidates(
+  db: DatabaseSync,
+  title: string,
+): {
+  readonly revision: number;
+  readonly candidates: readonly {
+    readonly literature_id: LiteratureId;
+    readonly title: string | null;
+    readonly authors: ReturnType<typeof parseLiteratureMetadata>["authors"];
+    readonly publication_year: number | null;
+    readonly publication_form: ReturnType<
+      typeof parseLiteratureMetadata
+    >["publication_form"];
+  }[];
+} {
+  const revision = readPossibleDuplicateRevision(db);
+  const candidateIds = new Set<string>();
+
+  const ftsQuery = buildPossibleDuplicateTitleQuery(title);
+  if (ftsQuery !== null) {
+    const ftsRows = db
+      .prepare(
+        `SELECT literature_id FROM literature_search_fts WHERE literature_search_fts MATCH ? AND ${LIVE_LITERATURE_SQL("literature_search_fts.literature_id")} ORDER BY bm25(literature_search_fts), literature_id LIMIT ?`,
+      )
+      .all(ftsQuery, POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT);
+    for (const row of ftsRows) candidateIds.add(String(row.literature_id));
+  }
+
+  // Unprocessed retrieval_changes rows cover recently admitted/edited papers
+  // whose index state may still be lagging behind the catalog.
+  const lagRows = db
+    .prepare(
+      "SELECT literature_id FROM retrieval_changes WHERE position > coalesce((SELECT processed_position FROM retrieval_change_state WHERE singleton=1),0) ORDER BY position DESC LIMIT ?",
+    )
+    .all(POSSIBLE_DUPLICATE_UNINDEXED_LIMIT);
+  let lagAdded = 0;
+  for (const row of lagRows) {
+    if (lagAdded >= POSSIBLE_DUPLICATE_LAG_LIMIT) break;
+    const id = String(row.literature_id);
+    if (!candidateIds.has(id)) {
+      candidateIds.add(id);
+      lagAdded++;
+    }
+  }
+
+  // Also cover any recent/un-timestamped literature_intake rows missing from
+  // literature_search_fts_content even after retrieval_changes was processed.
+  const unindexedRecent = db
+    .prepare(
+      `SELECT recent.literature_id FROM (SELECT literature_id FROM literature_intake ORDER BY intake_at DESC, literature_id ASC LIMIT ?) recent WHERE NOT EXISTS(SELECT 1 FROM literature_search_fts_content f WHERE f.c0=recent.literature_id) AND ${LIVE_LITERATURE_SQL("recent.literature_id")}`,
+    )
+    .all(POSSIBLE_DUPLICATE_UNINDEXED_LIMIT);
+  for (const row of unindexedRecent)
+    candidateIds.add(String(row.literature_id));
+
+  const unindexedNull = db
+    .prepare(
+      `SELECT recent.literature_id FROM (SELECT literature_id FROM literature_intake WHERE intake_at IS NULL ORDER BY literature_id ASC LIMIT ?) recent WHERE NOT EXISTS(SELECT 1 FROM literature_search_fts_content f WHERE f.c0=recent.literature_id) AND ${LIVE_LITERATURE_SQL("recent.literature_id")}`,
+    )
+    .all(POSSIBLE_DUPLICATE_UNINDEXED_LIMIT);
+  for (const row of unindexedNull) candidateIds.add(String(row.literature_id));
+
+  if (!candidateIds.size) return { revision, candidates: [] };
+
+  const candidates = db
+    .prepare(
+      `SELECT m.literature_id,m.title,m.publication_year,m.publication_form,(SELECT json_group_array(json_object('kind',kind,'display_name',display_name,'given_name',given_name,'family_name',family_name,'orcid',orcid,'affiliations',json('[]'))) FROM (SELECT literature_id,ordinal,kind,display_name,given_name,family_name,orcid FROM literature_metadata_authors a WHERE a.literature_id=m.literature_id ORDER BY ordinal)) AS authors_json FROM literature_metadata m WHERE m.literature_id IN (SELECT value FROM json_each(?)) AND m.title IS NOT NULL AND ${LIVE_LITERATURE_SQL("m.literature_id")} ORDER BY m.literature_id`,
+    )
+    .all(JSON.stringify([...candidateIds]))
+    .map((row) => {
+      const metadata = parseLiteratureMetadata({
+        ...EMPTY_METADATA,
+        title: row.title,
+        authors: JSON.parse(String(row.authors_json)),
+        publication_year: row.publication_year,
+        publication_form: row.publication_form,
+      });
+      return {
+        literature_id: parseLiteratureId(row.literature_id),
+        title: metadata.title,
+        authors: metadata.authors,
+        publication_year: metadata.publication_year,
+        publication_form: metadata.publication_form,
+      };
+    });
+  return { revision, candidates };
+}
+
 export function readIntakeItem(db: DatabaseSync, r: IntakeItemRead): unknown {
   if (r.kind === "clues-unread") {
     const counts = emptyIntakeCluesUnread() as {
@@ -353,28 +473,10 @@ export function readIntakeItem(db: DatabaseSync, r: IntakeItemRead): unknown {
         )
         .get(r.batch_id, r.file_id, r.now)?.item_id ?? null
     );
-  if (r.kind === "duplicate-candidates")
-    return db
-      .prepare(
-        "SELECT m.literature_id,m.title,m.publication_year,m.publication_form,(SELECT json_group_array(json_object('kind',kind,'display_name',display_name,'given_name',given_name,'family_name',family_name,'orcid',orcid,'affiliations',json('[]'))) FROM (SELECT literature_id,ordinal,kind,display_name,given_name,family_name,orcid FROM literature_metadata_authors a WHERE a.literature_id=m.literature_id ORDER BY ordinal)) AS authors_json FROM literature_metadata m WHERE m.title IS NOT NULL AND NOT EXISTS(SELECT 1 FROM intake_withdrawn_objects w WHERE w.object_kind='literature' AND w.object_id=m.literature_id) AND NOT EXISTS(SELECT 1 FROM library_trash t WHERE t.literature_id=m.literature_id) ORDER BY m.literature_id",
-      )
-      .all()
-      .map((row) => {
-        const metadata = parseLiteratureMetadata({
-          ...EMPTY_METADATA,
-          title: row.title,
-          authors: JSON.parse(String(row.authors_json)),
-          publication_year: row.publication_year,
-          publication_form: row.publication_form,
-        });
-        return {
-          literature_id: parseLiteratureId(row.literature_id),
-          title: metadata.title,
-          authors: metadata.authors,
-          publication_year: metadata.publication_year,
-          publication_form: metadata.publication_form,
-        };
-      });
+  if (r.kind === "possible-duplicate-revision")
+    return readPossibleDuplicateRevision(db);
+  if (r.kind === "possible-duplicate-candidates")
+    return queryPossibleDuplicateCandidates(db, r.title);
   if (r.kind === "batch-candidates")
     return db
       .prepare(
@@ -416,12 +518,14 @@ export function readIntakeItem(db: DatabaseSync, r: IntakeItemRead): unknown {
     if (!row) fail("intake-item-missing");
     return stored(row);
   }
-  return db
-    .prepare(
-      "SELECT item_id,batch_id,origin,sequence,record_index,external_id,title,file_name,candidate_transfer_id,recognition_json,possible_duplicates_json,unpaired,needs_decision,decision_json,decided_by,decided_at,disposition,literature_id,retain_until,created_at FROM intake_items WHERE batch_id=? ORDER BY created_at,rowid",
-    )
-    .all(r.batch_id)
-    .map(stored);
+  if (r.kind === "all")
+    return db
+      .prepare(
+        "SELECT item_id,batch_id,origin,sequence,record_index,external_id,title,file_name,candidate_transfer_id,recognition_json,possible_duplicates_json,unpaired,needs_decision,decision_json,decided_by,decided_at,disposition,literature_id,retain_until,created_at FROM intake_items WHERE batch_id=? ORDER BY created_at,rowid",
+      )
+      .all(r.batch_id)
+      .map(stored);
+  fail("intake-read-unsupported");
 }
 export function writeIntakeItem(db: DatabaseSync, r: IntakeItemWrite): unknown {
   if (r.kind === "resolution-intent") {

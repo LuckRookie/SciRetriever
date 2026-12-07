@@ -12,10 +12,13 @@ import {
   type LiteratureMetadata,
 } from "@sciretriever/contracts";
 import {
+  buildPossibleDuplicateTitleQuery,
   findPossibleDuplicates,
   PossibleDuplicateService,
+  type PossibleDuplicateCandidateQueryResult,
   type PossibleDuplicatePaper,
 } from "../src/literature/possible-duplicates.js";
+import { SQLITE_READ_LANES } from "../src/storage/sqlite/read-lanes.js";
 import {
   SCHEMA_FINGERPRINT_V16,
   SCHEMA_MANIFEST_V16,
@@ -242,9 +245,10 @@ it("uses only identity preview and a read-only snapshot, excluding withdrawn lit
     }
     const preview = vi.spyOn(app.identity, "preview");
     const publish = vi.spyOn(app.identity, "observe");
-    const read = vi.fn(() =>
-      app.importSessions.fileItems.read<PossibleDuplicatePaper[]>({
-        kind: "duplicate-candidates",
+    const read = vi.fn((title: string) =>
+      app.importSessions.fileItems.read<PossibleDuplicateCandidateQueryResult>({
+        kind: "possible-duplicate-candidates",
+        title,
       }),
     );
     const service = new PossibleDuplicateService(read, app.identity);
@@ -378,10 +382,13 @@ it("reports false positives and false negatives against a labelled synthetic cat
       );
     }
     const service = new PossibleDuplicateService(
-      () =>
-        app.importSessions.fileItems.read<PossibleDuplicatePaper[]>({
-          kind: "duplicate-candidates",
-        }),
+      (title) =>
+        app.importSessions.fileItems.read<PossibleDuplicateCandidateQueryResult>(
+          {
+            kind: "possible-duplicate-candidates",
+            title,
+          },
+        ),
       app.identity,
     );
     const started = performance.now();
@@ -400,6 +407,297 @@ it("reports false positives and false negatives against a labelled synthetic cat
         ...counts,
         elapsed_ms: performance.now() - started,
       }),
+    );
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("builds safe FTS5 title queries with stopword filtering, escaping, CJK bigrams and removes duplicate-candidates", () => {
+  expect(
+    buildPossibleDuplicateTitleQuery(
+      "Solid electrolytes and their molecular structure",
+    ),
+  ).toBe('title : ("solid" OR "electrolytes" OR "molecular" OR "structure")');
+  expect(
+    buildPossibleDuplicateTitleQuery(
+      'What is "quantum" (a-b): c*d ^e +f AND OR NOT NEAR?',
+    ),
+  ).toBe('title : ("quantum" OR "quant"*)');
+  expect(buildPossibleDuplicateTitleQuery("--- ??? ***")).toBeNull();
+  expect(buildPossibleDuplicateTitleQuery("On the")).toBe(
+    'title : ("on" OR "the")',
+  );
+  expect(buildPossibleDuplicateTitleQuery("Electrolytes")).toBe(
+    'title : ("electrolytes" OR "electrolyt"*)',
+  );
+  const cjk = buildPossibleDuplicateTitleQuery("固态电解质分子结构");
+  expect(cjk).toContain('"固 态"');
+  expect(cjk).toContain('"结 构"');
+  expect(cjk).toContain('"固态电解质分子结构"');
+
+  expect(SQLITE_READ_LANES.short.requests).toContain(
+    "import_read.items-read.possible-duplicate-candidates",
+  );
+  expect(SQLITE_READ_LANES.short.requests).toContain(
+    "import_read.items-read.possible-duplicate-revision",
+  );
+  expect(SQLITE_READ_LANES.short.requests).not.toContain(
+    "import_read.items-read.duplicate-candidates",
+  );
+  expect(SQLITE_READ_LANES.long.requests).not.toContain(
+    "import_read.items-read.duplicate-candidates",
+  );
+});
+
+it("matches full-catalog duplicate results across similar, dissimilar, CJK, special-char, unindexed and same-batch papers, and supports out-of-lock prefetch", async () => {
+  const home = await mkdtemp(
+    join(tmpdir(), "sciretriever-possible-duplicates-fts-"),
+  );
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  try {
+    // 1. Old full-table read kind `duplicate-candidates` no longer exists.
+    await expect(
+      app.importSessions.fileItems.read({
+        kind: "duplicate-candidates",
+      } as never),
+    ).rejects.toThrow();
+
+    // Seed diverse catalog papers: English, CJK, punctuation-heavy, unindexed (lag & caught-up), unrelated.
+    const catalogPapers: PossibleDuplicatePaper[] = [
+      paper(1, {
+        title: "Solid electrolytes and their molecular structures",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2020,
+      }),
+      paper(2, {
+        title: "固态电解质及其分子结构研究",
+        authors: [author("Wei Zhang", "Zhang")],
+        publication_year: 2023,
+      }),
+      paper(3, {
+        title: 'Quantum (non-local): "spin-orbit" coupling* in oxides',
+        authors: [author("Ada Lovelace", "Lovelace")],
+        publication_year: 2022,
+      }),
+      paper(4, {
+        title: "Unindexed thermal barrier coatings in turbines",
+        authors: [author("Lin Chen", "Chen")],
+        publication_year: 2021,
+      }),
+      paper(5, {
+        title: "Unindexed post-refresh lattice vibrations in alloys",
+        authors: [author("Ming Liu", "Liu")],
+        publication_year: 2024,
+      }),
+      paper(6, {
+        title: "Completely unrelated botanical taxonomy catalog",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2020,
+      }),
+    ];
+
+    for (const entry of catalogPapers) {
+      await app.database.putLiterature(
+        parseLiterature({
+          literature_id: entry.literature_id,
+          meta_literature_id: randomUUID(),
+          version_role: "other",
+          status: "UNREVIEWED",
+          metadata: {
+            ...EMPTY_METADATA,
+            title: entry.title,
+            authors: entry.authors,
+            publication_year: entry.publication_year,
+            publication_form: entry.publication_form,
+          },
+        }),
+      );
+    }
+
+    // Simulate unindexed papers:
+    // - paper 4: missing from literature_search_fts while still in retrieval_changes lag
+    // - paper 5: missing from literature_search_fts AFTER retrieval_change_state caught up
+    const db = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      // Advance processed_position past paper 5, then re-insert a lag entry only for paper 4.
+      db.prepare(
+        "DELETE FROM literature_search_fts WHERE rowid IN (SELECT id FROM literature_search_fts_content WHERE c0 IN (?,?))",
+      ).run(id(4), id(5));
+      db.prepare(
+        "UPDATE retrieval_change_state SET processed_position=(SELECT coalesce(max(position),0) FROM retrieval_changes) WHERE singleton=1",
+      ).run();
+      db.prepare("INSERT INTO retrieval_changes(literature_id) VALUES(?)").run(
+        id(4),
+      );
+    } finally {
+      db.close();
+    }
+
+    const probes: LiteratureMetadata[] = [
+      metadata({
+        title: "Solid electrolytes and their molecular structure",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2021,
+      }),
+      metadata({
+        title: "固态电解质及其分子结构研",
+        authors: [author("Wei Zhang", "Zhang")],
+        publication_year: 2023,
+      }),
+      metadata({
+        title: 'Quantum (non-local): "spin-orbit" coupling in oxides',
+        authors: [author("Ada Lovelace", "Lovelace")],
+        publication_year: 2022,
+      }),
+      metadata({
+        title: "Unindexed thermal barrier coating in turbines",
+        authors: [author("Lin Chen", "Chen")],
+        publication_year: 2021,
+      }),
+      metadata({
+        title: "Unindexed post-refresh lattice vibration in alloys",
+        authors: [author("Ming Liu", "Liu")],
+        publication_year: 2024,
+      }),
+      metadata({
+        title: "Non-matching astrophysics dark matter halo survey",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2020,
+      }),
+    ];
+
+    for (const probe of probes) {
+      const expected = findPossibleDuplicates(probe, catalogPapers);
+      const actual = await app.importSessions.possibleDuplicates.find(
+        observation(probe),
+        false,
+      );
+      expect(actual).toEqual(expected);
+    }
+
+    // 2. Prefetch outside write lock: skips re-query when revision unchanged,
+    // and invalidates + re-queries when a concurrent literature write happens.
+    const spyRead = vi.fn((title: string) =>
+      app.importSessions.fileItems.read<PossibleDuplicateCandidateQueryResult>({
+        kind: "possible-duplicate-candidates",
+        title,
+      }),
+    );
+    const spyRevision = vi.fn(() =>
+      app.importSessions.fileItems.read<number>({
+        kind: "possible-duplicate-revision",
+      }),
+    );
+    const prefetchedService = new PossibleDuplicateService(
+      spyRead,
+      app.identity,
+      spyRevision,
+    );
+    const probeMeta = metadata({
+      title: "Solid electrolytes and their molecular structure",
+      authors: [author("Jane Doe", "Doe")],
+      publication_year: 2020,
+    });
+    const prefetched = await prefetchedService.prefetch(probeMeta, false);
+    expect(prefetched).not.toBeNull();
+    expect(spyRead).toHaveBeenCalledTimes(1);
+    const reused = await prefetchedService.find(observation(probeMeta), false, {
+      prefetched,
+    });
+    expect(reused.map((p) => p.literature_id)).toEqual([id(1)]);
+    expect(spyRead).toHaveBeenCalledTimes(1);
+    expect(spyRevision).toHaveBeenCalledTimes(1);
+
+    // Concurrent write bumps revision -> prefetch is invalidated and re-queried.
+    const concurrentMeta = metadata({
+      title: "Concurrent acoustic metamaterial wave propagation study",
+      authors: [author("Sam Park", "Park")],
+      publication_year: 2025,
+    });
+    const stalePrefetch = await prefetchedService.prefetch(
+      concurrentMeta,
+      false,
+    );
+    expect(stalePrefetch).not.toBeNull();
+    await app.database.putLiterature(
+      parseLiterature({
+        literature_id: id(7),
+        meta_literature_id: randomUUID(),
+        version_role: "other",
+        status: "UNREVIEWED",
+        metadata: {
+          ...EMPTY_METADATA,
+          title: "Concurrent acoustic metamaterial wave propagation studies",
+          authors: [author("Sam Park", "Park")],
+          publication_year: 2025,
+        },
+      }),
+    );
+    const refreshed = await prefetchedService.find(
+      observation(concurrentMeta),
+      false,
+      { prefetched: stalePrefetch },
+    );
+    expect(refreshed.map((p) => p.literature_id)).toEqual([id(7)]);
+
+    // 3. Same-batch two papers with nearly identical titles and no identifiers:
+    // paper 2 must detect paper 1 admitted earlier in the same batch.
+    const batch = await app.importSessions.create(
+      { format: "records", source: null, scope: "Same-batch duplicates" },
+      { kind: "local", origin: "cli" },
+    );
+    const records = [
+      {
+        external_id: "rec-1",
+        metadata: {
+          ...EMPTY_METADATA,
+          title: "Batch amorphous silicon thin film photovoltaic efficiency",
+          authors: [author("Nora Wu", "Wu")],
+          publication_year: 2025,
+        },
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+      {
+        external_id: "rec-2",
+        metadata: {
+          ...EMPTY_METADATA,
+          title: "Batch amorphous silicon thin film photovoltaic efficiencys",
+          authors: [author("Nora Wu", "Wu")],
+          publication_year: 2025,
+        },
+        source_type: null,
+        groups: [],
+        user_tags: [],
+        files: [],
+        annotations: [],
+      },
+    ];
+    await app.importSessions.putData(batch.batch_id, 0, {
+      records,
+      groups: [],
+    });
+    await app.importSessions.confirm(batch.batch_id);
+    const items = await app.importSessions.items(batch.batch_id);
+    expect(items.items).toHaveLength(2);
+    const second = items.items.find(
+      (i) => i.title === records[1]!.metadata.title,
+    );
+    const first = items.items.find(
+      (i) => i.title === records[0]!.metadata.title,
+    );
+    expect(first?.possible_duplicates).toEqual([]);
+    expect(second?.possible_duplicates).toHaveLength(1);
+    expect(second?.possible_duplicates[0]?.title).toBe(
+      records[0]!.metadata.title,
     );
   } finally {
     await app.close();

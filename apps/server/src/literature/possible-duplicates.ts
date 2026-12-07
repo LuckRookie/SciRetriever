@@ -9,6 +9,14 @@ import type { LiteratureIdentityService } from "./identity.js";
 import { fallbackIdentityKey } from "./identity-rules.js";
 import { recognitionSimilarity } from "./intake-recognition.js";
 
+export {
+  buildPossibleDuplicateTitleQuery,
+  POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
+  POSSIBLE_DUPLICATE_LAG_LIMIT,
+  POSSIBLE_DUPLICATE_MAX_QUERY_TERMS,
+  POSSIBLE_DUPLICATE_UNINDEXED_LIMIT,
+} from "./possible-duplicate-query.js";
+
 /** A read-only bibliography projection; no document, observation or asset bytes. */
 export interface PossibleDuplicatePaper {
   readonly literature_id: LiteratureId;
@@ -18,6 +26,15 @@ export interface PossibleDuplicatePaper {
   readonly publication_form: LiteratureMetadata["publication_form"];
 }
 export type PossibleDuplicate = IntakeBatchItem["possible_duplicates"][number];
+export interface PossibleDuplicateCandidateQueryResult {
+  readonly revision: number;
+  readonly candidates: readonly PossibleDuplicatePaper[];
+}
+export interface PrefetchedDuplicateCandidates {
+  readonly title: string;
+  readonly revision: number;
+  readonly candidates: readonly PossibleDuplicatePaper[];
+}
 
 function firstFamily(metadata: Pick<LiteratureMetadata, "authors">) {
   const author = metadata.authors[0];
@@ -95,24 +112,55 @@ type IdentityPreview = Awaited<
 >;
 export class PossibleDuplicateService {
   constructor(
-    private readonly read: () => Promise<readonly PossibleDuplicatePaper[]>,
+    private readonly readCandidates: (
+      title: string,
+    ) => Promise<
+      readonly PossibleDuplicatePaper[] | PossibleDuplicateCandidateQueryResult
+    >,
     private readonly identity: Pick<LiteratureIdentityService, "preview">,
+    private readonly readRevision?: () => Promise<number>,
   ) {}
+  /** Prefetch bounded candidates for one title outside the catalog write lock. */
+  async prefetch(
+    metadata: Pick<LiteratureMetadata, "identifiers" | "title">,
+    hasSourceLibrary: boolean,
+  ): Promise<PrefetchedDuplicateCandidates | null> {
+    const title = metadata.title;
+    if (hasSourceLibrary || metadata.identifiers.length || !title) return null;
+    const loaded = await this.readCandidates(title);
+    if (!("candidates" in loaded)) return null;
+    return {
+      title,
+      revision: loaded.revision,
+      candidates: loaded.candidates,
+    };
+  }
   async find(
     observation: MetadataObservation,
     hasSourceLibrary: boolean,
     options: {
-      readonly snapshot?: readonly PossibleDuplicatePaper[];
       readonly assessment?: Pick<IdentityPreview, "disposition">;
+      readonly prefetched?: PrefetchedDuplicateCandidates | null;
     } = {},
   ): Promise<readonly PossibleDuplicate[]> {
-    if (hasSourceLibrary || observation.metadata.identifiers.length) return [];
+    const title = observation.metadata.title;
+    if (hasSourceLibrary || observation.metadata.identifiers.length || !title)
+      return [];
     const assessment =
       options.assessment ?? (await this.identity.preview(observation));
     if (assessment.disposition !== "created") return [];
-    return findPossibleDuplicates(
-      observation.metadata,
-      options.snapshot ?? (await this.read()),
-    );
+    let candidates: readonly PossibleDuplicatePaper[];
+    if (
+      options.prefetched &&
+      options.prefetched.title === title &&
+      this.readRevision &&
+      (await this.readRevision()) === options.prefetched.revision
+    ) {
+      candidates = options.prefetched.candidates;
+    } else {
+      const loaded = await this.readCandidates(title);
+      candidates = "candidates" in loaded ? loaded.candidates : loaded;
+    }
+    return findPossibleDuplicates(observation.metadata, candidates);
   }
 }

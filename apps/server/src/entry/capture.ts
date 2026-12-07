@@ -29,7 +29,7 @@ import type { StoredImportSession } from "../storage/sqlite/import-engine.js";
 import type { StoredIntakeItem } from "../storage/sqlite/intake-items.js";
 import {
   PossibleDuplicateService,
-  type PossibleDuplicatePaper,
+  type PossibleDuplicateCandidateQueryResult,
 } from "../literature/possible-duplicates.js";
 
 export class CaptureError extends Error {
@@ -74,17 +74,34 @@ export class CaptureService {
     this.now = options.now ?? Date.now;
     this.duplicates =
       intake?.possibleDuplicates ??
-      new PossibleDuplicateService(async () => {
-        const value = await database.run<{
-          ok: boolean;
-          value: PossibleDuplicatePaper[];
-        }>({
-          kind: "import_read",
-          action: { op: "items-read", query: { kind: "duplicate-candidates" } },
-        });
-        if (!value.ok) throw new CaptureError("intake-unavailable");
-        return value.value;
-      }, identity);
+      new PossibleDuplicateService(
+        async (title) => {
+          const value = await database.run<{
+            ok: boolean;
+            value: PossibleDuplicateCandidateQueryResult;
+          }>({
+            kind: "import_read",
+            action: {
+              op: "items-read",
+              query: { kind: "possible-duplicate-candidates", title },
+            },
+          });
+          if (!value.ok) throw new CaptureError("intake-unavailable");
+          return value.value;
+        },
+        identity,
+        async () => {
+          const value = await database.run<{ ok: boolean; value: number }>({
+            kind: "import_read",
+            action: {
+              op: "items-read",
+              query: { kind: "possible-duplicate-revision" },
+            },
+          });
+          if (!value.ok) throw new CaptureError("intake-unavailable");
+          return value.value;
+        },
+      );
     intake?.setPagePdfHandler((s, item, chunks, signal) => {
       const previous = this.pdfUploads.get(item.item_id);
       const operation = this.tracked(async () => {
@@ -277,6 +294,9 @@ export class CaptureService {
     const promise = this.tracked(async () => {
       // Keep duplicate assessment and identity/checkpoint publication in one
       // short catalog admission. Completion and all file preparation stay out.
+      const prefetchedDuplicates = !r.page.is_pdf
+        ? await this.duplicates.prefetch(r.metadata, false)
+        : null;
       const admitted = await this.writes.run(async () => {
         const prior = await this.database.run<{
           ok: boolean;
@@ -441,6 +461,7 @@ export class CaptureService {
           } else {
             const candidates = await this.duplicates.find(observation, false, {
               assessment: preview,
+              prefetched: prefetchedDuplicates,
             });
             if (candidates.length) {
               targetId = candidates[0]!.literature_id;
@@ -684,6 +705,10 @@ export class CaptureService {
       );
     }
     const recognized = await intake.fileItems.recognizeItem(staged, signal);
+    const prefetchedDuplicates = await this.duplicates.prefetch(
+      recognized.metadata,
+      false,
+    );
     const { owner, accepted, file, matchedBy, libraryTitle } =
       await this.writes.run(async () => {
         const owner = await intake.fileItems.read<{
@@ -700,7 +725,9 @@ export class CaptureService {
         );
         const duplicates = owner
           ? []
-          : await this.duplicates.find(observation, false);
+          : await this.duplicates.find(observation, false, {
+              prefetched: prefetchedDuplicates,
+            });
         const bestDuplicate = duplicates[0] ?? null;
         const previewBefore =
           !owner && !bestDuplicate

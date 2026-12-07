@@ -113,7 +113,7 @@ import type { FileClueReader } from "../literature/file-clues.js";
 import type { StoredIntakeItem } from "../storage/sqlite/intake-items.js";
 import {
   PossibleDuplicateService,
-  type PossibleDuplicatePaper,
+  type PossibleDuplicateCandidateQueryResult,
 } from "../literature/possible-duplicates.js";
 import { parseReferenceCitationMetadata } from "../literature/reference-citation.js";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
@@ -642,11 +642,16 @@ export class ImportSessionService extends ImportSessionReadService {
       (s, work) => this.libraryMatch(s, work),
     );
     this.possibleDuplicates = new PossibleDuplicateService(
-      () =>
-        this.fileItems.read<PossibleDuplicatePaper[]>({
-          kind: "duplicate-candidates",
+      (title) =>
+        this.fileItems.read<PossibleDuplicateCandidateQueryResult>({
+          kind: "possible-duplicate-candidates",
+          title,
         }),
       identity,
+      () =>
+        this.fileItems.read<number>({
+          kind: "possible-duplicate-revision",
+        }),
     );
     if (options.maintain === true) {
       this.timer = setInterval(() => {
@@ -1944,7 +1949,6 @@ export class ImportSessionService extends ImportSessionReadService {
         prepared.lookup.values(),
         autoAdmit ? () => this.autoAdmitAfterRecognition(id) : undefined,
       );
-      let duplicateSnapshot: readonly PossibleDuplicatePaper[] | undefined;
       for (const sequence of prepared.sequences)
         for (const item of prepared.decoded.get(sequence)!.items) {
           if (!item.record) {
@@ -2066,21 +2070,12 @@ export class ImportSessionService extends ImportSessionReadService {
             (!record.metadata.identifiers.length ||
               !!retained?.possible_duplicates.length)
           ) {
-            if (decision.disposition === "created")
-              duplicateSnapshot ??= await this.fileItems.read<
-                PossibleDuplicatePaper[]
-              >({ kind: "duplicate-candidates" });
             const candidates = owner
               ? []
               : await this.possibleDuplicates.find(
                   this.observation(s, record),
                   false,
-                  {
-                    assessment: decision,
-                    ...(duplicateSnapshot
-                      ? { snapshot: duplicateSnapshot }
-                      : {}),
-                  },
+                  { assessment: decision },
                 );
             const itemId =
               sequence === IMPORT_LIMITS.parts
@@ -2579,6 +2574,17 @@ export class ImportSessionService extends ImportSessionReadService {
     pathState: PathFoldersCheckpoint | null = null,
   ) {
     const id = s.batch_id;
+    // Prefetch bounded duplicate candidates outside the catalog write lock;
+    // inside writes.run, PossibleDuplicateService reuses them if catalog
+    // revision is unchanged and re-queries only on a concurrent write.
+    const prefetchedDuplicates =
+      !resolving &&
+      item.record &&
+      (s.source.identity === "adhoc" || sequence === IMPORT_LIMITS.parts) &&
+      !item.record.metadata.identifiers.length &&
+      item.record.metadata.title
+        ? await this.possibleDuplicates.prefetch(item.record.metadata, false)
+        : null;
     await this.writes.run(async () => {
       const current = await this.stored(id);
       if (
@@ -2735,6 +2741,7 @@ export class ImportSessionService extends ImportSessionReadService {
               ? []
               : await this.possibleDuplicates.find(observation, false, {
                   assessment,
+                  prefetched: prefetchedDuplicates,
                 });
             await this.fileItems.write<StoredIntakeItem>({
               kind: "duplicates",

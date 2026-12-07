@@ -105,7 +105,7 @@ metadata_only 仅存 intake_batches.request_json，不增加列；import-engine 
 
 [intake-items.ts](intake-items.ts) 读写已有条目表的文件暂存引用、配对与认篇工作 JSON、决定和书目待补标记，不增表。SHA-256 对应包括被撤回内容；恢复仅移除所对应文献及其材料、成员与批注的撤回标记。人工保存标题与按标识入库时，标记清除并入元数据发布事务。
 
-该模块的 `duplicate-candidates` 只读投影按一次 SQL 快照返回标题、有序作者、年份与出版形式，排除已撤回文献；它不读取正文、来源记录或资产字节，不形成身份或合并决定。
+该模块的 `possible-duplicate-candidates` 只读投影在短读通道内通过 `literature_search_fts`（按标题词项 BM25 取前 50 篇）叠加有界的未入索引/索引滞后兜底（`retrieval_changes` 未处理尾部与 `literature_intake` 近期缺行）返回标题、有序作者、年份与出版形式，排除已撤回与回收站文献；配合 `possible-duplicate-revision` 标量版本号支持在写锁外预取候选，不扫全库，不读取正文、来源记录或资产字节，不形成身份或合并决定。
 
 `intake-items.ts` 还保存首次预览物化的数据条目、可能重复候选、决定审计与三十天保留期限。`lookup-stage` 在确认之前暂存 `lookup` 分段的每一行：行号、原文或原因变了的行与不再出现的行删去重建，其余保留认篇结果与决定；确认后不再改动。普通条目和批次成员写入仍检查原状态；结束后的决定与文件结算走专用受限操作。`import-engine.ts` 在同一事务里替换待决定回执并更新原批次成员与结果，过期清理保留 `decision-expired` 报告原因，不重开批次、不改变身份规则或表结构。
 
