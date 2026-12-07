@@ -250,8 +250,11 @@ it("continues fixed Unicode Markdown without rebuilding stable blocks and recove
 }, 90000);
 
 it("keeps the latest outline target, text settings and reading position across a tab switch and searches the loaded range", async () => {
+  // Without reading layers: an annotated copy reads its whole text at once,
+  // so there is no loaded range to search within.
   const w = await nextWorkspace({
     ready: "body",
+    layers: false,
     setup: async (env) =>
       env.setText(
         "# Original document\n\n" +
@@ -493,8 +496,11 @@ it("keeps a verified PDF download available when its worker fails and supports r
 }, 60000);
 
 it("discards a late automatic text continuation after the reader closes", async () => {
+  // A paper without reading layers: one with them reads its whole text at
+  // once (an annotated copy is never a long document), so nothing continues.
   const w = await nextWorkspace({
     ready: "body",
+    layers: false,
     setup: async (env) => env.setText(longDocument),
   });
   let release!: () => void;

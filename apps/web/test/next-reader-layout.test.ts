@@ -531,7 +531,7 @@ it("records the place before the marks list moves the reader", async () => {
     // Read far on, then go to the mark from the list. The place is the block
     // at the reading line and where the line falls in it (spec 4.1): put the
     // line inside a block, not in the space between two.
-    const left = await body.evaluate((el) => {
+    await body.evaluate((el) => {
       el.scrollTop = 6000;
       const header = el.querySelector<HTMLElement>(
           ".reader-view:not([hidden]) .reader-page-header",
@@ -548,9 +548,19 @@ it("records the place before the marks list moves the reader", async () => {
       ].find((b) => b.getBoundingClientRect().bottom > line);
       const top = block?.getBoundingClientRect().top ?? line;
       if (top > line) el.scrollTop += top - line + 6;
-      return el.scrollTop;
     });
-    await w.page.waitForTimeout(400);
+    // The place is where the reader settles: the annotated copy's notes are
+    // drawn after the text, and the block at the reading line keeps its
+    // place while they lengthen the page (spec 4.2).
+    const scrollTop = () => body.evaluate((el) => el.scrollTop);
+    await expect
+      .poll(async () => {
+        const first = await scrollTop();
+        await w.page.waitForTimeout(400);
+        return (await scrollTop()) === first;
+      })
+      .toBe(true);
+    const left = await scrollTop();
     await w.page.getByRole("tab", { name: "批注 1" }).click();
     await w.page
       .getByRole("button", { name: /^转到批注：Paragraph 3/u })
@@ -938,8 +948,11 @@ it("lays the PDF on the sheet's desk, one sheet per page, and folds the top bar 
 }, 90000);
 
 it("opens the side panel closed by default, docked from a 1440 px window and floating below it, with its four tabs (spec 1.4)", async () => {
+  // The sheet of spec 1.1, a paper without reading layers: an annotated
+  // copy's sheet has its own widths by the desk's (layout.md).
   const w = await nextWorkspace({
     ready: "body",
+    layers: false,
     setup: async (env) =>
       env.setText(
         Array.from(

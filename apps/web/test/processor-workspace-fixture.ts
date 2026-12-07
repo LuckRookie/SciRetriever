@@ -30,6 +30,24 @@ import { machineBusinessRoutes } from "../../server/src/bootstrap/machine-routes
 import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 
 export const missingId = "00000000-0000-0000-0000-000000005101";
+/**
+ * Runs the archive build with no layers runtime, so the orchestrator skips
+ * the `layers` step as a runtime without it does.
+ */
+async function withoutLayers<T>(
+  app: { archiveLayers?: unknown },
+  run: () => Promise<T>,
+): Promise<T> {
+  const kept = Object.getOwnPropertyDescriptor(app, "archiveLayers");
+  if (!kept?.configurable)
+    throw new Error("The application's layers runtime cannot be set aside");
+  Object.defineProperty(app, "archiveLayers", { ...kept, value: undefined });
+  try {
+    return await run();
+  } finally {
+    Object.defineProperty(app, "archiveLayers", kept);
+  }
+}
 export async function workspace(
   analysisModel = true,
   setup?: (
@@ -46,11 +64,22 @@ export async function workspace(
     translation?: boolean;
     /** Options of the application fixture, such as fake metadata sources. */
     core?: Parameters<typeof coreProcessingFixture>[0];
+    /**
+     * Whether the paper is built with its reading layers (ADR 0069/0070, an
+     * annotated copy in the reader); default true. False builds a paper
+     * without them, as one whose layers step did not run.
+     */
+    layers?: boolean;
   },
 ) {
   if (!options?.assets)
     throw new Error("Workspace fixture requires production React assets");
   const env = await coreProcessingFixture(options.core);
+  if (options.layers === false) {
+    // Every build of this workspace, a test's later ones included.
+    const build = env.build;
+    env.build = (request) => withoutLayers(env.app, () => build(request));
+  }
   const dispose: (() => Promise<void>)[] = [() => env.close()];
   const close = async () => {
     for (const action of dispose.reverse()) await action();

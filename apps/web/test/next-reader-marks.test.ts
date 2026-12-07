@@ -129,8 +129,11 @@ it(
 );
 
 it("draws a full-text mark as a light wash of its colour, its note in the right margin with a leader, below the paragraph when narrow (spec 2.5)", async () => {
+  // A paper without reading layers: on an annotated copy the reader's notes
+  // stand below the machine's (reading-experience 9.5), not beside the line.
   const w = await nextWorkspace({
     ready: "body",
+    layers: false,
     setup: async (env) =>
       env.setText(
         Array.from(

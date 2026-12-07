@@ -49,8 +49,11 @@ const shows = (page: Page, mode: string) =>
   page.locator(`${sheet} article[data-text-mode="${mode}"]`).waitFor();
 
 it("reads the full text in 原文, 译文 and 对照, keeps the place and the choice, finds what shows and downloads all three (reading-experience 9)", async () => {
+  // A paper without reading layers: the readings of spec 9 on the plain
+  // sheet (an annotated copy's margin holds the machine's notes).
   const w = await nextWorkspace({
     ready: "body",
+    layers: false,
     setup: async (env) => env.setText(TEXT),
   });
   try {

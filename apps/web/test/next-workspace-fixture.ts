@@ -77,6 +77,8 @@ export async function nextWorkspace(
     translation?: boolean;
     /** Options of the application fixture, such as fake metadata sources. */
     core?: NonNullable<Parameters<typeof workspace>[2]>["core"];
+    /** False: the paper has no reading layers (no annotated copy). */
+    layers?: boolean;
   } = {},
 ) {
   return workspace(options.analysisModel ?? true, options.setup, {
@@ -86,6 +88,7 @@ export async function nextWorkspace(
     ...(options.configuration ? { configuration: options.configuration } : {}),
     ...(options.translation === false ? { translation: false } : {}),
     ...(options.core ? { core: options.core } : {}),
+    ...(options.layers === false ? { layers: false } : {}),
   });
 }
 afterAll(async () => {

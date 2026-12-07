@@ -62,9 +62,24 @@ it("counts only running tasks beside “任务”, with no “活动” panel; q
     expect(await listed.getByText("未启动", { exact: true }).count()).toBe(3);
     // One starts, one is asked to start and waits its turn (排队中), one stays 未启动.
     active = [task(1, "running"), task(2, "queued", true), task(3, "queued")];
+    // While a task runs, the number sits after the turning ring beside 任务,
+    // and pressing it opens “进行中” (page specs “侧栏”).
+    const navigation = page.getByRole("complementary", { name: "主导航" });
     await expect
-      .poll(() => tasks.textContent(), { timeout: 15_000 })
-      .toBe("任务1 进行中");
+      .poll(
+        () => navigation.locator(".navigation-task-count").allTextContents(),
+        { timeout: 15_000 },
+      )
+      .toEqual(["1 进行中"]);
+    expect(
+      await navigation
+        .getByRole("button", { name: "1 进行中，展开进行中", exact: true })
+        .count(),
+    ).toBe(1);
+    expect(
+      await navigation.locator(".navigation-task-count .progress-ring").count(),
+    ).toBe(1);
+    expect(await tasks.textContent()).toBe("任务");
     await expect
       .poll(() => listed.getByText("排队中", { exact: true }).count(), {
         timeout: 15_000,

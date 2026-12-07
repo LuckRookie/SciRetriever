@@ -290,9 +290,17 @@ it("opens the reader's context menus, leaves the browser's where it belongs, and
     // M5: within a selection, the selected text's menu, and the selection stays.
     await paragraph.evaluate((el) => {
       const range = document.createRange();
-      const text = el.querySelector("p")!.firstChild!;
-      range.setStart(text, 0);
-      range.setEnd(text, 9);
+      // The paragraph's first words: its first text that has any (an
+      // annotated copy's paragraph may open with an empty text node).
+      const walker = document.createTreeWalker(
+        el.querySelector("p")!,
+        NodeFilter.SHOW_TEXT,
+      );
+      let text = walker.nextNode() as Text | null;
+      while (text && text.data.trim().length < 9)
+        text = walker.nextNode() as Text | null;
+      range.setStart(text!, 0);
+      range.setEnd(text!, 9);
       getSelection()!.removeAllRanges();
       getSelection()!.addRange(range);
     });

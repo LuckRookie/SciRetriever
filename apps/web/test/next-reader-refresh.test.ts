@@ -10,9 +10,13 @@ const paragraphs = (length: number, marker = "a reported measurement") =>
 // Spec 5.2: background refresh updates the panels and offers a new text
 // version; it never rebuilds the reader, moves the text or takes the focus.
 it("keeps the reader through a minute of background refresh and offers a new text version", async () => {
+  // A paper without reading layers: an annotated copy goes on reading its
+  // whole text and drawing its notes after the first part shows, which is
+  // not the background refresh this watches.
   const w = await nextWorkspace({
     ready: "body",
     readerProbe: true,
+    layers: false,
     setup: async (env) => env.setText(paragraphs(300)),
   });
   const app = w.env.app,
