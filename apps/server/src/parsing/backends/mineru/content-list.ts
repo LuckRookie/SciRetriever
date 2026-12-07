@@ -6,8 +6,22 @@ import {
   type RawBlockType,
   type RawBlocksV1,
 } from "@sciretriever/contracts";
-import { ParsingFailure } from "../../ports.js";
-import { parserMarkdownReferences } from "../../markdown-resources.js";
+const { ParsingFailure }: typeof import("../../ports.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts") ? "../../ports.ts" : "../../ports.js",
+    import.meta.url,
+  ).href
+);
+const {
+  parserMarkdownReferences,
+}: typeof import("../../markdown-resources.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "../../markdown-resources.ts"
+      : "../../markdown-resources.js",
+    import.meta.url,
+  ).href
+);
 
 function fail(type?: string): never {
   // Only an identifier from the private protocol may leave the boundary; never arbitrary content.

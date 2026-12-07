@@ -1,8 +1,8 @@
-import { inflateRawSync } from "node:zlib";
-import { parserMarkdownReferences } from "../../markdown-resources.js";
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
+import { crc32 as nativeCrc32, inflateRaw } from "node:zlib";
 import {
-  parseStrictJsonObject,
   ContractValidationError,
   sha256,
   canonicalJsonBytes,
@@ -22,13 +22,18 @@ import {
   type StagedParserArtifact,
   type StagedRawParseOutput,
 } from "../../ports.js";
-import { convertMinerUContentList } from "./content-list.js";
 import { TypeScriptParserArtifactRules } from "../../artifact-rules.js";
 
+const inflateRawAsync = promisify(inflateRaw);
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+const MAX_JSON_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 4096;
+const MAX_ARCHIVE_WORKERS = 2;
+const MAX_ARCHIVE_WAITERS = 16;
+const ARCHIVE_WORKER_TIMEOUT_MS = 30_000;
+const STORED_ENTRY_SLICE_MS = 20;
 
 function fail(): never {
   throw new ParsingFailure("parser-structure");
@@ -53,15 +58,6 @@ function text(bytes: Uint8Array): string {
   } catch {
     fail();
   }
-}
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1)
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 function safePath(value: string): string {
   let candidate = value;
@@ -187,7 +183,10 @@ function parseZip(bytes: Uint8Array): readonly Entry[] {
   }
   return Object.freeze(entries);
 }
-function entryBytes(archive: Uint8Array, entry: Entry): Uint8Array {
+async function entryBytes(
+  archive: Uint8Array,
+  entry: Entry,
+): Promise<Uint8Array> {
   const offset = entry.localOffset;
   if (u32(archive, offset) !== 0x04034b50) fail();
   const nameLength = u16(archive, offset + 26);
@@ -214,11 +213,14 @@ function entryBytes(archive: Uint8Array, entry: Entry): Uint8Array {
     bytes =
       entry.method === 0
         ? compressed
-        : inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
+        : await inflateRawAsync(compressed, {
+            maxOutputLength: MAX_ENTRY_BYTES,
+          });
   } catch {
     fail();
   }
-  if (bytes.byteLength !== entry.size || crc32(bytes) !== entry.crc) fail();
+  if (bytes.byteLength !== entry.size || nativeCrc32(bytes) >>> 0 !== entry.crc)
+    fail();
   return bytes;
 }
 function mediaType(name: string): string {
@@ -247,24 +249,155 @@ function hash(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function strictJson(bytes: Uint8Array): unknown {
-  if (bytes.byteLength < 1 || bytes.byteLength > 16 * 1024 * 1024) fail();
-  try {
-    return parseStrictJsonObject(
-      Buffer.concat([
-        Buffer.from('{"value":'),
-        Buffer.from(bytes),
-        Buffer.from("}"),
-      ]),
-    ).value;
-  } catch {
-    fail();
-  }
+let activeArchiveWorkers = 0;
+const archiveWorkerWaiters: {
+  readonly resolve: (release: () => void) => void;
+  readonly reject: (reason: unknown) => void;
+  readonly signal: AbortSignal | undefined;
+  readonly abort: () => void;
+}[] = [];
+
+function releaseArchiveWorker(): void {
+  const next = archiveWorkerWaiters.shift();
+  if (next) {
+    next.signal?.removeEventListener("abort", next.abort);
+    next.resolve(releaseArchiveWorker);
+  } else activeArchiveWorkers--;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail();
-  return value as Record<string, unknown>;
+function acquireArchiveWorker(signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted)
+    return Promise.reject(new ParsingFailure("parser-cancelled"));
+  if (activeArchiveWorkers < MAX_ARCHIVE_WORKERS) {
+    activeArchiveWorkers++;
+    return Promise.resolve(releaseArchiveWorker);
+  }
+  if (archiveWorkerWaiters.length >= MAX_ARCHIVE_WAITERS)
+    return Promise.reject(new ParsingFailure("parser-unavailable"));
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      const index = archiveWorkerWaiters.findIndex(
+        (waiter) => waiter.abort === abort,
+      );
+      if (index >= 0) archiveWorkerWaiters.splice(index, 1);
+      signal?.removeEventListener("abort", abort);
+      reject(new ParsingFailure("parser-cancelled"));
+    };
+    archiveWorkerWaiters.push({ resolve, reject, signal, abort });
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
+
+interface ArchiveWorkerSuccess {
+  readonly ok: true;
+  readonly pageCount: number;
+  readonly pageSizes: readonly (readonly [number, number])[];
+  readonly blockReferences: readonly string[];
+  readonly references: readonly string[];
+  readonly blocksBytes: Uint8Array;
+}
+
+interface ArchiveWorkerFailure {
+  readonly ok: false;
+  readonly code: "parser-structure";
+  readonly source_type?: string;
+}
+
+/**
+ * Offload strict JSON parsing, content-list conversion and canonical JSON
+ * encoding to a bounded one-shot worker thread (same pool pattern as
+ * extraction/spec.ts) so large MinerU payloads never stall the main loop.
+ */
+async function runArchiveWorker(
+  payload: {
+    readonly middleBytes: Uint8Array;
+    readonly privateBytes: Uint8Array;
+    readonly markdownBytes: Uint8Array;
+    readonly profile: RawParseProfile;
+    readonly expectedPageCount?: number;
+  },
+  signal?: AbortSignal,
+): Promise<ArchiveWorkerSuccess> {
+  const release = await acquireArchiveWorker(signal);
+  if (signal?.aborted) {
+    release();
+    throw new ParsingFailure("parser-cancelled");
+  }
+  const source = import.meta.url.endsWith(".ts");
+  let worker: Worker | undefined;
+  try {
+    worker = new Worker(
+      new URL(
+        source ? "./archive-worker.ts" : "./archive-worker.js",
+        import.meta.url,
+      ),
+      {
+        workerData: payload,
+        resourceLimits: {
+          maxOldGenerationSizeMb: 512,
+          maxYoungGenerationSizeMb: 64,
+          codeRangeSizeMb: 32,
+          stackSizeMb: 4,
+        },
+        execArgv: [
+          ...process.execArgv.filter(
+            (arg) =>
+              arg !== "--experimental-strip-types" &&
+              !arg.startsWith("--input-type"),
+          ),
+          ...(source ? ["--experimental-strip-types"] : []),
+        ],
+      },
+    );
+    return await new Promise<ArchiveWorkerSuccess>((resolve, reject) => {
+      let settled = false;
+      const done = (
+        result: ArchiveWorkerSuccess | ArchiveWorkerFailure | null,
+        error?: ParsingFailure,
+      ) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        worker?.removeAllListeners("message");
+        worker?.removeAllListeners("error");
+        worker?.removeAllListeners("exit");
+        if (error) reject(error);
+        else if (
+          result?.ok === true &&
+          result.blocksBytes instanceof Uint8Array
+        )
+          resolve(result);
+        else if (result?.ok === false)
+          reject(new ParsingFailure("parser-structure", result.source_type));
+        else reject(new ParsingFailure("parser-structure"));
+      };
+      const timer = setTimeout(
+        () => done(null, new ParsingFailure("parser-structure")),
+        ARCHIVE_WORKER_TIMEOUT_MS,
+      );
+      const abort = () => done(null, new ParsingFailure("parser-cancelled"));
+      signal?.addEventListener("abort", abort, { once: true });
+      worker!.once(
+        "message",
+        (result: ArchiveWorkerSuccess | ArchiveWorkerFailure) => done(result),
+      );
+      worker!.once("error", () =>
+        done(null, new ParsingFailure("parser-structure")),
+      );
+      worker!.once("exit", () =>
+        done(null, new ParsingFailure("parser-structure")),
+      );
+      if (signal?.aborted) abort();
+    });
+  } finally {
+    try {
+      await worker?.terminate();
+    } finally {
+      release();
+    }
+  }
 }
 
 async function artifact(
@@ -287,6 +420,7 @@ export interface MinerUArchiveOptions {
   readonly page_count?: number;
   readonly model_identity: string;
   readonly parameters_sha256?: string;
+  readonly signal?: AbortSignal;
 }
 
 /** Convert the bounded dual-profile MinerU output; no legacy output fallback. */
@@ -295,18 +429,30 @@ export async function convertMinerURawArchive(
   options: MinerUArchiveOptions & { readonly profile: RawParseProfile },
 ): Promise<StagedRawParseOutput> {
   try {
+    if (options.signal?.aborted) throw new ParsingFailure("parser-cancelled");
     if (
       !(archive instanceof Uint8Array) ||
       archive.byteLength > MAX_ARCHIVE_BYTES
     )
       fail();
     const fields = mineruRequestFields(options.profile);
-    const files = new Map(
-      parseZip(archive).map((entry) => [
-        entry.name,
-        entryBytes(archive, entry),
-      ]),
-    );
+    const entries = parseZip(archive);
+    const files = new Map<string, Uint8Array>();
+    let sliceStart = performance.now();
+    for (const entry of entries) {
+      if (options.signal?.aborted) throw new ParsingFailure("parser-cancelled");
+      const bytes = await entryBytes(archive, entry);
+      files.set(entry.name, bytes);
+      if (
+        entry.method === 0 &&
+        performance.now() - sliceStart >= STORED_ENTRY_SLICE_MS
+      ) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        sliceStart = performance.now();
+      } else if (entry.method !== 0) {
+        sliceStart = performance.now();
+      }
+    }
     const middleNames = [...files.keys()].filter((name) =>
       name.endsWith("_middle.json"),
     );
@@ -319,50 +465,27 @@ export async function convertMinerURawArchive(
     if (
       !privateBytes ||
       !markdownBytes ||
+      middleBytes.byteLength < 1 ||
+      middleBytes.byteLength > MAX_JSON_ENTRY_BYTES ||
+      privateBytes.byteLength < 1 ||
+      privateBytes.byteLength > MAX_JSON_ENTRY_BYTES ||
       middleBytes.byteLength + privateBytes.byteLength > 32 * 1024 * 1024
     )
       fail();
-    const middle = record(strictJson(middleBytes));
-    if (
-      middle._backend !==
-        (options.profile === "pipeline" ? "pipeline" : "vlm") ||
-      !Array.isArray(middle.pdf_info)
-    )
-      fail();
-    const pageCount = middle.pdf_info.length;
-    if (
-      pageCount < 1 ||
-      pageCount > 10000 ||
-      (options.page_count !== undefined && options.page_count !== pageCount)
-    )
-      fail();
-    const pageSizes = middle.pdf_info.map(
-      (v, index): readonly [number, number] => {
-        const p = record(v);
-        if (
-          p.page_idx !== index ||
-          !Array.isArray(p.page_size) ||
-          p.page_size.length !== 2 ||
-          p.page_size.some(
-            (n) => typeof n !== "number" || !Number.isFinite(n) || n <= 0,
-          )
-        )
-          fail();
-        return [p.page_size[0] as number, p.page_size[1] as number];
+    const converted = await runArchiveWorker(
+      {
+        middleBytes,
+        privateBytes,
+        markdownBytes,
+        profile: options.profile,
+        ...(options.page_count !== undefined
+          ? { expectedPageCount: options.page_count }
+          : {}),
       },
+      options.signal,
     );
-    const converted = convertMinerUContentList(
-      strictJson(privateBytes),
-      pageCount,
-    );
-    const markdown = text(markdownBytes);
-    if (!markdown.trim()) fail();
-    const references = [
-      ...new Set([
-        ...parserMarkdownReferences(markdown),
-        ...converted.references,
-      ]),
-    ].sort();
+    const { pageCount, pageSizes, references, blockReferences, blocksBytes } =
+      converted;
     const prefix = stem.slice(0, stem.lastIndexOf("/") + 1);
     const resources = await Promise.all(
       references.map(async (reference) => {
@@ -375,18 +498,15 @@ export async function convertMinerURawArchive(
       }),
     );
     const staged = {
-      blocks: await artifact(
-        canonicalJsonBytes(converted.blocks),
-        "application/json",
-      ),
+      blocks: await artifact(blocksBytes, "application/json"),
       markdown: await artifact(markdownBytes, "text/markdown"),
       resources,
       private_content_list: await artifact(privateBytes, "application/json"),
     };
     await new TypeScriptParserArtifactRules().validate(
       staged,
-      undefined,
-      converted.references,
+      options.signal,
+      blockReferences,
     );
     const input = parseRawParseInput({
       source_asset_id: options.source_asset_id,

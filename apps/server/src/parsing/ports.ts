@@ -55,17 +55,27 @@ export interface ParserArtifactRules {
   ): Promise<void>;
 }
 export class ParsingFailure extends Error {
+  readonly code:
+    | "parser-structure"
+    | "parser-unavailable"
+    | "proxy-unavailable"
+    | "parser-cancelled"
+    | "parser-stale"
+    | "parser-publication";
+  readonly source_type?: string;
   constructor(
-    readonly code:
+    code:
       | "parser-structure"
       | "parser-unavailable"
       | "proxy-unavailable"
       | "parser-cancelled"
       | "parser-stale"
       | "parser-publication",
-    readonly source_type?: string,
+    source_type?: string,
   ) {
     super("literature parsing failed");
+    this.code = code;
+    if (source_type !== undefined) this.source_type = source_type;
   }
 }
 

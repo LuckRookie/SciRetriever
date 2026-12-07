@@ -1,4 +1,9 @@
-import { ParsingFailure } from "./ports.js";
+const { ParsingFailure }: typeof import("./ports.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts") ? "./ports.ts" : "./ports.js",
+    import.meta.url,
+  ).href
+);
 
 /** Shared resource rules for backend conversion and normalized-output admission. */
 function hasControl(value: string): boolean {

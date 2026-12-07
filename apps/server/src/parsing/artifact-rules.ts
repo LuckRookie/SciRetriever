@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { parseArtifactRef } from "@sciretriever/contracts";
+import { parseArtifactRef, sha256 } from "@sciretriever/contracts";
 import {
   canonicalParserResourceReference,
   parserMarkdownReferences,
@@ -17,10 +16,6 @@ const MAX_RESOURCE_COUNT = 4096;
 const MAX_RESOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_RESOURCE_BYTES = 128 * 1024 * 1024;
 
-function digest(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function decodeUtf8(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -29,11 +24,11 @@ function decodeUtf8(bytes: Uint8Array): string {
   }
 }
 
-function verifyArtifact(
+async function verifyArtifact(
   value: StagedParserArtifact,
   markdown: boolean,
   maxBytes: number,
-): string {
+): Promise<string> {
   try {
     if (!value || !(value.bytes instanceof Uint8Array)) throw new Error();
     const descriptor = parseArtifactRef(value.artifact);
@@ -41,7 +36,7 @@ function verifyArtifact(
       descriptor.byte_size < 1 ||
       descriptor.byte_size > maxBytes ||
       value.bytes.byteLength !== descriptor.byte_size ||
-      digest(value.bytes) !== descriptor.sha256 ||
+      (await sha256(value.bytes)) !== descriptor.sha256 ||
       (markdown && descriptor.media_type !== "text/markdown")
     )
       throw new Error();
@@ -135,7 +130,11 @@ export class TypeScriptParserArtifactRules implements ParserArtifactRules {
       output.resources.length > MAX_RESOURCE_COUNT
     )
       throw new ParsingFailure("parser-structure");
-    const markdown = verifyArtifact(output.markdown, true, MAX_MARKDOWN_BYTES);
+    const markdown = await verifyArtifact(
+      output.markdown,
+      true,
+      MAX_MARKDOWN_BYTES,
+    );
     if (!markdown.trim()) throw new ParsingFailure("parser-structure");
     const references = [
       ...new Set([
@@ -155,7 +154,7 @@ export class TypeScriptParserArtifactRules implements ParserArtifactRules {
         )
       )
         throw new ParsingFailure("parser-structure");
-      verifyArtifact(resource.content, false, MAX_RESOURCE_BYTES);
+      await verifyArtifact(resource.content, false, MAX_RESOURCE_BYTES);
       total += resource.content.bytes.byteLength;
       if (total > MAX_TOTAL_RESOURCE_BYTES)
         throw new ParsingFailure("parser-structure");

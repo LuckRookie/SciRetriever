@@ -93,6 +93,7 @@ export class MinerUParser implements RawParserBackend {
       profile,
       model_identity: identity.model_identity,
       parameters_sha256: identity.parameters_sha256,
+      ...(signal ? { signal } : {}),
     });
   }
 
