@@ -15,7 +15,9 @@ import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import {
   bandedTitleSimilarity,
+  DuplicateError,
   findDuplicatePairs,
+  findDuplicatePairsAsync,
   type DuplicateScanPaperRow,
 } from "../src/literature/duplicates.js";
 import { normalizeRecognitionTitle } from "../src/literature/import-clues.js";
@@ -374,6 +376,172 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       ).toBe(true);
     }
     expect(elapsedMs).toBeLessThan(10_000);
+  });
+
+  it("matches synchronous findDuplicatePairs byte-for-byte on 25,000 synthetic papers while yielding in bounded slices", async () => {
+    const total = 25_000;
+    const rows: DuplicateScanPaperRow[] = [];
+    for (let i = 0; i < total; i++) {
+      const hex = i.toString(16).padStart(12, "0");
+      rows.push(
+        scanRow({
+          literature_id: `00000000-0000-4000-8000-${hex}`,
+          title: `Synthetic Paper Topic ${i.toString(36)} Domain ${((i * 2654435761) >>> 0).toString(36)} Investigation`,
+          first_author: `Author${i % 400} Family${i % 800}`,
+          publication_year: 1995 + (i % 30),
+          has_stable_id: i % 2 === 0,
+        }),
+      );
+    }
+    // Plant exact, fuzzy head/tail, CJK, and fallback duplicate pairs.
+    for (let k = 0; k < 15; k++) {
+      const idA = `20000000-0000-4000-8000-${(k * 2).toString(16).padStart(12, "0")}`;
+      const idB = `20000000-0000-4000-8000-${(k * 2 + 1).toString(16).padStart(12, "0")}`;
+      const baseTitle =
+        k % 4 === 0
+          ? `固态电解质界面演化与分子动力学研究编号${k}`
+          : `Sliced Parity Benchmark Study Number ${k} On Topological Insulators`;
+      const altTitle =
+        k % 4 === 0
+          ? `固态电解质界面演化与分子动力学研究编${k}`
+          : k % 4 === 1
+            ? baseTitle
+            : k % 4 === 2
+              ? `X${baseTitle.slice(1, -1)}z`
+              : `${baseTitle.slice(0, -1)}z`;
+      rows.push(
+        scanRow({
+          literature_id: idA,
+          title: baseTitle,
+          first_author: `Researcher Slice${k}`,
+          publication_year: 2024,
+          has_stable_id: k % 2 === 0,
+        }),
+        scanRow({
+          literature_id: idB,
+          title: altTitle,
+          first_author: `Slice${k}, R.`,
+          publication_year: 2024 + (k % 2),
+          has_stable_id: false,
+        }),
+      );
+    }
+
+    const syncPairs = findDuplicatePairs(rows, "parity-25k");
+    const slices: number[] = [];
+    const t0 = performance.now();
+    const asyncPairs = await findDuplicatePairsAsync(rows, "parity-25k", {
+      budgetMs: 20,
+      onSlice: (ms) => slices.push(ms),
+    });
+    const totalMs = performance.now() - t0;
+    const maxSliceMs = Math.max(...slices);
+
+    expect(asyncPairs).toHaveLength(15);
+    expect(JSON.stringify(asyncPairs)).toBe(JSON.stringify(syncPairs));
+    expect(slices.length).toBeGreaterThan(1);
+    expect(maxSliceMs).toBeLessThan(120);
+    expect(totalMs).toBeLessThan(10_000);
+  });
+
+  it("yields the event loop so 10ms timers and setImmediate run during a scan, and honors mid-scan cancellation", async () => {
+    const total = 40_000;
+    const rows: DuplicateScanPaperRow[] = [];
+    for (let i = 0; i < total; i++) {
+      const hex = i.toString(16).padStart(12, "0");
+      rows.push(
+        scanRow({
+          literature_id: `00000000-0000-4000-8000-${hex}`,
+          title: `Event Loop Responsiveness Paper ${i.toString(36)} Material ${((i * 2654435761) >>> 0).toString(36)} Study`,
+          first_author: `Author${i % 300} Family${i % 600}`,
+          publication_year: 2000 + (i % 25),
+          has_stable_id: false,
+        }),
+      );
+    }
+
+    // 1. Timer & setImmediate scheduling during active scan.
+    let intervalTicks = 0;
+    let immediateTicks = 0;
+    let scanning = true;
+    const interval = setInterval(() => {
+      if (scanning) intervalTicks++;
+    }, 10);
+    const pumpImmediate = () => {
+      if (!scanning) return;
+      immediateTicks++;
+      setImmediate(pumpImmediate);
+    };
+    setImmediate(pumpImmediate);
+    const fullSlices: number[] = [];
+    try {
+      await findDuplicatePairsAsync(rows, "event-loop-40k", {
+        budgetMs: 20,
+        onSlice: (ms) => fullSlices.push(ms),
+      });
+    } finally {
+      scanning = false;
+      clearInterval(interval);
+    }
+    expect(fullSlices.length).toBeGreaterThanOrEqual(3);
+    expect(intervalTicks).toBeGreaterThanOrEqual(2);
+    expect(immediateTicks).toBeGreaterThanOrEqual(2);
+
+    // 2. Cancellation triggered asynchronously mid-scan stops within one slice.
+    const controller = new AbortController();
+    const cancelledSlices: number[] = [];
+    let abortedAt = 0;
+    const cancelTimer = setTimeout(() => {
+      abortedAt = performance.now();
+      controller.abort();
+    }, 25);
+    try {
+      await expect(
+        findDuplicatePairsAsync(rows, "cancel-40k", {
+          budgetMs: 15,
+          signal: controller.signal,
+          onSlice: (ms) => cancelledSlices.push(ms),
+        }),
+      ).rejects.toMatchObject({
+        name: "DuplicateError",
+        code: "duplicate-scan-cancelled",
+      });
+      const stopLatencyMs = performance.now() - abortedAt;
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(cancelledSlices.length).toBeLessThan(fullSlices.length);
+      expect(stopLatencyMs).toBeLessThan(100);
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+  });
+
+  it("matches synchronous results byte-for-byte when chunked merge sort handles >16,384 pairs", async () => {
+    // 200 papers with the same title -> 200 * 199 / 2 = 19,900 pairs (> CHUNKED_SORT_THRESHOLD).
+    const rows: DuplicateScanPaperRow[] = [];
+    for (let i = 0; i < 200; i++) {
+      rows.push(
+        scanRow({
+          literature_id: `30000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`,
+          title:
+            "Identical High Cardinality Title For Chunked Sort Verification",
+          first_author: "Same Author",
+          publication_year: 2024,
+          has_stable_id: false,
+        }),
+      );
+    }
+    const syncPairs = findDuplicatePairs(rows, "chunked-sort");
+    const slices: number[] = [];
+    const asyncPairs = await findDuplicatePairsAsync(rows, "chunked-sort", {
+      budgetMs: 10,
+      onSlice: (ms) => slices.push(ms),
+    });
+    expect(asyncPairs).toHaveLength(19_900);
+    expect(JSON.stringify(asyncPairs)).toBe(JSON.stringify(syncPairs));
+    expect(slices.length).toBeGreaterThan(1);
+    expect(new DuplicateError("duplicate-scan-cancelled").code).toBe(
+      "duplicate-scan-cancelled",
+    );
   });
 
   it("runs single active duplicate-scan task, serves paged duplicates_query, filters live deletions, and preserves previous scan during a new run", async () => {

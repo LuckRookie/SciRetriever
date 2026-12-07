@@ -58,6 +58,20 @@ const SIMILARITY_THRESHOLD = 0.9;
 const INF = 0x3fffffff;
 const MAX_BUCKET_DF = 2000;
 const RARE_TOKENS_PER_PAPER = 4;
+/** Default main-thread time budget per slice before yielding to the event loop. */
+export const DEFAULT_DUPLICATE_SCAN_SLICE_BUDGET_MS = 25;
+const CHUNKED_SORT_THRESHOLD = 16_384;
+
+export interface DuplicateScanStepperOptions {
+  readonly budgetMs?: number;
+  readonly signal?: AbortSignal;
+  readonly now?: () => number;
+}
+
+export interface DuplicateScanAsyncOptions extends DuplicateScanStepperOptions {
+  readonly yieldTurn?: () => Promise<void>;
+  readonly onSlice?: (durationMs: number) => void;
+}
 
 function firstAuthorFamily(row: DuplicateScanPaperRow): string | null {
   if (!row.author_display_name && !row.author_family_name) return null;
@@ -272,19 +286,51 @@ function pairIdFor(
  *    length-ratio sliding window, only comparing pairs where at least one side
  *    lacks a stable identifier (doi/arxiv/pmid/pmcid), matching 6.4.8 rules.
  */
-export function findDuplicatePairs(
+function compareDuplicatePairs(
+  a: StoredDuplicatePair,
+  b: StoredDuplicatePair,
+): number {
+  return (
+    b.similarity - a.similarity ||
+    (a.pair_id < b.pair_id ? -1 : a.pair_id > b.pair_id ? 1 : 0)
+  );
+}
+
+/**
+ * Resumable generator implementing million-scale duplicate candidate detection
+ * (03 · 6.4.17). Yields whenever elapsed time in the current slice reaches
+ * `budgetMs`, allowing an async driver to yield the Node event loop and honor
+ * cancellation within a single slice while preserving byte-for-byte identical
+ * results to synchronous execution.
+ */
+export function* createDuplicatePairsScanner(
   rows: readonly DuplicateScanPaperRow[],
   jobId: string,
-  signal?: AbortSignal,
-): StoredDuplicatePair[] {
+  options: DuplicateScanStepperOptions = {},
+): Generator<void, StoredDuplicatePair[], number | undefined> {
+  const budgetMs = options.budgetMs ?? DEFAULT_DUPLICATE_SCAN_SLICE_BUDGET_MS;
+  const signal = options.signal;
+  const now = options.now ?? (() => performance.now());
+  let deadline = now() + budgetMs;
+
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new DuplicateError("duplicate-scan-cancelled");
+  };
+
   const papers: IndexedPaper[] = [];
   const exactDf = new Map<string, number>();
   const tokenDf = new Map<string, number>();
 
   // Pass 1: normalize rows and count exact-title and primary-token DF.
   for (let i = 0; i < rows.length; i++) {
-    if ((i & 4095) === 0 && signal?.aborted)
-      throw new DuplicateError("duplicate-scan-cancelled");
+    if ((i & 255) === 0) {
+      checkCancelled();
+      if (now() >= deadline) {
+        const nextDeadline = yield;
+        checkCancelled();
+        deadline = nextDeadline ?? now() + budgetMs;
+      }
+    }
     const row = rows[i]!;
     const norm = normalizeRecognitionTitle(row.title);
     if (!norm.length) continue;
@@ -311,8 +357,14 @@ export function findDuplicatePairs(
   const fallbackCandidates: number[] = [];
 
   for (let i = 0; i < papers.length; i++) {
-    if ((i & 4095) === 0 && signal?.aborted)
-      throw new DuplicateError("duplicate-scan-cancelled");
+    if ((i & 255) === 0) {
+      checkCancelled();
+      if (now() >= deadline) {
+        const nextDeadline = yield;
+        checkCancelled();
+        deadline = nextDeadline ?? now() + budgetMs;
+      }
+    }
     const paper = papers[i]!;
     if ((exactDf.get(paper.norm) ?? 0) >= 2) {
       const list = exactBuckets.get(paper.norm);
@@ -344,8 +396,16 @@ export function findDuplicatePairs(
 
   if (fallbackCandidates.length >= 2) {
     const fbDf = new Map<string, number>();
-    for (const idx of fallbackCandidates) {
-      const paper = papers[idx]!;
+    for (let k = 0; k < fallbackCandidates.length; k++) {
+      if ((k & 255) === 0) {
+        checkCancelled();
+        if (now() >= deadline) {
+          const nextDeadline = yield;
+          checkCancelled();
+          deadline = nextDeadline ?? now() + budgetMs;
+        }
+      }
+      const paper = papers[fallbackCandidates[k]!]!;
       for (const key of extractFallbackKeys(
         paper.norm,
         paper.normLen,
@@ -354,7 +414,16 @@ export function findDuplicatePairs(
         fbDf.set(key, (fbDf.get(key) ?? 0) + 1);
       }
     }
-    for (const idx of fallbackCandidates) {
+    for (let k = 0; k < fallbackCandidates.length; k++) {
+      if ((k & 255) === 0) {
+        checkCancelled();
+        if (now() >= deadline) {
+          const nextDeadline = yield;
+          checkCancelled();
+          deadline = nextDeadline ?? now() + budgetMs;
+        }
+      }
+      const idx = fallbackCandidates[k]!;
       const paper = papers[idx]!;
       const eligible: { key: string; df: number }[] = [];
       for (const key of extractFallbackKeys(
@@ -380,7 +449,7 @@ export function findDuplicatePairs(
 
   const stride = papers.length + 1;
   const matchedPairs = new Set<number>();
-  const results: StoredDuplicatePair[] = [];
+  let results: StoredDuplicatePair[] = [];
 
   const evaluatePair = (idxA: number, idxB: number, exactMatch: boolean) => {
     const pA = papers[idxA]!;
@@ -413,7 +482,12 @@ export function findDuplicatePairs(
     });
   };
 
-  const compareGroup = (group: number[], exactMatch: boolean) => {
+  let pairOps = 0;
+
+  function* compareGroup(
+    group: number[],
+    exactMatch: boolean,
+  ): Generator<void, void, number | undefined> {
     if (group.length < 2) return;
     if (!exactMatch) {
       group.sort((x, y) => papers[x]!.normLen - papers[y]!.normLen);
@@ -422,6 +496,14 @@ export function findDuplicatePairs(
       const idxI = group[i]!;
       const lenI = papers[idxI]!.normLen;
       for (let j = i + 1; j < group.length; j++) {
+        if ((++pairOps & 63) === 0) {
+          checkCancelled();
+          if (now() >= deadline) {
+            const nextDeadline = yield;
+            checkCancelled();
+            deadline = nextDeadline ?? now() + budgetMs;
+          }
+        }
         const idxJ = group[j]!;
         if (!exactMatch) {
           const lenJ = papers[idxJ]!.normLen;
@@ -430,13 +512,13 @@ export function findDuplicatePairs(
         evaluatePair(idxI, idxJ, exactMatch);
       }
     }
-  };
+  }
 
-  const compareCross = (
+  function* compareCross(
     groupA: number[],
     groupB: number[],
     exactMatch: boolean,
-  ) => {
+  ): Generator<void, void, number | undefined> {
     if (!groupA.length || !groupB.length) return;
     if (!exactMatch) {
       groupA.sort((x, y) => papers[x]!.normLen - papers[y]!.normLen);
@@ -455,6 +537,14 @@ export function findDuplicatePairs(
           bStart++;
       }
       for (let j = exactMatch ? 0 : bStart; j < groupB.length; j++) {
+        if ((++pairOps & 63) === 0) {
+          checkCancelled();
+          if (now() >= deadline) {
+            const nextDeadline = yield;
+            checkCancelled();
+            deadline = nextDeadline ?? now() + budgetMs;
+          }
+        }
         const idxJ = groupB[j]!;
         if (!exactMatch) {
           const lenJ = papers[idxJ]!.normLen;
@@ -464,16 +554,22 @@ export function findDuplicatePairs(
         evaluatePair(idxI, idxJ, exactMatch);
       }
     }
-  };
+  }
 
-  const processBuckets = (
+  function* processBuckets(
     bucketMap: ReadonlyMap<string, number[]>,
     exactMatch: boolean,
-  ) => {
+  ): Generator<void, void, number | undefined> {
     let visitedBuckets = 0;
     for (const bucket of bucketMap.values()) {
-      if ((visitedBuckets++ & 1023) === 0 && signal?.aborted)
-        throw new DuplicateError("duplicate-scan-cancelled");
+      if ((visitedBuckets++ & 63) === 0) {
+        checkCancelled();
+        if (now() >= deadline) {
+          const nextDeadline = yield;
+          checkCancelled();
+          deadline = nextDeadline ?? now() + budgetMs;
+        }
+      }
       if (bucket.length < 2) continue;
       if (bucket.every((idx) => papers[idx]!.hasStableId)) continue;
       const noAuthor: number[] = [];
@@ -487,23 +583,117 @@ export function findDuplicatePairs(
           else byFamily.set(fam, [idx]);
         }
       }
-      compareGroup(noAuthor, exactMatch);
+      yield* compareGroup(noAuthor, exactMatch);
       for (const familyGroup of byFamily.values()) {
-        compareGroup(familyGroup, exactMatch);
-        compareCross(familyGroup, noAuthor, exactMatch);
+        yield* compareGroup(familyGroup, exactMatch);
+        yield* compareCross(familyGroup, noAuthor, exactMatch);
       }
     }
-  };
+  }
 
-  processBuckets(exactBuckets, true);
-  processBuckets(fuzzyBuckets, false);
+  yield* processBuckets(exactBuckets, true);
+  yield* processBuckets(fuzzyBuckets, false);
 
-  results.sort(
-    (a, b) =>
-      b.similarity - a.similarity ||
-      (a.pair_id < b.pair_id ? -1 : a.pair_id > b.pair_id ? 1 : 0),
-  );
+  checkCancelled();
+  if (now() >= deadline) {
+    const nextDeadline = yield;
+    checkCancelled();
+    deadline = nextDeadline ?? now() + budgetMs;
+  }
+
+  if (results.length <= CHUNKED_SORT_THRESHOLD) {
+    results.sort(compareDuplicatePairs);
+  } else {
+    // Chunked bottom-up merge sort keeps even pathological >16k-pair sorts bounded per slice.
+    const n = results.length;
+    let src = results;
+    let dst = new Array<StoredDuplicatePair>(n);
+    let sortOps = 0;
+    for (let width = 1; width < n; width *= 2) {
+      for (let left = 0; left < n; left += 2 * width) {
+        const mid = Math.min(left + width, n);
+        const right = Math.min(left + 2 * width, n);
+        let i = left;
+        let j = mid;
+        let k = left;
+        while (i < mid && j < right) {
+          if (compareDuplicatePairs(src[i]!, src[j]!) <= 0) {
+            dst[k++] = src[i++]!;
+          } else {
+            dst[k++] = src[j++]!;
+          }
+          if ((++sortOps & 4095) === 0) {
+            checkCancelled();
+            if (now() >= deadline) {
+              const nextDeadline = yield;
+              checkCancelled();
+              deadline = nextDeadline ?? now() + budgetMs;
+            }
+          }
+        }
+        while (i < mid) dst[k++] = src[i++]!;
+        while (j < right) dst[k++] = src[j++]!;
+      }
+      const swap = src;
+      src = dst;
+      dst = swap;
+    }
+    results = src;
+  }
   return results;
+}
+
+/**
+ * Synchronous wrapper retained for direct unit tests; delegates to the exact
+ * same algorithm as `findDuplicatePairsAsync`.
+ */
+export function findDuplicatePairs(
+  rows: readonly DuplicateScanPaperRow[],
+  jobId: string,
+  signal?: AbortSignal,
+): StoredDuplicatePair[] {
+  const scanner = createDuplicatePairsScanner(rows, jobId, {
+    budgetMs: Number.POSITIVE_INFINITY,
+    ...(signal ? { signal } : {}),
+  });
+  for (;;) {
+    if (signal?.aborted) throw new DuplicateError("duplicate-scan-cancelled");
+    const step = scanner.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * Time-sliced async driver used in production `runScan`: runs the resumable
+ * scanner in ~25 ms slices, yielding the event loop via `setImmediate` between
+ * slices and honoring `AbortSignal` within one slice.
+ */
+export async function findDuplicatePairsAsync(
+  rows: readonly DuplicateScanPaperRow[],
+  jobId: string,
+  options: DuplicateScanAsyncOptions = {},
+): Promise<StoredDuplicatePair[]> {
+  const budgetMs = options.budgetMs ?? DEFAULT_DUPLICATE_SCAN_SLICE_BUDGET_MS;
+  const signal = options.signal;
+  const yieldTurn =
+    options.yieldTurn ??
+    (() => new Promise<void>((resolve) => setImmediate(resolve)));
+  const clock = options.now ?? (() => performance.now());
+  const scanner = createDuplicatePairsScanner(rows, jobId, {
+    budgetMs,
+    ...(signal ? { signal } : {}),
+    now: clock,
+  });
+  for (;;) {
+    if (signal?.aborted) throw new DuplicateError("duplicate-scan-cancelled");
+    const sliceStart = clock();
+    const step = scanner.next(sliceStart + budgetMs);
+    const sliceDuration = clock() - sliceStart;
+    options.onSlice?.(sliceDuration);
+    if (step.done) return step.value;
+    if (signal?.aborted) throw new DuplicateError("duplicate-scan-cancelled");
+    await yieldTurn();
+  }
 }
 
 export class DuplicatesReader {
@@ -575,7 +765,9 @@ export class DuplicatesService extends DuplicatesReader {
       if (page.length < pageSize) break;
       afterId = page.at(-1)!.literature_id;
     }
-    const pairs = findDuplicatePairs(allRows, jobId, signal);
+    const pairs = await findDuplicatePairsAsync(allRows, jobId, {
+      ...(signal ? { signal } : {}),
+    });
     return {
       scanned_at: new Date().toISOString(),
       paper_count: allRows.length,
