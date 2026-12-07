@@ -455,6 +455,17 @@ it("words an open batch as “进行中” does, and counts all but a stopped se
     running,
     topic,
     dayBatch(7),
+    // Stored as running, read as ended: its owning process died.
+    openBatch(8, {
+      kind: "topic",
+      state: "finished",
+      result: "interrupted",
+      confirmed_at: "2026-11-20T09:10:30.241Z",
+      finished_at: "2026-11-20T09:20:00.000Z",
+      request: { query: "solid electrolyte" },
+      file_items: 0,
+      recognition: null,
+    }),
   ];
   expect(taskBatches(all)).toHaveLength(6);
   expect(runningBatchCount(all, store)).toBe(5);

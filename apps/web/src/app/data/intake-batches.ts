@@ -48,6 +48,12 @@ export const COLLECTING_STATES = [
   "awaiting-confirmation",
 ] as const satisfies readonly IntakeBatchState[];
 /** A batch still being formed: its files sent, or its papers recognized. */
+/**
+ * Not yet ended. A batch listed by its stored state can read as ended: one
+ * whose owning process died is read as finished, interrupted.
+ */
+export const isOpen = (batch: { readonly state: IntakeBatchState }) =>
+  OPEN_STATES.has(batch.state);
 export const isCollecting = (batch: { readonly state: IntakeBatchState }) =>
   (COLLECTING_STATES as readonly IntakeBatchState[]).includes(batch.state);
 /**

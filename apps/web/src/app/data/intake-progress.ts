@@ -1,7 +1,7 @@
 import type { IntakeBatch, IntakeBatchSummary } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
 import { intakeRoute, readSummary, type BatchSummary } from "./imports.js";
-import { isCollecting, readIntakeBatch } from "./intake-batches.js";
+import { isCollecting, isOpen, readIntakeBatch } from "./intake-batches.js";
 import {
   dropProblem,
   hiddenInFolder,
@@ -495,10 +495,11 @@ export function openBatchPhase(
 /**
  * The batches the task page lists: not a day's open batch (网页收藏, 补充文件;
  * technical 03 6.4.2 “开放批次”), which stays `running` all day while each
- * item it gets is taken in at once, so it is no work in progress.
+ * item it gets is taken in at once, so it is no work in progress; nor one
+ * read as ended though stored as running (its owning process died).
  */
 export const taskBatches = (batches: readonly IntakeBatchSummary[]) =>
-  batches.filter((batch) => batch.confirmation !== "per-item");
+  batches.filter((batch) => isOpen(batch) && batch.confirmation !== "per-item");
 /** The listed batches in progress: “已中断” ones are not. */
 export const runningBatchCount = (
   batches: readonly IntakeBatchSummary[],
