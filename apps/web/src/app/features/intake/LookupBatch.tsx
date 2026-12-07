@@ -7,7 +7,7 @@ import {
 } from "../../data/imports.js";
 import type { LookupItem, LookupParts } from "../../data/intake-lookup.js";
 import { lookupReason } from "../../strings.js";
-import { Counts } from "./batch-parts.js";
+import { Counts, MergedLine } from "./batch-parts.js";
 
 /** A `lookup` batch's line counts (literature materials 6.4.10), zeros left out. */
 const lineItems = (l: IntakeLookupSummary) =>
@@ -26,9 +26,12 @@ const lineItems = (l: IntakeLookupSummary) =>
 export function LookupCounts({
   summary,
   records,
+  merged = 0,
 }: {
   summary: BatchSummary;
   records: readonly (readonly [string, number])[] | null;
+  /** Records merged into another's paper (page specs “批次页” 2). */
+  merged?: number;
 }) {
   return (
     <Definitions>
@@ -42,6 +45,7 @@ export function LookupCounts({
       {records ? (
         <Definition term="书目">
           <Counts items={records} keepZero label="书目计数" />
+          <MergedLine count={merged} />
         </Definition>
       ) : null}
     </Definitions>

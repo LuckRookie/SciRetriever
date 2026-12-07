@@ -51,7 +51,7 @@ import { emptyQuery } from "../../data/library.js";
 import { openBatch } from "../library/Folders.js";
 import { AcquireDialog } from "../library/AcquireDialog.js";
 import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
-import { BatchBadge, Counts, PartsBar } from "./batch-parts.js";
+import { BatchBadge, Counts, MergedLine, PartsBar } from "./batch-parts.js";
 import { unrecognized } from "./Dropzone.js";
 import { ParseDialog } from "./ParseDialog.js";
 import { LookupCounts, LookupLines, LookupReport } from "./LookupBatch.js";
@@ -320,7 +320,11 @@ function layoutLine(layout: BatchSummary["path_folders"]) {
   );
 }
 
-/** The record categories of page specs “批次页” 2, in their order. */
+/**
+ * The record categories of page specs “批次页” 2, in their order, counted by
+ * record: only the recognition's estimate. Once taken in, the batch's own
+ * counts (`batchItems`, by paper, as the batch records say them) are shown.
+ */
 const recordItems = (s: BatchSummary) =>
   [
     ["新增", s.records.created],
@@ -331,7 +335,10 @@ const recordItems = (s: BatchSummary) =>
     ["书目不全", s.records.needs_metadata],
     ["未入库", s.records.rejected],
   ] as const;
-/** The same categories from the batch alone (batches without an import report). */
+/**
+ * The same categories from the batch: by paper, as the batch records count
+ * them (page specs “批次页” 2), from the time papers are taken in.
+ */
 const batchItems = (c: IntakeBatch["counts"]) =>
   [
     ["新增", c.created],
@@ -342,6 +349,19 @@ const batchItems = (c: IntakeBatch["counts"]) =>
     ["书目不全", c.needs_metadata],
     ["未入库", c.rejected],
   ] as const;
+/**
+ * Records taken in beyond the papers they became: the source's records of
+ * one paper (a Zotero library's duplicate entries), merged on the way in.
+ */
+const mergedRecords = (s: BatchSummary, c: IntakeBatch["counts"]) => {
+  const taken = (
+    n: Pick<
+      IntakeBatch["counts"],
+      "created" | "enriched" | "matched" | "restored"
+    >,
+  ) => n.created + n.enriched + n.matched + n.restored;
+  return Math.max(0, taken(s.records) - taken(c));
+};
 
 /** An item by the name it came with: its title, else its file. */
 const itemName = (item: IntakeBatchItem) =>
@@ -723,12 +743,22 @@ export function BatchPage({ id }: { id: string }) {
         ) : named && summary ? (
           <LookupCounts
             summary={summary}
-            records={collecting ? null : recordItems(summary)}
+            records={collecting ? null : batchItems(batch.counts)}
+            merged={collecting ? 0 : mergedRecords(summary, batch.counts)}
           />
         ) : summary ? (
           <Definitions>
             <Definition term="书目">
-              <Counts items={recordItems(summary)} keepZero label="书目计数" />
+              <Counts
+                items={
+                  collecting ? recordItems(summary) : batchItems(batch.counts)
+                }
+                keepZero
+                label="书目计数"
+              />
+              {collecting ? null : (
+                <MergedLine count={mergedRecords(summary, batch.counts)} />
+              )}
             </Definition>
             <Definition term="文件">
               <Counts

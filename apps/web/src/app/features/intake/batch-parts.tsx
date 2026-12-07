@@ -38,6 +38,14 @@ export function Counts({
   );
 }
 
+/** “来源中有 n 条记录与另一条是同一篇，已合并”, only when n > 0. */
+export function MergedLine({ count }: { count: number }) {
+  return count > 0 ? (
+    <p className="intake-batch-line">
+      {`来源中有 ${count.toLocaleString()} 条记录与另一条是同一篇，已合并`}
+    </p>
+  ) : null;
+}
 /**
  * A thin bar of parts out of a whole, each part named for screen readers and
  * drawn in its status's middle tone (design core rule 4).

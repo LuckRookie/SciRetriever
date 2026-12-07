@@ -267,8 +267,26 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
     await view.getByRole("button", { name: "取消", exact: true }).waitFor();
 
     // Taken in: the report lists the three kinds, with no buttons to decide.
+    // The counts are the batch's, by paper, as the batch records say them;
+    // the report's records (118 + 30 + 4 taken in) are 28 more than the
+    // papers (100 + 20 + 4): the source's duplicate records, merged.
     await page.unroute(route("preview"));
-    await patchBatch(page, (batch) => batch);
+    await patchBatch(page, (batch) => ({
+      ...batch,
+      counts: {
+        ...(batch.counts as Record<string, number>),
+        hits: 124,
+        created: 100,
+        enriched: 0,
+        matched: 20,
+        restored: 4,
+        conflicts: 2,
+        possible_duplicates: 3,
+        needs_metadata: 5,
+        rejected: 1,
+      },
+      pdf: { has_pdf: 0, unavailable: 0, pending: 124 },
+    }));
     await page.route(route("report"), (r) => r.fulfill(reportOf()));
     await page.route(route("items"), (r) => {
       const needs = (bodyOf(r).request as { needs?: string }).needs;
@@ -304,6 +322,12 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
       .getByRole("heading", { name: "未配对的文件 1 · 未入库" })
       .waitFor();
     await unpaired.getByText("supplement.pdf").waitFor();
+    expect(await view.getByLabel("书目计数").textContent()).toBe(
+      "新增 100已在库 20恢复 4冲突 2疑似重复 3书目不全 5未入库 1",
+    );
+    await view
+      .getByText("来源中有 28 条记录与另一条是同一篇，已合并", { exact: true })
+      .waitFor();
     if (shots) {
       await view
         .getByRole("heading", { name: "报告" })
