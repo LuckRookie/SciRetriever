@@ -1,7 +1,7 @@
 import type { IntakeBatch, IntakeBatchSummary } from "@sciretriever/contracts";
 import { ApiError, type ApiClient } from "./api.js";
 import { intakeRoute, readSummary, type BatchSummary } from "./imports.js";
-import { readIntakeBatch } from "./intake-batches.js";
+import { isCollecting, readIntakeBatch } from "./intake-batches.js";
 import {
   dropProblem,
   hiddenInFolder,
@@ -9,7 +9,7 @@ import {
   submitDrop,
   type DroppedFile,
 } from "./intake-drop.js";
-import { PHASE_WORDS } from "./intake-words.js";
+import { PHASE_WORDS, batchPhase, type IntakePhase } from "./intake-words.js";
 import {
   isEnded,
   progress as shellProgress,
@@ -447,6 +447,68 @@ export async function importDropped(
 }
 
 /**
+ * Nothing recognized yet: the batch's files are still being sent. Named
+ * lines (`lookup`) are recognized once asked, so they never wait here.
+ */
+function stillSending(batch: IntakeBatchSummary): boolean {
+  const recognition = batch.recognition?.state ?? null;
+  return (
+    isCollecting(batch) &&
+    recognition !== "running" &&
+    recognition !== "done" &&
+    batch.request.format !== "lookup"
+  );
+}
+/** This page is sending the batch's files now: its item has not ended. */
+export function sendingHere(
+  batch: string,
+  store: ProgressStore = shellProgress,
+): boolean {
+  const item = store.byBatch(batch);
+  return !!item && !isEnded(item);
+}
+/**
+ * “已中断” (page specs “进行中”, “任务与 Agent 会话”): files sent from a web
+ * page, nothing recognized, and this page not sending them, so the page
+ * that sent them was closed. Not in progress: it waits for “入库已上传的
+ * 文件” or “取消”. Files still sent by another client (an Agent, the CLI)
+ * are that client's, and in progress.
+ */
+export function sendingStopped(
+  batch: IntakeBatchSummary,
+  here: boolean,
+): boolean {
+  return stillSending(batch) && batch.initiated_by === "local:web" && !here;
+}
+/**
+ * A batch not yet ended, in the words “进行中” uses for it: named lines are
+ * being recognized from the start, a stopped sending is “已中断”.
+ */
+export function openBatchPhase(
+  batch: IntakeBatchSummary,
+  here: boolean,
+): IntakePhase {
+  if (sendingStopped(batch, here)) return "interrupted";
+  const phase = batchPhase(batch);
+  return phase === "sending" && !stillSending(batch) ? "recognizing" : phase;
+}
+/**
+ * The batches the task page lists: not a day's open batch (网页收藏, 补充文件;
+ * technical 03 6.4.2 “开放批次”), which stays `running` all day while each
+ * item it gets is taken in at once, so it is no work in progress.
+ */
+export const taskBatches = (batches: readonly IntakeBatchSummary[]) =>
+  batches.filter((batch) => batch.confirmation !== "per-item");
+/** The listed batches in progress: “已中断” ones are not. */
+export const runningBatchCount = (
+  batches: readonly IntakeBatchSummary[],
+  store: ProgressStore = shellProgress,
+) =>
+  taskBatches(batches).filter(
+    (batch) => !sendingStopped(batch, sendingHere(batch.batch_id, store)),
+  ).length;
+
+/**
  * The batches still being formed, whoever started them, read from the
  * service when the page opens and now and then, so a reload keeps them
  * (page specs “进行中”): one being recognized or taken in runs and is
@@ -480,9 +542,8 @@ export function syncCollectingBatches(
     const folder = folderId && named ? { id: folderId, label: named } : null;
     const title = intakeTitle(batch.label, folder);
     const recognition = batch.recognition?.state ?? null;
-    // Named lines are one part, recognized once asked: followed as running.
-    const lookup = batch.request.format === "lookup";
-    if (recognition === "running" || recognition === "done" || lookup) {
+    // Recognized or being recognized (named lines once asked): followed.
+    if (!stillSending(batch)) {
       const item = store.start({
         title,
         stage:
@@ -497,7 +558,7 @@ export function syncCollectingBatches(
       continue;
     }
     // Another client still sending (an Agent, the CLI): not this page's.
-    if (batch.initiated_by !== "local:web") continue;
+    if (!sendingStopped(batch, false)) continue;
     const files = batch.file_items;
     const item = store.start({
       title,

@@ -86,10 +86,13 @@ import { taskTabs } from "../features/tasks/TaskPage.js";
 import { PROCESSING_TOP } from "../features/processing/ProcessingPage.js";
 import { useIssueCount } from "../data/archive.js";
 import { pacedInterval } from "../data/polling.js";
-import { readCollectingBatches } from "../data/intake-batches.js";
+import { isCollecting, useOpenBatches } from "../data/intake-batches.js";
 import { readSharedShows, startSharedView } from "../data/shared-view.js";
 import { syncSharedShows } from "../data/shared-show-progress.js";
-import { syncCollectingBatches } from "../data/intake-progress.js";
+import {
+  runningBatchCount,
+  syncCollectingBatches,
+} from "../data/intake-progress.js";
 import { createReadingState, closeReadingState } from "../../reading/state.js";
 import { READER_PAINTED, ShellContext } from "./context.js";
 import { topBarLayout } from "../features/reader/geometry.js";
@@ -441,8 +444,6 @@ function Workspace({ api }: { api: ApiClient }) {
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 5000),
   });
-  // “n 进行中” beside 任务; queued tasks are not running.
-  const running = runningTaskCount(tasks.data);
   // “m 需处理” beside 任务: the archive issues' total.
   const issues = useIssueCount();
   const lastTasks = useRef<string | null>(null);
@@ -475,16 +476,12 @@ function Workspace({ api }: { api: ApiClient }) {
   }, [tasks.data, api]);
   // Batches still being formed, whoever started them, stay in “进行中”
   // across reloads: read by state on open and now and then (page specs
-  // “进行中”).
-  const batches = useQuery({
-    queryKey: ["library", "intake-batches", "collecting"],
-    queryFn: async ({ signal }) => ({
-      at: Date.now(),
-      items: await readCollectingBatches(api, signal),
-    }),
-    enabled: api.kind === "workspace",
-    refetchInterval: (query) => pacedInterval(query, 15_000),
-  });
+  // “进行中”). The same read has the running ones, counted beside 任务.
+  const batches = useOpenBatches(15_000);
+  // “n 进行中” beside 任务: running tasks (queued ones are not) and the
+  // open batches but a stopped sending (page specs “任务与 Agent 会话”).
+  const running =
+    runningTaskCount(tasks.data) + runningBatchCount(batches.data?.items ?? []);
   // A restored batch names the folder kept on it.
   const folderItems = useFolders().data?.items;
   useEffect(() => {
@@ -494,7 +491,7 @@ function Workspace({ api }: { api: ApiClient }) {
     );
     syncCollectingBatches(
       api,
-      batches.data.items,
+      batches.data.items.filter(isCollecting),
       batches.data.at,
       () => invalidateLibraryContents(taskQueries),
       undefined,

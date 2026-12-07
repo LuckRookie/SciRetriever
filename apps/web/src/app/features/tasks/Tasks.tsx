@@ -51,6 +51,20 @@ import {
   type TaskAction,
   type TaskDetail,
 } from "../../data/tasks.js";
+import type { IntakeBatchSummary } from "@sciretriever/contracts";
+import { useOpenBatches } from "../../data/intake-batches.js";
+import {
+  intakeTitle,
+  openBatchPhase,
+  sendingHere,
+  taskBatches,
+} from "../../data/intake-progress.js";
+import {
+  PHASE_BADGES,
+  PHASE_WORDS,
+  type IntakePhase,
+} from "../../data/intake-words.js";
+import { folderPaths, useFolders } from "../library/Folders.js";
 import "./tasks.css";
 
 const terminal = (status: unknown) =>
@@ -145,7 +159,18 @@ export default function Tasks() {
       .toLocaleLowerCase()
       .includes(text.toLocaleLowerCase());
   });
-  // “发起方” only says something when the shown tasks differ in who started them.
+  // Open batches first, newest first (page specs “任务与 Agent 会话”): a
+  // stopped sending is “有问题”, the rest “进行中”; “已结束” has none.
+  const batchRows = useBatchRows(group);
+  const shownBatches = batchRows.filter((row) =>
+    `${row.title} ${row.batch.batch_id}`
+      .toLocaleLowerCase()
+      .includes(text.toLocaleLowerCase()),
+  );
+  const listed = items.length + batchRows.length,
+    matching = filtered.length + shownBatches.length;
+  // “发起方” only says something when the shown tasks differ in who started
+  // them; a batch's “—” does not make it differ.
   const actors = new Set(
     filtered.map((job) => String(job.actor_label ?? job.actor ?? "")),
   );
@@ -198,8 +223,8 @@ export default function Tasks() {
           placeholder="任务名称或编号"
         />
         <span role="status" className="tasks-count">
-          已显示 {items.length} 个任务
-          {text ? `，符合筛选 ${filtered.length} 个` : ""}
+          已显示 {listed} 个任务
+          {text ? `，符合筛选 ${matching} 个` : ""}
         </span>
       </div>
       {jobs.isPending ? (
@@ -213,7 +238,7 @@ export default function Tasks() {
           }}
         />
       ) : null}
-      {filtered.length ? (
+      {matching ? (
         <table className="ui-data-table task-table" aria-label="任务列表">
           <thead>
             <tr>
@@ -233,6 +258,9 @@ export default function Tasks() {
             </tr>
           </thead>
           <tbody>
+            {shownBatches.map((row) => (
+              <BatchRow key={row.batch.batch_id} {...row} actor={showActor} />
+            ))}
             {filtered.map((job) => {
               const id = String(job.job_id);
               return (
@@ -324,6 +352,102 @@ export default function Tasks() {
     </TaskPage>
   );
 }
+interface BatchRowValue {
+  readonly batch: IntakeBatchSummary;
+  readonly phase: IntakePhase;
+  readonly title: string;
+}
+/**
+ * The open batches as rows of the task list, named and worded as in “进行中”
+ * (the same title, phase words and badge colours), in the status group.
+ */
+function useBatchRows(group: string): BatchRowValue[] {
+  const batches = useOpenBatches(5000);
+  const folderItems = useFolders().data?.items;
+  if (group === "ended") return [];
+  const names = new Map(
+    folderPaths(folderItems ?? []).map((path) => [path.id, path.label]),
+  );
+  return taskBatches(batches.data?.items ?? [])
+    .map((batch) => {
+      // The first target folder kept on the batch, by its name.
+      const folder = batch.folder_ids[0];
+      const named = folder ? names.get(folder) : undefined;
+      return {
+        batch,
+        phase: openBatchPhase(batch, sendingHere(batch.batch_id)),
+        title: intakeTitle(batch.label, named ? { label: named } : null),
+      };
+    })
+    .filter((row) =>
+      group === "active"
+        ? row.phase !== "interrupted"
+        : group === "attention"
+          ? row.phase === "interrupted"
+          : true,
+    )
+    .sort((a, b) => b.batch.created_at.localeCompare(a.batch.created_at));
+}
+/** A batch's row: it opens the batch page, never the detail panel. */
+function BatchRow({
+  batch,
+  phase,
+  title,
+  actor,
+}: BatchRowValue & { actor: boolean }) {
+  const open = () =>
+    navigate({
+      view: "disc",
+      literature: null,
+      session: batch.batch_id,
+      task: null,
+    });
+  // 识别 draws recognized of all, 入库 and 发现 processed of all items.
+  const recognition =
+    batch.recognition?.state === "running" ? batch.recognition : null;
+  const count = recognition
+    ? { done: recognition.recognized, total: recognition.total }
+    : batch.state === "running" && batch.progress
+      ? {
+          done: batch.progress.processed_items,
+          total: batch.progress.total_items,
+        }
+      : null;
+  return (
+    <tr data-batch-id={batch.batch_id} onClick={open}>
+      <td>
+        <button
+          type="button"
+          className="task-open"
+          onClick={(event) => {
+            event.stopPropagation();
+            open();
+          }}
+        >
+          {title}
+        </button>
+      </td>
+      {actor ? (
+        <td className="task-col-actor">
+          <span className="task-empty">—</span>
+        </td>
+      ) : null}
+      <td className="task-col-progress">
+        {count && count.total > 0 && phase !== "interrupted" ? (
+          <ProgressBar done={count.done} total={count.total} status="running" />
+        ) : (
+          <span className="task-time task-empty">—</span>
+        )}
+      </td>
+      <td>
+        <Badge status={PHASE_BADGES[phase]}>{PHASE_WORDS[phase]}</Badge>
+      </td>
+      <td className="task-time task-col-time">
+        <LocalTime value={batch.created_at} />
+      </td>
+    </tr>
+  );
+}
 /**
  * Non-modal detail panel: the task list stays usable, so another row can be
  * opened directly. Escape or the close button dismisses it.
@@ -373,12 +497,23 @@ function TaskProgress({ job }: { job: JsonRecord }) {
     return <span className="task-time task-empty">—</span>;
   if (!Number.isFinite(total) || total <= 0)
     return <span className="task-time">已处理 {done}</span>;
+  return <ProgressBar done={done} total={total} status={String(job.status)} />;
+}
+function ProgressBar({
+  done,
+  total,
+  status,
+}: {
+  done: number;
+  total: number;
+  status: string;
+}) {
   return (
     <span className="task-progress">
       <span className="task-progress-track" aria-hidden="true">
         <i
           className="ui-tone-fill"
-          data-tone={progressTone(String(job.status))}
+          data-tone={progressTone(status)}
           style={{ width: `${Math.min(100, (done / total) * 100)}%` }}
         />
       </span>

@@ -47,23 +47,26 @@ export const COLLECTING_STATES = [
   "collecting",
   "awaiting-confirmation",
 ] as const satisfies readonly IntakeBatchState[];
+/** A batch still being formed: its files sent, or its papers recognized. */
+export const isCollecting = (batch: { readonly state: IntakeBatchState }) =>
+  (COLLECTING_STATES as readonly IntakeBatchState[]).includes(batch.state);
 /**
- * The batches still being formed, whoever started them (product interface
- * 2.4.2 `/batches/list` `states`): files still being sent, papers being
- * recognized, or a batch whose sending stopped when its page closed.
+ * The batches in the given states, whoever started them (product interface
+ * 2.4.2 `/batches/list` `states`): a few pages at most, each a batch on its
+ * way in.
  */
-export async function readCollectingBatches(
+export async function readBatchesByState(
   api: ApiClient,
+  states: readonly IntakeBatchState[],
   signal?: AbortSignal,
 ): Promise<IntakeBatchSummary[]> {
   const rows: IntakeBatchSummary[] = [];
   let cursor: string | null = null;
-  // A few pages at most: each is a batch on its way in.
   for (let page = 0; page < 5; page++) {
     const value = parseIntakeBatchPage(
       await api.call(
         "/api/v1/intake/batches/list",
-        { cursor, limit: 100, states: [...COLLECTING_STATES] },
+        { cursor, limit: 100, states: [...states] },
         signal,
       ),
     );
@@ -72,6 +75,30 @@ export async function readCollectingBatches(
     if (!cursor) break;
   }
   return rows;
+}
+/**
+ * The batches still being formed: files still being sent, papers being
+ * recognized, or a batch whose sending stopped when its page closed.
+ */
+export const readCollectingBatches = (api: ApiClient, signal?: AbortSignal) =>
+  readBatchesByState(api, COLLECTING_STATES, signal);
+/**
+ * The batches not yet ended (page specs “任务与 Agent 会话”): the ones
+ * being formed and the ones running. One query wherever they show: the
+ * shell reads it every 15 s for “进行中” and the count beside 任务, the
+ * task page every 5 s for its rows, so it is never read twice.
+ */
+export function useOpenBatches(interval: number) {
+  const api = useApi();
+  return useQuery({
+    queryKey: [...batchKey, "open"],
+    queryFn: async ({ signal }) => ({
+      at: Date.now(),
+      items: await readBatchesByState(api, [...OPEN_STATES], signal),
+    }),
+    enabled: api.kind === "workspace",
+    refetchInterval: (query) => pacedInterval(query, interval),
+  });
 }
 export async function readIntakeBatch(
   api: ApiClient,

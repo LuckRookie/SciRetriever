@@ -5,9 +5,15 @@ import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { navigate } from "../../data/url.js";
 import { runningTaskCount } from "../../data/tasks.js";
+import { useOpenBatches } from "../../data/intake-batches.js";
+import { runningBatchCount } from "../../data/intake-progress.js";
 import "./tasks.css";
 
-/** Shares the shell's activity query, so this adds no extra polling. */
+/**
+ * Running tasks and open batches but a stopped sending (page specs “任务与
+ * Agent 会话”). Shares the shell's activity and batch queries, so this adds
+ * no extra polling; here the batches are read at the tasks' pace.
+ */
 export function useActiveTaskCount() {
   const api = useApi();
   const tasks = useQuery({
@@ -17,7 +23,10 @@ export function useActiveTaskCount() {
     enabled: api.kind === "workspace",
     refetchInterval: (query) => pacedInterval(query, 5000),
   });
-  return runningTaskCount(tasks.data);
+  const batches = useOpenBatches(5000);
+  return (
+    runningTaskCount(tasks.data) + runningBatchCount(batches.data?.items ?? [])
+  );
 }
 
 /**

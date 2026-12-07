@@ -3,6 +3,18 @@ import type { Page } from "playwright";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { shortTime } from "../src/app/strings.js";
 import { taskActions, taskStateLabel } from "../src/app/data/tasks.js";
+import {
+  parseIntakeBatchSummary,
+  type IntakeBatchSummary,
+} from "@sciretriever/contracts";
+import {
+  openBatchPhase,
+  runningBatchCount,
+  sendingStopped,
+  taskBatches,
+} from "../src/app/data/intake-progress.js";
+import { createProgressStore } from "../src/app/data/progress.js";
+import { badgeTones } from "../src/app/components/status.js";
 
 it("keeps active tasks discoverable beyond a full history page and confirms cancellation without starting external work", async () => {
   let activeId = "";
@@ -327,6 +339,273 @@ it("says why a control was refused (processing-terminal, processing-resume-requi
     await drawer.getByText("已取消", { exact: true }).first().waitFor();
     expect(await actions().count()).toBe(0);
     expect(w.env.modelCalls).toBe(0);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+/** An open batch as `/batches/list` gives it. */
+const openBatch = (
+  n: number,
+  fields: Record<string, unknown>,
+): IntakeBatchSummary =>
+  parseIntakeBatchSummary({
+    batch_id: `00000000-0000-4000-8000-0000000000b${n}`,
+    kind: "import",
+    label: `批次 ${n}`,
+    default_label: `批次 ${n}`,
+    renamed: false,
+    origin: "web",
+    created_at: `2026-12-07T0${n}:00:00.000Z`,
+    finished_at: null,
+    state: "collecting",
+    result: null,
+    confirmation: null,
+    confirmed_at: null,
+    initiated_by: "local:web",
+    source: null,
+    progress: null,
+    request: { format: "file", file_name: null },
+    counts: {
+      hits: 0,
+      created: 0,
+      enriched: 0,
+      matched: 0,
+      rejected: 0,
+      restored: 0,
+      conflicts: 0,
+      possible_duplicates: 0,
+      pending_decision: 0,
+      needs_metadata: 0,
+    },
+    pdf: { has_pdf: 0, unavailable: 0, pending: 0 },
+    discovery_run_id: null,
+    source_failures: 0,
+    folder_ids: [],
+    file_items: 3,
+    recognition: { state: "idle", recognized: 0, total: 3 },
+    ...fields,
+    default_label: fields.label ?? `批次 ${n}`,
+  });
+/** A day's open batch of 补 PDF (technical 03 6.4.2 “开放批次”). */
+const dayBatch = (n: number) =>
+  openBatch(n, {
+    label: "补充文件 2026-12-07",
+    state: "running",
+    confirmation: "per-item",
+    confirmed_at: `2026-12-07T0${n}:00:00.000Z`,
+    file_items: 0,
+    recognition: null,
+    request: { format: "pdf", file_name: null },
+  });
+const progressOf = (processed: number, total: number) => ({
+  phase: "metadata",
+  processed_items: processed,
+  total_items: total,
+  files: { uploaded: 0, existing: 0, conflicts: 0, pending: 0 },
+});
+
+it("words an open batch as “进行中” does, and counts all but a stopped sending (page specs “任务与 Agent 会话”)", () => {
+  const recognizing = openBatch(1, {
+      file_items: 12,
+      recognition: { state: "running", recognized: 5, total: 12 },
+    }),
+    lookup = openBatch(2, {
+      request: { format: "lookup" },
+      file_items: 0,
+      recognition: null,
+    }),
+    byCli = openBatch(3, { initiated_by: "local:cli" }),
+    stopped = openBatch(4, {}),
+    running = openBatch(5, {
+      state: "running",
+      recognition: null,
+      progress: progressOf(120, 3475),
+    }),
+    topic = openBatch(6, {
+      kind: "topic",
+      state: "running",
+      request: { query: "solid electrolyte" },
+      file_items: 0,
+      recognition: null,
+    });
+  expect(
+    [recognizing, lookup, byCli, stopped, running, topic].map((batch) =>
+      openBatchPhase(batch, false),
+    ),
+  ).toEqual([
+    "recognizing",
+    "recognizing",
+    "sending",
+    "interrupted",
+    "importing",
+    "discovering",
+  ]);
+  // Sent from this page now: not stopped.
+  expect(openBatchPhase(stopped, true)).toBe("sending");
+  expect(sendingStopped(stopped, true)).toBe(false);
+  const store = createProgressStore();
+  // A day's open batch (补充文件) runs all day: not work in progress.
+  const all = [
+    recognizing,
+    lookup,
+    byCli,
+    stopped,
+    running,
+    topic,
+    dayBatch(7),
+  ];
+  expect(taskBatches(all)).toHaveLength(6);
+  expect(runningBatchCount(all, store)).toBe(5);
+  // This page sending it: in progress; once that item ended, stopped again.
+  const item = store.start({
+    title: "导入 3 个 PDF",
+    stage: "正在上传文件",
+    kind: "intake",
+    batch: stopped.batch_id,
+  });
+  expect(runningBatchCount(all, store)).toBe(6);
+  store.fail(item, "导入失败");
+  expect(runningBatchCount(all, store)).toBe(5);
+});
+
+it("lists the open batches on the task page before the tasks, opens a batch's page from its row, puts a stopped sending under 有问题 and counts the rest (Owner 2026-12-07: “列进任务页”)", async () => {
+  const w = await nextWorkspace({ path: "/?view=task", ready: ".tasks-page" });
+  try {
+    const page = w.page;
+    // Taken in for an Agent, discovering by topic, and a stopped sending.
+    const importing = openBatch(3, {
+        label: "我的文库",
+        origin: "mcp",
+        initiated_by: "local:mcp",
+        state: "running",
+        recognition: null,
+        progress: progressOf(120, 3475),
+      }),
+      discovering = openBatch(2, {
+        kind: "topic",
+        request: { query: "solid electrolyte" },
+        label: "固态电解质",
+        origin: "cli",
+        initiated_by: "local:cli",
+        state: "running",
+        file_items: 0,
+        recognition: null,
+      }),
+      stopped = openBatch(1, { label: "PhysRevB 等 3 个文件" });
+    const batches = [stopped, importing, dayBatch(4), discovering];
+    await page.route(
+      (url: URL) => url.pathname === "/api/v1/intake/batches/list",
+      (route) => {
+        const { states } = (
+          route.request().postDataJSON() as { request: { states: string[] } }
+        ).request;
+        return route.fulfill({
+          json: {
+            protocol_version: 1,
+            result: {
+              // The list's rows carry the two counts a summary leaves out.
+              items: batches
+                .filter((b) => states.includes(b.state))
+                .map((b) => ({
+                  ...b,
+                  full_text: {
+                    total: 0,
+                    obtained: 0,
+                    missing: 0,
+                    exhausted: 0,
+                  },
+                  estimates: { acquire_pdf: 0, parse: 0 },
+                })),
+              next_cursor: null,
+            },
+          },
+        });
+      },
+    );
+    await page.route("**/api/tasks?*", (route) =>
+      route.fulfill({ json: { tasks: [], next_cursor: null } }),
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.reload();
+    const rows = page.locator(".task-table tbody tr");
+    const row = (batch: IntakeBatchSummary) =>
+      page.locator(`.task-table [data-batch-id="${batch.batch_id}"]`);
+    const shown = () =>
+      rows.evaluateAll((list) =>
+        list.map((tr) => [
+          tr.querySelector(".task-open")?.textContent,
+          tr.querySelector(".task-col-progress")?.textContent,
+          tr.querySelector(".ui-badge")?.textContent,
+        ]),
+      );
+    const chip = (name: string) =>
+      page.locator(".tasks-toolbar").getByRole("button", { name, exact: true });
+    const count = page.locator(".tasks-count");
+    // 全部: newest first, named and worded as in “进行中”.
+    await expect.poll(shown).toEqual([
+      ["导入 · 我的文库", "120/3475", "正在入库"],
+      ["导入 · 固态电解质", "—", "正在发现"],
+      ["导入 · PhysRevB 等 3 个文件", "—", "已中断"],
+    ]);
+    expect(await count.textContent()).toBe("已显示 3 个任务");
+    // 已中断 in the failed colour, the rest in the running one.
+    expect(
+      await row(stopped).locator(".ui-badge").getAttribute("data-tone"),
+    ).toBe(badgeTones.failed);
+    expect(
+      await row(importing).locator(".ui-badge").getAttribute("data-tone"),
+    ).toBe(badgeTones.running);
+    // No 发起方 column for batches alone.
+    expect(
+      await page.locator(".task-table thead th").allTextContents(),
+    ).toEqual(["任务", "进度", "状态", "开始"]);
+    // Two in progress, beside 任务 and in the header; the stopped one not.
+    await expect
+      .poll(() =>
+        page
+          .getByRole("complementary", { name: "主导航" })
+          .locator(".navigation-count, .navigation-task-count")
+          .allTextContents(),
+      )
+      .toContain("2 进行中");
+    expect(await page.locator(".task-page .ui-page-count").textContent()).toBe(
+      "2 个进行中",
+    );
+    await chip("进行中").click();
+    await expect
+      .poll(() => shown().then((list) => list.map((r) => r[0])))
+      .toEqual(["导入 · 我的文库", "导入 · 固态电解质"]);
+    expect(await count.textContent()).toBe("已显示 2 个任务");
+    await chip("有问题").click();
+    await expect
+      .poll(() => shown().then((list) => list.map((r) => r[0])))
+      .toEqual(["导入 · PhysRevB 等 3 个文件"]);
+    await chip("已结束").click();
+    await page.getByText("尚无任务", { exact: true }).waitFor();
+    // The search finds a batch by its name.
+    await chip("全部").click();
+    await page.getByRole("searchbox", { name: "筛选任务" }).fill("固态");
+    await expect
+      .poll(() => shown().then((list) => list.map((r) => r[0])))
+      .toEqual(["导入 · 固态电解质"]);
+    expect(await count.textContent()).toBe("已显示 3 个任务，符合筛选 1 个");
+    await page.getByRole("searchbox", { name: "筛选任务" }).fill("");
+    // Narrow: the cards keep the batch rows.
+    await page.setViewportSize({ width: 600, height: 900 });
+    await row(importing).getByText("导入 · 我的文库").waitFor();
+    expect(await row(importing).isVisible()).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // The row opens the batch's page, not the detail panel.
+    await row(importing).locator("td").nth(2).click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("session"))
+      .toBe(importing.batch_id);
+    expect(new URL(page.url()).searchParams.get("view")).toBe("disc");
+    expect(await page.getByRole("region", { name: "任务详情" }).count()).toBe(
+      0,
+    );
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
