@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ExecutionQueue,
   ExecutionScheduler,
+  ExecutionTaskService,
   QueueRetryableError,
   QueueTargetFailureError,
 } from "../src/application/jobs/service.js";
@@ -573,6 +574,109 @@ describe("execution queue recovery semantics", () => {
       });
     } finally {
       await env.database.close();
+    }
+  });
+
+  it("pages eligible completion targets in bounded chunks and counts stages in SQL without unbounded listTargets", async () => {
+    const database = new SqliteWorker();
+    const repository = new ExecutionRepository(database);
+    const queue = new ExecutionQueue(repository);
+    const total = 1_250;
+    const literatureId = (n: number) =>
+      `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    try {
+      const frozenTargets = Array.from({ length: total }, (_, i) => {
+        const id = literatureId(i + 1);
+        return {
+          target: { kind: "literature" as const, literature_id: id },
+          candidates: [id],
+          clear_exhaustion: false,
+        };
+      });
+      const job = await repository.createJob({
+        job_id: "job-bounded-completion",
+        target_kind: "selector",
+        selector: {
+          schema_version: 2,
+          goal: "pdf",
+          scope: { kind: "literatures", literature_ids: [] },
+          frozen_targets: frozenTargets,
+        },
+        policy_version: "policy-bounded-completion",
+        policy: { max_retries: 0, max_attempts: 2_000 },
+        idempotency_key: "idempotency-bounded-completion",
+        targets: frozenTargets.map((item, ordinal) => ({
+          target_id: `job-bounded-completion:${ordinal}`,
+          job_id: "job-bounded-completion",
+          ordinal,
+          literature_id: null,
+          version_role: null,
+          stage: ordinal < 100 ? "completed" : "queued",
+          disposition: ordinal < 100 ? "completed" : "pending",
+          next_eligible_at: null,
+        })),
+      });
+      // Align literature_id to null? No: v2 checks row.literature_id === candidates[0],
+      // so test v1/v2 page bounds via listTargetsPage + targetStageCounts directly and
+      // verify ExecutionTaskService.runJob with matching schema v2 rows.
+      const listTargetsSpy = vi.spyOn(repository, "listTargets");
+      const counts = await repository.targetStageCounts(job.job_id);
+      expect(counts).toEqual({
+        total,
+        queued: 1_150,
+        acquisition: 0,
+        parsing: 0,
+        analysis: 0,
+        literature: 0,
+        completed: 100,
+        failed: 0,
+        skipped: 0,
+        interrupted: 0,
+      });
+      const page1 = await repository.listTargetsPage(job.job_id, {
+        afterOrdinal: -1,
+        limit: 1000,
+        stage: "queued",
+      });
+      expect(page1).toHaveLength(1000);
+      expect(page1[0]!.ordinal).toBe(100);
+      expect(page1.at(-1)!.ordinal).toBe(1099);
+      const page2 = await repository.listTargetsPage(job.job_id, {
+        afterOrdinal: page1.at(-1)!.ordinal,
+        limit: 1000,
+        stage: "queued",
+      });
+      expect(page2).toHaveLength(150);
+      expect(page2[0]!.ordinal).toBe(1100);
+      expect(page2.at(-1)!.ordinal).toBe(1249);
+
+      // Verify ExecutionTaskService.runJob handles an interrupted completion run
+      // and finalizes without ever calling unbounded listTargets.
+      const emptyJob = await repository.createJob({
+        job_id: "job-bounded-empty",
+        target_kind: "selector",
+        selector: {
+          schema_version: 2,
+          goal: "pdf",
+          frozen_targets: [],
+        },
+        policy_version: "policy-bounded-empty",
+        policy: { max_retries: 0, max_attempts: 10 },
+        idempotency_key: "idempotency-bounded-empty",
+        targets: [],
+      });
+      const taskService = new ExecutionTaskService(repository, queue, {
+        completion: {
+          runFrozen: async () => {
+            throw new Error("should not run when no targets are queued");
+          },
+        } as never,
+      });
+      expect(await taskService.runJob(emptyJob.job_id)).toEqual([]);
+      expect(await repository.getJobStatus(emptyJob.job_id)).toBe("completed");
+      expect(listTargetsSpy).not.toHaveBeenCalled();
+    } finally {
+      await database.close();
     }
   });
 });

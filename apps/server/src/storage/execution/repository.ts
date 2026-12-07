@@ -19,6 +19,7 @@ import {
   type ExecutionRecoveryResult,
   type ExecutionTarget,
   type ExecutionTargetStage,
+  type ExecutionTargetStageCounts,
 } from "../sqlite/worker.js";
 
 export interface CreateExecutionJobInput {
@@ -143,6 +144,9 @@ export class ExecutionRepository {
   getJob(jobId: string): Promise<ExecutionJob | null> {
     return this.database.getExecutionJob(jobId);
   }
+  getJobStatus(jobId: string): Promise<ExecutionJobStatus | null> {
+    return this.database.getExecutionJobStatus(jobId);
+  }
   requestStart(jobId: string): Promise<ExecutionJob | null> {
     return this.database.requestExecutionStart(
       jobId,
@@ -182,6 +186,20 @@ export class ExecutionRepository {
     visibleOnly = false,
   ): Promise<readonly ExecutionTarget[]> {
     return this.database.listExecutionTargets(jobId, limit, visibleOnly);
+  }
+  listTargetsPage(
+    jobId: string,
+    options?: {
+      readonly afterOrdinal?: number;
+      readonly limit?: number;
+      readonly stage?: ExecutionTargetStage;
+      readonly eligibleAt?: string;
+    },
+  ): Promise<readonly ExecutionTarget[]> {
+    return this.database.listExecutionTargetsPage(jobId, options);
+  }
+  targetStageCounts(jobId: string): Promise<ExecutionTargetStageCounts> {
+    return this.database.getExecutionTargetStageCounts(jobId);
   }
   listAttempts(
     targetId: string,
@@ -231,8 +249,14 @@ export class ExecutionRepository {
     jobId: string,
     now = new Date().toISOString(),
     targetId: string | null = null,
+    afterOrdinal = -1,
   ): Promise<ExecutionTarget | null> {
-    return this.database.claimExecutionTarget(jobId, now, targetId);
+    return this.database.claimExecutionTarget(
+      jobId,
+      now,
+      targetId,
+      afterOrdinal,
+    );
   }
 
   updateTarget(
@@ -298,6 +322,15 @@ export class ExecutionRepository {
     }>("source-records-page", request);
   }
 
+  getEvent(jobId: string, eventId: string): Promise<ExecutionEvent | null> {
+    return this.database.getExecutionEvent(jobId, eventId);
+  }
+  getLatestTargetAttemptEvent(
+    jobId: string,
+    targetId: string,
+  ): Promise<ExecutionEvent | null> {
+    return this.database.getLatestExecutionTargetAttemptEvent(jobId, targetId);
+  }
   listEvents(
     jobId: string,
     after = -1,

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ExecutionAttempt,
   ExecutionAttemptStage,
+  ExecutionPolicySnapshot,
   ExecutionTarget,
 } from "../../storage/sqlite/worker.js";
 import {
@@ -123,9 +124,13 @@ export class ExecutionQueue {
     handler: ExecutionTargetHandler,
     options: ExecutionRunOptions,
     leaseHeld = false,
+    batch?: {
+      readonly policy: ExecutionPolicySnapshot;
+      afterOrdinal: number;
+    },
   ): Promise<ExecutionRunResult | null> {
     const bootId = options.boot_id ?? randomUUID();
-    const policy = await this.repository.getPolicy(jobId);
+    const policy = batch?.policy ?? (await this.repository.getPolicy(jobId));
     if (!policy) throw new TypeError("execution policy is unavailable");
     const maxRetries = Math.min(
       options.max_retries ?? policy.max_retries,
@@ -157,11 +162,15 @@ export class ExecutionQueue {
       const target = await this.repository.claimTarget(
         jobId,
         options.now ?? new Date().toISOString(),
+        null,
+        batch ? batch.afterOrdinal : -1,
       );
       if (!target) {
-        await this.finalizeJob(jobId);
+        if (!batch) await this.finalizeJob(jobId);
         return null;
       }
+      if (batch && target.ordinal > batch.afterOrdinal)
+        batch.afterOrdinal = target.ordinal;
       const attemptBudget = await this.repository.consumeBudget(
         jobId,
         { attempts: 1, network_bytes: 0, model_calls: 0 },
@@ -187,7 +196,7 @@ export class ExecutionQueue {
           payload: { target_id: target.target_id, failure },
           created_at: new Date().toISOString(),
         });
-        await this.finalizeJob(jobId);
+        if (!batch) await this.finalizeJob(jobId);
         return { target_id: target.target_id, outcome: "skipped", failure };
       }
       const previousAttempts = (
@@ -225,6 +234,7 @@ export class ExecutionQueue {
           });
         } catch (error) {
           const retry = previousAttempts < maxRetries;
+          if (retry && batch) batch.afterOrdinal = -1;
           await this.repository.updateTarget(
             target.target_id,
             retry ? "queued" : "interrupted",
@@ -261,6 +271,7 @@ export class ExecutionQueue {
           );
         } catch (error) {
           if (error instanceof QueuePausedError) {
+            if (batch) batch.afterOrdinal = -1;
             outcome = "interrupted";
             failure = error.failure;
             await this.repository.updateJob(jobId, "paused");
@@ -311,6 +322,7 @@ export class ExecutionQueue {
                     "Retry the target after inspecting its persisted attempt.",
                   retryable,
                 };
+          if (retry && batch) batch.afterOrdinal = -1;
           await this.repository.updateTarget(
             target.target_id,
             retry ? "queued" : outcome,
@@ -342,7 +354,7 @@ export class ExecutionQueue {
           },
           created_at: new Date().toISOString(),
         });
-        await this.finalizeJob(jobId);
+        if (!batch) await this.finalizeJob(jobId);
         return { target_id: target.target_id, outcome, failure };
       } finally {
         options.signal?.removeEventListener("abort", abort);
@@ -357,25 +369,26 @@ export class ExecutionQueue {
   }
 
   private async finalizeJob(jobId: string): Promise<void> {
-    const job = await this.repository.getJob(jobId);
-    if (!job || ["paused", "cancelled"].includes(job.status)) return;
-    const targets = await this.repository.listTargets(jobId, 10000);
+    const status = await this.repository.getJobStatus(jobId);
+    if (!status || ["paused", "cancelled"].includes(status)) return;
+    const counts = await this.repository.targetStageCounts(jobId);
     if (
-      targets.some((target) =>
-        ["queued", "acquisition", "parsing", "analysis", "literature"].includes(
-          target.stage,
-        ),
-      )
+      counts.queued > 0 ||
+      counts.acquisition > 0 ||
+      counts.parsing > 0 ||
+      counts.analysis > 0 ||
+      counts.literature > 0
     )
       return;
-    const status = targets.some((target) => target.stage === "failed")
-      ? "failed"
-      : targets.some((target) => target.stage === "interrupted")
-        ? "interrupted"
-        : "completed";
+    const next =
+      counts.failed > 0
+        ? "failed"
+        : counts.interrupted > 0
+          ? "interrupted"
+          : "completed";
     await this.repository.updateJobIfActive(
       jobId,
-      status,
+      next,
       new Date().toISOString(),
     );
   }
@@ -406,6 +419,8 @@ export class ExecutionQueue {
       concurrency > 100
     )
       throw new TypeError("execution concurrency is invalid");
+    const policy = await this.repository.getPolicy(jobId);
+    if (!policy) throw new TypeError("execution policy is unavailable");
     const leaseId = `lease-${randomUUID()}`,
       bootId = options.boot_id ?? randomUUID();
     await this.repository.acquireLease({
@@ -417,6 +432,7 @@ export class ExecutionQueue {
       acquired_at: new Date().toISOString(),
       released_at: null,
     });
+    const batch = { policy, afterOrdinal: -1 };
     let admitted = 0;
     try {
       const settled = await Promise.allSettled(
@@ -429,6 +445,7 @@ export class ExecutionQueue {
               handler,
               { ...options, boot_id: bootId },
               true,
+              batch,
             );
             if (!next) break;
             results.push(next);
@@ -437,6 +454,7 @@ export class ExecutionQueue {
       );
       const failed = settled.find((r) => r.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
+      await this.finalizeJob(jobId);
     } finally {
       await this.repository.releaseLease(leaseId);
     }
@@ -754,20 +772,33 @@ export class ExecutionTaskService {
       retryDelay > 86_400_000
     )
       throw new TypeError("execution retry bounds are invalid");
-    const all = await this.repository.listTargets(
-      jobId,
-      Number.MAX_SAFE_INTEGER,
-    );
-    const snapshot = decodeCompletionSnapshot(job.selector, all);
+    const counts = await this.repository.targetStageCounts(jobId);
+    const snapshot = decodeCompletionHeader(job.selector, counts.total);
     const eligibleAt = options.now ?? new Date().toISOString();
-    const eligible = all
-      .filter(
-        (target) =>
-          target.stage === "queued" &&
-          (target.next_eligible_at === null ||
-            target.next_eligible_at <= eligibleAt),
-      )
-      .slice(0, max);
+    const eligible: ExecutionTarget[] = [];
+    const selectedTargets = new Map<string, FrozenCompletionTarget>();
+    if (counts.queued > 0) {
+      let afterOrdinal = -1;
+      while (eligible.length < max) {
+        const pageLimit = Math.min(1000, max - eligible.length);
+        const page = await this.repository.listTargetsPage(jobId, {
+          afterOrdinal,
+          limit: pageLimit,
+          stage: "queued",
+          eligibleAt,
+        });
+        if (!page.length) break;
+        for (const row of page) {
+          selectedTargets.set(
+            row.target_id,
+            decodeCompletionTarget(snapshot, row),
+          );
+          eligible.push(row);
+        }
+        afterOrdinal = page.at(-1)!.ordinal;
+        if (page.length < pageLimit) break;
+      }
+    }
     if (!eligible.length) {
       await this.finalize(jobId);
       return [];
@@ -788,15 +819,14 @@ export class ExecutionTaskService {
     });
     try {
       // The operator may pause or cancel between the initial read and lease.
-      if (
-        !["queued", "running"].includes(
-          (await this.repository.getJob(jobId))!.status,
-        )
-      )
+      const leaseStatus = await this.repository.getJobStatus(jobId);
+      if (!leaseStatus || !["queued", "running"].includes(leaseStatus))
         return [];
       const available = Math.max(0, budget.max_attempts - budget.attempts);
       const admitted = eligible.slice(0, available);
-      const selected = admitted.map((row) => snapshot.targets[row.ordinal]!);
+      const selected = admitted.map(
+        (row) => selectedTargets.get(row.target_id)!,
+      );
       const selectedRows = new Map(
         selected.map((item, index) => [
           targetKey(item.target),
@@ -917,9 +947,7 @@ export class ExecutionTaskService {
       else if (report?.end.kind === "interrupted") {
         if (
           options.signal?.aborted ||
-          !(
-            await this.repository.listTargets(jobId, Number.MAX_SAFE_INTEGER)
-          ).some((row) => row.stage === "queued")
+          (await this.repository.targetStageCounts(jobId)).queued === 0
         )
           await this.repository.updateJobIfActive(
             jobId,
@@ -927,11 +955,8 @@ export class ExecutionTaskService {
             new Date().toISOString(),
           );
       } else if (report?.end.kind === "finished" || !report) {
-        if (
-          !["queued", "running"].includes(
-            (await this.repository.getJob(jobId))!.status,
-          )
-        )
+        const postStatus = await this.repository.getJobStatus(jobId);
+        if (!postStatus || !["queued", "running"].includes(postStatus))
           return Object.freeze(results);
         for (const row of eligible.slice(available)) {
           const failure = {
@@ -1112,29 +1137,24 @@ export class ExecutionTaskService {
   }
 
   private async finalize(jobId: string): Promise<void> {
-    const job = await this.repository.getJob(jobId);
+    const status = await this.repository.getJobStatus(jobId);
     if (
-      !job ||
-      ["paused", "cancelled", "failed", "interrupted"].includes(job.status)
+      !status ||
+      ["paused", "cancelled", "failed", "interrupted"].includes(status)
     )
       return;
-    const targets = await this.repository.listTargets(
-      jobId,
-      Number.MAX_SAFE_INTEGER,
-    );
+    const counts = await this.repository.targetStageCounts(jobId);
     if (
-      targets.some((target) =>
-        ["queued", "acquisition", "parsing", "analysis", "literature"].includes(
-          target.stage,
-        ),
-      )
+      counts.queued > 0 ||
+      counts.acquisition > 0 ||
+      counts.parsing > 0 ||
+      counts.analysis > 0 ||
+      counts.literature > 0
     )
       return;
     await this.repository.updateJobIfActive(
       jobId,
-      targets.some((target) => target.stage === "failed")
-        ? "failed"
-        : "completed",
+      counts.failed > 0 ? "failed" : "completed",
       new Date().toISOString(),
     );
   }
@@ -1163,10 +1183,18 @@ function completionFallback(goal: BatchGoal): StableFailure {
       };
 }
 
-function decodeCompletionSnapshot(
+type CompletionSnapshotHeader =
+  | { readonly goal: BatchGoal; readonly version: 1 }
+  | {
+      readonly goal: BatchGoal;
+      readonly version: 2;
+      readonly frozen_targets: readonly unknown[];
+    };
+
+function decodeCompletionHeader(
   selector: unknown,
-  rows: readonly ExecutionTarget[],
-): { goal: BatchGoal; targets: readonly FrozenCompletionTarget[] } {
+  totalTargets: number,
+): CompletionSnapshotHeader {
   const source =
     selector && typeof selector === "object" && !Array.isArray(selector)
       ? (selector as Record<string, unknown>)
@@ -1175,73 +1203,72 @@ function decodeCompletionSnapshot(
     throw new TypeError("execution completion goal is unsupported");
   const goal: BatchGoal =
     source.goal === "pdf" ? "ASSET_READY" : "PARSER_RESULT_READY";
-  if (source.schema_version === undefined || source.schema_version === 1) {
-    return {
-      goal,
-      targets: rows.map((row) => {
-        if (!row.literature_id)
-          throw new TypeError("legacy execution target is invalid");
-        const id = parseLiteratureId(row.literature_id);
-        return {
-          target: { kind: "literature", literature_id: id },
-          candidates: [id],
-          // v1 Jobs never cleared a prior automatic exhaustion fact.
-          clear_exhaustion: false,
-        };
-      }),
-    };
-  }
+  if (source.schema_version === undefined || source.schema_version === 1)
+    return { goal, version: 1 };
   if (source.schema_version !== 2)
     throw new TypeError("execution selector version is unsupported");
   if (
     !Array.isArray(source.frozen_targets) ||
-    source.frozen_targets.length !== rows.length
+    source.frozen_targets.length !== totalTargets
   )
     throw new TypeError("frozen execution targets are invalid");
   return {
     goal,
-    targets: source.frozen_targets.map((value: unknown, index: number) => {
-      if (!value || typeof value !== "object" || Array.isArray(value))
-        throw new TypeError("frozen execution target is invalid");
-      const item = value as Record<string, unknown>;
-      const raw = item.target as Record<string, unknown>;
-      if (
-        !raw ||
-        typeof raw !== "object" ||
-        !Array.isArray(item.candidates) ||
-        item.candidates.length === 0 ||
-        typeof item.clear_exhaustion !== "boolean"
-      )
-        throw new TypeError("frozen execution target is invalid");
-      const target: CompletionTarget =
-        raw.kind === "literature"
-          ? {
-              kind: "literature",
-              literature_id: parseLiteratureId(raw.literature_id),
-            }
-          : raw.kind === "meta-literature"
-            ? {
-                kind: "meta-literature",
-                meta_literature_id: parseMetaLiteratureId(
-                  raw.meta_literature_id,
-                ),
-              }
-            : (() => {
-                throw new TypeError("frozen execution target is invalid");
-              })();
-      const candidates = item.candidates.map((id: unknown) =>
-        parseLiteratureId(id),
-      );
-      if (
-        rows[index]?.ordinal !== index ||
-        rows[index]?.literature_id !== candidates[0]
-      )
-        throw new TypeError(
-          "frozen execution target does not match its durable row",
-        );
-      return { target, candidates, clear_exhaustion: item.clear_exhaustion };
-    }),
+    version: 2,
+    frozen_targets: source.frozen_targets,
   };
+}
+
+function decodeCompletionTarget(
+  header: CompletionSnapshotHeader,
+  row: ExecutionTarget,
+): FrozenCompletionTarget {
+  if (header.version === 1) {
+    if (!row.literature_id)
+      throw new TypeError("legacy execution target is invalid");
+    const id = parseLiteratureId(row.literature_id);
+    return {
+      target: { kind: "literature", literature_id: id },
+      candidates: [id],
+      // v1 Jobs never cleared a prior automatic exhaustion fact.
+      clear_exhaustion: false,
+    };
+  }
+  const value = header.frozen_targets[row.ordinal];
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new TypeError("frozen execution target is invalid");
+  const item = value as Record<string, unknown>;
+  const raw = item.target as Record<string, unknown>;
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !Array.isArray(item.candidates) ||
+    item.candidates.length === 0 ||
+    typeof item.clear_exhaustion !== "boolean"
+  )
+    throw new TypeError("frozen execution target is invalid");
+  const target: CompletionTarget =
+    raw.kind === "literature"
+      ? {
+          kind: "literature",
+          literature_id: parseLiteratureId(raw.literature_id),
+        }
+      : raw.kind === "meta-literature"
+        ? {
+            kind: "meta-literature",
+            meta_literature_id: parseMetaLiteratureId(raw.meta_literature_id),
+          }
+        : (() => {
+            throw new TypeError("frozen execution target is invalid");
+          })();
+  const candidates = item.candidates.map((id: unknown) =>
+    parseLiteratureId(id),
+  );
+  if (row.literature_id !== candidates[0])
+    throw new TypeError(
+      "frozen execution target does not match its durable row",
+    );
+  return { target, candidates, clear_exhaustion: item.clear_exhaustion };
 }
 
 export class QueueInterruptedError extends Error {

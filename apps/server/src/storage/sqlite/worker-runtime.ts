@@ -2928,6 +2928,13 @@ function getExecutionJob(jobId: Dynamic): Dynamic {
     finished_at: row.finished_at,
   };
 }
+function getExecutionJobStatus(jobId: Dynamic): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare("SELECT status FROM execution_jobs WHERE job_id=?")
+    .get(jobId);
+  return row ? row.status : null;
+}
 function listExecutionJobs(
   limit: Dynamic,
   order: Dynamic,
@@ -3146,6 +3153,80 @@ function listExecutionTargets(
       next_eligible_at: row.next_eligible_at,
     }));
 }
+function listExecutionTargetsPage(
+  jobId: Dynamic,
+  afterOrdinal: Dynamic,
+  limit: Dynamic,
+  stage: Dynamic = undefined,
+  eligibleAt: Dynamic = undefined,
+): Dynamic {
+  requireRuntime();
+  if (
+    !Number.isSafeInteger(afterOrdinal) ||
+    afterOrdinal < -1 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 1000
+  )
+    fail();
+  const filters = ["job_id=?", "ordinal>?"];
+  const args: Dynamic[] = [jobId, afterOrdinal];
+  if (stage !== undefined) {
+    filters.push("stage=?");
+    args.push(stage);
+  }
+  if (eligibleAt !== undefined) {
+    filters.push("(next_eligible_at IS NULL OR next_eligible_at<=?)");
+    args.push(eligibleAt);
+  }
+  args.push(limit);
+  return db
+    .prepare(
+      `SELECT target_id,job_id,ordinal,literature_id,version_role,stage,disposition,next_eligible_at FROM execution_targets WHERE ${filters.join(" AND ")} ORDER BY ordinal,target_id LIMIT ?`,
+    )
+    .all(...args)
+    .map((row: Dynamic) => ({
+      target_id: row.target_id,
+      job_id: row.job_id,
+      ordinal: row.ordinal,
+      literature_id: row.literature_id,
+      version_role: row.version_role,
+      stage: row.stage,
+      disposition: row.disposition,
+      next_eligible_at: row.next_eligible_at,
+    }));
+}
+function getExecutionTargetStageCounts(jobId: Dynamic): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN stage='queued' THEN 1 ELSE 0 END), 0) AS queued,
+        COALESCE(SUM(CASE WHEN stage='acquisition' THEN 1 ELSE 0 END), 0) AS acquisition,
+        COALESCE(SUM(CASE WHEN stage='parsing' THEN 1 ELSE 0 END), 0) AS parsing,
+        COALESCE(SUM(CASE WHEN stage='analysis' THEN 1 ELSE 0 END), 0) AS analysis,
+        COALESCE(SUM(CASE WHEN stage='literature' THEN 1 ELSE 0 END), 0) AS literature,
+        COALESCE(SUM(CASE WHEN stage='completed' THEN 1 ELSE 0 END), 0) AS completed,
+        COALESCE(SUM(CASE WHEN stage='failed' THEN 1 ELSE 0 END), 0) AS failed,
+        COALESCE(SUM(CASE WHEN stage='skipped' THEN 1 ELSE 0 END), 0) AS skipped,
+        COALESCE(SUM(CASE WHEN stage='interrupted' THEN 1 ELSE 0 END), 0) AS interrupted
+      FROM execution_targets WHERE job_id=?`,
+    )
+    .get(jobId);
+  return {
+    total: Number(row.total),
+    queued: Number(row.queued),
+    acquisition: Number(row.acquisition),
+    parsing: Number(row.parsing),
+    analysis: Number(row.analysis),
+    literature: Number(row.literature),
+    completed: Number(row.completed),
+    failed: Number(row.failed),
+    skipped: Number(row.skipped),
+    interrupted: Number(row.interrupted),
+  };
+}
 function listExecutionAttempts(targetId: Dynamic, limit: Dynamic): Dynamic {
   requireRuntime();
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) fail();
@@ -3355,14 +3436,26 @@ function claimExecutionTarget(
   jobId: Dynamic,
   now: Dynamic,
   targetId: Dynamic = null,
+  afterOrdinal: Dynamic = -1,
 ): Dynamic {
   requireRuntime();
+  if (!Number.isSafeInteger(afterOrdinal) || afterOrdinal < -1) fail();
   return transaction(() => {
-    const row = db
-      .prepare(
-        "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND target.stage='queued' AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) AND (? IS NULL OR target.target_id=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
-      )
-      .get(jobId, now, targetId, targetId);
+    let row: Dynamic;
+    if (targetId === null && afterOrdinal >= 0) {
+      row = db
+        .prepare(
+          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND target.stage='queued' AND target.ordinal>? AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
+        )
+        .get(jobId, afterOrdinal, now);
+    }
+    if (!row) {
+      row = db
+        .prepare(
+          "SELECT target.target_id,target.job_id,target.ordinal,target.literature_id,target.version_role,target.stage,target.disposition,target.next_eligible_at FROM execution_targets target JOIN execution_jobs job ON job.job_id=target.job_id WHERE target.job_id=? AND job.status IN ('queued','running') AND target.stage='queued' AND (target.next_eligible_at IS NULL OR target.next_eligible_at<=?) AND (? IS NULL OR target.target_id=?) ORDER BY target.ordinal,target.target_id LIMIT 1",
+        )
+        .get(jobId, now, targetId, targetId);
+    }
     if (!row) return null;
     db.prepare(
       "UPDATE execution_jobs SET status='running' WHERE job_id=? AND status='queued'",
@@ -3526,6 +3619,43 @@ function insertExecutionEvent(event: Dynamic): number {
   );
   metadataWrite?.nextSequence.set(event.job_id, expected + 1);
   return sequence;
+}
+function getExecutionEvent(jobId: Dynamic, eventId: Dynamic): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare(
+      "SELECT event_id,job_id,sequence,kind,payload_json,created_at FROM execution_events WHERE event_id=? AND job_id=?",
+    )
+    .get(eventId, jobId);
+  if (!row) return null;
+  return {
+    event_id: row.event_id,
+    job_id: row.job_id,
+    sequence: row.sequence,
+    kind: row.kind,
+    payload: JSON.parse(row.payload_json),
+    created_at: row.created_at,
+  };
+}
+function getLatestExecutionTargetAttemptEvent(
+  jobId: Dynamic,
+  targetId: Dynamic,
+): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare(
+      "SELECT event_id,job_id,sequence,kind,payload_json,created_at FROM execution_events WHERE job_id=? AND json_extract(payload_json,'$.target_id')=? AND (kind LIKE 'attempt-%' OR kind='target-budget-exhausted') ORDER BY sequence DESC LIMIT 1",
+    )
+    .get(jobId, targetId);
+  if (!row) return null;
+  return {
+    event_id: row.event_id,
+    job_id: row.job_id,
+    sequence: row.sequence,
+    kind: row.kind,
+    payload: JSON.parse(row.payload_json),
+    created_at: row.created_at,
+  };
 }
 function listExecutionEvents(
   jobId: Dynamic,
@@ -6052,6 +6182,9 @@ port.on("message", (message: WorkerMessage) => {
       case "execution_get_job":
         value = getExecutionJob(message.command.jobId);
         break;
+      case "execution_get_job_status":
+        value = getExecutionJobStatus(message.command.jobId);
+        break;
       case "execution_request_start":
         value = requestExecutionStart(
           message.command.jobId,
@@ -6077,6 +6210,18 @@ port.on("message", (message: WorkerMessage) => {
           message.command.limit,
           message.command.visibleOnly,
         );
+        break;
+      case "execution_list_targets_page":
+        value = listExecutionTargetsPage(
+          message.command.jobId,
+          message.command.afterOrdinal,
+          message.command.limit,
+          message.command.stage,
+          message.command.eligibleAt,
+        );
+        break;
+      case "execution_target_stage_counts":
+        value = getExecutionTargetStageCounts(message.command.jobId);
         break;
       case "execution_list_attempts":
         value = listExecutionAttempts(
@@ -6126,6 +6271,7 @@ port.on("message", (message: WorkerMessage) => {
           message.command.jobId,
           message.command.now,
           message.command.targetId,
+          message.command.afterOrdinal ?? -1,
         );
         break;
       case "execution_update_target":
@@ -6150,6 +6296,18 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "execution_append_event":
         value = appendExecutionEvent(message.command.event);
+        break;
+      case "execution_get_event":
+        value = getExecutionEvent(
+          message.command.jobId,
+          message.command.eventId,
+        );
+        break;
+      case "execution_latest_target_attempt_event":
+        value = getLatestExecutionTargetAttemptEvent(
+          message.command.jobId,
+          message.command.targetId,
+        );
         break;
       case "execution_list_events":
         value = listExecutionEvents(

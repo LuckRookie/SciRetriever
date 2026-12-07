@@ -407,7 +407,7 @@ export class ProcessingTaskService {
         // Ordinary product failures are settled by the queue. Preserve an outer
         // scheduler/storage failure separately, without serializing raw exceptions.
         this.backgroundFailures.set(jobId, code);
-        if (await this.repository.getJob(jobId)) {
+        if (await this.repository.getJobStatus(jobId)) {
           await this.repository.appendEvent({
             event_id: `event-${randomUUID()}`,
             job_id: jobId,
@@ -490,58 +490,68 @@ export class ProcessingTaskService {
     }
     if (this.running.has(jobId))
       throw new ProcessingTaskError("processing-busy");
-    const job = await this.repository.getJob(jobId);
-    if (!job) throw new ProcessingTaskError("processing-not-found");
-    if (job.status === "running")
-      throw new ProcessingTaskError("processing-busy");
-    const retrySkipped = new Set<string>();
+    const status = await this.repository.getJobStatus(jobId);
+    if (!status) throw new ProcessingTaskError("processing-not-found");
+    if (status === "running") throw new ProcessingTaskError("processing-busy");
+    const retrySkipped: string[] = [];
     if (action === "retry") {
-      const latest = new Map<
-        string,
-        { kind: string; payload: Record<string, unknown> }
-      >();
-      for (const event of await this.events(jobId)) {
-        const payload = event.payload;
-        if (
-          (event.kind.startsWith("attempt-") ||
-            event.kind === "target-budget-exhausted") &&
-          payload &&
-          typeof payload === "object" &&
-          "target_id" in payload &&
-          typeof payload.target_id === "string"
-        )
-          latest.set(payload.target_id, {
-            kind: event.kind,
-            payload: payload as Record<string, unknown>,
-          });
-      }
-      for (const [id, event] of latest)
-        if (
-          event.kind === "attempt-skipped" &&
-          hasFailure(event.payload) &&
-          !["already-satisfied", "manual-pdf-required"].includes(
-            String(event.payload.skipped_reason),
+      let afterOrdinal = -1;
+      for (;;) {
+        const page = await this.repository.listTargetsPage(jobId, {
+          afterOrdinal,
+          limit: 1000,
+          stage: "skipped",
+        });
+        for (const target of page) {
+          const latest = await this.repository.getLatestTargetAttemptEvent(
+            jobId,
+            target.target_id,
+          );
+          if (
+            latest &&
+            latest.kind === "attempt-skipped" &&
+            latest.payload &&
+            typeof latest.payload === "object" &&
+            hasFailure(latest.payload) &&
+            !["already-satisfied", "manual-pdf-required"].includes(
+              String(
+                (latest.payload as Record<string, unknown>).skipped_reason,
+              ),
+            )
           )
-        )
-          retrySkipped.add(id);
+            retrySkipped.push(target.target_id);
+        }
+        if (page.length < 1000) break;
+        afterOrdinal = page.at(-1)!.ordinal;
+      }
     }
     if (
-      job.status === "cancelled" ||
-      (job.status === "completed" && retrySkipped.size === 0)
+      status === "cancelled" ||
+      (status === "completed" && retrySkipped.length === 0)
     )
       throw new ProcessingTaskError("processing-terminal");
-    for (const target of await this.repository.listTargets(jobId, 10000))
-      if (
-        target.stage === "interrupted" ||
-        (action === "retry" &&
-          (target.stage === "failed" ||
-            (target.stage === "skipped" && retrySkipped.has(target.target_id))))
-      )
-        await this.repository.updateTarget(
-          target.target_id,
-          "queued",
-          "pending",
-        );
+    for (const stage of action === "retry"
+      ? (["interrupted", "failed"] as const)
+      : (["interrupted"] as const)) {
+      let afterOrdinal = -1;
+      for (;;) {
+        const page = await this.repository.listTargetsPage(jobId, {
+          afterOrdinal,
+          limit: 1000,
+          stage,
+        });
+        for (const target of page)
+          await this.repository.updateTarget(
+            target.target_id,
+            "queued",
+            "pending",
+          );
+        if (page.length < 1000) break;
+        afterOrdinal = page.at(-1)!.ordinal;
+      }
+    }
+    for (const targetId of retrySkipped)
+      await this.repository.updateTarget(targetId, "queued", "pending");
     await this.queue.resume(jobId);
     return this.read(jobId);
   }
@@ -550,9 +560,6 @@ export class ProcessingTaskService {
     this.waiting.clear();
     for (const active of this.running.values()) active.controller.abort();
     await Promise.allSettled([...this.running.values()].map((v) => v.promise));
-  }
-  private async events(jobId: string) {
-    return processingEvents(this.repository, jobId);
   }
   private async execute(jobId: string, signal: AbortSignal) {
     let admitted = false;
@@ -581,10 +588,10 @@ export class ProcessingTaskService {
       if (polling) return;
       polling = true;
       void this.repository
-        .getJob(jobId)
+        .getJobStatus(jobId)
         .then(
-          (job) => {
-            if (!job || ["paused", "cancelled"].includes(job.status))
+          (status) => {
+            if (!status || ["paused", "cancelled"].includes(status))
               controller.abort();
           },
           () => controller.abort(),
@@ -623,9 +630,7 @@ export class ProcessingTaskService {
         async (target, active) => {
           const resultId = `${target.target_id}:result`;
           // The immutable operation receipt wins even if the process died before marking its attempt complete.
-          const saved = (await this.events(jobId)).find(
-            (e) => e.event_id === resultId,
-          );
+          const saved = await this.repository.getEvent(jobId, resultId);
           if (saved)
             return (saved.payload as { disposition?: unknown }).disposition ===
               "skipped"

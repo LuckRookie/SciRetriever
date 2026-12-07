@@ -597,6 +597,7 @@ export type SqliteCommand =
       readonly targets?: readonly ExecutionTarget[];
     }
   | { readonly kind: "execution_get_job"; readonly jobId: string }
+  | { readonly kind: "execution_get_job_status"; readonly jobId: string }
   | {
       readonly kind: "execution_request_start";
       readonly jobId: string;
@@ -618,6 +619,15 @@ export type SqliteCommand =
       readonly jobId: string;
       readonly limit: number;
     }
+  | {
+      readonly kind: "execution_list_targets_page";
+      readonly jobId: string;
+      readonly afterOrdinal: number;
+      readonly limit: number;
+      readonly stage?: ExecutionTargetStage;
+      readonly eligibleAt?: string;
+    }
+  | { readonly kind: "execution_target_stage_counts"; readonly jobId: string }
   | {
       readonly kind: "execution_list_attempts";
       readonly targetId: string;
@@ -659,6 +669,7 @@ export type SqliteCommand =
       readonly jobId: string;
       readonly now: string;
       readonly targetId: string | null;
+      readonly afterOrdinal?: number;
     }
   | {
       readonly kind: "execution_update_target";
@@ -682,6 +693,16 @@ export type SqliteCommand =
   | {
       readonly kind: "execution_append_event";
       readonly event: ExecutionEvent;
+    }
+  | {
+      readonly kind: "execution_get_event";
+      readonly jobId: string;
+      readonly eventId: string;
+    }
+  | {
+      readonly kind: "execution_latest_target_attempt_event";
+      readonly jobId: string;
+      readonly targetId: string;
     }
   | {
       readonly kind: "execution_list_events";
@@ -1132,6 +1153,18 @@ export interface ExecutionRecoveryResult {
   readonly recovered_jobs: number;
   readonly released_leases: number;
   readonly expired_interventions: number;
+}
+export interface ExecutionTargetStageCounts {
+  readonly total: number;
+  readonly queued: number;
+  readonly acquisition: number;
+  readonly parsing: number;
+  readonly analysis: number;
+  readonly literature: number;
+  readonly completed: number;
+  readonly failed: number;
+  readonly skipped: number;
+  readonly interrupted: number;
 }
 
 const executionJobStatuses = new Set<ExecutionJobStatus>([
@@ -2452,6 +2485,22 @@ export class SqliteWorker {
     const value = await this.run<unknown>({ kind: "execution_get_job", jobId });
     return value === null ? null : parseExecutionJob(value);
   }
+  async getExecutionJobStatus(
+    jobId: string,
+  ): Promise<ExecutionJobStatus | null> {
+    executionText(jobId);
+    const value = await this.run<unknown>({
+      kind: "execution_get_job_status",
+      jobId,
+    });
+    if (value === null) return null;
+    if (
+      typeof value !== "string" ||
+      !executionJobStatuses.has(value as ExecutionJobStatus)
+    )
+      throw new SqliteWorkerError();
+    return value as ExecutionJobStatus;
+  }
   async getExecutionPolicy(
     jobId: string,
   ): Promise<ExecutionPolicySnapshot | null> {
@@ -2593,6 +2642,71 @@ export class SqliteWorker {
     if (!Array.isArray(value)) throw new SqliteWorkerError();
     return Object.freeze(value.map(parseExecutionTarget));
   }
+  async listExecutionTargetsPage(
+    jobId: string,
+    options: {
+      readonly afterOrdinal?: number;
+      readonly limit?: number;
+      readonly stage?: ExecutionTargetStage;
+      readonly eligibleAt?: string;
+    } = {},
+  ): Promise<readonly ExecutionTarget[]> {
+    executionText(jobId);
+    const afterOrdinal = options.afterOrdinal ?? -1;
+    const limit = options.limit ?? 1000;
+    if (!Number.isSafeInteger(afterOrdinal) || afterOrdinal < -1)
+      throw new SqliteWorkerError();
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      throw new SqliteWorkerError();
+    if (
+      options.stage !== undefined &&
+      !executionTargetStages.has(options.stage)
+    )
+      throw new SqliteWorkerError();
+    if (options.eligibleAt !== undefined) executionText(options.eligibleAt, 64);
+    const value = await this.run<unknown>({
+      kind: "execution_list_targets_page",
+      jobId,
+      afterOrdinal,
+      limit,
+      ...(options.stage !== undefined ? { stage: options.stage } : {}),
+      ...(options.eligibleAt !== undefined
+        ? { eligibleAt: options.eligibleAt }
+        : {}),
+    });
+    if (!Array.isArray(value)) throw new SqliteWorkerError();
+    return Object.freeze(value.map(parseExecutionTarget));
+  }
+  async getExecutionTargetStageCounts(
+    jobId: string,
+  ): Promise<ExecutionTargetStageCounts> {
+    executionText(jobId);
+    const value = await this.run<unknown>({
+      kind: "execution_target_stage_counts",
+      jobId,
+    });
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new SqliteWorkerError();
+    const counts = value as Record<string, unknown>;
+    const keys = [
+      "total",
+      "queued",
+      "acquisition",
+      "parsing",
+      "analysis",
+      "literature",
+      "completed",
+      "failed",
+      "skipped",
+      "interrupted",
+    ] as const;
+    for (const key of keys) {
+      const n = counts[key];
+      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0)
+        throw new SqliteWorkerError();
+    }
+    return Object.freeze(counts as unknown as ExecutionTargetStageCounts);
+  }
   async listExecutionAttempts(
     targetId: string,
     limit = 1000,
@@ -2683,15 +2797,19 @@ export class SqliteWorker {
     jobId: string,
     now = new Date().toISOString(),
     targetId: string | null = null,
+    afterOrdinal = -1,
   ): Promise<ExecutionTarget | null> {
     executionText(jobId);
     executionText(now, 64);
     if (targetId !== null) executionText(targetId);
+    if (!Number.isSafeInteger(afterOrdinal) || afterOrdinal < -1)
+      throw new SqliteWorkerError();
     const value = await this.run<unknown>({
       kind: "execution_claim_target",
       jobId,
       now,
       targetId,
+      ...(afterOrdinal >= 0 ? { afterOrdinal } : {}),
     });
     return value === null ? null : parseExecutionTarget(value);
   }
@@ -2778,6 +2896,32 @@ export class SqliteWorker {
     // These events cannot be observed before commit. The worker inserts each
     // event in its original order, after the segment's writes have succeeded.
     scope.events.push(structuredClone(event));
+  }
+  async getExecutionEvent(
+    jobId: string,
+    eventId: string,
+  ): Promise<ExecutionEvent | null> {
+    executionText(jobId);
+    executionText(eventId);
+    const value = await this.run<unknown>({
+      kind: "execution_get_event",
+      jobId,
+      eventId,
+    });
+    return value === null ? null : (value as ExecutionEvent);
+  }
+  async getLatestExecutionTargetAttemptEvent(
+    jobId: string,
+    targetId: string,
+  ): Promise<ExecutionEvent | null> {
+    executionText(jobId);
+    executionText(targetId);
+    const value = await this.run<unknown>({
+      kind: "execution_latest_target_attempt_event",
+      jobId,
+      targetId,
+    });
+    return value === null ? null : (value as ExecutionEvent);
   }
   async listExecutionEvents(
     jobId: string,

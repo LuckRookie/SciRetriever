@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { parseLiterature } from "@sciretriever/contracts";
 import {
   FIXTURE_LITERATURE,
@@ -7,6 +11,22 @@ import { describe, expect, it, vi } from "vitest";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { ProcessingTaskService } from "../src/application/jobs/processing.js";
+import { ExecutionQueue } from "../src/application/jobs/service.js";
+import {
+  ExecutionRepository,
+  normalizeExecutionPolicy,
+  type CreateExecutionJobInput,
+} from "../src/storage/execution/repository.js";
+import {
+  SqliteWorker,
+  type ExecutionAttempt,
+  type ExecutionEvent,
+  type ExecutionJob,
+  type ExecutionJobStatus,
+  type ExecutionPolicySnapshot,
+  type ExecutionTarget,
+  type ExecutionTargetStage,
+} from "../src/storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../src/storage/write-admission.js";
 
 describe("durable product processing tasks", () => {
@@ -464,4 +484,561 @@ describe("durable product processing tasks", () => {
       await env.close();
     }
   });
+
+  it("skips already-receipted targets on resume via single-row event lookup without reading all events", async () => {
+    const database = new SqliteWorker();
+    const repository = new ExecutionRepository(database);
+    const queue = new ExecutionQueue(repository);
+    const executed: string[] = [];
+    const tagId = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const service = new ProcessingTaskService(
+      repository,
+      queue,
+      {
+        documents: {
+          parseDocuments: async () => {
+            throw new Error("unused");
+          },
+        },
+        identity: null,
+        tags: {
+          backfill: async (ids) => {
+            executed.push(...ids);
+            return {
+              processed: 1,
+              updated: 1,
+              unchanged: 0,
+              skipped: 0,
+            } as never;
+          },
+        },
+      },
+      null,
+      "boot-receipt-resume",
+    );
+    try {
+      const job = await service.submit({
+        schema_version: 1,
+        idempotency_key: "receipt-resume-single-lookup",
+        operations: [1, 2, 3].map((n) => ({
+          operation: "backfill-tags",
+          request: { tag_ids: [tagId(n)] },
+        })),
+      });
+      // Simulate a crash after targets 0 and 1 persisted their immutable receipts
+      // but before their target rows were marked terminal.
+      await repository.appendEvent({
+        event_id: `${job.job_id}:0:result`,
+        job_id: job.job_id,
+        sequence: -1,
+        kind: "processing-result",
+        payload: {
+          target_id: `${job.job_id}:0`,
+          operation: "backfill-tags",
+          result: { processed: 1 },
+          disposition: "completed",
+        },
+        created_at: "2026-12-07T00:00:00.000Z",
+      });
+      await repository.appendEvent({
+        event_id: `${job.job_id}:1:result`,
+        job_id: job.job_id,
+        sequence: -1,
+        kind: "processing-result",
+        payload: {
+          target_id: `${job.job_id}:1`,
+          operation: "backfill-tags",
+          result: { outcome: "excluded" },
+          disposition: "skipped",
+        },
+        created_at: "2026-12-07T00:00:01.000Z",
+      });
+      await repository.updateTarget(
+        `${job.job_id}:0`,
+        "interrupted",
+        "interrupted",
+      );
+      await repository.updateTarget(
+        `${job.job_id}:1`,
+        "interrupted",
+        "interrupted",
+      );
+      await repository.updateJob(job.job_id, "interrupted");
+
+      const listEventsSpy = vi.spyOn(repository, "listEvents");
+      const getEventSpy = vi.spyOn(repository, "getEvent");
+      await service.control(job.job_id, "resume");
+      const results = await service.runResults(job.job_id);
+      expect(results.map((r) => [r.target_id, r.outcome])).toEqual([
+        [`${job.job_id}:0`, "completed"],
+        [`${job.job_id}:1`, "skipped"],
+        [`${job.job_id}:2`, "completed"],
+      ]);
+      expect(executed).toEqual([tagId(3)]);
+      expect(listEventsSpy).not.toHaveBeenCalled();
+      expect(getEventSpy).toHaveBeenCalledTimes(3);
+      expect(await repository.getJobStatus(job.job_id)).toBe("completed");
+    } finally {
+      await service.close();
+      await database.close();
+    }
+  });
+
+  it("polls only job status during execution instead of loading the full selector", async () => {
+    const database = new SqliteWorker();
+    const repository = new ExecutionRepository(database);
+    const queue = new ExecutionQueue(repository);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const service = new ProcessingTaskService(
+      repository,
+      queue,
+      {
+        documents: {
+          parseDocuments: async () => {
+            throw new Error("unused");
+          },
+        },
+        identity: null,
+        tags: {
+          backfill: async (_ids, _force, signal) => {
+            entered();
+            await new Promise<void>((_resolve, reject) => {
+              signal?.addEventListener(
+                "abort",
+                () => reject(new Error("stop")),
+                {
+                  once: true,
+                },
+              );
+            });
+            throw new Error("unreachable");
+          },
+        },
+      },
+      null,
+      "boot-status-poll",
+    );
+    try {
+      const job = await service.submit({
+        schema_version: 1,
+        idempotency_key: "status-poll-only",
+        operations: [
+          {
+            operation: "backfill-tags",
+            request: {
+              tag_ids: ["00000000-0000-4000-8000-000000000001"],
+            },
+          },
+        ],
+      });
+      const getJobSpy = vi.spyOn(repository, "getJob");
+      const getStatusSpy = vi.spyOn(repository, "getJobStatus");
+      const running = service.runResults(job.job_id);
+      await started;
+      await repository.controlJob(job.job_id, "paused");
+      await running;
+      expect(getJobSpy).toHaveBeenCalledTimes(1);
+      expect(getStatusSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(await repository.getJobStatus(job.job_id)).toBe("paused");
+    } finally {
+      await service.close();
+      await database.close();
+    }
+  });
+
+  it("completes against a real SQLite catalog with over 100,000 existing events without hitting processing-result-budget", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sciretriever-processing-100k-"));
+    const dbPath = join(root, "catalog.sqlite");
+    const tagId = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    let database = new SqliteWorker(dbPath);
+    try {
+      const setupRepo = new ExecutionRepository(database);
+      const setupQueue = new ExecutionQueue(setupRepo);
+      const setupService = new ProcessingTaskService(
+        setupRepo,
+        setupQueue,
+        {
+          documents: {
+            parseDocuments: async () => {
+              throw new Error("unused");
+            },
+          },
+          identity: null,
+          tags: {
+            backfill: async () =>
+              ({
+                processed: 1,
+                updated: 1,
+                unchanged: 0,
+                skipped: 0,
+              }) as never,
+          },
+        },
+        null,
+        "boot-100k-events",
+      );
+      const job = await setupService.submit({
+        schema_version: 1,
+        idempotency_key: "real-sqlite-over-100k-events",
+        operations: [1, 2, 3, 4, 5].map((n) => ({
+          operation: "backfill-tags",
+          request: { tag_ids: [tagId(n)] },
+        })),
+      });
+      await setupService.close();
+      await database.close();
+
+      // Seed 100,500 non-source events directly into SQLite so execution runs
+      // well above the old 100,000 processing-result-budget threshold.
+      const direct = new DatabaseSync(dbPath);
+      try {
+        direct.exec("BEGIN");
+        const insert = direct.prepare(
+          "INSERT INTO execution_events(event_id,job_id,sequence,kind,payload_json,created_at) VALUES(?,?,?,?,?,?)",
+        );
+        for (let seq = 0; seq < 100_500; seq++) {
+          insert.run(
+            `pre:${seq}`,
+            job.job_id,
+            seq,
+            "archive-progress",
+            `{"attempt_id":"pre-${seq}"}`,
+            "2026-12-07T00:00:00.000Z",
+          );
+        }
+        direct.exec("COMMIT");
+      } finally {
+        direct.close();
+      }
+
+      database = new SqliteWorker(dbPath);
+      const repository = new ExecutionRepository(database);
+      const queue = new ExecutionQueue(repository);
+      const service = new ProcessingTaskService(
+        repository,
+        queue,
+        {
+          documents: {
+            parseDocuments: async () => {
+              throw new Error("unused");
+            },
+          },
+          identity: null,
+          tags: {
+            backfill: async () =>
+              ({
+                processed: 1,
+                updated: 1,
+                unchanged: 0,
+                skipped: 0,
+              }) as never,
+          },
+        },
+        null,
+        "boot-100k-events-2",
+      );
+      try {
+        const listEventsSpy = vi.spyOn(repository, "listEvents");
+        const getEventSpy = vi.spyOn(repository, "getEvent");
+        const results = await service.runResults(job.job_id);
+        expect(results).toHaveLength(5);
+        expect(await repository.getJobStatus(job.job_id)).toBe("completed");
+        expect(listEventsSpy).not.toHaveBeenCalled();
+        expect(getEventSpy).toHaveBeenCalledTimes(5);
+      } finally {
+        await service.close();
+      }
+    } finally {
+      await database.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("completes a 10,000-target synthetic task without processing-result-budget and reads events linearly", async () => {
+    const targetCount = 10_000;
+    const tagId = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+    // In-memory repository implementing the exact ExecutionRepository contract
+    // so all 10,000 targets and >100,000 events execute through the real
+    // ProcessingTaskService + ExecutionQueue code paths with repository-level counters.
+    const jobs = new Map<string, ExecutionJob>();
+    const policies = new Map<string, ExecutionPolicySnapshot>();
+    const budgets = new Map<
+      string,
+      { max_attempts: number; attempts: number }
+    >();
+    const targetsByJob = new Map<string, ExecutionTarget[]>();
+    const targetsById = new Map<string, ExecutionTarget>();
+    const attemptsByTarget = new Map<string, ExecutionAttempt[]>();
+    const eventsByKey = new Map<string, ExecutionEvent>();
+    const eventSeqByJob = new Map<string, number>();
+    const counters = {
+      getEvent: 0,
+      listEvents: 0,
+      listTargets: 0,
+      getJob: 0,
+      getJobStatus: 0,
+      appendedEvents: 0,
+    };
+
+    const syntheticRepo = {
+      withRuntime: async <T>(op: () => Promise<T>) => op(),
+      withOrigin: async <T>(_jobId: string, op: () => Promise<T>) => op(),
+      createJob: async (input: CreateExecutionJobInput) => {
+        const policy = normalizeExecutionPolicy(input.policy);
+        const job: ExecutionJob = {
+          job_id: input.job_id!,
+          target_kind: input.target_kind,
+          selector: input.selector,
+          policy_version: input.policy_version,
+          status: "queued",
+          idempotency_key: input.idempotency_key,
+          created_at: input.created_at ?? "2026-12-07T00:00:00.000Z",
+          finished_at: null,
+        };
+        jobs.set(job.job_id, job);
+        policies.set(job.job_id, policy);
+        budgets.set(job.job_id, {
+          max_attempts: policy.max_attempts,
+          attempts: 0,
+        });
+        const list = (input.targets ?? []).map((t) => ({ ...t }));
+        targetsByJob.set(job.job_id, list);
+        for (const t of list) targetsById.set(t.target_id, t);
+        return job;
+      },
+      getJob: async (jobId: string) => {
+        counters.getJob++;
+        return jobs.get(jobId) ?? null;
+      },
+      getJobStatus: async (
+        jobId: string,
+      ): Promise<ExecutionJobStatus | null> => {
+        counters.getJobStatus++;
+        return jobs.get(jobId)?.status ?? null;
+      },
+      getPolicy: async (jobId: string) => policies.get(jobId) ?? null,
+      acquireLease: async (lease: unknown) => lease,
+      releaseLease: async () => true,
+      claimTarget: async (
+        jobId: string,
+        _now?: string,
+        targetId: string | null = null,
+        afterOrdinal = -1,
+      ) => {
+        const job = jobs.get(jobId);
+        if (!job || !["queued", "running"].includes(job.status)) return null;
+        const list = targetsByJob.get(jobId) ?? [];
+        const start =
+          targetId === null && afterOrdinal >= 0 ? afterOrdinal + 1 : 0;
+        let found: ExecutionTarget | undefined;
+        for (let i = start; i < list.length; i++) {
+          const t = list[i]!;
+          if (
+            t.stage === "queued" &&
+            (targetId === null || t.target_id === targetId)
+          ) {
+            found = t;
+            break;
+          }
+        }
+        if (!found && start > 0) {
+          for (let i = 0; i < start; i++) {
+            const t = list[i]!;
+            if (t.stage === "queued") {
+              found = t;
+              break;
+            }
+          }
+        }
+        if (!found) return null;
+        if (job.status === "queued")
+          jobs.set(jobId, { ...job, status: "running" });
+        const updated: ExecutionTarget = {
+          ...found,
+          stage: "acquisition",
+          disposition: "pending",
+        };
+        list[found.ordinal] = updated;
+        targetsById.set(updated.target_id, updated);
+        return updated;
+      },
+      consumeBudget: async (jobId: string, usage: { attempts: number }) => {
+        const b = budgets.get(jobId)!;
+        const accepted = b.attempts + usage.attempts <= b.max_attempts;
+        if (accepted) b.attempts += usage.attempts;
+        return {
+          accepted,
+          budget: {
+            job_id: jobId,
+            max_attempts: b.max_attempts,
+            max_network_bytes: 1,
+            max_model_calls: 0,
+            attempts: b.attempts,
+            network_bytes: 0,
+            model_calls: 0,
+            updated_at: "2026-12-07T00:00:00.000Z",
+          },
+        };
+      },
+      listAttempts: async (targetId: string) =>
+        attemptsByTarget.get(targetId) ?? [],
+      updateTarget: async (
+        targetId: string,
+        stage: ExecutionTargetStage,
+        disposition: ExecutionTarget["disposition"],
+        nextEligibleAt: string | null = null,
+      ) => {
+        const cur = targetsById.get(targetId)!;
+        const next: ExecutionTarget = {
+          ...cur,
+          stage,
+          disposition,
+          next_eligible_at: nextEligibleAt,
+        };
+        targetsById.set(targetId, next);
+        targetsByJob.get(cur.job_id)![cur.ordinal] = next;
+        return next;
+      },
+      startAttempt: async (attempt: ExecutionAttempt) => {
+        const list = attemptsByTarget.get(attempt.target_id) ?? [];
+        list.push(attempt);
+        attemptsByTarget.set(attempt.target_id, list);
+        return attempt;
+      },
+      finishAttempt: async (
+        attemptId: string,
+        status: ExecutionAttempt["status"],
+      ) => ({ attempt_id: attemptId, status }),
+      appendEvent: async (event: ExecutionEvent) => {
+        const seq = eventSeqByJob.get(event.job_id) ?? 0;
+        eventSeqByJob.set(event.job_id, seq + 1);
+        const saved: ExecutionEvent = { ...event, sequence: seq };
+        eventsByKey.set(`${event.job_id}\0${event.event_id}`, saved);
+        counters.appendedEvents++;
+        return saved;
+      },
+      getEvent: async (jobId: string, eventId: string) => {
+        counters.getEvent++;
+        return eventsByKey.get(`${jobId}\0${eventId}`) ?? null;
+      },
+      listEvents: async () => {
+        counters.listEvents++;
+        return [];
+      },
+      listTargets: async () => {
+        counters.listTargets++;
+        return [];
+      },
+      targetStageCounts: async (jobId: string) => {
+        const counts = {
+          total: 0,
+          queued: 0,
+          acquisition: 0,
+          parsing: 0,
+          analysis: 0,
+          literature: 0,
+          completed: 0,
+          failed: 0,
+          skipped: 0,
+          interrupted: 0,
+        };
+        for (const t of targetsByJob.get(jobId) ?? []) {
+          counts.total++;
+          counts[t.stage]++;
+        }
+        return counts;
+      },
+      updateJobIfActive: async (
+        jobId: string,
+        status: ExecutionJobStatus,
+        finishedAt: string | null = null,
+      ) => {
+        const cur = jobs.get(jobId)!;
+        if (!["paused", "cancelled"].includes(cur.status)) {
+          const next = { ...cur, status, finished_at: finishedAt };
+          jobs.set(jobId, next);
+          return next;
+        }
+        return cur;
+      },
+    } as unknown as ExecutionRepository;
+
+    let activeJobId = "";
+    let stepSeq = 0;
+    const queue = new ExecutionQueue(syntheticRepo);
+    const service = new ProcessingTaskService(
+      syntheticRepo,
+      queue,
+      {
+        documents: {
+          parseDocuments: async () => {
+            throw new Error("unused");
+          },
+        },
+        identity: null,
+        tags: {
+          backfill: async () => {
+            // Emit 8 extra progress events per target -> 10,000 * 11 = 110,000 events
+            // (> 100,000 old processing-result-budget limit).
+            const base = stepSeq++;
+            for (let k = 0; k < 8; k++) {
+              await syntheticRepo.appendEvent({
+                event_id: `step:${base}:${k}`,
+                job_id: activeJobId,
+                sequence: -1,
+                kind: "archive-progress",
+                payload: { attempt_id: `a-${base}-${k}` },
+                created_at: "2026-12-07T00:00:00.000Z",
+              });
+            }
+            return {
+              processed: 1,
+              updated: 1,
+              unchanged: 0,
+              skipped: 0,
+            } as never;
+          },
+        },
+      },
+      null,
+      "boot-10k",
+    );
+    try {
+      const job = await service.submit({
+        schema_version: 1,
+        idempotency_key: "synthetic-10k-targets",
+        operations: Array.from({ length: targetCount }, (_, i) => ({
+          operation: "backfill-tags",
+          request: { tag_ids: [tagId(i + 1)] },
+        })),
+      });
+      activeJobId = job.job_id;
+      // Reset counters after submit so we measure execution-path reads cleanly.
+      counters.getJob = 0;
+      counters.getEvent = 0;
+      counters.listEvents = 0;
+      counters.listTargets = 0;
+
+      const results = await service.runResults(job.job_id);
+      expect(results).toHaveLength(targetCount);
+      expect(await syntheticRepo.getJobStatus(job.job_id)).toBe("completed");
+      expect(counters.appendedEvents).toBe(targetCount * 11);
+      expect(counters.appendedEvents).toBeGreaterThan(100_000);
+      // Event reads are strictly linear in target count (1 receipt lookup per target),
+      // with zero full-event pagination scans and zero full-target reads.
+      expect(counters.listEvents).toBe(0);
+      expect(counters.getEvent).toBe(targetCount);
+      expect(counters.listTargets).toBe(0);
+      expect(counters.getJob).toBe(1);
+    } finally {
+      await service.close();
+    }
+  }, 30_000);
 });
