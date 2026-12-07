@@ -727,3 +727,39 @@ it("pairs a standalone linked PDF before preview and excludes it when its bytes 
     await rm(home, { recursive: true, force: true });
   }
 }, 60000);
+
+it("counts trashed-parent children marked deleted as trashed-item and true orphans as child-without-parent", () => {
+  // Mirrors zotero_import.py output when /items omits trashed parent TRSH0001
+  // (found via /items/trash) and marks its descendants data.deleted=true, while
+  // leaving a child whose parent truly does not exist unmarked.
+  const trashedPdfMarked = {
+    ...TRASHED_PDF,
+    data: { ...TRASHED_PDF.data, deleted: true },
+  };
+  const baseAnno = annotation(
+    "ANNO9001",
+    "highlight",
+    { pageIndex: 0, rects: [[1, 2, 3, 4]] },
+    { annotationText: "on trashed attachment" },
+    "TRSHPDF1",
+  );
+  const trashedAnnoMarked = {
+    ...baseAnno,
+    data: { ...baseAnno.data, deleted: true },
+  };
+  const trueOrphanPdf = {
+    ...PDF_A,
+    key: "ORPH0001",
+    data: { ...PDF_A.data, key: "ORPH0001", parentItem: "GHOST999" },
+  };
+  const result = decode({
+    items: [A, trashedPdfMarked, trashedAnnoMarked, trueOrphanPdf],
+  });
+  expect(result.items.map((i) => i.external_id)).toEqual(["AAAA0001"]);
+  expect(
+    Object.fromEntries(result.excluded.map((e) => [e.kind, e.count])),
+  ).toEqual({
+    "trashed-item": 2,
+    "child-without-parent": 1,
+  });
+});

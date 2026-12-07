@@ -22,7 +22,11 @@ import {
 } from "../acquisition/pdf-acceptance.js";
 import { CandidateAbandonmentService } from "../acquisition/candidate-abandonment.js";
 import { FileClueReader } from "../literature/file-clues.js";
-import { clueArxiv, clueDois } from "../literature/import-clues.js";
+import {
+  clueArxiv,
+  clueDois,
+  isPlaceholderTitle,
+} from "../literature/import-clues.js";
 import {
   fileRecognitionClues,
   IntakeRecognitionService,
@@ -291,7 +295,10 @@ export class IntakeFileItems {
                 sequence: null,
                 record_index: null,
                 external_id: itemId,
-                title: fileName.replace(/\.[^.]+$/u, ""),
+                title: (() => {
+                  const baseTitle = fileName.replace(/\.[^.]+$/u, "");
+                  return isPlaceholderTitle(baseTitle) ? null : baseTitle;
+                })(),
                 file_name: fileName,
                 candidate_transfer_id: reason ? null : transferId,
                 recognition: null,
@@ -408,7 +415,10 @@ export class IntakeFileItems {
             (item.unpaired && !item.work?.included ? "unpaired-file" : null);
           const metadata = item.work?.result?.metadata ?? {
             ...EMPTY_METADATA,
-            title: item.title,
+            title:
+              item.title && !isPlaceholderTitle(item.title)
+                ? item.title
+                : "document",
           };
           return {
             record_index,
@@ -637,12 +647,16 @@ export class IntakeFileItems {
         !i.work.reason &&
         !i.work.paired_to
       ) {
+        const fallbackName = [
+          i.title,
+          i.file_name ? i.file_name.replace(/\.[^.]+$/u, "") : null,
+        ].find((v): v is string => !!v && !isPlaceholderTitle(v));
         const input = {
           identifiers: [],
           titles: [],
           text: "",
           corroboration: "",
-          fallback: i.title ?? i.file_name ?? "document",
+          fallback: fallbackName ?? "",
         };
         await this.write({
           kind: "update",

@@ -18,6 +18,7 @@ import {
   clueArxiv,
   clueDois,
   clueText,
+  isPlaceholderTitle,
   uniqueIdentifiers,
 } from "./import-clues.js";
 
@@ -526,20 +527,35 @@ export class FileClueReader {
           page_index: p.page_index,
           text: clueText([...p.text].slice(0, 20000).join("")),
         })),
-        xmp = xmpFields(Buffer.from(output.xmp, "latin1").toString("utf8")),
+        rawXmp = xmpFields(Buffer.from(output.xmp, "latin1").toString("utf8")),
+        rawInfoTitle = output.info.title ? clueText(output.info.title) : null,
         info = {
-          title: output.info.title ? clueText(output.info.title) : null,
+          title:
+            rawInfoTitle && !isPlaceholderTitle(rawInfoTitle)
+              ? rawInfoTitle
+              : null,
           subject: output.info.subject ? clueText(output.info.subject) : null,
           keywords: output.info.keywords
             ? clueText(output.info.keywords)
             : null,
+        },
+        xmp = {
+          ...rawXmp,
+          title:
+            rawXmp.title && !isPlaceholderTitle(rawXmp.title)
+              ? rawXmp.title
+              : null,
         };
       const metadataIds = uniqueIdentifiers(
           [
             ...xmp.dois,
-            ...[xmp.identifier, info.title, info.subject, info.keywords].filter(
-              (v): v is string => !!v,
-            ),
+            ...[
+              xmp.identifier,
+              rawXmp.title,
+              rawInfoTitle,
+              info.subject,
+              info.keywords,
+            ].filter((v): v is string => !!v),
           ].flatMap((v) => [...clueDois(v), ...clueArxiv(v)]),
         ),
         nameIds = uniqueIdentifiers([

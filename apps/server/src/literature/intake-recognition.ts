@@ -9,7 +9,13 @@ import {
 } from "@sciretriever/contracts";
 import type { MetadataRegistry } from "../metadata/registry.js";
 import type { FileClues } from "./file-clues.js";
-import { normalizeRecognitionTitle as normalized } from "./import-clues.js";
+import {
+  isPlaceholderTitle,
+  normalizeRecognitionTitle as normalized,
+  PLACEHOLDER_TITLE_PREFIXES,
+  PLACEHOLDER_TITLES,
+} from "./import-clues.js";
+export { isPlaceholderTitle, PLACEHOLDER_TITLES, PLACEHOLDER_TITLE_PREFIXES };
 
 export interface RecognitionClues {
   readonly identifiers: readonly Identifier[];
@@ -70,8 +76,7 @@ export function isJunkTemporaryTitle(
 ): boolean {
   const trimmed = raw.trim().replace(/\s+/gu, " ");
   if (!trimmed) return true;
-  // Digits and punctuation/symbols only (no letters or CJK characters).
-  if (!/\p{L}/u.test(trimmed)) return true;
+  if (isPlaceholderTitle(trimmed)) return true;
   // PII strings (e.g. "PII: S0025-5408(80)90012-4" or bare Elsevier PII).
   if (
     /^PII\s*:/iu.test(trimmed) ||
@@ -168,6 +173,10 @@ export function usableFileTitles(clues: FileClues): readonly string[] {
 }
 export function fileRecognitionClues(clues: FileClues): RecognitionClues {
   const titles = usableFileTitles(clues);
+  const fallbackFileName =
+    clues.file_name && !isPlaceholderTitle(clues.file_name)
+      ? clues.file_name
+      : "";
   return {
     identifiers: clues.identifiers,
     titles,
@@ -176,7 +185,7 @@ export function fileRecognitionClues(clues: FileClues): RecognitionClues {
       ...clues.pages.map((p) => p.text),
       ...Object.values(clues.info),
     ].join(" "),
-    fallback: titles[0] ?? clues.file_name,
+    fallback: titles[0] ?? fallbackFileName,
   };
 }
 /** Unicode-codepoint Levenshtein; memory is bounded by the shorter title. */

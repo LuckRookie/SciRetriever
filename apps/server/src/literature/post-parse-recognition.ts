@@ -5,6 +5,7 @@ import {
   type IntakePageCompletion,
 } from "@sciretriever/contracts";
 import { decodeWebPage } from "./web-page-adapter.js";
+import { isPlaceholderTitle } from "./import-clues.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import type { LiteratureIdentityService } from "./identity.js";
 import type { IntakeRecognitionService } from "./intake-recognition.js";
@@ -50,7 +51,7 @@ export class PostParseRecognitionService {
         .split(/\r?\n/u)
         .find((line) => line.trim())
         ?.trim();
-    if (!title) return;
+    if (!title || isPlaceholderTitle(title)) return;
     const clues = {
       identifiers: [],
       titles: [title],

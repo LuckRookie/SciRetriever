@@ -13,6 +13,7 @@ import {
   fileRecognitionClues,
   IntakeRecognitionService,
   isJunkTemporaryTitle,
+  isPlaceholderTitle,
   metadataRecognitionSources,
   recognitionSimilarity,
   usableFileTitles,
@@ -635,6 +636,157 @@ it("filters junk temporary titles (PII, article number, filename, replacement ch
   expect(onlyJunk.fallback).toBe("my-fallback-name");
   expect(onlyJunk.titles).toEqual([]);
 });
+
+it("filters placeholder titles across info/xmp/prominent/filename and falls through to the next source or needs_metadata", async () => {
+  for (const sample of [
+    "标题",
+    "  标题  ",
+    "（标题）",
+    "无标题",
+    "无标题文档",
+    "未命名",
+    "未命名 (2)",
+    "Untitled",
+    "UNTITLED",
+    "  untitled 1  ",
+    "Title",
+    "Ｔｉｔｌｅ",
+    "Document",
+    "Document1",
+    "Microsoft Word - 论文初稿.docx",
+    "microsoft word - draft",
+    "新建 Microsoft Word 文档",
+    "新建 Microsoft Word 文档 (2)",
+    "",
+    "   ",
+    "123456",
+    "--- / 《》",
+  ]) {
+    expect(isPlaceholderTitle(sample), sample).toBe(true);
+    expect(isJunkTemporaryTitle(sample), sample).toBe(true);
+  }
+  for (const real of [
+    "Synthetic information title",
+    "合成 & 标题",
+    "Title of a Real Study on Battery Electrolytes",
+    "COVID-19 Vaccine Kinetics",
+    "13a05e8e-1234-4567-89ab-cdef01234567",
+  ]) {
+    expect(isPlaceholderTitle(real), real).toBe(false);
+  }
+
+  // Placeholder info title falls through to prominent title.
+  const nextSource = fileRecognitionClues({
+    file_name: "13a05e8e-paper",
+    status: "read",
+    reason: null,
+    unread: null,
+    info: { title: "标题", subject: null, keywords: null },
+    xmp: { title: "Microsoft Word - draft", identifier: null, dois: [] },
+    pages: [
+      {
+        page_index: 0,
+        text: "Energetic Crystal Stability Study\nAuthor 2026",
+      },
+    ],
+    prominent_titles: ["Energetic Crystal Stability Study"],
+    identifiers: [],
+  });
+  expect(nextSource.titles).toEqual(["Energetic Crystal Stability Study"]);
+  expect(nextSource.fallback).toBe("Energetic Crystal Stability Study");
+
+  // Placeholder info title + no prominent title falls through to non-placeholder filename.
+  const toFilename = fileRecognitionClues({
+    file_name: "13a05e8e-paper",
+    status: "image-only",
+    reason: null,
+    unread: "image-only",
+    info: { title: "标题", subject: null, keywords: null },
+    xmp: { title: null, identifier: null, dois: [] },
+    pages: [],
+    prominent_titles: [],
+    identifiers: [],
+  });
+  expect(toFilename.titles).toEqual([]);
+  expect(toFilename.fallback).toBe("13a05e8e-paper");
+
+  // All sources placeholder (including filename) leaves fallback empty so fallback() uses needs_metadata sentinel.
+  const allPlaceholder = fileRecognitionClues({
+    file_name: "未命名",
+    status: "image-only",
+    reason: null,
+    unread: "image-only",
+    info: { title: "标题", subject: null, keywords: null },
+    xmp: { title: "Untitled", identifier: null, dois: [] },
+    pages: [],
+    prominent_titles: [],
+    identifiers: [],
+  });
+  expect(allPlaceholder.titles).toEqual([]);
+  expect(allPlaceholder.fallback).toBe("");
+
+  // End-to-end offline standalone PDF admission: never adopts "标题" or "未命名" and enters needs_metadata.
+  const root = await mkdtemp(join(tmpdir(), "sciretriever-placeholder-title-"));
+  const app = await createApplication(root, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  const stream = async function* (bytes: Uint8Array) {
+    yield bytes;
+  };
+  try {
+    const batch = await app.importSessions.create(
+      { format: "file", source: null, scope: "Placeholder title test" },
+      { kind: "local", origin: "cli" },
+    );
+    await app.importSessions.receiveFileItem(
+      batch.batch_id,
+      "13a05e8e-paper.pdf",
+      null,
+      stream(
+        recognitionPdf({
+          xmp: '<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">标题</dc:title>',
+          pages: [
+            [{ text: "Energetic Crystal Stability Study", size: 24, y: 750 }],
+          ],
+        }),
+      ),
+    );
+    await app.importSessions.receiveFileItem(
+      batch.batch_id,
+      "未命名.pdf",
+      null,
+      stream(
+        recognitionPdf({
+          info: { title: "Untitled" },
+          pages: [[{ text: "short" }]],
+        }),
+      ),
+    );
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await app.importSessions.preview(batch.batch_id)).recognition.state,
+        ).toBe("done"),
+      { timeout: 20000, interval: 30 },
+    );
+    await settled(app, batch.batch_id);
+    const listed = await app.library.search({
+      query: { needs_metadata: true },
+    });
+    expect(listed.total_count).toBe(2);
+    const titles = listed.items
+      .map((item) => item.literature.metadata.title)
+      .sort();
+    expect(titles).toEqual(["Energetic Crystal Stability Study", "document"]);
+    expect(titles).not.toContain("标题");
+    expect(titles).not.toContain("未命名");
+    expect(titles).not.toContain("Untitled");
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 40000);
 
 it("short-circuits step-2 lookup on the first verified provider, skips failed providers, and queries step-3 sources in parallel without duplicate titles", async () => {
   const delay = (ms: number) =>

@@ -164,14 +164,32 @@ class ZoteroLocal:
 
     def pages(self, path, query=None):
         start = 0
+        expected_total = None
         while True:
             values, headers = self.json(path, {**(query or {}), "start": start, "limit": self.PAGE})
             if not isinstance(values, list):
                 raise ZoteroUnavailable("zotero-response-invalid")
+            raw_total = headers.get("Total-Results")
+            if raw_total is not None:
+                if not raw_total.isdigit():
+                    raise ZoteroUnavailable("zotero-response-invalid")
+                page_total = int(raw_total)
+                if expected_total is None:
+                    expected_total = page_total
+                elif page_total != expected_total:
+                    raise ZoteroUnavailable("zotero-total-mismatch")
+            if not values:
+                if expected_total is not None and start != expected_total:
+                    raise ZoteroUnavailable("zotero-total-mismatch")
+                return
             yield from values
             start += len(values)
-            total = headers.get("Total-Results")
-            if len(values) < self.PAGE or (total and total.isdigit() and start >= int(total)):
+            if expected_total is not None:
+                if start == expected_total:
+                    return
+                if start > expected_total:
+                    raise ZoteroUnavailable("zotero-total-mismatch")
+            elif len(values) < self.PAGE:
                 return
 
     def items(self, library):
@@ -183,6 +201,16 @@ class ZoteroLocal:
             if error.status != 400:
                 raise
             return list(self.pages(path))
+
+    def trash_items(self, library):
+        """Fetch /items/trash pages, or None if the local API does not support it."""
+        path = self.library_path(library) + "/items/trash"
+        try:
+            return list(self.pages(path))
+        except ZoteroUnavailable as error:
+            if error.status in (400, 404, 405, 501):
+                return None
+            raise
 
     def collections(self, library):
         return list(self.pages(self.library_path(library) + "/collections"))
@@ -286,6 +314,57 @@ def _data(item):
 def _key(item):
     key = item.get("key") if isinstance(item, dict) else None
     return key if isinstance(key, str) else _data(item).get("key")
+
+
+def _missing_root(key, parents):
+    """Return the missing ancestor key at the top of `key`'s parentItem chain, or None."""
+    seen = set()
+    current = key
+    while current not in seen:
+        seen.add(current)
+        parent = parents.get(current)
+        if not parent:
+            return None
+        if parent not in parents:
+            return parent
+        current = parent
+    return None
+
+
+def mark_trashed_children(zotero, library, items):
+    """Mark items whose missing ancestor lives in /items/trash with data.deleted=True.
+
+    Zotero's local /items endpoint omits trashed parent items while still
+    returning their attachments, notes, and annotations without data.deleted.
+    Checking /items/trash identifies those descendants so the server counts
+    them as trashed-item instead of child-without-parent, without sending
+    trashed parent metadata or content.
+    """
+    parents = {_key(i): _data(i).get("parentItem") or None for i in items if _key(i)}
+    missing_by_item = {}
+    for i in items:
+        key = _key(i)
+        if not key or _data(i).get("deleted"):
+            continue
+        missing = _missing_root(key, parents)
+        if missing:
+            missing_by_item[key] = missing
+    if not missing_by_item:
+        return items, 0
+    trash = zotero.trash_items(library)
+    if not trash:
+        return items, 0
+    trash_keys = {_key(t) for t in trash if _key(t)}
+    marked = 0
+    out = []
+    for i in items:
+        key = _key(i)
+        if key in missing_by_item and missing_by_item[key] in trash_keys:
+            out.append({**i, "data": {**_data(i), "deleted": True}})
+            marked += 1
+        else:
+            out.append(i)
+    return out, marked
 
 
 def select(items, collections, chosen):
@@ -729,6 +808,7 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     except ValueError:
         print("没有这个分类编号；请先用 libraries --library 列出分类。", file=output)
         return 2
+    items, _ = mark_trashed_children(zotero, library, items)
     parts, skipped = segments(items, collections)
     state = load_state(config_dir)
     batch, already_previewed = None, False
@@ -1212,8 +1292,12 @@ def main(argv=None, output=sys.stdout):
             workers=args.workers,
         )
     except ZoteroUnavailable as error:
-        print(f"读取 Zotero 失败（{error.code}）。" + (ENABLE_HINT if error.code == "zotero-unreachable" else ""),
-              file=output)
+        if error.code == "zotero-total-mismatch":
+            print("读取 Zotero 失败（zotero-total-mismatch）：分页取回的条目数与 Total-Results 不一致，请确认导入期间未增删 Zotero 条目后重试。",
+                  file=output)
+        else:
+            print(f"读取 Zotero 失败（{error.code}）。" + (ENABLE_HINT if error.code == "zotero-unreachable" else ""),
+                  file=output)
         return 3
     except upload.ConnectionLost as error:
         print(error.hint or ("密钥失效（" + error.code + "）；请按安装说明检查密钥文件。"), file=output)

@@ -446,3 +446,37 @@ it("reads a 300 KB XMP packet within 512 MiB and returns its first 262144 bytes 
     identifiers: [{ namespace: "doi", value: "10.5555/large" }],
   });
 });
+
+it("drops placeholder PDF Info/XMP titles while still extracting identifiers embedded in them", async () => {
+  const placeholderInfo = await read(
+    recognitionPdf({
+      info: { title: "  Untitled  " },
+      xmp: '<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">新建 Microsoft Word 文档</dc:title>',
+      pages: [[{ text: "A real paper title on page one", size: 24, y: 750 }]],
+    }),
+  );
+  expect(placeholderInfo.info.title).toBeNull();
+  expect(placeholderInfo.xmp.title).toBeNull();
+  expect(placeholderInfo.prominent_titles).toEqual([
+    "A real paper title on page one",
+  ]);
+
+  const chineseInfo = await read(
+    recognitionPdf({
+      xmp: '<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/"> 标题 </dc:title>',
+      pages: [[{ text: "Body without prominent title" }]],
+    }),
+  );
+  expect(chineseInfo.xmp.title).toBeNull();
+
+  const wordWithDoi = await read(
+    recognitionPdf({
+      info: { title: "Microsoft Word - 10.5555/word.doi draft.docx" },
+      pages: [[{ text: "Body without prominent title" }]],
+    }),
+  );
+  expect(wordWithDoi.info.title).toBeNull();
+  expect(wordWithDoi.identifiers).toEqual([
+    { namespace: "doi", value: "10.5555/word.doi" },
+  ]);
+});

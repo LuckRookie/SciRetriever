@@ -100,6 +100,8 @@ class Zotero:
         self.trash_items = []
         self.status_overrides = {}
         self.fail_next_statuses = []
+        self.max_page_size = None
+        self.total_overrides = {}
         self.group_items = [item("GGGG0001", {"itemType": "journalArticle", "title": "Group article",
                                               "collections": []},
                                  library={"type": "group", "id": GROUP, "name": "synthetic-group"})]
@@ -151,7 +153,12 @@ class Zotero:
                     else:
                         listing = [{k: v for k, v in x.items() if k != "csljson"} for x in listing]
                     start, limit = int(query.get("start", 0)), int(query.get("limit", 25))
-                    return self.send_json(listing[start:start + limit], len(listing))
+                    if zotero.max_page_size is not None:
+                        limit = min(limit, zotero.max_page_size)
+                    reported_total = zotero.total_overrides.get(rest, len(listing))
+                    if callable(reported_total):
+                        reported_total = reported_total(start, len(listing))
+                    return self.send_json(listing[start:start + limit], reported_total)
                 self.send_error(404)
 
             def file(self, key, values):
@@ -839,6 +846,62 @@ class ZoteroImportTests(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertEqual(sleeps, [])
                 self.assertEqual(len(self.zotero.requests) - before, 1)
+
+    def test_trashed_parent_children_marked_deleted_and_true_orphan_kept_unmarked(self):
+        # /items omits TRSH0001 (which lives in /items/trash), while still returning
+        # TRSH0001's attachment + annotation without data.deleted, plus one true orphan.
+        live = item("AAAA0001", {"itemType": "journalArticle", "title": "Live synthetic paper"})
+        trashed_parent = item("TRSH0001", {"itemType": "journalArticle",
+                                           "title": "Secret trashed parent title", "deleted": 1})
+        trashed_pdf = item("TRSHPDF1", {"itemType": "attachment", "linkMode": "imported_file",
+                                        "contentType": "application/pdf", "filename": "trashed.pdf"},
+                           parent="TRSH0001")
+        trashed_anno = item("TRSHANN1", {"itemType": "annotation", "annotationType": "highlight",
+                                         "annotationText": "trashed highlight",
+                                         "annotationPosition": json.dumps({"pageIndex": 0, "rects": [[1, 2, 3, 4]]})},
+                            parent="TRSHPDF1")
+        true_orphan = item("ORPH0001", {"itemType": "attachment", "linkMode": "imported_file",
+                                        "contentType": "application/pdf", "filename": "orphan.pdf"},
+                           parent="GHOST999")
+        self.zotero.items = [live, trashed_pdf, trashed_anno, true_orphan]
+        self.zotero.trash_items = [trashed_parent]
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        sent = {i["key"]: i for part in self.library.parts.values() for i in part.get("items", [])}
+        # Trashed parent itself (and its title/content) must NOT be sent.
+        self.assertNotIn("TRSH0001", sent)
+        self.assertNotIn("Secret trashed parent title", json.dumps(self.library.parts))
+        # Children of trashed parent are marked data.deleted=True -> adapter counts trashed-item (2).
+        self.assertIs(sent["TRSHPDF1"]["data"].get("deleted"), True)
+        self.assertIs(sent["TRSHANN1"]["data"].get("deleted"), True)
+        # True orphan stays unmarked -> adapter counts child-without-parent (1).
+        self.assertFalse(sent["ORPH0001"]["data"].get("deleted"))
+        self.assertFalse(sent["AAAA0001"]["data"].get("deleted"))
+
+    def test_paging_fetches_all_items_under_server_page_cap_and_fails_on_total_mismatch(self):
+        # 1) Server caps each page to 25 items (< PAGE=100), Total-Results=60: must fetch all 60.
+        many = [item(f"PAGE{i:04d}", {"itemType": "journalArticle", "title": f"Paged paper {i}"})
+                for i in range(60)]
+        self.zotero.items = many
+        self.zotero.max_page_size = 25
+        client = zi.ZoteroLocal(self.zotero.address)
+        fetched = client.items("user")
+        self.assertEqual(len(fetched), 60)
+        self.assertEqual([i["key"] for i in fetched], [i["key"] for i in many])
+
+        # 2) Truncated response (Total-Results=60, only 40 items available): script fails cleanly.
+        self.zotero.items = many[:40]
+        self.zotero.total_overrides["/items"] = 60
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 3, text)
+        self.assertIn("zotero-total-mismatch", text)
+
+        # 3) Total-Results changes mid-paging: script fails cleanly.
+        self.zotero.items = many
+        self.zotero.total_overrides["/items"] = lambda start, n: n if start == 0 else n + 1
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 3, text)
+        self.assertIn("zotero-total-mismatch", text)
 
 
 if __name__ == "__main__":
