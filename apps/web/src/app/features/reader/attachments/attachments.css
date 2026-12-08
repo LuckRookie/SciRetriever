@@ -370,3 +370,127 @@
     margin-bottom: var(--space-2);
   }
 }
+
+@layer pages {
+  /*
+   * A note's sheet (reading-experience 3.10 “笔记”, 2.4): writing paper —
+   * one 1 px rule of the soft pen down the whole page between the left
+   * margin and the column, the reader's own words in sans and ink, the
+   * size, measure and leading of the reading copy; what is quoted from
+   * the author in the author's serif.
+   */
+  .react-reader .reader-note-sheet {
+    position: relative;
+  }
+  .react-reader .reader-note-sheet::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--sheet-margin-left) - 12px);
+    width: 1px;
+    background: var(--reader-pen-soft);
+    pointer-events: none;
+  }
+  .react-reader .reader-note-menu {
+    overflow: visible;
+    color: var(--fg2);
+  }
+  .react-reader .reader-note-menu .ui-button {
+    margin-inline-start: calc(-1 * var(--space-2));
+  }
+  .react-reader .reader-note-meta {
+    font-weight: 400;
+  }
+  .react-reader .reader-note-body {
+    font-family: var(--sans);
+    color: var(--fg);
+    line-height: calc(1.75 * var(--reading-leading, 1));
+  }
+  .react-reader .reader-note-title {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0 0 var(--space-4);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 1.3em;
+    font-weight: 600;
+    line-height: 1.4;
+    outline: none;
+  }
+  .react-reader .reader-note-title::placeholder {
+    color: var(--fg3);
+    font-weight: 400;
+  }
+  .react-reader .note-editor {
+    min-height: 12em;
+    padding-bottom: 6em;
+    cursor: text;
+  }
+  .react-reader .note-block {
+    margin: 0 0 0.9em;
+    overflow-wrap: anywhere;
+  }
+  .react-reader .note-block > :first-child {
+    margin-top: 0;
+  }
+  .react-reader .note-block > :last-child {
+    margin-bottom: 0;
+  }
+  .react-reader .note-block :is(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--sans);
+    line-height: 1.4;
+  }
+  .react-reader .note-block blockquote {
+    margin: 0;
+    padding-left: 1em;
+    border-left: 2px solid var(--line2);
+    font-family: var(--serif);
+  }
+  .react-reader .note-block pre,
+  .react-reader .note-block code {
+    font-family: var(--mono);
+    font-size: 0.85em;
+  }
+  .react-reader .note-block pre {
+    overflow-x: auto;
+    padding: 0.6em 0.8em;
+    background: var(--hover-soft);
+  }
+  .react-reader .note-block table {
+    border-collapse: collapse;
+    font-size: 0.85em;
+  }
+  .react-reader .note-block :is(th, td) {
+    padding: 0.2em 0.6em;
+    border-bottom: 1px solid var(--line2);
+  }
+  .react-reader .note-block-empty {
+    color: var(--fg3);
+  }
+  /* The block the caret is in: its Markdown, in the same place and size. */
+  .react-reader .note-block-source {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0 0 0.9em;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    line-height: inherit;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    box-shadow: -10px 0 0 -8px var(--reader-pen);
+  }
+  .react-reader .note-block-source:is([data-kind="code"], [data-kind="math"]) {
+    font-family: var(--mono);
+    font-size: 0.85em;
+  }
+}

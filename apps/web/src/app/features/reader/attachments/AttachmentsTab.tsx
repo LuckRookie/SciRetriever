@@ -28,14 +28,14 @@ export function fileIcon(child: PaperChild): IconName {
   if (child.kind === "link") return "link";
   if (child.kind === "primary") return "book";
   const kind = leafKind(child.file);
-  return kind === "image"
-    ? "region"
-    : kind === "snapshot"
-      ? "external"
-      : "file";
+  return kind === "image" ? "region" : kind === "snapshot" ? "webpage" : "file";
 }
 /** “人工”, “Agent”, or “Zotero” for one imported and not changed here. */
-const AUTHORS = { human: "人工", agent: "Agent", zotero: "Zotero" } as const;
+export const AUTHORS = {
+  human: "人工",
+  agent: "Agent",
+  zotero: "Zotero",
+} as const;
 
 /**
  * The side panel's 附件 tab (page specs “附件”; reading-experience 1.4): the
@@ -49,8 +49,11 @@ export function AttachmentsTab({
   onDesk,
   open,
   besideReason,
+  onNewNote,
 }: {
   paper: { id: string; title: string };
+  /** “新建笔记”: a blank sheet on the desk (page specs “笔记”). */
+  onNewNote?: () => void;
   /** The key of the child on the desk (`file:<id>`), if any. */
   onDesk: string | null;
   open: (child: PaperChild, how: OpenHow) => void;
@@ -72,6 +75,18 @@ export function AttachmentsTab({
   const children = list.data ? paperChildren(list.data) : [];
   const counts = list.data ? attachmentCounts(list.data) : null;
   const addItems = [
+    ...(onNewNote
+      ? [
+          {
+            id: "note",
+            label: "新建笔记",
+            onAction: onNewNote,
+            ...(actions.full
+              ? { disabled: true, description: LIMIT_REASON }
+              : {}),
+          },
+        ]
+      : []),
     {
       id: "upload",
       label: "上传文件…",

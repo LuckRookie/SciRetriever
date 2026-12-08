@@ -158,19 +158,18 @@ it("opens a paper up as a container: its primary PDF, notes, files and links und
       ),
     ).toEqual(["https://example.org/dataset"]);
     expect(await page.locator(".paper-row[data-selected]").count()).toBe(0);
-    // A note opens the paper on the attachments tab of its side panel
-    // (until notes have their sheet); nothing goes on the desk.
+    // A note opens on the desk beside the text, in its sheet.
     await children.nth(1).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("literature"))
       .toBe(id);
     await expect
-      .poll(() => new URL(page.url()).searchParams.get("side"))
-      .toBeNull();
-    expect(new URL(page.url()).searchParams.get("attachment")).toBeNull();
+      .poll(() => new URL(page.url()).searchParams.get("attachment"))
+      .toMatch(/^note:/u);
+    expect(new URL(page.url()).searchParams.get("leaf")).toBe("beside");
     await page
-      .getByRole("complementary", { name: "右侧面板" })
-      .getByRole("tab", { name: "附件 5", selected: true })
+      .locator('.reader-leaf[data-kind="note"]')
+      .getByText("第二条笔记的第一行")
       .waitFor();
     // Back in the library the row is still open; a reload closes it.
     await page.goBack();

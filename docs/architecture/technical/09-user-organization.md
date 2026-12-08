@@ -8,7 +8,7 @@
 
 本模块对应设计中的 **[⑨ 用户整理](../design.md#⑨-用户整理让使用者按自己的方式组织和标注文献)**，归属依据是 [ADR 0059](../decisions/0059-general-literature-knowledge-base.md) 第 4 节。它保存使用者对文献的组织和标注，回答需求的[理1](../requirements.md#理1-分组标签与筛选)和[理3](../requirements.md#理3-批注与笔记)。
 
-当前已经实现：文件夹、最近阅读记录、保存的筛选、批注与笔记（含材料换版本后的重新定位）、分组与筛选的导出、文献的删除与恢复，都在 catalog 里，Web、CLI、stdio MCP 和 HTTP MCP 用同一套合同读写。从外部工具导入的分组落成文件夹，从 Zotero 导入的批注写成批注（[5.8](#58-导入的批注)）。挂在文献上、可以编辑的笔记（[5.9](#59-文献笔记)，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)）的后端已实现（2026-12-08），只在合成数据上验证过；网页上的查看与编辑仍是目标。
+当前已经实现：文件夹、最近阅读记录、保存的筛选、批注与笔记（含材料换版本后的重新定位）、分组与筛选的导出、文献的删除与恢复，都在 catalog 里，Web、CLI、stdio MCP 和 HTTP MCP 用同一套合同读写。从外部工具导入的分组落成文件夹，从 Zotero 导入的批注写成批注（[5.8](#58-导入的批注)）。挂在文献上、可以编辑的笔记（[5.9](#59-文献笔记)，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)）已实现（2026-12-08），只在合成数据上验证过；引文回链仍是目标。
 
 本篇目录：
 
@@ -279,7 +279,7 @@
 
 ### 5.9 文献笔记
 
-已实现（2026-12-08），只在合成数据上验证过；阅读页里的查看与编辑仍是目标。依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 3 节：一篇文献可以挂多条 Markdown 笔记，在阅读页查看与编辑（[页面规格“附件”](../web/page-specs.md#附件)）。笔记是使用者自己的知识，不是文献事实。它是文献的附件之一（[文献与材料 5.6](03-literature-materials.md#56-附件)），与文件、链接合计受每篇 500 个的上限。只提供够用的编辑；跨文献的文档、双向链接与出版排版不做，仍由外部工具承担（ADR 0059 第 3 节）。
+已实现（2026-12-08），只在合成数据上验证过；引文回链仍是目标。依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 3 节：一篇文献可以挂多条 Markdown 笔记，在阅读页查看与编辑（[页面规格“附件”](../web/page-specs.md#附件)）。笔记是使用者自己的知识，不是文献事实。它是文献的附件之一（[文献与材料 5.6](03-literature-materials.md#56-附件)），与文件、链接合计受每篇 500 个的上限。只提供够用的编辑；跨文献的文档、双向链接与出版排版不做，仍由外部工具承担（ADR 0059 第 3 节）。
 
 **表。** `literature_notes`：
 
@@ -436,9 +436,9 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销           | `marks create\|update\|delete\|restore --request FILE`                                  | `marks_manage`                            | `POST /api/v1/maintenance/marks`                                 |
 | 保存的筛选             | 文献库“筛选”菜单                                       | `filters list\|export`；`filters create\|rename\|update\|delete\|import --request FILE` | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
 | 导出分组               | 侧栏“文件夹”一组的菜单                                 | `folders export --request FILE`                                                         | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
-| 读文献笔记             | 阅读页的附件标签页（目标）                             | `notes list\|read\|export --request FILE`                                               | `notes_query`                             | `POST /api/v1/query/notes`                                       |
-| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复（目标） | `notes create\|update\|remove\|restore --request FILE`                                  | `notes_manage`                            | `POST /api/v1/maintenance/notes`                                 |
-| 附件                   | 阅读页的附件标签页（目标）                             | `attachments` 子命令，见[产品接口](01-product-interface.md#附件与笔记)                  | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
+| 读文献笔记             | 阅读页的附件标签页                                     | `notes list\|read\|export --request FILE`                                               | `notes_query`                             | `POST /api/v1/query/notes`                                       |
+| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复         | `notes create\|update\|remove\|restore --request FILE`                                  | `notes_manage`                            | `POST /api/v1/maintenance/notes`                                 |
+| 附件                   | 阅读页的附件标签页                                     | `attachments` 子命令，见[产品接口](01-product-interface.md#附件与笔记)                  | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
 
 - CLI 与 HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`；MCP 工具参数为 `{operation, request}`。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。
 - 删除与恢复文献：CLI 的文件只含 `{selector}`，`list` 的文件只含 `{limit, cursor}`；MCP 与 HTTP 传完整的写请求或查询（[6.5](#65-文献的删除与恢复)）。

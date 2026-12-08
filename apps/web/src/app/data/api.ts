@@ -14,6 +14,8 @@ export interface Workspace {
   schemaVersion?: number | null;
 }
 export class ApiError extends Error {
+  /** What the failure said besides its code (a note's current revision). */
+  details: Readonly<Record<string, unknown>> = {};
   constructor(
     message: string,
     readonly code: string,
@@ -325,7 +327,7 @@ export class ApiClient {
     if (!response.ok) {
       const code =
         typeof value.code === "string" ? value.code : `http-${response.status}`;
-      throw new ApiError(
+      const error = new ApiError(
         typeof value.reason === "string" &&
         /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u.test(value.reason)
           ? value.reason
@@ -335,6 +337,8 @@ export class ApiClient {
           ? "retryable"
           : "business",
       );
+      error.details = value;
+      throw error;
     }
     return value;
   }

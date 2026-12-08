@@ -193,7 +193,15 @@ export function useAttachmentActions({
           { id: "download", label: "下载", onAction: () => download(child) },
         ];
       case "note":
-        return [openItem, ...removeItem];
+        return [
+          openItem,
+          {
+            id: "alone",
+            label: "单独打开",
+            onAction: () => open(child, "replace"),
+          },
+          ...removeItem,
+        ];
       case "link":
         return [
           openItem,

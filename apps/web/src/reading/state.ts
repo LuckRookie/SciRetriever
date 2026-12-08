@@ -89,6 +89,11 @@ export interface ReadingMemory {
   layer: number | null;
   /** The PDF and the reading copy were side by side (ADR 0071). */
   pair: boolean | null;
+  /**
+   * The 记 ball's state (reading-experience 4.5): which note was last on the
+   * desk, and whether it stood beside the text.
+   */
+  note: { id: string | null; beside: boolean } | null;
 }
 export const READING_MEMORY_LIMIT = 300;
 const PREFIX = "sciretriever:reading:v1:";
@@ -105,6 +110,7 @@ const emptyMemory = (): ReadingMemory => ({
   sources: null,
   layer: null,
   pair: null,
+  note: null,
 });
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 /** Local storage, or null where the browser refuses it: reading still works, unremembered. */

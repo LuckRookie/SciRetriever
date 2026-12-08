@@ -178,6 +178,10 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
         .locator(".attachments-detail")
         .textContent(),
     ).toMatch(/^网页快照 · /u);
+    // A snapshot's mark is a page, not the link's.
+    const mark = (name: string) =>
+      row(page, name).locator("svg").first().innerHTML();
+    expect(await mark("出版社页面.html")).not.toBe(await mark("数据集"));
     await shoot(page, "tab");
 
     // A table, alone in the text's place: at most 1,000 rows.
@@ -192,13 +196,35 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     expect(await row(page, "数据表.csv").getAttribute("data-current")).toBe(
       "true",
     );
-    // Alone on the desk: no 读/译 ball, no 导图; 目录 and 高亮 say why not.
-    expect(await page.locator(".reader-ball").count()).toBe(0);
+    // Alone on the desk: no 读/译 ball (only 记), no 导图; 目录 and 高亮
+    // say why not.
+    expect(
+      await page
+        .locator(".reader-ball-row")
+        .evaluateAll((rows) =>
+          rows.map((r) => (r as HTMLElement).dataset.ball),
+        ),
+    ).toEqual(["note"]);
     expect(await page.getByRole("button", { name: "导图" }).count()).toBe(0);
     expect(await page.getByRole("button", { name: "目录" }).isDisabled()).toBe(
       true,
     );
     await shoot(page, "csv");
+    // 查找 searches the table on the desk.
+    await page.getByRole("button", { name: "查找…", exact: true }).click();
+    const search = page.getByRole("searchbox", { name: "查找…", exact: true });
+    await search.fill("8016");
+    await search.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...(CSS.highlights.get("find-hit") ?? [])].map((range) =>
+            (range as Range).toString(),
+          ),
+        ),
+      )
+      .toEqual(["8016"]);
+    await page.keyboard.press("Escape");
     await leaf.getByRole("button", { name: "回到正文" }).click();
     await expect.poll(() => param(page, "attachment")).toBeNull();
     await leaf.waitFor({ state: "detached" });
@@ -213,6 +239,28 @@ it("lists a paper's attachments in its side panel and opens each kind as a leaf 
     await pdfLeaf.getByText(/第 1 \/ 1 页/u).waitFor();
     await pdfLeaf.getByText("附件 · 附录.pdf").waitFor();
     await shoot(page, "pdf-alone");
+    // Alone, the zoom keys act on the leaf.
+    const pageWidth = () =>
+      pdfLeaf
+        .locator(".reading-pdf-page")
+        .first()
+        .evaluate((e) => e.getBoundingClientRect().width);
+    const zoomShown = () =>
+      pdfLeaf.locator(".reader-page-header-view").innerText();
+    const fit = await pageWidth();
+    expect(await zoomShown()).toContain("适合宽度");
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
+    await page.keyboard.press("Control+Equal");
+    await page.keyboard.press("Control+Equal");
+    await expect.poll(zoomShown).toMatch(/· \d+%$/u);
+    await expect.poll(pageWidth).toBeGreaterThan(fit + 10);
+    await page.keyboard.press("Control+0");
+    await expect.poll(zoomShown).toContain("适合宽度");
+    await expect
+      .poll(async () => Math.round(await pageWidth()))
+      .toBe(Math.round(fit));
     // 更多 → 下载此附件, while a leaf is on the desk.
     await page.getByRole("button", { name: "更多", exact: true }).click();
     await page.getByRole("menuitem", { name: "下载此附件" }).waitFor();
@@ -365,6 +413,8 @@ it("folds a two-page text to its left page beside a leaf and brings the pair bac
     await desk.waitFor();
     await page.locator(".reader-leaf-plate img").waitFor();
     expect(await left.isVisible()).toBe(true);
+    // The 读 ball says what the left page shows: the PDF, no pair.
+    expect(await readerBall(page, "read").textContent()).toBe("读");
     expect(
       await desk
         .locator("> .reader-engine-body:not(.reader-beside)")

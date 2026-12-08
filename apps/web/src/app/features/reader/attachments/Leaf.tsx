@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -58,12 +59,15 @@ function LeafHeader({
   kind,
   placement,
   pdf,
+  pageEdit,
   onClose,
 }: {
   file: AttachmentFileItem;
   kind: LeafKind;
   placement: LeafPlacement;
   pdf: LeafPdf["pdf"];
+  /** Bumped to put the focus in the page field (`G`, 跳到页码). */
+  pageEdit: number;
   onClose: () => void;
 }) {
   return (
@@ -79,7 +83,7 @@ function LeafHeader({
             level={null}
             reading="original"
             scaleText={null}
-            pageEdit={0}
+            pageEdit={pageEdit}
             layer={null}
           />
         ) : (
@@ -128,6 +132,8 @@ export function Leaf({
   placement,
   pdf,
   pdfScroller,
+  sheetScroller,
+  pageEdit = 0,
   onClose,
   fontSize,
   columnEm,
@@ -137,6 +143,9 @@ export function Leaf({
   /** The PDF leaf's engine (leaf-pdf.ts); its scroll area is given here. */
   pdf: LeafPdf;
   pdfScroller: (element: HTMLDivElement | null) => void;
+  /** Any other leaf's scroll area, for the keys and the find bar. */
+  sheetScroller?: (element: HTMLElement | null) => void;
+  pageEdit?: number;
   onClose: () => void;
   fontSize: number;
   columnEm: number;
@@ -148,6 +157,7 @@ export function Leaf({
       kind={kind}
       placement={placement}
       pdf={pdf.pdf}
+      pageEdit={pageEdit}
       onClose={onClose}
     />
   );
@@ -184,6 +194,7 @@ export function Leaf({
       header={header}
       fontSize={fontSize}
       columnEm={columnEm}
+      {...(sheetScroller ? { onScroller: sheetScroller } : {})}
     />
   );
 }
@@ -199,25 +210,15 @@ function LeafFailed({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/** Every leaf but the PDF: a sheet with the text's geometry (spec 1.1). */
-function SheetLeaf({
-  file,
-  kind,
-  placement,
-  header,
-  fontSize,
-  columnEm,
-}: {
-  file: AttachmentFileItem;
-  kind: Exclude<LeafKind, "pdf">;
-  placement: LeafPlacement;
-  header: ReactNode;
-  fontSize: number;
-  columnEm: number;
-}) {
-  const api = useApi();
-  const scroller = useRef<HTMLDivElement>(null);
-  // The sheet's geometry follows the leaf's own width, as the text's does.
+/**
+ * A sheet's geometry from its own scroll area's width, as the text's is
+ * (spec 1.1): leaves and the note's sheet.
+ */
+export function useSheetGeometry(
+  scroller: RefObject<HTMLElement | null>,
+  fontSize: number,
+  columnEm: number,
+) {
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
@@ -238,7 +239,34 @@ function SheetLeaf({
     const observer = new ResizeObserver(apply);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [fontSize, columnEm]);
+  }, [scroller, fontSize, columnEm]);
+}
+
+/** Every leaf but the PDF: a sheet with the text's geometry (spec 1.1). */
+function SheetLeaf({
+  file,
+  kind,
+  placement,
+  header,
+  fontSize,
+  columnEm,
+  onScroller,
+}: {
+  file: AttachmentFileItem;
+  kind: Exclude<LeafKind, "pdf">;
+  placement: LeafPlacement;
+  header: ReactNode;
+  fontSize: number;
+  columnEm: number;
+  onScroller?: (element: HTMLElement | null) => void;
+}) {
+  const api = useApi();
+  const scroller = useRef<HTMLDivElement>(null);
+  useSheetGeometry(scroller, fontSize, columnEm);
+  useLayoutEffect(() => {
+    onScroller?.(scroller.current);
+    return () => onScroller?.(null);
+  }, [onScroller]);
   // The bytes are read when the leaf is opened (reading-experience 3.10).
   const bytes = useQuery({
     queryKey: ["attachment-bytes", file.attachment_id, file.sha256],

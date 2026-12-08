@@ -3,7 +3,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Icon, LocalTime, type IconName } from "../../components/index.js";
+import { Icon, LocalTime } from "../../components/index.js";
 import {
   fileType,
   linkHost,
@@ -17,6 +17,7 @@ import { errorMessage } from "../../strings.js";
 import { useShell } from "../../shell/context.js";
 import { openAttachment } from "../reader/open-attachment.js";
 import { useAttachmentActions } from "../reader/attachments/actions.js";
+import { fileIcon } from "../reader/attachments/AttachmentsTab.js";
 import {
   ContextMenu,
   type ContextMenuRequest,
@@ -74,12 +75,6 @@ export function ExpandToggle({
   );
 }
 
-const ICONS: Readonly<Record<PaperChild["kind"], IconName>> = {
-  primary: "book",
-  note: "note",
-  file: "file",
-  link: "link",
-};
 /** A child's two parts: its name, and the small text after it. */
 function childText(child: PaperChild): { name: string; detail: string } {
   switch (child.kind) {
@@ -194,7 +189,7 @@ export function PaperChildren({
                     });
                   }}
                 >
-                  <Icon name={ICONS[child.kind]} />
+                  <Icon name={fileIcon(child)} />
                   {child.kind === "primary" ? (
                     <span className="paper-child-tag">主 PDF</span>
                   ) : null}

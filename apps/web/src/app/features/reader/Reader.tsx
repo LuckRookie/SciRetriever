@@ -137,12 +137,15 @@ import {
   canBeside,
   downloadAttachment,
   leafKind,
+  type LeafKind,
   useAttachments,
   type PaperChild,
 } from "../../data/attachments.js";
 import { AttachmentsTab } from "./attachments/AttachmentsTab.js";
 import { Leaf, type LeafPlacement } from "./attachments/Leaf.js";
+import { NoteSheet } from "./attachments/NoteSheet.js";
 import { useLeafPdf } from "./attachments/leaf-pdf.js";
+import { clearTextFind, findInText } from "./attachments/leaf-find.js";
 import { leafParameters, type OpenHow } from "./open-attachment.js";
 import "./attachments/attachments.css";
 import { DraftDoubt } from "./DraftDoubt.js";
@@ -679,7 +682,27 @@ export default function Reader() {
             file.attachment_id === leafAsked.slice(5) && !file.removed_at,
         ) ?? null)
       : null;
-  const leafKindNow = leafFile ? leafKind(leafFile) : null;
+  // A note on the desk (page specs “笔记”): `note:<id>`, or `note:new` for
+  // a blank sheet that becomes a note at its first word.
+  const leafNoteId =
+    leafAsked?.startsWith("note:") && collected ? leafAsked.slice(5) : null;
+  const leafNoteSummary =
+    leafNoteId && leafNoteId !== "new"
+      ? (attachmentList.data?.notes.find(
+          (note) => note.note_id === leafNoteId && !note.removed_at,
+        ) ?? null)
+      : null;
+  /** Notes just made here, not yet in the list read before them. */
+  const madeNotes = useRef(new Set<string>());
+  const leafNote =
+    leafNoteId === "new" ||
+    !!leafNoteSummary ||
+    (!!leafNoteId && madeNotes.current.has(leafNoteId));
+  const leafKindNow: LeafKind | "note" | null = leafFile
+    ? leafKind(leafFile)
+    : leafNote
+      ? "note"
+      : null;
   const attachmentPdfs = useMemo(
     () =>
       (attachmentList.data?.files ?? [])
@@ -1403,17 +1426,47 @@ export default function Reader() {
     desk.addEventListener("wheel", wheel, { passive: false });
     return () => desk.removeEventListener("wheel", wheel);
   }, [desk]);
+  /**
+   * The page the keys and the scale act on when it is a leaf (F3 review of
+   * F2): a leaf alone on the desk, or beside the text when it was the page
+   * last pressed or focused. Set later in this render, read at the time of use.
+   */
+  const keyLeafTarget = useRef<{
+    pdf: boolean;
+    frame: ReaderFrame | null;
+    controls: PdfControls | null;
+    scroller: HTMLElement | null;
+    header: HTMLElement | null;
+  } | null>(null);
+  const textScaleView =
+    mode === "doc" ? "doc" : mode === "pdf" || mode === "edit" ? "pdf" : null;
+  const textFrame = frame.current,
+    textPdf = pdf,
+    textHeader = headerHost;
   const scale = useReadingScale({
-    view:
-      mode === "doc" ? "doc" : mode === "pdf" || mode === "edit" ? "pdf" : null,
+    get view() {
+      const leaf = keyLeafTarget.current;
+      return leaf ? (leaf.pdf ? "pdf" : null) : textScaleView;
+    },
     desk,
-    frame: frame.current,
-    pdf,
+    get frame() {
+      const leaf = keyLeafTarget.current;
+      return leaf ? leaf.frame : textFrame;
+    },
+    get pdf() {
+      const leaf = keyLeafTarget.current;
+      return leaf ? leaf.controls : textPdf;
+    },
     applyFont,
-    readingLine: () =>
-      body.current
-        ? readingLine(readingArea(body.current, headerHost ?? undefined))
-        : null,
+    readingLine: () => {
+      const leaf = keyLeafTarget.current;
+      const area = leaf ? leaf.scroller : body.current;
+      return area
+        ? readingLine(
+            readingArea(area, (leaf ? leaf.header : textHeader) ?? undefined),
+          )
+        : null;
+    },
   });
   const input = useReaderInput();
   const table = useRef<CommandTable>(new Map());
@@ -1500,11 +1553,7 @@ export default function Reader() {
   // file no longer on the paper, leaves the address once the list is read.
   const listRead = attachmentList.isSuccess || !collected;
   useEffect(() => {
-    if (!leafAsked || !listRead || leafFile) return;
-    if (leafAsked.startsWith("note:")) {
-      setSideTab("attachments");
-      openSide.current();
-    }
+    if (!leafAsked || !listRead || leafFile || leafNote) return;
     navigate(
       {
         attachment: null,
@@ -1513,7 +1562,7 @@ export default function Reader() {
       },
       { replace: true },
     );
-  }, [leafAsked, listRead, leafFile]);
+  }, [leafAsked, listRead, leafFile, leafNote]);
   // The side panel tab and the evidence switch are kept per paper (spec 4.5).
   useLayoutEffect(() => {
     const memory = recallReading(catalog, id);
@@ -1749,10 +1798,10 @@ export default function Reader() {
   // Reading-experience 3.10: beside the text on the right where two pages
   // fit and the kind can stand there; otherwise in the text's place.
   const leafPlacement: LeafPlacement | null =
-    leafFile && leafKindNow
+    (leafFile || leafNote) && leafKindNow
       ? route.parameters.get("leaf") === "beside" &&
         pairFits &&
-        canBeside(leafKindNow)
+        (leafKindNow === "note" || canBeside(leafKindNow))
         ? "beside"
         : "alone"
       : null;
@@ -1833,18 +1882,54 @@ export default function Reader() {
       fontSize: () => fontSizeRef.current,
     },
   });
+  // The sheet leaves' scroll area, for the keys and the find bar.
+  const [sheetScroller, setSheetScroller] = useState<HTMLElement | null>(null);
+  /** Beside the text, the page last pressed or focused takes the keys. */
+  const [keyPage, setKeyPage] = useState<"text" | "leaf">("text");
+  const keyLeaf = leafAlone || (leafBeside && keyPage === "leaf");
+  const keyLeafPdf = keyLeaf && leafKindNow === "pdf";
+  keyLeafTarget.current = keyLeaf
+    ? {
+        pdf: keyLeafPdf,
+        frame: keyLeafPdf ? leafPdf.frame.current : null,
+        controls: keyLeafPdf ? leafPdf.pdf : null,
+        scroller: keyLeafPdf ? leafScroller : sheetScroller,
+        header: keyLeafPdf ? leafPdf.header : null,
+      }
+    : null;
   /** The find bar's target: the PDF leaf alone on the desk, else the text. */
   const leafFinds = leafAlone && leafKindNow === "pdf";
-  const nextMatch = leafFinds ? leafPdf.nextMatch : mainNextMatch,
-    findHits = leafFinds ? leafPdf.findHits : mainFindHits;
+  // A text leaf (`.md`, `.txt`, `.json`, a table) is looked in as text.
+  const leafTextFinds =
+    leafAlone && (leafKindNow === "text" || leafKindNow === "note");
+  const [textNext, setTextNext] = useState<((step?: 1 | -1) => void) | null>(
+    null,
+  );
+  const nextMatch = leafFinds
+      ? leafPdf.nextMatch
+      : leafTextFinds
+        ? textNext
+        : mainNextMatch,
+    findHits = leafFinds ? leafPdf.findHits : leafTextFinds ? [] : mainFindHits;
+  useEffect(() => {
+    if (findOpen && leafTextFinds) return;
+    clearTextFind();
+    setTextNext(null);
+  }, [findOpen, leafTextFinds]);
   // Another thing on the desk ends the search: what was found is elsewhere.
-  const leafKey = leafFile ? `${leafFile.attachment_id}|${leafPlacement}` : "";
+  const leafKey = leafFile
+    ? `${leafFile.attachment_id}|${leafPlacement}`
+    : leafNote
+      ? `${leafNoteId}|${leafPlacement}`
+      : "";
   const leafBefore = useRef(leafKey);
   useEffect(() => {
     if (leafBefore.current === leafKey) return;
     leafBefore.current = leafKey;
     setFindOpen(false);
     setSearch("");
+    // A leaf just put on the desk is the page the keys go to.
+    setKeyPage(leafKey ? "leaf" : "text");
   }, [leafKey]);
   /**
    * The “打开” table in the paper's own tab (page specs “附件”): a file goes
@@ -1857,7 +1942,6 @@ export default function Reader() {
       window.open(child.link.url, "_blank", "noopener,noreferrer");
       return;
     }
-    if (child.kind === "note") return;
     if (child.kind === "primary") {
       navigate({ attachment: null, leaf: null, reader: "pdf", layer: null });
       return;
@@ -1866,6 +1950,83 @@ export default function Reader() {
   };
   /** “回到正文”, and the close button of a leaf beside the text. */
   const closeLeaf = () => navigate({ attachment: null, leaf: null });
+  /**
+   * The 记 ball (reading-experience 1.9; page specs “笔记”): the note last
+   * on the desk for this paper, else the one changed last, else a blank
+   * sheet; alone, or beside the text.
+   */
+  const openNote = (beside: boolean) => {
+    const notes = (attachmentList.data?.notes ?? []).filter(
+      (note) => !note.removed_at,
+    );
+    const kept = recallReading(catalog, id).note?.id;
+    const chosen =
+      notes.find((note) => note.note_id === kept) ??
+      [...notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+    navigate({
+      attachment: `note:${chosen?.note_id ?? "new"}`,
+      leaf: beside ? "beside" : null,
+    });
+  };
+  // Reading-experience 4.5: the 记 ball's state is kept for the paper.
+  const noteOnDesk = leafKindNow === "note";
+  useEffect(() => {
+    if (!noteOnDesk || !leafNoteId || leafNoteId === "new") return;
+    rememberReading(catalog, id, {
+      note: { id: leafNoteId, beside: leafBeside },
+    });
+  }, [noteOnDesk, leafNoteId, leafBeside, catalog, id]);
+  const noteWasOn = useRef(false);
+  useEffect(() => {
+    if (noteWasOn.current && !noteOnDesk) {
+      const kept = recallReading(catalog, id).note;
+      if (kept)
+        rememberReading(catalog, id, { note: { ...kept, beside: false } });
+    }
+    noteWasOn.current = noteOnDesk;
+  }, [noteOnDesk, catalog, id]);
+  // Opening the paper again: a note that stood beside the text is there.
+  const noteRestored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!listRead || !collected || noteRestored.current === id) return;
+    noteRestored.current = id;
+    if (leafAsked) return;
+    const kept = recallReading(catalog, id).note;
+    if (
+      kept?.beside &&
+      kept.id &&
+      attachmentList.data?.notes.some(
+        (note) => note.note_id === kept.id && !note.removed_at,
+      )
+    )
+      navigate(
+        { attachment: `note:${kept.id}`, leaf: "beside" },
+        { replace: true },
+      );
+    // Once per paper, when its list is read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listRead, id]);
+  /** A blank sheet's first save: the address names the note it became. */
+  const noteSessions = useRef(new Map<string, string>()),
+    noteCount = useRef(0);
+  if (leafNoteId === "new" && !noteSessions.current.has("new"))
+    noteSessions.current.set("new", `new-${++noteCount.current}`);
+  const noteSession = leafNoteId
+    ? (noteSessions.current.get(leafNoteId) ?? leafNoteId)
+    : "";
+  const noteCreated = (note: { note_id: string }) => {
+    madeNotes.current.add(note.note_id);
+    const session = noteSessions.current.get("new");
+    if (session) noteSessions.current.set(note.note_id, session);
+    noteSessions.current.delete("new");
+    navigate(
+      { attachment: `note:${note.note_id}` },
+      { replace: true, force: true },
+    );
+  };
+  const [noteOutline, setNoteOutline] = useState<ReaderOutlineEntry[]>([]);
+  /** Which page the 记 ball goes back to from the pair (1.9). */
+  const noteBack = useRef<"first" | "second">("first");
   /** How wide the text is beside a leaf, in per cent of the desk. */
   const [leafLeft, setLeafLeftState] = useState(() => {
     const kept = Number(preferences.read(LEAF_LEFT));
@@ -2239,8 +2400,60 @@ export default function Reader() {
             }
           : null
       : null;
-  const balls: ReaderBall[] =
-    !onPaper || bibliographyPage || lacking || leafAlone
+  // A two-page text folded to its left page beside a leaf (3.10): the balls
+  // say what that page shows; a third page cannot join.
+  const readFolded = showPair && leafBeside,
+    languageFolded = leafBeside && mode === "pdf" && shownText === "bilingual";
+  const FOLDED = "案头上同时最多两页";
+  // A note alone on the desk: 读 and 译 still act on the text, which comes
+  // back first (1.9); any other leaf alone leaves only 记.
+  const noteAlone = leafAlone && noteOnDesk;
+  const textFirst =
+    (change: (next: BallState) => void) => (next: BallState) => {
+      if (noteAlone) closeLeaf();
+      change(next);
+    };
+  const noteBall: ReaderBall[] =
+    collected &&
+    api.kind === "workspace" &&
+    mode !== "know" &&
+    mode !== "results" &&
+    mode !== "edit"
+      ? [
+          {
+            id: "note",
+            names: ["文", "记"],
+            what: "正文与笔记",
+            keys: "J",
+            state:
+              noteOnDesk && leafBeside
+                ? { side: noteBack.current, paired: true }
+                : { side: noteAlone ? "second" : "first", paired: false },
+            // 导图 takes a single press only (1.9).
+            pair: mapOn
+              ? undefined
+              : {
+                  reason: pairFits ? null : "窗口过窄，无法并排显示两页",
+                },
+            onChange: (next: BallState) => {
+              if (next.paired) {
+                noteBack.current = noteAlone ? "second" : "first";
+                if (noteOnDesk)
+                  return navigate({ leaf: "beside" }, { replace: true });
+                return openNote(true);
+              }
+              if (next.side === "second") {
+                if (noteOnDesk)
+                  return navigate({ leaf: null }, { replace: true });
+                return openNote(false);
+              }
+              closeLeaf();
+            },
+          },
+        ]
+      : [];
+  const balls: ReaderBall[] = [
+    ...(!onPaper || bibliographyPage || lacking || (leafAlone && !noteOnDesk)
       ? []
       : [
           ...(hasPdf && hasText && !mapOn
@@ -2249,19 +2462,31 @@ export default function Reader() {
                   id: "read" as const,
                   names: ["看", "读"] as const,
                   what: "PDF 与全文",
-                  state: showPair
-                    ? { side: readBack.current, paired: true }
-                    : {
-                        side:
-                          mode === "doc"
-                            ? ("second" as const)
-                            : ("first" as const),
-                        paired: false,
-                      },
+                  state: readFolded
+                    ? { side: "first" as const, paired: false }
+                    : showPair
+                      ? { side: readBack.current, paired: true }
+                      : {
+                          side:
+                            mode === "doc"
+                              ? ("second" as const)
+                              : ("first" as const),
+                          paired: false,
+                        },
                   pair: {
-                    reason: pairFits ? null : "窗口过窄，无法并排显示两页",
+                    reason: readFolded
+                      ? FOLDED
+                      : pairFits
+                        ? null
+                        : "窗口过窄，无法并排显示两页",
                   },
-                  onChange: (next: BallState) => {
+                  onChange: textFirst((next: BallState) => {
+                    // Folded: the left page goes to the reading copy, the
+                    // leaf stays beside it.
+                    if (readFolded) {
+                      if (!next.paired) setPaired(false);
+                      return;
+                    }
                     if (next.paired) {
                       readBack.current = next.side;
                       setPaired(true);
@@ -2282,7 +2507,7 @@ export default function Reader() {
                         { layer: kept === 0 ? "overview" : "outline" },
                         { replace: true },
                       );
-                  },
+                  }),
                 },
               ]
             : []),
@@ -2292,11 +2517,15 @@ export default function Reader() {
                   id: "translate" as const,
                   names: ["原", "译"] as const,
                   what: "原文与译文",
-                  state: languageState,
+                  state: languageFolded
+                    ? { side: "first" as const, paired: false }
+                    : languageState,
                   disabled: translationKnown ? translationReason : "正在读取…",
-                  pair: mapOn ? undefined : { reason: null },
+                  pair: mapOn
+                    ? undefined
+                    : { reason: languageFolded ? FOLDED : null },
                   status: pdfStatus,
-                  onChange: (next: BallState) => {
+                  onChange: textFirst((next: BallState) => {
                     languageBack.current = next.side;
                     textModeChoice.set(
                       next.paired
@@ -2305,15 +2534,17 @@ export default function Reader() {
                           ? "translation"
                           : "original",
                     );
-                  },
+                  }),
                 },
               ]
             : []),
-        ];
+        ]),
+    ...noteBall,
+  ];
   // Reading-experience 3.10: alone on the desk, a PDF leaf is looked in;
   // other leaves are not (yet) — the button says so.
   const findDisabled = leafAlone
-    ? !(leafFinds && leafPdf.ready)
+    ? !((leafFinds && leafPdf.ready) || leafTextFinds)
     : mode === "results" || (mode !== "know" && !ready);
   const toggleFind = () => setFindOpen((value) => !value);
   /** Closes the find layer; the keys go back to the reading area (spec 1.8.4, 1.8.5). */
@@ -2347,14 +2578,25 @@ export default function Reader() {
   openSide.current = () => {
     if (!informationShown) toggleInformation();
   };
-  const pdfZoom = mode === "pdf" || mode === "edit";
-  const scalable = mode === "doc" || (pdfZoom && !!pdf);
+  // The keys' page (keyLeafTarget above): a leaf, or the text's view.
+  const pdfZoom = keyLeaf ? keyLeafPdf : mode === "pdf" || mode === "edit";
+  const keyPdf = keyLeaf ? leafPdf.pdf : pdf;
+  const scalable = keyLeaf
+    ? keyLeafPdf && !!keyPdf
+    : mode === "doc" || (pdfZoom && !!pdf);
   const tabs = shell.tabs;
   const views3 = views.some((v) => v.id === "doc"),
     views4 = views.some((v) => v.id === "pdf");
-  const viewKind: "doc" | "pdf" | null =
-    mode === "doc" ? "doc" : pdfZoom ? "pdf" : null;
-  const scrollable = mode === "doc" || pdfZoom;
+  const viewKind: "doc" | "pdf" | null = keyLeaf
+    ? keyLeafPdf
+      ? "pdf"
+      : null
+    : mode === "doc"
+      ? "doc"
+      : pdfZoom
+        ? "pdf"
+        : null;
+  const scrollable = keyLeaf || mode === "doc" || pdfZoom;
   // A fixed source is read, never marked (spec 1.8.2 “资料可以批注时”).
   const canMark = marks.active && !fromSummary && !route.parameters.has("from");
   // Reading-experience 9: the translation reading takes no marks; the
@@ -2391,6 +2633,18 @@ export default function Reader() {
     setSearch(text);
     position.query = text;
     findAsked.current = text;
+    if (leafTextFinds) {
+      setTextNext(() =>
+        findInText(
+          sheetScroller?.querySelector<HTMLElement>(".reader-leaf-body") ??
+            null,
+          sheetScroller,
+          text,
+          findStatus.current,
+        ),
+      );
+      return;
+    }
     const target = leafFinds ? leafPdf.frame.current : frame.current;
     if (leafFinds || (mode !== "know" && mode !== "results"))
       void Promise.resolve(target?.onFind(text)).catch((error) =>
@@ -2438,6 +2692,24 @@ export default function Reader() {
           if (mode !== "doc") changeMode("doc");
         },
       },
+    noteBall.length > 0 && {
+      id: "note-swap",
+      label: noteAlone ? "回到正文" : "打开笔记",
+      checked: noteAlone,
+      run: () => (noteAlone ? closeLeaf() : openNote(false)),
+    },
+    noteBall.length > 0 && {
+      id: "note-pair",
+      label: noteOnDesk && leafBeside ? "取消并排" : "正文与笔记并排",
+      checked: noteOnDesk && leafBeside,
+      enabled: pairFits,
+      run: () =>
+        noteOnDesk && leafBeside
+          ? closeLeaf()
+          : noteOnDesk
+            ? navigate({ leaf: "beside" }, { replace: true })
+            : openNote(true),
+    },
     mapOffered && {
       id: "view-map",
       label: mapOn ? "关闭导图" : "打开导图",
@@ -2487,10 +2759,11 @@ export default function Reader() {
     scalable && {
       id: "zoom-reset",
       label: pdfZoom ? "适合宽度" : "恢复默认",
-      ...(pdfZoom ? { checked: pdf?.zoom === "fit" } : {}),
+      ...(pdfZoom ? { checked: keyPdf?.zoom === "fit" } : {}),
       run: () => void scale.reset(),
     },
-    pdfZoom && !!pdf && { id: "zoom-actual", run: () => void scale.actual() },
+    pdfZoom &&
+      !!keyPdf && { id: "zoom-actual", run: () => void scale.actual() },
     mode !== "results" &&
       mode !== "edit" && {
         id: "outline",
@@ -2535,7 +2808,10 @@ export default function Reader() {
         ] as ReaderCommand[])
       : []),
     pdfZoom &&
-      !!pdf && { id: "go-page", run: () => setPageEdit((value) => value + 1) },
+      !!keyPdf && {
+        id: "go-page",
+        run: () => setPageEdit((value) => value + 1),
+      },
     // Alt+← asks the engine each time: its history changes without a render.
     { id: "back", run: () => engines.back() },
     { id: "forward", run: () => engines.forward() },
@@ -2616,7 +2892,7 @@ export default function Reader() {
                 {
                   label: commandLabel(commands.get("zoom-reset")!),
                   keys: commandKeys("zoom-reset"),
-                  ...(pdfZoom ? { current: pdf?.zoom === "fit" } : {}),
+                  ...(pdfZoom ? { current: keyPdf?.zoom === "fit" } : {}),
                   run: () => void commands.get("zoom-reset")!.run(),
                 },
               ]
@@ -2751,6 +3027,8 @@ export default function Reader() {
         ...item("view-map"),
         ...item("text-translate"),
         ...item("text-pair"),
+        ...item("note-swap"),
+        ...item("note-pair"),
       ];
       return ways.length
         ? [
@@ -2995,12 +3273,12 @@ export default function Reader() {
   ];
   input.bind({
     table,
-    body: body.current,
+    body: keyLeaf ? (keyLeafPdf ? leafScroller : sheetScroller) : body.current,
     desk,
-    header: headerHost,
+    header: keyLeafPdf ? leafPdf.header : headerHost,
     view: viewKind,
-    frame,
-    pdf,
+    frame: keyLeafPdf ? leafPdf.frame : frame,
+    pdf: keyPdf,
     marks: canMark || marks.active ? marks.menu : null,
     abilities: {
       canMark,
@@ -3138,7 +3416,9 @@ export default function Reader() {
       ) : null}
       {compactBar ? null : (
         <>
-          {bibliographyPage ? null : leafAlone && leafKindNow !== "pdf" ? (
+          {bibliographyPage ? null : leafAlone &&
+            leafKindNow !== "pdf" &&
+            leafKindNow !== "note" ? (
             <IconButton aria-label="目录" tip="此附件不能使用目录" isDisabled>
               <Icon name="outline" />
             </IconButton>
@@ -3150,7 +3430,9 @@ export default function Reader() {
               <IconButton
                 aria-label="查找…"
                 tip={
-                  leafAlone && leafKindNow !== "pdf" ? "此附件不能查找" : "查找"
+                  leafAlone && !leafFinds && !leafTextFinds
+                    ? "此附件不能查找"
+                    : "查找"
                 }
                 shortcut={commandKeys("find")}
                 isDisabled={findDisabled}
@@ -3266,6 +3548,7 @@ export default function Reader() {
           onDesk={leafFile ? leafAsked : null}
           open={openOnDesk}
           besideReason={pairFits ? null : "窗口过窄，无法并排显示两页"}
+          onNewNote={() => navigate(leafParameters({ kind: "new" }, "click"))}
         />
       ) : tabShown === "relations" ? (
         <AnimatedPanel preset="panelContent">
@@ -3428,6 +3711,22 @@ export default function Reader() {
             className="reader-surface"
             ref={setDesk}
             onContextMenu={input.onContextMenu}
+            onPointerDownCapture={(event) => {
+              if (!leafBeside) return;
+              setKeyPage(
+                (event.target as Element).closest(".reader-leaf")
+                  ? "leaf"
+                  : "text",
+              );
+            }}
+            onFocusCapture={(event) => {
+              if (!leafBeside) return;
+              setKeyPage(
+                (event.target as Element).closest(".reader-leaf")
+                  ? "leaf"
+                  : "text",
+              );
+            }}
             data-depth-bar={depthBar ? "true" : undefined}
             data-paired={showPair ? "true" : undefined}
             data-leaf={leafPlacement ?? undefined}
@@ -3583,6 +3882,28 @@ export default function Reader() {
                 }}
               />
             ) : null}
+            {leafNote && leafPlacement ? (
+              <NoteSheet
+                key={noteSession}
+                literatureId={id}
+                noteId={leafNoteId === "new" ? null : leafNoteId}
+                notes={attachmentList.data?.notes ?? []}
+                revision={leafNoteSummary?.revision ?? null}
+                placement={leafPlacement}
+                onClose={closeLeaf}
+                onSwitch={(note) => {
+                  if (note) madeNotes.current.add(note);
+                  navigate({ attachment: `note:${note ?? "new"}` });
+                }}
+                onCreated={noteCreated}
+                notify={notify}
+                fontSize={fontSize}
+                columnEm={columnEm}
+                leading={LEADING_SCALE[lines.leading]}
+                onScroller={setSheetScroller}
+                onOutline={setNoteOutline}
+              />
+            ) : null}
             {leafFile && leafPlacement ? (
               <Leaf
                 key={leafFile.attachment_id}
@@ -3590,6 +3911,8 @@ export default function Reader() {
                 placement={leafPlacement}
                 pdf={leafPdf}
                 pdfScroller={setLeafScroller}
+                sheetScroller={setSheetScroller}
+                pageEdit={keyLeafPdf ? pageEdit : 0}
                 onClose={closeLeaf}
                 fontSize={fontSize}
                 columnEm={columnEm}
@@ -3647,7 +3970,13 @@ export default function Reader() {
                 mode !== "results" &&
                 layoutPosition.outline ? (
                   <ReaderOutline
-                    entries={leafFinds ? leafPdf.outline : outline}
+                    entries={
+                      leafFinds
+                        ? leafPdf.outline
+                        : noteAlone
+                          ? noteOutline
+                          : outline
+                    }
                     position={readingOffset}
                     onDismiss={() =>
                       changeLayout(() => {
