@@ -451,7 +451,7 @@ EvidenceRef 固定材料或文档表示和片段 hash；定位必须在固定版
 
 ### 6.5 生产编排、发布与历史读取
 
-新建档固定执行 `arrange → proofread → render → layers → metadata → references → tags → translate → align`（[ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md) 第 5 节）；各步依赖哪几步、某一步出问题时跳过哪些步骤见 [6.8](#68-步骤出问题时)。`layers`、`translate` 与 `align` 只在主 PDF 上执行，规则见[第 10 节](#10-阅读层概览与脉络)、[第 9 节](#9-全文的译文)与 [9.9](#99-译文与原文的对应)。整理和逐页校订都绑定 `proofreading` 角色。`archive/text-pipeline.ts` 组装 source、整理、逐页校订与接纳清单；检查点和页缓存继续使用现有不可变 artifact、校订版本和 raw pin，不另建业务库。新的写入请求为 schema 2；旧步骤与旧写请求返回 `archive-contract-obsolete`，不把 document/structure 当作新步骤别名。
+新建档的步骤为 `arrange → proofread → render → metadata → references → tags`，然后 `layers → translate → align`，分在两道里执行（见下文“两道”；[ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md) 第 5 节原定的一条顺序按此修订，依赖不变）；各步依赖哪几步、某一步出问题时跳过哪些步骤见 [6.8](#68-步骤出问题时)。`layers`、`translate` 与 `align` 只在主 PDF 上执行，规则见[第 10 节](#10-阅读层概览与脉络)、[第 9 节](#9-全文的译文)与 [9.9](#99-译文与原文的对应)。整理和逐页校订都绑定 `proofreading` 角色。`archive/text-pipeline.ts` 组装 source、整理、逐页校订与接纳清单；检查点和页缓存继续使用现有不可变 artifact、校订版本和 raw pin，不另建业务库。新的写入请求为 schema 2；旧步骤与旧写请求返回 `archive-contract-obsolete`，不把 document/structure 当作新步骤别名。
 
 render 从保留叶块及已记录 correct 确定性生成普通 Markdown、DocumentStructureV2 和叶块 UTF-8 source map。新建档及显式重新发布采用 `source-order-leaves-v4`：公式叶块有非空 LaTeX 时只输出 LaTeX，不再同时输出该叶块截图或将未使用截图加入资源闭包；LaTeX 为空时保留截图兜底。有表注的整理采用 `source-order-leaves-v6`（普通与长文档共用，其余排版同 v4/v5）。历史 `source-order-leaves-v3` 保留公式图片与文字并列的原行为，`arranged-leaves-v2` 保留原骨架渲染算法；固定旧版本读取与 hash 校验按记录的 builder 逐字节重建。同一 proofread 的派生 Markdown 按 builder 与内容 hash 分别登记，文档发布核对实际资源 hash/path，不覆盖旧排版资源。保留 payload 恰好出现一次，标题标记、公式分隔符、合并接缝、资源语法和段落分隔单独记录；不插自定义指令、HTML 注释或固定角色标题。原文顺序决定章节顺序，同角色可分多段，原文没有标题的章节 title=null。
 
@@ -472,6 +472,15 @@ render 从保留叶块及已记录 correct 确定性生成普通 Markdown、Docu
 全文摘要读取器按 builder 分派片段覆盖校验：历史表示连续覆盖全文，新表示允许已验证渲染器生成的结构字节位于叶块片段之外。指定的算子角色在该校订稿版本注释中无法表达时，返回 `structure-role-unavailable` 缺口，不把空片段冒充完整阅读或自动映射旧角色。初稿没有结构注释，按角色读取的规则见 [8.6](#86-加工读取)。
 
 历史 proofread-blocks-v1、结构注释 schema 1、DocumentStructureV2、page-region-v1 与固定证据继续按各自历史 parser 读取，不转换 hash、不自动重建。历史步骤单列为 legacy_steps；新步骤使用 schema 2 的回执与 archive-progress 事件。历史 document/structure 行保留，不能成为新写请求。
+
+**两道（2026-12-08，Owner：“翻译另开一道”）。** 依据：同日一次 24 篇的批量建档，每篇约 30 分钟，其中 `translate` 与 `align` 占一半以上；一篇要等译文做完才让出位置，后面的文献干等。
+
+- 第一道：`arrange → proofread → render → metadata → references → tags`。这一道做完，全文已发布，书目与标签就位，文献可以就绪（6.8 的“影响就绪”各步都在这一道）。
+- 第二道：`layers → translate → align`。一篇做完第一道就进入第二道的队列，同时让出第一道的位置，任务里的下一篇接着开始。
+- 两道各有并行篇数，默认都是 4；每篇内部的模型并发照旧，由 `[proofread].max_concurrent_pages` 决定。两道同时运行时，发往模型服务的请求最多是原来的两倍。
+- 各步的依赖、跳过与需处理照 6.8，不因分道改变：第一道某步出问题而被跳过的后续各步不进入第二道；`render` 做成时第二道照常进行。
+- 任务的进度仍按两道都做完的篇数计；另给第一道做完的篇数 `progress.published`。取消对两道同时生效；暂停后恢复时，各篇从各自的步骤回执接着做。
+- 当场翻译（9.6.1）与重做（6.8）照旧，按同样的两道执行。
 
 ### 6.6 人工修改、并发与资源
 
