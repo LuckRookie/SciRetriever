@@ -19,6 +19,8 @@ export interface ManagedAccount extends Account {
   status: "active" | "disabled";
   createdAt: string | null;
   lastLoginAt: string | null;
+  /** This month's use, on services that report it (technical 10, 11.4). */
+  usage: AccountUsage | null;
   library: {
     open: boolean;
     busy: boolean;
@@ -82,8 +84,83 @@ export async function listAccounts(
         failureCode: text(library.failure_code) || null,
         failureReason: text(library.failure_reason) || null,
       },
+      usage: readUsage(entry.usage),
     };
   });
+}
+
+/**
+ * This month's use of the shared services (technical 10, 11.3–11.4): per
+ * kind, what was used, the limit (null: no limit), and whether 80% or all of
+ * it is used; whose service each kind runs on.
+ */
+export type QuotaCategory = "agents" | "parsing";
+export interface CategoryUsage {
+  category: QuotaCategory;
+  used: number;
+  limit: number | null;
+  warning: boolean;
+  exhausted: boolean;
+}
+export interface AccountUsage {
+  month: string;
+  categories: CategoryUsage[];
+  /** A kind on the member's own service is not counted. */
+  own: Record<QuotaCategory, boolean>;
+}
+export const QUOTA_LABELS: Readonly<Record<QuotaCategory, string>> = {
+  agents: "Agents",
+  parsing: "文件解析",
+};
+function readUsage(value: unknown): AccountUsage | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as JsonRecord;
+  const services = (
+    item.services && typeof item.services === "object" ? item.services : {}
+  ) as JsonRecord;
+  const categories = (Array.isArray(item.categories) ? item.categories : [])
+    .map((entry) => {
+      const row = (
+        entry && typeof entry === "object" ? entry : {}
+      ) as JsonRecord;
+      const category: QuotaCategory | null =
+        row.category === "agents" || row.category === "parsing"
+          ? row.category
+          : null;
+      if (!category) return null;
+      return {
+        category,
+        used: typeof row.used === "number" ? row.used : 0,
+        limit: typeof row.limit === "number" ? row.limit : null,
+        warning: row.warning === true,
+        exhausted: row.exhausted === true,
+      };
+    })
+    .filter((row): row is CategoryUsage => row !== null);
+  return {
+    month: text(item.month),
+    categories,
+    own: {
+      agents: services.agents === "account",
+      parsing: services.parsing === "account",
+    },
+  };
+}
+export async function accountUsage(
+  api: ApiClient,
+  signal?: AbortSignal,
+): Promise<AccountUsage | null> {
+  return readUsage(await api.read("/api/account/usage", signal));
+}
+/** 额度 in the administrator's table: a number, null for no limit, or back to the default. */
+export function setQuota(
+  api: ApiClient,
+  id: string,
+  change:
+    | { agents: number | null; parsing: number | null }
+    | { reset: QuotaCategory[] },
+) {
+  return api.request(`/api/accounts/${encodeURIComponent(id)}/quota`, change);
 }
 export function createAccount(
   api: ApiClient,
@@ -221,6 +298,7 @@ export interface AuditItem {
   at: string;
   action: string;
   actorName: string | null;
+  actorUsername: string | null;
   detail: JsonRecord;
 }
 export async function listAudit(
@@ -242,6 +320,7 @@ export async function listAudit(
         at: text(entry.at),
         action: text(entry.action),
         actorName: text(entry.actor_name) || null,
+        actorUsername: text(entry.actor_username) || null,
         detail: (entry.detail && typeof entry.detail === "object"
           ? entry.detail
           : {}) as JsonRecord,
@@ -263,12 +342,20 @@ const AUDIT_TEXT: Readonly<Record<string, string>> = {
   "account.disable": "管理员停用了账号",
   "account.enable": "管理员启用了账号",
   "account.reopen": "管理员重新打开了文献库",
-  "account.service-reset": "恢复为统一配置",
-  // Phase four (technical 10, 11: “改额度写审计”) has not named its
-  // record yet; this is the name expected, to be checked when it lands.
   "account.set-quota": "管理员调整了额度",
 };
-export function auditText(item: AuditItem): { text: string; raw?: string } {
+export function auditText(
+  item: AuditItem,
+  /** The signed-in account's user name: who did it decides the words. */
+  me?: string,
+): { text: string; raw?: string } {
+  if (item.action === "account.service-reset")
+    return {
+      text:
+        me && item.actorUsername === me
+          ? "你恢复为统一配置"
+          : "管理员把你的服务恢复为统一配置",
+    };
   if (item.action === "maintenance-enter") {
     const command = text(item.detail.command);
     return {

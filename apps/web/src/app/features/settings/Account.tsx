@@ -28,6 +28,11 @@ import {
   manageAccount,
   resetPassword,
   resetServices,
+  accountUsage,
+  setQuota,
+  QUOTA_LABELS,
+  type CategoryUsage,
+  type QuotaCategory,
   type Account,
   type AccountRole,
   type ManagedAccount,
@@ -333,6 +338,174 @@ function ResetPassword({
   );
 }
 
+/** “已用 n / 额度” or “已用 n，不限”, in the page's numbers. */
+const usageFigures = (row: CategoryUsage) =>
+  row.limit === null
+    ? `已用 ${row.used.toLocaleString()}，不限`
+    : `已用 ${row.used.toLocaleString()} / ${row.limit.toLocaleString()}`;
+const usageKey = ["account", "usage"] as const;
+
+/**
+ * 额度, opened in its row (page specs “设置 → 账号”): one number a kind,
+ * empty for no limit, and 恢复默认 back to the service's default.
+ */
+function QuotaEditor({
+  account,
+  onClose,
+}: {
+  account: ManagedAccount;
+  onClose: () => void;
+}) {
+  const api = useApi(),
+    queries = useQueryClient();
+  const limit = (category: QuotaCategory) => {
+    const value = account.usage?.categories.find(
+      (row) => row.category === category,
+    )?.limit;
+    return value === null || value === undefined ? "" : String(value);
+  };
+  const [values, setValues] = useState<Record<QuotaCategory, string>>({
+    agents: limit("agents"),
+    parsing: limit("parsing"),
+  });
+  const valid = (value: string) => /^\d*$/u.test(value.trim());
+  const save = useMutation({
+    mutationFn: (change: "values" | "default") =>
+      setQuota(
+        api,
+        account.id,
+        change === "default"
+          ? { reset: ["agents", "parsing"] }
+          : {
+              agents: values.agents.trim() ? Number(values.agents) : null,
+              parsing: values.parsing.trim() ? Number(values.parsing) : null,
+            },
+      ),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: accountsKey });
+      void queries.invalidateQueries({ queryKey: usageKey });
+      onClose();
+    },
+  });
+  const ready = valid(values.agents) && valid(values.parsing);
+  return (
+    <div
+      className="settings-account-reset"
+      role="group"
+      aria-label={`额度：${account.username}`}
+    >
+      <Definitions>
+        {(["agents", "parsing"] as const).map((category) => (
+          <Definition
+            key={category}
+            term={`${QUOTA_LABELS[category]}额度`}
+            description="每月的量；留空为不限。"
+          >
+            <TextField
+              label={`${QUOTA_LABELS[category]}额度`}
+              autoComplete="off"
+              value={values[category]}
+              onChange={(value) =>
+                setValues((current) => ({ ...current, [category]: value }))
+              }
+              {...(valid(values[category])
+                ? {}
+                : { errorMessage: "请填写不小于 0 的整数，或留空。" })}
+            />
+          </Definition>
+        ))}
+      </Definitions>
+      {save.isError ? <ErrorNotice message={failureText(save.error)} /> : null}
+      <div className="settings-account-actions">
+        <Button variant="text" onPress={onClose}>
+          取消
+        </Button>
+        <Button
+          isPending={save.isPending && save.variables === "default"}
+          onPress={() => save.mutate("default")}
+        >
+          恢复默认
+        </Button>
+        <Button
+          variant="primary"
+          isPending={save.isPending && save.variables === "values"}
+          disabledReason={ready ? undefined : "请填写不小于 0 的整数，或留空"}
+          onPress={() => save.mutate("values")}
+        >
+          保存额度
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 本月用量 (page specs “设置 → 账号”; technical 10, 11.5): Agents and
+ * 文件解析, each used, its limit or 不限, and a bar; a kind on one's own
+ * service is not counted.
+ */
+function MonthlyUsage() {
+  const api = useApi();
+  const usage = useQuery({
+    queryKey: usageKey,
+    queryFn: ({ signal }) => accountUsage(api, signal),
+  });
+  return (
+    <Section title="本月用量">
+      {usage.isError ? (
+        <ErrorNotice
+          message={errorMessage(usage.error)}
+          onRetry={() => void usage.refetch()}
+        />
+      ) : usage.isPending ? (
+        <p role="status">正在读取本月用量…</p>
+      ) : (
+        <Definitions>
+          {(["agents", "parsing"] as const).map((category) => {
+            const row = usage.data?.categories.find(
+              (item) => item.category === category,
+            );
+            return (
+              <Definition key={category} term={QUOTA_LABELS[category]}>
+                {usage.data?.own[category] ? (
+                  <span className="settings-usage-own">
+                    使用你自己的服务，不计额度
+                  </span>
+                ) : row ? (
+                  <span
+                    className="settings-usage"
+                    data-category={category}
+                    data-warning={row.warning || undefined}
+                    data-exhausted={row.exhausted || undefined}
+                  >
+                    <span className="settings-usage-figures">
+                      {usageFigures(row)}
+                      {row.exhausted ? " · 已用完" : null}
+                    </span>
+                    {row.limit === null ? null : (
+                      <span className="settings-usage-track" aria-hidden="true">
+                        <i
+                          className="ui-tone-fill"
+                          {...(row.exhausted ? { "data-tone": "problem" } : {})}
+                          style={{
+                            width: `${row.limit === 0 ? 100 : Math.min(100, (row.used / row.limit) * 100)}%`,
+                          }}
+                        />
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Definition>
+            );
+          })}
+        </Definitions>
+      )}
+    </Section>
+  );
+}
+
 const libraryState = (library: ManagedAccount["library"]): ReactNode =>
   library.failed ? (
     <Badge status="failed">出错</Badge>
@@ -350,6 +523,7 @@ const libraryState = (library: ManagedAccount["library"]): ReactNode =>
 function ManageAccounts({ me }: { me: Account }) {
   const api = useApi(),
     queries = useQueryClient();
+  const [quotaOf, setQuotaOf] = useState<string | null>(null);
   const [creating, setCreating] = useState(false),
     [resetting, setResetting] = useState<string | null>(null);
   const accounts = useQuery({
@@ -400,6 +574,7 @@ function ManageAccounts({ me }: { me: Account }) {
                 <th scope="col">状态</th>
                 <th scope="col">文献库</th>
                 <th scope="col">最近登录</th>
+                <th scope="col">本月用量</th>
                 <th scope="col">操作</th>
               </tr>
             </thead>
@@ -435,6 +610,18 @@ function ManageAccounts({ me }: { me: Account }) {
                         ) : (
                           "—"
                         )}
+                      </td>
+                      <td className="settings-account-usage">
+                        {item.usage
+                          ? item.usage.categories.map((row) => (
+                              <span key={row.category}>
+                                {QUOTA_LABELS[row.category]}{" "}
+                                {item.usage!.own[row.category]
+                                  ? "自己的服务"
+                                  : usageFigures(row)}
+                              </span>
+                            ))
+                          : "—"}
                       </td>
                       <td className="settings-account-ops">
                         {item.status === "disabled" ? (
@@ -478,6 +665,17 @@ function ManageAccounts({ me }: { me: Account }) {
                           }
                         >
                           重置密码
+                        </Button>
+                        <Button
+                          variant="text"
+                          size="compact"
+                          aria-label={`额度：${item.username}`}
+                          aria-expanded={quotaOf === item.id}
+                          onPress={() =>
+                            setQuotaOf(quotaOf === item.id ? null : item.id)
+                          }
+                        >
+                          额度
                         </Button>
                         {item.library.failed ? (
                           // Hovered, it says why (page specs “设置 → 账号”).
@@ -526,10 +724,20 @@ function ManageAccounts({ me }: { me: Account }) {
                     </tr>
                     {resetting === item.id ? (
                       <tr className="settings-account-expanded">
-                        <td colSpan={6}>
+                        <td colSpan={7}>
                           <ResetPassword
                             account={item}
                             onClose={() => setResetting(null)}
+                          />
+                        </td>
+                      </tr>
+                    ) : null}
+                    {quotaOf === item.id ? (
+                      <tr className="settings-account-expanded">
+                        <td colSpan={7}>
+                          <QuotaEditor
+                            account={item}
+                            onClose={() => setQuotaOf(null)}
                           />
                         </td>
                       </tr>
@@ -550,7 +758,7 @@ function ManageAccounts({ me }: { me: Account }) {
  * 维护记录 (page specs “设置 → 账号”; technical 10, 9.5): every record
  * about this account, newest first, twenty at a time.
  */
-function MaintenanceRecords() {
+function MaintenanceRecords({ me }: { me: Account }) {
   const api = useApi();
   const records = useInfiniteQuery({
     queryKey: ["account", "audit"],
@@ -585,7 +793,7 @@ function MaintenanceRecords() {
                 </thead>
                 <tbody>
                   {rows.map((item) => {
-                    const { text, raw } = auditText(item);
+                    const { text, raw } = auditText(item, me.username);
                     return (
                       <tr key={item.id}>
                         <td>
@@ -639,7 +847,8 @@ export function AccountSettings({ me }: { me: Account }) {
       </Section>
       <ChangePassword />
       {me.role === "admin" ? <ManageAccounts me={me} /> : null}
-      <MaintenanceRecords />
+      <MonthlyUsage />
+      <MaintenanceRecords me={me} />
     </>
   );
 }

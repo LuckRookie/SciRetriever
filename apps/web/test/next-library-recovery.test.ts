@@ -143,6 +143,13 @@ it("sends a member whose own services keep their library shut to the sign-in pag
     await card(other).getByRole("button", { name: "重试" }).click();
     await other.waitForURL((url) => url.pathname === "/");
     await other.getByLabel("主导航").waitFor();
+    // 维护记录 says who restored it (page specs “设置 → 账号”).
+    const records = (page: Page) =>
+      page.getByRole("table", { name: "维护记录" }).locator("tbody");
+    await member.goto(`${portal.origin}/?view=set&setting=account`);
+    await records(member).getByText("你恢复为统一配置").waitFor();
+    await other.goto(`${portal.origin}/?view=set&setting=account`);
+    await records(other).getByText("管理员把你的服务恢复为统一配置").waitFor();
     expect(errors).toEqual([]);
   } finally {
     await portal.close();

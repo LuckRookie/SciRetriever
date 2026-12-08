@@ -22,7 +22,13 @@ export interface Portal {
   readonly browser: Browser;
   close(): Promise<void>;
 }
-export async function startPortal(): Promise<Portal> {
+export async function startPortal(
+  /**
+   * More of the system configuration: lines that follow the `[accounts]`
+   * table's `data_root` (its other keys first, then any tables).
+   */
+  more: readonly string[] = [],
+): Promise<Portal> {
   const home = await mkdtemp(join(tmpdir(), "sr-web-portal-home-"));
   const dataRoot = await mkdtemp(join(tmpdir(), "sr-web-portal-data-"));
   let server: WebSupervisor | undefined;
@@ -42,6 +48,7 @@ export async function startPortal(): Promise<Portal> {
         "providers = []",
         "[accounts]",
         `data_root = ${JSON.stringify(dataRoot)}`,
+        ...more,
         "",
       ].join("\n"),
       { mode: 0o600 },

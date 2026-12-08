@@ -29,6 +29,19 @@ export function targetStatusLabel(status: unknown): string | undefined {
   const value = String(status);
   return targetStageLabels[value] ?? statusLabels[value];
 }
+/**
+ * Paused because this month's quota of a shared service is used up
+ * (technical 10, 11.3): it goes on by itself when the administrator raises
+ * the quota or the month turns, so a person can only cancel it.
+ */
+export function quotaPaused(job: {
+  readonly status?: unknown;
+  readonly pause_reason?: unknown;
+}): boolean {
+  return job.status === "paused" && job.pause_reason === "quota-exhausted";
+}
+/** What 额度已用完 says when hovered (page specs “任务与 Agent 会话”). */
+export const QUOTA_PAUSE_NOTE = "管理员调高额度或下月初会自动继续";
 /** A task that was saved and never asked to start: queued, not waiting its turn. */
 export function taskNotStarted(job: {
   readonly status?: unknown;
@@ -43,8 +56,10 @@ export function taskNotStarted(job: {
 export function taskStateLabel(job: {
   readonly status?: unknown;
   readonly start_requested?: unknown;
+  readonly pause_reason?: unknown;
 }): string {
   if (taskNotStarted(job)) return "未启动";
+  if (quotaPaused(job)) return "额度已用完";
   const value = String(job.status);
   return statusLabels[value] ?? value;
 }
@@ -56,11 +71,16 @@ export type TaskAction = "start" | "pause" | "resume" | "retry" | "cancel";
  * has nothing to cancel.
  */
 export function taskActions(
-  job: { readonly status?: unknown; readonly start_requested?: unknown },
+  job: {
+    readonly status?: unknown;
+    readonly start_requested?: unknown;
+    readonly pause_reason?: unknown;
+  },
   retryFinished = false,
 ): TaskAction[] {
   const status = String(job.status);
   if (taskNotStarted(job)) return ["start", "cancel"];
+  if (quotaPaused(job)) return ["cancel"];
   if (status === "queued" || status === "running") return ["pause", "cancel"];
   if (status === "paused" || status === "interrupted")
     return ["resume", "cancel"];
@@ -339,7 +359,17 @@ export interface TaskDetail {
 
 export function parseTaskDetail(value: unknown): TaskDetail {
   const task = envelopeRecord(value, "task");
-  const job = jobRecord(task.job);
+  // Why it is paused comes with the detail, beside the job (technical 10,
+  // 11.3); kept on the job, where the list has it too.
+  const job = {
+    ...jobRecord(task.job),
+    ...(typeof task.pause_reason === "string"
+      ? { pause_reason: task.pause_reason }
+      : {}),
+    ...(typeof task.pause_category === "string"
+      ? { pause_category: task.pause_category }
+      : {}),
+  };
   jobStatus(job);
   const list = (name: string) =>
     listField(task, name).map((item) => record(item, name));

@@ -45,6 +45,8 @@ import {
   parseTaskDetail,
   taskTitle,
   taskActions,
+  quotaPaused,
+  QUOTA_PAUSE_NOTE,
   taskPaperId,
   taskStateLabel,
   taskLiteratureId,
@@ -85,6 +87,13 @@ function isProcessor(task: TaskDetail) {
  */
 export function TaskBadge({ job }: { job: JsonRecord }) {
   const value = String(job.status);
+  // 额度已用完 says, hovered, how it goes on (page specs “任务与 Agent 会话”).
+  if (quotaPaused(job))
+    return (
+      <span className="task-quota-paused" title={QUOTA_PAUSE_NOTE}>
+        <Badge status="metadata">{taskStateLabel(job)}</Badge>
+      </span>
+    );
   return (
     <Badge
       status={
@@ -642,8 +651,13 @@ export function TaskDetails({ id }: { id: string }) {
   const task = detail.data,
     status = String(task.job.status),
     processor = isProcessor(task);
+  const state = {
+    status,
+    start_requested: task.start_requested,
+    pause_reason: task.job.pause_reason,
+  };
   const actions = taskActions(
-    { status, start_requested: task.start_requested },
+    state,
     task.failures.length > 0 &&
       task.targets.some((target) => target.stage === "skipped"),
   );
@@ -686,7 +700,7 @@ export function TaskDetails({ id }: { id: string }) {
         <h2>
           <TaskName job={task.job} />
         </h2>
-        <TaskBadge job={{ status, start_requested: task.start_requested }} />
+        <TaskBadge job={state} />
       </header>
       {detail.isError ? (
         <ErrorNotice

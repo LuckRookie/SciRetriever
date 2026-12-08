@@ -616,6 +616,33 @@
   .settings-account-ops {
     white-space: nowrap;
   }
+  /* 本月用量 (page specs “设置 → 账号”): figures over a thin bar, as a
+     task's progress; red once used up. */
+  .settings-usage {
+    display: grid;
+    gap: var(--space-2);
+    max-width: 360px;
+  }
+  .settings-usage-track {
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--chart-muted);
+    overflow: hidden;
+  }
+  .settings-usage-track > i {
+    display: block;
+    height: 100%;
+  }
+  .settings-usage-track > i:not([data-tone]) {
+    background: var(--chart-ink);
+  }
+  .settings-usage-own {
+    color: var(--fg2);
+  }
+  .settings-account-usage span {
+    display: block;
+    white-space: nowrap;
+  }
   .settings-account-new,
   .settings-account-reset {
     display: grid;
