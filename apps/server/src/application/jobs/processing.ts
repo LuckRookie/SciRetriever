@@ -1,5 +1,12 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
-import type { PortalResourceGate } from "../portal-gate.js";
+import {
+  isQuotaCategory,
+  isQuotaExhaustedError,
+  QuotaExhaustedError,
+  type PortalQuotaClient,
+  type PortalResourceGate,
+  type QuotaCategory,
+} from "../portal-gate.js";
 import {
   canonicalJsonBytes,
   ContractValidationError,
@@ -26,6 +33,7 @@ import { SOURCE_RESULT_KINDS } from "../../storage/execution/source-result-event
 import {
   ExecutionQueue,
   QueueInterruptedError,
+  QueuePausedError,
   QueueTargetFailureError,
   type ExecutionRunResult,
   type ExecutionTaskService,
@@ -163,6 +171,53 @@ export async function processingEvents(
     after = page.at(-1)!.sequence;
   }
 }
+export interface JobPauseInfo {
+  readonly reason: string;
+  readonly category: QuotaCategory | null;
+}
+
+/**
+ * Inspect whether a paused job was paused due to `quota-exhausted` (and for which
+ * category) by scanning execution events without changing catalog schema (spec §11.3).
+ */
+export async function inspectJobPauseInfo(
+  repository: ExecutionRepository,
+  jobId: string,
+): Promise<JobPauseInfo | null> {
+  const events = await processingEvents(repository, jobId);
+  let latest: JobPauseInfo | null = null;
+  for (const event of events) {
+    if (event.kind === "attempt-paused-for-assistance") {
+      const payload =
+        event.payload && typeof event.payload === "object"
+          ? (event.payload as Record<string, unknown>)
+          : null;
+      const failure =
+        payload?.failure && typeof payload.failure === "object"
+          ? (payload.failure as Record<string, unknown>)
+          : null;
+      const code = typeof failure?.code === "string" ? failure.code : null;
+      const category = isQuotaCategory(payload?.category)
+        ? payload.category
+        : null;
+      latest = code ? { reason: code, category } : null;
+    } else if (event.kind === "task-control-requested") {
+      const payload =
+        event.payload && typeof event.payload === "object"
+          ? (event.payload as Record<string, unknown>)
+          : null;
+      if (
+        payload?.action === "pause" ||
+        payload?.action === "resume" ||
+        payload?.action === "retry"
+      ) {
+        latest = null;
+      }
+    }
+  }
+  return latest;
+}
+
 export async function readProcessingTask(
   repository: ExecutionRepository,
   jobId: string,
@@ -198,9 +253,19 @@ export async function readProcessingTaskWithEvents(
     citation_cooldowns,
   } = result.detail;
   const events = processing.events;
+  const pauseInfo =
+    job.status === "paused"
+      ? await inspectJobPauseInfo(repository, jobId)
+      : null;
   const task = {
     job,
     progress,
+    ...(pauseInfo
+      ? {
+          pause_reason: pauseInfo.reason,
+          ...(pauseInfo.category ? { pause_category: pauseInfo.category } : {}),
+        }
+      : {}),
     start_requested: events.some(
       (event) => event.kind === "task-start-requested",
     ),
@@ -306,6 +371,8 @@ export class ProcessingTaskService {
   private stopped = false;
   private readonly waiting = new Set<string>();
   private readonly backgroundFailures = new Map<string, string>();
+  private readonly unsubscribeQuotaAvailable: (() => void) | undefined;
+  private resumeChain: Promise<void> = Promise.resolve();
   constructor(
     private readonly repository: ExecutionRepository,
     private readonly queue: ExecutionQueue,
@@ -315,6 +382,13 @@ export class ProcessingTaskService {
     private readonly maxConcurrent = ARCHIVE_LANE_CONCURRENCY.lane1,
     private readonly archiveLane2Concurrent = ARCHIVE_LANE_CONCURRENCY.lane2,
     private readonly portalGate?: PortalResourceGate,
+    private readonly portalQuota?: {
+      readonly client: PortalQuotaClient;
+      readonly services: {
+        readonly agents: "account" | "system";
+        readonly parsing: "account" | "system";
+      };
+    },
   ) {
     if (
       !Number.isSafeInteger(maxConcurrent) ||
@@ -325,6 +399,13 @@ export class ProcessingTaskService {
       archiveLane2Concurrent > 100
     )
       throw new TypeError("processing concurrency is invalid");
+    if (this.portalQuota) {
+      this.unsubscribeQuotaAvailable = this.portalQuota.client.onQuotaAvailable(
+        (category) => {
+          void this.resumeQuotaPaused(category).catch(() => undefined);
+        },
+      );
+    }
   }
 
   async submit(value: unknown) {
@@ -405,6 +486,71 @@ export class ProcessingTaskService {
     for (const jobId of await this.repository.listRequestedJobs())
       this.waiting.add(jobId);
     this.drainWaiting();
+    if (this.portalQuota) {
+      await this.resumeQuotaPaused().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Automatically resume tasks paused with `quota-exhausted` once quota becomes
+   * available again (spec 10-accounts.md §11.3).
+   */
+  resumeQuotaPaused(category?: QuotaCategory): Promise<number> {
+    const run = this.resumeChain.then(() =>
+      this.resumeQuotaPausedSerialized(category),
+    );
+    this.resumeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async resumeQuotaPausedSerialized(
+    category?: QuotaCategory,
+  ): Promise<number> {
+    if (this.stopped) return 0;
+    const pausedJobs = await this.repository.listJobs(1000, "oldest", null, [
+      "paused",
+    ]);
+    let resumed = 0;
+    for (const job of pausedJobs) {
+      if (this.stopped) break;
+      if (this.running.has(job.job_id)) continue;
+      const pauseInfo = await inspectJobPauseInfo(this.repository, job.job_id);
+      if (!pauseInfo || pauseInfo.reason !== "quota-exhausted") continue;
+      if (category && pauseInfo.category && pauseInfo.category !== category)
+        continue;
+      const targetCategory = pauseInfo.category ?? category;
+      if (
+        targetCategory &&
+        this.portalQuota &&
+        this.portalQuota.services[targetCategory] === "system"
+      ) {
+        const check = await this.portalQuota.client.checkQuota(targetCategory);
+        if (!check.allowed) continue;
+      }
+      try {
+        await this.control(job.job_id, "resume");
+        await this.start(job.job_id, "resume");
+        resumed++;
+      } catch {
+        // Job may have been manually controlled or already resumed concurrently.
+      }
+    }
+    return resumed;
+  }
+
+  private async assertQuota(
+    category: QuotaCategory,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.portalQuota || this.portalQuota.services[category] !== "system")
+      return;
+    const check = await this.portalQuota.client.checkQuota(category, signal);
+    if (!check.allowed) {
+      throw new QuotaExhaustedError(category, check.used, check.limit);
+    }
   }
   private drainWaiting() {
     if (this.stopped) return;
@@ -586,6 +732,7 @@ export class ProcessingTaskService {
   }
   async close() {
     this.stopped = true;
+    this.unsubscribeQuotaAvailable?.();
     this.waiting.clear();
     for (const active of this.running.values()) active.controller.abort();
     await Promise.allSettled([...this.running.values()].map((v) => v.promise));
@@ -770,6 +917,22 @@ export class ProcessingTaskService {
   }
 
   private translateTargetError(error: unknown, active: AbortSignal): never {
+    if (error instanceof QueuePausedError) throw error;
+    if (isQuotaExhaustedError(error)) {
+      throw new QueuePausedError(
+        {
+          code: "quota-exhausted",
+          reason:
+            error.category === "parsing"
+              ? "Monthly parsing quota has been exhausted."
+              : "Monthly agents quota has been exhausted.",
+          action:
+            "The task will resume automatically when an administrator increases the quota or the next month begins.",
+          retryable: true,
+        },
+        { category: error.category },
+      );
+    }
     if (active.aborted) throw new QueueInterruptedError();
     if (error instanceof QueueTargetFailureError) throw error;
     const code =
@@ -1111,13 +1274,20 @@ export class ProcessingTaskService {
         );
       }
     } finally {
-      if (hasArchive)
-        await this.runtime.archive?.finish(jobId, this.repository);
+      if (hasArchive) {
+        const currentStatus = await this.repository.getJobStatus(jobId);
+        if (currentStatus !== "paused") {
+          await this.runtime.archive?.finish(jobId, this.repository);
+        }
+      }
     }
     if (request.schema_version === 2) {
-      if (!this.runtime.processors)
-        throw new ProcessingTaskError("processor-unavailable");
-      await this.runtime.processors.finish(jobId, request);
+      const currentStatus = await this.repository.getJobStatus(jobId);
+      if (currentStatus !== "paused") {
+        if (!this.runtime.processors)
+          throw new ProcessingTaskError("processor-unavailable");
+        await this.runtime.processors.finish(jobId, request);
+      }
     }
     return results;
   }
@@ -1183,6 +1353,7 @@ export class ProcessingTaskService {
           case "backfill-tags": {
             if (!this.runtime.tags)
               throw new ProcessingTaskError("tags-unavailable");
+            await this.assertQuota("agents", signal);
             return this.runtime.tags.backfill(
               operation.request.tag_ids,
               false,
@@ -1197,6 +1368,7 @@ export class ProcessingTaskService {
           case "run-processor": {
             if (!this.runtime.processors)
               throw new ProcessingTaskError("processor-unavailable");
+            await this.assertQuota("agents", signal);
             return this.runtime.processors.execute(operation.request, signal);
           }
           case "parse-documents": {
@@ -1221,6 +1393,7 @@ export class ProcessingTaskService {
               throw new ProcessingTaskError(
                 "original-text-bibliography-unavailable",
               );
+            await this.assertQuota("agents", signal);
             return {
               ...(await this.runtime.originalTextBibliography.readOne(
                 operation.request.literature_id,

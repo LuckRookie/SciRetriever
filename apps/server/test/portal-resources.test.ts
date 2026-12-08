@@ -211,6 +211,8 @@ describe("[accounts] concurrency and model_weights settings (spec §11.1)", () =
     const defaults = parseConfiguration("");
     expect(defaults.accounts).toEqual({
       data_root: null,
+      default_agents_quota: null,
+      default_parsing_quota: null,
       model_concurrency: DEFAULT_ACCOUNTS_MODEL_CONCURRENCY,
       parsing_concurrency: DEFAULT_ACCOUNTS_PARSING_CONCURRENCY,
       browser_sessions: DEFAULT_ACCOUNTS_BROWSER_SESSIONS,
@@ -237,6 +239,8 @@ describe("[accounts] concurrency and model_weights settings (spec §11.1)", () =
     );
     expect(custom.accounts).toEqual({
       data_root: "/var/lib/sciretriever-accounts",
+      default_agents_quota: null,
+      default_parsing_quota: null,
       model_concurrency: 12,
       parsing_concurrency: 4,
       browser_sessions: 3,

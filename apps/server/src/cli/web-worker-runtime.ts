@@ -218,6 +218,7 @@ export function runWebWorker(
         systemConfiguration,
         systemCredentials,
         portalGate: portalResources,
+        portalQuota: portalResources,
         networkBudget: portalResources.networkBudget,
         ...(request.handoff
           ? {

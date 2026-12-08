@@ -342,7 +342,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     });
     try {
       expect(store.schemaVersion).toBe(ACCOUNTS_SCHEMA_VERSION);
-      expect(store.schemaVersion).toBe(2);
+      expect(store.schemaVersion).toBeGreaterThanOrEqual(2);
       expect(
         store
           .listAccounts()

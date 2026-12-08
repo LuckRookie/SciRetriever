@@ -98,10 +98,16 @@ import {
   ProcessingTaskService,
   readProcessingTask,
 } from "../application/jobs/processing.js";
-import type {
-  PortalResourceGate,
-  PortalResourceLease,
+import {
+  isQuotaExhaustedError,
+  QuotaExhaustedError,
+  type PortalQuotaClient,
+  type PortalResourceGate,
+  type PortalResourceLease,
+  type QuotaCategory,
 } from "../application/portal-gate.js";
+import type { AgentTraceRecorder } from "../agents/trace.js";
+import { activityContext } from "../logging/activity.js";
 import {
   ProcessorBatchService,
   processorRuntime,
@@ -576,6 +582,8 @@ export interface ApplicationOptions {
   readonly networkBudget?: NetworkBudgetCoordinator;
   /** Portal-coordinated resource gate in multi-account portal mode (spec 10-accounts.md §11.2). */
   readonly portalGate?: PortalResourceGate;
+  /** Portal-enforced monthly quota & usage client in multi-account portal mode (spec 10-accounts.md §11.3). */
+  readonly portalQuota?: PortalQuotaClient;
   readonly configurationSnapshot?: import("../configuration/owner.js").TypeScriptConfigurationSnapshot;
   readonly startupCredentials?: CredentialBundle;
   /** System-layer configuration/credentials when an account overrides Agents (browser model stays system-owned, §10.1). */
@@ -1563,10 +1571,79 @@ async function createApplicationOwned(
       },
     );
     const logger = createLogger("application");
-    agentTraces = new AgentTraceService(database);
-    await agentTraces.initialize();
     const configurationServices: ConfigurationServicesSource =
       configurationSnapshot.services ?? SYSTEM_SERVICES_SOURCE;
+    const portalQuota = options.portalQuota;
+    const checkUnifiedQuota = portalQuota
+      ? async (
+          category: QuotaCategory,
+          signal?: AbortSignal,
+        ): Promise<void> => {
+          if (configurationServices[category] !== "system") return;
+          const res = await portalQuota.checkQuota(category, signal);
+          if (!res.allowed) {
+            throw new QuotaExhaustedError(category, res.used, res.limit);
+          }
+        }
+      : undefined;
+    const reportAgentsUsage =
+      portalQuota && configurationServices.agents === "system"
+        ? (usage: {
+            readonly role: string;
+            readonly provider: string;
+            readonly model: string;
+            readonly input_tokens: number;
+            readonly output_tokens: number;
+            readonly job_id: string | null;
+            readonly literature_id: string | null;
+            readonly step: string | null;
+          }) => {
+            if (usage.input_tokens <= 0 && usage.output_tokens <= 0) return;
+            portalQuota.reportUsage({
+              category: "agents",
+              model_ref: `${usage.provider}/${usage.model}`,
+              input_tokens: usage.input_tokens,
+              output_tokens: usage.output_tokens,
+              job_id: usage.job_id,
+              literature_id: usage.literature_id,
+              step: usage.step,
+            });
+          }
+        : undefined;
+    const translationUsageRecorder: AgentTraceRecorder | undefined =
+      reportAgentsUsage
+        ? {
+            start: async (info) => {
+              let ended = false;
+              let inputTokens = 0;
+              let outputTokens = 0;
+              return {
+                event: () => undefined,
+                usage: (_calls, i, o) => {
+                  inputTokens += i;
+                  outputTokens += o;
+                },
+                flush: () => Promise.resolve(),
+                finish: async () => {
+                  if (ended) return;
+                  ended = true;
+                  reportAgentsUsage({
+                    role: info.role,
+                    provider: info.provider,
+                    model: info.model,
+                    input_tokens: inputTokens,
+                    output_tokens: outputTokens,
+                    job_id: info.context.job_id ?? null,
+                    literature_id: info.context.literature_id ?? null,
+                    step: info.context.operation ?? info.role,
+                  });
+                },
+              };
+            },
+          }
+        : undefined;
+    agentTraces = new AgentTraceService(database, reportAgentsUsage);
+    await agentTraces.initialize();
     const primaryAgentModels =
       configurationServices.agents === "account"
         ? configuredAgentModels(configuration).filter(
@@ -1661,7 +1738,7 @@ async function createApplicationOwned(
           } catch {
             // A model without its startup credential stays unavailable.
           }
-          runtime = new DshAgentRuntime(bindings);
+          runtime = new DshAgentRuntime(bindings, translationUsageRecorder);
           translationRuntimes.set(reference, runtime);
         }
         return runtime;
@@ -1792,6 +1869,21 @@ async function createApplicationOwned(
           rawParser,
           rawParseStorage,
           configuration.parsing.archive_profile,
+          portalQuota && configurationServices.parsing === "system"
+            ? {
+                checkQuota: (signal) => checkUnifiedQuota!("parsing", signal),
+                onParsedUsage: ({ pages }) => {
+                  const ctx = activityContext();
+                  portalQuota.reportUsage({
+                    category: "parsing",
+                    pages,
+                    job_id: ctx.job_id ?? null,
+                    literature_id: ctx.literature_id ?? null,
+                    step: ctx.operation ?? "parse",
+                  });
+                },
+              }
+            : undefined,
         );
       }
     }
@@ -1846,6 +1938,9 @@ async function createApplicationOwned(
           return indexRefresh.schedule();
         },
         configuration.proofread.max_concurrent_pages,
+        checkUnifiedQuota
+          ? (signal) => checkUnifiedQuota("agents", signal)
+          : undefined,
       );
       proofreading = new ProofreadService(
         rawParseStorage,
@@ -2143,6 +2238,7 @@ async function createApplicationOwned(
       align: archiveAlignment,
       layers: archiveLayers,
       ...(archiveText ? { text: archiveText } : {}),
+      ...(checkUnifiedQuota ? { checkQuota: checkUnifiedQuota } : {}),
       archiveProfile: configuration.parsing.archive_profile,
       parse: async (input, signal) => {
         try {
@@ -2167,6 +2263,7 @@ async function createApplicationOwned(
                 : (result?.failure_code ?? "parse-failed"),
           };
         } catch (error) {
+          if (isQuotaExhaustedError(error)) throw error;
           return {
             receipt: null,
             failure_code:
@@ -2258,6 +2355,9 @@ async function createApplicationOwned(
         configuration.execution.max_concurrency,
         ARCHIVE_LANE_CONCURRENCY.lane2,
         options.portalGate,
+        portalQuota
+          ? { client: portalQuota, services: configurationServices }
+          : undefined,
       );
     if (processorService && processorRead && jobs && processingTasks)
       processors = new ProcessorBatchService(

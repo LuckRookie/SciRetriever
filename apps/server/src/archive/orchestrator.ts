@@ -31,6 +31,10 @@ import type { ArchiveReferenceService } from "../literature/archive-references.j
 import type { TagService } from "../tags/service.js";
 import type { LiteratureMetadataService } from "../literature/metadata-service.js";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
+import {
+  isQuotaExhaustedError,
+  type QuotaCategory,
+} from "../application/portal-gate.js";
 export class ArchiveError extends Error {
   readonly code: string;
   constructor(code: string) {
@@ -89,6 +93,11 @@ export interface ArchiveRuntime {
   >;
   readonly method_sha256: string;
   readonly archiveProfile?: "pipeline" | "vlm-engine";
+  /** Optional portal quota gate called right before a step requiring a unified service starts. */
+  readonly checkQuota?: (
+    category: QuotaCategory,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   /**
    * Parse a part that has no raw parse for the deployment profile yet: Web, CLI
    * and MCP archiving start with parsing. Keeps the complete receipt when
@@ -501,7 +510,7 @@ export class ArchiveOrchestrator {
             )
               excluded = true;
           } catch (error) {
-            if (signal?.aborted) throw error;
+            if (signal?.aborted || isQuotaExhaustedError(error)) throw error;
             const state = await this.status(id);
             const skippedSteps = this.skippedStepsForFailure(part, step);
             if (
@@ -620,7 +629,7 @@ export class ArchiveOrchestrator {
             () => this.step(runId, request, main, step, signal),
           );
         } catch (error) {
-          if (signal?.aborted) throw error;
+          if (signal?.aborted || isQuotaExhaustedError(error)) throw error;
           const state = await this.status(id);
           if (
             !state.issues.some(
@@ -726,8 +735,13 @@ export class ArchiveOrchestrator {
         () => this.step(runId, request, main, "translate", signal, language),
       );
     } catch (error) {
-      if (signal?.aborted) {
+      if (signal?.aborted || isQuotaExhaustedError(error)) {
         interrupted = true;
+        await this.database.archive("finish", {
+          literature_id: id,
+          run_id: runId,
+          interrupted,
+        });
         throw error;
       }
       failed = true;
@@ -739,7 +753,7 @@ export class ArchiveOrchestrator {
           () => this.step(runId, request, main, "align", signal, language),
         );
       } catch (error) {
-        if (signal?.aborted) {
+        if (signal?.aborted || isQuotaExhaustedError(error)) {
           interrupted = true;
           await this.database.archive("finish", {
             literature_id: id,
@@ -929,6 +943,9 @@ export class ArchiveOrchestrator {
       );
       return;
     }
+    if (["metadata", "tags", "layers", "translate", "align"].includes(step)) {
+      await this.runtime.checkQuota?.("agents", signal);
+    }
     const start = performance.now();
     let output: Record<string, unknown> = {};
     await this.save(
@@ -1095,6 +1112,21 @@ export class ArchiveOrchestrator {
         true,
       );
     } catch (error) {
+      if (isQuotaExhaustedError(error)) {
+        await this.save(
+          runId,
+          id,
+          part,
+          record,
+          "pending",
+          input.sha256,
+          {},
+          null,
+          performance.now() - start,
+          false,
+        );
+        throw error;
+      }
       if (
         error &&
         typeof error === "object" &&

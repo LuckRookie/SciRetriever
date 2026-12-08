@@ -8,16 +8,24 @@ import {
   RestartAdmission,
   RestartAdmissionError,
 } from "../application/restart-admission.js";
-import { isPortalResourcePool } from "../application/portal-gate.js";
+import {
+  isPortalResourcePool,
+  isQuotaCategory,
+  type PortalQuotaCheckResult,
+  type PortalUsageReport,
+  type QuotaCategory,
+} from "../application/portal-gate.js";
 import type {
   ConfigurationApplyRequest,
   ConfigurationApplyState,
 } from "@sciretriever/contracts";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import {
+  readAccountLayerConfig,
   resetAccountServiceFilesOnDisk,
   type AccountServiceResetScope,
 } from "../configuration/account-layer.js";
+import type { ConfigurationServicesSource } from "../configuration/owner.js";
 import {
   loadConfiguration,
   parseConfiguration,
@@ -32,9 +40,14 @@ import {
   type WorkbenchAccessOptions,
 } from "../workbench/access.js";
 import {
+  ACCOUNT_QUOTA_CATEGORIES,
   AccountStore,
   accountSocketPath,
+  computeAgentsUsageAmount,
+  localYearMonth,
   portalRunDir,
+  type AccountQuotaCategory,
+  type AccountRecord,
   type AccountRole,
 } from "../workbench/account-store.js";
 import { loadAuthAssets } from "../workbench/assets.js";
@@ -54,6 +67,8 @@ export const WEB_LIFECYCLE_PROTOCOL = 1;
 /** Spec §3.3: idle shutdown timeout (30 min) and open member library cap (40, excluding admin). */
 export const LIBRARY_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 export const MAX_OPEN_MEMBER_LIBRARIES = 40;
+/** Spec §11.3: hourly month-rollover check for automatic quota resume. */
+export const QUOTA_MONTH_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 const log = createLogger("web.portal");
 
@@ -123,6 +138,10 @@ export interface WebSupervisorOptions {
   readonly maxOpenLibraries?: number;
   /** Internal test seam: injectable clock for the portal's shared NetworkBudgetCoordinator. */
   readonly networkClock?: BudgetClock;
+  /** Internal test seam: injectable wall clock for monthly quota buckets & month rollover (§11.3). */
+  readonly now?: () => Date;
+  /** Internal test seam: override hourly month-rollover check interval (default 1h). */
+  readonly monthCheckIntervalMs?: number;
   readonly retryDelays?: readonly number[];
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
@@ -168,6 +187,14 @@ interface ManagedLibraryContext {
   readonly onOperatorStop: () => void;
   readonly onProtocolFailure: () => void;
   readonly onAdminHandoffApplied?: () => void;
+  readonly onQuotaCheck: (
+    accountId: string,
+    category: QuotaCategory,
+  ) => Promise<PortalQuotaCheckResult>;
+  readonly onUsageReport: (
+    accountId: string,
+    report: PortalUsageReport,
+  ) => Promise<void>;
 }
 
 /**
@@ -588,6 +615,16 @@ class ManagedLibraryProcess {
     });
   }
 
+  sendQuotaAvailable(category: QuotaCategory): void {
+    if (!this.isOpen || !this.child) return;
+    this.post(this.child, {
+      command: "quota-available",
+      version: 1,
+      generation: this.generation,
+      category,
+    });
+  }
+
   verifyClient(
     sessionId: string,
     clientId: string,
@@ -940,6 +977,90 @@ class ManagedLibraryProcess {
           } catch {
             // Ignore malformed retry-after reports from worker IPC.
           }
+        }
+      } else if (message.event === "quota-check") {
+        const requestId =
+          typeof message.request_id === "string" ? message.request_id : "";
+        if (!requestId || !isQuotaCategory(message.category)) {
+          if (requestId) {
+            this.post(worker, {
+              command: "quota-check-result",
+              version: 1,
+              generation,
+              request_id: requestId,
+              allowed: false,
+              used: 0,
+              limit: 0,
+            });
+          }
+          return;
+        }
+        void this.ctx.onQuotaCheck(this.accountId, message.category).then(
+          (res) => {
+            if (worker === this.child && worker.connected) {
+              this.post(worker, {
+                command: "quota-check-result",
+                version: 1,
+                generation,
+                request_id: requestId,
+                allowed: res.allowed,
+                used: res.used,
+                limit: res.limit,
+              });
+            }
+          },
+          () => {
+            if (worker === this.child && worker.connected) {
+              this.post(worker, {
+                command: "quota-check-result",
+                version: 1,
+                generation,
+                request_id: requestId,
+                allowed: false,
+                used: 0,
+                limit: 0,
+              });
+            }
+          },
+        );
+      } else if (message.event === "usage") {
+        const jobId =
+          typeof message.job_id === "string" ? message.job_id : null;
+        const literatureId =
+          typeof message.literature_id === "string"
+            ? message.literature_id
+            : null;
+        const step = typeof message.step === "string" ? message.step : null;
+        if (
+          message.category === "agents" &&
+          typeof message.model_ref === "string" &&
+          typeof message.input_tokens === "number" &&
+          typeof message.output_tokens === "number"
+        ) {
+          void this.ctx
+            .onUsageReport(this.accountId, {
+              category: "agents",
+              model_ref: message.model_ref,
+              input_tokens: message.input_tokens,
+              output_tokens: message.output_tokens,
+              job_id: jobId,
+              literature_id: literatureId,
+              step,
+            })
+            .catch(() => undefined);
+        } else if (
+          message.category === "parsing" &&
+          typeof message.pages === "number"
+        ) {
+          void this.ctx
+            .onUsageReport(this.accountId, {
+              category: "parsing",
+              pages: message.pages,
+              job_id: jobId,
+              literature_id: literatureId,
+              step,
+            })
+            .catch(() => undefined);
         }
       } else if (message.event === "verify-client-result") {
         const id = String(message.nonce);
@@ -1433,12 +1554,167 @@ export async function startWebSupervisor(
   let stopping = false;
   let protocolFailed = false;
   let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
+  let monthCheckTimer: ReturnType<typeof setInterval> | undefined;
   let sweepRunning = false;
   let admissionTail: Promise<void> = Promise.resolve();
+  let quotaTail: Promise<void> = Promise.resolve();
+  const getNow = options.now ?? (() => new Date());
+  const monthCheckIntervalMs =
+    options.monthCheckIntervalMs ?? QUOTA_MONTH_CHECK_INTERVAL_MS;
+  let lastSeenMonth = localYearMonth(getNow());
   let resolveStopped!: (code: number) => void;
   const stopped = new Promise<number>((done) => {
     resolveStopped = done;
   });
+
+  /** Serialize quota checks and usage writes so FIFO IPC ordering never interleaves across async config reads. */
+  function withQuotaLock<T>(action: () => Promise<T>): Promise<T> {
+    const run = quotaTail.then(action, action);
+    quotaTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async function detectAccountServices(
+    account: AccountRecord,
+  ): Promise<ConfigurationServicesSource> {
+    if (
+      account.role === "admin" ||
+      resolve(account.library_home) === systemHome
+    ) {
+      return { parsing: "system", agents: "system" };
+    }
+    try {
+      const { layer } = await readAccountLayerConfig(account.library_home);
+      return {
+        parsing: layer?.parsing !== undefined ? "account" : "system",
+        agents:
+          layer?.providers !== undefined &&
+          Object.keys(layer.providers).length > 0
+            ? "account"
+            : "system",
+      };
+    } catch {
+      return { parsing: "system", agents: "system" };
+    }
+  }
+
+  async function notifyQuotaAvailableForAccount(
+    accountId: string,
+    categories: readonly AccountQuotaCategory[],
+  ): Promise<void> {
+    if (stopping) return;
+    const lib = libraries.get(accountId);
+    if (!lib || !lib.isOpen) return;
+    const fresh = await readSystemConfiguration();
+    const month = localYearMonth(getNow());
+    const defaults = {
+      agents: fresh.accounts.default_agents_quota,
+      parsing: fresh.accounts.default_parsing_quota,
+    };
+    for (const category of categories) {
+      const check = store.checkQuota(
+        accountId,
+        month,
+        category,
+        defaults[category],
+      );
+      if (check.allowed) {
+        lib.sendQuotaAvailable(category);
+      }
+    }
+  }
+
+  async function checkMonthRollover(): Promise<void> {
+    if (stopping) return;
+    const currentMonth = localYearMonth(getNow());
+    if (currentMonth === lastSeenMonth) return;
+    lastSeenMonth = currentMonth;
+    const fresh = await readSystemConfiguration();
+    const defaults = {
+      agents: fresh.accounts.default_agents_quota,
+      parsing: fresh.accounts.default_parsing_quota,
+    };
+    for (const lib of libraries.values()) {
+      if (!lib.isOpen) continue;
+      for (const category of ACCOUNT_QUOTA_CATEGORIES) {
+        const check = store.checkQuota(
+          lib.accountId,
+          currentMonth,
+          category,
+          defaults[category],
+        );
+        if (check.allowed) {
+          lib.sendQuotaAvailable(category);
+        }
+      }
+    }
+  }
+
+  async function handleQuotaCheck(
+    accountId: string,
+    category: QuotaCategory,
+  ): Promise<PortalQuotaCheckResult> {
+    return withQuotaLock(async () => {
+      if (stopping) return { allowed: false, used: 0, limit: 0 };
+      const fresh = await readSystemConfiguration();
+      const month = localYearMonth(getNow());
+      const defaultLimit =
+        category === "agents"
+          ? fresh.accounts.default_agents_quota
+          : fresh.accounts.default_parsing_quota;
+      return store.checkQuota(accountId, month, category, defaultLimit);
+    });
+  }
+
+  async function handleUsageReport(
+    accountId: string,
+    report: PortalUsageReport,
+  ): Promise<void> {
+    await withQuotaLock(async () => {
+      if (stopping) return;
+      const now = getNow();
+      const month = localYearMonth(now);
+      const at = now.toISOString();
+      if (report.category === "agents") {
+        const fresh = await readSystemConfiguration();
+        const weight = fresh.accounts.model_weights[report.model_ref] ?? 1;
+        const amount = computeAgentsUsageAmount(
+          report.input_tokens,
+          report.output_tokens,
+          weight,
+        );
+        store.recordUsage({
+          accountId,
+          month,
+          at,
+          category: "agents",
+          amount,
+          jobId: report.job_id ?? null,
+          literatureId: report.literature_id ?? null,
+          step: report.step ?? null,
+          modelRef: report.model_ref,
+          inputTokens: Math.max(0, Math.trunc(report.input_tokens)),
+          outputTokens: Math.max(0, Math.trunc(report.output_tokens)),
+        });
+      } else {
+        const pages = Math.max(0, Math.trunc(report.pages));
+        store.recordUsage({
+          accountId,
+          month,
+          at,
+          category: "parsing",
+          amount: pages,
+          jobId: report.job_id ?? null,
+          literatureId: report.literature_id ?? null,
+          step: report.step ?? null,
+          pages,
+        });
+      }
+    });
+  }
 
   /** Serialize capacity checks and member launch initiation so concurrent requests never breach the cap. */
   function withAdmissionLock<T>(action: () => Promise<T>): Promise<T> {
@@ -1477,10 +1753,21 @@ export async function startWebSupervisor(
           protocolFailed = true;
           void stop();
         },
+        onQuotaCheck: handleQuotaCheck,
+        onUsageReport: handleUsageReport,
         ...(alwaysOn
           ? {
               onAdminHandoffApplied: () => {
-                void refreshResourceLimits();
+                void refreshResourceLimits().then(async () => {
+                  for (const openLib of libraries.values()) {
+                    if (openLib.isOpen) {
+                      await notifyQuotaAvailableForAccount(
+                        openLib.accountId,
+                        ACCOUNT_QUOTA_CATEGORIES,
+                      );
+                    }
+                  }
+                });
                 markNonAdminLibrariesStale();
               },
             }
@@ -1650,6 +1937,7 @@ export async function startWebSupervisor(
     if (!stopping) {
       stopping = true;
       if (idleSweepTimer) clearInterval(idleSweepTimer);
+      if (monthCheckTimer) clearInterval(monthCheckTimer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
       await portal?.stopAccepting();
       await Promise.allSettled(
@@ -1662,6 +1950,7 @@ export async function startWebSupervisor(
       return;
     }
     if (idleSweepTimer) clearInterval(idleSweepTimer);
+    if (monthCheckTimer) clearInterval(monthCheckTimer);
     await Promise.allSettled(
       [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
     );
@@ -1705,6 +1994,23 @@ export async function startWebSupervisor(
       },
       onSessionRevoked: (accountId, sessionId) => {
         libraries.get(accountId)?.sendSessionRevoked(sessionId);
+      },
+      getAccountUsage: async (accountId) => {
+        const account = store.findAccountById(accountId);
+        if (!account) return null;
+        const [fresh, services] = await Promise.all([
+          readSystemConfiguration(),
+          detectAccountServices(account),
+        ]);
+        const month = localYearMonth(getNow());
+        const summary = store.getUsageSummary(accountId, month, {
+          agents: fresh.accounts.default_agents_quota,
+          parsing: fresh.accounts.default_parsing_quota,
+        });
+        return { ...summary, services };
+      },
+      onQuotaChanged: async (accountId, categories) => {
+        await notifyQuotaAvailableForAccount(accountId, categories);
       },
       accounts: {
         getLibraryStatus: async (accountId) => {
@@ -1792,6 +2098,11 @@ export async function startWebSupervisor(
       void runIdleAndStaleSweep();
     }, idleCheckIntervalMs);
     idleSweepTimer.unref();
+
+    monthCheckTimer = setInterval(() => {
+      void checkMonthRollover().catch(() => undefined);
+    }, monthCheckIntervalMs);
+    monthCheckTimer.unref();
 
     return {
       get ready() {

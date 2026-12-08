@@ -90,11 +90,27 @@ export function traceSummary(value: unknown) {
   }
   return { summary, truncated };
 }
+export interface AgentTraceFinishedUsage {
+  readonly role: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly job_id: string | null;
+  readonly literature_id: string | null;
+  readonly step: string | null;
+}
+
 export class AgentTraceService implements AgentTraceRecorder {
   private timer: ReturnType<typeof setInterval> | undefined;
   private closing = false;
   private cleaning: Promise<unknown> | undefined;
-  constructor(private readonly database: SqliteWorker) {}
+  constructor(
+    private readonly database: SqliteWorker,
+    private readonly onSessionFinished?: (
+      usage: AgentTraceFinishedUsage,
+    ) => void,
+  ) {}
   async initialize() {
     await this.cleanup();
     this.timer = setInterval(
@@ -173,8 +189,10 @@ export class AgentTraceService implements AgentTraceRecorder {
       },
       flush: () => pending,
       finish: async (status) => {
+        let shouldReport = false;
         if (!ended) {
           ended = true;
+          shouldReport = true;
           write("session-finish", {
             session_id: info.session_id,
             status,
@@ -185,6 +203,18 @@ export class AgentTraceService implements AgentTraceRecorder {
           });
         }
         await pending;
+        if (shouldReport && (input > 0 || output > 0)) {
+          this.onSessionFinished?.({
+            role: info.role,
+            provider: info.provider,
+            model: info.model,
+            input_tokens: input,
+            output_tokens: output,
+            job_id: info.context.job_id ?? null,
+            literature_id: info.context.literature_id ?? null,
+            step: info.context.operation ?? info.role,
+          });
+        }
       },
     };
   }

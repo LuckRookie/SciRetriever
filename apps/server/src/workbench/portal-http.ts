@@ -13,6 +13,7 @@ import {
 import type { Duplex } from "node:stream";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
 import type { AccountServiceResetScope } from "../configuration/account-layer.js";
+import type { ConfigurationServicesSource } from "../configuration/owner.js";
 import {
   AUTH_PUBLIC_ASSETS,
   LOGIN_BODY_BYTES,
@@ -33,13 +34,16 @@ import {
   ADMIN_LEGACY_KEY_NAME,
   AGENT_KEY_PREFIX,
   AccountStore,
+  localYearMonth,
   normalizeAgentKeyName,
   normalizeDisplayName,
   normalizeUsername,
   validateNewPassword,
   validatePasswordForAccount,
+  type AccountQuotaCategory,
   type AccountRecord,
   type AccountRole,
+  type AccountUsageSummary,
 } from "./account-store.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
@@ -100,6 +104,10 @@ export interface PortalAccountManager {
   >;
 }
 
+export interface PortalAccountUsagePayload extends AccountUsageSummary {
+  readonly services: ConfigurationServicesSource;
+}
+
 export interface PortalHttpOptions {
   readonly home: string;
   readonly host: string;
@@ -119,6 +127,13 @@ export interface PortalHttpOptions {
   ) => Promise<PortalClientVerification>;
   readonly onSessionRevoked: (accountId: string, sessionId: string) => void;
   readonly accounts?: PortalAccountManager;
+  readonly getAccountUsage?: (
+    accountId: string,
+  ) => Promise<PortalAccountUsagePayload | null>;
+  readonly onQuotaChanged?: (
+    accountId: string,
+    categories: readonly AccountQuotaCategory[],
+  ) => void | Promise<void>;
 }
 
 export interface PortalHttpServer {
@@ -395,6 +410,7 @@ export async function startPortalHttp(
   function managedAccountPayload(
     account: AccountRecord,
     library: PortalLibraryStatus,
+    usage?: PortalAccountUsagePayload | null,
   ) {
     return {
       id: account.account_id,
@@ -405,6 +421,23 @@ export async function startPortalHttp(
       created_at: account.created_at,
       last_login_at: account.last_login_at,
       library,
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  async function resolveAccountUsage(
+    accountId: string,
+  ): Promise<PortalAccountUsagePayload> {
+    if (options.getAccountUsage) {
+      const resolved = await options.getAccountUsage(accountId);
+      if (resolved) return resolved;
+    }
+    return {
+      ...options.store.getUsageSummary(accountId, localYearMonth(), {
+        agents: null,
+        parsing: null,
+      }),
+      services: { parsing: "system", agents: "system" },
     };
   }
 
@@ -1137,6 +1170,17 @@ export async function startPortalHttp(
       return;
     }
 
+    if (pathname === "/api/account/usage") {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const usage = await resolveAccountUsage(auth.account.account_id);
+      json(response, 200, usage);
+      return;
+    }
+
     if (pathname === "/api/account/audit") {
       if (request.method !== "GET") {
         response.setHeader("Allow", "GET");
@@ -1343,6 +1387,7 @@ export async function startPortalHttp(
             managedAccountPayload(
               item,
               await options.accounts!.getLibraryStatus(item.account_id),
+              await resolveAccountUsage(item.account_id),
             ),
           ),
         );
@@ -1471,7 +1516,7 @@ export async function startPortalHttp(
       }
 
       const subMatch =
-        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services)$/iu.exec(
+        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services|quota)$/iu.exec(
           pathname,
         );
       if (!subMatch) {
@@ -1606,6 +1651,97 @@ export async function startPortalHttp(
           category: rawCategory,
           library: resetResult.library,
         });
+        return;
+      }
+
+      if (action === "quota") {
+        const body = parsedBody.value;
+        const bodyKeys = Object.keys(body);
+        const allowedKeys = new Set(["agents", "parsing", "reset"]);
+        if (
+          bodyKeys.length === 0 ||
+          bodyKeys.some((key) => !allowedKeys.has(key))
+        ) {
+          json(response, 400, { code: "quota-input-invalid" });
+          return;
+        }
+        const parseQuotaValue = (
+          value: unknown,
+        ):
+          | { readonly ok: true; readonly value: number | null }
+          | { readonly ok: false } => {
+          if (value === null) return { ok: true, value: null };
+          if (
+            typeof value === "number" &&
+            Number.isSafeInteger(value) &&
+            value >= 0
+          ) {
+            return { ok: true, value };
+          }
+          return { ok: false };
+        };
+        let agents: number | null | undefined;
+        let parsing: number | null | undefined;
+        let reset: AccountQuotaCategory[] | undefined;
+        if (Object.hasOwn(body, "agents")) {
+          const parsed = parseQuotaValue(body.agents);
+          if (!parsed.ok) {
+            json(response, 400, { code: "quota-input-invalid" });
+            return;
+          }
+          agents = parsed.value;
+        }
+        if (Object.hasOwn(body, "parsing")) {
+          const parsed = parseQuotaValue(body.parsing);
+          if (!parsed.ok) {
+            json(response, 400, { code: "quota-input-invalid" });
+            return;
+          }
+          parsing = parsed.value;
+        }
+        if (Object.hasOwn(body, "reset")) {
+          if (!Array.isArray(body.reset)) {
+            json(response, 400, { code: "quota-input-invalid" });
+            return;
+          }
+          reset = [];
+          for (const entry of body.reset) {
+            if (entry !== "agents" && entry !== "parsing") {
+              json(response, 400, { code: "quota-input-invalid" });
+              return;
+            }
+            if (
+              (entry === "agents" && agents !== undefined) ||
+              (entry === "parsing" && parsing !== undefined)
+            ) {
+              json(response, 400, { code: "quota-input-invalid" });
+              return;
+            }
+            if (!reset.includes(entry)) reset.push(entry);
+          }
+        }
+        if (
+          agents === undefined &&
+          parsing === undefined &&
+          (!reset || reset.length === 0)
+        ) {
+          json(response, 400, { code: "quota-input-invalid" });
+          return;
+        }
+        const updated = options.store.setAccountQuotas({
+          targetAccountId,
+          actorAccountId: auth.account.account_id,
+          ...(agents !== undefined ? { agents } : {}),
+          ...(parsing !== undefined ? { parsing } : {}),
+          ...(reset && reset.length > 0 ? { reset } : {}),
+        });
+        if (!updated.ok) {
+          json(response, 404, { code: updated.code });
+          return;
+        }
+        await options.onQuotaChanged?.(targetAccountId, updated.changed);
+        const usage = await resolveAccountUsage(targetAccountId);
+        json(response, 200, { account_id: targetAccountId, usage });
         return;
       }
 

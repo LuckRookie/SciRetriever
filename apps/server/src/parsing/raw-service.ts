@@ -18,6 +18,16 @@ import {
   type ParserRequest,
   type StagedRawParseOutput,
 } from "./ports.js";
+import { isQuotaExhaustedError } from "../application/portal-gate.js";
+
+export interface RawParsingQuotaHooks {
+  readonly checkQuota?: (signal?: AbortSignal) => Promise<void>;
+  readonly onParsedUsage?: (usage: {
+    readonly pages: number;
+    readonly asset_id: string;
+    readonly profile: RawParseProfile;
+  }) => void;
+}
 
 export interface RawParsingSource extends ParsingSource {
   asset(assetId: string): Promise<Asset | null>;
@@ -78,6 +88,7 @@ export class RawParsingService {
     private readonly parser: RawParserBackend,
     private readonly repository: RawParseRepository,
     readonly archiveProfile: RawParseProfile = "vlm-engine",
+    private readonly quota?: RawParsingQuotaHooks,
   ) {}
   async close(): Promise<void> {
     this.stop.abort();
@@ -215,6 +226,7 @@ export class RawParsingService {
             let outcome: RawParseAttempt["status"] = "failed",
               failureCode: string | null = null;
             let result: RawParse | null = null;
+            let quotaExhausted = false;
             try {
               check(signal);
               const current = (
@@ -231,6 +243,7 @@ export class RawParsingService {
                 result = await parseRawParse(current);
                 staged = await this.load(result, signal);
               } else {
+                await this.quota?.checkQuota?.(signal);
                 const pdf = await read();
                 let readable = true;
                 try {
@@ -289,6 +302,13 @@ export class RawParsingService {
               // Re-publication is idempotent and clears a previous publication failure.
               if (reusable) await publish(staged);
               outcome = reusable ? "reused" : "published";
+              if (!reusable && result && result.page_count > 0) {
+                this.quota?.onParsedUsage?.({
+                  pages: result.page_count,
+                  asset_id: assetId,
+                  profile,
+                });
+              }
               return {
                 profile,
                 status: outcome,
@@ -297,6 +317,10 @@ export class RawParsingService {
                 failure_source_type: null,
               };
             } catch (error) {
+              if (isQuotaExhaustedError(error)) {
+                quotaExhausted = true;
+                throw error;
+              }
               const code =
                 error instanceof ParsingFailure &&
                 error.code === "parser-publication"
@@ -326,15 +350,17 @@ export class RawParsingService {
                     : null,
               };
             } finally {
-              await this.recordAttempt({
-                asset_id: assetId,
-                profile,
-                status: outcome,
-                page_count: result?.page_count ?? null,
-                elapsed_ms: Math.round(performance.now() - started),
-                raw_parse_id: result?.raw_parse_id ?? null,
-                failure_code: failureCode,
-              });
+              if (!quotaExhausted) {
+                await this.recordAttempt({
+                  asset_id: assetId,
+                  profile,
+                  status: outcome,
+                  page_count: result?.page_count ?? null,
+                  elapsed_ms: Math.round(performance.now() - started),
+                  raw_parse_id: result?.raw_parse_id ?? null,
+                  failure_code: failureCode,
+                });
+              }
             }
           },
         ),

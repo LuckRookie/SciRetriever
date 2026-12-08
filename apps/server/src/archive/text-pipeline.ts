@@ -271,6 +271,7 @@ export class ArchiveTextPipeline {
     readonly profile: "pipeline" | "vlm-engine",
     readonly scheduleIndex: () => Promise<unknown>,
     readonly maxConcurrentPages = 3,
+    readonly checkAgentsQuota?: (signal?: AbortSignal) => Promise<void>,
   ) {}
   async source(asset: string, mode: string, signal?: AbortSignal) {
     const choices = await this.raw.current(asset, signal),
@@ -559,6 +560,7 @@ export class ArchiveTextPipeline {
         long_document: longDocumentInfo(old.bundle.arrangement.classification),
         stop: null,
       };
+    await this.checkAgentsQuota?.(signal);
     const manualTexts = state.items.flatMap((value) => {
       if (
         !value ||

@@ -105,7 +105,10 @@ export class QueueRetryableError extends Error {
 }
 
 export class QueuePausedError extends Error {
-  constructor(readonly failure: ExecutionAttempt["failure"]) {
+  constructor(
+    readonly failure: ExecutionAttempt["failure"],
+    readonly pauseDetail?: Readonly<Record<string, unknown>>,
+  ) {
     super("execution paused for assistance");
     this.name = "QueuePausedError";
   }
@@ -309,7 +312,6 @@ export class ExecutionQueue {
             if (batch) batch.afterOrdinal = -1;
             outcome = "interrupted";
             failure = error.failure;
-            await this.repository.updateJob(jobId, "paused");
             await this.repository.updateTarget(
               target.target_id,
               "queued",
@@ -331,9 +333,11 @@ export class ExecutionQueue {
                 target_id: target.target_id,
                 attempt_id: attemptId,
                 failure,
+                ...(error.pauseDetail ?? {}),
               },
               created_at: new Date().toISOString(),
             });
+            await this.repository.updateJob(jobId, "paused");
             return { target_id: target.target_id, outcome, failure };
           }
           outcome =
@@ -655,7 +659,6 @@ export class ExecutionQueue {
     if (error instanceof QueuePausedError) {
       batch.afterOrdinal = -1;
       const failure = error.failure;
-      await this.repository.updateJob(jobId, "paused");
       await this.repository.updateTarget(
         claimed.target.target_id,
         "queued",
@@ -677,9 +680,11 @@ export class ExecutionQueue {
           target_id: claimed.target.target_id,
           attempt_id: claimed.attemptId,
           failure,
+          ...(error.pauseDetail ?? {}),
         },
         created_at: new Date().toISOString(),
       });
+      await this.repository.updateJob(jobId, "paused");
       return {
         target_id: claimed.target.target_id,
         outcome: "interrupted",
@@ -805,6 +810,7 @@ export class ExecutionQueue {
     const batch = { policy, afterOrdinal: -1 };
     let admitted = 0;
     let lane1Finished = false;
+    let paused = false;
     const lane2Queue: Array<{
       readonly claimed: {
         readonly target: ExecutionTarget;
@@ -833,7 +839,7 @@ export class ExecutionQueue {
         { length: lane1Concurrency },
         async () => {
           while (admitted < max) {
-            if (controller.signal.aborted) break;
+            if (controller.signal.aborted || paused) break;
             admitted++;
             const step = await this.claimAndStartTarget(
               jobId,
@@ -853,7 +859,8 @@ export class ExecutionQueue {
               previousAttempts: step.previousAttempts,
             };
             try {
-              if (controller.signal.aborted) throw new QueueInterruptedError();
+              if (controller.signal.aborted || paused)
+                throw new QueueInterruptedError();
               const route = await handler.classify(
                 claimed.target,
                 controller.signal,
@@ -869,13 +876,14 @@ export class ExecutionQueue {
                 continue;
               }
               if (route.route === "lane2") {
-                if (controller.signal.aborted)
+                if (controller.signal.aborted || paused)
                   throw new QueueInterruptedError();
                 lane2Queue.push({ claimed, state: route.state });
                 wakeLane2();
                 continue;
               }
-              if (controller.signal.aborted) throw new QueueInterruptedError();
+              if (controller.signal.aborted || paused)
+                throw new QueueInterruptedError();
               const lane1 = await handler.runLane1(
                 claimed.target,
                 controller.signal,
@@ -890,11 +898,15 @@ export class ExecutionQueue {
                 );
                 continue;
               }
-              if (controller.signal.aborted) throw new QueueInterruptedError();
+              if (controller.signal.aborted || paused)
+                throw new QueueInterruptedError();
               lane2Queue.push({ claimed, state: lane1.state });
               wakeLane2();
             } catch (error) {
-              if (error instanceof QueuePausedError) abort();
+              if (error instanceof QueuePausedError) {
+                paused = true;
+                wakeAllLane2();
+              }
               results.push(
                 await this.settleClaimedFailure(
                   jobId,
@@ -913,7 +925,7 @@ export class ExecutionQueue {
         { length: lane2Concurrency },
         async () => {
           for (;;) {
-            if (controller.signal.aborted) break;
+            if (controller.signal.aborted || paused) break;
             const entry = lane2Queue.shift();
             if (!entry) {
               if (lane1Finished) break;
@@ -923,7 +935,8 @@ export class ExecutionQueue {
               continue;
             }
             try {
-              if (controller.signal.aborted) throw new QueueInterruptedError();
+              if (controller.signal.aborted || paused)
+                throw new QueueInterruptedError();
               const disposition = await handler.runLane2(
                 entry.claimed.target,
                 entry.state,
@@ -937,7 +950,10 @@ export class ExecutionQueue {
                 ),
               );
             } catch (error) {
-              if (error instanceof QueuePausedError) abort();
+              if (error instanceof QueuePausedError) {
+                paused = true;
+                wakeAllLane2();
+              }
               results.push(
                 await this.settleClaimedFailure(
                   jobId,

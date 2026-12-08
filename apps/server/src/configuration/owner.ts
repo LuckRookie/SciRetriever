@@ -281,6 +281,10 @@ function accountsSectionForRender(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (accounts.data_root !== null) out.data_root = accounts.data_root;
+  if (accounts.default_agents_quota !== null)
+    out.default_agents_quota = accounts.default_agents_quota;
+  if (accounts.default_parsing_quota !== null)
+    out.default_parsing_quota = accounts.default_parsing_quota;
   if (accounts.model_concurrency !== DEFAULT_ACCOUNTS_MODEL_CONCURRENCY)
     out.model_concurrency = accounts.model_concurrency;
   if (accounts.parsing_concurrency !== DEFAULT_ACCOUNTS_PARSING_CONCURRENCY)

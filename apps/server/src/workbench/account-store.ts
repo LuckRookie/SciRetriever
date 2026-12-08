@@ -12,7 +12,7 @@ import {
 } from "./access.js";
 
 export const ACCOUNTS_DB_FILE = "accounts.sqlite";
-export const ACCOUNTS_SCHEMA_VERSION = 2;
+export const ACCOUNTS_SCHEMA_VERSION = 3;
 export const ACCOUNT_SESSION_LIMIT = 20;
 export const AGENT_KEY_LIMIT = 20;
 export const AGENT_KEY_NAME_MAX_BYTES = 64;
@@ -84,6 +84,83 @@ export interface AccountAuditItem {
 export interface AccountAuditPage {
   readonly items: readonly AccountAuditItem[];
   readonly next_cursor: string | null;
+}
+
+export type AccountQuotaCategory = "agents" | "parsing";
+
+export const ACCOUNT_QUOTA_CATEGORIES: readonly AccountQuotaCategory[] = [
+  "agents",
+  "parsing",
+] as const;
+
+export interface AccountDefaultQuotas {
+  readonly agents: number | null;
+  readonly parsing: number | null;
+}
+
+export interface AccountUsageCategorySummary {
+  readonly category: AccountQuotaCategory;
+  readonly used: number;
+  readonly limit: number | null;
+  readonly warning: boolean;
+  readonly exhausted: boolean;
+}
+
+export interface AccountUsageSummary {
+  readonly month: string;
+  readonly categories: readonly AccountUsageCategorySummary[];
+}
+
+export interface RecordUsageInput {
+  readonly accountId: string;
+  readonly month: string;
+  readonly at: string;
+  readonly category: AccountQuotaCategory;
+  readonly amount: number;
+  readonly jobId?: string | null;
+  readonly literatureId?: string | null;
+  readonly step?: string | null;
+  readonly modelRef?: string | null;
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly pages?: number | null;
+}
+
+/** Local-timezone YYYY-MM bucket for monthly quotas (spec 10-accounts.md §11.3). */
+export function localYearMonth(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+/** Convert Agents token usage with configured model weight: ceil((input + output) * weight). */
+export function computeAgentsUsageAmount(
+  inputTokens: number,
+  outputTokens: number,
+  weight = 1,
+): number {
+  const safeIn =
+    Number.isFinite(inputTokens) && inputTokens > 0
+      ? Math.trunc(inputTokens)
+      : 0;
+  const safeOut =
+    Number.isFinite(outputTokens) && outputTokens > 0
+      ? Math.trunc(outputTokens)
+      : 0;
+  const safeWeight = Number.isFinite(weight) && weight > 0 ? weight : 1;
+  const raw = (safeIn + safeOut) * safeWeight;
+  if (raw <= 0) return 0;
+  return Math.ceil(Number(raw.toPrecision(15)));
+}
+
+export function summarizeUsageCategory(
+  category: AccountQuotaCategory,
+  used: number,
+  limit: number | null,
+): AccountUsageCategorySummary {
+  const exhausted = limit !== null && used >= limit;
+  const warning = limit !== null && limit > 0 && used * 5 >= limit * 4;
+  return { category, used, limit, warning, exhausted };
 }
 
 export class AccountStoreError extends Error {
@@ -244,6 +321,38 @@ const ACCOUNTS_DDL_V2 = [
     ON account_audit(target_account_id, at DESC, audit_id DESC)`,
 ] as const;
 
+const ACCOUNTS_DDL_V3 = [
+  `CREATE TABLE account_quotas(
+    account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    category TEXT NOT NULL CHECK(category IN ('agents','parsing')),
+    monthly_limit INTEGER CHECK(monthly_limit IS NULL OR monthly_limit >= 0),
+    PRIMARY KEY(account_id, category)
+  ) STRICT`,
+  `CREATE TABLE usage_monthly(
+    account_id TEXT NOT NULL,
+    month TEXT NOT NULL,
+    category TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    PRIMARY KEY(account_id, month, category)
+  ) STRICT`,
+  `CREATE TABLE usage_entries(
+    entry_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    category TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    job_id TEXT,
+    literature_id TEXT,
+    step TEXT,
+    model_ref TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    pages INTEGER
+  ) STRICT`,
+  `CREATE INDEX usage_entries_account_at
+    ON usage_entries(account_id, at DESC)`,
+] as const;
+
 export interface OpenAccountStoreOptions {
   readonly initialKey: string;
   readonly keySource: "web-key-file" | "configured-password" | "generated";
@@ -334,6 +443,14 @@ export class AccountStore {
   private readonly stmtTouchAgentKey: StatementSync;
   private readonly stmtListAuditPageFirst: StatementSync;
   private readonly stmtListAuditPageAfter: StatementSync;
+  private readonly stmtGetQuotaOverrides: StatementSync;
+  private readonly stmtGetQuotaOverride: StatementSync;
+  private readonly stmtUpsertQuota: StatementSync;
+  private readonly stmtDeleteQuota: StatementSync;
+  private readonly stmtGetMonthlyUsage: StatementSync;
+  private readonly stmtGetMonthlyUsageOne: StatementSync;
+  private readonly stmtInsertUsageEntry: StatementSync;
+  private readonly stmtAddMonthlyUsage: StatementSync;
 
   private constructor(db: DatabaseSync, dbPath: string, schemaVersion: number) {
     this.db = db;
@@ -492,6 +609,37 @@ export class AccountStore {
        ORDER BY a.at DESC, a.audit_id DESC
        LIMIT ?`,
     );
+    this.stmtGetQuotaOverrides = db.prepare(
+      `SELECT category, monthly_limit FROM account_quotas WHERE account_id = ?`,
+    );
+    this.stmtGetQuotaOverride = db.prepare(
+      `SELECT monthly_limit FROM account_quotas WHERE account_id = ? AND category = ?`,
+    );
+    this.stmtUpsertQuota = db.prepare(
+      `INSERT INTO account_quotas(account_id, category, monthly_limit)
+       VALUES(?, ?, ?)
+       ON CONFLICT(account_id, category) DO UPDATE SET monthly_limit = excluded.monthly_limit`,
+    );
+    this.stmtDeleteQuota = db.prepare(
+      `DELETE FROM account_quotas WHERE account_id = ? AND category = ?`,
+    );
+    this.stmtGetMonthlyUsage = db.prepare(
+      `SELECT category, amount FROM usage_monthly WHERE account_id = ? AND month = ?`,
+    );
+    this.stmtGetMonthlyUsageOne = db.prepare(
+      `SELECT amount FROM usage_monthly WHERE account_id = ? AND month = ? AND category = ?`,
+    );
+    this.stmtInsertUsageEntry = db.prepare(
+      `INSERT INTO usage_entries(
+         entry_id, account_id, at, category, amount,
+         job_id, literature_id, step, model_ref, input_tokens, output_tokens, pages
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.stmtAddMonthlyUsage = db.prepare(
+      `INSERT INTO usage_monthly(account_id, month, category, amount)
+       VALUES(?, ?, ?, ?)
+       ON CONFLICT(account_id, month, category) DO UPDATE SET amount = amount + excluded.amount`,
+    );
   }
 
   static async open(
@@ -565,12 +713,16 @@ export class AccountStore {
         }
         for (const sql of ACCOUNTS_DDL) db.exec(sql);
         for (const sql of ACCOUNTS_DDL_V2) db.exec(sql);
+        for (const sql of ACCOUNTS_DDL_V3) db.exec(sql);
         const createdAt = new Date().toISOString();
         db.prepare(
           "INSERT INTO account_schema_meta(key, value) VALUES('schema_version', ?)",
         ).run(String(ACCOUNTS_SCHEMA_VERSION));
         db.prepare(
           "INSERT INTO account_schema_additions(name, applied_at) VALUES('agent-keys-v2', ?)",
+        ).run(createdAt);
+        db.prepare(
+          "INSERT INTO account_schema_additions(name, applied_at) VALUES('quotas-usage-v3', ?)",
         ).run(createdAt);
       } else {
         const versionRow = db
@@ -589,12 +741,22 @@ export class AccountStore {
             `Unsupported accounts schema version: ${String(versionRow?.value)}`,
           );
         schemaVersion = parsedVersion;
-        if (schemaVersion < 2) {
-          // Additive upgrade from Phase 1 (v1 -> v2) inside the single transaction (spec §9.1).
-          for (const sql of ACCOUNTS_DDL_V2) db.exec(sql);
-          db.prepare(
-            "INSERT OR IGNORE INTO account_schema_additions(name, applied_at) VALUES('agent-keys-v2', ?)",
-          ).run(new Date().toISOString());
+        if (schemaVersion < ACCOUNTS_SCHEMA_VERSION) {
+          const upgradedAt = new Date().toISOString();
+          if (schemaVersion < 2) {
+            // Additive upgrade from Phase 1 (v1 -> v2) inside the single transaction (spec §9.1).
+            for (const sql of ACCOUNTS_DDL_V2) db.exec(sql);
+            db.prepare(
+              "INSERT OR IGNORE INTO account_schema_additions(name, applied_at) VALUES('agent-keys-v2', ?)",
+            ).run(upgradedAt);
+          }
+          if (schemaVersion < 3) {
+            // Additive upgrade from Phase 2/3 (v2 -> v3) inside the single transaction (spec §11.3).
+            for (const sql of ACCOUNTS_DDL_V3) db.exec(sql);
+            db.prepare(
+              "INSERT OR IGNORE INTO account_schema_additions(name, applied_at) VALUES('quotas-usage-v3', ?)",
+            ).run(upgradedAt);
+          }
           db.prepare(
             "UPDATE account_schema_meta SET value = ? WHERE key = 'schema_version'",
           ).run(String(ACCOUNTS_SCHEMA_VERSION));
@@ -1521,6 +1683,187 @@ export class AccountStore {
       input.targetAccountId,
       JSON.stringify(input.detail),
     );
+  }
+
+  getEffectiveQuota(
+    accountId: string,
+    category: AccountQuotaCategory,
+    defaultLimit: number | null,
+  ): number | null {
+    const row = this.stmtGetQuotaOverride.get(accountId, category) as
+      | { monthly_limit: number | null }
+      | undefined;
+    if (row !== undefined) {
+      return row.monthly_limit === null ? null : Number(row.monthly_limit);
+    }
+    return defaultLimit;
+  }
+
+  getMonthlyUsageAmount(
+    accountId: string,
+    month: string,
+    category: AccountQuotaCategory,
+  ): number {
+    const row = this.stmtGetMonthlyUsageOne.get(accountId, month, category) as
+      | { amount: number }
+      | undefined;
+    return row ? Number(row.amount) : 0;
+  }
+
+  checkQuota(
+    accountId: string,
+    month: string,
+    category: AccountQuotaCategory,
+    defaultLimit: number | null,
+  ): {
+    readonly allowed: boolean;
+    readonly used: number;
+    readonly limit: number | null;
+  } {
+    const limit = this.getEffectiveQuota(accountId, category, defaultLimit);
+    const used = this.getMonthlyUsageAmount(accountId, month, category);
+    return {
+      allowed: limit === null || used < limit,
+      used,
+      limit,
+    };
+  }
+
+  getUsageSummary(
+    accountId: string,
+    month: string,
+    defaults: AccountDefaultQuotas,
+  ): AccountUsageSummary {
+    const overrideRows = this.stmtGetQuotaOverrides.all(accountId) as Array<{
+      category: AccountQuotaCategory;
+      monthly_limit: number | null;
+    }>;
+    const overrides = new Map<AccountQuotaCategory, number | null>();
+    for (const row of overrideRows) {
+      overrides.set(
+        row.category,
+        row.monthly_limit === null ? null : Number(row.monthly_limit),
+      );
+    }
+    const usageRows = this.stmtGetMonthlyUsage.all(accountId, month) as Array<{
+      category: AccountQuotaCategory;
+      amount: number;
+    }>;
+    const usedByCategory = new Map<AccountQuotaCategory, number>();
+    for (const row of usageRows) {
+      usedByCategory.set(row.category, Number(row.amount));
+    }
+    const categories = ACCOUNT_QUOTA_CATEGORIES.map((category) => {
+      const limit = overrides.has(category)
+        ? overrides.get(category)!
+        : defaults[category];
+      const used = usedByCategory.get(category) ?? 0;
+      return summarizeUsageCategory(category, used, limit);
+    });
+    return { month, categories };
+  }
+
+  recordUsage(input: RecordUsageInput): {
+    readonly entry_id: string;
+    readonly used: number;
+  } {
+    const entryId = randomUUID();
+    const amount =
+      Number.isSafeInteger(input.amount) && input.amount >= 0
+        ? input.amount
+        : 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.stmtInsertUsageEntry.run(
+        entryId,
+        input.accountId,
+        input.at,
+        input.category,
+        amount,
+        input.jobId ?? null,
+        input.literatureId ?? null,
+        input.step ?? null,
+        input.modelRef ?? null,
+        input.inputTokens ?? null,
+        input.outputTokens ?? null,
+        input.pages ?? null,
+      );
+      this.stmtAddMonthlyUsage.run(
+        input.accountId,
+        input.month,
+        input.category,
+        amount,
+      );
+      const updated = this.stmtGetMonthlyUsageOne.get(
+        input.accountId,
+        input.month,
+        input.category,
+      ) as { amount: number } | undefined;
+      this.db.exec("COMMIT");
+      return {
+        entry_id: entryId,
+        used: updated ? Number(updated.amount) : amount,
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  setAccountQuotas(input: {
+    readonly targetAccountId: string;
+    readonly actorAccountId: string;
+    readonly agents?: number | null;
+    readonly parsing?: number | null;
+    readonly reset?: readonly AccountQuotaCategory[];
+  }):
+    | { readonly ok: true; readonly changed: readonly AccountQuotaCategory[] }
+    | { readonly ok: false; readonly code: "account-not-found" } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const target = this.stmtFindById.get(input.targetAccountId);
+      if (!target) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "account-not-found" };
+      }
+      const changed: AccountQuotaCategory[] = [];
+      const detail: Record<string, unknown> = {};
+      if (input.agents !== undefined) {
+        this.stmtUpsertQuota.run(input.targetAccountId, "agents", input.agents);
+        changed.push("agents");
+        detail.agents = input.agents;
+      }
+      if (input.parsing !== undefined) {
+        this.stmtUpsertQuota.run(
+          input.targetAccountId,
+          "parsing",
+          input.parsing,
+        );
+        changed.push("parsing");
+        detail.parsing = input.parsing;
+      }
+      if (input.reset && input.reset.length > 0) {
+        const uniqueReset = [...new Set(input.reset)];
+        for (const cat of uniqueReset) {
+          this.stmtDeleteQuota.run(input.targetAccountId, cat);
+          if (!changed.includes(cat)) changed.push(cat);
+        }
+        detail.reset = uniqueReset;
+      }
+      this.stmtInsertAudit.run(
+        randomUUID(),
+        new Date().toISOString(),
+        input.actorAccountId,
+        "account.set-quota",
+        input.targetAccountId,
+        JSON.stringify(detail),
+      );
+      this.db.exec("COMMIT");
+      return { ok: true, changed };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {

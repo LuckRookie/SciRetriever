@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  isQuotaCategory,
   PortalResourceGateError,
+  type PortalQuotaCheckResult,
+  type PortalQuotaClient,
   type PortalResourceGate,
   type PortalResourceLease,
   type PortalResourcePool,
+  type PortalUsageReport,
+  type QuotaCategory,
 } from "../application/portal-gate.js";
 import {
   createBudgetUsage,
@@ -51,7 +56,15 @@ export type PortalResourceClientEvent =
       readonly host: string;
       readonly seconds: number;
       readonly limits: BudgetLimits;
-    };
+    }
+  | {
+      readonly event: "quota-check";
+      readonly request_id: string;
+      readonly category: QuotaCategory;
+    }
+  | ({
+      readonly event: "usage";
+    } & PortalUsageReport);
 
 export type PortalResourceServerCommand =
   | {
@@ -73,6 +86,17 @@ export type PortalResourceServerCommand =
       readonly command: "network-denied";
       readonly request_id: string;
       readonly reason: string;
+    }
+  | {
+      readonly command: "quota-check-result";
+      readonly request_id: string;
+      readonly allowed: boolean;
+      readonly used: number;
+      readonly limit: number | null;
+    }
+  | {
+      readonly command: "quota-available";
+      readonly category: QuotaCategory;
     };
 
 interface PendingPoolRequest {
@@ -92,19 +116,30 @@ interface PendingNetworkRequest {
   readonly cleanup: () => void;
 }
 
+interface PendingQuotaCheck {
+  readonly resolve: (result: PortalQuotaCheckResult) => void;
+  readonly reject: (error: PortalResourceGateError) => void;
+  readonly cleanup: () => void;
+}
+
 /**
- * Worker-side IPC bridge to the portal's `PortalResourceCoordinator`
- * (spec 10-accounts.md §11.2).
+ * Worker-side IPC bridge to the portal's `PortalResourceCoordinator` and quota
+ * ledger (spec 10-accounts.md §§11.2, 11.3).
  *
- * Exposes both a `PortalResourceGate` (for `model`, `parsing`, `browser`,
- * `lane1`, `lane2`) and a `NetworkBudgetCoordinator` subclass (for
- * `network:<AccessScope>`) over the library worker's parent IPC channel.
+ * Exposes `PortalResourceGate`, `PortalQuotaClient`, and a
+ * `NetworkBudgetCoordinator` subclass over the library worker's parent IPC channel.
  */
-export class IpcPortalResourceClient implements PortalResourceGate {
+export class IpcPortalResourceClient
+  implements PortalResourceGate, PortalQuotaClient
+{
   private readonly pendingPool = new Map<string, PendingPoolRequest>();
   private readonly activePoolLeases = new Set<string>();
   private readonly pendingNetwork = new Map<string, PendingNetworkRequest>();
   private readonly activeNetworkLeases = new Set<string>();
+  private readonly pendingQuota = new Map<string, PendingQuotaCheck>();
+  private readonly quotaListeners = new Set<
+    (category: QuotaCategory) => void
+  >();
   private closed = false;
   readonly networkBudget: PortalNetworkBudgetCoordinator;
 
@@ -244,7 +279,55 @@ export class IpcPortalResourceClient implements PortalResourceGate {
     });
   }
 
-  /** Handle an incoming portal command; returns true if the message belonged to resources. */
+  checkQuota(
+    category: QuotaCategory,
+    signal?: AbortSignal,
+  ): Promise<PortalQuotaCheckResult> {
+    if (this.closed) {
+      return Promise.reject(
+        new PortalResourceGateError("portal-resource-unavailable"),
+      );
+    }
+    if (signal?.aborted) {
+      return Promise.reject(
+        new PortalResourceGateError("portal-resource-cancelled"),
+      );
+    }
+    const requestId = randomUUID();
+    return new Promise<PortalQuotaCheckResult>((resolve, reject) => {
+      const onAbort = () => {
+        const entry = this.pendingQuota.get(requestId);
+        if (!entry) return;
+        this.pendingQuota.delete(requestId);
+        entry.cleanup();
+        entry.reject(new PortalResourceGateError("portal-resource-cancelled"));
+      };
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+      this.pendingQuota.set(requestId, { resolve, reject, cleanup });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.send({
+        event: "quota-check",
+        request_id: requestId,
+        category,
+      });
+    });
+  }
+
+  reportUsage(entry: PortalUsageReport): void {
+    if (this.closed) return;
+    this.send({ event: "usage", ...entry });
+  }
+
+  onQuotaAvailable(listener: (category: QuotaCategory) => void): () => void {
+    this.quotaListeners.add(listener);
+    return () => {
+      this.quotaListeners.delete(listener);
+    };
+  }
+
+  /** Handle an incoming portal command; returns true if the message belonged to resources or quotas. */
   handleCommand(message: Record<string, unknown>): boolean {
     if (message.command === "resource-granted") {
       const requestId =
@@ -341,6 +424,33 @@ export class IpcPortalResourceClient implements PortalResourceGate {
       return true;
     }
 
+    if (message.command === "quota-check-result") {
+      const requestId =
+        typeof message.request_id === "string" ? message.request_id : "";
+      const pending = this.pendingQuota.get(requestId);
+      if (!pending) return true;
+      this.pendingQuota.delete(requestId);
+      pending.cleanup();
+      const allowed = Boolean(message.allowed);
+      const used = typeof message.used === "number" ? message.used : 0;
+      const limit = typeof message.limit === "number" ? message.limit : null;
+      pending.resolve({ allowed, used, limit });
+      return true;
+    }
+
+    if (message.command === "quota-available") {
+      if (isQuotaCategory(message.category) && !this.closed) {
+        for (const listener of [...this.quotaListeners]) {
+          try {
+            listener(message.category);
+          } catch {
+            // Listener failures must not break IPC dispatch.
+          }
+        }
+      }
+      return true;
+    }
+
     return false;
   }
 
@@ -374,6 +484,14 @@ export class IpcPortalResourceClient implements PortalResourceGate {
     }
     this.pendingNetwork.clear();
     this.activeNetworkLeases.clear();
+    for (const pending of this.pendingQuota.values()) {
+      pending.cleanup();
+      pending.reject(
+        new PortalResourceGateError("portal-resource-unavailable"),
+      );
+    }
+    this.pendingQuota.clear();
+    this.quotaListeners.clear();
   }
 }
 

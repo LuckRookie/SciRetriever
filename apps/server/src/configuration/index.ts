@@ -47,6 +47,8 @@ export const DEFAULT_ACCOUNTS_PARSING_CONCURRENCY = 2;
 export const DEFAULT_ACCOUNTS_BROWSER_SESSIONS = 2;
 export interface AccountsConfig {
   readonly data_root: string | null;
+  readonly default_agents_quota: number | null;
+  readonly default_parsing_quota: number | null;
   readonly model_concurrency: number;
   readonly parsing_concurrency: number;
   readonly browser_sessions: number;
@@ -924,6 +926,8 @@ function parseConfigurationObject(
     [],
     [
       "data_root",
+      "default_agents_quota",
+      "default_parsing_quota",
       "model_concurrency",
       "parsing_concurrency",
       "browser_sessions",
@@ -932,6 +936,12 @@ function parseConfigurationObject(
   );
   const accountsDataRoot = textOrNull(accountsRaw.data_root);
   if (accountsDataRoot !== null && !accountsDataRoot.startsWith("/")) invalid();
+  const accountsDefaultAgentsQuota = nullableNonNegative(
+    accountsRaw.default_agents_quota,
+  );
+  const accountsDefaultParsingQuota = nullableNonNegative(
+    accountsRaw.default_parsing_quota,
+  );
   const accountsModelConcurrency =
     accountsRaw.model_concurrency === undefined
       ? DEFAULT_ACCOUNTS_MODEL_CONCURRENCY
@@ -1179,6 +1189,8 @@ function parseConfigurationObject(
     }),
     accounts: Object.freeze({
       data_root: accountsDataRoot,
+      default_agents_quota: accountsDefaultAgentsQuota,
+      default_parsing_quota: accountsDefaultParsingQuota,
       model_concurrency: accountsModelConcurrency,
       parsing_concurrency: accountsParsingConcurrency,
       browser_sessions: accountsBrowserSessions,
@@ -1191,6 +1203,12 @@ function parseConfigurationObject(
 }
 function nullablePositive(value: unknown): number | null {
   return value === undefined || value === null ? null : positiveInteger(value);
+}
+function nullableNonNegative(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    invalid();
+  return value;
 }
 export function parseConfiguration(
   input: string | Uint8Array,

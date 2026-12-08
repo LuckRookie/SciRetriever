@@ -2,7 +2,7 @@
 
 类型：技术正文
 负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录、两层配置、额度与总闸
-状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（后端已完成）；第 10 节是第三期（后端已完成）；第 11 节是第四期（规格已定），11.6 是以后的目标。
+状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（已完成）；第 10 节是第三期（已完成）；第 11 节是第四期（后端已完成），11.6 是以后的目标。
 
 决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
 
@@ -491,6 +491,8 @@ CREATE TABLE usage_entries(
   - 能否不改 catalog schema 就记下这个原因，由实现核对。不能时先停下报告，不改 schema。
   - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程恢复因此暂停的任务。
   - 库进程没打开时，下次打开会在恢复任务时重新检查。
+- **暂停的记法（不改 catalog schema）**：沿用现有的暂停（任务 `paused`），这次尝试的 `failure_code` 为 `quota-exhausted`，并写一条 `attempt-paused-for-assistance` 事件，载荷带 `failure.code` 与 `category`。任务读取投影出 `pause_reason` 与 `pause_category`。已开始的并行步骤照常做完。
+- `limit` 为 0 时，`exhausted` 为 true、`warning` 为 false。`/api/account/usage` 不需要库进程打开。
 - **提示**：
   - 某一类用到 80% 时，`GET /api/account/usage` 带 `warning: true`；
   - 用完时带 `exhausted: true`。

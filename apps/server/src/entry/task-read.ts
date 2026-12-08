@@ -12,7 +12,10 @@ import {
 } from "@sciretriever/contracts";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
 import type { ExecutionJobStatus } from "../storage/sqlite/worker.js";
-import { readProcessingTaskWithEvents } from "../application/jobs/processing.js";
+import {
+  inspectJobPauseInfo,
+  readProcessingTaskWithEvents,
+} from "../application/jobs/processing.js";
 import { sourceStatistics } from "../application/source-statistics.js";
 import { ContractValidationError } from "@sciretriever/contracts";
 import { operationRecord as inputRecord } from "./query-operations.js";
@@ -138,11 +141,28 @@ export function createTaskReader(repository: ExecutionRepository) {
         tasks.length === limit &&
         next !== null &&
         (await repository.listJobs(1, order, next, statuses)).length > 0;
+      const items = await Promise.all(
+        tasks.map(async (task) => {
+          const pauseInfo =
+            task.status === "paused"
+              ? await inspectJobPauseInfo(repository, task.job_id)
+              : null;
+          return {
+            ...task,
+            scope: taskScope(task.selector),
+            ...(pauseInfo
+              ? {
+                  pause_reason: pauseInfo.reason,
+                  ...(pauseInfo.category
+                    ? { pause_category: pauseInfo.category }
+                    : {}),
+                }
+              : {}),
+          };
+        }),
+      );
       return {
-        tasks: tasks.map((task) => ({
-          ...task,
-          scope: taskScope(task.selector),
-        })),
+        tasks: items,
         next_cursor: hasNext
           ? Buffer.from(JSON.stringify({ ...next, order })).toString(
               "base64url",
