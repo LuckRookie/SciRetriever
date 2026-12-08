@@ -1,8 +1,8 @@
 # 10 · 账号与门户技术设计
 
 类型：技术正文
-负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录；目标中的两层配置、额度与总闸
-状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（实施中）；第 10 节是后几期的目标，尚未实现。
+负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录、两层配置、额度与总闸
+状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（实施中）；第 10 节是第三期（规格已定）；第 11 节是第四期（规格已定），11.6 是以后的目标。
 
 决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
 
@@ -41,7 +41,7 @@
   - 任务详情缓存；
   - `web-shared-view.json`；
   - 重启准入的运行目录；
-  - 浏览器 Profile（各库一份，见第 10.3 节）。
+  - 浏览器 Profile（各库一份，见 11.2）。
 - 原来的 `web-sessions.json` 在门户模式下不再使用。迁移时保留原文件，不读不写。
 
 ## 3. 门户进程
@@ -343,40 +343,164 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - 维护命令进入本人的库。
   只写时间、事项与操作者的名字。
 
-## 10. 目标（后几期，尚未实现）
+## 10. 两层配置（第三期）
 
-### 10.1 两层配置（第三期）
+### 10.1 两类可以自配的服务
 
-- 成员库目录下的 `.sciretriever/config.toml` 与 `credentials.toml` 是账号层，只允许两类内容：
-  - 文件解析服务；
-  - Agents 服务（模型 Provider、模型与密钥）。
-  出现其他 section 时拒绝。
-- 生效规则：某一类本人配了，就整类用本人的；没配，就用系统层的。
-- 设置页分两块显示：“统一配置（管理员提供）”只读，“我的服务”可编辑。
-- 成员改自己的服务，只换代自己的库进程。
+成员（以及后建的管理员）可以用自己的服务替换统一配置中的两类，每类整类替换，不与统一配置混用：
 
-### 10.2 额度（第四期）
+| 类 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
+|---|---|---|
+| 文件解析服务 | `[parsing]` | `[mineru]` |
+| Agents 服务 | `[providers.*]`、`[models.*]`，以及角色绑定中的模型引用：`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | `[providers.<名字>]` |
 
-- 账本表按 `账号, 月份, 类别` 累计，另留每一步的明细。
-- 两类额度：
-  - Agents：折算 token，按模型系数；
-  - 文件解析：页数。
-- 库进程在每一步结束时，通过 IPC 上报使用统一服务的量。
-- 用到 80% 时提示本人。
-- 用完后，下一步需要统一服务时暂停。任务状态写 `quota-exhausted`，额度调高或跨月后恢复。
+- 浏览器模型（`[browser]` 的模型）不在其中：浏览器由系统统一托管，它的模型跟系统层走。
+- 并发、数量、路径、来源、代理、浏览器等其余各项，只在系统层。
+- 账号层出现上表以外的 section 或字段时，该库进程拒绝启动，返回 `account-configuration-invalid`。账号页写明原因，管理员库不受影响。
 
-### 10.3 总闸（第四期）
+### 10.2 生效规则
 
-- 门户持有跨进程名额。库进程在使用统一凭据的调用前，通过 IPC 申请，按账号轮转分配。被控制的调用：
-  - 模型调用；
-  - 文件解析；
-  - 浏览器会话；
-  - 文献 Provider 访问；
-  - 本机同时解析与建档的篇数。
-- 浏览器改为由门户统一托管一套 Profile 与会话。在此之前，成员库各用自己库目录下的 Profile。
+- **文件解析服务**：账号层有 `[parsing]` 时，用账号层的 `[parsing]` 与 `[mineru]`；没有时用系统层的。
+- **Agents 服务**：账号层有任一 `[providers.*]` 时，整类用账号层的：
+  - Provider、Model 与它们的密钥都用账号层的；
+  - 角色绑定也只能引用账号层的 Model。账号层没写的绑定，按原规则回退到账号层的 `[analyze].model`；
+  - 不回退到系统层的任何 Model。
+  没有时，整类用系统层的。
+- 两份配置合成一份运行配置后再交给现有的 Configuration owner 校验，校验规则不变。
+- 合成发生在库进程启动时。每类用的是谁的，写入运行快照，供额度判断（11.3）与设置页显示：`services: {parsing: "account" | "system", agents: "account" | "system"}`。
 
-### 10.4 管理员页面的后续部分（第五期）
+### 10.3 编辑与生效
 
-- 账号列表加上：库的篇数、磁盘占用、本月用量与额度；
-- 调整额度；
-- 设置成员库的数据目录。
+- 成员在设置页对这两类的写入，只写自己库目录下的账号层文件。规则同系统层：
+  - 0600、临时文件加改名；
+  - revision CAS；
+  - 凭据不回显。
+- 其余配置写入照旧返回 `admin-only`。
+- 管理员对这两类的写入，写系统层，与现在相同。管理员自己的库不使用账号层。
+- 账号层改动后，由该库自己的“应用配置”换代，只重启这一个库进程，走原配置发布协议的库内部分（[01 4.3.3](01-product-interface.md#433-web-守护与应用配置)）。门户协调这一个子进程的换代，不影响其他库。
+- 来源测试、模型与解析服务的连接测试：
+  - 成员只能测试自己账号层的服务；
+  - 测试统一服务仍是管理员的事。
+- 管理员发布系统层后，照 3.5 关闭其他库。重开时，用自己服务的那一类不受影响。
+
+### 10.4 界面
+
+- 设置页“模型服务”与“解析全文 → 解析服务”顶部各加一个选择：“使用统一配置（管理员提供）”或“使用我自己的服务”。
+  - 选前者：照现在的只读显示；
+  - 选后者：显示可编辑的服务块。“模型服务”下是角色绑定，没有浏览器模型。
+  - 从“我自己的”切回“统一配置”，要先确认，确认后删除账号层的这一类，含密钥。
+- 页面规格见 [page-specs](../web/page-specs.md)“设置”。
+
+## 11. 额度与总闸（第四期）
+
+### 11.1 设置项
+
+系统层 `config.toml` 的 `[accounts]` 增加以下项，都只在系统层：
+
+```toml
+[accounts]
+data_root = "..."
+# 每月默认额度；省略表示不限。0 表示不能用统一服务。
+default_agents_quota = 20000000       # 折算 token
+default_parsing_quota = 5000          # 页
+# 统一服务的跨库总并发
+model_concurrency = 8                 # 同时进行的统一模型请求
+parsing_concurrency = 2               # 同时进行的统一解析请求
+browser_sessions = 2                  # 同时打开的浏览器会话
+
+[accounts.model_weights]              # 折算系数，省略为 1
+"openai/operator-selected-model" = 1.0
+```
+
+- 每人的额度覆盖默认值，存在账号库里（11.3），不写进配置文件。
+- 本机同时解析与建档的篇数，总量沿用 `ARCHIVE_LANE_CONCURRENCY`（第一道、第二道各 4），由所有库共享，不另设配置项。
+
+### 11.2 总闸
+
+- 门户持有一个资源协调器，管理以下名额池：
+
+| 池 | 总量 | 谁申请 |
+|---|---|---|
+| `model` | `model_concurrency` | 用系统层 Agents 服务的每次模型请求 |
+| `parsing` | `parsing_concurrency` | 用系统层解析服务的每次解析请求 |
+| `browser` | `browser_sessions` | 每个浏览器会话，从打开到关闭 |
+| `lane1`、`lane2` | `ARCHIVE_LANE_CONCURRENCY` | 每篇进入建档第一道、第二道 |
+| `network:<AccessScope>` | ADR 0012 的规则 | 每次文献 Provider 与网页访问 |
+
+- **申请与归还**：
+  - 库进程通过 IPC 发 `acquire {pool, request_id}`，拿到 `lease_id` 后才开始；做完发 `release {lease_id}`。
+  - 申请可以取消，例如任务被取消时。
+  - 库进程退出时，门户收回它的全部名额。
+- **分配**：同一个池里，有人在等时，按账号轮转：每次把空出来的名额给下一个在等的账号，同一账号内先来先得。一个人的大批量任务不能占满整个池。
+- **网络池**：ADR 0012 的规则（速率、并发、退避）照旧由 adapter 声明，改由门户里唯一的协调器执行。库进程注入一个经 IPC 转发的协调器，接口不变（`application.ts` 的 `networkBudget` 注入点）。
+- **用自己服务的调用**：Agents 或解析用账号层服务的，不进 `model` / `parsing` 池，只受库进程内原有的并发限制。
+- 单库模式（测试与预览）没有门户，照旧用进程内的协调器与上限。
+- 浏览器 Profile 仍是各库一份（第 2 节）。统一托管一套 Profile 留到以后（11.6）。
+
+### 11.3 额度与账本
+
+账号库升一个版本，只加不改：
+
+```sql
+CREATE TABLE account_quotas(
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  category TEXT NOT NULL CHECK(category IN ('agents','parsing')),
+  monthly_limit INTEGER CHECK(monthly_limit IS NULL OR monthly_limit >= 0),  -- NULL 表示不限
+  PRIMARY KEY(account_id, category)
+) STRICT;
+CREATE TABLE usage_monthly(
+  account_id TEXT NOT NULL, month TEXT NOT NULL,       -- YYYY-MM（服务器本地时区）
+  category TEXT NOT NULL, amount INTEGER NOT NULL,
+  PRIMARY KEY(account_id, month, category)
+) STRICT;
+CREATE TABLE usage_entries(
+  entry_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, at TEXT NOT NULL,
+  category TEXT NOT NULL, amount INTEGER NOT NULL,
+  job_id TEXT, literature_id TEXT, step TEXT,
+  model_ref TEXT, input_tokens INTEGER, output_tokens INTEGER, pages INTEGER
+) STRICT;
+```
+
+- 一个账号某一类的额度：有 `account_quotas` 行就用它，没有就用系统层的默认额度。
+- **记账**：
+  - 库进程在每一步结束时，按这一步实际用的统一服务，发 IPC `usage`：
+    - Agents：每个 Model 的输入、输出 token；
+    - 解析：页数。
+  - 门户折算，并在一个事务里写 `usage_entries`、累加 `usage_monthly`。
+  - Agents 的折算量为 `ceil((输入 + 输出) × 系数)`。
+  - 用量来源与 `task_model_usage` 相同，不另行估算。
+- **检查**：
+  - 需要统一服务的一步开始前，库进程发 `quota-check {category}`。
+  - 已用量达到额度时，这一步不开始。已开始的一步照常做完，所以最多超出一步的量。
+- **暂停与恢复**：
+  - 额度用完时，这一篇停在这一步，任务按现有的暂停机制暂停，原因码 `quota-exhausted`，不判失败。
+  - 能否不改 catalog schema 就记下这个原因，由实现核对。不能时先停下报告，不改 schema。
+  - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程恢复因此暂停的任务。
+  - 库进程没打开时，下次打开会在恢复任务时重新检查。
+- **提示**：
+  - 某一类用到 80% 时，`GET /api/account/usage` 带 `warning: true`；
+  - 用完时带 `exhausted: true`。
+
+### 11.4 路由
+
+| 路由 | 谁能用 | 内容 |
+|---|---|---|
+| GET `/api/account/usage` | 已登录者 | 本月：`{month, categories: [{category, used, limit, warning, exhausted}]}`，`limit` 为 null 表示不限；另带 `services`（10.2） |
+| GET `/api/accounts` | 管理员 | 在原字段上加 `usage`（同上，每类本月的已用与额度） |
+| POST `/api/accounts/<id>/quota` | 管理员 | `{agents?: number | null, parsing?: number | null, reset?: ["agents" | "parsing"]}`。`null` 表示不限；`reset` 表示回到默认额度 |
+
+- 改额度写审计。
+- CSRF 同 4.3。
+
+### 11.5 界面
+
+- 设置 → 账号，每个人有“本月用量”一块，两行：Agents、文件解析。每行写已用、额度（或“不限”）、进度条；某一类用的是自己的服务时写“使用你自己的服务，不计额度”。
+- 管理员的账号管理表加一列“本月用量”，并在行内操作里加“额度”：可以设两类的额度，或恢复默认。
+- 任务页：某任务因额度暂停时，状态写“额度已用完”，并说明“管理员调高额度或下月初会自动继续”。
+- 用到 80% 时，任务页顶部一行提示“本月 Agents 额度已用 80%”（或文件解析），每类每月只提示到用户关掉为止。
+- 页面规格见 [page-specs](../web/page-specs.md)。
+
+### 11.6 以后（尚未排期）
+
+- 浏览器由门户统一托管一套 Profile 与会话。
+- 管理员页面：库的篇数、磁盘占用；网页上设置成员库的数据目录。
