@@ -353,6 +353,13 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
     });
 
     try {
+      // The sign-in page learns from /auth/status that it must ask for a user name.
+      const status = await fetch(`${portal.origin}/auth/status`);
+      expect(await status.json()).toEqual({
+        required: true,
+        accounts: true,
+        authenticated: false,
+      });
       // Wrong password, disabled account, and unknown user all return identical 401 login-failed.
       const wrong = await login(portal.origin, "admin", "wrong-password-123");
       const disabled = await login(

@@ -502,6 +502,7 @@ export async function startPortalHttp(
       }
       json(response, 200, {
         required: true,
+        accounts: true,
         authenticated: auth !== null,
         ...(auth
           ? {
