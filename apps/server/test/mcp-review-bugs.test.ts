@@ -32,6 +32,8 @@ const EXPECTED_DESTRUCTIVE_TOOLS = new Set([
   "filters_manage",
   "folders_manage",
   "marks_manage",
+  "attachments_manage",
+  "notes_manage",
   "library_trash_manage",
   "uncollect_literatures",
   "tags_manage",
@@ -376,34 +378,38 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       expect(litId).toBeDefined();
       for (const retryable of [true, false] as const) {
         const spy = vi
-          .spyOn(ArchiveOrchestrator.prototype, "build")
+          .spyOn(ArchiveOrchestrator.prototype, "buildLane1")
           .mockResolvedValueOnce({
-            schema_version: 2,
-            literature_id: litId!,
-            outcome: "failed",
-            steps: [],
-            issues: [
-              {
-                issue_id: randomUUID(),
-                literature_id: litId!,
-                asset_id: null,
-                step: "arrange",
-                code: "archive-arrange-failed",
-                affects_readiness: true,
-                resolution: null,
-                detail: {
-                  stop: {
-                    code: retryable
-                      ? "page-tools-unavailable"
-                      : "archive-invalid-input",
-                    retryable,
+            kind: "done",
+            published: false,
+            result: {
+              schema_version: 2,
+              literature_id: litId!,
+              outcome: "failed",
+              steps: [],
+              issues: [
+                {
+                  issue_id: randomUUID(),
+                  literature_id: litId!,
+                  asset_id: null,
+                  step: "arrange",
+                  code: "archive-arrange-failed",
+                  affects_readiness: true,
+                  resolution: null,
+                  detail: {
+                    stop: {
+                      code: retryable
+                        ? "page-tools-unavailable"
+                        : "archive-invalid-input",
+                      retryable,
+                    },
                   },
+                  created_at: new Date().toISOString(),
+                  resolved_at: null,
                 },
-                created_at: new Date().toISOString(),
-                resolved_at: null,
-              },
-            ],
-            readiness: { ready: false, status: "blocked" },
+              ],
+              readiness: { ready: false, status: "blocked" },
+            },
           } as never);
         try {
           const created = await app.processingTasks!.submit({

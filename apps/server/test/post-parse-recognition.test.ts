@@ -159,12 +159,12 @@ it("keeps the mark when recognition or parsing fails and lets an explicit title 
     let detail = await f.app.library.detail(f.lit);
     expect(detail.needs_metadata).toBe(true);
     expect(detail.literature.metadata.title).toBe("A parsed replacement title");
-    const later = () =>
+    const later = (title: string | null = null) =>
       parseMetadataObservation({
         observation_id: randomUUID(),
         metadata: {
           ...EMPTY_METADATA,
-          title: "Temporary unrecognized title",
+          title,
           abstract: "A later metadata arrival",
         },
         provenance: {
@@ -186,9 +186,19 @@ it("keeps the mark when recognition or parsing fails and lets an explicit title 
         cited_by_count: null,
         asset_hints: [],
       });
-    await f.app.identity.observe(later(), { target_literature_id: f.lit });
+    // A later title-less provider observation keeps the parsed replacement title
+    // rather than falling back to the earlier import placeholder.
+    await f.app.identity.observe(later(null), { target_literature_id: f.lit });
     expect((await f.app.library.detail(f.lit)).literature.metadata.title).toBe(
       "A parsed replacement title",
+    );
+    // Once a provider supplies a bibliography title, the unrecognized title-only
+    // placeholder yields to it (ADR 0063 §11 / spec 03 §8.4).
+    await f.app.identity.observe(later("A provider replacement title"), {
+      target_literature_id: f.lit,
+    });
+    expect((await f.app.library.detail(f.lit)).literature.metadata.title).toBe(
+      "A provider replacement title",
     );
     const before = f.calls();
     f.setParseHook(async () => {

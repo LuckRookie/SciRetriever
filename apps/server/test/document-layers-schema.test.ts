@@ -13,6 +13,7 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
+  LITERATURE_ATTACHMENTS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
@@ -166,6 +167,23 @@ it("upgrades an archived catalog without the layers table by the plain document-
           path,
           "--addition",
           INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: LITERATURE_ATTACHMENTS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          LITERATURE_ATTACHMENTS_ADDITION.name,
         ],
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),

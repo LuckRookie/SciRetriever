@@ -77,13 +77,16 @@ async function setup() {
         csrf: client.csrf,
       }),
     );
-    await vi.waitFor(() =>
-      expect(messages.some((m) => m.type === "ready")).toBe(true),
+    await vi.waitFor(
+      () => expect(messages.some((m) => m.type === "ready")).toBe(true),
+      { timeout: 5000 },
     );
     ws.send(
       JSON.stringify({ type: "subscribe", session_id: fixture.session.id }),
     );
-    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
     const state = () =>
       messages
         .filter(

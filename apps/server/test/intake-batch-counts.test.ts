@@ -65,10 +65,13 @@ function legacyBatch(db: DatabaseSync, batchId: string) {
     state: batch.state,
     result: batch.result,
     confirmation: batch.confirmation,
+    folder_ids: [],
     confirmed_at: batch.confirmed_at,
     initiated_by: batch.initiated_by,
     source: null,
     progress: null,
+    file_items: 0,
+    recognition: null,
     request: JSON.parse(String(batch.request_json)),
     full_text: fullTextCountsFromRow({ total, obtained, exhausted }),
     counts: {
@@ -128,10 +131,13 @@ it("returns the legacy batch fields for sibling versions, withdrawals and parse 
         const scoped = prepare.mock.calls
           .map(([sql]) => sql)
           .filter((sql) => sql.includes("FROM intake_batch_members m"));
-        expect(scoped).toHaveLength(2 * ids.length);
+        // Statements are cached per connection via prepared(db, sql): one
+        // member/parse-count query and one full-text query reused across rows.
+        // Without parsed rows in raw_parse_current, parse estimate counts p.asset_id directly.
+        expect(scoped).toHaveLength(2);
         expect(
           scoped.filter((sql) => sql.includes("raw_parse_current")),
-        ).toHaveLength(ids.length);
+        ).toHaveLength(0);
         return { result, scoped };
       } finally {
         prepare.mockRestore();

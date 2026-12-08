@@ -113,10 +113,18 @@ it("parses the list and count reads with bounded pages", () => {
     expect(() => parseLibraryTrashPage(invalid)).toThrow(
       ContractValidationError,
     );
-  expect(parseLibraryTrashCount({ total_count: 0 })).toEqual({
+  expect(
+    parseLibraryTrashCount({ total_count: 0, attachments_total: 0 }),
+  ).toEqual({
     total_count: 0,
+    attachments_total: 0,
   });
-  expect(() => parseLibraryTrashCount({ total_count: -1 })).toThrow(
-    ContractValidationError,
-  );
+  for (const invalid of [
+    { total_count: 0 },
+    { total_count: -1, attachments_total: 0 },
+    { total_count: 0, attachments_total: -1 },
+  ])
+    expect(() => parseLibraryTrashCount(invalid)).toThrow(
+      ContractValidationError,
+    );
 });

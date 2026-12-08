@@ -52,6 +52,22 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     db.exec("DROP TABLE IF EXISTS literature_attachments");
     db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
     db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
+    restoreTable(db, "import_files", baseTable("import_files"), [
+      "file_id",
+      "batch_id",
+      "item_id",
+      "external_id",
+      "record_external_id",
+      "literature_id",
+      "file_name",
+      "size_bytes",
+      "expected_sha256",
+      "action",
+      "status",
+      "sha256",
+      "reason",
+      "source_url",
+    ]);
     restoreTable(db, "import_sessions", baseTable("import_sessions"), [
       "batch_id",
       "library_key",

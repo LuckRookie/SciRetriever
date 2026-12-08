@@ -22,6 +22,7 @@ import {
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
+  LITERATURE_ATTACHMENTS_ADDITION,
   READING_MARKS_CONTINUED_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
@@ -161,11 +162,12 @@ it("upgrades a catalog without pdf_continued_json by the plain reading-marks-con
     );
     expect(again.code).not.toBe(0);
 
-    // Apply document-alignments, web-key-intake and intake-auto-confirm-folders so the current release can reopen the catalog.
+    // Apply later additions so the current release can reopen the catalog.
     for (const addition of [
       DOCUMENT_ALIGNMENTS_ADDITION,
       WEB_KEY_INTAKE_ADDITION,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+      LITERATURE_ATTACHMENTS_ADDITION,
     ])
       expect(
         await runCli(

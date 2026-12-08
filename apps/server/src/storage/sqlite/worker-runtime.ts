@@ -757,24 +757,20 @@ function indexMetadata(
   m: Dynamic,
   isNew = false,
 ): Dynamic {
+  // Deleted papers keep their search rows; reads exclude them.
+  if (!isNew && visibilityModule.intakeWithdrawnLiterature(db, literatureId))
+    return;
+  const rowIds = literatureSearchRows.literatureSearchRowIds(db, literatureId);
+  const first = rowIds[0];
   let contentBody = "";
-  if (!isNew) {
-    // Deleted papers keep their search rows; reads exclude them.
-    if (visibilityModule.intakeWithdrawnLiterature(db, literatureId)) return;
-    const rowIds = literatureSearchRows.literatureSearchRowIds(
-      db,
-      literatureId,
+  if (first !== undefined) {
+    contentBody = String(
+      prepared(
+        db,
+        "SELECT content_body FROM literature_search_fts WHERE rowid=?",
+      ).get(first)?.content_body || "",
     );
-    const first = rowIds[0];
-    if (first !== undefined) {
-      contentBody = String(
-        prepared(
-          db,
-          "SELECT content_body FROM literature_search_fts WHERE rowid=?",
-        ).get(first)?.content_body || "",
-      );
-      literatureSearchRows.deleteLiteratureSearchRows(db, rowIds);
-    }
+    literatureSearchRows.deleteLiteratureSearchRows(db, rowIds);
   }
   const index = (value: string): string =>
     queryTextModule.ftsIndexText(value || "");
