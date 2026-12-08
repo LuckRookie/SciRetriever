@@ -250,7 +250,7 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 | POST `/pages/preview`                           | `{page:WebPageData}`                                                                                                                                                                                | `IntakePagePreview`                                    |
 | POST `/pages/save`                              | `{request_id,page:WebPageData,folder_ids?:UUID[],file?:IntakePageFile\|null}`                                                                                                                       | `IntakePageResult`                                     |
 | POST `/literatures/:literature_id/pdf`          | 原始 PDF 字节；接受网页登录与 Web 密钥                                                                                                                                                              | `{batch_id,file}`                                      |
-| POST `/literatures/:literature_id/attachments`  | 目标，尚未实现：原始字节，任何格式；接受网页登录与 Web 密钥；给一篇文献直接添加附件文件，不建批次（[附件与笔记](#附件与笔记)）                                                                      | `{attachment}`                                         |
+| POST `/literatures/:literature_id/attachments`  | 原始字节，任何格式；接受网页登录与 Web 密钥；给一篇文献直接添加附件文件，不建批次（[附件与笔记](#附件与笔记)）                                                                                      | `{attachment}`                                         |
 | POST `/batches/:batch_id/withdrawal/preview`    | `{}`；只接受网页登录                                                                                                                                                                                | `{batch,withdrawal:IntakeWithdrawalPreview}`           |
 | POST `/batches/:batch_id/withdraw`              | `{}`；只接受网页登录                                                                                                                                                                                | `{batch,withdrawal:IntakeWithdrawalReport}`            |
 | POST `/batches/:batch_id/withdrawal`            | `{}`；只接受网页登录，不写库；读取已撤回批次的撤回记录                                                                                                                                              | `{batch,withdrawal:IntakeWithdrawalReport\|null}`      |
@@ -321,7 +321,7 @@ IntakePageResult
 
 **补 PDF**
 
-`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing；不同时挂成这篇的附件，记 `attached`，这时用附件的单个文件上限 200 MiB，超过返回 413 `attachment-too-large`（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，目标，尚未实现；规则见[文献与材料 5.6.3](03-literature-materials.md#563-上限) 与 6.1“文件清单”）。候选文献补上 PDF 后进入文献库。
+`/literatures/:literature_id/pdf` 为一篇已在库的文献补主 PDF，接受网页登录与 Web 密钥，走同一条文件通道，没有大小上限。它是逐条确认的，归入发起入口或 `web-key` 当天的开放批次（Web 密钥侧 `opener = "supplement:web-key"`、`initiated_by = "web-key"`），规则见[文献与材料 6.4.2](03-literature-materials.md#642-过程与状态)。已有主 PDF 时不替换：sha256 相同记 existing；不同时挂成这篇的附件，记 `attached`，这时用附件的单个文件上限 200 MiB，超过返回 413 `attachment-too-large`（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)；规则见[文献与材料 5.6.3](03-literature-materials.md#563-上限) 与 6.1“文件清单”）。候选文献补上 PDF 后进入文献库。
 
 **限制**
 
@@ -335,7 +335,7 @@ IntakePageResult
 | 每条记录           | 最多 1,000 个分组、1,000 个用户标签、100 个文件、10,000 条批注；每条批注最多 128 个矩形 |
 | 网页原始数据       | 规范 JSON 共 512 KiB                                                                    |
 | PDF 字节           | 无文件大小上限；边写边算 SHA-256；至少保留 256 MiB 磁盘空间                             |
-| 附件文件（目标）   | 单个 200 MiB；每篇文献未移除的附件（文件、链接、笔记）合计 500 个；磁盘空间的保留同上   |
+| 附件文件           | 单个 200 MiB；每篇文献未移除的附件（文件、链接、笔记）合计 500 个；磁盘空间的保留同上   |
 
 精确的字符串限制在 `INTAKE_LIMITS`（由 `IMPORT_LIMITS` 改名）和合同 parser 中。
 
@@ -363,7 +363,7 @@ IntakePageResult
   - 其余 `import-*` 只换前缀。
 - `capture-identifier-required` 取消：没有标识、有标题的网页可以收藏。标识、标题、文件三者都没有时，返回 `intake-item-empty`。
 - 真实的 SQLite 损坏仍返回 `catalog-corrupt` 和 `maintenance_hint:"verify-catalog"`；内部异常不透传。
-- 首轮文件哈希与已有主 PDF 不同，不是错误：响应为 HTTP 200，文件改为要字节（`action=upload`、`reason=differs-from-primary`），交来后结算为 `file.status=attached`（目标，尚未实现；之前的批次里为 `conflict`）。已结算文件的不同字节重放，才是 `intake-file-conflict` 错误。逐条原因在报告中，不把部分成功伪装成整场失败。文件清单的 `use` 与结算见[文献与材料 6.1](03-literature-materials.md#61-书目交换规则)“文件清单”。
+- 首轮文件哈希与已有主 PDF 不同，不是错误：响应为 HTTP 200，文件改为要字节（`action=upload`、`reason=differs-from-primary`），交来后结算为 `file.status=attached`（之前的批次里为 `conflict`）。已结算文件的不同字节重放，才是 `intake-file-conflict` 错误。逐条原因在报告中，不把部分成功伪装成整场失败。文件清单的 `use` 与结算见[文献与材料 6.1](03-literature-materials.md#61-书目交换规则)“文件清单”。
 - 附件路由的错误码不属于 `intake-*`，见[附件与笔记](#附件与笔记)。
 
 工作台界面地址的 `setting` 白名单包含 `agents`，`/?view=set&setting=agents` 按原 Web 登录规则进入“Agent 与扩展”设置分区；未知分区仍为 `invalid-ui-location`。这不改变 API 或 Web 密钥的权限。
@@ -378,7 +378,7 @@ IntakePageResult
 
 - 头部超时 5 秒，对全部路由不变。
 - 整体请求时长 5 秒，只对三类路由取消：
-  - 文件字节：`/batches/:batch_id/files/:file_id/bytes`、`/batches/:batch_id/file-items`、`/literatures/:literature_id/pdf`、`/literatures/:literature_id/attachments`（目标）；
+  - 文件字节：`/batches/:batch_id/files/:file_id/bytes`、`/batches/:batch_id/file-items`、`/literatures/:literature_id/pdf`、`/literatures/:literature_id/attachments`；
   - 数据分段：`/batches/:batch_id/data`；
   - MCP 的请求正文：`/mcp`。
 - 其余路由不变。
@@ -1489,12 +1489,12 @@ SDK 初始化生成 `Mcp-Session-Id`，后续请求带同一 ID 和 Web 密钥�
 
 **核心工具**（27 个，直接调用）：`status`、`search_library`、`read_literature`、`document_read`、`read_references`、`marks_query`、`marks_manage`、`shared_view_query`、`shared_view_show`、`folders_query`、`folders_manage`、`tags_query`、`collect_literatures`、`uncollect_literatures`、`library_trash_manage`、`add_literatures`、`import_bibliography`、`intake_batches`、`intake_batch_status`、`discover_metadata`、`discover_citations`、`acquire_pdf_preview`、`acquire_pdf`、`archive_manage`、`list_tasks`、`inspect_task`、`export_bibliography`。
 
-**按需取用的类别**（共 90 个；附件与笔记的 4 个为目标，加入后共 94 个）：
+**按需取用的类别**（共 94 个）：
 
 | 类别 `topic`    | 名称       | 工具                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reading`       | 阅读与全文 | `document_inspect`、`document_annotation`、`search_context`、`read_artifact_chunk`、`read_reference`、`reading_open`、`reading_status`、`archive_query`、`archive_references`、`archive_arrangement`、`read_article_identity`                                                                                                                                                                                                    |
-| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`；目标：`attachments_query`、`attachments_manage`、`notes_query`、`notes_manage`                 |
+| `organize`      | 整理       | `tags_manage`、`filters_query`、`filters_manage`、`metadata_edit`、`metadata_fields`、`library_trash_query`、`library_counts`、`library_facets`、`library_exact_count`、`recognize_literatures`、`operation_history`、`document_annotate`、`archive_arrangement_edit`、`duplicates_scan`、`duplicates_query`、`duplicates_merge`、`attachments_query`、`attachments_manage`、`notes_query`、`notes_manage`                       |
 | `intake`        | 入库       | `intake_batch_report`、`intake_batch_rename`、`lookup_metadata`、`begin_pdf_upload`、`append_pdf_upload`、`supplement_pdf_upload`、`discard_pdf_upload`、`commit_pdf_upload`                                                                                                                                                                                                                                                     |
 | `tasks`         | 任务       | `read_task`、`task_run`、`control_task`、`create_task`、`usage_estimate`                                                                                                                                                                                                                                                                                                                                                         |
 | `processing`    | 加工与翻译 | `processor_query`、`submit_processor`、`processor_runs`、`literature_results`、`submit_processing`、`snapshot_create`、`snapshot_rename`、`snapshots_query`、`translate_document`、`prepare_analysis_inputs`                                                                                                                                                                                                                     |
@@ -1591,7 +1591,7 @@ MCP HTTP 总 JSON 上限 10 MiB，以容纳原有 `proofread_save`；各工具�
 
 #### 附件与笔记
 
-**目标（尚未实现）。** 依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)。附件的规则与 `AttachmentOperation` 见[文献与材料 5.6](03-literature-materials.md#56-附件)，笔记的规则与 `NoteOperation` 见[用户整理 5.9](09-user-organization.md#59-文献笔记)，这里只写接口。四个 MCP 工具按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 放在按需取用的 `organize`（整理）一类，不进核心列表。写操作的授权与其他写操作相同：stdio 需要 `--maintenance`，HTTP 版 MCP 凭 Web 密钥即可。HTTP 的 query 与 maintenance 路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 [2.4.1](#241-机器接入web-密钥) 只认网页登录；Agent 用 MCP 工具。
+已实现（2026-12-08），只在合成数据上验证过。依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)。附件的规则与 `AttachmentOperation` 见[文献与材料 5.6](03-literature-materials.md#56-附件)，笔记的规则与 `NoteOperation` 见[用户整理 5.9](09-user-organization.md#59-文献笔记)，这里只写接口。四个 MCP 工具按 [ADR 0078](../decisions/0078-mcp-core-tools-and-on-demand.md) 放在按需取用的 `organize`（整理）一类，不进核心列表。写操作的授权与其他写操作相同：stdio 需要 `--maintenance`，HTTP 版 MCP 凭 Web 密钥即可。HTTP 的 query 与 maintenance 路由用 `{protocol_version:1,request}` 封套，成功为 `{protocol_version:1,result}`，照 [2.4.1](#241-机器接入web-密钥) 只认网页登录；Agent 用 MCP 工具。
 
 | 能力                                         | HTTP                                                                                                                                                                                                     | MCP                                                                                        | CLI                                                                                      |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |

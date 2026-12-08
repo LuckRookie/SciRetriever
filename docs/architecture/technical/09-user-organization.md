@@ -8,7 +8,7 @@
 
 本模块对应设计中的 **[⑨ 用户整理](../design.md#⑨-用户整理让使用者按自己的方式组织和标注文献)**，归属依据是 [ADR 0059](../decisions/0059-general-literature-knowledge-base.md) 第 4 节。它保存使用者对文献的组织和标注，回答需求的[理1](../requirements.md#理1-分组标签与筛选)和[理3](../requirements.md#理3-批注与笔记)。
 
-当前已经实现：文件夹、最近阅读记录、保存的筛选、批注与笔记（含材料换版本后的重新定位）、分组与筛选的导出、文献的删除与恢复，都在 catalog 里，Web、CLI、stdio MCP 和 HTTP MCP 用同一套合同读写。从外部工具导入的分组落成文件夹，从 Zotero 导入的批注写成批注（[5.8](#58-导入的批注)）。挂在文献上、可以编辑的笔记（[5.9](#59-文献笔记)，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)）是目标，尚未实现。
+当前已经实现：文件夹、最近阅读记录、保存的筛选、批注与笔记（含材料换版本后的重新定位）、分组与筛选的导出、文献的删除与恢复，都在 catalog 里，Web、CLI、stdio MCP 和 HTTP MCP 用同一套合同读写。从外部工具导入的分组落成文件夹，从 Zotero 导入的批注写成批注（[5.8](#58-导入的批注)）。挂在文献上、可以编辑的笔记（[5.9](#59-文献笔记)，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)）的后端已实现（2026-12-08），只在合成数据上验证过；网页上的查看与编辑仍是目标。
 
 本篇目录：
 
@@ -34,7 +34,7 @@
 | 保存的筛选   | 起了名字的一组文献库筛选条件与排序                        | `apps/web/src/app/features/library/Library.tsx`（当前只在浏览器） |
 | 批注与笔记   | 一篇文献上的高亮、框选和附在批注上的笔记（ADR 0046）      | `apps/server/src/literature/marks.ts` 的 `MarkService`            |
 | 最近删除     | 使用者删除的文献，可以恢复（[6.5](#65-文献的删除与恢复)） | `apps/server/src/literature/trash.ts` 的 `LiteratureTrashService` |
-| 文献笔记     | 挂在一篇文献上、可以编辑的 Markdown 笔记（ADR 0080）      | 目标，尚未实现（[5.9](#59-文献笔记)）                             |
+| 文献笔记     | 挂在一篇文献上、可以编辑的 Markdown 笔记（ADR 0080）      | 已实现（[5.9](#59-文献笔记)）                                     |
 
 合同在 `packages/contracts/src/folders.ts`、`packages/contracts/src/marks.ts` 与 `packages/contracts/src/library-trash.ts`；SQL 只在 `apps/server/src/storage/sqlite/folder-engine.ts`、`marks-engine.ts` 与 `library-trash-engine.ts`。表结构在唯一的 `schema.ts`，持久化与迁移规则归[⑦ 存储](07-versioned-storage.md#7-运行审查存储)。
 
@@ -203,7 +203,7 @@
 
 - **PDF 锚点**：PDF 的 sha256、页码（从 1 起）、1–400 个矩形。矩形为 `[x, y, 宽, 高]`，PDF 页面单位、缩放为 1、原点在左上，保留两位小数，宽高必须大于 0。高亮跨到紧接着的下一页时，可带可选字段 `continued: {page, rects}`，要求 `continued.page === page + 1`，矩形规则与主页相同；未跨页时不带此字段。框选只属于单页，不得带 `continued`。
 - **全文锚点**：文档版本号，加这一版 Markdown 里的 UTF-8 字节范围。
-- **只能指向自己的材料**：PDF 锚点的 sha256 必须是这篇文献的某个 PDF 资产（`literature_assets` 里的主 PDF 或补充角色的 PDF），或这篇文献的一个 PDF 附件（`literature_attachments`，目标，[文献与材料 5.6.1](03-literature-materials.md#561-文件附件)）；新建与修改只接受未移除的附件，附件移除后已有的批注保留；全文锚点的文档版本必须属于这篇文献，范围不能超出这一版的字节长度。否则返回 `mark-anchor-invalid`。
+- **只能指向自己的材料**：PDF 锚点的 sha256 必须是这篇文献的某个 PDF 资产（`literature_assets` 里的主 PDF 或补充角色的 PDF），或这篇文献的一个 PDF 附件（`literature_attachments`，[文献与材料 5.6.1](03-literature-materials.md#561-文件附件)）；新建与修改只接受未移除的附件，附件移除后已有的批注保留；全文锚点的文档版本必须属于这篇文献，范围不能超出这一版的字节长度。否则返回 `mark-anchor-invalid`。
 - **高亮**必须有原文，并且至少有一个锚点；**框选**必须有单页 PDF 锚点，不能只有全文锚点，也不能带 `continued`。
 
 ### 5.3 两种材料之间对位
@@ -255,7 +255,7 @@
 
 **只在同一部分里找。** 一篇文献有多个 PDF 时，批注只在同一部分的 PDF 与文档版本上查找：主 PDF 的批注只在主 PDF 及其文档上找，某个补充材料的批注只在同一补充材料上找，PDF 附件上的批注只跟着那份文件（附件没有文本），不跨部分。批注所属的部分按它的锚点确定：全文锚点所在文档版本的来源资产，或 PDF 锚点 sha256 对应的是主 PDF、补充角色的资产还是附件。原 PDF 已不再属于这篇文献时，按主 PDF 处理。
 
-**设为主 PDF 之后（目标）。** 一个 PDF 附件设为主 PDF（[文献与材料 5.6.6](03-literature-materials.md#566-设为主-pdf)）时，批注的锚点不改写，挂在 PDF 上的跟着各自的文件。换下的原主 PDF 上带原文的高亮，仍按主 PDF 处理：在新的主 PDF 与它的文档版本上按本节查找并记下位置；框选只跟着原来那份文件。
+**设为主 PDF 之后。** 一个 PDF 附件设为主 PDF（[文献与材料 5.6.6](03-literature-materials.md#566-设为主-pdf)）时，批注的锚点不改写，挂在 PDF 上的跟着各自的文件。换下的原主 PDF 上带原文的高亮，仍按主 PDF 处理：在新的主 PDF 与它的文档版本上按本节查找并记下位置；框选只跟着原来那份文件。
 
 **框选。** 框选没有原文，不能按文字查找。PDF 不同时它不放到当前 PDF 上，在批注栏里照常列出，标明它属于原来那份文件。
 
@@ -279,7 +279,7 @@
 
 ### 5.9 文献笔记
 
-**目标（尚未实现）。** 依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 3 节：一篇文献可以挂多条 Markdown 笔记，在阅读页查看与编辑（[页面规格“附件”](../web/page-specs.md#附件)）。笔记是使用者自己的知识，不是文献事实。它是文献的附件之一（[文献与材料 5.6](03-literature-materials.md#56-附件)），与文件、链接合计受每篇 500 个的上限。只提供够用的编辑；跨文献的文档、双向链接与出版排版不做，仍由外部工具承担（ADR 0059 第 3 节）。
+已实现（2026-12-08），只在合成数据上验证过；阅读页里的查看与编辑仍是目标。依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 3 节：一篇文献可以挂多条 Markdown 笔记，在阅读页查看与编辑（[页面规格“附件”](../web/page-specs.md#附件)）。笔记是使用者自己的知识，不是文献事实。它是文献的附件之一（[文献与材料 5.6](03-literature-materials.md#56-附件)），与文件、链接合计受每篇 500 个的上限。只提供够用的编辑；跨文献的文档、双向链接与出版排版不做，仍由外部工具承担（ADR 0059 第 3 节）。
 
 **表。** `literature_notes`：
 
@@ -362,13 +362,13 @@
 - 打开旧库不自动加表。`reading_marks` 由 13→14 的离线迁移脚本加入，见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)。
 - `saved_filters` 与 `reading_mark_places` 由 17→18 的离线迁移加入。
 - `reading_marks.pdf_continued_json` 与 `reading_mark_places.pdf_continued_json` 由普通结构追加 `reading-marks-continued` 加入（见[⑦ 第 4.4 节](07-versioned-storage.md#44-只加的结构变化不停服)）。
-- `literature_notes`（目标）由结构追加 `literature-attachments` 加入（见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)）。
+- `literature_notes` 由结构追加 `literature-attachments` 加入（见[⑦ 第 7 节](07-versioned-storage.md#7-运行审查存储)）。
 
 ### 6.3 Agent 的同等授权
 
 Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副本。能做什么由入口和授权决定：
 
-| 入口与授权                | 文件夹                                           | 阅读记录             | 批注与笔记                                      | 文献笔记（目标）              |
+| 入口与授权                | 文件夹                                           | 阅读记录             | 批注与笔记                                      | 文献笔记                      |
 | ------------------------- | ------------------------------------------------ | -------------------- | ----------------------------------------------- | ----------------------------- |
 | Web 登录                  | 读、写                                           | 写（打开阅读页时）   | 读、写、导出 Markdown                           | 读、写、导出                  |
 | 本机 CLI                  | 读、写                                           | 写                   | 读、写、导出                                    | 读、写、导出                  |
@@ -413,7 +413,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **授权。** HTTP 只对 Web 登录。MCP 的 `library_trash_manage` 与 `folders_manage` 相同：stdio 需要 `--maintenance`，HTTP MCP 凭 Web 密钥即可；`library_trash_query` 与 `folders_query` 相同。
 
-**移除的附件与笔记（目标）。** 单独移除的附件文件、链接（[文献与材料 5.6.5](03-literature-materials.md#565-移除与恢复)）与笔记（[5.9](#59-文献笔记)）也在“最近删除”里，保留期与文献的删除相同，当前没有永久删除。
+**移除的附件与笔记。** 单独移除的附件文件、链接（[文献与材料 5.6.5](03-literature-materials.md#565-移除与恢复)）与笔记（[5.9](#59-文献笔记)）也在“最近删除”里，保留期与文献的删除相同，当前没有永久删除。
 
 - 读：查询 `library-trash` 增加 `{operation: "list-attachments", request: {limit: 1..100, cursor}}`，返回 `{items, next_cursor}`。每项为 `{kind: "file" | "link" | "note", id, label, literature, removed_at}`：`id` 为 `attachment_id`、`link_id` 或 `note_id`，`label` 为名称（笔记为显示标题），`literature` 同上文的 `LiteratureBibliographySummary`。按 `removed_at` 从新到旧，同一时间按 `kind`、`id`。`count` 的结果增加 `attachments_total`。
 - 所属文献在最近删除里或已撤回时，它的附件与笔记跟着文献，不列在这里；恢复文献后，单独移除过的照旧列出。
@@ -436,9 +436,9 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 | 写批注                 | 阅读器中高亮、框选、改色、写笔记、删除与撤销           | `marks create\|update\|delete\|restore --request FILE`                                  | `marks_manage`                            | `POST /api/v1/maintenance/marks`                                 |
 | 保存的筛选             | 文献库“筛选”菜单                                       | `filters list\|export`；`filters create\|rename\|update\|delete\|import --request FILE` | `filters_query`、`filters_manage`         | `POST /api/v1/query/filters`、`POST /api/v1/maintenance/filters` |
 | 导出分组               | 侧栏“文件夹”一组的菜单                                 | `folders export --request FILE`                                                         | `folders_query` 的 `export`               | `POST /api/v1/query/folders-export`                              |
-| 读文献笔记（目标）     | 阅读页的附件标签页                                     | `notes list\|read\|export --request FILE`                                               | `notes_query`                             | `POST /api/v1/query/notes`                                       |
-| 写文献笔记（目标）     | 阅读页的笔记：新建、编辑、移除；最近删除里恢复         | `notes create\|update\|remove\|restore --request FILE`                                  | `notes_manage`                            | `POST /api/v1/maintenance/notes`                                 |
-| 附件（目标）           | 阅读页的附件标签页                                     | `attachments` 子命令，见[产品接口](01-product-interface.md#附件与笔记)                  | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
+| 读文献笔记             | 阅读页的附件标签页（目标）                             | `notes list\|read\|export --request FILE`                                               | `notes_query`                             | `POST /api/v1/query/notes`                                       |
+| 写文献笔记             | 阅读页的笔记：新建、编辑、移除；最近删除里恢复（目标） | `notes create\|update\|remove\|restore --request FILE`                                  | `notes_manage`                            | `POST /api/v1/maintenance/notes`                                 |
+| 附件                   | 阅读页的附件标签页（目标）                             | `attachments` 子命令，见[产品接口](01-product-interface.md#附件与笔记)                  | `attachments_query`、`attachments_manage` | 见[产品接口](01-product-interface.md#附件与笔记)                 |
 
 - CLI 与 HTTP 的 request 就是 `FolderOperation` / `MarkOperation` 的 `request`；MCP 工具参数为 `{operation, request}`。HTTP 封套与认证见[产品接口 2.4](01-product-interface.md#24-当前只读-api)。
 - 删除与恢复文献：CLI 的文件只含 `{selector}`，`list` 的文件只含 `{limit, cursor}`；MCP 与 HTTP 传完整的写请求或查询（[6.5](#65-文献的删除与恢复)）。
@@ -474,7 +474,7 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 - **导入**：再次导入不改名、不移动、不恢复使用者删除的文件夹；一次性导入不建文件夹。
 - **导出**：Markdown 按页分组并写出颜色含义、原文与笔记；JSON 能被 `parseReadingMark` 逐条解析。
 - **查询不写入**：只读查询、读取批注和读取全文不写 `reading_history`。
-- **文献笔记（目标）**：`expected_revision` 不一致返回 `note-revision-conflict` 且什么都不改；正文超长、控制字符被拒绝；移除后不出现在列表与导出、恢复后原样回来；每篇 500 个附件的上限含笔记；再次导入时本地没改过的随 Zotero 更新、改过的保留并列入报告、移除过的不加回；人与 Agent 的写入结果相同；笔记的写入不改变文献状态与检索投影。
+- **文献笔记**：`expected_revision` 不一致返回 `note-revision-conflict` 且什么都不改；正文超长、控制字符被拒绝；移除后不出现在列表与导出、恢复后原样回来；每篇 500 个附件的上限含笔记；再次导入时本地没改过的随 Zotero 更新、改过的保留并列入报告、移除过的不加回；人与 Agent 的写入结果相同；笔记的写入不改变文献状态与检索投影。
 
 ## 9. 分组与筛选的导出
 
@@ -482,17 +482,17 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **三个导出。** 各自独立，互不依赖：
 
-| 导出                   | 操作                            | 文件格式名                     | 内容                                                                             |
-| ---------------------- | ------------------------------- | ------------------------------ | -------------------------------------------------------------------------------- |
-| 分组                   | `FolderOperation` 的 `export`   | `sciretriever-folders`，版本 1 | 文件夹树：每个文件夹的 `folder_id`、`name`、`parent_id`、`position` 与 `members` |
-| 保存的筛选             | `FilterOperation` 的 `export`   | `sciretriever-filters`，版本 1 | 每项的 `name`、`query`、`sort`（[第 4 节](#4-保存的筛选)）                       |
-| 笔记与附件清单（目标） | `NoteOperation` 的 `export-all` | `sciretriever-notes`，版本 1   | 有笔记或附件的每篇文献：笔记（Markdown 正文加 JSON 元数据）与附件清单            |
+| 导出           | 操作                            | 文件格式名                     | 内容                                                                             |
+| -------------- | ------------------------------- | ------------------------------ | -------------------------------------------------------------------------------- |
+| 分组           | `FolderOperation` 的 `export`   | `sciretriever-folders`，版本 1 | 文件夹树：每个文件夹的 `folder_id`、`name`、`parent_id`、`position` 与 `members` |
+| 保存的筛选     | `FilterOperation` 的 `export`   | `sciretriever-filters`，版本 1 | 每项的 `name`、`query`、`sort`（[第 4 节](#4-保存的筛选)）                       |
+| 笔记与附件清单 | `NoteOperation` 的 `export-all` | `sciretriever-notes`，版本 1   | 有笔记或附件的每篇文献：笔记（Markdown 正文加 JSON 元数据）与附件清单            |
 
 - 文件的顶层是 `{format, version, exported_at, ...}`；分组为 `folders`，保存的筛选为 `filters`。
 - `export` 是读操作：`FolderService.query` 在 `list`、`delete-preview` 之外接受它，`FilterService.query` 见[第 4 节](#4-保存的筛选)。
 - 每个成员写 `literature_id`、`identifiers`、`title` 与 `year`。`identifiers` 只列这篇文献已有的 `doi`、`arxiv`、`pmid`、`pmcid`，没有的不写；`title` 与 `year` 取当前书目，供人看，缺失时为 null。一篇文献在几个文件夹里，就在每个文件夹下各出现一次。
 - 稳定标识经③的公开读取取得（[1.2](#12-本模块不拥有什么)）。
-- 笔记与附件清单（目标，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 2 节）：顶层为 `literatures`，每篇写上面的 `literature_id`、`identifiers`、`title`、`year`，以及 `notes` 与 `attachments`。`notes` 每条为 `note_id`、`title`、`created_at`、`updated_at`、作者种类、`source_ref` 与 `body`（Markdown 原文）。`attachments` 为附件清单：文件写名称、种类、媒体类型、大小与 sha256，链接写名称与网址；不含文件字节。已移除的不导出。文件字节随备份保存（[存储 2.4](07-versioned-storage.md#24-文件责任)）。
+- 笔记与附件清单（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 2 节）：顶层为 `literatures`，每篇写上面的 `literature_id`、`identifiers`、`title`、`year`，以及 `notes` 与 `attachments`。`notes` 每条为 `note_id`、`title`、`created_at`、`updated_at`、作者种类、`source_ref` 与 `body`（Markdown 原文）。`attachments` 为附件清单：文件写名称、种类、媒体类型、大小与 sha256，链接写名称与网址；不含文件字节。已移除的不导出。文件字节随备份保存（[存储 2.4](07-versioned-storage.md#24-文件责任)）。
 
 **规模。**
 
@@ -501,11 +501,11 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 
 **入口。**
 
-| 导出                   | Web                                | CLI                               | MCP                           |
-| ---------------------- | ---------------------------------- | --------------------------------- | ----------------------------- |
-| 分组                   | 侧栏“文件夹”一组的菜单：“导出分组” | `folders export --request FILE`   | `folders_query` 的 `export`   |
-| 保存的筛选             | 文献库“筛选”菜单：“导出筛选”       | `filters export`                  | `filters_query` 的 `export`   |
-| 笔记与附件清单（目标） | 见[页面规格](../web/page-specs.md) | `notes export-all --request FILE` | `notes_query` 的 `export-all` |
+| 导出           | Web                                | CLI                               | MCP                           |
+| -------------- | ---------------------------------- | --------------------------------- | ----------------------------- |
+| 分组           | 侧栏“文件夹”一组的菜单：“导出分组” | `folders export --request FILE`   | `folders_query` 的 `export`   |
+| 保存的筛选     | 文献库“筛选”菜单：“导出筛选”       | `filters export`                  | `filters_query` 的 `export`   |
+| 笔记与附件清单 | 见[页面规格](../web/page-specs.md) | `notes export-all --request FILE` | `notes_query` 的 `export-all` |
 
 ## 10. 方向：人和 Agent 产出的知识
 

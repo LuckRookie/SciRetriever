@@ -256,7 +256,7 @@ Catalog 只有 schema.ts 一份结构。execution/runtime 指纹标识其内部�
 文件存储保存：
 
 - 通过基本检查的当前主 PDF，包括自动获取字节和手动文件的内部副本；
-- 补充资产，以及附件文件（目标，[文献与材料 5.6](03-literature-materials.md#56-附件)）；
+- 补充资产，以及附件文件（[文献与材料 5.6](03-literature-materials.md#56-附件)）；
 - 每个输入 Asset 的原始解析 Markdown 与实际引用资源；
 - 校订区块、结构注释和算子结果的规范序列化；
 - 从同一已验收 metadata/content 确定性渲染的规范 Markdown。
@@ -270,7 +270,7 @@ Catalog 只有 schema.ts 一份结构。execution/runtime 指纹标识其内部�
 ```text
 artifacts/
   originals/pdf/<hh>/<sha256>.pdf
-  originals/attachments/<hh>/<sha256>.<ext>   # 目标：PDF 以外的附件文件
+  originals/attachments/<hh>/<sha256>.<ext>   # PDF 以外的附件文件
   parsed/markdown/<hh>/<sha256>.md
   parsed/structure/<hh>/<sha256>.json
   parsed/images/<hh>/<sha256>.jpg        # 或 png、webp、svg 等实际图片类型
@@ -294,7 +294,7 @@ artifacts/
 
 Storage 不根据文件内容自行决定它是否属于某篇文献。消费模块先形成经过规则确认的发布请求，Storage 再执行物理保存。
 
-**附件文件（目标，尚未实现）。** 附件只是 `literature_attachments` 对已有资产的引用。PDF 附件与主 PDF 同在 `originals/pdf`，设为主 PDF 只换关系，不移动文件。其余附件文件放在新分类 `originals/attachments`（`artifact-layout.ts` 增加这一类），扩展名按已接纳的 `media_type` 选择，未知类型为 `.bin`，不从文件名猜。同样的字节只存一份：`assets` 的 `(sha256, size_bytes)` 唯一，第一次登记的媒体类型与位置之后照旧复用。附件文件与其他已接纳资产一样受对账与回收保护：`literature_attachments` 对 `assets` 的外键是 `RESTRICT`，移除附件只写 `removed_at`，不使字节成为无引用对象。
+**附件文件。** 附件只是 `literature_attachments` 对已有资产的引用。PDF 附件与主 PDF 同在 `originals/pdf`，设为主 PDF 只换关系，不移动文件。其余附件文件放在新分类 `originals/attachments`（`artifact-layout.ts` 增加这一类），扩展名按已接纳的 `media_type` 选择，未知类型为 `.bin`，不从文件名猜。同样的字节只存一份：`assets` 的 `(sha256, size_bytes)` 唯一，第一次登记的媒体类型与位置之后照旧复用。附件文件与其他已接纳资产一样受对账与回收保护：`literature_attachments` 对 `assets` 的外键是 `RESTRICT`，移除附件只写 `removed_at`，不使字节成为无引用对象。
 
 **备份范围。** 附件、链接与笔记的行都在 catalog 里，随 catalog 的一致性备份保存；附件文件与主 PDF 一样在 ArtifactStore，随资产目录一起保全（catalog 备份不含资产字节，见[初始化与恢复](../../guides/upgrade.md)）。
 
@@ -472,7 +472,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`（`schema.ts` 的 `CATALOG_ADDITIONS`）；目标（尚未实现）：`literature-attachments`（附件与笔记，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，见[第 7 节](#7-运行审查存储)）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`、`literature-attachments`（`schema.ts` 的 `CATALOG_ADDITIONS`）；其中 `literature-attachments` 为附件与笔记（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，见[第 7 节](#7-运行审查存储)）。
 - **应用。** 增补集由显式命令 `storage schema-apply --catalog PATH --addition NAME` 应用，每次一项，可以在服务运行时执行：按 [3.3](#33-写入准入与并发) 排队取写许可（最多等 10 s），在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。已登记的一项再应用返回 `catalog-addition-already-applied`。启动不自动应用。操作步骤见[初始化与恢复指南](../../guides/upgrade.md#结构追加)。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，进度与这一批的写入同事务记在登记表里，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。回填这样让行给前台写入：
   - 每批最多处理 1,024 个键；每处理 32 个键检查一次，满 40 ms 就提交这一批并留下游标。
@@ -553,7 +553,7 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 
 它不进入 `LIBRARY_STATE_INPUT_TABLES`，删除与恢复不改变存储的文献状态。追加只建空表、索引和触发器，创建时没有回填。
 
-**附件与笔记（结构追加 `literature-attachments`，目标，尚未实现）。** 按[文献与材料 5.6](03-literature-materials.md#56-附件)与[用户整理 5.9](09-user-organization.md#59-文献笔记)，照 [4.4](#44-只加的结构变化不停服) 以增补集上线，不改 schema 编号：建三张新表与索引，给 `import_files` 末尾追加三个可空列，不重建已有表，创建时没有回填。
+**附件与笔记（结构追加 `literature-attachments`）。** 按[文献与材料 5.6](03-literature-materials.md#56-附件)与[用户整理 5.9](09-user-organization.md#59-文献笔记)，照 [4.4](#44-只加的结构变化不停服) 以增补集上线，不改 schema 编号：建三张新表与索引，给 `import_files` 末尾追加三个可空列，不重建已有表，创建时没有回填。
 
 | 对象                     | 字段、约束与作用                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
