@@ -71,7 +71,7 @@ export function runningJournal(paper: LiteratureSearchItem): string | null {
  * page number is a text button: pressed, it becomes a field, and the page
  * typed there is opened.
  */
-function ViewText({
+export function ViewText({
   kind,
   pdf,
   level,

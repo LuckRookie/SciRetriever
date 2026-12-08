@@ -25,6 +25,7 @@ import {
   DISPOSITIONS,
   excludedName,
   FILE_STATES,
+  FILE_USES,
   fullTextLine,
   initiator,
   intakeRoute as route,
@@ -457,6 +458,17 @@ function AttachmentResults({ value }: { value: BatchAttachments }) {
           已移除、未再加回 {value.removed_not_restored.toLocaleString()} 个
         </p>
       ) : null}
+      {/* Page specs “批次页” 2: notes over 200,000 characters, one by one. */}
+      <ListedPart
+        label="笔记过长，未导入"
+        unit="条"
+        count={value.tooLong.length}
+        rows={value.tooLong.map((note, index) => ({
+          key: `${index}:${note.external_id}`,
+          name: note.preview || "无标题笔记",
+          side: "",
+        }))}
+      />
     </>
   );
 }
@@ -1035,7 +1047,14 @@ export function BatchPage({ id }: { id: string }) {
                   </summary>
                   <ul>
                     {upload.unmatched.map((file) => (
-                      <li key={file.file_id}>{file.file_name}</li>
+                      <li key={file.file_id}>
+                        {file.file_name}
+                        {file.use ? (
+                          <span className="intake-ruled-side">
+                            {FILE_USES[file.use]}
+                          </span>
+                        ) : null}
+                      </li>
                     ))}
                   </ul>
                 </details>
@@ -1156,7 +1175,10 @@ export function BatchPage({ id }: { id: string }) {
               rows={owed.map((file) => ({
                 key: file.file_id,
                 name: file.file_name,
-                side: file.reason ?? "",
+                // Page specs “批次页” 2: each file says what it was for.
+                side: [file.use ? FILE_USES[file.use] : null, file.reason]
+                  .filter(Boolean)
+                  .join(" · "),
               }))}
             />
           ) : null}

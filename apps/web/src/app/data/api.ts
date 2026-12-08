@@ -210,7 +210,11 @@ export class ApiClient {
     const headers = new Headers(init.headers);
     const materialGet =
       (init.method ?? "GET").toUpperCase() === "GET" &&
-      /^\/api\/v1\/query\/material-bytes\/[^/]+\/[^/]+\/[^/]+$/u.test(pathname);
+      (/^\/api\/v1\/query\/material-bytes\/[^/]+\/[^/]+\/[^/]+$/u.test(
+        pathname,
+      ) ||
+        // An attachment's bytes (ADR 0080) go the same way.
+        /^\/api\/v1\/query\/attachment-bytes\/[^/]+\/[^/]+$/u.test(pathname));
     if (materialGet && this.kind === "workspace" && this.clientId)
       headers.set("X-Sciretriever-Client-Id", this.clientId);
     if (this.csrf)

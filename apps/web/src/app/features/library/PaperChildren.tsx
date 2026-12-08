@@ -1,4 +1,5 @@
 import {
+  useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
@@ -15,6 +16,11 @@ import {
 import { errorMessage } from "../../strings.js";
 import { useShell } from "../../shell/context.js";
 import { openAttachment } from "../reader/open-attachment.js";
+import { useAttachmentActions } from "../reader/attachments/actions.js";
+import {
+  ContextMenu,
+  type ContextMenuRequest,
+} from "../reader/input/ContextMenu.js";
 
 /**
  * Which library rows are opened up (page specs “展开”): kept on the page,
@@ -111,6 +117,16 @@ export function PaperChildren({
   const shell = useShell();
   const list = useAttachments(id);
   const children = list.data ? paperChildren(list.data) : [];
+  // Page specs “打开”: a child's right-click menu is the attachments tab's
+  // row menu; the primary PDF's has 打开 and 下载 only.
+  const actions = useAttachmentActions({
+    paper: { id, title },
+    list: list.data,
+    open: (child, how) =>
+      openAttachment(shell.openPaper, { id, title }, child, how),
+    besideReason: null,
+  });
+  const [menu, setMenu] = useState<ContextMenuRequest | null>(null);
   const key = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     const row = event.currentTarget.closest<HTMLElement>(".paper-row");
     const all = [
@@ -163,6 +179,20 @@ export function PaperChildren({
                   onClick={() =>
                     openAttachment(shell.openPaper, { id, title }, child)
                   }
+                  onContextMenu={(event) => {
+                    event.stopPropagation();
+                    if (event.shiftKey) return;
+                    event.preventDefault();
+                    const keyboard = event.button !== 2,
+                      box = event.currentTarget.getBoundingClientRect();
+                    setMenu({
+                      x: keyboard ? box.left : event.clientX,
+                      y: keyboard ? box.bottom : event.clientY,
+                      label: "附件操作",
+                      items: actions.items(child),
+                      keyboard,
+                    });
+                  }}
                 >
                   <Icon name={ICONS[child.kind]} />
                   {child.kind === "primary" ? (
@@ -185,6 +215,12 @@ export function PaperChildren({
           })}
         </ul>
       )}
+      <ContextMenu
+        request={menu}
+        onClose={() => setMenu(null)}
+        onRetarget={() => setMenu(null)}
+      />
+      {actions.dialogs}
     </div>
   );
 }

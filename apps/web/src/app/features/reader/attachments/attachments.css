@@ -1,0 +1,372 @@
+@layer pages {
+  /*
+   * The side panel's 附件 tab (page specs “附件”): three groups, a row of
+   * two lines each, the one on the desk with the pen's rule and a light
+   * ground; files held over it show what letting go would do.
+   */
+  .attachments-tab {
+    position: relative;
+    min-height: 100%;
+  }
+  .attachments-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    color: var(--fg2);
+    font-weight: 500;
+  }
+  .attachments-status {
+    margin: var(--space-3) 0;
+    color: var(--fg2);
+  }
+  .attachments-group + .attachments-group {
+    margin-top: var(--space-4);
+  }
+  .attachments-group > h3 {
+    margin: 0 0 var(--space-1);
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    font-weight: 500;
+  }
+  .attachments-group > h3 > span {
+    font-variant-numeric: tabular-nums;
+  }
+  .attachments-group > ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .attachments-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    border-radius: var(--radius-sm);
+    transition: var(--feedback);
+  }
+  .attachments-row:hover {
+    background: var(--hover-soft);
+    transition: var(--feedback-hot);
+  }
+  .attachments-row[data-current] {
+    background: var(--active);
+  }
+  .attachments-row[data-current]::before {
+    content: "";
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 0;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--reader-pen);
+  }
+  .attachments-open {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    column-gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .attachments-open:focus-visible {
+    outline: none;
+    border-radius: var(--radius-sm);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .attachments-open > svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 3px;
+    color: var(--fg3);
+  }
+  .attachments-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .attachments-detail {
+    grid-column: 2;
+    overflow: hidden;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The “⋯” at the row's end shows on hover or focus. */
+  .attachments-row > .ui-icon-button {
+    margin-top: 2px;
+    opacity: 0;
+  }
+  .attachments-row:is(:hover, :focus-within, [data-current]) > .ui-icon-button {
+    opacity: 1;
+  }
+  .attachments-drop {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    padding: var(--space-4);
+    border: 1px dashed var(--line3);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    color: var(--fg2);
+    text-align: center;
+    pointer-events: none;
+  }
+  .reader-information-note {
+    margin: var(--space-4) 0 0;
+    color: var(--fg3);
+  }
+
+  /*
+   * Leaves on the desk (reading-experience 3.10): alone, a leaf takes the
+   * text's place; beside it, it is the right page, the text the left, a
+   * handle between them as between two pages (1.9). A two-page text folds
+   * to its left page while a leaf stands beside it.
+   */
+  .react-reader
+    .reader-surface[data-leaf="alone"]
+    > :is(
+      .reading-scroll,
+      .reader-pair-handle,
+      .reader-preparing,
+      .reader-depth,
+      .ui-error-notice
+    ) {
+    display: none;
+  }
+  .react-reader .reader-surface[data-leaf="beside"] {
+    flex-direction: row;
+  }
+  .react-reader
+    .reader-surface[data-leaf="beside"]
+    > .reader-engine-body:not(.reader-beside) {
+    flex: 0 0 auto;
+    width: calc(var(--leaf-left, 50%) - 8px);
+  }
+  .react-reader
+    .reader-surface[data-leaf="beside"][data-paired]
+    > :is(
+      .reader-engine-body:not(.reader-beside),
+      .reader-pair-handle:not(.reader-leaf-handle)
+    ) {
+    display: none;
+  }
+  .react-reader
+    .reader-surface[data-leaf="beside"][data-paired]
+    > .reader-beside {
+    width: calc(var(--leaf-left, 50%) - 8px);
+  }
+  .react-reader .reader-leaf {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .react-reader .reader-leaf > .reader-leaf-scroll {
+    flex: 1;
+  }
+  .react-reader .reader-leaf-cover {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    padding: var(--space-6) var(--space-5);
+    background: var(--reader-desk);
+  }
+  .react-reader .reader-leaf-failed {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--fg2);
+  }
+  .react-reader .reader-leaf-failed > p {
+    margin: 0;
+  }
+  .react-reader .reader-leaf-close {
+    margin-inline-end: calc(-1 * var(--space-2));
+  }
+
+  /* A leaf other than a PDF: a sheet like the text's (spec 1.1, 1.2). */
+  .react-reader .reading-scroll[data-mode="leaf"] {
+    padding: 20px 0 48px;
+  }
+  .react-reader .reading-scroll[data-mode="leaf"][data-sheet="full"] {
+    padding: 0;
+  }
+  .react-reader .reader-leaf-sheet {
+    box-sizing: border-box;
+    width: var(--sheet-width);
+    min-height: 100%;
+    margin-left: var(--sheet-left);
+    padding: 0 var(--sheet-margin-right) var(--space-7) var(--sheet-margin-left);
+    background: var(--reader-sheet);
+    box-shadow: var(--shadow-1);
+  }
+  .react-reader [data-sheet="full"] > .reader-leaf-sheet {
+    box-shadow: none;
+  }
+  .react-reader .reader-leaf-sheet > .reader-page-header {
+    top: -20px;
+    margin: 0 calc(-1 * var(--sheet-margin-right)) 0
+      calc(-1 * var(--sheet-margin-left));
+    border-bottom: 0;
+    /* The heavy and the hair rule of the text's header (文武线, 3.1). */
+    background:
+      linear-gradient(var(--fg), var(--fg)) left bottom 4px / 100% 2px no-repeat,
+      linear-gradient(var(--fg), var(--fg)) left bottom / 100% 1px no-repeat,
+      var(--reader-sheet);
+  }
+  .react-reader [data-sheet="full"] > .reader-leaf-sheet > .reader-page-header {
+    top: 0;
+  }
+  .react-reader .reader-leaf-sheet .reader-page-header-line {
+    padding-inline-start: var(--sheet-margin-left);
+  }
+  .react-reader .reader-leaf-body {
+    width: var(--sheet-column);
+    padding-top: var(--space-6);
+    color: var(--fg);
+    font-family: var(--serif);
+    font-size: var(--reading-font-size, 20px);
+    line-height: 1.75;
+  }
+  /* The line under the header hangs over the top of the sheet. */
+  .react-reader .reader-leaf[data-placement="alone"] .reader-leaf-body {
+    padding-top: calc(var(--space-6) + 24px);
+  }
+  .react-reader .reader-leaf-caption {
+    margin: 0 0 var(--space-3);
+    color: var(--fg2);
+    font-family: var(--sans);
+    font-size: var(--text-caption);
+    line-height: 1.5;
+  }
+  /* 网页快照: a cutting as wide as the column and the right margin. */
+  .react-reader .reader-leaf-snapshot {
+    width: calc(100% + var(--sheet-margin-right));
+  }
+  .react-reader .reader-leaf-snapshot > iframe {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    border: 1px solid var(--line2);
+    background: #fff;
+  }
+  /* 图片: a plate, centred, never larger than it is. */
+  .react-reader .reader-leaf-plate {
+    width: calc(100% + var(--sheet-margin-right));
+    margin: 0;
+    overflow-x: auto;
+    text-align: center;
+  }
+  .react-reader .reader-leaf-plate-image {
+    display: inline-block;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: zoom-in;
+  }
+  .react-reader .reader-leaf-plate[data-actual] .reader-leaf-plate-image {
+    cursor: zoom-out;
+  }
+  .react-reader .reader-leaf-plate img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+  .react-reader .reader-leaf-plate[data-actual] img {
+    max-width: none;
+  }
+  .react-reader .reader-leaf-plate > figcaption {
+    margin-top: var(--space-2);
+    color: var(--fg2);
+    font-family: var(--sans);
+    font-size: var(--text-caption);
+  }
+  /* 文本 */
+  .react-reader .reader-leaf-markdown {
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+  .react-reader .reader-leaf-plain {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.7em;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .react-reader .reader-leaf-table {
+    width: calc(100% + var(--sheet-margin-right));
+    font-family: var(--sans);
+    font-size: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .react-reader .reader-leaf-table-scroll {
+    overflow-x: auto;
+  }
+  .react-reader .reader-leaf-table table {
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .react-reader .reader-leaf-table :is(th, td) {
+    padding: var(--space-1) var(--space-2);
+    border-bottom: 1px solid var(--line2);
+    text-align: left;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  .react-reader .reader-leaf-table th {
+    color: var(--fg2);
+    font-weight: 500;
+  }
+  .react-reader .reader-leaf-table .reader-leaf-caption {
+    margin-top: var(--space-3);
+  }
+  /* 其他格式: a file card in the middle of the column. */
+  .react-reader .reader-leaf-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    margin: var(--space-7) auto;
+    font-family: var(--sans);
+    font-size: var(--text-secondary);
+    text-align: center;
+  }
+  .react-reader .reader-leaf-card-icon {
+    width: 48px;
+    height: 48px;
+    color: var(--fg3);
+    stroke-width: 1;
+  }
+  .react-reader .reader-leaf-card-name {
+    margin: 0;
+    color: var(--fg);
+    font-size: var(--text-body, 15px);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .react-reader .reader-leaf-card-line,
+  .react-reader .reader-leaf-card-note {
+    margin: 0;
+    color: var(--fg2);
+  }
+  .react-reader .reader-leaf-card-note {
+    margin-bottom: var(--space-2);
+  }
+}

@@ -133,6 +133,18 @@ import {
   readingLayout,
 } from "./input/reading-layout.js";
 import { ReaderSpine } from "./ReaderSpine.js";
+import {
+  canBeside,
+  downloadAttachment,
+  leafKind,
+  useAttachments,
+  type PaperChild,
+} from "../../data/attachments.js";
+import { AttachmentsTab } from "./attachments/AttachmentsTab.js";
+import { Leaf, type LeafPlacement } from "./attachments/Leaf.js";
+import { useLeafPdf } from "./attachments/leaf-pdf.js";
+import { leafParameters, type OpenHow } from "./open-attachment.js";
+import "./attachments/attachments.css";
 import { DraftDoubt } from "./DraftDoubt.js";
 import {
   createReaderEngines,
@@ -175,6 +187,8 @@ function subscribeDocking(change: () => void) {
 const KEY_TERMS = "sciretriever:reader:key-terms:v1";
 /** The left page's width while the PDF stands beside the reading copy (ADR 0071). */
 const PAIR_LEFT = "sciretriever:reader:pair-left:v1";
+/** How wide the text is beside a leaf (reading-experience 3.10), kept in this browser. */
+const LEAF_LEFT = "sciretriever:reader:leaf-left:v1";
 export default function Reader() {
   const api = useApi(),
     shell = useShell(),
@@ -235,11 +249,11 @@ export default function Reader() {
       section: string | null;
       page: number | null;
     } | null>(null),
-    [nextMatch, setNextMatch] = useState<((step?: 1 | -1) => void) | null>(
+    [mainNextMatch, setNextMatch] = useState<((step?: 1 | -1) => void) | null>(
       null,
     ),
     [issue, setIssue] = useState<ReaderIssue | null>(null),
-    [findHits, setFindHits] = useState<readonly number[]>([]),
+    [mainFindHits, setFindHits] = useState<readonly number[]>([]),
     [empty, setEmpty] = useState<ViewUi["empty"]>(null),
     [textLevel, setTextLevel] = useState<ViewUi["textLevel"]>(null),
     [ready, setReady] = useState(false),
@@ -652,6 +666,27 @@ export default function Reader() {
     id,
     api.kind === "workspace" && (mode === "pdf" || mode === "doc"),
   );
+  // ADR 0080: the paper's attachments (a library paper only), and the one
+  // on the desk as a leaf, named in the address (`attachment=file:<id>`,
+  // `leaf=beside`; reading-experience 3.10, 1.8.3).
+  const collected = detail.data?.collected !== false;
+  const attachmentList = useAttachments(id, !!detail.data && collected);
+  const leafAsked = route.parameters.get("attachment");
+  const leafFile =
+    leafAsked?.startsWith("file:") && collected
+      ? (attachmentList.data?.files.find(
+          (file) =>
+            file.attachment_id === leafAsked.slice(5) && !file.removed_at,
+        ) ?? null)
+      : null;
+  const leafKindNow = leafFile ? leafKind(leafFile) : null;
+  const attachmentPdfs = useMemo(
+    () =>
+      (attachmentList.data?.files ?? [])
+        .filter((file) => leafKind(file) === "pdf")
+        .map((file) => ({ asset_id: file.asset_id, sha256: file.sha256 })),
+    [attachmentList.data],
+  );
   /** The left page's marks surface (set once the marks hook is made). */
   const besideMarks = useRef<
     (
@@ -672,6 +707,8 @@ export default function Reader() {
     onHiddenMark: async (_markId, block) => {
       await frame.current?.revealInBilingual?.(Number(block.dataset.byteStart));
     },
+    attachmentPdfs,
+    leafPdf: leafKindNow === "pdf" ? (leafFile?.sha256 ?? null) : null,
   });
   // 共同视野 (product interface 4.6 `reading`): the paper, its material and
   // view, the reading line's anchor (reading-experience 4.1), the first and
@@ -1454,14 +1491,35 @@ export default function Reader() {
   useEffect(() => {
     if (sideAsked !== "attachments" || !sideReady) return;
     setSideTab("attachments");
+    rememberReading(catalog, id, { sideTab: "attachments" });
     openSide.current();
     navigate({ side: null }, { replace: true });
-  }, [sideAsked, sideReady, id]);
+  }, [sideAsked, sideReady, id, catalog]);
+  // Page specs “打开”: `attachment` names a file on the desk. Anything else
+  // there (a note before it has its sheet, a link, the primary PDF), or a
+  // file no longer on the paper, leaves the address once the list is read.
+  const listRead = attachmentList.isSuccess || !collected;
+  useEffect(() => {
+    if (!leafAsked || !listRead || leafFile) return;
+    if (leafAsked.startsWith("note:")) {
+      setSideTab("attachments");
+      openSide.current();
+    }
+    navigate(
+      {
+        attachment: null,
+        leaf: null,
+        ...(leafAsked.startsWith("primary:") ? { reader: "pdf" } : {}),
+      },
+      { replace: true },
+    );
+  }, [leafAsked, listRead, leafFile]);
   // The side panel tab and the evidence switch are kept per paper (spec 4.5).
   useLayoutEffect(() => {
     const memory = recallReading(catalog, id);
     if (
       memory.sideTab === "info" ||
+      memory.sideTab === "attachments" ||
       memory.sideTab === "marks" ||
       memory.sideTab === "relations" ||
       memory.sideTab === "translation"
@@ -1688,6 +1746,18 @@ export default function Reader() {
   }, [desk]);
   /** Two pages fit: 1100 px of desk at least. */
   const pairFits = deskWidth === 0 || deskWidth >= 1100;
+  // Reading-experience 3.10: beside the text on the right where two pages
+  // fit and the kind can stand there; otherwise in the text's place.
+  const leafPlacement: LeafPlacement | null =
+    leafFile && leafKindNow
+      ? route.parameters.get("leaf") === "beside" &&
+        pairFits &&
+        canBeside(leafKindNow)
+        ? "beside"
+        : "alone"
+      : null;
+  const leafAlone = leafPlacement === "alone",
+    leafBeside = leafPlacement === "beside";
   const showPair =
     paired &&
     pairFits &&
@@ -1736,6 +1806,76 @@ export default function Reader() {
   useEffect(() => {
     if (!showPair) companion.destroy();
   }, [showPair, companion]);
+  // The PDF leaf (page specs “PDF 夹页”): an engine of its own, in the
+  // leaf's scroll area; its marks are made and drawn as on the main PDF.
+  const [leafScroller, setLeafScroller] = useState<HTMLDivElement | null>(null);
+  const leafAloneNow = useRef(false);
+  leafAloneNow.current = leafAlone;
+  const leafPdf = useLeafPdf({
+    scroller: leafScroller,
+    file: leafKindNow === "pdf" ? leafFile : null,
+    literatureId: id,
+    api,
+    catalog,
+    reading,
+    title: leafFile?.label ?? "",
+    bindings: {
+      // The find bar looks in the leaf while it is alone (spec 3.10).
+      findHost: () => (leafAloneNow.current ? findStatus.current : null),
+      marksActive: () => marksActive.current,
+      attachMarks: (host, material, onJump) =>
+        marksAttach.current(host, material, onJump),
+      image: (src, alt) => setZoomImage({ src, alt }),
+      openPaper: (paper, value, parameters) =>
+        readerActions.current.openPaper(paper, value, parameters),
+      notify: (message) => readerActions.current.notify(message),
+      lookUp: (text) => readerActions.current.lookUp(text),
+      fontSize: () => fontSizeRef.current,
+    },
+  });
+  /** The find bar's target: the PDF leaf alone on the desk, else the text. */
+  const leafFinds = leafAlone && leafKindNow === "pdf";
+  const nextMatch = leafFinds ? leafPdf.nextMatch : mainNextMatch,
+    findHits = leafFinds ? leafPdf.findHits : mainFindHits;
+  // Another thing on the desk ends the search: what was found is elsewhere.
+  const leafKey = leafFile ? `${leafFile.attachment_id}|${leafPlacement}` : "";
+  const leafBefore = useRef(leafKey);
+  useEffect(() => {
+    if (leafBefore.current === leafKey) return;
+    leafBefore.current = leafKey;
+    setFindOpen(false);
+    setSearch("");
+  }, [leafKey]);
+  /**
+   * The “打开” table in the paper's own tab (page specs “附件”): a file goes
+   * on the desk (a new step in the history, so 后退 takes it off), a link
+   * opens in a new browser tab, the primary PDF is the PDF view; a note
+   * stays on the attachments tab until it has its sheet (F3).
+   */
+  const openOnDesk = (child: PaperChild, how: OpenHow) => {
+    if (child.kind === "link") {
+      window.open(child.link.url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (child.kind === "note") return;
+    if (child.kind === "primary") {
+      navigate({ attachment: null, leaf: null, reader: "pdf", layer: null });
+      return;
+    }
+    navigate(leafParameters(child, how));
+  };
+  /** “回到正文”, and the close button of a leaf beside the text. */
+  const closeLeaf = () => navigate({ attachment: null, leaf: null });
+  /** How wide the text is beside a leaf, in per cent of the desk. */
+  const [leafLeft, setLeafLeftState] = useState(() => {
+    const kept = Number(preferences.read(LEAF_LEFT));
+    return kept >= 30 && kept <= 70 ? kept : 50;
+  });
+  const setLeafLeft = (value: number) => {
+    const next = Math.round(Math.min(70, Math.max(30, value)) * 10) / 10;
+    setLeafLeftState(next);
+    preferences.write(LEAF_LEFT, String(next));
+  };
   // Reading-experience 1.9: pairing slides the new page in from the right
   // while the page that was there moves over to its place (--dur-3,
   // --ease-out); reduced motion puts them there at once.
@@ -1901,7 +2041,7 @@ export default function Reader() {
     // Beside the reading copy (ADR 0072) the left PDF shows the translated
     // pages only when the reading is 译; 原/译 keeps the original there.
     if (mode !== "pdf" && !showPair) return;
-    const want = showPair
+    const asked = showPair
       ? shownText === "translation"
         ? "only"
         : "off"
@@ -1910,6 +2050,9 @@ export default function Reader() {
         : shownText === "translation"
           ? "only"
           : "pair";
+    // Page specs “打开”: a leaf beside 原/译 folds it to its left page,
+    // the original; closing the leaf brings the pair back.
+    const want = leafBeside && asked === "pair" ? "off" : asked;
     const key = `${id}|${want}|${chosenLanguage ?? ""}`;
     if (pdfAsked.current === key) return;
     pdfAsked.current = key;
@@ -1934,6 +2077,7 @@ export default function Reader() {
     id,
     api.kind,
     fullText.mode,
+    leafBeside,
   ]);
   useEffect(() => {
     if (mode !== "doc") return;
@@ -2011,6 +2155,9 @@ export default function Reader() {
         document={sources.data?.document ?? null}
         archivePrimaryElsewhere={archiveInText}
       />
+      {detail.data.collected === false && api.kind === "workspace" ? (
+        <p className="reader-information-note">加入文献库后可添加附件与笔记</p>
+      ) : null}
       {sources.data?.document && !draftText ? (
         <StructurePanel
           id={id}
@@ -2046,7 +2193,7 @@ export default function Reader() {
   // Reading-experience 1.9 (ADR 0071): the map behind one button; the depth
   // bar under the reading copy; two balls for the translation and the copy.
   const onPaper = mode === "doc" || mode === "pdf";
-  const mapOffered = annotated && onPaper && !bibliographyPage;
+  const mapOffered = annotated && onPaper && !bibliographyPage && !leafAlone;
   const mapOn = mode === "doc" && layer === "map";
   const toggleMap = () => {
     if (!mapOn) {
@@ -2093,7 +2240,7 @@ export default function Reader() {
           : null
       : null;
   const balls: ReaderBall[] =
-    !onPaper || bibliographyPage || lacking
+    !onPaper || bibliographyPage || lacking || leafAlone
       ? []
       : [
           ...(hasPdf && hasText && !mapOn
@@ -2163,7 +2310,11 @@ export default function Reader() {
               ]
             : []),
         ];
-  const findDisabled = mode === "results" || (mode !== "know" && !ready);
+  // Reading-experience 3.10: alone on the desk, a PDF leaf is looked in;
+  // other leaves are not (yet) — the button says so.
+  const findDisabled = leafAlone
+    ? !(leafFinds && leafPdf.ready)
+    : mode === "results" || (mode !== "know" && !ready);
   const toggleFind = () => setFindOpen((value) => !value);
   /** Closes the find layer; the keys go back to the reading area (spec 1.8.4, 1.8.5). */
   const closeFind = () => {
@@ -2240,8 +2391,9 @@ export default function Reader() {
     setSearch(text);
     position.query = text;
     findAsked.current = text;
-    if (mode !== "know" && mode !== "results")
-      void Promise.resolve(frame.current?.onFind(text)).catch((error) =>
+    const target = leafFinds ? leafPdf.frame.current : frame.current;
+    if (leafFinds || (mode !== "know" && mode !== "results"))
+      void Promise.resolve(target?.onFind(text)).catch((error) =>
         shell.notify(errorMessage(error)),
       );
   };
@@ -2747,6 +2899,20 @@ export default function Reader() {
         : []),
     ]),
     ...group("export", "导出", [
+      // Reading-experience 1.3: while a leaf is on the desk.
+      ...(leafFile
+        ? [
+            {
+              id: "leaf-download",
+              label: "下载此附件",
+              onAction: () => {
+                void downloadAttachment(api, leafFile).catch((error) =>
+                  shell.notify(`下载失败：${errorMessage(error)}`),
+                );
+              },
+            },
+          ]
+        : []),
       ...(api.kind === "workspace"
         ? [
             {
@@ -2972,14 +3138,20 @@ export default function Reader() {
       ) : null}
       {compactBar ? null : (
         <>
-          {bibliographyPage
-            ? null
-            : tool("outline", "outline", { tip: "目录" })}
+          {bibliographyPage ? null : leafAlone && leafKindNow !== "pdf" ? (
+            <IconButton aria-label="目录" tip="此附件不能使用目录" isDisabled>
+              <Icon name="outline" />
+            </IconButton>
+          ) : (
+            tool("outline", "outline", { tip: "目录" })
+          )}
           {bibliographyPage ? null : (
             <span ref={findTrigger} className="reader-find-trigger">
               <IconButton
                 aria-label="查找…"
-                tip="查找"
+                tip={
+                  leafAlone && leafKindNow !== "pdf" ? "此附件不能查找" : "查找"
+                }
                 shortcut={commandKeys("find")}
                 isDisabled={findDisabled}
                 aria-expanded={findOpen}
@@ -2990,7 +3162,11 @@ export default function Reader() {
               </IconButton>
             </span>
           )}
-          {marking ? (
+          {marking && leafAlone && leafKindNow !== "pdf" ? (
+            <IconButton aria-label="高亮" tip="此附件不能高亮" isDisabled>
+              <Icon name="highlighter" />
+            </IconButton>
+          ) : marking ? (
             <Menu
               label="高亮"
               iconOnly
@@ -3034,8 +3210,24 @@ export default function Reader() {
   const fixedSource = fromSummary || route.parameters.has("from");
   // Spec 1.4: four tabs; 批注 and 翻译 where the reader can mark and
   // translate, 关联 always (citations need no processing).
+  const attachmentTotal = attachmentList.data
+    ? attachmentList.data.notes.length +
+      attachmentList.data.files.length +
+      attachmentList.data.links.length
+    : 0;
   const sideTabs = [
     { id: "info", label: "信息" },
+    // Page specs “附件”: a library paper always has it; a candidate none.
+    ...(collected && api.kind === "workspace"
+      ? [
+          {
+            id: "attachments",
+            label: attachmentTotal
+              ? `附件 ${attachmentTotal.toLocaleString()}`
+              : "附件",
+          },
+        ]
+      : []),
     ...(marks.active
       ? [{ id: "marks", label: marks.count ? `批注 ${marks.count}` : "批注" }]
       : []),
@@ -3068,6 +3260,13 @@ export default function Reader() {
       />
       {tabShown === "marks" ? (
         marks.panel
+      ) : tabShown === "attachments" ? (
+        <AttachmentsTab
+          paper={{ id, title: paperTitle(detail.data) }}
+          onDesk={leafFile ? leafAsked : null}
+          open={openOnDesk}
+          besideReason={pairFits ? null : "窗口过窄，无法并排显示两页"}
+        />
       ) : tabShown === "relations" ? (
         <AnimatedPanel preset="panelContent">
           <ReaderRelations detail={detail.data} />
@@ -3231,11 +3430,13 @@ export default function Reader() {
             onContextMenu={input.onContextMenu}
             data-depth-bar={depthBar ? "true" : undefined}
             data-paired={showPair ? "true" : undefined}
+            data-leaf={leafPlacement ?? undefined}
             style={
-              showPair
+              showPair || leafBeside
                 ? ({
                     "--pair-left": `${pairLeft}%`,
                     "--pair-at": pairLeft,
+                    "--leaf-left": `${leafLeft}%`,
                   } as CSSProperties)
                 : undefined
             }
@@ -3348,32 +3549,95 @@ export default function Reader() {
                 } as CSSProperties
               }
             />
+            {leafBeside ? (
+              <div
+                className="reader-pair-handle reader-leaf-handle"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="正文与附件的分界"
+                aria-valuemin={30}
+                aria-valuemax={70}
+                aria-valuenow={leafLeft}
+                tabIndex={0}
+                onDoubleClick={() => setLeafLeft(50)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowLeft") setLeafLeft(leafLeft - 2);
+                  else if (event.key === "ArrowRight")
+                    setLeafLeft(leafLeft + 2);
+                  else return;
+                  event.preventDefault();
+                }}
+                onPointerDown={(event) => {
+                  const surface = event.currentTarget.parentElement;
+                  if (!surface || event.button !== 0) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  const box = surface.getBoundingClientRect();
+                  const move = (e: PointerEvent) =>
+                    setLeafLeft(((e.clientX - box.left) / box.width) * 100);
+                  const up = () => {
+                    removeEventListener("pointermove", move);
+                    removeEventListener("pointerup", up);
+                  };
+                  addEventListener("pointermove", move);
+                  addEventListener("pointerup", up);
+                }}
+              />
+            ) : null}
+            {leafFile && leafPlacement ? (
+              <Leaf
+                key={leafFile.attachment_id}
+                file={leafFile}
+                placement={leafPlacement}
+                pdf={leafPdf}
+                pdfScroller={setLeafScroller}
+                onClose={closeLeaf}
+                fontSize={fontSize}
+                columnEm={columnEm}
+              />
+            ) : null}
             {/* Spec 1.5, 1.6: the spine beside the sheet; the outline opens by
                 it. A bibliography page has none (plan 25 block 30). */}
             <ReaderSpine
               body={
-                // 导图 is a fold-out leaf as wide as the desk: no spine beside it.
-                (mode === "doc" || mode === "pdf") &&
-                !bibliographyPage &&
-                layer !== "map"
-                  ? body.current
-                  : null
+                leafAlone
+                  ? // Reading-experience 3.10: a PDF leaf has its own spine.
+                    leafFinds
+                    ? leafScroller
+                    : null
+                  : // 导图 is a fold-out leaf as wide as the desk: no spine
+                    // beside it; a pair folded beside a leaf shows none.
+                    (mode === "doc" || mode === "pdf") &&
+                      !bibliographyPage &&
+                      layer !== "map" &&
+                      !(leafBeside && showPair)
+                    ? body.current
+                    : null
               }
-              header={headerHost}
+              header={leafFinds ? leafPdf.header : headerHost}
               view={
-                bibliographyPage
-                  ? null
-                  : mode === "doc"
-                    ? "doc"
-                    : mode === "pdf"
-                      ? "pdf"
-                      : null
+                leafFinds
+                  ? "pdf"
+                  : bibliographyPage
+                    ? null
+                    : mode === "doc"
+                      ? "doc"
+                      : mode === "pdf"
+                        ? "pdf"
+                        : null
               }
-              outline={outline}
-              pdf={pdf}
+              outline={leafFinds ? leafPdf.outline : outline}
+              pdf={leafFinds ? leafPdf.pdf : pdf}
               marks={marks.active ? marks.list : []}
-              version={sources.data?.document?.document_version_id ?? null}
-              sha256={sources.data?.material?.asset_sha256 ?? null}
+              version={
+                leafFinds
+                  ? null
+                  : (sources.data?.document?.document_version_id ?? null)
+              }
+              sha256={
+                leafFinds
+                  ? (leafFile?.sha256 ?? null)
+                  : (sources.data?.material?.asset_sha256 ?? null)
+              }
               finds={findOpen ? findHits : []}
               onHover={marks.hover}
               onOpenMark={marks.open}
@@ -3383,7 +3647,7 @@ export default function Reader() {
                 mode !== "results" &&
                 layoutPosition.outline ? (
                   <ReaderOutline
-                    entries={outline}
+                    entries={leafFinds ? leafPdf.outline : outline}
                     position={readingOffset}
                     onDismiss={() =>
                       changeLayout(() => {

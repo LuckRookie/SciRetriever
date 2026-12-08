@@ -137,8 +137,15 @@ export function FileDrop() {
         target.kind !== "library" || found.spot.root ? found.element : null;
       return { held, target, element, root: !!found.spot.root };
     };
+    /** A place that takes files its own way (the attachments tab, ADR 0080). */
+    const ownDrop = (event: DragEvent) =>
+      !!(event.target as Element | null)?.closest?.("[data-own-drop]");
     const over = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
+      if (ownDrop(event)) {
+        stop();
+        return;
+      }
       // Always taken, so a dropped file never opens in the tab.
       event.preventDefault();
       if (cancelled) {
@@ -193,6 +200,10 @@ export function FileDrop() {
     };
     const drop = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
+      if (ownDrop(event)) {
+        stop();
+        return;
+      }
       event.preventDefault();
       const transfer = event.dataTransfer!;
       const { target, element } = decide(event);

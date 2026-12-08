@@ -89,10 +89,14 @@ export interface BatchAttachments {
   differs: { file_name: string; title: string | null }[];
   /** “本地改过、未随 Zotero 更新”: each note and its paper. */
   kept: { note: string | null; title: string | null }[];
+  /** “笔记过长”: each note not imported, by its first words. */
+  tooLong: { external_id: string; preview: string }[];
 }
 export interface BatchFile {
   file_id: string;
   file_name: string;
+  /** What the file becomes (ADR 0080): the paper's PDF or an attachment. */
+  use: "primary-pdf" | "attachment" | null;
   size_bytes: number | null;
   action: "upload" | "hash";
   status: IntakeFileState;
@@ -251,6 +255,10 @@ function readAttachments(value: unknown): BatchAttachments | null {
       note: textOrNull(entry.display_title),
       title: textOrNull(entry.literature_title),
     })),
+    tooLong: list("notes_too_long_items").map((entry) => ({
+      external_id: text(entry.external_id),
+      preview: text(entry.preview),
+    })),
   };
 }
 const FILE_STATUS = [
@@ -260,11 +268,18 @@ const FILE_STATUS = [
   "attached",
   "conflict",
 ] as const;
+/** A file's use as the lists write it (page specs “批次页” 2). */
+export const FILE_USES = {
+  "primary-pdf": "主 PDF",
+  attachment: "附件",
+} as const;
 export function readFile(value: unknown): BatchFile {
   const item = record(value, "intake file");
   return {
     file_id: text(item.file_id),
     file_name: text(item.file_name),
+    use:
+      item.use === "primary-pdf" || item.use === "attachment" ? item.use : null,
     size_bytes: typeof item.size_bytes === "number" ? item.size_bytes : null,
     action: item.action === "hash" ? "hash" : "upload",
     status: (FILE_STATUS as readonly string[]).includes(text(item.status))

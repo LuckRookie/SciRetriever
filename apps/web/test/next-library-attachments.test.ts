@@ -158,7 +158,8 @@ it("opens a paper up as a container: its primary PDF, notes, files and links und
       ),
     ).toEqual(["https://example.org/dataset"]);
     expect(await page.locator(".paper-row[data-selected]").count()).toBe(0);
-    // A note opens the paper on the attachments tab of its side panel.
+    // A note opens the paper on the attachments tab of its side panel
+    // (until notes have their sheet); nothing goes on the desk.
     await children.nth(1).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("literature"))
@@ -166,10 +167,11 @@ it("opens a paper up as a container: its primary PDF, notes, files and links und
     await expect
       .poll(() => new URL(page.url()).searchParams.get("side"))
       .toBeNull();
-    expect(new URL(page.url()).searchParams.get("attachment")).toMatch(
-      /^note:/u,
-    );
-    await page.getByRole("complementary", { name: "右侧面板" }).waitFor();
+    expect(new URL(page.url()).searchParams.get("attachment")).toBeNull();
+    await page
+      .getByRole("complementary", { name: "右侧面板" })
+      .getByRole("tab", { name: "附件 5", selected: true })
+      .waitFor();
     // Back in the library the row is still open; a reload closes it.
     await page.goBack();
     await row.locator(".paper-child").first().waitFor();

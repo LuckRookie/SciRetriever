@@ -441,6 +441,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const current = queue[0];
   const [paused, setPaused] = useState(false);
   const remove = () => setQueue((items) => items.slice(1));
+  // A toast closed under the pointer (its action pressed) never hears the
+  // pointer leave: the next one starts unpaused.
+  const currentId = current?.id;
+  useEffect(() => setPaused(false), [currentId]);
   useEffect(() => {
     if (!current || paused) return;
     const timer = setTimeout(() => setQueue((items) => items.slice(1)), 4000);

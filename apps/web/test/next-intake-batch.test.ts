@@ -318,12 +318,48 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
                   display_title: "实验条件",
                 },
               ],
+              notes_too_long_items: [
+                {
+                  external_id: "N9",
+                  record_external_id: "R1",
+                  source_ref: "zotero:users/local:N9",
+                  preview: "合成路线的完整实验记录……",
+                },
+              ],
             },
             excluded: [
               { kind: "note-without-parent", count: 2 },
               { kind: "note-too-long", count: 1 },
             ],
           },
+        }),
+      ),
+    );
+    // Two files never handed in: each says what it was for (ADR 0080).
+    await page.route(route("files"), (r) =>
+      r.fulfill(
+        ok({
+          items: [
+            {
+              file_id: "f-primary",
+              file_name: "argyrodite.pdf",
+              use: "primary-pdf",
+              size_bytes: 1000,
+              action: "upload",
+              status: "pending",
+              reason: null,
+            },
+            {
+              file_id: "f-attachment",
+              file_name: "si-data.xlsx",
+              use: "attachment",
+              size_bytes: 2000,
+              action: "upload",
+              status: "pending",
+              reason: null,
+            },
+          ],
+          next_cursor: null,
         }),
       ),
     );
@@ -388,6 +424,18 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
       .getByText("实验条件")
       .waitFor();
     await view.getByText("已移除、未再加回 3 个").waitFor();
+    const tooLong = view.getByRole("group", { name: "笔记过长，未导入" });
+    await tooLong
+      .getByRole("heading", { name: "笔记过长，未导入 1 条" })
+      .waitFor();
+    expect(await tooLong.getByRole("listitem").textContent()).toBe(
+      "合成路线的完整实验记录……",
+    );
+    const owed = view.getByRole("group", { name: "未上传的文件" });
+    expect(await owed.getByRole("listitem").allTextContents()).toEqual([
+      "argyrodite.pdf主 PDF",
+      "si-data.xlsx附件",
+    ]);
     expect(await view.getByLabel("书目计数").textContent()).toBe(
       "新增 100已在库 20恢复 4冲突 2疑似重复 3书目不全 5未入库 1",
     );

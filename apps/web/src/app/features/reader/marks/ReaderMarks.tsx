@@ -77,6 +77,7 @@ function citation(
  * engine through `attach`; this hook owns the marks, the tools and the
  * floating bars, and hands back the pieces Reader places in its layout.
  */
+const NO_ATTACHMENT_PDFS: readonly { asset_id: string; sha256: string }[] = [];
 export function useReaderMarks({
   detail,
   mode,
@@ -85,6 +86,8 @@ export function useReaderMarks({
   translation,
   onTranslate,
   onHiddenMark,
+  attachmentPdfs = NO_ATTACHMENT_PDFS,
+  leafPdf = null,
 }: {
   detail: LiteratureDetail | undefined;
   mode: string;
@@ -99,6 +102,13 @@ export function useReaderMarks({
    * translation reading, spec 9): the reader shows that block, then the mark.
    */
   onHiddenMark?: (markId: string, block: HTMLElement) => Promise<void>;
+  /**
+   * The paper's PDF attachments (ADR 0080): each is a part of its own, so
+   * marks are not looked for across them and the main PDF.
+   */
+  attachmentPdfs?: readonly { asset_id: string; sha256: string }[];
+  /** The PDF leaf on the desk: the 批注 tab lists that file's marks (page specs “附件”). */
+  leafPdf?: string | null;
 }) {
   const id = detail?.literature.literature_id ?? "";
   const view: "pdf" | "doc" | null =
@@ -200,6 +210,19 @@ export function useReaderMarks({
   const toast = useToast();
   const surface = useRef<MarkSurface | null>(null),
     body = useRef<HTMLElement | null>(null);
+  /** Every surface mounted now (the text and, beside it, a PDF leaf). */
+  const live = useRef(
+    new Set<{
+      surface: MarkSurface;
+      host: HTMLElement;
+      part: string;
+      jump: (() => void) | null;
+    }>(),
+  );
+  const others = () =>
+    [...live.current]
+      .map((entry) => entry.surface)
+      .filter((one) => one !== surface.current);
   const [tool, setTool] = useState<MarkTool>("select"),
     [pen, setPenState] = useState<MarkColor>(() => {
       const saved = preferences.read(PEN_KEY);
@@ -245,6 +268,9 @@ export function useReaderMarks({
         : []),
       ...(detail?.additional_assets ?? []).map(
         (a) => [a.asset.sha256, `part-${a.asset.asset_id}`] as [string, string],
+      ),
+      ...attachmentPdfs.map(
+        (a) => [a.sha256, `attachment-${a.asset_id}`] as [string, string],
       ),
     ]),
     version: new Map([
@@ -403,6 +429,23 @@ export function useReaderMarks({
       created.setMarks(latest.current.marks);
       created.setAlternates?.(alternatesNow.current);
       surface.current = created;
+      // A PDF leaf beside the text (reading-experience 3.10) is a second
+      // live surface: the page last touched is the one marks go to.
+      const entry = {
+        surface: created,
+        host,
+        part: shownPart.current,
+        jump: jump.current,
+      };
+      live.current.add(entry);
+      const focus = () => {
+        if (surface.current === created) return;
+        body.current = host;
+        shownPart.current = entry.part;
+        jump.current = entry.jump;
+        surface.current = created;
+      };
+      host.addEventListener("pointerdown", focus, true);
       const wrapped: MarkSurface = {
         ...created,
         pdfPage(pageView) {
@@ -410,7 +453,18 @@ export function useReaderMarks({
         },
         destroy() {
           created.destroy();
-          if (surface.current === created) surface.current = null;
+          host.removeEventListener("pointerdown", focus, true);
+          live.current.delete(entry);
+          if (surface.current === created) {
+            // The other page still on the desk takes the marks back.
+            const other = [...live.current].pop();
+            surface.current = other?.surface ?? null;
+            if (other) {
+              body.current = other.host;
+              shownPart.current = other.part;
+              jump.current = other.jump;
+            }
+          }
           setBar(null);
           setNote(null);
         },
@@ -452,17 +506,21 @@ export function useReaderMarks({
   useEffect(() => {
     surface.current?.setMarks(store.marks);
     beside.current?.setMarks(store.marks);
+    for (const one of others()) one.setMarks(store.marks);
   }, [store.marks]);
   useEffect(() => {
     surface.current?.setAlternates?.(alternates);
     beside.current?.setAlternates?.(alternates);
+    for (const one of others()) one.setAlternates?.(alternates);
   }, [alternates]);
   useEffect(() => {
     surface.current?.setHot(hot);
     beside.current?.setHot(hot);
+    for (const one of others()) one.setHot(hot);
   }, [hot]);
   useEffect(() => {
     surface.current?.setTool(tool);
+    for (const one of others()) one.setTool(tool);
   }, [tool]);
   const cite = useCallback(
     (quote: string, page: number | null) => {
@@ -677,9 +735,17 @@ export function useReaderMarks({
     (markId: string) => () => surface.current?.anchorRect(markId) ?? null,
     [],
   );
+  // The 批注 tab (page specs “附件”): a PDF leaf's own marks while it is on
+  // the desk, otherwise the text's (marks on attachments left out).
+  const attachmentShas = new Set(attachmentPdfs.map((a) => a.sha256));
+  const listed = leafPdf
+    ? store.marks.filter((m) => m.pdf?.sha256 === leafPdf)
+    : attachmentShas.size
+      ? store.marks.filter((m) => !m.pdf || !attachmentShas.has(m.pdf.sha256))
+      : store.marks;
   const panel: ReactNode = active ? (
     <MarksPanel
-      marks={store.marks}
+      marks={listed}
       levels={levels}
       view={view!}
       hot={hot}
@@ -1004,7 +1070,7 @@ export function useReaderMarks({
       setHot(markId);
       surface.current?.setHot(markId);
     },
-    count: store.marks.length,
+    count: listed.length,
     active,
     /** For the translated pages: the marks to tint and how to show one in the original. */
     list: store.marks,

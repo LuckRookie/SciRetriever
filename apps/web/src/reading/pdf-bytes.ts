@@ -125,7 +125,18 @@ function deferred() {
   promise.catch(() => undefined);
   return { promise, resolve, reject };
 }
-export function materialBytesPath(material: DocumentMaterialRef): string {
+/**
+ * A PDF attached to the paper (ADR 0080) is read the same way, from its own
+ * route: the material then names the attachment it is.
+ */
+export type PdfMaterialRef = DocumentMaterialRef & {
+  readonly attachment_id?: string;
+};
+export function materialBytesPath(material: PdfMaterialRef): string {
+  if (material.attachment_id)
+    return `/api/v1/query/attachment-bytes/${encodeURIComponent(
+      material.attachment_id,
+    )}/${encodeURIComponent(material.asset_sha256)}`;
   return `/api/v1/query/material-bytes/${[
     material.literature_id,
     material.asset_id,
@@ -146,8 +157,11 @@ export function responseMismatch(
     return `HTTP ${response.status}`;
   if (header("Content-Type")?.split(";")[0]?.trim() !== "application/pdf")
     return `Content-Type ${header("Content-Type") ?? "缺失"}`;
+  const attachment = (material as PdfMaterialRef).attachment_id;
   for (const [name, value] of [
-    ["X-Sciretriever-Asset-Id", material.asset_id],
+    attachment
+      ? (["X-Sciretriever-Attachment-Id", attachment] as const)
+      : (["X-Sciretriever-Asset-Id", material.asset_id] as const),
     ["X-Sciretriever-Asset-Sha256", material.asset_sha256],
     ["X-Sciretriever-Byte-Size", String(material.byte_size)],
   ] as const)

@@ -58,9 +58,12 @@ export const sourceParameterKeys = [
   "collection",
   "page",
   "region",
-  // The reader's side panel tab and the attachment to show there (ADR 0080).
+  // The reader's side panel tab, and the attachment on the desk: a leaf
+  // alone in the text's place, or `leaf=beside` it (ADR 0080; tab close
+  // records and a reload bring it back, reading-experience 1.8.3).
   "side",
   "attachment",
+  "leaf",
 ] as const;
 export interface UrlState {
   section: Section;
