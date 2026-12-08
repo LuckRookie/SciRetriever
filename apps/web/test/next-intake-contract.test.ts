@@ -148,7 +148,10 @@ it(
           .toMatch(/^(completed|failed)$/u);
         // Its batch is the newest record, its state and counts read back.
         await page.reload();
-        await expect.poll(() => found.count()).toBe(++runs);
+        // The records are read after the page loads: wait for the new one,
+        // then nothing more than it.
+        await found.nth(runs).waitFor();
+        expect(await found.count()).toBe(++runs);
       };
       const latest = found.first();
       const badge = () => latest.locator(".ui-badge").textContent();

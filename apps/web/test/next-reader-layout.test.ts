@@ -550,8 +550,11 @@ it("records the place before the marks list moves the reader", async () => {
       if (top > line) el.scrollTop += top - line + 6;
     });
     // The place is where the reader settles: the annotated copy's notes are
-    // drawn after the text, and the block at the reading line keeps its
-    // place while they lengthen the page (spec 4.2).
+    // drawn after the text (up to a second here), and the block at the
+    // reading line keeps its place while they lengthen the page (spec 4.2).
+    await w.page.locator('[data-annotated="true"]').waitFor({
+      state: "attached",
+    });
     const scrollTop = () => body.evaluate((el) => el.scrollTop);
     await expect
       .poll(async () => {
@@ -1225,9 +1228,11 @@ it("draws the spine 8 px beside the sheet, keeps it there with the panel docked,
     expect(await gap()).toEqual({ gap: 8, width: 4 });
     // One part per top-level heading of the outline; the window frames what shows.
     await w.page.keyboard.press("o");
-    const tops = await w.page
-      .locator('.reader-outline-row[data-depth="0"]')
-      .count();
+    // The outline opens on the next frame: count its rows once they show
+    // (the four headings at least).
+    const rows = w.page.locator('.reader-outline-row[data-depth="0"]');
+    await rows.nth(3).waitFor();
+    const tops = await rows.count();
     await w.page.keyboard.press("o");
     expect(tops).toBeGreaterThanOrEqual(4);
     await expect

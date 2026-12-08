@@ -191,9 +191,10 @@ it("opens the PDF of a paper without full text, saying so under the page header 
   });
   try {
     await w.page.goto(`${w.origin}/?literature=${missingId}`);
-    await expect
-      .poll(() => new URL(w.page.url()).searchParams.get("reader"))
-      .toBe("pdf");
+    // The view is picked once the paper's materials are read (0.5–1 s
+    // here), then shown: when it reads, the address holds the pick.
+    await w.page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    expect(new URL(w.page.url()).searchParams.get("reader")).toBe("pdf");
     const line = w.page.locator(
       ".reader-view:not([hidden]) .reader-page-header-line",
     );

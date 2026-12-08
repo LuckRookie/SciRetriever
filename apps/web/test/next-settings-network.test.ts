@@ -75,6 +75,11 @@ it("saves the proxy and the requesters that use it separately, tests the proxy, 
     await expect
       .poll(async () => (await owner!.read()).configuration.network.via_proxy)
       .toMatchObject({ sources: ["semantic-scholar"], browser: true });
+    // Saved on the service first; the page's save ends after it reads the
+    // saved configuration's status back, its buttons pending until then.
+    await page.waitForFunction(
+      () => !document.querySelector(".ui-button[data-pending]"),
+    );
     expect((await owner!.read()).configuration.network.proxy).toBe(
       "http://127.0.0.1:7890",
     );

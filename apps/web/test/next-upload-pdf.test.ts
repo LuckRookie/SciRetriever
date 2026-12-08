@@ -4,6 +4,16 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { workbenchPdf } from "../../server/src/workbench/synthetic-fixture.js";
 
+/**
+ * On the reader page “进行中” stays folded to its chip (page specs “进行中”,
+ * Owner 2026-12-07): the chip says “已完成 1” once the upload has ended,
+ * and pressed it shows the result.
+ */
+async function readerResult(page: Page, timeout?: number) {
+  const chip = page.locator(".reader-progress-slot .progress-chip");
+  await chip.getByText("已完成 1").waitFor(timeout ? { timeout } : {});
+  await chip.click();
+}
 /** PDF uploads the page sent: the intake supplement route, or the old one. */
 function uploads(page: Page) {
   const sent: { path: string; name: string | null }[] = [];
@@ -62,10 +72,8 @@ it("uploads a PDF from the reader's “更多” through intake: streamed, over 
     });
     expect((await w.env.app.library.detail(missingId)).primary_pdf).toBeNull();
     await page.getByRole("button", { name: "上传 PDF", exact: true }).click();
-    await page
-      .getByText("已补充 PDF", { exact: true })
-      .first()
-      .waitFor({ timeout: 60_000 });
+    await readerResult(page, 60_000);
+    await page.getByText("已补充 PDF", { exact: true }).first().waitFor();
     expect(sent).toEqual([
       {
         path: `/api/v1/intake/literatures/${missingId}/pdf`,
@@ -103,6 +111,7 @@ it("says why a supplement was refused and keeps the paper as it was", async () =
       buffer: Buffer.from("<html>Sign in to read</html>"),
     });
     await page.getByRole("button", { name: "上传 PDF", exact: true }).click();
+    await readerResult(page);
     await page.getByText("此文件不是可接受的 PDF。").waitFor();
     expect(sent.map((r) => r.path)).toEqual([
       `/api/v1/intake/literatures/${missingId}/pdf`,
