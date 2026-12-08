@@ -1,20 +1,34 @@
 import { expect, it } from "vitest";
-import { ARCHIVE_STEPS } from "@sciretriever/contracts";
+import {
+  ARCHIVE_LANE_1_STEPS,
+  ARCHIVE_LANE_2_STEPS,
+  ARCHIVE_STEPS,
+} from "@sciretriever/contracts";
 import {
   archiveStepForced,
   archiveTranslationForced,
 } from "../src/archive/input-key.js";
 
-// ADR 0074 section 5 & ADR 0076: translation after layers, followed by align.
-it("runs the steps in the order of ADR 0074 and ADR 0076, align last", () => {
+// Spec 6.5 (two lanes, revising ADR 0074 section 5): lane 1 publishes full text,
+// metadata, references and tags; lane 2 runs layers, translate and align.
+it("orders archive steps by lane 1 then lane 2, align last", () => {
+  expect(ARCHIVE_LANE_1_STEPS).toEqual([
+    "arrange",
+    "proofread",
+    "render",
+    "metadata",
+    "references",
+    "tags",
+  ]);
+  expect(ARCHIVE_LANE_2_STEPS).toEqual(["layers", "translate", "align"]);
   expect(ARCHIVE_STEPS).toEqual([
     "arrange",
     "proofread",
     "render",
-    "layers",
     "metadata",
     "references",
     "tags",
+    "layers",
     "translate",
     "align",
   ]);

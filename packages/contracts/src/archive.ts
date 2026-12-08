@@ -15,22 +15,60 @@ import {
 } from "./translation.js";
 
 /**
- * The archive steps in the order they run (ADR 0074 section 5, ADR 0076): the
- * steps before `translate` read only the original; `translate` comes after the
- * original-language reading layers it also translates, followed by `align`.
+ * Archive lane 1 steps (spec 6.5): once these finish on the main PDF, the
+ * proofread full text is published, metadata and tags are in place, and the
+ * paper releases its lane 1 slot to enter lane 2.
  */
-export const ARCHIVE_STEPS = [
+export const ARCHIVE_LANE_1_STEPS = [
   "arrange",
   "proofread",
   "render",
-  "layers",
   "metadata",
   "references",
   "tags",
-  "translate",
-  "align",
+] as const;
+/**
+ * Archive lane 2 steps (spec 6.5): reading layers, translation and chunk
+ * alignment, run serially per paper after lane 1 in a separate bounded lane.
+ */
+export const ARCHIVE_LANE_2_STEPS = ["layers", "translate", "align"] as const;
+/**
+ * The archive steps in canonical two-lane order (spec 6.5, revising ADR 0074
+ * section 5): lane 1 (`arrange` through `tags`) followed by lane 2
+ * (`layers`, `translate`, `align`). Dependencies in spec 6.8 are unchanged.
+ */
+export const ARCHIVE_STEPS = [
+  ...ARCHIVE_LANE_1_STEPS,
+  ...ARCHIVE_LANE_2_STEPS,
 ] as const;
 export type ArchiveStep = (typeof ARCHIVE_STEPS)[number];
+
+/** True when a durable job selector contains at least one full build-archive operation (excluding translate-only). */
+export function isArchiveBuildTaskSelector(selector: unknown): boolean {
+  if (!selector || typeof selector !== "object" || Array.isArray(selector))
+    return false;
+  const r = selector as { schema_version?: unknown; request?: unknown };
+  if (
+    r.schema_version !== 3 ||
+    !r.request ||
+    typeof r.request !== "object" ||
+    Array.isArray(r.request)
+  )
+    return false;
+  const ops = (r.request as { operations?: unknown }).operations;
+  return (
+    Array.isArray(ops) &&
+    ops.some(
+      (op) =>
+        op !== null &&
+        typeof op === "object" &&
+        !Array.isArray(op) &&
+        (op as { operation?: unknown }).operation === "build-archive" &&
+        !(op as { request?: { translate_only?: unknown } }).request
+          ?.translate_only,
+    )
+  );
+}
 /**
  * The step record of an on-request translation into a language other than
  * the library default (ADR 0072, spec 9.6.1): `translate-` and the language

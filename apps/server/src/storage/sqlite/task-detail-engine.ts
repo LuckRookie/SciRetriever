@@ -56,6 +56,7 @@ const {
 type SourceEvent = Pick<ExecutionEvent, "kind" | "payload">;
 const PROCESSING_DETAIL_KINDS = [
   "task-start-requested",
+  "archive-lane1-published",
   "archive-progress",
   "processing-result",
   "processing-partial-result",

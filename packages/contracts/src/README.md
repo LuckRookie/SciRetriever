@@ -42,7 +42,7 @@
 
 ## 放置边界
 
-`archive-text.ts` 定义中性 source/叶块、整理操作、断段、页校订与停止合同；`archive-publication.ts` 定义 V2 文本清单、校订版本、整理查询/人工 CAS、预计消耗与进度。`archive.ts` 的新请求采用 schema 2，步骤为 `ARCHIVE_STEPS`（含 `translate` 与 `layers`）；历史步骤仅作读取。`structure-annotation.ts` 按 schema 分派历史注释与整理派生注释，新角色不自动映射旧角色。
+`archive-text.ts` 定义中性 source/叶块、整理操作、断段、页校订与停止合同；`archive-publication.ts` 定义 V2 文本清单、校订版本、整理查询/人工 CAS、预计消耗与进度。`archive.ts` 的新请求采用 schema 2，步骤拆分为两道 `ARCHIVE_LANE_1_STEPS`（`arrange → proofread → render → metadata → references → tags`）与 `ARCHIVE_LANE_2_STEPS`（`layers → translate → align`），合为 `ARCHIVE_STEPS`；历史步骤仅作读取。`index.ts` 的 `TaskProgress` 为建档任务增加可选 `published` 计数（完成第一道的篇数）。`structure-annotation.ts` 按 schema 分派历史注释与整理派生注释，新角色不自动映射旧角色。
 
 修改字段需要同步生产者、消费者、序列化和持久化兼容；不要把厂商原始响应或机器绝对路径放进中性合同。
 

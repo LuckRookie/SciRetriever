@@ -61,6 +61,41 @@ export interface ExecutionBatchRunOptions extends ExecutionRunOptions {
   readonly max_targets?: number;
 }
 
+export interface ExecutionTwoLaneRunOptions extends ExecutionRunOptions {
+  readonly lane1_concurrency?: number;
+  readonly lane2_concurrency?: number;
+  readonly max_targets?: number;
+}
+
+export interface TwoLaneTargetHandler<TState> {
+  classify(
+    target: ExecutionTarget,
+    signal: AbortSignal,
+  ): Promise<
+    | { readonly route: "lane1" }
+    | { readonly route: "lane2"; readonly state: TState }
+    | {
+        readonly route: "settled";
+        readonly disposition: "completed" | "skipped";
+      }
+  >;
+  runLane1(
+    target: ExecutionTarget,
+    signal: AbortSignal,
+  ): Promise<
+    | { readonly next: "lane2"; readonly state: TState }
+    | {
+        readonly next: "done";
+        readonly disposition: "completed" | "skipped";
+      }
+  >;
+  runLane2(
+    target: ExecutionTarget,
+    state: TState,
+    signal: AbortSignal,
+  ): Promise<"completed" | "skipped">;
+}
+
 /** A stable handler signal for failures that may consume another bounded attempt. */
 export class QueueRetryableError extends Error {
   constructor(message = "execution target is retryable") {
@@ -456,6 +491,493 @@ export class ExecutionQueue {
       if (failed?.status === "rejected") throw failed.reason;
       await this.finalizeJob(jobId);
     } finally {
+      await this.repository.releaseLease(leaseId);
+    }
+    return Object.freeze(results);
+  }
+
+  private async claimAndStartTarget(
+    jobId: string,
+    options: ExecutionRunOptions,
+    maxRetries: number,
+    retryDelay: number,
+    batch: {
+      readonly policy: ExecutionPolicySnapshot;
+      afterOrdinal: number;
+    },
+  ): Promise<
+    | { readonly kind: "empty" }
+    | { readonly kind: "result"; readonly result: ExecutionRunResult }
+    | {
+        readonly kind: "claimed";
+        readonly target: ExecutionTarget;
+        readonly attemptId: string;
+        readonly previousAttempts: number;
+      }
+  > {
+    const acquiredAt = new Date().toISOString();
+    const target = await this.repository.claimTarget(
+      jobId,
+      options.now ?? acquiredAt,
+      null,
+      batch.afterOrdinal,
+    );
+    if (!target) return { kind: "empty" };
+    if (target.ordinal > batch.afterOrdinal)
+      batch.afterOrdinal = target.ordinal;
+    const attemptBudget = await this.repository.consumeBudget(
+      jobId,
+      { attempts: 1, network_bytes: 0, model_calls: 0 },
+      options.now ?? acquiredAt,
+    );
+    if (!attemptBudget.accepted) {
+      const failure = {
+        code: "execution-budget-exhausted",
+        reason: "The frozen job attempt budget is exhausted.",
+        action: "Create a new job with an explicitly reviewed policy.",
+        retryable: false,
+      };
+      await this.repository.updateTarget(
+        target.target_id,
+        "skipped",
+        "skipped",
+      );
+      await this.repository.appendEvent({
+        event_id: `event-${randomUUID()}`,
+        job_id: jobId,
+        sequence: -1,
+        kind: "target-budget-exhausted",
+        payload: { target_id: target.target_id, failure },
+        created_at: new Date().toISOString(),
+      });
+      return {
+        kind: "result",
+        result: { target_id: target.target_id, outcome: "skipped", failure },
+      };
+    }
+    const previousAttempts = (
+      await this.repository.listAttempts(target.target_id)
+    ).length;
+    const attemptId = `attempt-${randomUUID()}`;
+    const attemptStage: ExecutionAttemptStage =
+      options.stage_for_target?.(target) ??
+      (["acquisition", "parsing", "analysis", "literature"].includes(
+        target.stage,
+      )
+        ? (target.stage as ExecutionAttemptStage)
+        : "acquisition");
+    try {
+      if (options.stage_for_target)
+        await this.repository.updateTarget(
+          target.target_id,
+          attemptStage,
+          "pending",
+        );
+      await this.repository.startAttempt({
+        attempt_id: attemptId,
+        target_id: target.target_id,
+        stage: attemptStage,
+        status: "running",
+        started_at: acquiredAt,
+        finished_at: null,
+        failure: null,
+        usage: null,
+      });
+    } catch (error) {
+      const retry = previousAttempts < maxRetries;
+      if (retry) batch.afterOrdinal = -1;
+      await this.repository.updateTarget(
+        target.target_id,
+        retry ? "queued" : "interrupted",
+        retry ? "pending" : "interrupted",
+        retry ? new Date(Date.now() + retryDelay).toISOString() : null,
+      );
+      throw error;
+    }
+    await this.repository.appendEvent({
+      event_id: `event-${randomUUID()}`,
+      job_id: jobId,
+      sequence: -1,
+      kind: "attempt-started",
+      payload: { target_id: target.target_id, attempt_id: attemptId },
+      created_at: acquiredAt,
+    });
+    return { kind: "claimed", target, attemptId, previousAttempts };
+  }
+
+  private async settleClaimedSuccess(
+    jobId: string,
+    claimed: {
+      readonly target: ExecutionTarget;
+      readonly attemptId: string;
+    },
+    outcome: "completed" | "skipped",
+  ): Promise<ExecutionRunResult> {
+    await this.repository.updateTarget(
+      claimed.target.target_id,
+      outcome,
+      outcome,
+    );
+    await this.repository.finishAttempt(
+      claimed.attemptId,
+      "completed",
+      new Date().toISOString(),
+      null,
+      null,
+    );
+    await this.repository.appendEvent({
+      event_id: `event-${randomUUID()}`,
+      job_id: jobId,
+      sequence: -1,
+      kind: `attempt-${outcome}`,
+      payload: {
+        target_id: claimed.target.target_id,
+        attempt_id: claimed.attemptId,
+        failure: null,
+      },
+      created_at: new Date().toISOString(),
+    });
+    return { target_id: claimed.target.target_id, outcome, failure: null };
+  }
+
+  private async settleClaimedFailure(
+    jobId: string,
+    claimed: {
+      readonly target: ExecutionTarget;
+      readonly attemptId: string;
+      readonly previousAttempts: number;
+    },
+    error: unknown,
+    maxRetries: number,
+    retryDelay: number,
+    batch: { afterOrdinal: number },
+  ): Promise<ExecutionRunResult> {
+    if (error instanceof QueuePausedError) {
+      batch.afterOrdinal = -1;
+      const failure = error.failure;
+      await this.repository.updateJob(jobId, "paused");
+      await this.repository.updateTarget(
+        claimed.target.target_id,
+        "queued",
+        "pending",
+      );
+      await this.repository.finishAttempt(
+        claimed.attemptId,
+        "interrupted",
+        new Date().toISOString(),
+        failure,
+        null,
+      );
+      await this.repository.appendEvent({
+        event_id: `event-${randomUUID()}`,
+        job_id: jobId,
+        sequence: -1,
+        kind: "attempt-paused-for-assistance",
+        payload: {
+          target_id: claimed.target.target_id,
+          attempt_id: claimed.attemptId,
+          failure,
+        },
+        created_at: new Date().toISOString(),
+      });
+      return {
+        target_id: claimed.target.target_id,
+        outcome: "interrupted",
+        failure,
+      };
+    }
+    const outcome: "interrupted" | "failed" =
+      error instanceof QueueInterruptedError ? "interrupted" : "failed";
+    const retryable =
+      outcome === "interrupted" ||
+      error instanceof QueueRetryableError ||
+      (error instanceof QueueTargetFailureError && error.failure.retryable);
+    const retry = retryable && claimed.previousAttempts < maxRetries;
+    const failure: NonNullable<ExecutionAttempt["failure"]> =
+      error instanceof QueueTargetFailureError
+        ? error.failure
+        : {
+            code:
+              outcome === "interrupted"
+                ? "execution-interrupted"
+                : "execution-handler-failed",
+            reason: "The execution target did not complete.",
+            action: "Retry the target after inspecting its persisted attempt.",
+            retryable,
+          };
+    if (retry) batch.afterOrdinal = -1;
+    await this.repository.updateTarget(
+      claimed.target.target_id,
+      retry ? "queued" : outcome,
+      retry ? "pending" : outcome,
+      retry ? new Date(Date.now() + retryDelay).toISOString() : null,
+    );
+    await this.repository.finishAttempt(
+      claimed.attemptId,
+      outcome,
+      new Date().toISOString(),
+      failure,
+      null,
+    );
+    await this.repository.appendEvent({
+      event_id: `event-${randomUUID()}`,
+      job_id: jobId,
+      sequence: -1,
+      kind:
+        failure.retryable &&
+        (await this.repository.getTarget(claimed.target.target_id))?.stage ===
+          "queued"
+          ? "attempt-retry-scheduled"
+          : `attempt-${outcome}`,
+      payload: {
+        target_id: claimed.target.target_id,
+        attempt_id: claimed.attemptId,
+        failure,
+      },
+      created_at: new Date().toISOString(),
+    });
+    return { target_id: claimed.target.target_id, outcome, failure };
+  }
+
+  /**
+   * Two-lane pipeline execution: lane 1 claims targets up to
+   * `lane1_concurrency`, releases each lane 1 slot as soon as lane 1 finishes,
+   * and hands eligible targets to a FIFO lane 2 queue drained concurrently up
+   * to `lane2_concurrency`. Cancellation aborts both lanes together.
+   */
+  runTwoLane<TState>(
+    jobId: string,
+    handler: TwoLaneTargetHandler<TState>,
+    options: ExecutionTwoLaneRunOptions = {},
+  ): Promise<readonly ExecutionRunResult[]> {
+    return this.repository.withRuntime(() =>
+      this.runTwoLaneOwned(jobId, handler, options),
+    );
+  }
+
+  private async runTwoLaneOwned<TState>(
+    jobId: string,
+    handler: TwoLaneTargetHandler<TState>,
+    options: ExecutionTwoLaneRunOptions,
+  ): Promise<readonly ExecutionRunResult[]> {
+    const results: ExecutionRunResult[] = [];
+    const max = options.max_targets ?? 1000;
+    if (!Number.isSafeInteger(max) || max < 1 || max > 10000)
+      throw new TypeError("execution queue bound is invalid");
+    const lane1Concurrency = options.lane1_concurrency ?? 4;
+    const lane2Concurrency = options.lane2_concurrency ?? 4;
+    if (
+      !Number.isSafeInteger(lane1Concurrency) ||
+      lane1Concurrency < 1 ||
+      lane1Concurrency > 100 ||
+      !Number.isSafeInteger(lane2Concurrency) ||
+      lane2Concurrency < 1 ||
+      lane2Concurrency > 100
+    )
+      throw new TypeError("execution concurrency is invalid");
+    const policy = await this.repository.getPolicy(jobId);
+    if (!policy) throw new TypeError("execution policy is unavailable");
+    const maxRetries = Math.min(
+      options.max_retries ?? policy.max_retries,
+      policy.max_retries,
+    );
+    const retryDelay = options.retry_delay_ms ?? 0;
+    if (
+      !Number.isSafeInteger(maxRetries) ||
+      maxRetries < 0 ||
+      maxRetries > 100 ||
+      !Number.isSafeInteger(retryDelay) ||
+      retryDelay < 0 ||
+      retryDelay > 86_400_000
+    )
+      throw new TypeError("execution retry bounds are invalid");
+    const leaseId = `lease-${randomUUID()}`,
+      bootId = options.boot_id ?? randomUUID();
+    await this.repository.acquireLease({
+      lease_id: leaseId,
+      job_id: jobId,
+      workspace_id: options.workspace_id ?? null,
+      boot_id: bootId,
+      control_epoch: 0,
+      acquired_at: new Date().toISOString(),
+      released_at: null,
+    });
+    const batch = { policy, afterOrdinal: -1 };
+    let admitted = 0;
+    let lane1Finished = false;
+    const lane2Queue: Array<{
+      readonly claimed: {
+        readonly target: ExecutionTarget;
+        readonly attemptId: string;
+        readonly previousAttempts: number;
+      };
+      readonly state: TState;
+    }> = [];
+    const lane2Waiters: Array<() => void> = [];
+    const wakeLane2 = () => {
+      const waiter = lane2Waiters.shift();
+      if (waiter) waiter();
+    };
+    const wakeAllLane2 = () => {
+      while (lane2Waiters.length > 0) lane2Waiters.shift()!();
+    };
+    const controller = new AbortController();
+    const abort = () => {
+      controller.abort();
+      wakeAllLane2();
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    if (options.signal?.aborted) abort();
+    try {
+      const lane1Workers = Array.from(
+        { length: lane1Concurrency },
+        async () => {
+          while (admitted < max) {
+            if (controller.signal.aborted) break;
+            admitted++;
+            const step = await this.claimAndStartTarget(
+              jobId,
+              { ...options, boot_id: bootId },
+              maxRetries,
+              retryDelay,
+              batch,
+            );
+            if (step.kind === "empty") break;
+            if (step.kind === "result") {
+              results.push(step.result);
+              continue;
+            }
+            const claimed = {
+              target: step.target,
+              attemptId: step.attemptId,
+              previousAttempts: step.previousAttempts,
+            };
+            try {
+              if (controller.signal.aborted) throw new QueueInterruptedError();
+              const route = await handler.classify(
+                claimed.target,
+                controller.signal,
+              );
+              if (route.route === "settled") {
+                results.push(
+                  await this.settleClaimedSuccess(
+                    jobId,
+                    claimed,
+                    route.disposition,
+                  ),
+                );
+                continue;
+              }
+              if (route.route === "lane2") {
+                if (controller.signal.aborted)
+                  throw new QueueInterruptedError();
+                lane2Queue.push({ claimed, state: route.state });
+                wakeLane2();
+                continue;
+              }
+              if (controller.signal.aborted) throw new QueueInterruptedError();
+              const lane1 = await handler.runLane1(
+                claimed.target,
+                controller.signal,
+              );
+              if (lane1.next === "done") {
+                results.push(
+                  await this.settleClaimedSuccess(
+                    jobId,
+                    claimed,
+                    lane1.disposition,
+                  ),
+                );
+                continue;
+              }
+              if (controller.signal.aborted) throw new QueueInterruptedError();
+              lane2Queue.push({ claimed, state: lane1.state });
+              wakeLane2();
+            } catch (error) {
+              if (error instanceof QueuePausedError) abort();
+              results.push(
+                await this.settleClaimedFailure(
+                  jobId,
+                  claimed,
+                  error,
+                  maxRetries,
+                  retryDelay,
+                  batch,
+                ),
+              );
+            }
+          }
+        },
+      );
+      const lane2Workers = Array.from(
+        { length: lane2Concurrency },
+        async () => {
+          for (;;) {
+            if (controller.signal.aborted) break;
+            const entry = lane2Queue.shift();
+            if (!entry) {
+              if (lane1Finished) break;
+              await new Promise<void>((resolve) => {
+                lane2Waiters.push(resolve);
+              });
+              continue;
+            }
+            try {
+              if (controller.signal.aborted) throw new QueueInterruptedError();
+              const disposition = await handler.runLane2(
+                entry.claimed.target,
+                entry.state,
+                controller.signal,
+              );
+              results.push(
+                await this.settleClaimedSuccess(
+                  jobId,
+                  entry.claimed,
+                  disposition,
+                ),
+              );
+            } catch (error) {
+              if (error instanceof QueuePausedError) abort();
+              results.push(
+                await this.settleClaimedFailure(
+                  jobId,
+                  entry.claimed,
+                  error,
+                  maxRetries,
+                  retryDelay,
+                  batch,
+                ),
+              );
+            }
+          }
+        },
+      );
+      const lane1Promise = Promise.allSettled(lane1Workers);
+      const lane2Promise = Promise.allSettled(lane2Workers);
+      const lane1Settled = await lane1Promise;
+      lane1Finished = true;
+      wakeAllLane2();
+      const lane2Settled = await lane2Promise;
+      while (lane2Queue.length > 0) {
+        const entry = lane2Queue.shift()!;
+        results.push(
+          await this.settleClaimedFailure(
+            jobId,
+            entry.claimed,
+            new QueueInterruptedError(),
+            maxRetries,
+            retryDelay,
+            batch,
+          ),
+        );
+      }
+      const failed = [...lane1Settled, ...lane2Settled].find(
+        (r) => r.status === "rejected",
+      );
+      if (failed?.status === "rejected") throw failed.reason;
+      await this.finalizeJob(jobId);
+    } finally {
+      options.signal?.removeEventListener("abort", abort);
       await this.repository.releaseLease(leaseId);
     }
     return Object.freeze(results);

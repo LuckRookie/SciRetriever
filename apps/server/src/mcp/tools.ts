@@ -179,7 +179,7 @@ function tool(
 export const BROWSER_QUERY_TOOLS: readonly Tool[] = [
   tool(
     "runtime_list_tasks",
-    "Read tasks with progress {total,done} from the explicitly connected Web runtime. done counts targets with completed, failed or skipped dispositions. Does not open another Application.",
+    "Read tasks with progress {total,done,published?} from the explicitly connected Web runtime. done counts targets with completed, failed or skipped dispositions; published (on archive build tasks) counts targets that completed lane 1. Does not open another Application.",
     object(
       {
         limit: { type: "integer", minimum: 1, maximum: 1000 },
@@ -839,7 +839,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "list_tasks",
-    "List persisted tasks with progress {total,done}, cursor and active/attention/ended filter. done counts targets with completed, failed or skipped dispositions. Read-only; does not recover or execute tasks.",
+    "List persisted tasks with progress {total,done,published?}, cursor and active/attention/ended filter. done counts targets with completed, failed or skipped dispositions; published (on archive build tasks) counts targets that completed lane 1. Read-only; does not recover or execute tasks.",
     object(
       {
         limit: { type: "integer", minimum: 1, maximum: 1000 },

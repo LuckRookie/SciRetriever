@@ -4,8 +4,8 @@
 
 ## 内容入口
 
-- [service.ts](service.ts)：任务队列和执行调度。
-- [processing.ts](processing.ts)：解析/分析等加工任务接线。`recognize-literature` 目标逐篇重新识别书目，跳过的目标记为 skipped；这类任务的详情另带 `literature_recognition` 计数。
+- [service.ts](service.ts)：任务队列和执行调度，提供单道 `runUntilIdle` 与建档两道流水线 `runTwoLane`（两道各自限并发，共用同一租约与取消信号）。
+- [processing.ts](processing.ts)：解析/分析等加工任务接线；建档任务通过 `ARCHIVE_LANE_CONCURRENCY`（默认两道各 4 篇）按两道调度，第一道完成时写入幂等 `archive-lane1-published` 事件以投影 `progress.published`，恢复时第一道已完成的篇直接进入第二道。`recognize-literature` 目标逐篇重新识别书目，跳过的目标记为 skipped；这类任务的详情另带 `literature_recognition` 计数。
 - [drafts.ts](drafts.ts)：已有 raw 的初稿补形成；同一个只读选择函数用于预览与固定成员，沿用 execution queue、analysis 阶段、尝试、控制和事件，业务目标为 draft。
 
 ## 放置边界

@@ -7,6 +7,8 @@ import {
 import { activityContext, withActivity } from "../logging/activity.js";
 import { randomUUID } from "node:crypto";
 import {
+  ARCHIVE_LANE_1_STEPS,
+  ARCHIVE_LANE_2_STEPS,
   ARCHIVE_STEPS,
   archiveAlignmentStep,
   archiveTranslationStep,
@@ -38,7 +40,13 @@ export class ArchiveError extends Error {
   }
 }
 export interface ArchiveRuntime {
-  readonly text?: import("./text-pipeline.js").ArchiveTextPipeline;
+  readonly text?: Pick<
+    import("./text-pipeline.js").ArchiveTextPipeline,
+    "arrange" | "proofread" | "render"
+  > &
+    Partial<
+      Pick<import("./text-pipeline.js").ArchiveTextPipeline, "isTextCurrent">
+    >;
   readonly proofread: Pick<ProofreadService, "build">;
   readonly documents: Pick<ProofreadDocumentService, "publish">;
   readonly structure: Pick<StructureAnnotationService, "build">;
@@ -155,18 +163,205 @@ export class ArchiveOrchestrator {
       signal,
     );
   }
+  hasLane2Runtime(): boolean {
+    return Boolean(
+      this.runtime.layers || this.runtime.translate || this.runtime.align,
+    );
+  }
+  /**
+   * Checks whether lane 1 (`arrange` through `tags`) is already complete so a
+   * resumed or redone paper can enter lane 2 directly without occupying a lane
+   * 1 slot (spec 6.5).
+   */
+  async checkLane1Complete(
+    value: unknown,
+    signal?: AbortSignal,
+    alreadyPublishedInJob = false,
+  ): Promise<
+    | { readonly complete: false }
+    | {
+        readonly complete: true;
+        readonly needsLane2: boolean;
+        readonly vocabularyBefore: number;
+      }
+  > {
+    const request = parseArchiveBuildRequest(value),
+      id = request.literature_id;
+    if (request.translate_only) return { complete: false };
+    const state = await this.status(id, signal),
+      main = state.parts.find((p) => p.part === "main");
+    if (!main) return { complete: false };
+    if (alreadyPublishedInJob) {
+      if (!main.document_version_id || !main.structure_annotation_id)
+        return { complete: false };
+      return {
+        complete: true,
+        needsLane2: this.hasLane2Runtime(),
+        vocabularyBefore: (await this.runtime.tags.state(signal)).version,
+      };
+    }
+    if (
+      request.retry_page_indexes !== null ||
+      (request.from_step !== null &&
+        !(ARCHIVE_LANE_2_STEPS as readonly string[]).includes(
+          request.from_step,
+        ))
+    )
+      return { complete: false };
+    const profiles =
+      request.mode === "full"
+        ? [
+            this.runtime.archiveProfile ?? "vlm-engine",
+            "vlm-engine-markdown-only",
+          ]
+        : ["vlm-engine-markdown-only"];
+    const profile = this.runtime.archiveProfile ?? "vlm-engine",
+      parses = request.mode === "full" && !!this.runtime.parse;
+    if (main.format !== "arranged-v2" || !main.structure_satisfied)
+      return { complete: false };
+    for (const part of state.parts) {
+      if (parses && !part.raw_profiles.includes(profile))
+        return { complete: false };
+      if (!profiles.some((p) => part.raw_profiles.includes(p)))
+        return { complete: false };
+      if (
+        state.issues.some(
+          (i) =>
+            i.asset_id === part.asset_id &&
+            i.step === "parse" &&
+            i.resolution === null,
+        )
+      )
+        return { complete: false };
+      if (
+        !part.proofread_id ||
+        !part.proofread_complete ||
+        !part.document_version_id ||
+        !part.structure_annotation_id
+      )
+        return { complete: false };
+      const arrange = part.steps.find((s) => s.step === "arrange");
+      if (arrange?.status !== "done") return { complete: false };
+      const arrangeMethod = (
+        arrange.output.stats as { method_sha256?: unknown } | undefined
+      )?.method_sha256;
+      if (
+        typeof arrangeMethod === "string" &&
+        arrangeMethod !== this.runtime.method_sha256
+      )
+        return { complete: false };
+      for (const step of ["proofread", "render"] as const) {
+        const prior = part.steps.find((s) => s.step === step);
+        if (prior?.status !== "done") return { complete: false };
+        const expected = await this.input(request, part, step, signal);
+        if (prior.input_sha256 !== expected.sha256) return { complete: false };
+      }
+      if (
+        this.runtime.text?.isTextCurrent &&
+        !(await this.runtime.text.isTextCurrent(
+          part.asset_id,
+          request.mode,
+          signal,
+        ))
+      )
+        return { complete: false };
+    }
+    const excluded = [
+      "correction-or-editorial",
+      "perspective-or-commentary",
+    ].includes(state.article_kind ?? "");
+    const mainSteps: readonly ArchiveStep[] = excluded
+      ? ["metadata"]
+      : ["metadata", "references", "tags"];
+    for (const step of mainSteps) {
+      const prior = main.steps.find((s) => s.step === step);
+      if (prior?.status !== "done") return { complete: false };
+      const expected = await this.input(request, main, step, signal);
+      if (prior.input_sha256 !== expected.sha256) return { complete: false };
+    }
+    return {
+      complete: true,
+      needsLane2: this.hasLane2Runtime(),
+      vocabularyBefore: (await this.runtime.tags.state(signal)).version,
+    };
+  }
+  async summarize(
+    id: string,
+    vocabularyBefore: number,
+  ): Promise<Record<string, unknown>> {
+    const state = await this.status(id),
+      after = (await this.runtime.tags.state()).version;
+    return {
+      outcome:
+        state.status === "READY"
+          ? "ready"
+          : state.status === "EXCLUDED"
+            ? "excluded"
+            : state.issues.some(
+                  (i) => i.reason === "needs-parse" && i.part === "main",
+                )
+              ? "needs-parse"
+              : "failed",
+      literature_id: id,
+      status: state.status,
+      issues: state.issues.filter(
+        (i) => i.resolution !== "continue" && i.resolution !== "acknowledge",
+      ),
+      created_tags: after > vocabularyBefore,
+      vocabulary_from: vocabularyBefore,
+      vocabulary_through: after,
+    };
+  }
   async build(
     value: unknown,
     signal?: AbortSignal,
     jobId: string | null = null,
   ): Promise<Record<string, unknown>> {
-    const request = parseArchiveBuildRequest(value),
-      id = request.literature_id;
+    const request = parseArchiveBuildRequest(value);
     if (request.translate_only)
       return this.translateOnly(request, request.translate_only, signal, jobId);
+    const lane1 = await this.buildLane1(request, signal, jobId);
+    if (lane1.kind === "done") return lane1.result;
+    return this.buildLane2(
+      request,
+      lane1.vocabularyBefore,
+      signal,
+      jobId,
+      lane1.runId,
+    );
+  }
+  /**
+   * Lane 1 (spec 6.5): parse (when needed) and `arrange -> proofread -> render
+   * -> metadata -> references -> tags` on main, plus `parse -> arrange ->
+   * proofread -> render` on supplementary parts. Only enters lane 2 when main
+   * `render` succeeded (spec 6.8) and at least one lane 2 service is present.
+   */
+  async buildLane1(
+    value: unknown,
+    signal?: AbortSignal,
+    jobId: string | null = null,
+  ): Promise<
+    | {
+        readonly kind: "done";
+        readonly published: boolean;
+        readonly result: Record<string, unknown>;
+      }
+    | {
+        readonly kind: "lane2";
+        readonly vocabularyBefore: number;
+        readonly runId: string;
+      }
+  > {
+    const request = parseArchiveBuildRequest(value),
+      id = request.literature_id;
     const initial = await this.status(id, signal),
       main = initial.parts.find((p) => p.part === "main");
-    if (!main) return { outcome: "needs-pdf", literature_id: id };
+    if (!main)
+      return {
+        kind: "done",
+        published: false,
+        result: { outcome: "needs-pdf", literature_id: id },
+      };
     const profiles =
       request.mode === "full"
         ? [
@@ -177,7 +372,11 @@ export class ArchiveOrchestrator {
     const profile = this.runtime.archiveProfile ?? "vlm-engine",
       parses = request.mode === "full" && !!this.runtime.parse;
     if (!parses && !profiles.some((p) => main.raw_profiles.includes(p)))
-      return { outcome: "needs-parse", literature_id: id };
+      return {
+        kind: "done",
+        published: false,
+        result: { outcome: "needs-parse", literature_id: id },
+      };
     const runId = randomUUID(),
       before = (await this.runtime.tags.state(signal)).version;
     await this.database.archive(
@@ -191,7 +390,8 @@ export class ArchiveOrchestrator {
       },
       signal,
     );
-    let interrupted = false;
+    let interrupted = false,
+      mainRendered = false;
     try {
       for (let part of [
         main,
@@ -276,32 +476,23 @@ export class ArchiveOrchestrator {
             clear: true,
           });
         }
-        // Excluded article kinds skip references and tags while keeping
-        // translate and align (spec 6.8). Step failures follow the dependency
-        // table instead of stopping unrelated steps.
+        // Excluded article kinds skip references and tags while keeping lane 2
+        // (spec 6.8). Step failures follow the dependency table instead of
+        // stopping unrelated steps.
         let excluded = false;
-        for (const step of ARCHIVE_STEPS) {
+        for (const step of ARCHIVE_LANE_1_STEPS) {
           if (
             part.part !== "main" &&
-            [
-              "translate",
-              "align",
-              "layers",
-              "metadata",
-              "references",
-              "tags",
-            ].includes(step)
+            ["metadata", "references", "tags"].includes(step)
           )
             continue;
-          if (step === "translate" && !this.runtime.translate) continue;
-          if (step === "align" && !this.runtime.align) continue;
-          if (step === "layers" && !this.runtime.layers) continue;
-          if (excluded && step !== "translate" && step !== "align") continue;
+          if (excluded) continue;
           try {
             await withActivity(
               { operation: `archive-${step}`, literature_id: id },
               () => this.step(runId, request, part, step, signal),
             );
+            if (part.part === "main" && step === "render") mainRendered = true;
             if (
               step === "metadata" &&
               ["correction-or-editorial", "perspective-or-commentary"].includes(
@@ -345,8 +536,8 @@ export class ArchiveOrchestrator {
             // Without arrange/proofread/render, dependent steps of this part
             // cannot run (spec 6.8); other parts still proceed.
             if (["arrange", "proofread", "render"].includes(step)) break;
-            // Metadata failures still let references, tags, translate and align
-            // run using existing metadata, unless article_kind excludes them.
+            // Metadata failures still let references, tags and lane 2 run using
+            // existing metadata, unless article_kind excludes references/tags.
             if (step === "metadata") {
               if (
                 [
@@ -356,8 +547,6 @@ export class ArchiveOrchestrator {
               )
                 excluded = true;
             }
-            // layers, metadata, references, tags, translate and align failures
-            // skip nothing (spec 6.8).
           }
         }
       }
@@ -372,28 +561,111 @@ export class ArchiveOrchestrator {
         interrupted,
       });
     }
-    const state = await this.status(id),
-      after = (await this.runtime.tags.state()).version;
-    return {
-      outcome:
-        state.status === "READY"
-          ? "ready"
-          : state.status === "EXCLUDED"
-            ? "excluded"
-            : state.issues.some(
-                  (i) => i.reason === "needs-parse" && i.part === "main",
-                )
-              ? "needs-parse"
-              : "failed",
-      literature_id: id,
-      status: state.status,
-      issues: state.issues.filter(
-        (i) => i.resolution !== "continue" && i.resolution !== "acknowledge",
-      ),
-      created_tags: after > before,
-      vocabulary_from: before,
-      vocabulary_through: after,
-    };
+    if (!mainRendered) {
+      return {
+        kind: "done",
+        published: false,
+        result: await this.summarize(id, before),
+      };
+    }
+    if (!this.hasLane2Runtime()) {
+      return {
+        kind: "done",
+        published: true,
+        result: await this.summarize(id, before),
+      };
+    }
+    return { kind: "lane2", vocabularyBefore: before, runId };
+  }
+  /**
+   * Lane 2 (spec 6.5): `layers -> translate -> align` serially on the main PDF.
+   * Each step failure skips nothing (spec 6.8).
+   */
+  async buildLane2(
+    value: unknown,
+    vocabularyBefore: number,
+    signal?: AbortSignal,
+    jobId: string | null = null,
+    existingRunId?: string,
+  ): Promise<Record<string, unknown>> {
+    const request = parseArchiveBuildRequest(value),
+      id = request.literature_id;
+    if (signal?.aborted) throw new ArchiveError("archive-cancelled");
+    const initial = await this.status(id, signal),
+      main = initial.parts.find((p) => p.part === "main");
+    if (!main) return { outcome: "needs-pdf", literature_id: id };
+    if (!this.hasLane2Runtime()) return this.summarize(id, vocabularyBefore);
+    const runId = existingRunId ?? randomUUID();
+    await this.database.archive(
+      "begin",
+      {
+        literature_id: id,
+        asset_id: main.asset_id,
+        mode: request.mode,
+        run_id: runId,
+        job_id: jobId,
+      },
+      signal,
+    );
+    let interrupted = false;
+    try {
+      for (const step of ARCHIVE_LANE_2_STEPS) {
+        if (signal?.aborted) throw new ArchiveError("archive-cancelled");
+        if (step === "layers" && !this.runtime.layers) continue;
+        if (step === "translate" && !this.runtime.translate) continue;
+        if (step === "align" && !this.runtime.align) continue;
+        try {
+          await withActivity(
+            { operation: `archive-${step}`, literature_id: id },
+            () => this.step(runId, request, main, step, signal),
+          );
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          const state = await this.status(id);
+          if (
+            !state.issues.some(
+              (i) =>
+                i.asset_id === main.asset_id &&
+                i.step === step &&
+                i.resolution === null,
+            )
+          ) {
+            const reason =
+              error &&
+              typeof error === "object" &&
+              "code" in error &&
+              typeof error.code === "string"
+                ? error.code
+                : `${step}-failed`;
+            await this.save(
+              runId,
+              id,
+              main,
+              step,
+              "failed",
+              "",
+              {},
+              reason,
+              0,
+              true,
+              [],
+            );
+          }
+          // layers, translate and align failures skip nothing (spec 6.8).
+        }
+      }
+      if (signal?.aborted) throw new ArchiveError("archive-cancelled");
+    } catch (error) {
+      interrupted = true;
+      throw error;
+    } finally {
+      await this.database.archive("finish", {
+        literature_id: id,
+        run_id: runId,
+        interrupted,
+      });
+    }
+    return this.summarize(id, vocabularyBefore);
   }
   /**
    * Translate one paper into a language on request (ADR 0072, spec 9.6.1):

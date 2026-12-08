@@ -70,13 +70,24 @@ export interface TaskProgress {
   readonly total: number;
   /** Targets whose current disposition is completed, failed or skipped. */
   readonly done: number;
+  /**
+   * Archive build tasks: targets that completed lane 1 (full text published,
+   * metadata and tags finished). Omitted on non-archive tasks.
+   */
+  readonly published?: number;
 }
 
 export function parseTaskProgress(value: unknown): TaskProgress {
-  const r = exact(value, ["total", "done"], []);
+  const keys =
+    value && typeof value === "object" && "published" in value
+      ? ["total", "done", "published"]
+      : ["total", "done"];
+  const r = exact(value, keys, []);
   const total = integer(r.total, ["total"], 0, Number.MAX_SAFE_INTEGER);
   const done = integer(r.done, ["done"], 0, total);
-  return Object.freeze({ total, done });
+  if (!("published" in r)) return Object.freeze({ total, done });
+  const published = integer(r.published, ["published"], 0, total);
+  return Object.freeze({ total, done, published });
 }
 
 export interface CandidateCapture {

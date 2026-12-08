@@ -13,6 +13,7 @@ const {
 import {
   ContractTextValidation,
   globalLibraryCountScope,
+  isArchiveBuildTaskSelector,
   LIBRARY_SORT_SCOPE_LIMIT,
 } from "@sciretriever/contracts";
 import { existsSync, statSync } from "node:fs";
@@ -3759,12 +3760,20 @@ function listExecutionJobs(
       `WITH selected_jobs AS MATERIALIZED (
         SELECT job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at FROM execution_jobs${filters.length ? ` WHERE ${filters.join(" AND ")}` : ""}
         ORDER BY ${sort} LIMIT ?
+      ), published_events AS (
+        SELECT job_id, json_extract(payload_json,'$.target_id') AS target_id
+        FROM execution_events
+        WHERE job_id IN (SELECT job_id FROM selected_jobs)
+          AND kind='archive-lane1-published'
+        GROUP BY job_id, target_id
       ), progress AS (
-        SELECT job_id, count(*) AS total,
-          count(CASE WHEN disposition IN ('completed','failed','skipped') THEN 1 END) AS done
-        FROM execution_targets
-        WHERE job_id IN (SELECT job_id FROM selected_jobs) AND (literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("literature_id")})
-        GROUP BY job_id
+        SELECT t.job_id, count(*) AS total,
+          count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
+          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published
+        FROM execution_targets t
+        LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
+        WHERE t.job_id IN (SELECT job_id FROM selected_jobs) AND (t.literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("t.literature_id")})
+        GROUP BY t.job_id
       ), requested_starts AS (
         SELECT job_id, 1 AS requested
         FROM execution_events
@@ -3773,6 +3782,7 @@ function listExecutionJobs(
       )
       SELECT job.*, COALESCE(progress.total,0) AS progress_total,
         COALESCE(progress.done,0) AS progress_done,
+        COALESCE(progress.published,0) AS progress_published,
         COALESCE(requested_starts.requested,0) AS start_requested
       FROM selected_jobs job
       LEFT JOIN progress ON progress.job_id=job.job_id
@@ -3780,18 +3790,28 @@ function listExecutionJobs(
       ORDER BY ${sort.replaceAll("job_id", "job.job_id")}`,
     )
     .all(...args, limit);
-  return rows.map((row: Dynamic) => ({
-    job_id: row.job_id,
-    target_kind: row.target_kind,
-    selector: JSON.parse(row.selector_json),
-    policy_version: row.policy_version,
-    status: row.status,
-    idempotency_key: row.idempotency_key,
-    created_at: row.created_at,
-    finished_at: row.finished_at,
-    progress: { total: row.progress_total, done: row.progress_done },
-    start_requested: Boolean(row.start_requested),
-  }));
+  return rows.map((row: Dynamic) => {
+    const selector = JSON.parse(row.selector_json);
+    const progress = isArchiveBuildTaskSelector(selector)
+      ? {
+          total: row.progress_total,
+          done: row.progress_done,
+          published: row.progress_published,
+        }
+      : { total: row.progress_total, done: row.progress_done };
+    return {
+      job_id: row.job_id,
+      target_kind: row.target_kind,
+      selector,
+      policy_version: row.policy_version,
+      status: row.status,
+      idempotency_key: row.idempotency_key,
+      created_at: row.created_at,
+      finished_at: row.finished_at,
+      progress,
+      start_requested: Boolean(row.start_requested),
+    };
+  });
 }
 function requestExecutionStart(
   jobId: Dynamic,
@@ -4081,6 +4101,10 @@ function recoverExecution(bootId: Dynamic, now: Dynamic): Dynamic {
       db.prepare(
         "UPDATE execution_jobs SET status='interrupted',finished_at=? WHERE job_id=? AND status='running'",
       ).run(now, job.job_id);
+    // Clear orphaned running archive runs so resuming an interrupted job can begin cleanly.
+    db.prepare(
+      "UPDATE archive_runs SET state='interrupted',finished_at=? WHERE state='running'",
+    ).run(now);
     const releasedLeases = db
       .prepare(
         "UPDATE execution_leases SET released_at=? WHERE released_at IS NULL",

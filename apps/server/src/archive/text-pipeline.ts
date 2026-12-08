@@ -362,6 +362,36 @@ export class ArchiveTextPipeline {
    * `force` (from_step: arrange) arranges again when the current arrangement was made
    * before the notation rule (ADR 0074 §6); a normal resume keeps reusing it.
    */
+  /** Read-only check that the current proofread version matches current raw parse, method and manual decisions. */
+  async isTextCurrent(
+    asset: string,
+    mode: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const state = await this.storage.state(asset, signal);
+    if (!state.current) return false;
+    const old = await this.storage.load(
+      String(state.current.proofread_id),
+      signal,
+    );
+    if (!old?.bundle.arrangement || old.version.status !== "complete")
+      return false;
+    let source: Awaited<ReturnType<ArchiveTextPipeline["source"]>>;
+    try {
+      source = await this.source(asset, mode, signal);
+    } catch {
+      return false;
+    }
+    return (
+      old.version.draft_input.result_sha256 === source.raw.result_sha256 &&
+      old.bundle.arrangement.source_input_sha256 === source.input_sha256 &&
+      textHash(old.version.method) === textHash(this.method()) &&
+      (source.raw.page_count <= LONG_DOCUMENT_MAX_PAGES ||
+        !!longDocumentInfo(old.bundle.arrangement.classification)) &&
+      JSON.stringify([...old.version.manual_decision_ids].sort()) ===
+        JSON.stringify(state.decisions.map((d) => String(d.decision_id)).sort())
+    );
+  }
   async arrange(
     asset: string,
     mode: string,

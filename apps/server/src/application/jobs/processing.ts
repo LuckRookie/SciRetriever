@@ -2,7 +2,9 @@ import { activityContext, withActivity } from "../../logging/activity.js";
 import {
   canonicalJsonBytes,
   ContractValidationError,
+  isArchiveBuildTaskSelector,
   parseProcessingTaskRequest,
+  parseTaskProgress,
   sha256,
   summarizeLiteratureRecognition,
   summarizeOriginalTextBibliography,
@@ -194,8 +196,32 @@ export async function readProcessingTaskWithEvents(
     citation_cooldowns,
   } = result.detail;
   const events = processing.events;
+  const publishedTargets = new Set(
+    events
+      .filter((e) => e.kind === ARCHIVE_LANE1_PUBLISHED_EVENT)
+      .map((e) => (e.payload as { target_id?: unknown })?.target_id)
+      .filter((id): id is string => typeof id === "string"),
+  );
+  const total = targets.length;
+  const done = targets.filter((t) =>
+    ["completed", "failed", "skipped"].includes(t.disposition ?? ""),
+  ).length;
+  const progress = parseTaskProgress({
+    total,
+    done,
+    ...(isArchiveBuildTaskSelector(job.selector)
+      ? {
+          published: targets.filter(
+            (t) =>
+              t.disposition === "completed" ||
+              publishedTargets.has(t.target_id),
+          ).length,
+        }
+      : {}),
+  });
   const task = {
     job,
+    progress,
     start_requested: events.some(
       (event) => event.kind === "task-start-requested",
     ),
@@ -270,6 +296,25 @@ export async function processingJobId(key: string) {
   return `processing-${(await sha256(canonicalJsonBytes({ idempotency_key: key }))).slice(0, 32)}`;
 }
 
+/** Default parallel paper limits for archive lane 1 and lane 2 (spec 6.5). */
+export const ARCHIVE_LANE_CONCURRENCY: {
+  readonly lane1: number;
+  readonly lane2: number;
+} = Object.freeze({
+  lane1: 4,
+  lane2: 4,
+});
+/** Durable per-target event marking archive lane 1 publication in execution_events. */
+export const ARCHIVE_LANE1_PUBLISHED_EVENT = "archive-lane1-published" as const;
+
+type ArchiveLane2State =
+  | { readonly kind: "translate-only" }
+  | {
+      readonly kind: "archive";
+      readonly vocabularyBefore: number;
+      readonly runId?: string;
+    };
+
 /** Typed product operations on the existing durable queue; no second execution store. */
 export class ProcessingTaskService {
   private readonly running = new Map<
@@ -288,12 +333,16 @@ export class ProcessingTaskService {
     private readonly runtime: ProcessingRuntime,
     private readonly legacy: Pick<ExecutionTaskService, "runJob"> | null,
     private readonly bootId: string,
-    private readonly maxConcurrent = 4,
+    private readonly maxConcurrent = ARCHIVE_LANE_CONCURRENCY.lane1,
+    private readonly archiveLane2Concurrent = ARCHIVE_LANE_CONCURRENCY.lane2,
   ) {
     if (
       !Number.isSafeInteger(maxConcurrent) ||
       maxConcurrent < 1 ||
-      maxConcurrent > 100
+      maxConcurrent > 100 ||
+      !Number.isSafeInteger(archiveLane2Concurrent) ||
+      archiveLane2Concurrent < 1 ||
+      archiveLane2Concurrent > 100
     )
       throw new TypeError("processing concurrency is invalid");
   }
@@ -606,6 +655,183 @@ export class ProcessingTaskService {
       clearInterval(timer);
     }
   }
+  private async recordLane1Published(
+    jobId: string,
+    targetId: string,
+    literatureId: string,
+  ): Promise<void> {
+    const eventId = `${targetId}:${ARCHIVE_LANE1_PUBLISHED_EVENT}`;
+    if (await this.repository.getEvent(jobId, eventId)) return;
+    await this.repository.appendEvent({
+      event_id: eventId,
+      job_id: jobId,
+      sequence: -1,
+      kind: ARCHIVE_LANE1_PUBLISHED_EVENT,
+      payload: {
+        target_id: targetId,
+        literature_id: literatureId,
+      },
+      created_at: new Date().toISOString(),
+    });
+  }
+
+  private async settleOperationResult(
+    jobId: string,
+    targetId: string,
+    operation: ProcessingOperation,
+    result: Record<string, unknown>,
+  ): Promise<"completed" | "skipped"> {
+    const resultId = `${targetId}:result`;
+    if (
+      operation.operation === "parse-documents" &&
+      Array.isArray(result.profiles) &&
+      result.profiles.some((p) => p.status === "failed")
+    ) {
+      await this.repository.appendEvent({
+        event_id: `parse-partial:${randomUUID()}`,
+        job_id: jobId,
+        sequence: -1,
+        kind: "processing-partial-result",
+        payload: {
+          target_id: targetId,
+          operation: operation.operation,
+          result,
+        },
+        created_at: new Date().toISOString(),
+      });
+      throw new ProcessingTaskError("parser-partial-failure");
+    }
+    if (
+      operation.operation === "build-archive" &&
+      result.outcome === "failed"
+    ) {
+      await this.repository.appendEvent({
+        event_id: `archive-partial:${randomUUID()}`,
+        job_id: jobId,
+        sequence: -1,
+        kind: "processing-partial-result",
+        payload: {
+          target_id: targetId,
+          operation: operation.operation,
+          result,
+        },
+        created_at: new Date().toISOString(),
+      });
+      const archiveIssues = Array.isArray(result.issues)
+        ? (result.issues as ReadonlyArray<{
+            readonly step?: unknown;
+            readonly affects_readiness?: unknown;
+            readonly resolution?: unknown;
+            readonly detail?: {
+              readonly stop?: {
+                readonly code?: unknown;
+                readonly retryable?: unknown;
+              };
+            };
+          }>)
+        : [];
+      const unresolved = archiveIssues.filter(
+        (issue) => issue.resolution === null,
+      );
+      const blocking = unresolved.filter(
+        (issue) => issue.affects_readiness === true,
+      );
+      const relevant = blocking.length > 0 ? blocking : unresolved;
+      const stops = relevant
+        .map((issue) => ({
+          step: typeof issue.step === "string" ? issue.step : null,
+          code:
+            typeof issue.detail?.stop?.code === "string"
+              ? issue.detail.stop.code
+              : null,
+          retryable: issue.detail?.stop?.retryable === true,
+        }))
+        .filter((entry) => entry.code !== null);
+      const retryable = stops.some((entry) => entry.retryable);
+      const firstStop = stops[0];
+      const reason = firstStop
+        ? firstStop.step
+          ? `Archive build failed at ${firstStop.step} (${firstStop.code}).`
+          : `Archive build failed (${firstStop.code}).`
+        : undefined;
+      throw new ProcessingTaskError("archive-failed", {
+        retryable,
+        ...(reason ? { reason } : {}),
+      });
+    }
+    const disposition =
+      ["blocked", "needs-parse", "needs-pdf", "excluded"].includes(
+        String(result.outcome),
+      ) ||
+      // A translation on request that had nothing to do (spec 9.6.1).
+      (operation.operation === "build-archive" &&
+        ["skipped", "translation-needs-proofread", "archive-busy"].includes(
+          String(result.outcome),
+        )) ||
+      ((operation.operation === "recognize-literature" ||
+        operation.operation === "read-bibliography-from-text") &&
+        result.outcome === "skipped")
+        ? ("skipped" as const)
+        : ("completed" as const);
+    await this.repository.appendEvent({
+      event_id: resultId,
+      job_id: jobId,
+      sequence: -1,
+      kind: "processing-result",
+      payload: {
+        target_id: targetId,
+        operation: operation.operation,
+        result,
+        disposition,
+      },
+      created_at: new Date().toISOString(),
+    });
+    return disposition;
+  }
+
+  private translateTargetError(error: unknown, active: AbortSignal): never {
+    if (active.aborted) throw new QueueInterruptedError();
+    if (error instanceof QueueTargetFailureError) throw error;
+    const code =
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      typeof error.code === "string" &&
+      /^[a-z][a-z0-9-]{1,95}$/u.test(error.code)
+        ? error.code
+        : "processing-failed";
+    const unconfigured = [
+      "knowledge-unconfigured",
+      "agent-role-unconfigured",
+      "agent-unconfigured",
+      "agent-configuration",
+    ].includes(code);
+    throw new QueueTargetFailureError({
+      code,
+      reason:
+        error instanceof ProcessingTaskError && error.reason
+          ? error.reason
+          : error &&
+              typeof error === "object" &&
+              "reason" in error &&
+              typeof error.reason === "string" &&
+              /^agent-[a-z-]{1,56}$/u.test(error.reason)
+            ? error.reason
+            : unconfigured
+              ? "The analysis model binding is missing or unavailable."
+              : "The requested product operation did not complete.",
+      action: unconfigured
+        ? "Configure the analysis model, restart the service, then explicitly retry the task."
+        : "Read the failure and retained artifacts before explicitly retrying.",
+      retryable: !!(
+        error &&
+        typeof error === "object" &&
+        "retryable" in error &&
+        error.retryable === true
+      ),
+    });
+  }
+
   private async executeOwned(jobId: string, signal: AbortSignal) {
     const job = await this.repository.getJob(jobId);
     if (!job) throw new ProcessingTaskError("processing-not-found");
@@ -621,202 +847,269 @@ export class ProcessingTaskService {
     const hasArchive = request.operations.some(
       (o) => o.operation === "build-archive",
     );
+    const stageForTarget = (target: ExecutionTarget) =>
+      request.operations[target.ordinal]?.operation === "parse-documents"
+        ? ("parsing" as const)
+        : [
+              "assess-article-identity",
+              "acquire-metadata",
+              "recognize-literature",
+              "read-bibliography-from-text",
+              "duplicate-scan",
+            ].includes(request.operations[target.ordinal]!.operation)
+          ? ("literature" as const)
+          : ("analysis" as const);
     if (hasArchive)
       await this.runtime.archive?.beginBatch(jobId, this.repository);
     let results: readonly ExecutionRunResult[];
     try {
-      results = await this.queue.runUntilIdle(
-        jobId,
-        async (target, active) => {
-          const resultId = `${target.target_id}:result`;
-          // The immutable operation receipt wins even if the process died before marking its attempt complete.
-          const saved = await this.repository.getEvent(jobId, resultId);
-          if (saved)
-            return (saved.payload as { disposition?: unknown }).disposition ===
-              "skipped"
-              ? "skipped"
-              : "completed";
-          const operation = request.operations[target.ordinal];
-          if (!operation || target.target_id !== `${jobId}:${target.ordinal}`)
-            throw new ProcessingTaskError("processing-snapshot-invalid");
-          try {
-            if (active.aborted) throw new QueueInterruptedError();
-            const result = await this.perform(
-              operation,
-              active,
-              jobId,
-              target.target_id,
-            );
-            if (
-              operation.operation === "parse-documents" &&
-              Array.isArray(result.profiles) &&
-              result.profiles.some((p) => p.status === "failed")
-            ) {
-              await this.repository.appendEvent({
-                event_id: `parse-partial:${randomUUID()}`,
-                job_id: jobId,
-                sequence: -1,
-                kind: "processing-partial-result",
-                payload: {
-                  target_id: target.target_id,
-                  operation: operation.operation,
+      if (hasArchive) {
+        results = await this.queue.runTwoLane<ArchiveLane2State>(
+          jobId,
+          {
+            classify: async (target, active) => {
+              const resultId = `${target.target_id}:result`;
+              const saved = await this.repository.getEvent(jobId, resultId);
+              if (saved)
+                return {
+                  route: "settled",
+                  disposition:
+                    (saved.payload as { disposition?: unknown }).disposition ===
+                    "skipped"
+                      ? "skipped"
+                      : "completed",
+                };
+              const operation = request.operations[target.ordinal];
+              if (
+                !operation ||
+                target.target_id !== `${jobId}:${target.ordinal}`
+              )
+                throw new ProcessingTaskError("processing-snapshot-invalid");
+              if (operation.operation !== "build-archive")
+                return { route: "lane1" };
+              try {
+                if (active.aborted) throw new QueueInterruptedError();
+                if (!this.runtime.archive)
+                  throw new ProcessingTaskError("archive-unavailable");
+                if (operation.request.translate_only) {
+                  return {
+                    route: "lane2",
+                    state: { kind: "translate-only" },
+                  };
+                }
+                const publishedEventId = `${target.target_id}:${ARCHIVE_LANE1_PUBLISHED_EVENT}`;
+                const alreadyPublishedInJob = Boolean(
+                  await this.repository.getEvent(jobId, publishedEventId),
+                );
+                const resumeCheck =
+                  await this.runtime.archive.checkLane1Complete(
+                    operation.request,
+                    active,
+                    alreadyPublishedInJob,
+                  );
+                if (!resumeCheck.complete) return { route: "lane1" };
+                if (!alreadyPublishedInJob) {
+                  await this.recordLane1Published(
+                    jobId,
+                    target.target_id,
+                    operation.request.literature_id,
+                  );
+                }
+                if (resumeCheck.needsLane2) {
+                  return {
+                    route: "lane2",
+                    state: {
+                      kind: "archive",
+                      vocabularyBefore: resumeCheck.vocabularyBefore,
+                    },
+                  };
+                }
+                const result = await this.runtime.archive.summarize(
+                  operation.request.literature_id,
+                  resumeCheck.vocabularyBefore,
+                );
+                const disposition = await this.settleOperationResult(
+                  jobId,
+                  target.target_id,
+                  operation,
                   result,
-                },
-                created_at: new Date().toISOString(),
-              });
-              throw new ProcessingTaskError("parser-partial-failure");
-            }
-            if (
-              operation.operation === "build-archive" &&
-              result.outcome === "failed"
-            ) {
-              await this.repository.appendEvent({
-                event_id: `archive-partial:${randomUUID()}`,
-                job_id: jobId,
-                sequence: -1,
-                kind: "processing-partial-result",
-                payload: {
-                  target_id: target.target_id,
-                  operation: operation.operation,
+                );
+                return { route: "settled", disposition };
+              } catch (error) {
+                this.translateTargetError(error, active);
+              }
+            },
+            runLane1: async (target, active) => {
+              const operation = request.operations[target.ordinal];
+              if (
+                !operation ||
+                target.target_id !== `${jobId}:${target.ordinal}`
+              )
+                throw new ProcessingTaskError("processing-snapshot-invalid");
+              try {
+                if (active.aborted) throw new QueueInterruptedError();
+                if (operation.operation !== "build-archive") {
+                  const result = await this.perform(
+                    operation,
+                    active,
+                    jobId,
+                    target.target_id,
+                  );
+                  const disposition = await this.settleOperationResult(
+                    jobId,
+                    target.target_id,
+                    operation,
+                    result,
+                  );
+                  return { next: "done", disposition };
+                }
+                if (!this.runtime.archive)
+                  throw new ProcessingTaskError("archive-unavailable");
+                const lane1 = await withActivity(
+                  {
+                    operation: "build-archive",
+                    target_id: target.target_id,
+                    literature_id: operation.request.literature_id,
+                  },
+                  () =>
+                    this.runtime.archive!.buildLane1(
+                      operation.request,
+                      active,
+                      jobId,
+                    ),
+                );
+                if (lane1.kind === "done") {
+                  if (lane1.published) {
+                    await this.recordLane1Published(
+                      jobId,
+                      target.target_id,
+                      operation.request.literature_id,
+                    );
+                  }
+                  const disposition = await this.settleOperationResult(
+                    jobId,
+                    target.target_id,
+                    operation,
+                    lane1.result,
+                  );
+                  return { next: "done", disposition };
+                }
+                await this.recordLane1Published(
+                  jobId,
+                  target.target_id,
+                  operation.request.literature_id,
+                );
+                return {
+                  next: "lane2",
+                  state: {
+                    kind: "archive",
+                    vocabularyBefore: lane1.vocabularyBefore,
+                    runId: lane1.runId,
+                  },
+                };
+              } catch (error) {
+                this.translateTargetError(error, active);
+              }
+            },
+            runLane2: async (target, state, active) => {
+              const operation = request.operations[target.ordinal];
+              if (
+                !operation ||
+                operation.operation !== "build-archive" ||
+                target.target_id !== `${jobId}:${target.ordinal}`
+              )
+                throw new ProcessingTaskError("processing-snapshot-invalid");
+              try {
+                if (active.aborted) throw new QueueInterruptedError();
+                if (!this.runtime.archive)
+                  throw new ProcessingTaskError("archive-unavailable");
+                const result = await withActivity(
+                  {
+                    operation: "build-archive",
+                    target_id: target.target_id,
+                    literature_id: operation.request.literature_id,
+                  },
+                  () =>
+                    state.kind === "translate-only"
+                      ? this.runtime.archive!.build(
+                          operation.request,
+                          active,
+                          jobId,
+                        )
+                      : this.runtime.archive!.buildLane2(
+                          operation.request,
+                          state.vocabularyBefore,
+                          active,
+                          jobId,
+                          state.runId,
+                        ),
+                );
+                return await this.settleOperationResult(
+                  jobId,
+                  target.target_id,
+                  operation,
                   result,
-                },
-                created_at: new Date().toISOString(),
-              });
-              const archiveIssues = Array.isArray(result.issues)
-                ? (result.issues as ReadonlyArray<{
-                    readonly step?: unknown;
-                    readonly affects_readiness?: unknown;
-                    readonly resolution?: unknown;
-                    readonly detail?: {
-                      readonly stop?: {
-                        readonly code?: unknown;
-                        readonly retryable?: unknown;
-                      };
-                    };
-                  }>)
-                : [];
-              const unresolved = archiveIssues.filter(
-                (issue) => issue.resolution === null,
+                );
+              } catch (error) {
+                this.translateTargetError(error, active);
+              }
+            },
+          },
+          {
+            signal,
+            lane1_concurrency: this.maxConcurrent,
+            lane2_concurrency: this.archiveLane2Concurrent,
+            boot_id: this.bootId,
+            workspace_id: `processing:${jobId}`,
+            max_retries: 0,
+            max_targets: request.operations.length,
+            stage_for_target: stageForTarget,
+          },
+        );
+      } else {
+        results = await this.queue.runUntilIdle(
+          jobId,
+          async (target, active) => {
+            const resultId = `${target.target_id}:result`;
+            // The immutable operation receipt wins even if the process died before marking its attempt complete.
+            const saved = await this.repository.getEvent(jobId, resultId);
+            if (saved)
+              return (saved.payload as { disposition?: unknown })
+                .disposition === "skipped"
+                ? "skipped"
+                : "completed";
+            const operation = request.operations[target.ordinal];
+            if (!operation || target.target_id !== `${jobId}:${target.ordinal}`)
+              throw new ProcessingTaskError("processing-snapshot-invalid");
+            try {
+              if (active.aborted) throw new QueueInterruptedError();
+              const result = await this.perform(
+                operation,
+                active,
+                jobId,
+                target.target_id,
               );
-              const blocking = unresolved.filter(
-                (issue) => issue.affects_readiness === true,
-              );
-              const relevant = blocking.length > 0 ? blocking : unresolved;
-              const stops = relevant
-                .map((issue) => ({
-                  step: typeof issue.step === "string" ? issue.step : null,
-                  code:
-                    typeof issue.detail?.stop?.code === "string"
-                      ? issue.detail.stop.code
-                      : null,
-                  retryable: issue.detail?.stop?.retryable === true,
-                }))
-                .filter((entry) => entry.code !== null);
-              const retryable = stops.some((entry) => entry.retryable);
-              const firstStop = stops[0];
-              const reason = firstStop
-                ? firstStop.step
-                  ? `Archive build failed at ${firstStop.step} (${firstStop.code}).`
-                  : `Archive build failed (${firstStop.code}).`
-                : undefined;
-              throw new ProcessingTaskError("archive-failed", {
-                retryable,
-                ...(reason ? { reason } : {}),
-              });
-            }
-            const disposition =
-              ["blocked", "needs-parse", "needs-pdf", "excluded"].includes(
-                String(result.outcome),
-              ) ||
-              // A translation on request that had nothing to do (spec 9.6.1).
-              (operation.operation === "build-archive" &&
-                [
-                  "skipped",
-                  "translation-needs-proofread",
-                  "archive-busy",
-                ].includes(String(result.outcome))) ||
-              ((operation.operation === "recognize-literature" ||
-                operation.operation === "read-bibliography-from-text") &&
-                result.outcome === "skipped")
-                ? ("skipped" as const)
-                : ("completed" as const);
-            await this.repository.appendEvent({
-              event_id: resultId,
-              job_id: jobId,
-              sequence: -1,
-              kind: "processing-result",
-              payload: {
-                target_id: target.target_id,
-                operation: operation.operation,
+              return await this.settleOperationResult(
+                jobId,
+                target.target_id,
+                operation,
                 result,
-                disposition,
-              },
-              created_at: new Date().toISOString(),
-            });
-            return disposition;
-          } catch (error) {
-            if (active.aborted) throw new QueueInterruptedError();
-            const code =
-              error &&
-              typeof error === "object" &&
-              "code" in error &&
-              typeof error.code === "string" &&
-              /^[a-z][a-z0-9-]{1,95}$/u.test(error.code)
-                ? error.code
-                : "processing-failed";
-            const unconfigured = [
-              "knowledge-unconfigured",
-              "agent-role-unconfigured",
-              "agent-unconfigured",
-              "agent-configuration",
-            ].includes(code);
-            throw new QueueTargetFailureError({
-              code,
-              reason:
-                error instanceof ProcessingTaskError && error.reason
-                  ? error.reason
-                  : error &&
-                      typeof error === "object" &&
-                      "reason" in error &&
-                      typeof error.reason === "string" &&
-                      /^agent-[a-z-]{1,56}$/u.test(error.reason)
-                    ? error.reason
-                    : unconfigured
-                      ? "The analysis model binding is missing or unavailable."
-                      : "The requested product operation did not complete.",
-              action: unconfigured
-                ? "Configure the analysis model, restart the service, then explicitly retry the task."
-                : "Read the failure and retained artifacts before explicitly retrying.",
-              retryable: !!(
-                error &&
-                typeof error === "object" &&
-                "retryable" in error &&
-                error.retryable === true
-              ),
-            });
-          }
-        },
-        {
-          signal,
-          concurrency: hasArchive ? this.maxConcurrent : 1,
-          boot_id: this.bootId,
-          workspace_id: `processing:${jobId}`,
-          max_retries: 0,
-          max_targets: request.operations.length,
-          stage_for_target: (target) =>
-            request.operations[target.ordinal]?.operation === "parse-documents"
-              ? "parsing"
-              : [
-                    "assess-article-identity",
-                    "acquire-metadata",
-                    "recognize-literature",
-                    "read-bibliography-from-text",
-                    "duplicate-scan",
-                  ].includes(request.operations[target.ordinal]!.operation)
-                ? "literature"
-                : "analysis",
-        },
-      );
+              );
+            } catch (error) {
+              this.translateTargetError(error, active);
+            }
+          },
+          {
+            signal,
+            concurrency: 1,
+            boot_id: this.bootId,
+            workspace_id: `processing:${jobId}`,
+            max_retries: 0,
+            max_targets: request.operations.length,
+            stage_for_target: stageForTarget,
+          },
+        );
+      }
     } finally {
       if (hasArchive)
         await this.runtime.archive?.finish(jobId, this.repository);

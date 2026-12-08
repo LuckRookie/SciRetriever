@@ -12,7 +12,7 @@
 
 `input-key.ts` 统一步骤复用键；`reuse.ts` 只读检查当前原稿、人工决定、方法、模型及各步缓存，供启动前预估完整可复用篇数，不把部分复用计作整篇复用。
 
-建档步骤为 `arrange → proofread → render → layers → metadata → references → tags → translate → align`（ADR 0074 第 5 节、ADR 0076）：翻译之前的各步只用原文。整理、校订或渲染没有完成时整篇停下；文章性质被排除（`EXCLUDED`）时跳过 `references` 与 `tags`，`translate` 与 `align` 仍执行；非排除文献的 `metadata` 缺必填项（如预印本缺 `publication_form`）仍使文献无法就绪，但 `references`、`tags`、`translate`、`align` 照常执行。批次结束的词表整理（`consolidate`）除写入 `archive_batch_hooks` 外，同样以 `literature_id=''`、`step='consolidate'` 记入 `task_steps` 与 `archive_attempts`。
+建档步骤分两道执行：第一道 `arrange → proofread → render → metadata → references → tags`，第二道 `layers → translate → align`（合为 `ARCHIVE_STEPS`）。第一道完成后释放第一道并发位并进入第二道队列；整理、校订或渲染未完成时整篇停下，不进入第二道；`render` 完成时第二道照常执行。文章性质被排除（`EXCLUDED`）时第一道跳过 `references` 与 `tags`，第二道照常执行；非排除文献的 `metadata` 缺必填项仍使文献无法就绪，但 `references`、`tags` 与第二道照常执行。恢复或重做时 `checkLane1Complete` 按步骤回执（及 `text-pipeline.ts` 的 `isTextCurrent` 只读校验）判断第一道是否已完成，已完成的直接进入第二道。批次结束的词表整理（`consolidate`）除写入 `archive_batch_hooks` 外，同样以 `literature_id=''`、`step='consolidate'` 记入 `task_steps` 与 `archive_attempts`。
 
 `layers`（ADR 0069，实现在 `layers/document.ts`）只在主 PDF 上执行，只写原文语言的版本，输入键为“主 PDF、校订稿内容版本、阅读层文件版本”；只有 `from_step: layers` 强制重做。失败不中断后面的步骤、不影响就绪；原因为 `layers-incomplete` 与 `layers-unavailable`（原始失败码记在 `output.failure_code`）。运行时没有接上 `layers` 时这一步不出现。
 
