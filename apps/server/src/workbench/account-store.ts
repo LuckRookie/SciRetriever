@@ -98,10 +98,13 @@ export interface AccountDefaultQuotas {
   readonly parsing: number | null;
 }
 
+export type AccountQuotaLimitSource = "account" | "default";
+
 export interface AccountUsageCategorySummary {
   readonly category: AccountQuotaCategory;
   readonly used: number;
   readonly limit: number | null;
+  readonly limit_source: AccountQuotaLimitSource;
   readonly warning: boolean;
   readonly exhausted: boolean;
 }
@@ -157,10 +160,18 @@ export function summarizeUsageCategory(
   category: AccountQuotaCategory,
   used: number,
   limit: number | null,
+  limitSource: AccountQuotaLimitSource = "default",
 ): AccountUsageCategorySummary {
   const exhausted = limit !== null && used >= limit;
   const warning = limit !== null && limit > 0 && used * 5 >= limit * 4;
-  return { category, used, limit, warning, exhausted };
+  return {
+    category,
+    used,
+    limit,
+    limit_source: limitSource,
+    warning,
+    exhausted,
+  };
 }
 
 export class AccountStoreError extends Error {
@@ -1754,11 +1765,13 @@ export class AccountStore {
       usedByCategory.set(row.category, Number(row.amount));
     }
     const categories = ACCOUNT_QUOTA_CATEGORIES.map((category) => {
-      const limit = overrides.has(category)
-        ? overrides.get(category)!
-        : defaults[category];
+      const hasOverride = overrides.has(category);
+      const limit = hasOverride ? overrides.get(category)! : defaults[category];
+      const limitSource: AccountQuotaLimitSource = hasOverride
+        ? "account"
+        : "default";
       const used = usedByCategory.get(category) ?? 0;
-      return summarizeUsageCategory(category, used, limit);
+      return summarizeUsageCategory(category, used, limit, limitSource);
     });
     return { month, categories };
   }

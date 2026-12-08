@@ -976,16 +976,36 @@ export class ExecutionQueue {
       const lane2Settled = await lane2Promise;
       while (lane2Queue.length > 0) {
         const entry = lane2Queue.shift()!;
-        results.push(
-          await this.settleClaimedFailure(
-            jobId,
-            entry.claimed,
-            new QueueInterruptedError(),
-            maxRetries,
-            retryDelay,
-            batch,
-          ),
-        );
+        if (paused) {
+          await this.repository.updateTarget(
+            entry.claimed.target.target_id,
+            "queued",
+            "pending",
+          );
+          await this.repository.finishAttempt(
+            entry.claimed.attemptId,
+            "interrupted",
+            new Date().toISOString(),
+            null,
+            null,
+          );
+          results.push({
+            target_id: entry.claimed.target.target_id,
+            outcome: "interrupted",
+            failure: null,
+          });
+        } else {
+          results.push(
+            await this.settleClaimedFailure(
+              jobId,
+              entry.claimed,
+              new QueueInterruptedError(),
+              maxRetries,
+              retryDelay,
+              batch,
+            ),
+          );
+        }
       }
       const failed = [...lane1Settled, ...lane2Settled].find(
         (r) => r.status === "rejected",

@@ -492,6 +492,8 @@ CREATE TABLE usage_entries(
   - 管理员调高额度、清除额度，或到了下个月，门户发 IPC `quota-available {category}`，库进程恢复因此暂停的任务。
   - 库进程没打开时，下次打开会在恢复任务时重新检查。
 - **暂停的记法（不改 catalog schema）**：沿用现有的暂停（任务 `paused`），这次尝试的 `failure_code` 为 `quota-exhausted`，并写一条 `attempt-paused-for-assistance` 事件，载荷带 `failure.code` 与 `category`。任务读取投影出 `pause_reason` 与 `pause_category`。已开始的并行步骤照常做完。
+- 因 `quota-exhausted` 暂停的篇在进度里算未处理，不算失败；任务读取的 `failures` 里也不列这次暂停。
+- 每一类的用量带 `limit_source`：`account`（单独设的）或 `default`（用默认值）。
 - `limit` 为 0 时，`exhausted` 为 true、`warning` 为 false。`/api/account/usage` 不需要库进程打开。
 - **提示**：
   - 某一类用到 80% 时，`GET /api/account/usage` 带 `warning: true`；

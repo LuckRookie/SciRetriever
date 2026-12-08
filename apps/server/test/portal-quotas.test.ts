@@ -250,13 +250,15 @@ describe("AccountStore v2 -> v3 upgrade, conversion & warning math (spec §11.3)
       category: "agents",
       used: 79,
       limit: 100,
+      limit_source: "default",
       warning: false,
       exhausted: false,
     });
-    expect(summarizeUsageCategory("agents", 80, 100)).toEqual({
+    expect(summarizeUsageCategory("agents", 80, 100, "account")).toEqual({
       category: "agents",
       used: 80,
       limit: 100,
+      limit_source: "account",
       warning: true,
       exhausted: false,
     });
@@ -264,6 +266,7 @@ describe("AccountStore v2 -> v3 upgrade, conversion & warning math (spec §11.3)
       category: "agents",
       used: 100,
       limit: 100,
+      limit_source: "default",
       warning: true,
       exhausted: true,
     });
@@ -271,13 +274,15 @@ describe("AccountStore v2 -> v3 upgrade, conversion & warning math (spec §11.3)
       category: "parsing",
       used: 0,
       limit: 0,
+      limit_source: "default",
       warning: false,
       exhausted: true,
     });
-    expect(summarizeUsageCategory("agents", 99999, null)).toEqual({
+    expect(summarizeUsageCategory("agents", 99999, null, "account")).toEqual({
       category: "agents",
       used: 99999,
       limit: null,
+      limit_source: "account",
       warning: false,
       exhausted: false,
     });
@@ -331,30 +336,51 @@ describe("AccountStore v2 -> v3 upgrade, conversion & warning math (spec §11.3)
       category: "agents",
       used: 400,
       limit: 500,
+      limit_source: "default",
       warning: true,
       exhausted: false,
     });
 
-    // Explicit NULL override -> unlimited despite system default 500.
+    // Explicit NULL override -> unlimited despite system default 500, limit_source === "account".
     const setUnlimited = store.setAccountQuotas({
       targetAccountId: admin.account_id,
       actorAccountId: admin.account_id,
       agents: null,
     });
     expect(setUnlimited).toEqual({ ok: true, changed: ["agents"] });
+    expect(
+      store.getUsageSummary(admin.account_id, month, {
+        agents: 500,
+        parsing: 10,
+      }).categories[0],
+    ).toMatchObject({
+      category: "agents",
+      limit: null,
+      limit_source: "account",
+    });
     expect(store.checkQuota(admin.account_id, month, "agents", 500)).toEqual({
       allowed: true,
       used: 400,
       limit: null,
     });
 
-    // Reset falls back to system default 500.
+    // Reset falls back to system default 500, limit_source === "default".
     const resetRes = store.setAccountQuotas({
       targetAccountId: admin.account_id,
       actorAccountId: admin.account_id,
       reset: ["agents"],
     });
     expect(resetRes).toEqual({ ok: true, changed: ["agents"] });
+    expect(
+      store.getUsageSummary(admin.account_id, month, {
+        agents: 500,
+        parsing: 10,
+      }).categories[0],
+    ).toMatchObject({
+      category: "agents",
+      limit: 500,
+      limit_source: "default",
+    });
     expect(store.checkQuota(admin.account_id, month, "agents", 500)).toEqual({
       allowed: true,
       used: 400,
@@ -504,6 +530,7 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
         category: "agents",
         used: 80,
         limit: 100,
+        limit_source: "default",
         warning: true,
         exhausted: false,
       },
@@ -511,6 +538,7 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
         category: "parsing",
         used: 0,
         limit: 10,
+        limit_source: "default",
         warning: false,
         exhausted: false,
       },
@@ -569,19 +597,22 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
         categories: Array<{
           category: string;
           limit: number | null;
+          limit_source: string;
           warning: boolean;
         }>;
       };
     };
     expect(setBody.account_id).toBe(aliceId);
     expect(setBody.usage.categories[0]!.limit).toBe(500);
+    expect(setBody.usage.categories[0]!.limit_source).toBe("account");
     expect(setBody.usage.categories[0]!.warning).toBe(false);
     expect(setBody.usage.categories[1]!.limit).toBeNull();
+    expect(setBody.usage.categories[1]!.limit_source).toBe("account");
     expect(quotaChangedCalls).toEqual([
       { accountId: aliceId, categories: ["agents", "parsing"] },
     ]);
 
-    // 5. GET /api/accounts includes `usage` on each row.
+    // 5. GET /api/accounts includes `usage` with `limit_source` on each row.
     const listRes = await fetch(
       `${portal.origin}/api/accounts?client_id=test-client`,
       { headers: { Cookie: adminCookie } },
@@ -596,6 +627,7 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
             category: string;
             used: number;
             limit: number | null;
+            limit_source: string;
           }>;
         };
       }>;
@@ -606,7 +638,28 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
       category: "agents",
       used: 80,
       limit: 500,
+      limit_source: "account",
     });
+    expect(aliceRow?.usage.categories[1]).toMatchObject({
+      category: "parsing",
+      used: 0,
+      limit: null,
+      limit_source: "account",
+    });
+    const adminRow = listBody.accounts.find((a) => a.id === admin.account_id);
+    expect(adminRow?.usage.categories[0]!.limit_source).toBe("default");
+    expect(adminRow?.usage.categories[1]!.limit_source).toBe("default");
+
+    // GET /api/account/usage for Alice also reflects `limit_source: "account"`.
+    const aliceUsageSet = (await (
+      await fetch(`${portal.origin}/api/account/usage`, {
+        headers: { Cookie: aliceCookie },
+      })
+    ).json()) as {
+      categories: Array<{ category: string; limit_source: string }>;
+    };
+    expect(aliceUsageSet.categories[0]!.limit_source).toBe("account");
+    expect(aliceUsageSet.categories[1]!.limit_source).toBe("account");
 
     // 6. Audit for Alice contains `account.set-quota`.
     const auditRes = await fetch(
@@ -642,10 +695,28 @@ describe("Portal HTTP quota routes, audit & member 403 (spec §11.4)", () => {
     );
     expect(resetRes.status).toBe(200);
     const resetBody = (await resetRes.json()) as {
-      usage: { categories: Array<{ category: string; limit: number | null }> };
+      usage: {
+        categories: Array<{
+          category: string;
+          limit: number | null;
+          limit_source: string;
+        }>;
+      };
     };
     expect(resetBody.usage.categories[0]!.limit).toBe(100);
+    expect(resetBody.usage.categories[0]!.limit_source).toBe("default");
     expect(resetBody.usage.categories[1]!.limit).toBe(10);
+    expect(resetBody.usage.categories[1]!.limit_source).toBe("default");
+
+    const aliceUsageAfterReset = (await (
+      await fetch(`${portal.origin}/api/account/usage`, {
+        headers: { Cookie: aliceCookie },
+      })
+    ).json()) as {
+      categories: Array<{ category: string; limit_source: string }>;
+    };
+    expect(aliceUsageAfterReset.categories[0]!.limit_source).toBe("default");
+    expect(aliceUsageAfterReset.categories[1]!.limit_source).toBe("default");
   });
 });
 

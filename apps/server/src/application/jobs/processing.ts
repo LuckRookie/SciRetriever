@@ -319,7 +319,11 @@ export async function readProcessingTaskWithEvents(
             "attempt-retry-scheduled",
             "target-budget-exhausted",
           ].includes(e.kind) &&
-            hasFailure(e.payload)),
+            hasFailure(e.payload) &&
+            !(
+              e.kind === "attempt-paused-for-assistance" &&
+              isQuotaExhaustedFailure(e.payload)
+            )),
       )
       .map((e) => e.payload),
   };
@@ -333,6 +337,18 @@ function hasFailure(payload: unknown): boolean {
     "failure" in payload &&
     payload.failure !== null &&
     payload.failure !== undefined
+  );
+}
+
+function isQuotaExhaustedFailure(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || !("failure" in payload))
+    return false;
+  const failure = payload.failure;
+  return (
+    !!failure &&
+    typeof failure === "object" &&
+    "code" in failure &&
+    failure.code === "quota-exhausted"
   );
 }
 

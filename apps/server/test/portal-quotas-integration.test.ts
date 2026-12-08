@@ -263,28 +263,30 @@ async function loginMember(
   return authCookie;
 }
 
+interface TaskDetailSnapshot {
+  readonly job: { readonly status: string };
+  readonly progress: { readonly total: number; readonly done: number };
+  readonly targets: ReadonlyArray<{
+    readonly stage: string;
+    readonly disposition: string;
+  }>;
+  readonly failures: readonly unknown[];
+  readonly pause_reason?: string;
+  readonly pause_category?: string;
+}
+
 async function waitForTask(
   client: Awaited<ReturnType<typeof attachClient>>,
   jobId: string,
-  predicate: (task: {
-    job: { status: string };
-    pause_reason?: string;
-    pause_category?: string;
-  }) => boolean,
+  predicate: (task: TaskDetailSnapshot) => boolean,
   timeoutMs = 15_000,
-) {
+): Promise<TaskDetailSnapshot> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown = null;
   while (Date.now() < deadline) {
     const res = await client.call(`/api/tasks/${encodeURIComponent(jobId)}`);
     if (res.status === 200) {
-      const { task } = (await res.json()) as {
-        task: {
-          job: { status: string };
-          pause_reason?: string;
-          pause_category?: string;
-        };
-      };
+      const { task } = (await res.json()) as { task: TaskDetailSnapshot };
       last = task;
       if (predicate(task)) return task;
     }
@@ -569,10 +571,42 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
     );
     expect(pausedAgents.pause_reason).toBe("quota-exhausted");
     expect(pausedAgents.pause_category).toBe("agents");
+    // Quota-exhausted pause must NOT count as a failure in detail or list progress:
+    // 1 done, 0 failed, 1 still pending/queued.
+    expect(pausedAgents.failures).toEqual([]);
+    expect(pausedAgents.progress).toEqual({ total: 2, done: 1 });
+    expect(
+      pausedAgents.targets.filter((t) => t.stage === "failed").length,
+    ).toBe(0);
+    expect(
+      pausedAgents.targets.filter((t) => t.stage === "completed").length,
+    ).toBe(1);
+    expect(
+      pausedAgents.targets.filter(
+        (t) => t.stage === "queued" && t.disposition === "pending",
+      ).length,
+    ).toBe(1);
+    const pausedListRes = await alice.call("/api/tasks");
+    expect(pausedListRes.status).toBe(200);
+    const pausedList = (await pausedListRes.json()) as {
+      tasks: Array<{
+        job_id: string;
+        status: string;
+        pause_reason?: string;
+        progress: { total: number; done: number };
+      }>;
+    };
+    const pausedRow = pausedList.tasks.find((t) => t.job_id === agentsJobId);
+    expect(pausedRow).toMatchObject({
+      job_id: agentsJobId,
+      status: "paused",
+      pause_reason: "quota-exhausted",
+      progress: { total: 2, done: 1 },
+    });
     // Step 1 completed fully (not interrupted); Step 2 never called the model!
     expect(systemLlm.getStats()).toEqual({ totalCalls: 1, completedCalls: 1 });
 
-    // Verify GET /api/account/usage shows 300 / 200 (converted with weight 2.0), warning & exhausted!
+    // Verify GET /api/account/usage shows 300 / 200 (converted with weight 2.0), limit_source: "default", warning & exhausted!
     const aliceUsageAfterStep1 = (await (
       await fetch(`${origin}/api/account/usage`, {
         headers: { Cookie: aliceAuth },
@@ -583,6 +617,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
         category: string;
         used: number;
         limit: number | null;
+        limit_source: string;
         warning: boolean;
         exhausted: boolean;
       }>;
@@ -597,11 +632,12 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       category: "agents",
       used: 300,
       limit: 200,
+      limit_source: "default",
       warning: true,
       exhausted: true,
     });
 
-    // Verify GET /api/accounts includes Alice's usage.
+    // Verify GET /api/accounts includes Alice's usage with limit_source.
     const accountsList = (await (await admin.call("/api/accounts")).json()) as {
       accounts: Array<{
         id: string;
@@ -611,6 +647,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
             category: string;
             used: number;
             limit: number | null;
+            limit_source: string;
           }>;
         };
       }>;
@@ -620,6 +657,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       category: "agents",
       used: 300,
       limit: 200,
+      limit_source: "default",
     });
 
     // Verify member cannot call POST /api/accounts/<id>/quota -> 403.
@@ -641,9 +679,27 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       (t) => t.job.status === "completed",
     );
     expect(completedAgents.job.status).toBe("completed");
+    expect(completedAgents.failures).toEqual([]);
+    expect(completedAgents.progress).toEqual({ total: 2, done: 2 });
+    expect(
+      completedAgents.targets.filter((t) => t.stage === "completed").length,
+    ).toBe(2);
+    const completedList = (await (await alice.call("/api/tasks")).json()) as {
+      tasks: Array<{
+        job_id: string;
+        status: string;
+        progress: { total: number; done: number };
+      }>;
+    };
+    expect(
+      completedList.tasks.find((t) => t.job_id === agentsJobId),
+    ).toMatchObject({
+      status: "completed",
+      progress: { total: 2, done: 2 },
+    });
     expect(systemLlm.getStats()).toEqual({ totalCalls: 2, completedCalls: 2 });
 
-    // Usage is now 600 / 700 -> 85.7% >= 80% -> warning: true, exhausted: false!
+    // Usage is now 600 / 700 -> limit_source: "account", 85.7% >= 80% -> warning: true, exhausted: false!
     const aliceUsageAfterResume = (await (
       await fetch(`${origin}/api/account/usage`, {
         headers: { Cookie: aliceAuth },
@@ -653,6 +709,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
         category: string;
         used: number;
         limit: number | null;
+        limit_source: string;
         warning: boolean;
         exhausted: boolean;
       }>;
@@ -661,6 +718,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       category: "agents",
       used: 600,
       limit: 700,
+      limit_source: "account",
       warning: true,
       exhausted: false,
     });
@@ -750,6 +808,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       category: "agents",
       used: 300,
       limit: 700,
+      limit_source: "account",
       warning: false,
       exhausted: false,
     });
@@ -804,6 +863,8 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
     );
     expect(pausedParse.pause_reason).toBe("quota-exhausted");
     expect(pausedParse.pause_category).toBe("parsing");
+    expect(pausedParse.failures).toEqual([]);
+    expect(pausedParse.progress).toEqual({ total: 2, done: 1 });
     expect(systemMineru.getStats().totalParses).toBe(1);
 
     // Clear parsing limit to unlimited (null) -> task resumes and parses p2.
@@ -821,6 +882,8 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       (t) => t.job.status === "completed",
     );
     expect(completedParse.job.status).toBe("completed");
+    expect(completedParse.failures).toEqual([]);
+    expect(completedParse.progress).toEqual({ total: 2, done: 2 });
     expect(systemMineru.getStats().totalParses).toBe(2);
   }, 60_000);
 });
