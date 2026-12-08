@@ -347,6 +347,8 @@ export default function Settings() {
       marks?: string[];
       /** A group save: only these fields were published; the rest keep the draft. */
       fields?: readonly (readonly [string, string])[];
+      /** The block whose save this is (its button's label): only it shows 保存中. */
+      block?: string;
     }) => {
       if (!snapshot) throw new Error("当前配置尚未读取，请刷新后重试。");
       return api.request("/api/configuration/publish-json", {
@@ -436,6 +438,8 @@ export default function Settings() {
       guard.current = false;
     },
   });
+  /** The save button being pressed, while its save starts. */
+  const pressed = useRef<string | null>(null);
   const save = (
     sections: string[],
     configuration = draft,
@@ -444,7 +448,12 @@ export default function Settings() {
     if (!configuration || guard.current) return;
     guard.current = true;
     setMessage("正在校验并保存…");
-    publish.mutate({ sections, configuration, ...(marks ? { marks } : {}) });
+    publish.mutate({
+      sections,
+      configuration,
+      ...(marks ? { marks } : {}),
+      ...(pressed.current ? { block: pressed.current } : {}),
+    });
   };
   const savedConfiguration = snapshot
     ? record(snapshot.configuration, "saved configuration")
@@ -568,22 +577,45 @@ export default function Settings() {
    * A block's last row (page specs “设置”): its save at the bottom right, with
    * “有未保存的改动” beside it while there is something to save.
    */
-  const saveFooter = (isDirty: boolean, label: string, onPress: () => void) =>
-    member ? null : (
+  /**
+   * Each block's save is its own (page specs “设置”): only the block being
+   * saved shows 保存中. Saves go one at a time, each against the revision
+   * the last one left (the configuration's compare-and-set), so while one
+   * runs another block with changes waits, saying why.
+   */
+  const saveFooter = (isDirty: boolean, label: string, onPress: () => void) => {
+    if (member) return null;
+    const saving = publish.isPending && publish.variables?.block === label,
+      waiting = isDirty && publish.isPending && !saving;
+    return (
       <>
         {isDirty ? (
           <span className="ui-block-footer-note">有未保存的改动</span>
         ) : null}
         <Button
           variant={isDirty ? "primary" : "secondary"}
-          isPending={isDirty && publish.isPending}
-          disabledReason={isDirty ? undefined : "尚无改动"}
-          onPress={onPress}
+          isPending={saving}
+          disabledReason={
+            !isDirty
+              ? "尚无改动"
+              : waiting
+                ? "另一块正在保存，完成后再保存这一块"
+                : undefined
+          }
+          onPress={() => {
+            pressed.current = label;
+            try {
+              onPress();
+            } finally {
+              pressed.current = null;
+            }
+          }}
         >
           {label}
         </Button>
       </>
     );
+  };
   const saveButton = (
     names: string[],
     label: string,
@@ -602,7 +634,12 @@ export default function Settings() {
     if (guard.current) return;
     guard.current = true;
     setMessage("正在校验并保存…");
-    publish.mutate({ sections, configuration, fields: GROUPS[group] });
+    publish.mutate({
+      sections,
+      configuration,
+      fields: GROUPS[group],
+      ...(pressed.current ? { block: pressed.current } : {}),
+    });
   };
   const groupFooter = (group: Group, label: string) =>
     saveFooter(groupDirty(group), label, () => saveGroup(group));

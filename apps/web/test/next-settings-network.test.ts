@@ -69,14 +69,42 @@ it("saves the proxy and the requesters that use it separately, tests the proxy, 
     await page
       .getByRole("textbox", { name: "代理地址", exact: true })
       .fill("http://127.0.0.1:7891");
-    await page
-      .getByRole("button", { name: "保存代理范围", exact: true })
-      .click();
+    // The page's save ends after it reads the saved configuration's status
+    // back: held here, so the save is caught while it runs.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const status = (url: URL) => url.pathname === "/api/configuration/status";
+    const passed: Promise<void>[] = [];
+    await page.route(status, (route) => {
+      const pass = held.then(() => route.continue());
+      passed.push(pass);
+      return pass;
+    });
+    const routesSave = page.getByRole("button", {
+        name: "保存代理范围",
+        exact: true,
+      }),
+      proxySave = page.getByRole("button", { name: "保存代理", exact: true });
+    await routesSave.click();
     await expect
       .poll(async () => (await owner!.read()).configuration.network.via_proxy)
       .toMatchObject({ sources: ["semantic-scholar"], browser: true });
-    // Saved on the service first; the page's save ends after it reads the
-    // saved configuration's status back, its buttons pending until then.
+    // Only the block being saved shows 保存中; the other one, with its own
+    // change, waits and says why (saves go one at a time, revision by
+    // revision), never 保存中.
+    await page
+      .locator('.ui-button[data-pending="true"]', { hasText: "保存代理范围" })
+      .waitFor();
+    expect(await proxySave.getAttribute("data-pending")).toBeNull();
+    expect(await proxySave.isDisabled()).toBe(true);
+    expect(
+      await page
+        .locator(`#${await proxySave.getAttribute("aria-describedby")}`)
+        .textContent(),
+    ).toBe("另一块正在保存，完成后再保存这一块");
+    release();
+    await Promise.all(passed);
+    await page.unroute(status);
     await page.waitForFunction(
       () => !document.querySelector(".ui-button[data-pending]"),
     );
