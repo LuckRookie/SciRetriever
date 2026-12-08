@@ -274,12 +274,34 @@ it("counts a unit whose formula came back changed as not translated", async () =
       };
     });
     await e.submit("translate-formula");
-    expect(await step(e)).toMatchObject({
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({
       status: "failed",
       reason: "translation-incomplete",
     });
+    expect(receipt.output.translation).toMatchObject({
+      status: "partial",
+      missing: 1,
+      repair_rounds: 2,
+      repaired: 0,
+    });
+    expect(receipt.output.stats).toMatchObject({
+      repair_rounds: 2,
+      repaired_units: 0,
+    });
+    expect(receipt.calls).toBe(3);
+    expect(receipt.input_tokens).toBe(300);
+    // Asked once in round 1 + twice in repair rounds, alone in both repair rounds.
     const asked = e.requests.flat().filter((t) => t.includes("$E_{1}=h\\nu$"));
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
+    expect(e.requests.slice(1)).toEqual([
+      [
+        "Fixture Author studies synthetic spectroscopy where $E_{1}=h\\nu$ holds.",
+      ],
+      [
+        "Fixture Author studies synthetic spectroscopy where $E_{1}=h\\nu$ holds.",
+      ],
+    ]);
     expect((await e.app.archive.status(e.id)).status).toBe("READY");
   } finally {
     await e.close();
@@ -711,6 +733,134 @@ it("translates a paragraph merged across pages as one unit and places it back on
     expect(
       await e.app.fullTextTranslation.summary(e.id, "zh-Hans"),
     ).toMatchObject({ state: "complete", page_count: 2 });
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("repairs 3 omitted units after round 1 without resending accepted units and counts total usage", async () => {
+  const e = await fixture();
+  try {
+    const droppedOnRound1 = new Set([
+      "Abstract",
+      "A complete synthetic study.",
+      "Spectroscopy is the main theme.",
+    ]);
+    let round1Done = false;
+    e.setTranslation((input) => {
+      e.requests.push(input.units.map((u) => u.text));
+      if (!round1Done) {
+        round1Done = true;
+        return reply(input.units, (t) => droppedOnRound1.has(t));
+      }
+      return reply(input.units);
+    });
+    await e.submit("translate-repair-all");
+    const state = await e.app.archive.status(e.id);
+    expect(state.status).toBe("READY");
+    expect(state.issues.filter((i) => i.step === "translate")).toEqual([]);
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({ status: "done", reason: null });
+    expect(receipt.output.translation).toMatchObject({
+      status: "complete",
+      missing: 0,
+      repair_rounds: 1,
+      repaired: 3,
+    });
+    expect(receipt.output.stats).toMatchObject({
+      repair_rounds: 1,
+      repaired_units: 3,
+    });
+    // 1 initial batch + 3 single-unit repair calls, all counted in the same step usage.
+    expect(receipt.calls).toBe(4);
+    expect(receipt.input_tokens).toBe(400);
+    expect(receipt.output.usage).toMatchObject({
+      calls: 4,
+      input_tokens: 400,
+      usage_complete: true,
+    });
+    // Repair round sent ONLY the 3 omitted units (1 per request), never any accepted unit.
+    expect(e.requests).toHaveLength(4);
+    expect(e.requests.slice(1).every((r) => r.length === 1)).toBe(true);
+    expect(e.requests.slice(1).flat().sort()).toEqual(
+      [...droppedOnRound1].sort(),
+    );
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("sends only still-missing units across up to 2 repair rounds and fails partial if a formula unit still mismatches", async () => {
+  const e = await fixture();
+  try {
+    let callIndex = 0;
+    const seenCounts = new Map<string, number>();
+    e.setTranslation((input) => {
+      callIndex++;
+      e.requests.push(input.units.map((u) => u.text));
+      return {
+        translations: input.units.flatMap((u) => {
+          const n = (seenCounts.get(u.text) ?? 0) + 1;
+          seenCounts.set(u.text, n);
+          // Formula unit always returns a changed formula -> rejected every round.
+          if (u.text.includes("$E_{1}=h\\nu$")) {
+            return [
+              {
+                id: u.id,
+                translation: `译文：${u.text.replace("h\\nu", "h\\mu")}`,
+              },
+            ];
+          }
+          // Missing on round 1, recovered in repair round 1.
+          if (u.text === "A complete synthetic study." && n === 1) return [];
+          // Missing on round 1 and repair round 1, recovered in repair round 2.
+          if (u.text === "Spectroscopy is the main theme." && n <= 2) return [];
+          return [{ id: u.id, translation: `译文：${u.text}` }];
+        }),
+      };
+    });
+    await e.submit("translate-repair-two-rounds");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({
+      status: "failed",
+      reason: "translation-incomplete",
+    });
+    expect(receipt.output.translation).toMatchObject({
+      status: "partial",
+      missing: 1,
+      repair_rounds: 2,
+      repaired: 2,
+    });
+    expect(receipt.output.stats).toMatchObject({
+      repair_rounds: 2,
+      repaired_units: 2,
+    });
+    // 1 initial batch + 3 in repair round 1 + 2 in repair round 2 = 6 calls.
+    expect(callIndex).toBe(6);
+    expect(receipt.calls).toBe(6);
+    expect(receipt.input_tokens).toBe(600);
+    // Accepted units from round 1 were asked once; round-1-repaired unit asked twice;
+    // round-2-repaired & always-bad formula unit asked 3 times.
+    expect(seenCounts.get("Abstract")).toBe(1);
+    expect(seenCounts.get("Introduction")).toBe(1);
+    expect(seenCounts.get("Conclusion")).toBe(1);
+    expect(seenCounts.get("A complete synthetic study.")).toBe(2);
+    expect(seenCounts.get("Spectroscopy is the main theme.")).toBe(3);
+    expect(
+      seenCounts.get(
+        "Fixture Author studies synthetic spectroscopy where $E_{1}=h\\nu$ holds.",
+      ),
+    ).toBe(3);
+    // Both repaired units were published in the partial translation file.
+    const part = await main(e);
+    const read = await whole(e, part.document_version_id!);
+    expect(read.units.state).toBe("partial");
+    expect(read.units.units.filter((u) => u.translation !== null)).toHaveLength(
+      5,
+    );
+    expect(read.units.units.filter((u) => u.translation === null)).toHaveLength(
+      1,
+    );
   } finally {
     await e.close();
   }

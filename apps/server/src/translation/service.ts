@@ -191,7 +191,11 @@ export class TranslationService {
       readonly units: readonly { readonly id: string; readonly text: string }[];
     },
     language: TranslationLanguage,
-    options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
+    options: {
+      readonly force?: boolean;
+      readonly retry?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
   ): Promise<{
     translations: Map<string, { translation: string; model: string }>;
     usage: UnitTranslationUsage;
@@ -336,7 +340,7 @@ export class TranslationService {
       const missing = group.filter((w) => !translations.has(w.id));
       if (missing.length && retry) await ask(missing, false);
     };
-    await ask(wanted, true);
+    await ask(wanted, options.retry ?? true);
     return { translations, usage: usage(), truncated };
   }
   /**

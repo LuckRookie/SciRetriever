@@ -37,6 +37,8 @@ import {
   type UnitTranslationUsage,
 } from "./service.js";
 
+const ALIGNMENT_REPAIR_MAX_ROUNDS = 2;
+
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const sha = (text: string) =>
   createHash("sha256").update(text, "utf8").digest("hex");
@@ -551,6 +553,8 @@ export class DocumentAlignmentService {
         requested: 0,
         batches: 0,
         truncated: 0,
+        repair_rounds: 0,
+        repaired: 0,
         source_chunks: 0,
         translation_chunks: 0,
         matched_source_chunks: 0,
@@ -568,6 +572,8 @@ export class DocumentAlignmentService {
         requested_units: 0,
         batches: 0,
         truncated_units: 0,
+        repair_rounds: 0,
+        repaired_units: 0,
         source_chunks: 0,
         translation_chunks: 0,
         matched_source_chunks: 0,
@@ -805,8 +811,7 @@ export class DocumentAlignmentService {
     let outputTokens: number | null = 0;
     let modelUsed: string | null = null;
     let unavailable: unknown = null;
-    let truncated = 0;
-    let nextBatch = 0;
+    const truncatedIds = new Set<string>();
 
     const addUsage = (usage: UnitTranslationUsage) => {
       calls += usage.calls;
@@ -822,7 +827,6 @@ export class DocumentAlignmentService {
 
     const askGroup = async (
       group: readonly PreparedAlignUnit[],
-      retry: boolean,
     ): Promise<void> => {
       if (!group.length || unavailable !== null) return;
       const short = new Map(group.map((u, i) => [`u${i + 1}`, u]));
@@ -869,16 +873,15 @@ export class DocumentAlignmentService {
       modelUsed = result.model;
       if (result.kind === "truncated") {
         if (group.length === 1) {
-          truncated++;
+          truncatedIds.add(group[0]!.unit_id);
           return;
         }
         const half = Math.ceil(group.length / 2);
-        await askGroup(group.slice(0, half), retry);
-        await askGroup(group.slice(half), retry);
+        await askGroup(group.slice(0, half));
+        await askGroup(group.slice(half));
         return;
       }
       if (result.kind !== "answer") {
-        if (retry) await askGroup(group, false);
         return;
       }
       const rawUnits =
@@ -908,27 +911,47 @@ export class DocumentAlignmentService {
           done.set(unit.unit_id, resolved.pairs);
         }
       }
-      const missing = group.filter((u) => !done.has(u.unit_id));
-      if (missing.length && retry) await askGroup(missing, false);
     };
 
-    const worker = async () => {
-      while (nextBatch < batches.length && unavailable === null) {
-        const batch = batches[nextBatch++]!;
-        await askGroup(batch, true);
-      }
+    const runBatches = async (
+      roundBatches: readonly PreparedAlignUnit[][],
+    ): Promise<void> => {
+      if (!roundBatches.length || unavailable !== null) return;
+      let nextBatch = 0;
+      const worker = async () => {
+        while (nextBatch < roundBatches.length && unavailable === null) {
+          const batch = roundBatches[nextBatch++]!;
+          await askGroup(batch);
+        }
+      };
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.max(
+              1,
+              Math.min(this.options.concurrency, roundBatches.length),
+            ),
+          },
+          worker,
+        ),
+      );
     };
-    await Promise.all(
-      Array.from(
-        {
-          length: Math.max(
-            1,
-            Math.min(this.options.concurrency, batches.length),
-          ),
-        },
-        worker,
-      ),
-    );
+    await runBatches(batches);
+    let totalBatches = batches.length;
+    let repairRounds = 0;
+    let repairedCount = 0;
+    while (repairRounds < ALIGNMENT_REPAIR_MAX_ROUNDS && unavailable === null) {
+      const missing = wanted.filter(
+        (u) => !done.has(u.unit_id) && !truncatedIds.has(u.unit_id),
+      );
+      if (!missing.length) break;
+      repairRounds++;
+      const before = done.size;
+      const repairBatches = missing.map((u) => [u]);
+      totalBatches += repairBatches.length;
+      await runBatches(repairBatches);
+      repairedCount += done.size - before;
+    }
 
     const outUnits: DocumentAlignmentUnit[] = [];
     let totalSourceChunks = 0;
@@ -995,8 +1018,10 @@ export class DocumentAlignmentService {
         reused: reusedCount,
         direct: directCount,
         requested: wanted.length,
-        batches: batches.length,
-        truncated,
+        batches: totalBatches,
+        truncated: truncatedIds.size,
+        repair_rounds: repairRounds,
+        repaired: repairedCount,
         source_chunks: totalSourceChunks,
         translation_chunks: totalTranslationChunks,
         matched_source_chunks: matchedSourceChunks,
@@ -1017,8 +1042,10 @@ export class DocumentAlignmentService {
         reused: reusedCount,
         direct_units: directCount,
         requested_units: wanted.length,
-        batches: batches.length,
-        truncated_units: truncated,
+        batches: totalBatches,
+        truncated_units: truncatedIds.size,
+        repair_rounds: repairRounds,
+        repaired_units: repairedCount,
         source_chunks: totalSourceChunks,
         translation_chunks: totalTranslationChunks,
         matched_source_chunks: matchedSourceChunks,

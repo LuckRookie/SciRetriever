@@ -38,6 +38,8 @@ import {
   type UnitTranslationUsage,
 } from "./service.js";
 
+const TRANSLATION_REPAIR_MAX_ROUNDS = 2;
+
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const sha = (text: string) =>
   createHash("sha256").update(text, "utf8").digest("hex");
@@ -791,6 +793,8 @@ export class DocumentTranslationService {
         requested: number;
         batches: number;
         truncated: number;
+        repair_rounds: number;
+        repaired: number;
         usage: UnitTranslationUsage;
         sha256: string | null;
       },
@@ -810,6 +814,8 @@ export class DocumentTranslationService {
           requested: extra.requested,
           batches: extra.batches,
           truncated: extra.truncated,
+          repair_rounds: extra.repair_rounds,
+          repaired: extra.repaired,
           sha256: extra.sha256,
         },
         usage: {
@@ -829,6 +835,8 @@ export class DocumentTranslationService {
           batches: extra.batches,
           unmatched_units: unmatched,
           truncated_units: extra.truncated,
+          repair_rounds: extra.repair_rounds,
+          repaired_units: extra.repaired,
           same_language: status === "same-language",
         },
       };
@@ -861,6 +869,8 @@ export class DocumentTranslationService {
             requested: 0,
             batches: 0,
             truncated: 0,
+            repair_rounds: 0,
+            repaired: 0,
             usage: none,
             sha256: stored.sha256,
           });
@@ -890,6 +900,8 @@ export class DocumentTranslationService {
         requested: 0,
         batches: 0,
         truncated: 0,
+        repair_rounds: 0,
+        repaired: 0,
         usage: none,
         sha256: row.sha256,
       });
@@ -951,87 +963,116 @@ export class DocumentTranslationService {
     let calls = 0,
       inputTokens: number | null = 0,
       outputTokens: number | null = 0,
-      unavailable: unknown = null,
-      truncated = 0,
-      next = 0;
-    const work = async () => {
-      while (next < batches.length && unavailable === null) {
-        const batch = batches[next++]!;
-        const sections = [
-          ...new Set(
-            batch.flatMap((u) => {
-              const t = u.section_id ? titles.get(u.section_id) : null;
-              return t ? [t] : [];
-            }),
-          ),
-        ];
-        let result;
-        try {
-          result = await this.options.translation.translateUnits(
-            {
-              title: metadata.title,
-              sections,
-              units: batch.map((u) => ({ id: u.unit_id, text: u.source })),
-            },
-            language,
-            { force: input.force, ...(signal ? { signal } : {}) },
-          );
-        } catch (error) {
-          const used = (error as { usage?: UnitTranslationUsage }).usage;
-          if (used) {
-            calls += used.calls;
-            inputTokens = null;
-            outputTokens = null;
+      unavailable: unknown = null;
+    const truncatedIds = new Set<string>();
+    const runBatches = async (
+      roundBatches: readonly SourceUnit[][],
+      isRepair: boolean,
+    ) => {
+      if (!roundBatches.length || unavailable !== null) return;
+      let next = 0;
+      const work = async () => {
+        while (next < roundBatches.length && unavailable === null) {
+          const batch = roundBatches[next++]!;
+          const sections = [
+            ...new Set(
+              batch.flatMap((u) => {
+                const t = u.section_id ? titles.get(u.section_id) : null;
+                return t ? [t] : [];
+              }),
+            ),
+          ];
+          let result;
+          try {
+            result = await this.options.translation.translateUnits(
+              {
+                title: metadata.title,
+                sections,
+                units: batch.map((u) => ({ id: u.unit_id, text: u.source })),
+              },
+              language,
+              {
+                force: input.force || isRepair,
+                retry: false,
+                ...(signal ? { signal } : {}),
+              },
+            );
+          } catch (error) {
+            const used = (error as { usage?: UnitTranslationUsage }).usage;
+            if (used) {
+              calls += used.calls;
+              inputTokens = null;
+              outputTokens = null;
+            }
+            if (
+              error instanceof TranslationError &&
+              error.code === "translation-model-unavailable"
+            ) {
+              unavailable = error;
+              return;
+            }
+            throw error;
           }
-          if (
-            error instanceof TranslationError &&
-            error.code === "translation-model-unavailable"
-          ) {
-            unavailable = error;
-            return;
+          calls += result.usage.calls;
+          for (const id of result.truncated) truncatedIds.add(id);
+          inputTokens =
+            inputTokens === null || result.usage.input_tokens === null
+              ? null
+              : inputTokens + result.usage.input_tokens;
+          outputTokens =
+            outputTokens === null || result.usage.output_tokens === null
+              ? null
+              : outputTokens + result.usage.output_tokens;
+          for (const u of batch) {
+            const hit = result.translations.get(u.unit_id);
+            // The service checked formulas against the normalized text; recheck the stored source.
+            if (
+              hit &&
+              JSON.stringify(mathSpans(hit.translation)) ===
+                JSON.stringify(mathSpans(u.source))
+            )
+              done.set(u.unit_id, {
+                unit_id: u.unit_id,
+                segment_ids: u.segment_ids,
+                source_sha256: u.source_sha256,
+                translation: hit.translation,
+                model: hit.model,
+                prompt_version: DOCUMENT_TRANSLATION_PROMPT_VERSION,
+              });
           }
-          throw error;
         }
-        calls += result.usage.calls;
-        truncated += result.truncated.length;
-        inputTokens =
-          inputTokens === null || result.usage.input_tokens === null
-            ? null
-            : inputTokens + result.usage.input_tokens;
-        outputTokens =
-          outputTokens === null || result.usage.output_tokens === null
-            ? null
-            : outputTokens + result.usage.output_tokens;
-        for (const u of batch) {
-          const hit = result.translations.get(u.unit_id);
-          // The service checked formulas against the normalized text; recheck the stored source.
-          if (
-            hit &&
-            JSON.stringify(mathSpans(hit.translation)) ===
-              JSON.stringify(mathSpans(u.source))
-          )
-            done.set(u.unit_id, {
-              unit_id: u.unit_id,
-              segment_ids: u.segment_ids,
-              source_sha256: u.source_sha256,
-              translation: hit.translation,
-              model: hit.model,
-              prompt_version: DOCUMENT_TRANSLATION_PROMPT_VERSION,
-            });
-        }
-      }
+      };
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.max(
+              1,
+              Math.min(this.options.concurrency, roundBatches.length),
+            ),
+          },
+          work,
+        ),
+      );
     };
-    await Promise.all(
-      Array.from(
-        {
-          length: Math.max(
-            1,
-            Math.min(this.options.concurrency, batches.length),
-          ),
-        },
-        work,
-      ),
-    );
+    await runBatches(batches, false);
+    let totalBatches = batches.length,
+      repairRounds = 0,
+      repaired = 0;
+    while (
+      repairRounds < TRANSLATION_REPAIR_MAX_ROUNDS &&
+      unavailable === null
+    ) {
+      const missing = wanted.filter(
+        (u) => !done.has(u.unit_id) && !truncatedIds.has(u.unit_id),
+      );
+      if (!missing.length) break;
+      repairRounds++;
+      const before = done.size;
+      const repairBatches = missing.map((u) => [u]);
+      totalBatches += repairBatches.length;
+      await runBatches(repairBatches, true);
+      repaired += done.size - before;
+    }
     const out = units.map(
       (u) =>
         done.get(u.unit_id) ?? {
@@ -1053,8 +1094,10 @@ export class DocumentTranslationService {
     const output = summary(status, out, {
       reused,
       requested: wanted.length,
-      batches: batches.length,
-      truncated,
+      batches: totalBatches,
+      truncated: truncatedIds.size,
+      repair_rounds: repairRounds,
+      repaired,
       usage: {
         calls,
         input_tokens: inputTokens,

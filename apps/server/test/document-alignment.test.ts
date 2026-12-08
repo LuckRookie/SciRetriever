@@ -262,10 +262,12 @@ it("retries unanswered units once, marks partial alignment non-blocking for READ
     });
 
     await e.submit("partial-align");
-    // 1 initial batch + 1 retry containing only the unanswered unit.
-    expect(calls).toHaveLength(2);
+    // 1 initial batch + 2 repair rounds containing only the unanswered unit.
+    expect(calls).toHaveLength(3);
     expect(calls[1]).toHaveLength(1);
     expect(calls[1]![0]).toContain("reproducible");
+    expect(calls[2]).toHaveLength(1);
+    expect(calls[2]![0]).toContain("reproducible");
 
     const status = await e.app.archive.status(e.id);
     // Alignment failure never blocks READY.
@@ -285,6 +287,12 @@ it("retries unanswered units once, marks partial alignment non-blocking for READ
         alignment: {
           status: "partial",
           unaligned: 1,
+          repair_rounds: 2,
+          repaired: 0,
+        },
+        stats: {
+          repair_rounds: 2,
+          repaired_units: 0,
         },
       },
     });
@@ -672,6 +680,83 @@ it("runs align-<lang> during on-request translation without failing translation 
       target_language: "ja",
     })) as Loose;
     expect(skipped).toMatchObject({ outcome: "skipped", state: "complete" });
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("repairs omitted alignment units in follow-up rounds without resending aligned units", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => {
+        if (u.text === "Abstract") return { id: u.id, translation: "摘要" };
+        if (u.text === "Introduction") return { id: u.id, translation: "引言" };
+        if (u.text === "Conclusion") return { id: u.id, translation: "结论" };
+        return {
+          id: u.id,
+          translation: `我们在水溶液中通过光谱法研究了样品的稳定响应，并观察到明显峰位。(${u.text.slice(0, 12)})`,
+        };
+      }),
+    }));
+    const calls: string[][] = [];
+    let firstCall = true;
+    e.setAlignment((input) => {
+      calls.push(input.units.map((u) => u.original));
+      if (firstCall) {
+        firstCall = false;
+        // Omit two of the three multi-chunk body units on round 1.
+        return {
+          units: input.units
+            .filter(
+              (u) =>
+                !u.original.includes("ultraviolet") &&
+                !u.original.includes("reproducible"),
+            )
+            .map(pairAll),
+        };
+      }
+      return { units: input.units.map(pairAll) };
+    });
+
+    await e.submit("repair-align");
+    // 1 initial batch + 2 single-unit repair calls in repair round 1.
+    expect(calls).toHaveLength(3);
+    expect(calls.slice(1).every((batch) => batch.length === 1)).toBe(true);
+    const repairedOriginals = calls.slice(1).flat();
+    expect(repairedOriginals.some((o) => o.includes("ultraviolet"))).toBe(true);
+    expect(repairedOriginals.some((o) => o.includes("reproducible"))).toBe(
+      true,
+    );
+    expect(repairedOriginals.some((o) => o.includes("plasmon"))).toBe(false);
+
+    const status = await e.app.archive.status(e.id);
+    expect(status.status).toBe("READY");
+    const alignStep = status.parts
+      .find((p) => p.part === "main")!
+      .steps.find((s) => s.step === "align") as ArchiveStepReceipt;
+    expect(alignStep).toMatchObject({
+      status: "done",
+      reason: null,
+      calls: 3,
+      output: {
+        alignment: {
+          status: "complete",
+          unaligned: 0,
+          repair_rounds: 1,
+          repaired: 2,
+        },
+        stats: {
+          repair_rounds: 1,
+          repaired_units: 2,
+        },
+        usage: {
+          calls: 3,
+          usage_complete: true,
+        },
+      },
+    });
   } finally {
     await e.close();
   }
