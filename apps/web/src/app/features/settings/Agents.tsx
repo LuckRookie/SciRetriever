@@ -66,6 +66,15 @@ function SharedViewSetting() {
  * writes at startup, and the extension's package is on “找文献 → 网页”, so
  * this page holds no command, sentence, download or key.
  */
-export function AgentsAndExtension() {
-  return <SharedViewSetting />;
+export function AgentsAndExtension({ member = false }: { member?: boolean }) {
+  // A member (page specs “设置”): 共同视野 is kept in their own library; no
+  // key file, no way in for an Agent yet.
+  return (
+    <>
+      <SharedViewSetting />
+      {member ? (
+        <p className="settings-member-agents">成员的 Agent 钥匙尚未开放</p>
+      ) : null}
+    </>
+  );
 }

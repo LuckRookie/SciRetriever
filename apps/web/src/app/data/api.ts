@@ -92,6 +92,8 @@ export class ApiClient {
     if (auth.ok) {
       const identity = record(await auth.json(), "authentication");
       if (identity.authenticated !== true) this.login();
+      // Accounts 4.2: a new password first, on the login page's own card.
+      if (identity.must_change_password === true) this.login();
       this.actor = typeof identity.actor === "string" ? identity.actor : "";
     }
     const response = await fetch("/api/clients", {
@@ -100,6 +102,15 @@ export class ApiClient {
       body: "{}",
       signal,
     });
+    if (
+      response.status === 403 &&
+      (await response
+        .clone()
+        .json()
+        .then((value: { code?: unknown }) => value?.code)
+        .catch(() => null)) === "password-change-required"
+    )
+      this.login();
     const grant = await this.json(response);
     if (typeof grant.client_id !== "string" || typeof grant.csrf !== "string")
       throw new Error("工作台会话无效");
@@ -229,6 +240,21 @@ export class ApiClient {
       ...init,
       headers,
     });
+    // Accounts 4.2 (page specs “登录”): the account must set a new password
+    // before anything else; the login page asks for it.
+    if (response.status === 403 && this.kind === "workspace") {
+      const failure: unknown = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      if (
+        failure &&
+        typeof failure === "object" &&
+        "code" in failure &&
+        failure.code === "password-change-required"
+      )
+        this.login();
+    }
     if (response.status === 401 && this.kind === "workspace") {
       const failure: unknown = await response
         .clone()

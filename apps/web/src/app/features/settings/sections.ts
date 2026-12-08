@@ -13,7 +13,11 @@ export const SETTINGS_SECTIONS = [
   { id: "status", label: "运行状态" },
   { id: "advanced", label: "高级" },
 ] as const;
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
+/** 账号, first, only on a service with accounts (page specs “设置”). */
+export const ACCOUNT_SECTION = { id: "account", label: "账号" } as const;
+export type SettingsSection =
+  | (typeof SETTINGS_SECTIONS)[number]["id"]
+  | typeof ACCOUNT_SECTION.id;
 
 /**
  * Where an address of an earlier section lands: the source directory moved

@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { Button, IconButton } from "../../components/actions.js";
 import { MotionProvider } from "../../motion/index.js";
-import { loginDestination, loginStatus, signIn } from "../../data/auth.js";
+import {
+  PASSWORD_RULE,
+  loginDestination,
+  loginStatus,
+  setFirstPassword,
+  signIn,
+} from "../../data/auth.js";
 import { readTheme, bindTheme } from "../../data/preferences.js";
 import "../../styles/tokens.css";
 import "../../styles/font-faces.css";
@@ -12,30 +18,210 @@ import "../../styles/components.css";
 import "./auth.css";
 import "../../../../entry/public/react-aria.css";
 
+/** A password box with its show/hide eye (page specs “登录”). */
+function PasswordInput({
+  id,
+  label,
+  value,
+  onChange,
+  autoComplete,
+  autoFocus = false,
+  invalid,
+  inputRef,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+  autoFocus?: boolean;
+  invalid: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <>
+      <label className="ui-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="auth-input">
+        <input
+          ref={inputRef}
+          id={id}
+          name={id}
+          type={show ? "text" : "password"}
+          autoComplete={autoComplete}
+          required
+          autoFocus={autoFocus}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          aria-describedby="login-error"
+          aria-invalid={invalid}
+        />
+        <IconButton
+          aria-label={show ? "隐藏密码" : "显示密码"}
+          aria-pressed={show}
+          variant="text"
+          type="button"
+          onPress={() => setShow((value) => !value)}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            aria-hidden="true"
+          >
+            <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" />
+            <circle cx="12" cy="12" r="3" />
+            {show ? <path d="M3 3 21 21" /> : null}
+          </svg>
+        </IconButton>
+      </div>
+    </>
+  );
+}
+
+/**
+ * “设置新密码” (page specs “登录”; accounts 4.2): the same card, asked for
+ * when the account must set its own password before anything else.
+ */
+function NewPassword({ onDone }: { onDone: () => void }) {
+  const [current, setCurrent] = useState(""),
+    [next, setNext] = useState(""),
+    [again, setAgain] = useState(""),
+    [pending, setPending] = useState(false),
+    [error, setError] = useState("");
+  const busy = useRef(false),
+    controller = useRef(new AbortController()),
+    rule = useId();
+  useEffect(() => {
+    const stop = controller.current;
+    return () => stop.abort();
+  }, []);
+  return (
+    <>
+      <h1>设置新密码</h1>
+      <p className="auth-intro">首次登录或密码已重置，请先设置新密码。</p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy.current || !current || !next) return;
+          if (next !== again) {
+            setError("两次输入的新密码不一致。");
+            return;
+          }
+          busy.current = true;
+          setPending(true);
+          setError("");
+          void setFirstPassword(current, next, controller.current.signal)
+            .then(onDone)
+            .catch((failure) => {
+              if (!controller.current.signal.aborted)
+                setError(
+                  failure instanceof Error
+                    ? failure.message
+                    : "暂时无法修改密码，请稍后重试。",
+                );
+            })
+            .finally(() => {
+              busy.current = false;
+              setPending(false);
+            });
+        }}
+      >
+        <PasswordInput
+          id="current-password"
+          label="当前密码"
+          value={current}
+          onChange={setCurrent}
+          autoComplete="current-password"
+          autoFocus
+          invalid={!!error}
+        />
+        <div className="auth-gap" />
+        <PasswordInput
+          id="new-password"
+          label="新密码"
+          value={next}
+          onChange={setNext}
+          autoComplete="new-password"
+          invalid={!!error}
+        />
+        <div className="auth-gap" />
+        <PasswordInput
+          id="new-password-again"
+          label="再输一次"
+          value={again}
+          onChange={setAgain}
+          autoComplete="new-password"
+          invalid={!!error}
+        />
+        <p id={rule} className="auth-rule">
+          {PASSWORD_RULE}
+        </p>
+        <p
+          id="login-error"
+          className="auth-error"
+          role="alert"
+          aria-live="polite"
+        >
+          {error}
+        </p>
+        <Button
+          id="login-submit"
+          type="submit"
+          variant="primary"
+          isPending={pending}
+        >
+          {pending ? "正在保存…" : "保存并进入"}
+        </Button>
+      </form>
+    </>
+  );
+}
+
 function Login() {
-  const [password, setPassword] = useState(""),
-    [show, setShow] = useState(false),
+  const [status, setStatus] = useState<{
+    accounts: boolean;
+    change: boolean;
+  } | null>(null);
+  const [username, setUsername] = useState(""),
+    [password, setPassword] = useState(""),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null),
     busy = useRef(false),
     controller = useRef(new AbortController());
+  const enter = () =>
+    location.replace(loginDestination(location.search, location.origin));
   useEffect(() => {
     const unbindTheme = bindTheme(readTheme());
     const stop = controller.current;
     void loginStatus(stop.signal)
-      .then((authenticated) => {
-        if (authenticated && !stop.signal.aborted)
+      .then((value) => {
+        if (stop.signal.aborted) return;
+        if (value.authenticated && !value.mustChangePassword)
           location.replace(loginDestination(location.search, location.origin));
+        else
+          setStatus({
+            accounts: value.accounts,
+            change: value.authenticated && value.mustChangePassword,
+          });
       })
       .catch(() => {
-        /* Explicit sign-in presents connection errors without hiding the form. */
+        // Explicit sign-in presents connection errors without hiding the
+        // form; until the status is known, the single-library form shows.
+        if (!stop.signal.aborted) setStatus({ accounts: false, change: false });
       });
     return () => {
       unbindTheme();
       stop.abort();
     };
   }, []);
+  const accounts = status?.accounts ?? false;
   return (
     <div className="auth-page">
       <header className="auth-brand">
@@ -44,101 +230,109 @@ function Login() {
         </span>
         SciRetriever
       </header>
-      <main className="auth-main">
-        <h1>打开文献库</h1>
-        <p className="auth-intro">
-          输入访问密码，或启动终端显示的 API key，继续阅读与处理文献。
-        </p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (busy.current || !password) return;
-            busy.current = true;
-            setPending(true);
-            setError("");
-            void signIn(password, controller.current.signal)
-              .then(() => {
-                setPassword("");
-                location.replace(
-                  loginDestination(location.search, location.origin),
-                );
-              })
-              .catch((failure) => {
-                if (!controller.current.signal.aborted) {
-                  setError(
-                    failure instanceof Error
-                      ? failure.message
-                      : "登录失败，请重试。",
-                  );
-                  input.current?.focus();
-                  input.current?.select();
-                }
-              })
-              .finally(() => {
-                busy.current = false;
-                setPending(false);
-              });
-          }}
-        >
-          <label className="ui-label" htmlFor="access-password">
-            密码或 API key
-          </label>
-          <div className="auth-input">
-            <input
-              ref={input}
-              id="access-password"
-              name="password"
-              type={show ? "text" : "password"}
-              autoComplete="current-password"
-              required
-              autoFocus
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              aria-describedby="login-error"
-              aria-invalid={!!error}
-            />
-            <IconButton
-              aria-label={show ? "隐藏密码" : "显示密码"}
-              aria-pressed={show}
-              variant="text"
-              type="button"
-              onPress={() => setShow((value) => !value)}
+      <main className="auth-main" data-accounts={accounts ? "" : undefined}>
+        {status?.change ? (
+          <NewPassword onDone={enter} />
+        ) : (
+          <>
+            <h1>打开文献库</h1>
+            <p className="auth-intro">
+              {accounts
+                ? "用你的账号登录。"
+                : "输入访问密码，或启动终端显示的 API key，继续阅读与处理文献。"}
+            </p>
+            <form
+              aria-busy={status === null}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (busy.current || !password || (accounts && !username))
+                  return;
+                busy.current = true;
+                setPending(true);
+                setError("");
+                void signIn(
+                  accounts ? { username, password } : { password },
+                  controller.current.signal,
+                )
+                  .then((result) => {
+                    setPassword("");
+                    if (result.mustChangePassword)
+                      setStatus({ accounts, change: true });
+                    else enter();
+                  })
+                  .catch((failure) => {
+                    if (!controller.current.signal.aborted) {
+                      setError(
+                        failure instanceof Error
+                          ? failure.message
+                          : "登录失败，请重试。",
+                      );
+                      input.current?.focus();
+                      input.current?.select();
+                    }
+                  })
+                  .finally(() => {
+                    busy.current = false;
+                    setPending(false);
+                  });
+              }}
             >
-              <svg
-                viewBox="0 0 24 24"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                aria-hidden="true"
+              {accounts ? (
+                <>
+                  <label className="ui-label" htmlFor="access-username">
+                    用户名
+                  </label>
+                  <div className="auth-input">
+                    <input
+                      id="access-username"
+                      name="username"
+                      type="text"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      autoFocus
+                      value={username}
+                      onChange={(event) => setUsername(event.target.value)}
+                      aria-describedby="login-error"
+                      aria-invalid={!!error}
+                    />
+                  </div>
+                  <div className="auth-gap" />
+                </>
+              ) : null}
+              <PasswordInput
+                id="access-password"
+                label={accounts ? "密码" : "密码或 API key"}
+                value={password}
+                onChange={setPassword}
+                autoComplete="current-password"
+                autoFocus={!accounts}
+                invalid={!!error}
+                inputRef={input}
+              />
+              <p
+                id="login-error"
+                className="auth-error"
+                role="alert"
+                aria-live="polite"
               >
-                <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" />
-                <circle cx="12" cy="12" r="3" />
-                {show ? <path d="M3 3 21 21" /> : null}
-              </svg>
-            </IconButton>
-          </div>
-          <p
-            id="login-error"
-            className="auth-error"
-            role="alert"
-            aria-live="polite"
-          >
-            {error}
-          </p>
-          <Button
-            id="login-submit"
-            type="submit"
-            variant="primary"
-            isPending={pending}
-          >
-            {pending ? "正在登录…" : "进入文献库"}
-          </Button>
-        </form>
-        <p className="auth-note">
-          文献与任务保存在服务器上。登录有效期为 12 小时，可在设置中退出。
-        </p>
+                {error}
+              </p>
+              <Button
+                id="login-submit"
+                type="submit"
+                variant="primary"
+                isPending={pending}
+              >
+                {pending ? "正在登录…" : "进入文献库"}
+              </Button>
+            </form>
+            <p className="auth-note">
+              文献与任务保存在服务器上。登录有效期为 30 天，可在设置中退出。
+            </p>
+          </>
+        )}
       </main>
     </div>
   );

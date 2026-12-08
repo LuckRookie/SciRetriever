@@ -11,6 +11,7 @@ import {
   TextField,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
+import { LOCKED_NOTE, useSettingsLocked } from "./locked.js";
 import { record, type JsonRecord } from "../../data/wire.js";
 import { sourceName } from "../../data/acquisition-wording.js";
 import {
@@ -97,7 +98,9 @@ export function NetworkSettings({
   onRoutes: (routes: NetworkRoutes) => void;
   onCredential: (result: JsonRecord) => void;
 }) {
-  const api = useApi();
+  const api = useApi(),
+    // A member reads the network without testing it (page specs “设置”).
+    locked = useSettingsLocked();
   // Sources carry the names the source table shows.
   const directory = useQuery({
     queryKey: sourceDirectoryKey,
@@ -127,6 +130,7 @@ export function NetworkSettings({
       <Section
         title="代理"
         description="仅支持 HTTP CONNECT。填写地址不改变任何请求，使用代理的服务在下一节选择。"
+        note={locked ? LOCKED_NOTE : undefined}
         footer={proxyAction}
       >
         <Definitions>
@@ -142,12 +146,14 @@ export function NetworkSettings({
               onChange={(value) => onProxy(value || null)}
             />
           </Definition>
-          <Definition
-            term="测试代理"
-            description="使用已保存的地址连接一台公网主机，仅检查代理能否连通。"
-          >
-            <ProxyTest configured={!!savedProxy} />
-          </Definition>
+          {locked ? null : (
+            <Definition
+              term="测试代理"
+              description="使用已保存的地址连接一台公网主机，仅检查代理能否连通。"
+            >
+              <ProxyTest configured={!!savedProxy} />
+            </Definition>
+          )}
           <Definition
             term="认证"
             description="代理要求用户名和密码时填写；保存后不回显。"

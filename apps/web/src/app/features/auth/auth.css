@@ -78,6 +78,15 @@
     flex-shrink: 0;
     align-self: center;
   }
+  /* Between two fields of one card (user name and password; the three of a new password). */
+  .auth-gap {
+    height: var(--space-4);
+  }
+  .auth-rule {
+    margin: var(--space-3) 0 0;
+    color: var(--fg2);
+    font-size: var(--text-secondary);
+  }
   .auth-error {
     min-height: 1.5em;
     color: var(--t-red);

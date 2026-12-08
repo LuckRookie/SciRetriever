@@ -532,3 +532,75 @@
     }
   }
 }
+@layer pages {
+  /*
+   * A member's configuration (page specs “设置”): one sentence under the
+   * section, the controls disabled by the fieldset, nothing saved, tested
+   * or added.
+   */
+  .settings-locked {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  /* Locked like a disabled field (components “A locked value is printed”):
+     a quiet ground, a broken rule; switches and choices pale. */
+  .settings-locked:disabled :is(.ui-input, .ui-select, .ui-search, .ui-number) {
+    border-style: dashed;
+    border-color: var(--line3);
+    background: var(--surface-sunken);
+    box-shadow: none;
+    cursor: default;
+  }
+  .settings-locked:disabled :is(.ui-choice, .ui-switch, .ui-button) {
+    opacity: var(--disabled-opacity);
+    cursor: default;
+  }
+  /* Under 共同视野, for a member: no Agent key yet. */
+  .settings-member-agents {
+    margin: var(--space-4) 0 0;
+    color: var(--fg2);
+  }
+  .source-locked-hidden {
+    display: none;
+  }
+  /* 账号 (page specs “设置 → 账号”). */
+  .settings-accounts td {
+    vertical-align: top;
+  }
+  .settings-account-name {
+    display: block;
+    font-weight: 600;
+  }
+  .settings-account-display {
+    display: block;
+    color: var(--fg3);
+    font-size: var(--text-secondary);
+  }
+  .settings-account-ops {
+    white-space: nowrap;
+  }
+  .settings-account-new,
+  .settings-account-reset {
+    display: grid;
+    gap: var(--space-3);
+  }
+  .settings-account-new {
+    margin-bottom: var(--space-5);
+    padding-bottom: var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .settings-account-reset {
+    padding: var(--space-3) 0;
+  }
+  .settings-account-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+  .settings-account-done {
+    margin: var(--space-3) 0 0;
+    color: var(--fg2);
+  }
+}

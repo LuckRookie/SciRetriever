@@ -57,7 +57,14 @@ import {
   runtimeStatus,
 } from "./configuration-data.js";
 import { ApplyConfiguration } from "../sources/ApplyConfiguration.js";
-import { SETTINGS_SECTIONS, settingsSection } from "./sections.js";
+import {
+  ACCOUNT_SECTION,
+  SETTINGS_SECTIONS,
+  settingsSection,
+} from "./sections.js";
+import { useAccount } from "../../data/accounts.js";
+import { AccountSettings } from "./Account.js";
+import { LOCKED_NOTE, LOCKED_SECTIONS, SettingsLocked } from "./locked.js";
 import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
 import { AgentsAndExtension } from "./Agents.js";
@@ -152,9 +159,13 @@ export default function Settings() {
     shell = useShell(),
     queries = useQueryClient(),
     route = useUrlState();
+  // A service with accounts (page specs “设置 → 账号”): 账号 first; a
+  // member reads the configuration without changing it.
+  const me = useAccount().data ?? null;
+  const member = me?.role === "member";
   const sectionTabs =
     api.kind === "workspace"
-      ? SETTINGS_SECTIONS
+      ? [...(me ? [ACCOUNT_SECTION] : []), ...SETTINGS_SECTIONS]
       : SETTINGS_SECTIONS.filter(
           (tab) =>
             tab.id === "appearance" ||
@@ -176,6 +187,14 @@ export default function Settings() {
     [dirty, setDirty] = useState(new Set<string>()),
     [message, setMessage] = useState(""),
     [refreshConfirm, setRefreshConfirm] = useState(false);
+  // The account is read after the first render: an address that asked for
+  // 账号 opens it once it is known to be there.
+  const asked =
+    route.parameters.get("setting") ?? route.parameters.get("section");
+  useEffect(() => {
+    if (me && asked === ACCOUNT_SECTION.id) setSection(ACCOUNT_SECTION.id);
+  }, [me, asked]);
+  const locked = member && LOCKED_SECTIONS.has(section);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   // 共同视野: the section's id only, never a value being filled in.
   useSharedViewPart(
@@ -549,21 +568,22 @@ export default function Settings() {
    * A block's last row (page specs “设置”): its save at the bottom right, with
    * “有未保存的改动” beside it while there is something to save.
    */
-  const saveFooter = (isDirty: boolean, label: string, onPress: () => void) => (
-    <>
-      {isDirty ? (
-        <span className="ui-block-footer-note">有未保存的改动</span>
-      ) : null}
-      <Button
-        variant={isDirty ? "primary" : "secondary"}
-        isPending={isDirty && publish.isPending}
-        disabledReason={isDirty ? undefined : "尚无改动"}
-        onPress={onPress}
-      >
-        {label}
-      </Button>
-    </>
-  );
+  const saveFooter = (isDirty: boolean, label: string, onPress: () => void) =>
+    member ? null : (
+      <>
+        {isDirty ? (
+          <span className="ui-block-footer-note">有未保存的改动</span>
+        ) : null}
+        <Button
+          variant={isDirty ? "primary" : "secondary"}
+          isPending={isDirty && publish.isPending}
+          disabledReason={isDirty ? undefined : "尚无改动"}
+          onPress={onPress}
+        >
+          {label}
+        </Button>
+      </>
+    );
   const saveButton = (
     names: string[],
     label: string,
@@ -759,11 +779,13 @@ export default function Settings() {
                     </div>
                   </div>
                   <div className="settings-record-actions">
-                    <Probe
-                      owner="model"
-                      target={`${model.provider}/${model.name}`}
-                      image={model.image}
-                    />
+                    {member ? null : (
+                      <Probe
+                        owner="model"
+                        target={`${model.provider}/${model.name}`}
+                        image={model.image}
+                      />
+                    )}
                     <Button
                       variant="text"
                       onPress={() => {
@@ -788,26 +810,28 @@ export default function Settings() {
                   </div>
                 </div>
               ))}
-              <Button
-                size="compact"
-                isDisabled={!row.name.trim()}
-                onPress={() => {
-                  setModels([
-                    ...models,
-                    {
-                      id: randomId(),
-                      provider: row.name,
-                      name: "",
-                      reasoning: "default",
-                      image: false,
-                      stream: true,
-                    },
-                  ]);
-                  mark("models");
-                }}
-              >
-                添加模型
-              </Button>
+              {member ? null : (
+                <Button
+                  size="compact"
+                  isDisabled={!row.name.trim()}
+                  onPress={() => {
+                    setModels([
+                      ...models,
+                      {
+                        id: randomId(),
+                        provider: row.name,
+                        name: "",
+                        reasoning: "default",
+                        image: false,
+                        stream: true,
+                      },
+                    ]);
+                    mark("models");
+                  }}
+                >
+                  添加模型
+                </Button>
+              )}
             </div>
           </Definition>
         </Definitions>
@@ -898,7 +922,11 @@ export default function Settings() {
     <section className="settings-page">
       <PageHeader
         title="设置"
-        action={api.kind === "workspace" ? <ApplyConfiguration /> : undefined}
+        action={
+          api.kind === "workspace" && !member ? (
+            <ApplyConfiguration />
+          ) : undefined
+        }
       />
       <div className="settings-layout">
         <nav className="settings-navigation" aria-label="设置分区导航">
@@ -922,455 +950,505 @@ export default function Settings() {
           </div>
         </nav>
         <div className="settings-content" data-section={section}>
-          {section === "appearance" ? (
-            <Appearance />
-          ) : section === "agents" ? (
-            <AgentsAndExtension />
-          ) : section === "advanced" ? (
-            <>
-              {api.kind === "workspace" ? (
-                <Section title="配置">
-                  <Definitions>
-                    <Definition
-                      term="重新读取配置"
-                      description="从配置文件重新读取已保存的值；本页未保存的改动将被替换。"
-                    >
-                      <Button
-                        isDisabled={publish.isPending}
-                        onPress={() =>
-                          unsaved ? setRefreshConfirm(true) : void refresh()
-                        }
-                      >
-                        重新读取配置
-                      </Button>
-                    </Definition>
-                  </Definitions>
-                </Section>
-              ) : null}
-              <Suspense fallback={<p role="status">正在打开高级工具…</p>}>
-                <Maintenance embedded />
-              </Suspense>
-            </>
-          ) : read.isPending ? (
-            <p role="status">正在读取配置…</p>
-          ) : read.isError ? (
-            <ErrorNotice message="配置读取失败，请重试。" onRetry={refresh} />
-          ) : (
-            draft && (
-              <>
-                {section === "models" && (
-                  <>
-                    <Section
-                      title="模型服务"
-                      description="每个服务一组，含地址、密钥、模型与连接测试。"
-                      footer={saveButton(
-                        ["providers", "models"],
-                        "保存模型服务",
-                        saveModels,
-                      )}
-                    >
-                      {providers.length ? null : (
-                        <p className="settings-empty">尚无模型服务。</p>
-                      )}
-                      {providers.map(providerBlock)}
-                      <div className="settings-provider-add">
-                        <Button
-                          onPress={() => {
-                            setProviders([
-                              ...providers,
-                              {
-                                id: randomId(),
-                                name: "",
-                                api: "openai-responses",
-                                url: "",
-                              },
-                            ]);
-                            mark("providers");
-                          }}
-                        >
-                          添加模型服务
-                        </Button>
-                      </div>
-                    </Section>
-                    {rolesSection}
-                  </>
-                )}
-                {section === "acquire" && (
-                  <>
-                    <Section title="文献来源">
-                      <SourceDirectoryPanel />
-                    </Section>
-                    <Section
-                      title="主题检索"
-                      footer={saveButton(["sources"], "保存来源配置", () => {
-                        const limit = Number(
-                          record(
-                            record(draft.sources, "sources").metadata,
-                            "metadata",
-                          ).limit,
-                        );
-                        if (!Number.isSafeInteger(limit) || limit < 1)
-                          setMessage("结果上限需为正整数。");
-                        else save(["sources"]);
-                      })}
-                    >
+          <SettingsLocked.Provider value={locked}>
+            <fieldset
+              className="settings-locked"
+              disabled={locked}
+              data-locked={locked ? "" : undefined}
+            >
+              {section === ACCOUNT_SECTION.id && me ? (
+                <AccountSettings me={me} />
+              ) : section === "appearance" ? (
+                <Appearance />
+              ) : section === "agents" ? (
+                <AgentsAndExtension member={member} />
+              ) : section === "advanced" ? (
+                <>
+                  {api.kind === "workspace" ? (
+                    <Section title="配置">
                       <Definitions>
                         <Definition
-                          term="书目结果上限"
-                          description="每个来源每次检索最多读取的条数。调大则结果更全，但耗时更长、占用的来源配额更多。"
+                          term="重新读取配置"
+                          description="从配置文件重新读取已保存的值；本页未保存的改动将被替换。"
                         >
-                          <TextField
-                            label="书目结果上限"
-                            width="short"
-                            value={String(
-                              record(
-                                record(draft.sources, "sources").metadata,
-                                "metadata",
-                              ).limit ?? 500,
-                            )}
-                            onChange={(limit) => {
-                              const sources = record(draft.sources, "sources");
-                              setDraft({
-                                ...draft,
-                                sources: {
-                                  ...sources,
-                                  metadata: {
-                                    ...record(sources.metadata, "metadata"),
-                                    limit: Number(limit),
+                          <Button
+                            isDisabled={publish.isPending}
+                            onPress={() =>
+                              unsaved ? setRefreshConfirm(true) : void refresh()
+                            }
+                          >
+                            重新读取配置
+                          </Button>
+                        </Definition>
+                      </Definitions>
+                    </Section>
+                  ) : null}
+                  {member ? null : (
+                    <Suspense fallback={<p role="status">正在打开高级工具…</p>}>
+                      <Maintenance embedded />
+                    </Suspense>
+                  )}
+                </>
+              ) : read.isPending ? (
+                <p role="status">正在读取配置…</p>
+              ) : read.isError ? (
+                <ErrorNotice
+                  message="配置读取失败，请重试。"
+                  onRetry={refresh}
+                />
+              ) : (
+                draft && (
+                  <>
+                    {section === "models" && (
+                      <>
+                        <Section
+                          title="模型服务"
+                          description="每个服务一组，含地址、密钥、模型与连接测试。"
+                          note={locked ? LOCKED_NOTE : undefined}
+                          footer={saveButton(
+                            ["providers", "models"],
+                            "保存模型服务",
+                            saveModels,
+                          )}
+                        >
+                          {providers.length ? null : (
+                            <p className="settings-empty">尚无模型服务。</p>
+                          )}
+                          {providers.map(providerBlock)}
+                          <div
+                            className="settings-provider-add"
+                            hidden={member}
+                          >
+                            <Button
+                              onPress={() => {
+                                setProviders([
+                                  ...providers,
+                                  {
+                                    id: randomId(),
+                                    name: "",
+                                    api: "openai-responses",
+                                    url: "",
                                   },
-                                },
-                              });
-                              mark("sources");
-                            }}
-                          />
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                    <Section
-                      title="受控浏览器"
-                      description="自动途径未能获取 PDF 时，Browser Agent 使用它打开出版社页面。"
-                      footer={groupFooter("browser", "保存浏览器设置")}
-                    >
-                      <Definitions>
-                        <Definition
-                          term="启用浏览器"
-                          description="关闭后仅通过 API 与公开网站获取 PDF，不打开浏览器。"
+                                ]);
+                                mark("providers");
+                              }}
+                            >
+                              添加模型服务
+                            </Button>
+                          </div>
+                        </Section>
+                        {rolesSection}
+                      </>
+                    )}
+                    {section === "acquire" && (
+                      <>
+                        <Section
+                          title="文献来源"
+                          note={locked ? LOCKED_NOTE : undefined}
                         >
-                          <Switch
-                            isSelected={value("browser", "enabled") === true}
-                            onChange={(value) =>
-                              edit("browser", "enabled", value)
-                            }
-                          >
-                            启用浏览器
-                          </Switch>
-                        </Definition>
-                        <Definition
-                          term="浏览器个人资料"
-                          description="浏览器保存登录状态与 Cookie 的目录；使用已登录机构账号的个人资料可获取更多全文。"
+                          <SourceDirectoryPanel />
+                        </Section>
+                        <Section
+                          title="主题检索"
+                          footer={saveButton(
+                            ["sources"],
+                            "保存来源配置",
+                            () => {
+                              const limit = Number(
+                                record(
+                                  record(draft.sources, "sources").metadata,
+                                  "metadata",
+                                ).limit,
+                              );
+                              if (!Number.isSafeInteger(limit) || limit < 1)
+                                setMessage("结果上限需为正整数。");
+                              else save(["sources"]);
+                            },
+                          )}
                         >
-                          <TextField
-                            label="浏览器个人资料"
-                            width="long"
-                            value={str(value("browser", "profile"))}
-                            onChange={(value) =>
-                              edit("browser", "profile", value || null)
-                            }
-                          />
-                        </Definition>
-                        <Definition
-                          term="浏览器模型"
-                          description="与“模型服务”中的角色绑定为同一项，须支持图像。"
+                          <Definitions>
+                            <Definition
+                              term="书目结果上限"
+                              description="每个来源每次检索最多读取的条数。调大则结果更全，但耗时更长、占用的来源配额更多。"
+                            >
+                              <TextField
+                                label="书目结果上限"
+                                width="short"
+                                value={String(
+                                  record(
+                                    record(draft.sources, "sources").metadata,
+                                    "metadata",
+                                  ).limit ?? 500,
+                                )}
+                                onChange={(limit) => {
+                                  const sources = record(
+                                    draft.sources,
+                                    "sources",
+                                  );
+                                  setDraft({
+                                    ...draft,
+                                    sources: {
+                                      ...sources,
+                                      metadata: {
+                                        ...record(sources.metadata, "metadata"),
+                                        limit: Number(limit),
+                                      },
+                                    },
+                                  });
+                                  mark("sources");
+                                }}
+                              />
+                            </Definition>
+                          </Definitions>
+                        </Section>
+                        <Section
+                          title="受控浏览器"
+                          description="自动途径未能获取 PDF 时，Browser Agent 使用它打开出版社页面。"
+                          footer={groupFooter("browser", "保存浏览器设置")}
                         >
-                          <Select
-                            label="浏览器模型"
-                            value={str(value("browser", "model"))}
-                            onChange={(value) =>
-                              edit("browser", "model", value || null)
-                            }
-                            options={modelOptions}
-                          />
-                        </Definition>
-                        <Definition
-                          term="连接测试"
-                          description="使用已保存的配置和密钥测试一次，可能消耗模型额度。"
+                          <Definitions>
+                            <Definition
+                              term="启用浏览器"
+                              description="关闭后仅通过 API 与公开网站获取 PDF，不打开浏览器。"
+                            >
+                              <Switch
+                                isSelected={
+                                  value("browser", "enabled") === true
+                                }
+                                onChange={(value) =>
+                                  edit("browser", "enabled", value)
+                                }
+                              >
+                                启用浏览器
+                              </Switch>
+                            </Definition>
+                            <Definition
+                              term="浏览器个人资料"
+                              description="浏览器保存登录状态与 Cookie 的目录；使用已登录机构账号的个人资料可获取更多全文。"
+                            >
+                              <TextField
+                                label="浏览器个人资料"
+                                width="long"
+                                value={str(value("browser", "profile"))}
+                                onChange={(value) =>
+                                  edit("browser", "profile", value || null)
+                                }
+                              />
+                            </Definition>
+                            <Definition
+                              term="浏览器模型"
+                              description="与“模型服务”中的角色绑定为同一项，须支持图像。"
+                            >
+                              <Select
+                                label="浏览器模型"
+                                value={str(value("browser", "model"))}
+                                onChange={(value) =>
+                                  edit("browser", "model", value || null)
+                                }
+                                options={modelOptions}
+                              />
+                            </Definition>
+                            {member ? null : (
+                              <Definition
+                                term="连接测试"
+                                description="使用已保存的配置和密钥测试一次，可能消耗模型额度。"
+                              >
+                                <Probe owner="browser-model" image />
+                              </Definition>
+                            )}
+                          </Definitions>
+                        </Section>
+                      </>
+                    )}
+                    {section === "fulltext" && (
+                      <>
+                        <Section
+                          title="解析服务"
+                          description="MinerU 将 PDF 识别为版面与文字，是解析全文的第一步。"
+                          note={locked ? LOCKED_NOTE : undefined}
+                          footer={groupFooter("parser", "保存解析服务")}
                         >
-                          <Probe owner="browser-model" image />
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                  </>
-                )}
-                {section === "fulltext" && (
-                  <>
-                    <Section
-                      title="解析服务"
-                      description="MinerU 将 PDF 识别为版面与文字，是解析全文的第一步。"
-                      footer={groupFooter("parser", "保存解析服务")}
-                    >
-                      <Definitions>
-                        <Definition
-                          term="地址"
-                          description="MinerU 服务的地址。"
+                          <Definitions>
+                            <Definition
+                              term="地址"
+                              description="MinerU 服务的地址。"
+                            >
+                              <TextField
+                                label="MinerU 服务地址"
+                                width="long"
+                                value={str(value("parsing", "base_url"))}
+                                onChange={(value) =>
+                                  edit("parsing", "base_url", value || null)
+                                }
+                              />
+                            </Definition>
+                            <Definition
+                              term="连接方式"
+                              description="本机服务使用 loopback；远程服务须使用 HTTPS 并填写访问令牌。"
+                            >
+                              <Select
+                                label="MinerU 连接模式"
+                                value={str(value("parsing", "connection_mode"))}
+                                onChange={(value) =>
+                                  edit(
+                                    "parsing",
+                                    "connection_mode",
+                                    value || null,
+                                  )
+                                }
+                                options={[
+                                  { value: "", label: "未配置" },
+                                  { value: "loopback", label: "本机 loopback" },
+                                  { value: "remote", label: "远程 HTTPS" },
+                                ]}
+                              />
+                            </Definition>
+                            <Definition
+                              term="模型"
+                              description="MinerU 使用的解析模型名称。"
+                            >
+                              <TextField
+                                label="MinerU 模型"
+                                value={str(value("parsing", "model_identity"))}
+                                onChange={(value) =>
+                                  edit(
+                                    "parsing",
+                                    "model_identity",
+                                    value || null,
+                                  )
+                                }
+                              />
+                            </Definition>
+                            <Definition
+                              term="访问令牌"
+                              description="远程 MinerU 要求时填写；保存后只显示“已保存”，不回显。"
+                            >
+                              <SecretField
+                                label="MinerU 访问令牌"
+                                saved={credentials?.mineru === true}
+                                namespace="mineru"
+                                target="mineru"
+                                baseline={str(snapshot?.revision)}
+                                onResult={onCredential}
+                              />
+                            </Definition>
+                            {member ? null : (
+                              <Definition
+                                term="连接测试"
+                                description="用已保存的配置访问解析服务。"
+                              >
+                                <Probe owner="parse" />
+                              </Definition>
+                            )}
+                          </Definitions>
+                        </Section>
+                        <Section
+                          title="参数"
+                          footer={groupFooter("params", "保存解析全文的设置")}
                         >
-                          <TextField
-                            label="MinerU 服务地址"
-                            width="long"
-                            value={str(value("parsing", "base_url"))}
-                            onChange={(value) =>
-                              edit("parsing", "base_url", value || null)
-                            }
-                          />
-                        </Definition>
-                        <Definition
-                          term="连接方式"
-                          description="本机服务使用 loopback；远程服务须使用 HTTPS 并填写访问令牌。"
+                          {readiness.data?.diagnostics?.some(
+                            (d) => d.code === "configuration-option-removed",
+                          ) ? (
+                            <PageNote>
+                              配置文件中仍有已删除的“每篇矫正调用上限”（
+                              <code>proofread.max_calls_per_document</code>
+                              ）。该项已不再生效：整理与校订在同一校验错误连续出现
+                              3 次，或连续 8
+                              次调用无进展时停止。可从配置文件中删除该行。
+                            </PageNote>
+                          ) : null}
+                          <Definitions>
+                            {(
+                              [
+                                [
+                                  "max_per_literature",
+                                  "每篇标签上限",
+                                  1,
+                                  32,
+                                  "每篇文献最多添加的标签数。调大则标签更细，但也更杂。",
+                                ],
+                                [
+                                  "candidate_k",
+                                  "候选检索数量",
+                                  1,
+                                  64,
+                                  "添加标签前从词表中筛选出的候选数量。调大则不易遗漏，但每次调用更长、费用更高。",
+                                ],
+                                [
+                                  "backfill_batch",
+                                  "回溯批量",
+                                  1,
+                                  64,
+                                  "补充新标签时每批处理的文献篇数。调大则完成更快，但单次失败影响的篇数也更多。",
+                                ],
+                              ] as const
+                            ).map(([key, label, min, max, description]) => (
+                              <Definition
+                                key={key}
+                                term={label}
+                                description={`${description}（${min}–${max}）`}
+                              >
+                                <NumberField
+                                  live
+                                  label={label}
+                                  minValue={min}
+                                  maxValue={max}
+                                  value={Number(value("tags", key) ?? min)}
+                                  onChange={(v) => edit("tags", key, v)}
+                                />
+                              </Definition>
+                            ))}
+                            <Definition
+                              term="解析方式"
+                              description="部署时选定的解析流程，只读。"
+                            >
+                              <span className="settings-readonly">
+                                {str(value("parsing", "archive_profile")) ||
+                                  "vlm-engine"}
+                              </span>
+                            </Definition>
+                          </Definitions>
+                        </Section>
+                        {/* Reading-experience 9: the language archiving translates
+                        into; set in the configuration file only. */}
+                        <Section
+                          title={fullTextStrings.settingsTitle}
+                          description={fullTextStrings.settingsDescription}
                         >
-                          <Select
-                            label="MinerU 连接模式"
-                            value={str(value("parsing", "connection_mode"))}
-                            onChange={(value) =>
-                              edit("parsing", "connection_mode", value || null)
-                            }
-                            options={[
-                              { value: "", label: "未配置" },
-                              { value: "loopback", label: "本机 loopback" },
-                              { value: "remote", label: "远程 HTTPS" },
-                            ]}
-                          />
-                        </Definition>
-                        <Definition
-                          term="模型"
-                          description="MinerU 使用的解析模型名称。"
-                        >
-                          <TextField
-                            label="MinerU 模型"
-                            value={str(value("parsing", "model_identity"))}
-                            onChange={(value) =>
-                              edit("parsing", "model_identity", value || null)
-                            }
-                          />
-                        </Definition>
-                        <Definition
-                          term="访问令牌"
-                          description="远程 MinerU 要求时填写；保存后只显示“已保存”，不回显。"
-                        >
-                          <SecretField
-                            label="MinerU 访问令牌"
-                            saved={credentials?.mineru === true}
-                            namespace="mineru"
-                            target="mineru"
-                            baseline={str(snapshot?.revision)}
-                            onResult={onCredential}
-                          />
-                        </Definition>
-                        <Definition
-                          term="连接测试"
-                          description="用已保存的配置访问解析服务。"
-                        >
-                          <Probe owner="parse" />
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                    <Section
-                      title="参数"
-                      footer={groupFooter("params", "保存解析全文的设置")}
-                    >
-                      {readiness.data?.diagnostics?.some(
-                        (d) => d.code === "configuration-option-removed",
-                      ) ? (
-                        <PageNote>
-                          配置文件中仍有已删除的“每篇矫正调用上限”（
-                          <code>proofread.max_calls_per_document</code>
-                          ）。该项已不再生效：整理与校订在同一校验错误连续出现 3
-                          次，或连续 8
-                          次调用无进展时停止。可从配置文件中删除该行。
-                        </PageNote>
-                      ) : null}
-                      <Definitions>
-                        {(
-                          [
-                            [
-                              "max_per_literature",
-                              "每篇标签上限",
-                              1,
-                              32,
-                              "每篇文献最多添加的标签数。调大则标签更细，但也更杂。",
-                            ],
-                            [
-                              "candidate_k",
-                              "候选检索数量",
-                              1,
-                              64,
-                              "添加标签前从词表中筛选出的候选数量。调大则不易遗漏，但每次调用更长、费用更高。",
-                            ],
-                            [
-                              "backfill_batch",
-                              "回溯批量",
-                              1,
-                              64,
-                              "补充新标签时每批处理的文献篇数。调大则完成更快，但单次失败影响的篇数也更多。",
-                            ],
-                          ] as const
-                        ).map(([key, label, min, max, description]) => (
+                          <Definitions>
+                            <Definition
+                              term={fullTextStrings.settingsLanguage}
+                              description={fullTextStrings.settingsLanguageHelp}
+                            >
+                              <span className="settings-readonly">
+                                {translationLanguageName(
+                                  str(
+                                    draft.translation &&
+                                      typeof draft.translation === "object"
+                                      ? value("translation", "target_language")
+                                      : null,
+                                  ) || "zh-Hans",
+                                )}
+                              </span>
+                            </Definition>
+                          </Definitions>
+                        </Section>
+                      </>
+                    )}
+                    {section === "paths" && (
+                      <Section
+                        title="文献库文件"
+                        description="改动须重启服务后生效；已有文件不会移动。"
+                        note={locked ? LOCKED_NOTE : undefined}
+                        footer={saveButton(["paths"], "保存文献库位置")}
+                      >
+                        <Definitions>
                           <Definition
-                            key={key}
-                            term={label}
-                            description={`${description}（${min}–${max}）`}
+                            term="文献库文件"
+                            description="保存书目、文件夹与任务记录的数据库文件。"
+                            value={pathValue(
+                              api.workspace.catalog,
+                              "数据库路径",
+                            )}
                           >
-                            <NumberField
-                              live
-                              label={label}
-                              minValue={min}
-                              maxValue={max}
-                              value={Number(value("tags", key) ?? min)}
-                              onChange={(v) => edit("tags", key, v)}
+                            <TextField
+                              label="文献库文件"
+                              width="long"
+                              value={str(value("paths", "catalog_path"))}
+                              onChange={(value) =>
+                                edit("paths", "catalog_path", value || null)
+                              }
                             />
                           </Definition>
-                        ))}
-                        <Definition
-                          term="解析方式"
-                          description="部署时选定的解析流程，只读。"
-                        >
-                          <span className="settings-readonly">
-                            {str(value("parsing", "archive_profile")) ||
-                              "vlm-engine"}
-                          </span>
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                    {/* Reading-experience 9: the language archiving translates
-                        into; set in the configuration file only. */}
-                    <Section
-                      title={fullTextStrings.settingsTitle}
-                      description={fullTextStrings.settingsDescription}
-                    >
-                      <Definitions>
-                        <Definition
-                          term={fullTextStrings.settingsLanguage}
-                          description={fullTextStrings.settingsLanguageHelp}
-                        >
-                          <span className="settings-readonly">
-                            {translationLanguageName(
-                              str(
-                                draft.translation &&
-                                  typeof draft.translation === "object"
-                                  ? value("translation", "target_language")
-                                  : null,
-                              ) || "zh-Hans",
-                            )}
-                          </span>
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                  </>
-                )}
-                {section === "paths" && (
-                  <Section
-                    title="文献库文件"
-                    description="改动须重启服务后生效；已有文件不会移动。"
-                    footer={saveButton(["paths"], "保存文献库位置")}
-                  >
-                    <Definitions>
-                      <Definition
-                        term="文献库文件"
-                        description="保存书目、文件夹与任务记录的数据库文件。"
-                        value={pathValue(api.workspace.catalog, "数据库路径")}
-                      >
-                        <TextField
-                          label="文献库文件"
-                          width="long"
-                          value={str(value("paths", "catalog_path"))}
-                          onChange={(value) =>
-                            edit("paths", "catalog_path", value || null)
-                          }
-                        />
-                      </Definition>
-                      <Definition
-                        term="文件存放位置"
-                        description="PDF、解析材料与全文存放的目录。"
-                        value={pathValue(
-                          api.workspace.artifacts,
-                          "文件存放位置",
-                        )}
-                      >
-                        <TextField
-                          label="文件存放位置"
-                          width="long"
-                          value={str(value("paths", "artifact_root"))}
-                          onChange={(value) =>
-                            edit("paths", "artifact_root", value || null)
-                          }
-                        />
-                      </Definition>
-                    </Definitions>
-                  </Section>
-                )}
-                {section === "network" && savedConfiguration && (
-                  <NetworkSettings
-                    configuration={draft}
-                    saved={savedConfiguration}
-                    authentication={
-                      readiness.data?.network?.proxy_authentication === true
-                    }
-                    baseline={str(snapshot?.revision)}
-                    proxyAction={saveButton(
-                      [networkMarks.proxy],
-                      "保存代理",
-                      () => saveNetwork("proxy"),
-                    )}
-                    routesAction={saveButton(
-                      [networkMarks.via_proxy],
-                      "保存代理范围",
-                      () => saveNetwork("via_proxy"),
-                    )}
-                    onProxy={(proxy) => editNetwork("proxy", proxy)}
-                    onRoutes={(routes) => editNetwork("via_proxy", routes)}
-                    onCredential={onCredential}
-                  />
-                )}
-                {section === "status" && (
-                  <Section
-                    title="运行状态"
-                    action={
-                      <Button onPress={() => void readiness.refetch()}>
-                        刷新状态
-                      </Button>
-                    }
-                  >
-                    <p
-                      className="settings-runtime"
-                      data-state={runtimeNote.state}
-                    >
-                      {runtimeNote.message}
-                    </p>
-                    {readiness.isError ? (
-                      <ErrorNotice
-                        message="状态读取失败，已保存配置保持不变。"
-                        onRetry={() => void readiness.refetch()}
-                      />
-                    ) : (
-                      <Definitions>
-                        {readiness.data?.items.map((item) => (
                           <Definition
-                            key={`${item.owner}/${item.target}`}
-                            term={`${item.owner} / ${item.target}`}
-                            description={item.next_action}
+                            term="文件存放位置"
+                            description="PDF、解析材料与全文存放的目录。"
+                            value={pathValue(
+                              api.workspace.artifacts,
+                              "文件存放位置",
+                            )}
                           >
-                            <span className="settings-readonly">
-                              {item.state}
-                            </span>
+                            <TextField
+                              label="文件存放位置"
+                              width="long"
+                              value={str(value("paths", "artifact_root"))}
+                              onChange={(value) =>
+                                edit("paths", "artifact_root", value || null)
+                              }
+                            />
                           </Definition>
-                        ))}
-                      </Definitions>
+                        </Definitions>
+                      </Section>
                     )}
-                  </Section>
-                )}
-              </>
-            )
-          )}
+                    {section === "network" && savedConfiguration && (
+                      <NetworkSettings
+                        configuration={draft}
+                        saved={savedConfiguration}
+                        authentication={
+                          readiness.data?.network?.proxy_authentication === true
+                        }
+                        baseline={str(snapshot?.revision)}
+                        proxyAction={saveButton(
+                          [networkMarks.proxy],
+                          "保存代理",
+                          () => saveNetwork("proxy"),
+                        )}
+                        routesAction={saveButton(
+                          [networkMarks.via_proxy],
+                          "保存代理范围",
+                          () => saveNetwork("via_proxy"),
+                        )}
+                        onProxy={(proxy) => editNetwork("proxy", proxy)}
+                        onRoutes={(routes) => editNetwork("via_proxy", routes)}
+                        onCredential={onCredential}
+                      />
+                    )}
+                    {section === "status" && (
+                      <Section
+                        title="运行状态"
+                        action={
+                          <Button onPress={() => void readiness.refetch()}>
+                            刷新状态
+                          </Button>
+                        }
+                      >
+                        <p
+                          className="settings-runtime"
+                          data-state={runtimeNote.state}
+                        >
+                          {runtimeNote.message}
+                        </p>
+                        {readiness.isError ? (
+                          <ErrorNotice
+                            message="状态读取失败，已保存配置保持不变。"
+                            onRetry={() => void readiness.refetch()}
+                          />
+                        ) : (
+                          <Definitions>
+                            {readiness.data?.items.map((item) => (
+                              <Definition
+                                key={`${item.owner}/${item.target}`}
+                                term={`${item.owner} / ${item.target}`}
+                                description={item.next_action}
+                              >
+                                <span className="settings-readonly">
+                                  {item.state}
+                                </span>
+                              </Definition>
+                            ))}
+                          </Definitions>
+                        )}
+                      </Section>
+                    )}
+                  </>
+                )
+              )}
+            </fieldset>
+          </SettingsLocked.Provider>
           <p role={publish.isError ? "alert" : "status"}>{message}</p>
-          {snapshot && section !== "appearance" ? (
+          {snapshot &&
+          section !== "appearance" &&
+          section !== ACCOUNT_SECTION.id ? (
             <TechDetails>
               <p>
                 配置版本：<code>{str(snapshot.revision)}</code>

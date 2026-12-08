@@ -139,12 +139,15 @@ export function Card({
 export function Section({
   title,
   description,
+  note,
   action,
   footer,
   children,
 }: {
   title: string;
   description?: string;
+  /** One more line of the description (a member's “由管理员统一配置”). */
+  note?: string | undefined;
   action?: ReactNode;
   /** The block's last row, at its bottom right: a section's save and its note. */
   footer?: ReactNode;
@@ -156,6 +159,7 @@ export function Section({
         <div>
           <h2>{title}</h2>
           {description ? <p>{description}</p> : null}
+          {note ? <p className="ui-section-note">{note}</p> : null}
         </div>
         {action}
       </header>

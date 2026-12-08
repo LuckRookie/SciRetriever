@@ -1,5 +1,6 @@
 import { randomId } from "../../../browser-platform.js";
 import { Fragment, useRef, useState } from "react";
+import { useSettingsLocked } from "../settings/locked.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ACQUISITION_STAGES,
@@ -127,7 +128,9 @@ const mark = (cell: SourceUseCell | SourcePdfCell, bound: boolean) =>
 
 export function SourceDirectoryPanel() {
   const api = useApi(),
-    queries = useQueryClient();
+    queries = useQueryClient(),
+    // A member reads the table without testing (page specs “设置”).
+    locked = useSettingsLocked();
   const [expanded, setExpanded] = useState<LiteratureSourceId | null>(null),
     [failure, setFailure] = useState<{
       message: string;
@@ -331,6 +334,7 @@ export function SourceDirectoryPanel() {
       <div className="source-table-heading">
         <h3 className="source-heading">来源</h3>
         <Button
+          className={locked ? "source-locked-hidden" : ""}
           isDisabled={busy}
           onPress={() =>
             void run(() =>
@@ -361,7 +365,7 @@ export function SourceDirectoryPanel() {
             <th scope="col">引用</th>
             <th scope="col">PDF</th>
             <th scope="col">配置</th>
-            <th scope="col">测试</th>
+            {locked ? null : <th scope="col">测试</th>}
           </tr>
         </thead>
         <tbody>
@@ -407,17 +411,21 @@ export function SourceDirectoryPanel() {
                       summary.text
                     )}
                   </td>
-                  <td className="source-test">
-                    <TestCell
-                      slot={row.test}
-                      disabled={busy}
-                      onTest={() => void test(row.source, row.source_revision)}
-                    />
-                  </td>
+                  {locked ? null : (
+                    <td className="source-test">
+                      <TestCell
+                        slot={row.test}
+                        disabled={busy}
+                        onTest={() =>
+                          void test(row.source, row.source_revision)
+                        }
+                      />
+                    </td>
+                  )}
                 </tr>
                 {open ? (
                   <tr className="source-editor-row">
-                    <td colSpan={7}>
+                    <td colSpan={locked ? 6 : 7}>
                       <SourceEditor
                         row={row}
                         baseline={d.catalog_revision}
@@ -433,7 +441,7 @@ export function SourceDirectoryPanel() {
           })}
         </tbody>
       </table>
-      {browser ? (
+      {browser && !locked ? (
         <div className="source-builtin">
           <span>Browser Agent 运行环境</span>
           <TestCell

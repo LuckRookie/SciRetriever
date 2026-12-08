@@ -73,6 +73,14 @@ it.each(["no-preference", "reduce"] as const)(
       });
       await page.goto(`${server.origin}/?view=web`);
       await page.getByRole("heading", { name: "打开文献库" }).waitFor();
+      // A single-library service: one box, no user name (page specs “登录”).
+      await page.getByLabel("密码或 API key").waitFor();
+      expect(await page.getByLabel("用户名").count()).toBe(0);
+      const shots = process.env.SCIRETRIEVER_WEB_F7_SHOTS;
+      if (shots && reducedMotion === "no-preference") {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.screenshot({ path: join(shots, "login-single.png") });
+      }
       const fontStatus = await page.evaluate(async () => {
         const families = [
           "IBM Plex Sans",
