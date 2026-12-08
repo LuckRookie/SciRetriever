@@ -74,7 +74,7 @@ parsing/
 
 ### 2.3 输入与 RawParserBackend
 
-Parsing 公开输入定位 Literature 中已经接纳的固定 PDF 资产（正文或补充材料）：
+Parsing 公开输入定位 Literature 中已经接纳的固定主 PDF 资产（只解析主 PDF，见 [6.1](#61-部分与原始解析)）：
 
 ```text
 ParserRequest
@@ -332,7 +332,8 @@ EvidenceRef 固定材料或文档表示和片段 hash；定位必须在固定版
 
 ### 6.1 部分与原始解析
 
-- 文献的正文 PDF 与每个补充材料 PDF 各是一个**部分**，独立解析和校订。
+- 一篇文献只有主 PDF 是**部分**，解析、初稿、整理、校订与建档都只作用于它。附件不参与解析与加工（[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，[文献与材料 5.6](03-literature-materials.md#56-附件)）。
+- `literature_assets` 里已有的补充角色关系（`supplementary-pdf` 等）照旧保存，不当作附件，也不再生成新的。它们已有的原始解析、初稿、校订稿、结构与加工结果原样保留，按 `document_version_id` 照旧可读；之后不再为它们解析、形成初稿或建档，文献状态、文献库、阅读页的默认文本和加工都只看主 PDF。这一修订尚未实现：当前实现仍把补充角色的 PDF 当作部分处理。
 - MinerU 适配保留 `pipeline` 与 `vlm-engine` 两种 profile。建档只需要部署选定的一种；另一种如果存在，只供人工查看。
 - 每份不可变的 `RawParse` 包括：
   - 中性区块列表 `raw-blocks-v1`：页码、页内顺序、封闭类型、文字或 LaTeX、表格 HTML、图片引用、0–1000 归一化坐标；
@@ -460,7 +461,7 @@ render 从保留叶块及已记录 correct 确定性生成普通 Markdown、Docu
 
 `DocumentStructureV2.layout`（可选 schema 1）保存 article_info 字节区间、figure_groups（figure/scheme/table 的对象及图注区间、segment ID、0 起始 row/column 和每行数量 rows；表的可选 notes 为表注区间与 segment ID，表注不再列入 footnotes）以及 footnotes（每条脚注区间、segment ID、0 起始 page_index）。区间均为固定校订稿 UTF-8 半开区间。文档 describe 原样返回可选 layout；outline 继续分页返回 title（string|null）、role、level 与起止字节。HTTP、CLI 与 MCP 共用同一读取合同，历史无 layout 的结果照旧读取。
 
-结构注释采用独立 schema 2，直接从整理归属和图注挂接派生，role_source 为 arrangement 或 manual，不再调用章节分类模型。11 个新骨架角色与历史角色分别解码，不作名称映射。`body_content_leaf_ids` 记录真正具有保留正文 payload 的正文类叶块；纯标题不满足 READY。正文类角色恰为 introduction、methods、results-discussion、conclusion、additional。主文仍需校订流程 complete（包括长文档的 unreviewed 页）、该校订稿是当前默认文档、派生注释、必需元数据与标签；默认文本是初稿时不成立 READY。READY 表示库整理完成；它不是阅读的门槛，按 ADR 0060 也不再是加工的门槛（目标，见 [8.6](#86-加工读取)；当前实现的算子仍只读取 READY 文献）；补充材料和参考文献缺口不独自阻断主文。没有叶块的页所产生的 page-content-missing 是非阻断问题。
+结构注释采用独立 schema 2，直接从整理归属和图注挂接派生，role_source 为 arrangement 或 manual，不再调用章节分类模型。11 个新骨架角色与历史角色分别解码，不作名称映射。`body_content_leaf_ids` 记录真正具有保留正文 payload 的正文类叶块；纯标题不满足 READY。正文类角色恰为 introduction、methods、results-discussion、conclusion、additional。主文仍需校订流程 complete（包括长文档的 unreviewed 页）、该校订稿是当前默认文档、派生注释、必需元数据与标签；默认文本是初稿时不成立 READY。READY 表示库整理完成；它不是阅读的门槛，按 ADR 0060 也不再是加工的门槛（目标，见 [8.6](#86-加工读取)；当前实现的算子仍只读取 READY 文献）；参考文献缺口不独自阻断主文。没有叶块的页所产生的 page-content-missing 是非阻断问题。
 
 普通文献的元数据按 [ADR 0045](../decisions/0045-archive-metadata-reads-whole-paper.md) 读取校订稿的全部保留片段，以及全部删除叶块的原始文字；长文档只读取前 20 页与最后 5 页的并集，保留片段及删除叶块都按各自实际责任页过滤（跨页合并段的叶块片段仍各有页码），删除叶块的角色写作 `dropped:<理由>`。后者带 raw parse、整理、源 span 和删除理由的专门证据，不冒充文档 segment。模型引用 `f1`、`f2` 等本次输入内的短编号，宿主按编号保存真实证据；输入上限为 4096 个片段、1 MiB。参考文献、标签、检索和算子使用固定文档的保留内容；元数据、参考文献和标签只来自校订稿，初稿不提供。校订稿的内容版本仍为 hash(文档版本, 结构注释)，变更经现有事务内事件使下游结果过时，不隐式重算。初稿的内容版本见 [8.5](#85-默认文本内容版本与证据)。
 
@@ -494,7 +495,7 @@ usage-estimate 的建档分支为 ArchiveUsageEstimateV2，给出页数、复用
 
 依据 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 第 5 节：建档发起之后一路做完，运行中不停下等人。
 
-**各步依赖。** 文献的每个部分（6.1）各自建档，部分之间互不依赖：主 PDF 出问题不影响补充材料，补充材料出问题也不影响主 PDF。补充材料只做 `parse`、`arrange`、`proofread`、`render`；其余各步对它不适用，不算跳过。
+**各步依赖。** 建档只作用于主 PDF 这一个部分（6.1）。
 
 | 步骤         | 依赖               | 读取的当前值（不是依赖）         | 出问题时跳过                                    | 影响就绪     |
 | ------------ | ------------------ | -------------------------------- | ----------------------------------------------- | ------------ |
@@ -518,7 +519,7 @@ usage-estimate 的建档分支为 ArchiveUsageEstimateV2，给出页数、复用
 
 - 某一步失败或不可用时，记下原因，跳过上表中依赖它的步骤，与它无关的步骤照常做完。任务不暂停、不等人；这一篇做完后接着做任务里的下一篇。
 - 跳过的步骤不写步骤回执，列在出问题那一步的需处理条目里。
-- 文献是否就绪照现有规则推导（6.5 的 READY 条件，[03 · 8.3](03-literature-materials.md#83-文献状态)）：上表“影响就绪”为“是”的步骤在主 PDF 上出问题，文献不就绪；`layers`、`references`、`translate`、`align` 失败不挡全文（9.3、9.9、10.3），补充材料的问题与没有叶块的页的 `page-content-missing`（6.3）也不影响就绪。
+- 文献是否就绪照现有规则推导（6.5 的 READY 条件，[03 · 8.3](03-literature-materials.md#83-文献状态)）：上表“影响就绪”为“是”的步骤在主 PDF 上出问题，文献不就绪；`layers`、`references`、`translate`、`align` 失败不挡全文（9.3、9.9、10.3），没有叶块的页的 `page-content-missing`（6.3）也不影响就绪。
 
 **需处理。**
 
@@ -819,7 +820,7 @@ interface DraftDifference {
 
 - 重新解析：新原始解析成为当前后，旧校订稿与旧初稿都不再有效，默认关系先删除；同一次操作形成新初稿后，默认文本是新初稿。初稿形成失败时，该部分保持没有默认文本，直到再次解析或 8.11 的维护操作形成初稿，或者完成新的校订。
 - 部署 profile 改变：已有的初稿与校订稿不重写，按 `document_version_id` 照旧可读，默认关系不因配置改变而变化。按新 profile 形成新初稿时，当前初稿才换成新的，默认文本再按上面三条重新求：旧 profile 的校订稿只要它依据的原始解析仍是该 profile 的当前原始解析，就仍然有效并优先。
-- 补充材料：每个补充材料 PDF 是独立的部分，同样适用上面全部规则。文献库按主 PDF 显示与筛选（8.4），阅读页按部分显示。
+- 补充角色的 PDF：不再形成新的初稿或校订稿（6.1）。已有的版本与默认关系原样保留、按 `document_version_id` 照旧可读，文献库、阅读页与加工都只用主 PDF 的默认文本（8.4）。
 
 阅读页、查找和加工默认使用默认文本。调用方可以按 `document_version_id` 读取另一级文本，前提是该版本仍然可读。
 
@@ -940,7 +941,7 @@ FormDraftsRequest
 ```
 
 - 范围的写法与获取 PDF 相同（[查询技术篇 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)）：`query` 由服务端展开全部命中，不受前端已加载行数限制；`literatures` 是点名的文献，最多 10,000 篇。
-- 对象是文献的每个部分（主 PDF 与补充材料）。每个部分只看 8.2 的输入：部署 profile 的当前原始解析，没有时用 `vlm-engine-markdown-only` 原始解析。
+- 对象是文献的主 PDF 这一个部分（6.1）。它只看 8.2 的输入：部署 profile 的当前原始解析，没有时用 `vlm-engine-markdown-only` 原始解析。
 - 一个部分“要处理”：它有这样的原始解析，并且该原始解析没有任何初稿；或者 `include_older_method` 为真，且它的当前初稿的 `draft_method_sha256` 不是当前方法。
 - 一篇文献“要处理”：至少有一个部分要处理。两种范围都按同一规则跳过：同样的输入和方法得到同样的字节（8.2），点名也没有可强制的事。
 
@@ -969,7 +970,7 @@ FormDraftsCounts
 
 ```text
 FormDraftsPartResult
-  asset_id, part: "main" | "supplementary"
+  asset_id, part: "main"                    # 之前的回执里可能有 "supplementary"
   status: "formed" | "reused" | "failed" | "skipped"
   document_version_id: str | None
   failure_code: DraftFailureCode | None     # 8.2 的表
@@ -993,7 +994,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 ### 9.1 范围
 
-- 译文只为主 PDF 的校订稿产生，是建档的一步（9.3）。初稿没有经过建档，没有译文；补充材料首版不翻译。
+- 译文只为主 PDF 的校订稿产生，是建档的一步（9.3）。初稿没有经过建档，没有译文。
 - 译文语言是部署配置里的一项 `[translation].target_language`，取翻译支持的语言之一，默认 `zh-Hans`。它只决定以后的建档译成什么；改了之后，已有的译文保留，读取时按当时的配置取（9.6）。
 - 译文是机器写的，不是证据。证据定位、引用、批注与加工读取都只用原文；带译文的读取结果一律标明 `machine_translation`（9.6）。
 
@@ -1126,7 +1127,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 ### 10.1 范围
 
-- 阅读层只为主 PDF 的校订稿产生，是建档的一步 `layers`（10.3）。初稿没有阅读层；补充材料不做。
+- 阅读层只为主 PDF 的校订稿产生，是建档的一步 `layers`（10.3）。初稿没有阅读层。
 - 长文档（6.5 的 `long_document`）首版不做阅读层。正文可译单元（不计标题，图注计入）合计不足 3,000 个码点的也不做。这两种情况这一步直接完成，结果分别记 `long-document`、`too-short`。
 - 阅读层里机器写的话（要点、提要）不是证据。证据定位、引用与批注都只用原文；依据是原文里的位置，可以照常解析成证据。
 

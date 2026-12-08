@@ -1,7 +1,7 @@
 # 03 · 文献与材料技术设计
 
 类型：规格
-负责：文献身份、元数据与材料接纳；technical 中早期形式化接口（获取结果）
+负责：文献身份、元数据、材料与附件的接纳；technical 中早期形式化接口（获取结果）
 状态：现行；目标接口单独成节
 
 [设计总览](../design.md) · [九模块技术导航](../technical.md)
@@ -66,7 +66,7 @@ Reference 只连接已接纳的两个 Literature，反向被引和 MetaLiteratur
 
 ### 2.7 文献状态
 
-六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效标签；存疑和补充材料失败不阻断。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)。
+六种状态为 UNREVIEWED、ASSET_READY、ARCHIVING、ARCHIVE_FAILED、READY、EXCLUDED，详见 §8.3。它们由当前事实推导，不是可任意写入的一列。READY 要求正文校订 complete、默认文档及结构、必填元数据、有效标签；存疑不阻断，附件与补充角色的资产不参与。获取、解析、建档分别显式启动；总结不参与建档或就绪条件。“书目待补”是文献上的标记，不是状态，见 [8.4](#84-书目待补)。
 
 ### 2.8 独立读取、新知识关联与事实边界
 
@@ -831,7 +831,7 @@ LiteratureAsset
 
 `LiteratureAsset` 表达具体 Literature 与 Asset 的角色和获取来源。`source_url` 只在能够安全保留时保存规范化、脱敏 URL；凭据、敏感 query 和 fragment 不能进入。来源身份、观察时间和输入 hash 由关系的 `provenance` 表达。关系不复制 `Literature.version_role`，也不增加 `is_current`。
 
-同一 Literature 最多存在一项 `role = "primary-pdf"` 的 `LiteratureAsset`；这项唯一关系本身就是当前主 PDF。补充角色可以有多个，但不驱动 Parsing、Analysis 或 Literature 状态。相同 Asset 字节可以被不同关系复用，文件事实和文献归属不能因此混为一个对象。
+同一 Literature 最多存在一项 `role = "primary-pdf"` 的 `LiteratureAsset`；这项唯一关系本身就是当前主 PDF。补充角色可以有多个，但不驱动 Parsing、Analysis 或 Literature 状态；已有的照旧保存，不再生成新的。附件不是补充角色，另存在 `literature_attachments`（[5.6](#56-附件)）。相同 Asset 字节可以被不同关系复用，文件事实和文献归属不能因此混为一个对象。
 
 ### 4.5 获取流程
 
@@ -876,7 +876,7 @@ LiteratureAsset
 
 一个候选正常未命中、没有 Browser 下载、格式错误或基本检查失败时清理临时结果并继续其它候选，不把详情带入下一个候选或数据库。一个 candidate、locator、target、DOI landing 解析或 adapter 的 Network/API/认证/授权/quota/service/schema 等外部失败，在不放宽 Network policy 的前提下转换为当前运行的脱敏状态；按 ADR 0015 §7，已识别来源失败允许独立 API/Browser 继续；当前服务的限流和冷却仍有效。后续成功交付才清除该目标的未解决失败；全部未成功时保留首个未解决来源失败，不能成为“已耗尽”证据。Browser 的观察与终态仍保留在当次 Debug 事件中。逐候选定位和临时响应仍不持久化；来源级安全摘要由 Entry 交给 Jobs 的既有 durable events 保存，不成为文献事实、候选历史或自动耗尽依据。
 
-后续 route 成功时正常短路；最终没有成功时选择稳定失败、deferred 或 action-required 结果，绝不能在尝试其它候选后伪装成完整耗尽。配置预检、取消、Port 合同、临时文件清理、发布和 stale 失败不属于可隔离的 route 失败，必须立即终止。不同候选可以有各自来源，但同一 `Literature` 只有一个主 PDF 驱动解析。候选通过基本检查并完整提交后立即形成 `ASSET_READY`，不等待正文内容判断。补充 PDF 或其它相关文件可以保存为补充资产，但不驱动 Parsing、Analysis 或 Literature 状态。
+后续 route 成功时正常短路；最终没有成功时选择稳定失败、deferred 或 action-required 结果，绝不能在尝试其它候选后伪装成完整耗尽。配置预检、取消、Port 合同、临时文件清理、发布和 stale 失败不属于可隔离的 route 失败，必须立即终止。不同候选可以有各自来源，但同一 `Literature` 只有一个主 PDF 驱动解析。候选通过基本检查并完整提交后立即形成 `ASSET_READY`，不等待正文内容判断。补充 PDF 或其它相关文件可以保存为附件（[5.6](#56-附件)），不驱动 Parsing、Analysis 或 Literature 状态。
 
 单个 Literature 内同一层的 routes 与候选按 plan 确定顺序短路，不进行跨层竞速。Entry 可以有界
 在有界目标 worker 中并行处理不同 Literature；API 并发最终由官方 quota scope 门控，Browser 尝试由
@@ -945,7 +945,7 @@ persistent context 中的文章隔离/临时资源清理和本地 Chromium found
        └─ 失败：系统错误；用户原文件保持不变
 ```
 
-Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它交来即入库，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变。工作区网页的“上传 PDF”同样走补 PDF。只有独立维护入口没有入库路由，仍经旧的维护路由，并在网页上限 16 MiB。
+Web、CLI 与 MCP 的手动接纳走入库的文件通道（[产品接口 2.4.2](01-product-interface.md#242-入库-http)中的补 PDF），没有大小上限；它交来即入库，归入发起入口当天的“补充文件”批次（[6.4.2](#642-过程与状态)）。上面的流程、唯一主 PDF 与不替换的规则不变；已有主 PDF 而交来的 PDF 字节不同时，照文件通道挂成附件（[6.1](#61-书目交换规则)“文件清单”）。工作区网页的“上传 PDF”同样走补 PDF。只有独立维护入口没有入库路由，仍经旧的维护路由，并在网页上限 16 MiB。
 
 用户文件从始至终不属于 Storage staging 或 ArtifactStore，不参加对账与回收。旧兼容清理只可能作用于内部副本；新分析不授权删除，内部副本的处置也须经过独立材料决定与依赖检查。
 
@@ -1106,15 +1106,132 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 提交前取消清理本操作尚未接纳的临时资源；提交中取消等待提交结果并报告事实，不能把已发布回执伪装为完全未发生。相同目标路径不同字节拒绝覆盖并保留冲突证据，重试须比较原 intent/输入绑定，不能仅凭文件存在补造成功。
 
+### 5.6 附件
+
+**目标（尚未实现）。** 依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)：一篇文献是书目、一个主 PDF 加任意附件；主 PDF 仍是唯一驱动解析、全文、阅读层、翻译、分析与文献状态的文件。附件分三种：
+
+- **文件**：主 PDF 以外的任何格式，例如其他 PDF、网页快照、EPUB、图片、数据表、补充材料。归本模块，规则见本节。
+- **链接**：一个网址加一个名称。归本模块，规则见本节。
+- **笔记**：挂在这篇文献上、可以编辑的 Markdown 文字。归用户整理，见[用户整理 5.9](09-user-organization.md#59-文献笔记)。
+
+附件不参与解析与加工，不进入建档的部分，不改变文献状态，不进入书目、标识与身份判断，也不作为书目的依据。附件与笔记暂不进入全文检索、文献库的搜索与加工（ADR 0080“后果”最后一条）。
+
+附件只能挂在文献库里的文献上（[ADR 0067](../decisions/0067-library-and-candidates.md)），候选不行：给候选加文件、链接或笔记返回 409 `attachment-requires-collected`，不把它加入文献库；要加，先把它加入文献库。入库时文献本来就加入文献库（[查询 2.1.1](06-retrieval-context.md#211-libraryquery)），附件随后挂上。补 PDF 照旧让候选加入文献库，加入之后才按文件通道结算，字节与已有主 PDF 不同时挂成附件。文献库里的文献在展开时列出它装着的内容，见[查询 2.1.2](06-retrieval-context.md#212-搜索请求与页面)“一篇文献是一个容器”。
+
+#### 5.6.1 文件附件
+
+**表。** 文件附件存在新表 `literature_attachments`，一行是一篇文献上的一个文件：
+
+| 字段            | 含义                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------- |
+| `attachment_id` | 随机 UUID                                                                                             |
+| `literature_id` | 所属文献                                                                                              |
+| `asset_id`      | 引用已有的 `Asset`：字节与主 PDF 一样按内容哈希保存，同样的字节只存一份，附件只是一条引用，不复制数据 |
+| `label`         | 显示名，默认原文件名                                                                                  |
+| `media_type`    | 这份附件的媒体类型                                                                                    |
+| `source_ref`    | 来源编号，例如 `zotero:<库编号>:<附件编号>`；手动添加的为空                                           |
+| `added_at`      | 加入时间                                                                                              |
+| `removed_at`    | 移除时间，可空                                                                                        |
+
+表结构与索引见[存储第 7 节](07-versioned-storage.md#7-运行审查存储)，文件位置见[存储 2.4](07-versioned-storage.md#24-文件责任)。
+
+- 附件不写 `literature_assets`。那张表只保存主 PDF 与已有的补充角色关系（`supplementary-pdf`、`html`、`xml`、`supplementary`）；已有的补充角色关系照旧保存，不当作附件，不在附件里显示，也不再生成新的（[文档与证据 6.1](04-document-evidence.md#61-部分与原始解析)）。附件因此不进入建档的部分、文献状态的输入与文献事实。
+- 媒体类型取来源的声明（例如 Zotero 的 `contentType`），没有声明时按文件名的扩展名；认不出的为 `application/octet-stream`。声明为 PDF 而字节不以 `%PDF-` 开头的，记为 `application/octet-stream`。媒体类型只用来选送出方式和图标，服务端不解析文件内容。
+- 同一篇上同样的 sha256 只挂一次，主 PDF 也算在内：与主 PDF 或已挂的附件字节相同的文件不再挂。已移除的那一行同样算挂过：手动再加同样的字节时恢复那一行，导入时不加回（[6.4.9](#649-从-zotero-导入)）。
+- 文献详情的 `primary_pdf` 与 `additional_assets` 照旧只读 `literature_assets`；附件由下文的 `list` 读出。
+
+**名称。** `label` 去掉首尾空白、做 NFC 规范化，1–255 个字符（按 UTF-16 单位计），不含控制字符或格式字符；不要求唯一。
+
+#### 5.6.2 链接
+
+链接存在新表 `literature_links`：`link_id`、`literature_id`、`url`、`label`、`source_ref`、`added_at`、`removed_at`（表结构见[存储第 7 节](07-versioned-storage.md#7-运行审查存储)）。
+
+- `url` 只收 `http` 与 `https`，不超过 2,048 个字符，不含用户名与密码、控制字符或空白；不合格返回 `link-invalid`。保存去掉首尾空白之后的原文，不改写。
+- `label` 的规则同文件附件；没有给出时取来源的标题，都没有时取网址本身。
+- 同一篇上同样的网址（按原文比较）只挂一次；已移除的那一行同样算挂过。
+- 服务端不访问链接，不取标题或网页内容。
+
+#### 5.6.3 上限
+
+| 项目           | 上限                                                                            |
+| -------------- | ------------------------------------------------------------------------------- |
+| 每篇文献的附件 | 未移除的文件、链接与笔记合计 500 个；新加或恢复会超过时拒绝，`attachment-limit` |
+| 单个附件文件   | 200 MiB；超过时拒绝，`attachment-too-large`。空文件不收，`attachment-empty`     |
+| 笔记正文       | 200,000 个字符，见[用户整理 5.9](09-user-organization.md#59-文献笔记)           |
+
+入库的文件通道对主 PDF 没有单个文件的上限，只要求保留磁盘空间（[产品接口 2.4.2](01-product-interface.md#242-入库-http)“限制”）；附件文件另受上表的上限，磁盘空间的保留相同。主 PDF 的候选因为已有主 PDF 而改存为附件时（包括补 PDF），用附件的单个文件上限：超过 200 MiB 的不挂，上传在超过时中断，返回 413 `attachment-too-large`，这个文件记为未交，`reason` 为 `attachment-too-large`。
+
+#### 5.6.4 操作
+
+合同为 `AttachmentOperation`，形式同 `MarkOperation`：读操作只读，写操作都在一个 SQLite 写事务内完成，经 `executeMaintenance` 记进操作记录（记操作名、`literature_id` 与附件编号，不记网址与名称）。一个附件用 `{kind: "file", attachment_id}` 或 `{kind: "link", link_id}` 指明。
+
+| 操作            | 输入                                                  | 结果与规则                                                                                                                                                                                                                                                                                                                |
+| --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`          | `{literature_id, include_removed?}`                   | 这篇装着的全部内容，按种类分组：`{primary_pdf, notes, files, links}`，每篇不超过 500 项加主 PDF。主 PDF 给文件名、大小与 sha256，文件给名称、媒体类型、大小、sha256、来源编号、加入与移除时间；笔记只给摘要（用户整理 5.9），按修改时间从新到旧；文件与链接按加入时间从新到旧，同一时间按编号。文献库展开一行也用它。只读 |
+| `read-chunk`    | `{attachment_id, expected_sha256, offset, max_bytes}` | 一段原样的字节，最多 192 KiB，供 MCP 读取；绑定 sha256，不同时返回 `attachment-not-found`。只读                                                                                                                                                                                                                           |
+| `upload-begin`  | `{literature_id, file_name, sha256, byte_size}`       | 分段上传的暂存，规则同 PDF 的分段上传（每段最多 192 KiB，offset 连续）；`byte_size` 超过上限时直接拒绝                                                                                                                                                                                                                    |
+| `upload-append` | `{upload_id, offset, bytes_base64}`                   | 同 PDF 的分段上传                                                                                                                                                                                                                                                                                                         |
+| `add-file`      | `{upload_id, label?}`                                 | 大小与 sha256 核对无误后挂上；字节相同已挂时返回原来那一项，不新增                                                                                                                                                                                                                                                        |
+| `add-link`      | `{literature_id, url, label?}`                        | 新链接；同样的网址已挂时返回原来那一项                                                                                                                                                                                                                                                                                    |
+| `rename`        | `{attachment, label}`                                 | 改名                                                                                                                                                                                                                                                                                                                      |
+| `update-link`   | `{link_id, url}`                                      | 改地址，规则同 `add-link`                                                                                                                                                                                                                                                                                                 |
+| `remove`        | `{attachment}`                                        | 写 `removed_at`；已移除的不算改变                                                                                                                                                                                                                                                                                         |
+| `restore`       | `{attachment}`                                        | 清除 `removed_at`；会超过 500 时返回 `attachment-limit`                                                                                                                                                                                                                                                                   |
+| `set-primary`   | `{attachment_id}`                                     | 设为主 PDF，见 [5.6.6](#566-设为主-pdf)                                                                                                                                                                                                                                                                                   |
+
+- 网页的文件上传不经分段，直接交原始字节（[产品接口](01-product-interface.md#附件与笔记)）。分段与原始字节两种交法结果相同。
+- 文献不存在、已撤回或在最近删除里时返回 `literature-not-found`；文献是候选时，写操作返回 `attachment-requires-collected`，`list` 照常返回主 PDF 与空的三组；附件不属于这篇文献返回 `attachment-not-found`；已移除的附件只能 `restore`，其余写操作返回 `attachment-removed`。
+- 入口、HTTP 路由、MCP 工具与错误码见[产品接口“附件与笔记”](01-product-interface.md#附件与笔记)。
+
+#### 5.6.5 移除与恢复
+
+- 移除只写 `removed_at`，不删除行、不删除文件，也不删除附件上的批注；附件在“最近删除”里可以恢复，恢复后照旧可见。保留期与文献的删除相同（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)）：当前没有永久删除。
+- 文献整篇删除时，附件随文献一起隐藏、一起恢复，不单独写 `removed_at`；撤回同理（[6.4.11](#6411-撤回)）。
+- 附件不参与入库的 sha256 对应（[6.4.7](#647-文件按-sha256-对应)）：一个文件与某篇的附件字节相同，不据此认定它就是那一篇。
+
+#### 5.6.6 设为主 PDF
+
+一个 PDF 附件可以与主 PDF 对调。冲突的 PDF 就靠这一步处理，不另设“替换”或“二选一”。这是使用者明确的动作，不受入库时“已有主 PDF 不替换”的限制。
+
+- 只对未移除、媒体类型为 PDF、能通过 PDF 基本检查（[5.1](#51-pdf-基本检查)）的附件；检查在设为主 PDF 时进行，不通过返回 `attachment-pdf-invalid`。
+- 有排队中或运行中的任务以这篇文献为目标时返回 409 `attachment-busy`，判断与 `library-trash-busy` 相同。
+- 在一个写入事务里对调：这个附件的资产移进 `literature_assets`，成为 `primary-pdf` 关系（来源记为使用者的这次操作，`source_url` 为空），它在 `literature_attachments` 的那一行删除；原主 PDF 的 `primary-pdf` 关系删除，移成一行 `literature_attachments`，`label` 为“原主 PDF”，`media_type` 为 `application/pdf`，`added_at` 为对调的时间。资产与字节都不动，只换关系。
+- 新的主 PDF 照“补 PDF”的同一条路重新建档：不自动解析；文章身份照 ADR 0029 为未核验；文献状态按新的主 PDF 重算，它还没有文本时回到 `ASSET_READY`。原主 PDF 的原始解析、初稿、校订稿与加工结果原样保留，不删除，也不再是这篇的默认文本；以后把它设回主 PDF 时，按[存储 2.3.4](07-versioned-storage.md#234-asset原始解析与校订稿)的重求规则再成为默认文本的依据。
+- 批注：挂在 PDF 上的跟着各自的文件，不搬家；带原文的高亮按[用户整理 5.7](09-user-organization.md#57-材料换版本时重新定位并记录)在新的主 PDF 与其文本上重新定位。
+- 记一条操作记录，写明文献、新旧两份 PDF 的资产编号与附件编号。
+
+#### 5.6.7 送出字节
+
+附件不在服务端解析、执行或转换，只按媒体类型选送出方式：
+
+| 媒体类型             | 送出方式                                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PDF                  | 给阅读页：`application/pdf` 内联送出，整份与单段 `Range` 的规则同 `material-bytes`（[产品接口 2.4](01-product-interface.md#24-当前只读-api)）                                                   |
+| png、jpeg、gif、webp | 直接显示：按存储的媒体类型送出，带 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'none'`。SVG 不直接显示，按“其余”下载                                             |
+| HTML 网页快照        | 在 `sandbox` 不含 `allow-scripts` 的 iframe 里显示；响应带 `Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:`，不放行任何外部资源 |
+| 其余（含 XML、SVG）  | 一律 `Content-Disposition: attachment` 下载，`Content-Type: application/octet-stream`，带 nosniff                                                                                               |
+
+- 送出前按 sha256 与大小校验，规则同材料读取；地址里带附件编号与 sha256，不暴露存储路径。
+- 下载的文件名取 `label`，去掉路径分隔符与控制字符。
+
+#### 5.6.8 合并、导出与备份
+
+- **合并重复文献**：被合并那篇的附件、链接与笔记移到保留的那篇，见 [6.4.17](#6417-疑似重复扫库)。
+- **书目导出**不变。
+- **用户整理的导出**带上笔记与附件清单，见[用户整理第 9 节](09-user-organization.md#9-分组与筛选的导出)。
+- **备份**：附件文件、链接与笔记的保存位置与备份范围见[存储 2.4](07-versioned-storage.md#24-文件责任)。
+
 ## 6. 书目交换与持久化协作
 
 ### 6.1 书目交换规则
 
-入库批次的过程（实现中为 `ImportSessionService`）由 Entry 编排，Literature 拥有身份和书目接纳。中性 `ImportRecord` 组合外部编号、现有 `LiteratureMetadata`、原始 source_type、组引用、用户标签、文件与批注；`ImportGroup` 表达来源分组树，`ImportFile` 表达附件编号、文件名、媒体类型、首选状态及可选大小/SHA-256。外部编号和本系统的稳定文献标识分开。精确类型在 `packages/contracts/src/import-sessions.ts`，HTTP、上限及错误见[入库 HTTP](01-product-interface.md#242-入库-http)。
+入库批次的过程（实现中为 `ImportSessionService`）由 Entry 编排，Literature 拥有身份和书目接纳。中性 `ImportRecord` 组合外部编号、现有 `LiteratureMetadata`、原始 source_type、组引用、用户标签、文件、批注，以及链接与笔记（[6.4.10](#6410-条目文件与报告的字段)，目标）；`ImportGroup` 表达来源分组树，`ImportFile` 表达附件编号、文件名、媒体类型、首选状态及可选大小/SHA-256。首选的文件是主 PDF 的候选，其余文件是附件（[5.6](#56-附件)）。外部编号和本系统的稳定文献标识分开。精确类型在 `packages/contracts/src/import-sessions.ts`，HTTP、上限及错误见[入库 HTTP](01-product-interface.md#242-入库-http)。
 
 `literature/import-adapters.ts` 统一登记 `records`、BibTeX/BibLaTeX、RIS、CSL JSON；适配器为纯函数，原始数据进，中性记录与不导入的内容计数出，不联网、不读文件、不写库。书目格式沿用原 decoder；单条解析/最小身份不合格计 rejected，其它记录继续。外部工具原始对象、同步状态、插件字段和笔记不扩展 LiteratureMetadata；一般书目文件中的批注只分类计数，supported 进入 deferred，不写入阅读批注；从 Zotero 导入的批注见 [6.4.13](#6413-从-zotero-导入批注)。网页、文件与 Zotero 的适配器，以及条目的最低条件，见 [6.4.1](#641-条目与格式)。
 
-书目会话从 BibTeX/BibLaTeX 的 `file` 和 RIS 的各条 `L1` 读取附件。`file` 按未转义的分号分附件，支持 `说明:路径:媒体类型`、`:路径:PDF` 与单独路径；冒号、分号、反斜杠的转义在拆分后还原，Windows 盘符属于路径。`L1` 每条为完整路径，不按冒号或分号拆分；CSL JSON 没有标准附件字段，不推断 files。媒体类型为 application/pdf、类型名为 PDF，或文件名扩展名为 .pdf（均忽略大小写）时视作 PDF；每条记录只保留第一个有效 PDF，输出 `preferred:true`、media_type=application/pdf，大小和哈希为空。其余 PDF 仅计 `additional-file`，非 PDF 仅计 `non-pdf-file`。
+书目会话从 BibTeX/BibLaTeX 的 `file` 和 RIS 的各条 `L1` 读取附件。`file` 按未转义的分号分附件，支持 `说明:路径:媒体类型`、`:路径:PDF` 与单独路径；冒号、分号、反斜杠的转义在拆分后还原，Windows 盘符属于路径。`L1` 每条为完整路径，不按冒号或分号拆分；CSL JSON 没有标准附件字段，不推断 files。媒体类型为 application/pdf、类型名为 PDF，或文件名扩展名为 .pdf（均忽略大小写）时视作 PDF；每条记录的第一个有效 PDF 输出 `preferred:true`、media_type=application/pdf，大小和哈希为空。
+
+**书目格式的多个附件（目标，尚未实现）。** BibTeX/BibLaTeX、RIS 与 EndNote 的三种格式（[6.4.14](#6414-endnote-与-noteexpress-的导出文件)）用同一条规则：一条记录带多个文件引用时，第一个有效 PDF 是首选（主 PDF 的候选），其余文件，PDF 与非 PDF，都输出为 `preferred:false` 的附件引用，媒体类型按 [5.6.1](#561-文件附件) 取，入库时挂成这篇文献的附件。引用的写法与校验照各格式自己的规则；NoteExpress 不读附件，CSL JSON 没有附件字段。
 
 附件 `file_name` 取路径末段，相对引用的 `external_id` 使用还原转义后的相对路径，反斜杠归一为斜杠。绝对路径、Windows 盘符/UNC、本机 home 简写及 `internal-pdf://`、`file://` 只生成 `local-file:<分段序号>:<记录序号>:<附件序号>:<文件名>`，不返回本机目录；两种文件 URI 只解码一次百分号转义。引用继续受中性合同的 1,024 字符、控制字符、文件名及 `.`/`..` 路径组件校验；其他 URI、带 query/fragment 的文件 URI或不合法路径以 `invalid-file-reference` 计数，不使整条书目失败。适配器只产出引用，不尝试读取文件、下载或按文件名查找字节。
 
@@ -1126,7 +1243,15 @@ MaterialRef 的目标设计将已接纳 Asset/关系和 hash 作为最小材料�
 
 批次的状态、认完即入库、后台入库、开放批次与过期规则见 [6.4.2](#642-过程与状态)。同一来源最多一个活动批次。分次数据按序号替换；预览只读身份投影，不写文献、来源或文件夹。入库时重新判定，形成[入库批次](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)，逐条接纳并检查点保存；部分成功不回滚，重启从检查点续跑。取消停止余下工作、结算本进程在途发布，已提交事实保留。原始分段在结束时回收，结果与对应长期保存。持久化及重放边界见[导入存储](07-versioned-storage.md#9-导入会话与外部编号对应)。
 
-文件清单区分 upload（缺主 PDF）和 hash（只需 SHA-256）。已有主 PDF 不替换；同哈希记 existing，不同记 conflict。上传从磁盘 descriptor 验证可读/非加密 PDF，按 ADR 0029 标为文章身份 unverified；接纳保留上传开始时的 metadata CAS，不调用模型或 Parser。重复上传只核对哈希，不重复发布；中断从零重发。文件到齐自动结束，显式 finish 可保留逐个缺失项。预览之前交来的文件与配对见 [6.4.3](#643-只有文件的条目与配对)，按 sha256 对应见 [6.4.7](#647-文件按-sha256-对应)。
+**文件清单。** 文件清单区分 upload（要字节）和 hash（只需 SHA-256）。上传从磁盘 descriptor 验证可读/非加密 PDF，按 ADR 0029 标为文章身份 unverified；接纳保留上传开始时的 metadata CAS，不调用模型或 Parser。重复上传只核对哈希，不重复发布；中断从零重发。文件到齐自动结束，显式 finish 可保留逐个缺失项。预览之前交来的文件与配对见 [6.4.3](#643-只有文件的条目与配对)，按 sha256 对应见 [6.4.7](#647-文件按-sha256-对应)。
+
+目标（尚未实现），依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节：
+
+- **用途。** 清单里每个文件标明用途 `use`：`primary-pdf`（主 PDF 的候选）或 `attachment`（附件）。两种文件经同一个通道交来。
+- **主 PDF 的结算。** 文献还没有主 PDF 时照上面的规则接纳。已有主 PDF 时不替换：sha256 相同记 `existing`；不同时挂成附件，`file.status` 记 `attached`。`attached` 取代原来这种情况下的 `conflict`；之前的批次里仍可能有 `conflict`。
+- **附件的结算。** 挂成这篇文献的附件（[5.6.1](#561-文件附件)）。同一 sha256 已挂（含与主 PDF 相同）时跳过，记 `existing`；新挂上的记 `uploaded`。附件不做 PDF 基本检查，不解析；超过 [5.6.3](#563-上限) 的上限时不挂，计入“不导入的内容”（`attachment-limit`、`attachment-too-large`）。
+- **只核对哈希的路径。** 已有主 PDF 时，主 PDF 候选通常只要 sha256。交来的 sha256 与主 PDF 不同时，不记冲突，而是要字节：这个文件的 `action` 改为 `upload`、仍为 `pending`，`reason` 为 `differs-from-primary`，响应照常为 HTTP 200；交文件的一方读待交清单后上传字节，结算为 `attached`。清单建立时已经知道 sha256（例如网页收藏交来的 `IntakePageFile.sha256`）并且与主 PDF 不同的，一开始就是 `upload`。
+- **报告。** 挂成附件的文件、笔记与链接按 [6.4.10](#6410-条目文件与报告的字段) 的 `IntakeSummary.attachments` 计数；页面上的写法见[页面规格](../web/page-specs.md)。
 
 来源没有库编号时，以 `source:null` 建一次性来源的批次，Web、`intake` 用途的设备和本机入口均可使用；服务端每次生成独立的 `adhoc:<UUID>` scope。读取投影为 `{system:"file",library_id:"",identity:"adhoc",name:file_name??""}`，不把文件名、内容哈希或本地库号伪装成全局身份。同名文件可同时导入；同一批次按批次编号续传，另一个批次不能续用此来源对应，调用方也不能显式指定 adhoc 或其 scope。批次名称优先使用 file_name，未给时用格式名，沿用既有 120 字符上限。
 
@@ -1150,11 +1275,11 @@ CLI 与 stdio MCP 的书目导入，以及旧 Web `/api/import`，内部都用�
   - 标识相同，或没有标识时严格后备键相同（[2.4](#24-身份收敛)）：已在库，按标识或后备键对应到那一篇，照旧只补它未填的字段。
   - 疑似重复（[6.4.8](#648-入库时的疑似重复) 的判定）：不新增，当作候选里相似度最高的一篇，相同时取 `literature_id` 较小的；页面书目照旧记为它的一条 `user/web-capture` 来源记录。
   - 不请使用者选择，`/pages/save` 不带也不接受重复的决定。结果写明是“已在库（按标识）”还是“已在库（按相似）”，并给出那一篇的标题（字段见[入库 HTTP](01-product-interface.md#242-入库-http)）。
-  - 页面带来的 PDF：那一篇还没有主 PDF 时照旧补上；已有时按下面的文件通道核对，不替换。
+  - 页面带来的 PDF：那一篇还没有主 PDF 时照旧补上；已有时按下面的文件通道核对，不替换主 PDF。
 - Provider observation 仍由原身份和元数据字段的 owner 接纳，不覆盖人工锁或页面已有的用户字段。
 - 所选文件夹只补成员，新增的与已在库的一样：已在库时，把库里那一篇加入这些文件夹。不存在的文件夹在 `missing_folder_ids` 中报告，其它存储失败不伪装为缺失。
 - 每个连接内的 `request_id` 是 UUID：相同 ID、相同规范化请求重放原接纳，输入改变时拒绝为冲突。同进程合并在途保存；跨进程由 catalog 的唯一键、稳定 observation ID 和任务幂等键保留事实。
-- 收藏的 PDF 与其他入库共用同一条文件通道：沿用磁盘保护、逐字节哈希、PDF 验收、唯一主 PDF、metadata CAS、取消与不可变发布。已有 PDF 只交哈希，相同记 existing，不同记 conflict，都不替换。PDF 的来源地址取扩展报告的实际下载地址（6.4.5）。PDF 不调用模型或 MinerU。
+- 收藏的 PDF 与其他入库共用同一条文件通道：沿用磁盘保护、逐字节哈希、PDF 验收、唯一主 PDF、metadata CAS、取消与不可变发布。已有 PDF 时，页面交来的 sha256 相同记 existing；不同时按上文“文件清单”要字节并挂成附件（目标，尚未实现），都不替换主 PDF。扩展照文件清单的 `action` 交哈希或字节，不需要改动。PDF 的来源地址取扩展报告的实际下载地址（6.4.5）。PDF 不调用模型或 MinerU。
 - 接口见[入库 HTTP](01-product-interface.md#242-入库-http)，每台设备每天的开放批次见 [6.4.2](#642-过程与状态)。
 
 ### 6.2 Ports 与事务
@@ -1182,6 +1307,8 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 按 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 修订：批次认完篇目即入库，不再等人确认或逐条决定；疑似重复照常入库，事后扫库处理。这些修订、6.4.16 的导入程序与 6.4.17 的扫库都已实现。6.4.18 按文件夹的层级建文件夹已实现。
 
+按 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节修订：能找到所属文献的内容一律挂成附件，不再丢弃；不导入的只剩找不到所属文献的内容。这些规则（6.1“文件清单”、6.4.9、6.4.10、6.4.13 中标为目标的部分）尚未实现。
+
 - 接口的路径、封套与错误码见[产品接口 2.4.2](01-product-interface.md#242-入库-http)。
 - 批次的字段见[查询 2.1.6](06-retrieval-context.md#216-入库批次范围词频与-pdf-获取范围)。
 - 存储见[存储第 9 节](07-versioned-storage.md#9-导入会话与外部编号对应)。
@@ -1194,7 +1321,8 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 - 书目，可以不完整；
 - 标识；
-- 文件；
+- 文件：主 PDF 的候选，以及附件文件；
+- 链接与笔记（目标，[5.6](#56-附件)）；
 - 有层级的分组；
 - 标签；
 - 批注；
@@ -1275,7 +1403,8 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 - 没有请求过预览的批次不会自己入库（例如交文件中途网页关掉）；请求预览让它继续，或者取消。
 - 预览给出以下估计，不等待任何人：
   - 新增、已在库、恢复（[6.4.11](#6411-撤回)）、冲突、疑似重复（[6.4.8](#648-入库时的疑似重复)）、不接纳的条数；
-  - 要补的文件数，分要上传的与只需核对的；
+  - 要补的文件数，分要上传的与只需核对的，附件文件另计；
+  - 要挂的链接与笔记数（目标）；
   - 未配对的文件（[6.4.3](#643-只有文件的条目与配对)）；
   - 能导入与不能导入的批注数及原因；
   - 不导入的内容及数量。
@@ -1354,6 +1483,7 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 3. 仍没有唯一结果的引用，计为待交的文件，留待交文件时处理；不猜。
 
 - 配上的文件成为那条记录的首选文件，不再单独成为条目。
+- 目标（尚未实现）：记录里首选以外的文件引用（附件）同样按上面三步与交来的 PDF 配对，配上的成为这条记录的附件文件，不单独成为条目。非 PDF 的附件不经文件即条目交来，只在入库阶段按待交清单交来（[6.1](#61-书目交换规则)“文件清单”）。
 - 没有被任何记录引用的 PDF，在预览里单列为“未配对的文件”，不入库（ADR 0079 第 1 节）：条目记为 `excluded`，报告列出文件名，暂存文件在批次结束时删除。要入库时，把这些文件单独再交一次。
 
 #### 6.4.4 文件适配器的线索
@@ -1487,9 +1617,9 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 #### 6.4.9 从 Zotero 导入
 
-依据 [ADR 0063](../decisions/0063-unified-intake.md) 第 5、6 节与 [ADR 0057](../decisions/0057-zotero-import-and-browser-capture.md) 第 3 节。
+依据 [ADR 0063](../decisions/0063-unified-intake.md) 第 5、6 节与 [ADR 0057](../decisions/0057-zotero-import-and-browser-capture.md) 第 3 节；附件、链接与笔记按 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节修订。
 
-实现情况：格式 `zotero-api` 的适配器与导入程序 `skills/sciretriever/scripts/zotero_import.py` 都已实现，只在合成的 Zotero 接口上验证过。批注的导入见 [6.4.13](#6413-从-zotero-导入批注)。标“待探测”的各项以导入程序的探测模式（`probe`）在真实 Zotero 上的结果为准；在此之前适配器按网络 API 的格式处理，读编号、链接与大小的代码集中在适配器的一处，探测结果不同时只改这一处。
+实现情况：格式 `zotero-api` 的适配器与导入程序 `skills/sciretriever/scripts/zotero_import.py` 都已实现，只在合成的 Zotero 接口上验证过。下文“附件、链接与笔记”及其后标为目标的各项尚未实现。批注的导入见 [6.4.13](#6413-从-zotero-导入批注)。标“待探测”的各项以导入程序的探测模式（`probe`）在真实 Zotero 上的结果为准；在此之前适配器按网络 API 的格式处理，读编号、链接与大小的代码集中在适配器的一处，探测结果不同时只改这一处。
 
 **载体。**
 
@@ -1525,7 +1655,7 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 - 父条目的 `links.attachment` 指向这样一个附件时，用它。
 - 否则按 `dateAdded` 最早、附件编号升序取第一个。
 - 文件的引用名是附件编号；文件名、大小（Zotero 给出时）与 md5 随附。md5 只帮程序找到文件，服务端仍以 sha256 为准（6.4.7）。
-- 同一条目的其他 PDF 只计数。
+- 同一条目的其他 PDF 成为附件文件（下文“附件、链接与笔记”）。
 
 **独立 PDF。**
 
@@ -1533,18 +1663,58 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 - 它的字节要在预览之前交到 `/file-items`，相对路径写 `storage/<附件编号>/<文件名>`，按 6.4.3 配对。配上后与其他只有文件的条目一样认篇，默认入库。
 - 预览时还没交来的，计为 excluded，原因 `standalone-file-missing`。
 
-**不导入的内容。** 下列各项只按种类计入 `summary.excluded`，进入预览与报告：
+**附件、链接与笔记（目标）。** 对每个普通条目，子条目按下表处理：
 
-| 种类                         | 含义                                                                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `note`                       | 笔记                                                                                                                |
-| `annotation-standalone-file` | 独立 PDF 上的批注（首版不导入）；其余批注不在这张表里，见 [6.4.13](#6413-从-zotero-导入批注)                        |
-| `additional-file`            | 同一条目里首选附件以外的 PDF                                                                                        |
-| `non-pdf-file`               | 不是 PDF 的附件，如网页快照                                                                                         |
-| `linked-url`                 | 网址链接附件（没有文件）；不是 PDF 的链接文件计入 `non-pdf-file`。2026-12-07 前的批次报告里还可能出现 `linked-file` |
-| `trashed-item`               | 回收站里的条目及其子条目（按 `data.deleted` 判断，待探测）                                                          |
-| `child-without-parent`       | 父条目不在这一段里的子条目                                                                                          |
-| `invalid-file-reference`     | 附件没有可用的文件名                                                                                                |
+| Zotero 的子条目                                       | 导成                                                                   |
+| ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| 首选的 PDF                                            | 主 PDF 的候选（上文“首选附件”）                                        |
+| 其余 PDF                                              | 附件文件                                                               |
+| 不是 PDF 的存储文件或链接文件（网页快照、图片、数据） | 附件文件；网页快照只取附件 `filename` 指的那一个文件，不带它的其他资源 |
+| `linked_url`                                          | 链接：`url` 取 `data.url`，`label` 取 `data.title`                     |
+| 条目下的笔记（`itemType = note`）                     | 这篇文献的笔记，正文从 HTML 转成 Markdown（下文）                      |
+
+- 附件文件与链接的 `source_ref` 为 `zotero:<库编号>:<附件编号>`，笔记为 `zotero:<库编号>:<笔记编号>`；库编号即来源库编号（`groups/<编号>` 或 `users/local`）。
+- 附件文件进入待交清单，用途为 `attachment`，与主 PDF 走同一个文件通道（[6.1](#61-书目交换规则)“文件清单”）。
+- 导入单向进行，不写回 Zotero。
+
+**不导入的内容（目标）。** 只剩找不到所属文献的内容，以及超过上限的附件。下列各项只按种类计入 `summary.excluded`，进入预览与报告：
+
+| 种类                     | 含义                                                                                                  |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `note-without-parent`    | 独立笔记（没有父条目）                                                                                |
+| `trashed-item`           | 回收站里的条目及其子条目（按 `data.deleted` 判断，待探测）                                            |
+| `child-without-parent`   | 父条目不在这一段里的子条目                                                                            |
+| `invalid-file-reference` | 附件没有可用的文件名                                                                                  |
+| `note-too-long`          | 转成 Markdown 后超过笔记正文上限的笔记；报告另逐条列出（来源编号与开头的文字），页面写“笔记过长”      |
+| `attachment-limit`       | 这篇文献的附件会超过 500 个，余下的不挂                                                               |
+| `attachment-too-large`   | 附件文件超过单个文件的上限（[5.6.3](#563-上限)）；Zotero 给出大小时在清单里就排除，没给时在上传时判定 |
+
+之前的批次报告里还可能出现 `note`、`additional-file`、`non-pdf-file`、`linked-url`、`linked-file`、`annotation-standalone-file` 与 `annotation-other-file`。
+
+**来源里几条记录是同一篇（目标）。** Zotero 的重复条目按身份规则认成同一篇时，后来那条带来的、与已保存的不同的 PDF 挂成附件（`attached`）；它的其余附件文件、链接与笔记也挂到这一篇上。同样的字节只挂一次。
+
+**再次导入同一个库（目标）。** 附件、链接与笔记按 `source_ref` 对应：
+
+- 笔记：当前正文的 sha256 等于 `source_sha256`（使用者没有改过）时随 Zotero 更新正文，标题不动，`source_sha256` 换成新正文的哈希；Zotero 那边没有变化时不写。不相等时保留本系统的版本，报告计数并逐条列出“本地改过、未随 Zotero 更新 n 条”。
+- 附件文件：这个 `source_ref` 已挂、字节相同的跳过；字节不同的挂上新的一行，旧的不动。同样的文件不重复挂。
+- 链接：已挂的不改。
+- 使用者移除过的附件或笔记（这个 `source_ref` 的行带 `removed_at`），不再加回，报告计数。
+- 这篇文献在最近删除里时，照 [用户整理 6.5](09-user-organization.md#65-文献的删除与恢复) 的“再次入库”移出最近删除，附件与笔记照本节对应。
+
+**笔记的 HTML 转 Markdown（目标）。** 在服务端的适配器里做，规则确定、可测，同样的 HTML 总是得到同样的 Markdown：
+
+- 先去掉 Zotero 外层的 `<div data-schema-version>`，解码 HTML 实体；块之间空一行，连续空白合成一个空格（`pre` 内除外）。
+- `h1`–`h6` → `#`–`######` 标题；`p` → 段落；`br` → 换行。
+- `strong`、`b` → 粗体；`em`、`i` → 斜体；`u` → 去掉下划线、保留文字；`s`、`del` → 删除线（`~~`）。
+- `a`：`href` 为 http/https 的保留链接，其余只留文字。
+- `ul`、`ol`、`li` → 列表，可以嵌套，每层缩进两个空格；`blockquote` → 引用。
+- `pre` → 代码块；`code` → 行内代码。
+- 表格：没有合并单元格、没有嵌套表格、每行单元格数相同的，转成 GFM 表格，第一行作表头；其余的逐行写成一段文字，单元格之间用“；”隔开。
+- `img` → `[图片未导入]`。
+- Zotero 引注的 `span`（`class="citation"`）与高亮引文的 `span`（`class="highlight"`）→ 它的文字。
+- 数学：`class="math"` 的行内元素保留 `$…$`，块元素保留 `$$…$$`，内容不转义。
+- `script`、`style` 连同内容丢掉；其余元素只取文字。
+- 转出来的正文先按笔记的规则规范化（[用户整理 5.9](09-user-organization.md#59-文献笔记)），再计 `source_sha256`；超过上限的不导入，计 `note-too-long`。
 
 **程序怎样读 Zotero。**
 
@@ -1554,12 +1724,12 @@ Application 的 writes 为 FileStore 与 SQLite 提供同一短写入准入。�
 
 **文件。**
 
-- 批次开始入库（`running`）之后，程序读服务端的待交清单（产品接口 2.4.2 的 `/files`），按附件编号找到文件再上传；只上传清单里的文件。
+- 批次开始入库（`running`）之后，程序读服务端的待交清单（产品接口 2.4.2 的 `/files`），按附件编号找到文件再上传；只上传清单里的文件，主 PDF 的候选与附件文件（目标）一起交。只核对哈希的文件被服务端改为要字节时（[6.1](#61-书目交换规则)“文件清单”），程序重读清单后上传。
 - 找文件的顺序：
   1. 接口给出的文件：`/items/<编号>/file` 直接给出字节，或跳转到本机的 `file://` 地址（待探测）；
-  2. Zotero 数据文件夹里的 `storage/<附件编号>/`：只有一个 PDF 时取它；有多个时取文件名与附件 `filename` 相同的那个；都不符合时计为未交，不猜。
+  2. Zotero 数据文件夹里的 `storage/<附件编号>/`：主 PDF 的候选，只有一个 PDF 时取它；有多个时取文件名与附件 `filename` 相同的那个。附件文件（目标）只取文件名与 `filename` 相同的那个。都不符合时计为未交，不猜。
 - 数据文件夹取 Zotero 的默认位置（`~/Zotero`），可以用参数改。
-- 链接附件：接口不给文件时，按附件的 `data.path` 找。绝对路径直接用；`attachments:` 开头的相对路径按“链接附件根目录”还原，根目录取参数 `--linked-base`，没给时只从 Zotero 配置 `prefs.js` 读 `extensions.zotero.baseAttachmentPath` 这一项。只接受普通 `.pdf` 文件，不跟随符号链接；根目录未知、文件缺失、是符号链接或不是 PDF 时计为未交并写明原因，不猜。
+- 链接附件：接口不给文件时，按附件的 `data.path` 找。绝对路径直接用；`attachments:` 开头的相对路径按“链接附件根目录”还原，根目录取参数 `--linked-base`，没给时只从 Zotero 配置 `prefs.js` 读 `extensions.zotero.baseAttachmentPath` 这一项。主 PDF 的候选只接受普通 `.pdf` 文件，附件文件（目标）接受任何普通文件；都不跟随符号链接。根目录未知、文件缺失、是符号链接，或主 PDF 的候选不是 PDF 时，计为未交并写明原因，不猜。
 
 **续传。**
 
@@ -1607,6 +1777,33 @@ IntakeDisposition = "created" | "enriched" | "matched" | "restored" | "conflict"
 
 - `excluded`：按固定规则不入库的条目，即未配对的文件（6.4.3），以及没有认出或有几个候选的指定文献（6.4.12）。
 - `IntakeFileStatus`、`IntakeItemResult` 沿用 `ImportFileStatus`、`ImportRecordResult` 的字段，`disposition` 改用 `IntakeDisposition`。
+
+目标（尚未实现），依据 ADR 0080：
+
+```text
+IntakeItem                            # 在现有字段上增加
+  links: tuple[IntakeLink, ...]
+  notes: tuple[IntakeNote, ...]
+
+IntakeLink
+  external_id: str
+  url: str                            # 规则见 5.6.2
+  label: str | None
+
+IntakeNote
+  external_id: str
+  markdown: str                       # zotero-api 由适配器从 HTML 转出（6.4.9）；records 格式直接给 Markdown
+  title: str | None
+
+IntakeFileStatus                      # 在现有字段上增加或改动
+  use: "primary-pdf" | "attachment"
+  status: "pending" | "uploaded" | "existing" | "attached" | "conflict"   # attached：与主 PDF 不同，已作为附件保存；conflict 只在之前的批次里出现
+  reason: str | None                  # 增加 "differs-from-primary"：只交了哈希，与主 PDF 不同，要字节
+```
+
+- `IntakeItem.files` 里 `preferred:false` 的文件是附件文件，用途为 `attachment`。
+- `IntakeSummary` 增加 `attachments: {files, notes, links, differs_from_primary, notes_updated, notes_kept_local, removed_not_restored}`：挂上的附件文件数、导入的笔记数、添加的链接数、与主 PDF 不同而作为附件保存的文件数（即 `attached`）、随 Zotero 更新的笔记数、本地改过而未更新的笔记数、使用者移除过而不再加回的附件与笔记数。本地改过的笔记另在报告里逐条列出（`literature_id`、`note_id`、显示标题），最多 200 条。预览给出估计，报告给出实际值。
+- 报告用词：`files` 写“已作为附件保存”，`notes` 写“已导入笔记”，`links` 写“已添加链接”，`differs_from_primary` 写“与主 PDF 不同，已作为附件保存”。排布见[页面规格](../web/page-specs.md)。
 - `IntakeSummary` 在 `ImportSummary` 上增加以下字段：
   - `lookup: {lines, recognized, existing, candidates, unrecognized, rejected, duplicates, pending}`：只在指定文献的批次里有（6.4.12）。`lines` 是非空行数；`pending` 是还没认完的行数，认篇结束后为 0。预览与报告都给出。
   - `records.restored`（恢复被撤回的文献，[6.4.11](#6411-撤回)）、`records.possible_duplicates`（作为新的一篇入库的疑似重复，6.4.8）、`records.needs_metadata`（书目待补）；
@@ -1642,6 +1839,7 @@ IntakeDisposition = "created" | "enriched" | "matched" | "restored" | "conflict"
 - 分组：本批新建的文件夹，包括来源根文件夹、“标签”文件夹与按文件夹的层级新建的文件夹（6.4.18）。只有当它的成员全部被撤回，并且文件夹本身没有被改名、移动或加入别的成员时，才一起标记。
 - 批注：本批导入的批注。
 - 本批加入的文件夹成员。
+- 附件、链接与笔记（目标）：跟着文献，不另行标记，随文献一起排除、一起恢复。已在库的文献（`pre-existing`）上本批挂的附件、链接与笔记保留，同来源记录。
 
 本批新建的对象由 `intake_batch_objects` 记录。
 
@@ -1659,7 +1857,7 @@ IntakeDisposition = "created" | "enriched" | "matched" | "restored" | "conflict"
 | `pre-existing`       | 入库之前已经在库：本批分类为 enriched、matched 或 restored。本批给它加的来源记录与文件夹成员也保留 |
 | `hit-by-later-batch` | 是晚于本批建立的批次的成员                                                                         |
 | `folder-changed`     | 有本批以外加入的文件夹成员                                                                         |
-| `annotated`          | 有本批以外创建的批注或笔记                                                                         |
+| `annotated`          | 有本批以外创建的批注或笔记；文献笔记（目标）同样计入，本批导入、之后被改过的笔记也算               |
 | `opened`             | 有阅读记录（`reading_history`）                                                                    |
 | `processed`          | 有原始解析、建档、校订稿、标签指派或算子结果                                                       |
 | `metadata-edited`    | 有人工编辑或锁定的字段                                                                             |
@@ -1763,10 +1961,10 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 
 #### 6.4.13 从 Zotero 导入批注
 
-已实现（计划 28 的 17 块），只在合成数据与合成 PDF 上验证过。依据 [ADR 0057](../decisions/0057-zotero-import-and-browser-capture.md) 第 3 节；批注本身的模型见[用户整理](09-user-organization.md)。Zotero 的批注数据结构只按公开的格式写成，没有在真实的 Zotero 上核对过。
+已实现（计划 28 的 17 块），只在合成数据与合成 PDF 上验证过。依据 [ADR 0057](../decisions/0057-zotero-import-and-browser-capture.md) 第 3 节，按 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 第 4 节修订：批注跟着它所在的那个 PDF 导入，不论那个 PDF 是主 PDF 还是附件；这一修订尚未实现。批注本身的模型见[用户整理](09-user-organization.md)。Zotero 的批注数据结构只按公开的格式写成，没有在真实的 Zotero 上核对过。
 
-- **从哪里来**：`zotero-api` 的数据里，批注是 `itemType` 为 `annotation` 的条目，`parentItem` 指向它所在的附件。适配器把它们收进所属条目的首选附件之下；挂在其他附件上的批注只计数（`annotation-other-file`）。独立 PDF（没有父条目的附件）上的批注首版不导入，在“不导入的内容”里计 `annotation-standalone-file`。
-- **什么时候导入**：只在 Zotero 的那个附件与本系统里这篇文献的主 PDF 逐字节相同时导入。判断用文件的 sha256：附件的文件交来并成为主 PDF，或交来的文件与已有主 PDF 的 sha256 相同。不同（`pdf-differs`）或文件没有交来（`file-missing`）时，这个附件上的批注全部不导入，只计数。
+- **从哪里来**：`zotero-api` 的数据里，批注是 `itemType` 为 `annotation` 的条目，`parentItem` 指向它所在的附件。适配器把它们收进它所在的那个附件之下：首选附件、同一条目的其他 PDF 附件，或独立 PDF（它成为只有文件的条目的主 PDF，6.4.9）。
+- **什么时候导入**：前提是本系统保存的文件与 Zotero 的那份逐字节相同。判断用文件的 sha256：附件的文件交来后成为主 PDF 或附件文件，或交来的 sha256 与这篇已有的主 PDF 或某个附件相同；批注挂到 sha256 相同的那个 PDF 上。文件没有保存下来（没有交来、超过附件的上限）时，这个附件上的批注全部不导入，计 `file-missing`。
 - **导入哪几种**：
 
   | Zotero 的 `annotationType` | 导成                               |
@@ -1782,7 +1980,7 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - **页面框**：由读 PDF 的工具取得；读不出（超时等）时这个文件上的批注都计 `position-invalid`，不重试。
 - **再次导入**：每条导入的批注记下它的外部编号（来源编号加 Zotero 的批注编号）。再次导入时外部编号已经导入过的不再创建，计数 `already-imported`；使用者在本系统里改过或删除的批注不被覆盖、不被恢复。
 - **写入与批次**：经批注的现有写入接口创建，与使用者自己的批注用同一套规则（原文与前后文、文本变化时的重新定位）。创建时在同一事务里登记到入库批次的对象里。撤回批次时，本批导入且之后没有被动过的批注随文献一并移除；一篇文献有导入后被改过的批注时，它按 `annotated` 的原因整篇保留（6.4.11）。使用者删掉的导入批注不算动过。
-- **预览与报告**：批注数改为实际值：能导入的条数，以及不能导入的各原因的条数（`unsupported-kind`、`annotation-other-file`、`pdf-differs`、`file-missing`、`position-invalid`、`comment-too-long`、`quote-invalid`、`already-imported`），字段为 `annotations.importable`、`annotations.imported` 与 `annotations.by_reason`。批次结束时文件仍没有交来的计 `file-missing`。
+- **预览与报告**：批注数改为实际值：能导入的条数，以及不能导入的各原因的条数（`unsupported-kind`、`file-missing`、`position-invalid`、`comment-too-long`、`quote-invalid`、`already-imported`），字段为 `annotations.importable`、`annotations.imported` 与 `annotations.by_reason`。批次结束时文件仍没有交来的计 `file-missing`。之前的批次报告里还可能出现 `annotation-other-file` 与 `pdf-differs`。
 
 #### 6.4.14 EndNote 与 NoteExpress 的导出文件
 
@@ -1824,7 +2022,7 @@ IntakeRestorePreview               # 整批恢复之前，不写库
 - **关键词**：按分号（全角或半角）与换行拆开，去掉首尾空白与重复。
 - **ISSN 与 ISBN** 写在同一个字段里时按号码的形状区分。
 - **DOI 与网址**：按 6.4.6 的规范化处理；网址里能认出 DOI 的取 DOI。
-- **附件**：只取文件名，供同时拖入的 PDF 配对（6.4.3）。`endnote-xml` 的 `internal-pdf://<目录>/<文件名>` 取“目录/文件名”，按“编号/文件名”的方式比较。同一批里两条记录引用同一个“目录/文件名”时，第一条保留这个引用，后面的记录不带它。不读、不上传路径所指的文件。
+- **附件**：只取文件名，供同时拖入的文件配对（6.4.3）。一条记录有多个 `%>` 或 `urls/pdf-urls/url` 时，首选与附件照 6.1“书目格式的多个附件”的同一条规则（目标）。`endnote-xml` 的 `internal-pdf://<目录>/<文件名>` 取“目录/文件名”，按“编号/文件名”的方式比较。同一批里两条记录引用同一个“目录/文件名”时，第一条保留这个引用，后面的记录不带它。不读、不上传路径所指的文件。
 - **不导入的**：导师（`%Y`、`{Tertiary Author}`）、作者单位、数据库名、馆藏号、笔记。不计数。
 
 #### 6.4.15 从参考文献加入一篇
@@ -1899,8 +2097,8 @@ DuplicatePair
 **处理：合并。** 不是重复的一对不用处理，下次扫描还会列出；扫库是后备功能，很少用，不记“不是重复”。
 
 - `merge {pair_id, keep: literature_id}`：保留 `keep` 那一篇，另一篇并入它。
-  - 另一篇的书目来源记录、文件夹成员、手动标签、补充文件并入保留的一篇；保留的一篇的统一书目按 [2.5](#25-元数据来源与字段裁决) 重新裁决，人工编辑与锁定的字段不变。
-  - 保留的一篇没有主 PDF 而另一篇有时，用另一篇的主 PDF。
+  - 另一篇的书目来源记录、文件夹成员、手动标签与附件文件并入保留的一篇；链接与笔记（目标，[5.6](#56-附件)）同样并入。同样的字节与网址只挂一次，附件的移除状态照旧，合计超过 500 个时照样并入、不拒绝合并；保留的一篇的统一书目按 [2.5](#25-元数据来源与字段裁决) 重新裁决，人工编辑与锁定的字段不变。
+  - 保留的一篇没有主 PDF 而另一篇有时，用另一篇的主 PDF。两篇都有、字节不同时，另一篇的主 PDF 挂成保留那一篇的附件（目标，尚未实现）。
   - 两篇中有一篇在文献库，保留的一篇就在文献库。
   - 另一篇的批注：两篇的主 PDF 逐字节相同（sha256 相同）时，改挂到保留的一篇；否则留在另一篇。
   - 另一篇随后进入“最近删除”（[用户整理 6.5](09-user-organization.md#65-文献的删除与恢复)），30 天内可以恢复；恢复后是独立的一篇，已并入保留那一篇的内容不随它回去。
@@ -1910,7 +2108,7 @@ DuplicatePair
 **保存。** 不加新的表：
 
 - 清单（各对及其 `pair_id`、相似度、命中的几条）与扫描时间存在这次扫库任务的结果里；`pair_id` 只在这一次扫描里有效。
-- 合并记进操作记录：保留的一篇、并入的一篇、移过去的内容（来源记录、文件夹成员、手动标签、补充文件、主 PDF、批注）、时间与发起者，供审计与说明来历。
+- 合并记进操作记录：保留的一篇、并入的一篇、移过去的内容（来源记录、文件夹成员、手动标签、附件、链接、笔记、主 PDF、批注）、时间与发起者，供审计与说明来历。
 
 #### 6.4.18 按文件夹的层级建文件夹
 
@@ -2129,7 +2327,7 @@ HTTP 和 Browser 测试使用本地受控站点，不连接真实供应商。
 | `EXCLUDED`       | 文章性质为观点或评论、勘误或社论                                            |
 
 - 状态仍是纯推导结果；
-- 补充材料部分不参与推导；
+- 只看主 PDF；附件与补充角色的资产不参与推导；
 - 获取 PDF、解析、建档各自手动发起。
 
 ### 8.4 书目待补

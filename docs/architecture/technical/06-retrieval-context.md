@@ -167,6 +167,7 @@ LiteratureSearchItem
   bibliography_from_original_text?: bool      # 书目只来自原文（有 analysis/original-text 且无 metadata-provider 来源记录）
   collected: bool
   discovery_origin?: DiscoveryOrigin | None   # 只在 collected=false 时出现
+  has_children?: bool                         # 目标：有没有子项（主 PDF 或任何未移除的附件），见下文“一篇文献是一个容器”
 
 DiscoveryOrigin
   kind: "topic" | "citation"
@@ -210,6 +211,13 @@ LibrarySearchPage
 列表不嵌入 MetadataObservations、资产、ParserResult、LiteratureContent、Reference/Support、Discovery cause 或 artifact 字节。`LibrarySearchPage` 是一次读取结果，不另套 Entry Report。
 
 条目的 `text_level`、`draft_facts` 与按它们排序的键见 [2.1.7](#217-文本等级与选择校订范围的事实)。条目与 `LiteratureDetail` 另增加 `needs_metadata: bool` 与 `bibliography_from_original_text: bool`（书目只来自 PDF 原文、尚无文献信息来源记录时为 `true`，见[文献与材料 8.4](03-literature-materials.md#84-书目待补)）。
+
+**一篇文献是一个容器（目标，尚未实现）。** 依据 [ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md) 与 Owner 2026-12-08：文献库里一篇文献像 Zotero 的条目一样可以展开，列出它装着的主 PDF 与附件（[文献与材料 5.6](03-literature-materials.md#56-附件)）。
+
+- **有没有子项。** `LiteratureSearchItem.has_children`：这一篇有主 PDF，或有任何未移除的附件文件、链接或笔记时为 true。只为这一页返回的条目计算，在组装页面的同一只读快照里按 `literature_id` 逐篇查索引（`literature_assets` 的主 PDF 关系，以及 `literature_attachments`、`literature_links`、`literature_notes` 按 `literature_id` 的索引），找到一行即止；`literature_assets` 里已有的补充角色关系不算子项；不加计数列，不物化，不参与筛选、排序与计数，耗时只与页大小有关。
+- **展开。** 展开一行时才读这一篇的子项，用附件的 `list`（[文献与材料 5.6.4](03-literature-materials.md#564-操作)）：主 PDF 在前，然后是笔记、文件、链接，每篇不超过 500 项。HTTP 与 MCP 都用这一个读接口（`attachments_query`），不另开。
+- **搜索。** 文献库的搜索不匹配附件名与笔记内容。
+- 行上的显示、展开与键盘操作见[页面规格](../web/page-specs.md#文献库)。
 
 #### 2.1.3 LiteratureDetail
 
@@ -450,7 +458,7 @@ DraftFacts
 
 `DraftFacts` 只对默认文本是初稿的部分给出，其余为 null。各字段的来源与计数口径见文档与证据 8.7。
 
-**作用于哪个部分。** 文献库条目、`LibraryQuery` 的新筛选与 `LibrarySort` 的新排序键都只看主 PDF 这一部分的默认文本，与 `long_document` 相同。补充材料的等级与事实在文献详情和建档状态里按部分给出，不参加文献库的筛选和排序。
+**作用于哪个部分。** 文献库条目、`LibraryQuery` 的新筛选与 `LibrarySort` 的新排序键都只看主 PDF 这一部分的默认文本，与 `long_document` 相同。补充角色的资产已有的等级与事实照旧在文献详情和建档状态里按部分给出（不再新增，[文档与证据 6.1](04-document-evidence.md#61-部分与原始解析)），不参加文献库的筛选和排序。
 
 **文献库条目（`LiteratureSearchItem`）。** 增加两个可选字段，与 `long_document` 并列：
 

@@ -256,7 +256,7 @@ Catalog 只有 schema.ts 一份结构。execution/runtime 指纹标识其内部�
 文件存储保存：
 
 - 通过基本检查的当前主 PDF，包括自动获取字节和手动文件的内部副本；
-- 补充资产；
+- 补充资产，以及附件文件（目标，[文献与材料 5.6](03-literature-materials.md#56-附件)）；
 - 每个输入 Asset 的原始解析 Markdown 与实际引用资源；
 - 校订区块、结构注释和算子结果的规范序列化；
 - 从同一已验收 metadata/content 确定性渲染的规范 Markdown。
@@ -270,6 +270,7 @@ Catalog 只有 schema.ts 一份结构。execution/runtime 指纹标识其内部�
 ```text
 artifacts/
   originals/pdf/<hh>/<sha256>.pdf
+  originals/attachments/<hh>/<sha256>.<ext>   # 目标：PDF 以外的附件文件
   parsed/markdown/<hh>/<sha256>.md
   parsed/structure/<hh>/<sha256>.json
   parsed/images/<hh>/<sha256>.jpg        # 或 png、webp、svg 等实际图片类型
@@ -292,6 +293,10 @@ artifacts/
 目录分类不授权回收已接纳材料或下载候选。
 
 Storage 不根据文件内容自行决定它是否属于某篇文献。消费模块先形成经过规则确认的发布请求，Storage 再执行物理保存。
+
+**附件文件（目标，尚未实现）。** 附件只是 `literature_attachments` 对已有资产的引用。PDF 附件与主 PDF 同在 `originals/pdf`，设为主 PDF 只换关系，不移动文件。其余附件文件放在新分类 `originals/attachments`（`artifact-layout.ts` 增加这一类），扩展名按已接纳的 `media_type` 选择，未知类型为 `.bin`，不从文件名猜。同样的字节只存一份：`assets` 的 `(sha256, size_bytes)` 唯一，第一次登记的媒体类型与位置之后照旧复用。附件文件与其他已接纳资产一样受对账与回收保护：`literature_attachments` 对 `assets` 的外键是 `RESTRICT`，移除附件只写 `removed_at`，不使字节成为无引用对象。
+
+**备份范围。** 附件、链接与笔记的行都在 catalog 里，随 catalog 的一致性备份保存；附件文件与主 PDF 一样在 ArtifactStore，随资产目录一起保全（catalog 备份不含资产字节，见[初始化与恢复](../../guides/upgrade.md)）。
 
 Catalog、ArtifactStore、写锁和面向用户的输出属于普通本地数据，不以 Unix owner、mode 或 sticky bit 作为准入条件。已有目录或文件只要当前进程能实际访问即可；组可写或全局可写祖先、Catalog、资产对象和输出目标不会仅因权限位被拒绝。新建目录和文件可以使用 `0700`、`0600` 作为保守默认值，但再次打开时不要求保持这些权限。Storage 仍以 descriptor-relative、nofollow、对象类型、单硬链接、inode 身份、hash、size 和原子发布检查防止路径逃逸、对象错配与半成品。凭据文件不属于 Storage，继续由 Configuration 的独立 secret 权限合同管理。
 
@@ -467,7 +472,7 @@ Literature 拥有元数据与引用；Parsing 拥有原始结果；Proofread 拥
 
 按 [ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 5 条与第 6 节第 8 条，schema 19 之后的结构变化不再改编号，以**增补集**上线：一组只加的对象（表、索引、触发器、视图、带默认值或可空的新列），连同它的回填。
 
-- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`（`schema.ts` 的 `CATALOG_ADDITIONS`）。
+- **登记。** 每个增补集有固定名称与 DDL 指纹，应用时登记在登记表 `catalog_schema_additions` 里（名称为主键，另有 DDL 指纹、应用时间、回填步骤与回填游标），同时记下回填进度。代码声明本版本需要哪些增补集；当前按顺序为 `library-scale-04-07`（文献库状态、计数、分页与索引变更的合并结构）、`archive-unresolved-issues`、`library-trash`、`document-translations`、`document-layers`、`reading-marks-continued`、`document-alignments`、`web-key-intake`、`intake-auto-confirm-folders`（`schema.ts` 的 `CATALOG_ADDITIONS`）；目标（尚未实现）：`literature-attachments`（附件与笔记，[ADR 0080](../decisions/0080-a-paper-holds-attachments-and-notes.md)，见[第 7 节](#7-运行审查存储)）。
 - **应用。** 增补集由显式命令 `storage schema-apply --catalog PATH --addition NAME` 应用，每次一项，可以在服务运行时执行：按 [3.3](#33-写入准入与并发) 排队取写许可（最多等 10 s），在一个事务里执行 DDL 并登记，读请求不停；DDL 期间写入等待，等待时间随建索引的行数增长，须实测并写进操作步骤。已登记的一项再应用返回 `catalog-addition-already-applied`。启动不自动应用。操作步骤见[初始化与恢复指南](../../guides/upgrade.md#结构追加)。
 - **回填。** 应用之后由服务在后台按批回填，每批一个短事务，进度与这一批的写入同事务记在登记表里，中断后从进度继续。回填完成前，依赖它的读取返回明确的“正在更新”标记或沿用旧路径，不返回不完整的结果当作完整结果。回填这样让行给前台写入：
   - 每批最多处理 1,024 个键；每处理 32 个键检查一次，满 40 ms 就提交这一批并留下游标。
@@ -546,7 +551,20 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 | `library_trash_order` | `(deleted_at DESC, literature_id)`，供最近删除的列表分页与计数                                                                                                                                                                                                                                      |
 | 触发器（9 个）        | 增删改时：把所属论文记入 `library_count_dirty`（计数在同一事务里更新）；把文献记入 `retrieval_changes` 并推进检索 source revision（一次请求合计推进一次）；按与撤回相同的方式刷新文件夹、入库批次与发现的有序成员（`library_ordered_members`），排除已删除的文献                                    |
 
-它不进入 `LIBRARY_STATE_INPUT_TABLES`，删除与恢复不改变存储的文献状态。追加只建空表、索引和触发器，创建时没有回填。旧版本照 [4.4](#44-只加的结构变化不停服) 打开时把这些对象列为额外对象；旧版本不认识这张表，会照常显示已删除的文献。
+它不进入 `LIBRARY_STATE_INPUT_TABLES`，删除与恢复不改变存储的文献状态。追加只建空表、索引和触发器，创建时没有回填。
+
+**附件与笔记（结构追加 `literature-attachments`，目标，尚未实现）。** 按[文献与材料 5.6](03-literature-materials.md#56-附件)与[用户整理 5.9](09-user-organization.md#59-文献笔记)，照 [4.4](#44-只加的结构变化不停服) 以增补集上线，不改 schema 编号：只建三张新表与索引，不改已有表，创建时没有回填。
+
+| 对象                     | 字段、约束与作用                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `literature_attachments` | `attachment_id` TEXT PK（随机 UUID）；`literature_id` FK→literatures ON DELETE CASCADE；`asset_id` FK→assets ON DELETE RESTRICT（引用已有资产与字节，不复制）；`label` 非空；`media_type` 非空；`source_ref` 可空；`added_at` TEXT NOT NULL；`removed_at` 可空。`UNIQUE(literature_id, asset_id)`：同一篇同一 sha256 只挂一次。索引 `(literature_id, added_at)`；`(literature_id, source_ref) WHERE source_ref IS NOT NULL`；`(removed_at, attachment_id) WHERE removed_at IS NOT NULL`。`STRICT`                                                       |
+| `literature_links`       | `link_id` TEXT PK（随机 UUID）；`literature_id` FK→literatures ON DELETE CASCADE；`url` 非空，不超过 2,048 个字符；`label` 非空；`source_ref` 可空；`added_at` TEXT NOT NULL；`removed_at` 可空。`UNIQUE(literature_id, url)`；`(literature_id, source_ref)` 与 `removed_at` 两个部分索引同上。`STRICT`                                                                                                                                                                                                                                                 |
+| `literature_notes`       | `note_id` TEXT PK（随机 UUID）；`literature_id` FK→literatures ON DELETE CASCADE；`title` 可空；`body` TEXT NOT NULL，`length(body) <= 200000` 作兜底（字符上限的精确口径在合同 parser）；`revision` 正整数；`created_at`、`updated_at`、`created_by`、`updated_by` TEXT NOT NULL；`source_ref` 可空；`source_sha256` 可空，非空时 64 位小写十六进制，`source_ref` 非空时必有；`removed_at` 可空。索引 `(literature_id, created_at, note_id)`；唯一部分索引 `(literature_id, source_ref) WHERE source_ref IS NOT NULL`；`removed_at` 部分索引。`STRICT` |
+
+- `literature_assets` 不加列，角色的取值不变；附件不写这张表。三张新表都不进入 `LIBRARY_STATE_INPUT_TABLES`，也不推进检索 source revision，挂上、移除或恢复附件不触发文献状态重算。设为主 PDF 在一个事务里改 `literature_assets` 与 `literature_attachments`，状态随 `literature_assets` 的变化照常重算。
+- 文献库的“有没有子项”（[查询 2.1.2](06-retrieval-context.md#212-搜索请求与页面)）走主 PDF 关系与三张新表按 `literature_id` 的索引，不加计数列。
+- 撤回与最近删除照旧按文献排除；附件、链接与笔记不进 `intake_batch_objects` 与 `intake_withdrawn_objects`，这两张表的取值不变。
+- 旧版本照 4.4 打开时把这三张表列为额外对象；旧版本不认识附件，照常工作。
 
 ## 8. 设备认证存储（已停用，保留结构）
 
