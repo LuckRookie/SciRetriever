@@ -101,6 +101,8 @@ export interface CategoryUsage {
   limit: number | null;
   warning: boolean;
   exhausted: boolean;
+  /** Set for this account, or the service's default; null when not said. */
+  limitSource: "account" | "default" | null;
 }
 export interface AccountUsage {
   month: string;
@@ -108,6 +110,11 @@ export interface AccountUsage {
   /** A kind on the member's own service is not counted. */
   own: Record<QuotaCategory, boolean>;
 }
+/** Where a limit comes from, in the administrator's table (page specs “设置 → 账号”). */
+export const LIMIT_SOURCES = {
+  account: "单独设置",
+  default: "默认",
+} as const;
 export const QUOTA_LABELS: Readonly<Record<QuotaCategory, string>> = {
   agents: "Agents",
   parsing: "文件解析",
@@ -134,6 +141,10 @@ function readUsage(value: unknown): AccountUsage | null {
         limit: typeof row.limit === "number" ? row.limit : null,
         warning: row.warning === true,
         exhausted: row.exhausted === true,
+        limitSource:
+          row.limit_source === "account" || row.limit_source === "default"
+            ? row.limit_source
+            : null,
       };
     })
     .filter((row): row is CategoryUsage => row !== null);
@@ -157,7 +168,7 @@ export function setQuota(
   api: ApiClient,
   id: string,
   change:
-    | { agents: number | null; parsing: number | null }
+    | Partial<Record<QuotaCategory, number | null>>
     | { reset: QuotaCategory[] },
 ) {
   return api.request(`/api/accounts/${encodeURIComponent(id)}/quota`, change);

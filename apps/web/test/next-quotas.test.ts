@@ -397,18 +397,27 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
         .locator('tr[data-account="carol"] .settings-account-usage')
         .textContent(),
     ).toContain("Agents 自己的服务");
+    // Where each limit comes from: both the service's default so far, so
+    // there is nothing to restore.
+    const sources = (scope: typeof row) =>
+      scope.locator(".settings-quota-source").allTextContents();
+    expect(await sources(row)).toEqual(["默认", "默认"]);
     await admin.getByRole("button", { name: "额度：alice" }).click();
     const editor = admin.getByRole("group", { name: "额度：alice" });
+    expect(await sources(editor)).toEqual(["默认", "默认"]);
+    expect(
+      await editor.getByRole("button", { name: "恢复默认" }).isDisabled(),
+    ).toBe(true);
     const agents = editor.getByLabel("Agents额度");
     expect(await agents.inputValue()).toBe("180");
     await agents.fill("1000");
-    await table.scrollIntoViewIfNeeded();
-    await shoot(admin, "F12-admin-quota");
     await editor.getByRole("button", { name: "保存额度" }).click();
     await editor.waitFor({ state: "detached" });
     await expect
       .poll(() => row.locator(".settings-account-usage").textContent())
       .toContain("Agents 已用 300 / 1,000");
+    // Only the kind changed is set for her; 文件解析 keeps the default.
+    expect(await sources(row)).toEqual(["单独设置", "默认"]);
     await expect
       .poll(
         () => detail.locator(".task-detail-header .ui-badge").textContent(),
@@ -424,11 +433,18 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
 
     // 恢复默认: back to 180 for the month.
     await admin.getByRole("button", { name: "额度：alice" }).click();
+    expect(await sources(editor)).toEqual(["单独设置", "默认"]);
+    expect(
+      await editor.getByRole("button", { name: "恢复默认" }).isDisabled(),
+    ).toBe(false);
+    await table.scrollIntoViewIfNeeded();
+    await shoot(admin, "F12-admin-quota");
     await editor.getByRole("button", { name: "恢复默认" }).click();
     await editor.waitFor({ state: "detached" });
     await expect
       .poll(() => row.locator(".settings-account-usage").textContent())
       .toContain("/ 180");
+    expect(await sources(row)).toEqual(["默认", "默认"]);
     expect(errors).toEqual([]);
   } finally {
     await portal.close();

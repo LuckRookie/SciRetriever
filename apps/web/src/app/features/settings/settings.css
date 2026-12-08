@@ -639,8 +639,28 @@
   .settings-usage-own {
     color: var(--fg2);
   }
-  .settings-account-usage span {
+  .settings-account-usage > span {
     display: block;
+    white-space: nowrap;
+  }
+  /* 默认 or 单独设置 beside a limit: a quiet word, 单独设置 in ink. */
+  .settings-quota-source {
+    margin-left: var(--space-2);
+    color: var(--fg3);
+    font-size: var(--text-caption);
+  }
+  .settings-quota-source[data-source="account"] {
+    color: var(--fg2);
+    font-weight: 600;
+  }
+  .settings-quota-field {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .settings-quota-field .settings-quota-source {
+    flex-shrink: 0;
+    margin-left: 0;
     white-space: nowrap;
   }
   .settings-account-new,

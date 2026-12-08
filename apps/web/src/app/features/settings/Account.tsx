@@ -31,6 +31,7 @@ import {
   accountUsage,
   setQuota,
   QUOTA_LABELS,
+  LIMIT_SOURCES,
   type CategoryUsage,
   type QuotaCategory,
   type Account,
@@ -368,6 +369,18 @@ function QuotaEditor({
     agents: limit("agents"),
     parsing: limit("parsing"),
   });
+  const source = (category: QuotaCategory) =>
+    account.usage?.categories.find((row) => row.category === category)
+      ?.limitSource ?? null;
+  // 恢复默认 is for the kinds set for this account only.
+  const own = (["agents", "parsing"] as const).filter(
+    (category) => source(category) === "account",
+  );
+  // A save sets only the kinds changed here: an untouched default stays
+  // the default, rather than becoming a limit of its own.
+  const changed = (["agents", "parsing"] as const).filter(
+    (category) => values[category].trim() !== limit(category),
+  );
   const valid = (value: string) => /^\d*$/u.test(value.trim());
   const save = useMutation({
     mutationFn: (change: "values" | "default") =>
@@ -375,11 +388,13 @@ function QuotaEditor({
         api,
         account.id,
         change === "default"
-          ? { reset: ["agents", "parsing"] }
-          : {
-              agents: values.agents.trim() ? Number(values.agents) : null,
-              parsing: values.parsing.trim() ? Number(values.parsing) : null,
-            },
+          ? { reset: own }
+          : Object.fromEntries(
+              changed.map((category) => [
+                category,
+                values[category].trim() ? Number(values[category]) : null,
+              ]),
+            ),
       ),
     onSuccess: () => {
       void queries.invalidateQueries({ queryKey: accountsKey });
@@ -401,17 +416,27 @@ function QuotaEditor({
             term={`${QUOTA_LABELS[category]}额度`}
             description="每月的量；留空为不限。"
           >
-            <TextField
-              label={`${QUOTA_LABELS[category]}额度`}
-              autoComplete="off"
-              value={values[category]}
-              onChange={(value) =>
-                setValues((current) => ({ ...current, [category]: value }))
-              }
-              {...(valid(values[category])
-                ? {}
-                : { errorMessage: "请填写不小于 0 的整数，或留空。" })}
-            />
+            <span className="settings-quota-field">
+              <TextField
+                label={`${QUOTA_LABELS[category]}额度`}
+                autoComplete="off"
+                value={values[category]}
+                onChange={(value) =>
+                  setValues((current) => ({ ...current, [category]: value }))
+                }
+                {...(valid(values[category])
+                  ? {}
+                  : { errorMessage: "请填写不小于 0 的整数，或留空。" })}
+              />
+              {source(category) ? (
+                <span
+                  className="settings-quota-source"
+                  data-source={source(category)}
+                >
+                  {LIMIT_SOURCES[source(category)!]}
+                </span>
+              ) : null}
+            </span>
           </Definition>
         ))}
       </Definitions>
@@ -422,6 +447,7 @@ function QuotaEditor({
         </Button>
         <Button
           isPending={save.isPending && save.variables === "default"}
+          disabledReason={own.length ? undefined : "两类都已是默认额度"}
           onPress={() => save.mutate("default")}
         >
           恢复默认
@@ -429,7 +455,13 @@ function QuotaEditor({
         <Button
           variant="primary"
           isPending={save.isPending && save.variables === "values"}
-          disabledReason={ready ? undefined : "请填写不小于 0 的整数，或留空"}
+          disabledReason={
+            !ready
+              ? "请填写不小于 0 的整数，或留空"
+              : changed.length
+                ? undefined
+                : "尚无改动"
+          }
           onPress={() => save.mutate("values")}
         >
           保存额度
@@ -619,6 +651,15 @@ function ManageAccounts({ me }: { me: Account }) {
                                 {item.usage!.own[row.category]
                                   ? "自己的服务"
                                   : usageFigures(row)}
+                                {!item.usage!.own[row.category] &&
+                                row.limitSource ? (
+                                  <span
+                                    className="settings-quota-source"
+                                    data-source={row.limitSource}
+                                  >
+                                    {LIMIT_SOURCES[row.limitSource]}
+                                  </span>
+                                ) : null}
                               </span>
                             ))
                           : "—"}
