@@ -184,7 +184,7 @@ function configurationHttpAdapter(
     snapshot: Awaited<ReturnType<TypeScriptConfigurationOwner["read"]>>,
   ) => {
     const { configuration } = snapshot;
-    const defaultCatalog = join(owner.home, "catalog.sqlite");
+    const defaultCatalog = join(application.home, "catalog.sqlite");
     if (
       resolve(configuration.paths.catalog_path ?? defaultCatalog) ===
       resolve(application.configuration.paths.catalog_path ?? defaultCatalog)
@@ -400,6 +400,8 @@ export async function startMaintenanceWorkbench(options: {
 /** Explicit production Browser workbench. A view alone never starts acquisition. */
 export interface ProductionWorkbenchOptions {
   readonly home: string;
+  /** System configuration home when separate from library home (member libraries, ADR 0081). */
+  readonly systemHome?: string;
   readonly access?: WorkbenchAccessOptions;
   /** Portal mode: listen on private Unix socket and trust portal identity headers (ADR 0081). */
   readonly portal?: WorkbenchPortalOptions;
@@ -422,9 +424,10 @@ export async function startProductionWorkbench(
     readonly application: Application;
   }
 > {
+  const configHome = resolve(options.systemHome ?? options.home);
   const owner =
     options.applicationOptions?.configurationOwner ??
-    new TypeScriptConfigurationOwner(options.home);
+    new TypeScriptConfigurationOwner(configHome);
   const snapshot =
     options.applicationOptions?.configurationSnapshot ?? (await owner.read());
   const catalog =
@@ -449,10 +452,11 @@ async function startProductionWorkbenchOwned(
     options.literature_id === undefined
       ? null
       : parseLiteratureId(options.literature_id);
+  const configHome = resolve(options.systemHome ?? options.home);
   const configurationOwner =
     options.applicationOptions?.configurationOwner ??
-    new TypeScriptConfigurationOwner(options.home);
-  if (configurationOwner.home !== resolve(options.home))
+    new TypeScriptConfigurationOwner(configHome);
+  if (configurationOwner.home !== configHome)
     throw new Error("workbench configuration identity mismatch");
   const readLane = new SqliteReadLane();
   let application: Application | undefined;
@@ -522,6 +526,7 @@ async function startProductionWorkbenchOwned(
     void _permit;
     application = await createApplication(options.home, {
       ...applicationOptions,
+      systemHome: configHome,
       readLane,
       maintainWal: true,
       restoreRequestedTasks: true,
@@ -564,6 +569,7 @@ async function startProductionWorkbenchOwned(
       readLane,
       catalog_path: catalogPath,
       artifact_root: artifactRoot,
+      configuration: app.configuration,
     });
     if (query.readiness.status !== "ready")
       throw new Error("workbench query unavailable");

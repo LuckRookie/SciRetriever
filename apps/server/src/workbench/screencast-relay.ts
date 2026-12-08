@@ -191,6 +191,9 @@ export class ScreencastRelay {
       for (const ws of this.sockets) ws.ping();
     }, 10000).unref();
   }
+  activeCount(): number {
+    return this.sockets.size;
+  }
   private readonly upgrade = (
     request: IncomingMessage,
     socket: import("node:stream").Duplex,

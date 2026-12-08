@@ -9,6 +9,9 @@ import { activityContext } from "../logging/activity.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 
 export type IntakeOrigin = "web" | "cli" | "mcp";
+const PORTAL_WEB_ACTOR_RE = /^account:[^/]+\/web-session:/u;
+const PORTAL_AGENT_ACTOR_RE = /^account:[^/]+\/agent:/u;
+
 export function intakeOrigin(explicit?: IntakeOrigin): IntakeOrigin {
   if (explicit) return explicit;
   const actor = activityContext().actor;
@@ -17,7 +20,9 @@ export function intakeOrigin(explicit?: IntakeOrigin): IntakeOrigin {
   if (
     actor === "web-key" ||
     actor.startsWith("web-session:") ||
-    actor.startsWith("web:")
+    actor.startsWith("web:") ||
+    PORTAL_WEB_ACTOR_RE.test(actor) ||
+    PORTAL_AGENT_ACTOR_RE.test(actor)
   )
     return "web";
   throw Object.assign(new Error("intake entry origin is required"), {
@@ -35,7 +40,10 @@ export async function startIntake(
   const id = parseIntakeBatchId(randomUUID()),
     entryOrigin = intakeOrigin(origin);
   const actor = activityContext().actor;
-  const webKey = actor === "web-key" || actor === "mcp:web-key";
+  const webKey =
+    actor === "web-key" ||
+    actor === "mcp:web-key" ||
+    PORTAL_AGENT_ACTOR_RE.test(actor);
   const batch = parseIntakeBatch({
     batch_id: id,
     kind,

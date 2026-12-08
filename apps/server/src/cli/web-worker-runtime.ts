@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { startProductionWorkbench } from "../bootstrap/workbench.js";
 import { TypeScriptConfigurationOwner } from "../configuration/owner.js";
 import {
@@ -59,15 +60,38 @@ export function runWebWorker(
   }
   async function boot(request: WebWorkerStart): Promise<void> {
     const owner = new TypeScriptConfigurationOwner(request.system_home);
-    // On initial boot only, persist the same default paths as the public Workbench.
-    const snapshot = request.handoff
-      ? await owner.read()
-      : await owner.ensureStoragePaths();
+    // Member libraries read system config without ever writing paths back to system config.toml.
+    // Admin initial boot persists default storage paths as before.
+    const rawSnapshot =
+      request.handoff || request.role === "member"
+        ? await owner.read()
+        : await owner.ensureStoragePaths();
+    const snapshot =
+      request.role === "member"
+        ? {
+            ...rawSnapshot,
+            configuration: Object.freeze({
+              ...rawSnapshot.configuration,
+              paths: Object.freeze({
+                catalog_path: join(
+                  request.library_home,
+                  ".sciretriever",
+                  "catalog.sqlite",
+                ),
+                artifact_root: join(
+                  request.library_home,
+                  ".sciretriever",
+                  "artifacts",
+                ),
+              }),
+            }),
+          }
+        : rawSnapshot;
     const credentials = await loadCredentialBundle(request.system_home);
     if (
       request.target_binding_revision &&
       sourceBindingRevision(
-        snapshot.configuration,
+        rawSnapshot.configuration,
         bundlePreview(credentials),
       ) !== request.target_binding_revision
     )
@@ -86,6 +110,7 @@ export function runWebWorker(
     );
     running = await startWorkbench({
       home: request.library_home,
+      systemHome: request.system_home,
       portal: {
         accountId: request.account_id,
         role: request.role,
@@ -95,6 +120,7 @@ export function runWebWorker(
       },
       lifecycle,
       applicationOptions: {
+        systemHome: request.system_home,
         configurationOwner: owner,
         configurationSnapshot: snapshot,
         startupCredentials: credentials,
@@ -145,6 +171,50 @@ export function runWebWorker(
       }
     }
     send(packet({ event: "inspect-result", nonce, inspection }));
+  }
+  /** Spec §3.3: busy if any queued/running task, active import/foreground write, open WS, or open SSE. */
+  async function reportBusy(nonce: unknown): Promise<void> {
+    if (typeof nonce !== "string") throw new Error("ipc-invalid");
+    const reasons: string[] = [];
+    if (running) {
+      const app = running.application;
+      const blockers = app.restartAdmission?.blockers();
+      if (
+        blockers &&
+        (blockers.foreground > 0 ||
+          blockers.probes > 0 ||
+          blockers.browser_transfers > 0)
+      ) {
+        reasons.push("foreground");
+      }
+      if ((app.execution?.transfers.activeCount() ?? 0) > 0) {
+        reasons.push("browser-transfers");
+      }
+      const activeJobs =
+        (await app.jobs?.listJobs(1, "oldest", null, ["queued", "running"])) ??
+        [];
+      if (activeJobs.length > 0) reasons.push("jobs");
+      if (app.importSessions) {
+        const activeImports = await app.importSessions
+          .list(null, 1, { states: ["collecting", "running"] })
+          .catch(() => ({ items: [] }));
+        if (activeImports.items.length > 0) reasons.push("imports");
+      }
+      const transport = running.transportBusy?.();
+      if (transport) {
+        if (transport.activeWrites > 0) reasons.push("http-writes");
+        if (transport.webSockets > 0) reasons.push("websocket");
+        if (transport.sseStreams > 0) reasons.push("sse");
+      }
+    }
+    send(
+      packet({
+        event: "busy-result",
+        nonce,
+        busy: reasons.length > 0,
+        reasons: [...new Set(reasons)],
+      }),
+    );
   }
   if (!process.send || !process.connected) process.exitCode = 1;
   else {
@@ -235,6 +305,19 @@ export function runWebWorker(
             ...(result.ok ? {} : { reason: result.reason }),
           }),
         );
+        return;
+      }
+      if (m.command === "busy") {
+        void reportBusy(m.nonce).catch(() => {
+          send(
+            packet({
+              event: "busy-result",
+              nonce: m.nonce,
+              busy: true,
+              reasons: ["busy-check-failed"],
+            }),
+          );
+        });
         return;
       }
       if (m.command === "state") {

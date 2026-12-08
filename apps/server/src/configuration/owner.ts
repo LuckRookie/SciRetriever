@@ -264,6 +264,7 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
     "browser",
     "execution",
     "library",
+    "accounts",
   ] as const)
     writeTable(
       lines,

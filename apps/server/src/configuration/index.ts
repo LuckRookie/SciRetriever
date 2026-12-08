@@ -42,6 +42,9 @@ export interface PathsConfig {
   readonly catalog_path: string | null;
   readonly artifact_root: string | null;
 }
+export interface AccountsConfig {
+  readonly data_root: string | null;
+}
 export interface SourceSelection {
   readonly mode: SourceMode;
   readonly providers: readonly string[];
@@ -164,6 +167,7 @@ export interface OrdinaryConfiguration {
   readonly browser: BrowserConfig;
   readonly execution: { readonly max_concurrency: number };
   readonly library: { readonly max_input_bytes: number };
+  readonly accounts: AccountsConfig;
 }
 
 const ROOT_KEYS = [
@@ -181,6 +185,7 @@ const ROOT_KEYS = [
   "browser",
   "execution",
   "library",
+  "accounts",
 ] as const;
 const METADATA_PROVIDERS = new Set(METADATA_PROVIDER_NAMES);
 const ACQUISITION_PROVIDERS = new Set(ACQUISITION_PROVIDER_NAMES);
@@ -906,6 +911,9 @@ function parseConfigurationObject(
     ["max_concurrency"],
   );
   const library = exact(optionalRecord(raw.library), [], ["max_input_bytes"]);
+  const accountsRaw = exact(optionalRecord(raw.accounts), [], ["data_root"]);
+  const accountsDataRoot = textOrNull(accountsRaw.data_root);
+  if (accountsDataRoot !== null && !accountsDataRoot.startsWith("/")) invalid();
   const providers: Record<string, ProviderConfig> = {};
   const providersRaw = raw.providers === undefined ? {} : raw.providers;
   if (!isRecord(providersRaw)) invalid();
@@ -1119,6 +1127,9 @@ function parseConfigurationObject(
           ? 67_108_864
           : positiveInteger(library.max_input_bytes, 1_024, 1_073_741_824),
     }),
+    accounts: Object.freeze({
+      data_root: accountsDataRoot,
+    }),
   };
   if (Object.hasOwn(proofreadRaw, "max_calls_per_document"))
     removedOptions.add(result);
@@ -1141,6 +1152,19 @@ export function parseConfigurationProjection(
 }
 export function configurationPath(home = homedir()): string {
   return join(resolve(home), ".sciretriever", "config.toml");
+}
+
+export function defaultAccountsDataRoot(home = homedir()): string {
+  return join(resolve(home), ".sciretriever", "accounts");
+}
+
+export function resolveAccountsDataRoot(
+  configuration: OrdinaryConfiguration,
+  home = homedir(),
+): string {
+  return resolve(
+    configuration.accounts.data_root ?? defaultAccountsDataRoot(home),
+  );
 }
 
 export async function publishConfiguration(

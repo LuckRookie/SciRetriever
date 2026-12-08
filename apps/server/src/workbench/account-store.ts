@@ -94,23 +94,41 @@ export function normalizeUsername(
   return { username, usernameKey: username.toLowerCase() };
 }
 
+export function normalizeDisplayName(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().normalize("NFC");
+  if (!trimmed.length) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  if (Buffer.byteLength(trimmed, "utf8") > 128) return null;
+  return trimmed;
+}
+
+export function validatePasswordForAccount(
+  password: string,
+  username: string,
+  usernameKey: string,
+): boolean {
+  if (typeof password !== "string") return false;
+  const bytes = Buffer.byteLength(password, "utf8");
+  if (bytes < ACCOUNT_PASSWORD_MIN_BYTES || bytes > ACCOUNT_PASSWORD_MAX_BYTES)
+    return false;
+  if (
+    password === username ||
+    password.normalize("NFC").toLowerCase() === usernameKey
+  )
+    return false;
+  return true;
+}
+
 export function validateNewPassword(
   newPassword: string,
   username: string,
   usernameKey: string,
   currentPassword: string,
 ): boolean {
-  if (typeof newPassword !== "string") return false;
-  const bytes = Buffer.byteLength(newPassword, "utf8");
-  if (bytes < ACCOUNT_PASSWORD_MIN_BYTES || bytes > ACCOUNT_PASSWORD_MAX_BYTES)
-    return false;
   if (newPassword === currentPassword) return false;
-  if (
-    newPassword === username ||
-    newPassword.normalize("NFC").toLowerCase() === usernameKey
-  )
-    return false;
-  return true;
+  return validatePasswordForAccount(newPassword, username, usernameKey);
 }
 
 const ACCOUNTS_DDL = [
@@ -220,6 +238,11 @@ export class AccountStore {
   private readonly stmtFindByUsernameKey: StatementSync;
   private readonly stmtFindById: StatementSync;
   private readonly stmtFindAdmin: StatementSync;
+  private readonly stmtListAccounts: StatementSync;
+  private readonly stmtCountActiveAdmins: StatementSync;
+  private readonly stmtInsertAccount: StatementSync;
+  private readonly stmtUpdateAccountStatus: StatementSync;
+  private readonly stmtResetPassword: StatementSync;
   private readonly stmtLookupSession: StatementSync;
   private readonly stmtInsertSession: StatementSync;
   private readonly stmtTouchSession: StatementSync;
@@ -257,6 +280,30 @@ export class AccountStore {
               library_home, password_salt, password_hash, must_change_password,
               created_at, password_changed_at, last_login_at
        FROM accounts WHERE role = 'admin' ORDER BY created_at ASC, account_id ASC LIMIT 1`,
+    );
+    this.stmtListAccounts = db.prepare(
+      `SELECT account_id, username, username_key, display_name, role, status,
+              library_home, password_salt, password_hash, must_change_password,
+              created_at, password_changed_at, last_login_at
+       FROM accounts ORDER BY created_at ASC, account_id ASC`,
+    );
+    this.stmtCountActiveAdmins = db.prepare(
+      `SELECT count(*) AS n FROM accounts WHERE role = 'admin' AND status = 'active'`,
+    );
+    this.stmtInsertAccount = db.prepare(
+      `INSERT INTO accounts(
+         account_id, username, username_key, display_name, role, status,
+         library_home, password_salt, password_hash, must_change_password,
+         created_at, password_changed_at, last_login_at
+       ) VALUES(?, ?, ?, ?, ?, 'active', ?, ?, ?, 1, ?, ?, NULL)`,
+    );
+    this.stmtUpdateAccountStatus = db.prepare(
+      `UPDATE accounts SET status = ? WHERE account_id = ?`,
+    );
+    this.stmtResetPassword = db.prepare(
+      `UPDATE accounts
+       SET password_salt = ?, password_hash = ?, must_change_password = 1, password_changed_at = ?
+       WHERE account_id = ?`,
     );
     this.stmtLookupSession = db.prepare(
       `SELECT s.session_id, s.account_id, s.browser, s.os, s.created_at AS s_created_at,
@@ -810,6 +857,277 @@ export class AccountStore {
       }
       throw error;
     }
+  }
+
+  listAccounts(): readonly AccountRecord[] {
+    if (this.closed) return [];
+    const rows = this.stmtListAccounts.all() as Record<string, unknown>[];
+    return rows.map(mapAccountRow);
+  }
+
+  async createAccount(input: {
+    readonly accountId: string;
+    readonly username: string;
+    readonly usernameKey: string;
+    readonly displayName: string;
+    readonly role: AccountRole;
+    readonly libraryHome: string;
+    readonly initialPassword: string;
+    readonly actorAccountId: string;
+  }): Promise<
+    | { readonly ok: true; readonly account: AccountRecord }
+    | { readonly ok: false; readonly code: "account-username-exists" }
+  > {
+    const salt = randomBytes(16);
+    const hash = await derivePasswordHash(input.initialPassword, salt);
+    const nowIso = new Date().toISOString();
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const existing = this.stmtFindByUsernameKey.get(input.usernameKey);
+        if (existing) {
+          this.db.exec("ROLLBACK");
+          return { ok: false, code: "account-username-exists" };
+        }
+        this.stmtInsertAccount.run(
+          input.accountId,
+          input.username,
+          input.usernameKey,
+          input.displayName,
+          input.role,
+          resolve(input.libraryHome),
+          salt,
+          hash,
+          nowIso,
+          nowIso,
+        );
+        this.stmtInsertAudit.run(
+          randomUUID(),
+          nowIso,
+          input.actorAccountId,
+          "account.create",
+          input.accountId,
+          JSON.stringify({
+            username: input.username,
+            display_name: input.displayName,
+            role: input.role,
+          }),
+        );
+        const created = this.stmtFindById.get(input.accountId) as Record<
+          string,
+          unknown
+        >;
+        this.db.exec("COMMIT");
+        return { ok: true, account: mapAccountRow(created) };
+      } catch (error) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure.
+        }
+        throw error;
+      }
+    } finally {
+      salt.fill(0);
+      hash.fill(0);
+    }
+  }
+
+  disableAccount(input: {
+    readonly targetAccountId: string;
+    readonly actorAccountId: string;
+  }):
+    | {
+        readonly ok: true;
+        readonly account: AccountRecord;
+        readonly revokedSessionIds: readonly string[];
+      }
+    | {
+        readonly ok: false;
+        readonly code:
+          | "account-not-found"
+          | "cannot-disable-self"
+          | "last-admin-required";
+      } {
+    if (this.closed) return { ok: false, code: "account-not-found" };
+    if (input.targetAccountId === input.actorAccountId) {
+      return { ok: false, code: "cannot-disable-self" };
+    }
+    const nowIso = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.stmtFindById.get(input.targetAccountId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "account-not-found" };
+      }
+      const target = mapAccountRow(row);
+      if (target.role === "admin" && target.status === "active") {
+        const activeAdmins = (this.stmtCountActiveAdmins.get() as { n: number })
+          .n;
+        if (activeAdmins <= 1) {
+          this.db.exec("ROLLBACK");
+          return { ok: false, code: "last-admin-required" };
+        }
+      }
+      this.stmtUpdateAccountStatus.run("disabled", input.targetAccountId);
+      const sessionRows = this.stmtListSessionIdsForAccount.all(
+        input.targetAccountId,
+      ) as { session_id: string }[];
+      const revokedIds = sessionRows.map((r) => r.session_id);
+      this.stmtDeleteAllSessionsForAccount.run(input.targetAccountId);
+      this.stmtInsertAudit.run(
+        randomUUID(),
+        nowIso,
+        input.actorAccountId,
+        "account.disable",
+        input.targetAccountId,
+        JSON.stringify({ revoked_sessions: revokedIds.length }),
+      );
+      const updated = this.stmtFindById.get(input.targetAccountId) as Record<
+        string,
+        unknown
+      >;
+      this.db.exec("COMMIT");
+      for (const id of revokedIds) this.lastPersistedAt.delete(id);
+      return {
+        ok: true,
+        account: mapAccountRow(updated),
+        revokedSessionIds: revokedIds,
+      };
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+  }
+
+  enableAccount(input: {
+    readonly targetAccountId: string;
+    readonly actorAccountId: string;
+  }):
+    | { readonly ok: true; readonly account: AccountRecord }
+    | { readonly ok: false; readonly code: "account-not-found" } {
+    if (this.closed) return { ok: false, code: "account-not-found" };
+    const nowIso = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.stmtFindById.get(input.targetAccountId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "account-not-found" };
+      }
+      this.stmtUpdateAccountStatus.run("active", input.targetAccountId);
+      this.stmtInsertAudit.run(
+        randomUUID(),
+        nowIso,
+        input.actorAccountId,
+        "account.enable",
+        input.targetAccountId,
+        JSON.stringify({}),
+      );
+      const updated = this.stmtFindById.get(input.targetAccountId) as Record<
+        string,
+        unknown
+      >;
+      this.db.exec("COMMIT");
+      return { ok: true, account: mapAccountRow(updated) };
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+  }
+
+  async resetAccountPassword(input: {
+    readonly targetAccountId: string;
+    readonly actorAccountId: string;
+    readonly newPassword: string;
+  }): Promise<
+    | { readonly ok: true; readonly revokedSessionIds: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly code: "account-not-found" | "password-invalid";
+      }
+  > {
+    if (this.closed) return { ok: false, code: "account-not-found" };
+    const existing = this.findAccountById(input.targetAccountId);
+    if (!existing) return { ok: false, code: "account-not-found" };
+    if (
+      !validatePasswordForAccount(
+        input.newPassword,
+        existing.username,
+        existing.username_key,
+      )
+    )
+      return { ok: false, code: "password-invalid" };
+    const salt = randomBytes(16);
+    const hash = await derivePasswordHash(input.newPassword, salt);
+    const nowIso = new Date().toISOString();
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = this.stmtFindById.get(input.targetAccountId);
+        if (!row) {
+          this.db.exec("ROLLBACK");
+          return { ok: false, code: "account-not-found" };
+        }
+        const sessionRows = this.stmtListSessionIdsForAccount.all(
+          input.targetAccountId,
+        ) as { session_id: string }[];
+        const revokedIds = sessionRows.map((r) => r.session_id);
+        this.stmtResetPassword.run(salt, hash, nowIso, input.targetAccountId);
+        this.stmtDeleteAllSessionsForAccount.run(input.targetAccountId);
+        this.stmtInsertAudit.run(
+          randomUUID(),
+          nowIso,
+          input.actorAccountId,
+          "account.reset-password",
+          input.targetAccountId,
+          JSON.stringify({ revoked_sessions: revokedIds.length }),
+        );
+        this.db.exec("COMMIT");
+        for (const id of revokedIds) this.lastPersistedAt.delete(id);
+        return { ok: true, revokedSessionIds: revokedIds };
+      } catch (error) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure.
+        }
+        throw error;
+      }
+    } finally {
+      salt.fill(0);
+      hash.fill(0);
+    }
+  }
+
+  recordAudit(input: {
+    readonly actorAccountId: string | null;
+    readonly action: string;
+    readonly targetAccountId: string | null;
+    readonly detail: Record<string, unknown>;
+  }): void {
+    if (this.closed) return;
+    this.stmtInsertAudit.run(
+      randomUUID(),
+      new Date().toISOString(),
+      input.actorAccountId,
+      input.action,
+      input.targetAccountId,
+      JSON.stringify(input.detail),
+    );
   }
 
   close(): void {

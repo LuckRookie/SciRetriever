@@ -5,8 +5,9 @@
 ## 内容入口
 
 - [access.ts](access.ts)：单用户 IP 直连的地址准入、scrypt 密码验证、有界临时登录与撤销，以及与门户共用的限流、地址校验和身份头编解码工具；不持久化或拥有文献事实。
-- [account-store.ts](account-store.ts)：门户独占的 `<home>/.sciretriever/accounts.sqlite`（WAL、0600、版本化 STRICT 表）、单事务管理员迁移与预编译会话/审计读写。
-- [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由、内存管理员钥匙校验与身份转发分发。
+- [account-store.ts](account-store.ts)：门户独占的 `<home>/.sciretriever/accounts.sqlite`（WAL、0600、版本化 STRICT 表）、单事务管理员迁移、账号管理（建号、停启用、重置密码、审计）与预编译会话读写。
+- [data-root-fs.ts](data-root-fs.ts)：检查成员库 `[accounts] data_root` 所在挂载点是否为白名单本机磁盘文件系统，拒绝网络/用户态文件系统并返回 `accounts-data-root-unsupported`。
+- [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`）、内存管理员钥匙校验、容量 503 提示与身份转发分发。
 - [portal-proxy.ts](portal-proxy.ts)：门户到库进程私有 Unix socket 的 HTTP/SSE 双向流式转发、WebSocket 升级直通、身份头清洗注入与会话作废断开联动。
 - [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。
 - [machine-client.ts](machine-client.ts)：CLI/MCP 到显式 IPv4 runtime 的受控适配；所有连接采用同一登录边界，内部持有客户端授权材料，复用会话/epoch 和任务 owner。

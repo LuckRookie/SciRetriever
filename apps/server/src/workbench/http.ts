@@ -365,7 +365,20 @@ const CONFIGURATION_ROOT_KEYS = [
   "browser",
   "execution",
   "library",
+  "accounts",
 ] as const;
+const MEMBER_FORBIDDEN_CONFIG_WRITES = new Set([
+  "/api/configuration/publish",
+  "/api/configuration/publish-json",
+  "/api/configuration/credential",
+  "/api/configuration/apply",
+  "/api/configuration/apply-cancel",
+  "/api/configuration/source-save",
+  "/api/configuration/source-selection",
+  "/api/configuration/source-test",
+  "/api/configuration/source-test-all",
+  "/api/configuration/probe",
+]);
 class WorkbenchInputError extends Error {
   readonly code = "invalid-command" as const;
   constructor() {
@@ -954,6 +967,12 @@ export interface WorkbenchHttpServer {
         readonly ok: false;
         readonly reason: "client-required" | "csrf-required";
       };
+  /** Live transport activity counters for portal busy-state queries (spec §3.3). */
+  readonly transportBusy?: () => {
+    readonly sseStreams: number;
+    readonly webSockets: number;
+    readonly activeWrites: number;
+  };
   close(): Promise<void>;
 }
 
@@ -1112,6 +1131,7 @@ export async function startWorkbenchHttp(
       );
   const sharedView = options.sharedView ?? ownedSharedView!;
   const pending = new Set<Promise<void>>();
+  let activeHttpWrites = 0;
   const stopUploads = new AbortController();
   let closing = false;
   const queryHandler = options.query
@@ -1128,6 +1148,9 @@ export async function startWorkbenchHttp(
     { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
     (request, response) => {
       guardRequestBody(request, response);
+      const isWriteRequest =
+        request.method === "POST" || request.method === "DELETE";
+      if (isWriteRequest) activeHttpWrites++;
       const operation = withoutRestartAdmission(() =>
         handle(request, response),
       ).catch((error: unknown) => {
@@ -1256,8 +1279,12 @@ export async function startWorkbenchHttp(
       });
       pending.add(operation);
       void operation.then(
-        () => pending.delete(operation),
         () => {
+          if (isWriteRequest) activeHttpWrites--;
+          pending.delete(operation);
+        },
+        () => {
+          if (isWriteRequest) activeHttpWrites--;
           pending.delete(operation);
           response.destroy();
         },
@@ -2144,6 +2171,13 @@ export async function startWorkbenchHttp(
         return;
       }
       if (
+        portal?.role === "member" &&
+        MEMBER_FORBIDDEN_CONFIG_WRITES.has(pathname)
+      ) {
+        json(response, 403, { code: "admin-only" });
+        return;
+      }
+      if (
         pathname.startsWith("/api/configuration/source-") ||
         pathname === "/api/configuration/sources" ||
         pathname === "/api/configuration/apply" ||
@@ -2560,7 +2594,9 @@ export async function startWorkbenchHttp(
           command.configuration,
           CONFIGURATION_ROOT_KEYS.filter(
             (key) =>
-              (key !== "network" && key !== "translation") ||
+              (key !== "network" &&
+                key !== "translation" &&
+                key !== "accounts") ||
               (command.configuration !== null &&
                 typeof command.configuration === "object" &&
                 Object.hasOwn(command.configuration, key)),
@@ -2878,6 +2914,11 @@ export async function startWorkbenchHttp(
     ...(portal ? { socketPath: portal.socketPath } : {}),
     revokeAuthSession,
     verifyClientGrant,
+    transportBusy: () => ({
+      sseStreams: streams.size,
+      webSockets: screencast.activeCount(),
+      activeWrites: activeHttpWrites,
+    }),
     close: async () => {
       if (closing) return;
       closing = true;

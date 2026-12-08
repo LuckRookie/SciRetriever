@@ -1,7 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
@@ -13,7 +13,13 @@ import type {
   ConfigurationApplyState,
 } from "@sciretriever/contracts";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
+import {
+  loadConfiguration,
+  parseConfiguration,
+  resolveAccountsDataRoot,
+} from "../configuration/index.js";
 import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
+import { createLogger } from "../logging/index.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import {
   validateWorkbenchAccess,
@@ -26,15 +32,23 @@ import {
   type AccountRole,
 } from "../workbench/account-store.js";
 import { loadAuthAssets } from "../workbench/assets.js";
+import { checkDataRootFilesystem } from "../workbench/data-root-fs.js";
 import type { WorkbenchStaticAsset } from "../workbench/http.js";
 import {
   startPortalHttp,
   type PortalClientVerification,
   type PortalHttpServer,
+  type PortalLibraryResolution,
+  type PortalLibraryStatus,
 } from "../workbench/portal-http.js";
 import { resolveWebKeyFile, WebKeyFileError } from "../workbench/web-key.js";
 
 export const WEB_LIFECYCLE_PROTOCOL = 1;
+/** Spec §3.3: idle shutdown timeout (30 min) and open member library cap (40, excluding admin). */
+export const LIBRARY_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+export const MAX_OPEN_MEMBER_LIBRARIES = 40;
+
+const log = createLogger("web.portal");
 
 export interface WorkerReady {
   readonly event: "ready";
@@ -91,6 +105,14 @@ export interface WebSupervisorOptions {
   readonly authAssets?: ReadonlyMap<string, WorkbenchStaticAsset>;
   /** Internal test seam: hook inside the initial admin migration transaction before COMMIT. */
   readonly beforeMigrationCommit?: (db: DatabaseSync) => void;
+  /** Internal test seam: override `/proc/self/mountinfo` reader for filesystem checks. */
+  readonly readMountInfo?: () => Promise<string>;
+  /** Internal test seam: override idle shutdown timeout (default LIBRARY_IDLE_TIMEOUT_MS). */
+  readonly idleTimeoutMs?: number;
+  /** Internal test seam: override idle/stale sweep interval. */
+  readonly idleCheckIntervalMs?: number;
+  /** Internal test seam: override open member library cap (default MAX_OPEN_MEMBER_LIBRARIES). */
+  readonly maxOpenLibraries?: number;
   readonly retryDelays?: readonly number[];
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
@@ -124,6 +146,7 @@ export interface WebSupervisor {
 interface ManagedLibraryContext {
   readonly accountId: string;
   readonly role: AccountRole;
+  readonly alwaysOn: boolean;
   readonly libraryHome: string;
   readonly systemHome: string;
   readonly socketPath: string;
@@ -133,15 +156,17 @@ interface ManagedLibraryContext {
   readonly options: WebSupervisorOptions;
   readonly onOperatorStop: () => void;
   readonly onProtocolFailure: () => void;
+  readonly onAdminHandoffApplied?: () => void;
 }
 
 /**
  * Per-account supervised library process controller.
- * Managed in a Map by account_id inside the portal parent (spec §§3.2, 3.4, 3.5).
+ * Managed in a Map by account_id inside the portal parent (spec §§3.2–3.5).
  */
 class ManagedLibraryProcess {
   readonly accountId: string;
   readonly role: AccountRole;
+  readonly alwaysOn: boolean;
   readonly libraryHome: string;
   readonly socketPath: string;
 
@@ -149,18 +174,22 @@ class ManagedLibraryProcess {
   ready: WorkerReady | undefined;
   generation = 0;
   failed = false;
+  configStale = false;
+  lastRequestedAt = Date.now();
   state: ConfigurationApplyState = {
     ...unmanagedApply(),
     managed: true,
     state: "starting",
   };
 
-  private stopping = false;
+  private portalStopping = false;
+  private gracefulStopping = false;
   private backingOff = false;
   private committed = false;
   private apply: ConfigurationApplyRequest | undefined;
   private applyCancelled = false;
   private applyRun: Promise<void> | undefined;
+  private closingRun: Promise<void> | undefined;
   private locks: {
     intent?: { release(): Promise<void> };
     activity?: { release(): Promise<void> };
@@ -181,18 +210,26 @@ class ManagedLibraryProcess {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  private readonly pendingBusy = new Map<
+    string,
+    {
+      resolve: (busy: boolean) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private childExited: Promise<void> = Promise.resolve();
   private resolveFirst!: (v: WorkerReady) => void;
   private rejectFirst!: (e: unknown) => void;
   readonly firstReady: Promise<WorkerReady>;
   private firstSettled = false;
-  private startupWaiter: Promise<string | null> | undefined;
+  startupWaiter: Promise<string | null> | undefined;
   private resolveStartupWaiter: ((socket: string | null) => void) | undefined;
   private hasBeenReady = false;
 
   constructor(private readonly ctx: ManagedLibraryContext) {
     this.accountId = ctx.accountId;
     this.role = ctx.role;
+    this.alwaysOn = ctx.alwaysOn;
     this.libraryHome = ctx.libraryHome;
     this.socketPath = ctx.socketPath;
     this.firstReady = new Promise<WorkerReady>((done, fail) => {
@@ -208,6 +245,37 @@ class ManagedLibraryProcess {
     });
     // Avoid unhandled rejection if caller fails before awaiting firstReady.
     this.firstReady.catch(() => undefined);
+  }
+
+  get isOpen(): boolean {
+    return (
+      !this.portalStopping &&
+      !this.gracefulStopping &&
+      this.child !== undefined &&
+      this.ready !== undefined &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null
+    );
+  }
+
+  get isStarting(): boolean {
+    return (
+      !this.portalStopping &&
+      !this.gracefulStopping &&
+      this.startupWaiter !== undefined
+    );
+  }
+
+  get isActiveSlot(): boolean {
+    return (
+      !this.portalStopping &&
+      !this.gracefulStopping &&
+      (this.isOpen || this.isStarting || this.backingOff)
+    );
+  }
+
+  touch(): void {
+    this.lastRequestedAt = Date.now();
   }
 
   private diagnostic(
@@ -234,10 +302,15 @@ class ManagedLibraryProcess {
   private post(worker: ChildProcess, message: object): boolean {
     if (!worker.connected) return false;
     const failed = () => {
-      if (worker !== this.child || this.stopping) return;
+      if (worker !== this.child || this.portalStopping || this.gracefulStopping)
+        return;
       this.diagnostic("web-ipc-disconnected");
       this.rejectFirst(new WebSupervisorError("web-ipc-disconnected"));
-      this.ctx.onProtocolFailure();
+      if (this.alwaysOn) this.ctx.onProtocolFailure();
+      else {
+        this.failed = true;
+        this.settleStartupWaiter(null);
+      }
     };
     try {
       worker.send(message, (error) => {
@@ -306,6 +379,11 @@ class ManagedLibraryProcess {
       p.resolve({ ok: false, reason: "library-unavailable" });
     }
     this.pendingVerify.clear();
+    for (const p of this.pendingBusy.values()) {
+      clearTimeout(p.timer);
+      p.resolve(false);
+    }
+    this.pendingBusy.clear();
   }
 
   private failApply(code: string) {
@@ -325,7 +403,8 @@ class ManagedLibraryProcess {
   private async handoff(request: ConfigurationApplyRequest) {
     const current = () =>
       !this.applyCancelled &&
-      !this.stopping &&
+      !this.portalStopping &&
+      !this.gracefulStopping &&
       this.apply?.request_id === request.request_id;
     try {
       const initial = await this.inspect();
@@ -419,26 +498,63 @@ class ManagedLibraryProcess {
     }
   }
 
-  /** Resolve a live Unix socket path, or null when unavailable/crashing/failed (returns 503). */
-  async resolveSocket(): Promise<string | null> {
-    if (this.stopping || this.failed || this.backingOff) return null;
+  /** Ask the live library worker whether it is currently busy (spec §3.3). */
+  queryBusy(): Promise<boolean> {
+    if (this.portalStopping || this.gracefulStopping)
+      return Promise.resolve(false);
+    if (this.isStarting || this.backingOff) return Promise.resolve(true);
+    if (!this.isOpen || !this.child) return Promise.resolve(false);
+    const nonce = randomUUID();
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingBusy.delete(nonce);
+        // Conservative on timeout: treat as busy so we don't kill an active worker.
+        resolve(true);
+      }, 5000);
+      this.pendingBusy.set(nonce, { resolve, timer });
+      const sent = this.post(this.child!, {
+        command: "busy",
+        version: 1,
+        generation: this.generation,
+        nonce,
+      });
+      if (!sent) {
+        clearTimeout(timer);
+        this.pendingBusy.delete(nonce);
+        resolve(false);
+      }
+    });
+  }
+
+  async status(): Promise<PortalLibraryStatus> {
+    const open = this.isOpen;
+    const busy = open ? await this.queryBusy() : false;
+    return { open, busy, failed: this.failed };
+  }
+
+  /** Resolve a live Unix socket path if already running/starting, or null when unavailable/closed. */
+  async resolveRunningSocket(): Promise<string | null> {
     if (
-      this.child &&
-      this.ready &&
-      this.child.exitCode === null &&
-      this.child.signalCode === null
-    ) {
+      this.portalStopping ||
+      this.gracefulStopping ||
+      this.failed ||
+      this.backingOff
+    )
+      return null;
+    if (this.isOpen) {
+      this.touch();
       return this.socketPath;
     }
-    if (this.startupWaiter) return this.startupWaiter;
-    // If the library has already been running and is currently restarting after a crash,
-    // immediately report unavailable (503) until the replacement reports ready.
-    if (this.hasBeenReady) return null;
+    if (this.startupWaiter) {
+      const sock = await this.startupWaiter;
+      if (sock) this.touch();
+      return sock;
+    }
     return null;
   }
 
   sendSessionRevoked(sessionId: string): void {
-    if (!this.child || !this.ready || this.stopping) return;
+    if (!this.isOpen || !this.child) return;
     this.post(this.child, {
       command: "session-revoked",
       version: 1,
@@ -452,7 +568,7 @@ class ManagedLibraryProcess {
     clientId: string,
     csrf?: string,
   ): Promise<PortalClientVerification> {
-    if (!this.child || !this.ready || this.stopping || this.failed) {
+    if (!this.isOpen || !this.child || this.failed) {
       return Promise.resolve({ ok: false, reason: "library-unavailable" });
     }
     const nonce = randomUUID();
@@ -480,16 +596,18 @@ class ManagedLibraryProcess {
   }
 
   launch(handoffBootstrap: boolean, target: string | null): void {
-    if (this.stopping) return;
+    if (this.portalStopping || this.gracefulStopping) return;
     this.backingOff = false;
     this.failed = false;
+    this.configStale = false;
     this.ready = undefined;
+    this.touch();
     this.generation++;
     const generation = this.generation;
     const runtimeId = randomUUID();
     const startupPermit = randomUUID();
     let permitConsumed = false;
-    if (!this.hasBeenReady && !this.startupWaiter) {
+    if ((!this.hasBeenReady || !this.alwaysOn) && !this.startupWaiter) {
       this.startupWaiter = new Promise<string | null>((resolve) => {
         this.resolveStartupWaiter = resolve;
       });
@@ -516,7 +634,7 @@ class ManagedLibraryProcess {
       this.diagnostic("web-startup-timeout");
       this.settleStartupWaiter(null);
       this.rejectFirst(new WebSupervisorError("web-startup-timeout"));
-      if (!this.hasBeenReady) this.ctx.onProtocolFailure();
+      if (this.alwaysOn && !this.hasBeenReady) this.ctx.onProtocolFailure();
       else {
         this.failed = true;
         this.post(worker, { command: "stop", version: 1, generation });
@@ -537,21 +655,31 @@ class ManagedLibraryProcess {
       ) {
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
+        this.settleStartupWaiter(null);
         this.rejectFirst(new WebSupervisorError("web-ipc-invalid"));
-        this.ctx.onProtocolFailure();
+        if (this.alwaysOn) this.ctx.onProtocolFailure();
+        else {
+          this.failed = true;
+          this.post(worker, { command: "stop", version: 1, generation });
+        }
         return;
       }
       const message = unknownMessage as Record<string, unknown>;
       if (message.version !== 1 || message.generation !== generation) {
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
+        this.settleStartupWaiter(null);
         this.rejectFirst(new WebSupervisorError("web-ipc-invalid"));
-        this.ctx.onProtocolFailure();
+        if (this.alwaysOn) this.ctx.onProtocolFailure();
+        else {
+          this.failed = true;
+          this.post(worker, { command: "stop", version: 1, generation });
+        }
         return;
       }
       if (message.event === "ready") {
         clearTimeout(startupTimer);
-        if (this.stopping) {
+        if (this.portalStopping || this.gracefulStopping) {
           this.post(worker, { command: "stop", version: 1, generation });
           return;
         }
@@ -571,7 +699,11 @@ class ManagedLibraryProcess {
           this.diagnostic("web-ready-mismatch");
           this.settleStartupWaiter(null);
           this.rejectFirst(new WebSupervisorError("web-ready-mismatch"));
-          this.ctx.onProtocolFailure();
+          if (this.alwaysOn) this.ctx.onProtocolFailure();
+          else {
+            this.failed = true;
+            this.post(worker, { command: "stop", version: 1, generation });
+          }
           return;
         }
         permitConsumed = true;
@@ -593,6 +725,7 @@ class ManagedLibraryProcess {
         workerReady = true;
         this.hasBeenReady = true;
         this.ready = r;
+        this.touch();
         this.update({
           state: handoffBootstrap ? "applied" : "idle",
           current_binding_revision: r.binding_revision,
@@ -606,13 +739,17 @@ class ManagedLibraryProcess {
           () => {
             this.send({ command: "open", version: 1, generation });
             this.settleStartupWaiter(this.socketPath);
-            this.ctx.options.onReady?.(r);
+            if (this.alwaysOn) {
+              this.ctx.options.onReady?.(r);
+              if (handoffBootstrap) this.ctx.onAdminHandoffApplied?.();
+            }
             this.resolveFirst(r);
           },
           () => {
             this.diagnostic("web-handoff-release-failed");
             this.settleStartupWaiter(null);
-            this.ctx.onProtocolFailure();
+            if (this.alwaysOn) this.ctx.onProtocolFailure();
+            else this.failed = true;
           },
         );
       } else if (message.event === "verify-client-result") {
@@ -630,6 +767,13 @@ class ManagedLibraryProcess {
               : "client-required";
           pending.resolve({ ok: false, reason });
         }
+      } else if (message.event === "busy-result") {
+        const id = String(message.nonce);
+        const pending = this.pendingBusy.get(id);
+        if (!pending) return;
+        this.pendingBusy.delete(id);
+        clearTimeout(pending.timer);
+        pending.resolve(message.busy === true);
       } else if (message.event === "inspect-result") {
         const id = String(message.nonce);
         const p = this.pendingInspect.get(id);
@@ -661,6 +805,8 @@ class ManagedLibraryProcess {
           p.reject(new WebSupervisorError("web-inspection-failed"));
         }
       } else if (message.event === "apply") {
+        // Spec §3.5: only the admin library can apply system configuration.
+        if (!this.alwaysOn) return;
         const request = message.request as ConfigurationApplyRequest;
         if (
           !request ||
@@ -737,10 +883,13 @@ class ManagedLibraryProcess {
         }
       } else if (message.event === "operator-stop") {
         operatorStopped = true;
-        this.stopping = true;
-        this.ctx.onOperatorStop();
+        if (this.alwaysOn) {
+          this.portalStopping = true;
+          this.ctx.onOperatorStop();
+        } else {
+          this.gracefulStopping = true;
+        }
       } else if (message.event === "close-failed") {
-        this.stopping = true;
         this.diagnostic("web-close-failed");
         this.update({
           state: "failed",
@@ -750,12 +899,19 @@ class ManagedLibraryProcess {
             technical_details: sourceDetails("web-close-failed", "apply"),
           },
         });
-        this.ctx.onProtocolFailure();
+        if (this.alwaysOn) {
+          this.portalStopping = true;
+          this.ctx.onProtocolFailure();
+        } else {
+          this.failed = true;
+        }
       } else {
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
+        this.settleStartupWaiter(null);
         this.rejectFirst(new WebSupervisorError("web-ipc-invalid"));
-        this.ctx.onProtocolFailure();
+        if (this.alwaysOn) this.ctx.onProtocolFailure();
+        else this.failed = true;
       }
     });
 
@@ -773,7 +929,12 @@ class ManagedLibraryProcess {
       this.cancelPending();
       if (worker !== this.child) return;
       this.child = undefined;
-      if (!workerReady && !this.stopping && !operatorStopped)
+      if (
+        !workerReady &&
+        !this.portalStopping &&
+        !this.gracefulStopping &&
+        !operatorStopped
+      )
         startupFailed = true;
       const planned =
         this.committed && !!this.apply && code === 75 && signal === null;
@@ -782,15 +943,18 @@ class ManagedLibraryProcess {
         code,
         signal,
       );
-      if (this.stopping || operatorStopped) {
-        this.stopping = true;
+      if (this.portalStopping || this.gracefulStopping || operatorStopped) {
+        this.ready = undefined;
         this.settleStartupWaiter(null);
         void this.releaseLocks();
-        this.rejectFirst(new WebSupervisorError("web-stopped-before-ready"));
+        if (this.portalStopping || operatorStopped) {
+          this.rejectFirst(new WebSupervisorError("web-stopped-before-ready"));
+        }
         return;
       }
       if (startupFailed) {
         this.failed = true;
+        this.ready = undefined;
         this.settleStartupWaiter(null);
         void this.releaseLocks();
         if (!this.firstSettled) {
@@ -825,7 +989,9 @@ class ManagedLibraryProcess {
         this.failures.push(now);
         this.diagnostic("web-crash-backoff");
         await sleep(delay);
-        if (!this.stopping) this.launch(false, null);
+        if (!this.portalStopping && !this.gracefulStopping && !this.failed) {
+          this.launch(false, null);
+        }
       });
     });
 
@@ -851,9 +1017,64 @@ class ManagedLibraryProcess {
     this.post(worker, start);
   }
 
+  /** Gracefully stop a single library (idle close, capacity eviction, stale config, or disable). */
+  async stopGracefully(reason: string): Promise<void> {
+    if (this.portalStopping) return this.stop(false);
+    if (this.closingRun) return this.closingRun;
+    if (!this.child && !this.backingOff && !this.startupWaiter) {
+      this.ready = undefined;
+      this.configStale = false;
+      return;
+    }
+    this.closingRun = (async () => {
+      this.gracefulStopping = true;
+      this.backingOff = false;
+      this.configStale = false;
+      this.applyCancelled = true;
+      this.settleStartupWaiter(null);
+      this.diagnostic(reason);
+      if (this.child) {
+        this.post(this.child, {
+          command: "stop",
+          version: 1,
+          generation: this.generation,
+        });
+      }
+      await this.childExited;
+      await this.applyRun;
+      await this.releaseLocks();
+      this.ready = undefined;
+      this.child = undefined;
+      this.hasBeenReady = false;
+      this.gracefulStopping = false;
+    })().finally(() => {
+      this.closingRun = undefined;
+    });
+    return this.closingRun;
+  }
+
+  waitClosing(): Promise<void> {
+    return this.closingRun ?? Promise.resolve();
+  }
+
+  reopen(): void {
+    this.failed = false;
+    this.backingOff = false;
+    this.failures.length = 0;
+    if (
+      this.alwaysOn &&
+      !this.isOpen &&
+      !this.isStarting &&
+      !this.portalStopping
+    ) {
+      this.launch(false, null);
+    }
+  }
+
   async stop(protocolFailed = false): Promise<void> {
-    if (!this.stopping) {
-      this.stopping = true;
+    if (!this.portalStopping) {
+      this.portalStopping = true;
+      this.gracefulStopping = true;
       this.backingOff = false;
       this.applyCancelled = true;
       this.settleStartupWaiter(null);
@@ -880,6 +1101,7 @@ class ManagedLibraryProcess {
         });
       }
     }
+    await this.closingRun;
     await this.childExited;
     await this.applyRun;
     await this.releaseLocks();
@@ -887,9 +1109,10 @@ class ManagedLibraryProcess {
 }
 
 /**
- * Foreground portal parent (ADR 0081, technical spec 10 §§1–5, 7–8).
+ * Foreground portal parent (ADR 0081, technical spec 10 §§1–8).
  * Owns the sole external TCP listener, accounts.sqlite, authentication/sessions,
- * streaming proxy, and a Map of per-account library worker processes.
+ * account management, streaming proxy, and a Map of per-account library workers
+ * with on-demand start, idle close, open-library capacity cap, and stale-config recycle.
  */
 export async function startWebSupervisor(
   options: WebSupervisorOptions,
@@ -899,6 +1122,12 @@ export async function startWebSupervisor(
 
   const systemHome = resolve(options.home);
   const host = options.access.host ?? "0.0.0.0";
+  const idleTimeoutMs = options.idleTimeoutMs ?? LIBRARY_IDLE_TIMEOUT_MS;
+  const maxOpenLibraries =
+    options.maxOpenLibraries ?? MAX_OPEN_MEMBER_LIBRARIES;
+  const idleCheckIntervalMs =
+    options.idleCheckIntervalMs ??
+    Math.min(60_000, Math.max(50, Math.floor(idleTimeoutMs / 2)));
 
   // Resolve and validate web-key before creating accounts.sqlite or opening any library.
   const resolvedKey = await resolveWebKeyFile(
@@ -923,6 +1152,28 @@ export async function startWebSupervisor(
       ),
     );
 
+  // Spec §3.5: portal never caches configuration; read system config dynamically when needed.
+  async function readEffectiveDataRoot(): Promise<string> {
+    let configuration = parseConfiguration("");
+    try {
+      configuration = await loadConfiguration(systemHome);
+    } catch {
+      // Missing/uninitialized config.toml falls back to default data_root.
+    }
+    return resolveAccountsDataRoot(configuration, systemHome);
+  }
+
+  // Spec §2: check data_root filesystem at startup (refuses member library creation if unsupported).
+  const startupDataRoot = await readEffectiveDataRoot();
+  const startupFsCheck = await checkDataRootFilesystem(startupDataRoot, {
+    ...(options.readMountInfo ? { readMountInfo: options.readMountInfo } : {}),
+  });
+  if (!startupFsCheck.supported) {
+    log.warn(
+      `Member library data_root ${startupDataRoot} is on an unsupported filesystem (${startupFsCheck.reason}); member creation will be rejected`,
+    );
+  }
+
   // 1. Open or create accounts.sqlite; migrate single-user admin atomically if empty.
   const store = await AccountStore.open(systemHome, {
     initialKey: resolvedKey.key,
@@ -934,16 +1185,211 @@ export async function startWebSupervisor(
 
   let portal: PortalHttpServer | undefined;
   const libraries = new Map<string, ManagedLibraryProcess>();
+  let adminAccountId = "";
   let stopping = false;
   let protocolFailed = false;
+  let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
+  let sweepRunning = false;
+  let admissionTail: Promise<void> = Promise.resolve();
   let resolveStopped!: (code: number) => void;
   const stopped = new Promise<number>((done) => {
     resolveStopped = done;
   });
 
+  /** Serialize capacity checks and member launch initiation so concurrent requests never breach the cap. */
+  function withAdmissionLock<T>(action: () => Promise<T>): Promise<T> {
+    const run = admissionTail.then(action, action);
+    admissionTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  function getOrCreateLibrary(account: {
+    readonly account_id: string;
+    readonly role: AccountRole;
+    readonly library_home: string;
+  }): ManagedLibraryProcess {
+    let lib = libraries.get(account.account_id);
+    if (!lib) {
+      const alwaysOn = account.account_id === adminAccountId;
+      lib = new ManagedLibraryProcess({
+        accountId: account.account_id,
+        role: account.role,
+        alwaysOn,
+        libraryHome: account.library_home,
+        systemHome,
+        socketPath: accountSocketPath(systemHome, account.account_id),
+        entry,
+        portal: portal!,
+        keyFile: resolvedKey.keyFile,
+        options,
+        onOperatorStop: () => {
+          void stop();
+        },
+        onProtocolFailure: () => {
+          protocolFailed = true;
+          void stop();
+        },
+        ...(alwaysOn
+          ? {
+              onAdminHandoffApplied: () => {
+                markNonAdminLibrariesStale();
+              },
+            }
+          : {}),
+      });
+      libraries.set(account.account_id, lib);
+    }
+    return lib;
+  }
+
+  function markNonAdminLibrariesStale(): void {
+    for (const lib of libraries.values()) {
+      if (lib.alwaysOn) continue;
+      if (lib.isOpen || lib.isStarting) {
+        lib.configStale = true;
+        void recycleIfIdle(lib, "web-config-stale-close");
+      }
+    }
+  }
+
+  async function recycleIfIdle(
+    lib: ManagedLibraryProcess,
+    reason: string,
+  ): Promise<boolean> {
+    if (stopping || lib.alwaysOn || !lib.isOpen) return false;
+    const busy = await lib.queryBusy();
+    if (busy || stopping) return false;
+    // Re-check condition after async busy probe so a just-received request isn't evicted.
+    if (
+      reason === "web-idle-close" &&
+      !lib.configStale &&
+      Date.now() - lib.lastRequestedAt < idleTimeoutMs
+    ) {
+      return false;
+    }
+    await lib.stopGracefully(reason);
+    return true;
+  }
+
+  async function runIdleAndStaleSweep(): Promise<void> {
+    if (stopping || sweepRunning) return;
+    sweepRunning = true;
+    try {
+      const now = Date.now();
+      for (const lib of [...libraries.values()]) {
+        if (stopping) break;
+        if (lib.alwaysOn || !lib.isOpen) continue;
+        if (lib.configStale) {
+          await recycleIfIdle(lib, "web-config-stale-close");
+        } else if (now - lib.lastRequestedAt >= idleTimeoutMs) {
+          await recycleIfIdle(lib, "web-idle-close");
+        }
+      }
+    } finally {
+      sweepRunning = false;
+    }
+  }
+
+  async function ensureLibrarySocket(
+    accountId: string,
+  ): Promise<PortalLibraryResolution> {
+    if (stopping) return { ok: false, code: "library-unavailable" };
+    const account = store.findAccountById(accountId);
+    if (!account || account.status !== "active") {
+      return { ok: false, code: "library-unavailable" };
+    }
+    const existing = libraries.get(accountId);
+    if (existing) {
+      if (existing.failed) return { ok: false, code: "library-unavailable" };
+      const running = await existing.resolveRunningSocket();
+      if (running) return { ok: true, socketPath: running };
+      // Always-on admin library crashing/restarting returns 503 until ready.
+      if (existing.alwaysOn) {
+        return { ok: false, code: "library-unavailable" };
+      }
+    }
+
+    // On-demand start for non-admin libraries (spec §§3.2, 3.3).
+    const startResult = await withAdmissionLock(
+      async (): Promise<
+        | { readonly kind: "ready"; readonly socketPath: string }
+        | { readonly kind: "wait"; readonly promise: Promise<string | null> }
+        | {
+            readonly kind: "error";
+            readonly code: "library-unavailable" | "library-capacity";
+          }
+      > => {
+        if (stopping) return { kind: "error", code: "library-unavailable" };
+        const freshAccount = store.findAccountById(accountId);
+        if (!freshAccount || freshAccount.status !== "active") {
+          return { kind: "error", code: "library-unavailable" };
+        }
+        const lib = getOrCreateLibrary(freshAccount);
+        await lib.waitClosing();
+        const postCloseAccount = store.findAccountById(accountId);
+        if (!postCloseAccount || postCloseAccount.status !== "active") {
+          return { kind: "error", code: "library-unavailable" };
+        }
+        if (lib.failed) return { kind: "error", code: "library-unavailable" };
+        if (lib.isOpen) {
+          lib.touch();
+          return { kind: "ready", socketPath: lib.socketPath };
+        }
+        if (lib.startupWaiter) {
+          return { kind: "wait", promise: lib.startupWaiter };
+        }
+        if (lib.alwaysOn) {
+          return { kind: "error", code: "library-unavailable" };
+        }
+
+        // Enforce open member library cap (excluding primary admin library).
+        const activeNonAdmin = [...libraries.values()].filter(
+          (item) => !item.alwaysOn && item.isActiveSlot,
+        );
+        if (activeNonAdmin.length >= maxOpenLibraries) {
+          const candidates = activeNonAdmin
+            .filter((item) => item.isOpen)
+            .sort((a, b) => a.lastRequestedAt - b.lastRequestedAt);
+          let evicted = false;
+          for (const candidate of candidates) {
+            const busy = await candidate.queryBusy();
+            if (!busy) {
+              await candidate.stopGracefully("web-capacity-evict");
+              evicted = true;
+              break;
+            }
+          }
+          if (!evicted) {
+            return { kind: "error", code: "library-capacity" };
+          }
+        }
+
+        lib.launch(false, null);
+        return lib.startupWaiter
+          ? { kind: "wait", promise: lib.startupWaiter }
+          : { kind: "error", code: "library-unavailable" };
+      },
+    );
+
+    if (startResult.kind === "ready") {
+      return { ok: true, socketPath: startResult.socketPath };
+    }
+    if (startResult.kind === "error") {
+      return { ok: false, code: startResult.code };
+    }
+    const socketPath = await startResult.promise;
+    if (!socketPath) return { ok: false, code: "library-unavailable" };
+    libraries.get(accountId)?.touch();
+    return { ok: true, socketPath };
+  }
+
   async function stop(): Promise<void> {
     if (!stopping) {
       stopping = true;
+      if (idleSweepTimer) clearInterval(idleSweepTimer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
       await portal?.stopAccepting();
       await Promise.allSettled(
@@ -954,6 +1400,7 @@ export async function startWebSupervisor(
       resolveStopped(protocolFailed ? 1 : 0);
       return;
     }
+    if (idleSweepTimer) clearInterval(idleSweepTimer);
     await Promise.allSettled(
       [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
     );
@@ -969,6 +1416,7 @@ export async function startWebSupervisor(
   try {
     const admin = store.findAdminAccount();
     if (!admin) throw new WebSupervisorError("admin-account-missing");
+    adminAccountId = admin.account_id;
 
     await mkdir(portalRunDir(systemHome), { recursive: true, mode: 0o700 });
     const defaultAuthBase = new URL(
@@ -986,11 +1434,7 @@ export async function startWebSupervisor(
       store,
       adminKey: resolvedKey.key,
       authAssets,
-      resolveLibrarySocket: async (accountId) => {
-        const lib = libraries.get(accountId);
-        if (!lib) return null;
-        return lib.resolveSocket();
-      },
+      resolveLibrarySocket: ensureLibrarySocket,
       verifyClient: async (accountId, sessionId, clientId, csrf) => {
         const lib = libraries.get(accountId);
         if (!lib) return { ok: false, reason: "library-unavailable" };
@@ -999,33 +1443,61 @@ export async function startWebSupervisor(
       onSessionRevoked: (accountId, sessionId) => {
         libraries.get(accountId)?.sendSessionRevoked(sessionId);
       },
+      accounts: {
+        getLibraryStatus: async (accountId) => {
+          const lib = libraries.get(accountId);
+          if (!lib) return { open: false, busy: false, failed: false };
+          return lib.status();
+        },
+        prepareNewMemberLibrary: async (accountId) => {
+          const dataRoot = await readEffectiveDataRoot();
+          const fsCheck = await checkDataRootFilesystem(dataRoot, {
+            ...(options.readMountInfo
+              ? { readMountInfo: options.readMountInfo }
+              : {}),
+          });
+          if (!fsCheck.supported) {
+            return { ok: false, code: "accounts-data-root-unsupported" };
+          }
+          await mkdir(dataRoot, { recursive: true, mode: 0o700 });
+          const libraryHome = join(dataRoot, accountId);
+          await mkdir(libraryHome, { recursive: true, mode: 0o700 });
+          await mkdir(join(libraryHome, ".sciretriever"), {
+            recursive: true,
+            mode: 0o700,
+          });
+          return { ok: true, libraryHome };
+        },
+        cleanupFailedLibraryDir: async (libraryHome) => {
+          await rm(libraryHome, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
+        },
+        closeLibraryNow: async (accountId) => {
+          const lib = libraries.get(accountId);
+          if (!lib) return;
+          await lib.stopGracefully("web-account-disabled");
+        },
+        reopenLibrary: async (accountId) => {
+          const lib = libraries.get(accountId);
+          if (!lib) return { open: false, busy: false, failed: false };
+          lib.reopen();
+          return lib.status();
+        },
+      },
     });
 
     // 3. Start the always-on admin library process on its private Unix socket.
-    const adminSocketPath = accountSocketPath(systemHome, admin.account_id);
-    const adminLibrary = new ManagedLibraryProcess({
-      accountId: admin.account_id,
-      role: admin.role,
-      libraryHome: admin.library_home,
-      systemHome,
-      socketPath: adminSocketPath,
-      entry,
-      portal,
-      keyFile: resolvedKey.keyFile,
-      options,
-      onOperatorStop: () => {
-        void stop();
-      },
-      onProtocolFailure: () => {
-        protocolFailed = true;
-        void stop();
-      },
-    });
-    libraries.set(admin.account_id, adminLibrary);
+    const adminLibrary = getOrCreateLibrary(admin);
     adminLibrary.launch(false, null);
 
     await adminLibrary.firstReady;
     if (options.signal?.aborted) await stop();
+
+    idleSweepTimer = setInterval(() => {
+      void runIdleAndStaleSweep();
+    }, idleCheckIntervalMs);
+    idleSweepTimer.unref();
 
     return {
       get ready() {
@@ -1035,7 +1507,7 @@ export async function startWebSupervisor(
         return adminLibrary.state;
       },
       accountId: admin.account_id,
-      socketPath: adminSocketPath,
+      socketPath: adminLibrary.socketPath,
       stopped: stopped.finally(() =>
         options.signal?.removeEventListener("abort", abort),
       ),

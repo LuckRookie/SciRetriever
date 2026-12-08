@@ -520,6 +520,8 @@ export interface QueryApplicationOptions {
   readonly proofreadPages?: PdfPages;
   readonly catalog_path?: string;
   readonly artifact_root?: string;
+  /** Pre-loaded system configuration (used by member libraries whose config lives in system_home). */
+  readonly configuration?: OrdinaryConfiguration;
 }
 export class QueryApplicationError extends Error {
   readonly code: "query-not-initialized" | "query-unavailable";
@@ -550,6 +552,8 @@ export type ApplicationStage =
   | "agents"
   | "schema";
 export interface ApplicationOptions {
+  /** System configuration home when separate from the library home (member libraries, ADR 0081). */
+  readonly systemHome?: string;
   readonly readLane?: SqliteReadLane;
   readonly maintainWal?: boolean;
   /** Long-lived execution hosts opt in; one-shot Applications leave requested work queued. */
@@ -780,10 +784,11 @@ export async function createApplication(
   if (typeof homeValue !== "string" || !homeValue.startsWith("/"))
     throw new Error("application operation failed");
   const home = resolve(homeValue);
+  const configHome = resolve(options.systemHome ?? home);
   await mkdir(home, { recursive: true, mode: 0o700 });
   await mkdir(join(home, ".sciretriever"), { recursive: true, mode: 0o700 });
   const owner =
-    options.configurationOwner ?? new TypeScriptConfigurationOwner(home);
+    options.configurationOwner ?? new TypeScriptConfigurationOwner(configHome);
   const snapshot = options.configurationSnapshot ?? (await owner.read());
   const admission = new RestartAdmission(
     home,
@@ -811,20 +816,21 @@ async function createApplicationOwned(
   if (options.parsing && options.typescriptParserRuntime)
     throw new ParsingFailure("parser-unavailable");
   const home = resolve(homeValue);
+  const configHome = resolve(options.systemHome ?? home);
   const bootId = randomUUID();
   await mkdir(home, { recursive: true, mode: 0o700 });
   await mkdir(join(home, ".sciretriever"), { recursive: true, mode: 0o700 });
   await options.afterStage?.("home");
   const configurationOwner =
-    options.configurationOwner ?? new TypeScriptConfigurationOwner(home);
-  if (configurationOwner.home !== home)
+    options.configurationOwner ?? new TypeScriptConfigurationOwner(configHome);
+  if (configurationOwner.home !== configHome)
     throw new Error("application operation failed");
   const configurationSnapshot =
     options.configurationSnapshot ?? (await configurationOwner.read());
   const configuration = configurationSnapshot.configuration;
   await options.afterStage?.("configuration");
   const credentials =
-    options.startupCredentials ?? (await loadCredentialBundle(home));
+    options.startupCredentials ?? (await loadCredentialBundle(configHome));
   await options.afterStage?.("credentials");
   let database: SqliteWorker | undefined;
   let files: FileStore | undefined;
@@ -1078,7 +1084,10 @@ async function createApplicationOwned(
     const browserHostResolution = resolveBrowserHost(
       configuration.browser.profile
         ? {
-            profile: join(home, "profile"),
+            profile:
+              configHome !== home
+                ? join(home, ".sciretriever", "profile")
+                : join(home, "profile"),
             ...(browserProxy ? { proxy: browserProxy } : {}),
           }
         : null,
@@ -2573,16 +2582,20 @@ export async function createQueryApplication(
     close: async () => undefined,
   });
   let configuration: OrdinaryConfiguration;
-  try {
+  if (options.configuration) {
+    configuration = options.configuration;
+  } else {
     try {
-      await lstat(join(home, ".sciretriever"));
-      configuration = await loadConfiguration(home);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      configuration = parseConfiguration("");
+      try {
+        await lstat(join(home, ".sciretriever"));
+        configuration = await loadConfiguration(home);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        configuration = parseConfiguration("");
+      }
+    } catch {
+      return unavailable();
     }
-  } catch {
-    return unavailable();
   }
   const catalogPath =
     options.catalog_path ??

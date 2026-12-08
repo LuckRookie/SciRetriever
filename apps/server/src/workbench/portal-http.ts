@@ -1,4 +1,9 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -26,9 +31,12 @@ import {
 import {
   ADMIN_LEGACY_KEY_NAME,
   AccountStore,
+  normalizeDisplayName,
   normalizeUsername,
   validateNewPassword,
+  validatePasswordForAccount,
   type AccountRecord,
+  type AccountRole,
 } from "./account-store.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
@@ -48,6 +56,32 @@ export type PortalClientVerification =
         | "library-unavailable";
     };
 
+export type PortalLibraryResolution =
+  | { readonly ok: true; readonly socketPath: string }
+  | {
+      readonly ok: false;
+      readonly code: "library-unavailable" | "library-capacity";
+    };
+
+export interface PortalLibraryStatus {
+  readonly open: boolean;
+  readonly busy: boolean;
+  readonly failed: boolean;
+}
+
+export interface PortalAccountManager {
+  getLibraryStatus(accountId: string): Promise<PortalLibraryStatus>;
+  prepareNewMemberLibrary(
+    accountId: string,
+  ): Promise<
+    | { readonly ok: true; readonly libraryHome: string }
+    | { readonly ok: false; readonly code: "accounts-data-root-unsupported" }
+  >;
+  cleanupFailedLibraryDir(libraryHome: string): Promise<void>;
+  closeLibraryNow(accountId: string): Promise<void>;
+  reopenLibrary(accountId: string): Promise<PortalLibraryStatus>;
+}
+
 export interface PortalHttpOptions {
   readonly home: string;
   readonly host: string;
@@ -55,7 +89,9 @@ export interface PortalHttpOptions {
   readonly store: AccountStore;
   readonly adminKey: string;
   readonly authAssets: ReadonlyMap<string, WorkbenchStaticAsset>;
-  readonly resolveLibrarySocket: (accountId: string) => Promise<string | null>;
+  readonly resolveLibrarySocket: (
+    accountId: string,
+  ) => Promise<string | null | PortalLibraryResolution>;
   readonly verifyClient: (
     accountId: string,
     sessionId: string,
@@ -63,6 +99,7 @@ export interface PortalHttpOptions {
     csrf?: string,
   ) => Promise<PortalClientVerification>;
   readonly onSessionRevoked: (accountId: string, sessionId: string) => void;
+  readonly accounts?: PortalAccountManager;
 }
 
 export interface PortalHttpServer {
@@ -283,18 +320,59 @@ export async function startPortalHttp(
   }, 60_000);
   sweepTimer.unref();
 
+  function normalizeResolution(
+    raw: string | null | PortalLibraryResolution,
+  ): PortalLibraryResolution {
+    if (raw === null) return { ok: false, code: "library-unavailable" };
+    if (typeof raw === "string") return { ok: true, socketPath: raw };
+    return raw;
+  }
+
+  function sendLibraryResolutionError(
+    response: ServerResponse,
+    code: "library-unavailable" | "library-capacity",
+  ): void {
+    if (code === "library-capacity") {
+      response.setHeader("Retry-After", "60");
+      json(response, 503, {
+        code: "library-capacity",
+        message: "同时打开的文献库已满，请稍后再试",
+      });
+      return;
+    }
+    json(response, 503, { code: "library-unavailable" });
+  }
+
+  function managedAccountPayload(
+    account: AccountRecord,
+    library: PortalLibraryStatus,
+  ) {
+    return {
+      id: account.account_id,
+      username: account.username,
+      display_name: account.display_name,
+      role: account.role,
+      status: account.status,
+      created_at: account.created_at,
+      last_login_at: account.last_login_at,
+      library,
+    };
+  }
+
   async function forwardToLibrary(
     request: IncomingMessage,
     response: ServerResponse,
     accountId: string,
     identity: PortalIdentity | null,
   ): Promise<void> {
-    const socketPath = await options.resolveLibrarySocket(accountId);
-    if (!socketPath) {
-      json(response, 503, { code: "library-unavailable" });
+    const resolved = normalizeResolution(
+      await options.resolveLibrarySocket(accountId),
+    );
+    if (!resolved.ok) {
+      sendLibraryResolutionError(response, resolved.code);
       return;
     }
-    await proxy.forwardHttp(request, response, socketPath, identity);
+    await proxy.forwardHttp(request, response, resolved.socketPath, identity);
   }
 
   async function handle(
@@ -845,6 +923,283 @@ export async function startPortalHttp(
       return;
     }
 
+    // 9b. Admin-only account management routes (spec §6).
+    if (pathname === "/api/accounts" || pathname.startsWith("/api/accounts/")) {
+      if (auth.account.role !== "admin") {
+        json(response, 403, { code: "admin-only" });
+        return;
+      }
+      if (!options.accounts) {
+        json(response, 503, { code: "accounts-management-unavailable" });
+        return;
+      }
+      const clientId = url.searchParams.get("client_id") ?? "";
+      if (!clientId) {
+        json(response, 401, { code: "client-required" });
+        return;
+      }
+      if (pathname === "/api/accounts" && request.method === "GET") {
+        const verified = await options.verifyClient(
+          auth.account.account_id,
+          auth.session.session_id,
+          clientId,
+        );
+        if (!verified.ok) {
+          json(
+            response,
+            verified.reason === "client-required"
+              ? 401
+              : verified.reason === "csrf-required"
+                ? 403
+                : 503,
+            { code: verified.reason },
+          );
+          return;
+        }
+        const accounts = options.store.listAccounts();
+        const items = await Promise.all(
+          accounts.map(async (item) =>
+            managedAccountPayload(
+              item,
+              await options.accounts!.getLibraryStatus(item.account_id),
+            ),
+          ),
+        );
+        json(response, 200, { accounts: items });
+        return;
+      }
+
+      if (request.method !== "POST") {
+        response.setHeader(
+          "Allow",
+          pathname === "/api/accounts" ? "GET, POST" : "POST",
+        );
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const csrfHeader = request.headers["x-workbench-csrf"];
+      if (
+        request.headers.origin !== address.origin ||
+        !isJsonContentType(request.headers["content-type"]) ||
+        typeof csrfHeader !== "string" ||
+        !csrfHeader
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const verified = await options.verifyClient(
+        auth.account.account_id,
+        auth.session.session_id,
+        clientId,
+        csrfHeader,
+      );
+      if (!verified.ok) {
+        json(
+          response,
+          verified.reason === "client-required"
+            ? 401
+            : verified.reason === "csrf-required"
+              ? 403
+              : 503,
+          { code: verified.reason },
+        );
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        json(response, parsedBody.status, { code: "invalid-command" });
+        return;
+      }
+
+      if (pathname === "/api/accounts") {
+        const keys = Object.keys(parsedBody.value);
+        const rawUsername = parsedBody.value.username;
+        const rawDisplayName = parsedBody.value.display_name;
+        const rawRole = parsedBody.value.role;
+        const rawInitialPassword = parsedBody.value.initial_password;
+        const normalized =
+          typeof rawUsername === "string"
+            ? normalizeUsername(rawUsername)
+            : null;
+        const displayName =
+          typeof rawDisplayName === "string"
+            ? normalizeDisplayName(rawDisplayName)
+            : null;
+        const role: AccountRole | null =
+          rawRole === "admin" || rawRole === "member" ? rawRole : null;
+        if (
+          keys.length !== 4 ||
+          !normalized ||
+          !displayName ||
+          !role ||
+          typeof rawInitialPassword !== "string"
+        ) {
+          json(response, 400, { code: "account-input-invalid" });
+          return;
+        }
+        if (
+          !validatePasswordForAccount(
+            rawInitialPassword,
+            normalized.username,
+            normalized.usernameKey,
+          )
+        ) {
+          json(response, 400, { code: "password-invalid" });
+          return;
+        }
+        const accountId = randomUUID();
+        const prepared =
+          await options.accounts.prepareNewMemberLibrary(accountId);
+        if (!prepared.ok) {
+          json(response, 400, { code: prepared.code });
+          return;
+        }
+        try {
+          const created = await options.store.createAccount({
+            accountId,
+            username: normalized.username,
+            usernameKey: normalized.usernameKey,
+            displayName,
+            role,
+            libraryHome: prepared.libraryHome,
+            initialPassword: rawInitialPassword,
+            actorAccountId: auth.account.account_id,
+          });
+          if (!created.ok) {
+            await options.accounts.cleanupFailedLibraryDir(
+              prepared.libraryHome,
+            );
+            json(response, 409, { code: created.code });
+            return;
+          }
+          json(response, 201, {
+            account: {
+              ...managedAccountPayload(created.account, {
+                open: false,
+                busy: false,
+                failed: false,
+              }),
+              must_change_password: created.account.must_change_password,
+            },
+          });
+        } catch (error) {
+          await options.accounts.cleanupFailedLibraryDir(prepared.libraryHome);
+          throw error;
+        }
+        return;
+      }
+
+      const subMatch =
+        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen)$/iu.exec(
+          pathname,
+        );
+      if (!subMatch) {
+        json(response, 404, { code: "endpoint-not-found" });
+        return;
+      }
+      const targetAccountId = subMatch[1]!;
+      const action = subMatch[2]!;
+
+      if (action === "disable") {
+        if (Object.keys(parsedBody.value).length !== 0) {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        const result = options.store.disableAccount({
+          targetAccountId,
+          actorAccountId: auth.account.account_id,
+        });
+        if (!result.ok) {
+          json(response, result.code === "account-not-found" ? 404 : 409, {
+            code: result.code,
+          });
+          return;
+        }
+        for (const sid of result.revokedSessionIds) {
+          revokeSession(targetAccountId, sid);
+        }
+        // Spec §6: close the disabled account's library process immediately even if busy.
+        await options.accounts.closeLibraryNow(targetAccountId);
+        const library =
+          await options.accounts.getLibraryStatus(targetAccountId);
+        json(response, 200, {
+          account: managedAccountPayload(result.account, library),
+          revoked_sessions: result.revokedSessionIds.length,
+        });
+        return;
+      }
+
+      if (action === "enable") {
+        if (Object.keys(parsedBody.value).length !== 0) {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        const result = options.store.enableAccount({
+          targetAccountId,
+          actorAccountId: auth.account.account_id,
+        });
+        if (!result.ok) {
+          json(response, 404, { code: result.code });
+          return;
+        }
+        const library =
+          await options.accounts.getLibraryStatus(targetAccountId);
+        json(response, 200, {
+          account: managedAccountPayload(result.account, library),
+        });
+        return;
+      }
+
+      if (action === "reset-password") {
+        const keys = Object.keys(parsedBody.value);
+        const newPassword = parsedBody.value.new_password;
+        if (keys.length !== 1 || typeof newPassword !== "string") {
+          json(response, 400, { code: "password-invalid" });
+          return;
+        }
+        const result = await options.store.resetAccountPassword({
+          targetAccountId,
+          actorAccountId: auth.account.account_id,
+          newPassword,
+        });
+        if (!result.ok) {
+          json(response, result.code === "account-not-found" ? 404 : 400, {
+            code: result.code,
+          });
+          return;
+        }
+        for (const sid of result.revokedSessionIds) {
+          revokeSession(targetAccountId, sid);
+        }
+        json(response, 200, {
+          reset: true,
+          must_change_password: true,
+          revoked_sessions: result.revokedSessionIds.length,
+        });
+        return;
+      }
+
+      // action === "reopen"
+      if (Object.keys(parsedBody.value).length !== 0) {
+        json(response, 400, { code: "invalid-command" });
+        return;
+      }
+      const target = options.store.findAccountById(targetAccountId);
+      if (!target) {
+        json(response, 404, { code: "account-not-found" });
+        return;
+      }
+      const library = await options.accounts.reopenLibrary(targetAccountId);
+      options.store.recordAudit({
+        actorAccountId: auth.account.account_id,
+        action: "account.reopen",
+        targetAccountId,
+        detail: {},
+      });
+      json(response, 200, { reopened: true, library });
+      return;
+    }
+
     // 10. Forward authenticated session request to the account's library process (spec §5).
     await forwardToLibrary(request, response, auth.account.account_id, {
       accountId: auth.account.account_id,
@@ -918,17 +1273,33 @@ export async function startPortalHttp(
         sessionId: auth.session.session_id,
       };
       void options.resolveLibrarySocket(auth.account.account_id).then(
-        (socketPath) => {
-          if (!socketPath || closed || !accepting) {
-            const body = JSON.stringify({ code: "library-unavailable" });
+        (raw) => {
+          const resolved = normalizeResolution(raw);
+          if (!resolved.ok || closed || !accepting) {
+            const isCapacity =
+              !resolved.ok && resolved.code === "library-capacity";
+            const body = JSON.stringify(
+              isCapacity
+                ? {
+                    code: "library-capacity",
+                    message: "同时打开的文献库已满，请稍后再试",
+                  }
+                : { code: "library-unavailable" },
+            );
             if (!socket.destroyed) {
               socket.end(
-                `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+                `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n${isCapacity ? "Retry-After: 60\r\n" : ""}Connection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
               );
             }
             return;
           }
-          proxy.forwardWebSocket(request, socket, head, socketPath, identity);
+          proxy.forwardWebSocket(
+            request,
+            socket,
+            head,
+            resolved.socketPath,
+            identity,
+          );
         },
         () => {
           rejectSocket(socket, "503 Service Unavailable");
