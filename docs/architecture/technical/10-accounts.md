@@ -2,7 +2,7 @@
 
 类型：技术正文
 负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录、两层配置、额度与总闸
-状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（后端已完成）；第 10 节是第三期（规格已定）；第 11 节是第四期（规格已定），11.6 是以后的目标。
+状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（后端已完成）；第 10 节是第三期（后端已完成）；第 11 节是第四期（规格已定），11.6 是以后的目标。
 
 决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
 
@@ -350,14 +350,15 @@ CREATE UNIQUE INDEX agent_keys_active_name
 
 ### 10.1 两类可以自配的服务
 
-成员（以及后建的管理员）可以用自己的服务替换统一配置中的两类，每类整类替换，不与统一配置混用：
+成员可以用自己的服务替换统一配置中的两类，每类整类替换，不与统一配置混用。管理员（包括后建的）对这两类的写入一律写系统层：
 
 | 类 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
 |---|---|---|
 | 文件解析服务 | `[parsing]` | `[mineru]` |
 | Agents 服务 | `[providers.*]`、`[models.*]`，以及角色绑定中的模型引用：`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | `[providers.<名字>]` |
 
-- 浏览器模型（`[browser]` 的模型）不在其中：浏览器由系统统一托管，它的模型跟系统层走。
+- 浏览器模型（`[browser]` 的模型）不在其中：浏览器由系统统一托管，它的模型与凭据跟系统层走。合成校验时豁免已通过系统层校验的 `[browser].model`；系统层 `network.via_proxy` 里指向已被替换掉的服务的项，合成时去掉。
+- 成员自配的服务必须是远程的：`[parsing].connection_mode` 只能是 `remote`（规则照系统层：https、主机名、明确授权上传），`[providers.*].base_url` 只能是 https。否则成员可以让服务器去访问它自己本机上的服务。主机名解析到内网地址的情形本期不拦，成员是管理员建的、可信的人；以后放开注册时要补。
 - 并发、数量、路径、来源、代理、浏览器等其余各项，只在系统层。
 - 账号层出现上表以外的 section 或字段时，该库进程拒绝启动，返回 `account-configuration-invalid`。账号页写明原因，管理员库不受影响。
 
@@ -379,6 +380,8 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - revision CAS；
   - 凭据不回显。
 - 其余配置写入照旧返回 `admin-only`。
+- 切回统一配置：POST `/api/configuration/account-service/reset`，`{category: "parsing" | "agents", baseline}`，删除账号层的这一类，含凭据。
+- 账号层无效时，`/api/account` 与 `/api/accounts` 的 `library` 带 `failure_code`（`account-configuration-invalid`）与 `failure_reason`（不含密钥）。
 - 管理员对这两类的写入，写系统层，与现在相同。管理员自己的库不使用账号层。
 - 账号层改动后，由该库自己的“应用配置”换代，只重启这一个库进程，走原配置发布协议的库内部分（[01 4.3.3](01-product-interface.md#433-web-守护与应用配置)）。门户协调这一个子进程的换代，不影响其他库。
 - 来源测试、模型与解析服务的连接测试：
