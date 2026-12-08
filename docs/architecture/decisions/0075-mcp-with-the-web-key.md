@@ -2,7 +2,7 @@
 
 类型：决策（ADR）
 负责：远程 Agent 经 HTTP 版 MCP 连接文献库时的认证方式与权限范围
-状态：Accepted（2026-12-03，Owner 看过方案后：“按这个方案做”）；第 1 节最后一条（使用者在终端里存密钥）与第 4 节“重启后启动 API key 变化”被 [ADR 0077](0077-web-key-file-written-at-startup.md) 取代；第 2 节“得到与本机 `mcp --maintenance` 相同的工具”由 [ADR 0078](0078-mcp-core-tools-and-on-demand.md) 修订为只列核心工具、其余按需取用
+状态：Accepted（2026-12-03，Owner 看过方案后：“按这个方案做”）；第 1 节最后一条（使用者在终端里存密钥）与第 4 节“重启后启动 API key 变化”被 [ADR 0077](0077-web-key-file-written-at-startup.md) 取代；第 2 节“得到与本机 `mcp --maintenance` 相同的工具”由 [ADR 0078](0078-mcp-core-tools-and-on-demand.md) 修订为只列核心工具、其余按需取用。部分被取代：每个账号各有 Agent 钥匙，凭钥匙只能进入本人的库，现有 Web 密钥成为管理员的一把钥匙，见 [ADR 0081](0081-accounts-each-with-own-library.md)。
 
 - Date: 2026-12-03
 - 修订（2026-12-04）：机器接入只有 Web 密钥一种认证，设备连接整套撤掉（第 3 节改写，第 1、2 节扩到入库接口与下载，“没有选的做法”第一行改为采用）。Owner 的原话：

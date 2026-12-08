@@ -1,0 +1,310 @@
+# 10 · 账号与门户技术设计
+
+类型：技术正文
+负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理；目标中的 Agent 钥匙、两层配置、额度与总闸
+状态：现行。第 1–8 节是第一期要实现的合同；第 9 节是后几期的目标，尚未实现。
+
+决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
+
+## 1. 边界与连接
+
+- **门户**：生产 `web` 命令的父进程。它原本只是监督进程，现在扩展为：
+  - 唯一对外的 HTTP 监听；
+  - 账号库的唯一写入者；
+  - 各库进程的监督者。
+  门户不打开任何文献库的 catalog。
+- **库进程**：一个账号的库由一个库进程服务，它就是原来的 web worker（`cli/web-worker-runtime.ts`）。不同之处：
+  - 不监听 TCP，只监听私有 unix socket；
+  - 不自己做登录，信任门户转发来的身份。
+- **单库模式**：测试与预览中，进程内直接调用 `startProductionWorkbench` 时，不经过门户。这时照旧使用 `WorkbenchAccess` 的密钥登录（[01 2.4.1](01-product-interface.md#241-机器接入web-密钥)）。
+- **不变的部分**：库进程里的客户端登记、CSRF、Origin 检查、各业务路由，以及配置发布协议的库内部分（[01 4.3.3](01-product-interface.md#433-web-守护与应用配置)）。
+- **CLI 与本机 stdio MCP**：第一期不变，仍然操作系统配置目录下的库，也就是管理员的库。
+
+## 2. 目录与文件
+
+| 路径 | 内容 | 谁写 |
+|---|---|---|
+| `~/.sciretriever/` | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙 | 管理员（经配置中心） |
+| `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节） | 门户 |
+| `~/.sciretriever/run/` | 各库进程的 socket，`<账号 id>.sock`。目录 0700 | 门户建目录，库进程建 socket |
+| 管理员的库目录 | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同 | — |
+| `<数据根>/<账号 id>/` | 成员的库目录。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件 | 门户建目录（0700），库进程写内容 |
+
+- 数据根来自系统配置 `[accounts] data_root`，须是绝对路径；没设时，默认为 `~/.sciretriever/accounts`。
+- 数据根所在的文件系统必须是本机磁盘。启动时检查，若是 NFS、SMB、FUSE 等网络或用户态文件系统，拒绝创建成员库，并返回 `accounts-data-root-unsupported`。
+- 账号 id 是随机 UUID，创建后不变。改用户名不搬目录。
+- 成员库进程使用的配置：
+  - 读系统层的 `config.toml` 与 `credentials.toml`；
+  - 只有 catalog 路径与文件根，改为自己库目录下的默认位置；
+  - 不把这些路径写回系统配置。
+- 原来按 home 存放的单库文件，在成员库里都放进成员库目录下的 `.sciretriever/`：
+  - 任务详情缓存；
+  - `web-shared-view.json`；
+  - 重启准入的运行目录；
+  - 浏览器 Profile（各库一份，见第 9.4 节）。
+- 原来的 `web-sessions.json` 在门户模式下不再使用。迁移时保留原文件，不读不写。
+
+## 3. 门户进程
+
+### 3.1 启动
+
+1. 打开账号库，必要时创建（第 8 节）。没有任何账号时，执行迁移（第 7 节）。
+2. 在配置的地址与端口上监听，规则与原 `web` 命令相同，包括端口 0 的处理。
+3. 启动管理员的库进程，等它就绪后，就绪输出与原来相同。管理员的库常开。
+
+### 3.2 库进程的启动与就绪
+
+- 门户 fork 一个库进程，通过 IPC 给出以下信息：
+  - 账号 id 与角色；
+  - 库目录；
+  - 系统配置目录；
+  - socket 路径；
+  - 门户对外的地址，供库进程做 Host 与 Origin 检查；
+  - 一次性的启动许可。
+  所有信息都不经 argv、环境变量或文件传递。
+- 库进程在 socket 上监听，并在 IPC 上报告 ready。60 秒内没有就绪，按启动失败处理。
+- 请求到达时，若该账号的库进程没有打开，就启动它，请求等它就绪，最多 60 秒。
+  - 超时或启动失败时，返回 503 `library-unavailable`。
+  - 同一账号并发到达的请求，共用同一次启动。
+- 异常退出的重启规则与原监督进程相同：1、2、4 秒退避，60 秒内最多 3 次。超过之后，该库标为 failed，请求返回 503 `library-unavailable`，直到管理员在账号页上重新打开它。
+- 一个库进程退出不影响其他库进程。
+
+### 3.3 空闲关闭与上限
+
+- 门户记录每个库最后一次被请求的时间。
+- 库进程通过 IPC 回答“现在忙吗”。忙指以下任一情况：
+  - 有进行中或排队的任务；
+  - 有进行中的导入或前台写入；
+  - 有打开的 WebSocket 或事件流。
+- 关闭条件：空闲 30 分钟，且不忙。关闭走库进程的正常关闭路径。
+- 同时打开的库进程上限为 40，管理员的库不计在内。
+  - 要打开新库而已到上限时，关闭最久没被请求、且不忙的那个。
+  - 全都在忙时，返回 503 `library-capacity`，并带 `Retry-After: 60`；页面写明“同时打开的文献库已满，请稍后再试”。
+- 30 分钟与 40 是常量，写在一处。
+
+### 3.4 关闭
+
+- 门户收到 SIGINT 或 SIGTERM 时，先停止接收新请求，再并行正常关闭所有库进程，最后退出。
+- 正常关闭卡住时，只报告，不强杀。规则同原监督进程。
+
+### 3.5 配置发布
+
+- 只有管理员的库可以发布系统配置。成员的库进程对所有配置写入路由返回 403 `admin-only`；读取照旧。
+- 管理员发布时，管理员库按原协议换代。
+- 换代完成后，门户把其他已打开的库标为“配置已过期”：
+  - 不忙的，立即正常关闭，下次请求时用新配置启动；
+  - 忙的，等它不忙时再关闭。
+- 门户自身不缓存配置内容。
+
+## 4. 登录与会话
+
+### 4.1 登录
+
+- 登录页 GET `/auth` 与它的静态资源由门户提供，资源来自同一份前端构建产物。
+- POST `/auth/login` 的请求体为 `{username, password}`。
+  - 用户名按 Unicode NFC 规范化，比较时不区分大小写，最长 64 字节；
+  - 密码最长 1024 字节。
+- 以下规则与原登录相同：
+  - CSRF 前提：POST、同源 Origin、`x-workbench-init: 1`、JSON；
+  - 请求体上限；
+  - 每 IP 与全局的失败计数和 429 锁定。
+  另加一条：每个用户名在 60 秒内失败 10 次后锁定 60 秒。
+- 以下情况一律返回 401 `login-failed`，不区分原因，比对时间也不随原因变化：
+  - 用户不存在；
+  - 账号已停用；
+  - 密码错误。
+- 密码用加盐 scrypt 存储，参数与 `access.ts` 相同。
+- 登录成功后，签发会话 Cookie，属性与原来相同。会话的 TTL 与续期写入间隔沿用 `WEB_SESSION_TTL_MS` 与 `WEB_SESSION_TOUCH_WRITE_INTERVAL_MS`。
+- 每个账号最多 20 个会话，超出时返回 429 `login-session-limit`。
+- POST `/auth/logout`：删除当前会话。
+- GET `/auth/status`：与原来相同。
+
+### 4.2 必须改密码
+
+- 账号带有 `must_change_password` 时，登录后只能访问以下路径：
+  - GET `/api/account`；
+  - POST `/api/account/password`；
+  - `/auth/logout`；
+  - 登录页及其资源。
+- 其他请求一律返回 403 `password-change-required`。网页据此显示改密码表单。
+
+### 4.3 门户自己处理的路由
+
+以下路由由门户处理，不转发：
+
+| 路由 | 谁能用 | 内容 |
+|---|---|---|
+| GET `/api/account` | 已登录者 | `{id, username, display_name, role, must_change_password}` |
+| POST `/api/account/password` | 已登录者 | `{current_password, new_password}`。成功后清除 `must_change_password`，并作废本账号的其他会话 |
+| GET `/api/auth/sessions` | 已登录者 | 本账号的会话列表，字段同原接口 |
+| POST `/api/auth/sessions/revoke`、`/revoke-all` | 已登录者 | 只作用于本账号的会话 |
+| `/api/accounts/*` | 管理员 | 账号管理（第 6 节） |
+
+- 新密码规则：8 到 1024 字节，不能与用户名相同，不能与当前密码相同。
+- 这些路由的 CSRF 规则与库进程的写路由相同。门户要校验库进程签发的客户端与 CSRF 令牌，做法在实现时确定，回执里写明。
+- 会话被作废时，门户做三件事：
+  - 断开属于它的 WebSocket 与事件流；
+  - 通过 IPC 通知该账号的库进程 `session-revoked {session_id}`；
+  - 库进程照原来的 `revoked(id)` 回调，清掉这个会话登记的客户端。
+
+## 5. 转发
+
+### 5.1 谁的请求转到哪里
+
+| 请求 | 门户的处理 |
+|---|---|
+| `/agent/install.md`、`/agent/connection.py` | 原样转发给管理员的库进程，不需要认证 |
+| 带 `Authorization` 的 `/mcp`、`/api/v1/intake/*` | 按钥匙核对。第一期只有管理员的 Web 密钥。核对通过后，转发给钥匙所属账号的库进程 |
+| 带 `Authorization` 的其他路径 | 403 `bearer-not-allowed`，同原规则 |
+| 有有效会话 Cookie 的请求 | 转发给会话所属账号的库进程 |
+| 其余 | 照原规则：GET `/` 重定向到登录页，其他返回 401 |
+
+- URL 里出现认证材料时，在路由前拒绝，返回 400 `credential-in-url`。
+- Host 地址检查在门户做，规则同原来，不信任转发头。
+
+### 5.2 转发给库进程的身份
+
+- 门户转发前，删掉请求里所有以 `x-sciretriever-` 开头的头，再加上：
+  - `x-sciretriever-account`：账号 id；
+  - `x-sciretriever-role`：`admin` 或 `member`；
+  - `x-sciretriever-actor`：`account:<id>/web-session:<会话 id>`，或 `account:<id>/agent:<钥匙名>`；
+  - `x-sciretriever-session`：会话 id，只在凭 Cookie 时出现；
+  - `x-sciretriever-bearer: 1`：只在凭钥匙时出现。
+- 原请求的 Cookie 头删掉会话 Cookie 后再转发。`Authorization` 不转发。
+- 库进程只在门户模式下读这些头。它的 socket 只有门户能连，所以信任它们。
+- 库进程用 `x-sciretriever-actor` 作为操作记录的 actor。
+- 凭钥匙的请求，库进程按原 Bearer 路径的规则处理：不签发 Cookie，不能观看 Browser WebSocket。
+- 入库批次的 `initiated_by` 第一期仍写 `web-key`。若 catalog 对 actor 或 `initiated_by` 有取值约束，不改 schema，保持原值，在回执里说明。
+
+### 5.3 流与升级
+
+- HTTP 请求与响应双向流式转发，不缓冲。事件流（SSE）与大文件下载要能边到边发。
+- WebSocket 升级请求按同样的身份规则转发，之后双向直通。
+- 客户端断开时，门户也断开对库进程的连接，反之亦然。
+- 转发不改变响应码、响应头与响应体。只有一个例外：库进程无法连接时，门户返回 503 `library-unavailable`。
+
+## 6. 账号管理（管理员）
+
+| 路由 | 内容 |
+|---|---|
+| GET `/api/accounts` | 账号列表：`id, username, display_name, role, status, created_at, last_login_at, library: {open, busy, failed}` |
+| POST `/api/accounts` | `{username, display_name, role, initial_password}`。建账号、建库目录（0700），`must_change_password=true`。库进程在第一次请求时启动并建空库 |
+| POST `/api/accounts/<id>/disable`、`/enable` | 停用时作废该账号全部会话，关闭它的库进程（忙也关，任务记为中断，照原恢复规则） |
+| POST `/api/accounts/<id>/reset-password` | `{new_password}`。设 `must_change_password=true`，作废该账号全部会话 |
+| POST `/api/accounts/<id>/reopen` | 清除 failed 状态 |
+
+- 管理员不能停用自己，不能把自己降为成员，系统里至少保留一个启用的管理员。
+- 第一期不提供删除账号与改角色。
+- 每次管理操作写入审计表：谁、何时、做了什么、对象是谁。内容不含密码。
+- 这些路由不提供读取成员库内容的途径。
+
+## 7. 迁移：现有的单用户服务
+
+门户第一次启动、账号库里没有账号时，执行一次：
+
+1. 建管理员账号：
+   - 用户名 `admin`，显示名“管理员”；
+   - 库目录是系统配置目录本身；
+   - 密码哈希由现有 Web 密钥算出：密钥文件的内容，或启动时给出的固定密码；
+   - `must_change_password=false`。
+
+   Owner 用现在的密钥登录，之后可以自己改密码与用户名。
+2. 把现有 Web 密钥登记为管理员的钥匙，名字为“原 web 钥匙”。第一期只在内存里登记，按密钥文件核对，规则同 [01 2.4.1](01-product-interface.md#241-机器接入web-密钥)。
+3. 原 `web-sessions.json` 不导入，所有浏览器重新登录一次。
+
+迁移只新建账号库，不改 catalog、不改系统配置文件、不搬文件。迁移在一个事务里完成；失败时删掉半成品的账号库，拒绝启动并报告原因。
+
+## 8. 账号库
+
+位置 `~/.sciretriever/accounts.sqlite`：
+
+- WAL 模式；
+- 文件权限 0600；
+- 只由门户读写；
+- 表结构有版本号，升级规则同 catalog 的增补集：只加不改。
+
+```sql
+CREATE TABLE accounts(
+  account_id TEXT PRIMARY KEY,               -- UUID
+  username TEXT NOT NULL,                    -- NFC
+  username_key TEXT NOT NULL UNIQUE,         -- NFC + 小写，用于查找与唯一性
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('admin','member')),
+  status TEXT NOT NULL CHECK(status IN ('active','disabled')),
+  library_home TEXT NOT NULL UNIQUE,         -- 库目录的绝对路径
+  password_salt BLOB NOT NULL,
+  password_hash BLOB NOT NULL,
+  must_change_password INTEGER NOT NULL CHECK(must_change_password IN (0,1)),
+  created_at TEXT NOT NULL,
+  password_changed_at TEXT NOT NULL,
+  last_login_at TEXT
+) STRICT;
+
+CREATE TABLE account_sessions(
+  session_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  token_sha256 BLOB NOT NULL UNIQUE,
+  browser TEXT, os TEXT,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE account_audit(
+  audit_id TEXT PRIMARY KEY,
+  at TEXT NOT NULL,
+  actor_account_id TEXT,                     -- 系统动作为 NULL
+  action TEXT NOT NULL,
+  target_account_id TEXT,
+  detail_json TEXT NOT NULL
+) STRICT;
+```
+
+- 会话的最后使用时间按原来的续期间隔写入，不在每个请求时写。
+- 每个请求按 Cookie 查一次会话，并核对账号状态。查询走预编译语句。
+
+## 9. 目标（后几期，尚未实现）
+
+### 9.1 Agent 钥匙（第二期）
+
+- 新增表 `agent_keys`，字段：钥匙 id、账号、名字、哈希、创建时间、最后使用时间、吊销时间。
+- 每个账号可以建多把钥匙，可以吊销。明文只在创建时显示一次。
+- 管理员“原 web 钥匙”继续按密钥文件核对。
+- 安装说明与 `connection.py setup` 增加“填入本人钥匙”的路径。
+- 维护命令（CLI）加入进入成员库的内部参数，每次使用写审计，本人可以看到。
+
+### 9.2 两层配置（第三期）
+
+- 成员库目录下的 `.sciretriever/config.toml` 与 `credentials.toml` 是账号层，只允许两类内容：
+  - 文件解析服务；
+  - Agents 服务（模型 Provider、模型与密钥）。
+  出现其他 section 时拒绝。
+- 生效规则：某一类本人配了，就整类用本人的；没配，就用系统层的。
+- 设置页分两块显示：“统一配置（管理员提供）”只读，“我的服务”可编辑。
+- 成员改自己的服务，只换代自己的库进程。
+
+### 9.3 额度（第四期）
+
+- 账本表按 `账号, 月份, 类别` 累计，另留每一步的明细。
+- 两类额度：
+  - Agents：折算 token，按模型系数；
+  - 文件解析：页数。
+- 库进程在每一步结束时，通过 IPC 上报使用统一服务的量。
+- 用到 80% 时提示本人。
+- 用完后，下一步需要统一服务时暂停。任务状态写 `quota-exhausted`，额度调高或跨月后恢复。
+
+### 9.4 总闸（第四期）
+
+- 门户持有跨进程名额。库进程在使用统一凭据的调用前，通过 IPC 申请，按账号轮转分配。被控制的调用：
+  - 模型调用；
+  - 文件解析；
+  - 浏览器会话；
+  - 文献 Provider 访问；
+  - 本机同时解析与建档的篇数。
+- 浏览器改为由门户统一托管一套 Profile 与会话。在此之前，成员库各用自己库目录下的 Profile。
+
+### 9.5 管理员页面的后续部分（第五期）
+
+- 账号列表加上：库的篇数、磁盘占用、本月用量与额度；
+- 调整额度；
+- 设置成员库的数据目录。

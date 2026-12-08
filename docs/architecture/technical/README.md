@@ -4,7 +4,7 @@
 负责：模块技术正文
 状态：现行
 
-保存与 design 对应的九篇详细模块技术说明。各正文说明合同、责任、数据流、版本与实现边界。
+保存与 design 对应的九篇详细模块技术说明，以及跨模块的账号与门户（10）。各正文说明合同、责任、数据流、版本与实现边界。
 
 ## 内容入口
 
@@ -17,6 +17,7 @@
 - [07-versioned-storage.md](07-versioned-storage.md)：07 · 版本化材料与知识存储技术设计
 - [08-browser-control.md](08-browser-control.md)：08 · 浏览器会话与控制技术设计
 - [09-user-organization.md](09-user-organization.md)：09 · 用户整理技术设计
+- [10-accounts.md](10-accounts.md)：10 · 账号与门户技术设计
 
 ## 放置边界
 

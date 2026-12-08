@@ -1,6 +1,6 @@
 +++
 document_type = "proposal"
-status = "under-review"
+status = "reference"
 created = "2026-12-08"
 +++
 
@@ -8,7 +8,7 @@ created = "2026-12-08"
 
 类型：提案
 负责：账号系统
-状态：under-review
+状态：已接受（2026-12-08），决定见 ADR 0081，合同见技术正文 10；本稿只作历史依据
 
 本文是讨论稿，不授权实施。方向确认后，长期决策写成一份新 ADR，修订 ADR 0012、0018、0035、0075 和 0077。
 

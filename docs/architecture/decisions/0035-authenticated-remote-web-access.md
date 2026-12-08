@@ -2,7 +2,7 @@
 
 类型：决策（ADR）
 负责：统一登录的单用户 Web 服务
-状态：Accepted（2026-10-19）。Owner 明确要求删除本机免登录模式：启动即允许其他电脑访问，所有访问统一登录；未指定密码时在启动终端显示自动生成的 API key。部分被取代：设备连接令牌是第二种认证方式，按用途限定范围，凭令牌访问的接口不校验 Origin，见 [ADR 0058](0058-import-system-and-agent-access.md) 第 2 节。部分被取代：自动密钥不再每次启动重新生成、终端不再显示密钥，密钥写进 `~/.sciretriever/web-key` 并沿用，见 [ADR 0077](0077-web-key-file-written-at-startup.md)。
+状态：Accepted（2026-10-19）。Owner 明确要求删除本机免登录模式：启动即允许其他电脑访问，所有访问统一登录；未指定密码时在启动终端显示自动生成的 API key。部分被取代：设备连接令牌是第二种认证方式，按用途限定范围，凭令牌访问的接口不校验 Origin，见 [ADR 0058](0058-import-system-and-agent-access.md) 第 2 节。部分被取代：自动密钥不再每次启动重新生成、终端不再显示密钥，密钥写进 `~/.sciretriever/web-key` 并沿用，见 [ADR 0077](0077-web-key-file-written-at-startup.md)。部分被取代：按账号以用户名加密码登录，见 [ADR 0081](0081-accounts-each-with-own-library.md)。
 
 ## 决策
 
