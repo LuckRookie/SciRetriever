@@ -264,6 +264,38 @@ it("lists each state's word, names tasks after their paper or count, draws progr
       .poll(headers)
       .toEqual(["任务", "发起方", "进度", "状态", "开始"]);
     expect(w.errors).toEqual([]);
+    // The detail writes it after its count too (its read carries
+    // progress.published), by the same rule.
+    const three = tasks[2]!;
+    await page.route(
+      (url) => url.pathname === `/api/tasks/${three.job_id}`,
+      (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({
+              json: {
+                task: {
+                  job: three,
+                  progress: three.progress,
+                  start_requested: true,
+                  targets: ten.map((id, i) => ({
+                    target_id: `target-${i}`,
+                    literature_id: id,
+                    ordinal: i,
+                    stage: i < 3 ? "completed" : "queued",
+                  })),
+                  results: [],
+                  skipped: [],
+                  failures: [],
+                  events: [],
+                },
+              },
+            })
+          : route.fallback(),
+    );
+    await row(3).locator(".task-open").click();
+    await expect
+      .poll(() => page.getByRole("region", { name: "任务详情" }).textContent())
+      .toContain("已处理 3 / 10 项 · 全文 5");
   } finally {
     await w.close();
   }

@@ -317,6 +317,8 @@ export interface TaskDetail {
     readonly skipped: readonly (readonly [string, number])[];
   };
   readonly job: Json;
+  /** `{total, done, published?}` as the task list reads it; absent on older servers. */
+  readonly progress?: Json;
   /** Someone asked the task to start (31.1); false on servers and tasks from before it. */
   readonly start_requested: boolean;
   readonly targets: readonly Json[];
@@ -363,6 +365,9 @@ export function parseTaskDetail(value: unknown): TaskDetail {
         }
       : {}),
     job,
+    ...(task.progress && typeof task.progress === "object"
+      ? { progress: task.progress as Json }
+      : {}),
     start_requested: task.start_requested === true,
     targets: list("targets"),
     results: list("results"),

@@ -11,6 +11,7 @@ import {
   sourceName,
 } from "../../data/acquisition-wording.js";
 import { paperTitleParts, readLiterature } from "../../data/library.js";
+import { publishedCount } from "../../data/progress-tasks.js";
 import { useApi } from "../../data/query.js";
 import {
   taskNotStarted,
@@ -129,6 +130,10 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
     failed = task.targets.filter((t) => t.stage === "failed").length,
     skipped = task.targets.filter((t) => t.stage === "skipped").length,
     total = task.targets.length;
+  // A parse over many papers: the published full texts after the count, left
+  // out when they are the count (page specs “任务”, as in the task row).
+  const published =
+    total > 1 ? publishedCount(task.progress, done + failed + skipped) : null;
   return (
     <section className="task-summary" aria-label="本次任务">
       <p className="task-summary-time">
@@ -173,6 +178,9 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
                     ]
                       .filter(Boolean)
                       .join("，")}
+            {!idle && published !== null
+              ? ` · 全文 ${count.format(published)}`
+              : null}
           </p>
         )}
         {running && total > 1 ? (
