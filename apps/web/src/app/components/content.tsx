@@ -373,7 +373,8 @@ export function ListRow({
     </div>
   );
 }
-async function copy(value: string) {
+/** A copy the person pressed for; plain HTTP falls back to a selection copy. */
+export async function copyToClipboard(value: string) {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
@@ -413,7 +414,7 @@ export function TechDetails({
           <Button
             size="compact"
             icon={<Icon name="copy" />}
-            onPress={() => copy(copyText)}
+            onPress={() => copyToClipboard(copyText)}
           >
             复制技术信息
           </Button>

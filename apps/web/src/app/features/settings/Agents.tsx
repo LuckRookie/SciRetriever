@@ -6,6 +6,7 @@ import {
 } from "../../data/shared-view.js";
 import { useApi } from "../../data/query.js";
 import { errorMessage, localTime, shortTime } from "../../strings.js";
+import { AgentKeys } from "./AgentKeys.js";
 
 /**
  * 共同视野 (page specs “设置 → Agent 与扩展”, last bullet; product
@@ -61,20 +62,21 @@ function SharedViewSetting() {
 }
 
 /**
- * “设置 → Agent 与扩展” (page specs; ADR 0077): only 共同视野. An Agent is
- * connected through the sentence in the README and the key file the library
- * writes at startup, and the extension's package is on “找文献 → 网页”, so
- * this page holds no command, sentence, download or key.
+ * “设置 → Agent 与扩展” (page specs; ADR 0077): 共同视野. A single-library
+ * service connects an Agent through the sentence in the README and the key
+ * file the library writes at startup; a service with accounts adds each
+ * account's Agent 钥匙 (technical 10, 9), a member's as an administrator's.
+ * The extension's package is on “找文献 → 网页”.
  */
-export function AgentsAndExtension({ member = false }: { member?: boolean }) {
-  // A member (page specs “设置”): 共同视野 is kept in their own library; no
-  // key file, no way in for an Agent yet.
+export function AgentsAndExtension({
+  accounts = false,
+}: {
+  accounts?: boolean;
+}) {
   return (
     <>
       <SharedViewSetting />
-      {member ? (
-        <p className="settings-member-agents">成员的 Agent 钥匙尚未开放</p>
-      ) : null}
+      {accounts ? <AgentKeys /> : null}
     </>
   );
 }

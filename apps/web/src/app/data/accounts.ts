@@ -134,3 +134,144 @@ export function accountFailure(code: string): string {
       return "";
   }
 }
+
+/**
+ * Agent keys (technical 10, 9.1–9.3): one row a key the account made; the
+ * administrator also sees the key file the service has always had, which
+ * cannot be revoked here.
+ */
+export interface AgentKey {
+  id: string | null;
+  kind: "agent-key" | "key-file";
+  name: string;
+  revocable: boolean;
+  createdAt: string | null;
+  lastUsedAt: string | null;
+}
+export async function listAgentKeys(
+  api: ApiClient,
+  signal?: AbortSignal,
+): Promise<AgentKey[]> {
+  const value = await api.read("/api/account/keys", signal);
+  const items = Array.isArray(value.keys) ? value.keys : [];
+  return items.map((item) => {
+    const entry = (item && typeof item === "object" ? item : {}) as JsonRecord;
+    const kind = entry.kind === "key-file" ? "key-file" : "agent-key";
+    return {
+      id: text(entry.key_id) || null,
+      kind,
+      name: text(entry.name),
+      revocable: kind === "agent-key" && entry.revocable === true,
+      createdAt: text(entry.created_at) || null,
+      lastUsedAt: text(entry.last_used_at) || null,
+    };
+  });
+}
+/** The key itself comes back this once only. */
+export async function createAgentKey(
+  api: ApiClient,
+  name: string,
+): Promise<{ id: string; name: string; key: string }> {
+  const value = await api.request("/api/account/keys", { name });
+  return {
+    id: text(value.key_id),
+    name: text(value.name),
+    key: text(value.key),
+  };
+}
+export function revokeAgentKey(api: ApiClient, id: string) {
+  return api.request(`/api/account/keys/${encodeURIComponent(id)}/revoke`, {});
+}
+/**
+ * The paragraph a person hands their own Agent (technical 10, 9.4): the
+ * library's address, its install instructions and the key, and which of
+ * the instructions' cases to follow.
+ */
+export function agentHandover(origin: string, key: string): string {
+  return (
+    `请接入我的 SciRetriever 文献库。文献库地址：${origin}。` +
+    `先读安装说明 ${origin}/agent/install.md，按安装说明里“使用者给了你一把钥匙”的情况接入：` +
+    "钥匙只经标准输入交给 connection.py setup --key-stdin，不要放进命令行参数、环境变量、网址或日志，也不要回显。" +
+    "连接返回 401 时停下来告诉我，由我在网页上新建一把，不要自行改用别的接入方式。" +
+    `钥匙：${key}`
+  );
+}
+
+/** One maintenance record about the signed-in account (technical 10, 9.5). */
+export interface AuditItem {
+  id: string;
+  at: string;
+  action: string;
+  actorName: string | null;
+  detail: JsonRecord;
+}
+export async function listAudit(
+  api: ApiClient,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<{ items: AuditItem[]; nextCursor: string | null }> {
+  const query = new URLSearchParams({ limit: "20" });
+  if (cursor) query.set("cursor", cursor);
+  const value = await api.read(`/api/account/audit?${query}`, signal);
+  const items = Array.isArray(value.items) ? value.items : [];
+  return {
+    items: items.map((item) => {
+      const entry = (
+        item && typeof item === "object" ? item : {}
+      ) as JsonRecord;
+      return {
+        id: text(entry.audit_id),
+        at: text(entry.at),
+        action: text(entry.action),
+        actorName: text(entry.actor_name) || null,
+        detail: (entry.detail && typeof entry.detail === "object"
+          ? entry.detail
+          : {}) as JsonRecord,
+      };
+    }),
+    nextCursor: text(value.next_cursor) || null,
+  };
+}
+/**
+ * 维护记录's 事项 (page specs “设置 → 账号”): every record about the
+ * account, in the page's words. One the page does not know yet is
+ * “账号记录”, its own name kept for the hover (`raw`).
+ */
+const AUDIT_TEXT: Readonly<Record<string, string>> = {
+  "account.create": "管理员创建了账号",
+  "account.migrate-admin": "由单用户服务迁移而来",
+  "account.change-password": "你修改了密码",
+  "account.reset-password": "管理员重置了密码",
+  "account.disable": "管理员停用了账号",
+  "account.enable": "管理员启用了账号",
+  "account.reopen": "管理员重新打开了文献库",
+  // Phase four (technical 10, 11: “改额度写审计”) has not named its
+  // record yet; this is the name expected, to be checked when it lands.
+  "account.set-quota": "管理员调整了额度",
+};
+export function auditText(item: AuditItem): { text: string; raw?: string } {
+  if (item.action === "maintenance-enter") {
+    const command = text(item.detail.command);
+    return {
+      text: `管理员在服务器上进入了你的文献库${command ? `：${command}` : ""}`,
+    };
+  }
+  return Object.hasOwn(AUDIT_TEXT, item.action)
+    ? { text: AUDIT_TEXT[item.action]! }
+    : { text: "账号记录", raw: item.action };
+}
+/** Why a key action was refused, in the person's words (technical 10, 9.3). */
+export function agentKeyFailure(code: string): string {
+  switch (code) {
+    case "agent-key-input-invalid":
+      return "钥匙名字需为 1–64 个字节。";
+    case "agent-key-name-exists":
+      return "已有同名的钥匙，请换一个名字。";
+    case "agent-key-limit":
+      return "每个账号最多 20 把钥匙，请先吊销不用的。";
+    case "agent-key-not-found":
+      return "这把钥匙已不存在。";
+    default:
+      return "";
+  }
+}

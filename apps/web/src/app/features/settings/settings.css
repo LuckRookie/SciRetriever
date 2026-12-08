@@ -557,10 +557,38 @@
     opacity: var(--disabled-opacity);
     cursor: default;
   }
-  /* Under 共同视野, for a member: no Agent key yet. */
-  .settings-member-agents {
-    margin: var(--space-4) 0 0;
-    color: var(--fg2);
+  /* Agent 钥匙 (page specs “设置 → Agent 与扩展”): 新建 and the one-time
+     handover open above the table, like 新建账号. */
+  .settings-key-new,
+  .settings-key-handover {
+    display: grid;
+    gap: var(--space-3);
+    margin-bottom: var(--space-5);
+    padding-bottom: var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .settings-key-handover-lead {
+    margin: 0;
+    font-weight: 600;
+  }
+  .settings-key-handover-body {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+  }
+  .settings-key-handover-text {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .settings-key-name {
+    font-weight: 600;
   }
   .source-locked-hidden {
     display: none;

@@ -1750,6 +1750,15 @@
   .ui-data-table thead th {
     vertical-align: middle;
   }
+  /* A text button in a row (吊销, 重置密码) sits on the row's text line:
+     its taller box hangs into the cell's padding instead of pushing the
+     line, and its label, down. */
+  .ui-data-table td .ui-button[data-variant="text"][data-size="normal"] {
+    margin-block: calc((1lh - var(--control-height)) / 2);
+  }
+  .ui-data-table td .ui-button[data-variant="text"][data-size="compact"] {
+    margin-block: calc((1lh - var(--control-small-height)) / 2);
+  }
   /* A section's save sits at the bottom right of its block, with the note
      of unsaved changes beside it (page specs “设置”). */
   .ui-block-footer {

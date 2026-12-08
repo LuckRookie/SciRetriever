@@ -173,14 +173,111 @@ it("signs in by user name, lets the administrator make a member who sets a new p
           .count(),
       ).toBe(0);
     await shoot(member, "member-models");
-    // 共同视野 is the member's own; no Agent key yet.
+    // 共同视野 is the member's own; under it, the member's Agent 钥匙
+    // (technical 10, 9).
     await settings(member, portal.origin, "agents");
     await member.getByRole("heading", { name: "共同视野" }).waitFor();
     await member
       .getByRole("switch", { name: "让 Agent 看到我正在看的内容" })
       .waitFor();
-    await member.getByText("成员的 Agent 钥匙尚未开放").waitFor();
-    await shoot(member, "member-agents");
+    await member.getByRole("heading", { name: "Agent 钥匙" }).waitFor();
+    expect(await member.getByText("成员的 Agent 钥匙尚未开放").count()).toBe(0);
+    await member.getByRole("button", { name: "新建钥匙" }).click();
+    const newKey = member.getByRole("group", { name: "新建钥匙" });
+    await newKey.getByLabel("名字").fill("我的 Claude");
+    await newKey.getByRole("button", { name: "新建", exact: true }).click();
+    // Shown this once: the paragraph to hand over, with the key in it.
+    const handover = member.getByRole("group", { name: "交给 Agent 的内容" });
+    const said = await handover
+      .locator(".settings-key-handover-text")
+      .textContent();
+    const key = /钥匙：(sra_[\w-]{43})$/u.exec(said ?? "")?.[1] ?? "";
+    expect(key).not.toBe("");
+    expect(said).toContain(`文献库地址：${portal.origin}`);
+    expect(said).toContain(`${portal.origin}/agent/install.md`);
+    expect(said).toContain("按安装说明里“使用者给了你一把钥匙”的情况接入");
+    await shoot(member, "F10-handover");
+    // The member's Agent gets in with it.
+    const intake = () =>
+      fetch(`${portal.origin}/api/v1/intake/instructions`, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+    expect((await intake()).status).toBe(200);
+    // Closed, the key is not shown again: only its row is left.
+    await handover.getByRole("button", { name: "我已交给 Agent" }).click();
+    await handover.waitFor({ state: "detached" });
+    const keyRow = member
+      .getByRole("table", { name: "Agent 钥匙" })
+      .locator('tr[data-key="我的 Claude"]');
+    await keyRow.waitFor();
+    expect(
+      await member.locator(".settings-content").textContent(),
+    ).not.toContain(key);
+    await shoot(member, "F10-member-agents");
+    // Revoked (asked first): the Agent is refused from then on.
+    await member.getByRole("button", { name: "吊销：我的 Claude" }).click();
+    const askRevoke = member.getByRole("dialog");
+    await askRevoke.getByText("吊销后用这把钥匙的 Agent 立即断开。").waitFor();
+    await askRevoke.getByRole("button", { name: "吊销", exact: true }).click();
+    await keyRow.waitFor({ state: "detached" });
+    expect((await intake()).status).toBe(401);
+
+    // The administrator's keys: the key file's row, which is not revoked
+    // here, beside a key of their own.
+    await settings(admin, portal.origin, "agents");
+    const adminKeys = admin.getByRole("table", { name: "Agent 钥匙" });
+    const fileRow = adminKeys.locator('tr[data-key="原 web 钥匙"]');
+    await fileRow.waitFor();
+    expect(await fileRow.textContent()).toContain("在服务器的密钥文件里");
+    expect(await fileRow.getByRole("button").count()).toBe(0);
+    await admin.getByRole("button", { name: "新建钥匙" }).click();
+    const adminNew = admin.getByRole("group", { name: "新建钥匙" });
+    await adminNew.getByLabel("名字").fill("实验室的 Codex");
+    await adminNew.getByRole("button", { name: "新建", exact: true }).click();
+    await admin
+      .getByRole("group", { name: "交给 Agent 的内容" })
+      .getByRole("button", { name: "我已交给 Agent" })
+      .click();
+    await adminKeys.locator('tr[data-key="实验室的 Codex"]').waitFor();
+    await shoot(admin, "F10-admin-keys");
+
+    // The administrator resets the member's password: the member, signed
+    // out, sets their own again and finds it in 维护记录.
+    await settings(admin, portal.origin, "account");
+    await admin.getByRole("button", { name: "重置密码：reader" }).click();
+    const reset = admin.getByRole("group", { name: "重置密码：reader" });
+    await reset.getByLabel("新密码", { exact: true }).fill("reset-pass-33");
+    await reset.getByLabel("再输一次").fill("reset-pass-33");
+    await reset.getByRole("button", { name: "重置密码", exact: true }).click();
+    await reset.waitFor({ state: "detached" });
+    await table.scrollIntoViewIfNeeded();
+    await shoot(admin, "F10-accounts-table");
+    await member.goto(portal.origin);
+    await member.waitForURL((url) => url.pathname === "/auth");
+    await signIn(member, "reader", "reset-pass-33");
+    await card(member).getByRole("heading", { name: "设置新密码" }).waitFor();
+    await member.getByLabel("当前密码").fill("reset-pass-33");
+    await member.getByLabel("新密码", { exact: true }).fill("member-pass-44");
+    await member.getByLabel("再输一次").fill("member-pass-44");
+    await member.getByRole("button", { name: "保存并进入" }).click();
+    await member.waitForURL((url) => url.pathname === "/");
+    await settings(member, portal.origin, "account");
+    const records = member.getByRole("table", { name: "维护记录" });
+    await records
+      .locator("tr", { hasText: "管理员重置了密码" })
+      .first()
+      .waitFor();
+    // Every record about the member, newest first, in the page's words.
+    expect(
+      await records.locator("tbody td:nth-child(2)").allTextContents(),
+    ).toEqual([
+      "你修改了密码",
+      "管理员重置了密码",
+      "你修改了密码",
+      "管理员创建了账号",
+    ]);
+    await records.scrollIntoViewIfNeeded();
+    await shoot(member, "F10-maintenance-records");
 
     // Disabled by the administrator (asked first): signed out at once.
     await settings(admin, portal.origin, "account");
@@ -193,7 +290,7 @@ it("signs in by user name, lets the administrator make a member who sets a new p
       .waitFor();
     await member.reload();
     await member.waitForURL((url) => url.pathname === "/auth");
-    await signIn(member, "reader", "member-pass-22");
+    await signIn(member, "reader", "member-pass-44");
     await expect
       .poll(() => member.getByRole("alert").textContent())
       .toBe("用户名或密码不正确。");
@@ -201,4 +298,4 @@ it("signs in by user name, lets the administrator make a member who sets a new p
   } finally {
     await portal.close();
   }
-}, 180_000);
+}, 300_000);

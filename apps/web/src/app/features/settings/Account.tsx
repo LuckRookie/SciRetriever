@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";
 import {
   Badge,
@@ -15,7 +20,9 @@ import {
 import { ApiError } from "../../data/api.js";
 import {
   accountFailure,
+  auditText,
   changePassword,
+  listAudit,
   createAccount,
   listAccounts,
   manageAccount,
@@ -502,8 +509,85 @@ function ManageAccounts({ me }: { me: Account }) {
 }
 
 /**
- * “设置 → 账号” (page specs): only on a service with accounts. 我的账号 and
- * 修改密码 for everyone; the administrator also manages the accounts.
+ * 维护记录 (page specs “设置 → 账号”; technical 10, 9.5): every record
+ * about this account, newest first, twenty at a time.
+ */
+function MaintenanceRecords() {
+  const api = useApi();
+  const records = useInfiniteQuery({
+    queryKey: ["account", "audit"],
+    queryFn: ({ pageParam, signal }) => listAudit(api, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+  });
+  const rows = (records.data?.pages ?? []).flatMap((page) => page.items);
+  return (
+    <Section title="维护记录">
+      {records.isError && !records.data ? (
+        <ErrorNotice
+          message={errorMessage(records.error)}
+          onRetry={() => void records.refetch()}
+        />
+      ) : records.isPending ? (
+        <p role="status">正在读取维护记录…</p>
+      ) : (
+        <>
+          {rows.length ? (
+            <div className="ui-table-wrap">
+              <table
+                className="ui-data-table settings-audit"
+                aria-label="维护记录"
+              >
+                <thead>
+                  <tr>
+                    <th scope="col">时间</th>
+                    <th scope="col">事项</th>
+                    <th scope="col">操作者</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((item) => {
+                    const { text, raw } = auditText(item);
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <LocalTime value={item.at} />
+                        </td>
+                        <td {...(raw ? { title: raw } : {})}>{text}</td>
+                        <td>{item.actorName ?? "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="ui-description">没有记录</p>
+          )}
+          {records.hasNextPage ? (
+            <div className="settings-account-actions">
+              <Button
+                variant="text"
+                isPending={records.isFetchingNextPage}
+                onPress={() => void records.fetchNextPage()}
+              >
+                显示更多
+              </Button>
+            </div>
+          ) : null}
+          {records.isError && records.data ? (
+            <ErrorNotice message={errorMessage(records.error)} />
+          ) : null}
+        </>
+      )}
+    </Section>
+  );
+}
+
+/**
+ * “设置 → 账号” (page specs): only on a service with accounts. 我的账号,
+ * 修改密码 and 维护记录 for everyone; the administrator also manages the
+ * accounts.
  */
 export function AccountSettings({ me }: { me: Account }) {
   return (
@@ -517,6 +601,7 @@ export function AccountSettings({ me }: { me: Account }) {
       </Section>
       <ChangePassword />
       {me.role === "admin" ? <ManageAccounts me={me} /> : null}
+      <MaintenanceRecords />
     </>
   );
 }

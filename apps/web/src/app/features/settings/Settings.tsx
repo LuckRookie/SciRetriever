@@ -998,7 +998,7 @@ export default function Settings() {
               ) : section === "appearance" ? (
                 <Appearance />
               ) : section === "agents" ? (
-                <AgentsAndExtension member={member} />
+                <AgentsAndExtension accounts={!!me} />
               ) : section === "advanced" ? (
                 <>
                   {api.kind === "workspace" ? (
