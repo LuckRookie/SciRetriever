@@ -1553,13 +1553,14 @@
       align-items: stretch;
     }
     /* The status and actions drop under the citation, aligned with the
-       title. */
+       title: past the room of the arrow (page specs “展开”). */
     .paper-row > .paper-side {
       grid-column: 2;
       justify-self: start;
       justify-content: flex-start;
       align-items: flex-start;
       margin-top: var(--space-2);
+      margin-left: calc(18px + var(--space-1));
     }
     .paper-side > .paper-tools {
       width: auto;

@@ -947,7 +947,7 @@ it("lays the PDF on the sheet's desk, one sheet per page, and folds the top bar 
   }
 }, 90000);
 
-it("opens the side panel closed by default, docked from a 1440 px window and floating below it, with its four tabs (spec 1.4)", async () => {
+it("opens the side panel closed by default, docked from a 1440 px window and floating below it, with its five tabs (spec 1.4)", async () => {
   // The sheet of spec 1.1, a paper without reading layers: an annotated
   // copy's sheet has its own widths by the desk's (layout.md).
   const w = await nextWorkspace({
@@ -1018,7 +1018,7 @@ it("opens the side panel closed by default, docked from a 1440 px window and flo
         await panel
           .getByRole("tab")
           .evaluateAll((tabs) => tabs.map((tab) => tab.textContent?.trim())),
-      ).toEqual(["信息", "批注", "关联", "翻译"]);
+      ).toEqual(["信息", "附件", "批注", "关联", "翻译"]);
       await panel.getByRole("tab", { name: "关联", exact: true }).click();
       const overview = panel.getByRole("region", { name: "库内概况" });
       await overview.waitFor();
