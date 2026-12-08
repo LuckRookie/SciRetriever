@@ -1,4 +1,5 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
+import type { PortalResourceGate } from "../portal-gate.js";
 import {
   canonicalJsonBytes,
   ContractValidationError,
@@ -313,6 +314,7 @@ export class ProcessingTaskService {
     private readonly bootId: string,
     private readonly maxConcurrent = ARCHIVE_LANE_CONCURRENCY.lane1,
     private readonly archiveLane2Concurrent = ARCHIVE_LANE_CONCURRENCY.lane2,
+    private readonly portalGate?: PortalResourceGate,
   ) {
     if (
       !Number.isSafeInteger(maxConcurrent) ||
@@ -943,19 +945,31 @@ export class ProcessingTaskService {
                 }
                 if (!this.runtime.archive)
                   throw new ProcessingTaskError("archive-unavailable");
-                const lane1 = await withActivity(
-                  {
-                    operation: "build-archive",
-                    target_id: target.target_id,
-                    literature_id: operation.request.literature_id,
-                  },
-                  () =>
-                    this.runtime.archive!.buildLane1(
-                      operation.request,
-                      active,
-                      jobId,
-                    ),
-                );
+                const lane1Lease = this.portalGate
+                  ? await this.portalGate.acquire("lane1", active)
+                  : null;
+                let lane1: Awaited<
+                  ReturnType<
+                    NonNullable<ProcessingRuntime["archive"]>["buildLane1"]
+                  >
+                >;
+                try {
+                  lane1 = await withActivity(
+                    {
+                      operation: "build-archive",
+                      target_id: target.target_id,
+                      literature_id: operation.request.literature_id,
+                    },
+                    () =>
+                      this.runtime.archive!.buildLane1(
+                        operation.request,
+                        active,
+                        jobId,
+                      ),
+                  );
+                } finally {
+                  lane1Lease?.release();
+                }
                 if (lane1.kind === "done") {
                   if (lane1.published) {
                     await this.recordLane1Published(
@@ -1001,27 +1015,35 @@ export class ProcessingTaskService {
                 if (active.aborted) throw new QueueInterruptedError();
                 if (!this.runtime.archive)
                   throw new ProcessingTaskError("archive-unavailable");
-                const result = await withActivity(
-                  {
-                    operation: "build-archive",
-                    target_id: target.target_id,
-                    literature_id: operation.request.literature_id,
-                  },
-                  () =>
-                    state.kind === "translate-only"
-                      ? this.runtime.archive!.build(
-                          operation.request,
-                          active,
-                          jobId,
-                        )
-                      : this.runtime.archive!.buildLane2(
-                          operation.request,
-                          state.vocabularyBefore,
-                          active,
-                          jobId,
-                          state.runId,
-                        ),
-                );
+                const lane2Lease = this.portalGate
+                  ? await this.portalGate.acquire("lane2", active)
+                  : null;
+                let result: Record<string, unknown>;
+                try {
+                  result = await withActivity(
+                    {
+                      operation: "build-archive",
+                      target_id: target.target_id,
+                      literature_id: operation.request.literature_id,
+                    },
+                    () =>
+                      state.kind === "translate-only"
+                        ? this.runtime.archive!.build(
+                            operation.request,
+                            active,
+                            jobId,
+                          )
+                        : this.runtime.archive!.buildLane2(
+                            operation.request,
+                            state.vocabularyBefore,
+                            active,
+                            jobId,
+                            state.runId,
+                          ),
+                  );
+                } finally {
+                  lane2Lease?.release();
+                }
                 return await this.settleOperationResult(
                   jobId,
                   target.target_id,

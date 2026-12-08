@@ -441,6 +441,8 @@ browser_sessions = 2                  # 同时打开的浏览器会话
 - **网络池**：ADR 0012 的规则（速率、并发、退避）照旧由 adapter 声明，改由门户里唯一的协调器执行。库进程注入一个经 IPC 转发的协调器，接口不变（`application.ts` 的 `networkBudget` 注入点）。
 - **用自己服务的调用**：Agents 或解析用账号层服务的，不进 `model` / `parsing` 池，只受库进程内原有的并发限制。
 - 单库模式（测试与预览）没有门户，照旧用进程内的协调器与上限。
+- 门户模式下，库进程对统一 Agents 与解析服务的 HTTP 传输，改用进程内单独的一份限额，不再与文献 Provider 共用进程内的网络协调器；统一服务的总量由 `model` / `parsing` 池控制，自配服务只受这份进程内限额。
+- IPC：`resource-acquire {pool, request_id}` / `resource-release {lease_id}` / `resource-cancel {request_id}`，回 `resource-granted` / `resource-denied`；网络为 `network-acquire {request_id, scope, host, limits, timeout_ms?}` / `network-release` / `network-cancel` / `network-retry-after`，回 `network-granted` / `network-denied`。取消后迟到的授予，由库进程立即归还。
 - 浏览器 Profile 仍是各库一份（第 2 节）。统一托管一套 Profile 留到以后（11.6）。
 
 ### 11.3 额度与账本

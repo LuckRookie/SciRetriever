@@ -536,7 +536,10 @@ function buildSynthesizedPlainObject(
     },
     execution: { ...systemConfig.execution },
     library: { ...systemConfig.library },
-    accounts: { ...systemConfig.accounts },
+    accounts: {
+      ...systemConfig.accounts,
+      model_weights: { ...systemConfig.accounts.model_weights },
+    },
   };
 
   return { plain, services };

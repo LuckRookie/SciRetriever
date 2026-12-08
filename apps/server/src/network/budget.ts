@@ -37,6 +37,8 @@ export interface BudgetAcquireOptions {
   signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly usage?: BudgetUsage;
+  /** Optional account key for cross-library round-robin fairness in portal mode. */
+  readonly accountId?: string;
 }
 
 export interface BudgetUsage {
@@ -76,6 +78,7 @@ interface Waiter {
   readonly host: string;
   readonly limits: BudgetLimits;
   readonly usage: BudgetUsage;
+  readonly accountId?: string;
   readonly resolve: (permit: BudgetPermit) => void;
   readonly reject: (error: NetworkBudgetError) => void;
   signal?: AbortSignal;
@@ -94,6 +97,7 @@ interface State {
   windows: Map<number, number>;
   blockedUntil: number;
   hostBlockedUntil: Map<string, number>;
+  lastAccountId?: string;
   wake?: ReturnType<typeof setTimeout>;
 }
 
@@ -233,6 +237,17 @@ function checkNonnegativeInteger(value: number): void {
   if (!Number.isSafeInteger(value) || value < 0) invalid();
 }
 
+/** Validate scope, host, and limits through the canonical budget rules. */
+export function validateBudgetTarget(
+  scope: string,
+  host: string,
+  limits: BudgetLimits,
+): BudgetLimits {
+  checkName(scope);
+  checkName(host);
+  return checkLimits(limits);
+}
+
 export function createBudgetUsage(limits: BudgetLimits): BudgetUsage {
   const checked = checkLimits(limits);
   let responseBytes = 0;
@@ -299,6 +314,9 @@ export class NetworkBudgetCoordinator {
         scope,
         host,
         limits: checked,
+        ...(options.accountId !== undefined
+          ? { accountId: options.accountId }
+          : {}),
         resolve,
         reject,
         usage: options.usage ?? createBudgetUsage(checked),
@@ -401,6 +419,23 @@ export class NetworkBudgetCoordinator {
     return at;
   }
 
+  private grantWaiter(scope: string, state: State, waiter: Waiter): void {
+    const index = state.queue.indexOf(waiter);
+    if (index >= 0) state.queue.splice(index, 1);
+    waiter.active = false;
+    if (waiter.timeout !== undefined) this.clock.clearTimeout(waiter.timeout);
+    waiter.signal?.removeEventListener("abort", waiter.abort!);
+    state.active += 1;
+    state.lastStart = this.clock.now();
+    if (state.windows.size) state.starts.push(state.lastStart);
+    this.hostActive.set(
+      waiter.host,
+      (this.hostActive.get(waiter.host) ?? 0) + 1,
+    );
+    if (waiter.accountId !== undefined) state.lastAccountId = waiter.accountId;
+    waiter.resolve(this.createPermit(scope, state, waiter));
+  }
+
   private pump(scope: string, state: State): void {
     if (this.closed) return;
     if (state.wake !== undefined) {
@@ -408,27 +443,68 @@ export class NetworkBudgetCoordinator {
       delete state.wake;
     }
     let nextWake = Infinity;
-    for (const waiter of [...state.queue]) {
-      if (!waiter.active) continue;
-      if (!this.canGrant(state, waiter)) continue;
-      const readyAt = this.readyAt(state, waiter.host);
-      const delay = readyAt - this.clock.now();
-      if (delay > 0) {
-        nextWake = Math.min(nextWake, readyAt);
-        continue;
+    const useAccountRoundRobin = state.queue.some(
+      (waiter) => waiter.accountId !== undefined,
+    );
+    if (!useAccountRoundRobin) {
+      for (const waiter of [...state.queue]) {
+        if (!waiter.active) continue;
+        if (!this.canGrant(state, waiter)) continue;
+        const readyAt = this.readyAt(state, waiter.host);
+        const delay = readyAt - this.clock.now();
+        if (delay > 0) {
+          nextWake = Math.min(nextWake, readyAt);
+          continue;
+        }
+        this.grantWaiter(scope, state, waiter);
       }
-      state.queue.splice(state.queue.indexOf(waiter), 1);
-      waiter.active = false;
-      if (waiter.timeout !== undefined) this.clock.clearTimeout(waiter.timeout);
-      waiter.signal?.removeEventListener("abort", waiter.abort!);
-      state.active += 1;
-      state.lastStart = this.clock.now();
-      if (state.windows.size) state.starts.push(state.lastStart);
-      this.hostActive.set(
-        waiter.host,
-        (this.hostActive.get(waiter.host) ?? 0) + 1,
-      );
-      waiter.resolve(this.createPermit(scope, state, waiter));
+    } else {
+      for (;;) {
+        const accounts: string[] = [];
+        const byAccount = new Map<string, Waiter[]>();
+        for (const waiter of state.queue) {
+          if (!waiter.active) continue;
+          const key = waiter.accountId ?? "";
+          let list = byAccount.get(key);
+          if (!list) {
+            list = [];
+            byAccount.set(key, list);
+            accounts.push(key);
+          }
+          list.push(waiter);
+        }
+        if (accounts.length === 0) break;
+        const lastIndex =
+          state.lastAccountId === undefined
+            ? -1
+            : accounts.indexOf(state.lastAccountId);
+        const startIndex =
+          lastIndex >= 0 ? (lastIndex + 1) % accounts.length : 0;
+        let granted = false;
+        let passWake = Infinity;
+        for (let offset = 0; offset < accounts.length; offset++) {
+          const accountKey = accounts[(startIndex + offset) % accounts.length]!;
+          const list = byAccount.get(accountKey)!;
+          for (const waiter of list) {
+            if (!waiter.active) continue;
+            if (!this.canGrant(state, waiter)) continue;
+            const readyAt = this.readyAt(state, waiter.host);
+            const delay = readyAt - this.clock.now();
+            if (delay > 0) {
+              passWake = Math.min(passWake, readyAt);
+              continue;
+            }
+            this.grantWaiter(scope, state, waiter);
+            granted = true;
+            break;
+          }
+          if (granted) break;
+        }
+        if (!granted) {
+          nextWake = Math.min(nextWake, passWake);
+          break;
+        }
+      }
     }
     if (Number.isFinite(nextWake))
       state.wake = this.clock.setTimeout(

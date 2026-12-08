@@ -94,9 +94,14 @@ import { AttachmentService } from "../literature/attachments.js";
 import { NoteService } from "../literature/notes.js";
 import { SnapshotService } from "../analysis/snapshots.js";
 import {
+  ARCHIVE_LANE_CONCURRENCY,
   ProcessingTaskService,
   readProcessingTask,
 } from "../application/jobs/processing.js";
+import type {
+  PortalResourceGate,
+  PortalResourceLease,
+} from "../application/portal-gate.js";
 import {
   ProcessorBatchService,
   processorRuntime,
@@ -569,6 +574,8 @@ export interface ApplicationOptions {
   /** Poll timing seam; null gives isolated tests explicit ownership of index phases. */
   readonly indexRefreshIntervalMs?: number | null;
   readonly networkBudget?: NetworkBudgetCoordinator;
+  /** Portal-coordinated resource gate in multi-account portal mode (spec 10-accounts.md §11.2). */
+  readonly portalGate?: PortalResourceGate;
   readonly configurationSnapshot?: import("../configuration/owner.js").TypeScriptConfigurationSnapshot;
   readonly startupCredentials?: CredentialBundle;
   /** System-layer configuration/credentials when an account overrides Agents (browser model stays system-owned, §10.1). */
@@ -930,6 +937,13 @@ async function createApplicationOwned(
   const catalogPath =
     configuration.paths.catalog_path ?? join(home, "catalog.sqlite");
   const networkBudget = options.networkBudget ?? new NetworkBudgetCoordinator();
+  // In portal mode, system-layer Agents and Parsing are gated by the portal's
+  // `model` / `parsing` pools while account-layer services keep process-local
+  // limits; isolate their HTTP transport coordinator from the shared literature
+  // provider `networkBudget`.
+  const localServiceBudget = options.portalGate
+    ? new NetworkBudgetCoordinator()
+    : networkBudget;
   // Other processes (Web, CLI, MCP) hold the catalog lock for short batches;
   // business writes wait briefly for them instead of failing at once.
   const writes = new CatalogWriteAdmission(catalogPath, { waitMs: 10_000 });
@@ -1001,6 +1015,9 @@ async function createApplicationOwned(
         () => structureAnnotations?.close(),
         () => rawParseStorage?.close(),
         () => networkBudget.close(),
+        ...(localServiceBudget !== networkBudget
+          ? [() => localServiceBudget.close()]
+          : []),
         () => agents?.close(),
         ...[...translationRuntimes.values()].map((r) => () => r.close()),
         () => translationCache?.close(),
@@ -1414,18 +1431,107 @@ async function createApplicationOwned(
       if (browserHostResolution.availability !== "available") return null;
       try {
         const owned = browserHostResolution.create();
-        const open = owned.openArticle?.bind(owned);
+        const portalGate = options.portalGate;
+        const activeBrowserLeases = new Set<PortalResourceLease>();
+        const releaseAllBrowserLeases = () => {
+          for (const lease of [...activeBrowserLeases]) {
+            activeBrowserLeases.delete(lease);
+            lease.release();
+          }
+        };
+        const rawOpen = owned.openArticle?.bind(owned);
+        const open =
+          rawOpen && portalGate
+            ? async (request: BrowserDeliveryRequest) => {
+                const lease = await portalGate.acquire(
+                  "browser",
+                  request.signal,
+                );
+                activeBrowserLeases.add(lease);
+                let released = false;
+                const releaseLease = () => {
+                  if (released) return;
+                  released = true;
+                  activeBrowserLeases.delete(lease);
+                  lease.release();
+                };
+                try {
+                  const execution = await rawOpen(request);
+                  return {
+                    ...execution,
+                    close: async (
+                      outcome: Parameters<typeof execution.close>[0],
+                    ) => {
+                      try {
+                        return await execution.close(outcome);
+                      } finally {
+                        releaseLease();
+                      }
+                    },
+                  };
+                } catch (error) {
+                  releaseLease();
+                  throw error;
+                }
+              }
+            : rawOpen;
+        const rawApplyAction = owned.applyAction?.bind(owned);
+        const applyAction =
+          rawApplyAction && portalGate
+            ? async (
+                ...args: Parameters<
+                  NonNullable<BrowserSessionHost["applyAction"]>
+                >
+              ) => {
+                const lease = await portalGate.acquire("browser");
+                activeBrowserLeases.add(lease);
+                try {
+                  return await rawApplyAction(...args);
+                } finally {
+                  activeBrowserLeases.delete(lease);
+                  lease.release();
+                }
+              }
+            : rawApplyAction;
         browserSessionHost = open
           ? Object.freeze({
               deliverCandidate: (request: BrowserDeliveryRequest) =>
                 browserScheduler.deliver(request, open),
               openArticle: open,
-              ...(owned.applyAction
-                ? { applyAction: owned.applyAction.bind(owned) }
-                : {}),
-              close: () => owned.close(),
+              ...(applyAction ? { applyAction } : {}),
+              close: async () => {
+                try {
+                  await owned.close();
+                } finally {
+                  releaseAllBrowserLeases();
+                }
+              },
             })
-          : owned;
+          : portalGate
+            ? Object.freeze({
+                deliverCandidate: async (request: BrowserDeliveryRequest) => {
+                  const lease = await portalGate.acquire(
+                    "browser",
+                    request.signal,
+                  );
+                  activeBrowserLeases.add(lease);
+                  try {
+                    return await owned.deliverCandidate(request);
+                  } finally {
+                    activeBrowserLeases.delete(lease);
+                    lease.release();
+                  }
+                },
+                ...(applyAction ? { applyAction } : {}),
+                close: async () => {
+                  try {
+                    await owned.close();
+                  } finally {
+                    releaseAllBrowserLeases();
+                  }
+                },
+              })
+            : owned;
       } catch {
         // An admitted tier whose runtime cannot actually be built stays stably
         // unavailable: the caller reports a Browser failure instead of aborting the
@@ -1467,15 +1573,20 @@ async function createApplicationOwned(
             (entry) => entry.role !== "browser",
           )
         : configuredAgentModels(configuration);
+    const systemModelGate =
+      configurationServices.agents === "system"
+        ? options.portalGate
+        : undefined;
     const primaryBindings = buildAgentBindings(
       configuration,
       credentials,
-      networkBudget,
+      localServiceBudget,
       (request) => configurationOwner.authorizeCurrentCredential(request),
       (namespace, provider, field) =>
         configurationOwner.hasCurrentCredential(namespace, provider, field),
       options.agentTransportFactory,
       primaryAgentModels,
+      systemModelGate,
     );
     const browserSystemBindings =
       configurationServices.agents === "account" &&
@@ -1496,12 +1607,13 @@ async function createApplicationOwned(
               ? buildAgentBindings(
                   options.systemConfiguration,
                   options.systemCredentials,
-                  networkBudget,
+                  localServiceBudget,
                   (request) => sysOwner.authorizeCurrentCredential(request),
                   (namespace, provider, field) =>
                     sysOwner.hasCurrentCredential(namespace, provider, field),
                   options.agentTransportFactory,
                   [browserModel],
+                  options.portalGate,
                 )
               : [];
           })()
@@ -1533,7 +1645,7 @@ async function createApplicationOwned(
               bindings = buildAgentBindings(
                 configuration,
                 credentials,
-                networkBudget,
+                localServiceBudget,
                 (request) =>
                   configurationOwner.authorizeCurrentCredential(request),
                 (namespace, provider, field) =>
@@ -1544,6 +1656,7 @@ async function createApplicationOwned(
                   ),
                 options.agentTransportFactory,
                 [model],
+                systemModelGate,
               );
           } catch {
             // A model without its startup credential stays unavailable.
@@ -1630,7 +1743,7 @@ async function createApplicationOwned(
           const parser = new MinerULoopbackParser({
             baseUrl: configuration.parsing.base_url,
             modelIdentity: configuration.parsing.model_identity,
-            coordinator: networkBudget,
+            coordinator: localServiceBudget,
           });
           parsingPorts = {
             rawParser: parser,
@@ -1644,7 +1757,7 @@ async function createApplicationOwned(
           configuration,
           credentials,
           (request) => configurationOwner.authorizeCurrentCredential(request),
-          networkBudget,
+          localServiceBudget,
           options.metadataAssembly?.resolver,
           options.metadataAssembly?.connection,
           options.mineruTransportFactory,
@@ -1663,7 +1776,11 @@ async function createApplicationOwned(
           postParseRecognition?.afterParse(raw, markdown, signal, blocks) ??
           Promise.resolve(),
       );
-      if (parsingPorts?.rawParser)
+      if (parsingPorts?.rawParser) {
+        const rawParser =
+          options.portalGate && configurationServices.parsing === "system"
+            ? gateRawParserBackend(parsingPorts.rawParser, options.portalGate)
+            : parsingPorts.rawParser;
         rawParsing = new RawParsingService(
           {
             asset: (id) => database!.getAsset(id),
@@ -1672,10 +1789,11 @@ async function createApplicationOwned(
               literatureArtifacts.withArtifact(asset, consume, readOptions),
             inspectPdf: (bytes, signal) => acceptPdf(bytes, 10000, signal),
           },
-          parsingPorts.rawParser,
+          rawParser,
           rawParseStorage,
           configuration.parsing.archive_profile,
         );
+      }
     }
     if (rawParseStorage) {
       const proofreadStorage = new SqliteProofreadStorage(
@@ -2138,6 +2256,8 @@ async function createApplicationOwned(
         taskService,
         bootId,
         configuration.execution.max_concurrency,
+        ARCHIVE_LANE_CONCURRENCY.lane2,
+        options.portalGate,
       );
     if (processorService && processorRead && jobs && processingTasks)
       processors = new ProcessorBatchService(
@@ -3049,6 +3169,30 @@ export async function createQueryApplication(
     return unavailable();
   }
 }
+function gateRawParserBackend(
+  inner: RawParserBackend,
+  portalGate: PortalResourceGate,
+): RawParserBackend {
+  return {
+    identity: (profile) => inner.identity(profile),
+    parseRaw: async (request, profile, signal) => {
+      let lease: PortalResourceLease;
+      try {
+        lease = await portalGate.acquire("parsing", signal);
+      } catch {
+        throw new ParsingFailure(
+          signal?.aborted ? "parser-cancelled" : "parser-unavailable",
+        );
+      }
+      try {
+        return await inner.parseRaw(request, profile, signal);
+      } finally {
+        lease.release();
+      }
+    },
+  };
+}
+
 function buildAgentBindings(
   configuration: OrdinaryConfiguration,
   credentials: CredentialBundle,
@@ -3063,9 +3207,17 @@ function buildAgentBindings(
   models: ReturnType<typeof configuredAgentModels> = configuredAgentModels(
     configuration,
   ),
+  portalGate?: PortalResourceGate,
 ): readonly AgentBinding[] {
   const bindings: AgentBinding[] = [];
   const adapters = new Map<string, AgentAdapter>();
+  const localConcurrency = portalGate
+    ? Math.max(
+        2,
+        configuration.proofread.max_concurrent_pages,
+        configuration.accounts.model_concurrency,
+      )
+    : Math.max(2, configuration.proofread.max_concurrent_pages);
   for (const {
     role,
     reference,
@@ -3121,33 +3273,43 @@ function buildAgentBindings(
           coordinator: networkBudget,
           scope: "agent-model",
           limits: {
-            maxConcurrency: Math.max(
-              2,
-              configuration.proofread.max_concurrent_pages,
-            ),
-            maxHostConcurrency: Math.max(
-              2,
-              configuration.proofread.max_concurrent_pages,
-            ),
+            maxConcurrency: localConcurrency,
+            maxHostConcurrency: localConcurrency,
             maxResponseBytes: 4194304,
             maxRedirects: 0,
             maxRetries: 0,
           },
         });
-      const transport: AgentTransport = (request) => {
+      const transport: AgentTransport = async (request) => {
         if (request.endpoint !== target)
           throw new AgentFailure("agent-configuration");
-        return rawTransport(request).catch((error: unknown) => {
-          if (error instanceof NetworkHttpError)
+        let lease: PortalResourceLease | undefined;
+        if (portalGate) {
+          try {
+            lease = await portalGate.acquire("model", request.signal);
+          } catch (error) {
             throw new AgentFailure(
-              error.reason === "timeout" ? "agent-timeout" : "agent-network",
-              ["timeout", "request-failed", "response-incomplete"].includes(
-                error.reason,
-              ),
+              request.signal?.aborted ? "agent-cancelled" : "agent-network",
+              false,
               { cause: error },
             );
-          throw error;
-        });
+          }
+        }
+        try {
+          return await rawTransport(request).catch((error: unknown) => {
+            if (error instanceof NetworkHttpError)
+              throw new AgentFailure(
+                error.reason === "timeout" ? "agent-timeout" : "agent-network",
+                ["timeout", "request-failed", "response-incomplete"].includes(
+                  error.reason,
+                ),
+                { cause: error },
+              );
+            throw error;
+          });
+        } finally {
+          lease?.release();
+        }
       };
       const adapterConfig = {
         provider: providerName,

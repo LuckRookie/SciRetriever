@@ -8,6 +8,7 @@ import {
   RestartAdmission,
   RestartAdmissionError,
 } from "../application/restart-admission.js";
+import { isPortalResourcePool } from "../application/portal-gate.js";
 import type {
   ConfigurationApplyRequest,
   ConfigurationApplyState,
@@ -20,6 +21,7 @@ import {
 } from "../configuration/index.js";
 import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
 import { createLogger } from "../logging/index.js";
+import type { BudgetClock, BudgetLimits } from "../network/budget.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import {
   validateWorkbenchAccess,
@@ -41,6 +43,7 @@ import {
   type PortalLibraryResolution,
   type PortalLibraryStatus,
 } from "../workbench/portal-http.js";
+import { PortalResourceCoordinator } from "../workbench/portal-resources.js";
 import { resolveWebKeyFile, WebKeyFileError } from "../workbench/web-key.js";
 
 export const WEB_LIFECYCLE_PROTOCOL = 1;
@@ -114,6 +117,8 @@ export interface WebSupervisorOptions {
   readonly idleCheckIntervalMs?: number;
   /** Internal test seam: override open member library cap (default MAX_OPEN_MEMBER_LIBRARIES). */
   readonly maxOpenLibraries?: number;
+  /** Internal test seam: injectable clock for the portal's shared NetworkBudgetCoordinator. */
+  readonly networkClock?: BudgetClock;
   readonly retryDelays?: readonly number[];
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
@@ -153,6 +158,7 @@ interface ManagedLibraryContext {
   readonly socketPath: string;
   readonly entry: string;
   readonly portal: PortalHttpServer;
+  readonly resources: PortalResourceCoordinator;
   readonly keyFile: string;
   readonly options: WebSupervisorOptions;
   readonly onOperatorStop: () => void;
@@ -621,6 +627,7 @@ class ManagedLibraryProcess {
     this.touch();
     this.generation++;
     const generation = this.generation;
+    const ownerKey = `${this.accountId}:${generation}`;
     const runtimeId = randomUUID();
     const startupPermit = randomUUID();
     let permitConsumed = false;
@@ -770,6 +777,164 @@ class ManagedLibraryProcess {
             else this.failed = true;
           },
         );
+      } else if (message.event === "resource-acquire") {
+        const requestId =
+          typeof message.request_id === "string" ? message.request_id : "";
+        if (!requestId || !isPortalResourcePool(message.pool)) {
+          if (requestId) {
+            this.post(worker, {
+              command: "resource-denied",
+              version: 1,
+              generation,
+              request_id: requestId,
+              reason: "invalid-request",
+            });
+          }
+          return;
+        }
+        void this.ctx.resources
+          .acquire({
+            ownerKey,
+            accountId: this.accountId,
+            pool: message.pool,
+            requestId,
+          })
+          .then(
+            (leaseId) => {
+              if (
+                worker !== this.child ||
+                !worker.connected ||
+                !this.post(worker, {
+                  command: "resource-granted",
+                  version: 1,
+                  generation,
+                  request_id: requestId,
+                  lease_id: leaseId,
+                })
+              ) {
+                this.ctx.resources.release(ownerKey, leaseId);
+              }
+            },
+            (reason: unknown) => {
+              if (worker === this.child && worker.connected) {
+                this.post(worker, {
+                  command: "resource-denied",
+                  version: 1,
+                  generation,
+                  request_id: requestId,
+                  reason: typeof reason === "string" ? reason : "unavailable",
+                });
+              }
+            },
+          );
+      } else if (message.event === "resource-release") {
+        if (typeof message.lease_id === "string" && message.lease_id.length) {
+          this.ctx.resources.release(ownerKey, message.lease_id);
+        }
+      } else if (message.event === "resource-cancel") {
+        if (
+          typeof message.request_id === "string" &&
+          message.request_id.length
+        ) {
+          this.ctx.resources.cancel(ownerKey, message.request_id);
+        }
+      } else if (message.event === "network-acquire") {
+        const requestId =
+          typeof message.request_id === "string" ? message.request_id : "";
+        const scope = typeof message.scope === "string" ? message.scope : "";
+        const host = typeof message.host === "string" ? message.host : "";
+        const limits =
+          message.limits &&
+          typeof message.limits === "object" &&
+          !Array.isArray(message.limits)
+            ? (message.limits as BudgetLimits)
+            : null;
+        const timeoutMs =
+          typeof message.timeout_ms === "number"
+            ? message.timeout_ms
+            : undefined;
+        if (!requestId || !scope || !host || !limits) {
+          if (requestId) {
+            this.post(worker, {
+              command: "network-denied",
+              version: 1,
+              generation,
+              request_id: requestId,
+              reason: "invalid-request",
+            });
+          }
+          return;
+        }
+        void this.ctx.resources
+          .acquireNetwork({
+            ownerKey,
+            accountId: this.accountId,
+            requestId,
+            scope,
+            host,
+            limits,
+            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          })
+          .then(
+            (leaseId) => {
+              if (
+                worker !== this.child ||
+                !worker.connected ||
+                !this.post(worker, {
+                  command: "network-granted",
+                  version: 1,
+                  generation,
+                  request_id: requestId,
+                  lease_id: leaseId,
+                })
+              ) {
+                this.ctx.resources.releaseNetwork(ownerKey, leaseId);
+              }
+            },
+            (reason: unknown) => {
+              if (worker === this.child && worker.connected) {
+                this.post(worker, {
+                  command: "network-denied",
+                  version: 1,
+                  generation,
+                  request_id: requestId,
+                  reason:
+                    typeof reason === "string" ? reason : "network-budget",
+                });
+              }
+            },
+          );
+      } else if (message.event === "network-release") {
+        if (typeof message.lease_id === "string" && message.lease_id.length) {
+          this.ctx.resources.releaseNetwork(ownerKey, message.lease_id);
+        }
+      } else if (message.event === "network-cancel") {
+        if (
+          typeof message.request_id === "string" &&
+          message.request_id.length
+        ) {
+          this.ctx.resources.cancelNetwork(ownerKey, message.request_id);
+        }
+      } else if (message.event === "network-retry-after") {
+        if (
+          typeof message.scope === "string" &&
+          typeof message.host === "string" &&
+          typeof message.seconds === "number" &&
+          message.limits &&
+          typeof message.limits === "object" &&
+          !Array.isArray(message.limits)
+        ) {
+          try {
+            this.ctx.resources.applyNetworkRetryAfter({
+              scope: message.scope,
+              host: message.host,
+              seconds: message.seconds,
+              limits: message.limits as BudgetLimits,
+            });
+          } catch {
+            // Ignore malformed retry-after reports from worker IPC.
+          }
+        }
       } else if (message.event === "verify-client-result") {
         const id = String(message.nonce);
         const pending = this.pendingVerify.get(id);
@@ -947,8 +1112,13 @@ class ManagedLibraryProcess {
       }
     });
 
+    worker.once("disconnect", () => {
+      this.ctx.resources.releaseOwner(ownerKey);
+    });
+
     worker.once("error", () => {
       clearTimeout(startupTimer);
+      this.ctx.resources.releaseOwner(ownerKey);
       startupFailed = true;
       this.diagnostic("web-worker-start-failed");
       this.settleStartupWaiter(null);
@@ -957,6 +1127,7 @@ class ManagedLibraryProcess {
 
     worker.once("exit", (code, signal) => {
       clearTimeout(startupTimer);
+      this.ctx.resources.releaseOwner(ownerKey);
       resolveExit();
       this.cancelPending();
       if (worker !== this.child) return;
@@ -1187,18 +1358,41 @@ export async function startWebSupervisor(
     );
 
   // Spec §3.5: portal never caches configuration; read system config dynamically when needed.
-  async function readEffectiveDataRoot(): Promise<string> {
-    let configuration = parseConfiguration("");
+  async function readSystemConfiguration() {
     try {
-      configuration = await loadConfiguration(systemHome);
+      return await loadConfiguration(systemHome);
     } catch {
-      // Missing/uninitialized config.toml falls back to default data_root.
+      // Missing/uninitialized config.toml falls back to defaults.
+      return parseConfiguration("");
     }
+  }
+
+  async function readEffectiveDataRoot(): Promise<string> {
+    const configuration = await readSystemConfiguration();
     return resolveAccountsDataRoot(configuration, systemHome);
   }
 
+  const startupConfig = await readSystemConfiguration();
+  const resources = new PortalResourceCoordinator({
+    limits: {
+      model: startupConfig.accounts.model_concurrency,
+      parsing: startupConfig.accounts.parsing_concurrency,
+      browser: startupConfig.accounts.browser_sessions,
+    },
+    ...(options.networkClock ? { networkClock: options.networkClock } : {}),
+  });
+
+  async function refreshResourceLimits(): Promise<void> {
+    const fresh = await readSystemConfiguration();
+    resources.updateLimits({
+      model: fresh.accounts.model_concurrency,
+      parsing: fresh.accounts.parsing_concurrency,
+      browser: fresh.accounts.browser_sessions,
+    });
+  }
+
   // Spec §2: check data_root filesystem at startup (refuses member library creation if unsupported).
-  const startupDataRoot = await readEffectiveDataRoot();
+  const startupDataRoot = resolveAccountsDataRoot(startupConfig, systemHome);
   const startupFsCheck = await checkDataRootFilesystem(startupDataRoot, {
     ...(options.readMountInfo ? { readMountInfo: options.readMountInfo } : {}),
   });
@@ -1257,6 +1451,7 @@ export async function startWebSupervisor(
         socketPath: accountSocketPath(systemHome, account.account_id),
         entry,
         portal: portal!,
+        resources,
         keyFile: resolvedKey.keyFile,
         options,
         onOperatorStop: () => {
@@ -1269,6 +1464,7 @@ export async function startWebSupervisor(
         ...(alwaysOn
           ? {
               onAdminHandoffApplied: () => {
+                void refreshResourceLimits();
                 markNonAdminLibrariesStale();
               },
             }
@@ -1443,6 +1639,7 @@ export async function startWebSupervisor(
       await Promise.allSettled(
         [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
       );
+      resources.close();
       await portal?.close();
       store.close();
       resolveStopped(protocolFailed ? 1 : 0);
@@ -1452,6 +1649,7 @@ export async function startWebSupervisor(
     await Promise.allSettled(
       [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
     );
+    resources.close();
     await portal?.close();
     store.close();
   }

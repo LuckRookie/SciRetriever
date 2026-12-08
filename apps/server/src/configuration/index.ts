@@ -42,8 +42,15 @@ export interface PathsConfig {
   readonly catalog_path: string | null;
   readonly artifact_root: string | null;
 }
+export const DEFAULT_ACCOUNTS_MODEL_CONCURRENCY = 8;
+export const DEFAULT_ACCOUNTS_PARSING_CONCURRENCY = 2;
+export const DEFAULT_ACCOUNTS_BROWSER_SESSIONS = 2;
 export interface AccountsConfig {
   readonly data_root: string | null;
+  readonly model_concurrency: number;
+  readonly parsing_concurrency: number;
+  readonly browser_sessions: number;
+  readonly model_weights: Readonly<Record<string, number>>;
 }
 export interface SourceSelection {
   readonly mode: SourceMode;
@@ -912,9 +919,51 @@ function parseConfigurationObject(
     ["max_concurrency"],
   );
   const library = exact(optionalRecord(raw.library), [], ["max_input_bytes"]);
-  const accountsRaw = exact(optionalRecord(raw.accounts), [], ["data_root"]);
+  const accountsRaw = exact(
+    optionalRecord(raw.accounts),
+    [],
+    [
+      "data_root",
+      "model_concurrency",
+      "parsing_concurrency",
+      "browser_sessions",
+      "model_weights",
+    ],
+  );
   const accountsDataRoot = textOrNull(accountsRaw.data_root);
   if (accountsDataRoot !== null && !accountsDataRoot.startsWith("/")) invalid();
+  const accountsModelConcurrency =
+    accountsRaw.model_concurrency === undefined
+      ? DEFAULT_ACCOUNTS_MODEL_CONCURRENCY
+      : positiveInteger(accountsRaw.model_concurrency, 1, 256);
+  const accountsParsingConcurrency =
+    accountsRaw.parsing_concurrency === undefined
+      ? DEFAULT_ACCOUNTS_PARSING_CONCURRENCY
+      : positiveInteger(accountsRaw.parsing_concurrency, 1, 64);
+  const accountsBrowserSessions =
+    accountsRaw.browser_sessions === undefined
+      ? DEFAULT_ACCOUNTS_BROWSER_SESSIONS
+      : positiveInteger(accountsRaw.browser_sessions, 1, 64);
+  const accountsModelWeights: Record<string, number> = {};
+  const accountsWeightsRaw = accountsRaw.model_weights;
+  if (accountsWeightsRaw !== undefined) {
+    if (!isRecord(accountsWeightsRaw)) invalid();
+    for (const [reference, weight] of Object.entries(accountsWeightsRaw)) {
+      if (
+        normalizeModelReference(reference) !== reference ||
+        reference in accountsModelWeights
+      )
+        invalid();
+      if (
+        typeof weight !== "number" ||
+        !Number.isFinite(weight) ||
+        weight <= 0 ||
+        weight > 1_000
+      )
+        invalid();
+      accountsModelWeights[reference] = weight;
+    }
+  }
   const providers: Record<string, ProviderConfig> = {};
   const providersRaw = raw.providers === undefined ? {} : raw.providers;
   if (!isRecord(providersRaw)) invalid();
@@ -1130,6 +1179,10 @@ function parseConfigurationObject(
     }),
     accounts: Object.freeze({
       data_root: accountsDataRoot,
+      model_concurrency: accountsModelConcurrency,
+      parsing_concurrency: accountsParsingConcurrency,
+      browser_sessions: accountsBrowserSessions,
+      model_weights: Object.freeze(accountsModelWeights),
     }),
   };
   if (Object.hasOwn(proofreadRaw, "max_calls_per_document"))

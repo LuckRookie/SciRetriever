@@ -9,6 +9,7 @@
 - [data-root-fs.ts](data-root-fs.ts)：检查成员库 `[accounts] data_root` 所在挂载点是否为白名单本机磁盘文件系统，拒绝网络/用户态文件系统并返回 `accounts-data-root-unsupported`。
 - [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`、`/api/account/keys*`、`/api/account/audit`）、管理员原 Web 密钥与 `sra_` Agent 钥匙 Bearer 核对、容量 503 提示与身份转发分发。
 - [portal-proxy.ts](portal-proxy.ts)：门户到库进程私有 Unix socket 的 HTTP/SSE 双向流式转发、WebSocket 升级直通、身份头清洗注入，以及会话撤销、钥匙吊销与账号停用时的活动连接断开联动。
+- [portal-resources.ts](portal-resources.ts)：门户资源总闸协调器，统一管理 `model`、`parsing`、`browser`、`lane1`、`lane2` 跨库名额池（同池内按账号轮转、同账号内先来先得）与唯一的 `NetworkBudgetCoordinator`（`network:<AccessScope>`），并在库进程断开或退出时自动收回其全部名额与等待项。
 - [web-key.ts](web-key.ts)：管理 `<home>/.sciretriever/web-key`（0600 原子写入）；设了 `SCIRETRIEVER_WEB_PASSWORD` 时以它为准并覆盖，未设时沿用已有文件或首次生成 256 位 Base64url 随机密钥，拒绝符号链接、非普通单硬链接文件、空或非法内容，权限过宽时收紧并记日志。
 - [machine-client.ts](machine-client.ts)：CLI/MCP 到显式 IPv4 runtime 的受控适配；所有连接采用同一登录边界，内部持有客户端授权材料，复用会话/epoch 和任务 owner。
 - [http.ts](http.ts)：工作台认证、任务与配置接口，以及正式工作台和独立阅读入口共享的查询/维护路由。

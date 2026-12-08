@@ -14,6 +14,7 @@ import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
 import { findWebKeyFileError } from "../workbench/web-key.js";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
+import { IpcPortalResourceClient } from "./portal-resource-ipc.js";
 import type { WebWorkerStart } from "./web-supervisor.js";
 
 /** Shared private worker runtime, with an offline composition seam for lifecycle tests. */
@@ -39,11 +40,15 @@ export function runWebWorker(
   function packet(value: object) {
     return { version: 1, generation: start?.generation ?? 0, ...value };
   }
+  const portalResources = new IpcPortalResourceClient((event) =>
+    send(packet(event)),
+  );
   async function close(code: number): Promise<void> {
     if (closing) return closing;
     closing = (async () => {
       await starting;
       try {
+        portalResources.close();
         await running?.close();
         process.exitCode = code;
         if (process.connected) process.disconnect?.();
@@ -108,6 +113,8 @@ export function runWebWorker(
         startupCredentials: credentials,
         systemConfiguration,
         systemCredentials,
+        portalGate: portalResources,
+        networkBudget: portalResources.networkBudget,
         ...(request.handoff
           ? {
               restartBootstrapPermit: issueRestartBootstrapPermit(
@@ -263,6 +270,7 @@ export function runWebWorker(
         void close(1);
         return;
       }
+      if (portalResources.handleCommand(m)) return;
       if (m.command === "stop") {
         void close(0);
         return;
@@ -352,6 +360,7 @@ export function runWebWorker(
         void close(0);
       });
     process.once("disconnect", () => {
+      portalResources.close();
       for (const resolve of cancelRequests.values()) resolve(false);
       cancelRequests.clear();
       void close(0);

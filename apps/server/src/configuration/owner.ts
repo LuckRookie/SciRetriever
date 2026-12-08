@@ -93,9 +93,13 @@ import {
 import {
   ConfigurationBoundaryError,
   configurationDiagnostics,
+  DEFAULT_ACCOUNTS_BROWSER_SESSIONS,
+  DEFAULT_ACCOUNTS_MODEL_CONCURRENCY,
+  DEFAULT_ACCOUNTS_PARSING_CONCURRENCY,
   readConfigurationBytes,
   parseConfiguration,
   publishConfiguration,
+  type AccountsConfig,
   type OrdinaryConfiguration,
 } from "./index.js";
 
@@ -271,6 +275,22 @@ function writeTable(
   }
 }
 
+function accountsSectionForRender(
+  accounts: AccountsConfig,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (accounts.data_root !== null) out.data_root = accounts.data_root;
+  if (accounts.model_concurrency !== DEFAULT_ACCOUNTS_MODEL_CONCURRENCY)
+    out.model_concurrency = accounts.model_concurrency;
+  if (accounts.parsing_concurrency !== DEFAULT_ACCOUNTS_PARSING_CONCURRENCY)
+    out.parsing_concurrency = accounts.parsing_concurrency;
+  if (accounts.browser_sessions !== DEFAULT_ACCOUNTS_BROWSER_SESSIONS)
+    out.browser_sessions = accounts.browser_sessions;
+  if (Object.keys(accounts.model_weights).length > 0)
+    out.model_weights = accounts.model_weights;
+  return out;
+}
+
 function renderConfiguration(configuration: OrdinaryConfiguration): string {
   const lines: string[] = [];
   const root = configuration as unknown as Record<string, unknown>;
@@ -293,7 +313,9 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
       [section],
       (section === "network"
         ? (root[section] ?? parseOutboundNetworkConfiguration())
-        : root[section]) as Record<string, unknown>,
+        : section === "accounts"
+          ? accountsSectionForRender(configuration.accounts)
+          : root[section]) as Record<string, unknown>,
     );
   for (const [provider, value] of Object.entries(configuration.providers))
     writeTable(
