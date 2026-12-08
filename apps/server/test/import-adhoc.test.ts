@@ -228,37 +228,44 @@ it.each(["bibtex", "biblatex", "ris"] as const)(
       const preview = await f.app.importSessions.preview(s.batch_id);
       expect(preview.summary.records.created).toBe(1);
       expect(preview.summary.files).toMatchObject({
-        upload: 1,
+        upload: 3,
         hash: 0,
-        missing: 1,
+        missing: 3,
       });
-      expect(preview.summary.excluded).toEqual([
-        { kind: "additional-file", count: 1 },
-        { kind: "non-pdf-file", count: 1 },
-      ]);
+      expect(preview.summary.excluded).toEqual([]);
       await vi.waitFor(
         async () =>
           expect(await f.app.importSessions.status(s.batch_id)).toMatchObject({
             state: "running",
-            progress: { files: { pending: 1 } },
+            progress: { files: { pending: 3 } },
           }),
         { timeout: 20_000 },
       );
-      const file = (await f.app.importSessions.missingFiles(s.batch_id))
-        .items[0]!;
+      const pending = (await f.app.importSessions.missingFiles(s.batch_id))
+        .items;
+      const file = pending.find((p) => p.use === "primary-pdf")!;
       expect(file).toMatchObject({
         external_id: "files/123/Attached.pdf",
         file_name: "Attached.pdf",
         action: "upload",
       });
-      await f.app.importSessions.upload(
-        s.batch_id,
-        file.file_id,
-        chunks(workbenchPdf()),
-      );
+      for (const p of pending) {
+        const payload =
+          p.file_name === "note.html"
+            ? Buffer.from("<html><body>Synthetic snapshot</body></html>")
+            : p.file_name === "Attached.pdf"
+              ? workbenchPdf("10.5555/adhoc-main")
+              : workbenchPdf("10.5555/adhoc-other");
+        await f.app.importSessions.upload(
+          s.batch_id,
+          p.file_id,
+          chunks(payload),
+        );
+      }
       const report = await f.app.importSessions.report(s.batch_id);
       expect(report.batch.state).toBe("finished");
-      expect(report.summary.files).toMatchObject({ uploaded: 1, missing: 0 });
+      expect(report.summary.files).toMatchObject({ uploaded: 3, missing: 0 });
+      expect(report.summary.attachments).toMatchObject({ files: 2 });
       expect(report.summary.excluded).toEqual(preview.summary.excluded);
       expect(
         (await f.app.library.detail(file.literature_id)).primary_pdf!

@@ -817,8 +817,14 @@ it("reports paired bytes as a file conflict when the stored primary differs or a
       ).toBe(200);
       await f.ready(id);
       const report = await f.finish(id);
-      expect(report.result.batch.result).toBe("partial");
-      expect(report.result.summary.files.conflicts).toBe(1);
+      if (sizeMismatch) {
+        expect(report.result.batch.result).toBe("partial");
+        expect(report.result.summary.files.conflicts).toBe(1);
+      } else {
+        expect(report.result.batch.result).toBe("completed");
+        expect(report.result.summary.files.attached).toBe(1);
+        expect(report.result.summary.files.conflicts).toBe(0);
+      }
       expect(report.result.items[0].literature_id).not.toBeNull();
     }
     expect(
@@ -1471,16 +1477,17 @@ it("receives missing PDF for a suspected duplicate record immediately without st
 it("clears materialized work after a failed background admission without undoing its accepted identity", async () => {
   const f = await fixture();
   try {
-    const id = await f.batch("csl-json");
-    await f.post(`batches/${id}/data`, {
+    // 1) Single-record admission path (adhoc records without identifiers bypass batching).
+    const singleId = await f.batch("csl-json");
+    await f.post(`batches/${singleId}/data`, {
       sequence: 0,
       data: JSON.stringify([
-        { title: "Accepted before failure", DOI: "10.5555/before-failure" },
-        { title: "Never processed", DOI: "10.5555/not-processed" },
+        { title: "Accepted before single-path failure" },
+        { title: "Never processed single-path" },
       ]),
     });
     const run = f.app.database.run.bind(f.app.database);
-    const spy = vi
+    const singleSpy = vi
       .spyOn(f.app.database, "run")
       .mockImplementation(async (command, ...rest) => {
         if (command.kind === "import_write" && command.action.op === "result")
@@ -1488,25 +1495,81 @@ it("clears materialized work after a failed background admission without undoing
         return run(command, ...rest);
       });
     try {
-      expect((await f.finish(id)).result.batch.result).toBe("failed");
+      expect((await f.finish(singleId)).result.batch.result).toBe("failed");
       await vi.waitFor(
         () =>
           expect(
             f.sql(
-              `SELECT recognition_json FROM intake_items WHERE batch_id='${id}'`,
+              `SELECT recognition_json FROM intake_items WHERE batch_id='${singleId}'`,
             ),
           ).toEqual([{ recognition_json: null }, { recognition_json: null }]),
         { timeout: 20000 },
       );
     } finally {
-      spy.mockRestore();
+      singleSpy.mockRestore();
     }
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
+    expect(f.sql("SELECT * FROM import_parts")).toHaveLength(0);
+
+    // 2) Bulk admission path (importAdmitBatch): first chunk commits, second chunk fails.
+    const bulkId = await f.batch("csl-json");
+    await f.post(`batches/${bulkId}/data`, {
+      sequence: 0,
+      data: JSON.stringify([
+        {
+          title: "Accepted before bulk failure 1",
+          DOI: "10.5555/bulk-before-1",
+        },
+        {
+          title: "Accepted before bulk failure 2",
+          DOI: "10.5555/bulk-before-2",
+        },
+      ]),
+    });
+    await f.post(`batches/${bulkId}/data`, {
+      sequence: 1,
+      data: JSON.stringify([
+        { title: "Never processed bulk 1", DOI: "10.5555/bulk-after-1" },
+        { title: "Never processed bulk 2", DOI: "10.5555/bulk-after-2" },
+      ]),
+    });
+    const admitBatch = f.app.database.importAdmitBatch.bind(f.app.database);
+    let bulkCalls = 0;
+    const bulkSpy = vi
+      .spyOn(f.app.database, "importAdmitBatch")
+      .mockImplementation(async (command, ...rest) => {
+        bulkCalls++;
+        if (bulkCalls >= 2)
+          throw new Error("Synthetic failed bulk admission checkpoint");
+        return admitBatch(command, ...rest);
+      });
+    try {
+      expect((await f.finish(bulkId)).result.batch.result).toBe("failed");
+      expect(bulkCalls).toBe(2);
+      await vi.waitFor(
+        () =>
+          expect(
+            f.sql(
+              `SELECT recognition_json FROM intake_items WHERE batch_id='${bulkId}'`,
+            ),
+          ).toEqual([
+            { recognition_json: null },
+            { recognition_json: null },
+            { recognition_json: null },
+            { recognition_json: null },
+          ]),
+        { timeout: 20000 },
+      );
+    } finally {
+      bulkSpy.mockRestore();
+    }
+    // 1 from single-record path + 2 from bulk chunk 1 remain accepted; parts are cleared.
+    expect(f.sql("SELECT * FROM literatures")).toHaveLength(3);
     expect(f.sql("SELECT * FROM import_parts")).toHaveLength(0);
   } finally {
     await f.close();
   }
-}, 30000);
+}, 40000);
 it("serializes concurrent similar page saves into one existing paper matched by similarity", async () => {
   const f = await fixture();
   try {
@@ -1649,9 +1712,10 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
       created: 0,
       possible_duplicates: 0,
     });
-    expect(reportDiff.result.batch.result).toBe("partial");
+    expect(reportDiff.result.batch.result).toBe("completed");
     expect(reportDiff.result.summary.files).toMatchObject({
-      conflicts: 1,
+      conflicts: 0,
+      attached: 1,
       uploaded: 0,
       existing: 0,
     });
@@ -1660,9 +1724,9 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
         .items[0],
     ).toMatchObject({
       literature_id: existingId,
-      status: "conflict",
+      status: "attached",
       sha256: sha2,
-      reason: "intake-file-conflict",
+      reason: null,
     });
     expect(
       (await f.app.library.detail(existingId)).primary_pdf!.asset.sha256,
@@ -1672,6 +1736,11 @@ it("supplements an existing PDF-less literature via a single-file batch when DOI
         `SELECT role FROM literature_assets WHERE literature_id='${existingId}'`,
       ),
     ).toEqual([{ role: "primary-pdf" }]);
+    expect(
+      f.sql(
+        `SELECT label FROM literature_attachments WHERE literature_id='${existingId}' AND removed_at IS NULL`,
+      ),
+    ).toHaveLength(1);
     expect(f.sql("SELECT * FROM literatures")).toHaveLength(1);
 
     // Boundary A: Scanned/image-only PDF carrying only DOI in metadata without

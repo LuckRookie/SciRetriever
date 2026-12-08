@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import { parseFolderNode } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { zoteroAdapter } from "../src/literature/zotero-adapter.js";
+import { zoteroHtmlToMarkdown } from "../src/literature/zotero-html-markdown.js";
+import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import {
   A,
@@ -13,12 +15,16 @@ import {
   GROUP_COLLECTIONS,
   GROUP_ITEM,
   LINKED_B,
+  NOTE_A,
   PDF_A,
   PDF_A2,
   PREPRINT,
+  REPORT,
+  SNAPSHOT_E,
   STANDALONE,
   TRASHED,
   TRASHED_PDF,
+  URL_E,
   USER,
   USER_ITEMS,
   annotation,
@@ -69,6 +75,22 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
       sha256: null,
       md5: "0f343b0931126a20f133d67c2b018a3b",
     },
+    {
+      external_id: "PDFA0002",
+      file_name: "si.pdf",
+      media_type: "application/pdf",
+      preferred: false,
+      size_bytes: null,
+      sha256: null,
+      md5: "5d41402abc4b2a76b9719d911017c592",
+    },
+  ]);
+  expect(a.notes).toEqual([
+    {
+      external_id: "NOTEA003",
+      markdown: "synthetic note",
+      title: null,
+    },
   ]);
   // CSL refused (string year): Zotero fields, the arXiv ID from Extra, and its linked PDF.
   const preprint = record(result, "BBBB0002").record!;
@@ -96,13 +118,31 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
   ]);
   expect(book.metadata.keywords).toEqual(["handbook"]);
   expect(book.user_tags).toEqual([]);
-  // No DOI at all: still an item with its title.
+  // No DOI at all: still an item with its title, plus its snapshot file and external link.
   const report = record(result, "EEEE0005").record!;
   expect(report.metadata).toMatchObject({
     title: "Synthetic report without identifiers E",
     identifiers: [],
   });
   expect(report.groups).toEqual(["COLL0001"]);
+  expect(report.files).toEqual([
+    {
+      external_id: "SNAPE001",
+      file_name: "snapshot.html",
+      media_type: "text/html",
+      preferred: false,
+      size_bytes: null,
+      sha256: null,
+      md5: "6f1ed002ab5595859014ebf0951522d9",
+    },
+  ]);
+  expect(report.links).toEqual([
+    {
+      external_id: "URLE0001",
+      url: "https://example.org/report-e",
+      label: "Landing page",
+    },
+  ]);
   // A standalone PDF is only its file.
   expect(record(result, "SOLO0001").record).toMatchObject({
     file_only: true,
@@ -115,10 +155,6 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
   expect(
     Object.fromEntries(result.excluded.map((e) => [e.kind, e.count])),
   ).toEqual({
-    "additional-file": 1,
-    note: 1,
-    "linked-url": 1,
-    "non-pdf-file": 1,
     "trashed-item": 2,
   });
   // Annotations travel with the preferred file (6.4.13), as Zotero gave them.
@@ -144,7 +180,7 @@ it("maps Zotero items, collections, tags, identifiers and the preferred PDF", ()
   expect(a.annotations[4]).toMatchObject({ page_index: 1, rects: [] });
 });
 
-it("counts annotations away from the preferred file by why they stay out", () => {
+it("attaches annotations to their own PDF (primary, attachment or standalone) and excludes only orphan, trashed or unsupported ones", () => {
   const onSi = annotation(
     "ANNO0101",
     "highlight",
@@ -171,13 +207,24 @@ it("counts annotations away from the preferred file by why they stay out", () =>
       eraser,
     ],
   });
-  expect(record(result, "AAAA0001").record!.annotations).toEqual([]);
+  expect(record(result, "AAAA0001").record!.annotations).toEqual([
+    expect.objectContaining({
+      external_id: "ANNO0101",
+      file_external_id: "PDFA0002",
+      quote: "on the SI",
+    }),
+  ]);
+  expect(record(result, "SOLO0001").record!.annotations).toEqual([
+    expect.objectContaining({
+      external_id: "ANNO0103",
+      file_external_id: "SOLO0001",
+      kind: "region",
+    }),
+  ]);
   expect(
     Object.fromEntries(result.excluded.map((e) => [e.kind, e.count])),
-  ).toMatchObject({
-    "annotation-other-file": 1,
+  ).toEqual({
     "child-without-parent": 1,
-    "annotation-standalone-file": 1,
     "annotation-unsupported-kind": 1,
     "trashed-item": 3,
   });
@@ -290,15 +337,13 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
     await app.importSessions.confirm(id);
     const report = await app.importSessions.report(id, null, 200);
     expect(report.summary.records).toMatchObject({ created: 5, rejected: 0 });
-    expect(report.summary.excluded).toEqual(
-      expect.arrayContaining([
-        { kind: "additional-file", count: 1 },
-        { kind: "note", count: 1 },
-        { kind: "linked-url", count: 1 },
-        { kind: "non-pdf-file", count: 1 },
-        { kind: "trashed-item", count: 2 },
-      ]),
-    );
+    expect(report.summary.excluded).toEqual([
+      { kind: "trashed-item", count: 2 },
+    ]);
+    expect(report.summary.attachments).toMatchObject({
+      notes: 1,
+      links: 1,
+    });
     expect(report.summary.excluded.map((e) => e.kind)).not.toContain(
       "linked-file",
     );
@@ -316,11 +361,15 @@ it("imports a Zotero library through the intake batch: folders, tags, files and 
     });
     const files = (await app.importSessions.missingFiles(id)).items;
     expect(
-      files.map((f) => [f.external_id, f.file_name, f.size_bytes]).sort(),
+      files
+        .map((f) => [f.external_id, f.file_name, f.size_bytes, f.use])
+        .sort(),
     ).toEqual(
       [
-        ["LINKB001", "2501.01234.pdf", null],
-        ["PDFA0001", "Lin 2024 synthetic.pdf", 482113],
+        ["LINKB001", "2501.01234.pdf", null, "primary-pdf"],
+        ["PDFA0001", "Lin 2024 synthetic.pdf", 482113, "primary-pdf"],
+        ["PDFA0002", "si.pdf", null, "attachment"],
+        ["SNAPE001", "snapshot.html", null, "attachment"],
       ].sort(),
     );
     const folders = (
@@ -537,22 +586,30 @@ it("selects linked PDFs under the same preferred-attachment rule and merges non-
       path: "attachments:notes.docx",
     },
   };
-  // links.attachment pointing to PDFA0001 wins over an earlier linked PDF.
+  // links.attachment pointing to PDFA0001 wins as preferred; linked PDF & doc stay as attachments.
   const storedWins = decode({ items: [A, PDF_A, linkedOnA, linkedDoc] });
   expect(record(storedWins, "AAAA0001").record!.files).toEqual([
     expect.objectContaining({
       external_id: "PDFA0001",
       file_name: "Lin 2024 synthetic.pdf",
+      preferred: true,
+    }),
+    expect.objectContaining({
+      external_id: "LINKA001",
+      file_name: "Lin 2024 linked.pdf",
+      media_type: "application/pdf",
+      preferred: false,
+    }),
+    expect.objectContaining({
+      external_id: "LINKDOC1",
+      file_name: "notes.docx",
+      media_type: "application/msword",
+      preferred: false,
     }),
   ]);
-  expect(
-    Object.fromEntries(storedWins.excluded.map((e) => [e.kind, e.count])),
-  ).toEqual({
-    "additional-file": 1,
-    "non-pdf-file": 1,
-  });
+  expect(storedWins.excluded).toEqual([]);
 
-  // links.attachment pointing to the linked PDF wins over a stored PDF.
+  // links.attachment pointing to the linked PDF wins over a stored PDF; stored PDF stays as attachment.
   const preferLinked = {
     ...A,
     links: {
@@ -575,6 +632,12 @@ it("selects linked PDFs under the same preferred-attachment rule and merges non-
       sha256: null,
       md5: null,
     },
+    expect.objectContaining({
+      external_id: "PDFA0001",
+      file_name: "Lin 2024 synthetic.pdf",
+      media_type: "application/pdf",
+      preferred: false,
+    }),
   ]);
   expect(JSON.stringify(linkedByLink)).not.toContain("Papers");
 
@@ -763,3 +826,409 @@ it("counts trashed-parent children marked deleted as trashed-item and true orpha
     "child-without-parent": 1,
   });
 });
+
+it("converts Zotero note HTML to Markdown per spec 6.4.9 and flags notes over 200,000 characters", () => {
+  const html = [
+    '<div data-schema-version="9">',
+    "<style>.x{color:red}</style><script>alert(1)</script>",
+    "<h1>Main Title</h1>",
+    "<h3>Sub &amp; Heading</h3>",
+    '<p><strong>Bold</strong> <em>Italic</em> <u>Under</u> <del>Old</del> <code>x_1</code> <a href="https://example.org/a">Link</a> <a href="javascript:void(0)">Unsafe</a> <a href="zotero://select/items/1">ZLink</a></p>',
+    '<p>Line1<br>Line2 <span class="citation">(Lin, 2024)</span> <span class="highlight">key quote</span> <span class="math">a_1 + b^2</span></p>',
+    '<pre class="math">E = mc^2</pre>',
+    "<ul><li>One<ul><li>Nested</li></ul></li><li>Two</li></ul>",
+    "<ol><li>First</li><li>Second</li></ol>",
+    "<blockquote><p>Quoted line</p></blockquote>",
+    "<pre><code>const a = 1;\nconst b = 2;</code></pre>",
+    "<table><thead><tr><th>Name</th><th>Val</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr></tbody></table>",
+    '<table><tr><td colspan="2">Merged</td></tr><tr><td>X</td><td>Y</td></tr></table>',
+    '<p><img src="data:image/png;base64,AAAA" alt="fig"></p>',
+    "</div>",
+  ].join("");
+  const converted = zoteroHtmlToMarkdown(html);
+  expect(converted.ok).toBe(true);
+  if (!converted.ok) throw new Error("expected ok");
+  expect(converted.markdown).not.toContain("alert(1)");
+  expect(converted.markdown).not.toContain("color:red");
+  expect(converted.markdown).toContain("# Main Title");
+  expect(converted.markdown).toContain("### Sub & Heading");
+  expect(converted.markdown).toContain(
+    "**Bold** *Italic* Under ~~Old~~ `x_1` [Link](https://example.org/a) Unsafe ZLink",
+  );
+  expect(converted.markdown).toContain("Line1\nLine2");
+  expect(converted.markdown).toContain("(Lin, 2024)");
+  expect(converted.markdown).toContain("key quote");
+  expect(converted.markdown).toContain("$a_1 + b^2$");
+  expect(converted.markdown).toContain("$$E = mc^2$$");
+  expect(converted.markdown).toContain("- One\n  - Nested\n- Two");
+  expect(converted.markdown).toContain("1. First\n2. Second");
+  expect(converted.markdown).toContain("> Quoted line");
+  expect(converted.markdown).toContain("```\nconst a = 1;\nconst b = 2;\n```");
+  expect(converted.markdown).toContain(
+    "| Name | Val |\n| --- | --- |\n| A | 1 |",
+  );
+  expect(converted.markdown).toContain("Merged\n\nX；Y");
+  expect(converted.markdown).toContain("[图片未导入]");
+
+  const oversized = zoteroHtmlToMarkdown(`<p>${"A".repeat(200_005)}</p>`);
+  expect(oversized.ok).toBe(false);
+  if (oversized.ok) throw new Error("expected too-long");
+  expect(oversized.reason).toBe("note-too-long");
+  expect(oversized.preview.length).toBeLessThanOrEqual(100);
+});
+
+it("imports Zotero attachments, notes, links, re-import sync (update/keep-local/removed-not-restored), limits and differing PDFs", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-zotero-attach-"));
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  const actor = { kind: "local" as const, origin: "web" as const };
+  const source = {
+    system: "zotero",
+    library_id: `users/${USER}`,
+    identity: "global" as const,
+    name: "synthetic-user",
+  };
+  async function* chunks(value: Uint8Array) {
+    yield value;
+  }
+  const { links: _aLinks, ...bareA } = A;
+  void _aLinks;
+  const pdfA = {
+    ...PDF_A,
+    links: { self: PDF_A.links.self, alternate: PDF_A.links.alternate },
+  };
+  const noteTwo = {
+    ...NOTE_A,
+    key: "NOTEA004",
+    data: { ...NOTE_A.data, key: "NOTEA004", note: "<p>local edit note</p>" },
+  };
+  const noteRemoved = {
+    ...NOTE_A,
+    key: "NOTEA005",
+    data: { ...NOTE_A.data, key: "NOTEA005", note: "<p>to be removed</p>" },
+  };
+  const noteTooLong = {
+    ...NOTE_A,
+    key: "NOTELONG",
+    data: {
+      ...NOTE_A.data,
+      key: "NOTELONG",
+      note: `<p>Heading ${"x".repeat(200_050)}</p>`,
+    },
+  };
+  const standaloneNote = {
+    ...NOTE_A,
+    key: "NOTESOLO",
+    data: {
+      key: "NOTESOLO",
+      version: 120,
+      itemType: "note",
+      note: "<p>standalone note</p>",
+      tags: [],
+      relations: {},
+    },
+  };
+  const oversizedAttachment = {
+    ...PDF_A2,
+    key: "HUGE0001",
+    data: {
+      ...PDF_A2.data,
+      key: "HUGE0001",
+      filename: "huge.bin",
+      contentType: "application/octet-stream",
+    },
+    links: {
+      ...PDF_A2.links,
+      enclosure: {
+        type: "application/octet-stream",
+        href: "https://api.zotero.org/x",
+        length: 200 * 1024 * 1024 + 1,
+      },
+    },
+  };
+  const pdfBytes1 = workbenchPdf("10.5555/zotero-primary-1");
+  const pdfBytes2 = workbenchPdf("10.5555/zotero-si-2");
+  const snapshotBytes = Buffer.from(
+    "<html><body>Synthetic snapshot</body></html>",
+  );
+  try {
+    // 1) First import: primary PDF, 2nd PDF, snapshot, link, 3 notes, plus excluded standalone/oversized/too-long/trashed.
+    const first = await app.importSessions.create(
+      { format: "zotero-api", source, scope: "First full import" },
+      actor,
+    );
+    await app.importSessions.putData(first.batch_id, 0, {
+      items: [
+        bareA,
+        pdfA,
+        PDF_A2,
+        NOTE_A,
+        noteTwo,
+        noteRemoved,
+        noteTooLong,
+        oversizedAttachment,
+        standaloneNote,
+        REPORT,
+        URL_E,
+        SNAPSHOT_E,
+        TRASHED,
+        TRASHED_PDF,
+      ],
+    });
+    await app.importSessions.confirm(first.batch_id);
+    const pending1 = (await app.importSessions.missingFiles(first.batch_id))
+      .items;
+    expect(pending1.map((f) => [f.external_id, f.use]).sort()).toEqual(
+      [
+        ["PDFA0001", "primary-pdf"],
+        ["PDFA0002", "attachment"],
+        ["SNAPE001", "attachment"],
+      ].sort(),
+    );
+    for (const f of pending1) {
+      const bytes =
+        f.external_id === "PDFA0001"
+          ? pdfBytes1
+          : f.external_id === "PDFA0002"
+            ? pdfBytes2
+            : snapshotBytes;
+      await app.importSessions.upload(first.batch_id, f.file_id, chunks(bytes));
+    }
+    const report1 = await app.importSessions.report(first.batch_id, null, 200);
+    expect(report1.batch.state).toBe("finished");
+    expect(report1.summary.excluded).toEqual(
+      expect.arrayContaining([
+        { kind: "note-without-parent", count: 1 },
+        { kind: "note-too-long", count: 1 },
+        { kind: "attachment-too-large", count: 1 },
+        { kind: "trashed-item", count: 2 },
+      ]),
+    );
+    expect(report1.summary.attachments).toMatchObject({
+      files: 2,
+      notes: 3,
+      links: 1,
+      differs_from_primary: 0,
+      notes_updated: 0,
+      notes_kept_local: 0,
+      removed_not_restored: 0,
+    });
+    expect(report1.summary.attachments?.notes_too_long_items).toHaveLength(1);
+    const litA = report1.items.find(
+      (i) => i.external_id === "AAAA0001",
+    )!.literature_id!;
+    const litE = report1.items.find(
+      (i) => i.external_id === "EEEE0005",
+    )!.literature_id!;
+
+    const listAtt = (literature_id: string) =>
+      app.attachments.query({
+        operation: "list",
+        request: { literature_id },
+      }) as Promise<import("@sciretriever/contracts").AttachmentListResult>;
+    const readNotes = async (literature_id: string) => {
+      const summaries = (
+        (await app.notes.query({
+          operation: "list",
+          request: { literature_id },
+        })) as {
+          items: import("@sciretriever/contracts").LiteratureNoteSummary[];
+        }
+      ).items;
+      return Promise.all(
+        summaries.map(
+          (s) =>
+            app.notes.query({
+              operation: "read",
+              request: { note_id: s.note_id },
+            }) as Promise<import("@sciretriever/contracts").LiteratureNote>,
+        ),
+      );
+    };
+    const attsA = await listAtt(litA);
+    expect(attsA.primary_pdf).not.toBeNull();
+    expect(attsA.files.map((a) => a.label)).toEqual(["si.pdf"]);
+    const attsE = await listAtt(litE);
+    expect(attsE.files.map((a) => a.label)).toEqual(["snapshot.html"]);
+    expect(attsE.links.map((l) => l.url)).toEqual([
+      "https://example.org/report-e",
+    ]);
+    const notesA = await readNotes(litA);
+    expect(notesA).toHaveLength(3);
+
+    // 2) Mutate locally: edit noteTwo, remove noteRemoved, remove si.pdf attachment, remove link on E.
+    const n2 = notesA.find((n) => n.body === "local edit note")!;
+    await app.notes.manage({
+      operation: "update",
+      request: {
+        note_id: n2.note_id,
+        body: "local edit note — revised in SciRetriever",
+        expected_revision: n2.revision,
+      },
+    });
+    const nRem = notesA.find((n) => n.body === "to be removed")!;
+    await app.notes.manage({
+      operation: "remove",
+      request: { note_id: nRem.note_id },
+    });
+    await app.attachments.manage({
+      operation: "remove",
+      request: {
+        attachment: {
+          kind: "file",
+          attachment_id: attsA.files[0]!.attachment_id,
+        },
+      },
+    });
+    await app.attachments.manage({
+      operation: "remove",
+      request: {
+        attachment: { kind: "link", link_id: attsE.links[0]!.link_id },
+      },
+    });
+
+    // 3) Re-import same Zotero library with updated NOTE_A and updated noteTwo.
+    const noteAUpdated = {
+      ...NOTE_A,
+      data: { ...NOTE_A.data, note: "<p>synthetic note v2</p>" },
+    };
+    const noteTwoUpdated = {
+      ...noteTwo,
+      data: { ...noteTwo.data, note: "<p>zotero changed this too</p>" },
+    };
+    const second = await app.importSessions.create(
+      { format: "zotero-api", source, scope: "Re-import sync" },
+      actor,
+    );
+    await app.importSessions.putData(second.batch_id, 0, {
+      items: [
+        bareA,
+        pdfA,
+        PDF_A2,
+        noteAUpdated,
+        noteTwoUpdated,
+        noteRemoved,
+        REPORT,
+        URL_E,
+        SNAPSHOT_E,
+      ],
+    });
+    await app.importSessions.confirm(second.batch_id);
+    // PDFA0002 was user-removed so it is NOT even listed as pending; only PDFA0001 (hash) and SNAPE001 (upload) remain.
+    const pending2 = (await app.importSessions.missingFiles(second.batch_id))
+      .items;
+    expect(pending2.map((f) => f.external_id).sort()).toEqual([
+      "PDFA0001",
+      "SNAPE001",
+    ]);
+    const pPdf = pending2.find((f) => f.external_id === "PDFA0001")!;
+    const pSnap = pending2.find((f) => f.external_id === "SNAPE001")!;
+    const { createHash } = await import("node:crypto");
+    await app.importSessions.reportHash(
+      second.batch_id,
+      pPdf.file_id,
+      createHash("sha256").update(pdfBytes1).digest("hex"),
+    );
+    await app.importSessions.upload(
+      second.batch_id,
+      pSnap.file_id,
+      chunks(snapshotBytes),
+    );
+    const report2 = await app.importSessions.report(second.batch_id, null, 200);
+    expect(report2.batch.state).toBe("finished");
+    expect(report2.summary.attachments).toMatchObject({
+      files: 0,
+      notes: 0,
+      links: 0,
+      notes_updated: 1,
+      notes_kept_local: 1,
+      removed_not_restored: 3, // si.pdf + linkE + noteRemoved
+    });
+    expect(report2.summary.attachments?.notes_kept_local_items).toEqual([
+      expect.objectContaining({
+        literature_id: litA,
+        note_id: n2.note_id,
+      }),
+    ]);
+    // Verify noteA was updated (revision incremented), noteTwo kept local text, noteRemoved stays removed.
+    const notesAfter = await readNotes(litA);
+    expect(notesAfter).toHaveLength(2);
+    expect(
+      notesAfter.find((n) => n.body === "synthetic note v2")?.revision,
+    ).toBe(2);
+    expect(
+      notesAfter.find(
+        (n) => n.body === "local edit note — revised in SciRetriever",
+      ),
+    ).toBeDefined();
+    expect((await listAtt(litA)).files).toHaveLength(0);
+    expect((await listAtt(litE)).links).toHaveLength(0);
+    expect((await listAtt(litE)).files).toHaveLength(1);
+
+    // 4) Another Zotero library mapping to the same paper with a different PDF saves it as attachment.
+    const otherLib = await app.importSessions.create(
+      {
+        format: "zotero-api",
+        source: {
+          ...source,
+          library_id: `groups/${GROUP}`,
+          name: "other-group",
+        },
+        scope: "Other library differing PDF",
+      },
+      actor,
+    );
+    await app.importSessions.putData(otherLib.batch_id, 0, {
+      items: [bareA, pdfA],
+    });
+    await app.importSessions.confirm(otherLib.batch_id);
+    const [otherPending] = (
+      await app.importSessions.missingFiles(otherLib.batch_id)
+    ).items;
+    const pdfBytes3 = workbenchPdf("10.5555/zotero-other-library-3");
+    const sha3 = createHash("sha256").update(pdfBytes3).digest("hex");
+    expect(
+      await app.importSessions.reportHash(
+        otherLib.batch_id,
+        otherPending!.file_id,
+        sha3,
+      ),
+    ).toMatchObject({
+      status: "pending",
+      action: "upload",
+      reason: "differs-from-primary",
+    });
+    expect(
+      await app.importSessions.upload(
+        otherLib.batch_id,
+        otherPending!.file_id,
+        chunks(pdfBytes3),
+      ),
+    ).toMatchObject({ status: "attached", sha256: sha3 });
+    const otherReport = await app.importSessions.report(
+      otherLib.batch_id,
+      null,
+      200,
+    );
+    expect(otherReport.summary.attachments).toMatchObject({
+      differs_from_primary: 1,
+      differs_from_primary_items: [
+        expect.objectContaining({
+          literature_id: litA,
+          file_name: "Lin 2024 synthetic.pdf",
+        }),
+      ],
+    });
+    expect((await listAtt(litA)).files).toEqual([
+      expect.objectContaining({
+        sha256: sha3,
+        label: "Lin 2024 synthetic.pdf",
+      }),
+    ]);
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 60000);

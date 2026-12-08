@@ -1484,11 +1484,27 @@ const LITERATURE_ATTACHMENTS_INDEX_SQL = [
   "CREATE UNIQUE INDEX literature_notes_source ON literature_notes(literature_id,source_ref) WHERE source_ref IS NOT NULL",
   "CREATE INDEX literature_notes_removed ON literature_notes(removed_at,note_id) WHERE removed_at IS NOT NULL",
 ] as const;
+const LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS = [
+  "file_use TEXT",
+  "media_type TEXT",
+  "attachment_source_ref TEXT",
+] as const;
+const LITERATURE_ATTACHMENTS_IMPORT_FILE_STATEMENTS = [
+  `ALTER TABLE import_files ADD COLUMN ${LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS[0]}`,
+  `ALTER TABLE import_files ADD COLUMN ${LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS[1]}`,
+  `ALTER TABLE import_files ADD COLUMN ${LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS[2]}`,
+] as const;
+export const IMPORT_FILES_ATTACHMENTS_TABLE_SQL = withColumns(
+  baseTable("import_files"),
+  ",UNIQUE(batch_id,external_id)",
+  [...LITERATURE_ATTACHMENTS_IMPORT_FILE_COLUMNS],
+);
 /**
  * Paper attachments, links and Markdown notes (ADR 0080, literature spec 5.6,
  * user-organization spec 5.9, storage spec 7). A plain additive change (storage
- * spec 4.4): three new tables and their indexes, no existing table changed, no
- * backfill, not in LIBRARY_STATE_INPUT_TABLES, no triggers.
+ * spec 4.4): three new tables with their indexes and three nullable columns on
+ * `import_files`, no table rebuild, no backfill, not in
+ * LIBRARY_STATE_INPUT_TABLES, no triggers.
  */
 export const LITERATURE_ATTACHMENTS_ADDITION = defineCatalogAddition(
   "literature-attachments",
@@ -1497,6 +1513,15 @@ export const LITERATURE_ATTACHMENTS_ADDITION = defineCatalogAddition(
     LITERATURE_LINKS_TABLE_SQL,
     LITERATURE_NOTES_TABLE_SQL,
     ...LITERATURE_ATTACHMENTS_INDEX_SQL,
+    ...LITERATURE_ATTACHMENTS_IMPORT_FILE_STATEMENTS,
+  ],
+  [],
+  [
+    LITERATURE_ATTACHMENTS_TABLE_SQL,
+    LITERATURE_LINKS_TABLE_SQL,
+    LITERATURE_NOTES_TABLE_SQL,
+    ...LITERATURE_ATTACHMENTS_INDEX_SQL,
+    IMPORT_FILES_ATTACHMENTS_TABLE_SQL,
   ],
 );
 

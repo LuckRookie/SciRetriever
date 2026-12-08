@@ -351,6 +351,54 @@ class UploadTests(unittest.TestCase):
         self.assertIn("redirect-refused", output)
         self.assertFalse(any(path == "/redirect-target" for path, _ in self.library.calls))
 
+    def test_hash_differs_from_primary_triggers_byte_upload_and_settles_attached(self):
+        self.library.add("a", "a.pdf", action="hash")
+        self.file("files/a.pdf")
+        original_settle = self.library.settle
+
+        def settle_differs(path, data):
+            if path.endswith("/hash"):
+                item = self.library.files["a"]
+                self.library.uploads.setdefault("a", []).append(data)
+                item["action"] = "upload"
+                item["status"] = "pending"
+                item["reason"] = "differs-from-primary"
+                return dict(item)
+            if path.endswith("/bytes"):
+                item = self.library.files["a"]
+                self.library.uploads.setdefault("a", []).append(data)
+                item["status"] = "attached"
+                item["reason"] = None
+                return dict(item)
+            return original_settle(path, data)
+
+        self.library.settle = settle_differs
+        result, output = self.run_upload()
+        self.assertEqual(result, 0, output)
+        self.assertIn("attached\ta.pdf", output)
+        self.assertEqual(len(self.library.uploads["a"]), 2)
+        self.assertEqual(json.loads(self.library.uploads["a"][0])["request"],
+                         {"sha256": hashlib.sha256(PDF).hexdigest()})
+        self.assertEqual(self.library.uploads["a"][1], PDF)
+
+    def test_non_pdf_attachment_uploads_with_octet_stream_content_type(self):
+        payload = b"col1,col2\n1,2\n"
+        self.library.add("att", "data.csv", use="attachment", size_bytes=len(payload))
+        self.file("files/data.csv", payload)
+        seen_types = []
+        original_post = self.library.client.post
+
+        def capture_post(path, body=None, content_type="application/json", *args, **kwargs):
+            if path.endswith("/bytes"):
+                seen_types.append(content_type)
+            return original_post(path, body, content_type, *args, **kwargs)
+
+        self.library.client.post = capture_post
+        result, output = self.run_upload()
+        self.assertEqual(result, 0, output)
+        self.assertEqual(seen_types, ["application/octet-stream"])
+        self.assertEqual(self.library.uploads["att"], [payload])
+
 
 if __name__ == "__main__":
     unittest.main()

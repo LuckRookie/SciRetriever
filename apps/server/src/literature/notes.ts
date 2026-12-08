@@ -281,4 +281,97 @@ export class NoteService {
       ),
     );
   }
+
+  /** Intake-only read by source_ref (includes removed rows for re-import rules, spec 6.4.9). */
+  async findBySourceRef(
+    literature_id: string,
+    source_ref: string,
+    signal?: AbortSignal,
+  ): Promise<LiteratureNote | null> {
+    const found = await this.database.notes(
+      {
+        kind: "find-by-source-ref",
+        literature_id: parseLiteratureId(literature_id),
+        source_ref,
+      },
+      signal,
+    );
+    return found === null ? null : parseLiteratureNote(found);
+  }
+
+  /** Intake-only note creation sharing the exact same title/body validation (spec 5.9). */
+  async createForIntake(
+    input: {
+      readonly literature_id: string;
+      readonly title: string | null;
+      readonly body: string;
+      readonly source_ref: string | null;
+      readonly source_sha256: string | null;
+      readonly batch_id: string;
+      readonly now?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<LiteratureNote> {
+    const titleCheck = normalizeNoteTitle(input.title);
+    if (!titleCheck.ok) {
+      if (titleCheck.reason === "note-too-long")
+        throw new NoteError("note-too-long");
+      throw new ContractValidationError();
+    }
+    const bodyCheck = normalizeNoteBody(input.body);
+    if (!bodyCheck.ok) {
+      if (bodyCheck.reason === "note-too-long")
+        throw new NoteError("note-too-long");
+      throw new ContractValidationError();
+    }
+    return parseLiteratureNote(
+      await this.database.notes(
+        {
+          kind: "create",
+          literature_id: parseLiteratureId(input.literature_id),
+          title: titleCheck.value,
+          body: bodyCheck.value,
+          actor: `intake:${input.batch_id}`,
+          now: input.now ?? new Date().toISOString(),
+          source_ref: input.source_ref,
+          source_sha256: input.source_sha256,
+        },
+        signal,
+      ),
+    );
+  }
+
+  /** Intake-only note body update sharing expected_revision CAS and body validation (spec 5.9). */
+  async updateForIntake(
+    input: {
+      readonly note_id: string;
+      readonly expected_revision: number;
+      readonly body: string;
+      readonly source_sha256: string;
+      readonly batch_id: string;
+      readonly now?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<LiteratureNote> {
+    const bodyCheck = normalizeNoteBody(input.body);
+    if (!bodyCheck.ok) {
+      if (bodyCheck.reason === "note-too-long")
+        throw new NoteError("note-too-long");
+      throw new ContractValidationError();
+    }
+    return parseLiteratureNote(
+      await this.database.notes(
+        {
+          kind: "update",
+          note_id: input.note_id,
+          expected_revision: input.expected_revision,
+          body: bodyCheck.value,
+          source_sha256: input.source_sha256,
+          actor: `intake:${input.batch_id}`,
+          now: input.now ?? new Date().toISOString(),
+        },
+        signal,
+      ),
+    );
+  }
 }

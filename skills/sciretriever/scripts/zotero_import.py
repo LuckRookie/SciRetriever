@@ -239,7 +239,7 @@ class ZoteroLocal:
             return None
         raise ZoteroUnavailable("zotero-http-" + str(status), status)
 
-    def file(self, library, key, directory):
+    def file(self, library, key, directory, *, pdf_only=True):
         """The attachment's bytes as a local path, or None when the API gives none.
 
         A redirect to file:// names the file on this computer; a 200 response
@@ -258,8 +258,8 @@ class ZoteroLocal:
             parsed = urllib.parse.urlsplit(location)
             if parsed.scheme == "file":
                 path = urllib.request.url2pathname(parsed.path)
-                # Only a plain .pdf file; anything else is no file from the API.
-                if (path.lower().endswith(".pdf") and not os.path.islink(path)
+                if ((not pdf_only or path.lower().endswith(".pdf"))
+                        and not os.path.islink(path)
                         and os.path.isfile(path)):
                     return path
         return None
@@ -619,17 +619,19 @@ def _is_abs_linked_path(raw_path):
     return False
 
 
-def _check_plain_linked_pdf(target):
+def _check_plain_linked_file(target, *, pdf_only=True):
     if target.is_symlink():
         return None, "linked-file-symlink"
     if not target.exists():
         return None, "linked-file-missing"
-    if not target.is_file() or target.suffix.lower() != ".pdf":
+    if not target.is_file():
+        return None, "linked-file-not-pdf" if pdf_only else "linked-file-not-file"
+    if pdf_only and target.suffix.lower() != ".pdf":
         return None, "linked-file-not-pdf"
     return str(target), None
 
 
-def from_linked(raw_path, linked_base):
+def from_linked(raw_path, linked_base, *, pdf_only=True):
     """Resolve a linked_file attachment's data.path without following symlinks."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None, "linked-file-missing"
@@ -655,17 +657,24 @@ def from_linked(raw_path, linked_base):
                 return None, "linked-file-symlink"
             if not current.is_dir():
                 return None, "linked-file-missing"
-        return _check_plain_linked_pdf(current / parts[-1])
+        return _check_plain_linked_file(current / parts[-1], pdf_only=pdf_only)
     if not _is_abs_linked_path(raw):
         return None, "linked-file-missing"
-    return _check_plain_linked_pdf(Path(raw))
+    return _check_plain_linked_file(Path(raw), pdf_only=pdf_only)
 
 
-def from_storage(data_dir, key, name):
-    """storage/<key>/: its only PDF, else the one named like the attachment."""
+def from_storage(data_dir, key, name, *, pdf_only=True):
+    """storage/<key>/: primary PDFs match single PDF or exact filename; attachments match exact filename."""
     folder = Path(data_dir) / "storage" / key
     if not folder.is_dir() or folder.is_symlink():
         return None, "storage-folder-missing"
+    if not pdf_only:
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return None, "storage-file-missing"
+        candidate = folder / name
+        if candidate.is_symlink() or not candidate.is_file():
+            return None, "storage-file-missing"
+        return str(candidate), None
     pdfs = [p for p in folder.iterdir()
             if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".pdf"]
     if len(pdfs) == 1:
@@ -715,7 +724,8 @@ class Finder:
         return data
 
     def __call__(self, item):
-        path, reason = self.find(item.get("external_id", ""), item.get("file_name", ""))
+        use = item.get("use") or "primary-pdf"
+        path, reason = self.find(item.get("external_id", ""), item.get("file_name", ""), use=use)
         size = item.get("size_bytes")
         if path and size is not None and os.path.getsize(path) != size:
             path, reason = None, "size-mismatch"
@@ -724,14 +734,15 @@ class Finder:
                 self.reasons[reason] += 1
         return path, reason
 
-    def find(self, key, name):
+    def find(self, key, name, *, use="primary-pdf"):
         if not KEY.fullmatch(key or ""):
             return None, "file-reference-not-zotero"
+        pdf_only = use != "attachment"
         with self._lock:
             zotero = self.zotero
         if zotero is not None:
             try:
-                path = zotero.file(self.library, key, self.temporary)
+                path = zotero.file(self.library, key, self.temporary, pdf_only=pdf_only)
                 if path:
                     return path, None
             except ZoteroUnavailable:
@@ -739,8 +750,8 @@ class Finder:
                     self.zotero = None
         data = self.attachment_data(key)
         if data and data.get("linkMode") == "linked_file":
-            return from_linked(data.get("path"), self.linked_base())
-        return from_storage(self.data_dir, key, name)
+            return from_linked(data.get("path"), self.linked_base(), pdf_only=pdf_only)
+        return from_storage(self.data_dir, key, name, pdf_only=pdf_only)
 
     def close(self):
         shutil.rmtree(self.temporary, ignore_errors=True)

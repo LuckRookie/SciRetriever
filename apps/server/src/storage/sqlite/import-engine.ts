@@ -17,6 +17,8 @@ import type {
   ImportSummary,
   ImportRecordResult,
   ImportFileStatus,
+  IntakeDiffersFromPrimaryItem,
+  IntakeExcluded,
   ExternalObjectMapping,
   IntakeBatch,
   IntakeBatchState,
@@ -93,12 +95,32 @@ export interface StoredImportSession {
   readonly summary: Omit<ImportSummary, "full_text"> | null;
   readonly reference_source: IntakeReferenceSource | null;
 }
+export interface ImportAggregateCounts {
+  readonly records: ImportSummary["records"];
+  readonly files: ImportSummary["files"];
+  readonly annotations?: ImportSummary["annotations"];
+  readonly file_attachments: {
+    readonly files: number;
+    readonly differs_from_primary: number;
+    readonly differs_from_primary_items: readonly IntakeDiffersFromPrimaryItem[];
+    readonly removed_not_restored: number;
+  };
+  readonly file_excluded: readonly IntakeExcluded[];
+}
 export interface ImportReportSnapshot {
   readonly batch: IntakeBatch;
   readonly summary: Omit<ImportSummary, "full_text"> | null;
-  readonly counts: Pick<ImportSummary, "records" | "files"> | null;
+  readonly counts: ImportAggregateCounts | null;
   readonly items: readonly ImportRecordResult[];
   readonly next_cursor: string | null;
+}
+export interface ImportFileInsert extends ImportFileStatus {
+  readonly source_ref?: string | null;
+}
+export interface ImportFileMetaDetail {
+  readonly file: ImportFileStatus;
+  readonly media_type: string;
+  readonly source_ref: string | null;
 }
 export interface ImportPart extends RetiredArtifact {
   readonly artifact_id: string;
@@ -143,6 +165,7 @@ export type ImportRead =
       pending: boolean;
     }
   | { op: "file"; batch_id: string; file_id: string }
+  | { op: "file-meta"; batch_id: string; file_id: string }
   /** The external IDs among these that already have a mapping. */
   | {
       op: "mapped";
@@ -230,7 +253,7 @@ export type ImportWrite =
       item_id: string;
       title: string | null;
       mapping: ExternalObjectMapping | null;
-      files: readonly ImportFileStatus[];
+      files: readonly ImportFileInsert[];
       summary?: ImportSummary;
       now: string;
     }
@@ -239,7 +262,7 @@ export type ImportWrite =
       batch_id: string;
       item_id: string;
       file_id: string;
-      status: "uploaded" | "existing" | "conflict";
+      status: "uploaded" | "existing" | "attached" | "conflict";
       sha256: string;
       reason: string | null;
       now: string;
@@ -254,10 +277,24 @@ export type ImportWrite =
       op: "file-result";
       batch_id: string;
       file_id: string;
-      status: "uploaded" | "existing" | "conflict";
+      status: "uploaded" | "existing" | "attached" | "conflict";
       sha256: string;
       internal_id: string | null;
       reason: string | null;
+      now: string;
+    }
+  | {
+      op: "file-require-upload";
+      batch_id: string;
+      file_id: string;
+      sha256?: string;
+      now: string;
+    }
+  | {
+      op: "file-pending-reason";
+      batch_id: string;
+      file_id: string;
+      reason: string;
       now: string;
     }
   | {
@@ -367,19 +404,50 @@ function parts(db: DatabaseSync, id: string): ImportPart[] {
       } as ImportPart["artifact"],
     }));
 }
+const IS_ATTACHED_SQL =
+  "(status='uploaded' AND reason='differs-from-primary' AND file_use='attachment')";
+const IMPORT_FILE_COLUMNS =
+  "f.file_id,f.batch_id,f.item_id,f.external_id,f.record_external_id,f.literature_id,f.file_name,f.size_bytes,f.expected_sha256,f.action,f.status,f.sha256,f.reason,f.source_url,f.file_use,f.media_type,f.attachment_source_ref";
+const DYNAMIC_ACTION_IS_HASH_SQL = `f.status='pending'
+  AND coalesce(f.file_use,'primary')='primary'
+  AND coalesce(f.reason,'')<>'differs-from-primary'
+  AND EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=f.literature_id AND a.role='primary-pdf')
+  AND NOT (
+    f.expected_sha256 IS NOT NULL
+    AND NOT EXISTS(
+      SELECT 1 FROM literature_assets a JOIN assets s USING(asset_id)
+      WHERE a.literature_id=f.literature_id AND a.role='primary-pdf' AND s.sha256=f.expected_sha256
+    )
+  )`;
+
+function toDbFileUse(use: ImportFileStatus["use"]): "primary" | "attachment" {
+  if (use === undefined || use === "primary-pdf") return "primary";
+  if (use === "attachment") return "attachment";
+  fail("intake-input-invalid");
+}
+
 function file(r: Row): ImportFileStatus {
+  const rawUse = nullable(r.file_use);
+  const isAttachment = rawUse === "attachment";
+  const mediaType = nullable(r.media_type);
+  const attached =
+    r.status === "uploaded" &&
+    r.reason === "differs-from-primary" &&
+    isAttachment;
   return {
     file_id: str(r.file_id),
     external_id: str(r.external_id),
     record_external_id: str(r.record_external_id),
     literature_id: str(r.literature_id),
     file_name: str(r.file_name),
+    use: isAttachment ? "attachment" : "primary-pdf",
+    ...(mediaType !== null ? { media_type: mediaType } : {}),
     size_bytes: r.size_bytes === null ? null : Number(r.size_bytes),
     expected_sha256: nullable(r.expected_sha256),
     action: r.action as "upload" | "hash",
-    status: r.status as ImportFileStatus["status"],
+    status: attached ? "attached" : (r.status as ImportFileStatus["status"]),
     sha256: nullable(r.sha256),
-    reason: nullable(r.reason),
+    reason: attached ? null : nullable(r.reason),
   };
 }
 function result(r: Row): ImportRecordResult {
@@ -420,7 +488,7 @@ export function writeImportRecordResultBody(
     readonly item_id: string;
     readonly title: string | null;
     readonly mapping: ExternalObjectMapping | null;
-    readonly files: readonly ImportFileStatus[];
+    readonly files: readonly ImportFileInsert[];
   },
   now: string,
 ) {
@@ -551,16 +619,33 @@ function annotationAggregate(
   const by_reason = { ...saved.by_reason } as Record<string, number>;
   let imported = 0,
     settled = 0;
-  for (const row of db
+  const applyCounts = (counts: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(counts)) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      settled += n;
+      if (key === "imported") imported += n;
+      else if (key in by_reason) by_reason[key] = by_reason[key]! + n;
+    }
+  };
+  for (const itemRow of db
     .prepare(
-      "SELECT j.key,sum(j.value) n FROM intake_items i,json_each(i.recognition_json,'$.annotation_result') j WHERE i.batch_id=? AND i.origin='data' AND i.recognition_json IS NOT NULL AND json_type(i.recognition_json,'$.annotation_result')='object' GROUP BY j.key",
+      "SELECT recognition_json FROM intake_items WHERE batch_id=? AND recognition_json IS NOT NULL AND (json_type(recognition_json,'$.annotation_result')='object' OR json_type(recognition_json,'$.annotation_results_by_file')='object')",
     )
     .all(str(session.batch_id))) {
-    const key = str(row.key),
-      n = Number(row.n);
-    settled += n;
-    if (key === "imported") imported += n;
-    else if (key in by_reason) by_reason[key] = by_reason[key]! + n;
+    const work = JSON.parse(str(itemRow.recognition_json)) as {
+      annotation_result?: Record<string, unknown>;
+      annotation_results_by_file?: Record<string, Record<string, unknown>>;
+    };
+    if (work.annotation_result && typeof work.annotation_result === "object")
+      applyCounts(work.annotation_result);
+    if (
+      work.annotation_results_by_file &&
+      typeof work.annotation_results_by_file === "object"
+    ) {
+      for (const perFile of Object.values(work.annotation_results_by_file))
+        if (perFile && typeof perFile === "object") applyCounts(perFile);
+    }
   }
   const deferred = Math.max(0, saved.deferred - settled);
   return {
@@ -699,13 +784,27 @@ export function readImportStorage(
       .get(r.batch_id, r.file_id);
     return v?.item_id == null ? null : str(v.item_id);
   }
-  if (r.op === "annotation-files")
-    return db
+  if (r.op === "annotation-files") {
+    const candidates = db
       .prepare(
-        "SELECT f.file_id FROM import_files f JOIN intake_items i ON i.item_id=f.item_id WHERE f.batch_id=? AND f.status<>'pending' AND i.recognition_json IS NOT NULL AND coalesce(json_array_length(i.recognition_json,'$.annotations'),0)>0 AND json_type(i.recognition_json,'$.annotation_result') IS NULL ORDER BY f.file_id",
+        "SELECT f.file_id,f.external_id,i.recognition_json FROM import_files f JOIN intake_items i ON i.item_id=f.item_id WHERE f.batch_id=? AND f.status<>'pending' AND i.recognition_json IS NOT NULL AND coalesce(json_array_length(i.recognition_json,'$.annotations'),0)>0 ORDER BY f.file_id",
       )
-      .all(r.batch_id)
-      .map((v) => str(v.file_id));
+      .all(r.batch_id);
+    const pending: string[] = [];
+    for (const v of candidates) {
+      const work = JSON.parse(str(v.recognition_json)) as {
+        annotations?: readonly { file_external_id?: string }[];
+        annotation_result?: Record<string, number>;
+        annotation_results_by_file?: Record<string, Record<string, number>>;
+      };
+      const extId = str(v.external_id);
+      if (work.annotation_result) continue;
+      if (work.annotation_results_by_file?.[extId]) continue;
+      if (work.annotations?.some((a) => a.file_external_id === extId))
+        pending.push(str(v.file_id));
+    }
+    return pending;
+  }
   if (r.op === "folder")
     return {
       folder:
@@ -759,9 +858,43 @@ export function readImportStorage(
       .get(r.batch_id, r.batch_id);
     const files = db
       .prepare(
-        "SELECT count(CASE WHEN status='pending' AND NOT EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=f.literature_id AND a.role='primary-pdf') THEN 1 END) upload,count(CASE WHEN status='pending' AND EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=f.literature_id AND a.role='primary-pdf') THEN 1 END) hash,count(CASE WHEN status='uploaded' THEN 1 END) uploaded,count(CASE WHEN status='existing' THEN 1 END) existing,count(CASE WHEN status='conflict' THEN 1 END) conflicts,count(CASE WHEN status='pending' THEN 1 END) missing,0 unpaired FROM import_files f WHERE batch_id=?",
+        `SELECT count(CASE WHEN status='pending' AND NOT (${DYNAMIC_ACTION_IS_HASH_SQL}) THEN 1 END) upload,count(CASE WHEN ${DYNAMIC_ACTION_IS_HASH_SQL} THEN 1 END) hash,count(CASE WHEN status='uploaded' AND NOT ${IS_ATTACHED_SQL} THEN 1 END) uploaded,count(CASE WHEN status='existing' THEN 1 END) existing,count(CASE WHEN ${IS_ATTACHED_SQL} THEN 1 END) attached,count(CASE WHEN status='conflict' THEN 1 END) conflicts,count(CASE WHEN status='pending' THEN 1 END) missing,0 unpaired FROM import_files f WHERE batch_id=?`,
       )
       .get(r.batch_id);
+    const fileAtt = db
+      .prepare(
+        `SELECT
+          count(CASE WHEN status='uploaded' AND file_use='attachment' AND coalesce(reason,'')<>'differs-from-primary' THEN 1 END) AS files,
+          count(CASE WHEN ${IS_ATTACHED_SQL} THEN 1 END) AS differs_from_primary,
+          count(CASE WHEN status='existing' AND reason='removed-not-restored' THEN 1 END) AS removed_not_restored
+        FROM import_files WHERE batch_id=?`,
+      )
+      .get(r.batch_id)!;
+    const differsItems = db
+      .prepare(
+        `SELECT f.file_id,f.file_name,f.literature_id,m.title
+         FROM import_files f
+         LEFT JOIN literature_metadata m ON m.literature_id=f.literature_id
+         WHERE f.batch_id=? AND f.status='uploaded' AND f.reason='differs-from-primary' AND f.file_use='attachment'
+         ORDER BY f.file_id
+         LIMIT 200`,
+      )
+      .all(r.batch_id)
+      .map((row) => ({
+        file_id: str(row.file_id),
+        file_name: str(row.file_name),
+        literature_id: str(row.literature_id),
+        title: nullable(row.title),
+      }));
+    const fileExcluded = db
+      .prepare(
+        `SELECT reason AS kind,count(*) AS count
+         FROM import_files
+         WHERE batch_id=? AND status='pending' AND reason IN ('attachment-too-large','attachment-limit')
+         GROUP BY reason`,
+      )
+      .all(r.batch_id)
+      .map((row) => ({ kind: str(row.kind), count: Number(row.count) }));
     const unpaired = Number(
       db
         .prepare(
@@ -779,6 +912,13 @@ export function readImportStorage(
       },
       files: { ...files, unpaired },
       ...(annotations ? { annotations } : {}),
+      file_attachments: {
+        files: Number(fileAtt.files),
+        differs_from_primary: Number(fileAtt.differs_from_primary),
+        differs_from_primary_items: differsItems,
+        removed_not_restored: Number(fileAtt.removed_not_restored),
+      },
+      file_excluded: fileExcluded,
     };
   }
   if (r.op === "result") {
@@ -789,19 +929,29 @@ export function readImportStorage(
       .get(r.batch_id, r.sequence, r.record_index);
     return v ? result(v) : null;
   }
-  if (r.op === "file") {
+  if (r.op === "file" || r.op === "file-meta") {
     const v = db
       .prepare(
-        "SELECT f.file_id,f.batch_id,f.item_id,f.external_id,f.record_external_id,f.literature_id,f.file_name,f.size_bytes,f.expected_sha256,f.action,f.status,f.sha256,f.reason,f.source_url,CASE WHEN f.status='pending' AND EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=f.literature_id AND a.role='primary-pdf') THEN 'hash' ELSE f.action END AS action FROM import_files f WHERE batch_id=? AND file_id=?",
+        `SELECT ${IMPORT_FILE_COLUMNS},CASE WHEN ${DYNAMIC_ACTION_IS_HASH_SQL} THEN 'hash' ELSE f.action END AS action FROM import_files f WHERE batch_id=? AND file_id=?`,
       )
       .get(r.batch_id, r.file_id);
     if (!v) fail("intake-file-missing");
-    return file(v);
+    const projected = file(v);
+    if (r.op === "file") return projected;
+    return {
+      file: projected,
+      media_type:
+        nullable(v.media_type) ??
+        (nullable(v.file_use) === "attachment"
+          ? "application/octet-stream"
+          : "application/pdf"),
+      source_ref: nullable(v.attachment_source_ref),
+    } satisfies ImportFileMetaDetail;
   }
   if (r.op === "files") {
     const rows = db
       .prepare(
-        `SELECT f.file_id,f.batch_id,f.item_id,f.external_id,f.record_external_id,f.literature_id,f.file_name,f.size_bytes,f.expected_sha256,f.action,f.status,f.sha256,f.reason,f.source_url,CASE WHEN f.status='pending' AND EXISTS(SELECT 1 FROM literature_assets a WHERE a.literature_id=f.literature_id AND a.role='primary-pdf') THEN 'hash' ELSE f.action END AS action FROM import_files f WHERE batch_id=? AND file_id>? ${r.pending ? "AND status='pending'" : ""} ORDER BY file_id LIMIT ?`,
+        `SELECT ${IMPORT_FILE_COLUMNS},CASE WHEN ${DYNAMIC_ACTION_IS_HASH_SQL} THEN 'hash' ELSE f.action END AS action FROM import_files f WHERE batch_id=? AND file_id>? ${r.pending ? "AND status='pending'" : ""} ORDER BY file_id LIMIT ?`,
       )
       .all(r.batch_id, r.cursor ?? "", r.limit + 1);
     return {
@@ -885,14 +1035,23 @@ export function insertImportFiles(
   db: DatabaseSync,
   batchId: string,
   itemId: string,
-  files: readonly ImportFileStatus[],
+  files: readonly ImportFileInsert[],
 ) {
   if (!files.length) return;
   const stmt = prepared(
     db,
-    "INSERT INTO import_files(file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(batch_id,external_id) DO NOTHING",
+    "INSERT INTO import_files(file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url,file_use,media_type,attachment_source_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(batch_id,external_id) DO NOTHING",
   );
-  for (const f of files)
+  for (const f of files) {
+    const isAttached = f.status === "attached";
+    const dbFileUse = isAttached ? "attachment" : toDbFileUse(f.use);
+    const dbStatus = isAttached ? "uploaded" : f.status;
+    const dbReason = isAttached ? "differs-from-primary" : f.reason;
+    const dbMediaType =
+      dbFileUse === "attachment"
+        ? (f.media_type ?? (isAttached ? "application/pdf" : null))
+        : null;
+    const dbSourceRef = f.source_ref ?? null;
     stmt.run(
       f.file_id,
       batchId,
@@ -904,10 +1063,15 @@ export function insertImportFiles(
       f.size_bytes,
       f.expected_sha256,
       f.action,
-      f.status,
+      dbStatus,
       f.sha256,
-      f.reason,
+      dbReason,
+      null,
+      dbFileUse,
+      dbMediaType,
+      dbSourceRef,
     );
+  }
 }
 export function writeImportStorage(
   db: DatabaseSync,
@@ -1221,10 +1385,17 @@ export function writeImportStorage(
         )
         .get(r.batch_id, r.file_id, r.item_id, r.now);
       if (!old) fail("intake-batch-state");
-      if (old.status === "pending")
-        db.prepare(
-          "UPDATE import_files SET status=?,sha256=?,reason=? WHERE file_id=?",
-        ).run(r.status, r.sha256, r.reason, r.file_id);
+      if (old.status === "pending") {
+        if (r.status === "attached") {
+          db.prepare(
+            "UPDATE import_files SET status='uploaded',sha256=?,reason='differs-from-primary',file_use='attachment',media_type=coalesce(media_type,'application/pdf') WHERE file_id=?",
+          ).run(r.sha256, r.file_id);
+        } else {
+          db.prepare(
+            "UPDATE import_files SET status=?,sha256=?,reason=? WHERE file_id=?",
+          ).run(r.status, r.sha256, r.reason, r.file_id);
+        }
+      }
       resolvedBatchResult(db, r.batch_id);
     } else if (r.op === "metadata-done") {
       const s = live(db, r.batch_id, ["running"]);
@@ -1250,18 +1421,64 @@ export function writeImportStorage(
         r.summary.records.rejected,
         r.batch_id,
       );
+    } else if (r.op === "file-require-upload") {
+      row(db, r.batch_id);
+      const old = prepared(
+        db,
+        "SELECT file_id,status,sha256 FROM import_files WHERE batch_id=? AND file_id=?",
+      ).get(r.batch_id, r.file_id);
+      if (!old) fail("intake-file-missing");
+      if (old.status !== "pending") {
+        if (r.sha256 !== undefined && old.sha256 !== r.sha256)
+          fail("intake-file-conflict");
+      } else {
+        live(db, r.batch_id, ["running"]);
+        prepared(
+          db,
+          "UPDATE import_files SET action='upload',reason='differs-from-primary' WHERE file_id=?",
+        ).run(r.file_id);
+        prepared(
+          db,
+          "UPDATE import_sessions SET updated_at=? WHERE batch_id=?",
+        ).run(r.now, r.batch_id);
+      }
+      const updated = prepared(
+        db,
+        `SELECT ${IMPORT_FILE_COLUMNS},CASE WHEN ${DYNAMIC_ACTION_IS_HASH_SQL} THEN 'hash' ELSE f.action END AS action FROM import_files f WHERE batch_id=? AND file_id=?`,
+      ).get(r.batch_id, r.file_id)!;
+      value = file(updated);
+    } else if (r.op === "file-pending-reason") {
+      const s = row(db, r.batch_id);
+      if (s.state === "running") {
+        prepared(
+          db,
+          "UPDATE import_files SET reason=? WHERE batch_id=? AND file_id=? AND status='pending'",
+        ).run(r.reason, r.batch_id, r.file_id);
+        prepared(
+          db,
+          "UPDATE import_sessions SET updated_at=? WHERE batch_id=?",
+        ).run(r.now, r.batch_id);
+      }
+      value = true;
     } else if (r.op === "file-result") {
       const s = live(db, r.batch_id, ["running"]);
       const old = prepared(
         db,
-        "SELECT file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url FROM import_files WHERE batch_id=? AND file_id=?",
+        `SELECT ${IMPORT_FILE_COLUMNS} FROM import_files f WHERE batch_id=? AND file_id=?`,
       ).get(r.batch_id, r.file_id);
       if (!old) fail("intake-file-missing");
       if (old.status === "pending") {
-        prepared(
-          db,
-          "UPDATE import_files SET status=?,sha256=?,reason=? WHERE file_id=?",
-        ).run(r.status, r.sha256, r.reason, r.file_id);
+        if (r.status === "attached") {
+          prepared(
+            db,
+            "UPDATE import_files SET status='uploaded',sha256=?,reason='differs-from-primary',file_use='attachment',media_type=coalesce(media_type,'application/pdf') WHERE file_id=?",
+          ).run(r.sha256, r.file_id);
+        } else {
+          prepared(
+            db,
+            "UPDATE import_files SET status=?,sha256=?,reason=? WHERE file_id=?",
+          ).run(r.status, r.sha256, r.reason, r.file_id);
+        }
         prepared(
           db,
           "UPDATE import_sessions SET updated_at=?,last_file_at=? WHERE batch_id=?",
@@ -1283,7 +1500,7 @@ export function writeImportStorage(
       }
       const updated = prepared(
         db,
-        "SELECT file_id,batch_id,item_id,external_id,record_external_id,literature_id,file_name,size_bytes,expected_sha256,action,status,sha256,reason,source_url FROM import_files WHERE batch_id=? AND file_id=?",
+        `SELECT ${IMPORT_FILE_COLUMNS} FROM import_files f WHERE batch_id=? AND file_id=?`,
       ).get(r.batch_id, r.file_id)!;
       const hasPending = !!prepared(
         db,

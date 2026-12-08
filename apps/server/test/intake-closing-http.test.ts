@@ -412,7 +412,7 @@ it("persists metadata_only and excludes attachments without leaving pending file
       ).toBe(mode === true ? 1 : 0);
       await f.ok(`/batches/${id}/data`, { sequence: 0, data: source });
       const preview = await f.ok<IntakeReport>(`/batches/${id}/preview`);
-      expect(preview.summary.files.missing).toBe(mode === true ? 0 : 1);
+      expect(preview.summary.files.missing).toBe(mode === true ? 0 : 3);
       if (mode === true) {
         expect(preview.summary.excluded).toEqual([
           { kind: "metadata-only-attachment", count: 3 },
@@ -435,10 +435,7 @@ it("persists metadata_only and excludes attachments without leaving pending file
           ).items,
         ).toEqual([]);
       } else {
-        expect(preview.summary.excluded).toEqual([
-          { kind: "additional-file", count: 1 },
-          { kind: "non-pdf-file", count: 1 },
-        ]);
+        expect(preview.summary.excluded).toEqual([]);
         await vi.waitFor(
           async () =>
             expect((await f.status(id)).progress?.phase).toBe("files"),
@@ -446,7 +443,7 @@ it("persists metadata_only and excludes attachments without leaving pending file
         );
         expect(
           (await f.ok<{ items: unknown[] }>(`/batches/${id}/files`)).items,
-        ).toHaveLength(1);
+        ).toHaveLength(3);
         await f.ok(`/batches/${id}/cancel`);
       }
     }

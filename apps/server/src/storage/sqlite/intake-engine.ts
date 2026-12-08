@@ -396,7 +396,7 @@ function readIntakeBatchFields(
           total_items: imported.record_count,
           files: prepared(
             db,
-            "SELECT coalesce(sum(status='uploaded'),0) AS uploaded,coalesce(sum(status='existing'),0) AS existing,coalesce(sum(status='conflict'),0) AS conflicts,coalesce(sum(status='pending'),0) AS pending FROM import_files WHERE batch_id=?",
+            "SELECT coalesce(sum(status='uploaded' AND NOT (reason='differs-from-primary' AND file_use='attachment')),0) AS uploaded,coalesce(sum(status='existing'),0) AS existing,coalesce(sum(status='uploaded' AND reason='differs-from-primary' AND file_use='attachment'),0) AS attached,coalesce(sum(status='conflict'),0) AS conflicts,coalesce(sum(status='pending'),0) AS pending FROM import_files WHERE batch_id=?",
           ).get(id)!,
         }
       : null;

@@ -553,7 +553,7 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 
 它不进入 `LIBRARY_STATE_INPUT_TABLES`，删除与恢复不改变存储的文献状态。追加只建空表、索引和触发器，创建时没有回填。
 
-**附件与笔记（结构追加 `literature-attachments`，目标，尚未实现）。** 按[文献与材料 5.6](03-literature-materials.md#56-附件)与[用户整理 5.9](09-user-organization.md#59-文献笔记)，照 [4.4](#44-只加的结构变化不停服) 以增补集上线，不改 schema 编号：只建三张新表与索引，不改已有表，创建时没有回填。
+**附件与笔记（结构追加 `literature-attachments`，目标，尚未实现）。** 按[文献与材料 5.6](03-literature-materials.md#56-附件)与[用户整理 5.9](09-user-organization.md#59-文献笔记)，照 [4.4](#44-只加的结构变化不停服) 以增补集上线，不改 schema 编号：建三张新表与索引，给 `import_files` 末尾追加三个可空列，不重建已有表，创建时没有回填。
 
 | 对象                     | 字段、约束与作用                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -561,10 +561,11 @@ Analysis 的 `processor_result_summaries` 保存已发布结果用量/覆盖摘�
 | `literature_links`       | `link_id` TEXT PK（随机 UUID）；`literature_id` FK→literatures ON DELETE CASCADE；`url` 非空，不超过 2,048 个字符；`label` 非空；`source_ref` 可空；`added_at` TEXT NOT NULL；`removed_at` 可空。`UNIQUE(literature_id, url)`；`(literature_id, source_ref)` 与 `removed_at` 两个部分索引同上。`STRICT`                                                                                                                                                                                                                                                 |
 | `literature_notes`       | `note_id` TEXT PK（随机 UUID）；`literature_id` FK→literatures ON DELETE CASCADE；`title` 可空；`body` TEXT NOT NULL，`length(body) <= 200000` 作兜底（字符上限的精确口径在合同 parser）；`revision` 正整数；`created_at`、`updated_at`、`created_by`、`updated_by` TEXT NOT NULL；`source_ref` 可空；`source_sha256` 可空，非空时 64 位小写十六进制，`source_ref` 非空时必有；`removed_at` 可空。索引 `(literature_id, created_at, note_id)`；唯一部分索引 `(literature_id, source_ref) WHERE source_ref IS NOT NULL`；`removed_at` 部分索引。`STRICT` |
 
+- `import_files` 末尾追加 `file_use`（NULL、`primary` 或 `attachment`；旧行为 NULL，读作 `primary`）、`media_type`（附件的媒体类型）与 `attachment_source_ref`（附件的来源编号），都可空，取值在写入代码里校验。`status` 的取值不变：与主 PDF 不同、作为附件保存的文件存为 `status='uploaded'`、`reason='differs-from-primary'`、`file_use='attachment'`，读出时为 `attached`（[文献与材料 6.4.10](03-literature-materials.md#6410-条目文件与报告的字段)）；`source_url` 只放网址。旧的 `conflict` 行照旧可读。
 - `literature_assets` 不加列，角色的取值不变；附件不写这张表。三张新表都不进入 `LIBRARY_STATE_INPUT_TABLES`，也不推进检索 source revision，挂上、移除或恢复附件不触发文献状态重算。设为主 PDF 在一个事务里改 `literature_assets` 与 `literature_attachments`，状态随 `literature_assets` 的变化照常重算。
 - 文献库的“有没有子项”（[查询 2.1.2](06-retrieval-context.md#212-搜索请求与页面)）走主 PDF 关系与三张新表按 `literature_id` 的索引，不加计数列。
 - 撤回与最近删除照旧按文献排除；附件、链接与笔记不进 `intake_batch_objects` 与 `intake_withdrawn_objects`，这两张表的取值不变。
-- 旧版本照 4.4 打开时把这三张表列为额外对象；旧版本不认识附件，照常工作。
+- 旧版本照 4.4 打开时把这三张表与 `import_files` 末尾的三个可空列列为额外对象；旧版本不认识附件，照常工作。
 
 ## 8. 设备认证存储（已停用，保留结构）
 

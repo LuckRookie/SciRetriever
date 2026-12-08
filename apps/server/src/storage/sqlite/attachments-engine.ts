@@ -53,11 +53,30 @@ export interface StoredAttachmentAsset {
 }
 
 export type AttachmentAddFileStorageResult =
-  | { readonly kind: "attachment"; readonly attachment: AttachmentFileItem }
+  | {
+      readonly kind: "attachment";
+      readonly attachment: AttachmentFileItem;
+      readonly created: boolean;
+    }
   | {
       readonly kind: "already-primary";
       readonly primary_pdf: AttachmentPrimaryPdf;
-    };
+    }
+  | { readonly kind: "removed-not-restored" };
+
+export type AttachmentImportLinkStorageResult =
+  | { readonly kind: "created"; readonly link: AttachmentLinkItem }
+  | { readonly kind: "existing"; readonly link: AttachmentLinkItem }
+  | { readonly kind: "removed-not-restored" }
+  | { readonly kind: "limit" };
+
+export interface StoredPdfAttachmentAsset {
+  readonly asset_id: string;
+  readonly sha256: string;
+  readonly size_bytes: number;
+  readonly media_type: string;
+  readonly relative_path: string;
+}
 
 export type AttachmentStorageCommand =
   | {
@@ -71,10 +90,22 @@ export type AttachmentStorageCommand =
       readonly expected_sha256: string;
     }
   | {
+      readonly kind: "find-pdf-by-sha256";
+      readonly literature_id: LiteratureId;
+      readonly sha256: string;
+    }
+  | {
+      readonly kind: "check-intake-source-ref";
+      readonly literature_id: LiteratureId;
+      readonly source_ref: string;
+    }
+  | {
       readonly kind: "prepare-file";
       readonly literature_id: LiteratureId;
       readonly sha256: string;
       readonly byte_size: number;
+      readonly source_ref?: string | null;
+      readonly restore_removed?: boolean;
     }
   | {
       readonly kind: "add-file";
@@ -85,10 +116,19 @@ export type AttachmentStorageCommand =
       readonly relative_path: string;
       readonly label: string;
       readonly source_ref: string | null;
+      readonly restore_removed?: boolean;
       readonly now: string;
     }
   | {
       readonly kind: "add-link";
+      readonly literature_id: LiteratureId;
+      readonly url: string;
+      readonly label: string;
+      readonly source_ref: string | null;
+      readonly now: string;
+    }
+  | {
+      readonly kind: "import-link";
       readonly literature_id: LiteratureId;
       readonly url: string;
       readonly label: string;
@@ -137,6 +177,11 @@ export type NoteStorageCommand =
       readonly note_id: string;
     }
   | {
+      readonly kind: "find-by-source-ref";
+      readonly literature_id: LiteratureId;
+      readonly source_ref: string;
+    }
+  | {
       readonly kind: "export";
       readonly literature_id: LiteratureId;
     }
@@ -161,6 +206,7 @@ export type NoteStorageCommand =
       readonly expected_revision: number;
       readonly title?: string | null;
       readonly body?: string;
+      readonly source_sha256?: string;
       readonly actor: string;
       readonly now: string;
     }
@@ -663,11 +709,66 @@ export function runAttachmentStorage(
     return read(db, () =>
       getFileForBytes(db, command.attachment_id, command.expected_sha256),
     );
+  if (command.kind === "find-pdf-by-sha256")
+    return read(db, () => {
+      if (!isLiteratureVisible(db, command.literature_id)) return null;
+      const row = db
+        .prepare(
+          `SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path
+           FROM literature_attachments att
+           JOIN assets a ON a.asset_id=att.asset_id
+           WHERE att.literature_id=?
+             AND a.sha256=?
+             AND att.media_type='application/pdf'
+             AND att.removed_at IS NULL
+           LIMIT 1`,
+        )
+        .get(command.literature_id, command.sha256) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) return null;
+      return {
+        asset_id: String(row.asset_id),
+        sha256: String(row.sha256),
+        size_bytes: Number(row.size_bytes),
+        media_type: String(row.media_type),
+        relative_path: String(row.relative_path),
+      } satisfies StoredPdfAttachmentAsset;
+    });
+  if (command.kind === "check-intake-source-ref")
+    return read(db, () => {
+      const rows = db
+        .prepare(
+          `SELECT att.removed_at,a.sha256
+           FROM literature_attachments att
+           JOIN assets a ON a.asset_id=att.asset_id
+           WHERE att.literature_id=? AND att.source_ref=?`,
+        )
+        .all(command.literature_id, command.source_ref) as {
+        removed_at: string | null;
+        sha256: string;
+      }[];
+      return {
+        removed: rows.some((r) => r.removed_at !== null),
+        active_sha256s: rows
+          .filter((r) => r.removed_at === null)
+          .map((r) => String(r.sha256)),
+      };
+    });
   if (command.kind === "set-primary-prepare")
     return read(db, () => prepareSetPrimary(db, command.attachment_id));
   if (command.kind === "prepare-file")
     return read(db, () => {
       requireCollectedLiterature(db, command.literature_id);
+      const restoreRemoved = command.restore_removed !== false;
+      if (!restoreRemoved && command.source_ref) {
+        const removedSource = db
+          .prepare(
+            "SELECT 1 FROM literature_attachments WHERE literature_id=? AND source_ref=? AND removed_at IS NOT NULL LIMIT 1",
+          )
+          .get(command.literature_id, command.source_ref);
+        if (removedSource) return { status: "removed-not-restored" as const };
+      }
       const primary = visiblePrimaryPdf(db, command.literature_id);
       if (primary && primary.sha256 === command.sha256) {
         return {
@@ -700,6 +801,9 @@ export function runAttachmentStorage(
             status: "existing" as const,
             attachment: loadFileById(db, existingAtt.attachment_id)!,
           };
+        }
+        if (existingAtt && existingAtt.removed_at !== null && !restoreRemoved) {
+          return { status: "removed-not-restored" as const };
         }
         return {
           status: "reuse-asset" as const,
@@ -734,6 +838,20 @@ export function runAttachmentStorage(
     switch (command.kind) {
       case "add-file": {
         requireCollectedLiterature(db, command.literature_id);
+        const restoreRemoved = command.restore_removed !== false;
+        if (!restoreRemoved && command.source_ref) {
+          const removedSource = db
+            .prepare(
+              "SELECT 1 FROM literature_attachments WHERE literature_id=? AND source_ref=? AND removed_at IS NOT NULL LIMIT 1",
+            )
+            .get(command.literature_id, command.source_ref);
+          if (removedSource) {
+            result = {
+              kind: "removed-not-restored",
+            } satisfies AttachmentAddFileStorageResult;
+            break;
+          }
+        }
         const primary = visiblePrimaryPdf(db, command.literature_id);
         if (primary && primary.sha256 === command.sha256) {
           result = {
@@ -799,6 +917,12 @@ export function runAttachmentStorage(
           | undefined;
         if (existing) {
           if (existing.removed_at !== null) {
+            if (!restoreRemoved) {
+              result = {
+                kind: "removed-not-restored",
+              } satisfies AttachmentAddFileStorageResult;
+              break;
+            }
             requireUnderLimit(db, command.literature_id);
             db.prepare(
               "UPDATE literature_attachments SET removed_at=NULL WHERE attachment_id=?",
@@ -807,6 +931,7 @@ export function runAttachmentStorage(
           result = {
             kind: "attachment",
             attachment: loadFileById(db, existing.attachment_id)!,
+            created: false,
           } satisfies AttachmentAddFileStorageResult;
         } else {
           requireUnderLimit(db, command.literature_id);
@@ -825,8 +950,77 @@ export function runAttachmentStorage(
           result = {
             kind: "attachment",
             attachment: loadFileById(db, attachmentId)!,
+            created: true,
           } satisfies AttachmentAddFileStorageResult;
         }
+        break;
+      }
+      case "import-link": {
+        requireCollectedLiterature(db, command.literature_id);
+        if (command.source_ref) {
+          const bySource = db
+            .prepare(
+              "SELECT link_id,removed_at FROM literature_links WHERE literature_id=? AND source_ref=? LIMIT 1",
+            )
+            .get(command.literature_id, command.source_ref) as
+            | { link_id: string; removed_at: string | null }
+            | undefined;
+          if (bySource) {
+            result =
+              bySource.removed_at !== null
+                ? ({
+                    kind: "removed-not-restored",
+                  } satisfies AttachmentImportLinkStorageResult)
+                : ({
+                    kind: "existing",
+                    link: loadLinkById(db, bySource.link_id)!,
+                  } satisfies AttachmentImportLinkStorageResult);
+            break;
+          }
+        }
+        const byUrl = db
+          .prepare(
+            "SELECT link_id,removed_at FROM literature_links WHERE literature_id=? AND url=?",
+          )
+          .get(command.literature_id, command.url) as
+          | { link_id: string; removed_at: string | null }
+          | undefined;
+        if (byUrl) {
+          result =
+            byUrl.removed_at !== null
+              ? ({
+                  kind: "removed-not-restored",
+                } satisfies AttachmentImportLinkStorageResult)
+              : ({
+                  kind: "existing",
+                  link: loadLinkById(db, byUrl.link_id)!,
+                } satisfies AttachmentImportLinkStorageResult);
+          break;
+        }
+        if (
+          activeAttachmentCount(db, command.literature_id) >=
+          ATTACHMENT_LIMITS.max_per_literature
+        ) {
+          result = {
+            kind: "limit",
+          } satisfies AttachmentImportLinkStorageResult;
+          break;
+        }
+        const linkId = randomUUID();
+        db.prepare(
+          "INSERT INTO literature_links(link_id,literature_id,url,label,source_ref,added_at,removed_at) VALUES(?,?,?,?,?,?,NULL)",
+        ).run(
+          linkId,
+          command.literature_id,
+          command.url,
+          command.label,
+          command.source_ref,
+          command.now,
+        );
+        result = {
+          kind: "created",
+          link: loadLinkById(db, linkId)!,
+        } satisfies AttachmentImportLinkStorageResult;
         break;
       }
       case "add-link": {
@@ -1145,6 +1339,20 @@ export function runNoteStorage(
       requireVisibleLiterature(db, String(row.literature_id));
       return mapNoteFull(row);
     });
+  if (command.kind === "find-by-source-ref")
+    return read(db, () => {
+      const row = db
+        .prepare(
+          `SELECT note_id,literature_id,title,body,revision,created_at,updated_at,created_by,updated_by,source_ref,source_sha256,removed_at
+           FROM literature_notes
+           WHERE literature_id=? AND source_ref=?
+           LIMIT 1`,
+        )
+        .get(command.literature_id, command.source_ref) as
+        | Record<string, unknown>
+        | undefined;
+      return row ? mapNoteFull(row) : null;
+    });
   if (command.kind === "export")
     return read(db, () => {
       requireVisibleLiterature(db, command.literature_id);
@@ -1229,16 +1437,27 @@ export function runNoteStorage(
         }
         const currentTitle = row.title === null ? null : String(row.title);
         const currentBody = String(row.body);
+        const currentSourceSha =
+          row.source_sha256 === null ? null : String(row.source_sha256);
         const nextTitle =
           command.title !== undefined ? command.title : currentTitle;
         const nextBody =
           command.body !== undefined ? command.body : currentBody;
-        if (nextTitle !== currentTitle || nextBody !== currentBody) {
+        const nextSourceSha =
+          command.source_sha256 !== undefined
+            ? command.source_sha256
+            : currentSourceSha;
+        if (
+          nextTitle !== currentTitle ||
+          nextBody !== currentBody ||
+          nextSourceSha !== currentSourceSha
+        ) {
           db.prepare(
-            "UPDATE literature_notes SET title=?,body=?,revision=revision+1,updated_at=?,updated_by=? WHERE note_id=?",
+            "UPDATE literature_notes SET title=?,body=?,source_sha256=?,revision=revision+1,updated_at=?,updated_by=? WHERE note_id=?",
           ).run(
             nextTitle,
             nextBody,
+            nextSourceSha,
             command.now,
             command.actor,
             command.note_id,

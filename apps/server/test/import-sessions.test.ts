@@ -676,28 +676,150 @@ it("uploads a valid unverified PDF once, requests hashes for existing PDFs and r
         )
       ).status,
     ).toBe("existing");
-    const conflict = await f.create("pdf");
+    // Different PDF hash triggers byte upload and saves as attachment (ADR 0080).
+    const differing = await f.create("pdf");
     await f.app.importSessions.putData(
-      conflict.batch_id,
+      differing.batch_id,
       0,
       data([pdfRecord("pdf")]),
     );
-    await f.app.importSessions.confirm(conflict.batch_id);
-    const conflictFile = (
-      await f.app.importSessions.missingFiles(conflict.batch_id)
+    await f.app.importSessions.confirm(differing.batch_id);
+    const diffFile = (
+      await f.app.importSessions.missingFiles(differing.batch_id)
+    ).items[0]!;
+    const pdf2 = workbenchPdf("10.5555/different-pdf-2");
+    const sha2 = createHash("sha256").update(pdf2).digest("hex");
+    expect(
+      await f.app.importSessions.reportHash(
+        differing.batch_id,
+        diffFile.file_id,
+        sha2,
+      ),
+    ).toMatchObject({
+      status: "pending",
+      action: "upload",
+      reason: "differs-from-primary",
+    });
+    const attached = await f.app.importSessions.upload(
+      differing.batch_id,
+      diffFile.file_id,
+      chunks(pdf2),
+    );
+    expect(attached).toMatchObject({
+      status: "attached",
+      sha256: sha2,
+      reason: null,
+    });
+    expect(
+      f.sql<
+        {
+          status: string;
+          reason: string | null;
+          file_use: string | null;
+          source_url: string | null;
+        }[]
+      >(
+        `SELECT status,reason,file_use,source_url FROM import_files WHERE file_id='${diffFile.file_id}'`,
+      ),
+    ).toEqual([
+      {
+        status: "uploaded",
+        reason: "differs-from-primary",
+        file_use: "attachment",
+        source_url: null,
+      },
+    ]);
+    expect(
+      (await f.app.library.detail(diffFile.literature_id)).primary_pdf?.asset
+        .sha256,
+    ).toBe(sha);
+    const listedAtts = (await f.app.attachments.query({
+      operation: "list",
+      request: { literature_id: diffFile.literature_id },
+    })) as import("@sciretriever/contracts").AttachmentListResult;
+    expect(listedAtts.files).toHaveLength(1);
+    expect(listedAtts.files[0]).toMatchObject({
+      sha256: sha2,
+      media_type: "application/pdf",
+    });
+    const diffReport = await f.app.importSessions.report(differing.batch_id);
+    expect(diffReport.batch.state).toBe("finished");
+    expect(diffReport.summary.files).toMatchObject({ attached: 1 });
+    expect(diffReport.summary.attachments).toMatchObject({
+      differs_from_primary: 1,
+      differs_from_primary_items: [
+        expect.objectContaining({
+          literature_id: diffFile.literature_id,
+          file_name: diffFile.file_name,
+        }),
+      ],
+    });
+    // Re-importing the same differing PDF settles directly as existing via /hash.
+    const sameDiff = await f.create("pdf");
+    await f.app.importSessions.putData(
+      sameDiff.batch_id,
+      0,
+      data([pdfRecord("pdf")]),
+    );
+    await f.app.importSessions.confirm(sameDiff.batch_id);
+    const sameDiffFile = (
+      await f.app.importSessions.missingFiles(sameDiff.batch_id)
     ).items[0]!;
     expect(
+      await f.app.importSessions.reportHash(
+        sameDiff.batch_id,
+        sameDiffFile.file_id,
+        sha2,
+      ),
+    ).toMatchObject({ status: "existing", sha256: sha2 });
+    expect(
       (
-        await f.app.importSessions.reportHash(
-          conflict.batch_id,
-          conflictFile.file_id,
-          "b".repeat(64),
-        )
-      ).status,
-    ).toBe("conflict");
-    expect(f.sql<{ n: number }[]>("SELECT count(*) n FROM assets")[0]!.n).toBe(
-      1,
+        (await f.app.attachments.query({
+          operation: "list",
+          request: { literature_id: diffFile.literature_id },
+        })) as import("@sciretriever/contracts").AttachmentListResult
+      ).files,
+    ).toHaveLength(1);
+
+    // Legacy conflict rows from pre-ADR-0080 batches remain readable.
+    const legacyConflict = await f.create("pdf");
+    await f.app.importSessions.putData(
+      legacyConflict.batch_id,
+      0,
+      data([pdfRecord("pdf")]),
     );
+    await f.app.importSessions.confirm(legacyConflict.batch_id);
+    const legacyFile = (
+      await f.app.importSessions.missingFiles(legacyConflict.batch_id)
+    ).items[0]!;
+    {
+      const db = new DatabaseSync(join(f.home, "catalog.sqlite"));
+      try {
+        db.prepare(
+          `UPDATE import_files SET status='conflict',sha256=?,reason='intake-file-conflict',file_use=NULL,media_type=NULL,attachment_source_ref=NULL WHERE file_id=?`,
+        ).run("f".repeat(64), legacyFile.file_id);
+      } finally {
+        db.close();
+      }
+    }
+    const allLegacyFiles = await f.app.importSessions.missingFiles(
+      legacyConflict.batch_id,
+      null,
+      50,
+      false,
+    );
+    expect(allLegacyFiles.items[0]).toMatchObject({
+      file_id: legacyFile.file_id,
+      use: "primary-pdf",
+      status: "conflict",
+      reason: "intake-file-conflict",
+    });
+    expect(
+      (await f.app.importSessions.report(legacyConflict.batch_id)).summary.files
+        .conflicts,
+    ).toBe(1);
+    await f.app.importSessions.finish(legacyConflict.batch_id);
+
     const missing = await f.create("missing");
     await f.app.importSessions.putData(
       missing.batch_id,
@@ -882,25 +1004,21 @@ it("binds PDF publication to the metadata at upload start and serializes conflic
     await f.app.importSessions.confirm(again.batch_id);
     const existing = (await f.app.importSessions.missingFiles(again.batch_id))
       .items[0]!;
-    const hashes = await Promise.allSettled([
-      f.app.importSessions.reportHash(
+    const matchingSha = createHash("sha256").update(bytes).digest("hex");
+    expect(
+      await f.app.importSessions.reportHash(
         again.batch_id,
         existing.file_id,
-        createHash("sha256").update(bytes).digest("hex"),
+        matchingSha,
       ),
+    ).toMatchObject({ status: "existing", sha256: matchingSha });
+    await expect(
       f.app.importSessions.reportHash(
         again.batch_id,
         existing.file_id,
         "c".repeat(64),
       ),
-    ]);
-    expect(hashes.filter((h) => h.status === "fulfilled")).toHaveLength(1);
-    expect(hashes.filter((h) => h.status === "rejected")).toEqual([
-      {
-        status: "rejected",
-        reason: expect.objectContaining({ code: "intake-file-conflict" }),
-      },
-    ]);
+    ).rejects.toMatchObject({ code: "intake-file-conflict" });
     expect(f.sql<{ n: number }[]>("SELECT count(*) n FROM assets")[0]!.n).toBe(
       1,
     );

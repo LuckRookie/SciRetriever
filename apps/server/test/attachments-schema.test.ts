@@ -142,9 +142,22 @@ describe("literature-attachments catalog addition", () => {
           "table:literature_notes",
         ]);
 
-        // Existing tables and triggers remain byte-identical.
+        // Existing tables and triggers remain byte-identical, except the 3 additive nullable columns on import_files.
         for (const [key, prior] of beforeObjects) {
-          expect(afterObjects.get(key)?.sql).toBe(prior.sql);
+          if (key === "table:import_files") {
+            const cols = afterDb
+              .prepare(
+                "SELECT name, type, [notnull] FROM pragma_table_info('import_files') WHERE name IN ('file_use','media_type','attachment_source_ref') ORDER BY cid",
+              )
+              .all();
+            expect(cols).toEqual([
+              { name: "file_use", type: "TEXT", notnull: 0 },
+              { name: "media_type", type: "TEXT", notnull: 0 },
+              { name: "attachment_source_ref", type: "TEXT", notnull: 0 },
+            ]);
+          } else {
+            expect(afterObjects.get(key)?.sql).toBe(prior.sql);
+          }
         }
         expect(afterDb.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 

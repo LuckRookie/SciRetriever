@@ -43,7 +43,7 @@ python3 "$SKILL_DIR/scripts/connection.py" mcp search_library --args @"$WORK_DIR
 
 ## 批注
 
-使用者在阅读页上划线、框选、写笔记，都是批注。它们是使用者自己的数据，不是文献事实。
+使用者在阅读页上划线、框选、写笔记，都是批注。它们是使用者自己的数据，不是文献事实。挂在整篇文献上的笔记不是批注，见 [organize.md](organize.md#附件与笔记)。
 
 - **读**：`marks_query`。`{operation: "list", request: {literature_id}}` 按阅读顺序列出一篇文献的批注：颜色（黄、蓝、绿、红、紫，默认含义依次是重点、方法、结论、疑问、待查）、所划原文、笔记、在 PDF 与全文上的位置。`{operation: "export", request: {literature_id, format: "markdown"|"json"}}` 导出。向使用者转述时说清是他自己划的、写的。
 - **写**：`marks_manage`，只在使用者要你划线或记笔记时用。

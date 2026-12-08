@@ -2135,6 +2135,10 @@ async function createApplicationOwned(
       clueReader,
       originalTextBibliography,
     );
+    attachments = new AttachmentService(database, files, (file, signal) =>
+      acceptPdfFile(file, 20000, signal),
+    );
+    const notes = new NoteService(database, (id) => library.detail(id));
     importSessions = new ImportSessionService(
       database,
       identity,
@@ -2144,6 +2148,8 @@ async function createApplicationOwned(
       artifactRecovery,
       {
         ...options.importSessions,
+        attachments,
+        notes,
         clueReader,
         recognition: intakeRecognition,
         onMetadataImportIdle: () => {
@@ -2246,10 +2252,6 @@ async function createApplicationOwned(
       methods: readonly (keyof T)[],
     ): T | null =>
       value ? guardRuntimeMethods(value, methods, admission) : null;
-    attachments = new AttachmentService(database, files, (file, signal) =>
-      acceptPdfFile(file, 20000, signal),
-    );
-    const notes = new NoteService(database, (id) => library.detail(id));
     const application: Application = {
       capture: guardRuntimeMethods(
         (capture = new CaptureService(

@@ -331,6 +331,7 @@ export const FILE_STATES: Record<IntakeFileState, string> = {
   pending: "待上传",
   uploaded: "已上传",
   existing: "已有",
+  attached: "已存附件",
   conflict: "冲突",
 };
 const EXCLUDED: Record<string, string> = {

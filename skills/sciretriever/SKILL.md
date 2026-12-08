@@ -29,6 +29,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 | 加入、移出、删除、识别书目                      | [use.md](use.md#整理文献库)             |
 | 读写批注（划线、笔记）                          | [use.md](use.md#批注)                   |
 | 文件夹、标签、保存的筛选、导出书目              | [organize.md](organize.md)              |
+| 附件与笔记                                      | [organize.md](organize.md#附件与笔记)   |
 | 找出并合并疑似重复的文献                        | [organize.md](organize.md#疑似重复)     |
 | 获取 PDF、解析全文                              | [use.md](use.md#获取-pdf-与解析全文)    |
 | 任务进度与失败原因、取不到 PDF 之后、加工、翻译 | [tasks.md](tasks.md)                    |
@@ -43,5 +44,5 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 - **要他看某篇文献、某一段、某个批次或页面时用 `shared_view_show`**（见 [use.md](use.md#共同视野)）。只在网页没开着（`shared_view_show` 返回 `open_pages` 为 0）时才给网页地址。
 - **联网、费用与写库先问。** 访问外部书目来源、获取 PDF、解析全文、加工与翻译要使用者明确同意，同意只对他说的那批有效。删除前说清能否恢复。
 - **以服务端的当前状态为准。** 中断或出错后先读批次或任务的状态，再继续。提交返回只表示后台已开始，不等于完成。
-- 入库可以命中已有文献、补全未填写的字段；不替换已有主 PDF，冲突照实报告。
+- 入库可以命中已有文献、补全未填写的字段；不替换已有主 PDF：内容不同的 PDF 挂成这篇的附件（`attached`），照实报告“与主 PDF 不同，已作为附件保存”，要换成主 PDF 由使用者决定（[import.md](import.md#结果怎样处理)）。
 - 不读、不传使用者的浏览器 Cookie 或其他外部服务的凭据。

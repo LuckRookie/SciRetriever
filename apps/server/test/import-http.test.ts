@@ -690,15 +690,48 @@ it("opens literature PDF supplement to Web key and Web login, collects candidate
       },
     });
 
-    const conflict = await upload(WORKBENCH_TEST_PASSWORD, pdf2);
-    expect(conflict.status).toBe(200);
-    expect((await conflict.json()).result).toMatchObject({
+    const attached = await upload(
+      WORKBENCH_TEST_PASSWORD,
+      pdf2,
+      "supplement.pdf",
+    );
+    expect(attached.status).toBe(200);
+    expect((await attached.json()).result).toMatchObject({
       batch_id: firstBody.batch_id,
-      file: { status: "conflict", reason: "intake-file-conflict" },
+      file: { status: "attached", reason: null },
     });
     expect((await app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
       firstBody.file.sha256,
     );
+    const listedAttachments = (await app.attachments.query({
+      operation: "list",
+      request: { literature_id: litId },
+    })) as import("@sciretriever/contracts").AttachmentListResult;
+    expect(listedAttachments.files).toHaveLength(1);
+    expect(listedAttachments.files[0]).toMatchObject({
+      label: "supplement.pdf",
+      media_type: "application/pdf",
+    });
+
+    // Uploading the same differing PDF again recognizes it as already attached.
+    const sameAttached = await upload(
+      WORKBENCH_TEST_PASSWORD,
+      pdf2,
+      "supplement.pdf",
+    );
+    expect(sameAttached.status).toBe(200);
+    expect((await sameAttached.json()).result).toMatchObject({
+      batch_id: firstBody.batch_id,
+      file: { status: "existing", reason: null },
+    });
+    expect(
+      (
+        (await app.attachments.query({
+          operation: "list",
+          request: { literature_id: litId },
+        })) as import("@sciretriever/contracts").AttachmentListResult
+      ).files,
+    ).toHaveLength(1);
   } finally {
     await server.close();
     await session.close();

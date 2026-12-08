@@ -93,7 +93,7 @@ it("preserves per-record rejection and stable fallback keys without installing a
 });
 
 it.each(["bibtex", "biblatex"] as const)(
-  "reads Zotero %s attachments, selects the first PDF and counts the rest",
+  "reads Zotero %s attachments, marks the first PDF preferred and keeps the rest as attachments",
   (format) => {
     const source = String.raw`@article{one,
       title = {Attachments},
@@ -104,6 +104,14 @@ it.each(["bibtex", "biblatex"] as const)(
       record = result.items[0]!.record!;
     expect(record.files).toEqual([
       {
+        external_id: "files/123/page.html",
+        file_name: "page.html",
+        media_type: "text/html",
+        preferred: false,
+        size_bytes: null,
+        sha256: null,
+      },
+      {
         external_id: "files/123/Smith 2020.pdf",
         file_name: "Smith 2020.pdf",
         media_type: "application/pdf",
@@ -111,11 +119,16 @@ it.each(["bibtex", "biblatex"] as const)(
         size_bytes: null,
         sha256: null,
       },
+      {
+        external_id: "files/123/other.PDF",
+        file_name: "other.PDF",
+        media_type: "application/pdf",
+        preferred: false,
+        size_bytes: null,
+        sha256: null,
+      },
     ]);
-    expect(result.excluded).toEqual([
-      { kind: "non-pdf-file", count: 1 },
-      { kind: "additional-file", count: 1 },
-    ]);
+    expect(result.excluded).toEqual([]);
     expect(parseImportData({ records: [record] }).records[0]).toEqual(record);
     expect(adapter.decode(source, 0)).toEqual(result);
   },
@@ -206,10 +219,34 @@ it("uses each RIS L1 as a path and hides EndNote and absolute directories", () =
     "local-file:2:2:0:EndNote Paper.pdf",
     "local-file:2:3:0:EndNote Paper.pdf",
   ]);
+  expect(result.items[0]!.record!.files).toEqual([
+    {
+      external_id: "local-file:2:0:0:EndNote Paper.pdf",
+      file_name: "EndNote Paper.pdf",
+      media_type: "application/pdf",
+      preferred: true,
+      size_bytes: null,
+      sha256: null,
+    },
+    {
+      external_id: "files/123/another.pdf",
+      file_name: "another.pdf",
+      media_type: "application/pdf",
+      preferred: false,
+      size_bytes: null,
+      sha256: null,
+    },
+    {
+      external_id: "files/123/note.txt",
+      file_name: "note.txt",
+      media_type: "text/plain",
+      preferred: false,
+      size_bytes: null,
+      sha256: null,
+    },
+  ]);
   expect(result.items[0]!.record!.external_id).toBe("endnote-paper");
   expect(result.excluded).toEqual([
-    { kind: "additional-file", count: 1 },
-    { kind: "non-pdf-file", count: 1 },
     { kind: "invalid-file-reference", count: 1 },
   ]);
   expect(JSON.stringify(result)).not.toMatch(/Users|Example|123-private/u);

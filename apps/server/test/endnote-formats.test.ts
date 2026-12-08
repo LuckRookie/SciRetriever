@@ -415,4 +415,137 @@ describe("attachment references named twice", () => {
       await rm(home, { recursive: true, force: true });
     }
   }, 60000);
+
+  it("keeps multiple EndNote tagged and XML attachments with the first valid PDF preferred and attaches them on intake", async () => {
+    const taggedMulti = [
+      "%0 Journal Article",
+      "%T Synthetic multi-attachment tagged paper",
+      "%R 10.5555/synth.multi.enw",
+      "%> internal-pdf://1111111111/summary.txt",
+      "%> internal-pdf://2222222222/main.pdf",
+      "%> internal-pdf://3333333333/supplement.pdf",
+      "",
+    ].join("\n");
+    const decodedTagged = decode("endnote-tagged", taggedMulti);
+    expect(decodedTagged.excluded).toEqual([]);
+    expect(decodedTagged.items[0]!.record!.files).toEqual([
+      expect.objectContaining({
+        external_id: "1111111111",
+        file_name: "summary.txt",
+        media_type: "text/plain",
+        preferred: false,
+      }),
+      expect.objectContaining({
+        external_id: "2222222222",
+        file_name: "main.pdf",
+        media_type: "application/pdf",
+        preferred: true,
+      }),
+      expect.objectContaining({
+        external_id: "3333333333",
+        file_name: "supplement.pdf",
+        media_type: "application/pdf",
+        preferred: false,
+      }),
+    ]);
+
+    const xmlMulti = `<?xml version="1.0" encoding="UTF-8"?>
+<xml><records><record>
+<ref-type name="Journal Article">17</ref-type>
+<titles><title>Synthetic multi-attachment XML paper</title></titles>
+<electronic-resource-num>10.5555/synth.multi.xml</electronic-resource-num>
+<urls><pdf-urls>
+<url>internal-pdf://4444444444/dataset.csv</url>
+<url>internal-pdf://5555555555/article.pdf</url>
+<url>internal-pdf://6666666666/si.pdf</url>
+</pdf-urls></urls>
+</record></records></xml>`;
+    const decodedXml = decode("endnote-xml", xmlMulti);
+    expect(decodedXml.excluded).toEqual([]);
+    expect(decodedXml.items[0]!.record!.files).toEqual([
+      expect.objectContaining({
+        external_id: "4444444444",
+        file_name: "dataset.csv",
+        media_type: "text/csv",
+        preferred: false,
+      }),
+      expect.objectContaining({
+        external_id: "5555555555",
+        file_name: "article.pdf",
+        media_type: "application/pdf",
+        preferred: true,
+      }),
+      expect.objectContaining({
+        external_id: "6666666666",
+        file_name: "si.pdf",
+        media_type: "application/pdf",
+        preferred: false,
+      }),
+    ]);
+
+    // End-to-end intake attaches the primary PDF plus both attachment files.
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-endnote-multi-"));
+    const app = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { lookup_ports: [], topic_search_ports: [] },
+    });
+    async function* stream(bytes: Uint8Array) {
+      yield bytes;
+    }
+    const { workbenchPdf } = await import(
+      "../src/workbench/synthetic-fixture.js"
+    );
+    try {
+      const batch = await app.importSessions.create(
+        {
+          format: "endnote-tagged",
+          source: null,
+          scope: "multi-attachment tagged",
+          file_name: "multi.enw",
+        },
+        { kind: "local", origin: "web" },
+      );
+      await app.importSessions.putData(batch.batch_id, 0, taggedMulti);
+      await app.importSessions.confirm(batch.batch_id);
+      const pending = (await app.importSessions.missingFiles(batch.batch_id))
+        .items;
+      expect(pending.map((f) => [f.file_name, f.use]).sort()).toEqual(
+        [
+          ["main.pdf", "primary-pdf"],
+          ["summary.txt", "attachment"],
+          ["supplement.pdf", "attachment"],
+        ].sort(),
+      );
+      for (const f of pending) {
+        const bytes =
+          f.file_name === "summary.txt"
+            ? Buffer.from("synthetic summary note\n")
+            : f.file_name === "main.pdf"
+              ? workbenchPdf("10.5555/synth.multi.main")
+              : workbenchPdf("10.5555/synth.multi.si");
+        const settled = await app.importSessions.upload(
+          batch.batch_id,
+          f.file_id,
+          stream(bytes),
+        );
+        expect(settled.status).toBe("uploaded");
+      }
+      const report = await app.importSessions.report(batch.batch_id, null, 200);
+      expect(report.batch.state).toBe("finished");
+      expect(report.summary.attachments).toMatchObject({ files: 2 });
+      const litId = report.items[0]!.literature_id!;
+      const listed = (await app.attachments.query({
+        operation: "list",
+        request: { literature_id: litId },
+      })) as import("@sciretriever/contracts").AttachmentListResult;
+      expect(listed.primary_pdf).not.toBeNull();
+      expect(listed.files.map((a) => a.label).sort()).toEqual([
+        "summary.txt",
+        "supplement.pdf",
+      ]);
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 60000);
 });

@@ -10,10 +10,11 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import {
   ATTACHMENT_LIMITS,
   ContractValidationError,
+  inferAttachmentMediaType,
   parseArtifactRef,
   parseAttachmentFileItem,
   parseAttachmentId,
@@ -47,7 +48,9 @@ import type {
 import type { FileStore } from "../storage/files/store.js";
 import type {
   AttachmentAddFileStorageResult,
+  AttachmentImportLinkStorageResult,
   StoredAttachmentAsset,
+  StoredPdfAttachmentAsset,
 } from "../storage/sqlite/attachments-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 
@@ -55,41 +58,6 @@ const UPLOAD_TTL_MS = 10 * 60 * 1000;
 const UPLOAD_MAX_CONCURRENT = 4;
 const DISK_RESERVE_BYTES = 256 * 1024 * 1024;
 const PDF_MAGIC = Buffer.from("%PDF-", "ascii");
-
-const EXTENSION_MEDIA_TYPES: Readonly<Record<string, string>> = {
-  ".pdf": "application/pdf",
-  ".html": "text/html",
-  ".htm": "text/html",
-  ".xhtml": "application/xhtml+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".avif": "image/avif",
-  ".bmp": "image/bmp",
-  ".tif": "image/tiff",
-  ".tiff": "image/tiff",
-  ".txt": "text/plain",
-  ".md": "text/markdown",
-  ".markdown": "text/markdown",
-  ".csv": "text/csv",
-  ".tsv": "text/tab-separated-values",
-  ".json": "application/json",
-  ".xml": "application/xml",
-  ".epub": "application/epub+zip",
-  ".zip": "application/zip",
-  ".rtf": "application/rtf",
-  ".doc": "application/msword",
-  ".docx":
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".xls": "application/vnd.ms-excel",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".ppt": "application/vnd.ms-powerpoint",
-  ".pptx":
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-};
 
 export class AttachmentError extends Error {
   constructor(
@@ -105,12 +73,7 @@ export function resolveAttachmentMediaType(
   fileName: string,
   headerBytes: Uint8Array,
 ): string {
-  const cleaned = declared?.split(";")[0]?.trim().toLowerCase() ?? "";
-  let resolved =
-    cleaned.length > 0
-      ? cleaned
-      : (EXTENSION_MEDIA_TYPES[extname(fileName).toLowerCase()] ??
-        "application/octet-stream");
+  let resolved = inferAttachmentMediaType(declared, fileName);
   if (resolved === "application/pdf") {
     const isPdf =
       headerBytes.byteLength >= PDF_MAGIC.byteLength &&
@@ -149,12 +112,26 @@ export type AddAttachmentFileResult =
       readonly primary_pdf: AttachmentPrimaryPdf;
     };
 
+export type AddAttachmentFileForIntakeResult =
+  | {
+      readonly kind: "created" | "existing";
+      readonly attachment: AttachmentFileItem;
+    }
+  | {
+      readonly kind: "already-primary";
+      readonly primary_pdf: AttachmentPrimaryPdf;
+    }
+  | { readonly kind: "removed-not-restored"; readonly sha256: string };
+
 export interface AddAttachmentStreamInput {
   readonly literature_id: string;
   readonly file_name: string;
   readonly label?: string | null;
   readonly media_type?: string | null;
   readonly source_ref?: string | null;
+  readonly restore_removed?: boolean;
+  readonly expected_sha256?: string | null;
+  readonly size_bytes?: number | null;
   readonly chunks: AsyncIterable<Uint8Array>;
   readonly signal?: AbortSignal;
 }
@@ -584,6 +561,22 @@ export class AttachmentService {
   async addFileStream(
     input: AddAttachmentStreamInput,
   ): Promise<AddAttachmentFileResult> {
+    const outcome = await this.addFileStreamDetailed(input);
+    if (outcome.kind === "already-primary") {
+      return {
+        attachment: null,
+        already_primary: true,
+        primary_pdf: outcome.primary_pdf,
+      };
+    }
+    if (outcome.kind === "removed-not-restored")
+      throw new AttachmentError("attachment-removed");
+    return { attachment: outcome.attachment };
+  }
+
+  async addFileStreamDetailed(
+    input: AddAttachmentStreamInput,
+  ): Promise<AddAttachmentFileForIntakeResult> {
     if (!this.files) throw new AttachmentError("attachment-unavailable");
     const literature_id = parseLiteratureId(input.literature_id);
     const file_name = parseIntakeFileName(input.file_name);
@@ -591,6 +584,7 @@ export class AttachmentService {
       input.label != null
         ? parseAttachmentLabel(input.label)
         : defaultLabelFromFileName(file_name);
+    const restoreRemoved = input.restore_removed !== false;
     assertDiskSpace(this.files.root, 0);
 
     const stage = await this.files.stage({
@@ -622,6 +616,18 @@ export class AttachmentService {
       if (totalBytes === 0) throw new AttachmentError("attachment-empty");
       assertDiskSpace(this.files.root, 0);
       const finalized = await stage.seal();
+      if (
+        input.expected_sha256 !== undefined &&
+        input.expected_sha256 !== null &&
+        input.expected_sha256 !== finalized.sha256
+      )
+        throw new AttachmentError("intake-file-hash-mismatch");
+      if (
+        input.size_bytes !== undefined &&
+        input.size_bytes !== null &&
+        input.size_bytes !== finalized.size
+      )
+        throw new AttachmentError("intake-file-size-mismatch");
       const header = Buffer.concat(headerChunks);
       const media_type = resolveAttachmentMediaType(
         input.media_type,
@@ -634,6 +640,8 @@ export class AttachmentService {
           literature_id,
           sha256: finalized.sha256,
           byte_size: finalized.size,
+          source_ref: input.source_ref ?? null,
+          restore_removed: restoreRemoved,
         },
         input.signal,
       )) as
@@ -641,6 +649,7 @@ export class AttachmentService {
             readonly status: "already-primary";
             readonly primary_pdf: AttachmentPrimaryPdf;
           }
+        | { readonly status: "removed-not-restored" }
         | {
             readonly status: "existing";
             readonly attachment: AttachmentFileItem;
@@ -662,15 +671,22 @@ export class AttachmentService {
         await stage.close();
         staged = true;
         return {
-          attachment: null,
-          already_primary: true,
+          kind: "already-primary",
           primary_pdf: prepared.primary_pdf,
         };
+      }
+      if (prepared.status === "removed-not-restored") {
+        await stage.close();
+        staged = true;
+        return { kind: "removed-not-restored", sha256: finalized.sha256 };
       }
       if (prepared.status === "existing") {
         await stage.close();
         staged = true;
-        return { attachment: parseAttachmentFileItem(prepared.attachment) };
+        return {
+          kind: "existing",
+          attachment: parseAttachmentFileItem(prepared.attachment),
+        };
       }
 
       let relative_path: string;
@@ -702,21 +718,102 @@ export class AttachmentService {
           relative_path,
           label,
           source_ref: input.source_ref ?? null,
+          restore_removed: restoreRemoved,
           now: new Date().toISOString(),
         },
         input.signal,
       )) as AttachmentAddFileStorageResult;
       if (committed.kind === "already-primary") {
         return {
-          attachment: null,
-          already_primary: true,
+          kind: "already-primary",
           primary_pdf: committed.primary_pdf,
         };
       }
-      return { attachment: parseAttachmentFileItem(committed.attachment) };
+      if (committed.kind === "removed-not-restored") {
+        return { kind: "removed-not-restored", sha256: finalized.sha256 };
+      }
+      return {
+        kind: committed.created ? "created" : "existing",
+        attachment: parseAttachmentFileItem(committed.attachment),
+      };
     } finally {
       if (!staged) await stage.close().catch(() => undefined);
     }
+  }
+
+  async importLink(input: {
+    readonly literature_id: string;
+    readonly url: string;
+    readonly label: string | null;
+    readonly source_ref: string | null;
+    readonly now?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<AttachmentImportLinkStorageResult> {
+    const literature_id = parseLiteratureId(input.literature_id);
+    const url = validateAttachmentUrl(input.url);
+    if (!url) throw new AttachmentError("link-invalid");
+    let label: string;
+    if (input.label !== null && input.label.trim().length > 0) {
+      const cleaned = input.label
+        .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+        .trim()
+        .normalize("NFC");
+      label =
+        cleaned.length > 0
+          ? parseAttachmentLabel(
+              cleaned.slice(0, ATTACHMENT_LIMITS.label_max_length),
+            )
+          : defaultLabelFromUrl(url);
+    } else {
+      label = defaultLabelFromUrl(url);
+    }
+    return (await this.database.attachments(
+      {
+        kind: "import-link",
+        literature_id,
+        url,
+        label,
+        source_ref: input.source_ref,
+        now: input.now ?? new Date().toISOString(),
+      },
+      input.signal,
+    )) as AttachmentImportLinkStorageResult;
+  }
+
+  async findPdfBySha256(
+    literature_id: string,
+    sha256: string,
+    signal?: AbortSignal,
+  ): Promise<StoredPdfAttachmentAsset | null> {
+    return (await this.database.attachments(
+      {
+        kind: "find-pdf-by-sha256",
+        literature_id: parseLiteratureId(literature_id),
+        sha256,
+      },
+      signal,
+    )) as StoredPdfAttachmentAsset | null;
+  }
+
+  async checkIntakeSourceRef(
+    literature_id: string,
+    source_ref: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly removed: boolean;
+    readonly active_sha256s: readonly string[];
+  }> {
+    return (await this.database.attachments(
+      {
+        kind: "check-intake-source-ref",
+        literature_id: parseLiteratureId(literature_id),
+        source_ref,
+      },
+      signal,
+    )) as {
+      readonly removed: boolean;
+      readonly active_sha256s: readonly string[];
+    };
   }
 
   private async setPrimary(

@@ -2,6 +2,7 @@ import {
   ContractValidationError,
   EMPTY_METADATA,
   importString,
+  inferAttachmentMediaType,
   parseImportData,
   type ImportExcluded,
   type ImportFile,
@@ -45,9 +46,17 @@ function fileReference(
   path: string,
   position: string,
   internalPdfIds = false,
+  declaredType = "",
+  preferred = true,
 ): ImportFile | null {
   try {
     path = importString(path);
+    const resolveMediaType = (name: string) =>
+      declaredType === "pdf" ||
+      declaredType === "application/pdf" ||
+      /\.pdf$/iu.test(name)
+        ? "application/pdf"
+        : inferAttachmentMediaType(declaredType || null, name);
     // EndNote's `internal-pdf://<folder>/<name>` (6.4.14): the folder is the
     // attachment's ID, compared as “ID/file name” with delivered paths.
     const internal = internalPdfIds
@@ -75,8 +84,8 @@ function fileReference(
               {
                 external_id: folder,
                 file_name: name,
-                media_type: "application/pdf",
-                preferred: true,
+                media_type: resolveMediaType(name),
+                preferred,
               },
             ],
           },
@@ -113,8 +122,8 @@ function fileReference(
             {
               external_id,
               file_name,
-              media_type: "application/pdf",
-              preferred: true,
+              media_type: resolveMediaType(file_name),
+              preferred,
             },
           ],
         },
@@ -126,7 +135,12 @@ function fileReference(
   }
 }
 
-/** Pure conversion. L1 is a whole path; BibTeX file uses escaped : / ; fields. */
+/**
+ * Pure conversion (6.1, 6.4.14). L1 / EndNote tags are whole paths; BibTeX file
+ * uses escaped : / ; fields. The first valid PDF is preferred (primary PDF
+ * candidate); every other valid PDF or non-PDF reference is emitted with
+ * `preferred: false` as an attachment reference.
+ */
 export function bibliographyAttachments(
   fields: readonly string[],
   bibtex: boolean,
@@ -140,26 +154,28 @@ export function bibliographyAttachments(
   const exclude = (kind: string) =>
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   let index = 0;
+  let hasPreferredPdf = false;
   for (const field of fields)
     for (const value of bibtex ? splitEscaped(field, ";") : [field]) {
       if (!value.trim()) continue;
       const attachment = bibtex
         ? bibAttachment(value.trim())
         : { path: value, type: "" };
-      const file = fileReference(
+      const parsed = fileReference(
         attachment.path,
         `${sequence}:${recordIndex}:${index++}`,
         internalPdfIds,
+        attachment.type,
+        false,
       );
-      if (!file) exclude("invalid-file-reference");
-      else if (
-        attachment.type !== "pdf" &&
-        attachment.type !== "application/pdf" &&
-        !/\.pdf$/iu.test(file.file_name)
-      )
-        exclude("non-pdf-file");
-      else if (files.length) exclude("additional-file");
-      else files.push(file);
+      if (!parsed) {
+        exclude("invalid-file-reference");
+        continue;
+      }
+      const isPreferred =
+        !hasPreferredPdf && parsed.media_type === "application/pdf";
+      if (isPreferred) hasPreferredPdf = true;
+      files.push(isPreferred ? { ...parsed, preferred: true } : parsed);
     }
   return {
     files,

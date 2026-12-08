@@ -25,6 +25,64 @@ export const ATTACHMENT_LIMITS = Object.freeze({
   url_max_length: 2048,
 });
 
+export const ATTACHMENT_EXTENSION_MEDIA_TYPES: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  ".pdf": "application/pdf",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".xhtml": "application/xhtml+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
+  ".json": "application/json",
+  ".xml": "application/xml",
+  ".epub": "application/epub+zip",
+  ".zip": "application/zip",
+  ".rtf": "application/rtf",
+  ".doc": "application/msword",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+});
+
+/** Infer an attachment's declared media type from its source declaration or file name (spec 5.6.1). */
+export function inferAttachmentMediaType(
+  declared: string | null | undefined,
+  fileName: string,
+): string {
+  const cleaned = declared?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (cleaned.length > 0) {
+    if (cleaned === "pdf") return "application/pdf";
+    if (MEDIA_TYPE_RE.test(cleaned)) return cleaned;
+    const byShort = ATTACHMENT_EXTENSION_MEDIA_TYPES[`.${cleaned}`];
+    if (byShort) return byShort;
+  }
+  const dot = fileName.lastIndexOf(".");
+  if (dot >= 0) {
+    const ext = fileName.slice(dot).toLowerCase();
+    const mapped = ATTACHMENT_EXTENSION_MEDIA_TYPES[ext];
+    if (mapped) return mapped;
+  }
+  return "application/octet-stream";
+}
+
 export type AttachmentSelector =
   | { readonly kind: "file"; readonly attachment_id: string }
   | { readonly kind: "link"; readonly link_id: string };

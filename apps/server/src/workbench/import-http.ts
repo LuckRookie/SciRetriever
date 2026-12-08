@@ -21,6 +21,7 @@ import {
   type ImportSessionService,
 } from "../entry/import-sessions.js";
 import { CaptureError } from "../entry/capture.js";
+import { AttachmentError } from "../literature/attachments.js";
 import { IntakeWithdrawalError } from "../literature/intake-withdrawal.js";
 import { withActivity } from "../logging/activity.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
@@ -42,15 +43,17 @@ const endpoints = INTAKE_HTTP_ENDPOINTS.filter(
 const model = `WebPageData = {url:string,title:string|null,meta:{attribute:name|property,key:string,content:string}[],json_ld:string[],is_pdf:boolean}
 IntakeData = { records: IntakeItem[], groups?: IntakeGroup[], excluded?: {kind:string,count:number}[] }
 IntakeGroup = {external_id:string,parent_external_id:string|null,name:string}
-IntakeItem = {external_id:string,metadata:LiteratureMetadata,source_type?:string|null,groups?:string[],user_tags?:string[],files?:IntakeFile[],annotations?:IntakeAnnotation[]}
+IntakeItem = {external_id:string,metadata:LiteratureMetadata,source_type?:string|null,groups?:string[],user_tags?:string[],files?:IntakeFile[],links?:IntakeLink[],notes?:IntakeNote[],annotations?:IntakeAnnotation[]}
 LiteratureMetadata = {title:string|null,authors:Author[],abstract:string|null,publication_date:string|null,publication_year:number|null,publication_form:journal-article|conference-paper|book-or-chapter|thesis|patent|report-or-standard|null,article_kind:research-article|review|letter-or-communication|perspective-or-commentary|correction-or-editorial|null,language:string|null,venue:string|null,publisher:string|null,volume:string|null,issue:string|null,pages:string|null,identifiers:{namespace:string,value:string}[],keywords:string[],subject_terms:string[]}
 Author = {kind:person|organization|unknown,display_name:string,given_name:string|null,family_name:string|null,orcid:string|null,affiliations:{name:string,ror:string|null}[]}
 IntakeFile = {external_id:string,file_name:string,media_type:string,preferred:boolean,size_bytes?:number|null,sha256?:string|null}
+IntakeLink = {external_id:string,url:string,label?:string|null}
+IntakeNote = {external_id:string,markdown:string,title?:string|null}
 IntakeAnnotation = {external_id:string,file_external_id:string,kind:highlight|underline|region|note|text|ink,quote?:string,note?:string,color?:string|null,page_index?:number|null,coordinate_space?:pdf-bottom-left|normalized-top-left,rects?:[number,number,number,number][]}
 IntakeBatch = {batch_id:string,kind:topic|citation|import|legacy,source:{system:string,library_id:string,identity:global|local|adhoc,name:string}|null,folder_ids:string[],state:collecting|running|finished|cancelled|withdrawn,result:completed|partial|failed|interrupted|null,initiated_by:string,created_at:string,confirmed_at:string|null,finished_at:string|null,label:string,default_label:string,renamed:boolean,request:object,counts:{hits:number,created:number,enriched:number,matched:number,rejected:number,restored:number,conflicts:number,possible_duplicates:number,needs_metadata:number},pdf:{has_pdf:number,unavailable:number,pending:number},full_text:{total:number,obtained:number,missing:number,exhausted:number},estimates:{acquire_pdf:number,parse:number},progress:{phase:metadata|files|closing,processed_items:number,total_items:number,files:object}|null,file_items:number,recognition:{state:idle|running|done|cancelled,recognized:number,total:number}|null}
-IntakeFileStatus = {file_id:string,external_id:string,record_external_id:string,literature_id:string,file_name:string,size_bytes:number|null,expected_sha256:string|null,action:upload|hash,status:pending|uploaded|existing|conflict,sha256:string|null,reason:string|null}
+IntakeFileStatus = {file_id:string,external_id:string,record_external_id:string,literature_id:string,file_name:string,use:primary-pdf|attachment,media_type?:string,size_bytes:number|null,expected_sha256:string|null,action:upload|hash,status:pending|uploaded|existing|attached|conflict,sha256:string|null,reason:string|null}
 IntakeItemResult = {sequence:number,record_index:number,external_id:string,disposition:created|enriched|matched|restored|conflict|rejected|excluded,literature_id:string|null,meta_literature_id:string|null,reason:string|null,line?:{number:number,text:string},candidates?:{title:string|null,first_author:string|null,publication_year:number|null,identifiers:{namespace:string,value:string}[]}[]}
-IntakeSummary = {full_text:{total:number,obtained:number,missing:number,exhausted:number},records:{created:number,enriched:number,matched:number,conflicts:number,rejected:number,restored:number,possible_duplicates:number,needs_metadata:number},files:{upload:number,hash:number,uploaded:number,existing:number,conflicts:number,missing:number,unpaired:number},annotations:{supported:number,unsupported:number,imported:number,deferred:number,importable?:number,by_reason?:{unsupported-kind,annotation-other-file,pdf-differs,file-missing,position-invalid,comment-too-long,quote-invalid,already-imported:number}},excluded:{kind:string,count:number}[],path_folders:{created:number,reused:number,placed:number}|null,lookup?:IntakeLookupSummary}
+IntakeSummary = {full_text:{total:number,obtained:number,missing:number,exhausted:number},records:{created:number,enriched:number,matched:number,conflicts:number,rejected:number,restored:number,possible_duplicates:number,needs_metadata:number},files:{upload:number,hash:number,uploaded:number,existing:number,attached?:number,conflicts:number,missing:number,unpaired:number},attachments?:{files:number,notes:number,links:number,differs_from_primary:number,notes_updated:number,notes_kept_local:number,removed_not_restored:number},annotations:{supported:number,unsupported:number,imported:number,deferred:number,importable?:number,by_reason?:{unsupported-kind,annotation-other-file,pdf-differs,file-missing,position-invalid,comment-too-long,quote-invalid,already-imported:number}},excluded:{kind:string,count:number}[],path_folders:{created:number,reused:number,placed:number}|null,lookup?:IntakeLookupSummary}
 IntakeLookupSummary = {lines:number,recognized:number,existing:number,candidates:number,unrecognized:number,rejected:number,duplicates:number,pending:number}
 IntakeRecognitionProgress = {state:idle|running|done|cancelled,recognized:number,total:number,current:{file_name:string,step:1|2|3}|null,reason?:no-metadata-source}
 IntakeBatchItem.lookup? = {line:number,text:string,kind:doi|arxiv|pmid|title|null,reason:lookup-unsupported-url|lookup-too-short|lookup-too-long|duplicate-line|null,outcome:pending|recognized|existing|candidates|unrecognized|rejected|duplicate,found:{title:string|null,first_author:string|null,publication_year:number|null,identifiers:{namespace:string,value:string}[]}|null}`;
@@ -158,6 +161,7 @@ export function importHttpFailure(res: ServerResponse, error: unknown) {
   const candidate =
     error instanceof ImportSessionError ||
     error instanceof CaptureError ||
+    error instanceof AttachmentError ||
     error instanceof IntakeWithdrawalError
       ? error.code
       : error instanceof ContractValidationError

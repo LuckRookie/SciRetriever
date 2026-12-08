@@ -1,8 +1,11 @@
 import {
+  ATTACHMENT_LIMITS,
   ContractValidationError,
   EMPTY_METADATA,
+  inferAttachmentMediaType,
   parseIdentifier,
   parseLiteratureMetadata,
+  validateAttachmentUrl,
   type Identifier,
   type ImportAdapter,
   type ImportAdapterItem,
@@ -10,10 +13,13 @@ import {
   type ImportFile,
   type ImportGroup,
   type IntakeAnnotation,
+  type IntakeLink,
+  type IntakeNote,
   type LiteratureMetadata,
 } from "@sciretriever/contracts";
 import { decodeBibliography } from "./bibliography-import.js";
 import { uniqueIdentifiers } from "./import-clues.js";
+import { zoteroHtmlToMarkdown } from "./zotero-html-markdown.js";
 
 /*
  * Zotero API data (format `zotero-api`, literature materials 6.4.9).
@@ -275,14 +281,14 @@ function decodeCsl(records: readonly Json[]) {
   });
 }
 const linkMode = (data: Json) => string(data.linkMode);
+const isUploadableMode = (data: Json) =>
+  linkMode(data) === "imported_file" ||
+  linkMode(data) === "imported_url" ||
+  linkMode(data) === "linked_file";
 const isPdf = (data: Json) =>
   string(data.contentType)?.toLowerCase() === "application/pdf";
 /** Stored copies and linked local PDFs can both be handed over by the import script. */
-const isUploadablePdf = (data: Json) =>
-  isPdf(data) &&
-  (linkMode(data) === "imported_file" ||
-    linkMode(data) === "imported_url" ||
-    linkMode(data) === "linked_file");
+const isUploadablePdf = (data: Json) => isPdf(data) && isUploadableMode(data);
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -317,21 +323,39 @@ function fileNameOf(data: Json): string | null {
   return name;
 }
 
-function fileOf(parent: Json, attachment: Json): ImportFile | null {
+function fileOf(
+  parent: Json,
+  attachment: Json,
+  preferred: boolean,
+): ImportFile | null {
   const data = attachment.data as Json,
     key = ZoteroShape.key(attachment)!,
     name = fileNameOf(data);
   if (!name) return null;
   const md5 = string(data.md5);
+  const mediaType = preferred
+    ? "application/pdf"
+    : inferAttachmentMediaType(string(data.contentType), name);
   return {
     external_id: key,
     file_name: name,
-    media_type: "application/pdf",
-    preferred: true,
+    media_type: mediaType,
+    preferred,
     size_bytes: ZoteroShape.size(parent, attachment),
     sha256: null,
     md5: md5 && /^[0-9a-f]{32}$/u.test(md5) ? md5 : null,
   };
+}
+
+function normalizeLinkLabel(value: unknown): string | null {
+  const raw = string(value);
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .trim()
+    .normalize("NFC");
+  if (!cleaned) return null;
+  return cleaned.slice(0, ATTACHMENT_LIMITS.label_max_length);
 }
 
 export const zoteroAdapter: ImportAdapter = {
@@ -346,6 +370,11 @@ export const zoteroAdapter: ImportAdapter = {
     if (!Array.isArray(items) || !Array.isArray(collections))
       throw new ContractValidationError();
     const excluded = new Map<string, number>();
+    const notesTooLong: {
+      readonly external_id: string;
+      readonly record_external_id: string;
+      readonly preview: string;
+    }[] = [];
     const count = (kind: string) =>
       excluded.set(kind, (excluded.get(kind) ?? 0) + 1);
 
@@ -409,7 +438,7 @@ export const zoteroAdapter: ImportAdapter = {
           ]);
       } else if (parent)
         children.set(parent, [...(children.get(parent) ?? []), item]);
-      else if (type === "note") count("note");
+      else if (type === "note") count("note-without-parent");
       else if (type === "attachment") standalone.push({ index, item });
       else regular.set(key, { index, item });
     });
@@ -491,43 +520,123 @@ export const zoteroAdapter: ImportAdapter = {
         });
         return;
       }
-      // Files: Zotero's preferred attachment, else the first stored or linked
-      // PDF by dateAdded and key; other PDFs and the rest are only counted.
+      // Files, links & notes (ADR 0080, 6.4.9):
+      // - preferred PDF -> primary-pdf candidate (preferred: true)
+      // - remaining PDFs & non-PDF uploadable files -> attachment files (preferred: false)
+      // - linked_url -> links
+      // - child notes -> Markdown notes (HTML -> Markdown)
       const own = children.get(key) ?? [];
       const pdfs: Json[] = [];
+      const otherFiles: Json[] = [];
+      const itemLinks: IntakeLink[] = [];
+      const itemNotes: IntakeNote[] = [];
       for (const child of own) {
         const c = child.data as Json,
-          type = string(c.itemType);
-        if (type === "note") count("note");
-        else if (type !== "attachment") count("child-without-parent");
-        else if (linkMode(c) === "linked_url") count("linked-url");
-        else if (!isUploadablePdf(c)) count("non-pdf-file");
-        else pdfs.push(child);
+          type = string(c.itemType),
+          childKey = ZoteroShape.key(child)!;
+        if (type === "note") {
+          const converted = zoteroHtmlToMarkdown(
+            typeof c.note === "string" ? c.note : "",
+          );
+          if (!converted.ok) {
+            count("note-too-long");
+            notesTooLong.push({
+              external_id: childKey,
+              record_external_id: key,
+              preview: converted.preview,
+            });
+          } else {
+            itemNotes.push({
+              external_id: childKey,
+              markdown: converted.markdown,
+              title: null,
+            });
+          }
+        } else if (type !== "attachment") {
+          count("child-without-parent");
+        } else if (linkMode(c) === "linked_url") {
+          const url = validateAttachmentUrl(
+            typeof c.url === "string" ? c.url : "",
+          );
+          if (!url) count("invalid-file-reference");
+          else
+            itemLinks.push({
+              external_id: childKey,
+              url,
+              label: normalizeLinkLabel(c.title),
+            });
+        } else if (isUploadablePdf(c)) {
+          pdfs.push(child);
+        } else if (isUploadableMode(c)) {
+          otherFiles.push(child);
+        } else {
+          count("invalid-file-reference");
+        }
       }
       const wanted = ZoteroShape.preferredKey(item);
-      const ordered = [...pdfs].sort(
+      const byDateAndKey = (a: Json, b: Json) =>
+        String((a.data as Json).dateAdded ?? "").localeCompare(
+          String((b.data as Json).dateAdded ?? ""),
+        ) || ZoteroShape.key(a)!.localeCompare(ZoteroShape.key(b)!);
+      const orderedPdfs = [...pdfs].sort(
         (a, b) =>
           Number(ZoteroShape.key(b) === wanted) -
-            Number(ZoteroShape.key(a) === wanted) ||
-          String((a.data as Json).dateAdded ?? "").localeCompare(
-            String((b.data as Json).dateAdded ?? ""),
-          ) ||
-          ZoteroShape.key(a)!.localeCompare(ZoteroShape.key(b)!),
+            Number(ZoteroShape.key(a) === wanted) || byDateAndKey(a, b),
       );
-      const file = ordered[0] ? fileOf(item, ordered[0]) : null;
-      if (ordered[0] && !file) count("invalid-file-reference");
-      for (let i = 1; i < ordered.length; i++) count("additional-file");
-      // Annotations come only with the preferred file; on any other
-      // attachment of this item they are counted (6.4.13).
-      const preferredKey = ordered[0] ? ZoteroShape.key(ordered[0]) : null;
-      const own_annotations = file
-        ? (annotations.get(preferredKey!) ?? [])
-        : [];
-      if (file) annotations.delete(preferredKey!);
-      else countAnnotations(preferredKey, "annotation-file-missing");
-      for (const child of own)
-        if (ZoteroShape.key(child) !== preferredKey)
-          countAnnotations(ZoteroShape.key(child), "annotation-other-file");
+      const orderedOthers = [...otherFiles].sort(byDateAndKey);
+      const itemFiles: ImportFile[] = [];
+      const keptPdfKeys = new Set<string>();
+      let hasPreferred = false;
+      for (const pdfChild of orderedPdfs) {
+        const childKey = ZoteroShape.key(pdfChild)!;
+        const asPreferred = !hasPreferred;
+        const f = fileOf(item, pdfChild, asPreferred);
+        if (!f) {
+          count("invalid-file-reference");
+          continue;
+        }
+        if (
+          !asPreferred &&
+          f.size_bytes !== null &&
+          f.size_bytes > ATTACHMENT_LIMITS.max_file_bytes
+        ) {
+          count("attachment-too-large");
+          continue;
+        }
+        if (asPreferred) hasPreferred = true;
+        itemFiles.push(f);
+        keptPdfKeys.add(childKey);
+      }
+      for (const otherChild of orderedOthers) {
+        const f = fileOf(item, otherChild, false);
+        if (!f) {
+          count("invalid-file-reference");
+          continue;
+        }
+        if (
+          f.size_bytes !== null &&
+          f.size_bytes > ATTACHMENT_LIMITS.max_file_bytes
+        ) {
+          count("attachment-too-large");
+          continue;
+        }
+        itemFiles.push(f);
+        if (f.media_type === "application/pdf") keptPdfKeys.add(f.external_id);
+      }
+      // Annotations follow whichever PDF they belong to (primary or attachment, 6.4.13).
+      const own_annotations: IntakeAnnotation[] = [];
+      for (const pdfKey of keptPdfKeys) {
+        const list = annotations.get(pdfKey);
+        if (list?.length) {
+          own_annotations.push(...list);
+          annotations.delete(pdfKey);
+        }
+      }
+      for (const child of own) {
+        const childKey = ZoteroShape.key(child)!;
+        if (!keptPdfKeys.has(childKey))
+          countAnnotations(childKey, "annotation-file-missing");
+      }
       result.push({
         external_id: key,
         record_index: index,
@@ -544,7 +653,9 @@ export const zoteroAdapter: ImportAdapter = {
             ),
           ],
           user_tags: [...new Set(manual)],
-          files: file ? [file] : [],
+          files: itemFiles,
+          ...(itemLinks.length ? { links: itemLinks } : {}),
+          ...(itemNotes.length ? { notes: itemNotes } : {}),
           annotations: own_annotations,
         },
       });
@@ -556,9 +667,13 @@ export const zoteroAdapter: ImportAdapter = {
       if (linkMode(data) === "linked_url") count("linked-url");
       else if (!isUploadablePdf(data)) count("non-pdf-file");
       else {
-        const file = fileOf(item, item);
-        if (!file) count("invalid-file-reference");
-        else
+        const file = fileOf(item, item, true);
+        if (!file) {
+          count("invalid-file-reference");
+          countAnnotations(key, "annotation-file-missing");
+        } else {
+          const standaloneAnnotations = annotations.get(key) ?? [];
+          if (standaloneAnnotations.length) annotations.delete(key);
           result.push({
             external_id: key,
             record_index: index,
@@ -570,31 +685,31 @@ export const zoteroAdapter: ImportAdapter = {
               groups: [],
               user_tags: [],
               files: [file],
-              annotations: [],
+              annotations: standaloneAnnotations,
               file_only: true,
             },
           });
+        }
       }
     }
-    // Annotations not placed above: on a standalone PDF (not imported yet),
-    // in the trash, on an attachment of a rejected item, or with no parent.
+    // Annotations not placed above: in the trash, on a rejected/unimported
+    // attachment, or with no parent.
     for (const attachment of [...annotations.keys()]) {
       const parent = attachmentOf.get(attachment);
       countAnnotations(
         attachment,
         trashed.has(attachment) || (parent && trashed.has(parent))
           ? "trashed-item"
-          : parent === null
-            ? "annotation-standalone-file"
-            : parent && regular.has(parent)
-              ? "annotation-file-missing"
-              : "child-without-parent",
+          : parent === null || (parent && regular.has(parent))
+            ? "annotation-file-missing"
+            : "child-without-parent",
       );
     }
     return {
       optional_group_references: true,
       groups,
       excluded: [...excluded].map(([kind, n]) => ({ kind, count: n })),
+      ...(notesTooLong.length ? { notes_too_long: notesTooLong } : {}),
       items: result.sort((a, b) => a.record_index - b.record_index),
     };
   },

@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  ATTACHMENT_LIMITS,
   canonicalJsonBytes,
+  emptyIntakeAttachmentsSummary,
   emptyIntakeCluesUnread,
+  normalizeNoteBody,
   parseMetadataObservation,
   parseIntakeBatch,
   parseIntakeBatchId,
@@ -17,6 +20,9 @@ import {
   parseAddFromReferenceResult,
   type AddFromReferenceRequest,
   type AddFromReferenceResult,
+  type IntakeAttachmentsSummary,
+  type IntakeNoteKeptLocalItem,
+  type IntakeNoteTooLongItem,
   type IntakeReferenceSource,
   importInteger,
   IMPORT_LIMITS,
@@ -51,6 +57,11 @@ import {
 } from "@sciretriever/contracts";
 import { MarkService } from "../literature/marks.js";
 import {
+  AttachmentError,
+  AttachmentService,
+} from "../literature/attachments.js";
+import { NoteError, NoteService } from "../literature/notes.js";
+import {
   annotationMarkRequest,
   annotationReason,
 } from "../literature/zotero-annotations.js";
@@ -64,6 +75,9 @@ import {
 } from "../storage/sqlite/worker.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
 import type {
+  ImportAggregateCounts,
+  ImportFileInsert,
+  ImportFileMetaDetail,
   ImportRead,
   ImportWrite,
   ImportPart,
@@ -96,6 +110,7 @@ import {
   ImportSessionError,
   ImportFileChannel,
   settleFileState,
+  type SettledFileOutcome,
 } from "./import-files.js";
 export { ImportSessionError } from "./import-files.js";
 import { intakeDigest as hash } from "./intake-digest.js";
@@ -138,6 +153,10 @@ export interface ImportSessionOptions {
   readonly maintain?: boolean;
   /** The marks owner's write port for imported annotations (default: a MarkService on this database). */
   readonly marks?: Pick<MarkService, "manageForIntake">;
+  /** Attachments service shared with the application (default: an AttachmentService on this database/files). */
+  readonly attachments?: AttachmentService;
+  /** Notes service shared with the application (default: a NoteService on this database). */
+  readonly notes?: NoteService;
   /** Structure annotation reader for add-from-reference (default: SqliteAnnotationStorage on this database/files). */
   readonly annotations?: SqliteAnnotationStorage;
   /** Page frames of a stored PDF (default: MuPDF on the stored bytes). */
@@ -284,14 +303,74 @@ function blank(pathFolders = false): ImportSummary {
       hash: 0,
       uploaded: 0,
       existing: 0,
+      attached: 0,
       conflicts: 0,
       missing: 0,
       unpaired: 0,
     },
+    attachments: emptyIntakeAttachmentsSummary(),
     annotations: { supported: 0, unsupported: 0, imported: 0, deferred: 0 },
     excluded: [],
     path_folders: pathFolders ? emptyPathFoldersSummary() : null,
   };
+}
+function sourceRefOf(
+  s: StoredImportSession,
+  externalId: string,
+): string | null {
+  if (s.source.identity === "adhoc") return null;
+  return `${s.source.system}:${s.source.library_id}:${externalId}`;
+}
+function mergeSummaryWithAggregate(
+  base: ImportSummary,
+  counts: ImportAggregateCounts,
+  pathFolders?: boolean,
+): ImportSummary {
+  const baseAtt = base.attachments ?? emptyIntakeAttachmentsSummary();
+  const excluded: { kind: string; count: number }[] = base.excluded.map(
+    (e) => ({
+      ...e,
+    }),
+  );
+  for (const extra of counts.file_excluded) {
+    const existing = excluded.find((e) => e.kind === extra.kind);
+    if (existing) existing.count += extra.count;
+    else excluded.push({ kind: extra.kind, count: extra.count });
+  }
+  const attachments: IntakeAttachmentsSummary = {
+    files: counts.file_attachments.files,
+    notes: baseAtt.notes,
+    links: baseAtt.links,
+    differs_from_primary: counts.file_attachments.differs_from_primary,
+    notes_updated: baseAtt.notes_updated,
+    notes_kept_local: baseAtt.notes_kept_local,
+    removed_not_restored:
+      baseAtt.removed_not_restored +
+      counts.file_attachments.removed_not_restored,
+    ...(counts.file_attachments.differs_from_primary_items.length
+      ? {
+          differs_from_primary_items:
+            counts.file_attachments.differs_from_primary_items,
+        }
+      : {}),
+    ...(baseAtt.notes_kept_local_items?.length
+      ? { notes_kept_local_items: baseAtt.notes_kept_local_items }
+      : {}),
+    ...(baseAtt.notes_too_long_items?.length
+      ? { notes_too_long_items: baseAtt.notes_too_long_items }
+      : {}),
+  };
+  return withCluesUnread(
+    {
+      ...base,
+      records: counts.records,
+      files: counts.files,
+      ...(counts.annotations ? { annotations: counts.annotations } : {}),
+      attachments,
+      excluded,
+    },
+    pathFolders,
+  );
 }
 function selected(record: ImportRecord) {
   return (
@@ -396,12 +475,13 @@ export class ImportSessionReadService {
     });
   }
   protected async summary(s: StoredImportSession) {
-    const counts = await this.read<Pick<ImportSummary, "records" | "files">>({
+    const counts = await this.read<ImportAggregateCounts>({
       op: "aggregate",
       batch_id: s.batch_id,
     });
-    return withCluesUnread(
-      { ...blank(s.path_folders), ...s.summary, ...counts },
+    return mergeSummaryWithAggregate(
+      { ...blank(s.path_folders), ...s.summary },
+      counts,
       s.path_folders,
     );
   }
@@ -424,12 +504,14 @@ export class ImportSessionReadService {
         limit,
       });
       const pathFolders = batch.request.path_folders === true;
-      const summary = {
+      const baseSummary: ImportSummary = {
         ...blank(pathFolders),
         ...storedSummary,
-        ...counts,
         full_text: batch.full_text,
       };
+      const summary = counts
+        ? mergeSummaryWithAggregate(baseSummary, counts, pathFolders)
+        : withCluesUnread(baseSummary, pathFolders);
       if (!counts) {
         Object.assign(summary.records, {
           created: batch.counts.created,
@@ -442,7 +524,7 @@ export class ImportSessionReadService {
       return {
         batch,
         estimated: false as const,
-        summary: withCluesUnread(summary, pathFolders),
+        summary,
         // A lookup item is one submitted line: record_index + 1 and its text.
         items:
           batch.request.format === "lookup"
@@ -564,6 +646,9 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   private readonly logger = createLogger("import-sessions");
   private readonly marks: Pick<MarkService, "manageForIntake">;
+  private readonly attachments: AttachmentService;
+  private readonly ownedAttachments: boolean;
+  private readonly notes: NoteService;
   private readonly annotations: SqliteAnnotationStorage;
   private readonly pageFrames: NonNullable<ImportSessionOptions["pageFrames"]>;
   private readonly onBatchNeedsMetadata: ImportSessionOptions["onBatchNeedsMetadata"];
@@ -595,6 +680,14 @@ export class ImportSessionService extends ImportSessionReadService {
         () => Promise.reject(new Error("mark-detail-unavailable")),
         null,
       );
+    this.ownedAttachments = options.attachments === undefined;
+    this.attachments =
+      options.attachments ?? new AttachmentService(database, files);
+    this.notes =
+      options.notes ??
+      new NoteService(database, () =>
+        Promise.reject(new Error("note-detail-unavailable")),
+      );
     this.annotations =
       options.annotations ?? new SqliteAnnotationStorage(database, files);
     this.pageFrames =
@@ -624,6 +717,7 @@ export class ImportSessionService extends ImportSessionReadService {
       recovery,
       resources,
       this.now,
+      this.attachments,
     );
     this.fileItems = new IntakeFileItems(
       database,
@@ -957,9 +1051,9 @@ export class ImportSessionService extends ImportSessionReadService {
       zotero = s.format === "zotero-api",
       zoteroAnnotations: {
         record: ImportRecord;
-        primary: ReturnType<typeof selected>;
       }[] = [],
-      annotationReasons = emptyIntakeAnnotationReasons();
+      annotationReasons = emptyIntakeAnnotationReasons(),
+      notesTooLong: IntakeNoteTooLongItem[] = [];
     const seenFiles = new Set<string>();
     for (const part of parts) {
       let data = await this.decodePart(s.format, part);
@@ -979,6 +1073,17 @@ export class ImportSessionService extends ImportSessionReadService {
           }),
         };
       decoded.set(part.sequence, data);
+      if (data.notes_too_long?.length) {
+        for (const entry of data.notes_too_long) {
+          if (notesTooLong.length >= 200) break;
+          notesTooLong.push({
+            external_id: entry.external_id,
+            record_external_id: entry.record_external_id,
+            source_ref: sourceRefOf(s, entry.external_id) ?? entry.external_id,
+            preview: entry.preview,
+          });
+        }
+      }
       if (s.source.identity === "adhoc") {
         if (data.groups.length)
           addExcluded(summary, "groups", data.groups.length);
@@ -1003,26 +1108,31 @@ export class ImportSessionService extends ImportSessionReadService {
           if (s.source.identity !== "adhoc" && !data.optional_group_references)
             for (const id of record.groups) references.add(id);
           if (s.metadata_only) {
-            if (record.files.length)
+            const skippedAttachments =
+              record.files.length +
+              (record.links?.length ?? 0) +
+              (record.notes?.length ?? 0);
+            if (skippedAttachments)
               addExcluded(
                 summary,
                 "metadata-only-attachment",
-                record.files.length,
+                skippedAttachments,
               );
-          } else
-            for (const f of record.files)
-              if (f !== primary)
-                addExcluded(
-                  summary,
-                  f.media_type === "application/pdf"
-                    ? "additional-file"
-                    : "non-pdf-file",
-                );
+          } else {
+            for (const f of record.files) {
+              if (
+                f !== primary &&
+                f.size_bytes !== null &&
+                f.size_bytes > ATTACHMENT_LIMITS.max_file_bytes
+              )
+                addExcluded(summary, "attachment-too-large");
+            }
+          }
           if (!s.import_user_tags && record.user_tags.length)
             addExcluded(summary, "user-tags-disabled", record.user_tags.length);
           if (s.format === "zotero-api") {
-            if (record.annotations.length)
-              zoteroAnnotations.push({ record, primary });
+            if (record.annotations.length && !record.file_only)
+              zoteroAnnotations.push({ record });
             continue;
           }
           for (const a of record.annotations) {
@@ -1048,27 +1158,10 @@ export class ImportSessionService extends ImportSessionReadService {
           }
         }
     }
-    if (zotero) {
-      // Preview counts (6.4.13): what the kind, comment, quote, position and
-      // earlier imports decide now; the rest waits for its file.
-      let supported = 0,
-        waiting = 0;
-      for (const { record, primary } of zoteroAnnotations) {
-        const plan = await this.annotationPlan(s, record, primary);
-        supported += record.annotations.filter((a) =>
-          ["highlight", "underline", "region"].includes(a.kind),
-        ).length;
-        for (const [reason, n] of Object.entries(plan.reasons))
-          annotationReasons[reason as IntakeAnnotationReason] += n;
-        waiting += plan.candidates.length;
-      }
-      (summary as { annotations: ImportSummary["annotations"] }).annotations = {
-        supported,
-        unsupported: annotationReasons["unsupported-kind"],
-        imported: 0,
-        deferred: waiting,
-        importable: waiting,
-        by_reason: annotationReasons,
+    if (notesTooLong.length) {
+      (summary as { attachments: IntakeAttachmentsSummary }).attachments = {
+        ...(summary.attachments ?? emptyIntakeAttachmentsSummary()),
+        notes_too_long_items: notesTooLong,
       };
     }
     const visiting = new Set<string>(),
@@ -1111,7 +1204,11 @@ export class ImportSessionService extends ImportSessionReadService {
           ),
         });
     const fileItems = await this.fileItems.prepare(s, decoded);
-    // A file-only record either became its delivered file item or is missing.
+    // Transfer annotations on released file-only records (standalone Zotero PDFs)
+    // onto their corresponding delivered file items; count missing standalone files'
+    // annotations as file-missing (6.4.13).
+    const releasedAnnotations = new Map<string, readonly IntakeAnnotation[]>();
+    let missingStandaloneSupported = 0;
     for (const [sequence, data] of decoded)
       if (
         sequence !== IMPORT_LIMITS.parts &&
@@ -1119,20 +1216,82 @@ export class ImportSessionService extends ImportSessionReadService {
       )
         decoded.set(sequence, {
           ...data,
-          items: data.items.flatMap((item) =>
-            !item.record?.file_only
-              ? [item]
-              : fileItems.released.has(item.record.external_id)
-                ? []
-                : [
-                    {
-                      ...item,
-                      record: null,
-                      reason: "standalone-file-missing",
-                    },
-                  ],
-          ),
+          items: data.items.flatMap((item) => {
+            if (!item.record?.file_only) return [item];
+            const releasedItemId = fileItems.released.get(
+              item.record.external_id,
+            );
+            if (releasedItemId) {
+              if (item.record.annotations.length) {
+                releasedAnnotations.set(
+                  releasedItemId,
+                  item.record.annotations.map((a) => ({
+                    ...a,
+                    file_external_id: releasedItemId,
+                  })),
+                );
+              }
+              return [];
+            }
+            if (zotero && item.record.annotations.length) {
+              for (const a of item.record.annotations) {
+                if (["highlight", "underline", "region"].includes(a.kind))
+                  missingStandaloneSupported++;
+                const reason = annotationReason(a) ?? "file-missing";
+                annotationReasons[reason]++;
+              }
+            }
+            return [
+              {
+                ...item,
+                record: null,
+                reason: "standalone-file-missing",
+              },
+            ];
+          }),
         });
+    if (releasedAnnotations.size) {
+      const partData = decoded.get(IMPORT_LIMITS.parts);
+      if (partData) {
+        decoded.set(IMPORT_LIMITS.parts, {
+          ...partData,
+          items: partData.items.map((item) => {
+            if (!item.record) return item;
+            const anns = releasedAnnotations.get(item.record.external_id);
+            if (!anns?.length) return item;
+            const updatedRecord: ImportRecord = {
+              ...item.record,
+              annotations: anns,
+            };
+            if (zotero) zoteroAnnotations.push({ record: updatedRecord });
+            return { ...item, record: updatedRecord };
+          }),
+        });
+      }
+    }
+    if (zotero) {
+      // Preview counts (6.4.13): what the kind, comment, quote, position and
+      // earlier imports decide now; the rest waits for its file.
+      let supported = missingStandaloneSupported,
+        waiting = 0;
+      for (const { record } of zoteroAnnotations) {
+        const plan = await this.annotationPlan(s, record);
+        supported += record.annotations.filter((a) =>
+          ["highlight", "underline", "region"].includes(a.kind),
+        ).length;
+        for (const [reason, n] of Object.entries(plan.reasons))
+          annotationReasons[reason as IntakeAnnotationReason] += n;
+        waiting += plan.candidates.length;
+      }
+      (summary as { annotations: ImportSummary["annotations"] }).annotations = {
+        supported,
+        unsupported: annotationReasons["unsupported-kind"],
+        imported: 0,
+        deferred: waiting,
+        importable: waiting,
+        by_reason: annotationReasons,
+      };
+    }
     const dataItems: StoredIntakeItem[] = [];
     const lookup =
       s.format === "lookup"
@@ -1259,37 +1418,49 @@ export class ImportSessionService extends ImportSessionReadService {
   }
   /**
    * The record content a source record and its mapping are keyed by. Zotero
-   * annotations are reading marks of their own (6.4.13): a changed annotation
-   * is not a changed bibliographic record.
+   * annotations, notes and links are user-owned / attachment items (ADR 0080):
+   * changing them does not create a new bibliographic observation.
    */
   private content(s: StoredImportSession, record: ImportRecord) {
-    return hash(
-      s.format === "zotero-api" && record.annotations.length
-        ? { ...record, annotations: [] }
-        : record,
-    );
+    if (
+      s.format === "zotero-api" &&
+      (record.annotations.length ||
+        (record.links?.length ?? 0) > 0 ||
+        (record.notes?.length ?? 0) > 0)
+    ) {
+      const { links: _links, notes: _notes, ...rest } = record;
+      void _links;
+      void _notes;
+      return hash({ ...rest, annotations: [] });
+    }
+    return hash(record);
   }
   /**
-   * What can be decided about a record's annotations before its file arrives,
-   * and the candidates that wait for the file (literature materials 6.4.13).
+   * What can be decided about a record's annotations before its files arrive,
+   * and the candidates that wait for their PDF file (primary or attachment, 6.4.13).
    */
-  private async annotationPlan(
-    s: StoredImportSession,
-    record: ImportRecord,
-    primary: ReturnType<typeof selected>,
-  ) {
+  private async annotationPlan(s: StoredImportSession, record: ImportRecord) {
     const reasons: Partial<Record<IntakeAnnotationReason, number>> = {};
     const add = (reason: IntakeAnnotationReason) =>
       (reasons[reason] = (reasons[reason] ?? 0) + 1);
+    const pdfExternalIds = s.metadata_only
+      ? new Set<string>()
+      : new Set(
+          record.files
+            .filter(
+              (f) =>
+                f.media_type === "application/pdf" &&
+                (f.preferred ||
+                  f.size_bytes === null ||
+                  f.size_bytes <= ATTACHMENT_LIMITS.max_file_bytes),
+            )
+            .map((f) => f.external_id),
+        );
     const open: IntakeAnnotation[] = [];
     for (const a of record.annotations) {
       const reason =
         annotationReason(a) ??
-        (!primary
-          ? "file-missing"
-          : a.file_external_id !== primary.external_id
-            ? "annotation-other-file"
-            : null);
+        (!pdfExternalIds.has(a.file_external_id) ? "file-missing" : null);
       if (reason) add(reason);
       else open.push(a);
     }
@@ -1310,25 +1481,32 @@ export class ImportSessionService extends ImportSessionReadService {
     });
     return { reasons, candidates };
   }
-  /** Keep a record's waiting annotations on its data item until the file settles. */
+  /** Keep a record's waiting annotations on its item until each PDF file settles. */
   private async stageAnnotations(
     s: StoredImportSession,
     itemId: string,
     record: ImportRecord,
-    fileComing: boolean,
+    queuedFileExternalIds: ReadonlySet<string>,
   ) {
-    const plan = await this.annotationPlan(
-      s,
-      record,
-      s.metadata_only ? null : selected(record),
-    );
+    const plan = await this.annotationPlan(s, record);
     if (!plan.candidates.length) return;
     const stored = await this.fileItems.read<StoredIntakeItem>({
       kind: "one",
       batch_id: s.batch_id,
       item_id: itemId,
     });
-    if (stored.work?.annotation_result) return;
+    if (
+      stored.work?.annotation_result ||
+      stored.work?.annotation_results_by_file
+    )
+      return;
+    const missingByFile: Record<string, Record<string, number>> = {};
+    for (const a of plan.candidates) {
+      if (!queuedFileExternalIds.has(a.file_external_id)) {
+        const entry = (missingByFile[a.file_external_id] ??= {});
+        entry["file-missing"] = (entry["file-missing"] ?? 0) + 1;
+      }
+    }
     await this.fileItems.write({
       kind: "update",
       batch_id: s.batch_id,
@@ -1343,19 +1521,19 @@ export class ImportSessionService extends ImportSessionReadService {
           source_url: null,
         }),
         annotations: plan.candidates,
-        // A record that was not admitted with its file brings no PDF to match.
-        ...(fileComing
-          ? {}
-          : { annotation_result: { "file-missing": plan.candidates.length } }),
+        ...(Object.keys(missingByFile).length
+          ? { annotation_results_by_file: missingByFile }
+          : {}),
       },
       now: new Date(this.now()).toISOString(),
     });
   }
   /**
-   * Import the waiting annotations of a settled file, once (6.4.13): only when
-   * the settled bytes are the paper's main PDF; positions through the page
-   * frames of that PDF; each mark through the marks owner, registered to this
-   * batch, then its external mapping.
+   * Import the waiting annotations of a settled PDF file (primary or attachment,
+   * 6.4.13): whenever the settled bytes match either the paper's primary PDF or
+   * an active PDF attachment byte-for-byte; positions through that PDF's page
+   * frames; each mark through the marks owner, registered to this batch, then
+   * its external mapping.
    */
   private importAnnotations(
     id: string,
@@ -1395,28 +1573,53 @@ export class ImportSessionService extends ImportSessionReadService {
       batch_id: id,
       item_id: itemId,
     });
-    const candidates = item.work?.annotations ?? [];
-    if (!candidates.length || item.work?.annotation_result) return;
+    const allAnnotations = item.work?.annotations ?? [];
+    if (!allAnnotations.length || item.work?.annotation_result) return;
     const file = await this.read<ImportFileStatus>({
       op: "file",
       batch_id: id,
       file_id: fileId,
     });
     if (file.status === "pending") return;
+    if (item.work?.annotation_results_by_file?.[file.external_id]) return;
+    const candidates = allAnnotations.filter(
+      (a) => a.file_external_id === file.external_id,
+    );
+    if (!candidates.length) return;
     const result: Record<string, number> = {};
     const add = (key: string, n = 1) => (result[key] = (result[key] ?? 0) + n);
-    const facts =
-      file.status === "conflict"
-        ? null
-        : await this.database.currentFacts(file.literature_id);
-    const primary = facts?.primary_asset ?? null;
-    if (!primary || primary.sha256 !== file.sha256)
-      add("pdf-differs", candidates.length);
-    else {
+    let targetAsset: Asset | null = null;
+    if (file.status !== "conflict" && file.sha256) {
+      const facts = await this.database.currentFacts(file.literature_id);
+      if (facts?.primary_asset && facts.primary_asset.sha256 === file.sha256) {
+        targetAsset = facts.primary_asset;
+      } else {
+        const attPdf = await this.attachments.findPdfBySha256(
+          file.literature_id,
+          file.sha256,
+          this.stop.signal,
+        );
+        if (attPdf) {
+          targetAsset = {
+            asset_id: attPdf.asset_id,
+            sha256: attPdf.sha256,
+            size_bytes: attPdf.size_bytes,
+            media_type: attPdf.media_type,
+            path: attPdf.relative_path,
+          } as unknown as Asset;
+        }
+      }
+    }
+    if (!targetAsset) {
+      add(
+        file.status === "conflict" ? "pdf-differs" : "file-missing",
+        candidates.length,
+      );
+    } else {
       let frames: PdfPageFrames | null = null;
       try {
         frames = await this.pageFrames(
-          primary,
+          targetAsset,
           candidates.flatMap((a) =>
             a.page_index === null ? [] : [a.page_index],
           ),
@@ -1435,7 +1638,7 @@ export class ImportSessionService extends ImportSessionReadService {
         const planned = frames
           ? annotationMarkRequest(a, {
               literature_id: file.literature_id,
-              sha256: primary.sha256,
+              sha256: targetAsset.sha256,
               mark_id: markId,
               page_count: frames.page_count,
               frames: frames.frames,
@@ -1490,12 +1693,22 @@ export class ImportSessionService extends ImportSessionReadService {
         batch_id: id,
         item_id: itemId,
       });
-      if (current.work && !current.work.annotation_result)
+      if (
+        current.work &&
+        !current.work.annotation_result &&
+        !current.work.annotation_results_by_file?.[file.external_id]
+      )
         await this.fileItems.write({
           kind: "update",
           batch_id: id,
           item_id: itemId,
-          work: { ...current.work, annotation_result: result },
+          work: {
+            ...current.work,
+            annotation_results_by_file: {
+              ...(current.work.annotation_results_by_file ?? {}),
+              [file.external_id]: result,
+            },
+          },
           now: new Date(this.now()).toISOString(),
         });
     });
@@ -2130,14 +2343,48 @@ export class ImportSessionService extends ImportSessionReadService {
             recognizedWork.recognition.state !== "recognized"
           )
             (summary.records as { needs_metadata: number }).needs_metadata++;
-          if (!s.metadata_only && selected(record) && !candidate) {
-            const facts = decision.literature_id
-              ? await this.database.currentFacts(decision.literature_id)
-              : null;
-            if (facts?.primary_asset)
-              (summary.files as { hash: number }).hash++;
-            else (summary.files as { upload: number }).upload++;
-            (summary.files as { missing: number }).missing++;
+          if (!s.metadata_only) {
+            const primary = selected(record);
+            const mutableSummary = summary as {
+              attachments?: ReturnType<typeof emptyIntakeAttachmentsSummary>;
+            };
+            const attSummary = (mutableSummary.attachments ??=
+              emptyIntakeAttachmentsSummary()) as {
+              files: number;
+              notes: number;
+              links: number;
+              differs_from_primary: number;
+            };
+            if (primary && !candidate) {
+              const facts = decision.literature_id
+                ? await this.database.currentFacts(decision.literature_id)
+                : null;
+              const differsKnown = Boolean(
+                facts?.primary_asset &&
+                  primary.sha256 !== null &&
+                  primary.sha256 !== facts.primary_asset.sha256,
+              );
+              if (facts?.primary_asset && !differsKnown)
+                (summary.files as { hash: number }).hash++;
+              else {
+                (summary.files as { upload: number }).upload++;
+                if (differsKnown) attSummary.differs_from_primary++;
+              }
+              (summary.files as { missing: number }).missing++;
+            }
+            for (const f of record.files) {
+              if (f === primary) continue;
+              if (
+                f.size_bytes !== null &&
+                f.size_bytes > ATTACHMENT_LIMITS.max_file_bytes
+              )
+                continue;
+              (summary.files as { upload: number }).upload++;
+              (summary.files as { missing: number }).missing++;
+              attSummary.files++;
+            }
+            if (record.links?.length) attSummary.links += record.links.length;
+            if (record.notes?.length) attSummary.notes += record.notes.length;
           }
         }
       // Clue reads continue in the background; each preview counts those saved so far.
@@ -2497,6 +2744,16 @@ export class ImportSessionService extends ImportSessionReadService {
       this.lookupItems.pending(prepared.lookup.values())
     )
       throw new ImportSessionError("intake-batch-state");
+    const wasRunning = s.state === "running";
+    if (!wasRunning) {
+      const tooLong = prepared.summary.attachments?.notes_too_long_items;
+      (
+        prepared.summary as { attachments: IntakeAttachmentsSummary }
+      ).attachments = {
+        ...emptyIntakeAttachmentsSummary(),
+        ...(tooLong?.length ? { notes_too_long_items: [...tooLong] } : {}),
+      };
+    }
     await this.writes.run(async () => {
       const current = await this.read<ImportPart[]>({
         op: "parts",
@@ -2533,6 +2790,29 @@ export class ImportSessionService extends ImportSessionReadService {
           "intake-folder-target-missing",
           savedMissing.count,
         );
+    }
+    if (wasRunning && s.summary?.attachments) {
+      const saved = s.summary.attachments;
+      const base =
+        prepared.summary.attachments ?? emptyIntakeAttachmentsSummary();
+      (
+        prepared.summary as { attachments: IntakeAttachmentsSummary }
+      ).attachments = {
+        ...base,
+        notes: saved.notes,
+        links: saved.links,
+        notes_updated: saved.notes_updated,
+        notes_kept_local: saved.notes_kept_local,
+        removed_not_restored: saved.removed_not_restored,
+        ...(saved.notes_kept_local_items?.length
+          ? { notes_kept_local_items: [...saved.notes_kept_local_items] }
+          : {}),
+        ...(base.notes_too_long_items?.length
+          ? { notes_too_long_items: [...base.notes_too_long_items] }
+          : saved.notes_too_long_items?.length
+            ? { notes_too_long_items: [...saved.notes_too_long_items] }
+            : {}),
+      };
     }
     const groupCache = new Map<string, string>();
     const groupKeys = [...prepared.groups.keys()];
@@ -2612,17 +2892,19 @@ export class ImportSessionService extends ImportSessionReadService {
       this.stopping.has(id)
     )
       return this.project(current);
-    const aggregate = await this.read<Pick<ImportSummary, "records" | "files">>(
-      { op: "aggregate", batch_id: id },
-    );
+    const aggregate = await this.read<ImportAggregateCounts>({
+      op: "aggregate",
+      batch_id: id,
+    });
     if (s.format === "lookup")
       (prepared.summary as { lookup?: IntakeLookupSummary }).lookup =
         lookupSummary([...(await this.lookupItems.read(id)).values()], true);
     await this.write({
       op: "metadata-done",
       batch_id: id,
-      summary: withCluesUnread(
-        { ...prepared.summary, ...aggregate },
+      summary: mergeSummaryWithAggregate(
+        prepared.summary,
+        aggregate,
         s.path_folders,
       ),
       now: new Date(this.now()).toISOString(),
@@ -2647,6 +2929,13 @@ export class ImportSessionService extends ImportSessionReadService {
     if (!record) return true;
     if (prepared.fileItems.paired.has(record.external_id)) return false;
     if (s.format === "zotero-api" && record.annotations.length > 0)
+      return false;
+    if (
+      !s.metadata_only &&
+      (record.files.some((f) => !f.preferred || f.sha256 !== null) ||
+        (record.links?.length ?? 0) > 0 ||
+        (record.notes?.length ?? 0) > 0)
+    )
       return false;
     if (
       s.source.identity === "adhoc" &&
@@ -3066,6 +3355,7 @@ export class ImportSessionService extends ImportSessionReadService {
                   record_external_id: record.external_id,
                   literature_id: accepted.literature_id,
                   file_name: primary.file_name,
+                  use: "primary-pdf",
                   size_bytes: primary.size_bytes,
                   expected_sha256: primary.sha256,
                   action: hasPrimary ? "hash" : "upload",
@@ -3189,7 +3479,7 @@ export class ImportSessionService extends ImportSessionReadService {
       };
       let mapping: ExternalObjectMapping | null = null;
       let summaryUpdated = false;
-      const files: ImportFileStatus[] = [];
+      const files: ImportFileInsert[] = [];
       const retained = record
         ? sequence === IMPORT_LIMITS.parts
           ? prepared.fileItems.items.find(
@@ -3509,9 +3799,30 @@ export class ImportSessionService extends ImportSessionReadService {
               summaryUpdated = true;
             }
             const primary = s.metadata_only ? null : selected(record);
+            const nowIso = new Date(this.now()).toISOString();
+            const mutableSummary = prepared.summary as {
+              attachments?: ReturnType<typeof emptyIntakeAttachmentsSummary>;
+            };
+            const attSummary = (mutableSummary.attachments ??=
+              emptyIntakeAttachmentsSummary()) as {
+              files: number;
+              notes: number;
+              links: number;
+              differs_from_primary: number;
+              notes_updated: number;
+              notes_kept_local: number;
+              removed_not_restored: number;
+              notes_kept_local_items?: IntakeNoteKeptLocalItem[];
+              notes_too_long_items?: IntakeNoteTooLongItem[];
+            };
+            const facts = !s.metadata_only
+              ? await this.database.currentFacts(decision.literature_id)
+              : null;
             if (primary) {
-              const facts = await this.database.currentFacts(
-                decision.literature_id,
+              const differsKnown = Boolean(
+                facts?.primary_asset &&
+                  primary.sha256 !== null &&
+                  primary.sha256 !== facts.primary_asset.sha256,
               );
               files.push({
                 file_id: intakeId([id, primary.external_id]),
@@ -3519,28 +3830,231 @@ export class ImportSessionService extends ImportSessionReadService {
                 record_external_id: record.external_id,
                 literature_id: decision.literature_id,
                 file_name: primary.file_name,
+                use: "primary-pdf",
                 size_bytes: primary.size_bytes,
                 expected_sha256: primary.sha256,
-                action: facts?.primary_asset ? "hash" : "upload",
+                action:
+                  facts?.primary_asset && !differsKnown ? "hash" : "upload",
                 status: "pending",
                 sha256: null,
-                reason: null,
+                reason: differsKnown ? "differs-from-primary" : null,
               });
+            }
+            if (!s.metadata_only) {
+              for (const attFile of record.files) {
+                if (attFile === primary) continue;
+                if (
+                  attFile.size_bytes !== null &&
+                  attFile.size_bytes > ATTACHMENT_LIMITS.max_file_bytes
+                )
+                  continue;
+                const sourceRef = sourceRefOf(s, attFile.external_id);
+                if (sourceRef !== null) {
+                  const existingRef =
+                    await this.attachments.checkIntakeSourceRef(
+                      decision.literature_id,
+                      sourceRef,
+                    );
+                  if (existingRef.removed) {
+                    attSummary.removed_not_restored++;
+                    summaryUpdated = true;
+                    continue;
+                  }
+                  if (
+                    attFile.sha256 !== null &&
+                    (facts?.primary_asset?.sha256 === attFile.sha256 ||
+                      existingRef.active_sha256s.includes(attFile.sha256))
+                  ) {
+                    continue;
+                  }
+                }
+                files.push({
+                  file_id: intakeId([id, attFile.external_id]),
+                  external_id: attFile.external_id,
+                  record_external_id: record.external_id,
+                  literature_id: decision.literature_id,
+                  file_name: attFile.file_name,
+                  use: "attachment",
+                  media_type: attFile.media_type,
+                  source_ref: sourceRef,
+                  size_bytes: attFile.size_bytes,
+                  expected_sha256: attFile.sha256,
+                  action: "upload",
+                  status: "pending",
+                  sha256: null,
+                  reason: null,
+                });
+              }
+              for (const link of record.links ?? []) {
+                const sourceRef = sourceRefOf(s, link.external_id);
+                try {
+                  const outcome = await this.attachments.importLink({
+                    literature_id: decision.literature_id,
+                    url: link.url,
+                    label: link.label,
+                    source_ref: sourceRef,
+                    now: nowIso,
+                  });
+                  if (outcome.kind === "created") {
+                    attSummary.links++;
+                    summaryUpdated = true;
+                  } else if (outcome.kind === "removed-not-restored") {
+                    attSummary.removed_not_restored++;
+                    summaryUpdated = true;
+                  } else if (outcome.kind === "limit") {
+                    addExcluded(prepared.summary, "attachment-limit");
+                    summaryUpdated = true;
+                  }
+                } catch (error) {
+                  if (
+                    error instanceof AttachmentError &&
+                    error.code === "link-invalid"
+                  ) {
+                    addExcluded(prepared.summary, "invalid-file-reference");
+                    summaryUpdated = true;
+                  } else {
+                    throw error;
+                  }
+                }
+              }
+              const litTitle =
+                facts?.literature.metadata.title ??
+                record.metadata.title ??
+                null;
+              for (const note of record.notes ?? []) {
+                const sourceRef = sourceRefOf(s, note.external_id);
+                const bodyCheck = normalizeNoteBody(note.markdown);
+                if (!bodyCheck.ok) {
+                  addExcluded(prepared.summary, "note-too-long");
+                  const list = (attSummary.notes_too_long_items ??= []);
+                  if (list.length < 200) {
+                    list.push({
+                      external_id: note.external_id,
+                      record_external_id: record.external_id,
+                      source_ref: sourceRef ?? note.external_id,
+                      preview: note.markdown.slice(0, 100).trim(),
+                    });
+                  }
+                  summaryUpdated = true;
+                  continue;
+                }
+                const incomingBody = bodyCheck.value;
+                const incomingSha = createHash("sha256")
+                  .update(incomingBody, "utf8")
+                  .digest("hex");
+                if (sourceRef !== null) {
+                  const existingNote = await this.notes.findBySourceRef(
+                    decision.literature_id,
+                    sourceRef,
+                  );
+                  if (existingNote) {
+                    if (existingNote.removed_at !== null) {
+                      attSummary.removed_not_restored++;
+                      summaryUpdated = true;
+                      continue;
+                    }
+                    const currentSha = createHash("sha256")
+                      .update(existingNote.body, "utf8")
+                      .digest("hex");
+                    const unmodified =
+                      existingNote.source_sha256 !== null &&
+                      currentSha === existingNote.source_sha256;
+                    if (unmodified) {
+                      if (incomingSha !== existingNote.source_sha256) {
+                        try {
+                          await this.notes.updateForIntake({
+                            note_id: existingNote.note_id,
+                            expected_revision: existingNote.revision,
+                            body: incomingBody,
+                            source_sha256: incomingSha,
+                            batch_id: id,
+                            now: nowIso,
+                          });
+                          attSummary.notes_updated++;
+                          summaryUpdated = true;
+                        } catch (error) {
+                          const code =
+                            error instanceof NoteError ||
+                            (error &&
+                              typeof error === "object" &&
+                              "code" in error)
+                              ? String((error as { code?: unknown }).code)
+                              : "";
+                          if (code === "note-revision-conflict") {
+                            attSummary.notes_kept_local++;
+                            const kept = (attSummary.notes_kept_local_items ??=
+                              []);
+                            if (kept.length < 200) {
+                              kept.push({
+                                literature_id: decision.literature_id,
+                                literature_title: litTitle,
+                                note_id: existingNote.note_id,
+                                display_title: existingNote.display_title,
+                              });
+                            }
+                            summaryUpdated = true;
+                          } else {
+                            throw error;
+                          }
+                        }
+                      }
+                    } else {
+                      attSummary.notes_kept_local++;
+                      const kept = (attSummary.notes_kept_local_items ??= []);
+                      if (kept.length < 200) {
+                        kept.push({
+                          literature_id: decision.literature_id,
+                          literature_title: litTitle,
+                          note_id: existingNote.note_id,
+                          display_title: existingNote.display_title,
+                        });
+                      }
+                      summaryUpdated = true;
+                    }
+                    continue;
+                  }
+                }
+                try {
+                  await this.notes.createForIntake({
+                    literature_id: decision.literature_id,
+                    title: note.title,
+                    body: incomingBody,
+                    source_ref: sourceRef,
+                    source_sha256: sourceRef ? incomingSha : null,
+                    batch_id: id,
+                    now: nowIso,
+                  });
+                  attSummary.notes++;
+                  summaryUpdated = true;
+                } catch (error) {
+                  const code =
+                    error instanceof NoteError ||
+                    (error && typeof error === "object" && "code" in error)
+                      ? String((error as { code?: unknown }).code)
+                      : "";
+                  if (code === "attachment-limit") {
+                    addExcluded(prepared.summary, "attachment-limit");
+                    summaryUpdated = true;
+                  } else if (code === "note-too-long") {
+                    addExcluded(prepared.summary, "note-too-long");
+                    summaryUpdated = true;
+                  } else {
+                    throw error;
+                  }
+                }
+              }
             }
           }
         }
       }
-      if (
-        s.format === "zotero-api" &&
-        record?.annotations.length &&
-        !resolving &&
-        sequence !== IMPORT_LIMITS.parts
-      )
+      if (s.format === "zotero-api" && record?.annotations.length && !resolving)
         await this.stageAnnotations(
           s,
-          intakeId(["intake-item", id, sequence, item.record_index]),
+          sequence === IMPORT_LIMITS.parts
+            ? record.external_id
+            : intakeId(["intake-item", id, sequence, item.record_index]),
           record,
-          files.length > 0,
+          new Set(files.map((f) => f.external_id)),
         );
       await this.write({
         op: resolving ? "resolve-result" : "result",
@@ -3623,12 +4137,42 @@ export class ImportSessionService extends ImportSessionReadService {
                 { asset_id: owner.asset_id, sha256: candidate.sha256 },
                 false,
               );
-            else if (file.action === "hash")
-              await this.reportHash(id, file.file_id, candidate.sha256);
-            else
-              await this.fileItems.transfers.withCandidate(candidate, (input) =>
-                this.upload(id, file.file_id, input.chunks()),
+            else if (file.action === "hash") {
+              const checked = await this.reportHash(
+                id,
+                file.file_id,
+                candidate.sha256,
               );
+              if (checked.status === "pending" && checked.action === "upload") {
+                try {
+                  await this.fileItems.transfers.withCandidate(
+                    candidate,
+                    (input) => this.upload(id, file.file_id, input.chunks()),
+                  );
+                } catch (error) {
+                  if (
+                    !(error instanceof ImportSessionError) ||
+                    (error.code !== "attachment-too-large" &&
+                      error.code !== "attachment-limit")
+                  )
+                    throw error;
+                }
+              }
+            } else {
+              try {
+                await this.fileItems.transfers.withCandidate(
+                  candidate,
+                  (input) => this.upload(id, file.file_id, input.chunks()),
+                );
+              } catch (error) {
+                if (
+                  !(error instanceof ImportSessionError) ||
+                  (error.code !== "attachment-too-large" &&
+                    error.code !== "attachment-limit")
+                )
+                  throw error;
+              }
+            }
           }
         }
       }
@@ -4095,6 +4639,7 @@ export class ImportSessionService extends ImportSessionReadService {
     sha256: string,
     asset: { asset_id: string; sha256: string } | null,
     uploaded: boolean,
+    outcome?: SettledFileOutcome,
   ) {
     let settledSession: StoredImportSession | null = null;
     let wasResolving = false;
@@ -4107,7 +4652,7 @@ export class ImportSessionService extends ImportSessionReadService {
         file_id: file.file_id,
       });
       if (current.status !== "pending") {
-        return settleFileState(current, sha256, asset, uploaded);
+        return settleFileState(current, sha256, asset, uploaded, outcome);
       }
       const s = await this.stored(id);
       settledSession = s;
@@ -4117,7 +4662,13 @@ export class ImportSessionService extends ImportSessionReadService {
           : await this.resolutionFile(id, file.file_id);
       if (s.state !== "running" && !resolving)
         throw new ImportSessionError("intake-batch-state");
-      const settled = settleFileState(current, sha256, asset, uploaded);
+      const settled = settleFileState(
+        current,
+        sha256,
+        asset,
+        uploaded,
+        outcome,
+      );
       if (resolving) {
         wasResolving = true;
         await this.write({
@@ -4125,7 +4676,11 @@ export class ImportSessionService extends ImportSessionReadService {
           batch_id: id,
           item_id: resolving,
           file_id: current.file_id,
-          status: settled.status as "conflict" | "uploaded" | "existing",
+          status: settled.status as
+            | "conflict"
+            | "uploaded"
+            | "existing"
+            | "attached",
           sha256,
           reason: settled.reason,
           now: new Date(this.now()).toISOString(),
@@ -4143,9 +4698,14 @@ export class ImportSessionService extends ImportSessionReadService {
         op: "file-result",
         batch_id: id,
         file_id: current.file_id,
-        status: settled.status as "conflict" | "uploaded" | "existing",
+        status: settled.status as
+          | "conflict"
+          | "uploaded"
+          | "existing"
+          | "attached",
         sha256,
-        internal_id: settled.status === "conflict" ? null : asset!.asset_id,
+        internal_id:
+          settled.status === "conflict" || !asset ? null : asset.asset_id,
         reason: settled.reason,
         now: new Date(this.now()).toISOString(),
       });
@@ -4208,8 +4768,18 @@ export class ImportSessionService extends ImportSessionReadService {
       return this.fileChannel.reportHash(
         file,
         sha256,
-        (file, sha, asset, uploaded) =>
-          this.settleFile(id, file, sha, asset, uploaded),
+        (file, sha, asset, uploaded, outcome) =>
+          this.settleFile(id, file, sha, asset, uploaded, outcome),
+        async (target) =>
+          this.writes.run(() =>
+            this.write<ImportFileStatus>({
+              op: "file-require-upload",
+              batch_id: id,
+              file_id: target.file_id,
+              sha256,
+              now: new Date(this.now()).toISOString(),
+            }),
+          ),
       );
     });
   }
@@ -4237,10 +4807,10 @@ export class ImportSessionService extends ImportSessionReadService {
     const operation = this.tracked(async () => {
       if (this.stopping.has(id))
         throw new ImportSessionError("intake-batch-state");
-      let file: ImportFileStatus;
+      let fileDetail: ImportFileMetaDetail;
       try {
-        file = await this.read<ImportFileStatus>({
-          op: "file",
+        fileDetail = await this.read<ImportFileMetaDetail>({
+          op: "file-meta",
           batch_id: id,
           file_id: fileId,
         });
@@ -4271,7 +4841,10 @@ export class ImportSessionService extends ImportSessionReadService {
           throw new ImportSessionError("intake-file-conflict");
         return this.pagePdfHandler(await this.stored(id), item, chunks, active);
       }
+      const file = fileDetail.file;
       const session = await this.stored(id);
+      const sourceRef =
+        fileDetail.source_ref ?? sourceRefOf(session, file.external_id);
       let checkedBeforeUpload = false;
       return this.fileChannel.upload(
         id,
@@ -4289,14 +4862,29 @@ export class ImportSessionService extends ImportSessionReadService {
           )
             throw new ImportSessionError("intake-batch-state");
         },
-        (file, sha, asset, uploaded) =>
-          this.settleFile(id, file, sha, asset, uploaded),
+        (file, sha, asset, uploaded, outcome) =>
+          this.settleFile(id, file, sha, asset, uploaded, outcome),
         session.format === "web-page"
           ? "web-capture"
           : session.format === "pdf"
             ? "manual-pdf"
             : "import",
         onAccepted,
+        {
+          media_type: fileDetail.media_type,
+          source_ref: sourceRef,
+          recordPendingReason: async (reason) => {
+            await this.writes.run(() =>
+              this.write({
+                op: "file-pending-reason",
+                batch_id: id,
+                file_id: fileId,
+                reason,
+                now: new Date(this.now()).toISOString(),
+              }),
+            );
+          },
+        },
       );
     });
     const uploads = this.uploads.get(id) ?? new Set<Promise<unknown>>();
@@ -4357,6 +4945,7 @@ export class ImportSessionService extends ImportSessionReadService {
         record_external_id: itemId,
         literature_id: literatureId,
         file_name: descriptor.file_name ?? "document.pdf",
+        use: "primary-pdf",
         size_bytes: descriptor.size_bytes ?? null,
         expected_sha256: descriptor.sha256 ?? null,
         action: "upload",
@@ -4954,6 +5543,7 @@ export class ImportSessionService extends ImportSessionReadService {
     if (this.timer) clearInterval(this.timer);
     for (const retry of this.retries.values()) clearTimeout(retry);
     this.retries.clear();
+    if (this.ownedAttachments) this.attachments.close();
     await this.fileItems.close();
     await this.lookupItems.close();
     await super.close();

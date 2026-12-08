@@ -23,6 +23,8 @@ import {
   type LibraryCountFlags,
 } from "./library-counts.js";
 import { parseFormDraftsCounts } from "./form-drafts.js";
+import { validateAttachmentUrl } from "./attachments.js";
+import { NOTE_LIMITS } from "./notes.js";
 function tagRecord(
   value: unknown,
   required: readonly string[],
@@ -86,6 +88,7 @@ export interface IntakeProgress {
   readonly files: {
     readonly uploaded: number;
     readonly existing: number;
+    readonly attached?: number;
     readonly conflicts: number;
     readonly pending: number;
   };
@@ -624,12 +627,11 @@ function parseIntakeBatchFields(
       "total_items",
       "files",
     ]);
-    const f = tagRecord(p.files, [
-      "uploaded",
-      "existing",
-      "conflicts",
-      "pending",
-    ]);
+    const f = tagRecord(
+      p.files,
+      ["uploaded", "existing", "conflicts", "pending"],
+      ["attached"],
+    );
     progress = {
       phase: member(p.phase, ["metadata", "files", "closing"] as const),
       processed_items: tagInteger(p.processed_items),
@@ -637,6 +639,9 @@ function parseIntakeBatchFields(
       files: {
         uploaded: tagInteger(f.uploaded),
         existing: tagInteger(f.existing),
+        ...(f.attached === undefined
+          ? {}
+          : { attached: tagInteger(f.attached) }),
         conflicts: tagInteger(f.conflicts),
         pending: tagInteger(f.pending),
       },
@@ -954,6 +959,67 @@ export interface IntakeAnnotation {
    */
   readonly rects: readonly (readonly [number, number, number, number])[];
 }
+export interface IntakeLink {
+  readonly external_id: string;
+  readonly url: string;
+  readonly label: string | null;
+}
+export interface IntakeNote {
+  readonly external_id: string;
+  readonly markdown: string;
+  readonly title: string | null;
+}
+export interface IntakeNoteTooLongItem {
+  readonly external_id: string;
+  readonly record_external_id: string;
+  readonly source_ref: string;
+  readonly preview: string;
+}
+export interface IntakeDiffersFromPrimaryItem {
+  readonly file_id: string;
+  readonly file_name: string;
+  readonly literature_id: string;
+  readonly title: string | null;
+}
+export interface IntakeNoteKeptLocalItem {
+  readonly literature_id: string;
+  readonly literature_title: string | null;
+  readonly note_id: string;
+  readonly display_title: string | null;
+}
+export interface IntakeAttachmentsSummary {
+  /** Attachment files saved (excluding primary-PDF differs-from-primary attachments). */
+  readonly files: number;
+  /** Newly imported notes. */
+  readonly notes: number;
+  /** Newly added links. */
+  readonly links: number;
+  /** Primary-PDF candidates differing from an existing primary PDF and saved as attachments. */
+  readonly differs_from_primary: number;
+  /** Unmodified Zotero notes updated on re-import. */
+  readonly notes_updated: number;
+  /** Locally edited Zotero notes preserved on re-import. */
+  readonly notes_kept_local: number;
+  /** User-removed attachments, links or notes not re-added on re-import. */
+  readonly removed_not_restored: number;
+  /** Per-file details for differs_from_primary (at most 200 items). */
+  readonly differs_from_primary_items?: readonly IntakeDiffersFromPrimaryItem[];
+  /** Per-note details for notes_kept_local (at most 200 items). */
+  readonly notes_kept_local_items?: readonly IntakeNoteKeptLocalItem[];
+  /** Per-note details for notes exceeding the length limit (at most 200 items). */
+  readonly notes_too_long_items?: readonly IntakeNoteTooLongItem[];
+}
+export function emptyIntakeAttachmentsSummary(): IntakeAttachmentsSummary {
+  return {
+    files: 0,
+    notes: 0,
+    links: 0,
+    differs_from_primary: 0,
+    notes_updated: 0,
+    notes_kept_local: 0,
+    removed_not_restored: 0,
+  };
+}
 export interface IntakeItem {
   readonly external_id: string;
   readonly metadata: LiteratureMetadata;
@@ -961,6 +1027,8 @@ export interface IntakeItem {
   readonly groups: readonly string[];
   readonly user_tags: readonly string[];
   readonly files: readonly IntakeFile[];
+  readonly links?: readonly IntakeLink[];
+  readonly notes?: readonly IntakeNote[];
   readonly annotations: readonly IntakeAnnotation[];
   /**
    * The item is only its one file (a standalone PDF of a source library): it
@@ -988,6 +1056,12 @@ export interface IntakeAdapterResult {
   readonly items: readonly IntakeAdapterItem[];
   readonly groups: readonly IntakeGroup[];
   readonly excluded: readonly IntakeExcluded[];
+  /** Notes dropped by the adapter because their Markdown exceeded the note body limit. */
+  readonly notes_too_long?: readonly {
+    readonly external_id: string;
+    readonly record_external_id: string;
+    readonly preview: string;
+  }[];
   /**
    * An item may name a group the batch never received: that membership is
    * dropped instead of failing with intake-group-missing (Zotero, 6.4.9).
@@ -1117,16 +1191,24 @@ export interface IntakeLookupResult {
     }[];
   }[];
 }
+export type IntakeFileUse = "primary-pdf" | "attachment";
 export interface IntakeFileStatus {
   readonly file_id: string;
   readonly external_id: string;
   readonly record_external_id: string;
   readonly literature_id: string;
   readonly file_name: string;
+  readonly use?: IntakeFileUse;
+  readonly media_type?: string;
   readonly size_bytes: number | null;
   readonly expected_sha256: string | null;
   readonly action: "upload" | "hash";
-  readonly status: "pending" | "uploaded" | "existing" | "conflict";
+  readonly status:
+    | "pending"
+    | "uploaded"
+    | "existing"
+    | "attached"
+    | "conflict";
   readonly sha256: string | null;
   readonly reason: string | null;
 }
@@ -1215,10 +1297,12 @@ export interface IntakeSummary {
     readonly hash: number;
     readonly uploaded: number;
     readonly existing: number;
+    readonly attached?: number;
     readonly conflicts: number;
     readonly missing: number;
     readonly unpaired: number;
   };
+  readonly attachments?: IntakeAttachmentsSummary;
   readonly annotations: {
     readonly supported: number;
     readonly unsupported: number;
@@ -1436,9 +1520,17 @@ export function parseIntakeData(value: unknown): IntakeData {
     const v = importObject(
       value,
       ["external_id", "metadata"],
-      ["source_type", "groups", "user_tags", "files", "annotations"],
+      [
+        "source_type",
+        "groups",
+        "user_tags",
+        "files",
+        "links",
+        "notes",
+        "annotations",
+      ],
     );
-    const files = array(v.files ?? [], 100).map((value) => {
+    const files = array(v.files ?? [], 500).map((value) => {
       const f = importObject(
         value,
         ["external_id", "file_name", "media_type", "preferred"],
@@ -1511,6 +1603,48 @@ export function parseIntakeData(value: unknown): IntakeData {
         rects,
       };
     });
+    const links: IntakeLink[] =
+      v.links === undefined
+        ? []
+        : array(v.links, 500).map((value) => {
+            const l = importObject(value, ["external_id", "url"], ["label"]);
+            if (typeof l.url !== "string") throw new ContractValidationError();
+            const url = validateAttachmentUrl(l.url);
+            if (!url) throw new ContractValidationError();
+            const label =
+              l.label === undefined || l.label === null
+                ? null
+                : importString(l.label, 255);
+            return {
+              external_id: importString(l.external_id),
+              url,
+              label,
+            };
+          });
+    const notes: IntakeNote[] =
+      v.notes === undefined
+        ? []
+        : array(v.notes, 500).map((value) => {
+            const n = importObject(
+              value,
+              ["external_id", "markdown"],
+              ["title"],
+            );
+            if (
+              typeof n.markdown !== "string" ||
+              n.markdown.length > NOTE_LIMITS.body
+            )
+              throw new ContractValidationError();
+            const title =
+              n.title === undefined || n.title === null
+                ? null
+                : importString(n.title, NOTE_LIMITS.title);
+            return {
+              external_id: importString(n.external_id),
+              markdown: n.markdown,
+              title,
+            };
+          });
     return {
       external_id: importString(v.external_id),
       metadata: parseLiteratureMetadata(v.metadata),
@@ -1523,6 +1657,8 @@ export function parseIntakeData(value: unknown): IntakeData {
         importString(v, 4096),
       ),
       files,
+      ...(v.links !== undefined ? { links } : {}),
+      ...(v.notes !== undefined ? { notes } : {}),
       annotations,
     };
   });
@@ -1751,6 +1887,11 @@ export const INTAKE_ERROR_STATUSES = {
   "intake-lookup-too-many": 413,
   "intake-pdf-invalid": 422,
   "intake-disk-space": 507,
+  "storage-space-low": 507,
+  "attachment-empty": 400,
+  "attachment-limit": 409,
+  "attachment-requires-collected": 409,
+  "attachment-too-large": 413,
   "intake-disk-unavailable": 503,
   "intake-unavailable": 503,
   "intake-closed": 503,

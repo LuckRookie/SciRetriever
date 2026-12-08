@@ -71,6 +71,9 @@ export interface IntakeItemWork {
    */
   readonly annotations?: readonly import("@sciretriever/contracts").IntakeAnnotation[];
   readonly annotation_result?: Readonly<Record<string, number>>;
+  readonly annotation_results_by_file?: Readonly<
+    Record<string, Readonly<Record<string, number>>>
+  >;
 }
 export interface IntakeLookupWork {
   readonly line: number;

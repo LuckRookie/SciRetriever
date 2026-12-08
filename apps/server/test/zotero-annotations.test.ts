@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ReadingMark } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { readPdfPageFrames } from "../src/literature/pdf-page-frames.js";
@@ -18,7 +18,9 @@ import {
   A,
   LINKED_B,
   PDF_A,
+  PDF_A2,
   PREPRINT,
+  STANDALONE,
   USER,
   annotation,
 } from "./zotero-fixture.js";
@@ -383,7 +385,9 @@ describe("importing Zotero annotations through an intake batch", () => {
         "highlight",
       ]);
 
-      // Another library names the same paper with another PDF: all skipped.
+      // Another library names the same paper with another PDF:
+      // /hash requests the differing bytes; finishing without uploading counts file-missing;
+      // uploading the differing PDF attaches it and imports its annotations onto that attachment PDF.
       const other = await batch(`groups/7`, [
         bareA,
         file,
@@ -391,19 +395,148 @@ describe("importing Zotero annotations through an intake batch", () => {
       ]);
       await app.importSessions.confirm(other);
       const [different] = (await app.importSessions.missingFiles(other)).items;
-      await app.importSessions.reportHash(
+      const bytes2 = pdf([...PAGES, "/Doi (10.5555/synth.diff.pdf)"]);
+      const sha2 = createHash("sha256").update(bytes2).digest("hex");
+      expect(
+        await app.importSessions.reportHash(other, different!.file_id, sha2),
+      ).toMatchObject({
+        status: "pending",
+        action: "upload",
+        reason: "differs-from-primary",
+      });
+      await app.importSessions.upload(
         other,
         different!.file_id,
-        "b".repeat(64),
+        chunks(bytes2),
       );
       expect(
         (await app.importSessions.report(other, null, 200)).summary.annotations,
       ).toMatchObject({
-        imported: 0,
+        imported: 2,
         deferred: 0,
-        by_reason: { "pdf-differs": 3, "already-imported": 0 },
+        by_reason: { "position-invalid": 1, "already-imported": 0 },
       });
-      expect(await marksOf(app, literature)).toHaveLength(1);
+      const marksAfterDiff = await marksOf(app, literature);
+      expect(marksAfterDiff).toHaveLength(3);
+      expect(marksAfterDiff.filter((m) => m.pdf?.sha256 === sha2)).toHaveLength(
+        2,
+      );
+    } finally {
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("imports Zotero annotations onto a 2nd PDF attachment and a standalone PDF when bytes match byte-for-byte", async () => {
+    const home = await mkdtemp(
+      join(tmpdir(), "sciretriever-zotero-att-marks-"),
+    );
+    const app = await createApplication(home, {
+      indexRefreshIntervalMs: null,
+      metadata: { lookup_ports: [], topic_search_ports: [] },
+    });
+    const primaryBytes = pdf([...PAGES, "/Title (Primary PDF)"]);
+    const siBytes = pdf([...PAGES, "/Title (Supporting Information PDF)"]);
+    const soloBytes = pdf([...PAGES, "/Title (Standalone Scan PDF)"]);
+    const primarySha = createHash("sha256").update(primaryBytes).digest("hex");
+    const siSha = createHash("sha256").update(siBytes).digest("hex");
+    const soloSha = createHash("sha256").update(soloBytes).digest("hex");
+    const onPrimary = annotation(
+      "ANNOPR01",
+      "highlight",
+      { pageIndex: 2, rects: [HIGHLIGHT] },
+      { annotationText: "on primary pdf", annotationComment: "primary note" },
+      "PDFA0001",
+    );
+    const onSi = annotation(
+      "ANNOSI01",
+      "highlight",
+      { pageIndex: 2, rects: [HIGHLIGHT] },
+      { annotationText: "on si attachment", annotationComment: "si note" },
+      "PDFA0002",
+    );
+    const onSolo = annotation(
+      "ANNOSL01",
+      "image",
+      { pageIndex: 4, rects: [[90, 300, 400, 520]] },
+      { annotationColor: "#5fb236" },
+      "SOLO0001",
+    );
+    try {
+      const s = await app.importSessions.create(
+        {
+          format: "zotero-api",
+          source: source(`users/${USER}`),
+          scope: "Attachment and standalone annotations",
+        },
+        actor,
+      );
+      await app.importSessions.putData(s.batch_id, 0, {
+        items: [bareA, file, PDF_A2, STANDALONE, onPrimary, onSi, onSolo],
+      });
+      await app.importSessions.receiveFileItem(
+        s.batch_id,
+        "untitled scan.pdf",
+        "storage/SOLO0001/untitled scan.pdf",
+        chunks(soloBytes),
+      );
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await app.importSessions.preview(s.batch_id, { autoAdmit: false }))
+              .recognition.state,
+          ).toBe("done"),
+        { timeout: 20000, interval: 30 },
+      );
+      await app.importSessions.confirm(s.batch_id);
+      const pending = (await app.importSessions.missingFiles(s.batch_id)).items;
+      expect(pending.map((f) => [f.external_id, f.use]).sort()).toEqual(
+        [
+          ["PDFA0001", "primary-pdf"],
+          ["PDFA0002", "attachment"],
+        ].sort(),
+      );
+      for (const f of pending) {
+        await app.importSessions.upload(
+          s.batch_id,
+          f.file_id,
+          chunks(f.external_id === "PDFA0001" ? primaryBytes : siBytes),
+        );
+      }
+      const report = await app.importSessions.report(s.batch_id, null, 200);
+      expect(report.batch.state).toBe("finished");
+      expect(report.summary.annotations).toMatchObject({
+        supported: 3,
+        imported: 3,
+        deferred: 0,
+      });
+      const litA = report.items.find(
+        (i) => i.external_id === "AAAA0001",
+      )!.literature_id!;
+      const litSolo = report.items.find(
+        (i) => i.literature_id !== litA,
+      )!.literature_id!;
+      const marksA = await marksOf(app, litA);
+      expect(
+        marksA
+          .map((m) => [m.quote, m.note, m.pdf?.sha256])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      ).toEqual([
+        ["on primary pdf", "primary note", primarySha],
+        ["on si attachment", "si note", siSha],
+      ]);
+      const marksSolo = await marksOf(app, litSolo);
+      expect(marksSolo).toEqual([
+        expect.objectContaining({
+          kind: "region",
+          color: "green",
+          pdf: {
+            sha256: soloSha,
+            page: 5,
+            rects: [[264, 54, 220, 310]],
+          },
+        }),
+      ]);
     } finally {
       await app.close();
       await rm(home, { recursive: true, force: true });

@@ -721,10 +721,10 @@ it("supplements a candidate literature's primary PDF over HTTP MCP without overw
       batch_id: first.batch_id,
       file: { status: "existing", sha256: first.file.sha256, reason: null },
     });
-    const conflict = await uploadViaMcp(pdf2, "paper-v2.pdf");
-    expect(conflict).toMatchObject({
+    const attached = await uploadViaMcp(pdf2, "paper-v2.pdf");
+    expect(attached).toMatchObject({
       batch_id: first.batch_id,
-      file: { status: "conflict", reason: "intake-file-conflict" },
+      file: { status: "attached", reason: null },
     });
     expect((await f.app.library.detail(litId)).primary_pdf?.asset.sha256).toBe(
       first.file.sha256,

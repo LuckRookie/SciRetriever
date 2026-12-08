@@ -34,7 +34,7 @@
 - [openalex-top-concepts-cleanup.ts](openalex-top-concepts-cleanup.ts)：显式离线删除旧 OpenAlex 观测中 19 个顶层大类，并复用关键词层重投影，仅更新受影响文献与 Library FTS；不改 schema，不由启动或查询调用。检索 source revision 正常推进，后续刷新追赶。
 - [library-page.ts](library-page.ts)：LibraryQuery 的只读 SQL 筛选、计数和游标分页，完整文献只装载当前页；has_primary_pdf 与 with_primary_pdf 按版本，full_text 复用 [full-text-counts.ts](full-text-counts.ts) 在同一快照按论文聚合，并检查全部可见兄弟版本。计数忽略 statuses、needs_manual_pdf，其余筛选保留；不修改业务事实或 catalog schema。
 - [library-trash-engine.ts](library-trash-engine.ts)：最近删除的计数（含 `attachments_total`）、按 `library_trash_order` 分页的文献列表、按 `removed_at` 索引分页的移除附件与笔记列表（`list-attachments`），以及文献删除与恢复的单事务写入；有排队或运行中的任务以其中文献为目标时整体拒绝。表与触发器来自 `library-trash` 增补集。
-- [attachments-engine.ts](attachments-engine.ts)：文献附件文件、链接与 Markdown 笔记（`literature_attachments`、`literature_links`、`literature_notes`，增补集 `literature-attachments`）的只读查询、单事务写入、乐观版本冲突检查、全库分页导出及 `set-primary` 事务内对调；不触发文献状态重算（`set-primary` 切换 `literature_assets` 除外）。
+- [attachments-engine.ts](attachments-engine.ts)：文献附件文件、链接与 Markdown 笔记（`literature_attachments`、`literature_links`、`literature_notes`，增补集 `literature-attachments`，同时向 `import_files` 普通追加可空列 `file_use`、`media_type`、`attachment_source_ref`）的只读查询、单事务写入、乐观版本冲突检查、全库分页导出及 `set-primary` 事务内对调；不触发文献状态重算（`set-primary` 切换 `literature_assets` 除外）。
 - [duplicates-engine.ts](duplicates-engine.ts)：疑似重复扫库的分页只读读取（长读道）、活跃扫描查询、最近一次完成扫描结果分页过滤查询（跳过扫后已删除/撤回/合并的篇目），以及合并的单事务提交（来源观测复制与元数据重裁决、文件夹、手动标签、补充资产、主 PDF 补齐与耗尽清理、同 sha256 批注转移、文献库收集继承与被并篇目移入最近删除，不新增表或迁移）。
 - [filter-engine.ts](filter-engine.ts)：保存筛选的只读列表、导出与原子写入；不改文献状态或检索 revision。`folder-engine.ts` 的导出只读目录与成员 ID，按复合主键分页，不直接读取书目表。
 - [draft-facts.ts](draft-facts.ts)：在查询的只读快照中按页批量读取各 PDF 的默认版本及初稿事实；引用数与“找不到”计数沿固定版本索引聚合，只排除内容过时的结果，不打开结果文件。列表筛选与排序仅使用主 PDF，补充部分只在详情和建档状态返回。

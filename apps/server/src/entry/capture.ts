@@ -509,19 +509,30 @@ export class CaptureService {
             source_url: r.file?.source_url ?? null,
             excluded: r.excluded,
             file: r.file
-              ? {
-                  file_id: id([captureId, "pdf"]),
-                  external_id: `${captureId}/pdf`,
-                  record_external_id: captureId,
-                  literature_id: decision.literature_id,
-                  file_name: r.file.file_name,
-                  size_bytes: r.file.size_bytes,
-                  expected_sha256: r.file.sha256,
-                  action: facts?.primary_asset ? "hash" : "upload",
-                  status: "pending",
-                  sha256: null,
-                  reason: null,
-                }
+              ? (() => {
+                  const differsFromPrimary = Boolean(
+                    facts?.primary_asset &&
+                      r.file.sha256 !== null &&
+                      r.file.sha256 !== facts.primary_asset.sha256,
+                  );
+                  return {
+                    file_id: id([captureId, "pdf"]),
+                    external_id: `${captureId}/pdf`,
+                    record_external_id: captureId,
+                    literature_id: decision.literature_id,
+                    file_name: r.file.file_name,
+                    use: "primary-pdf" as const,
+                    size_bytes: r.file.size_bytes,
+                    expected_sha256: r.file.sha256,
+                    action:
+                      facts?.primary_asset && !differsFromPrimary
+                        ? ("hash" as const)
+                        : ("upload" as const),
+                    status: "pending" as const,
+                    sha256: null,
+                    reason: differsFromPrimary ? "differs-from-primary" : null,
+                  };
+                })()
               : null,
           });
         }
@@ -609,14 +620,19 @@ export class CaptureService {
     )
       throw new CaptureError("intake-literature-missing");
     let file = stored.file;
-    if (file?.status === "pending" && file.literature_id !== null)
+    if (file?.status === "pending" && file.literature_id !== null) {
+      const primary = (await this.database.currentFacts(file.literature_id))
+        ?.primary_asset;
+      const differs =
+        file.reason === "differs-from-primary" ||
+        (primary != null &&
+          file.expected_sha256 !== null &&
+          file.expected_sha256 !== primary.sha256);
       file = {
         ...file,
-        action: (await this.database.currentFacts(file.literature_id))
-          ?.primary_asset
-          ? "hash"
-          : "upload",
+        action: primary && !differs ? "hash" : "upload",
       };
+    }
     return {
       ...stored.result,
       matched_by: stored.result.matched_by ?? null,
@@ -825,18 +841,24 @@ export class CaptureService {
           disposition === "created"
             ? null
             : (preExistingTitle ?? facts?.literature.metadata.title ?? null);
+        const differsFromPrimary = Boolean(
+          facts?.primary_asset &&
+            candidate.sha256 !== facts.primary_asset.sha256,
+        );
         const file: ImportFileStatus = {
           file_id: item.item_id,
           external_id: `${item.item_id}/pdf`,
           record_external_id: item.item_id,
           literature_id: accepted.literature_id,
           file_name: item.file_name!,
+          use: "primary-pdf",
           size_bytes: candidate.size_bytes,
           expected_sha256: candidate.sha256,
-          action: facts?.primary_asset ? "hash" : "upload",
+          action:
+            facts?.primary_asset && !differsFromPrimary ? "hash" : "upload",
           status: "pending",
           sha256: null,
-          reason: null,
+          reason: differsFromPrimary ? "differs-from-primary" : null,
         };
         await this.write({
           op: "accepted",

@@ -271,13 +271,28 @@ class Library:
                              if k > cursor and f["status"] == "pending"]
                     return self.ok({"items": items[:50],
                                     "next_cursor": items[49]["file_id"] if len(items) > 50 else None})
+                if self.path.startswith(base + "/files/") and self.path.endswith("/hash"):
+                    key = self.path.split("/")[-2]
+                    library.uploads.setdefault(key, []).append(data)
+                    entry = library.pending[key]
+                    if entry.get("differs"):
+                        entry["action"] = "upload"
+                        entry["status"] = "pending"
+                        entry["reason"] = "differs-from-primary"
+                    else:
+                        entry["status"] = "existing"
+                        if all(f["status"] != "pending" for f in library.pending.values()):
+                            library.state = "finished"
+                    return self.ok({"file": dict(entry)})
                 if self.path.startswith(base + "/files/") and self.path.endswith("/bytes"):
                     key = self.path.split("/")[-2]
                     library.uploads.setdefault(key, []).append(data)
-                    library.pending[key]["status"] = "uploaded"
+                    entry = library.pending[key]
+                    entry["status"] = "attached" if entry.get("differs") else "uploaded"
+                    entry["reason"] = None
                     if all(f["status"] != "pending" for f in library.pending.values()):
                         library.state = "finished"
-                    return self.ok({"file": dict(library.pending[key])})
+                    return self.ok({"file": dict(entry)})
                 return self.send_json(404, {"code": "route-missing"})
 
             def ok(self, result):
@@ -902,6 +917,90 @@ class ZoteroImportTests(unittest.TestCase):
         code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
         self.assertEqual(code, 3, text)
         self.assertIn("zotero-total-mismatch", text)
+
+    def test_non_pdf_attachments_and_differs_from_primary_hash_upload(self):
+        linked_base = self.root / "LinkedAttachments"
+        linked_base.mkdir()
+        (linked_base / "notes.docx").write_bytes(b"PK\x03\x04synthetic-docx")
+        self.zotero.items = [
+            item("AAAA0001", {"itemType": "journalArticle", "title": "Paper with attachments"}),
+            item("PDFA0001", {"itemType": "attachment", "linkMode": "imported_file",
+                              "contentType": "application/pdf", "filename": "main.pdf"},
+                 parent="AAAA0001"),
+            item("SNAP0001", {"itemType": "attachment", "linkMode": "imported_url",
+                              "contentType": "text/html", "filename": "snapshot.html"},
+                 parent="AAAA0001"),
+            item("REDR0001", {"itemType": "attachment", "linkMode": "imported_file",
+                              "contentType": "text/plain", "filename": "readme.txt"},
+                 parent="AAAA0001"),
+            item("LINKDOC1", {"itemType": "attachment", "linkMode": "linked_file",
+                              "contentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                              "path": "attachments:notes.docx"},
+                 parent="AAAA0001"),
+        ]
+        self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.store("PDFA0001", "main.pdf")
+        snap_dir = self.data / "storage" / "SNAP0001"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        (snap_dir / "snapshot.html").write_bytes(b"<html><body>Snap</body></html>")
+        (snap_dir / "other.css").write_bytes(b"body{}")
+        self.library.pending = {
+            "00000001-0000-4000-8000-000000000000": {
+                "file_id": "00000001-0000-4000-8000-000000000000",
+                "external_id": "PDFA0001",
+                "file_name": "main.pdf",
+                "use": "primary-pdf",
+                "size_bytes": None,
+                "action": "hash",
+                "status": "pending",
+                "differs": True,
+            },
+            "00000002-0000-4000-8000-000000000000": {
+                "file_id": "00000002-0000-4000-8000-000000000000",
+                "external_id": "SNAP0001",
+                "file_name": "snapshot.html",
+                "use": "attachment",
+                "size_bytes": None,
+                "action": "upload",
+                "status": "pending",
+            },
+            "00000003-0000-4000-8000-000000000000": {
+                "file_id": "00000003-0000-4000-8000-000000000000",
+                "external_id": "REDR0001",
+                "file_name": "readme.txt",
+                "use": "attachment",
+                "size_bytes": None,
+                "action": "upload",
+                "status": "pending",
+            },
+            "00000004-0000-4000-8000-000000000000": {
+                "file_id": "00000004-0000-4000-8000-000000000000",
+                "external_id": "LINKDOC1",
+                "file_name": "notes.docx",
+                "use": "attachment",
+                "size_bytes": None,
+                "action": "upload",
+                "status": "pending",
+            },
+        }
+        self.library.state = "running"
+        # API returns file:// redirect to .txt for REDR0001 (allowed for attachment), 404 for others.
+        self.zotero.file_mode = "redirect-other"
+        self.zotero.status_overrides["/api/users/0/items/PDFA0001/file"] = 404
+        self.zotero.status_overrides["/api/users/0/items/SNAP0001/file"] = 404
+        self.zotero.linked_file_mode = "missing"
+        code, text = self.main("files", "--linked-base", str(linked_base))
+        self.assertEqual(code, 0, text)
+        self.assertIn("attached\tmain.pdf", text)
+        # PDFA0001 did /hash then /bytes (2 calls), settled as attached.
+        self.assertEqual(len(self.library.uploads["00000001-0000-4000-8000-000000000000"]), 2)
+        self.assertEqual(self.library.uploads["00000001-0000-4000-8000-000000000000"][1], PDF + b"PDFA0001")
+        # SNAP0001 matched exact filename snapshot.html inside storage (ignored other.css).
+        self.assertEqual(self.library.uploads["00000002-0000-4000-8000-000000000000"], [b"<html><body>Snap</body></html>"])
+        # REDR0001 followed file:// redirect to non-PDF .txt because use == "attachment".
+        self.assertEqual(self.library.uploads["00000003-0000-4000-8000-000000000000"], [b"not a pdf"])
+        # LINKDOC1 read linked non-PDF .docx from linked_base.
+        self.assertEqual(self.library.uploads["00000004-0000-4000-8000-000000000000"], [b"PK\x03\x04synthetic-docx"])
 
 
 if __name__ == "__main__":

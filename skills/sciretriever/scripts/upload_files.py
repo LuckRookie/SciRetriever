@@ -279,18 +279,38 @@ def run(
                     raise RequestFailure("sha256-mismatch")
                 if item["action"] == "hash":
                     result = client.call(route + "/hash", {"sha256": digest})
+                    settled = result["file"]
+                    if settled["status"] == "pending" and settled.get("action") == "upload":
+                        content_type = (
+                            "application/octet-stream"
+                            if item.get("use") == "attachment" and not name.lower().endswith(".pdf")
+                            else "application/pdf"
+                        )
+                        with open(path, "rb") as stream:
+                            result = client.post(
+                                route + "/bytes",
+                                stream,
+                                content_type,
+                                os.fstat(stream.fileno()).st_size,
+                            )
+                        settled = result["file"]
                 elif item["action"] == "upload":
+                    content_type = (
+                        "application/octet-stream"
+                        if item.get("use") == "attachment" and not name.lower().endswith(".pdf")
+                        else "application/pdf"
+                    )
                     with open(path, "rb") as stream:
                         result = client.post(
                             route + "/bytes",
                             stream,
-                            "application/pdf",
+                            content_type,
                             os.fstat(stream.fileno()).st_size,
                         )
+                    settled = result["file"]
                 else:
                     raise RequestFailure("file-action-invalid")
-                settled = result["file"]
-                if settled["status"] in ("uploaded", "existing"):
+                if settled["status"] in ("uploaded", "existing", "attached"):
                     with state_lock:
                         successful += 1
                         pending -= 1
