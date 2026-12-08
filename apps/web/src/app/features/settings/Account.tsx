@@ -27,11 +27,16 @@ import {
   listAccounts,
   manageAccount,
   resetPassword,
+  resetServices,
   type Account,
   type AccountRole,
   type ManagedAccount,
 } from "../../data/accounts.js";
-import { PASSWORD_RULE, passwordFailure } from "../../data/auth.js";
+import {
+  OWN_SERVICE_FAILURES,
+  PASSWORD_RULE,
+  passwordFailure,
+} from "../../data/auth.js";
 import { useApi } from "../../data/query.js";
 import { errorMessage } from "../../strings.js";
 
@@ -357,8 +362,11 @@ function ManageAccounts({ me }: { me: Account }) {
       action,
     }: {
       id: string;
-      action: "disable" | "enable" | "reopen";
-    }) => manageAccount(api, id, action),
+      action: "disable" | "enable" | "reopen" | "reset-services";
+    }) =>
+      action === "reset-services"
+        ? resetServices(api, id)
+        : manageAccount(api, id, action),
     onSettled: () => void queries.invalidateQueries({ queryKey: accountsKey }),
   });
   const busy = (id: string, action: string) =>
@@ -472,16 +480,46 @@ function ManageAccounts({ me }: { me: Account }) {
                           重置密码
                         </Button>
                         {item.library.failed ? (
+                          // Hovered, it says why (page specs “设置 → 账号”).
+                          <span
+                            className="settings-account-why"
+                            title={item.library.failureReason ?? undefined}
+                          >
+                            <Button
+                              variant="text"
+                              size="compact"
+                              aria-label={`重新打开：${item.username}`}
+                              isPending={busy(item.id, "reopen")}
+                              onPress={() =>
+                                act.mutate({ id: item.id, action: "reopen" })
+                              }
+                            >
+                              重新打开
+                            </Button>
+                          </span>
+                        ) : null}
+                        {item.library.failed &&
+                        item.library.failureCode &&
+                        OWN_SERVICE_FAILURES.has(item.library.failureCode) ? (
                           <Button
                             variant="text"
                             size="compact"
-                            aria-label={`重新打开：${item.username}`}
-                            isPending={busy(item.id, "reopen")}
+                            aria-label={`恢复统一配置：${item.username}`}
+                            isPending={busy(item.id, "reset-services")}
+                            confirm={{
+                              title: `恢复「${item.username}」的统一配置？`,
+                              description:
+                                "将删除此人自己的模型服务与解析服务，含密钥，然后重新打开文献库。",
+                              confirmLabel: "恢复统一配置",
+                            }}
                             onPress={() =>
-                              act.mutate({ id: item.id, action: "reopen" })
+                              act.mutate({
+                                id: item.id,
+                                action: "reset-services",
+                              })
                             }
                           >
-                            重新打开
+                            恢复统一配置
                           </Button>
                         ) : null}
                       </td>

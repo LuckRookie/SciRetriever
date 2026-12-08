@@ -1089,7 +1089,7 @@ export function parseAccountCredentialText(
   for (const section of Object.keys(raw)) {
     if (!ACCOUNT_ALLOWED_CREDENTIAL_SECTIONS.has(section)) {
       throw new AccountCredentialSectionError(
-        `disallowed credential section: ${section}`,
+        `不允许自己保存的密钥一节：${section}`,
       );
     }
   }

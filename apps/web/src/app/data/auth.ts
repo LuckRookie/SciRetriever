@@ -87,6 +87,61 @@ export async function signIn(
       (value as Record<string, unknown>).must_change_password === true,
   };
 }
+/**
+ * Why a signed-in account's library cannot open (page specs “登录”;
+ * accounts 10.3): the portal's safe code and reason, read without the
+ * library. `failed` is false while it is merely closed or starting.
+ */
+export interface LibraryProblem {
+  failed: boolean;
+  code: string | null;
+  reason: string | null;
+}
+export async function libraryProblem(
+  signal: AbortSignal,
+): Promise<LibraryProblem> {
+  const response = await fetch("/api/account", { signal });
+  const value: unknown = response.ok
+    ? await response.json().catch(() => null)
+    : null;
+  const library =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>).library
+      : null;
+  const item =
+    library && typeof library === "object"
+      ? (library as Record<string, unknown>)
+      : {};
+  const text = (field: unknown) =>
+    typeof field === "string" && field ? field : null;
+  return {
+    failed: item.failed === true,
+    code: text(item.failure_code),
+    reason: text(item.failure_reason),
+  };
+}
+/** Codes of a library that does not open because of the member's own services. */
+export const OWN_SERVICE_FAILURES: ReadonlySet<string> = new Set([
+  "account-configuration-invalid",
+  "configuration-credential-missing",
+]);
+/**
+ * 恢复为统一配置 from the sign-in page (accounts 10.3): removes the member's
+ * own services, keys too, without the library, which cannot open.
+ */
+export async function resetOwnServices(signal: AbortSignal): Promise<void> {
+  const response = await post(
+    "/api/account/services/reset",
+    { category: "all" },
+    signal,
+  );
+  if (!response.ok) throw new Error("暂时无法恢复，请稍后重试或联系管理员。");
+}
+/** 退出登录 from the sign-in page. */
+export async function signOut(signal: AbortSignal): Promise<void> {
+  const response = await post("/auth/logout", {}, signal);
+  if (!response.ok) throw new Error("暂时无法退出登录，请稍后重试。");
+}
 /** The rule under every new-password form (page specs “登录”, accounts 4.3). */
 export const PASSWORD_RULE = "至少 8 个字节，不能与用户名或当前密码相同";
 /** Why a new password was refused, in the person's words. */

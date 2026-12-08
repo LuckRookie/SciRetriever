@@ -73,20 +73,20 @@ function boundAgentRoles(
   readonly baseUrl: string;
 }[] {
   const roleRefs: readonly (readonly [string, string | null])[] = [
-    ["analysis", configuration.analyze.model],
+    ["分析", configuration.analyze.model],
     [
-      "proofreading",
+      "校订矫正",
       configuration.proofread.model ?? configuration.analyze.model,
     ],
-    ["tagging", configuration.tags.model ?? configuration.analyze.model],
+    ["文献标签", configuration.tags.model ?? configuration.analyze.model],
     [
-      "tag-consolidation",
+      "词表整理",
       configuration.tags.consolidation_model ??
         configuration.tags.model ??
         configuration.analyze.model,
     ],
     [
-      "tag-backfill",
+      "标签回溯",
       configuration.tags.backfill_model ??
         configuration.tags.model ??
         configuration.analyze.model,
@@ -130,7 +130,7 @@ function assertProviderCredential(
   if (!parsed) {
     throw new ConfigurationStartupPreflightError(
       "configuration-invalid",
-      `Model provider "${providerName}" has an invalid base_url.`,
+      `模型服务 ${providerName} 的地址无效。`,
     );
   }
   const present = bundlePreview(credentials).sections.some(
@@ -144,13 +144,13 @@ function assertProviderCredential(
   if (parsed.local && present) {
     throw new ConfigurationStartupPreflightError(
       "configuration-credential-invalid",
-      `Local HTTP model provider "${providerName}" must not store an API key credential.`,
+      `本机模型服务 ${providerName} 不应保存密钥。`,
     );
   }
   if (!parsed.local && !present) {
     throw new ConfigurationStartupPreflightError(
       "configuration-credential-missing",
-      `Model provider "${providerName}" (used by ${role} model "${reference}") is missing its API key.`,
+      `模型服务 ${providerName} 没有填密钥（${role}模型 ${reference} 用到它）。`,
     );
   }
 }
@@ -220,20 +220,20 @@ export function validateStartupConfigurationAndCredentials(input: {
       if (!parsing.base_url) {
         throw new ConfigurationStartupPreflightError(
           "configuration-invalid",
-          "Remote parsing requires an HTTPS base_url.",
+          "远程解析服务的地址须是 https。",
         );
       }
       const parsed = cleanOrigin(parsing.base_url);
       if (!parsed || parsed.local) {
         throw new ConfigurationStartupPreflightError(
           "configuration-invalid",
-          "Remote parsing base_url must be a valid HTTPS URL.",
+          "远程解析服务的地址不是有效的 https 地址。",
         );
       }
       if (!parsing.model_identity) {
         throw new ConfigurationStartupPreflightError(
           "configuration-invalid",
-          "Remote parsing requires model_identity.",
+          "远程解析服务要填模型标识。",
         );
       }
       const hasToken = bundlePreview(credentials).sections.some(
@@ -247,7 +247,7 @@ export function validateStartupConfigurationAndCredentials(input: {
       if (!hasToken) {
         throw new ConfigurationStartupPreflightError(
           "configuration-credential-missing",
-          `Remote parsing service (${parsed.origin}) is missing its bearer token.`,
+          `解析服务（${parsed.origin}）没有填访问令牌。`,
         );
       }
     }

@@ -17,6 +17,8 @@ import { workbenchTestAccess } from "../../server/test/workbench-auth-fixture.js
 export interface Portal {
   readonly origin: string;
   readonly home: string;
+  /** Where member libraries live, one directory per account id. */
+  readonly dataRoot: string;
   readonly browser: Browser;
   close(): Promise<void>;
 }
@@ -70,6 +72,7 @@ export async function startPortal(): Promise<Portal> {
   return {
     origin,
     home,
+    dataRoot,
     browser: opened,
     async close() {
       await opened.close();

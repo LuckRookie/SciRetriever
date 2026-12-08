@@ -198,7 +198,7 @@ describe("Task 53: pre-apply validation, startup failure reasons, and portal ser
       reason?: string;
     };
     expect(badParsingBody.code).toBe("configuration-invalid");
-    expect(badParsingBody.reason).toContain("model_identity");
+    expect(badParsingBody.reason).toContain("模型标识");
 
     // Save Agents provider + model + analyze WITHOUT setting api_key.
     const saveAgents = await alice.call("/api/configuration/publish-json", {
@@ -307,7 +307,7 @@ describe("Task 53: pre-apply validation, startup failure reasons, and portal ser
       reason: string;
     };
     expect(applyTokenBody.code).toBe("configuration-credential-missing");
-    expect(applyTokenBody.reason).toContain("bearer token");
+    expect(applyTokenBody.reason).toContain("访问令牌");
     expect(() => process.kill(alicePidBefore, 0)).not.toThrow();
 
     // -------------------------------------------------------------------------

@@ -3,11 +3,15 @@ import { createRoot } from "react-dom/client";
 import { Button, IconButton } from "../../components/actions.js";
 import { MotionProvider } from "../../motion/index.js";
 import {
+  OWN_SERVICE_FAILURES,
   PASSWORD_RULE,
+  libraryProblem,
   loginDestination,
   loginStatus,
+  resetOwnServices,
   setFirstPassword,
   signIn,
+  signOut,
 } from "../../data/auth.js";
 import { readTheme, bindTheme } from "../../data/preferences.js";
 import "../../styles/tokens.css";
@@ -183,10 +187,99 @@ function NewPassword({ onDone }: { onDone: () => void }) {
   );
 }
 
+/**
+ * “文献库暂时打不开” (page specs “登录”; accounts 10.3): signed in, but the
+ * library does not open. The reason as the portal gives it, 重试, and for
+ * the member's own broken services 恢复为统一配置, asked first.
+ */
+function LibraryUnavailable({
+  problem,
+  onEnter,
+}: {
+  problem: { code: string | null; reason: string | null };
+  onEnter: () => void;
+}) {
+  const [asking, setAsking] = useState(false),
+    [pending, setPending] = useState<"" | "reset" | "out">(""),
+    [error, setError] = useState("");
+  const controller = useRef(new AbortController());
+  useEffect(() => {
+    const stop = controller.current;
+    return () => stop.abort();
+  }, []);
+  const own = !!problem.code && OWN_SERVICE_FAILURES.has(problem.code);
+  const act = (kind: "reset" | "out") => {
+    if (pending) return;
+    setPending(kind);
+    setError("");
+    void (
+      kind === "reset"
+        ? resetOwnServices(controller.current.signal).then(onEnter)
+        : signOut(controller.current.signal).then(() =>
+            location.replace("/auth"),
+          )
+    )
+      .catch((failure) => {
+        if (!controller.current.signal.aborted)
+          setError(
+            failure instanceof Error ? failure.message : "操作未完成，请重试。",
+          );
+      })
+      .finally(() => setPending(""));
+  };
+  return (
+    <>
+      <h1>文献库暂时打不开</h1>
+      <p className="auth-intro auth-library-reason">
+        {problem.code === "library-capacity"
+          ? "同时打开的文献库已满，请稍后再试。"
+          : (problem.reason ??
+            "文献库未能打开，请稍后重试；问题持续时请联系管理员。")}
+      </p>
+      {asking ? (
+        <div className="auth-confirm" role="group" aria-label="恢复为统一配置">
+          <p>将删除你自己的模型服务与解析服务，含密钥。</p>
+          <div className="auth-actions">
+            <Button onPress={() => setAsking(false)}>取消</Button>
+            <Button
+              variant="danger"
+              isPending={pending === "reset"}
+              onPress={() => act("reset")}
+            >
+              恢复为统一配置
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="auth-actions">
+          {own ? (
+            <Button onPress={() => setAsking(true)}>恢复为统一配置</Button>
+          ) : null}
+          <Button variant="primary" onPress={onEnter}>
+            重试
+          </Button>
+        </div>
+      )}
+      <p className="auth-error" role="alert" aria-live="polite">
+        {error}
+      </p>
+      <Button
+        variant="text"
+        isPending={pending === "out"}
+        onPress={() => act("out")}
+      >
+        退出登录
+      </Button>
+    </>
+  );
+}
+
 function Login() {
   const [status, setStatus] = useState<{
     accounts: boolean;
     change: boolean;
+    /** Signed in, but the library does not open (page specs “登录”). */
+    library?: { code: string | null; reason: string | null };
   } | null>(null);
   const [username, setUsername] = useState(""),
     [password, setPassword] = useState(""),
@@ -201,11 +294,30 @@ function Login() {
     const unbindTheme = bindTheme(readTheme());
     const stop = controller.current;
     void loginStatus(stop.signal)
-      .then((value) => {
+      .then(async (value) => {
         if (stop.signal.aborted) return;
-        if (value.authenticated && !value.mustChangePassword)
-          location.replace(loginDestination(location.search, location.origin));
-        else
+        if (value.authenticated && !value.mustChangePassword) {
+          // A service with accounts sends a page whose library does not
+          // open here with `library=<code>`; the portal says why.
+          const asked = new URLSearchParams(location.search).get("library");
+          const problem = value.accounts
+            ? await libraryProblem(stop.signal).catch(() => null)
+            : null;
+          if (stop.signal.aborted) return;
+          if (value.accounts && (asked || problem?.failed))
+            setStatus({
+              accounts: true,
+              change: false,
+              library: {
+                code: problem?.code ?? asked,
+                reason: problem?.reason ?? null,
+              },
+            });
+          else
+            location.replace(
+              loginDestination(location.search, location.origin),
+            );
+        } else
           setStatus({
             accounts: value.accounts,
             change: value.authenticated && value.mustChangePassword,
@@ -233,6 +345,8 @@ function Login() {
       <main className="auth-main" data-accounts={accounts ? "" : undefined}>
         {status?.change ? (
           <NewPassword onDone={enter} />
+        ) : status?.library ? (
+          <LibraryUnavailable problem={status.library} onEnter={enter} />
         ) : (
           <>
             <h1>打开文献库</h1>

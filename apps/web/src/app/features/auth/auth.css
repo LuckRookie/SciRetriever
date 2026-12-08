@@ -102,6 +102,25 @@
     margin-top: var(--space-5);
     font-size: var(--text-secondary);
   }
+  /* 文献库暂时打不开 (page specs “登录”): the reason, then its actions. */
+  .auth-library-reason {
+    overflow-wrap: anywhere;
+  }
+  .auth-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .auth-confirm {
+    padding: var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+  }
+  .auth-confirm p {
+    margin: 0 0 var(--space-3);
+  }
   @media (max-width: 480px) {
     .auth-brand {
       padding: var(--space-4) var(--space-5);

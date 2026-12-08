@@ -19,7 +19,14 @@ export interface ManagedAccount extends Account {
   status: "active" | "disabled";
   createdAt: string | null;
   lastLoginAt: string | null;
-  library: { open: boolean; busy: boolean; failed: boolean };
+  library: {
+    open: boolean;
+    busy: boolean;
+    failed: boolean;
+    /** Why it does not open (technical 10, 10.3); never a key. */
+    failureCode: string | null;
+    failureReason: string | null;
+  };
 }
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const role = (value: unknown): AccountRole =>
@@ -72,6 +79,8 @@ export async function listAccounts(
         open: library.open === true,
         busy: library.busy === true,
         failed: library.failed === true,
+        failureCode: text(library.failure_code) || null,
+        failureReason: text(library.failure_reason) || null,
       },
     };
   });
@@ -98,6 +107,15 @@ export function manageAccount(
   action: "disable" | "enable" | "reopen",
 ) {
   return api.request(`/api/accounts/${encodeURIComponent(id)}/${action}`, {});
+}
+/**
+ * 恢复统一配置 for a member whose own services keep their library from
+ * opening (technical 10, 10.3): removes them, keys too, and reopens it.
+ */
+export function resetServices(api: ApiClient, id: string) {
+  return api.request(`/api/accounts/${encodeURIComponent(id)}/reset-services`, {
+    category: "all",
+  });
 }
 export function resetPassword(api: ApiClient, id: string, password: string) {
   return api.request(`/api/accounts/${encodeURIComponent(id)}/reset-password`, {
@@ -245,6 +263,7 @@ const AUDIT_TEXT: Readonly<Record<string, string>> = {
   "account.disable": "管理员停用了账号",
   "account.enable": "管理员启用了账号",
   "account.reopen": "管理员重新打开了文献库",
+  "account.service-reset": "恢复为统一配置",
   // Phase four (technical 10, 11: “改额度写审计”) has not named its
   // record yet; this is the name expected, to be checked when it lands.
   "account.set-quota": "管理员调整了额度",

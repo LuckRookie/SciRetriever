@@ -55,13 +55,13 @@ function classifyStartupFailure(error: unknown): {
     return {
       code: "configuration-credential-invalid",
       reason:
-        "Required runtime credential is missing or credentials file is invalid.",
+        "缺少运行所需的密钥，或密钥文件有误。",
     };
   }
   if (error instanceof ConfigurationOwnerError) {
     return {
       code: error.code,
-      reason: (error.reason ?? "Configuration validation failed.").slice(
+      reason: (error.reason ?? "配置未通过校验。").slice(
         0,
         256,
       ),
@@ -70,13 +70,13 @@ function classifyStartupFailure(error: unknown): {
   if (error instanceof ConfigurationBoundaryError) {
     return {
       code: "configuration-invalid",
-      reason: "Configuration file is invalid.",
+      reason: "配置文件有误。",
     };
   }
   if (error instanceof NetworkConfigurationError) {
     return {
       code: error.code,
-      reason: `Network configuration error (${error.code}).`,
+      reason: `网络配置有误（${error.code}）。`,
     };
   }
   const keyError = findWebKeyFileError(error);
@@ -92,25 +92,25 @@ function classifyStartupFailure(error: unknown): {
       code: error.code,
       ...(error.addition ? { addition: error.addition } : {}),
       reason: error.addition
-        ? `Catalog schema addition required: ${error.addition}`
-        : `Catalog schema error (${error.code}).`,
+        ? `文献库需要先升级数据库：${error.addition}`
+        : `文献库数据库有误（${error.code}）。`,
     };
   }
   if (error instanceof WriteAdmissionError) {
     return {
       code: error.code,
-      reason: "Library catalog is currently locked by another process.",
+      reason: "文献库正被另一个进程占用。",
     };
   }
   if (error instanceof Error && error.message === "startup-target-stale") {
     return {
       code: "startup-target-stale",
-      reason: "Configuration changed while library worker was starting.",
+      reason: "文献库启动时配置发生了变化，请重试。",
     };
   }
   return {
     code: "web-startup-failed",
-    reason: "Library process failed during startup.",
+    reason: "文献库启动失败。",
   };
 }
 

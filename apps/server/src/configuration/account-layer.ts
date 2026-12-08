@@ -192,18 +192,18 @@ export function validateAccountLayerObject(
 ): AccountLayerToml {
   for (const key of Object.keys(raw)) {
     if (!ACCOUNT_TOP_LEVEL_KEYS.has(key)) {
-      throw new AccountConfigurationError(`disallowed section: ${key}`);
+      throw new AccountConfigurationError(`不允许自己配置的一节：${key}`);
     }
   }
   let parsing: Record<string, unknown> | undefined;
   if (Object.hasOwn(raw, "parsing")) {
     if (!isRecord(raw.parsing)) {
-      throw new AccountConfigurationError("section parsing must be a table");
+      throw new AccountConfigurationError("parsing 一节格式有误");
     }
     for (const field of Object.keys(raw.parsing)) {
       if (!ACCOUNT_PARSING_FIELDS.has(field)) {
         throw new AccountConfigurationError(
-          `disallowed field: parsing.${field}`,
+          `不允许自己配置的项：parsing.${field}`,
         );
       }
     }
@@ -214,7 +214,7 @@ export function validateAccountLayerObject(
       raw.parsing.connection_mode !== "remote"
     ) {
       throw new AccountConfigurationError(
-        "parsing.connection_mode must be remote",
+        "解析服务只能使用远程连接",
       );
     }
     if (
@@ -227,7 +227,7 @@ export function validateAccountLayerObject(
           ? raw.parsing.base_url.trim()
           : "";
       if (!/^https:\/\//iu.test(url)) {
-        throw new AccountConfigurationError("parsing.base_url must be https");
+        throw new AccountConfigurationError("解析服务的地址只能是 https 的远程服务");
       }
     }
     if (raw.parsing.connection_mode === "remote") {
@@ -236,14 +236,14 @@ export function validateAccountLayerObject(
           ? raw.parsing.base_url.trim()
           : "";
       if (!/^https:\/\//iu.test(url)) {
-        throw new AccountConfigurationError("parsing.base_url must be https");
+        throw new AccountConfigurationError("解析服务的地址只能是 https 的远程服务");
       }
       if (
         typeof raw.parsing.model_identity !== "string" ||
         !raw.parsing.model_identity.trim()
       ) {
         throw new AccountConfigurationError(
-          "parsing.model_identity is required for remote parsing",
+          "远程解析服务要填模型标识",
         );
       }
     }
@@ -253,7 +253,7 @@ export function validateAccountLayerObject(
   let providers: Record<string, unknown> | undefined;
   if (Object.hasOwn(raw, "providers")) {
     if (!isRecord(raw.providers)) {
-      throw new AccountConfigurationError("section providers must be a table");
+      throw new AccountConfigurationError("providers 一节格式有误");
     }
     for (const [name, provider] of Object.entries(raw.providers)) {
       const url =
@@ -262,7 +262,7 @@ export function validateAccountLayerObject(
           : "";
       if (!/^https:\/\//iu.test(url)) {
         throw new AccountConfigurationError(
-          `providers.${name}.base_url must be https`,
+          `模型服务 ${name} 的地址只能是 https 的远程服务`,
         );
       }
     }
@@ -272,7 +272,7 @@ export function validateAccountLayerObject(
   let models: Record<string, unknown> | undefined;
   if (Object.hasOwn(raw, "models")) {
     if (!isRecord(raw.models)) {
-      throw new AccountConfigurationError("section models must be a table");
+      throw new AccountConfigurationError("models 一节格式有误");
     }
     models = { ...raw.models };
   }
@@ -280,12 +280,12 @@ export function validateAccountLayerObject(
   let analyze: { readonly model?: string | null } | undefined;
   if (Object.hasOwn(raw, "analyze")) {
     if (!isRecord(raw.analyze)) {
-      throw new AccountConfigurationError("section analyze must be a table");
+      throw new AccountConfigurationError("analyze 一节格式有误");
     }
     for (const field of Object.keys(raw.analyze)) {
       if (!ACCOUNT_ANALYZE_FIELDS.has(field)) {
         throw new AccountConfigurationError(
-          `disallowed field: analyze.${field}`,
+          `不允许自己配置的项：analyze.${field}`,
         );
       }
     }
@@ -299,12 +299,12 @@ export function validateAccountLayerObject(
   let proofread: { readonly model?: string | null } | undefined;
   if (Object.hasOwn(raw, "proofread")) {
     if (!isRecord(raw.proofread)) {
-      throw new AccountConfigurationError("section proofread must be a table");
+      throw new AccountConfigurationError("proofread 一节格式有误");
     }
     for (const field of Object.keys(raw.proofread)) {
       if (!ACCOUNT_PROOFREAD_FIELDS.has(field)) {
         throw new AccountConfigurationError(
-          `disallowed field: proofread.${field}`,
+          `不允许自己配置的项：proofread.${field}`,
         );
       }
     }
@@ -324,11 +324,11 @@ export function validateAccountLayerObject(
     | undefined;
   if (Object.hasOwn(raw, "tags")) {
     if (!isRecord(raw.tags)) {
-      throw new AccountConfigurationError("section tags must be a table");
+      throw new AccountConfigurationError("tags 一节格式有误");
     }
     for (const field of Object.keys(raw.tags)) {
       if (!ACCOUNT_TAGS_FIELDS.has(field)) {
-        throw new AccountConfigurationError(`disallowed field: tags.${field}`);
+        throw new AccountConfigurationError(`不允许自己配置的项：tags.${field}`);
       }
     }
     tags = {
@@ -355,7 +355,7 @@ export function validateAccountLayerObject(
     (tags !== undefined && Object.keys(tags).length > 0);
   if (!hasProviders && hasAgentsFields) {
     throw new AccountConfigurationError(
-      "agents configuration requires at least one account provider",
+      "自己的模型服务至少要有一个服务",
     );
   }
 
@@ -390,7 +390,7 @@ export async function readAccountLayerConfig(accountHome: string): Promise<{
       return { layer: null, revision: "missing", exists: false };
     }
     throw new AccountConfigurationError(
-      "account config.toml failed file security check (permissions, symlink, or link count)",
+      "你的配置文件 config.toml 未通过文件安全检查（权限、符号链接或硬链接数）",
       { cause: error },
     );
   }
@@ -399,7 +399,7 @@ export async function readAccountLayerConfig(accountHome: string): Promise<{
     bytes = await readConfigurationBytes(accountHome);
   } catch (error) {
     throw new AccountConfigurationError(
-      "account config.toml failed file security check (permissions, symlink, or link count)",
+      "你的配置文件 config.toml 未通过文件安全检查（权限、符号链接或硬链接数）",
       { cause: error },
     );
   }
@@ -411,7 +411,7 @@ export async function readAccountLayerConfig(accountHome: string): Promise<{
     raw = parseToml(bytes);
   } catch (error) {
     throw new AccountConfigurationError(
-      "account config.toml has invalid TOML syntax",
+      "你的配置文件 config.toml 格式有误",
       { cause: error },
     );
   }
@@ -606,7 +606,7 @@ export async function synthesizeTwoLayerConfiguration(input: {
       throw new AccountConfigurationError(error.reason, { cause: error });
     }
     throw new AccountConfigurationError(
-      "account credentials.toml could not be loaded",
+      "你的密钥文件 credentials.toml 无法读取",
       { cause: error },
     );
   }
@@ -625,7 +625,7 @@ export async function synthesizeTwoLayerConfiguration(input: {
   } catch (error) {
     if (error instanceof NetworkConfigurationError) {
       throw new AccountConfigurationError(
-        `network validation failed: ${error.code}`,
+        `网络配置有误（${error.code}）`,
         {
           cause: error,
         },
@@ -633,7 +633,7 @@ export async function synthesizeTwoLayerConfiguration(input: {
     }
     if (error instanceof ConfigurationBoundaryError) {
       throw new AccountConfigurationError(
-        "account configuration failed schema or model reference validation",
+        "你的配置未通过校验：字段或模型引用不正确",
         { cause: error },
       );
     }

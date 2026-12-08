@@ -372,7 +372,7 @@ origin = "https://sys-llm.example"
           `[network]\nproxy = "http://127.0.0.1:8888"\n`,
           { mode: 0o600 },
         ),
-      "disallowed section: network",
+      "不允许自己配置的一节：network",
     );
     await expectInvalid(
       (dir) =>
@@ -381,7 +381,7 @@ origin = "https://sys-llm.example"
           `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n[models."x/m"]\n[analyze]\nmodel = "x/m"\nmax_input_bytes = 999\n`,
           { mode: 0o600 },
         ),
-      "disallowed field: analyze.max_input_bytes",
+      "不允许自己配置的项：analyze.max_input_bytes",
     );
     await expectInvalid(
       (dir) =>
@@ -390,7 +390,7 @@ origin = "https://sys-llm.example"
           `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n[models."x/m"]\n[tags]\nmodel = "sys/m"\n`,
           { mode: 0o600 },
         ),
-      "validation",
+      "未通过校验",
     );
     await expectInvalid(
       (dir) =>
@@ -399,20 +399,20 @@ origin = "https://sys-llm.example"
           `[proxy]\nbasic_auth = "u:p"\norigin = "http://127.0.0.1:8888"\n`,
           { mode: 0o600 },
         ),
-      "disallowed credential section: proxy",
+      "不允许自己保存的密钥一节：proxy",
     );
     await expectInvalid(async (dir) => {
       const p = join(dir, ".sciretriever", "config.toml");
       await writeFile(p, `[parsing]\nmodel_identity = "m"\n`, { mode: 0o600 });
       await chmod(p, 0o644);
-    }, "security check");
+    }, "文件安全检查");
     await expectInvalid(async (dir) => {
       const real = join(dir, "real.toml");
       await writeFile(real, `[parsing]\nmodel_identity = "m"\n`, {
         mode: 0o600,
       });
       await symlink(real, join(dir, ".sciretriever", "config.toml"));
-    }, "security check");
+    }, "文件安全检查");
   });
 
   it("refuses worker startup on invalid account config, exposes failure reason in /api/accounts and /api/account without affecting other libraries", async () => {
@@ -465,7 +465,7 @@ origin = "https://sys-llm.example"
     };
     expect(errBody.code).toBe("library-unavailable");
     expect(errBody.failure_code).toBe("account-configuration-invalid");
-    expect(errBody.failure_reason).toContain("disallowed section: network");
+    expect(errBody.failure_reason).toContain("不允许自己配置的一节：network");
 
     // Both GET /api/account (Alice) and GET /api/accounts (Admin) report the failure reason.
     const aliceAccount = (await (
