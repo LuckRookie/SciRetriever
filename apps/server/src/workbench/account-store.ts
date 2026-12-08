@@ -1,0 +1,823 @@
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import {
+  WEB_SESSION_TOUCH_WRITE_INTERVAL_MS,
+  WEB_SESSION_TTL_MS,
+  derivePasswordHash,
+  sha256Buffer,
+  type WorkbenchWebSessionInfo,
+} from "./access.js";
+
+export const ACCOUNTS_DB_FILE = "accounts.sqlite";
+export const ACCOUNTS_SCHEMA_VERSION = 1;
+export const ACCOUNT_SESSION_LIMIT = 20;
+export const ACCOUNT_USERNAME_MAX_BYTES = 64;
+export const ACCOUNT_PASSWORD_MIN_BYTES = 8;
+export const ACCOUNT_PASSWORD_MAX_BYTES = 1024;
+export const ADMIN_DEFAULT_USERNAME = "admin";
+export const ADMIN_DEFAULT_DISPLAY_NAME = "管理员";
+export const ADMIN_LEGACY_KEY_NAME = "原 web 钥匙";
+
+export type AccountRole = "admin" | "member";
+export type AccountStatus = "active" | "disabled";
+
+export interface AccountRecord {
+  readonly account_id: string;
+  readonly username: string;
+  readonly username_key: string;
+  readonly display_name: string;
+  readonly role: AccountRole;
+  readonly status: AccountStatus;
+  readonly library_home: string;
+  readonly password_salt: Buffer;
+  readonly password_hash: Buffer;
+  readonly must_change_password: boolean;
+  readonly created_at: string;
+  readonly password_changed_at: string;
+  readonly last_login_at: string | null;
+}
+
+export interface AccountSessionRecord {
+  readonly session_id: string;
+  readonly account_id: string;
+  readonly browser: string | null;
+  readonly os: string | null;
+  readonly created_at: string;
+  readonly last_used_at: string;
+  readonly expires_at: string;
+}
+
+export interface AuthenticatedAccountSession {
+  readonly session: AccountSessionRecord;
+  readonly account: AccountRecord;
+}
+
+export class AccountStoreError extends Error {
+  constructor(
+    readonly code:
+      | "accounts-db-invalid"
+      | "accounts-schema-unsupported"
+      | "account-migration-failed",
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = "AccountStoreError";
+  }
+}
+
+export function accountsDbPath(home: string): string {
+  return join(resolve(home), ".sciretriever", ACCOUNTS_DB_FILE);
+}
+
+export function portalRunDir(home: string): string {
+  return join(resolve(home), ".sciretriever", "run");
+}
+
+export function accountSocketPath(home: string, accountId: string): string {
+  return join(portalRunDir(home), `${accountId}.sock`);
+}
+
+export function normalizeUsername(
+  raw: string,
+): { readonly username: string; readonly usernameKey: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.length) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  const username = trimmed.normalize("NFC");
+  const bytes = Buffer.byteLength(username, "utf8");
+  if (bytes < 1 || bytes > ACCOUNT_USERNAME_MAX_BYTES) return null;
+  return { username, usernameKey: username.toLowerCase() };
+}
+
+export function validateNewPassword(
+  newPassword: string,
+  username: string,
+  usernameKey: string,
+  currentPassword: string,
+): boolean {
+  if (typeof newPassword !== "string") return false;
+  const bytes = Buffer.byteLength(newPassword, "utf8");
+  if (bytes < ACCOUNT_PASSWORD_MIN_BYTES || bytes > ACCOUNT_PASSWORD_MAX_BYTES)
+    return false;
+  if (newPassword === currentPassword) return false;
+  if (
+    newPassword === username ||
+    newPassword.normalize("NFC").toLowerCase() === usernameKey
+  )
+    return false;
+  return true;
+}
+
+const ACCOUNTS_DDL = [
+  `CREATE TABLE account_schema_meta(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE account_schema_additions(
+    name TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE accounts(
+    account_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    username_key TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('admin','member')),
+    status TEXT NOT NULL CHECK(status IN ('active','disabled')),
+    library_home TEXT NOT NULL UNIQUE,
+    password_salt BLOB NOT NULL,
+    password_hash BLOB NOT NULL,
+    must_change_password INTEGER NOT NULL CHECK(must_change_password IN (0,1)),
+    created_at TEXT NOT NULL,
+    password_changed_at TEXT NOT NULL,
+    last_login_at TEXT
+  ) STRICT`,
+  `CREATE TABLE account_sessions(
+    session_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    token_sha256 BLOB NOT NULL UNIQUE,
+    browser TEXT,
+    os TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX account_sessions_account ON account_sessions(account_id, last_used_at)`,
+  `CREATE INDEX account_sessions_expires ON account_sessions(expires_at)`,
+  `CREATE TABLE account_audit(
+    audit_id TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor_account_id TEXT,
+    action TEXT NOT NULL,
+    target_account_id TEXT,
+    detail_json TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX account_audit_at ON account_audit(at)`,
+] as const;
+
+export interface OpenAccountStoreOptions {
+  readonly initialKey: string;
+  readonly keySource: "web-key-file" | "configured-password" | "generated";
+  /** Internal test seam: runs inside the migration transaction before COMMIT. */
+  readonly beforeMigrationCommit?: (db: DatabaseSync) => void;
+}
+
+function mapAccountRow(row: Record<string, unknown>): AccountRecord {
+  return {
+    account_id: String(row.account_id),
+    username: String(row.username),
+    username_key: String(row.username_key),
+    display_name: String(row.display_name),
+    role: row.role as AccountRole,
+    status: row.status as AccountStatus,
+    library_home: String(row.library_home),
+    password_salt: Buffer.from(row.password_salt as Uint8Array),
+    password_hash: Buffer.from(row.password_hash as Uint8Array),
+    must_change_password: Number(row.must_change_password) === 1,
+    created_at: String(row.created_at),
+    password_changed_at: String(row.password_changed_at),
+    last_login_at:
+      row.last_login_at === null ? null : String(row.last_login_at),
+  };
+}
+
+async function removeSqliteFiles(dbPath: string): Promise<void> {
+  await Promise.allSettled([
+    unlink(dbPath),
+    unlink(`${dbPath}-wal`),
+    unlink(`${dbPath}-shm`),
+  ]);
+}
+
+async function ensurePrivateFileMode(filePath: string): Promise<void> {
+  if (process.platform === "win32") return;
+  try {
+    await chmod(filePath, 0o600);
+  } catch {
+    // Sidecar files (-wal/-shm) may not exist yet.
+  }
+}
+
+/**
+ * Portal-owned SQLite store for accounts, sessions, and audit records.
+ * Never opens any literature catalog; only the portal process reads or writes this file.
+ */
+export class AccountStore {
+  readonly dbPath: string;
+  readonly schemaVersion: number;
+  private readonly db: DatabaseSync;
+  private readonly dummySalt = randomBytes(16);
+  private readonly dummyHash = randomBytes(32);
+  private readonly lastPersistedAt = new Map<string, number>();
+  private closed = false;
+
+  // Prepared statements for hot paths (spec §8).
+  private readonly stmtFindByUsernameKey: StatementSync;
+  private readonly stmtFindById: StatementSync;
+  private readonly stmtFindAdmin: StatementSync;
+  private readonly stmtLookupSession: StatementSync;
+  private readonly stmtInsertSession: StatementSync;
+  private readonly stmtTouchSession: StatementSync;
+  private readonly stmtDeleteSessionById: StatementSync;
+  private readonly stmtDeleteSessionForAccount: StatementSync;
+  private readonly stmtDeleteExpiredForAccount: StatementSync;
+  private readonly stmtCountSessionsForAccount: StatementSync;
+  private readonly stmtListSessionsForAccount: StatementSync;
+  private readonly stmtListSessionIdsForAccount: StatementSync;
+  private readonly stmtDeleteAllSessionsForAccount: StatementSync;
+  private readonly stmtDeleteOtherSessionsForAccount: StatementSync;
+  private readonly stmtListExpiredSessions: StatementSync;
+  private readonly stmtUpdatePassword: StatementSync;
+  private readonly stmtUpdateLastLogin: StatementSync;
+  private readonly stmtInsertAudit: StatementSync;
+
+  private constructor(db: DatabaseSync, dbPath: string, schemaVersion: number) {
+    this.db = db;
+    this.dbPath = dbPath;
+    this.schemaVersion = schemaVersion;
+    this.stmtFindByUsernameKey = db.prepare(
+      `SELECT account_id, username, username_key, display_name, role, status,
+              library_home, password_salt, password_hash, must_change_password,
+              created_at, password_changed_at, last_login_at
+       FROM accounts WHERE username_key = ?`,
+    );
+    this.stmtFindById = db.prepare(
+      `SELECT account_id, username, username_key, display_name, role, status,
+              library_home, password_salt, password_hash, must_change_password,
+              created_at, password_changed_at, last_login_at
+       FROM accounts WHERE account_id = ?`,
+    );
+    this.stmtFindAdmin = db.prepare(
+      `SELECT account_id, username, username_key, display_name, role, status,
+              library_home, password_salt, password_hash, must_change_password,
+              created_at, password_changed_at, last_login_at
+       FROM accounts WHERE role = 'admin' ORDER BY created_at ASC, account_id ASC LIMIT 1`,
+    );
+    this.stmtLookupSession = db.prepare(
+      `SELECT s.session_id, s.account_id, s.browser, s.os, s.created_at AS s_created_at,
+              s.last_used_at AS s_last_used_at, s.expires_at AS s_expires_at,
+              a.username, a.username_key, a.display_name, a.role, a.status,
+              a.library_home, a.password_salt, a.password_hash, a.must_change_password,
+              a.created_at, a.password_changed_at, a.last_login_at
+       FROM account_sessions s
+       JOIN accounts a ON a.account_id = s.account_id
+       WHERE s.token_sha256 = ?`,
+    );
+    this.stmtInsertSession = db.prepare(
+      `INSERT INTO account_sessions(
+         session_id, account_id, token_sha256, browser, os, created_at, last_used_at, expires_at
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.stmtTouchSession = db.prepare(
+      `UPDATE account_sessions SET last_used_at = ?, expires_at = ? WHERE session_id = ?`,
+    );
+    this.stmtDeleteSessionById = db.prepare(
+      `DELETE FROM account_sessions WHERE session_id = ?`,
+    );
+    this.stmtDeleteSessionForAccount = db.prepare(
+      `DELETE FROM account_sessions WHERE account_id = ? AND session_id = ?`,
+    );
+    this.stmtDeleteExpiredForAccount = db.prepare(
+      `DELETE FROM account_sessions WHERE account_id = ? AND expires_at <= ?`,
+    );
+    this.stmtCountSessionsForAccount = db.prepare(
+      `SELECT count(*) AS n FROM account_sessions WHERE account_id = ?`,
+    );
+    this.stmtListSessionsForAccount = db.prepare(
+      `SELECT session_id, account_id, browser, os, created_at, last_used_at, expires_at
+       FROM account_sessions WHERE account_id = ? AND expires_at > ?`,
+    );
+    this.stmtListSessionIdsForAccount = db.prepare(
+      `SELECT session_id FROM account_sessions WHERE account_id = ?`,
+    );
+    this.stmtDeleteAllSessionsForAccount = db.prepare(
+      `DELETE FROM account_sessions WHERE account_id = ?`,
+    );
+    this.stmtDeleteOtherSessionsForAccount = db.prepare(
+      `DELETE FROM account_sessions WHERE account_id = ? AND session_id != ?`,
+    );
+    this.stmtListExpiredSessions = db.prepare(
+      `SELECT session_id, account_id FROM account_sessions WHERE expires_at <= ?`,
+    );
+    this.stmtUpdatePassword = db.prepare(
+      `UPDATE accounts
+       SET password_salt = ?, password_hash = ?, must_change_password = 0, password_changed_at = ?
+       WHERE account_id = ?`,
+    );
+    this.stmtUpdateLastLogin = db.prepare(
+      `UPDATE accounts SET last_login_at = ? WHERE account_id = ?`,
+    );
+    this.stmtInsertAudit = db.prepare(
+      `INSERT INTO account_audit(audit_id, at, actor_account_id, action, target_account_id, detail_json)
+       VALUES(?, ?, ?, ?, ?, ?)`,
+    );
+  }
+
+  static async open(
+    home: string,
+    options: OpenAccountStoreOptions,
+  ): Promise<AccountStore> {
+    const dbPath = accountsDbPath(home);
+    const dir = dirname(dbPath);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+
+    let existed = false;
+    try {
+      const st = await lstat(dbPath);
+      existed = true;
+      if (st.isSymbolicLink() || !st.isFile())
+        throw new AccountStoreError(
+          "accounts-db-invalid",
+          `Account store ${dbPath} must be a regular file`,
+        );
+    } catch (error: unknown) {
+      if (error instanceof AccountStoreError) throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        throw new AccountStoreError(
+          "accounts-db-invalid",
+          `Cannot inspect account store ${dbPath}`,
+          { cause: error },
+        );
+    }
+
+    // Derive admin password hash before entering the synchronous write transaction
+    // so migration commits atomically without blocking SQLite locks on async scrypt.
+    const migrationSalt = randomBytes(16);
+    const migrationHash = await derivePasswordHash(
+      options.initialKey,
+      migrationSalt,
+    );
+
+    let db: DatabaseSync | undefined;
+    let inTransaction = false;
+    let migrated = false;
+    try {
+      const { DatabaseSync } = await import("node:sqlite");
+      db = new DatabaseSync(dbPath);
+      await ensurePrivateFileMode(dbPath);
+      db.exec(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;",
+      );
+      await ensurePrivateFileMode(`${dbPath}-wal`);
+      await ensurePrivateFileMode(`${dbPath}-shm`);
+
+      db.exec("BEGIN IMMEDIATE");
+      inTransaction = true;
+
+      const hasMeta =
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_schema_meta'",
+          )
+          .get() !== undefined;
+      let schemaVersion = ACCOUNTS_SCHEMA_VERSION;
+      if (!hasMeta) {
+        if (existed) {
+          const anyObjects = db
+            .prepare("SELECT count(*) AS n FROM sqlite_master")
+            .get() as { n: number };
+          if (anyObjects.n > 0)
+            throw new AccountStoreError(
+              "accounts-db-invalid",
+              `Existing ${dbPath} is not a valid accounts database`,
+            );
+        }
+        for (const sql of ACCOUNTS_DDL) db.exec(sql);
+        db.prepare(
+          "INSERT INTO account_schema_meta(key, value) VALUES('schema_version', ?)",
+        ).run(String(ACCOUNTS_SCHEMA_VERSION));
+      } else {
+        const versionRow = db
+          .prepare(
+            "SELECT value FROM account_schema_meta WHERE key = 'schema_version'",
+          )
+          .get() as { value?: string } | undefined;
+        const parsedVersion = Number(versionRow?.value);
+        if (
+          !Number.isInteger(parsedVersion) ||
+          parsedVersion < 1 ||
+          parsedVersion > ACCOUNTS_SCHEMA_VERSION
+        )
+          throw new AccountStoreError(
+            "accounts-schema-unsupported",
+            `Unsupported accounts schema version: ${String(versionRow?.value)}`,
+          );
+        schemaVersion = parsedVersion;
+      }
+
+      const countRow = db
+        .prepare("SELECT count(*) AS n FROM accounts")
+        .get() as { n: number };
+      if (countRow.n === 0) {
+        const now = new Date().toISOString();
+        const adminId = randomUUID();
+        db.prepare(
+          `INSERT INTO accounts(
+             account_id, username, username_key, display_name, role, status,
+             library_home, password_salt, password_hash, must_change_password,
+             created_at, password_changed_at, last_login_at
+           ) VALUES(?, ?, ?, ?, 'admin', 'active', ?, ?, ?, 0, ?, ?, NULL)`,
+        ).run(
+          adminId,
+          ADMIN_DEFAULT_USERNAME,
+          ADMIN_DEFAULT_USERNAME,
+          ADMIN_DEFAULT_DISPLAY_NAME,
+          resolve(home),
+          migrationSalt,
+          migrationHash,
+          now,
+          now,
+        );
+        db.prepare(
+          `INSERT INTO account_audit(audit_id, at, actor_account_id, action, target_account_id, detail_json)
+           VALUES(?, ?, NULL, 'account.migrate-admin', ?, ?)`,
+        ).run(
+          randomUUID(),
+          now,
+          adminId,
+          JSON.stringify({
+            username: ADMIN_DEFAULT_USERNAME,
+            key_source: options.keySource,
+          }),
+        );
+        migrated = true;
+        options.beforeMigrationCommit?.(db);
+      }
+
+      db.exec("COMMIT");
+      inTransaction = false;
+      await ensurePrivateFileMode(dbPath);
+      await ensurePrivateFileMode(`${dbPath}-wal`);
+      await ensurePrivateFileMode(`${dbPath}-shm`);
+      return new AccountStore(db, dbPath, schemaVersion);
+    } catch (error) {
+      if (db && inTransaction) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // Best-effort rollback before closing.
+        }
+      }
+      if (db) {
+        try {
+          db.close();
+        } catch {
+          // Best-effort close before cleanup.
+        }
+      }
+      // Spec §7: on migration failure, remove any half-created accounts.sqlite and refuse startup.
+      if (!existed || migrated) await removeSqliteFiles(dbPath);
+      if (error instanceof AccountStoreError) throw error;
+      throw new AccountStoreError(
+        "account-migration-failed",
+        `Account store initialization/migration failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    } finally {
+      migrationSalt.fill(0);
+      migrationHash.fill(0);
+    }
+  }
+
+  findAccountByUsername(rawUsername: string): AccountRecord | null {
+    if (this.closed) return null;
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return null;
+    const row = this.stmtFindByUsernameKey.get(normalized.usernameKey) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapAccountRow(row) : null;
+  }
+
+  findAccountById(accountId: string): AccountRecord | null {
+    if (this.closed) return null;
+    const row = this.stmtFindById.get(accountId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapAccountRow(row) : null;
+  }
+
+  findAdminAccount(): AccountRecord | null {
+    if (this.closed) return null;
+    const row = this.stmtFindAdmin.get() as Record<string, unknown> | undefined;
+    return row ? mapAccountRow(row) : null;
+  }
+
+  /**
+   * Constant-time password verification across missing, disabled, and wrong-password cases (spec §4.1).
+   */
+  async verifyAccountPassword(
+    account: AccountRecord | null,
+    password: string,
+  ): Promise<boolean> {
+    if (this.closed) return false;
+    const active = account !== null && account.status === "active";
+    const salt = active ? account.password_salt : this.dummySalt;
+    const expected = active ? account.password_hash : this.dummyHash;
+    let derived: Buffer | undefined;
+    try {
+      derived = await derivePasswordHash(password, salt);
+      const matches =
+        derived.length === expected.length &&
+        timingSafeEqual(derived, expected);
+      return active && matches;
+    } finally {
+      derived?.fill(0);
+    }
+  }
+
+  lookupSession(rawToken: string):
+    | {
+        readonly state: "ok";
+        readonly authenticated: AuthenticatedAccountSession;
+      }
+    | {
+        readonly state: "missing" | "expired" | "disabled";
+        readonly expiredSession?: {
+          readonly sessionId: string;
+          readonly accountId: string;
+        };
+      } {
+    if (this.closed) return { state: "missing" };
+    const tokenHash = sha256Buffer(rawToken);
+    const row = this.stmtLookupSession.get(tokenHash) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return { state: "missing" };
+    const account = mapAccountRow(row);
+    const session: AccountSessionRecord = {
+      session_id: String(row.session_id),
+      account_id: String(row.account_id),
+      browser: row.browser === null ? null : String(row.browser),
+      os: row.os === null ? null : String(row.os),
+      created_at: String(row.s_created_at),
+      last_used_at: String(row.s_last_used_at),
+      expires_at: String(row.s_expires_at),
+    };
+    const now = Date.now();
+    if (Date.parse(session.expires_at) <= now) {
+      this.stmtDeleteSessionById.run(session.session_id);
+      this.lastPersistedAt.delete(session.session_id);
+      return {
+        state: "expired",
+        expiredSession: {
+          sessionId: session.session_id,
+          accountId: session.account_id,
+        },
+      };
+    }
+    if (account.status !== "active") {
+      return { state: "disabled" };
+    }
+    if (!this.lastPersistedAt.has(session.session_id)) {
+      this.lastPersistedAt.set(
+        session.session_id,
+        Date.parse(session.last_used_at),
+      );
+    }
+    return { state: "ok", authenticated: { session, account } };
+  }
+
+  createSession(input: {
+    readonly accountId: string;
+    readonly browser: string | null;
+    readonly os: string | null;
+    readonly now?: number;
+  }):
+    | { readonly ok: false; readonly code: "login-session-limit" }
+    | {
+        readonly ok: true;
+        readonly sessionId: string;
+        readonly token: string;
+        readonly actor: string;
+      } {
+    const nowMs = input.now ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + WEB_SESSION_TTL_MS).toISOString();
+    const token = randomBytes(32).toString("hex");
+    const tokenHash = sha256Buffer(token);
+    const sessionId = randomUUID();
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.stmtDeleteExpiredForAccount.run(input.accountId, nowIso);
+      const count = (
+        this.stmtCountSessionsForAccount.get(input.accountId) as { n: number }
+      ).n;
+      if (count >= ACCOUNT_SESSION_LIMIT) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "login-session-limit" };
+      }
+      this.stmtInsertSession.run(
+        sessionId,
+        input.accountId,
+        tokenHash,
+        input.browser,
+        input.os,
+        nowIso,
+        nowIso,
+        expiresIso,
+      );
+      this.stmtUpdateLastLogin.run(nowIso, input.accountId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+    this.lastPersistedAt.set(sessionId, nowMs);
+    return {
+      ok: true,
+      sessionId,
+      token,
+      actor: `account:${input.accountId}/web-session:${sessionId}`,
+    };
+  }
+
+  /** Touch session last_used_at/expires_at at most once per WEB_SESSION_TOUCH_WRITE_INTERVAL_MS. */
+  touchSessionIfDue(sessionId: string, nowMs = Date.now()): boolean {
+    if (this.closed) return false;
+    const last = this.lastPersistedAt.get(sessionId) ?? 0;
+    if (nowMs - last < WEB_SESSION_TOUCH_WRITE_INTERVAL_MS) return false;
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + WEB_SESSION_TTL_MS).toISOString();
+    this.stmtTouchSession.run(nowIso, expiresIso, sessionId);
+    this.lastPersistedAt.set(sessionId, nowMs);
+    return true;
+  }
+
+  deleteSession(sessionId: string): boolean {
+    if (this.closed) return false;
+    const result = this.stmtDeleteSessionById.run(sessionId);
+    this.lastPersistedAt.delete(sessionId);
+    return Number(result.changes) > 0;
+  }
+
+  listSessionsForAccount(
+    accountId: string,
+    currentSessionId: string,
+    nowMs = Date.now(),
+  ): readonly WorkbenchWebSessionInfo[] {
+    if (this.closed) return [];
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.stmtListSessionsForAccount.all(accountId, nowIso) as {
+      session_id: string;
+      browser: string | null;
+      os: string | null;
+      created_at: string;
+      last_used_at: string;
+    }[];
+    return rows
+      .sort((a, b) => {
+        const aCurrent = a.session_id === currentSessionId ? 0 : 1;
+        const bCurrent = b.session_id === currentSessionId ? 0 : 1;
+        if (aCurrent !== bCurrent) return aCurrent - bCurrent;
+        const diffUsed =
+          Date.parse(b.last_used_at) - Date.parse(a.last_used_at);
+        if (diffUsed !== 0) return diffUsed;
+        const diffCreated = Date.parse(b.created_at) - Date.parse(a.created_at);
+        if (diffCreated !== 0) return diffCreated;
+        return a.session_id.localeCompare(b.session_id);
+      })
+      .map((s) => ({
+        id: s.session_id,
+        browser: s.browser,
+        os: s.os,
+        created_at: s.created_at,
+        last_used_at: s.last_used_at,
+        current: s.session_id === currentSessionId,
+      }));
+  }
+
+  revokeSessionForAccount(
+    accountId: string,
+    sessionId: string,
+    currentSessionId: string,
+  ): { readonly found: boolean; readonly current: boolean } {
+    if (this.closed) return { found: false, current: false };
+    const result = this.stmtDeleteSessionForAccount.run(accountId, sessionId);
+    this.lastPersistedAt.delete(sessionId);
+    if (Number(result.changes) === 0) return { found: false, current: false };
+    return { found: true, current: sessionId === currentSessionId };
+  }
+
+  revokeAllSessionsForAccount(accountId: string): readonly string[] {
+    if (this.closed) return [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.stmtListSessionIdsForAccount.all(accountId) as {
+        session_id: string;
+      }[];
+      this.stmtDeleteAllSessionsForAccount.run(accountId);
+      this.db.exec("COMMIT");
+      const ids = rows.map((r) => r.session_id);
+      for (const id of ids) this.lastPersistedAt.delete(id);
+      return ids;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Update password, clear must_change_password, revoke all other sessions for this account,
+   * and write an audit entry atomically. Returns the revoked session IDs.
+   */
+  async changePassword(input: {
+    readonly accountId: string;
+    readonly currentSessionId: string;
+    readonly newPassword: string;
+  }): Promise<readonly string[]> {
+    const salt = randomBytes(16);
+    const hash = await derivePasswordHash(input.newPassword, salt);
+    const nowIso = new Date().toISOString();
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const rows = this.stmtListSessionIdsForAccount.all(input.accountId) as {
+          session_id: string;
+        }[];
+        const revokedIds = rows
+          .map((r) => r.session_id)
+          .filter((id) => id !== input.currentSessionId);
+        this.stmtUpdatePassword.run(salt, hash, nowIso, input.accountId);
+        this.stmtDeleteOtherSessionsForAccount.run(
+          input.accountId,
+          input.currentSessionId,
+        );
+        this.stmtInsertAudit.run(
+          randomUUID(),
+          nowIso,
+          input.accountId,
+          "account.change-password",
+          input.accountId,
+          JSON.stringify({ revoked_other_sessions: revokedIds.length }),
+        );
+        this.db.exec("COMMIT");
+        for (const id of revokedIds) this.lastPersistedAt.delete(id);
+        return revokedIds;
+      } catch (error) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure.
+        }
+        throw error;
+      }
+    } finally {
+      salt.fill(0);
+      hash.fill(0);
+    }
+  }
+
+  sweepExpiredSessions(
+    nowMs = Date.now(),
+  ): readonly { readonly accountId: string; readonly sessionId: string }[] {
+    if (this.closed) return [];
+    const nowIso = new Date(nowMs).toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const expired = this.stmtListExpiredSessions.all(nowIso) as {
+        session_id: string;
+        account_id: string;
+      }[];
+      for (const row of expired) {
+        this.stmtDeleteSessionById.run(row.session_id);
+        this.lastPersistedAt.delete(row.session_id);
+      }
+      this.db.exec("COMMIT");
+      return expired.map((row) => ({
+        accountId: row.account_id,
+        sessionId: row.session_id,
+      }));
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.lastPersistedAt.clear();
+    this.dummySalt.fill(0);
+    this.dummyHash.fill(0);
+    this.db.close();
+  }
+}

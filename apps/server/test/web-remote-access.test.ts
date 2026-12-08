@@ -105,6 +105,21 @@ async function login(origin: string, password = PASSWORD) {
     body: JSON.stringify({ password }),
   });
 }
+async function portalLoginRequest(
+  origin: string,
+  username: string,
+  password = PASSWORD,
+) {
+  return request(origin, "/auth/login", {
+    method: "POST",
+    headers: {
+      Origin: origin,
+      "X-Workbench-Init": "1",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ username, password }),
+  });
+}
 function cookies(response: Awaited<ReturnType<typeof request>>): string {
   return (response.headers["set-cookie"] ?? [])
     .map((value) => value.split(";")[0])
@@ -197,11 +212,15 @@ describe("one authenticated Web service", () => {
                 expect(output).not.toContain(fileKey);
                 const origin = `http://127.0.0.1:${new URL(value.url).port}`;
                 expect((await request(origin, "/")).status).toBe(303);
-                expect((await login(origin, fileKey)).status).toBe(200);
+                expect(
+                  (await portalLoginRequest(origin, "admin", fileKey)).status,
+                ).toBe(200);
                 // Binding all interfaces also accepts a second loopback address, with the same authentication.
                 const alias = origin.replace("127.0.0.1", "127.0.0.2");
                 expect((await request(alias, "/api/view")).status).toBe(401);
-                expect((await login(alias, fileKey)).status).toBe(200);
+                expect(
+                  (await portalLoginRequest(alias, "admin", fileKey)).status,
+                ).toBe(200);
                 const config = await readFile(
                   join(home, ".sciretriever", "config.toml"),
                   "utf8",

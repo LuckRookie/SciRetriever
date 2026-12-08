@@ -7,6 +7,30 @@ export const workbenchTestAccess = {
   password: WORKBENCH_TEST_PASSWORD,
 };
 
+/** Exercise the real portal login route ({username, password}) for supervised/portal web servers. */
+export async function portalLogin(
+  origin: string,
+  username = "admin",
+  password = WORKBENCH_TEST_PASSWORD,
+): Promise<string> {
+  const response = await fetch(`${origin}/auth/login`, {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      Origin: origin,
+      "Content-Type": "application/json",
+      "X-Workbench-Init": "1",
+    },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!response.ok)
+    throw new Error(`Fixture portal login failed: ${response.status}`);
+  return response.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0]!)
+    .join("; ");
+}
+
 /** Exercise the real login route; never bypass the server's authentication boundary. */
 export async function workbenchLogin(
   origin: string,

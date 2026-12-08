@@ -5,6 +5,7 @@ import {
   ContractValidationError,
   INTAKE_HTTP_ENDPOINTS,
 } from "@sciretriever/contracts";
+import { withActivity } from "../logging/activity.js";
 import type { WorkbenchSecretCheck } from "./access.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 
@@ -322,28 +323,31 @@ export async function handleMachineRequest(
   url: URL,
   options: MachineHttpOptions | undefined,
   access?: WebKeyVerifier,
+  trustedPortal?: { readonly actor: string },
 ): Promise<boolean> {
   const mcp = url.pathname === "/mcp";
   const authorization = request.headers.authorization;
-  if (!mcp && authorization === undefined) return false;
+  if (!trustedPortal && !mcp && authorization === undefined) return false;
   try {
     if (url.search) throw new MachineHttpError("credential-in-url");
     const registered = options?.routes?.find(request.method, url.pathname);
     if (!registered?.route.handleKey) {
-      if (authorization !== undefined)
+      if (trustedPortal || authorization !== undefined)
         throw new MachineHttpError("bearer-not-allowed");
       // Unauthenticated request to /mcp with an unsupported method (e.g. PUT)
       throw new MachineHttpError("login-failed");
     }
-    const bearer = /^Bearer ([^\r\n]+)$/u.exec(authorization ?? "")?.[1];
-    if (!bearer || !access) throw new MachineHttpError("login-failed");
-    const check = await access.verifySecret(
-      bearer,
-      request.socket.remoteAddress ?? "unknown",
-    );
-    if (check === "rate-limited")
-      throw new MachineHttpError("login-rate-limited");
-    if (check !== "ok") throw new MachineHttpError("login-failed");
+    if (!trustedPortal) {
+      const bearer = /^Bearer ([^\r\n]+)$/u.exec(authorization ?? "")?.[1];
+      if (!bearer || !access) throw new MachineHttpError("login-failed");
+      const check = await access.verifySecret(
+        bearer,
+        request.socket.remoteAddress ?? "unknown",
+      );
+      if (check === "rate-limited")
+        throw new MachineHttpError("login-rate-limited");
+      if (check !== "ok") throw new MachineHttpError("login-failed");
+    }
     if (request.method === "POST")
       assertRequestContentType(
         request,
@@ -351,7 +355,17 @@ export async function handleMachineRequest(
           ? "bytes"
           : "json",
       );
-    await registered.route.handleKey(request, response, registered.parameters);
+    if (trustedPortal) {
+      await withActivity({ actor: trustedPortal.actor }, () =>
+        registered.route.handleKey!(request, response, registered.parameters),
+      );
+    } else {
+      await registered.route.handleKey(
+        request,
+        response,
+        registered.parameters,
+      );
+    }
   } catch (error) {
     machineFailure(response, error);
   }

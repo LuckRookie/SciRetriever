@@ -14,11 +14,7 @@ import { issueRestartBootstrapPermit } from "../application/restart-admission.js
 import { acquireExecutionRuntime } from "../storage/execution/runtime-owner.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
-import {
-  findWebKeyFileError,
-  resolveWebKeyFile,
-  webKeyPath,
-} from "../workbench/web-key.js";
+import { findWebKeyFileError } from "../workbench/web-key.js";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import type { WebWorkerStart } from "./web-supervisor.js";
 
@@ -62,14 +58,12 @@ export function runWebWorker(
     return closing;
   }
   async function boot(request: WebWorkerStart): Promise<void> {
-    // Reject an invalid web-key file before creating storage paths or opening the catalog.
-    await resolveWebKeyFile(request.home, request.password);
-    const owner = new TypeScriptConfigurationOwner(request.home);
+    const owner = new TypeScriptConfigurationOwner(request.system_home);
     // On initial boot only, persist the same default paths as the public Workbench.
     const snapshot = request.handoff
       ? await owner.read()
       : await owner.ensureStoragePaths();
-    const credentials = await loadCredentialBundle(request.home);
+    const credentials = await loadCredentialBundle(request.system_home);
     if (
       request.target_binding_revision &&
       sourceBindingRevision(
@@ -91,13 +85,13 @@ export function runWebWorker(
         }),
     );
     running = await startWorkbench({
-      home: request.home,
-      port: request.port,
-      access: {
-        host: request.host,
-        ...(request.password === undefined
-          ? {}
-          : { password: request.password }),
+      home: request.library_home,
+      portal: {
+        accountId: request.account_id,
+        role: request.role,
+        socketPath: request.socket_path,
+        externalHost: request.portal_host,
+        externalPort: request.portal_port,
       },
       lifecycle,
       applicationOptions: {
@@ -113,10 +107,6 @@ export function runWebWorker(
           : {}),
       },
     });
-    // Drop the IPC payload's password reference before Browser/Agent work can begin.
-    const { password: _password, ...safeStart } = request;
-    void _password;
-    start = safeStart;
     await lifecycle.ready();
     if (request.handoff) running.application.restartAdmission!.freeze(true);
     const d = await sourceConfiguration(owner).directory();
@@ -128,14 +118,13 @@ export function runWebWorker(
     send(
       packet({
         event: "ready",
+        account_id: request.account_id,
+        startup_permit: request.startup_permit,
+        socket_path: request.socket_path,
         pid: process.pid,
         runtime_id: request.runtime_id,
-        port: Number(new URL(running.origin).port),
         binding_revision: d.runtime!.binding_revision,
         catalog: running.application.configuration.paths.catalog_path,
-        listen: running.listenAddress,
-        urls: running.urls,
-        key_file: running.keyFile ?? webKeyPath(request.home),
       }),
     );
   }
@@ -172,10 +161,20 @@ export function runWebWorker(
           m.parent_pid !== process.ppid ||
           !Number.isSafeInteger(m.generation) ||
           typeof m.runtime_id !== "string" ||
-          typeof m.home !== "string" ||
-          !m.home.startsWith("/") ||
-          typeof m.port !== "number" ||
-          typeof m.host !== "string"
+          typeof m.account_id !== "string" ||
+          !m.account_id.length ||
+          (m.role !== "admin" && m.role !== "member") ||
+          typeof m.library_home !== "string" ||
+          !m.library_home.startsWith("/") ||
+          typeof m.system_home !== "string" ||
+          !m.system_home.startsWith("/") ||
+          typeof m.socket_path !== "string" ||
+          !m.socket_path.startsWith("/") ||
+          typeof m.portal_host !== "string" ||
+          typeof m.portal_port !== "number" ||
+          typeof m.portal_origin !== "string" ||
+          typeof m.startup_permit !== "string" ||
+          !m.startup_permit.length
         ) {
           process.exitCode = 1;
           if (process.connected) process.disconnect?.();
@@ -210,6 +209,32 @@ export function runWebWorker(
       }
       if (m.command === "stop") {
         void close(0);
+        return;
+      }
+      if (m.command === "session-revoked") {
+        if (typeof m.session_id === "string" && m.session_id.length) {
+          running?.revokeAuthSession?.(m.session_id);
+        }
+        return;
+      }
+      if (m.command === "verify-client") {
+        const nonce = typeof m.nonce === "string" ? m.nonce : "";
+        const sessionId = typeof m.session_id === "string" ? m.session_id : "";
+        const clientId = typeof m.client_id === "string" ? m.client_id : "";
+        const csrf = typeof m.csrf === "string" ? m.csrf : undefined;
+        const result = running?.verifyClientGrant?.(
+          sessionId,
+          clientId,
+          csrf,
+        ) ?? { ok: false as const, reason: "client-required" as const };
+        send(
+          packet({
+            event: "verify-client-result",
+            nonce,
+            ok: result.ok,
+            ...(result.ok ? {} : { reason: result.reason }),
+          }),
+        );
         return;
       }
       if (m.command === "state") {

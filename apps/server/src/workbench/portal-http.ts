@@ -1,0 +1,1002 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import type { Duplex } from "node:stream";
+import { parseStrictJsonObject } from "@sciretriever/contracts";
+import {
+  AUTH_PUBLIC_ASSETS,
+  LOGIN_BODY_BYTES,
+  LoginRateLimiter,
+  WEB_SESSION_TTL_MS,
+  authCookieName,
+  computeListenUrls,
+  derivePasswordHash,
+  formatAuthCookie,
+  parseHostAddress,
+  parseSameOriginAddress,
+  parseSessionCookieValue,
+  summarizeUserAgent,
+  type PortalIdentity,
+  type WorkbenchSecretCheck,
+} from "./access.js";
+import {
+  ADMIN_LEGACY_KEY_NAME,
+  AccountStore,
+  normalizeUsername,
+  validateNewPassword,
+  type AccountRecord,
+} from "./account-store.js";
+import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
+import type { WorkbenchStaticAsset } from "./http.js";
+import { credentialInUrl } from "./machine-http.js";
+import { PortalProxy } from "./portal-proxy.js";
+
+const CSP_HEADER =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+export type PortalClientVerification =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "client-required"
+        | "csrf-required"
+        | "library-unavailable";
+    };
+
+export interface PortalHttpOptions {
+  readonly home: string;
+  readonly host: string;
+  readonly port: number;
+  readonly store: AccountStore;
+  readonly adminKey: string;
+  readonly authAssets: ReadonlyMap<string, WorkbenchStaticAsset>;
+  readonly resolveLibrarySocket: (accountId: string) => Promise<string | null>;
+  readonly verifyClient: (
+    accountId: string,
+    sessionId: string,
+    clientId: string,
+    csrf?: string,
+  ) => Promise<PortalClientVerification>;
+  readonly onSessionRevoked: (accountId: string, sessionId: string) => void;
+}
+
+export interface PortalHttpServer {
+  readonly server: Server;
+  readonly port: number;
+  readonly host: string;
+  readonly listenAddress: string;
+  readonly origin: string;
+  readonly urls: readonly string[];
+  readonly cookieName: string;
+  revokeSession(accountId: string, sessionId: string): void;
+  stopAccepting(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/**
+ * In-memory constant-time verifier for the admin's legacy Web key ("原 web 钥匙", spec §7).
+ * Never stores the plaintext key; keeps only a salted scrypt hash and a per-process HMAC cache.
+ */
+class MemoryWebKeyVerifier {
+  private readonly salt = randomBytes(16);
+  private hash: Buffer | undefined;
+  private readonly macKey = randomBytes(32);
+  private verifiedMac: Buffer | undefined;
+  private closed = false;
+
+  private constructor(private readonly limiter: LoginRateLimiter) {}
+
+  static async create(
+    key: string,
+    limiter: LoginRateLimiter,
+  ): Promise<MemoryWebKeyVerifier> {
+    const verifier = new MemoryWebKeyVerifier(limiter);
+    verifier.hash = await derivePasswordHash(key, verifier.salt);
+    return verifier;
+  }
+
+  private mac(secret: string): Buffer {
+    return createHmac("sha256", this.macKey).update(secret).digest();
+  }
+
+  async verify(secret: string, peer: string): Promise<WorkbenchSecretCheck> {
+    if (this.closed || !this.hash) return "invalid";
+    if (!this.limiter.canAttempt(peer)) return "rate-limited";
+    if (
+      this.verifiedMac &&
+      typeof secret === "string" &&
+      Buffer.byteLength(secret) <= 1024
+    ) {
+      const mac = this.mac(secret);
+      const ok = timingSafeEqual(mac, this.verifiedMac);
+      mac.fill(0);
+      if (ok) return "ok";
+    }
+    if (
+      typeof secret !== "string" ||
+      !secret.length ||
+      Buffer.byteLength(secret) > 1024
+    ) {
+      this.limiter.recordFailure(peer);
+      return "invalid";
+    }
+    const result = await this.limiter.runScrypt(peer, undefined, async () => {
+      if (this.closed || !this.hash) return false;
+      let candidate: Buffer | undefined;
+      try {
+        candidate = await derivePasswordHash(secret, this.salt);
+        const ok =
+          !this.closed && !!this.hash && timingSafeEqual(candidate, this.hash);
+        if (ok) this.verifiedMac ??= this.mac(secret);
+        return ok;
+      } finally {
+        candidate?.fill(0);
+      }
+    });
+    if (result.rateLimited) return "rate-limited";
+    if (!result.value) {
+      this.limiter.recordFailure(peer);
+      return "invalid";
+    }
+    return "ok";
+  }
+
+  close(): void {
+    this.closed = true;
+    this.hash?.fill(0);
+    this.hash = undefined;
+    this.verifiedMac?.fill(0);
+    this.verifiedMac = undefined;
+    this.macKey.fill(0);
+  }
+}
+
+function setPortalSecurityHeaders(response: ServerResponse): void {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Content-Security-Policy", CSP_HEADER);
+}
+
+function json(response: ServerResponse, status: number, value: unknown): void {
+  if (response.headersSent || response.destroyed) return;
+  setPortalSecurityHeaders(response);
+  const body = JSON.stringify(value);
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  response.end(body);
+}
+
+function redirect(response: ServerResponse, location: string): void {
+  if (response.headersSent || response.destroyed) return;
+  setPortalSecurityHeaders(response);
+  response.writeHead(303, { Location: location });
+  response.end();
+}
+
+function isJsonContentType(value: string | undefined): boolean {
+  return (
+    typeof value === "string" &&
+    /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/iu.test(
+      value,
+    )
+  );
+}
+
+async function readBoundedJsonBody(
+  request: IncomingMessage,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly status: 400 | 413 }
+> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.from(chunk as Uint8Array);
+    size += bytes.length;
+    if (size > maxBytes) return { ok: false, status: 413 };
+    chunks.push(bytes);
+  }
+  try {
+    return { ok: true, value: parseStrictJsonObject(Buffer.concat(chunks)) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+function isBearerAllowedPath(pathname: string): boolean {
+  return pathname === "/mcp" || pathname.startsWith("/api/v1/intake/");
+}
+
+function normalizeApiPath(pathname: string): string {
+  return pathname.startsWith("/api/v1/")
+    ? `/api/${pathname.slice("/api/v1/".length)}`
+    : pathname;
+}
+
+function accountPayload(account: AccountRecord) {
+  return {
+    id: account.account_id,
+    username: account.username,
+    display_name: account.display_name,
+    role: account.role,
+    must_change_password: account.must_change_password,
+  };
+}
+
+function sessionActor(accountId: string, sessionId: string): string {
+  return `account:${accountId}/web-session:${sessionId}`;
+}
+
+function legacyKeyActor(accountId: string): string {
+  return `account:${accountId}/agent:${ADMIN_LEGACY_KEY_NAME}`;
+}
+
+function rejectSocket(socket: Duplex, statusLine: string): void {
+  if (socket.destroyed) return;
+  socket.end(
+    `HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+  );
+}
+
+/**
+ * Portal HTTP + WebSocket server: owns the single public TCP listener, account
+ * authentication/session lifecycle, portal-owned account/session routes, and
+ * streaming proxy to per-account library Unix sockets (spec §§3–5).
+ */
+export async function startPortalHttp(
+  options: PortalHttpOptions,
+): Promise<PortalHttpServer> {
+  const cookieName = authCookieName(options.home);
+  const limiter = new LoginRateLimiter();
+  const keyVerifier = await MemoryWebKeyVerifier.create(
+    options.adminKey,
+    limiter,
+  );
+  const proxy = new PortalProxy(cookieName);
+  const pending = new Set<Promise<void>>();
+  let accepting = true;
+  let closed = false;
+
+  const revokeSession = (accountId: string, sessionId: string): void => {
+    proxy.revokeSession(sessionId);
+    options.onSessionRevoked(accountId, sessionId);
+  };
+
+  const clearCookie = () => formatAuthCookie(cookieName, "", 0);
+  const issueCookie = (token: string) =>
+    formatAuthCookie(cookieName, token, WEB_SESSION_TTL_MS / 1000);
+
+  const sweepTimer = setInterval(() => {
+    if (closed) return;
+    for (const expired of options.store.sweepExpiredSessions()) {
+      revokeSession(expired.accountId, expired.sessionId);
+    }
+  }, 60_000);
+  sweepTimer.unref();
+
+  async function forwardToLibrary(
+    request: IncomingMessage,
+    response: ServerResponse,
+    accountId: string,
+    identity: PortalIdentity | null,
+  ): Promise<void> {
+    const socketPath = await options.resolveLibrarySocket(accountId);
+    if (!socketPath) {
+      json(response, 503, { code: "library-unavailable" });
+      return;
+    }
+    await proxy.forwardHttp(request, response, socketPath, identity);
+  }
+
+  async function handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    if (!accepting || closed) {
+      json(response, 503, { code: "workbench-closing" });
+      return;
+    }
+    if (credentialInUrl(request.url ?? "/")) {
+      json(response, 400, { protocol_version: 1, code: "credential-in-url" });
+      return;
+    }
+    const hostAddress = parseHostAddress(request);
+    if (!hostAddress) {
+      json(response, 403, { code: "origin-not-allowed" });
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", hostAddress.origin);
+    } catch {
+      json(response, 403, { code: "origin-not-allowed" });
+      return;
+    }
+    if (url.origin !== hostAddress.origin) {
+      json(response, 403, { code: "origin-not-allowed" });
+      return;
+    }
+
+    // 1. Public unauthenticated agent setup artifacts -> forward to admin library (spec §5.1).
+    if (
+      url.pathname === "/agent/install.md" ||
+      url.pathname === "/agent/connection.py"
+    ) {
+      const admin = options.store.findAdminAccount();
+      if (!admin) {
+        json(response, 503, { code: "library-unavailable" });
+        return;
+      }
+      await forwardToLibrary(request, response, admin.account_id, null);
+      return;
+    }
+
+    // 2. Bearer / /mcp path handling (spec §5.1).
+    const authorizationHeader = request.headers.authorization;
+    const isMcp = url.pathname === "/mcp";
+    if (authorizationHeader !== undefined || isMcp) {
+      if (!isBearerAllowedPath(url.pathname)) {
+        json(response, 403, {
+          protocol_version: 1,
+          code: "bearer-not-allowed",
+        });
+        return;
+      }
+      if (url.search) {
+        json(response, 400, { protocol_version: 1, code: "credential-in-url" });
+        return;
+      }
+      const bearer = /^Bearer ([^\r\n]+)$/u.exec(
+        authorizationHeader ?? "",
+      )?.[1];
+      if (!bearer) {
+        json(response, 401, { protocol_version: 1, code: "login-failed" });
+        return;
+      }
+      const peer = request.socket.remoteAddress ?? "unknown";
+      const check = await keyVerifier.verify(bearer, peer);
+      if (check === "rate-limited") {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, {
+          protocol_version: 1,
+          code: "login-rate-limited",
+        });
+        return;
+      }
+      if (check !== "ok") {
+        json(response, 401, { protocol_version: 1, code: "login-failed" });
+        return;
+      }
+      const admin = options.store.findAdminAccount();
+      if (!admin || admin.status !== "active") {
+        json(response, 401, { protocol_version: 1, code: "login-failed" });
+        return;
+      }
+      await forwardToLibrary(request, response, admin.account_id, {
+        accountId: admin.account_id,
+        role: admin.role,
+        actor: legacyKeyActor(admin.account_id),
+        bearer: true,
+      });
+      return;
+    }
+
+    // 3. Same-origin check for browser/session traffic.
+    const address = parseSameOriginAddress(request);
+    if (!address) {
+      json(response, 403, { code: "origin-not-allowed" });
+      return;
+    }
+
+    // Read session cookie once via prepared statement (spec §8).
+    const rawToken = parseSessionCookieValue(
+      request.headers.cookie,
+      cookieName,
+    );
+    const lookup = rawToken ? options.store.lookupSession(rawToken) : null;
+    if (lookup?.state === "expired" && lookup.expiredSession) {
+      revokeSession(
+        lookup.expiredSession.accountId,
+        lookup.expiredSession.sessionId,
+      );
+    }
+    const auth = lookup?.state === "ok" ? lookup.authenticated : null;
+
+    // 4. Auth status (same contract as single-library mode, spec §4.1).
+    if (
+      url.pathname === "/auth/status" &&
+      request.method === "GET" &&
+      !url.search
+    ) {
+      if (auth && rawToken) {
+        if (options.store.touchSessionIfDue(auth.session.session_id)) {
+          response.appendHeader("Set-Cookie", issueCookie(rawToken));
+        }
+      }
+      json(response, 200, {
+        required: true,
+        authenticated: auth !== null,
+        ...(auth
+          ? {
+              actor: sessionActor(
+                auth.account.account_id,
+                auth.session.session_id,
+              ),
+              must_change_password: auth.account.must_change_password,
+            }
+          : {}),
+      });
+      return;
+    }
+
+    // 5. Public login page and its static assets (spec §4.1).
+    if (
+      request.method === "GET" &&
+      !url.search &&
+      (AUTH_PUBLIC_ASSETS.has(url.pathname) ||
+        (isAuthFontPath(url.pathname) &&
+          options.authAssets.get(url.pathname)?.contentType === "font/woff2"))
+    ) {
+      const asset = options.authAssets.get(url.pathname);
+      if (asset) {
+        setPortalSecurityHeaders(response);
+        response.setHeader(
+          "Cache-Control",
+          staticAssetCacheControl(url.pathname),
+        );
+        response.writeHead(200, { "Content-Type": asset.contentType });
+        response.end(asset.body);
+      } else {
+        json(response, 404, { code: "ui-unavailable" });
+      }
+      return;
+    }
+    if (url.pathname === "/auth" && request.method === "GET") {
+      const asset = options.authAssets.get("/auth");
+      if (asset) {
+        setPortalSecurityHeaders(response);
+        response.writeHead(200, { "Content-Type": asset.contentType });
+        response.end(asset.body);
+      } else {
+        json(response, 404, { code: "ui-unavailable" });
+      }
+      return;
+    }
+
+    // 6. POST /auth/login and POST /auth/logout (spec §4.1).
+    if (url.pathname === "/auth/login" || url.pathname === "/auth/logout") {
+      if (
+        request.method !== "POST" ||
+        url.search ||
+        request.headers.origin !== address.origin ||
+        request.headers["x-workbench-init"] !== "1" ||
+        !isJsonContentType(request.headers["content-type"])
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      if (url.pathname === "/auth/logout") {
+        if (auth) {
+          options.store.deleteSession(auth.session.session_id);
+          revokeSession(auth.account.account_id, auth.session.session_id);
+        }
+        response.setHeader("Set-Cookie", clearCookie());
+        json(response, 200, { authenticated: false });
+        return;
+      }
+      const peer = request.socket.remoteAddress ?? "unknown";
+      if (!limiter.canAttempt(peer) || limiter.isBusy()) {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        limiter.recordFailure(peer);
+        json(response, parsedBody.status, { code: "login-input-invalid" });
+        return;
+      }
+      const keys = Object.keys(parsedBody.value);
+      const rawUsername = parsedBody.value.username;
+      const rawPassword = parsedBody.value.password;
+      const normalized =
+        typeof rawUsername === "string" ? normalizeUsername(rawUsername) : null;
+      if (
+        keys.length !== 2 ||
+        !normalized ||
+        typeof rawPassword !== "string" ||
+        Buffer.byteLength(rawPassword, "utf8") > 1024
+      ) {
+        limiter.recordFailure(peer, normalized?.usernameKey);
+        json(response, 400, { code: "login-input-invalid" });
+        return;
+      }
+      if (!limiter.canAttempt(peer, normalized.usernameKey)) {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return;
+      }
+      const account = options.store.findAccountByUsername(normalized.username);
+      const verifyResult = await limiter.runScrypt(
+        peer,
+        normalized.usernameKey,
+        () => options.store.verifyAccountPassword(account, rawPassword),
+      );
+      if (verifyResult.rateLimited) {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return;
+      }
+      if (!verifyResult.value || !account) {
+        limiter.recordFailure(peer, normalized.usernameKey);
+        json(response, 401, { code: "login-failed" });
+        return;
+      }
+      if (auth) {
+        options.store.deleteSession(auth.session.session_id);
+        revokeSession(auth.account.account_id, auth.session.session_id);
+      }
+      const { browser, os } = summarizeUserAgent(request.headers["user-agent"]);
+      const created = options.store.createSession({
+        accountId: account.account_id,
+        browser,
+        os,
+      });
+      if (!created.ok) {
+        json(response, 429, { code: created.code });
+        return;
+      }
+      response.setHeader("Set-Cookie", issueCookie(created.token));
+      json(response, 200, {
+        authenticated: true,
+        must_change_password: account.must_change_password,
+      });
+      return;
+    }
+
+    // 7. Unauthenticated requests (spec §5.1).
+    if (!auth) {
+      if (request.method === "GET" && url.pathname === "/") {
+        redirect(
+          response,
+          `/auth?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
+        );
+      } else {
+        json(response, 401, { code: "login-required" });
+      }
+      return;
+    }
+
+    // Touch sliding session at most once per WEB_SESSION_TOUCH_WRITE_INTERVAL_MS.
+    if (rawToken && options.store.touchSessionIfDue(auth.session.session_id)) {
+      response.appendHeader("Set-Cookie", issueCookie(rawToken));
+    }
+
+    const pathname = normalizeApiPath(url.pathname);
+
+    // 8. Must-change-password gate (spec §4.2).
+    if (auth.account.must_change_password) {
+      const allowed =
+        (request.method === "GET" && pathname === "/api/account") ||
+        (request.method === "POST" && pathname === "/api/account/password");
+      if (!allowed) {
+        json(response, 403, { code: "password-change-required" });
+        return;
+      }
+    }
+
+    // 9. Portal-owned account & session routes (spec §4.3).
+    if (pathname === "/api/account") {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      json(response, 200, accountPayload(auth.account));
+      return;
+    }
+
+    if (pathname === "/api/account/password") {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      if (
+        request.headers.origin !== address.origin ||
+        !isJsonContentType(request.headers["content-type"])
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const clientId = url.searchParams.get("client_id") ?? "";
+      const csrfHeader = request.headers["x-workbench-csrf"];
+      const hasClientCredentials =
+        clientId.length > 0 || csrfHeader !== undefined;
+      if (auth.account.must_change_password && !hasClientCredentials) {
+        if (request.headers["x-workbench-init"] !== "1") {
+          json(response, 403, { code: "csrf-required" });
+          return;
+        }
+      } else {
+        if (!clientId) {
+          json(response, 401, { code: "client-required" });
+          return;
+        }
+        if (typeof csrfHeader !== "string" || !csrfHeader) {
+          json(response, 403, { code: "csrf-required" });
+          return;
+        }
+        const verified = await options.verifyClient(
+          auth.account.account_id,
+          auth.session.session_id,
+          clientId,
+          csrfHeader,
+        );
+        if (!verified.ok) {
+          json(
+            response,
+            verified.reason === "client-required"
+              ? 401
+              : verified.reason === "csrf-required"
+                ? 403
+                : 503,
+            { code: verified.reason },
+          );
+          return;
+        }
+      }
+
+      const peer = request.socket.remoteAddress ?? "unknown";
+      if (
+        !limiter.canAttempt(peer, auth.account.username_key) ||
+        limiter.isBusy()
+      ) {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        json(response, parsedBody.status, { code: "invalid-command" });
+        return;
+      }
+      const keys = Object.keys(parsedBody.value);
+      const currentPassword = parsedBody.value.current_password;
+      const newPassword = parsedBody.value.new_password;
+      if (
+        keys.length !== 2 ||
+        typeof currentPassword !== "string" ||
+        typeof newPassword !== "string" ||
+        Buffer.byteLength(currentPassword, "utf8") > 1024
+      ) {
+        json(response, 400, { code: "password-invalid" });
+        return;
+      }
+      const checkCurrent = await limiter.runScrypt(
+        peer,
+        auth.account.username_key,
+        () =>
+          options.store.verifyAccountPassword(auth.account, currentPassword),
+      );
+      if (checkCurrent.rateLimited) {
+        response.setHeader("Retry-After", "60");
+        json(response, 429, { code: "login-rate-limited" });
+        return;
+      }
+      if (!checkCurrent.value) {
+        limiter.recordFailure(peer, auth.account.username_key);
+        json(response, 401, { code: "current-password-invalid" });
+        return;
+      }
+      if (
+        !validateNewPassword(
+          newPassword,
+          auth.account.username,
+          auth.account.username_key,
+          currentPassword,
+        )
+      ) {
+        json(response, 400, { code: "password-invalid" });
+        return;
+      }
+      const revokedIds = await options.store.changePassword({
+        accountId: auth.account.account_id,
+        currentSessionId: auth.session.session_id,
+        newPassword,
+      });
+      for (const sid of revokedIds) {
+        revokeSession(auth.account.account_id, sid);
+      }
+      json(response, 200, {
+        changed: true,
+        must_change_password: false,
+        revoked_other_sessions: revokedIds.length,
+      });
+      return;
+    }
+
+    if (
+      pathname === "/api/auth/sessions" ||
+      pathname === "/api/auth/sessions/revoke" ||
+      pathname === "/api/auth/sessions/revoke-all"
+    ) {
+      const clientId = url.searchParams.get("client_id") ?? "";
+      if (!clientId) {
+        json(response, 401, { code: "client-required" });
+        return;
+      }
+      if (pathname === "/api/auth/sessions") {
+        if (request.method !== "GET") {
+          response.setHeader("Allow", "GET");
+          json(response, 405, { code: "method-not-allowed" });
+          return;
+        }
+        const verified = await options.verifyClient(
+          auth.account.account_id,
+          auth.session.session_id,
+          clientId,
+        );
+        if (!verified.ok) {
+          json(
+            response,
+            verified.reason === "client-required"
+              ? 401
+              : verified.reason === "csrf-required"
+                ? 403
+                : 503,
+            { code: verified.reason },
+          );
+          return;
+        }
+        json(response, 200, {
+          sessions: options.store.listSessionsForAccount(
+            auth.account.account_id,
+            auth.session.session_id,
+          ),
+        });
+        return;
+      }
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const csrfHeader = request.headers["x-workbench-csrf"];
+      if (
+        request.headers.origin !== address.origin ||
+        typeof csrfHeader !== "string" ||
+        !csrfHeader
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const verified = await options.verifyClient(
+        auth.account.account_id,
+        auth.session.session_id,
+        clientId,
+        csrfHeader,
+      );
+      if (!verified.ok) {
+        json(
+          response,
+          verified.reason === "client-required"
+            ? 401
+            : verified.reason === "csrf-required"
+              ? 403
+              : 503,
+          { code: verified.reason },
+        );
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        json(response, parsedBody.status, { code: "invalid-command" });
+        return;
+      }
+      if (pathname === "/api/auth/sessions/revoke") {
+        const keys = Object.keys(parsedBody.value);
+        const targetId = parsedBody.value.id;
+        if (
+          keys.length !== 1 ||
+          typeof targetId !== "string" ||
+          !targetId.length ||
+          targetId.length > 128
+        ) {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        const result = options.store.revokeSessionForAccount(
+          auth.account.account_id,
+          targetId,
+          auth.session.session_id,
+        );
+        if (!result.found) {
+          json(response, 404, { code: "auth-session-not-found" });
+          return;
+        }
+        revokeSession(auth.account.account_id, targetId);
+        if (result.current) response.appendHeader("Set-Cookie", clearCookie());
+        json(response, 200, { revoked: true, current: result.current });
+        return;
+      }
+      // /api/auth/sessions/revoke-all
+      if (Object.keys(parsedBody.value).length !== 0) {
+        json(response, 400, { code: "invalid-command" });
+        return;
+      }
+      const revokedIds = options.store.revokeAllSessionsForAccount(
+        auth.account.account_id,
+      );
+      for (const sid of revokedIds) {
+        revokeSession(auth.account.account_id, sid);
+      }
+      response.appendHeader("Set-Cookie", clearCookie());
+      json(response, 200, { revoked: revokedIds.length, authenticated: false });
+      return;
+    }
+
+    // 10. Forward authenticated session request to the account's library process (spec §5).
+    await forwardToLibrary(request, response, auth.account.account_id, {
+      accountId: auth.account.account_id,
+      role: auth.account.role,
+      actor: sessionActor(auth.account.account_id, auth.session.session_id),
+      sessionId: auth.session.session_id,
+    });
+  }
+
+  const server = createServer(
+    { requestTimeout: 0, headersTimeout: 5000, maxHeaderSize: 8192 },
+    (request, response) => {
+      const task = handle(request, response).catch(() => {
+        if (!response.headersSent && !response.destroyed) {
+          json(response, 502, { code: "portal-error" });
+        } else if (!response.destroyed) {
+          response.destroy();
+        }
+      });
+      pending.add(task);
+      void task.finally(() => {
+        pending.delete(task);
+      });
+    },
+  );
+
+  server.on(
+    "upgrade",
+    (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (!accepting || closed) {
+        rejectSocket(socket, "503 Service Unavailable");
+        return;
+      }
+      if (
+        request.headers.authorization !== undefined ||
+        credentialInUrl(request.url ?? "")
+      ) {
+        rejectSocket(socket, "403 Forbidden");
+        return;
+      }
+      const address = parseSameOriginAddress(request);
+      if (!address || request.headers.origin !== address.origin) {
+        rejectSocket(socket, "403 Forbidden");
+        return;
+      }
+      const rawToken = parseSessionCookieValue(
+        request.headers.cookie,
+        cookieName,
+      );
+      const lookup = rawToken ? options.store.lookupSession(rawToken) : null;
+      if (lookup?.state === "expired" && lookup.expiredSession) {
+        revokeSession(
+          lookup.expiredSession.accountId,
+          lookup.expiredSession.sessionId,
+        );
+      }
+      if (lookup?.state !== "ok") {
+        rejectSocket(socket, "401 Unauthorized");
+        return;
+      }
+      const auth = lookup.authenticated;
+      if (auth.account.must_change_password) {
+        rejectSocket(socket, "403 Forbidden");
+        return;
+      }
+      options.store.touchSessionIfDue(auth.session.session_id);
+      const identity: PortalIdentity = {
+        accountId: auth.account.account_id,
+        role: auth.account.role,
+        actor: sessionActor(auth.account.account_id, auth.session.session_id),
+        sessionId: auth.session.session_id,
+      };
+      void options.resolveLibrarySocket(auth.account.account_id).then(
+        (socketPath) => {
+          if (!socketPath || closed || !accepting) {
+            const body = JSON.stringify({ code: "library-unavailable" });
+            if (!socket.destroyed) {
+              socket.end(
+                `HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+              );
+            }
+            return;
+          }
+          proxy.forwardWebSocket(request, socket, head, socketPath, identity);
+        },
+        () => {
+          rejectSocket(socket, "503 Service Unavailable");
+        },
+      );
+    },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, options.host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("portal listen failed");
+  }
+  const listenInfo = computeListenUrls(options.host, addr.port);
+
+  let stopAcceptingCalled = false;
+  let closeServerDone: Promise<void> | undefined;
+  const stopAccepting = (): Promise<void> => {
+    if (stopAcceptingCalled) return Promise.resolve();
+    stopAcceptingCalled = true;
+    accepting = false;
+    proxy.close();
+    closeServerDone = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    server.closeIdleConnections?.();
+    return Promise.resolve();
+  };
+
+  let closePromise: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      closed = true;
+      clearInterval(sweepTimer);
+      limiter.close();
+      keyVerifier.close();
+      proxy.close();
+      accepting = false;
+      const done =
+        closeServerDone ??
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+      server.closeAllConnections();
+      await done;
+      await Promise.allSettled([...pending]);
+    })();
+    return closePromise;
+  };
+
+  return {
+    server,
+    port: addr.port,
+    host: options.host,
+    listenAddress: listenInfo.listenAddress,
+    origin: listenInfo.origin,
+    urls: listenInfo.urls,
+    cookieName,
+    revokeSession,
+    stopAccepting,
+    close,
+  };
+}

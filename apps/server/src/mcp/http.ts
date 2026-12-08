@@ -13,6 +13,7 @@ import type {
   ConfigurationProbeSeams,
   TypeScriptConfigurationOwner,
 } from "../configuration/owner.js";
+import { activityContext } from "../logging/activity.js";
 import { createLogger } from "../logging/index.js";
 import type { MachineRoute } from "../workbench/machine-http.js";
 import type { SharedViewService } from "../workbench/shared-view.js";
@@ -280,7 +281,9 @@ export class McpHttpService {
         ...(this.probeSeams ? { probeSeams: this.probeSeams } : {}),
         ...(this.sharedView ? { sharedView: this.sharedView } : {}),
         httpAccess: {
-          actor: "mcp:web-key",
+          actor: activityContext().actor.startsWith("account:")
+            ? activityContext().actor
+            : "mcp:web-key",
         },
         applicationFactory: async () => this.app,
         queryFactory: () => this.reading(),

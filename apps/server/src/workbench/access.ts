@@ -36,10 +36,11 @@ const SESSION_LIMIT = 64;
 const SESSION_STORE_FILE = "web-sessions.json";
 const SESSION_STORE_VERSION = 1;
 const SESSION_STORE_MAX_BYTES = 256 * 1024;
-const LOGIN_WINDOW_MS = 60_000;
+export const LOGIN_WINDOW_MS = 60_000;
 // JSON escaping can expand a valid 1024-byte secret to more than 6 KiB.
-const LOGIN_BODY_BYTES = 8192;
-const PUBLIC_ASSETS = new Set(["/auth.js", "/auth.css"]);
+export const LOGIN_BODY_BYTES = 8192;
+export const AUTH_PUBLIC_ASSETS = new Set(["/auth.js", "/auth.css"]);
+const PUBLIC_ASSETS = AUTH_PUBLIC_ASSETS;
 const log = createLogger("workbench.access");
 
 export function webSessionsPath(home: string): string {
@@ -209,13 +210,155 @@ function parsePersistedFile(raw: Buffer): PersistedSessionFile | null {
   };
 }
 
-function authCookieName(home: string | undefined): string {
+export function authCookieName(home: string | undefined): string {
   if (home === undefined) return `sr_auth_${randomBytes(8).toString("hex")}`;
   const suffix = createHash("sha256")
     .update(`sciretriever-web-auth-cookie\0${resolve(home)}`)
     .digest("hex")
     .slice(0, 16);
   return `sr_auth_${suffix}`;
+}
+
+export function formatAuthCookie(
+  cookieName: string,
+  token: string,
+  maxAgeSeconds: number,
+): string {
+  return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}`;
+}
+
+export function parseSessionCookieValue(
+  cookieHeader: string | undefined,
+  cookieName: string,
+): string | null {
+  const prefix = `${cookieName}=`;
+  const value = (cookieHeader ?? "")
+    .split(";")
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(prefix))
+    ?.slice(prefix.length);
+  if (!value || !/^[a-f0-9]{64}$/u.test(value)) return null;
+  return value;
+}
+
+export function stripCookieByName(
+  cookieHeader: string | undefined,
+  cookieName: string,
+): string | undefined {
+  if (!cookieHeader) return undefined;
+  const prefix = `${cookieName}=`;
+  const kept = cookieHeader
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !part.startsWith(prefix));
+  return kept.length ? kept.join("; ") : undefined;
+}
+
+export function computeListenUrls(
+  host: string,
+  port: number,
+): {
+  readonly listenAddress: string;
+  readonly origin: string;
+  readonly urls: readonly string[];
+} {
+  const listenAddress = `${host}:${port}`;
+  const origin = new URL(
+    `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`,
+  ).origin;
+  const addresses =
+    host === "0.0.0.0"
+      ? Object.values(networkInterfaces()).flatMap((entries) =>
+          (entries ?? [])
+            .filter((entry) => entry.family === "IPv4" && !entry.internal)
+            .map((entry) => entry.address),
+        )
+      : [host];
+  const urls = [
+    ...new Set([
+      ...addresses.map((h) => `${new URL(`http://${h}:${port}`).origin}/`),
+      `${origin}/`,
+    ]),
+  ];
+  return { listenAddress, origin, urls };
+}
+
+export function parseHostAddress(
+  request: IncomingMessage,
+): { origin: string; host: string } | null {
+  // A literal IP (including NAT addresses) or localhost can name this service.
+  // Host selects the request's origin, never grants authentication. Do not
+  // trust forwarding headers or arbitrary DNS names (DNS rebinding).
+  const host = request.headers.host;
+  if (!host || !/^(?:localhost|[0-9.]+)(?::[0-9]{1,5})?$/u.test(host))
+    return null;
+  let url: URL;
+  try {
+    url = new URL(`http://${host}`);
+  } catch {
+    return null;
+  }
+  if (
+    (host.split(":")[0] !== "localhost" && isIP(host.split(":")[0]!) !== 4) ||
+    url.hostname === "0.0.0.0"
+  )
+    return null;
+  return { origin: url.origin, host: url.host };
+}
+
+export function parseSameOriginAddress(
+  request: IncomingMessage,
+): { origin: string; host: string } | null {
+  const address = parseHostAddress(request);
+  if (!address) return null;
+  const origin = address.origin;
+  if (
+    (request.headers.origin !== undefined &&
+      request.headers.origin !== origin) ||
+    ["cross-site", "same-site"].includes(
+      String(request.headers["sec-fetch-site"]),
+    )
+  )
+    return null;
+  return address;
+}
+
+export const PORTAL_IDENTITY_HEADERS = [
+  "x-sciretriever-account",
+  "x-sciretriever-role",
+  "x-sciretriever-actor",
+  "x-sciretriever-session",
+  "x-sciretriever-bearer",
+] as const;
+
+export const PORTAL_IDENTITY_HEADER_SET: ReadonlySet<string> = new Set(
+  PORTAL_IDENTITY_HEADERS,
+);
+
+/** Percent-encode non-ASCII/space/% bytes so HTTP/1.1 headers stay strictly ASCII while remaining reversible. */
+export function encodePortalHeaderValue(value: string): string {
+  const bytes = Buffer.from(value, "utf8");
+  let out = "";
+  for (const byte of bytes) {
+    if (byte >= 0x21 && byte <= 0x7e && byte !== 0x25) {
+      out += String.fromCharCode(byte);
+    } else {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    }
+  }
+  return out;
+}
+
+export function decodePortalHeaderValue(raw: string): string {
+  return decodeURIComponent(raw);
+}
+
+export interface PortalIdentity {
+  readonly accountId: string;
+  readonly role: "admin" | "member";
+  readonly actor: string;
+  readonly sessionId?: string;
+  readonly bearer?: boolean;
 }
 
 export function isLoopbackPeer(request: IncomingMessage): boolean {
@@ -240,15 +383,133 @@ export function validateWorkbenchAccess(options: WorkbenchAccessOptions): void {
     throw new WorkbenchAccessError("web-password-required");
 }
 
-function derive(password: string, salt: Buffer): Promise<Buffer> {
+export function derivePasswordHash(
+  password: string,
+  salt: Buffer,
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(password, salt, 32, (error, key) =>
       error ? reject(error) : resolve(key),
     );
   });
 }
-function digest(token: string): string {
+const derive = derivePasswordHash;
+export function sha256Hex(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+export function sha256Buffer(token: string): Buffer {
+  return createHash("sha256").update(token).digest();
+}
+const digest = sha256Hex;
+
+/** Bounded login rate limiter shared by single-library access and portal authentication. */
+export class LoginRateLimiter {
+  private readonly ipAttempts = new Map<
+    string,
+    { start: number; count: number }
+  >();
+  private readonly userAttempts = new Map<
+    string,
+    { start: number; count: number }
+  >();
+  private windowStart = 0;
+  private windowCount = 0;
+  private active = 0;
+  private readonly waiters: (() => void)[] = [];
+  private closed = false;
+
+  private prune(
+    map: Map<string, { start: number; count: number }>,
+    now: number,
+  ) {
+    for (const [key, bucket] of map)
+      if (now - bucket.start >= LOGIN_WINDOW_MS) map.delete(key);
+  }
+
+  private checkWindow(now: number) {
+    if (now - this.windowStart >= LOGIN_WINDOW_MS) {
+      this.windowStart = now;
+      this.windowCount = 0;
+    }
+  }
+
+  private bucket(
+    map: Map<string, { start: number; count: number }>,
+    key: string,
+    now: number,
+    maxKeys: number,
+  ): { start: number; count: number } | null {
+    this.prune(map, now);
+    let entry = map.get(key);
+    if (!entry) {
+      if (map.size >= maxKeys) return null;
+      entry = { start: now, count: 0 };
+      map.set(key, entry);
+    }
+    if (entry.count >= 10) return null;
+    return entry;
+  }
+
+  canAttempt(peer: string, usernameKey?: string): boolean {
+    if (this.closed) return false;
+    const now = Date.now();
+    this.checkWindow(now);
+    if (this.windowCount >= 60) return false;
+    if (!this.bucket(this.ipAttempts, peer, now, 256)) return false;
+    if (
+      usernameKey !== undefined &&
+      !this.bucket(this.userAttempts, usernameKey, now, 1024)
+    )
+      return false;
+    return true;
+  }
+
+  isBusy(): boolean {
+    return this.active >= 2;
+  }
+
+  recordFailure(peer: string, usernameKey?: string): void {
+    const now = Date.now();
+    this.checkWindow(now);
+    const ipBucket = this.bucket(this.ipAttempts, peer, now, 256);
+    if (ipBucket) ipBucket.count++;
+    if (usernameKey !== undefined) {
+      const userBucket = this.bucket(this.userAttempts, usernameKey, now, 1024);
+      if (userBucket) userBucket.count++;
+    }
+    this.windowCount++;
+  }
+
+  async runScrypt<T>(
+    peer: string,
+    usernameKey: string | undefined,
+    action: () => Promise<T>,
+  ): Promise<
+    | { readonly rateLimited: true }
+    | { readonly rateLimited: false; readonly value: T }
+  > {
+    if (!this.canAttempt(peer, usernameKey)) return { rateLimited: true };
+    if (this.active >= 2) {
+      if (this.waiters.length >= 16) return { rateLimited: true };
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+      if (this.closed || !this.canAttempt(peer, usernameKey))
+        return { rateLimited: true };
+    }
+    this.active++;
+    try {
+      return { rateLimited: false, value: await action() };
+    } finally {
+      this.active--;
+      this.waiters.shift()?.();
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    while (this.waiters.length) this.waiters.shift()!();
+    this.ipAttempts.clear();
+    this.userAttempts.clear();
+  }
 }
 function json(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
@@ -489,62 +750,18 @@ export class WorkbenchAccess {
     return next;
   }
   listening(port: number): void {
-    this.listenAddress = `${this.host}:${port}`;
-    this.origin = new URL(
-      `http://${this.host === "0.0.0.0" ? "127.0.0.1" : this.host}:${port}`,
-    ).origin;
-    const addresses =
-      this.host === "0.0.0.0"
-        ? Object.values(networkInterfaces()).flatMap((entries) =>
-            (entries ?? [])
-              .filter((entry) => entry.family === "IPv4" && !entry.internal)
-              .map((entry) => entry.address),
-          )
-        : [this.host];
-    this.urls = [
-      ...new Set([
-        ...addresses.map(
-          (host) => `${new URL(`http://${host}:${port}`).origin}/`,
-        ),
-        `${this.origin}/`,
-      ]),
-    ];
+    const info = computeListenUrls(this.host, port);
+    this.listenAddress = info.listenAddress;
+    this.origin = info.origin;
+    this.urls = info.urls;
   }
   hostAddress(
     request: IncomingMessage,
   ): { origin: string; host: string } | null {
-    // A literal IP (including NAT addresses) or localhost can name this service.
-    // Host selects the request's origin, never grants authentication. Do not
-    // trust forwarding headers or arbitrary DNS names (DNS rebinding).
-    const host = request.headers.host;
-    if (!host || !/^(?:localhost|[0-9.]+)(?::[0-9]{1,5})?$/u.test(host))
-      return null;
-    let url: URL;
-    try {
-      url = new URL(`http://${host}`);
-    } catch {
-      return null;
-    }
-    if (
-      (host.split(":")[0] !== "localhost" && isIP(host.split(":")[0]!) !== 4) ||
-      url.hostname === "0.0.0.0"
-    )
-      return null;
-    return { origin: url.origin, host: url.host };
+    return parseHostAddress(request);
   }
   address(request: IncomingMessage): { origin: string; host: string } | null {
-    const address = this.hostAddress(request);
-    if (!address) return null;
-    const origin = address.origin;
-    if (
-      (request.headers.origin !== undefined &&
-        request.headers.origin !== origin) ||
-      ["cross-site", "same-site"].includes(
-        String(request.headers["sec-fetch-site"]),
-      )
-    )
-      return null;
-    return address;
+    return parseSameOriginAddress(request);
   }
   /** WebSocket upgrade requires an explicit same-Origin header and the existing login. */
   authenticateWebSocket(request: IncomingMessage): string | null {
@@ -564,13 +781,11 @@ export class WorkbenchAccess {
   private sessionToken(
     request: IncomingMessage,
   ): { readonly id: string; readonly token: string } | null {
-    const prefix = `${this.cookieName}=`;
-    const value = (request.headers.cookie ?? "")
-      .split(";")
-      .map((s) => s.trim())
-      .find((s) => s.startsWith(prefix))
-      ?.slice(prefix.length);
-    if (!value || !/^[a-f0-9]{64}$/u.test(value)) return null;
+    const value = parseSessionCookieValue(
+      request.headers.cookie,
+      this.cookieName,
+    );
+    if (!value) return null;
     const id = digest(value);
     return this.valid(id) ? { id, token: value } : null;
   }
@@ -746,7 +961,7 @@ export class WorkbenchAccess {
     return createHmac("sha256", this.verifiedKey).update(secret).digest();
   }
   private cookie(token: string, maxAge: number): string {
-    return `${this.cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+    return formatAuthCookie(this.cookieName, token, maxAge);
   }
   async authorize(
     request: IncomingMessage,

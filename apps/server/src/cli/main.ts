@@ -101,6 +101,7 @@ import { ProcessorQueryError } from "../storage/processor-results.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WorkbenchAccessError } from "../workbench/access.js";
 import { WebKeyFileError } from "../workbench/web-key.js";
+import { AccountStoreError } from "../workbench/account-store.js";
 import {
   MachineWorkbenchClient,
   MachineWorkbenchError,
@@ -2509,7 +2510,8 @@ export async function runCli(
       error instanceof NetworkConfigurationError ||
       error instanceof ConfigurationOwnerError ||
       error instanceof ConfigurationBoundaryError ||
-      error instanceof WebKeyFileError;
+      error instanceof WebKeyFileError ||
+      error instanceof AccountStoreError;
     const business =
       error instanceof SourceConfigurationError ||
       error instanceof RestartAdmissionError ||
@@ -2544,7 +2546,8 @@ export async function runCli(
       error instanceof NetworkConfigurationError
         ? error.code
         : error instanceof WorkbenchAccessError ||
-            error instanceof WebKeyFileError
+            error instanceof WebKeyFileError ||
+            error instanceof AccountStoreError
           ? error.code
           : error instanceof SourceConfigurationError ||
               error instanceof RestartAdmissionError ||

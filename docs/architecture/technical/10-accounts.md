@@ -127,6 +127,7 @@
   - `/auth/logout`；
   - 登录页及其资源。
 - 其他请求一律返回 403 `password-change-required`。网页据此显示改密码表单。
+- 这时浏览器拿不到库进程签发的客户端与 CSRF 令牌，所以这一状态下的 POST `/api/account/password` 采用与 `/auth/login` 相同的前提：同源 Origin、`x-workbench-init: 1`、JSON。当前密码照常核对。
 
 ### 4.3 门户自己处理的路由
 
@@ -141,7 +142,7 @@
 | `/api/accounts/*` | 管理员 | 账号管理（第 6 节） |
 
 - 新密码规则：8 到 1024 字节，不能与用户名相同，不能与当前密码相同。
-- 这些路由的 CSRF 规则与库进程的写路由相同。门户要校验库进程签发的客户端与 CSRF 令牌，做法在实现时确定，回执里写明。
+- 这些路由的 CSRF 规则与库进程的写路由相同：同源 Origin，加上库进程签发的客户端与 CSRF 令牌。门户通过 IPC `verify-client` 请该账号的库进程核对，库进程不可用时返回 503。必须改密码期间的例外见 4.2。
 - 会话被作废时，门户做三件事：
   - 断开属于它的 WebSocket 与事件流；
   - 通过 IPC 通知该账号的库进程 `session-revoked {session_id}`；
@@ -164,17 +165,18 @@
 
 ### 5.2 转发给库进程的身份
 
-- 门户转发前，删掉请求里所有以 `x-sciretriever-` 开头的头，再加上：
+- 门户转发前，删掉请求里下面这五个身份头（不论客户端是否带来），再按核实的身份加上。其他 `x-sciretriever-` 头是业务头（客户端 id、CSRF、协议版本、文件名等），照原样转发：
   - `x-sciretriever-account`：账号 id；
   - `x-sciretriever-role`：`admin` 或 `member`；
-  - `x-sciretriever-actor`：`account:<id>/web-session:<会话 id>`，或 `account:<id>/agent:<钥匙名>`；
+  - `x-sciretriever-actor`：`account:<id>/web-session:<会话 id>`，或 `account:<id>/agent:<钥匙名>`。钥匙名可以含中文，所以这个头的值按 UTF-8 百分号编码，库进程解码后使用；
   - `x-sciretriever-session`：会话 id，只在凭 Cookie 时出现；
   - `x-sciretriever-bearer: 1`：只在凭钥匙时出现。
 - 原请求的 Cookie 头删掉会话 Cookie 后再转发。`Authorization` 不转发。
 - 库进程只在门户模式下读这些头。它的 socket 只有门户能连，所以信任它们。
 - 库进程用 `x-sciretriever-actor` 作为操作记录的 actor。
 - 凭钥匙的请求，库进程按原 Bearer 路径的规则处理：不签发 Cookie，不能观看 Browser WebSocket。
-- 入库批次的 `initiated_by` 第一期仍写 `web-key`。若 catalog 对 actor 或 `initiated_by` 有取值约束，不改 schema，保持原值，在回执里说明。
+- 操作记录的 actor 没有取值约束，直接写门户给的值。入库批次的 `initiated_by` 与开放批次的 `opener` 有 CHECK 约束（`schema.ts` 的 intake 表），第一期不改 schema，照旧写 `web-key` 或 `local:web`。
+- 界面上，`account:<id>/web-session:…` 显示为“网页登录”，`account:<id>/agent:<钥匙名>` 显示为“Agent · <钥匙名>”；笔记作者按后者记为 Agent。
 
 ### 5.3 流与升级
 

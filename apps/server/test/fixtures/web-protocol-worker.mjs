@@ -9,7 +9,10 @@ process.on("message", async (message) => {
     return;
   }
   if (message.command !== "start") return;
-  const scenario = await readFile(join(message.home, "scenario"), "utf8");
+  const scenario = await readFile(
+    join(message.library_home ?? message.home, "scenario"),
+    "utf8",
+  );
   if (scenario === "never-ready") return;
   process.send({
     event: "ready",

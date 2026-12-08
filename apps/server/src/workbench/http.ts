@@ -46,11 +46,13 @@ import {
 } from "@sciretriever/contracts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
+import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { dirname } from "node:path";
 import { CandidateAcceptanceError } from "../acquisition/candidate-acceptance.js";
 import { PdfAcceptanceError } from "../acquisition/pdf-acceptance.js";
 import { AgentFailure } from "../agents/protocol.js";
@@ -120,7 +122,14 @@ import { ProcessorQueryError } from "../storage/processor-results.js";
 import { ExtractionStorageError } from "../storage/sqlite/worker.js";
 import {
   WorkbenchAccess,
+  computeListenUrls,
+  decodePortalHeaderValue,
+  formatWebClientSummary,
   isLoopbackPeer,
+  parseHostAddress,
+  parseSameOriginAddress,
+  summarizeUserAgent,
+  type WorkbenchAccessGrant,
   type WorkbenchAccessOptions,
 } from "./access.js";
 import { ProductionWorkbenchSession } from "./production-session.js";
@@ -190,11 +199,21 @@ export interface WorkbenchWorkspace {
   };
   readonly runtime_capabilities: WorkbenchRuntimeCapabilities | null;
 }
+export interface WorkbenchPortalOptions {
+  readonly accountId: string;
+  readonly role: "admin" | "member";
+  readonly socketPath: string;
+  /** Portal's external listener host/port, used for Origin/Host validation. */
+  readonly externalHost: string;
+  readonly externalPort: number;
+}
 export interface WorkbenchHttpOptions {
   readonly machine?: MachineHttpOptions;
   /** Override for built agent-access artifacts (defaults to dist/agent-access). */
   readonly artifactDirectory?: URL;
   readonly access?: WorkbenchAccessOptions;
+  /** When set, listen only on the private Unix socket and trust portal identity headers (ADR 0081). */
+  readonly portal?: WorkbenchPortalOptions;
   /** Shared view coordinator (also borrowed by HTTP MCP when present). */
   readonly sharedView?: SharedViewService;
   readonly session: WorkbenchSession | ProductionWorkbenchSession;
@@ -920,6 +939,21 @@ export interface WorkbenchHttpServer {
   readonly apiKey: string | undefined;
   /** Path to `<home>/.sciretriever/web-key` when `home` is provided. */
   readonly keyFile: string | undefined;
+  /** Unix socket path when running in portal mode. */
+  readonly socketPath?: string;
+  /** Revoke all tab grants, streams, and screencast connections for an auth session. */
+  readonly revokeAuthSession?: (sessionId: string) => void;
+  /** Verify a worker-issued client grant (and optional CSRF token) for a portal-owned route. */
+  readonly verifyClientGrant?: (
+    sessionId: string,
+    clientId: string,
+    csrf?: string,
+  ) =>
+    | { readonly ok: true }
+    | {
+        readonly ok: false;
+        readonly reason: "client-required" | "csrf-required";
+      };
   close(): Promise<void>;
 }
 
@@ -1014,7 +1048,7 @@ function guardRequestBody(request: IncomingMessage, response: ServerResponse) {
 export async function startWorkbenchHttp(
   input: WorkbenchHttpOptions,
 ): Promise<WorkbenchHttpServer> {
-  const { access: accessOptions, ...options } = input;
+  const { access: accessOptions, portal, ...options } = input;
   const session = options.session;
   const projectedView = (clientId?: string) =>
     session instanceof ProductionWorkbenchSession
@@ -1025,7 +1059,9 @@ export async function startWorkbenchHttp(
   const clients = new Map<string, ClientGrant>();
   // Without a production workspace, the reader is looked up once, on first read.
   let pdfReaderAvailable: Promise<boolean> | undefined;
-  const access = await WorkbenchAccess.create(accessOptions ?? {}, (id) => {
+  const streams = new Set<ServerResponse>();
+  const streamsBySession = new Map<string, Set<ServerResponse>>();
+  const revokeAuthSession = (id: string) => {
     for (const [clientId, grant] of clients) {
       if (grant.authSessionId === id) {
         clients.delete(clientId);
@@ -1033,14 +1069,48 @@ export async function startWorkbenchHttp(
         session.detach(clientId);
       }
     }
-  });
+    const sessionStreams = streamsBySession.get(id);
+    if (sessionStreams) {
+      streamsBySession.delete(id);
+      for (const res of sessionStreams) res.end();
+    }
+  };
+  const verifyClientGrant = (
+    sessionId: string,
+    clientId: string,
+    csrf?: string,
+  ):
+    | { readonly ok: true }
+    | {
+        readonly ok: false;
+        readonly reason: "client-required" | "csrf-required";
+      } => {
+    const grant = clients.get(clientId);
+    if (!grant || grant.authSessionId !== sessionId)
+      return { ok: false, reason: "client-required" };
+    if (csrf !== undefined && !equal(csrf, grant.csrf))
+      return { ok: false, reason: "csrf-required" };
+    grant.touched = Date.now();
+    return { ok: true };
+  };
+  const access = portal
+    ? undefined
+    : await WorkbenchAccess.create(accessOptions ?? {}, revokeAuthSession);
+  const portalListen = portal
+    ? computeListenUrls(portal.externalHost, portal.externalPort)
+    : undefined;
+  const hostAddress = (request: IncomingMessage) =>
+    access ? access.hostAddress(request) : parseHostAddress(request);
+  const sameOriginAddress = (request: IncomingMessage) =>
+    access ? access.address(request) : parseSameOriginAddress(request);
+  const isSessionValid = (sessionId: string) =>
+    access ? access.valid(sessionId) : !closing;
   const ownedSharedView = options.sharedView
     ? undefined
     : await SharedViewService.create(
         accessOptions?.home === undefined ? {} : { home: accessOptions.home },
       );
   const sharedView = options.sharedView ?? ownedSharedView!;
-  const streams = new Set<ServerResponse>();
   const pending = new Set<Promise<void>>();
   const stopUploads = new AbortController();
   let closing = false;
@@ -1048,9 +1118,9 @@ export async function startWorkbenchHttp(
     ? createQueryHttpHandler(
         options.query,
         (request) =>
-          access.address(request) ?? {
-            origin: access.origin,
-            host: new URL(access.origin).host,
+          sameOriginAddress(request) ?? {
+            origin: access?.origin ?? portalListen!.origin,
+            host: new URL(access?.origin ?? portalListen!.origin).host,
           },
       )
     : undefined;
@@ -1214,7 +1284,7 @@ export async function startWorkbenchHttp(
       return;
     }
     const publicAgentArtifact: "install" | "connection" | null = (() => {
-      const address = access.hostAddress(request);
+      const address = hostAddress(request);
       if (!address) return null;
       let url: URL;
       try {
@@ -1244,38 +1314,109 @@ export async function startWorkbenchHttp(
       }
       return;
     }
-    if (
-      request.headers.authorization !== undefined ||
-      /^\/mcp(?:\?|$)/u.test(request.url ?? "")
-    ) {
-      const address = access.hostAddress(request);
-      let url: URL;
+    let authorization: WorkbenchAccessGrant | null;
+    if (portal) {
+      const accountHeader = request.headers["x-sciretriever-account"];
+      const roleHeader = request.headers["x-sciretriever-role"];
+      const rawActorHeader = request.headers["x-sciretriever-actor"];
+      const sessionHeader = request.headers["x-sciretriever-session"];
+      const bearerHeader = request.headers["x-sciretriever-bearer"];
+      if (
+        typeof accountHeader !== "string" ||
+        accountHeader !== portal.accountId ||
+        typeof roleHeader !== "string" ||
+        roleHeader !== portal.role ||
+        typeof rawActorHeader !== "string" ||
+        !rawActorHeader.length
+      ) {
+        json(response, 403, { code: "origin-not-allowed" });
+        return;
+      }
+      let portalActor: string;
       try {
-        url = new URL(request.url ?? "/", address?.origin);
+        portalActor = decodePortalHeaderValue(rawActorHeader);
       } catch {
         json(response, 403, { code: "origin-not-allowed" });
         return;
       }
-      if (!address || url.origin !== address.origin) {
+      if (!portalActor.length) {
         json(response, 403, { code: "origin-not-allowed" });
         return;
       }
-      if (
+      if (bearerHeader === "1") {
+        const address = hostAddress(request);
+        let url: URL;
+        try {
+          url = new URL(request.url ?? "/", address?.origin);
+        } catch {
+          json(response, 403, { code: "origin-not-allowed" });
+          return;
+        }
+        if (!address || url.origin !== address.origin) {
+          json(response, 403, { code: "origin-not-allowed" });
+          return;
+        }
         await handleMachineRequest(
           request,
           response,
           url,
           options.machine,
-          access,
-        )
-      )
+          undefined,
+          { actor: portalActor },
+        );
         return;
+      }
+      if (typeof sessionHeader !== "string" || !sessionHeader.length) {
+        json(response, 401, { code: "login-required" });
+        return;
+      }
+      const address = sameOriginAddress(request);
+      if (!address) {
+        json(response, 403, { code: "origin-not-allowed" });
+        return;
+      }
+      authorization = {
+        origin: address.origin,
+        sessionId: sessionHeader,
+        actor: portalActor,
+        browser: formatWebClientSummary(
+          summarizeUserAgent(request.headers["user-agent"]),
+        ),
+      };
+    } else {
+      if (
+        request.headers.authorization !== undefined ||
+        /^\/mcp(?:\?|$)/u.test(request.url ?? "")
+      ) {
+        const address = hostAddress(request);
+        let url: URL;
+        try {
+          url = new URL(request.url ?? "/", address?.origin);
+        } catch {
+          json(response, 403, { code: "origin-not-allowed" });
+          return;
+        }
+        if (!address || url.origin !== address.origin) {
+          json(response, 403, { code: "origin-not-allowed" });
+          return;
+        }
+        if (
+          await handleMachineRequest(
+            request,
+            response,
+            url,
+            options.machine,
+            access,
+          )
+        )
+          return;
+      }
+      authorization = await access!.authorize(
+        request,
+        response,
+        options.assets,
+      );
     }
-    const authorization = await access.authorize(
-      request,
-      response,
-      options.assets,
-    );
     if (!authorization) return;
     return withActivity({ actor: authorization.actor }, async () => {
       const { origin, sessionId: authSessionId } = authorization;
@@ -1541,10 +1682,16 @@ export async function startWorkbenchHttp(
           "X-Accel-Buffering": "no",
         });
         streams.add(response);
+        let sessionBucket = streamsBySession.get(grant.authSessionId);
+        if (!sessionBucket) {
+          sessionBucket = new Set();
+          streamsBySession.set(grant.authSessionId, sessionBucket);
+        }
+        sessionBucket.add(response);
         let last = "",
           sentAt = 0;
         const send = () => {
-          if (!clients.has(clientId) || !access.valid(grant.authSessionId)) {
+          if (!clients.has(clientId) || !isSessionValid(grant.authSessionId)) {
             response.end();
             return;
           }
@@ -1622,6 +1769,11 @@ export async function startWorkbenchHttp(
           clearInterval(archiveTimer);
           archiveStop.abort();
           streams.delete(response);
+          const bucket = streamsBySession.get(grant.authSessionId);
+          if (bucket) {
+            bucket.delete(response);
+            if (bucket.size === 0) streamsBySession.delete(grant.authSessionId);
+          }
         });
         return;
       }
@@ -1736,7 +1888,11 @@ export async function startWorkbenchHttp(
         });
         return;
       }
-      if (request.method === "GET" && pathname === "/api/auth/sessions") {
+      if (
+        access &&
+        request.method === "GET" &&
+        pathname === "/api/auth/sessions"
+      ) {
         json(response, 200, { sessions: access.listSessions(authSessionId) });
         return;
       }
@@ -1762,7 +1918,7 @@ export async function startWorkbenchHttp(
         json(response, 403, { code: "csrf-required" });
         return;
       }
-      if (pathname === "/api/auth/sessions/revoke") {
+      if (access && pathname === "/api/auth/sessions/revoke") {
         const value = object(await body(request), ["id"]);
         if (
           typeof value.id !== "string" ||
@@ -1780,7 +1936,7 @@ export async function startWorkbenchHttp(
         json(response, 200, { revoked: true, current: result.current });
         return;
       }
-      if (pathname === "/api/auth/sessions/revoke-all") {
+      if (access && pathname === "/api/auth/sessions/revoke-all") {
         object(await body(request), []);
         const revoked = await access.revokeAllSessions();
         response.appendHeader("Set-Cookie", access.clearCookieHeader());
@@ -2586,13 +2742,33 @@ export async function startWorkbenchHttp(
       const authenticated = (request.headers.cookie ?? "")
         .split(";")
         .some((part) => equal(part.trim(), `${cookieName}=${cookie}`));
-      return authenticated ? access.authenticateWebSocket(request) : null;
+      if (!authenticated) return null;
+      if (portal) {
+        if (
+          closing ||
+          request.headers["x-sciretriever-bearer"] === "1" ||
+          request.headers.authorization !== undefined ||
+          credentialInUrl(request.url ?? "")
+        )
+          return null;
+        if (
+          request.headers["x-sciretriever-account"] !== portal.accountId ||
+          request.headers["x-sciretriever-role"] !== portal.role
+        )
+          return null;
+        const sessionId = request.headers["x-sciretriever-session"];
+        if (typeof sessionId !== "string" || !sessionId.length) return null;
+        const address = sameOriginAddress(request);
+        if (!address || request.headers.origin !== address.origin) return null;
+        return sessionId;
+      }
+      return access!.authenticateWebSocket(request);
     },
     grant: (clientId, csrf, authSessionId) => {
       const grant = clients.get(clientId);
       if (
         !grant ||
-        !access.valid(authSessionId) ||
+        !isSessionValid(authSessionId) ||
         grant.authSessionId !== authSessionId ||
         !equal(grant.csrf, csrf)
       )
@@ -2604,7 +2780,7 @@ export async function startWorkbenchHttp(
       const grant = clients.get(clientId);
       if (
         !grant ||
-        !access.valid(authSessionId) ||
+        !isSessionValid(authSessionId) ||
         grant.authSessionId !== authSessionId
       )
         return false;
@@ -2619,17 +2795,39 @@ export async function startWorkbenchHttp(
       return session;
     },
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port ?? 0, access.host, () => {
-      server.off("error", reject);
-      resolve();
+  if (portal) {
+    await mkdir(dirname(portal.socketPath), { recursive: true, mode: 0o700 });
+    try {
+      const st = await lstat(portal.socketPath);
+      if (!st.isSocket())
+        throw new Error(
+          `Portal socket path is not a socket: ${portal.socketPath}`,
+        );
+      await unlink(portal.socketPath);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(portal.socketPath, () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new Error("workbench listen failed");
-  access.listening(address.port);
+    if (process.platform !== "win32") await chmod(portal.socketPath, 0o600);
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(options.port ?? 0, access!.host, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("workbench listen failed");
+    access!.listening(address.port);
+  }
   // Only the serving process owns staging maintenance, never Application/CLI
   // construction. The production workspace supplies the configured store root.
   const stagingRoot = options.workspace?.artifact_root;
@@ -2662,7 +2860,7 @@ export async function startWorkbenchHttp(
     : undefined;
   stagingTimer?.unref();
   const refreshTimer = setInterval(() => {
-    access.sweep();
+    access?.sweep();
     for (const [id, grant] of clients)
       if (Date.now() - grant.touched > CLIENT_TTL) {
         clients.delete(id);
@@ -2672,11 +2870,14 @@ export async function startWorkbenchHttp(
   }, 10000);
   refreshTimer.unref();
   return {
-    origin: access.origin,
-    listenAddress: access.listenAddress,
-    urls: access.urls,
-    apiKey: access.apiKey,
-    keyFile: access.keyFile,
+    origin: access?.origin ?? portalListen!.origin,
+    listenAddress: access?.listenAddress ?? portalListen!.listenAddress,
+    urls: access?.urls ?? portalListen!.urls,
+    apiKey: access?.apiKey,
+    keyFile: access?.keyFile,
+    ...(portal ? { socketPath: portal.socketPath } : {}),
+    revokeAuthSession,
+    verifyClientGrant,
     close: async () => {
       if (closing) return;
       closing = true;
@@ -2684,7 +2885,7 @@ export async function startWorkbenchHttp(
         screencast.close(),
         options.machine?.routes?.close(),
       ]);
-      await access.close();
+      await access?.close();
       await ownedSharedView?.close();
       stopUploads.abort();
       queryHandler?.close();
@@ -2692,6 +2893,7 @@ export async function startWorkbenchHttp(
       clearInterval(stagingTimer);
       await stagingCleanup;
       for (const response of streams) response.end();
+      streamsBySession.clear();
       for (const id of clients.keys()) session.detach(id);
       clients.clear();
       const done = new Promise<void>((resolve, reject) =>
@@ -2699,6 +2901,7 @@ export async function startWorkbenchHttp(
       );
       server.closeAllConnections();
       await done;
+      if (portal) await unlink(portal.socketPath).catch(() => {});
       await Promise.allSettled([...pending]);
       for (const result of screenClose)
         if (result.status === "rejected") throw result.reason;

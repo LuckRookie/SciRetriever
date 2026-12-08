@@ -174,6 +174,7 @@ export function parseNoteId(value: unknown): string {
 export function noteAuthorKind(actor: string): NoteAuthorKind {
   if (actor.startsWith("intake:")) return "zotero";
   if (
+    /^account:[^/]+\/agent:/u.test(actor) ||
     actor.startsWith("mcp:") ||
     actor === "local:mcp" ||
     actor.startsWith("local:mcp:")

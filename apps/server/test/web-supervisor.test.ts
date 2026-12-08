@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { acquireExecutionRuntime } from "../src/storage/execution/runtime-owner.js";
-import { createServer } from "node:net";
 import {
   mkdtemp,
   mkdir,
@@ -26,10 +25,7 @@ import {
   startWebSupervisor,
   type WebSupervisor,
 } from "../src/cli/web-supervisor.js";
-import {
-  workbenchLogin,
-  workbenchTestAccess,
-} from "./workbench-auth-fixture.js";
+import { portalLogin, workbenchTestAccess } from "./workbench-auth-fixture.js";
 beforeAll(async () => {
   await promisify(execFile)("pnpm", ["exec", "tsc", "-b"], {
     cwd: resolve("."),
@@ -82,7 +78,7 @@ async function client(server: WebSupervisor) {
   const origin = new URL(
     server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
   ).origin;
-  const auth = await workbenchLogin(origin),
+  const auth = await portalLogin(origin),
     root = await fetch(origin, { headers: { Cookie: auth } }),
     cookie = `${auth}; ${root.headers
       .getSetCookie()
@@ -435,34 +431,43 @@ it("uses bounded crash backoff, treats naked 75 as a crash, and never replays a 
         .poll(() => server.ready.generation, { timeout: 20000 })
         .toBe(generation + 1);
   }
-  expect(await server.stopped).toBe(1);
+  await expect
+    .poll(() => codes.includes("web-crash-limit"), { timeout: 20_000 })
+    .toBe(true);
   expect(codes.filter((c) => c === "web-crash-backoff")).toHaveLength(3);
   expect(codes).toContain("web-crash-limit");
   expect(codes).not.toContain("web-apply-exit");
+  // Spec §3.2: after crash limit, library is marked failed and requests return 503 library-unavailable.
+  const unavailable = await next.call("/api/configuration/sources");
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toMatchObject({
+    code: "library-unavailable",
+  });
 }, 45000);
-it("fails on a port stolen between generations without choosing another port or crash-looping", async () => {
-  const thief = createServer();
-  let port = 0;
+it("keeps the portal port across handoff and refuses a blocked library socket without crash-looping", async () => {
   const codes: string[] = [];
+  let socketPath = "";
   const { server } = await start(false, {
     onReady: (r) => {
-      port = r.port;
+      socketPath = r.socket_path ?? "";
     },
     onDiagnostic: (d) => {
       codes.push(d.code);
-      if (d.code === "web-apply-exit") thief.listen(port, "127.0.0.1");
+      if (d.code === "web-apply-exit" && socketPath) {
+        // Occupy the library's Unix socket path with a regular file so the successor fails startup.
+        void writeFile(socketPath, "blocked");
+      }
     },
   });
-  try {
-    const c = await client(server);
-    expect((await apply(c)).response.status).toBe(202);
-    expect(await server.stopped).toBe(1);
-    expect(server.ready.generation).toBe(1);
-    expect(codes).toContain("web-startup-failed");
-    expect(codes).not.toContain("web-crash-backoff");
-  } finally {
-    await new Promise<void>((done) => thief.close(() => done()));
-  }
+  const c = await client(server);
+  expect((await apply(c)).response.status).toBe(202);
+  await expect
+    .poll(() => codes.includes("web-startup-failed"), { timeout: 20_000 })
+    .toBe(true);
+  expect(codes).not.toContain("web-crash-backoff");
+  const blocked = await c.call("/api/configuration/sources");
+  expect(blocked.status).toBe(503);
+  expect(await blocked.json()).toMatchObject({ code: "library-unavailable" });
 }, 30000);
 
 it.each(["parent-signal", "parent-death", "child-signal"] as const)(

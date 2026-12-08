@@ -16,6 +16,7 @@ import {
   parseFolderNode,
   parseSnapshotDefinition,
   parseLibrarySearchRequest,
+  noteAuthorKind,
 } from "@sciretriever/contracts";
 import { generatedSnapshotName } from "../src/analysis/snapshot-names.js";
 
@@ -189,6 +190,19 @@ it("labels entry identities without exposing machine ids or changing scientific 
   expect(actorLabel(actor)).toMatch(/^网页登录 · /u);
   expect(actorLabel(actor)).not.toContain("00000000");
   expect(actorLabel("system:111")).toBe("系统自动");
+  const account = "account:00000000-0000-0000-0000-000000000002";
+  expect(
+    actorLabel(`${account}/web-session:00000000-0000-0000-0000-000000000003`),
+  ).toBe("网页登录");
+  expect(actorLabel(`${account}/agent:原 web 钥匙`)).toBe(
+    "Agent · 原 web 钥匙",
+  );
+  expect(noteAuthorKind(`${account}/agent:原 web 钥匙`)).toBe("agent");
+  expect(
+    noteAuthorKind(
+      `${account}/web-session:00000000-0000-0000-0000-000000000003`,
+    ),
+  ).toBe("human");
   const value = {
     items: [{ actor }],
     payload: { actor: "scientific field" },

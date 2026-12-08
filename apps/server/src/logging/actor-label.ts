@@ -2,6 +2,18 @@
 export function actorLabel(actor: unknown): string {
   if (typeof actor !== "string" || !actor || actor.startsWith("historical:"))
     return "历史记录";
+  // Portal actors (ADR 0081): account:<id>/web-session:… or account:<id>/agent:<key name>.
+  const account = actor.match(/^account:[^/]+\/(.+)$/u);
+  if (account) {
+    const rest = account[1]!;
+    if (rest.startsWith("agent:"))
+      return `Agent · ${rest
+        .slice("agent:".length)
+        .replace(/[\p{Cc}\p{Cf}]/gu, "")
+        .slice(0, 80)}`;
+    if (rest.startsWith("web-session:")) return "网页登录";
+    return actorLabel(rest);
+  }
   if (actor.startsWith("web-session:")) {
     const date = actor
       .slice("web-session:".length)

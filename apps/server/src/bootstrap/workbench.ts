@@ -61,6 +61,7 @@ import {
   type QueryOnlyHttpOptions,
   startWorkbenchHttp,
   type WorkbenchHttpServer,
+  type WorkbenchPortalOptions,
   type WorkbenchStaticAsset,
   type WorkbenchRuntimeCapabilities,
   type WorkbenchHttpOptions,
@@ -400,6 +401,8 @@ export async function startMaintenanceWorkbench(options: {
 export interface ProductionWorkbenchOptions {
   readonly home: string;
   readonly access?: WorkbenchAccessOptions;
+  /** Portal mode: listen on private Unix socket and trust portal identity headers (ADR 0081). */
+  readonly portal?: WorkbenchPortalOptions;
   readonly literature_id?: string;
   readonly assets?: ReadonlyMap<string, WorkbenchStaticAsset>;
   readonly port?: number;
@@ -441,7 +444,7 @@ async function startProductionWorkbenchOwned(
     readonly application: Application;
   }
 > {
-  validateWorkbenchAccess(options.access ?? {});
+  if (!options.portal) validateWorkbenchAccess(options.access ?? {});
   const literatureId =
     options.literature_id === undefined
       ? null
@@ -501,7 +504,9 @@ async function startProductionWorkbenchOwned(
   };
   try {
     // Validate and ensure web-key before initializing catalog or storage paths.
-    await resolveWebKeyFile(options.home, options.access?.password);
+    // In portal mode, the portal parent owns web-key resolution and authentication.
+    if (!options.portal)
+      await resolveWebKeyFile(options.home, options.access?.password);
     const configuration =
       options.applicationOptions?.configurationSnapshot ??
       (await configurationOwner.ensureStoragePaths());
@@ -577,7 +582,9 @@ async function startProductionWorkbenchOwned(
         }),
       },
       sharedView,
-      access: { home: options.home, ...options.access },
+      ...(options.portal
+        ? { portal: options.portal }
+        : { access: { home: options.home, ...options.access } }),
       session,
       acquisition: session,
       ...taskHttpAdapters(app, query.tasks ?? undefined),
