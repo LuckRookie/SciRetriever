@@ -147,6 +147,9 @@ export class ExecutionRepository {
   getJobStatus(jobId: string): Promise<ExecutionJobStatus | null> {
     return this.database.getExecutionJobStatus(jobId);
   }
+  getJobProgress(jobId: string) {
+    return this.database.getExecutionJobProgress(jobId);
+  }
   requestStart(jobId: string): Promise<ExecutionJob | null> {
     return this.database.requestExecutionStart(
       jobId,

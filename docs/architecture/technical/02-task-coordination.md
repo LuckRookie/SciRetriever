@@ -1538,7 +1538,7 @@ ProcessingTaskService 执行中每 500 ms 读取控制状态，可观察其它�
 显式 retry 只重新排入失败、中断及最新结算为失败跳过的目标；已完成、正常耗尽和预算耗尽不重跑。
 旧事件无 skipped_reason 时允许对带 failure 的跳过项显式重试；不改写历史事件、不迁移任务状态枚举。
 completed 仍表示本轮执行结束，不能代替目标结果判定。
-HTTP `/api/tasks`、CLI `jobs list` 与 MCP `list_tasks` / `runtime_list_tasks` 共享任务列表投影，每项附带 `progress:{total,done}`。`total` 为当前持久目标数；`done` 只计当前处置为 `completed`、`failed`、`skipped` 的目标，无目标时两者均为 0。重试回到 pending 的目标不计完成，多次 attempt 不重复累计。计数与当前页任务在同一条有界聚合 SQL 中读取；它是列表投影，不是新增持久化事实，也不改变任务详情合同。
+HTTP `/api/tasks`、`/api/tasks/:id`、CLI `jobs list` / `jobs inspect` 与 MCP `list_tasks` / `runtime_list_tasks` / `read_task` / `inspect_task` / `runtime_read_task` 共享同一任务进度聚合投影 `progress:{total,done,published?}`。`total` 为当前可见持久目标数；`done` 只计当前处置为 `completed`、`failed`、`skipped` 的目标；全量建档（`build-archive` 且非 `translate_only`）另带 `published`（已完成或已记录 `archive-lane1-published` 事件的篇数），无目标时均为 0。重试回到 pending 的目标不计完成，多次 attempt 不重复累计。列表与详情共用同一条 SQL 聚合与 `projectTaskProgress` 合同投影，不是新增持久化事实。
 生产组装和生命周期回归见 `processing-tasks.test.ts`、`processing-retry.test.ts`、
 `execution-runtime-owner.test.ts`、`mcp.test.ts`、`mcp-stdio.test.ts`；
 调用见[Agent 接口指南](../../guides/agent-interface.md)。

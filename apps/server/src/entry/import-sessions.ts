@@ -5031,6 +5031,14 @@ export class ImportSessionService extends ImportSessionReadService {
   sweep(): Promise<void> {
     if (this.maintenance) return this.maintenance;
     const pending = this.tracked(async () => {
+      if (this.stop.signal.aborted) return;
+      await this.writes.run(() =>
+        this.database.writeIntake({
+          operation: "sweep-orphaned",
+          now: new Date(this.now()).toISOString(),
+        }),
+      );
+      if (this.stop.signal.aborted) return;
       const sessions = await this.read<StoredImportSession[]>({ op: "active" });
       const date = new Date(this.now()),
         day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;

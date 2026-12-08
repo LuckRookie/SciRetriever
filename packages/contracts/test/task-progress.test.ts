@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ContractValidationError, parseTaskProgress } from "../src/index.js";
+import {
+  ContractValidationError,
+  parseTaskProgress,
+  projectTaskProgress,
+} from "../src/index.js";
 
 describe("task list progress contract", () => {
   it.each([
@@ -32,5 +36,82 @@ describe("task list progress contract", () => {
     { total: 2, done: 1, published: "1" },
   ])("rejects malformed progress %j", (value) => {
     expect(() => parseTaskProgress(value)).toThrow(ContractValidationError);
+  });
+
+  it("projects published only for full archive build selectors", () => {
+    const archiveBuildSelector = {
+      schema_version: 3,
+      request: {
+        schema_version: 1,
+        idempotency_key: "archive-build-1",
+        operations: [
+          {
+            operation: "build-archive",
+            request: {
+              schema_version: 2,
+              literature_id: "00000000-0000-0000-0000-000000000001",
+              mode: "full",
+              from_step: null,
+            },
+          },
+        ],
+      },
+    };
+    const translateOnlySelector = {
+      schema_version: 3,
+      request: {
+        schema_version: 1,
+        idempotency_key: "archive-translate-1",
+        operations: [
+          {
+            operation: "build-archive",
+            request: {
+              schema_version: 2,
+              literature_id: "00000000-0000-0000-0000-000000000001",
+              mode: "full",
+              from_step: null,
+              translate_only: true,
+            },
+          },
+        ],
+      },
+    };
+    const parseOnlySelector = {
+      schema_version: 3,
+      request: {
+        schema_version: 1,
+        idempotency_key: "parse-1",
+        operations: [
+          {
+            operation: "parse-documents",
+            request: {
+              literature_id: "00000000-0000-0000-0000-000000000001",
+            },
+          },
+        ],
+      },
+    };
+
+    expect(
+      projectTaskProgress(archiveBuildSelector, {
+        total: 6,
+        done: 2,
+        published: 5,
+      }),
+    ).toEqual({ total: 6, done: 2, published: 5 });
+    expect(
+      projectTaskProgress(translateOnlySelector, {
+        total: 6,
+        done: 2,
+        published: 5,
+      }),
+    ).toEqual({ total: 6, done: 2 });
+    expect(
+      projectTaskProgress(parseOnlySelector, {
+        total: 6,
+        done: 2,
+        published: 5,
+      }),
+    ).toEqual({ total: 6, done: 2 });
   });
 });

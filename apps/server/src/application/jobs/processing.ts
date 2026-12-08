@@ -2,9 +2,7 @@ import { activityContext, withActivity } from "../../logging/activity.js";
 import {
   canonicalJsonBytes,
   ContractValidationError,
-  isArchiveBuildTaskSelector,
   parseProcessingTaskRequest,
-  parseTaskProgress,
   sha256,
   summarizeLiteratureRecognition,
   summarizeOriginalTextBibliography,
@@ -176,8 +174,11 @@ export async function readProcessingTaskWithEvents(
   jobId: string,
   withActivity: boolean,
 ) {
-  const job = await repository.getJob(jobId);
-  if (!job) throw new ProcessingTaskError("processing-not-found");
+  const [job, progress] = await Promise.all([
+    repository.getJob(jobId),
+    repository.getJobProgress(jobId),
+  ]);
+  if (!job || !progress) throw new ProcessingTaskError("processing-not-found");
   const targets = await repository.listTargets(jobId, 10000, true);
   const result = await repository.taskDetailEvents(jobId, withActivity);
   if (result.status !== "ok") {
@@ -196,29 +197,6 @@ export async function readProcessingTaskWithEvents(
     citation_cooldowns,
   } = result.detail;
   const events = processing.events;
-  const publishedTargets = new Set(
-    events
-      .filter((e) => e.kind === ARCHIVE_LANE1_PUBLISHED_EVENT)
-      .map((e) => (e.payload as { target_id?: unknown })?.target_id)
-      .filter((id): id is string => typeof id === "string"),
-  );
-  const total = targets.length;
-  const done = targets.filter((t) =>
-    ["completed", "failed", "skipped"].includes(t.disposition ?? ""),
-  ).length;
-  const progress = parseTaskProgress({
-    total,
-    done,
-    ...(isArchiveBuildTaskSelector(job.selector)
-      ? {
-          published: targets.filter(
-            (t) =>
-              t.disposition === "completed" ||
-              publishedTargets.has(t.target_id),
-          ).length,
-        }
-      : {}),
-  });
   const task = {
     job,
     progress,

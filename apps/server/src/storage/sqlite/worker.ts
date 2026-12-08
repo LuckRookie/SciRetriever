@@ -652,6 +652,7 @@ export type SqliteCommand =
     }
   | { readonly kind: "execution_get_job"; readonly jobId: string }
   | { readonly kind: "execution_get_job_status"; readonly jobId: string }
+  | { readonly kind: "execution_get_job_progress"; readonly jobId: string }
   | {
       readonly kind: "execution_request_start";
       readonly jobId: string;
@@ -2662,6 +2663,14 @@ export class SqliteWorker {
     )
       throw new SqliteWorkerError();
     return value as ExecutionJobStatus;
+  }
+  async getExecutionJobProgress(jobId: string): Promise<TaskProgress | null> {
+    executionText(jobId);
+    const value = await this.run<unknown>({
+      kind: "execution_get_job_progress",
+      jobId,
+    });
+    return value === null ? null : parseTaskProgress(value);
   }
   async getExecutionPolicy(
     jobId: string,

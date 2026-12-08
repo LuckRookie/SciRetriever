@@ -368,7 +368,14 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
       "bob",
       "bob-reset-temp-pass",
     );
-    const bobBlocked = await fetch(origin, {
+    // The workbench page goes to the change step; API calls get the code.
+    const bobPage = await fetch(origin, {
+      headers: { Cookie: bobResetAuth },
+      redirect: "manual",
+    });
+    expect(bobPage.status).toBe(303);
+    expect(bobPage.headers.get("location")).toBe("/auth?next=%2F");
+    const bobBlocked = await fetch(`${origin}/api/view`, {
       headers: { Cookie: bobResetAuth },
     });
     expect(bobBlocked.status).toBe(403);

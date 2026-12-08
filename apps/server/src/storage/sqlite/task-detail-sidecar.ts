@@ -21,7 +21,7 @@ import type { TaskHistoryTransfer } from "./task-detail-engine.js";
 
 // One immutable envelope binds the replay state to the exact scratch image.
 // Bump the magic when the aggregator or its scratch representation changes.
-const MAGIC = Buffer.from("SRTASK01");
+const MAGIC = Buffer.from("SRTASK02");
 const HEADER_BYTES = MAGIC.length + 4;
 const DIGEST_BYTES = 32;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;

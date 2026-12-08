@@ -191,7 +191,7 @@ export const BROWSER_QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "runtime_read_task",
-    "Read task detail from the explicitly connected Web runtime.",
+    "Read task detail with progress {total,done,published?} from the explicitly connected Web runtime. published (on archive build tasks) counts targets that completed lane 1.",
     object({ job_id: sessionId }),
   ),
   tool(
@@ -804,7 +804,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_task",
-    "Read durable task state, fixed targets, result references, failures and bounded per-article acquisition_traces. accepted/queued/running is not a completed scientific result.",
+    "Read durable task state, progress {total,done,published?}, fixed targets, result references, failures and bounded per-article acquisition_traces. published (on archive build tasks) counts targets that completed lane 1. accepted/queued/running is not a completed scientific result.",
     object({ job_id: text }),
   ),
   tool(
@@ -851,7 +851,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "inspect_task",
-    "Read task targets, results, failures, events, acquisition_traces, policy and budget. acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
+    "Read task progress {total,done,published?}, targets, results, failures, events, acquisition_traces, policy and budget. published (on archive build tasks) counts targets that completed lane 1; acquisition_traces_truncated flags the bounded source history. Read-only, including tasks created from Web/CLI.",
     object({ job_id: text }),
   ),
   tool(

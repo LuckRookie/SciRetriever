@@ -13,8 +13,8 @@ const {
 import {
   ContractTextValidation,
   globalLibraryCountScope,
-  isArchiveBuildTaskSelector,
   LIBRARY_SORT_SCOPE_LIMIT,
+  projectTaskProgress,
 } from "@sciretriever/contracts";
 import { existsSync, statSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -3697,6 +3697,46 @@ function getExecutionJobStatus(jobId: Dynamic): Dynamic {
     .get(jobId);
   return row ? row.status : null;
 }
+/** Shared SQL CTE for task list and task detail progress (including lane-1 published count). */
+function executionJobProgressCteSql(jobIdsSql: string): string {
+  return `published_events AS (
+        SELECT job_id, json_extract(payload_json,'$.target_id') AS target_id
+        FROM execution_events
+        WHERE job_id IN (${jobIdsSql})
+          AND kind='archive-lane1-published'
+        GROUP BY job_id, target_id
+      ), progress AS (
+        SELECT t.job_id, count(*) AS total,
+          count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
+          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published
+        FROM execution_targets t
+        LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
+        WHERE t.job_id IN (${jobIdsSql}) AND (t.literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("t.literature_id")})
+        GROUP BY t.job_id
+      )`;
+}
+function getExecutionJobProgress(jobId: Dynamic): Dynamic {
+  requireRuntime();
+  const row = db
+    .prepare(
+      `WITH selected_jobs AS MATERIALIZED (
+        SELECT job_id, selector_json FROM execution_jobs WHERE job_id=?
+      ), ${executionJobProgressCteSql("SELECT job_id FROM selected_jobs")}
+      SELECT job.selector_json,
+        COALESCE(progress.total,0) AS progress_total,
+        COALESCE(progress.done,0) AS progress_done,
+        COALESCE(progress.published,0) AS progress_published
+      FROM selected_jobs job
+      LEFT JOIN progress ON progress.job_id=job.job_id`,
+    )
+    .get(jobId);
+  if (!row) return null;
+  return projectTaskProgress(JSON.parse(row.selector_json), {
+    total: row.progress_total,
+    done: row.progress_done,
+    published: row.progress_published,
+  });
+}
 function listExecutionJobs(
   limit: Dynamic,
   order: Dynamic,
@@ -3756,21 +3796,7 @@ function listExecutionJobs(
       `WITH selected_jobs AS MATERIALIZED (
         SELECT job_id,target_kind,selector_json,policy_version,status,idempotency_key,created_at,finished_at FROM execution_jobs${filters.length ? ` WHERE ${filters.join(" AND ")}` : ""}
         ORDER BY ${sort} LIMIT ?
-      ), published_events AS (
-        SELECT job_id, json_extract(payload_json,'$.target_id') AS target_id
-        FROM execution_events
-        WHERE job_id IN (SELECT job_id FROM selected_jobs)
-          AND kind='archive-lane1-published'
-        GROUP BY job_id, target_id
-      ), progress AS (
-        SELECT t.job_id, count(*) AS total,
-          count(CASE WHEN t.disposition IN ('completed','failed','skipped') THEN 1 END) AS done,
-          count(CASE WHEN t.disposition = 'completed' OR p.target_id IS NOT NULL THEN 1 END) AS published
-        FROM execution_targets t
-        LEFT JOIN published_events p ON p.job_id=t.job_id AND p.target_id=t.target_id
-        WHERE t.job_id IN (SELECT job_id FROM selected_jobs) AND (t.literature_id IS NULL OR ${visibilityModule.visibleLiteratureSql("t.literature_id")})
-        GROUP BY t.job_id
-      ), requested_starts AS (
+      ), ${executionJobProgressCteSql("SELECT job_id FROM selected_jobs")}, requested_starts AS (
         SELECT job_id, 1 AS requested
         FROM execution_events
         WHERE job_id IN (SELECT job_id FROM selected_jobs) AND kind='task-start-requested'
@@ -3788,13 +3814,11 @@ function listExecutionJobs(
     .all(...args, limit);
   return rows.map((row: Dynamic) => {
     const selector = JSON.parse(row.selector_json);
-    const progress = isArchiveBuildTaskSelector(selector)
-      ? {
-          total: row.progress_total,
-          done: row.progress_done,
-          published: row.progress_published,
-        }
-      : { total: row.progress_total, done: row.progress_done };
+    const progress = projectTaskProgress(selector, {
+      total: row.progress_total,
+      done: row.progress_done,
+      published: row.progress_published,
+    });
     return {
       job_id: row.job_id,
       target_kind: row.target_kind,
@@ -7049,6 +7073,9 @@ port.on("message", (message: WorkerMessage) => {
         break;
       case "execution_get_job_status":
         value = getExecutionJobStatus(message.command.jobId);
+        break;
+      case "execution_get_job_progress":
+        value = getExecutionJobProgress(message.command.jobId);
         break;
       case "execution_request_start":
         value = requestExecutionStart(

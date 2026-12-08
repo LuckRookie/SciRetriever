@@ -4,9 +4,11 @@ import {
   canonicalJsonBytes,
   ContractValidationError,
   parseLiteratureId,
+  parseTaskProgress,
   sha256,
   tagInteger,
   tagRecord,
+  type TaskProgress,
 } from "./index.js";
 import {
   TRANSLATION_LANGUAGES,
@@ -67,6 +69,24 @@ export function isArchiveBuildTaskSelector(selector: unknown): boolean {
         !(op as { request?: { translate_only?: unknown } }).request
           ?.translate_only,
     )
+  );
+}
+/**
+ * Build a validated TaskProgress shared by task list and task detail projections.
+ * Includes `published` only for full archive build tasks (excluding translate-only).
+ */
+export function projectTaskProgress(
+  selector: unknown,
+  counts: {
+    readonly total: number;
+    readonly done: number;
+    readonly published: number;
+  },
+): TaskProgress {
+  return parseTaskProgress(
+    isArchiveBuildTaskSelector(selector)
+      ? { total: counts.total, done: counts.done, published: counts.published }
+      : { total: counts.total, done: counts.done },
   );
 }
 /**

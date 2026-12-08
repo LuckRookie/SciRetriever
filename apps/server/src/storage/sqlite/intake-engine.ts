@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 const { prepared }: typeof import("./catalog-write.js") = await import(
   new URL(
@@ -83,7 +84,59 @@ export type IntakeWrite =
       readonly source_failures: number;
       readonly rejected: number;
     }
+  | { readonly operation: "sweep-orphaned"; readonly now: string }
   | { readonly operation: "rename"; readonly request: unknown };
+
+/**
+ * Reliable OS-level liveness check for an intake owner PID.
+ * Conservative on permission boundaries (EPERM / procfs hidepid -> alive) so
+ * live batches in another same-machine process are never harmed.
+ */
+export function isOwnerProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      if (closeParen !== -1) {
+        const stateChar = stat.slice(closeParen + 2, closeParen + 3);
+        if (stateChar === "Z" || stateChar === "X") return false;
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") return false;
+      // EACCES / EPERM (e.g. hidepid) or procfs unavailable: stay conservative.
+    }
+  }
+  return true;
+}
+
+/** Shared single-source rule for projecting orphaned running non-import batches. */
+export function projectIntakeBatchState(row: {
+  readonly state: unknown;
+  readonly result: unknown;
+  readonly hasImportSession: boolean;
+  readonly ownerPid: unknown;
+}): { readonly state: unknown; readonly result: unknown } {
+  if (
+    row.state === "running" &&
+    !row.hasImportSession &&
+    row.ownerPid !== null &&
+    row.ownerPid !== undefined &&
+    !isOwnerProcessAlive(Number(row.ownerPid))
+  ) {
+    return { state: "finished", result: "interrupted" };
+  }
+  return { state: row.state, result: row.result };
+}
 export function recordIntakeMember(
   db: DatabaseSync,
   member: IntakeMember,
@@ -288,29 +341,12 @@ function readIntakeBatchFields(
     restored: Number(counts.restored),
     needs_metadata: Number(counts.needs_metadata),
   };
-  let state = row.state,
-    result = row.result;
-  if (state === "running" && !imported && row.owner_pid !== null) {
-    try {
-      process.kill(Number(row.owner_pid), 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-        state = "finished";
-        result = "interrupted";
-      } else throw error;
-    }
-  }
-  const processAlive = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ESRCH") return false;
-      if (code === "EPERM") return true;
-      throw error;
-    }
-  };
+  const { state, result } = projectIntakeBatchState({
+    state: row.state,
+    result: row.result,
+    hasImportSession: Boolean(imported),
+    ownerPid: row.owner_pid,
+  });
   let file_items = 0;
   let recognition: {
     readonly state: "idle" | "running" | "done" | "cancelled";
@@ -339,7 +375,8 @@ function readIntakeBatchFields(
           typeof rec.recognized === "number" ? rec.recognized : 0;
         const cancelled = typeof rec.cancelled === "number" ? rec.cancelled : 0;
         const running =
-          typeof rec.running_pid === "number" && processAlive(rec.running_pid);
+          typeof rec.running_pid === "number" &&
+          isOwnerProcessAlive(rec.running_pid);
         const recState = running
           ? ("running" as const)
           : cancelled > 0
@@ -473,7 +510,8 @@ export interface IntakeBatchPageFilter {
 }
 /**
  * Indexed page query for intake batches (newest first by created_at, batch_id).
- * Each requested state uses `intake_batches_state_order` with a bounded LIMIT.
+ * Each requested state uses `intake_batches_state_order` with a bounded LIMIT,
+ * applying the same orphaned-owner projection rule as single-batch reads.
  */
 export function selectIntakeBatchIdsPage(
   db: DatabaseSync,
@@ -504,6 +542,76 @@ export function selectIntakeBatchIdsPage(
       }));
   }
   if (states.length === 0) return [];
+  const stateSet = new Set<IntakeBatchState>(states);
+  const needsProjectionFilter =
+    stateSet.has("running") !== stateSet.has("finished");
+  if (!needsProjectionFilter) {
+    return queryStateCandidates(
+      db,
+      states,
+      initiatedBy,
+      after,
+      fetchLimit,
+      false,
+    ).map((row) => ({
+      batch_id: String(row.batch_id),
+      created_at: String(row.created_at),
+    }));
+  }
+  const dbStates: IntakeBatchState[] = stateSet.has("running")
+    ? states
+    : [...states, "running"];
+  const results: { readonly batch_id: string; readonly created_at: string }[] =
+    [];
+  let chunkAfter = after;
+  const chunkSize = Math.max(fetchLimit, 32);
+  for (;;) {
+    const candidates = queryStateCandidates(
+      db,
+      dbStates,
+      initiatedBy,
+      chunkAfter,
+      chunkSize,
+      true,
+    );
+    for (const row of candidates) {
+      const projected = projectIntakeBatchState({
+        state: row.state,
+        result: null,
+        hasImportSession: Boolean(row.has_import_session),
+        ownerPid: row.owner_pid,
+      }).state as IntakeBatchState;
+      if (stateSet.has(projected)) {
+        results.push({
+          batch_id: String(row.batch_id),
+          created_at: String(row.created_at),
+        });
+        if (results.length >= fetchLimit) return results;
+      }
+    }
+    if (candidates.length < chunkSize) return results;
+    const last = candidates[candidates.length - 1]!;
+    chunkAfter = {
+      at: String(last.created_at),
+      id: String(last.batch_id),
+    };
+  }
+}
+
+function queryStateCandidates(
+  db: DatabaseSync,
+  states: readonly IntakeBatchState[],
+  initiatedBy: string | null,
+  after: { readonly at: string; readonly id: string } | null,
+  limit: number,
+  includeProjectionColumns: boolean,
+) {
+  const columns = includeProjectionColumns
+    ? "batch_id,created_at,state,owner_pid,CASE WHEN kind='import' THEN EXISTS(SELECT 1 FROM import_sessions s WHERE s.batch_id=intake_batches.batch_id) ELSE 0 END AS has_import_session"
+    : "batch_id,created_at";
+  const outerColumns = includeProjectionColumns
+    ? "batch_id,created_at,state,owner_pid,has_import_session"
+    : "batch_id,created_at";
   const branches: { sql: string; args: SQLInputValue[] }[] = [];
   for (const state of states) {
     const conditions = [
@@ -512,36 +620,66 @@ export function selectIntakeBatchIdsPage(
       ...(after ? ["(created_at,batch_id)<(?,?)"] : []),
     ];
     branches.push({
-      sql: `SELECT batch_id,created_at FROM intake_batches INDEXED BY intake_batches_state_order WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
+      sql: `SELECT ${columns} FROM intake_batches INDEXED BY intake_batches_state_order WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`,
       args: [
         state,
         ...(initiatedBy === null ? [] : [initiatedBy]),
         ...(after ? [after.at, after.id] : []),
-        fetchLimit,
+        limit,
       ],
     });
   }
   if (branches.length === 1) {
-    return db
-      .prepare(branches[0]!.sql)
-      .all(...branches[0]!.args)
-      .map((row) => ({
-        batch_id: String(row.batch_id),
-        created_at: String(row.created_at),
-      }));
+    return db.prepare(branches[0]!.sql).all(...branches[0]!.args);
   }
-  const sql = `${branches.map((branch) => `SELECT batch_id,created_at FROM (${branch.sql})`).join(" UNION ALL ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
+  const sql = `${branches.map((branch) => `SELECT ${outerColumns} FROM (${branch.sql})`).join(" UNION ALL ")} ORDER BY created_at DESC,batch_id DESC LIMIT ?`;
   const args: SQLInputValue[] = [
     ...branches.flatMap((branch) => branch.args),
-    fetchLimit,
+    limit,
   ];
-  return db
-    .prepare(sql)
-    .all(...args)
-    .map((row) => ({
-      batch_id: String(row.batch_id),
-      created_at: String(row.created_at),
-    }));
+  return db.prepare(sql).all(...args);
+}
+
+/**
+ * Settle running non-import intake batches whose owner process is confirmed gone.
+ * Preserves existing discovery_run_id and counts, marks any linked RUNNING
+ * discovery_run INTERRUPTED, and never replays external actions.
+ */
+export function sweepOrphanedIntakeBatches(
+  db: DatabaseSync,
+  now: string,
+): string[] {
+  const candidates = db
+    .prepare(
+      `SELECT b.batch_id, b.discovery_run_id, b.owner_pid
+       FROM intake_batches b INDEXED BY intake_batches_state_order
+       WHERE b.state='running'
+         AND b.owner_pid IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM import_sessions s WHERE s.batch_id=b.batch_id)`,
+    )
+    .all();
+  const settled: string[] = [];
+  const finishBatch = db.prepare(
+    `UPDATE intake_batches
+     SET state='finished', result='interrupted', finished_at=?, owner_pid=NULL
+     WHERE batch_id=? AND state='running' AND owner_pid=?`,
+  );
+  const interruptRun = db.prepare(
+    `UPDATE discovery_runs
+     SET status='INTERRUPTED'
+     WHERE discovery_run_id=? AND status='RUNNING'`,
+  );
+  for (const row of candidates) {
+    const pid = Number(row.owner_pid);
+    if (isOwnerProcessAlive(pid)) continue;
+    const batchId = String(row.batch_id);
+    const updated = finishBatch.run(now, batchId, pid);
+    if (updated.changes !== 1) continue;
+    if (typeof row.discovery_run_id === "string")
+      interruptRun.run(row.discovery_run_id);
+    settled.push(batchId);
+  }
+  return settled;
 }
 function readIntakeBatchPage<T>(
   db: DatabaseSync,
@@ -641,6 +779,10 @@ export function writeIntakeBatch(db: DatabaseSync, action: IntakeWrite) {
         action.batch_id,
       );
     if (result.changes !== 1) throw new Error("intake batch already settled");
+  } else if (action.operation === "sweep-orphaned") {
+    if (typeof action.now !== "string" || !action.now.trim())
+      throw new ContractValidationError();
+    return sweepOrphanedIntakeBatches(db, action.now).length > 0;
   } else {
     const r = parseIntakeBatchRename(action.request);
     if (
