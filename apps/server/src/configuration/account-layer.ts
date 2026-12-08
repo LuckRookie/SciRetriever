@@ -217,6 +217,36 @@ export function validateAccountLayerObject(
         "parsing.connection_mode must be remote",
       );
     }
+    if (
+      Object.hasOwn(raw.parsing, "base_url") &&
+      raw.parsing.base_url !== null &&
+      raw.parsing.base_url !== undefined
+    ) {
+      const url =
+        typeof raw.parsing.base_url === "string"
+          ? raw.parsing.base_url.trim()
+          : "";
+      if (!/^https:\/\//iu.test(url)) {
+        throw new AccountConfigurationError("parsing.base_url must be https");
+      }
+    }
+    if (raw.parsing.connection_mode === "remote") {
+      const url =
+        typeof raw.parsing.base_url === "string"
+          ? raw.parsing.base_url.trim()
+          : "";
+      if (!/^https:\/\//iu.test(url)) {
+        throw new AccountConfigurationError("parsing.base_url must be https");
+      }
+      if (
+        typeof raw.parsing.model_identity !== "string" ||
+        !raw.parsing.model_identity.trim()
+      ) {
+        throw new AccountConfigurationError(
+          "parsing.model_identity is required for remote parsing",
+        );
+      }
+    }
     parsing = { ...raw.parsing };
   }
 
@@ -1095,8 +1125,11 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
     };
     try {
       return validateAccountLayerObject(candidateLayer);
-    } catch {
-      throw new ConfigurationOwnerError("configuration-invalid");
+    } catch (error) {
+      throw new ConfigurationOwnerError(
+        "configuration-invalid",
+        error instanceof AccountConfigurationError ? error.reason : undefined,
+      );
     }
   }
 
@@ -1431,5 +1464,113 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
       const nextStatus = await this.status(signal);
       return { snapshot: nextSnapshot, status: nextStatus };
     });
+  }
+}
+
+export type AccountServiceResetScope = AccountServiceCategory | "all";
+
+/**
+ * Portal-side recovery helper: remove account-layer service configuration and
+ * credentials directly on disk without requiring a running library worker and
+ * without exposing or returning any file/secret contents.
+ *
+ * When `category === "all"`, unlinks both files directly without reading them.
+ * When `category` is `"agents"` or `"parsing"`, strips only that category; if
+ * a file is corrupted/unparseable, unlinks it so a broken file can never lock
+ * the account out.
+ */
+export async function resetAccountServiceFilesOnDisk(
+  libraryHome: string,
+  category: AccountServiceResetScope,
+  options: { readonly systemHome?: string } = {},
+): Promise<void> {
+  const resolvedLib = resolve(libraryHome);
+  if (
+    options.systemHome !== undefined &&
+    resolvedLib === resolve(options.systemHome)
+  ) {
+    throw new Error("system-library-not-resettable");
+  }
+  await mkdir(join(resolvedLib, ".sciretriever"), {
+    recursive: true,
+    mode: 0o700,
+  });
+  const lock = await acquireFileLock(resolvedLib, "configuration");
+  try {
+    if (category === "all") {
+      await unlink(configurationPath(resolvedLib)).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      });
+      await unlinkCredentialFile(resolvedLib);
+      return;
+    }
+
+    // Remove only the requested category from config.toml; unlink if corrupted.
+    let parsedConfig: AccountLayerToml | null | "corrupted" = null;
+    try {
+      const read = await readAccountLayerConfig(resolvedLib);
+      parsedConfig = read.layer;
+    } catch {
+      parsedConfig = "corrupted";
+    }
+    if (parsedConfig === "corrupted") {
+      await unlink(configurationPath(resolvedLib)).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      });
+    } else if (parsedConfig !== null) {
+      const nextLayer: AccountLayerToml =
+        category === "parsing"
+          ? {
+              ...(parsedConfig.providers !== undefined
+                ? { providers: parsedConfig.providers }
+                : {}),
+              ...(parsedConfig.models !== undefined
+                ? { models: parsedConfig.models }
+                : {}),
+              ...(parsedConfig.analyze !== undefined
+                ? { analyze: parsedConfig.analyze }
+                : {}),
+              ...(parsedConfig.proofread !== undefined
+                ? { proofread: parsedConfig.proofread }
+                : {}),
+              ...(parsedConfig.tags !== undefined
+                ? { tags: parsedConfig.tags }
+                : {}),
+            }
+          : {
+              ...(parsedConfig.parsing !== undefined
+                ? { parsing: parsedConfig.parsing }
+                : {}),
+            };
+      await writeAccountLayerConfigFile(
+        resolvedLib,
+        renderAccountLayerToml(nextLayer),
+      );
+    }
+
+    // Remove only the requested category from credentials.toml; unlink if corrupted.
+    let parsedCreds:
+      | { readonly bundle: CredentialBundle; readonly exists: boolean }
+      | "corrupted";
+    try {
+      parsedCreds = await loadAccountCredentialBundle(resolvedLib);
+    } catch {
+      parsedCreds = "corrupted";
+    }
+    if (parsedCreds === "corrupted") {
+      await unlinkCredentialFile(resolvedLib);
+    } else if (parsedCreds.exists) {
+      const nextCredBytes = removeAccountCredentialCategory(
+        parsedCreds.bundle,
+        category,
+      );
+      if (nextCredBytes === null) {
+        await unlinkCredentialFile(resolvedLib);
+      } else {
+        await publishCredentialText(resolvedLib, nextCredBytes);
+      }
+    }
+  } finally {
+    await lock.release();
   }
 }

@@ -488,7 +488,9 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
     });
 
     // 2. Cap is 2 and both u1 & u2 are busy -> u3 gets 503 library-capacity + Retry-After: 60.
-    const capRes = await fetch(origin, { headers: { Cookie: auth3 } });
+    const capRes = await fetch(`${origin}/api/view`, {
+      headers: { Cookie: auth3 },
+    });
     expect(capRes.status).toBe(503);
     expect(capRes.headers.get("retry-after")).toBe("60");
     expect(await capRes.json()).toMatchObject({ code: "library-capacity" });

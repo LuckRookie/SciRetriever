@@ -15,6 +15,10 @@ import type {
 } from "@sciretriever/contracts";
 import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import {
+  resetAccountServiceFilesOnDisk,
+  type AccountServiceResetScope,
+} from "../configuration/account-layer.js";
+import {
   loadConfiguration,
   parseConfiguration,
   resolveAccountsDataRoot,
@@ -655,6 +659,8 @@ class ManagedLibraryProcess {
     this.child = worker;
     const startupTimer = setTimeout(() => {
       startupFailed = true;
+      this.failureCode ??= "web-startup-timeout";
+      this.failureReason ??= "Library process timed out during startup.";
       this.diagnostic("web-startup-timeout");
       this.settleStartupWaiter(null);
       this.rejectFirst(new WebSupervisorError("web-startup-timeout"));
@@ -1041,42 +1047,41 @@ class ManagedLibraryProcess {
       } else if (message.event === "startup-failed") {
         startupFailed = true;
         this.failed = true;
-        if (message.code === "account-configuration-invalid") {
-          this.failureCode = "account-configuration-invalid";
-          this.failureReason =
-            typeof message.reason === "string" && message.reason.length > 0
-              ? message.reason.slice(0, 256)
-              : "invalid account configuration";
-          this.diagnostic("account-configuration-invalid");
-          this.settleStartupWaiter(null);
-          this.rejectFirst(
-            new WebSupervisorError("account-configuration-invalid"),
-          );
-        } else if (
-          message.code === "web-key-file-invalid" &&
+        const code =
+          typeof message.code === "string" &&
+          /^[a-z0-9][a-z0-9._-]{0,95}$/iu.test(message.code)
+            ? message.code
+            : "web-startup-failed";
+        const reason =
+          typeof message.reason === "string" && message.reason.trim().length > 0
+            ? message.reason.trim().slice(0, 256)
+            : "Library process failed during startup.";
+        this.failureCode = code;
+        this.failureReason = reason;
+        if (
+          code === "web-key-file-invalid" &&
           typeof message.key_file === "string"
         ) {
-          this.diagnostic(message.code);
+          this.diagnostic(code);
           this.settleStartupWaiter(null);
-          this.rejectFirst(
-            new WebKeyFileError(
-              message.key_file,
-              typeof message.reason === "string" ? message.reason : "invalid",
-            ),
-          );
+          this.rejectFirst(new WebKeyFileError(message.key_file, reason));
         } else if (
-          message.code === "catalog-addition-required" &&
+          code === "catalog-addition-required" &&
           typeof message.addition === "string"
         ) {
-          this.diagnostic(message.code);
+          this.diagnostic(code);
           this.settleStartupWaiter(null);
           this.rejectFirst(
-            new CatalogSchemaError(message.code, undefined, message.addition),
+            new CatalogSchemaError(code, undefined, message.addition),
           );
         } else {
-          this.diagnostic("web-startup-failed");
+          this.diagnostic(
+            code === "account-configuration-invalid"
+              ? code
+              : "web-startup-failed",
+          );
           this.settleStartupWaiter(null);
-          this.rejectFirst(new WebSupervisorError("web-startup-failed"));
+          this.rejectFirst(new WebSupervisorError(code));
         }
       } else if (message.event === "operator-stop") {
         operatorStopped = true;
@@ -1120,6 +1125,9 @@ class ManagedLibraryProcess {
       clearTimeout(startupTimer);
       this.ctx.resources.releaseOwner(ownerKey);
       startupFailed = true;
+      this.failed = true;
+      this.failureCode ??= "web-worker-start-failed";
+      this.failureReason ??= "Library worker process failed to launch.";
       this.diagnostic("web-worker-start-failed");
       this.settleStartupWaiter(null);
       this.rejectFirst(new WebSupervisorError("web-worker-start-failed"));
@@ -1157,11 +1165,16 @@ class ManagedLibraryProcess {
       }
       if (startupFailed) {
         this.failed = true;
+        this.failureCode ??= "web-startup-failed";
+        this.failureReason ??=
+          "Library process exited unexpectedly during startup.";
         this.ready = undefined;
         this.settleStartupWaiter(null);
         void this.releaseLocks();
         if (!this.firstSettled) {
-          this.rejectFirst(new WebSupervisorError("web-startup-failed"));
+          this.rejectFirst(
+            new WebSupervisorError(this.failureCode ?? "web-startup-failed"),
+          );
         }
         return;
       }
@@ -1181,6 +1194,9 @@ class ManagedLibraryProcess {
         if (this.failures.length >= 3) {
           this.backingOff = false;
           this.failed = true;
+          this.failureCode = "web-crash-limit";
+          this.failureReason =
+            "Library process exited repeatedly and was stopped.";
           this.diagnostic("web-crash-limit");
           this.rejectFirst(new WebSupervisorError("web-crash-limit"));
           return;
@@ -1730,6 +1746,37 @@ export async function startWebSupervisor(
           if (!lib) return { open: false, busy: false, failed: false };
           lib.reopen();
           return lib.status();
+        },
+        resetAccountServices: async (
+          accountId: string,
+          category: AccountServiceResetScope,
+        ) => {
+          const account = store.findAccountById(accountId);
+          if (!account) {
+            return { ok: false as const, code: "account-not-found" as const };
+          }
+          if (resolve(account.library_home) === systemHome) {
+            return {
+              ok: false as const,
+              code: "system-library-not-resettable" as const,
+            };
+          }
+          const existing = libraries.get(accountId);
+          if (existing) {
+            await existing.stopGracefully("web-account-service-reset");
+          }
+          await resetAccountServiceFilesOnDisk(account.library_home, category, {
+            systemHome,
+          });
+          existing?.reopen();
+          if (account.status === "active") {
+            await ensureLibrarySocket(accountId);
+          }
+          const refreshed = libraries.get(accountId);
+          const library = refreshed
+            ? await refreshed.status()
+            : { open: false, busy: false, failed: false };
+          return { ok: true as const, library };
         },
       },
     });

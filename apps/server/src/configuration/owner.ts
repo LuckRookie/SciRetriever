@@ -109,8 +109,9 @@ export class ConfigurationOwnerError extends Error {
       | "configuration-invalid"
       | "configuration-conflict"
       | "configuration-cancelled",
+    readonly reason?: string,
   ) {
-    super("configuration owner operation failed");
+    super(reason ?? "configuration owner operation failed");
     this.name = "ConfigurationOwnerError";
   }
 }

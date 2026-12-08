@@ -6,16 +6,113 @@ import {
   sourceConfiguration,
   sourceBindingRevision,
 } from "../configuration/sources.js";
-import { bundlePreview } from "../configuration/credentials.js";
+import {
+  AccountCredentialSectionError,
+  bundlePreview,
+  CredentialBoundaryError,
+} from "../configuration/credentials.js";
+import { ConfigurationBoundaryError } from "../configuration/index.js";
+import {
+  ConfigurationOwnerError,
+  SYSTEM_SERVICES_SOURCE,
+} from "../configuration/owner.js";
+import {
+  ConfigurationStartupPreflightError,
+  validateStartupConfigurationAndCredentials,
+} from "../configuration/startup-preflight.js";
 import { ManagedConfigurationLifecycle } from "../configuration/apply.js";
 import { issueRestartBootstrapPermit } from "../application/restart-admission.js";
 import { acquireExecutionRuntime } from "../storage/execution/runtime-owner.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WriteAdmissionError } from "../storage/write-admission.js";
 import { findWebKeyFileError } from "../workbench/web-key.js";
-import { parseConfigurationApplyState } from "@sciretriever/contracts";
+import {
+  NetworkConfigurationError,
+  parseConfigurationApplyState,
+} from "@sciretriever/contracts";
 import { IpcPortalResourceClient } from "./portal-resource-ipc.js";
 import type { WebWorkerStart } from "./web-supervisor.js";
+
+function classifyStartupFailure(error: unknown): {
+  readonly code: string;
+  readonly reason: string;
+  readonly key_file?: string;
+  readonly addition?: string;
+} {
+  if (error instanceof ConfigurationStartupPreflightError) {
+    return { code: error.code, reason: error.reason.slice(0, 256) };
+  }
+  if (error instanceof AccountConfigurationError) {
+    return { code: error.code, reason: error.reason.slice(0, 256) };
+  }
+  if (error instanceof AccountCredentialSectionError) {
+    return {
+      code: "account-configuration-invalid",
+      reason: error.message.slice(0, 256),
+    };
+  }
+  if (error instanceof CredentialBoundaryError) {
+    return {
+      code: "configuration-credential-invalid",
+      reason:
+        "Required runtime credential is missing or credentials file is invalid.",
+    };
+  }
+  if (error instanceof ConfigurationOwnerError) {
+    return {
+      code: error.code,
+      reason: (error.reason ?? "Configuration validation failed.").slice(
+        0,
+        256,
+      ),
+    };
+  }
+  if (error instanceof ConfigurationBoundaryError) {
+    return {
+      code: "configuration-invalid",
+      reason: "Configuration file is invalid.",
+    };
+  }
+  if (error instanceof NetworkConfigurationError) {
+    return {
+      code: error.code,
+      reason: `Network configuration error (${error.code}).`,
+    };
+  }
+  const keyError = findWebKeyFileError(error);
+  if (keyError) {
+    return {
+      code: keyError.code,
+      key_file: keyError.keyFile,
+      reason: keyError.reason.slice(0, 256),
+    };
+  }
+  if (error instanceof CatalogSchemaError) {
+    return {
+      code: error.code,
+      ...(error.addition ? { addition: error.addition } : {}),
+      reason: error.addition
+        ? `Catalog schema addition required: ${error.addition}`
+        : `Catalog schema error (${error.code}).`,
+    };
+  }
+  if (error instanceof WriteAdmissionError) {
+    return {
+      code: error.code,
+      reason: "Library catalog is currently locked by another process.",
+    };
+  }
+  if (error instanceof Error && error.message === "startup-target-stale") {
+    return {
+      code: "startup-target-stale",
+      reason: "Configuration changed while library worker was starting.",
+    };
+  }
+  return {
+    code: "web-startup-failed",
+    reason: "Library process failed during startup.",
+  };
+}
 
 /** Shared private worker runtime, with an offline composition seam for lifecycle tests. */
 export function runWebWorker(
@@ -75,6 +172,13 @@ export function runWebWorker(
         role: request.role,
       },
     );
+    validateStartupConfigurationAndCredentials({
+      configuration: snapshot.configuration,
+      credentials,
+      services: snapshot.services ?? SYSTEM_SERVICES_SOURCE,
+      systemConfiguration,
+      systemCredentials,
+    });
     if (
       request.target_binding_revision &&
       sourceBindingRevision(
@@ -243,22 +347,11 @@ export function runWebWorker(
         }
         start = m as unknown as WebWorkerStart;
         starting = boot(start).catch((error: unknown) => {
-          const keyError = findWebKeyFileError(error);
+          const failure = classifyStartupFailure(error);
           send(
             packet({
               event: "startup-failed",
-              ...(error instanceof AccountConfigurationError
-                ? { code: error.code, reason: error.reason }
-                : keyError
-                  ? {
-                      code: keyError.code,
-                      key_file: keyError.keyFile,
-                      reason: keyError.reason,
-                    }
-                  : error instanceof CatalogSchemaError &&
-                      error.code === "catalog-addition-required"
-                    ? { code: error.code, addition: error.addition }
-                    : {}),
+              ...failure,
             }),
           );
           process.exitCode = 1;

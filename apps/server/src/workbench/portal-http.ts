@@ -12,6 +12,7 @@ import {
 } from "node:http";
 import type { Duplex } from "node:stream";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
+import type { AccountServiceResetScope } from "../configuration/account-layer.js";
 import {
   AUTH_PUBLIC_ASSETS,
   LOGIN_BODY_BYTES,
@@ -87,6 +88,16 @@ export interface PortalAccountManager {
   cleanupFailedLibraryDir(libraryHome: string): Promise<void>;
   closeLibraryNow(accountId: string): Promise<void>;
   reopenLibrary(accountId: string): Promise<PortalLibraryStatus>;
+  resetAccountServices?(
+    accountId: string,
+    category: AccountServiceResetScope,
+  ): Promise<
+    | { readonly ok: true; readonly library: PortalLibraryStatus }
+    | {
+        readonly ok: false;
+        readonly code: "account-not-found" | "system-library-not-resettable";
+      }
+  >;
 }
 
 export interface PortalHttpOptions {
@@ -407,6 +418,14 @@ export async function startPortalHttp(
       await options.resolveLibrarySocket(accountId),
     );
     if (!resolved.ok) {
+      // The workbench page itself goes to the sign-in page, which says why
+      // and, for a member's broken own services, offers the reset (spec 10).
+      const path = new URL(request.url ?? "/", "http://portal.invalid")
+        .pathname;
+      if (request.method === "GET" && path === "/" && identity?.sessionId) {
+        redirect(response, `/auth?next=%2F&library=${resolved.code}`);
+        return;
+      }
       sendLibraryResolutionError(response, resolved);
       return;
     }
@@ -873,6 +892,97 @@ export async function startPortalHttp(
         changed: true,
         must_change_password: false,
         revoked_other_sessions: revokedIds.length,
+      });
+      return;
+    }
+
+    // 9a-0. Self-service account service reset (portal-handled so members are
+    // never locked out when a broken account-layer config prevents library boot).
+    if (pathname === "/api/account/services/reset") {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      if (!options.accounts?.resetAccountServices) {
+        json(response, 503, { code: "account-management-unavailable" });
+        return;
+      }
+      if (
+        request.headers.origin !== address.origin ||
+        !isJsonContentType(request.headers["content-type"])
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const clientId = url.searchParams.get("client_id") ?? "";
+      const csrfHeader = request.headers["x-workbench-csrf"];
+      const hasInitHeader = request.headers["x-workbench-init"] === "1";
+      if (clientId) {
+        if (typeof csrfHeader !== "string" || !csrfHeader) {
+          json(response, 403, { code: "csrf-required" });
+          return;
+        }
+        const verified = await options.verifyClient(
+          auth.account.account_id,
+          auth.session.session_id,
+          clientId,
+          csrfHeader,
+        );
+        if (!verified.ok) {
+          if (verified.reason !== "library-unavailable" || !hasInitHeader) {
+            json(
+              response,
+              verified.reason === "client-required"
+                ? 401
+                : verified.reason === "csrf-required"
+                  ? 403
+                  : 503,
+              { code: verified.reason },
+            );
+            return;
+          }
+        }
+      } else if (!hasInitHeader) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        json(response, parsedBody.status, { code: "invalid-command" });
+        return;
+      }
+      const bodyKeys = Object.keys(parsedBody.value);
+      const rawCategory = parsedBody.value.category;
+      if (
+        bodyKeys.length !== 1 ||
+        (rawCategory !== "agents" &&
+          rawCategory !== "parsing" &&
+          rawCategory !== "all")
+      ) {
+        json(response, 400, { code: "invalid-command" });
+        return;
+      }
+      const resetResult = await options.accounts.resetAccountServices(
+        auth.account.account_id,
+        rawCategory,
+      );
+      if (!resetResult.ok) {
+        json(response, resetResult.code === "account-not-found" ? 404 : 400, {
+          code: resetResult.code,
+        });
+        return;
+      }
+      options.store.recordAudit({
+        actorAccountId: auth.account.account_id,
+        action: "account.service-reset",
+        targetAccountId: auth.account.account_id,
+        detail: { category: rawCategory },
+      });
+      json(response, 200, {
+        reset: true,
+        category: rawCategory,
+        library: resetResult.library,
       });
       return;
     }
@@ -1361,7 +1471,7 @@ export async function startPortalHttp(
       }
 
       const subMatch =
-        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen)$/iu.exec(
+        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services)$/iu.exec(
           pathname,
         );
       if (!subMatch) {
@@ -1448,6 +1558,53 @@ export async function startPortalHttp(
           reset: true,
           must_change_password: true,
           revoked_sessions: result.revokedSessionIds.length,
+        });
+        return;
+      }
+
+      if (action === "reset-services") {
+        if (!options.accounts.resetAccountServices) {
+          json(response, 503, { code: "account-management-unavailable" });
+          return;
+        }
+        const bodyKeys = Object.keys(parsedBody.value);
+        const rawCategory =
+          bodyKeys.length === 0 ? "all" : parsedBody.value.category;
+        if (
+          bodyKeys.length > 1 ||
+          (bodyKeys.length === 1 && bodyKeys[0] !== "category") ||
+          (rawCategory !== "agents" &&
+            rawCategory !== "parsing" &&
+            rawCategory !== "all")
+        ) {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        const target = options.store.findAccountById(targetAccountId);
+        if (!target) {
+          json(response, 404, { code: "account-not-found" });
+          return;
+        }
+        const resetResult = await options.accounts.resetAccountServices(
+          targetAccountId,
+          rawCategory,
+        );
+        if (!resetResult.ok) {
+          json(response, resetResult.code === "account-not-found" ? 404 : 400, {
+            code: resetResult.code,
+          });
+          return;
+        }
+        options.store.recordAudit({
+          actorAccountId: auth.account.account_id,
+          action: "account.service-reset",
+          targetAccountId,
+          detail: { category: rawCategory },
+        });
+        json(response, 200, {
+          reset: true,
+          category: rawCategory,
+          library: resetResult.library,
         });
         return;
       }

@@ -20,6 +20,7 @@ import {
   withoutRestartAdmission,
 } from "../application/restart-admission.js";
 import { SourceConfigurationError } from "../configuration/sources.js";
+import { ConfigurationStartupPreflightError } from "../configuration/startup-preflight.js";
 import {
   CONFIGURATION_OPERATIONS,
   type ConfigurationOperation,
@@ -1199,6 +1200,22 @@ export async function startWorkbenchHttp(
           }
           return;
         }
+        if (error instanceof ConfigurationStartupPreflightError) {
+          if (!response.destroyed && !response.headersSent) {
+            json(response, 400, {
+              protocol_version: 1,
+              code: error.code,
+              reason: error.reason,
+              problem: {
+                display: "error",
+                technical_details: {
+                  diagnostics: [{ code: error.code, scope: "apply" }],
+                },
+              },
+            });
+          }
+          return;
+        }
         const code =
           error instanceof ProductOperationError
             ? error.code
@@ -1297,6 +1314,9 @@ export async function startWorkbenchHttp(
             error instanceof LiteratureNotFoundError
               ? "literature-not-found"
               : code,
+          ...(error instanceof ConfigurationOwnerError && error.reason
+            ? { reason: error.reason }
+            : {}),
         });
       });
       pending.add(operation);

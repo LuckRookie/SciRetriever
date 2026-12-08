@@ -381,7 +381,13 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - 凭据不回显。
 - 其余配置写入照旧返回 `admin-only`。
 - 切回统一配置：POST `/api/configuration/account-service/reset`，`{category: "parsing" | "agents", baseline}`，删除账号层的这一类，含凭据。
-- 账号层无效时，`/api/account` 与 `/api/accounts` 的 `library` 带 `failure_code`（`account-configuration-invalid`）与 `failure_reason`（不含密钥）。
+- 应用之前先做启动前校验：两层合成、Configuration owner 校验，以及运行所需的凭据都在（Provider 的密钥、远程解析的 token）。不通过就拒绝这次应用，返回 400 `{code, reason}`，库进程保持原来那一代。
+- 库进程起不来时，不论什么原因，门户都记下安全的原因码与说明，放进 `/api/account` 与 `/api/accounts` 的 `library.failure_code` / `failure_reason`，不含密钥。账号层无效时原因码为 `account-configuration-invalid`，缺凭据时为 `configuration-credential-missing`。
+- 不经库进程的恢复，用于库因账号层起不来、网页进不去的时候：
+  - 本人：POST `/api/account/services/reset`，`{category: "agents" | "parsing" | "all"}`。库进程不可用时，CSRF 用登录那一套（同源、`X-Workbench-Init: 1`、JSON）。
+  - 管理员：POST `/api/accounts/<id>/reset-services`，同样的请求体，默认 `all`。
+  - 两者都只删账号层的文件（含凭据），不读内容，然后重开库，写审计 `account.service-reset`。
+  - 库起不来时，打开工作台页面（GET `/`）的请求重定向到 `/auth?next=%2F&library=<原因码>`，由登录页说明原因并提供恢复；API 请求照旧 503。
 - 管理员对这两类的写入，写系统层，与现在相同。管理员自己的库不使用账号层。
 - 账号层改动后，由该库自己的“应用配置”换代，只重启这一个库进程，走原配置发布协议的库内部分（[01 4.3.3](01-product-interface.md#433-web-守护与应用配置)）。门户协调这一个子进程的换代，不影响其他库。
 - 来源测试、模型与解析服务的连接测试：

@@ -454,7 +454,9 @@ origin = "https://sys-llm.example"
     );
 
     // Alice tries to open her library -> rejected with 503 + account-configuration-invalid.
-    const aliceOpen = await fetch(origin, { headers: { Cookie: aliceCookie } });
+    const aliceOpen = await fetch(`${origin}/api/view`, {
+      headers: { Cookie: aliceCookie },
+    });
     expect(aliceOpen.status).toBe(503);
     const errBody = (await aliceOpen.json()) as {
       code: string;

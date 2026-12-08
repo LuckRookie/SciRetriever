@@ -14,6 +14,7 @@ import {
   type SourceConfigurationOwner,
 } from "./sources.js";
 import { sourceProbes } from "./source-probes.js";
+import { preflightConfigurationBeforeApply } from "./startup-preflight.js";
 export interface ConfigurationLifecycle {
   state(): ConfigurationApplyState;
   request(value: unknown): Promise<ConfigurationApplyState>;
@@ -104,6 +105,9 @@ export class ManagedConfigurationLifecycle implements ConfigurationLifecycle {
         "source-configuration-conflict",
         directory.binding_revision,
       );
+    // Check the target before anything waits on it; then look again for a
+    // request that started meanwhile, so concurrent requests still coalesce.
+    await preflightConfigurationBeforeApply(this.sources.owner);
     const raced = this.pending(request);
     if (raced) return raced;
     this.update({
