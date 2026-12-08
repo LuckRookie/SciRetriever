@@ -71,6 +71,9 @@ export interface DuplicateMergeMoved {
   readonly folders: number;
   readonly manual_tags: number;
   readonly supplementary_assets: number;
+  readonly attachments: number;
+  readonly links: number;
+  readonly notes: number;
   readonly primary_pdf: boolean;
   readonly marks: number;
   readonly collected: boolean;
@@ -710,10 +713,15 @@ function mergeCommit(
       );
     }
 
-    // 5. Primary PDF: if kept lacks one and removed has one, adopt removed's primary PDF.
+    // 5. Primary PDF: if kept lacks one and removed has one, adopt removed's primary PDF;
+    //    if both have different primary PDFs, attach removed's primary PDF as an attachment on kept.
     const removedPrimary = visiblePrimaryPdf(db, removed);
     let keptPrimary = visiblePrimaryPdf(db, kept);
     let movedPrimaryPdf = false;
+    let movedAttachments = 0;
+    const insertAttachment = db.prepare(
+      "INSERT OR IGNORE INTO literature_attachments(attachment_id,literature_id,asset_id,label,media_type,source_ref,added_at,removed_at) VALUES(?,?,?,?,?,?,?,?)",
+    );
     if (!keptPrimary && removedPrimary) {
       const hasAnyPrimaryRow = db
         .prepare(
@@ -735,6 +743,129 @@ function mergeCommit(
         keptPrimary = removedPrimary;
         movedPrimaryPdf = true;
       }
+    } else if (
+      keptPrimary &&
+      removedPrimary &&
+      keptPrimary.sha256 !== removedPrimary.sha256
+    ) {
+      movedAttachments += Number(
+        insertAttachment.run(
+          randomUUID(),
+          kept,
+          removedPrimary.asset_id,
+          "合并来源主 PDF",
+          "application/pdf",
+          null,
+          command.at,
+          null,
+        ).changes,
+      );
+    }
+
+    // 5b. Attachments, links and notes (spec 03 5.6.8 & 6.4.17): deduplicate by asset/url,
+    //     preserve removed_at, never reject merge for exceeding 500 items.
+    const attachmentRows = db
+      .prepare(
+        `SELECT att.asset_id,att.label,att.media_type,att.source_ref,att.added_at,att.removed_at,a.sha256
+         FROM literature_attachments att
+         JOIN assets a ON a.asset_id=att.asset_id
+         WHERE att.literature_id=?`,
+      )
+      .all(removed) as {
+      asset_id: string;
+      label: string;
+      media_type: string;
+      source_ref: string | null;
+      added_at: string;
+      removed_at: string | null;
+      sha256: string;
+    }[];
+    for (const row of attachmentRows) {
+      if (keptPrimary && String(row.sha256) === keptPrimary.sha256) continue;
+      movedAttachments += Number(
+        insertAttachment.run(
+          randomUUID(),
+          kept,
+          String(row.asset_id),
+          String(row.label),
+          String(row.media_type),
+          row.source_ref === null ? null : String(row.source_ref),
+          String(row.added_at),
+          row.removed_at === null ? null : String(row.removed_at),
+        ).changes,
+      );
+    }
+
+    const linkRows = db
+      .prepare(
+        `SELECT url,label,source_ref,added_at,removed_at
+         FROM literature_links
+         WHERE literature_id=?`,
+      )
+      .all(removed) as {
+      url: string;
+      label: string;
+      source_ref: string | null;
+      added_at: string;
+      removed_at: string | null;
+    }[];
+    const insertLink = db.prepare(
+      "INSERT OR IGNORE INTO literature_links(link_id,literature_id,url,label,source_ref,added_at,removed_at) VALUES(?,?,?,?,?,?,?)",
+    );
+    let movedLinks = 0;
+    for (const row of linkRows) {
+      movedLinks += Number(
+        insertLink.run(
+          randomUUID(),
+          kept,
+          String(row.url),
+          String(row.label),
+          row.source_ref === null ? null : String(row.source_ref),
+          String(row.added_at),
+          row.removed_at === null ? null : String(row.removed_at),
+        ).changes,
+      );
+    }
+
+    const noteRows = db
+      .prepare(
+        `SELECT title,body,revision,created_at,updated_at,created_by,updated_by,source_ref,source_sha256,removed_at
+         FROM literature_notes
+         WHERE literature_id=?`,
+      )
+      .all(removed) as {
+      title: string | null;
+      body: string;
+      revision: number;
+      created_at: string;
+      updated_at: string;
+      created_by: string;
+      updated_by: string;
+      source_ref: string | null;
+      source_sha256: string | null;
+      removed_at: string | null;
+    }[];
+    const insertNote = db.prepare(
+      "INSERT OR IGNORE INTO literature_notes(note_id,literature_id,title,body,revision,created_at,updated_at,created_by,updated_by,source_ref,source_sha256,removed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    );
+    let movedNotes = 0;
+    for (const row of noteRows) {
+      movedNotes += Number(
+        insertNote.run(
+          randomUUID(),
+          kept,
+          row.title === null ? null : String(row.title),
+          String(row.body),
+          Number(row.revision),
+          String(row.created_at),
+          String(row.updated_at),
+          String(row.created_by),
+          String(row.updated_by),
+          row.source_ref === null ? null : String(row.source_ref),
+          row.source_sha256 === null ? null : String(row.source_sha256),
+          row.removed_at === null ? null : String(row.removed_at),
+        ).changes,
+      );
     }
 
     // 6. Reading marks: re-home only when both primary PDFs are byte-identical (same sha256).
@@ -797,6 +928,9 @@ function mergeCommit(
         folders: movedFolders,
         manual_tags: movedManualTags,
         supplementary_assets: movedSupplementary,
+        attachments: movedAttachments,
+        links: movedLinks,
+        notes: movedNotes,
         primary_pdf: movedPrimaryPdf,
         marks: movedMarks,
         collected: movedCollected,

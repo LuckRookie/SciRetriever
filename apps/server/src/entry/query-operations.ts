@@ -4,6 +4,8 @@ import { DuplicateError } from "../literature/duplicates.js";
 import { FilterError } from "../literature/filters.js";
 import { FolderError } from "../literature/folders.js";
 import { LiteratureTrashError } from "../literature/trash.js";
+import { AttachmentError } from "../literature/attachments.js";
+import { NoteError } from "../literature/notes.js";
 import { presentActors } from "../logging/actor-label.js";
 import {
   ContractValidationError,
@@ -115,6 +117,8 @@ export const QUERY_OPERATIONS = [
   "duplicates",
   "filters",
   "marks",
+  "attachments",
+  "notes",
   "literature-read",
   "artifact-chunk",
   "bibliography-export",
@@ -235,6 +239,14 @@ async function readQuery(
   if (operation === "marks") {
     if (!q.marks) unavailable();
     return q.marks.query(value, signal);
+  }
+  if (operation === "attachments") {
+    if (!q.attachments) unavailable();
+    return q.attachments.query(value, signal);
+  }
+  if (operation === "notes") {
+    if (!q.notes) unavailable();
+    return q.notes.query(value, signal);
   }
   if (operation === "library-trash") {
     if (!q.trash) unavailable();
@@ -755,6 +767,8 @@ export function isQueryFailure(
     error instanceof SnapshotError ||
     error instanceof FolderError ||
     error instanceof LiteratureTrashError ||
+    error instanceof AttachmentError ||
+    error instanceof NoteError ||
     error instanceof DuplicateError ||
     error instanceof FilterError ||
     error instanceof ArchiveError ||

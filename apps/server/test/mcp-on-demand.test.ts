@@ -84,6 +84,10 @@ const SPEC_TOPICS: Readonly<Record<string, readonly string[]>> = {
     "duplicates_scan",
     "duplicates_query",
     "duplicates_merge",
+    "attachments_query",
+    "attachments_manage",
+    "notes_query",
+    "notes_manage",
   ],
   intake: [
     "intake_batch_report",
@@ -186,7 +190,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
       ...HTTP_ON_DEMAND_TOPICS.flatMap((t) => t.tools),
     ];
     expect(new Set(catalogNames).size).toBe(catalogNames.length);
-    expect(catalogNames.length).toBe(117);
+    expect(catalogNames.length).toBe(121);
     expect(new Set(catalogNames)).toEqual(new Set(declared.keys()));
 
     // Discovery tool annotations match spec.

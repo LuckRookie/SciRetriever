@@ -33,6 +33,8 @@ import {
 } from "../extraction/delivery.js";
 import { ArchiveReferenceError } from "../literature/archive-references.js";
 import { DuplicateError } from "../literature/duplicates.js";
+import { AttachmentError } from "../literature/attachments.js";
+import { NoteError } from "../literature/notes.js";
 import { MetadataFieldError } from "../literature/metadata-service.js";
 import { ProofreadError } from "../proofread/service.js";
 import { TagError } from "../tags/rules.js";
@@ -111,6 +113,8 @@ export const MAINTENANCE_OPERATIONS = [
   "folders",
   "filters",
   "marks",
+  "attachments",
+  "notes",
   "reading-open",
   "library-collect",
   "library-uncollect",
@@ -240,6 +244,8 @@ async function performMaintenance(
   if (operation === "folders") return app.folders.manage(input, signal);
   if (operation === "filters") return app.filters.manage(input, signal);
   if (operation === "marks") return app.marks.manage(input, signal);
+  if (operation === "attachments") return app.attachments.manage(input, signal);
+  if (operation === "notes") return app.notes.manage(input, signal);
   if (operation === "reading-open") return app.folders.opened(input, signal);
   if (operation === "library-collect" || operation === "library-uncollect") {
     let selection: ReturnType<typeof parseCollectLiteraturesRequest>;
@@ -507,10 +513,14 @@ export function isMaintenanceFailure(
   | MetadataFieldError
   | ArchiveReferenceError
   | DuplicateError
+  | AttachmentError
+  | NoteError
   | RetrievalStorageError {
   return (
     error instanceof RetrievalStorageError ||
     error instanceof DuplicateError ||
+    error instanceof AttachmentError ||
+    error instanceof NoteError ||
     error instanceof ExtractionDeliveryError ||
     error instanceof ProofreadError ||
     error instanceof SnapshotError ||

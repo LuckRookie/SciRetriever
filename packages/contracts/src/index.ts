@@ -359,6 +359,8 @@ export interface LiteratureSearchItem {
   readonly needs_metadata?: boolean;
   /** True when bibliography comes only from PDF original text (no metadata-provider observation). */
   readonly bibliography_from_original_text?: boolean;
+  /** True when the paper holds a primary PDF or any non-removed file/link/note attachment. */
+  readonly has_children?: boolean;
   readonly draft_facts?: DraftFacts | null;
   readonly text_level?: TextLevel | null;
   readonly long_document?: LongDocumentInfo | null;
@@ -713,6 +715,9 @@ export function parseLiteratureSearchItem(
       ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
         ? ["bibliography_from_original_text"]
         : []),
+      ...(Object.hasOwn(object(value, []), "has_children")
+        ? ["has_children"]
+        : []),
       "tags",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
       ...(Object.hasOwn(object(value, []), "discovery_origin")
@@ -779,6 +784,9 @@ export function parseLiteratureSearchItem(
             r.bibliography_from_original_text,
           ),
         }
+      : {}),
+    ...(Object.hasOwn(r, "has_children")
+      ? { has_children: wireBoolean(r.has_children) }
       : {}),
     ...(Object.hasOwn(r, "draft_facts")
       ? {
@@ -4016,6 +4024,9 @@ export async function parseLiteratureDetail(
       ...(Object.hasOwn(object(value, []), "bibliography_from_original_text")
         ? ["bibliography_from_original_text"]
         : []),
+      ...(Object.hasOwn(object(value, []), "has_children")
+        ? ["has_children"]
+        : []),
       "intake_batches",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
       ...(value &&
@@ -4055,6 +4066,9 @@ export async function parseLiteratureDetail(
       : {}),
     ...(Object.hasOwn(r, "bibliography_from_original_text")
       ? { bibliography_from_original_text: r.bibliography_from_original_text }
+      : {}),
+    ...(Object.hasOwn(r, "has_children")
+      ? { has_children: r.has_children }
       : {}),
     ...(Object.hasOwn(r, "draft_facts") ? { draft_facts: r.draft_facts } : {}),
     ...(Object.hasOwn(r, "text_level") ? { text_level: r.text_level } : {}),
@@ -4151,6 +4165,8 @@ export * from "./key-terms.js";
 export * from "./reading-layers.js";
 export * from "./reading-layers-read.js";
 export * from "./duplicates.js";
+export * from "./attachments.js";
+export * from "./notes.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */
 export interface MetadataSourcesInUse {

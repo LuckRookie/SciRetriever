@@ -133,6 +133,13 @@ import {
   sendMaterialBytes,
 } from "./material-bytes.js";
 import {
+  attachmentBytesPath,
+  sendAttachmentBytes,
+} from "./attachment-bytes.js";
+import { attachmentErrorStatus } from "./attachment-http.js";
+import { AttachmentError } from "../literature/attachments.js";
+import { NoteError } from "../literature/notes.js";
+import {
   SharedViewService,
   handleSharedViewGet,
   handleSharedViewPost,
@@ -925,7 +932,9 @@ function guardRequestBody(request: IncomingMessage, response: ServerResponse) {
     (path === "/mcp" ||
       path === "/api/v1/maintenance/ingest-pdf" ||
       path === "/api/maintenance/ingest-pdf" ||
-      /^\/api\/v1\/intake\/literatures\/[^/]+\/pdf$/u.test(path!) ||
+      /^\/api\/v1\/intake\/literatures\/[^/]+\/(?:pdf|attachments)$/u.test(
+        path!,
+      ) ||
       /^\/api\/v1\/intake\/batches\/[^/]+\/(?:data|file-items|files\/[^/]+\/bytes)$/u.test(
         path!,
       ));
@@ -1353,7 +1362,9 @@ export async function startWorkbenchHttp(
         return;
       }
       const materialGet =
-        request.method === "GET" && materialBytesPath(url.pathname) !== null;
+        request.method === "GET" &&
+        (materialBytesPath(url.pathname) !== null ||
+          attachmentBytesPath(url.pathname) !== null);
       const queryKeys = [...url.searchParams.keys()];
       if (
         (materialGet && url.search) ||
@@ -2703,6 +2714,8 @@ const ARCHIVE_HTTP_WRITES = [
   "folders",
   "filters",
   "marks",
+  "attachments",
+  "notes",
   "reading-open",
   "library-collect",
   "library-uncollect",
@@ -2739,6 +2752,8 @@ const ARCHIVE_HTTP_READS = [
   "duplicates",
   "filters",
   "marks",
+  "attachments",
+  "notes",
   "library-counts",
   "library-exact-count",
   "processor-runs",
@@ -3310,6 +3325,47 @@ function createQueryHttpHandler(
       }
       return;
     }
+    const attachment =
+      request.method === "GET" ? attachmentBytesPath(url.pathname) : null;
+    if (attachment) {
+      if (url.search) {
+        json(response, 400, { protocol_version: 1, code: "invalid-query" });
+        return;
+      }
+      if (
+        !application.query ||
+        !application.attachments ||
+        application.readiness.status !== "ready"
+      ) {
+        json(response, 503, {
+          protocol_version: 1,
+          code:
+            application.readiness.status === "not-initialized"
+              ? "query-not-initialized"
+              : "query-unavailable",
+        });
+        return;
+      }
+      const stop = new AbortController();
+      const abort = () => stop.abort();
+      response.once("close", abort);
+      streams.add(response);
+      verifiedBinaryStreams.add(response);
+      try {
+        await sendAttachmentBytes(
+          request,
+          response,
+          application.attachments,
+          attachment,
+          AbortSignal.any([stop.signal, stopUploads.signal]),
+        );
+      } finally {
+        verifiedBinaryStreams.delete(response);
+        streams.delete(response);
+        response.off("close", abort);
+      }
+      return;
+    }
     if (request.method !== "POST") {
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
         json(response, 404, { protocol_version: 1, code: "not-found" });
@@ -3831,11 +3887,25 @@ function createQueryHttpHandler(
                 ? "invalid-request"
                 : "operation-unavailable";
           if (response.headersSent || response.destroyed) response.destroy();
-          else
+          else if (
+            error instanceof AttachmentError ||
+            error instanceof NoteError
+          ) {
+            const status = attachmentErrorStatus(code);
+            if (status === 413) response.setHeader("Connection", "close");
+            json(response, status, {
+              protocol_version: 1,
+              code,
+              ...(error instanceof NoteError && error.details
+                ? error.details
+                : {}),
+            });
+          } else
             json(
               response,
               code === "reference-not-found" ||
-                code === "duplicate-pair-missing"
+                code === "duplicate-pair-missing" ||
+                code === "literature-not-found"
                 ? 404
                 : /conflict|stale|busy/.test(code) ||
                     code === "pdf-reader-missing" ||
@@ -3846,6 +3916,15 @@ function createQueryHttpHandler(
                     : 422,
               { protocol_version: 1, code },
             );
+          return;
+        }
+        if (error instanceof AttachmentError) {
+          if (response.headersSent || response.destroyed) response.destroy();
+          else
+            json(response, attachmentErrorStatus(error.code), {
+              protocol_version: 1,
+              code: error.code,
+            });
           return;
         }
         if (

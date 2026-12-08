@@ -37,6 +37,13 @@ export type LibraryTrashQuery =
         readonly cursor: string | null;
       };
     }
+  | {
+      readonly operation: "list-attachments";
+      readonly request: {
+        readonly limit: number;
+        readonly cursor: string | null;
+      };
+    }
   | { readonly operation: "count"; readonly request: Record<string, never> };
 export interface LibraryTrashItem {
   readonly literature: LiteratureBibliographySummary;
@@ -47,8 +54,21 @@ export interface LibraryTrashPage {
   readonly items: readonly LibraryTrashItem[];
   readonly next_cursor: string | null;
 }
+export type LibraryTrashAttachmentKind = "file" | "link" | "note";
+export interface LibraryTrashAttachmentItem {
+  readonly kind: LibraryTrashAttachmentKind;
+  readonly id: string;
+  readonly label: string | null;
+  readonly literature: LiteratureBibliographySummary;
+  readonly removed_at: string;
+}
+export interface LibraryTrashAttachmentPage {
+  readonly items: readonly LibraryTrashAttachmentItem[];
+  readonly next_cursor: string | null;
+}
 export interface LibraryTrashCount {
   readonly total_count: number;
+  readonly attachments_total: number;
 }
 
 function fail(): never {
@@ -100,7 +120,7 @@ export function parseLibraryTrashQuery(value: unknown): LibraryTrashQuery {
       operation: "count" as const,
       request: tagRecord(r.request, []) as Record<string, never>,
     });
-  if (r.operation !== "list") fail();
+  if (r.operation !== "list" && r.operation !== "list-attachments") fail();
   const request = tagRecord(r.request, ["limit", "cursor"]);
   const limit = tagInteger(request.limit, 1);
   if (limit > LIBRARY_TRASH_PAGE_LIMIT) fail();
@@ -111,7 +131,7 @@ export function parseLibraryTrashQuery(value: unknown): LibraryTrashQuery {
   )
     fail();
   return Object.freeze({
-    operation: "list" as const,
+    operation: r.operation,
     request: Object.freeze({
       limit,
       cursor: request.cursor as string | null,
@@ -143,7 +163,52 @@ export function parseLibraryTrashPage(value: unknown): LibraryTrashPage {
   });
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+export function parseLibraryTrashAttachmentItem(
+  value: unknown,
+): LibraryTrashAttachmentItem {
+  const r = tagRecord(value, [
+    "kind",
+    "id",
+    "label",
+    "literature",
+    "removed_at",
+  ]);
+  if (r.kind !== "file" && r.kind !== "link" && r.kind !== "note") fail();
+  if (typeof r.id !== "string" || !UUID_RE.test(r.id)) fail();
+  if (r.label !== null && typeof r.label !== "string") fail();
+  return Object.freeze({
+    kind: r.kind,
+    id: r.id,
+    label: r.label,
+    literature: parseLiteratureBibliographySummary(r.literature),
+    removed_at: parseUtcTimestamp(r.removed_at),
+  });
+}
+
+export function parseLibraryTrashAttachmentPage(
+  value: unknown,
+): LibraryTrashAttachmentPage {
+  const r = tagRecord(value, ["items", "next_cursor"]);
+  if (!Array.isArray(r.items) || r.items.length > LIBRARY_TRASH_PAGE_LIMIT)
+    fail();
+  if (
+    r.next_cursor !== null &&
+    (typeof r.next_cursor !== "string" || !r.next_cursor.length)
+  )
+    fail();
+  return Object.freeze({
+    items: Object.freeze(r.items.map(parseLibraryTrashAttachmentItem)),
+    next_cursor: r.next_cursor as string | null,
+  });
+}
+
 export function parseLibraryTrashCount(value: unknown): LibraryTrashCount {
-  const r = tagRecord(value, ["total_count"]);
-  return Object.freeze({ total_count: tagInteger(r.total_count) });
+  const r = tagRecord(value, ["total_count", "attachments_total"]);
+  return Object.freeze({
+    total_count: tagInteger(r.total_count),
+    attachments_total: tagInteger(r.attachments_total),
+  });
 }

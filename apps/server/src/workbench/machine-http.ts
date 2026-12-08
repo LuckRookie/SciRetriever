@@ -347,7 +347,7 @@ export async function handleMachineRequest(
     if (request.method === "POST")
       assertRequestContentType(
         request,
-        /\/(?:bytes|file-items|pdf)$/u.test(registered.route.path)
+        /\/(?:bytes|file-items|pdf|attachments)$/u.test(registered.route.path)
           ? "bytes"
           : "json",
       );

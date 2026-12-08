@@ -3,6 +3,7 @@ import type { ArtifactRef } from "@sciretriever/contracts";
 const directories = {
   "import-source": "imports/sources",
   "original-pdf": "originals/pdf",
+  "original-attachment": "originals/attachments",
   "parser-markdown": "parsed/markdown",
   "parser-resource": "parsed/resources",
   "raw-parse-manifest": "parsed/raw/manifests",
@@ -30,10 +31,26 @@ const directories = {
 const extensions: Readonly<Record<string, string>> = {
   "application/pdf": "pdf",
   "text/markdown": "md",
+  "text/html": "html",
+  "application/xhtml+xml": "xhtml",
   "application/json": "json",
   "application/vnd.sciretriever.knowledge+json": "json",
+  "application/xml": "xml",
+  "text/xml": "xml",
   "text/plain": "txt",
   "text/csv": "csv",
+  "text/tab-separated-values": "tsv",
+  "application/epub+zip": "epub",
+  "application/zip": "zip",
+  "application/rtf": "rtf",
+  "application/msword": "doc",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+    "pptx",
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
@@ -41,6 +58,7 @@ const extensions: Readonly<Record<string, string>> = {
   "image/svg+xml": "svg",
   "image/avif": "avif",
   "image/bmp": "bmp",
+  "image/tiff": "tiff",
 };
 
 /** New immutable bytes only. Existing catalog references always take priority. */

@@ -1,5 +1,7 @@
 import {
   ContractValidationError,
+  parseAttachmentId,
+  parseLibraryTrashAttachmentPage,
   parseLibraryTrashCount,
   parseLibraryTrashPage,
   parseLibraryTrashQuery,
@@ -7,12 +9,15 @@ import {
   parseLibraryTrashResult,
   parseLiteratureId,
   parseUtcTimestamp,
+  type LibraryTrashAttachmentKind,
+  type LibraryTrashAttachmentPage,
   type LibraryTrashCount,
   type LibraryTrashPage,
   type LibraryTrashResult,
 } from "@sciretriever/contracts";
 import { activityContext } from "../logging/activity.js";
 import type {
+  LibraryTrashAttachmentStoragePage,
   LibraryTrashStoragePage,
   LibraryTrashStorageCommand,
 } from "../storage/sqlite/library-trash-engine.js";
@@ -46,19 +51,65 @@ function decodePosition(cursor: string): readonly [string, string] {
   return [parseUtcTimestamp(value[0]), parseLiteratureId(value[1])];
 }
 
-/** Recently deleted papers: hidden from every read, never removed. */
+function encodeAttachmentPosition(
+  removed_at: string,
+  kind: LibraryTrashAttachmentKind,
+  id: string,
+): string {
+  return Buffer.from(JSON.stringify([removed_at, kind, id])).toString(
+    "base64url",
+  );
+}
+function decodeAttachmentPosition(
+  cursor: string,
+): readonly [string, LibraryTrashAttachmentKind, string] {
+  const json = Buffer.from(cursor, "base64url").toString("utf8");
+  if (Buffer.from(json).toString("base64url") !== cursor)
+    throw new ContractValidationError();
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new ContractValidationError();
+  }
+  if (!Array.isArray(value) || value.length !== 3)
+    throw new ContractValidationError();
+  if (value[1] !== "file" && value[1] !== "link" && value[1] !== "note")
+    throw new ContractValidationError();
+  return [parseUtcTimestamp(value[0]), value[1], parseAttachmentId(value[2])];
+}
+
+/** Recently deleted papers and removed attachments/notes: hidden from reads, never permanently removed. */
 export class LiteratureTrashService {
   constructor(private readonly database: SqliteWorker) {}
 
   async query(
     value: unknown,
     signal?: AbortSignal,
-  ): Promise<LibraryTrashPage | LibraryTrashCount> {
+  ): Promise<
+    LibraryTrashPage | LibraryTrashAttachmentPage | LibraryTrashCount
+  > {
     const command = parseLibraryTrashQuery(value);
     if (command.operation === "count")
       return parseLibraryTrashCount(
         await this.database.libraryTrash({ kind: "count" }, signal),
       );
+    if (command.operation === "list-attachments") {
+      const { limit, cursor } = command.request;
+      const after = cursor === null ? null : decodeAttachmentPosition(cursor);
+      const storage = (await this.database.libraryTrash(
+        { kind: "list-attachments", limit, after },
+        signal,
+      )) as LibraryTrashAttachmentStoragePage;
+      const last = storage.items.at(-1);
+      return parseLibraryTrashAttachmentPage({
+        items: storage.items,
+        next_cursor:
+          storage.more && last
+            ? encodeAttachmentPosition(last.removed_at, last.kind, last.id)
+            : null,
+      });
+    }
     const { limit, cursor } = command.request;
     const after = cursor === null ? null : decodePosition(cursor);
     const storage = (await this.database.libraryTrash(

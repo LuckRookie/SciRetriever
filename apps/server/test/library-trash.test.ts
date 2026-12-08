@@ -148,6 +148,7 @@ it("hides deleted papers from every read and restores them with their folders an
     ).toEqual([{ lit: 1, member: 1, opened: 1 }]);
     expect(await f.query({ operation: "count", request: {} })).toEqual({
       total_count: 2,
+      attachments_total: 0,
     });
 
     expect(await f.trash("delete", [a])).toMatchObject({ changed: 0 });
@@ -162,6 +163,7 @@ it("hides deleted papers from every read and restores them with their folders an
     expect((await f.app.library.detail(a)).literature.literature_id).toBe(a);
     expect(await f.query({ operation: "count", request: {} })).toEqual({
       total_count: 0,
+      attachments_total: 0,
     });
     expect(f.rows("PRAGMA foreign_key_check")).toEqual([]);
   } finally {
@@ -222,6 +224,7 @@ it("lists newest deletions first in stable pages and counts from the trash table
     });
     expect(await f.query({ operation: "count", request: {} })).toEqual({
       total_count: 5,
+      attachments_total: 0,
     });
     const q = await createQueryApplication(f.home);
     try {
@@ -262,13 +265,17 @@ it("lists newest deletions first in stable pages and counts from the trash table
     );
     const scans = plans.flat().filter((detail) => detail.startsWith("SCAN"));
     expect(
-      scans.every((detail) => /library_trash|json_each/u.test(detail)),
+      scans.every((detail) =>
+        /library_trash|literature_(?:attachments|links|notes)_removed|json_each/u.test(
+          detail,
+        ),
+      ),
     ).toBe(true);
-    // count walks the order index; the page seeks it from the cursor.
+    // count walks library_trash_order and the partial removed_at indexes; list seeks library_trash_order from the cursor.
     expect(plans[0]).toEqual([
       "SCAN library_trash USING COVERING INDEX library_trash_order",
     ]);
-    expect(plans[1]![0]).toMatch(
+    expect(plans[4]![0]).toMatch(
       /^SEARCH t USING INDEX library_trash_order \(deleted_at<\?\)$/u,
     );
   } finally {
@@ -414,7 +421,7 @@ it("answers the same over CLI, MCP and HTTP", async () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       protocol_version: 1,
-      result: { total_count: 0 },
+      result: { total_count: 0, attachments_total: 0 },
     });
   } finally {
     await web?.close();

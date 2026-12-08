@@ -7,6 +7,7 @@ import { McpHttpService, type McpHttpOptions } from "../mcp/http.js";
 import type { Application, QueryApplication } from "./application.js";
 import { importHttpRoutes } from "../workbench/import-http.js";
 import { captureHttpRoutes } from "../workbench/capture-http.js";
+import { attachmentHttpRoutes } from "../workbench/attachment-http.js";
 
 /**
  * Single registration table for intake HTTP and HTTP MCP.
@@ -22,6 +23,7 @@ export function machineBusinessRoutes(
   const mcp = new McpHttpService(application, query, mcpOptions);
   const routes: MachineRoute[] = [
     ...importHttpRoutes(application.importSessions),
+    ...attachmentHttpRoutes(application.attachments, application.database),
     ...captureHttpRoutes(application.capture),
     ...intakeArtifactRoutes(artifactDirectory),
     ...mcp.routes(),

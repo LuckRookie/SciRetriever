@@ -153,6 +153,15 @@ const duplicatesModule = await import(
     import.meta.url,
   ).href
 );
+const attachmentsModule: typeof import("./attachments-engine.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "./attachments-engine.ts"
+        : "./attachments-engine.js",
+      import.meta.url,
+    ).href
+  );
 const filterModule = await import(
   new URL(
     import.meta.url.endsWith(".ts")
@@ -1054,6 +1063,31 @@ function bibliographyFromOriginalText(id: Dynamic): boolean {
     )
     .get(id, id);
 }
+function literatureHasChildren(id: string): boolean {
+  return (
+    !!db
+      .prepare(
+        `SELECT 1 FROM literature_assets la JOIN assets a ON a.asset_id=la.asset_id WHERE la.literature_id=? AND la.role='primary-pdf' AND a.media_type='application/pdf' AND ${visibilityModule.visibleObjectSql("literature-asset", "la.literature_asset_id")} LIMIT 1`,
+      )
+      .get(id) ||
+    !!db
+      .prepare(
+        "SELECT 1 FROM literature_attachments WHERE literature_id=? AND removed_at IS NULL LIMIT 1",
+      )
+      .get(id) ||
+    !!db
+      .prepare(
+        "SELECT 1 FROM literature_links WHERE literature_id=? AND removed_at IS NULL LIMIT 1",
+      )
+      .get(id) ||
+    !!db
+      .prepare(
+        "SELECT 1 FROM literature_notes WHERE literature_id=? AND removed_at IS NULL LIMIT 1",
+      )
+      .get(id)
+  );
+}
+
 function searchItem(
   id: Dynamic,
   literature: Dynamic = undefined,
@@ -1090,6 +1124,7 @@ function searchItem(
       .prepare("SELECT 1 FROM literature_needs_metadata WHERE literature_id=?")
       .get(id),
     bibliography_from_original_text: bibliographyFromOriginalText(id),
+    has_children: literatureHasChildren(String(id)),
   };
 }
 // The durable exhaustion fact is exactly one LiteratureId: a candidate, route, failure reason, provider, configuration hash or attempt count can never be persisted beside it. Only a business owner that observed every current automatic acquisition route end normally may set it; the API itself never decides that.
@@ -1385,6 +1420,7 @@ function librarySnapshot(
             bibliography_from_original_text: bibliographyFromOriginalText(
               row.literature_id,
             ),
+            has_children: literatureHasChildren(String(row.literature_id)),
           },
           relevance: row.relevance,
           has_pdf_exhaustion: hasExhaustion,
@@ -6528,6 +6564,54 @@ port.on("message", (message: WorkerMessage) => {
             error.code === "library-trash-busy"
           )
             value = { ok: false, code: error.code };
+          else throw error;
+        }
+        break;
+      case "attachments":
+        try {
+          value = {
+            ok: true,
+            value: attachmentsModule.runAttachmentStorage(
+              db,
+              message.command.command,
+            ),
+          };
+        } catch (error) {
+          throwCatalogCorruption(error);
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            typeof error.code === "string"
+          )
+            value = { ok: false, code: error.code };
+          else throw error;
+        }
+        break;
+      case "notes":
+        try {
+          value = {
+            ok: true,
+            value: attachmentsModule.runNoteStorage(
+              db,
+              message.command.command,
+            ),
+          };
+        } catch (error) {
+          throwCatalogCorruption(error);
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            typeof error.code === "string"
+          )
+            value = {
+              ok: false,
+              code: error.code,
+              ...("details" in error && error.details
+                ? { details: error.details }
+                : {}),
+            };
           else throw error;
         }
         break;

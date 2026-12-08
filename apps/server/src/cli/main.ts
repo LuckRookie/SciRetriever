@@ -30,7 +30,10 @@ import { randomUUID } from "node:crypto";
 import { runMetadataTask, submitMetadataTask } from "../entry/metadata-task.js";
 import { createReadStream } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordOperation } from "../application/operations.js";
+import { NoteError } from "../literature/notes.js";
 import { processorError, ProcessorError } from "../analysis/processor.js";
 import { ProcessingTaskError } from "../application/jobs/processing.js";
 import * as applicationBootstrap from "../bootstrap/application.js";
@@ -216,8 +219,10 @@ function usage(options: CliOptions): CliResult {
     "  filters list|export|create|rename|update|delete|import --request FILE  # export, save and manage library query conditions\n" +
     "  folders list|delete-preview|export|create|rename|move|delete|add|remove --request FILE  # export, list and manage folders and paper membership\n" +
     "  literature open ID  # record a paper's latest opening time\n" +
-    "  literature trash list|delete|restore --request FILE; literature trash count  # recently deleted papers; restore brings them back\n" +
+    "  literature trash list|list-attachments|delete|restore --request FILE; literature trash count  # recently deleted papers and removed attachments/notes\n" +
     "  marks list|export|create|update|delete|restore|place --request FILE  # reading highlights, regions and notes of one paper\n" +
+    "  attachments list|read|add-link|rename|update-link|remove|restore|set-primary --request FILE; attachments add-file ID SOURCE  # paper file and link attachments\n" +
+    "  notes list|read|export|export-all|create|update|remove|restore --request FILE  # paper-attached Markdown notes\n" +
     "  storage schema-inspect|schema-init --catalog PATH\n" +
     "  storage schema-apply --catalog PATH --addition NAME\n" +
     "  maintenance rebuild-index\n" +
@@ -746,6 +751,107 @@ async function execute(
       options,
     );
   }
+  if (group === "attachments") {
+    if (command === "add-file") {
+      const literatureId = args[2];
+      const sourcePath = args[3];
+      if (!literatureId || !sourcePath) invalidInput();
+      const label = argument(args.slice(4), "--label") ?? null;
+      const resolvedPath = await realpath(sourcePath);
+      const fileName = basename(resolvedPath);
+      const result = await withApplication(options, (app) =>
+        recordOperation(
+          app.database,
+          "attachments",
+          {
+            operation: "add-file",
+            request: { literature_id: parseLiteratureId(literatureId) },
+          },
+          () =>
+            app.attachments.addFileStream({
+              literature_id: parseLiteratureId(literatureId),
+              file_name: fileName,
+              label,
+              media_type: null,
+              chunks: (async function* () {
+                const reader = createReadStream(resolvedPath, {
+                  highWaterMark: 64 * 1024,
+                });
+                for await (const chunk of reader)
+                  yield chunk instanceof Uint8Array
+                    ? chunk
+                    : Buffer.from(chunk as string);
+              })(),
+              ...(options.signal ? { signal: options.signal } : {}),
+            }),
+        ),
+      );
+      return output(result, options);
+    }
+    const request = parseStrictJsonValue(
+      await inputBytes(
+        argument(args, "--request") ?? invalidInput(),
+        options,
+        512 * 1024,
+      ),
+    );
+    const operation = command === "read" ? "read-chunk" : command;
+    const envelope = { operation, request };
+    if (operation === "list" || operation === "read-chunk") {
+      const q = await applicationBootstrap.createQueryApplication(
+        configurationHome(options),
+      );
+      try {
+        return output(
+          await executeQuery(q, "attachments", envelope, options.signal),
+          options,
+        );
+      } finally {
+        await q.close();
+      }
+    }
+    return output(
+      await withApplication(options, (app) =>
+        executeMaintenance(app, "attachments", envelope, options.signal),
+      ),
+      options,
+    );
+  }
+  if (group === "notes") {
+    const file = argument(args, "--request");
+    const request = file
+      ? parseStrictJsonValue(await inputBytes(file, options, 1024 * 1024))
+      : command === "export-all"
+        ? { cursor: null, limit: 100 }
+        : invalidInput();
+    const envelope = { operation: command, request };
+    if (
+      command === "list" ||
+      command === "read" ||
+      command === "export" ||
+      command === "export-all"
+    ) {
+      const q = await applicationBootstrap.createQueryApplication(
+        configurationHome(options),
+      );
+      try {
+        const result = await executeQuery(q, "notes", envelope, options.signal);
+        if (command === "export" && !options.json) {
+          options.stdout?.(String((result as { content: unknown }).content));
+          return { code: 0, value: result };
+        }
+        return output(result, options);
+      } finally {
+        await q.close();
+      }
+    }
+    return output(
+      await withApplication(options, (app) =>
+        executeMaintenance(app, "notes", envelope, options.signal),
+      ),
+      options,
+    );
+  }
   if (group === "folders") {
     const file = argument(args, "--request");
     const request = file
@@ -807,10 +913,12 @@ async function execute(
     );
   }
   if (group === "literature" && command === "trash") {
-    // Reads: list {limit,cursor}, count. Writes: delete|restore {selector}.
+    // Reads: list|list-attachments {limit,cursor}, count. Writes: delete|restore {selector}.
     const operation = args[2];
     if (
-      !["list", "count", "delete", "restore"].includes(operation ?? "") ||
+      !["list", "list-attachments", "count", "delete", "restore"].includes(
+        operation ?? "",
+      ) ||
       (operation === "count"
         ? args.length !== 3
         : args.length !== 5 || args[3] !== "--request")
@@ -832,7 +940,11 @@ async function execute(
           throw new ProductOperationError("invalid-request", { cause });
         throw cause;
       }
-    if (operation === "list" || operation === "count") {
+    if (
+      operation === "list" ||
+      operation === "list-attachments" ||
+      operation === "count"
+    ) {
       const q = await applicationBootstrap.createQueryApplication(
         configurationHome(options),
       );
@@ -2470,6 +2582,7 @@ export async function runCli(
     effective.stderr?.(
       `${JSON.stringify({
         code: failure,
+        ...(error instanceof NoteError && error.details ? error.details : {}),
         ...(error instanceof SourceConfigurationError
           ? {
               problem: {

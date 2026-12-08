@@ -648,9 +648,9 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "library_trash_query",
-    "Read recently deleted papers. list request {limit:1..100, cursor:null for first page} returns items {literature:{literature_id,identifiers,title,year},deleted_at,deleted_by}, newest deletion first, ties by literature_id; follow next_cursor until null. count request {} returns {total_count}. Deleted papers are hidden from every other read. Does not write.",
+    "Read recently deleted papers and removed attachments/notes. list request {limit:1..100, cursor:null for first page} returns paper items {literature:{literature_id,identifiers,title,year},deleted_at,deleted_by}; list-attachments request {limit:1..100, cursor:null} returns removed file/link/note items {kind,id,label,literature,removed_at}, newest first; count request {} returns {total_count,attachments_total}. Does not write.",
     object({
-      operation: { enum: ["list", "count"] },
+      operation: { enum: ["list", "list-attachments", "count"] },
       request: { type: "object" },
     }),
   ),
@@ -670,6 +670,22 @@ export const QUERY_TOOLS: readonly Tool[] = [
     "Read one paper's reading marks (highlights, region captures and notes) in reading order, or export them. operation list request {literature_id}; export request {literature_id, format: markdown|json}. Does not write.",
     object({
       operation: { enum: ["list", "export"] },
+      request: { type: "object" },
+    }),
+  ),
+  tool(
+    "attachments_query",
+    "List one paper's primary PDF, notes, file attachments and links, or read a file attachment in bounded chunks (<=192 KiB). list: {literature_id, include_removed?}; read-chunk: {attachment_id, expected_sha256, offset, max_bytes}. Does not write.",
+    object({
+      operation: { enum: ["list", "read-chunk"] },
+      request: { type: "object" },
+    }),
+  ),
+  tool(
+    "notes_query",
+    "List, read, or export Markdown notes attached to papers. list: {literature_id, include_removed?}; read: {note_id}; export: {literature_id, format: markdown|json}; export-all: {cursor, limit}. Does not write.",
+    object({
+      operation: { enum: ["list", "read", "export", "export-all"] },
       request: { type: "object" },
     }),
   ),
@@ -1031,6 +1047,36 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
     "Create, update, delete, restore, or place reading marks (highlights, regions, notes) on a paper. create: {literature_id, kind: highlight|region, color: yellow|blue|green|red|purple, note?, quote?, pdf?, document?}; update: {mark_id, ...}; delete/restore: {mark_id}; place: {mark_id, target, similarity, method}.",
     object({
       operation: { enum: ["create", "update", "delete", "restore", "place"] },
+      request: { type: "object" },
+    }),
+    DESTRUCTIVE_LOCAL,
+  ),
+  tool(
+    "attachments_manage",
+    "Add, rename, update, remove, restore, or promote (set-primary) file and link attachments on a collected paper. File upload uses upload-begin -> upload-append -> add-file (<=192 KiB chunks, <=200 MiB file, <=500 active items per paper). set-primary swaps a valid PDF attachment with the primary PDF.",
+    object({
+      operation: {
+        enum: [
+          "upload-begin",
+          "upload-append",
+          "add-file",
+          "add-link",
+          "rename",
+          "update-link",
+          "remove",
+          "restore",
+          "set-primary",
+        ],
+      },
+      request: { type: "object" },
+    }),
+    DESTRUCTIVE_LOCAL,
+  ),
+  tool(
+    "notes_manage",
+    "Create, update, remove, or restore Markdown notes on a collected paper. create: {literature_id, title?, body}; update: {note_id, expected_revision, title?, body?} (returns 409 note-revision-conflict on mismatch); remove/restore: {note_id}.",
+    object({
+      operation: { enum: ["create", "update", "remove", "restore"] },
       request: { type: "object" },
     }),
     DESTRUCTIVE_LOCAL,
@@ -1730,6 +1776,10 @@ export const HTTP_ON_DEMAND_TOPICS: readonly HttpOnDemandTopic[] = [
       "duplicates_scan",
       "duplicates_query",
       "duplicates_merge",
+      "attachments_query",
+      "attachments_manage",
+      "notes_query",
+      "notes_manage",
     ],
   },
   {

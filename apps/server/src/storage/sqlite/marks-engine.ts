@@ -131,14 +131,17 @@ function mark(db: DatabaseSync, id: string) {
     fail("mark-not-found");
   return row;
 }
-/** An anchor must name this paper's own PDF or one of its own full-text versions. */
+/** An anchor must name this paper's own PDF (primary, supplementary, or active PDF attachment) or one of its own full-text versions. */
 function checkPdf(db: DatabaseSync, literatureId: string, pdf: MarkPdfAnchor) {
   if (
     !db
       .prepare(
-        "SELECT 1 FROM literature_assets la JOIN assets a USING(asset_id) WHERE la.literature_id=? AND a.sha256=? AND a.media_type='application/pdf' LIMIT 1",
+        `SELECT 1 FROM literature_assets la JOIN assets a USING(asset_id) WHERE la.literature_id=? AND a.sha256=? AND a.media_type='application/pdf'
+         UNION ALL
+         SELECT 1 FROM literature_attachments att JOIN assets a USING(asset_id) WHERE att.literature_id=? AND a.sha256=? AND att.media_type='application/pdf' AND att.removed_at IS NULL
+         LIMIT 1`,
       )
-      .get(literatureId, pdf.sha256)
+      .get(literatureId, pdf.sha256, literatureId, pdf.sha256)
   )
     fail("mark-anchor-invalid");
 }
@@ -159,20 +162,37 @@ function checkDocument(
   )
     fail("mark-anchor-invalid");
 }
-/** Main PDF revisions share a part; each supplementary asset is its own part. */
+/** Main PDF revisions share a part; each supplementary or PDF attachment is its own part. */
 function part(
   db: DatabaseSync,
   literature: string,
   asset: string | null,
+  markContext?: { readonly kind: unknown; readonly created_at: unknown },
 ): string {
-  const row = asset
-    ? db
-        .prepare(
-          "SELECT role FROM literature_assets WHERE literature_id=? AND asset_id=? ORDER BY CASE WHEN role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
-        )
-        .get(literature, asset)
-    : null;
-  return !row || row.role === "primary-pdf" ? "main" : String(asset);
+  if (!asset) return "main";
+  const row = db
+    .prepare(
+      "SELECT role FROM literature_assets WHERE literature_id=? AND asset_id=? ORDER BY CASE WHEN role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
+    )
+    .get(literature, asset);
+  if (row) return row.role === "primary-pdf" ? "main" : String(asset);
+  const att = db
+    .prepare(
+      "SELECT added_at FROM literature_attachments WHERE literature_id=? AND asset_id=? LIMIT 1",
+    )
+    .get(literature, asset) as { added_at: string } | undefined;
+  if (att) {
+    // A highlight created on a former primary PDF before set-primary swapped it
+    // down still belongs to the main part so it can relocate onto the new primary PDF.
+    if (
+      markContext?.kind === "highlight" &&
+      typeof markContext.created_at === "string" &&
+      markContext.created_at < String(att.added_at)
+    )
+      return "main";
+    return `attachment:${asset}`;
+  }
+  return "main";
 }
 function placeTarget(
   db: DatabaseSync,
@@ -191,14 +211,23 @@ function placeTarget(
     if (!source) fail("mark-anchor-invalid");
     origin = String(source.source_asset_id);
   } else if (old.pdf_sha256 !== null) {
-    const source = db
-      .prepare(
-        "SELECT a.asset_id FROM assets a JOIN literature_assets la USING(asset_id) WHERE la.literature_id=? AND a.sha256=? ORDER BY CASE WHEN la.role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
-      )
-      .get(literature, String(old.pdf_sha256));
+    const source =
+      db
+        .prepare(
+          "SELECT a.asset_id FROM assets a JOIN literature_assets la USING(asset_id) WHERE la.literature_id=? AND a.sha256=? ORDER BY CASE WHEN la.role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
+        )
+        .get(literature, String(old.pdf_sha256)) ??
+      db
+        .prepare(
+          "SELECT a.asset_id FROM assets a JOIN literature_attachments att USING(asset_id) WHERE att.literature_id=? AND a.sha256=? LIMIT 1",
+        )
+        .get(literature, String(old.pdf_sha256));
     origin = source ? String(source.asset_id) : null;
   }
-  const sourcePart = part(db, literature, origin);
+  const sourcePart = part(db, literature, origin, {
+    kind: old.kind,
+    created_at: old.created_at,
+  });
   if ("document" in target) {
     // Region captures carry no text to relocate, and retain their PDF only.
     if (old.kind === "region") fail("mark-anchor-invalid");
@@ -218,11 +247,17 @@ function placeTarget(
     (old.pdf_sha256 !== target.pdf.sha256 || target.pdf.continued !== undefined)
   )
     fail("mark-anchor-invalid");
-  const asset = db
-    .prepare(
-      "SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path FROM assets a JOIN literature_assets la USING(asset_id) WHERE la.literature_id=? AND a.sha256=? AND a.media_type='application/pdf' ORDER BY CASE WHEN la.role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
-    )
-    .get(literature, target.pdf.sha256)!;
+  const asset =
+    db
+      .prepare(
+        "SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path FROM assets a JOIN literature_assets la USING(asset_id) WHERE la.literature_id=? AND a.sha256=? AND a.media_type='application/pdf' ORDER BY CASE WHEN la.role='primary-pdf' THEN 0 ELSE 1 END LIMIT 1",
+      )
+      .get(literature, target.pdf.sha256) ??
+    db
+      .prepare(
+        "SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path FROM assets a JOIN literature_attachments att USING(asset_id) WHERE att.literature_id=? AND a.sha256=? AND att.media_type='application/pdf' AND att.removed_at IS NULL LIMIT 1",
+      )
+      .get(literature, target.pdf.sha256)!;
   if (part(db, literature, String(asset.asset_id)) !== sourcePart)
     fail("mark-anchor-invalid");
   return parseAsset({

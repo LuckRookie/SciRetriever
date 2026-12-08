@@ -3,6 +3,8 @@ import { FolderError } from "../../literature/folders.js";
 import { LiteratureTrashError } from "../../literature/trash.js";
 import { DuplicateError } from "../../literature/duplicates.js";
 import { MarkError } from "../../literature/marks.js";
+import { AttachmentError } from "../../literature/attachments.js";
+import { NoteError } from "../../literature/notes.js";
 import { IntakeWithdrawalError } from "../../literature/intake-withdrawal.js";
 import { CatalogSchemaError } from "./schema-path.js";
 import { CATALOG_BACKFILL_WRITE_MS } from "./catalog-backfill.js";
@@ -487,6 +489,14 @@ export type SqliteCommand =
   | {
       readonly kind: "library_trash";
       readonly command: import("./library-trash-engine.js").LibraryTrashStorageCommand;
+    }
+  | {
+      readonly kind: "attachments";
+      readonly command: import("./attachments-engine.js").AttachmentStorageCommand;
+    }
+  | {
+      readonly kind: "notes";
+      readonly command: import("./attachments-engine.js").NoteStorageCommand;
     }
   | {
       readonly kind: "duplicates";
@@ -2126,6 +2136,62 @@ export class SqliteWorker {
         return reply.value;
       };
     return write ? this.admission!.run(send, signal) : send();
+  }
+  /** Paper file attachments and links; writes take business admission. */
+  async attachments(
+    command: import("./attachments-engine.js").AttachmentStorageCommand,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const read =
+      command.kind === "list" ||
+      command.kind === "get-file-bytes" ||
+      command.kind === "prepare-file" ||
+      command.kind === "set-primary-prepare";
+    if (!read && (this.readOnly || !this.admission))
+      throw new AttachmentError("attachment-write-unavailable");
+    const copy = structuredClone(command),
+      send = async () => {
+        if (signal?.aborted) throw new AttachmentError("operation-cancelled");
+        const reply = await this.send<{
+          ok: boolean;
+          value?: unknown;
+          code?: string;
+        }>({ kind: "attachments", command: copy });
+        if (!reply.ok)
+          throw new AttachmentError(reply.code ?? "attachment-storage-failed");
+        return reply.value;
+      };
+    return read ? send() : this.admission!.run(send, signal);
+  }
+  /** Paper-attached Markdown notes; writes take business admission. */
+  async notes(
+    command: import("./attachments-engine.js").NoteStorageCommand,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const read =
+      command.kind === "list" ||
+      command.kind === "read" ||
+      command.kind === "export" ||
+      command.kind === "export-all";
+    if (!read && (this.readOnly || !this.admission))
+      throw new NoteError("note-write-unavailable");
+    const copy = structuredClone(command),
+      send = async () => {
+        if (signal?.aborted) throw new NoteError("operation-cancelled");
+        const reply = await this.send<{
+          ok: boolean;
+          value?: unknown;
+          code?: string;
+          details?: import("@sciretriever/contracts").NoteRevisionConflictDetails;
+        }>({ kind: "notes", command: copy });
+        if (!reply.ok)
+          throw new NoteError(
+            reply.code ?? "note-storage-failed",
+            reply.details,
+          );
+        return reply.value;
+      };
+    return read ? send() : this.admission!.run(send, signal);
   }
   /** Duplicate scan reads and atomic merge commits. */
   async duplicates(

@@ -69,6 +69,13 @@ export const SQLITE_READ_LANES = {
       "folders.list",
       "library_trash.count",
       "library_trash.list",
+      "library_trash.list-attachments",
+      "attachments.list",
+      "attachments.get-file-bytes",
+      "attachments.prepare-file",
+      "attachments.set-primary-prepare",
+      "notes.list",
+      "notes.read",
       "duplicates.active-scan",
       "duplicates.query",
       "duplicates.merge-prepare",
@@ -192,6 +199,8 @@ export const SQLITE_READ_LANES = {
       "folders.export",
       "filters.export",
       "marks.export",
+      "notes.export",
+      "notes.export-all",
       "archive.stats",
       "archive.issues.library",
       "tags.state",
@@ -261,6 +270,10 @@ function readOperation(c: SqliteCommand): string {
     case "intake_withdrawal_read":
       return `${c.kind}.${c.command.operation}`;
     case "library_trash":
+      return `${c.kind}.${c.command.kind}`;
+    case "attachments":
+      return `${c.kind}.${c.command.kind}`;
+    case "notes":
       return `${c.kind}.${c.command.kind}`;
     case "duplicates":
       return `${c.kind}.${c.command.kind}`;

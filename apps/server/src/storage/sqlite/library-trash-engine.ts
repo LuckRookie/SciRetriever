@@ -1,5 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { LibraryTrashRequest } from "@sciretriever/contracts";
+import {
+  noteDisplayTitle,
+  type LibraryTrashAttachmentKind,
+  type LibraryTrashRequest,
+} from "@sciretriever/contracts";
 const {
   beginCatalogWrite,
   commitCatalogWrite,
@@ -31,6 +35,17 @@ export type LibraryTrashStorageCommand =
         | null;
     }
   | {
+      readonly kind: "list-attachments";
+      readonly limit: number;
+      readonly after:
+        | readonly [
+            removed_at: string,
+            kind: LibraryTrashAttachmentKind,
+            id: string,
+          ]
+        | null;
+    }
+  | {
       readonly kind: "write";
       readonly request: LibraryTrashRequest;
       readonly at: string;
@@ -48,6 +63,22 @@ export interface LibraryTrashStorageItem {
 }
 export interface LibraryTrashStoragePage {
   readonly items: readonly LibraryTrashStorageItem[];
+  readonly more: boolean;
+}
+export interface LibraryTrashAttachmentStorageItem {
+  readonly kind: LibraryTrashAttachmentKind;
+  readonly id: string;
+  readonly label: string | null;
+  readonly literature: {
+    readonly literature_id: string;
+    readonly identifiers: readonly { namespace: unknown; value: unknown }[];
+    readonly title: unknown;
+    readonly year: unknown;
+  };
+  readonly removed_at: string;
+}
+export interface LibraryTrashAttachmentStoragePage {
+  readonly items: readonly LibraryTrashAttachmentStorageItem[];
   readonly more: boolean;
 }
 
@@ -179,17 +210,157 @@ function write(
   }
 }
 
+function listAttachments(
+  db: DatabaseSync,
+  limit: number,
+  after: readonly [string, LibraryTrashAttachmentKind, string] | null,
+): LibraryTrashAttachmentStoragePage {
+  const vis = (col: string) => visibleLiteratureSql(col);
+  // Each branch scans its partial removed_at index bounded by LIMIT; merge-sort top (limit + 1).
+  const fetchLimit = limit + 1;
+  const cursorFilter = (kind: LibraryTrashAttachmentKind, idCol: string) =>
+    after
+      ? ` AND removed_at<=? AND (removed_at<? OR '${kind}'>? OR ('${kind}'=? AND ${idCol}>?))`
+      : "";
+  const queryArgs = after
+    ? [after[0], after[0], after[1], after[1], after[2], fetchLimit]
+    : [fetchLimit];
+
+  const fileRows = db
+    .prepare(
+      `SELECT 'file' AS kind,attachment_id AS id,literature_id,label,NULL AS body,removed_at
+       FROM literature_attachments INDEXED BY literature_attachments_removed
+       WHERE removed_at IS NOT NULL AND ${vis("literature_id")}${cursorFilter("file", "attachment_id")}
+       ORDER BY removed_at DESC,attachment_id ASC
+       LIMIT ?`,
+    )
+    .all(...queryArgs) as Record<string, unknown>[];
+  const linkRows = db
+    .prepare(
+      `SELECT 'link' AS kind,link_id AS id,literature_id,label,NULL AS body,removed_at
+       FROM literature_links INDEXED BY literature_links_removed
+       WHERE removed_at IS NOT NULL AND ${vis("literature_id")}${cursorFilter("link", "link_id")}
+       ORDER BY removed_at DESC,link_id ASC
+       LIMIT ?`,
+    )
+    .all(...queryArgs) as Record<string, unknown>[];
+  const noteRows = db
+    .prepare(
+      `SELECT 'note' AS kind,note_id AS id,literature_id,title AS label,body,removed_at
+       FROM literature_notes INDEXED BY literature_notes_removed
+       WHERE removed_at IS NOT NULL AND ${vis("literature_id")}${cursorFilter("note", "note_id")}
+       ORDER BY removed_at DESC,note_id ASC
+       LIMIT ?`,
+    )
+    .all(...queryArgs) as Record<string, unknown>[];
+
+  const merged = [...fileRows, ...linkRows, ...noteRows].sort((a, b) => {
+    const ar = String(a.removed_at),
+      br = String(b.removed_at);
+    if (ar !== br) return ar < br ? 1 : -1;
+    const ak = String(a.kind),
+      bk = String(b.kind);
+    if (ak !== bk) return ak < bk ? -1 : 1;
+    const ai = String(a.id),
+      bi = String(b.id);
+    return ai < bi ? -1 : ai > bi ? 1 : 0;
+  });
+  const more = merged.length > limit;
+  const page = merged.slice(0, limit);
+  const litIds = [...new Set(page.map((row) => String(row.literature_id)))];
+  const metaById = new Map<string, { title: unknown; year: unknown }>();
+  const identifiers = new Map<
+    string,
+    { namespace: unknown; value: unknown }[]
+  >();
+  if (litIds.length) {
+    const idsJson = JSON.stringify(litIds);
+    for (const row of db
+      .prepare(
+        "SELECT literature_id,title,publication_year AS year FROM literature_metadata WHERE literature_id IN (SELECT value FROM json_each(?))",
+      )
+      .all(idsJson)) {
+      metaById.set(String(row.literature_id), {
+        title: row.title ?? null,
+        year: row.year ?? null,
+      });
+    }
+    for (const row of db
+      .prepare(
+        "SELECT literature_id,namespace,value FROM literature_metadata_identifiers WHERE literature_id IN (SELECT value FROM json_each(?)) ORDER BY literature_id,ordinal",
+      )
+      .all(idsJson)) {
+      const id = String(row.literature_id),
+        items = identifiers.get(id) ?? [];
+      items.push({ namespace: row.namespace, value: row.value });
+      identifiers.set(id, items);
+    }
+  }
+  return {
+    items: page.map((row) => {
+      const litId = String(row.literature_id);
+      const kind = String(row.kind) as LibraryTrashAttachmentKind;
+      const meta = metaById.get(litId);
+      const label =
+        kind === "note"
+          ? noteDisplayTitle(
+              row.label === null ? null : String(row.label),
+              String(row.body ?? ""),
+            )
+          : String(row.label);
+      return {
+        kind,
+        id: String(row.id),
+        label,
+        literature: {
+          literature_id: litId,
+          identifiers: identifiers.get(litId) ?? [],
+          title: meta?.title ?? null,
+          year: meta?.year ?? null,
+        },
+        removed_at: String(row.removed_at),
+      };
+    }),
+    more,
+  };
+}
+
 export function runLibraryTrashStorage(
   db: DatabaseSync,
   command: LibraryTrashStorageCommand,
 ) {
   if (command.kind === "count")
-    return read(db, () => ({
-      total_count: Number(
+    return read(db, () => {
+      const total_count = Number(
         db.prepare("SELECT count(*) AS n FROM library_trash").get()!.n,
-      ),
-    }));
+      );
+      const attachments_total =
+        Number(
+          db
+            .prepare(
+              `SELECT count(*) AS n FROM literature_attachments INDEXED BY literature_attachments_removed WHERE removed_at IS NOT NULL AND ${visibleLiteratureSql("literature_id")}`,
+            )
+            .get()!.n,
+        ) +
+        Number(
+          db
+            .prepare(
+              `SELECT count(*) AS n FROM literature_links INDEXED BY literature_links_removed WHERE removed_at IS NOT NULL AND ${visibleLiteratureSql("literature_id")}`,
+            )
+            .get()!.n,
+        ) +
+        Number(
+          db
+            .prepare(
+              `SELECT count(*) AS n FROM literature_notes INDEXED BY literature_notes_removed WHERE removed_at IS NOT NULL AND ${visibleLiteratureSql("literature_id")}`,
+            )
+            .get()!.n,
+        );
+      return { total_count, attachments_total };
+    });
   if (command.kind === "list")
     return read(db, () => list(db, command.limit, command.after));
+  if (command.kind === "list-attachments")
+    return read(db, () => listAttachments(db, command.limit, command.after));
   return write(db, command);
 }

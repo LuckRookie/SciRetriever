@@ -49,7 +49,7 @@ import { BrowserCandidateIntake } from "../acquisition/browser-intake.js";
 import { CandidateAbandonmentService } from "../acquisition/candidate-abandonment.js";
 import { CandidateAcceptanceService } from "../acquisition/candidate-acceptance.js";
 import { CandidatePublisher } from "../acquisition/candidate-publication.js";
-import { acceptPdf } from "../acquisition/pdf-acceptance.js";
+import { acceptPdf, acceptPdfFile } from "../acquisition/pdf-acceptance.js";
 import type { PublicAcquisitionRegistry } from "../acquisition/sources/public.js";
 import { AnthropicMessagesAdapter } from "../agents/anthropic.js";
 import { DshAgentRuntime, type AgentBinding } from "../agents/dsh/runtime.js";
@@ -90,6 +90,8 @@ import {
   DuplicatesService,
 } from "../literature/duplicates.js";
 import { MarkService } from "../literature/marks.js";
+import { AttachmentService } from "../literature/attachments.js";
+import { NoteService } from "../literature/notes.js";
 import { SnapshotService } from "../analysis/snapshots.js";
 import {
   ProcessingTaskService,
@@ -280,6 +282,8 @@ export interface Application {
   readonly duplicates: DuplicatesService;
   readonly filters: FilterService;
   readonly marks: MarkService;
+  readonly attachments: AttachmentService;
+  readonly notes: NoteService;
   /** Reader translation (ADR 0049); its cache lives outside the catalog. */
   readonly translation: TranslationService;
   /** Full-text translation placed on the page (ADR 0051), kept outside the catalog. */
@@ -449,6 +453,11 @@ export interface QueryApplication {
   readonly duplicates?: Pick<DuplicatesReader, "query">;
   readonly filters?: Pick<FilterService, "query">;
   readonly marks?: Pick<MarkService, "query">;
+  readonly attachments?: Pick<
+    AttachmentService,
+    "query" | "withAttachmentFile"
+  >;
+  readonly notes?: Pick<NoteService, "query">;
   readonly snapshots?: Pick<
     SnapshotService,
     "query" | "read" | "list" | "diff"
@@ -892,6 +901,7 @@ async function createApplicationOwned(
   let processors: ProcessorBatchService | null = null;
   let extractionPreparation: ExtractionPreparationService | null = null;
   let extractionDelivery: ExtractionDeliveryService | null = null;
+  let attachments: AttachmentService | undefined;
   let retrievalIndex: RetrievalIndexService | null = null;
   let indexDatabase: SqliteWorker | undefined;
   let indexRefresh: IndexRefreshService | null = null;
@@ -919,6 +929,7 @@ async function createApplicationOwned(
       const releases: readonly (() => void | Promise<void>)[] = [
         async () => capture?.close(),
         async () => importSessions?.close(),
+        () => attachments?.close(),
         async () => processingTasks?.close(),
         async () => processorService?.close(),
         async () => processorRetention?.close(),
@@ -2235,6 +2246,10 @@ async function createApplicationOwned(
       methods: readonly (keyof T)[],
     ): T | null =>
       value ? guardRuntimeMethods(value, methods, admission) : null;
+    attachments = new AttachmentService(database, files, (file, signal) =>
+      acceptPdfFile(file, 20000, signal),
+    );
+    const notes = new NoteService(database, (id) => library.detail(id));
     const application: Application = {
       capture: guardRuntimeMethods(
         (capture = new CaptureService(
@@ -2337,6 +2352,8 @@ async function createApplicationOwned(
           return accepted.page_count;
         },
       ),
+      attachments,
+      notes,
       translation,
       fullTextTranslation: new FullTextTranslation({
         language: configuration.translation.target_language,
@@ -2624,6 +2641,7 @@ export async function createQueryApplication(
   let context: MaterialContextService | null = null;
   let knowledgeContext: KnowledgeContextService | null = null;
   let processorRead: SqliteProcessorStorage | null = null;
+  let queryAttachments: AttachmentService | undefined;
   const importSessions = new ImportSessionReadService(database);
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
@@ -2632,6 +2650,7 @@ export async function createQueryApplication(
       const failures: unknown[] = [];
       for (const release of [
         () => importSessions.close(),
+        () => queryAttachments?.close(),
         async () => processorRead?.close(),
         async () => knowledgeContext?.close(),
         async () => context?.close(),
@@ -2912,6 +2931,12 @@ export async function createQueryApplication(
       duplicates: new DuplicatesReader(database),
       filters: new FilterService(database),
       marks: new MarkService(database, (id) => literature.detail(id), null),
+      attachments: (queryAttachments = new AttachmentService(
+        database,
+        files,
+        null,
+      )),
+      notes: new NoteService(database, (id) => literature.detail(id)),
       snapshots: new SnapshotService(database, literature),
       archive: new ArchiveReader(database),
       archiveArrangement: new ArchiveArrangementAccess(

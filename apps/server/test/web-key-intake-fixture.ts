@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   CATALOG_BASE_SCHEMA,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+  LITERATURE_ATTACHMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 
@@ -46,6 +47,9 @@ function restoreTable(
 export function withoutWebKeyIntake(db: DatabaseSync) {
   db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE");
   try {
+    db.exec("DROP TABLE IF EXISTS literature_notes");
+    db.exec("DROP TABLE IF EXISTS literature_links");
+    db.exec("DROP TABLE IF EXISTS literature_attachments");
     db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
     db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
     restoreTable(db, "import_sessions", baseTable("import_sessions"), [
@@ -72,9 +76,12 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
       "intake_page_requests",
     ])
       restoreTable(db, table, baseTable(table));
-    db.prepare("DELETE FROM catalog_schema_additions WHERE name IN (?,?)").run(
+    db.prepare(
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?)",
+    ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
+      LITERATURE_ATTACHMENTS_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

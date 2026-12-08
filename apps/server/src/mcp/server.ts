@@ -1,5 +1,6 @@
 import { DocumentReadError } from "../document/read.js";
 import { DuplicateError } from "../literature/duplicates.js";
+import { NoteError } from "../literature/notes.js";
 import { catalogCorruption } from "../storage/sqlite/errors.js";
 import { NetworkBudgetCoordinator } from "../network/budget.js";
 import { withoutRestartAdmission } from "../application/restart-admission.js";
@@ -149,6 +150,8 @@ const REQUEST_WRAPPED_TOOLS = new Set([
   "filters_manage",
   "folders_manage",
   "marks_manage",
+  "attachments_manage",
+  "notes_manage",
   "archive_manage",
   "tags_manage",
   "submit_processor",
@@ -548,6 +551,8 @@ export function createMcpServer(options: McpOptions = {}) {
       folders_manage: "folders",
       filters_manage: "filters",
       marks_manage: "marks",
+      attachments_manage: "attachments",
+      notes_manage: "notes",
       reading_open: "reading-open",
       collect_literatures: "library-collect",
       uncollect_literatures: "library-uncollect",
@@ -591,6 +596,8 @@ export function createMcpServer(options: McpOptions = {}) {
                 "folders_manage",
                 "filters_manage",
                 "marks_manage",
+                "attachments_manage",
+                "notes_manage",
                 "tags_manage",
                 "archive_manage",
               ].includes(name)
@@ -711,6 +718,9 @@ export function createMcpServer(options: McpOptions = {}) {
     if (name === "duplicates_query")
       return executeQuery(q, "duplicates", args, signal);
     if (name === "marks_query") return executeQuery(q, "marks", args, signal);
+    if (name === "attachments_query")
+      return executeQuery(q, "attachments", args, signal);
+    if (name === "notes_query") return executeQuery(q, "notes", args, signal);
     if (name === "library_counts")
       return executeQuery(q, "library-counts", args, signal);
     if (name === "search_library") {
@@ -1051,6 +1061,9 @@ export function createMcpServer(options: McpOptions = {}) {
         ...result({
           failure: {
             code,
+            ...(error instanceof NoteError && error.details
+              ? error.details
+              : {}),
             ...(error instanceof SourceConfigurationError
               ? {
                   problem: {

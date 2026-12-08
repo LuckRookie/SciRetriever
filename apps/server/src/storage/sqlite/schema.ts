@@ -1467,6 +1467,39 @@ export const INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION = defineCatalogAddition(
   ["intake_batches"],
 );
 
+export const LITERATURE_ATTACHMENTS_TABLE_SQL =
+  "CREATE TABLE literature_attachments(attachment_id TEXT NOT NULL PRIMARY KEY CHECK(length(attachment_id)=36),literature_id TEXT NOT NULL,asset_id TEXT NOT NULL,label TEXT NOT NULL CHECK(length(trim(label))>0 AND length(label)<=255),media_type TEXT NOT NULL CHECK(length(trim(media_type))>0),source_ref TEXT CHECK(source_ref IS NULL OR length(trim(source_ref))>0),added_at TEXT NOT NULL CHECK(length(trim(added_at))>0),removed_at TEXT CHECK(removed_at IS NULL OR length(trim(removed_at))>0),UNIQUE(literature_id,asset_id),FOREIGN KEY(literature_id) REFERENCES literatures(literature_id) ON DELETE CASCADE,FOREIGN KEY(asset_id) REFERENCES assets(asset_id) ON DELETE RESTRICT) STRICT";
+export const LITERATURE_LINKS_TABLE_SQL =
+  "CREATE TABLE literature_links(link_id TEXT NOT NULL PRIMARY KEY CHECK(length(link_id)=36),literature_id TEXT NOT NULL,url TEXT NOT NULL CHECK(length(trim(url))>0 AND length(url)<=2048),label TEXT NOT NULL CHECK(length(trim(label))>0 AND length(label)<=255),source_ref TEXT CHECK(source_ref IS NULL OR length(trim(source_ref))>0),added_at TEXT NOT NULL CHECK(length(trim(added_at))>0),removed_at TEXT CHECK(removed_at IS NULL OR length(trim(removed_at))>0),UNIQUE(literature_id,url),FOREIGN KEY(literature_id) REFERENCES literatures(literature_id) ON DELETE CASCADE) STRICT";
+export const LITERATURE_NOTES_TABLE_SQL =
+  "CREATE TABLE literature_notes(note_id TEXT NOT NULL PRIMARY KEY CHECK(length(note_id)=36),literature_id TEXT NOT NULL,title TEXT CHECK(title IS NULL OR (length(trim(title))>0 AND length(title)<=500)),body TEXT NOT NULL CHECK(length(body)<=200000),revision INTEGER NOT NULL CHECK(revision>0),created_at TEXT NOT NULL CHECK(length(trim(created_at))>0),updated_at TEXT NOT NULL CHECK(length(trim(updated_at))>0),created_by TEXT NOT NULL CHECK(length(trim(created_by))>0),updated_by TEXT NOT NULL CHECK(length(trim(updated_by))>0),source_ref TEXT CHECK(source_ref IS NULL OR length(trim(source_ref))>0),source_sha256 TEXT CHECK(source_sha256 IS NULL OR (length(source_sha256)=64 AND source_sha256=lower(source_sha256) AND source_sha256 NOT GLOB '*[^0-9a-f]*')),removed_at TEXT CHECK(removed_at IS NULL OR length(trim(removed_at))>0),CHECK(source_ref IS NULL OR source_sha256 IS NOT NULL),FOREIGN KEY(literature_id) REFERENCES literatures(literature_id) ON DELETE CASCADE) STRICT";
+const LITERATURE_ATTACHMENTS_INDEX_SQL = [
+  "CREATE INDEX literature_attachments_literature ON literature_attachments(literature_id,added_at)",
+  "CREATE INDEX literature_attachments_source ON literature_attachments(literature_id,source_ref) WHERE source_ref IS NOT NULL",
+  "CREATE INDEX literature_attachments_removed ON literature_attachments(removed_at,attachment_id) WHERE removed_at IS NOT NULL",
+  "CREATE INDEX literature_links_literature ON literature_links(literature_id,added_at)",
+  "CREATE INDEX literature_links_source ON literature_links(literature_id,source_ref) WHERE source_ref IS NOT NULL",
+  "CREATE INDEX literature_links_removed ON literature_links(removed_at,link_id) WHERE removed_at IS NOT NULL",
+  "CREATE INDEX literature_notes_literature ON literature_notes(literature_id,created_at,note_id)",
+  "CREATE UNIQUE INDEX literature_notes_source ON literature_notes(literature_id,source_ref) WHERE source_ref IS NOT NULL",
+  "CREATE INDEX literature_notes_removed ON literature_notes(removed_at,note_id) WHERE removed_at IS NOT NULL",
+] as const;
+/**
+ * Paper attachments, links and Markdown notes (ADR 0080, literature spec 5.6,
+ * user-organization spec 5.9, storage spec 7). A plain additive change (storage
+ * spec 4.4): three new tables and their indexes, no existing table changed, no
+ * backfill, not in LIBRARY_STATE_INPUT_TABLES, no triggers.
+ */
+export const LITERATURE_ATTACHMENTS_ADDITION = defineCatalogAddition(
+  "literature-attachments",
+  [
+    LITERATURE_ATTACHMENTS_TABLE_SQL,
+    LITERATURE_LINKS_TABLE_SQL,
+    LITERATURE_NOTES_TABLE_SQL,
+    ...LITERATURE_ATTACHMENTS_INDEX_SQL,
+  ],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1477,6 +1510,7 @@ export const CATALOG_ADDITIONS = [
   DOCUMENT_ALIGNMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+  LITERATURE_ATTACHMENTS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

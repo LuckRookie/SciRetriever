@@ -19,6 +19,12 @@ export function operationScope(value: unknown): Record<string, unknown> {
     "folder_id",
     "filter_id",
     "mark_id",
+    "attachment_id",
+    "link_id",
+    "note_id",
+    "upload_id",
+    "new_primary_asset_id",
+    "previous_primary_asset_id",
     "parent_id",
     "tag_id",
     "expected_revision",
@@ -52,7 +58,7 @@ export function operationScope(value: unknown): Record<string, unknown> {
             : [];
         });
         if (filters.length) out.items = filters;
-      } else if (["request", "job", "task"].includes(key))
+      } else if (["request", "job", "task", "attachment"].includes(key))
         out[key] = operationScope(item);
     }
   return out;
