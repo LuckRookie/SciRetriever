@@ -263,7 +263,7 @@ export default function Reader() {
     [],
   );
   const [sideTab, setSideTab] = useState<
-    "info" | "marks" | "relations" | "translation"
+    "info" | "attachments" | "marks" | "relations" | "translation"
   >("info");
   // Spec 1.4: the side panel is 352 px wide (the existing handle still
   // resizes it, remembered); from a 1440 px window it docks beside the desk,
@@ -1443,6 +1443,20 @@ export default function Reader() {
   findAgain.current = findOpen && search ? search : null;
   // The translation reading's signs beside paragraphs with marks.
   const blockCounts = marks.blockCounts;
+  // Asked from the library (page specs “右栏”, “展开”; open-attachment.ts):
+  // the side panel opens on the attachments tab, once. The address keeps
+  // `attachment` for the tab; `side` leaves it, so coming back to this tab
+  // does not open the panel again.
+  const sideAsked = route.parameters.get("side");
+  const openSide = useRef<() => void>(() => undefined);
+  // Only once the paper is read: before that the panel is not drawn.
+  const sideReady = !!detail.data;
+  useEffect(() => {
+    if (sideAsked !== "attachments" || !sideReady) return;
+    setSideTab("attachments");
+    openSide.current();
+    navigate({ side: null }, { replace: true });
+  }, [sideAsked, sideReady, id]);
   // The side panel tab and the evidence switch are kept per paper (spec 4.5).
   useLayoutEffect(() => {
     const memory = recallReading(catalog, id);
@@ -2177,6 +2191,10 @@ export default function Reader() {
   const toggleFocus = () => {
     panelInput.current = performance.now();
     shell.setReaderFocus(!focus);
+  };
+  // The attachments tab asked from the library (the effect above).
+  openSide.current = () => {
+    if (!informationShown) toggleInformation();
   };
   const pdfZoom = mode === "pdf" || mode === "edit";
   const scalable = mode === "doc" || (pdfZoom && !!pdf);

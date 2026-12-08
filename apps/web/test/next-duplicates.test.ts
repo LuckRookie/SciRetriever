@@ -159,6 +159,47 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
       });
     }
 
+    // The other paper holds a note and a link (ADR 0080): they come over.
+    await page.route(
+      (url: URL) => url.pathname === "/api/v1/query/attachments",
+      (route) => {
+        const at = "2026-12-08T01:00:00.000Z";
+        return route.fulfill(
+          ok({
+            primary_pdf: null,
+            notes: [
+              {
+                note_id: "00000000-0000-4000-8000-0000000000a1",
+                literature_id: other,
+                title: "读书笔记",
+                display_title: "读书笔记",
+                body_preview: "要点。",
+                body_length: 3,
+                revision: 1,
+                created_at: at,
+                updated_at: at,
+                created_by_kind: "human",
+                updated_by_kind: "human",
+                source_ref: null,
+                removed_at: null,
+              },
+            ],
+            files: [],
+            links: [
+              {
+                link_id: "00000000-0000-4000-8000-0000000000a2",
+                literature_id: other,
+                url: "https://example.org/data",
+                label: "数据集",
+                source_ref: null,
+                added_at: at,
+                removed_at: null,
+              },
+            ],
+          }),
+        );
+      },
+    );
     // 保留此文献 asks first and says what happens to the other.
     await list.getByRole("button", { name: "保留此文献" }).first().click();
     const dialog = page.getByRole("dialog", { name: "合并疑似重复" });
@@ -170,6 +211,11 @@ it("lists the last scan's pairs side by side, merges only after asking, says a s
     await dialog
       .getByText(
         "30 天内可在“最近删除”中恢复《Solid electrolytes — a review》，恢复后为独立文献。",
+      )
+      .waitFor();
+    await dialog
+      .getByText(
+        "附件 2（笔记 1 · 链接 1）并入《Solid electrolytes: a review》",
       )
       .waitFor();
     if (shots)

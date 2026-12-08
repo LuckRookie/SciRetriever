@@ -296,7 +296,7 @@ export function useRangeSelection({
         !id ||
         latest.current.selected.has(id) ||
         (event.target as Element).closest(
-          ".paper-check, .paper-tools, input, textarea",
+          ".paper-check, .paper-tools, .paper-children, .paper-expand, input, textarea",
         )
       )
         return;

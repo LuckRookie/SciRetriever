@@ -119,4 +119,15 @@
     gap: var(--space-2);
     margin-top: var(--space-1);
   }
+  /* “附件 n（…）”: a quiet text button under the actions (page specs “右栏”). */
+  .bibliography-attachments {
+    margin: 0;
+  }
+  .bibliography-attachments > .ui-button {
+    margin-inline-start: calc(-1 * var(--space-2));
+    color: var(--fg2);
+  }
+  .bibliography-attachments > .ui-button[data-hovered] {
+    color: var(--blue);
+  }
 }

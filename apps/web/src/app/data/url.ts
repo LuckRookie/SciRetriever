@@ -58,6 +58,9 @@ export const sourceParameterKeys = [
   "collection",
   "page",
   "region",
+  // The reader's side panel tab and the attachment to show there (ADR 0080).
+  "side",
+  "attachment",
 ] as const;
 export interface UrlState {
   section: Section;

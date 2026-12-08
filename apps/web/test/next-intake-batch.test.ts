@@ -287,7 +287,46 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
       },
       pdf: { has_pdf: 0, unavailable: 0, pending: 124 },
     }));
-    await page.route(route("report"), (r) => r.fulfill(reportOf()));
+    // What was hung on papers (ADR 0080): a PDF that differs from a
+    // primary one, files, notes, links, and a second import's leftovers.
+    await page.route(route("report"), (r) =>
+      r.fulfill(
+        reportOf({
+          summary: {
+            ...summary,
+            files: { ...summary.files, uploaded: 118, attached: 1 },
+            attachments: {
+              files: 4,
+              notes: 2,
+              links: 0,
+              differs_from_primary: 1,
+              notes_updated: 0,
+              notes_kept_local: 1,
+              removed_not_restored: 3,
+              differs_from_primary_items: [
+                {
+                  file_name: "argyrodite-v2.pdf",
+                  literature_id: literatureA,
+                  title: "Argyrodite electrolyte one",
+                },
+              ],
+              notes_kept_local_items: [
+                {
+                  literature_id: literatureA,
+                  literature_title: "Argyrodite electrolyte one",
+                  note_id: "00000000-0000-4000-8000-0000000000f1",
+                  display_title: "实验条件",
+                },
+              ],
+            },
+            excluded: [
+              { kind: "note-without-parent", count: 2 },
+              { kind: "note-too-long", count: 1 },
+            ],
+          },
+        }),
+      ),
+    );
     await page.route(route("items"), (r) => {
       const needs = (bodyOf(r).request as { needs?: string }).needs;
       return r.fulfill(
@@ -322,6 +361,33 @@ it("shows a batch while it is recognized, then its report: estimates, progress, 
       .getByRole("heading", { name: "未配对的文件 1 · 未入库" })
       .waitFor();
     await unpaired.getByText("supplement.pdf").waitFor();
+    // Files: the differing PDF kept as an attachment, not 冲突.
+    expect(await view.getByLabel("文件计数").textContent()).toBe(
+      "已上传 118已有 0已作为附件保存 1未上传 0",
+    );
+    expect(await view.getByLabel("附件计数").textContent()).toBe(
+      "文件 4笔记 2",
+    );
+    expect(await view.getByLabel("不导入的内容计数").textContent()).toBe(
+      "独立笔记 2笔记过长 1",
+    );
+    const differs = view.getByRole("group", {
+      name: "与主 PDF 不同，已作为附件保存",
+    });
+    await differs
+      .getByRole("heading", { name: "与主 PDF 不同，已作为附件保存 1" })
+      .waitFor();
+    expect(await differs.getByRole("listitem").textContent()).toBe(
+      "argyrodite-v2.pdf《Argyrodite electrolyte one》",
+    );
+    expect(await view.getByLabel("附件的结果").textContent()).toBe(
+      "已作为附件保存 4已导入笔记 2",
+    );
+    await view
+      .getByRole("group", { name: "本地改过、未随 Zotero 更新" })
+      .getByText("实验条件")
+      .waitFor();
+    await view.getByText("已移除、未再加回 3 个").waitFor();
     expect(await view.getByLabel("书目计数").textContent()).toBe(
       "新增 100已在库 20恢复 4冲突 2疑似重复 3书目不全 5未入库 1",
     );
@@ -540,13 +606,19 @@ it("shows each state's parts: collecting, running with files owed, cancelled and
         phase: "files",
         processed_items: 2,
         total_items: 2,
-        files: { uploaded: 1, existing: 1, conflicts: 1, pending: 3 },
+        files: {
+          uploaded: 1,
+          existing: 1,
+          attached: 1,
+          conflicts: 0,
+          pending: 3,
+        },
       },
     }));
     await page.reload();
     await view.getByText("等待文件 · 已处理 2 / 2").waitFor();
     expect(await view.getByLabel("文件进度").textContent()).toBe(
-      "已上传 1已有 1冲突 1待上传 3",
+      "已上传 1已有 1已作为附件保存 1待上传 3",
     );
     await view.getByLabel("选择文件夹").waitFor();
     await view.getByRole("button", { name: "结束入库", exact: true }).waitFor();

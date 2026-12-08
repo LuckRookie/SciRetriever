@@ -18,6 +18,11 @@ import { archiveWrite } from "../../data/archive.js";
 import { useApi, invalidateMaterials } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { readLiterature } from "../../data/library.js";
+import {
+  attachmentCountText,
+  attachmentCounts,
+  useAttachments,
+} from "../../data/attachments.js";
 import { navigate } from "../../data/url.js";
 import { trackTask } from "../../data/progress-tasks.js";
 import { record, type JsonRecord } from "../../data/wire.js";
@@ -242,6 +247,12 @@ function MergeDialog({
 }) {
   const read = usePaper(other.literature_id);
   const removed = read.data;
+  // What the other paper holds besides its primary PDF (ADR 0080): it
+  // comes over too, said as “附件 n（笔记 a · 文件 b · 链接 c）”.
+  const held = useAttachments(other.literature_id);
+  const attached = held.data
+    ? attachmentCountText(attachmentCounts(held.data))
+    : null;
   const pdf = !keep.has_pdf && other.has_pdf;
   const a = `《${keep.title || "无标题"}》`,
     b = `《${other.title || "无标题"}》`;
@@ -250,7 +261,6 @@ function MergeDialog({
         ["书目来源", removed.metadata_observations.length],
         ["文件夹", removed.folder_ids?.length ?? 0],
         ["手动标签", manualTags(removed)],
-        ["补充文件", removed.additional_assets.length],
       ].filter(([, n]) => Number(n) > 0)
     : [];
   return (
@@ -278,17 +288,22 @@ function MergeDialog({
         </p>
         {removed || read.isError ? (
           // Without the other paper's detail, what is known from the pair.
-          lines.length || pdf ? (
+          lines.length || attached || pdf ? (
             <ul>
               {lines.map(([name, n]) => (
                 <li key={String(name)}>
                   {name} {Number(n).toLocaleString()} 个并入{a}
                 </li>
               ))}
+              {attached ? (
+                <li>
+                  {attached}并入{a}
+                </li>
+              ) : null}
               {pdf ? <li>以{b}的 PDF 作为主 PDF</li> : null}
             </ul>
           ) : removed ? (
-            <p>{b}无可并入的书目来源、文件夹、标签或文件。</p>
+            <p>{b}无可并入的书目来源、文件夹、标签或附件。</p>
           ) : null
         ) : (
           <p className="ui-description" role="status">

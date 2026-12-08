@@ -39,6 +39,7 @@ import {
   readSummary,
   ruledKind,
   sha256,
+  type BatchAttachments,
   type BatchFile,
   type BatchSummary,
 } from "../../data/imports.js";
@@ -374,6 +375,91 @@ const fileName = (item: IntakeBatchItem) =>
  * count and what was done, then each item and what it was set beside; no
  * buttons to decide anything.
  */
+/** The files still owed: not sent, or (before ADR 0080) in conflict. */
+const owedFiles = (files: readonly BatchFile[] | undefined) =>
+  (files ?? []).filter(
+    (file) => file.status === "conflict" || file.status === "pending",
+  );
+/**
+ * A list under its heading and count (page specs “批次页” 4): “与主 PDF
+ * 不同，已作为附件保存 n”, “未上传的文件 n”, “本地改过、未随 Zotero 更新 n
+ * 条”; nothing when there is none.
+ */
+function ListedPart({
+  label,
+  count,
+  unit = "",
+  rows,
+}: {
+  label: string;
+  count: number;
+  unit?: string;
+  rows: readonly { key: string; name: string; side: string }[];
+}) {
+  const n = Math.max(count, rows.length);
+  if (!n) return null;
+  return (
+    <div className="intake-ruled" role="group" aria-label={label}>
+      <div className="intake-ruled-head">
+        <h4>
+          {label} {n.toLocaleString()}
+          {unit ? ` ${unit}` : ""}
+        </h4>
+      </div>
+      {rows.length ? (
+        <ul>
+          {rows.map((row) => (
+            <li key={row.key} className="intake-ruled-item">
+              <span className="intake-ruled-name">{row.name}</span>
+              {row.side ? (
+                <span className="intake-ruled-side">{row.side}</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+/**
+ * What the batch hung on papers (page specs “批次页” 4): “已作为附件保存 n”
+ * (files, not counting those above), “已导入笔记 n”, “已添加链接 n”; and, on
+ * importing a Zotero library again, the notes edited here and the items
+ * removed here, each left as they are. A part at 0 is not written.
+ */
+function AttachmentResults({ value }: { value: BatchAttachments }) {
+  return (
+    <>
+      {value.files + value.notes + value.links ? (
+        <p className="intake-batch-line">
+          <Counts
+            label="附件的结果"
+            items={[
+              ["已作为附件保存", value.files],
+              ["已导入笔记", value.notes],
+              ["已添加链接", value.links],
+            ]}
+          />
+        </p>
+      ) : null}
+      <ListedPart
+        label="本地改过、未随 Zotero 更新"
+        unit="条"
+        count={value.notes_kept_local}
+        rows={value.kept.map((note, index) => ({
+          key: `${index}`,
+          name: note.note ?? "无标题笔记",
+          side: note.title ? `《${note.title}》` : "",
+        }))}
+      />
+      {value.removed_not_restored ? (
+        <p className="intake-batch-line">
+          已移除、未再加回 {value.removed_not_restored.toLocaleString()} 个
+        </p>
+      ) : null}
+    </>
+  );
+}
 function RuledPart({
   label,
   done,
@@ -589,11 +675,15 @@ export function BatchPage({ id }: { id: string }) {
       item.disposition === "rejected" ||
       item.disposition === "pending-decision",
   );
-  const owed = (files.data ?? []).filter(
-    (file) => file.status === "conflict" || file.status === "pending",
-  );
+  const owed = owedFiles(files.data);
   const progress = batch.progress;
   const pending = progress?.files.pending ?? 0;
+  const attachedNow = progress?.files.attached ?? 0;
+  const attachments = report.data?.summary.attachments ?? null;
+  // Files of a batch from before ADR 0080 may still read 冲突.
+  const oldConflicts = owedFiles(files.data).some(
+    (file) => file.status === "conflict",
+  );
   const followUp =
     state === "running" || state === "finished" || state === "cancelled";
   const left = unrecognized.get(id) ?? [];
@@ -773,7 +863,17 @@ export function BatchPage({ id }: { id: string }) {
                     : [
                         ["已上传", summary.files.uploaded],
                         ["已有", summary.files.existing],
-                        ["冲突", summary.files.conflicts],
+                        // ADR 0080: a PDF that differs from the primary one
+                        // is kept as an attachment; 冲突 stays only on
+                        // batches from before.
+                        ...(summary.files.attached
+                          ? ([
+                              ["已作为附件保存", summary.files.attached],
+                            ] as const)
+                          : []),
+                        ...(summary.files.conflicts
+                          ? ([["冲突", summary.files.conflicts]] as const)
+                          : []),
                         [
                           isActive(batch) ? "待上传" : "未上传",
                           isActive(batch) ? pending : summary.files.missing,
@@ -782,6 +882,22 @@ export function BatchPage({ id }: { id: string }) {
                 }
               />
             </Definition>
+            {summary.attachments &&
+            summary.attachments.files +
+              summary.attachments.notes +
+              summary.attachments.links >
+              0 ? (
+              <Definition term="附件">
+                <Counts
+                  label="附件计数"
+                  items={[
+                    ["文件", summary.attachments.files],
+                    ["笔记", summary.attachments.notes],
+                    ["链接", summary.attachments.links],
+                  ]}
+                />
+              </Definition>
+            ) : null}
             {summary.annotations.detail ? (
               <Definition term="批注">
                 <Annotations
@@ -843,10 +959,11 @@ export function BatchPage({ id }: { id: string }) {
                 total={
                   progress.files.uploaded +
                   progress.files.existing +
+                  attachedNow +
                   progress.files.conflicts +
                   progress.files.pending
                 }
-                label={`文件：已上传 ${progress.files.uploaded}，已有 ${progress.files.existing}，冲突 ${progress.files.conflicts}，待上传 ${pending}`}
+                label={`文件：已上传 ${progress.files.uploaded}，已有 ${progress.files.existing}，已作为附件保存 ${attachedNow}${progress.files.conflicts ? `，冲突 ${progress.files.conflicts}` : ""}，待上传 ${pending}`}
                 parts={[
                   {
                     part: "has",
@@ -857,6 +974,11 @@ export function BatchPage({ id }: { id: string }) {
                     part: "existing",
                     tone: "pdf",
                     value: progress.files.existing,
+                  },
+                  {
+                    part: "attached",
+                    tone: "other",
+                    value: attachedNow,
                   },
                   {
                     part: "unavailable",
@@ -871,7 +993,10 @@ export function BatchPage({ id }: { id: string }) {
                 items={[
                   ["已上传", progress.files.uploaded],
                   ["已有", progress.files.existing],
-                  ["冲突", progress.files.conflicts],
+                  ["已作为附件保存", attachedNow],
+                  ...(progress.files.conflicts
+                    ? ([["冲突", progress.files.conflicts]] as const)
+                    : []),
                   ["待上传", pending],
                 ]}
               />
@@ -1013,7 +1138,30 @@ export function BatchPage({ id }: { id: string }) {
               ) : null}
             </>
           ) : null}
-          {owed.length ? (
+          {attachments ? (
+            <ListedPart
+              label="与主 PDF 不同，已作为附件保存"
+              count={attachments.differs_from_primary}
+              rows={attachments.differs.map((file, index) => ({
+                key: `${index}:${file.file_name}`,
+                name: file.file_name,
+                side: file.title ? `《${file.title}》` : "",
+              }))}
+            />
+          ) : null}
+          {owed.length && !oldConflicts ? (
+            <ListedPart
+              label="未上传的文件"
+              count={owed.length}
+              rows={owed.map((file) => ({
+                key: file.file_id,
+                name: file.file_name,
+                side: file.reason ?? "",
+              }))}
+            />
+          ) : null}
+          {attachments ? <AttachmentResults value={attachments} /> : null}
+          {owed.length && oldConflicts ? (
             <DataTable
               label="冲突与未上传的文件"
               rows={owed}

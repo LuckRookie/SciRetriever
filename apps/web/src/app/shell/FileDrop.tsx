@@ -14,8 +14,7 @@ import {
   type HeldFiles,
 } from "../data/drop-target.js";
 import { track } from "../data/progress.js";
-import { openPaperAction } from "../data/progress-tasks.js";
-import { supplementPdf } from "../data/supplement.js";
+import { supplementActions, supplementPdf } from "../data/supplement.js";
 import { folderPaths, useFolders } from "../features/library/Folders.js";
 import { errorMessage } from "../strings.js";
 import "./progress.css";
@@ -214,9 +213,9 @@ export function FileDrop() {
             literatureIds: [target.id],
           },
           () => supplementPdf(api, target.id, file),
-          (result) => ({
-            result,
-            actions: [openPaperAction(target.id, "打开", { reader: "pdf" })],
+          (outcome) => ({
+            result: outcome.text,
+            actions: supplementActions(target.id, outcome),
           }),
           (error) => ({ reason: `补充 PDF 失败：${errorMessage(error)}` }),
         ).then(changed);

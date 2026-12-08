@@ -36,7 +36,8 @@ export type IconName =
   | "focus"
   | "panel"
   | "pin"
-  | "top";
+  | "top"
+  | "link";
 const paths: Record<IconName, string> = {
   search: "m16 16 5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   close: "m6 6 12 12 M18 6 6 18",
@@ -78,6 +79,7 @@ const paths: Record<IconName, string> = {
   panel: "M3 5h18v14H3z M15 5v14",
   pin: "M9 4h6l-1 6 3 3H7l3-3z M12 13v7",
   top: "M5 5h14 M12 20V9 M7 14l5-5 5 5",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
 };
 export function Icon({
   name,

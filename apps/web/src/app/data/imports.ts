@@ -65,10 +65,30 @@ export interface BatchSummary {
     } | null;
   };
   excluded: { kind: string; count: number }[];
+  /**
+   * What was hung on papers besides their primary PDFs (ADR 0080 §4;
+   * technical 03 6.4.9): files, notes, links, the PDFs that differ from a
+   * primary one, and what a second import of a Zotero library left alone.
+   * Null for a batch saved before it existed.
+   */
+  attachments: BatchAttachments | null;
   /** A `lookup` batch's line counts (literature materials 6.4.10); null otherwise. */
   lookup: IntakeLookupSummary | null;
   /** Folders built from the files' layout (technical 03 6.4.18); null when not asked. */
   path_folders: IntakePathFoldersSummary | null;
+}
+export interface BatchAttachments {
+  files: number;
+  notes: number;
+  links: number;
+  differs_from_primary: number;
+  notes_updated: number;
+  notes_kept_local: number;
+  removed_not_restored: number;
+  /** “与主 PDF 不同，已作为附件保存”: each file and the paper it went to. */
+  differs: { file_name: string; title: string | null }[];
+  /** “本地改过、未随 Zotero 更新”: each note and its paper. */
+  kept: { note: string | null; title: string | null }[];
 }
 export interface BatchFile {
   file_id: string;
@@ -174,10 +194,12 @@ export function readSummary(value: unknown): BatchSummary {
       "hash",
       "uploaded",
       "existing",
+      "attached",
       "conflicts",
       "missing",
       "unpaired",
     ] as const),
+    attachments: readAttachments(item.attachments),
     annotations: {
       ...counts(item.annotations, [
         "supported",
@@ -202,7 +224,42 @@ export function readSummary(value: unknown): BatchSummary {
         : null,
   };
 }
-const FILE_STATUS = ["pending", "uploaded", "existing", "conflict"] as const;
+function readAttachments(value: unknown): BatchAttachments | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as JsonRecord;
+  const list = (key: string) =>
+    (Array.isArray(item[key]) ? (item[key] as unknown[]) : []).map((entry) =>
+      entry && typeof entry === "object" ? (entry as JsonRecord) : {},
+    );
+  const textOrNull = (v: unknown) =>
+    typeof v === "string" && v.length ? v : null;
+  return {
+    ...counts(item, [
+      "files",
+      "notes",
+      "links",
+      "differs_from_primary",
+      "notes_updated",
+      "notes_kept_local",
+      "removed_not_restored",
+    ] as const),
+    differs: list("differs_from_primary_items").map((entry) => ({
+      file_name: text(entry.file_name),
+      title: textOrNull(entry.title),
+    })),
+    kept: list("notes_kept_local_items").map((entry) => ({
+      note: textOrNull(entry.display_title),
+      title: textOrNull(entry.literature_title),
+    })),
+  };
+}
+const FILE_STATUS = [
+  "pending",
+  "uploaded",
+  "existing",
+  "attached",
+  "conflict",
+] as const;
 export function readFile(value: unknown): BatchFile {
   const item = record(value, "intake file");
   return {
@@ -331,17 +388,35 @@ export const FILE_STATES: Record<IntakeFileState, string> = {
   pending: "待上传",
   uploaded: "已上传",
   existing: "已有",
-  attached: "已存附件",
+  // Page specs “界面用词”: `attached`, once written 冲突.
+  attached: "与主 PDF 不同，已作为附件保存",
+  // Kept for batches from before ADR 0080.
   conflict: "冲突",
 };
+/**
+ * What a batch did not import, by kind (technical 03 6.4.9; page specs
+ * “批次页” 2): only what has no paper to hang on, and what is over a limit.
+ * The kinds before ADR 0080 keep their names on old reports.
+ */
 const EXCLUDED: Record<string, string> = {
+  "note-without-parent": "独立笔记",
+  "trashed-item": "回收站里的条目",
+  "child-without-parent": "找不到所属条目的附件",
+  "invalid-file-reference": "无可用文件名的附件",
+  "note-too-long": "笔记过长",
+  "attachment-limit": "超出每篇 500 个附件的上限",
+  "attachment-too-large": "超过单个附件大小上限",
+  "standalone-file-missing": "未上传的独立文件",
   note: "笔记",
   notes: "笔记",
   "attachment-note": "附件笔记",
+  "additional-file": "其他附件",
   "non-pdf-file": "非 PDF 附件",
   "extra-file": "其他附件",
+  "linked-url": "链接",
   "linked-file": "链接文件",
   "annotation-standalone-file": "独立 PDF 上的批注",
+  "annotation-other-file": "其他文件上的批注",
 };
 export const excludedName = (kind: string) => EXCLUDED[kind] ?? kind;
 

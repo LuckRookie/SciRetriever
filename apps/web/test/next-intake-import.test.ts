@@ -144,8 +144,9 @@ it("shows an Agent's intake batch as an intake record, takes it in once recogniz
       .click();
     await view.getByLabel("文件计数").getByText("已上传 1").waitFor();
     await view.getByLabel("文件计数").getByText("未上传 1").waitFor();
-    const owed = view.getByRole("table", { name: "冲突与未上传的文件" });
-    await owed.getByRole("row", { name: /two\.pdf/u }).waitFor();
+    const owed = view.getByRole("group", { name: "未上传的文件" });
+    await owed.getByRole("heading", { name: "未上传的文件 1" }).waitFor();
+    await owed.getByText("two.pdf").waitFor();
     await view.getByText(/^全文已取得 1 \/ 总数 2，未取得 1/u).waitFor();
     expect(w.errors).toEqual([]);
   } finally {

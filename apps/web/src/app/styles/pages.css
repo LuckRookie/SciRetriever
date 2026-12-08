@@ -330,6 +330,24 @@
     font-size: var(--text-caption);
     white-space: nowrap;
   }
+  /* The two groups (page specs “最近删除”): 文献, 附件与笔记. */
+  .trash-group {
+    margin: var(--space-4) 0 var(--space-1);
+    font-size: var(--text-secondary);
+    font-weight: 600;
+  }
+  .trash-title {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .trash-detail {
+    overflow: hidden;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   @media (max-width: 520px) {
     .trash-list > li {
       grid-template-columns: minmax(0, 1fr) auto;
@@ -893,6 +911,131 @@
   }
   .paper-row[data-display="table"] .paper-tools {
     justify-content: flex-end;
+  }
+  /* A paper is a container (page specs “展开”): the arrow before the
+     title; rows that hold nothing keep its room, so the titles line up. */
+  .paper-main > :not(.paper-expand, .paper-expand-slot) {
+    grid-column: 2;
+  }
+  .paper-table-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .paper-row[data-display="table"] .paper-table-title > .paper-open {
+    flex: 1;
+    min-width: 0;
+  }
+  .paper-expand,
+  .paper-expand-slot {
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+  .paper-expand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 2px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--fg3);
+    cursor: pointer;
+  }
+  .paper-row[data-display="table"] .paper-expand {
+    margin-top: 0;
+  }
+  .paper-expand > svg {
+    width: 14px;
+    height: 14px;
+    transform: rotate(-90deg);
+    transition: transform var(--dur-out) var(--ease-out);
+  }
+  .paper-expand[aria-expanded="true"] > svg {
+    transform: none;
+  }
+  .paper-expand:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .paper-expand:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  /* The contents, indented under the title; across the whole row in the
+     table. */
+  .paper-children {
+    grid-column: 1 / -1;
+    margin-top: var(--space-2);
+    padding-left: calc(18px + var(--space-1));
+  }
+  .paper-row[data-display="table"][data-expanded] {
+    grid-template-rows: 32px auto;
+    height: auto;
+    padding-bottom: var(--space-1);
+  }
+  .paper-row[data-display="table"] > .paper-children {
+    margin-top: 0;
+    padding-left: calc(26px + var(--space-3) + 18px + var(--space-1));
+  }
+  .paper-children ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .paper-child {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: 28px;
+    padding: 2px var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: var(--text-secondary);
+    text-align: left;
+    cursor: pointer;
+  }
+  .paper-child:hover {
+    background: var(--hover);
+  }
+  .paper-child:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .paper-child > svg {
+    flex: none;
+    color: var(--fg3);
+  }
+  .paper-child-tag {
+    flex: none;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+  }
+  .paper-child-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .paper-child-detail {
+    flex: none;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+  }
+  .paper-child-name + .paper-child-detail::before {
+    content: "· ";
+  }
+  .paper-child-status {
+    margin: 0;
+    padding: var(--space-1) var(--space-2);
+    color: var(--fg3);
+    font-size: var(--text-caption);
   }
   /* The preview beside the list: no veil, the rows stay within reach. */
   .library-preview {
@@ -1643,13 +1786,19 @@
     text-align: center;
   }
   /* A row whose origin is a button of its own keeps the opening button
-     to its title; the citation follows it in the same column. */
+     to its title; the citation follows it in the same column, after the
+     room of the arrow (page specs “展开”). */
   .paper-main {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    column-gap: var(--space-1);
+    row-gap: 2px;
+    justify-items: start;
+    align-items: start;
     min-width: 0;
+  }
+  .paper-main > :is(.paper-expand, .paper-expand-slot) {
+    grid-row: 1;
   }
   .paper-discovered {
     color: var(--fg3);

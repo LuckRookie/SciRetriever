@@ -80,10 +80,13 @@ export function BibliographyContent({
   heading = "h2",
   kind: showKind = true,
   holdings = true,
+  attachments,
 }: {
   item: LiteratureSearchItem;
   /** “打开阅读”, “获取 PDF”: what the place showing it lets one do. */
   actions?: ReactNode;
+  /** “附件 n（…）” under the actions (page specs “右栏”); the library's. */
+  attachments?: ReactNode;
   /** The title's heading level where the block sits. */
   heading?: "h1" | "h2";
   /** The kind and year line; the reader's page header carries it instead. */
@@ -141,6 +144,7 @@ export function BibliographyContent({
         </p>
       ) : null}
       {actions ? <div className="bibliography-actions">{actions}</div> : null}
+      {attachments}
       <section className="bibliography-part" aria-label="摘要">
         <h3>摘要</h3>
         <p>{m.abstract ?? "尚未提供摘要。"}</p>

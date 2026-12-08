@@ -30,7 +30,7 @@ import {
   paperSubject,
   trackTask,
 } from "../../data/progress-tasks.js";
-import { supplementPdf } from "../../data/supplement.js";
+import { supplementActions, supplementPdf } from "../../data/supplement.js";
 import { download } from "../../data/download.js";
 
 // Kept here for the pages that open this dialog; the helper lives in data so
@@ -140,9 +140,9 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
             literatureIds: unique,
           },
           () => supplementPdf(api, unique[0]!, chosen),
-          (result) => ({
-            result,
-            actions: [openPaperAction(unique[0]!, "打开", { reader: "pdf" })],
+          (outcome) => ({
+            result: outcome.text,
+            actions: supplementActions(unique[0]!, outcome),
           }),
           (error) => ({ reason: `补充 PDF 失败：${errorMessage(error)}` }),
         ).then(changed);

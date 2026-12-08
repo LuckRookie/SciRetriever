@@ -130,6 +130,18 @@ import {
   type ContextMenuRequest,
 } from "../reader/input/ContextMenu.js";
 import { useDeletion } from "./Trash.js";
+import {
+  attachmentCountText,
+  attachmentCounts,
+  useAttachments,
+} from "../../data/attachments.js";
+import { openAttachmentsTab } from "../reader/open-attachment.js";
+import {
+  ExpandToggle,
+  PaperChildren,
+  setExpanded,
+  useExpanded,
+} from "./PaperChildren.js";
 import { useLibraryRemoval } from "./Uncollect.js";
 import {
   MAIN_MATERIAL_STATES,
@@ -3024,6 +3036,7 @@ function LibraryPreview({
         <>
           <BibliographyContent
             item={item}
+            attachments={<AttachmentsLine item={item} title={title} />}
             actions={
               <>
                 {/* Not the page's primary: the selection bar and the
@@ -3050,6 +3063,37 @@ function LibraryPreview({
         </>
       ) : null}
     </aside>
+  );
+}
+/**
+ * “附件 n（笔记 a · 文件 b · 链接 c）” (page specs “右栏”): a text button that
+ * opens the paper on its attachments tab; no line when it holds none. Read
+ * only for a paper that holds something besides nothing at all.
+ */
+function AttachmentsLine({
+  item,
+  title,
+}: {
+  item: LiteratureSearchItem;
+  title: string;
+}) {
+  const shell = useShell();
+  const id = item.literature.literature_id;
+  const list = useAttachments(id, item.has_children === true);
+  const text = list.data
+    ? attachmentCountText(attachmentCounts(list.data))
+    : null;
+  if (!text || item.has_children !== true) return null;
+  return (
+    <p className="bibliography-attachments">
+      <Button
+        variant="text"
+        size="compact"
+        onPress={() => openAttachmentsTab(shell.openPaper, { id, title })}
+      >
+        {text}
+      </Button>
+    </p>
   );
 }
 /** Keys a list row or the preview leaves to the field or menu that has them. */
@@ -3582,6 +3626,18 @@ const LibraryRow = memo(function LibraryRow({
   const id = item.literature.literature_id,
     title = paperTitle(item),
     table = display === "table";
+  // A paper is a container (page specs “展开”): the arrow only on one that
+  // holds a primary PDF or attachments; opened, its contents under it.
+  const expandable = item.has_children === true;
+  const expanded = useExpanded(id) && expandable;
+  const toggle = expandable ? (
+    <ExpandToggle id={id} title={title} expanded={expanded} />
+  ) : (
+    <span className="paper-expand-slot" aria-hidden="true" />
+  );
+  const contents = expanded ? (
+    <PaperChildren id={id} title={title} table={table} />
+  ) : null;
   // Work on this paper in “进行中”: its stage stands in the material cell
   // until it ends (page specs “进行中”).
   const working = useProgressOf(id);
@@ -3676,6 +3732,7 @@ const LibraryRow = memo(function LibraryRow({
     "data-selected": selected || undefined,
     "data-previewed": previewed || undefined,
     "data-display": display,
+    "data-expanded": expanded || undefined,
     "data-section-start": head ? "" : undefined,
     className: "paper-row",
     style: { transform: `translateY(${row.start - offset}px)` },
@@ -3687,7 +3744,13 @@ const LibraryRow = memo(function LibraryRow({
         event.preventDefault();
         onToggle(id);
       } else if (event.key === "Enter") onOpen(id, undefined, undefined, title);
-      else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      else if (event.key === "ArrowRight" && expandable) {
+        event.preventDefault();
+        setExpanded(id, true);
+      } else if (event.key === "ArrowLeft" && expanded) {
+        event.preventDefault();
+        setExpanded(id, false);
+      } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
         event.preventDefault();
         onMove(row.index + (event.key === "ArrowDown" ? 1 : -1));
       } else if (event.key === "Delete" && onRowMenu) {
@@ -3739,7 +3802,9 @@ const LibraryRow = memo(function LibraryRow({
       // row. Anywhere else, the title included, picks the row up.
       if (
         selectingRange() ||
-        (event.target as Element).closest?.(".paper-check, .paper-tools")
+        (event.target as Element).closest?.(
+          ".paper-check, .paper-tools, .paper-children, .paper-expand",
+        )
       )
         event.preventDefault();
       else if (!onDragRow(id, event.dataTransfer, title))
@@ -3754,7 +3819,8 @@ const LibraryRow = memo(function LibraryRow({
       <div {...shared} role="row" aria-rowindex={row.index + 2}>
         {head ? <div className="paper-section-head">{head}</div> : null}
         {check}
-        <span role="cell" className="library-table-cell">
+        <span role="cell" className="library-table-cell paper-table-title">
+          {toggle}
           {open(
             <span className="paper-title">
               <RichTitle parts={paperTitleParts(item)} />
@@ -3775,6 +3841,7 @@ const LibraryRow = memo(function LibraryRow({
             (quietState(item) ? null : <MaterialBadge item={item} />)}
         </span>
         {tools}
+        {contents}
       </div>
     );
   }
@@ -3818,6 +3885,7 @@ const LibraryRow = memo(function LibraryRow({
       {check}
       {/* The title is the row's name and its keyboard target. */}
       <div className="paper-main">
+        {toggle}
         {open(paperTitleText)}
         {citation}
       </div>
@@ -3877,6 +3945,7 @@ const LibraryRow = memo(function LibraryRow({
         )}
         {tools}
       </span>
+      {contents}
     </article>
   );
 });

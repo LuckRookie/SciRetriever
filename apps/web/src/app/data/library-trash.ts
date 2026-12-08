@@ -1,3 +1,4 @@
+import { parseLibraryTrashCount } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { archiveQuery, archiveWrite } from "./archive.js";
 import type { ApiClient } from "./api.js";
@@ -85,26 +86,29 @@ export async function listTrash(
   };
 }
 /**
- * How many papers wait in 最近删除: the sidebar shows its entry only when
- * there are some. Under the library query prefix, so a deletion or a
+ * What waits in 最近删除: the deleted papers, and the files, links and
+ * notes removed from papers (ADR 0080). The sidebar shows its entry only
+ * when there is either. Under the library query prefix, so a deletion or a
  * restoration refreshes it with the lists.
  */
 export function useTrashCount() {
   const api = useApi();
   return useQuery({
     queryKey: ["library", "trash", "count"],
-    queryFn: async ({ signal }) =>
-      Number(
-        record(
-          await archiveQuery(
-            api,
-            "library-trash",
-            { operation: "count", request: {} },
-            signal,
-          ),
-          "library trash count",
-        ).total_count ?? 0,
-      ),
+    queryFn: async ({ signal }) => {
+      const value = parseLibraryTrashCount(
+        await archiveQuery(
+          api,
+          "library-trash",
+          { operation: "count", request: {} },
+          signal,
+        ),
+      );
+      return {
+        papers: value.total_count,
+        attachments: value.attachments_total,
+      };
+    },
     enabled: api.kind === "workspace" && api.workspace.readiness === "ready",
     staleTime: 30000,
   });
