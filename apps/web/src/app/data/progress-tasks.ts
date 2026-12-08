@@ -85,17 +85,38 @@ export function followTask(
   if (ending) endings.set(taskId, ending);
 }
 
+/**
+ * The papers whose full text is published, as “全文 n” after a task's count
+ * (page specs “任务”; technical 04 6.5 “两道”): only on a task that reports
+ * it (an archive build) and only when it says more than the count, that is,
+ * when it differs from the papers done in both lanes.
+ */
+export function publishedCount(progress: unknown, done: number): number | null {
+  const value =
+    progress && typeof progress === "object"
+      ? (progress as Json).published
+      : undefined;
+  return typeof value === "number" && Number.isFinite(value) && value !== done
+    ? value
+    : null;
+}
 /** Real counts only: a task over one target has no count worth a bar. */
-export function taskCount(job: Json): { done: number; total: number } | null {
+export function taskCount(
+  job: Json,
+): { done: number; total: number; published?: number } | null {
   const value =
     job.progress && typeof job.progress === "object"
       ? (job.progress as Json)
       : null;
   const total = Number(value?.total),
     done = Number(value?.done);
-  return Number.isFinite(total) && Number.isFinite(done) && total > 1
-    ? { done: Math.min(done, total), total }
-    : null;
+  if (!(Number.isFinite(total) && Number.isFinite(done) && total > 1))
+    return null;
+  const count = Math.min(done, total),
+    published = publishedCount(value, count);
+  return published === null
+    ? { done: count, total }
+    : { done: count, total, published };
 }
 /**
  * A target's stage while it runs, as “进行中” writes it (page specs: a

@@ -56,7 +56,12 @@ export interface ProgressItem {
   readonly startedAt: number;
   readonly endedAt: number | null;
   /** Real counts only (“a / n”); absent when the work has none. */
-  readonly count: { readonly done: number; readonly total: number } | null;
+  readonly count: {
+    readonly done: number;
+    readonly total: number;
+    /** “全文 n” after the count: papers whose full text is published. */
+    readonly published?: number;
+  } | null;
   /** After the count: the step within the stage (“认篇 2 / 5 · 用标题找”). */
   readonly detail: string;
   /** Lines under the stage, such as files that were not recognized. */

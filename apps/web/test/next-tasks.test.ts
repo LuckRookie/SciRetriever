@@ -194,11 +194,15 @@ it("lists each state's word, names tasks after their paper or count, draws progr
     let tasks = [
       listed(1, "queued", [paper]),
       listed(2, "queued", ten, { start_requested: true }),
-      listed(3, "running", ten, { progress: { done: 3, total: 10 } }),
+      listed(3, "running", ten, {
+        progress: { done: 3, total: 10, published: 5 },
+      }),
       listed(4, "paused", ten),
       listed(5, "interrupted", ten),
       listed(6, "failed", ten),
-      listed(7, "completed", ten, { progress: { done: 10, total: 10 } }),
+      listed(7, "completed", ten, {
+        progress: { done: 10, total: 10, published: 10 },
+      }),
       listed(8, "cancelled", ten),
     ];
     await page.route("**/api/tasks?*", (route) =>
@@ -235,6 +239,13 @@ it("lists each state's word, names tasks after their paper or count, draws progr
     expect(await row(1).locator(".task-progress-track").count()).toBe(0);
     expect(await row(3).locator(".task-progress-track").count()).toBe(1);
     expect(await row(3).textContent()).toContain("3/10");
+    // A parse over many papers: the published full texts after the count,
+    // left out when they are the count (page specs “任务”).
+    expect(await row(3).locator(".task-time").first().textContent()).toBe(
+      "3/10 · 全文 5",
+    );
+    expect(await row(7).textContent()).toContain("10/10");
+    expect(await row(7).textContent()).not.toContain("全文");
     // Everyone was started from the same place: no 发起方 column.
     const headers = () =>
       page.locator(".task-table thead th").allTextContents();

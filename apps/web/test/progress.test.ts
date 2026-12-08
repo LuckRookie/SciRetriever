@@ -231,6 +231,18 @@ it("tracks a promise and a server task: added before the answer, following the t
   ]);
   // Single-target tasks have no count worth a bar.
   expect(taskCount({ progress: { total: 1, done: 0 } })).toBeNull();
+  // An archive build's published full texts (page specs “任务”, 04 6.5):
+  // “全文 n” only when it differs from the papers done in both lanes.
+  expect(taskCount({ progress: { total: 10, done: 3, published: 5 } })).toEqual(
+    { done: 3, total: 10, published: 5 },
+  );
+  expect(taskCount({ progress: { total: 10, done: 3, published: 3 } })).toEqual(
+    { done: 3, total: 10 },
+  );
+  expect(taskCount({ progress: { total: 10, done: 3 } })).toEqual({
+    done: 3,
+    total: 10,
+  });
 });
 
 it("decides where dropped files go: a folder; a row only for one PDF held still on a row without a PDF; else the library or the open folder", () => {

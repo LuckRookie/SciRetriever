@@ -24,6 +24,7 @@ import {
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
+import { publishedCount } from "../../data/progress-tasks.js";
 import { pacedInterval } from "../../data/polling.js";
 import { ApiError } from "../../data/api.js";
 import { paperTitle, readLiterature } from "../../data/library.js";
@@ -497,15 +498,25 @@ function TaskProgress({ job }: { job: JsonRecord }) {
     return <span className="task-time task-empty">—</span>;
   if (!Number.isFinite(total) || total <= 0)
     return <span className="task-time">已处理 {done}</span>;
-  return <ProgressBar done={done} total={total} status={String(job.status)} />;
+  return (
+    <ProgressBar
+      done={done}
+      total={total}
+      published={publishedCount(progress, done)}
+      status={String(job.status)}
+    />
+  );
 }
 function ProgressBar({
   done,
   total,
+  published = null,
   status,
 }: {
   done: number;
   total: number;
+  /** “全文 n” after the numbers (page specs “任务”); null leaves it out. */
+  published?: number | null;
   status: string;
 }) {
   return (
@@ -519,6 +530,7 @@ function ProgressBar({
       </span>
       <span className="task-time">
         {done}/{total}
+        {published !== null ? ` · 全文 ${published}` : null}
       </span>
     </span>
   );

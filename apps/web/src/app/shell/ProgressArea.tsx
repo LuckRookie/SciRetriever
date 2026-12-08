@@ -128,7 +128,11 @@ function Item({
         <span>
           {item.stage}
           {item.count && item.state === "running"
-            ? ` ${item.count.done.toLocaleString()} / ${item.count.total.toLocaleString()}`
+            ? ` ${item.count.done.toLocaleString()} / ${item.count.total.toLocaleString()}${
+                item.count.published !== undefined
+                  ? ` · 全文 ${item.count.published.toLocaleString()}`
+                  : ""
+              }`
             : ""}
           {item.detail && item.state === "running" ? ` · ${item.detail}` : ""}
         </span>
