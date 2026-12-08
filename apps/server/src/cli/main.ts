@@ -101,7 +101,12 @@ import { ProcessorQueryError } from "../storage/processor-results.js";
 import { CatalogSchemaError } from "../storage/sqlite/schema-path.js";
 import { WorkbenchAccessError } from "../workbench/access.js";
 import { WebKeyFileError } from "../workbench/web-key.js";
-import { AccountStoreError } from "../workbench/account-store.js";
+import {
+  AccountStoreError,
+  enterAccountMaintenance,
+  type MaintenanceAccountTarget,
+} from "../workbench/account-store.js";
+import { loadAccountLibraryContext } from "../configuration/account-library.js";
 import {
   MachineWorkbenchClient,
   MachineWorkbenchError,
@@ -131,6 +136,8 @@ export interface CliOptions {
    * Network are used instead.
    */
   readonly probeSeams?: ConfigurationProbeSeams;
+  /** Internal resolved target when global `--account <username>` is supplied (spec §9.5). */
+  readonly accountTarget?: MaintenanceAccountTarget;
 }
 
 export interface CliResult {
@@ -176,7 +183,7 @@ function output(value: unknown, options: CliOptions): CliResult {
 
 function usage(options: CliOptions): CliResult {
   const text =
-    "Usage: sciretriever <web|discover|complete|literature|document|form-drafts|analysis|context|extraction|import|export|config|storage|maintenance|jobs|browser|mcp> ...\n" +
+    "Usage: sciretriever [--account USERNAME] <web|discover|complete|literature|document|form-drafts|analysis|context|extraction|import|export|config|storage|maintenance|jobs|browser|mcp> ...\n" +
     "  web [--port 4174] [--host IPv4]  # login required; writes Web key to ~/.sciretriever/web-key (uses SCIRETRIEVER_WEB_PASSWORD if set)\n" +
     "  discover topic QUERY | discover citations --seed-literature-id ID\n" +
     "  metadata lookup ID[,ID] | sources statistics --request FILE|-\n" +
@@ -522,13 +529,50 @@ function query(
   });
 }
 
+async function openCliApplication(options: CliOptions): Promise<Application> {
+  if (options.accountTarget) {
+    const ctx = await loadAccountLibraryContext(
+      options.accountTarget.systemHome,
+      options.accountTarget.libraryHome,
+    );
+    return applicationBootstrap.createApplication(ctx.libraryHome, {
+      systemHome: ctx.systemHome,
+      configurationOwner: ctx.owner,
+      configurationSnapshot: ctx.snapshot,
+      startupCredentials: ctx.credentials,
+    });
+  }
+  return applicationBootstrap.createApplication(configurationHome(options));
+}
+
+async function openCliQueryApplication(
+  options: CliOptions,
+): Promise<QueryApplication> {
+  if (options.accountTarget) {
+    const ctx = await loadAccountLibraryContext(
+      options.accountTarget.systemHome,
+      options.accountTarget.libraryHome,
+    );
+    return applicationBootstrap.createQueryApplication(ctx.libraryHome, {
+      configuration: ctx.snapshot.configuration,
+      ...(ctx.snapshot.configuration.paths.catalog_path
+        ? { catalog_path: ctx.snapshot.configuration.paths.catalog_path }
+        : {}),
+      ...(ctx.snapshot.configuration.paths.artifact_root
+        ? { artifact_root: ctx.snapshot.configuration.paths.artifact_root }
+        : {}),
+    });
+  }
+  return applicationBootstrap.createQueryApplication(
+    configurationHome(options),
+  );
+}
+
 async function withApplication<T>(
   options: CliOptions,
   action: (application: Application) => Promise<T>,
 ): Promise<T> {
-  const application = await applicationBootstrap.createApplication(
-    configurationHome(options),
-  );
+  const application = await openCliApplication(options);
   const work = () =>
     runAndClose(
       () => action(application),
@@ -571,9 +615,7 @@ async function withQueryApplication<T>(
   options: CliOptions,
   action: (application: ReadyQueryApplication) => Promise<T>,
 ): Promise<T> {
-  const application = await applicationBootstrap.createQueryApplication(
-    configurationHome(options),
-  );
+  const application = await openCliQueryApplication(options);
   return runAndClose(
     async () => {
       if (
@@ -730,9 +772,7 @@ async function execute(
     );
     const envelope = { operation: command, request };
     if (command === "list" || command === "export") {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       try {
         const result = await executeQuery(q, "marks", envelope, options.signal);
         // `export` without --json prints the document itself, ready to save.
@@ -799,9 +839,7 @@ async function execute(
     const operation = command === "read" ? "read-chunk" : command;
     const envelope = { operation, request };
     if (operation === "list" || operation === "read-chunk") {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       try {
         return output(
           await executeQuery(q, "attachments", envelope, options.signal),
@@ -832,9 +870,7 @@ async function execute(
       command === "export" ||
       command === "export-all"
     ) {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       try {
         const result = await executeQuery(q, "notes", envelope, options.signal);
         if (command === "export" && !options.json) {
@@ -866,9 +902,7 @@ async function execute(
       command === "delete-preview" ||
       command === "export"
     ) {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       try {
         return output(
           await executeQuery(q, "folders", envelope, options.signal),
@@ -894,9 +928,7 @@ async function execute(
         : invalidInput();
     const envelope = { operation: command, request };
     if (command === "list" || command === "export") {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       try {
         return output(
           await executeQuery(q, "filters", envelope, options.signal),
@@ -946,9 +978,7 @@ async function execute(
       operation === "list-attachments" ||
       operation === "count"
     ) {
-      const q = await applicationBootstrap.createQueryApplication(
-        configurationHome(options),
-      );
+      const q = await openCliQueryApplication(options);
       const result = await runAndClose(
         () =>
           executeQuery(
@@ -1075,9 +1105,7 @@ async function execute(
           : operation === "diff"
             ? { before: args[2], after: args[3] }
             : invalidInput();
-    const q = await applicationBootstrap.createQueryApplication(
-      configurationHome(options),
-    );
+    const q = await openCliQueryApplication(options);
     try {
       return output(
         await executeQuery(
@@ -1168,9 +1196,7 @@ async function execute(
         }),
         options,
       );
-    const query = await applicationBootstrap.createQueryApplication(
-      configurationHome(options),
-    );
+    const query = await openCliQueryApplication(options);
     try {
       return output(
         await executeQuery(query, "archive", envelope, options.signal),
@@ -1260,9 +1286,7 @@ async function execute(
         ),
         options,
       );
-    const app = await applicationBootstrap.createQueryApplication(
-      configurationHome(options),
-    );
+    const app = await openCliQueryApplication(options);
     try {
       return output(
         await executeQuery(app, "tags", envelope, options.signal),
@@ -1348,9 +1372,7 @@ async function execute(
       : new TextEncoder().encode("{}");
     if (bytes.byteLength > 1024 * 1024 + 4096) invalidInput();
     const request = parseStrictJsonValue(bytes);
-    const application = await applicationBootstrap.createQueryApplication(
-      configurationHome(options),
-    );
+    const application = await openCliQueryApplication(options);
     const value = await runAndClose(
       () =>
         executeQuery(
@@ -1506,7 +1528,14 @@ async function execute(
       {
         maintenance: args.includes("--maintenance"),
         ...(origin ? { workbenchUrl: origin } : {}),
-        ...(options.home ? { home: options.home } : {}),
+        ...(options.accountTarget
+          ? {
+              home: options.accountTarget.libraryHome,
+              systemHome: options.accountTarget.systemHome,
+            }
+          : options.home
+            ? { home: options.home }
+            : {}),
       },
       options.signal,
     );
@@ -2459,21 +2488,92 @@ async function execute(
   invalidInput();
 }
 
+const SINGLE_WORD_COMMANDS = new Set(["mcp", "web", "doctor"]);
+const TRASH_SUBCOMMANDS = new Set([
+  "list",
+  "list-attachments",
+  "delete",
+  "restore",
+  "count",
+]);
+
+function extractGlobalAccountArg(args: readonly string[]): {
+  readonly account: string | null;
+  readonly rest: readonly string[];
+} {
+  let account: string | null = null;
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--") {
+      rest.push(...args.slice(i));
+      break;
+    }
+    if (token === "--account") {
+      if (account !== null) invalidInput();
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) invalidInput();
+      account = next;
+      i++;
+      continue;
+    }
+    if (token.startsWith("--account=")) {
+      if (account !== null) invalidInput();
+      const value = token.slice("--account=".length);
+      if (!value || value.startsWith("-")) invalidInput();
+      account = value;
+      continue;
+    }
+    rest.push(token);
+  }
+  return { account, rest };
+}
+
+/** Command name only for maintenance audit detail (spec §9.5: never includes argument values). */
+function maintenanceCommandName(args: readonly string[]): string {
+  const group = args[0];
+  if (!group || !/^[a-z][a-z0-9-]{0,31}$/u.test(group)) return "unknown";
+  if (SINGLE_WORD_COMMANDS.has(group)) return group;
+  const sub = args[1];
+  if (!sub || !/^[a-z][a-z0-9-]{0,31}$/u.test(sub)) return group;
+  if (
+    group === "literature" &&
+    sub === "trash" &&
+    args[2] &&
+    TRASH_SUBCOMMANDS.has(args[2])
+  ) {
+    return `literature trash ${args[2]}`;
+  }
+  return `${group} ${sub}`;
+}
+
 export async function runCli(
   args: readonly string[],
   options: CliOptions = {},
 ): Promise<CliResult> {
-  const effective = {
+  const effective: CliOptions = {
     ...options,
     json: options.json ?? args.includes("--json"),
   };
   try {
+    const strippedJson = args.filter((argument) => argument !== "--json");
+    const { account, rest } = extractGlobalAccountArg(strippedJson);
+    let runtimeOptions: CliOptions = effective;
+    if (account !== null) {
+      if (!rest.length || rest[0] === "--help" || rest[0] === "-h") {
+        return usage(effective);
+      }
+      if (rest[0] === "web") invalidInput();
+      const accountTarget = await enterAccountMaintenance({
+        systemHome: configurationHome(effective),
+        username: account,
+        command: maintenanceCommandName(rest),
+      });
+      runtimeOptions = { ...effective, accountTarget };
+    }
     return await withoutRestartAdmission(() =>
       withActivity({ actor: machineActor("cli") }, () =>
-        execute(
-          args.filter((argument) => argument !== "--json"),
-          effective,
-        ),
+        execute(rest, runtimeOptions),
       ),
     );
   } catch (error) {

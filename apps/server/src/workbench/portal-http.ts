@@ -30,7 +30,9 @@ import {
 } from "./access.js";
 import {
   ADMIN_LEGACY_KEY_NAME,
+  AGENT_KEY_PREFIX,
   AccountStore,
+  normalizeAgentKeyName,
   normalizeDisplayName,
   normalizeUsername,
   validateNewPassword,
@@ -42,6 +44,7 @@ import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
 import { credentialInUrl } from "./machine-http.js";
 import { PortalProxy } from "./portal-proxy.js";
+import { webKeyPath } from "./web-key.js";
 
 const CSP_HEADER =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
@@ -88,6 +91,7 @@ export interface PortalHttpOptions {
   readonly port: number;
   readonly store: AccountStore;
   readonly adminKey: string;
+  readonly adminKeyFile?: string;
   readonly authAssets: ReadonlyMap<string, WorkbenchStaticAsset>;
   readonly resolveLibrarySocket: (
     accountId: string,
@@ -111,6 +115,7 @@ export interface PortalHttpServer {
   readonly urls: readonly string[];
   readonly cookieName: string;
   revokeSession(accountId: string, sessionId: string): void;
+  revokeAgentKey(keyId: string): void;
   stopAccepting(): Promise<void>;
   close(): Promise<void>;
 }
@@ -124,6 +129,7 @@ class MemoryWebKeyVerifier {
   private hash: Buffer | undefined;
   private readonly macKey = randomBytes(32);
   private verifiedMac: Buffer | undefined;
+  private hasSraPrefix = false;
   private closed = false;
 
   private constructor(private readonly limiter: LoginRateLimiter) {}
@@ -133,6 +139,7 @@ class MemoryWebKeyVerifier {
     limiter: LoginRateLimiter,
   ): Promise<MemoryWebKeyVerifier> {
     const verifier = new MemoryWebKeyVerifier(limiter);
+    verifier.hasSraPrefix = key.startsWith(AGENT_KEY_PREFIX);
     verifier.hash = await derivePasswordHash(key, verifier.salt);
     return verifier;
   }
@@ -141,7 +148,12 @@ class MemoryWebKeyVerifier {
     return createHmac("sha256", this.macKey).update(secret).digest();
   }
 
-  async verify(secret: string, peer: string): Promise<WorkbenchSecretCheck> {
+  async verify(
+    secret: string,
+    peer: string,
+    options?: { readonly recordFailure?: boolean },
+  ): Promise<WorkbenchSecretCheck> {
+    const recordFailure = options?.recordFailure ?? true;
     if (this.closed || !this.hash) return "invalid";
     if (!this.limiter.canAttempt(peer)) return "rate-limited";
     if (
@@ -159,7 +171,11 @@ class MemoryWebKeyVerifier {
       !secret.length ||
       Buffer.byteLength(secret) > 1024
     ) {
-      this.limiter.recordFailure(peer);
+      if (recordFailure) this.limiter.recordFailure(peer);
+      return "invalid";
+    }
+    if (secret.startsWith(AGENT_KEY_PREFIX) && !this.hasSraPrefix) {
+      if (recordFailure) this.limiter.recordFailure(peer);
       return "invalid";
     }
     const result = await this.limiter.runScrypt(peer, undefined, async () => {
@@ -177,7 +193,7 @@ class MemoryWebKeyVerifier {
     });
     if (result.rateLimited) return "rate-limited";
     if (!result.value) {
-      this.limiter.recordFailure(peer);
+      if (recordFailure) this.limiter.recordFailure(peer);
       return "invalid";
     }
     return "ok";
@@ -277,6 +293,10 @@ function legacyKeyActor(accountId: string): string {
   return `account:${accountId}/agent:${ADMIN_LEGACY_KEY_NAME}`;
 }
 
+function agentKeyActor(accountId: string, keyName: string): string {
+  return `account:${accountId}/agent:${keyName}`;
+}
+
 function rejectSocket(socket: Duplex, statusLine: string): void {
   if (socket.destroyed) return;
   socket.end(
@@ -293,6 +313,7 @@ export async function startPortalHttp(
   options: PortalHttpOptions,
 ): Promise<PortalHttpServer> {
   const cookieName = authCookieName(options.home);
+  const adminKeyFile = options.adminKeyFile ?? webKeyPath(options.home);
   const limiter = new LoginRateLimiter();
   const keyVerifier = await MemoryWebKeyVerifier.create(
     options.adminKey,
@@ -306,6 +327,9 @@ export async function startPortalHttp(
   const revokeSession = (accountId: string, sessionId: string): void => {
     proxy.revokeSession(sessionId);
     options.onSessionRevoked(accountId, sessionId);
+  };
+  const revokeAgentKey = (keyId: string): void => {
+    proxy.revokeAgentKey(keyId);
   };
 
   const clearCookie = () => formatAuthCookie(cookieName, "", 0);
@@ -441,8 +465,11 @@ export async function startPortalHttp(
         return;
       }
       const peer = request.socket.remoteAddress ?? "unknown";
-      const check = await keyVerifier.verify(bearer, peer);
-      if (check === "rate-limited") {
+      // Spec §9.2: verify legacy web key first, then sra_ agent keys by SHA-256.
+      const legacyCheck = await keyVerifier.verify(bearer, peer, {
+        recordFailure: false,
+      });
+      if (legacyCheck === "rate-limited") {
         response.setHeader("Retry-After", "60");
         json(response, 429, {
           protocol_version: 1,
@@ -450,21 +477,38 @@ export async function startPortalHttp(
         });
         return;
       }
-      if (check !== "ok") {
-        json(response, 401, { protocol_version: 1, code: "login-failed" });
+      if (legacyCheck === "ok") {
+        const admin = options.store.findAdminAccount();
+        if (!admin || admin.status !== "active") {
+          limiter.recordFailure(peer);
+          json(response, 401, { protocol_version: 1, code: "login-failed" });
+          return;
+        }
+        await forwardToLibrary(request, response, admin.account_id, {
+          accountId: admin.account_id,
+          role: admin.role,
+          actor: legacyKeyActor(admin.account_id),
+          bearer: true,
+        });
         return;
       }
-      const admin = options.store.findAdminAccount();
-      if (!admin || admin.status !== "active") {
-        json(response, 401, { protocol_version: 1, code: "login-failed" });
-        return;
+      if (bearer.startsWith(AGENT_KEY_PREFIX)) {
+        const keyLookup = options.store.lookupAgentKey(bearer);
+        if (keyLookup.state === "ok") {
+          const { key, account } = keyLookup.authenticated;
+          options.store.touchAgentKeyIfDue(key.key_id);
+          await forwardToLibrary(request, response, account.account_id, {
+            accountId: account.account_id,
+            role: account.role,
+            actor: agentKeyActor(account.account_id, key.name),
+            bearer: true,
+            agentKeyId: key.key_id,
+          });
+          return;
+        }
       }
-      await forwardToLibrary(request, response, admin.account_id, {
-        accountId: admin.account_id,
-        role: admin.role,
-        actor: legacyKeyActor(admin.account_id),
-        bearer: true,
-      });
+      limiter.recordFailure(peer);
+      json(response, 401, { protocol_version: 1, code: "login-failed" });
       return;
     }
 
@@ -813,6 +857,203 @@ export async function startPortalHttp(
       return;
     }
 
+    // 9a. Per-account Agent keys and audit log routes (spec §9.3).
+    if (
+      pathname === "/api/account/keys" ||
+      pathname.startsWith("/api/account/keys/")
+    ) {
+      const clientId = url.searchParams.get("client_id") ?? "";
+      if (!clientId) {
+        json(response, 401, { code: "client-required" });
+        return;
+      }
+      if (pathname === "/api/account/keys" && request.method === "GET") {
+        const verified = await options.verifyClient(
+          auth.account.account_id,
+          auth.session.session_id,
+          clientId,
+        );
+        if (!verified.ok) {
+          json(
+            response,
+            verified.reason === "client-required"
+              ? 401
+              : verified.reason === "csrf-required"
+                ? 403
+                : 503,
+            { code: verified.reason },
+          );
+          return;
+        }
+        const primaryAdmin = options.store.findAdminAccount();
+        const isPrimaryAdmin =
+          primaryAdmin !== null &&
+          primaryAdmin.account_id === auth.account.account_id;
+        const agentKeys = options.store
+          .listAgentKeysForAccount(auth.account.account_id)
+          .map((item) => ({
+            key_id: item.key_id,
+            kind: "agent-key" as const,
+            name: item.name,
+            revocable: true,
+            created_at: item.created_at,
+            last_used_at: item.last_used_at,
+          }));
+        const keys = isPrimaryAdmin
+          ? [
+              {
+                key_id: null,
+                kind: "key-file" as const,
+                name: ADMIN_LEGACY_KEY_NAME,
+                key_file: adminKeyFile,
+                revocable: false,
+                created_at: null,
+                last_used_at: null,
+              },
+              ...agentKeys,
+            ]
+          : agentKeys;
+        json(response, 200, { keys });
+        return;
+      }
+      if (request.method !== "POST") {
+        response.setHeader(
+          "Allow",
+          pathname === "/api/account/keys" ? "GET, POST" : "POST",
+        );
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const csrfHeader = request.headers["x-workbench-csrf"];
+      if (
+        request.headers.origin !== address.origin ||
+        !isJsonContentType(request.headers["content-type"]) ||
+        typeof csrfHeader !== "string" ||
+        !csrfHeader
+      ) {
+        json(response, 403, { code: "csrf-required" });
+        return;
+      }
+      const verified = await options.verifyClient(
+        auth.account.account_id,
+        auth.session.session_id,
+        clientId,
+        csrfHeader,
+      );
+      if (!verified.ok) {
+        json(
+          response,
+          verified.reason === "client-required"
+            ? 401
+            : verified.reason === "csrf-required"
+              ? 403
+              : 503,
+          { code: verified.reason },
+        );
+        return;
+      }
+      const parsedBody = await readBoundedJsonBody(request, LOGIN_BODY_BYTES);
+      if (!parsedBody.ok) {
+        json(response, parsedBody.status, { code: "invalid-command" });
+        return;
+      }
+      if (pathname === "/api/account/keys") {
+        const bodyKeys = Object.keys(parsedBody.value);
+        const rawName = parsedBody.value.name;
+        const normalized =
+          typeof rawName === "string" ? normalizeAgentKeyName(rawName) : null;
+        if (bodyKeys.length !== 1 || !normalized) {
+          json(response, 400, { code: "agent-key-input-invalid" });
+          return;
+        }
+        const created = options.store.createAgentKey({
+          accountId: auth.account.account_id,
+          name: normalized.name,
+          nameKey: normalized.nameKey,
+        });
+        if (!created.ok) {
+          json(response, 409, { code: created.code });
+          return;
+        }
+        json(response, 201, {
+          key_id: created.key_id,
+          name: created.name,
+          key: created.key,
+          created_at: created.created_at,
+        });
+        return;
+      }
+      const revokeMatch =
+        /^\/api\/account\/keys\/([0-9a-f-]{36})\/revoke$/iu.exec(pathname);
+      if (!revokeMatch) {
+        json(response, 404, { code: "endpoint-not-found" });
+        return;
+      }
+      if (Object.keys(parsedBody.value).length !== 0) {
+        json(response, 400, { code: "invalid-command" });
+        return;
+      }
+      const keyId = revokeMatch[1]!;
+      const revoked = options.store.revokeAgentKey({
+        accountId: auth.account.account_id,
+        keyId,
+      });
+      if (!revoked.found) {
+        json(response, 404, { code: "agent-key-not-found" });
+        return;
+      }
+      revokeAgentKey(keyId);
+      json(response, 200, { revoked: true, key_id: keyId });
+      return;
+    }
+
+    if (pathname === "/api/account/audit") {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        json(response, 405, { code: "method-not-allowed" });
+        return;
+      }
+      const clientId = url.searchParams.get("client_id") ?? "";
+      if (!clientId) {
+        json(response, 401, { code: "client-required" });
+        return;
+      }
+      const verified = await options.verifyClient(
+        auth.account.account_id,
+        auth.session.session_id,
+        clientId,
+      );
+      if (!verified.ok) {
+        json(
+          response,
+          verified.reason === "client-required"
+            ? 401
+            : verified.reason === "csrf-required"
+              ? 403
+              : 503,
+          { code: verified.reason },
+        );
+        return;
+      }
+      const rawLimit = url.searchParams.get("limit");
+      if (rawLimit !== null && !/^[0-9]{1,3}$/u.test(rawLimit)) {
+        json(response, 400, { code: "audit-query-invalid" });
+        return;
+      }
+      const limit = rawLimit === null ? 20 : Number(rawLimit);
+      const cursor = url.searchParams.get("cursor");
+      const pageResult = options.store.listAuditForAccount(
+        auth.account.account_id,
+        { limit, cursor },
+      );
+      if (!pageResult.ok) {
+        json(response, 400, { code: pageResult.code });
+        return;
+      }
+      json(response, 200, pageResult.page);
+      return;
+    }
+
     if (
       pathname === "/api/auth/sessions" ||
       pathname === "/api/auth/sessions/revoke" ||
@@ -1128,6 +1369,8 @@ export async function startPortalHttp(
         for (const sid of result.revokedSessionIds) {
           revokeSession(targetAccountId, sid);
         }
+        // Spec §9.2: sever any active streams opened with this account's agent keys immediately.
+        proxy.revokeAccount(targetAccountId);
         // Spec §6: close the disabled account's library process immediately even if busy.
         await options.accounts.closeLibraryNow(targetAccountId);
         const library =
@@ -1377,6 +1620,7 @@ export async function startPortalHttp(
     urls: listenInfo.urls,
     cookieName,
     revokeSession,
+    revokeAgentKey,
     stopAccepting,
     close,
   };

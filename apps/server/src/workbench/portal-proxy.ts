@@ -121,32 +121,81 @@ export class PortalProxy {
     string,
     Set<TrackedConnection>
   >();
+  private readonly keyConnections = new Map<string, Set<TrackedConnection>>();
+  private readonly accountConnections = new Map<
+    string,
+    Set<TrackedConnection>
+  >();
 
   constructor(private readonly authCookieName: string) {}
 
+  private addToBucket(
+    map: Map<string, Set<TrackedConnection>>,
+    key: string,
+    connection: TrackedConnection,
+  ): Set<TrackedConnection> {
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      map.set(key, bucket);
+    }
+    bucket.add(connection);
+    return bucket;
+  }
+
+  private removeFromBucket(
+    map: Map<string, Set<TrackedConnection>>,
+    key: string,
+    bucket: Set<TrackedConnection>,
+    connection: TrackedConnection,
+  ): void {
+    bucket.delete(connection);
+    if (bucket.size === 0 && map.get(key) === bucket) map.delete(key);
+  }
+
   private track(
-    sessionId: string | undefined,
+    identity: PortalIdentity | null,
     connection: TrackedConnection,
   ): () => void {
     this.allConnections.add(connection);
-    let bucket: Set<TrackedConnection> | undefined;
-    if (sessionId) {
-      bucket = this.sessionConnections.get(sessionId);
-      if (!bucket) {
-        bucket = new Set();
-        this.sessionConnections.set(sessionId, bucket);
-      }
-      bucket.add(connection);
-    }
+    const sessionId = identity?.sessionId;
+    const keyId = identity?.agentKeyId;
+    const accountId = identity?.accountId;
+    const sessionBucket = sessionId
+      ? this.addToBucket(this.sessionConnections, sessionId, connection)
+      : undefined;
+    const keyBucket = keyId
+      ? this.addToBucket(this.keyConnections, keyId, connection)
+      : undefined;
+    const accountBucket = accountId
+      ? this.addToBucket(this.accountConnections, accountId, connection)
+      : undefined;
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.allConnections.delete(connection);
-      if (sessionId && bucket) {
-        bucket.delete(connection);
-        if (bucket.size === 0) this.sessionConnections.delete(sessionId);
-      }
+      if (sessionId && sessionBucket)
+        this.removeFromBucket(
+          this.sessionConnections,
+          sessionId,
+          sessionBucket,
+          connection,
+        );
+      if (keyId && keyBucket)
+        this.removeFromBucket(
+          this.keyConnections,
+          keyId,
+          keyBucket,
+          connection,
+        );
+      if (accountId && accountBucket)
+        this.removeFromBucket(
+          this.accountConnections,
+          accountId,
+          accountBucket,
+          connection,
+        );
     };
   }
 
@@ -155,6 +204,28 @@ export class PortalProxy {
     const bucket = this.sessionConnections.get(sessionId);
     if (!bucket) return;
     this.sessionConnections.delete(sessionId);
+    for (const connection of [...bucket]) {
+      this.allConnections.delete(connection);
+      connection.destroy();
+    }
+  }
+
+  /** Immediately close all active HTTP/SSE streams opened with a revoked agent key (spec §9.2). */
+  revokeAgentKey(keyId: string): void {
+    const bucket = this.keyConnections.get(keyId);
+    if (!bucket) return;
+    this.keyConnections.delete(keyId);
+    for (const connection of [...bucket]) {
+      this.allConnections.delete(connection);
+      connection.destroy();
+    }
+  }
+
+  /** Immediately close all active streams and sockets belonging to a disabled account (spec §9.2). */
+  revokeAccount(accountId: string): void {
+    const bucket = this.accountConnections.get(accountId);
+    if (!bucket) return;
+    this.accountConnections.delete(accountId);
     for (const connection of [...bucket]) {
       this.allConnections.delete(connection);
       connection.destroy();
@@ -198,7 +269,7 @@ export class PortalProxy {
         finish();
       };
 
-      const untrack = this.track(identity?.sessionId, { destroy: teardown });
+      const untrack = this.track(identity, { destroy: teardown });
 
       const onClientAbort = () => {
         if (!response.writableEnded) teardown();
@@ -282,7 +353,7 @@ export class PortalProxy {
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     };
 
-    const untrack = this.track(identity.sessionId, { destroy: teardown });
+    const untrack = this.track(identity, { destroy: teardown });
 
     upstreamSocket.once("error", () => {
       untrack();
@@ -312,5 +383,7 @@ export class PortalProxy {
     for (const connection of [...this.allConnections]) connection.destroy();
     this.allConnections.clear();
     this.sessionConnections.clear();
+    this.keyConnections.clear();
+    this.accountConnections.clear();
   }
 }

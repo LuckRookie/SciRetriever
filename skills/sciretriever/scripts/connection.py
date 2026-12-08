@@ -23,7 +23,8 @@ prints the exact copy command for the user to run once.
 
 Usage:
   connection.py setup --address URL --skill-dir DIR [--ssh-host HOST]
-                      [--remote-key-file PATH] [--key-file PATH] [--config-dir DIR]
+                      [--remote-key-file PATH] [--key-file PATH] [--key-stdin]
+                      [--config-dir DIR]
   connection.py claude-code [--skill-dir DIR] [--config-dir DIR] [--name sciretriever]
   connection.py refresh [--config-dir DIR]
   connection.py request [--config-dir DIR] METHOD PATH [--data FILE|-]
@@ -57,6 +58,8 @@ MAX_RESPONSE = 8 * 1024 * 1024
 MAX_SKILL_ZIP_BYTES = 8 * 1024 * 1024
 _CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _WHITESPACE_OR_CONTROL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_AGENT_KEY_RE = re.compile(r"^sra_[A-Za-z0-9_-]{43}$")
+_AUTO_WEB_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _PROXY_ENV_NAMES = (
     "HTTPS_PROXY",
     "https_proxy",
@@ -145,6 +148,19 @@ def _validate_remote_key_file(value: object) -> str:
             "connection-files-invalid", "Invalid remote_key_file"
         )
     return value.strip()
+
+
+def _validate_setup_key(value: str) -> str:
+    """Validate a key supplied via stdin without ever echoing its value."""
+    if not value or _CONTROL_RE.search(value) or len(value.encode("utf-8")) > 1024:
+        raise ConnectionConfigError("key-invalid", "Invalid key format")
+    if value.startswith("sra_"):
+        if not _AGENT_KEY_RE.fullmatch(value):
+            raise ConnectionConfigError("key-invalid", "Invalid Agent key format")
+        return value
+    if _AUTO_WEB_KEY_RE.fullmatch(value) or len(value.strip()) >= 12:
+        return value
+    raise ConnectionConfigError("key-invalid", "Invalid key format")
 
 
 def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
@@ -352,7 +368,9 @@ def auth_failure_hint(
         )
     if config is not None:
         return (
-            f"密钥失效（{code}）；请确认连接配置指向的密钥文件（{config.key_file}）"
+            f"密钥失效（{code}）；若使用的是网页上新建的 Agent 钥匙，请使用者在网页上新建一把并用 "
+            "connection.py setup --key-stdin 重新配置，不要自行重试其他路径；"
+            f"若为同机服务密钥，请确认连接配置指向的密钥文件（{config.key_file}）"
             "与正在运行的文献库一致，或按安装说明（<地址>/agent/install.md）重新配置连接。"
         )
     return (
@@ -631,7 +649,15 @@ def _verify_installed_skill(skill_dir: Path, config_dir: Path) -> None:
         )
 
 
-def _cmd_setup(args, config_dir: Path, output, err_output, *, runner=subprocess.run) -> int:
+def _cmd_setup(
+    args,
+    config_dir: Path,
+    output,
+    err_output,
+    *,
+    runner=subprocess.run,
+    in_stream=None,
+) -> int:
     try:
         address = _validate_address(args.address)
     except ConnectionConfigError:
@@ -640,6 +666,38 @@ def _cmd_setup(args, config_dir: Path, output, err_output, *, runner=subprocess.
             file=err_output,
         )
         return 2
+
+    use_key_stdin = bool(getattr(args, "key_stdin", False))
+    if use_key_stdin and (
+        args.key_file is not None
+        or args.ssh_host is not None
+        or args.remote_key_file is not None
+    ):
+        print(
+            "--key-stdin 不能与 --key-file、--ssh-host 或 --remote-key-file 同时使用。",
+            file=err_output,
+        )
+        return 2
+
+    stdin_key: str | None = None
+    if use_key_stdin:
+        stream = sys.stdin if in_stream is None else in_stream
+        raw_line = stream.readline(MAX_KEY_FILE_BYTES + 1)
+        if not isinstance(raw_line, str) or len(raw_line) > MAX_KEY_FILE_BYTES:
+            print("从标准输入读取的密钥无效。", file=err_output)
+            return 2
+        if raw_line.endswith("\r\n"):
+            raw_line = raw_line[:-2]
+        elif raw_line.endswith("\n"):
+            raw_line = raw_line[:-1]
+        try:
+            stdin_key = _validate_setup_key(raw_line)
+        except ConnectionConfigError:
+            print(
+                "从标准输入读取的密钥格式无效；需要网页新建的 Agent 钥匙（sra_ 开头）或有效的 Web 密钥。",
+                file=err_output,
+            )
+            return 2
 
     ssh_host: str | None = None
     remote_key_file: str | None = None
@@ -658,7 +716,9 @@ def _cmd_setup(args, config_dir: Path, output, err_output, *, runner=subprocess.
 
     skill_dir = Path(args.skill_dir).expanduser().resolve()
     config_dir = config_dir.expanduser().resolve()
-    if args.key_file is not None:
+    if use_key_stdin:
+        key_file = (config_dir / "web-key").resolve()
+    elif args.key_file is not None:
         raw_kf = str(args.key_file)
         if not raw_kf.strip() or _CONTROL_RE.search(raw_kf):
             print("密钥文件路径无效。", file=err_output)
@@ -684,6 +744,8 @@ def _cmd_setup(args, config_dir: Path, output, err_output, *, runner=subprocess.
 
     try:
         save_connection_files(config)
+        if stdin_key is not None:
+            _atomic_write_text(key_file, stdin_key + "\n", 0o600)
     except OSError:
         print(f"无法写入连接配置目录：{config_dir}", file=err_output)
         return 2
@@ -1151,7 +1213,7 @@ def _add_config_dir_arg(target: argparse.ArgumentParser, dest: str) -> None:
     )
 
 
-def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
+def main(argv=None, output=sys.stdout, err_output=sys.stderr, in_stream=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1169,6 +1231,11 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
         help="远程服务器上的 web-key 路径（默认 ~/.sciretriever/web-key）",
     )
     setup_p.add_argument("--key-file", default=None, help="本机密钥文件路径")
+    setup_p.add_argument(
+        "--key-stdin",
+        action="store_true",
+        help="从标准输入读入一行密钥并写入配置目录的 web-key（0600），不经命令行或环境变量传递",
+    )
     setup_p.add_argument(
         "--use-proxy",
         action="store_true",
@@ -1215,7 +1282,7 @@ def main(argv=None, output=sys.stdout, err_output=sys.stderr) -> int:
     config_dir = chosen_dir if chosen_dir is not None else default_config_dir()
 
     if args.command == "setup":
-        return _cmd_setup(args, config_dir, output, err_output)
+        return _cmd_setup(args, config_dir, output, err_output, in_stream=in_stream)
     if args.command == "claude-code":
         return _cmd_claude_code(args, config_dir, output, err_output)
     if args.command == "refresh":

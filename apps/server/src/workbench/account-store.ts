@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
@@ -11,8 +12,12 @@ import {
 } from "./access.js";
 
 export const ACCOUNTS_DB_FILE = "accounts.sqlite";
-export const ACCOUNTS_SCHEMA_VERSION = 1;
+export const ACCOUNTS_SCHEMA_VERSION = 2;
 export const ACCOUNT_SESSION_LIMIT = 20;
+export const AGENT_KEY_LIMIT = 20;
+export const AGENT_KEY_NAME_MAX_BYTES = 64;
+export const AGENT_KEY_PREFIX = "sra_";
+export const AGENT_KEY_RE = /^sra_[A-Za-z0-9_-]{43}$/u;
 export const ACCOUNT_USERNAME_MAX_BYTES = 64;
 export const ACCOUNT_PASSWORD_MIN_BYTES = 8;
 export const ACCOUNT_PASSWORD_MAX_BYTES = 1024;
@@ -54,12 +59,42 @@ export interface AuthenticatedAccountSession {
   readonly account: AccountRecord;
 }
 
+export interface AgentKeyRecord {
+  readonly key_id: string;
+  readonly account_id: string;
+  readonly name: string;
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+}
+
+export interface AuthenticatedAgentKey {
+  readonly key: AgentKeyRecord;
+  readonly account: AccountRecord;
+}
+
+export interface AccountAuditItem {
+  readonly audit_id: string;
+  readonly at: string;
+  readonly action: string;
+  readonly actor_name: string | null;
+  readonly actor_username: string | null;
+  readonly detail: Record<string, unknown>;
+}
+
+export interface AccountAuditPage {
+  readonly items: readonly AccountAuditItem[];
+  readonly next_cursor: string | null;
+}
+
 export class AccountStoreError extends Error {
   constructor(
     readonly code:
       | "accounts-db-invalid"
+      | "accounts-db-missing"
       | "accounts-schema-unsupported"
-      | "account-migration-failed",
+      | "account-migration-failed"
+      | "account-not-found"
+      | "maintenance-audit-failed",
     message: string,
     options?: { cause?: unknown },
   ) {
@@ -102,6 +137,20 @@ export function normalizeDisplayName(raw: string): string | null {
   if (/[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
   if (Buffer.byteLength(trimmed, "utf8") > 128) return null;
   return trimmed;
+}
+
+export function normalizeAgentKeyName(
+  raw: string,
+): { readonly name: string; readonly nameKey: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.length) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  const name = trimmed.normalize("NFC");
+  const bytes = Buffer.byteLength(name, "utf8");
+  if (bytes < 1 || bytes > AGENT_KEY_NAME_MAX_BYTES) return null;
+  return { name, nameKey: name.toLowerCase() };
 }
 
 export function validatePasswordForAccount(
@@ -178,6 +227,23 @@ const ACCOUNTS_DDL = [
   `CREATE INDEX account_audit_at ON account_audit(at)`,
 ] as const;
 
+const ACCOUNTS_DDL_V2 = [
+  `CREATE TABLE agent_keys(
+    key_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    key_sha256 BLOB NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+  ) STRICT`,
+  `CREATE UNIQUE INDEX agent_keys_active_name
+    ON agent_keys(account_id, name_key) WHERE revoked_at IS NULL`,
+  `CREATE INDEX account_audit_target_at
+    ON account_audit(target_account_id, at DESC, audit_id DESC)`,
+] as const;
+
 export interface OpenAccountStoreOptions {
   readonly initialKey: string;
   readonly keySource: "web-key-file" | "configured-password" | "generated";
@@ -232,6 +298,7 @@ export class AccountStore {
   private readonly dummySalt = randomBytes(16);
   private readonly dummyHash = randomBytes(32);
   private readonly lastPersistedAt = new Map<string, number>();
+  private readonly lastKeyPersistedAt = new Map<string, number>();
   private closed = false;
 
   // Prepared statements for hot paths (spec §8).
@@ -258,6 +325,15 @@ export class AccountStore {
   private readonly stmtUpdatePassword: StatementSync;
   private readonly stmtUpdateLastLogin: StatementSync;
   private readonly stmtInsertAudit: StatementSync;
+  private readonly stmtListAgentKeys: StatementSync;
+  private readonly stmtCountActiveAgentKeys: StatementSync;
+  private readonly stmtFindActiveAgentKeyByName: StatementSync;
+  private readonly stmtInsertAgentKey: StatementSync;
+  private readonly stmtRevokeAgentKey: StatementSync;
+  private readonly stmtLookupAgentKey: StatementSync;
+  private readonly stmtTouchAgentKey: StatementSync;
+  private readonly stmtListAuditPageFirst: StatementSync;
+  private readonly stmtListAuditPageAfter: StatementSync;
 
   private constructor(db: DatabaseSync, dbPath: string, schemaVersion: number) {
     this.db = db;
@@ -363,6 +439,59 @@ export class AccountStore {
       `INSERT INTO account_audit(audit_id, at, actor_account_id, action, target_account_id, detail_json)
        VALUES(?, ?, ?, ?, ?, ?)`,
     );
+    this.stmtListAgentKeys = db.prepare(
+      `SELECT key_id, account_id, name, created_at, last_used_at
+       FROM agent_keys
+       WHERE account_id = ? AND revoked_at IS NULL
+       ORDER BY created_at ASC, key_id ASC`,
+    );
+    this.stmtCountActiveAgentKeys = db.prepare(
+      `SELECT count(*) AS n FROM agent_keys WHERE account_id = ? AND revoked_at IS NULL`,
+    );
+    this.stmtFindActiveAgentKeyByName = db.prepare(
+      `SELECT key_id FROM agent_keys WHERE account_id = ? AND name_key = ? AND revoked_at IS NULL`,
+    );
+    this.stmtInsertAgentKey = db.prepare(
+      `INSERT INTO agent_keys(
+         key_id, account_id, name, name_key, key_sha256, created_at, last_used_at, revoked_at
+       ) VALUES(?, ?, ?, ?, ?, ?, NULL, NULL)`,
+    );
+    this.stmtRevokeAgentKey = db.prepare(
+      `UPDATE agent_keys SET revoked_at = ?
+       WHERE key_id = ? AND account_id = ? AND revoked_at IS NULL`,
+    );
+    this.stmtLookupAgentKey = db.prepare(
+      `SELECT k.key_id, k.account_id, k.name, k.created_at AS k_created_at,
+              k.last_used_at AS k_last_used_at, k.revoked_at,
+              a.username, a.username_key, a.display_name, a.role, a.status,
+              a.library_home, a.password_salt, a.password_hash, a.must_change_password,
+              a.created_at, a.password_changed_at, a.last_login_at
+       FROM agent_keys k
+       JOIN accounts a ON a.account_id = k.account_id
+       WHERE k.key_sha256 = ?`,
+    );
+    this.stmtTouchAgentKey = db.prepare(
+      `UPDATE agent_keys SET last_used_at = ? WHERE key_id = ? AND revoked_at IS NULL`,
+    );
+    this.stmtListAuditPageFirst = db.prepare(
+      `SELECT a.audit_id, a.at, a.action, a.detail_json,
+              actor.username AS actor_username, actor.display_name AS actor_display_name
+       FROM account_audit a
+       LEFT JOIN accounts actor ON actor.account_id = a.actor_account_id
+       WHERE a.target_account_id = ?
+       ORDER BY a.at DESC, a.audit_id DESC
+       LIMIT ?`,
+    );
+    this.stmtListAuditPageAfter = db.prepare(
+      `SELECT a.audit_id, a.at, a.action, a.detail_json,
+              actor.username AS actor_username, actor.display_name AS actor_display_name
+       FROM account_audit a
+       LEFT JOIN accounts actor ON actor.account_id = a.actor_account_id
+       WHERE a.target_account_id = ?
+         AND (a.at < ? OR (a.at = ? AND a.audit_id < ?))
+       ORDER BY a.at DESC, a.audit_id DESC
+       LIMIT ?`,
+    );
   }
 
   static async open(
@@ -435,9 +564,14 @@ export class AccountStore {
             );
         }
         for (const sql of ACCOUNTS_DDL) db.exec(sql);
+        for (const sql of ACCOUNTS_DDL_V2) db.exec(sql);
+        const createdAt = new Date().toISOString();
         db.prepare(
           "INSERT INTO account_schema_meta(key, value) VALUES('schema_version', ?)",
         ).run(String(ACCOUNTS_SCHEMA_VERSION));
+        db.prepare(
+          "INSERT INTO account_schema_additions(name, applied_at) VALUES('agent-keys-v2', ?)",
+        ).run(createdAt);
       } else {
         const versionRow = db
           .prepare(
@@ -455,6 +589,17 @@ export class AccountStore {
             `Unsupported accounts schema version: ${String(versionRow?.value)}`,
           );
         schemaVersion = parsedVersion;
+        if (schemaVersion < 2) {
+          // Additive upgrade from Phase 1 (v1 -> v2) inside the single transaction (spec §9.1).
+          for (const sql of ACCOUNTS_DDL_V2) db.exec(sql);
+          db.prepare(
+            "INSERT OR IGNORE INTO account_schema_additions(name, applied_at) VALUES('agent-keys-v2', ?)",
+          ).run(new Date().toISOString());
+          db.prepare(
+            "UPDATE account_schema_meta SET value = ? WHERE key = 'schema_version'",
+          ).run(String(ACCOUNTS_SCHEMA_VERSION));
+          schemaVersion = ACCOUNTS_SCHEMA_VERSION;
+        }
       }
 
       const countRow = db
@@ -1113,6 +1258,254 @@ export class AccountStore {
     }
   }
 
+  listAgentKeysForAccount(accountId: string): readonly AgentKeyRecord[] {
+    if (this.closed) return [];
+    const rows = this.stmtListAgentKeys.all(accountId) as {
+      key_id: string;
+      account_id: string;
+      name: string;
+      created_at: string;
+      last_used_at: string | null;
+    }[];
+    return rows.map((row) => ({
+      key_id: String(row.key_id),
+      account_id: String(row.account_id),
+      name: String(row.name),
+      created_at: String(row.created_at),
+      last_used_at: row.last_used_at === null ? null : String(row.last_used_at),
+    }));
+  }
+
+  createAgentKey(input: {
+    readonly accountId: string;
+    readonly name: string;
+    readonly nameKey: string;
+  }):
+    | {
+        readonly ok: true;
+        readonly key_id: string;
+        readonly name: string;
+        readonly key: string;
+        readonly created_at: string;
+      }
+    | {
+        readonly ok: false;
+        readonly code: "agent-key-limit" | "agent-key-name-exists";
+      } {
+    const keyId = randomUUID();
+    const key = `${AGENT_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
+    const keySha256 = sha256Buffer(key);
+    const nowIso = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const activeCount = (
+        this.stmtCountActiveAgentKeys.get(input.accountId) as { n: number }
+      ).n;
+      if (activeCount >= AGENT_KEY_LIMIT) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "agent-key-limit" };
+      }
+      const existing = this.stmtFindActiveAgentKeyByName.get(
+        input.accountId,
+        input.nameKey,
+      );
+      if (existing) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, code: "agent-key-name-exists" };
+      }
+      this.stmtInsertAgentKey.run(
+        keyId,
+        input.accountId,
+        input.name,
+        input.nameKey,
+        keySha256,
+        nowIso,
+      );
+      this.db.exec("COMMIT");
+      return {
+        ok: true,
+        key_id: keyId,
+        name: input.name,
+        key,
+        created_at: nowIso,
+      };
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    } finally {
+      keySha256.fill(0);
+    }
+  }
+
+  revokeAgentKey(input: {
+    readonly accountId: string;
+    readonly keyId: string;
+  }): { readonly found: boolean } {
+    if (this.closed) return { found: false };
+    const result = this.stmtRevokeAgentKey.run(
+      new Date().toISOString(),
+      input.keyId,
+      input.accountId,
+    );
+    this.lastKeyPersistedAt.delete(input.keyId);
+    return { found: Number(result.changes) > 0 };
+  }
+
+  lookupAgentKey(
+    rawKey: string,
+  ):
+    | { readonly state: "ok"; readonly authenticated: AuthenticatedAgentKey }
+    | { readonly state: "missing" | "revoked" | "disabled" } {
+    if (this.closed) return { state: "missing" };
+    if (!AGENT_KEY_RE.test(rawKey)) return { state: "missing" };
+    const keyHash = sha256Buffer(rawKey);
+    try {
+      const row = this.stmtLookupAgentKey.get(keyHash) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) return { state: "missing" };
+      if (row.revoked_at !== null) return { state: "revoked" };
+      const account = mapAccountRow(row);
+      if (account.status !== "active") return { state: "disabled" };
+      const key: AgentKeyRecord = {
+        key_id: String(row.key_id),
+        account_id: String(row.account_id),
+        name: String(row.name),
+        created_at: String(row.k_created_at),
+        last_used_at:
+          row.k_last_used_at === null ? null : String(row.k_last_used_at),
+      };
+      if (!this.lastKeyPersistedAt.has(key.key_id)) {
+        const parsed =
+          key.last_used_at !== null ? Date.parse(key.last_used_at) : 0;
+        this.lastKeyPersistedAt.set(
+          key.key_id,
+          Number.isFinite(parsed) ? parsed : 0,
+        );
+      }
+      return { state: "ok", authenticated: { key, account } };
+    } finally {
+      keyHash.fill(0);
+    }
+  }
+
+  /** Touch agent key last_used_at at most once per WEB_SESSION_TOUCH_WRITE_INTERVAL_MS (spec §9.2). */
+  touchAgentKeyIfDue(keyId: string, nowMs = Date.now()): boolean {
+    if (this.closed) return false;
+    const last = this.lastKeyPersistedAt.get(keyId) ?? 0;
+    if (last > 0 && nowMs - last < WEB_SESSION_TOUCH_WRITE_INTERVAL_MS)
+      return false;
+    const nowIso = new Date(nowMs).toISOString();
+    this.stmtTouchAgentKey.run(nowIso, keyId);
+    this.lastKeyPersistedAt.set(keyId, nowMs);
+    return true;
+  }
+
+  listAuditForAccount(
+    accountId: string,
+    options: { readonly limit?: number; readonly cursor?: string | null } = {},
+  ):
+    | { readonly ok: true; readonly page: AccountAuditPage }
+    | { readonly ok: false; readonly code: "invalid-query" } {
+    if (this.closed)
+      return { ok: true, page: { items: [], next_cursor: null } };
+    const limit = options.limit ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return { ok: false, code: "invalid-query" };
+    }
+    let after: { readonly at: string; readonly id: string } | null = null;
+    if (options.cursor !== undefined && options.cursor !== null) {
+      if (
+        typeof options.cursor !== "string" ||
+        !/^[A-Za-z0-9_-]{1,512}$/u.test(options.cursor)
+      ) {
+        return { ok: false, code: "invalid-query" };
+      }
+      try {
+        const parsed = JSON.parse(
+          Buffer.from(options.cursor, "base64url").toString("utf8"),
+        ) as Record<string, unknown>;
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          Object.keys(parsed).sort().join(",") !== "at,id" ||
+          typeof parsed.at !== "string" ||
+          !parsed.at.length ||
+          typeof parsed.id !== "string" ||
+          !parsed.id.length
+        ) {
+          return { ok: false, code: "invalid-query" };
+        }
+        after = { at: parsed.at, id: parsed.id };
+      } catch {
+        return { ok: false, code: "invalid-query" };
+      }
+    }
+
+    const rows = (
+      after
+        ? this.stmtListAuditPageAfter.all(
+            accountId,
+            after.at,
+            after.at,
+            after.id,
+            limit + 1,
+          )
+        : this.stmtListAuditPageFirst.all(accountId, limit + 1)
+    ) as {
+      audit_id: string;
+      at: string;
+      action: string;
+      detail_json: string;
+      actor_username: string | null;
+      actor_display_name: string | null;
+    }[];
+
+    const pageRows = rows.slice(0, limit);
+    const items: AccountAuditItem[] = pageRows.map((row) => {
+      let detail: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(String(row.detail_json));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          detail = parsed as Record<string, unknown>;
+        }
+      } catch {
+        detail = {};
+      }
+      const actorUsername =
+        row.actor_username === null ? null : String(row.actor_username);
+      const actorDisplay =
+        row.actor_display_name === null ? null : String(row.actor_display_name);
+      const osUser =
+        typeof detail.os_user === "string" && detail.os_user.length > 0
+          ? detail.os_user
+          : null;
+      return {
+        audit_id: String(row.audit_id),
+        at: String(row.at),
+        action: String(row.action),
+        actor_name: actorDisplay ?? actorUsername ?? osUser,
+        actor_username: actorUsername,
+        detail,
+      };
+    });
+
+    const last = pageRows.at(-1);
+    const next_cursor =
+      rows.length > limit && last
+        ? Buffer.from(
+            JSON.stringify({ at: String(last.at), id: String(last.audit_id) }),
+          ).toString("base64url")
+        : null;
+
+    return { ok: true, page: { items, next_cursor } };
+  }
+
   recordAudit(input: {
     readonly actorAccountId: string | null;
     readonly action: string;
@@ -1134,8 +1527,157 @@ export class AccountStore {
     if (this.closed) return;
     this.closed = true;
     this.lastPersistedAt.clear();
+    this.lastKeyPersistedAt.clear();
     this.dummySalt.fill(0);
     this.dummyHash.fill(0);
     this.db.close();
+  }
+}
+
+export interface MaintenanceAccountTarget {
+  readonly accountId: string;
+  readonly username: string;
+  readonly role: AccountRole;
+  readonly libraryHome: string;
+  readonly systemHome: string;
+}
+
+function currentOsUsername(): string {
+  try {
+    const name = userInfo().username;
+    if (typeof name === "string" && name.trim().length > 0) return name;
+  } catch {
+    // Fallback when NSS/passwd entry is absent in minimal environments.
+  }
+  return process.env.USER || process.env.LOGNAME || "unknown";
+}
+
+/**
+ * Resolve an account by username from the existing accounts.sqlite and append a
+ * `maintenance-enter` audit entry (spec §9.5).
+ * This is the sole non-portal writer to accounts.sqlite and only appends audit rows.
+ * Never creates or migrates accounts.sqlite; refuses to proceed if lookup or audit fails.
+ */
+export async function enterAccountMaintenance(input: {
+  readonly systemHome: string;
+  readonly username: string;
+  readonly command: string;
+  readonly osUser?: string;
+}): Promise<MaintenanceAccountTarget> {
+  const normalized = normalizeUsername(input.username);
+  if (!normalized) {
+    throw new AccountStoreError(
+      "account-not-found",
+      `Account not found: ${input.username}`,
+    );
+  }
+  const sysHome = resolve(input.systemHome);
+  const dbPath = accountsDbPath(sysHome);
+  try {
+    const st = await lstat(dbPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new AccountStoreError(
+        "accounts-db-invalid",
+        `Account store ${dbPath} must be a regular file`,
+      );
+    }
+  } catch (error: unknown) {
+    if (error instanceof AccountStoreError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new AccountStoreError(
+        "accounts-db-missing",
+        `Account store ${dbPath} does not exist`,
+      );
+    }
+    throw new AccountStoreError(
+      "accounts-db-invalid",
+      `Cannot inspect account store ${dbPath}`,
+      { cause: error },
+    );
+  }
+
+  const { DatabaseSync } = await import("node:sqlite");
+  let db: DatabaseSync | undefined;
+  let inTransaction = false;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+    const versionRow = db
+      .prepare(
+        "SELECT value FROM account_schema_meta WHERE key = 'schema_version'",
+      )
+      .get() as { value?: string } | undefined;
+    const parsedVersion = Number(versionRow?.value);
+    if (
+      !Number.isInteger(parsedVersion) ||
+      parsedVersion < 1 ||
+      parsedVersion > ACCOUNTS_SCHEMA_VERSION
+    ) {
+      throw new AccountStoreError(
+        "accounts-schema-unsupported",
+        `Unsupported accounts schema version: ${String(versionRow?.value)}`,
+      );
+    }
+    const row = db
+      .prepare(
+        "SELECT account_id, username, role, library_home FROM accounts WHERE username_key = ?",
+      )
+      .get(normalized.usernameKey) as
+      | {
+          account_id: string;
+          username: string;
+          role: AccountRole;
+          library_home: string;
+        }
+      | undefined;
+    if (!row) {
+      throw new AccountStoreError(
+        "account-not-found",
+        `Account not found: ${normalized.username}`,
+      );
+    }
+
+    const osUser = input.osUser ?? currentOsUsername();
+    db.exec("BEGIN IMMEDIATE");
+    inTransaction = true;
+    db.prepare(
+      `INSERT INTO account_audit(audit_id, at, actor_account_id, action, target_account_id, detail_json)
+       VALUES(?, ?, NULL, 'maintenance-enter', ?, ?)`,
+    ).run(
+      randomUUID(),
+      new Date().toISOString(),
+      String(row.account_id),
+      JSON.stringify({ command: input.command, os_user: osUser }),
+    );
+    db.exec("COMMIT");
+    inTransaction = false;
+
+    return {
+      accountId: String(row.account_id),
+      username: String(row.username),
+      role: row.role,
+      libraryHome: resolve(String(row.library_home)),
+      systemHome: sysHome,
+    };
+  } catch (error) {
+    if (db && inTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Best-effort rollback.
+      }
+    }
+    if (error instanceof AccountStoreError) throw error;
+    throw new AccountStoreError(
+      "maintenance-audit-failed",
+      `Failed to record maintenance audit entry: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Best-effort close.
+    }
   }
 }

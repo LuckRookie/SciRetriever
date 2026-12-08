@@ -1433,6 +1433,7 @@ export async function startWebSupervisor(
       port: options.port,
       store,
       adminKey: resolvedKey.key,
+      adminKeyFile: resolvedKey.keyFile,
       authAssets,
       resolveLibrarySocket: ensureLibrarySocket,
       verifyClient: async (accountId, sessionId, clientId, csrf) => {

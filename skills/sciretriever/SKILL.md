@@ -5,7 +5,7 @@ description: 代使用者使用自己的 SciRetriever 文献库（literature lib
 
 # SciRetriever 文献库
 
-你与使用者的浏览器连接同一个 SciRetriever 地址：HTTP 版 MCP（`/mcp`）与入库接口都凭文献库的 Web 密钥。密钥在服务启动时写进服务器的 `~/.sciretriever/web-key`；你只引用连接设置里记的密钥文件路径，不读出内容。按使用者给出的地址连接，不猜地址或端口。第一次连接、装 skill 与 MCP 见安装说明 `<地址>/agent/install.md`（与 GitHub 上 `docs/agent/install.md` 是同一份，下文简称“安装说明”）。
+你与使用者的浏览器连接同一个 SciRetriever 地址：HTTP 版 MCP（`/mcp`）与入库接口都凭使用者账号的 Agent 钥匙（`sra_` 开头，由网页新建后经 `connection.py setup --key-stdin` 保存）或管理员的原 Web 密钥（服务启动时写进服务器的 `~/.sciretriever/web-key`）；你只引用连接设置里记的密钥文件路径，不读出内容。按使用者给出的地址连接，不猜地址或端口。第一次连接、装 skill 与 MCP 见安装说明 `<地址>/agent/install.md`（与 GitHub 上 `docs/agent/install.md` 是同一份，下文简称“安装说明”）。
 
 ## 约定
 

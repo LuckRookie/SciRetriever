@@ -1,15 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { startProductionWorkbench } from "../bootstrap/workbench.js";
-import { TypeScriptConfigurationOwner } from "../configuration/owner.js";
+import { loadAccountLibraryContext } from "../configuration/account-library.js";
 import {
   sourceConfiguration,
   sourceBindingRevision,
 } from "../configuration/sources.js";
-import {
-  bundlePreview,
-  loadCredentialBundle,
-} from "../configuration/credentials.js";
+import { bundlePreview } from "../configuration/credentials.js";
 import { ManagedConfigurationLifecycle } from "../configuration/apply.js";
 import { issueRestartBootstrapPermit } from "../application/restart-admission.js";
 import { acquireExecutionRuntime } from "../storage/execution/runtime-owner.js";
@@ -59,35 +55,15 @@ export function runWebWorker(
     return closing;
   }
   async function boot(request: WebWorkerStart): Promise<void> {
-    const owner = new TypeScriptConfigurationOwner(request.system_home);
-    // Member libraries read system config without ever writing paths back to system config.toml.
-    // Admin initial boot persists default storage paths as before.
-    const rawSnapshot =
-      request.handoff || request.role === "member"
-        ? await owner.read()
-        : await owner.ensureStoragePaths();
-    const snapshot =
-      request.role === "member"
-        ? {
-            ...rawSnapshot,
-            configuration: Object.freeze({
-              ...rawSnapshot.configuration,
-              paths: Object.freeze({
-                catalog_path: join(
-                  request.library_home,
-                  ".sciretriever",
-                  "catalog.sqlite",
-                ),
-                artifact_root: join(
-                  request.library_home,
-                  ".sciretriever",
-                  "artifacts",
-                ),
-              }),
-            }),
-          }
-        : rawSnapshot;
-    const credentials = await loadCredentialBundle(request.system_home);
+    const { owner, rawSnapshot, snapshot, credentials } =
+      await loadAccountLibraryContext(
+        request.system_home,
+        request.library_home,
+        {
+          ensureAdminStoragePaths:
+            !request.handoff && request.role !== "member",
+        },
+      );
     if (
       request.target_binding_revision &&
       sourceBindingRevision(

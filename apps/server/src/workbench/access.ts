@@ -359,6 +359,8 @@ export interface PortalIdentity {
   readonly actor: string;
   readonly sessionId?: string;
   readonly bearer?: boolean;
+  /** Portal-internal tracking id for active streams opened with an agent key; never forwarded upstream. */
+  readonly agentKeyId?: string;
 }
 
 export function isLoopbackPeer(request: IncomingMessage): boolean {

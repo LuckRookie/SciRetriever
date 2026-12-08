@@ -2,7 +2,7 @@
 
 类型：技术正文
 负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录、两层配置、额度与总闸
-状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（实施中）；第 10 节是第三期（规格已定）；第 11 节是第四期（规格已定），11.6 是以后的目标。
+状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（后端已完成）；第 10 节是第三期（规格已定）；第 11 节是第四期（规格已定），11.6 是以后的目标。
 
 决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
 
@@ -314,6 +314,9 @@ CREATE UNIQUE INDEX agent_keys_active_name
 
 - CSRF 与客户端校验同 4.3。
 - 钥匙只能在网页上登录后建，不能凭钥匙再建钥匙。
+- 钥匙列表每行带 `kind`（`agent-key` 或 `key-file`）与 `revocable`；原 web 钥匙一行的 `key_id`、时间为 null，另带 `key_file`。
+- 错误码：`agent-key-input-invalid`、`agent-key-name-exists`、`agent-key-limit`、`agent-key-not-found`、`audit-query-invalid`。
+- 审计读取用 `limit`（默认 20，上限 100）与不透明的 `cursor`，返回 `{items: [{audit_id, at, action, actor_name, actor_username, detail}], next_cursor}`。
 
 ### 9.4 Agent 接入
 

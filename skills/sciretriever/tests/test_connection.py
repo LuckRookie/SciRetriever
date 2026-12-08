@@ -764,6 +764,171 @@ class ConnectionTests(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_setup_key_stdin_writes_0600_agent_key_and_completes_install(self):
+        agent_key = "sra_" + "A" * 20 + "-" + "b" * 21 + "_"
+        self.assertEqual(len(agent_key), 47)
+        srv = _SyntheticAuthServer(agent_key)
+        try:
+            home = self.root / "stdin-home"
+            home.mkdir()
+            skill_dir = home / ".claude" / "skills" / "sciretriever"
+            script = self._standalone_script()
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(script),
+                    "setup",
+                    "--address",
+                    srv.address,
+                    "--key-stdin",
+                    "--skill-dir",
+                    str(skill_dir),
+                ],
+                input=agent_key + "\n",
+                env=self._isolated_env(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn(agent_key, res.stdout)
+            self.assertNotIn(agent_key, res.stderr)
+
+            info = json.loads(res.stdout.strip())
+            expected_cfg = (home / ".config" / "sciretriever").resolve()
+            expected_key_file = (expected_cfg / "web-key").resolve()
+            self.assertEqual(info["config_dir"], str(expected_cfg))
+            self.assertEqual(info["key_file"], str(expected_key_file))
+            self.assertTrue(expected_key_file.is_file())
+            self.assertEqual(expected_key_file.read_text(encoding="utf-8"), agent_key + "\n")
+            if os.name != "nt":
+                self.assertEqual(expected_key_file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(expected_cfg.stat().st_mode & 0o777, 0o700)
+
+            conn_json = json.loads((expected_cfg / "connection.json").read_text(encoding="utf-8"))
+            self.assertEqual(conn_json["key_file"], str(expected_key_file))
+            self.assertNotIn("ssh_host", conn_json)
+            self.assertNotIn(agent_key, (expected_cfg / "connection.json").read_text(encoding="utf-8"))
+            self.assertTrue((skill_dir / "SKILL.md").is_file())
+        finally:
+            srv.close()
+
+        # Also accepts both original web-key formats (43-char auto key & >=12-char password).
+        for legacy_key in ("K" * 43, "fixed-passphrase-123"):
+            srv_legacy = _SyntheticAuthServer(legacy_key)
+            try:
+                cfg = self.root / f"legacy-{len(legacy_key)}" / "cfg"
+                skill = self.root / f"legacy-{len(legacy_key)}" / "skill"
+                out, err = io.StringIO(), io.StringIO()
+                rc = conn.main(
+                    [
+                        "setup",
+                        "--address",
+                        srv_legacy.address,
+                        "--key-stdin",
+                        "--config-dir",
+                        str(cfg),
+                        "--skill-dir",
+                        str(skill),
+                    ],
+                    output=out,
+                    err_output=err,
+                    in_stream=io.StringIO(legacy_key + "\r\n"),
+                )
+                self.assertEqual(rc, 0, err.getvalue())
+                self.assertEqual((cfg / "web-key").read_text(encoding="utf-8"), legacy_key + "\n")
+                self.assertNotIn(legacy_key, out.getvalue())
+            finally:
+                srv_legacy.close()
+
+    def test_setup_key_stdin_rejects_invalid_formats_and_conflicting_flags(self):
+        cfg = self.root / "bad-stdin-cfg"
+        skill = self.root / "bad-stdin-skill"
+        bad_keys = [
+            "",
+            "short",
+            "sra_too_short",
+            "sra_" + "!" * 43,
+            "has-control-\x07-character-1234",
+        ]
+        for bad in bad_keys:
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                [
+                    "setup",
+                    "--address",
+                    "http://127.0.0.1:4174",
+                    "--key-stdin",
+                    "--config-dir",
+                    str(cfg),
+                    "--skill-dir",
+                    str(skill),
+                ],
+                output=out,
+                err_output=err,
+                in_stream=io.StringIO(bad + "\n"),
+            )
+            self.assertEqual(rc, 2)
+            if bad:
+                self.assertNotIn(bad, err.getvalue())
+            self.assertFalse((cfg / "web-key").exists())
+
+        # Mutually exclusive with --key-file, --ssh-host, --remote-key-file.
+        for extra_flags in (
+            ["--key-file", "/tmp/some-key"],
+            ["--ssh-host", "lab-gpu"],
+            ["--remote-key-file", "~/.sciretriever/web-key"],
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                [
+                    "setup",
+                    "--address",
+                    "http://127.0.0.1:4174",
+                    "--key-stdin",
+                    "--config-dir",
+                    str(cfg),
+                    "--skill-dir",
+                    str(skill),
+                    *extra_flags,
+                ],
+                output=out,
+                err_output=err,
+                in_stream=io.StringIO("sra_" + "A" * 43 + "\n"),
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("--key-stdin", err.getvalue())
+
+        # 401 auth failure prints Agent key hint without leaking key.
+        wrong_key = "sra_" + "Z" * 43
+        srv = _SyntheticAuthServer("sra_" + "Y" * 43)
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                [
+                    "setup",
+                    "--address",
+                    srv.address,
+                    "--key-stdin",
+                    "--config-dir",
+                    str(cfg),
+                    "--skill-dir",
+                    str(skill),
+                ],
+                output=out,
+                err_output=err,
+                in_stream=io.StringIO(wrong_key + "\n"),
+            )
+            self.assertEqual(rc, 1)
+            self.assertNotIn(wrong_key, err.getvalue())
+            self.assertIn("Agent 钥匙", err.getvalue())
+            self.assertIn("--key-stdin", err.getvalue())
+        finally:
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

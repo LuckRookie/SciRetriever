@@ -99,6 +99,8 @@ export interface McpOptions {
   readonly probeSeams?: ConfigurationProbeSeams;
   /** Internal isolation seam; the ordinary command always uses the configuration owner's fixed home. */
   readonly home?: string;
+  /** System configuration home when operating on a member/secondary account library (`--account`). */
+  readonly systemHome?: string;
   readonly applicationFactory?: () => Promise<Application>;
   readonly queryFactory?: () => Promise<QueryApplication>;
 }
@@ -396,9 +398,10 @@ export function createMcpServer(options: McpOptions = {}) {
         ]),
       )
     : undefined;
+  const libraryHome = options.home ?? fixedConfigurationHome();
+  const systemHome = options.systemHome ?? libraryHome;
   const configurationOwner =
-    options.configurationOwner ??
-    new TypeScriptConfigurationOwner(options.home ?? fixedConfigurationHome());
+    options.configurationOwner ?? new TypeScriptConfigurationOwner(systemHome);
   const configurationNetwork =
     options.probeSeams?.network ?? new NetworkBudgetCoordinator();
   let app: Promise<Application> | undefined;
@@ -411,11 +414,25 @@ export function createMcpServer(options: McpOptions = {}) {
     if (!options.maintenance || stop.signal.aborted) unavailable();
     app ??= (
       options.applicationFactory ??
-      (() =>
-        createApplication(configurationOwner.home, {
+      (async () => {
+        if (options.systemHome) {
+          const { loadAccountLibraryContext } = await import(
+            "../configuration/account-library.js"
+          );
+          const ctx = await loadAccountLibraryContext(systemHome, libraryHome);
+          return createApplication(libraryHome, {
+            systemHome: ctx.systemHome,
+            configurationOwner: ctx.owner,
+            configurationSnapshot: ctx.snapshot,
+            startupCredentials: ctx.credentials,
+            networkBudget: configurationNetwork,
+          });
+        }
+        return createApplication(configurationOwner.home, {
           configurationOwner,
           networkBudget: configurationNetwork,
-        }))
+        });
+      })
     )();
     return app;
   };
@@ -423,7 +440,26 @@ export function createMcpServer(options: McpOptions = {}) {
     if (stop.signal.aborted) unavailable();
     query ??= (
       options.queryFactory ??
-      (() => createQueryApplication(options.home ?? fixedConfigurationHome()))
+      (async () => {
+        if (options.systemHome) {
+          const { loadAccountLibraryContext } = await import(
+            "../configuration/account-library.js"
+          );
+          const ctx = await loadAccountLibraryContext(systemHome, libraryHome);
+          return createQueryApplication(libraryHome, {
+            configuration: ctx.snapshot.configuration,
+            ...(ctx.snapshot.configuration.paths.catalog_path
+              ? { catalog_path: ctx.snapshot.configuration.paths.catalog_path }
+              : {}),
+            ...(ctx.snapshot.configuration.paths.artifact_root
+              ? {
+                  artifact_root: ctx.snapshot.configuration.paths.artifact_root,
+                }
+              : {}),
+          });
+        }
+        return createQueryApplication(libraryHome);
+      })
     )();
     return query;
   };

@@ -21,7 +21,7 @@
 
 ## 始终遵守
 
-- **Web 密钥**保存在 `~/.sciretriever/web-key`（服务启动时自动写入，权限 0600）。**绝不打开读取并打印它的内容**，不回显、不写进对话、命令行参数、网址查询串或日志，也不要让使用者把密钥贴进对话。使用工具与脚本时只引用这个文件的路径。不向使用者索要模型、来源等服务的密钥：那些由他自己在网页“设置”页填。
+- **Web 密钥与 Agent 钥匙**：服务的原 Web 密钥保存在 `~/.sciretriever/web-key`（服务启动时自动写入，权限 0600），网页上为各账号新建的 Agent 钥匙以 `sra_` 开头。**绝不打开读取并打印密钥文件内容**，不回显、不写进对话、命令行参数、环境变量、网址查询串或日志；除非使用者明确给出了一把在网页上新建的 Agent 钥匙（见下方情况 C，仅经标准输入交给 `connection.py setup --key-stdin` 写入本机 0600 文件），否则不要让使用者把密钥贴进对话。使用工具与脚本时只引用密钥文件的路径。不向使用者索要模型、来源等服务的密钥：那些由他自己在网页“设置”页填。
 - 只做使用者要求的事。不要自己发起会联网取文献、解析 PDF 或调用模型的操作，那些可能产生费用。
 - 每一步失败时，先把原始报错给使用者看，再说你打算怎么处理，不要跳过。不要用 `sudo`；缺系统软件包时，把安装命令列给使用者。
 - 全程用使用者的语言交流。
@@ -55,14 +55,14 @@
 
 ## 二、把已有文献库接到你这里
 
-只装 skill 与 MCP，支持 **Linux、macOS 与 Windows**（只用 Python 标准库；Windows 10 及以上系统自带 `ssh`、`scp` 与 `curl.exe`）。凭的是文献库的 Web 密钥，与登录网页用的是同一个；凭它可以做网页上能做的所有事。
+只装 skill 与 MCP，支持 **Linux、macOS 与 Windows**（只用 Python 标准库；Windows 10 及以上系统自带 `ssh`、`scp` 与 `curl.exe`）。凭的是使用者账号的 Agent 钥匙（`sra_` 开头）或管理员的原 Web 密钥；凭它可以访问该账号的文献库。
 
 约定：
 
 - `<文献库地址>`：使用者给的文献库地址，带端口，例如 `http://127.0.0.1:4174`。不要猜地址或端口。
 - `<SKILL_DIR>`：skill 的安装位置，Claude Code 默认是 `~/.claude/skills/sciretriever`（连接配置默认保存在 `~/.config/sciretriever`，可用 `--config-dir` 指定）。
 - **Python 命令**：Linux / macOS 用 `python3`，Windows 用 `py -3` 或 `python`（下文示例里的 `python3` 在 Windows 上换成 `py -3` 或 `python`）。
-- 除了服务机器上的 `~/.sciretriever/web-key` 和远程场景下经 SSH 拷来的 `~/.config/sciretriever/web-key` 之外，**不再产生第三份密钥副本**（不再使用 `curl.conf`）。
+- 除了服务机器上的 `~/.sciretriever/web-key` 和远程/钥匙接入场景下保存在本机的 `~/.config/sciretriever/web-key` 之外，**不再产生第三份密钥副本**（不再使用 `curl.conf`）。
 
 ### 1. 下载连接程序 `connection.py`
 
@@ -94,7 +94,7 @@
 
 `connection.py setup` 会依次写好连接配置（`address` 与 `connection.json`）、用密钥校验一次连接、从文献库下载 `skill.zip` 并装到 `<SKILL_DIR>`（已有旧版本时先改名为 `sciretriever.old`，装好并自检通过后再删旧版本），最后输出一行**不含密钥**的 JSON（包含 `config_dir`、`key_file`、`skill_dir`、`mcp_url`、`headers_helper`）。
 
-按你的场景选下面两条之一（把 `<临时文件>` 换成上一步下载的 `connection.py` 路径；只有文献库必须经代理访问时才追加 `--use-proxy`）：
+按你的场景选下面三条之一（把 `<临时文件>` 换成上一步下载的 `connection.py` 路径；只有文献库必须经代理访问时才追加 `--use-proxy`；情况 A 与情况 B 只适用于管理员的原 Web 密钥）：
 
 - **情况 A：Agent 与文献库服务在同一台电脑上**（连接直接指向服务的 `~/.sciretriever/web-key`，不拷贝密钥）：
 
@@ -113,6 +113,18 @@
   远端密钥不在默认 `~/.sciretriever/web-key` 时，追加 `--remote-key-file <远端路径>`。`setup` 会以 `scp -o BatchMode=yes` 把远端密钥拷到本机 `~/.config/sciretriever/web-key`（权限 0600）。
 
   **如果 SSH 每次都需要输密码**：`setup` 会保存其余配置后停下，并输出一条完整的 `scp` 命令。把那一条 `scp` 命令交给使用者在终端运行一次（Linux、macOS、Windows 的 PowerShell / 命令提示符都能直接运行），他完成后你**重新运行同一条 `setup` 命令**即可继续完成校验与安装。
+
+- **情况 C：使用者给了你一把钥匙**（网页上为账号新建的 Agent 钥匙，以 `sra_` 开头）：
+
+  **不要把钥匙放进命令行参数或环境变量**，只经标准输入喂给 `--key-stdin`（与 `--key-file`、`--ssh-host`、`--remote-key-file` 互斥）：
+
+  ```bash
+  python3 <临时文件> setup --address <文献库地址> --key-stdin --skill-dir ~/.claude/skills/sciretriever <<'EOF'
+  <使用者给你的钥匙>
+  EOF
+  ```
+
+  （在 Windows PowerShell 中可通过管道把单行钥匙传给标准输入，或让使用者直接粘贴后按回车与 Ctrl+Z。）`setup` 会校验格式并把钥匙写入本机 `~/.config/sciretriever/web-key`（权限 0600），随后与情况 A 相同完成连接校验与 skill 安装。
 
 `setup` 成功后读 `<SKILL_DIR>/SKILL.md`（先保留 `<临时文件>` 给下一步用；装不了 skill 的客户端可经 `python3 <临时文件> request GET /api/v1/intake/agent-guide` 读取合成版说明）。
 
@@ -141,7 +153,8 @@
 
 - 连不上：报告所连的地址，提醒使用者检查服务是否在运行或 SSH 端口映射是否在线。HTTP 是明文，只在可信网络、VPN 或 SSH 端口映射中使用。
 - 地址变了：先确认仍指向同一文献库，再重新运行 `connection.py setup`（或更新 `~/.config/sciretriever/address`）。
-- 返回 401 `login-failed`：普通重启不会换密钥；通常是使用者改了固定密码，或删掉服务器上的 `~/.sciretriever/web-key` 后重启生成了新密钥。
-  - 若 `connection.json` 记了 `ssh_host`：skill 脚本（`upload_files.py`、`import_pdfs.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
-  - 若与服务在同一台电脑（未记 SSH）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时重新运行 `connection.py setup`。
+- 返回 401 `login-failed`：普通重启不会换密钥；通常是 Agent 钥匙已被吊销或账号被停用，或是管理员改了固定密码、删掉服务器上的 `~/.sciretriever/web-key` 后重启生成了新密钥。
+  - 若使用的是网页上新建的 Agent 钥匙（情况 C）：立即停止，**不要自行重试别的路径**；请使用者在网页上新建一把钥匙（或确认账号未停用），拿到新钥匙后再按情况 C 重新运行 `connection.py setup --key-stdin`。
+  - 若 `connection.json` 记了 `ssh_host`（情况 B）：skill 脚本（`upload_files.py`、`import_pdfs.py`、`zotero_import.py`、`connection.py`）会自动用 `scp -o BatchMode=yes` 重新拷一次密钥并重试一次；HTTP 版 MCP 返回 401 时，先运行 `python3 <SKILL_DIR>/scripts/connection.py refresh` 再重试一次。若 SSH 需要输密码导致自动拷贝失败或重试仍为 401，立即停止并把脚本给出的单条 `scp` 命令交给使用者运行一次。
+  - 若与服务在同一台电脑且使用原 Web 密钥（情况 A）：立即停止，请使用者确认 `connection.json` 里的 `key_file` 指向正在运行的文献库的 `~/.sciretriever/web-key`，必要时重新运行 `connection.py setup`。
 - 返回 429 `login-rate-limited`：失败次数太多被锁定，等 1 分钟再试；不要反复重试。
