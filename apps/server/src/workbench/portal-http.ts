@@ -668,6 +668,15 @@ export async function startPortalHttp(
         (request.method === "GET" && pathname === "/api/account") ||
         (request.method === "POST" && pathname === "/api/account/password");
       if (!allowed) {
+        // The workbench page itself goes to the sign-in page's change step;
+        // API calls get the code the workbench reacts to.
+        if (request.method === "GET" && url.pathname === "/") {
+          redirect(
+            response,
+            `/auth?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
+          );
+          return;
+        }
         json(response, 403, { code: "password-change-required" });
         return;
       }

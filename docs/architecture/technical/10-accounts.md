@@ -126,7 +126,7 @@
   - POST `/api/account/password`；
   - `/auth/logout`；
   - 登录页及其资源。
-- 其他请求一律返回 403 `password-change-required`。网页据此显示改密码表单。
+- 其他请求一律返回 403 `password-change-required`，网页据此显示改密码表单；只有工作台页面本身（GET `/`）重定向到 `/auth?next=…`，由登录页显示改密码那一步。
 - 这时浏览器拿不到库进程签发的客户端与 CSRF 令牌，所以这一状态下的 POST `/api/account/password` 采用与 `/auth/login` 相同的前提：同源 Origin、`x-workbench-init: 1`、JSON。当前密码照常核对。
 
 ### 4.3 门户自己处理的路由

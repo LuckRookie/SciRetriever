@@ -405,14 +405,12 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
       expect(alice2.status).toBe(200);
       const aliceCookie2 = cookieHeader(alice2);
 
-      // Blocked routes return 403 password-change-required.
+      // The workbench page goes to the sign-in page's change step; APIs get 403.
       const blockedRoot = await rawHttp(portal.origin, "/", {
         headers: { Cookie: aliceCookie1 },
       });
-      expect(blockedRoot.status).toBe(403);
-      expect(JSON.parse(blockedRoot.text)).toEqual({
-        code: "password-change-required",
-      });
+      expect(blockedRoot.status).toBe(303);
+      expect(blockedRoot.headers.location).toBe("/auth?next=%2F");
       const blockedApi = await rawHttp(portal.origin, "/api/view", {
         headers: { Cookie: aliceCookie1 },
       });
