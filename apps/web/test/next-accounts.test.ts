@@ -162,9 +162,10 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     expect(await member.getByRole("button", { name: "应用配置" }).count()).toBe(
       0,
     );
+    // Locked block by block: a member may bring their own services here.
     expect(
-      await member.locator("fieldset.settings-locked").getAttribute("disabled"),
-    ).not.toBeNull();
+      await member.locator("fieldset.settings-locked[disabled]").count(),
+    ).toBeGreaterThan(0);
     for (const name of [/^保存/u, /^测试/u, /^添加/u])
       expect(
         await member

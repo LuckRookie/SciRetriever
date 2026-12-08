@@ -557,6 +557,13 @@
     opacity: var(--disabled-opacity);
     cursor: default;
   }
+  /* A member's choice between the unified configuration and their own
+     service, at the top of 模型服务 and 解析服务 (page specs “设置”). */
+  .settings-service-choice {
+    margin-bottom: var(--space-5);
+    padding-bottom: var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
   /* Agent 钥匙 (page specs “设置 → Agent 与扩展”): 新建 and the one-time
      handover open above the table, like 新建账号. */
   .settings-key-new,
