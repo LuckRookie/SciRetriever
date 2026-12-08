@@ -106,6 +106,7 @@ import {
   enterAccountMaintenance,
   type MaintenanceAccountTarget,
 } from "../workbench/account-store.js";
+import { AccountConfigurationError } from "../configuration/account-layer.js";
 import { loadAccountLibraryContext } from "../configuration/account-library.js";
 import {
   MachineWorkbenchClient,
@@ -2610,6 +2611,7 @@ export async function runCli(
       error instanceof NetworkConfigurationError ||
       error instanceof ConfigurationOwnerError ||
       error instanceof ConfigurationBoundaryError ||
+      error instanceof AccountConfigurationError ||
       error instanceof WebKeyFileError ||
       error instanceof AccountStoreError;
     const business =
@@ -2647,7 +2649,8 @@ export async function runCli(
         ? error.code
         : error instanceof WorkbenchAccessError ||
             error instanceof WebKeyFileError ||
-            error instanceof AccountStoreError
+            error instanceof AccountStoreError ||
+            error instanceof AccountConfigurationError
           ? error.code
           : error instanceof SourceConfigurationError ||
               error instanceof RestartAdmissionError ||

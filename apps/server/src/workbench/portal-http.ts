@@ -64,12 +64,16 @@ export type PortalLibraryResolution =
   | {
       readonly ok: false;
       readonly code: "library-unavailable" | "library-capacity";
+      readonly failure_code?: string | null;
+      readonly failure_reason?: string | null;
     };
 
 export interface PortalLibraryStatus {
   readonly open: boolean;
   readonly busy: boolean;
   readonly failed: boolean;
+  readonly failure_code?: string | null;
+  readonly failure_reason?: string | null;
 }
 
 export interface PortalAccountManager {
@@ -354,9 +358,9 @@ export async function startPortalHttp(
 
   function sendLibraryResolutionError(
     response: ServerResponse,
-    code: "library-unavailable" | "library-capacity",
+    resolution: Extract<PortalLibraryResolution, { readonly ok: false }>,
   ): void {
-    if (code === "library-capacity") {
+    if (resolution.code === "library-capacity") {
       response.setHeader("Retry-After", "60");
       json(response, 503, {
         code: "library-capacity",
@@ -364,7 +368,17 @@ export async function startPortalHttp(
       });
       return;
     }
-    json(response, 503, { code: "library-unavailable" });
+    json(response, 503, {
+      code: "library-unavailable",
+      ...(resolution.failure_code
+        ? {
+            failure_code: resolution.failure_code,
+            ...(resolution.failure_reason
+              ? { failure_reason: resolution.failure_reason }
+              : {}),
+          }
+        : {}),
+    });
   }
 
   function managedAccountPayload(
@@ -393,7 +407,7 @@ export async function startPortalHttp(
       await options.resolveLibrarySocket(accountId),
     );
     if (!resolved.ok) {
-      sendLibraryResolutionError(response, resolved.code);
+      sendLibraryResolutionError(response, resolved);
       return;
     }
     await proxy.forwardHttp(request, response, resolved.socketPath, identity);
@@ -733,7 +747,13 @@ export async function startPortalHttp(
         json(response, 405, { code: "method-not-allowed" });
         return;
       }
-      json(response, 200, accountPayload(auth.account));
+      const library = options.accounts
+        ? await options.accounts.getLibraryStatus(auth.account.account_id)
+        : undefined;
+      json(response, 200, {
+        ...accountPayload(auth.account),
+        ...(library ? { library } : {}),
+      });
       return;
     }
 

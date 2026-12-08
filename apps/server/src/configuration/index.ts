@@ -848,6 +848,7 @@ function parsePublisherAliases(value: unknown): PublisherAliases {
 
 function parseConfigurationObject(
   raw: Record<string, unknown>,
+  options: { readonly allowExternalBrowserModel?: boolean } = {},
 ): OrdinaryConfiguration {
   exact(raw, [], ROOT_KEYS);
   const paths = exact(
@@ -1040,7 +1041,7 @@ function parseConfigurationObject(
       arrayValue(browserRaw.policy_overrides ?? []).map(parsePolicy),
     ),
   });
-  if (browser.model !== null) {
+  if (browser.model !== null && !options.allowExternalBrowserModel) {
     const selected = models[browser.model];
     if (selected === undefined || !selected.image) invalid();
   }
@@ -1143,12 +1144,13 @@ export function parseConfiguration(
 ): OrdinaryConfiguration {
   return parseConfigurationObject(parseToml(input));
 }
-/** Validate the ordinary Python-owner projection through the same TS boundary. */
+/** Validate an ordinary configuration projection through the same TS boundary. */
 export function parseConfigurationProjection(
   value: unknown,
+  options: { readonly allowExternalBrowserModel?: boolean } = {},
 ): OrdinaryConfiguration {
   if (!isRecord(value)) invalid();
-  return parseConfigurationObject(value);
+  return parseConfigurationObject(value, options);
 }
 export function configurationPath(home = homedir()): string {
   return join(resolve(home), ".sciretriever", "config.toml");

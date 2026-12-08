@@ -48,6 +48,10 @@ import { bundlePreview } from "../configuration/credentials.js";
 import { BrowserCandidateIntake } from "../acquisition/browser-intake.js";
 import { CandidateAbandonmentError } from "../acquisition/candidate-abandonment.js";
 import {
+  LayeredConfigurationOwner,
+  type AccountServiceCategory,
+} from "../configuration/account-layer.js";
+import {
   ConfigurationProbeSession,
   TypeScriptConfigurationOwner,
   type ConfigurationProbeRequest,
@@ -203,6 +207,7 @@ function configurationHttpAdapter(
         network: application.networkBudget,
       }),
     runtime_revision: application.configuration_revision,
+    runtime_services: application.configuration_services,
     runtime_capabilities: describeWorkbenchRuntime(application),
     status: (signal) => application.configurationStatus(signal),
     read: (signal) => owner.read(signal),
@@ -217,6 +222,23 @@ function configurationHttpAdapter(
       owner
         .publishConfiguration(configuration, baseline, sections, signal)
         .then(updateLibraryState),
+    ...(owner instanceof LayeredConfigurationOwner
+      ? {
+          resetAccountService: async (
+            category: AccountServiceCategory,
+            baseline: string,
+            signal?: AbortSignal,
+          ) => {
+            const result = await owner.resetAccountService(
+              category,
+              baseline,
+              signal,
+            );
+            await updateLibraryState(result.snapshot);
+            return result;
+          },
+        }
+      : {}),
     probe: async (request, signal) => {
       const probe = await ConfigurationProbeSession.create(owner, probeSeams);
       try {
@@ -611,6 +633,7 @@ async function startProductionWorkbenchOwned(
         artifact_root: artifactRoot,
         schema_version: query.readiness.schema_version,
         configuration_revision: app.configuration_revision,
+        services: app.configuration_services,
         capabilities: {
           tasks: !!app.processingTasks,
           query: true,

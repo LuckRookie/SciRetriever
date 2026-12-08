@@ -34,7 +34,6 @@ import { acquireFileLock } from "../storage/locking.js";
 import {
   bundlePreview,
   editSourceCredentials,
-  loadCredentialBundle,
   publishCredentialText,
 } from "./credentials.js";
 import { type OrdinaryConfiguration } from "./index.js";
@@ -206,7 +205,7 @@ export class SourceConfigurationOwner {
         this.owner.home,
         current.revision,
       );
-      const bundle = await loadCredentialBundle(this.owner.home),
+      const bundle = await this.owner.loadCredentials(signal),
         preview = bundlePreview(bundle);
       const read = await readSourceState(this.owner.home);
       const latest = await this.owner.read(signal),

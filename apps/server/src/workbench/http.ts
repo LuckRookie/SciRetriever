@@ -61,13 +61,20 @@ import { ProcessingTaskError } from "../application/jobs/processing.js";
 import type { QueryApplication } from "../bootstrap/application.js";
 import type { BrowserPageInfo } from "../browser/host.js";
 import {
+  MEMBER_ALLOWED_SECTIONS,
+  type AccountServiceCategory,
+} from "../configuration/account-layer.js";
+import {
+  ConfigurationAdminOnlyError,
   ConfigurationOwnerError,
   ConfigurationProbeError,
+  SYSTEM_SERVICES_SOURCE,
   isConfigurationProbeOwner,
   isConfigurationSection,
   type ConfigurationProbeRequest,
   type ConfigurationProbeResult,
   type ConfigurationSection,
+  type ConfigurationServicesSource,
   type TypeScriptConfigurationDiff,
   type TypeScriptConfigurationSnapshot,
   type TypeScriptCredentialEdit,
@@ -188,6 +195,7 @@ export interface WorkbenchWorkspace {
   readonly artifact_root: string | null;
   readonly schema_version: number | null;
   readonly configuration_revision: string | null;
+  readonly services?: ConfigurationServicesSource;
   readonly capabilities: {
     readonly tasks: boolean;
     readonly query: boolean;
@@ -279,6 +287,8 @@ export interface WorkbenchHttpOptions {
     ): Promise<unknown>;
     /** Ordinary configuration revision captured by the owning Application at startup. */
     readonly runtime_revision?: string;
+    /** Active layer source for parsing and agents captured at startup (spec §10.2). */
+    readonly runtime_services?: ConfigurationServicesSource;
     /** Actual process assembly snapshot; null/absent means the caller cannot confirm it. */
     readonly runtime_capabilities?: WorkbenchRuntimeCapabilities | null;
     status(signal?: AbortSignal): Promise<ConfigurationReadiness>;
@@ -305,6 +315,14 @@ export interface WorkbenchHttpOptions {
       sections: readonly ConfigurationSection[],
       signal?: AbortSignal,
     ): Promise<TypeScriptConfigurationSnapshot>;
+    resetAccountService?(
+      category: AccountServiceCategory,
+      baseline: string,
+      signal?: AbortSignal,
+    ): Promise<{
+      readonly snapshot: TypeScriptConfigurationSnapshot;
+      readonly status: ConfigurationReadiness;
+    }>;
     probe?(
       request: ConfigurationProbeRequest,
       signal?: AbortSignal,
@@ -368,16 +386,10 @@ const CONFIGURATION_ROOT_KEYS = [
   "accounts",
 ] as const;
 const MEMBER_FORBIDDEN_CONFIG_WRITES = new Set([
-  "/api/configuration/publish",
-  "/api/configuration/publish-json",
-  "/api/configuration/credential",
-  "/api/configuration/apply",
-  "/api/configuration/apply-cancel",
   "/api/configuration/source-save",
   "/api/configuration/source-selection",
   "/api/configuration/source-test",
   "/api/configuration/source-test-all",
-  "/api/configuration/probe",
 ]);
 class WorkbenchInputError extends Error {
   readonly code = "invalid-command" as const;
@@ -594,6 +606,8 @@ function runtimeConfigurationState(
   snapshot: TypeScriptConfigurationSnapshot,
   routes?: AcquisitionRouteState,
 ): {
+  readonly services: ConfigurationServicesSource;
+  readonly runtime_services: ConfigurationServicesSource;
   readonly acquisition_routes?: AcquisitionRouteState;
   readonly runtime_configuration_current: boolean | null;
   readonly ordinary_configuration_restart_required: boolean | null;
@@ -636,6 +650,8 @@ function runtimeConfigurationState(
         ? false
         : null;
   return {
+    services: snapshot.services ?? SYSTEM_SERVICES_SOURCE,
+    runtime_services: configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
     ...(routes ? { acquisition_routes: routes } : {}),
     runtime_configuration_current: current,
     ordinary_configuration_restart_required: ordinaryRestartRequired,
@@ -1175,6 +1191,12 @@ export async function startWorkbenchHttp(
                 ? { reason: failure.reason, retryable: failure.retryable }
                 : {}),
             });
+          return;
+        }
+        if (error instanceof ConfigurationAdminOnlyError) {
+          if (!response.destroyed && !response.headersSent) {
+            json(response, 403, { code: "admin-only" });
+          }
           return;
         }
         const code =
@@ -1896,7 +1918,13 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        json(response, 200, { status: await options.configuration.status() });
+        const snapshot = await options.configuration.read?.();
+        json(response, 200, {
+          status: await options.configuration.status(),
+          services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
+          runtime_services:
+            options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+        });
         return;
       }
       if (request.method === "GET" && pathname === "/api/configuration/read") {
@@ -2508,7 +2536,13 @@ export async function startWorkbenchHttp(
           json(response, 503, { code: "configuration-unavailable" });
           return;
         }
-        json(response, 200, { status: await options.configuration.status() });
+        const snapshot = await options.configuration.read?.();
+        json(response, 200, {
+          status: await options.configuration.status(),
+          services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
+          runtime_services:
+            options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+        });
         return;
       }
       if (pathname === "/api/configuration/read") {
@@ -2559,6 +2593,15 @@ export async function startWorkbenchHttp(
           command.sections.some((section) => !isConfigurationSection(section))
         )
           invalidInput();
+        if (
+          portal?.role === "member" &&
+          (command.sections as ConfigurationSection[]).some(
+            (section) => !MEMBER_ALLOWED_SECTIONS.has(section),
+          )
+        ) {
+          json(response, 403, { code: "admin-only" });
+          return;
+        }
         const snapshot = await options.configuration.publish(
           command.payload,
           command.baseline,
@@ -2590,6 +2633,15 @@ export async function startWorkbenchHttp(
           command.sections.some((section) => !isConfigurationSection(section))
         )
           invalidInput();
+        if (
+          portal?.role === "member" &&
+          (command.sections as ConfigurationSection[]).some(
+            (section) => !MEMBER_ALLOWED_SECTIONS.has(section),
+          )
+        ) {
+          json(response, 403, { code: "admin-only" });
+          return;
+        }
         object(
           command.configuration,
           CONFIGURATION_ROOT_KEYS.filter(
@@ -2617,6 +2669,33 @@ export async function startWorkbenchHttp(
         });
         return;
       }
+      if (pathname === "/api/configuration/account-service/reset") {
+        if (!options.configuration?.resetAccountService) {
+          json(response, 400, { code: "account-layer-not-applicable" });
+          return;
+        }
+        const command = object(value, ["category", "baseline"]);
+        if (
+          (command.category !== "parsing" && command.category !== "agents") ||
+          typeof command.baseline !== "string"
+        )
+          invalidInput();
+        const { snapshot, status } =
+          await options.configuration.resetAccountService(
+            command.category,
+            command.baseline,
+          );
+        json(response, 200, {
+          snapshot,
+          status,
+          ...runtimeConfigurationState(
+            options.configuration,
+            snapshot,
+            status.acquisition_routes,
+          ),
+        });
+        return;
+      }
       if (pathname === "/api/configuration/probe") {
         if (!options.configuration?.probe) {
           json(response, 503, { code: "configuration-probe-unavailable" });
@@ -2629,6 +2708,20 @@ export async function startWorkbenchHttp(
           typeof command.image !== "boolean"
         )
           invalidInput();
+        if (portal?.role === "member") {
+          const current = await options.configuration.read?.();
+          const services = current?.services ?? SYSTEM_SERVICES_SOURCE;
+          const allowed =
+            (command.owner === "parse" && services.parsing === "account") ||
+            ((command.owner === "provider" ||
+              command.owner === "model" ||
+              command.owner === "analyze") &&
+              services.agents === "account");
+          if (!allowed) {
+            json(response, 403, { code: "admin-only" });
+            return;
+          }
+        }
         const controller = new AbortController();
         const abort = () => controller.abort();
         response.once("close", abort);
@@ -2651,6 +2744,17 @@ export async function startWorkbenchHttp(
         }
         const command = object(value, ["edit", "baseline"]);
         if (typeof command.baseline !== "string") invalidInput();
+        if (portal?.role === "member") {
+          const editObj = command.edit as Record<string, unknown> | null;
+          const ns =
+            editObj && typeof editObj === "object" && !Array.isArray(editObj)
+              ? editObj.namespace
+              : undefined;
+          if (ns !== "mineru" && ns !== "model") {
+            json(response, 403, { code: "admin-only" });
+            return;
+          }
+        }
         const status = await options.configuration.credential(
           command.edit as TypeScriptCredentialEdit,
           command.baseline,

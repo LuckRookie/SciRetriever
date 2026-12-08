@@ -96,6 +96,7 @@ export interface WebSupervisorOptions {
     code: string;
     generation: number;
     account_id?: string;
+    pid?: number;
     exit_code?: number | null;
     signal?: string | null;
   }) => void;
@@ -174,6 +175,8 @@ class ManagedLibraryProcess {
   ready: WorkerReady | undefined;
   generation = 0;
   failed = false;
+  failureCode: string | null = null;
+  failureReason: string | null = null;
   configStale = false;
   lastRequestedAt = Date.now();
   state: ConfigurationApplyState = {
@@ -282,11 +285,13 @@ class ManagedLibraryProcess {
     code: string,
     exit_code?: number | null,
     signal?: string | null,
+    pid?: number,
   ) {
     this.ctx.options.onDiagnostic?.({
       code,
       generation: this.generation,
       account_id: this.accountId,
+      ...(pid === undefined ? {} : { pid }),
       ...(exit_code === undefined ? {} : { exit_code }),
       ...(signal === undefined ? {} : { signal }),
     });
@@ -529,7 +534,17 @@ class ManagedLibraryProcess {
   async status(): Promise<PortalLibraryStatus> {
     const open = this.isOpen;
     const busy = open ? await this.queryBusy() : false;
-    return { open, busy, failed: this.failed };
+    return {
+      open,
+      busy,
+      failed: this.failed,
+      ...(this.failed && this.failureCode
+        ? {
+            failure_code: this.failureCode,
+            failure_reason: this.failureReason,
+          }
+        : {}),
+    };
   }
 
   /** Resolve a live Unix socket path if already running/starting, or null when unavailable/closed. */
@@ -599,6 +614,8 @@ class ManagedLibraryProcess {
     if (this.portalStopping || this.gracefulStopping) return;
     this.backingOff = false;
     this.failed = false;
+    this.failureCode = null;
+    this.failureReason = null;
     this.configStale = false;
     this.ready = undefined;
     this.touch();
@@ -725,6 +742,7 @@ class ManagedLibraryProcess {
         workerReady = true;
         this.hasBeenReady = true;
         this.ready = r;
+        this.diagnostic("web-worker-ready", undefined, undefined, r.pid);
         this.touch();
         this.update({
           state: handoffBootstrap ? "applied" : "idle",
@@ -805,8 +823,8 @@ class ManagedLibraryProcess {
           p.reject(new WebSupervisorError("web-inspection-failed"));
         }
       } else if (message.event === "apply") {
-        // Spec §3.5: only the admin library can apply system configuration.
-        if (!this.alwaysOn) return;
+        // Spec §§3.5, 10.3: each library process coordinates its own generation handoff;
+        // only admin handoff marks other libraries stale (in ready handler).
         const request = message.request as ConfigurationApplyRequest;
         if (
           !request ||
@@ -857,12 +875,24 @@ class ManagedLibraryProcess {
         });
       } else if (message.event === "startup-failed") {
         startupFailed = true;
-        this.settleStartupWaiter(null);
-        if (
+        this.failed = true;
+        if (message.code === "account-configuration-invalid") {
+          this.failureCode = "account-configuration-invalid";
+          this.failureReason =
+            typeof message.reason === "string" && message.reason.length > 0
+              ? message.reason.slice(0, 256)
+              : "invalid account configuration";
+          this.diagnostic("account-configuration-invalid");
+          this.settleStartupWaiter(null);
+          this.rejectFirst(
+            new WebSupervisorError("account-configuration-invalid"),
+          );
+        } else if (
           message.code === "web-key-file-invalid" &&
           typeof message.key_file === "string"
         ) {
           this.diagnostic(message.code);
+          this.settleStartupWaiter(null);
           this.rejectFirst(
             new WebKeyFileError(
               message.key_file,
@@ -874,11 +904,13 @@ class ManagedLibraryProcess {
           typeof message.addition === "string"
         ) {
           this.diagnostic(message.code);
+          this.settleStartupWaiter(null);
           this.rejectFirst(
             new CatalogSchemaError(message.code, undefined, message.addition),
           );
         } else {
           this.diagnostic("web-startup-failed");
+          this.settleStartupWaiter(null);
           this.rejectFirst(new WebSupervisorError("web-startup-failed"));
         }
       } else if (message.event === "operator-stop") {
@@ -1059,6 +1091,8 @@ class ManagedLibraryProcess {
 
   reopen(): void {
     this.failed = false;
+    this.failureCode = null;
+    this.failureReason = null;
     this.backingOff = false;
     this.failures.length = 0;
     if (
@@ -1301,14 +1335,26 @@ export async function startWebSupervisor(
     if (!account || account.status !== "active") {
       return { ok: false, code: "library-unavailable" };
     }
+    const unavailableFor = (
+      lib?: ManagedLibraryProcess,
+    ): PortalLibraryResolution => ({
+      ok: false,
+      code: "library-unavailable",
+      ...(lib?.failureCode
+        ? {
+            failure_code: lib.failureCode,
+            failure_reason: lib.failureReason,
+          }
+        : {}),
+    });
     const existing = libraries.get(accountId);
     if (existing) {
-      if (existing.failed) return { ok: false, code: "library-unavailable" };
+      if (existing.failed) return unavailableFor(existing);
       const running = await existing.resolveRunningSocket();
       if (running) return { ok: true, socketPath: running };
       // Always-on admin library crashing/restarting returns 503 until ready.
       if (existing.alwaysOn) {
-        return { ok: false, code: "library-unavailable" };
+        return unavailableFor(existing);
       }
     }
 
@@ -1378,10 +1424,12 @@ export async function startWebSupervisor(
       return { ok: true, socketPath: startResult.socketPath };
     }
     if (startResult.kind === "error") {
-      return { ok: false, code: startResult.code };
+      return startResult.code === "library-capacity"
+        ? { ok: false, code: "library-capacity" }
+        : unavailableFor(libraries.get(accountId));
     }
     const socketPath = await startResult.promise;
-    if (!socketPath) return { ok: false, code: "library-unavailable" };
+    if (!socketPath) return unavailableFor(libraries.get(accountId));
     libraries.get(accountId)?.touch();
     return { ok: true, socketPath };
   }

@@ -157,7 +157,11 @@ import {
   parseConfiguration,
   type OrdinaryConfiguration,
 } from "../configuration/index.js";
-import { TypeScriptConfigurationOwner } from "../configuration/owner.js";
+import {
+  SYSTEM_SERVICES_SOURCE,
+  TypeScriptConfigurationOwner,
+  type ConfigurationServicesSource,
+} from "../configuration/owner.js";
 import { AnnotationReadService } from "../document/annotation-read.js";
 import { StructureAnnotationService } from "../document/annotations.js";
 import { ProofreadDocumentService } from "../document/proofread-publication.js";
@@ -358,6 +362,8 @@ export interface Application {
   readonly configuration: OrdinaryConfiguration;
   /** Owner revision of the ordinary configuration snapshot loaded at startup. */
   readonly configuration_revision: string;
+  /** Active layer source for parsing and agents services captured at startup (spec §10.2). */
+  readonly configuration_services: ConfigurationServicesSource;
   readonly credentials: CredentialBundle;
   readonly database: SqliteWorker;
   readonly files: FileStore;
@@ -565,6 +571,9 @@ export interface ApplicationOptions {
   readonly networkBudget?: NetworkBudgetCoordinator;
   readonly configurationSnapshot?: import("../configuration/owner.js").TypeScriptConfigurationSnapshot;
   readonly startupCredentials?: CredentialBundle;
+  /** System-layer configuration/credentials when an account overrides Agents (browser model stays system-owned, §10.1). */
+  readonly systemConfiguration?: OrdinaryConfiguration;
+  readonly systemCredentials?: CredentialBundle;
   readonly restartBootstrapPermit?: RestartBootstrapPermit;
   /** Explicit PDF inspection/rendering port for isolated integrations; production uses verified bundled PDF.js. */
   readonly proofreadPages?: PdfPages;
@@ -1450,16 +1459,55 @@ async function createApplicationOwned(
     const logger = createLogger("application");
     agentTraces = new AgentTraceService(database);
     await agentTraces.initialize();
+    const configurationServices: ConfigurationServicesSource =
+      configurationSnapshot.services ?? SYSTEM_SERVICES_SOURCE;
+    const primaryAgentModels =
+      configurationServices.agents === "account"
+        ? configuredAgentModels(configuration).filter(
+            (entry) => entry.role !== "browser",
+          )
+        : configuredAgentModels(configuration);
+    const primaryBindings = buildAgentBindings(
+      configuration,
+      credentials,
+      networkBudget,
+      (request) => configurationOwner.authorizeCurrentCredential(request),
+      (namespace, provider, field) =>
+        configurationOwner.hasCurrentCredential(namespace, provider, field),
+      options.agentTransportFactory,
+      primaryAgentModels,
+    );
+    const browserSystemBindings =
+      configurationServices.agents === "account" &&
+      options.systemConfiguration &&
+      options.systemCredentials &&
+      options.systemConfiguration.browser.enabled &&
+      options.systemConfiguration.browser.model
+        ? (() => {
+            const sysOwner = new TypeScriptConfigurationOwner(
+              options.systemHome ?? configurationOwner.home,
+            );
+            const browserModel = agentModel(
+              options.systemConfiguration,
+              "browser",
+              options.systemConfiguration.browser.model,
+            );
+            return browserModel
+              ? buildAgentBindings(
+                  options.systemConfiguration,
+                  options.systemCredentials,
+                  networkBudget,
+                  (request) => sysOwner.authorizeCurrentCredential(request),
+                  (namespace, provider, field) =>
+                    sysOwner.hasCurrentCredential(namespace, provider, field),
+                  options.agentTransportFactory,
+                  [browserModel],
+                )
+              : [];
+          })()
+        : [];
     agents = new DshAgentRuntime(
-      buildAgentBindings(
-        configuration,
-        credentials,
-        networkBudget,
-        (request) => configurationOwner.authorizeCurrentCredential(request),
-        (namespace, provider, field) =>
-          configurationOwner.hasCurrentCredential(namespace, provider, field),
-        options.agentTransportFactory,
-      ),
+      [...primaryBindings, ...browserSystemBindings],
       agentTraces,
     );
     browserAgentCapability = createBrowserCapability(agents);
@@ -2528,6 +2576,7 @@ async function createApplicationOwned(
       home,
       configuration,
       configuration_revision: configurationSnapshot.revision,
+      configuration_services: configurationServices,
       credentials,
       database,
       files,

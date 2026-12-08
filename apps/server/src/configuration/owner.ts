@@ -111,6 +111,27 @@ export class ConfigurationOwnerError extends Error {
   }
 }
 
+export class ConfigurationAdminOnlyError extends Error {
+  readonly code = "admin-only" as const;
+  constructor(message = "administrator role required for this configuration") {
+    super(message);
+    this.name = "ConfigurationAdminOnlyError";
+  }
+}
+
+export type ServiceConfigSource = "account" | "system";
+
+export interface ConfigurationServicesSource {
+  readonly parsing: ServiceConfigSource;
+  readonly agents: ServiceConfigSource;
+}
+
+export const SYSTEM_SERVICES_SOURCE: ConfigurationServicesSource =
+  Object.freeze({
+    parsing: "system",
+    agents: "system",
+  });
+
 export type ConfigurationSection =
   | "network"
   | "paths"
@@ -126,6 +147,7 @@ export type ConfigurationSection =
 export interface TypeScriptConfigurationSnapshot {
   readonly revision: string;
   readonly configuration: OrdinaryConfiguration;
+  readonly services?: ConfigurationServicesSource;
 }
 
 export interface TypeScriptConfigurationDiff
@@ -432,9 +454,15 @@ async function snapshot(
   await ensureHome(home);
   const bytes = await readBytes(home);
   if (bytes === null)
-    return { revision: "missing", configuration: parseConfiguration("") };
+    return {
+      revision: "missing",
+      configuration: parseConfiguration(""),
+    };
   const configuration = parseConfiguration(bytes);
-  return { revision: digest(bytes), configuration };
+  return {
+    revision: digest(bytes),
+    configuration,
+  };
 }
 
 function checkSections(sections: readonly ConfigurationSection[]): void {
@@ -874,13 +902,18 @@ export class TypeScriptConfigurationOwner {
     return this.publish(payload, baseline, sections, signal);
   }
 
+  async loadCredentials(signal?: AbortSignal): Promise<CredentialBundle> {
+    cancelled(signal);
+    return loadCredentialBundle(this.home);
+  }
+
   async status(
     signal?: AbortSignal,
     effective: readonly AcquisitionRoute[] | null = null,
   ): Promise<ConfigurationReadiness> {
     cancelled(signal);
-    const current = await snapshot(this.home);
-    const credentials = await loadCredentialBundle(this.home);
+    const current = await this.read(signal);
+    const credentials = await this.loadCredentials(signal);
     const preview = bundlePreview(credentials);
     return parseConfigurationReadiness({
       ...readiness(current.configuration, preview),
@@ -907,7 +940,7 @@ export class TypeScriptConfigurationOwner {
     effective: readonly AcquisitionRoute[] | null = null,
   ): Promise<AcquisitionRouteState> {
     cancelled(signal);
-    const credentials = await loadCredentialBundle(this.home);
+    const credentials = await this.loadCredentials(signal);
     return acquisitionRouteState(
       current.configuration,
       bundlePreview(credentials),
@@ -926,7 +959,7 @@ export class TypeScriptConfigurationOwner {
     signal?: AbortSignal,
   ): Promise<string | null> {
     cancelled(signal);
-    const bundle = await loadCredentialBundle(this.home);
+    const bundle = await this.loadCredentials(signal);
     if (request.namespace === "core" && request.provider === "proxy") {
       if (
         request.field !== "basic_auth" ||
@@ -997,7 +1030,7 @@ export class TypeScriptConfigurationOwner {
     signal?: AbortSignal,
   ): Promise<boolean> {
     cancelled(signal);
-    const bundle = await loadCredentialBundle(this.home);
+    const bundle = await this.loadCredentials(signal);
     const section =
       namespace === "provider"
         ? provider
@@ -1368,8 +1401,7 @@ export class ConfigurationProbeSession {
     seams: ConfigurationProbeSeams = {},
   ): Promise<ConfigurationProbeSession> {
     const snapshot = await owner.read();
-    const credentials =
-      seams.credentials ?? (await loadCredentialBundle(owner.home));
+    const credentials = seams.credentials ?? (await owner.loadCredentials());
     const network = seams.network ?? new NetworkBudgetCoordinator();
     const shared = {
       currentCredential: owner.authorizeCurrentCredential.bind(owner),

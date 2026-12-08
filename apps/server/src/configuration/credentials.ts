@@ -967,9 +967,9 @@ export function readProviderCredential(
   return claim.value;
 }
 
-export async function loadCredentialBundle(
-  home = homedir(),
-): Promise<CredentialBundle> {
+async function readCredentialFileBytes(
+  home: string,
+): Promise<Uint8Array | null> {
   const path = credentialPath(home);
   const directoryPath = join(resolve(home), ".sciretriever");
   let directoryFile: Awaited<ReturnType<typeof open>> | undefined;
@@ -985,8 +985,7 @@ export async function loadCredentialBundle(
       );
       directory = await directoryFile.stat();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        return makeBundle(new Map(), new Map(), new Map(), []);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     if (
@@ -999,8 +998,7 @@ export async function loadCredentialBundle(
     try {
       named = await lstat(path);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        return makeBundle(new Map(), new Map(), new Map(), []);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     if (
@@ -1036,7 +1034,7 @@ export async function loadCredentialBundle(
       after.nlink !== 1
     )
       invalid();
-    return parseCredentialText(bytes);
+    return bytes;
   } catch (error) {
     if (error instanceof CredentialBoundaryError) throw error;
     invalid();
@@ -1045,6 +1043,169 @@ export async function loadCredentialBundle(
     await directoryFile?.close().catch(() => undefined);
   }
   return invalid();
+}
+
+export async function loadCredentialBundle(
+  home = homedir(),
+): Promise<CredentialBundle> {
+  const bytes = await readCredentialFileBytes(home);
+  if (bytes === null) return makeBundle(new Map(), new Map(), new Map(), []);
+  return parseCredentialText(bytes);
+}
+
+const ACCOUNT_ALLOWED_CREDENTIAL_SECTIONS = new Set(["mineru", "providers"]);
+
+export class AccountCredentialSectionError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "AccountCredentialSectionError";
+  }
+}
+
+/**
+ * Parse account-layer credentials.toml strictly: ONLY `[mineru]` and `[providers.*]`
+ * are allowed (spec §10.1). Never includes secret values in error messages.
+ */
+export function parseAccountCredentialText(
+  input: string | Uint8Array,
+): CredentialBundle {
+  const size =
+    typeof input === "string"
+      ? Buffer.byteLength(input, "utf8")
+      : input.byteLength;
+  if (size > 1_048_576) {
+    throw new AccountCredentialSectionError(
+      "account credentials.toml exceeds 1 MiB size limit",
+    );
+  }
+  let raw: Record<string, unknown>;
+  try {
+    raw = parseToml(input);
+  } catch {
+    throw new AccountCredentialSectionError(
+      "account credentials.toml has invalid TOML syntax",
+    );
+  }
+  for (const section of Object.keys(raw)) {
+    if (!ACCOUNT_ALLOWED_CREDENTIAL_SECTIONS.has(section)) {
+      throw new AccountCredentialSectionError(
+        `disallowed credential section: ${section}`,
+      );
+    }
+  }
+  try {
+    return parseCredentialText(input);
+  } catch {
+    throw new AccountCredentialSectionError(
+      "account credentials.toml contains invalid credential entries",
+    );
+  }
+}
+
+export async function loadAccountCredentialBundle(
+  accountHome: string,
+): Promise<{ readonly bundle: CredentialBundle; readonly exists: boolean }> {
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readCredentialFileBytes(accountHome);
+  } catch {
+    throw new AccountCredentialSectionError(
+      "account credentials.toml failed file security check (permissions, symlink, or link count)",
+    );
+  }
+  if (bytes === null) {
+    return {
+      bundle: makeBundle(new Map(), new Map(), new Map(), []),
+      exists: false,
+    };
+  }
+  return { bundle: parseAccountCredentialText(bytes), exists: true };
+}
+
+/**
+ * Compose an effective runtime CredentialBundle from system and account layers (spec §10.2).
+ * Literature source credentials, proxy, and cloakbrowser always come from the system layer.
+ * `[mineru]` and `[providers.*]` come exclusively from whichever layer owns that service class.
+ */
+export function composeLayeredCredentialBundle(
+  systemBundle: CredentialBundle,
+  accountBundle: CredentialBundle,
+  services: {
+    readonly parsing: "account" | "system";
+    readonly agents: "account" | "system";
+  },
+): CredentialBundle {
+  const sys = bundles.get(systemBundle as object);
+  const acc = bundles.get(accountBundle as object);
+  if (!sys || !acc) invalid();
+  const providers = cloneClaims(sys.providers);
+  const models = cloneClaims(
+    services.agents === "account" ? acc.models : sys.models,
+  );
+  const core = new Map<string, CredentialClaims>();
+  for (const [key, claim] of sys.core) {
+    if (claim.provider !== "mineru") core.set(key, { ...claim });
+  }
+  const mineruSource = services.parsing === "account" ? acc.core : sys.core;
+  for (const [key, claim] of mineruSource) {
+    if (claim.provider === "mineru") core.set(key, { ...claim });
+  }
+  const previews: CredentialSectionPreview[] = [];
+  for (const item of sys.preview.sections) {
+    if (item.section === "mineru" || item.section.startsWith("providers."))
+      continue;
+    previews.push(item);
+  }
+  const mineruPreviews =
+    services.parsing === "account"
+      ? acc.preview.sections
+      : sys.preview.sections;
+  for (const item of mineruPreviews) {
+    if (item.section === "mineru") previews.push(item);
+  }
+  const modelPreviews =
+    services.agents === "account" ? acc.preview.sections : sys.preview.sections;
+  for (const item of modelPreviews) {
+    if (item.section.startsWith("providers.")) previews.push(item);
+  }
+  return makeBundle(providers, models, core, previews);
+}
+
+/**
+ * Remove all credentials for one account service class (`parsing` -> `[mineru]`,
+ * `agents` -> all `[providers.*]`). Returns rendered TOML bytes, or `null` if empty.
+ */
+export function removeAccountCredentialCategory(
+  bundle: CredentialBundle,
+  category: "parsing" | "agents",
+): Uint8Array | null {
+  const data = bundles.get(bundle as object);
+  if (!data) invalid();
+  const providers = cloneClaims(data.providers);
+  const models = category === "agents" ? new Map() : cloneClaims(data.models);
+  const core = cloneClaims(data.core);
+  if (category === "parsing") {
+    for (const [key, claim] of core) {
+      if (claim.provider === "mineru") core.delete(key);
+    }
+  }
+  if (providers.size === 0 && models.size === 0 && core.size === 0) {
+    return null;
+  }
+  const next = makeBundle(providers, models, core, []);
+  const bytes = renderCredentialBundle(bundles.get(next as object)!);
+  parseAccountCredentialText(bytes);
+  return bytes;
+}
+
+export async function unlinkCredentialFile(home: string): Promise<void> {
+  if (typeof home !== "string" || !home.startsWith("/")) invalid();
+  const path = credentialPath(home);
+  const { unlink } = await import("node:fs/promises");
+  await unlink(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new CredentialBoundaryError();
+  });
 }
 
 function proxyOrigin(value: unknown): string {

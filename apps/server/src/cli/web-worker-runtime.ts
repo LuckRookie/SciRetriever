@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { startProductionWorkbench } from "../bootstrap/workbench.js";
+import { AccountConfigurationError } from "../configuration/account-layer.js";
 import { loadAccountLibraryContext } from "../configuration/account-library.js";
 import {
   sourceConfiguration,
@@ -55,19 +56,24 @@ export function runWebWorker(
     return closing;
   }
   async function boot(request: WebWorkerStart): Promise<void> {
-    const { owner, rawSnapshot, snapshot, credentials } =
-      await loadAccountLibraryContext(
-        request.system_home,
-        request.library_home,
-        {
-          ensureAdminStoragePaths:
-            !request.handoff && request.role !== "member",
-        },
-      );
+    const {
+      owner,
+      snapshot,
+      credentials,
+      systemConfiguration,
+      systemCredentials,
+    } = await loadAccountLibraryContext(
+      request.system_home,
+      request.library_home,
+      {
+        ensureAdminStoragePaths: !request.handoff && request.role !== "member",
+        role: request.role,
+      },
+    );
     if (
       request.target_binding_revision &&
       sourceBindingRevision(
-        rawSnapshot.configuration,
+        snapshot.configuration,
         bundlePreview(credentials),
       ) !== request.target_binding_revision
     )
@@ -100,6 +106,8 @@ export function runWebWorker(
         configurationOwner: owner,
         configurationSnapshot: snapshot,
         startupCredentials: credentials,
+        systemConfiguration,
+        systemCredentials,
         ...(request.handoff
           ? {
               restartBootstrapPermit: issueRestartBootstrapPermit(
@@ -232,16 +240,18 @@ export function runWebWorker(
           send(
             packet({
               event: "startup-failed",
-              ...(keyError
-                ? {
-                    code: keyError.code,
-                    key_file: keyError.keyFile,
-                    reason: keyError.reason,
-                  }
-                : error instanceof CatalogSchemaError &&
-                    error.code === "catalog-addition-required"
-                  ? { code: error.code, addition: error.addition }
-                  : {}),
+              ...(error instanceof AccountConfigurationError
+                ? { code: error.code, reason: error.reason }
+                : keyError
+                  ? {
+                      code: keyError.code,
+                      key_file: keyError.keyFile,
+                      reason: keyError.reason,
+                    }
+                  : error instanceof CatalogSchemaError &&
+                      error.code === "catalog-addition-required"
+                    ? { code: error.code, addition: error.addition }
+                    : {}),
             }),
           );
           process.exitCode = 1;
