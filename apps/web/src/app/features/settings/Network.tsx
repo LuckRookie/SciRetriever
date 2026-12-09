@@ -365,7 +365,7 @@ function RouteSwitch({
 }
 
 /**
- * “设置 → 网络” (page specs; ADR 0056): 代理 and 走代理. The address and its
+ * “设置 → 网络” (page specs; ADR 0056): 代理 and 使用代理的服务. The address and its
  * authentication are edited in their rows; a requester's switch saves as
  * it flips. Services on this machine or the local network are not listed:
  * they always connect directly.
@@ -434,7 +434,7 @@ export function NetworkSettings({
           ) : null}
         </Rows>
       </RowSection>
-      <RowSection title="走代理">
+      <RowSection title="使用代理的服务">
         {saved.proxy ? (
           <Rows>
             <ExpandRow
@@ -514,7 +514,7 @@ export function NetworkSettings({
                 error={mineruSave.error}
               >
                 <Switch
-                  aria-label="解析服务走代理"
+                  aria-label="解析服务使用代理"
                   isSelected={shown.mineru}
                   onChange={(on) =>
                     change({ ...shown, mineru: on }, mineruSave)
@@ -528,7 +528,7 @@ export function NetworkSettings({
               error={browserSave.error}
             >
               <Switch
-                aria-label="浏览器走代理"
+                aria-label="浏览器使用代理"
                 isSelected={shown.browser}
                 onChange={(on) =>
                   change({ ...shown, browser: on }, browserSave)

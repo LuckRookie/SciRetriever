@@ -94,9 +94,9 @@ it("edits the proxy in its row, saves each requester as its switch flips, tests 
         .textContent(),
     ).toContain("http://127.0.0.1:7890");
 
-    // 走代理: each switch saves as it flips, “已保存” beside it.
+    // 使用代理的服务: each switch saves as it flips, “已保存” beside it.
     let saved = published();
-    await flip("浏览器走代理");
+    await flip("浏览器使用代理");
     expect((await saved).status()).toBe(200);
     await page
       .locator(".ui-row", { hasText: "浏览器" })
