@@ -26,6 +26,16 @@ export interface ProgressAction {
   /** 撤销 of an intake batch: the withdrawal's estimate first, then done. */
   readonly withdraw?: { readonly batch: string; readonly label: string };
 }
+/** A line that opens a list of lines, in groups a title may head. */
+export interface ProgressListing {
+  readonly summary: string;
+  readonly groups: readonly {
+    readonly title: string | null;
+    readonly lines: readonly string[];
+  }[];
+  /** One quiet sentence after the list. */
+  readonly foot?: string;
+}
 export type ProgressState =
   /** Working; stage and elapsed time, a bar only from real counts. */
   | "running"
@@ -64,8 +74,13 @@ export interface ProgressItem {
   } | null;
   /** After the count: the step within the stage (“认篇 2 / 5 · 用标题找”). */
   readonly detail: string;
-  /** Lines under the stage, such as files that were not recognized. */
+  /** Lines under the stage, such as why exports were not paired. */
   readonly notes: readonly string[];
+  /**
+   * One line under the stage that opens a list (展开), such as the files a
+   * drop skipped: “已跳过 n 个非 PDF 文件 · …”, then each by its path.
+   */
+  readonly listing: ProgressListing | null;
   readonly actions: readonly ProgressAction[];
   /** The server task it follows, when there is one. */
   readonly taskId: string | null;
@@ -96,6 +111,7 @@ export interface ProgressStart {
   readonly taskId?: string | null;
   readonly literatureIds?: readonly string[];
   readonly notes?: readonly string[];
+  readonly listing?: ProgressListing | null;
   readonly actions?: readonly ProgressAction[];
   readonly local?: boolean;
   readonly startedAt?: number;
@@ -108,6 +124,7 @@ export type ProgressPatch = Partial<
     | "count"
     | "detail"
     | "notes"
+    | "listing"
     | "actions"
     | "taskId"
     | "state"
@@ -170,6 +187,7 @@ export function createProgressStore(now: () => number = Date.now) {
         count: input.count ?? null,
         detail: input.detail ?? "",
         notes: input.notes ?? [],
+        listing: input.listing ?? null,
         actions: input.actions ?? [],
         taskId: input.taskId ?? null,
         paper: input.paper ?? null,

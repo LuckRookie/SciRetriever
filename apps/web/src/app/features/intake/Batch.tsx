@@ -12,7 +12,10 @@ import {
   Definition,
   Definitions,
   ErrorNotice,
+  ExpandRow,
+  FoldList,
   Menu,
+  Rows,
   TextField,
 } from "../../components/index.js";
 import { invalidateLibraryContents, useApi } from "../../data/query.js";
@@ -54,7 +57,7 @@ import { openBatch } from "../library/Folders.js";
 import { AcquireDialog } from "../library/AcquireDialog.js";
 import { errorMessage, intakeStrings, shortTime } from "../../strings.js";
 import { BatchBadge, Counts, MergedLine, PartsBar } from "./batch-parts.js";
-import { unrecognized } from "./Dropzone.js";
+import { skippedByBatch } from "../../data/intake-drop.js";
 import { ParseDialog } from "./ParseDialog.js";
 import { LookupCounts, LookupLines, LookupReport } from "./LookupBatch.js";
 import {
@@ -644,7 +647,8 @@ export function BatchPage({ id }: { id: string }) {
   });
   const [acquire, setAcquire] = useState(false),
     [parse, setParse] = useState(false),
-    [withdrawing, setWithdrawing] = useState(false);
+    [withdrawing, setWithdrawing] = useState(false),
+    [skippedOpen, setSkippedOpen] = useState(false);
   const { upload, start } = useUploader(api, id, refresh);
   const folder = folders.get(id);
   useEffect(() => {
@@ -698,7 +702,8 @@ export function BatchPage({ id }: { id: string }) {
   );
   const followUp =
     state === "running" || state === "finished" || state === "cancelled";
-  const left = unrecognized.get(id) ?? [];
+  // What the drop that made this batch skipped, while this page lives.
+  const skipped = skippedByBatch.get(id) ?? null;
   // A withdrawal or restoration done on this page shows its report.
   const known = withdrawalReports.get(id);
   return (
@@ -803,15 +808,22 @@ export function BatchPage({ id }: { id: string }) {
       {!withdrawn && known?.kind === "restored" ? (
         <WithdrawalReport report={known.report} kind="restored" />
       ) : null}
-      {left.length ? (
-        <ul className="intake-drop-unknown" aria-label="无法识别的文件">
-          {left.map((file, index) => (
-            <li key={`${file}:${index}`}>无法识别此文件的格式：{file}</li>
-          ))}
-          <li className="ui-description">
-            {intakeStrings.supported}。以上文件未上传。
-          </li>
-        </ul>
+      {skipped ? (
+        <Rows label="跳过的文件">
+          <ExpandRow
+            plain
+            name={skipped.summary}
+            open={skippedOpen}
+            onOpenChange={setSkippedOpen}
+            body={
+              <FoldList
+                groups={skipped.groups}
+                foot={skipped.foot}
+                label={skipped.summary}
+              />
+            }
+          />
+        </Rows>
       ) : null}
       {action.isError ? (
         <ErrorNotice message={errorMessage(action.error)} />

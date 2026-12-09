@@ -3,11 +3,17 @@ import { ApiError, type ApiClient } from "./api.js";
 import { intakeRoute, readSummary, type BatchSummary } from "./imports.js";
 import { isCollecting, isOpen, readIntakeBatch } from "./intake-batches.js";
 import {
-  dropProblem,
   hiddenInFolder,
+  planDrop,
+  refusedInWindow,
+  skippedByBatch,
+  skippedListing,
   sortDrop,
-  submitDrop,
+  submitBatch,
+  type DropPlan,
+  type DroppedExport,
   type DroppedFile,
+  type PlannedBatch,
 } from "./intake-drop.js";
 import { PHASE_WORDS, batchPhase, type IntakePhase } from "./intake-words.js";
 import {
@@ -18,7 +24,7 @@ import {
 } from "./progress.js";
 import { navigate } from "./url.js";
 import { emptyQuery } from "./library.js";
-import { errorMessage } from "../strings.js";
+import { errorMessage, intakeStrings } from "../strings.js";
 
 /**
  * Intake in “进行中” (page specs “进行中”, “把文件拖进网页”): files sent,
@@ -352,11 +358,12 @@ export async function startIntake(
 }
 
 /**
- * Files dropped into the window, or PDFs into 找文献 → 文件 (page specs “把
- * 文件拖进网页”): one file batch, its files sent, the papers recognized and —
- * PDFs only — taken in by the service, into the target folder kept on the
- * batch, while the person stays where they are. Files not recognized are
- * never sent and are listed in the item.
+ * Files dropped into the window (page specs “把文件拖进网页”): read, sorted
+ * into batches (technical 03 6.4.19), each batch's files sent, the papers
+ * recognized and taken in by the service, into the target folder kept on
+ * every batch, while the person stays where they are. “正在读取文件” until
+ * the drop is sorted. Skipped files are never sent; the first item lists
+ * them. Gives the batches made.
  */
 export async function importDropped(
   api: ApiClient,
@@ -364,7 +371,7 @@ export async function importDropped(
   folder: FolderRef | null,
   onChanged: () => void,
   store: ProgressStore = shellProgress,
-): Promise<string | null> {
+): Promise<string[]> {
   const visible = files.filter((f) => !hiddenInFolder(f));
   const pdfLike = visible.filter((f) => /\.pdf$/iu.test(f.file.name)).length;
   const what =
@@ -376,27 +383,114 @@ export async function importDropped(
     stage: "正在读取文件",
     kind: "intake",
   });
-  const sorted = await sortDrop(visible);
-  const unknown = sorted.unknown.map(
-    (entry) => `无法识别此文件的格式：${entry.file.name}`,
-  );
-  const problem = dropProblem(sorted);
-  const exported = sorted.exports[0];
-  if (problem || (exported && !exported.format)) {
-    store.update(item, { notes: unknown });
-    store.fail(
-      item,
-      problem ??
-        "无法识别导出文件的格式；请在“找文献 → 文件”中选择格式后再放入。",
-    );
-    return null;
+  let plan: DropPlan;
+  try {
+    plan = planDrop(await sortDrop(visible), refusedInWindow);
+  } catch (error) {
+    store.fail(item, `读取文件失败：${errorMessage(error)}`);
+    return [];
   }
+  return importPlan(api, plan, { folder, onChanged, store, item });
+}
+
+/** A batch's item before the batch has its name: “导入 n 个 PDF”, “导入 a.bib”. */
+export const plannedTitle = (
+  planned: PlannedBatch,
+  folder: { label: string } | null,
+) =>
+  `导入 ${
+    planned.export
+      ? planned.export.file.name
+      : `${planned.pdfs.length.toLocaleString()} 个 PDF`
+  }${folder ? ` 到「${folder.label}」` : ""}`;
+
+export interface PlanOptions {
+  /** The target folder of every batch of the drop. */
+  readonly folder: FolderRef | null;
+  readonly onChanged: () => void;
+  readonly store?: ProgressStore;
+  /** The item started while the files were read: it follows the first batch. */
+  readonly item?: string;
+  /** The format an export goes in; the recognized one unless chosen. */
+  readonly formatOf?: (exported: DroppedExport) => string | null;
+}
+/**
+ * A drop sorted into batches (technical 03 6.4.19), each followed in its own
+ * item (page specs “把文件拖进网页”): the file batch first, then the
+ * exports' batches. The files skipped, and why exports were not paired, are
+ * told in the first item. With no batch at all, that item says why.
+ */
+export async function importPlan(
+  api: ApiClient,
+  plan: DropPlan,
+  options: PlanOptions,
+): Promise<string[]> {
+  const { folder, onChanged } = options;
+  const store = options.store ?? shellProgress;
+  const formatOf =
+    options.formatOf ?? ((exported: DroppedExport) => exported.format);
+  const listing = skippedListing(plan);
+  const first =
+    options.item ??
+    store.start({
+      title: plan.batches[0] ? plannedTitle(plan.batches[0], folder) : "导入",
+      stage: "正在读取文件",
+      kind: "intake",
+    });
+  store.update(first, {
+    listing,
+    notes: plan.ambiguous ? [intakeStrings.ambiguousExports] : [],
+  });
+  if (!plan.batches.length) {
+    store.fail(first, intakeStrings.nothingToImport);
+    return [];
+  }
+  // The later batches' items, started last to first: newest show on top,
+  // so they read in the batches' order under one another.
+  const items = plan.batches.map(() => first);
+  for (let at = plan.batches.length - 1; at > 0; at--)
+    items[at] = store.start({
+      title: plannedTitle(plan.batches[at]!, folder),
+      stage: PHASE_WORDS.sending,
+      kind: "intake",
+    });
+  const made = await Promise.all(
+    plan.batches.map((planned, at) =>
+      runBatch(
+        api,
+        planned,
+        planned.export ? formatOf(planned.export) : null,
+        items[at]!,
+        folder,
+        onChanged,
+        store,
+        (id) => {
+          // The first batch's page tells the skipped files too.
+          if (at === 0 && listing) skippedByBatch.set(id, listing);
+        },
+      ),
+    ),
+  );
+  return made.filter((id): id is string => !!id);
+}
+
+/** One batch of a drop: made, its files sent, then followed to its end. */
+async function runBatch(
+  api: ApiClient,
+  planned: PlannedBatch,
+  format: string | null,
+  item: string,
+  folder: FolderRef | null,
+  onChanged: () => void,
+  store: ProgressStore,
+  onCreated: (batch: string) => void,
+): Promise<string | null> {
   const sending = new AbortController();
   let batch: string | null = null;
   store.update(item, {
+    title: plannedTitle(planned, folder),
     stage: PHASE_WORDS.sending,
-    count: { done: 0, total: sorted.pdfs.length },
-    notes: unknown,
+    count: planned.pdfs.length ? { done: 0, total: planned.pdfs.length } : null,
     actions: [
       cancelBatch(
         api,
@@ -408,10 +502,10 @@ export async function importDropped(
     ],
   });
   try {
-    await submitDrop(
+    await submitBatch(
       api,
-      sorted,
-      exported?.format ?? null,
+      planned,
+      format,
       (done, total) => {
         if (!sending.signal.aborted)
           store.update(item, {
@@ -426,6 +520,7 @@ export async function importDropped(
         onCreated: (id) => {
           batch = id;
           store.update(item, { batch: id });
+          onCreated(id);
         },
       },
     );

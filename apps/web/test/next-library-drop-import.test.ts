@@ -189,7 +189,8 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
       .toBe(String(Number(before) + 2));
     expect(new URL(page.url()).searchParams.get("session")).toBeNull();
 
-    // Nothing usable (no PDF, no export): no batch; the item names the files.
+    // Nothing usable (no PDF, no export): no batch; the item's one line
+    // opens the files skipped.
     const madeBefore = intake.created.length;
     await hold(list, [{ name: "notes.txt", bytes: [104, 105] }]);
     await release(list);
@@ -197,9 +198,15 @@ it("takes dropped PDFs and exports in once recognized, into a hovered folder, su
     await expect
       .poll(() => status(nothing))
       .toBe("无可导入的文件：仅接受 PDF 和书目导出文件。");
-    expect(
-      await nothing.locator(".progress-item-notes").textContent(),
-    ).toContain("notes.txt");
+    const line = nothing.getByRole("button", {
+      name: "已跳过 1 个非 PDF 文件 · txt 1",
+    });
+    expect(await line.getAttribute("aria-expanded")).toBe("false");
+    await line.click();
+    await nothing
+      .getByRole("group", { name: "已跳过 1 个非 PDF 文件 · txt 1" })
+      .getByText("notes.txt", { exact: true })
+      .waitFor();
     expect(intake.created.length).toBe(madeBefore);
     expect(await nothing.locator(".progress-item-time").count()).toBe(0);
     await nothing.getByRole("button", { name: /^关闭/u }).click();
@@ -516,6 +523,18 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
         path: "论文集/.cache/hidden.pdf",
         bytes: paperPdf("A hidden copy", "10.5555/leaf-hidden"),
       },
+      // A stray export naming none of these files, and a file of another
+      // kind: skipped, and the PDFs still go in by their layout (6.4.19).
+      {
+        path: "论文集/references.bib",
+        bytes: [
+          ...Buffer.from("@article{x,\n  title = {Not in this folder}\n}\n"),
+        ],
+      },
+      {
+        path: "论文集/含能/thesis.caj",
+        bytes: [0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3, 4],
+      },
     ];
     const holdFolder = (at: Locator, drop: boolean) =>
       at.evaluate(
@@ -632,6 +651,18 @@ it("builds a dropped folder's layout under the sidebar folder it lands on, paper
         exact: true,
       })
       .waitFor({ timeout: 30_000 });
+    // The files skipped: one line in the item, the list under it.
+    const skipped = area.getByRole("button", {
+      name: "已跳过 2 个非 PDF 文件 · bib 1 · caj 1",
+    });
+    await skipped.click();
+    const list = area.getByRole("group", {
+      name: "已跳过 2 个非 PDF 文件 · bib 1 · caj 1",
+    });
+    await list.getByText("论文集/含能/thesis.caj", { exact: true }).waitFor();
+    await list.getByText("书目导出文件，未使用", { exact: true }).waitFor();
+    await list.getByText("论文集/references.bib", { exact: true }).waitFor();
+    await shot(page, "folder-drop-skipped");
 
     // The tree is read again: 拖入 › 论文集 › 含能 › 四唑, 呋咱; each paper
     // in its own leaf, none in the levels above.

@@ -264,6 +264,13 @@ export const intakeStrings = {
   encodingRefused: (format: string) =>
     `此文件不是 UTF-8 编码，${format} 仅接受 UTF-8；请另存为 UTF-8 后再放入，或选择其他格式。`,
   undecodable: "此文件既不是 UTF-8 也不是 GB18030 编码，无法读取文字。",
+  /** How a drop is sorted into batches (technical 03 6.4.19). */
+  overLimit: "导出文件超过 7 MiB，请拆分为多个文件分别放入。",
+  formatUnknownInWindow: "格式无法识别，请在“找文献 → 文件”中放入并选择格式",
+  unusedExports: "书目导出文件，未使用",
+  ambiguousExports:
+    "几个导出文件都写到了本次的文件，均未配对；要按导出文件配对，请分别放入",
+  nothingToImport: "无可导入的文件：仅接受 PDF 和书目导出文件。",
   /** A batch's “批注” item (literature materials 6.4.13). */
   annotationsImportable: "可导入",
   annotationsImported: "已导入",

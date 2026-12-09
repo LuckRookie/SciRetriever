@@ -296,10 +296,15 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
     );
     await filesTab(page);
     await page.getByLabel("选择文件夹", { exact: true }).setInputFiles(folder);
-    await page
-      .getByText(/同时放入 1 个 PDF，按导出文件中的路径配对/u)
+    // The export's row says how many PDFs it names; no other PDF is left.
+    const plan = page.getByRole("group", { name: "本次放入" });
+    await plan
+      .locator('[data-item="export"]')
+      .getByText("配对 1 个 PDF")
       .waitFor();
+    expect(await plan.locator('[data-item="pdfs"]').count()).toBe(0);
     await page.getByRole("button", { name: "继续", exact: true }).click();
+    // One batch: its page opens.
     const view = page.getByRole("region", { name: "批次", exact: true });
     await view.getByRole("heading", { name: "My Library.bib" }).waitFor();
     const items = sent.filter((r) => r.path.endsWith("/file-items"));
@@ -312,6 +317,50 @@ it("pairs an export with the PDFs of the folder put in with it by the path it gi
       .waitFor({ timeout: 30_000 });
     expect(await view.getByText(/未配对的文件/u).count()).toBe(0);
     expect(sent.some((r) => r.path.endsWith("/confirm"))).toBe(false);
+
+    // A PDF the export does not name goes in a file batch of its own, with
+    // the folder layout; two batches, so you stay on 找文献 (6.4.19).
+    await view.getByRole("button", { name: "返回找文献" }).click();
+    const second = join(root, "Second");
+    await mkdir(join(second, "files", "8"), { recursive: true });
+    await writeFile(
+      join(second, "Second.bib"),
+      "@article{two,\n  title = {Second paired paper},\n  doi = {10.5555/paired-two},\n  year = {2025},\n  file = {Full Text PDF:files/8/second.pdf:application/pdf}\n}\n",
+    );
+    await writeFile(
+      join(second, "files", "8", "second.pdf"),
+      workbenchPdf("10.5555/paired-two"),
+    );
+    await writeFile(
+      join(second, "loose.pdf"),
+      Buffer.from(
+        paperPdf("A loose paper beside the export", "10.5555/loose-one"),
+      ),
+    );
+    await filesTab(page);
+    const madeBefore = sent.filter(
+      (r) => r.path === "/api/v1/intake/batches",
+    ).length;
+    await page.getByLabel("选择文件夹", { exact: true }).setInputFiles(second);
+    await plan
+      .locator('[data-item="pdfs"]')
+      .getByText("1 个 PDF", { exact: true })
+      .waitFor();
+    await page.getByRole("button", { name: "继续", exact: true }).click();
+    const area = page.getByRole("region", { name: "进行中" });
+    await area
+      .getByRole("listitem", { name: "导入 · Second.bib", exact: true })
+      .waitFor({ timeout: 30_000 });
+    expect(new URL(page.url()).searchParams.get("session")).toBeNull();
+    const made = sent
+      .filter((r) => r.path === "/api/v1/intake/batches")
+      .slice(madeBefore)
+      .map((r) => (r.body as { request: Record<string, unknown> }).request);
+    expect(made).toEqual([
+      expect.objectContaining({ format: "file", path_folders: true }),
+      expect.objectContaining({ format: "bibtex", file_name: "Second.bib" }),
+    ]);
+    expect(made[1]).not.toHaveProperty("path_folders");
     expect(w.errors).toEqual([]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -337,13 +386,26 @@ it("lists files it cannot recognize, names the supported formats, and sends noth
         buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       },
     ]);
-    const unknown = page.getByRole("list", { name: "无法识别的文件" });
-    await unknown.getByText("无法识别此文件的格式：notes.txt").waitFor();
-    await unknown.getByText("无法识别此文件的格式：figure.png").waitFor();
+    // One line for the files skipped; pressed, it lists them and says
+    // which formats are taken. Nothing to import: no batch.
+    const skipped = page.getByRole("button", {
+      name: "已跳过 2 个非 PDF 文件 · png 1 · txt 1",
+      exact: true,
+    });
+    await skipped.click();
+    const unknown = page.getByRole("group", {
+      name: "已跳过 2 个非 PDF 文件 · png 1 · txt 1",
+    });
+    await unknown.getByText("notes.txt", { exact: true }).waitFor();
+    await unknown.getByText("figure.png", { exact: true }).waitFor();
     await unknown
       .getByText(
         "支持 PDF；BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（.enw、.xml）、NoteExpress（.net）导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本。",
       )
+      .waitFor();
+    await page
+      .getByRole("alert")
+      .getByText("无可导入的文件：仅接受 PDF 和书目导出文件。")
       .waitFor();
     expect(sent).toEqual([]);
     expect(new URL(page.url()).searchParams.get("session")).toBeNull();
@@ -354,9 +416,12 @@ it("lists files it cannot recognize, names the supported formats, and sends noth
       mimeType: "application/xml",
       buffer: Buffer.from('<?xml version="1.0"?>\n<catalog/>'),
     });
-    await page.getByText("未能识别格式，请选择。").waitFor();
+    // Its row's format is empty, and 继续 waits for one.
     const proceed = page.getByRole("button", { name: "继续", exact: true });
-    expect(await proceed.isDisabled()).toBe(true);
+    await expect.poll(() => proceed.isDisabled()).toBe(true);
+    expect(
+      await page.getByRole("button", { name: "格式" }).textContent(),
+    ).toContain("请选择");
     await page.getByRole("button", { name: "格式" }).click();
     expect(await page.getByRole("option").allTextContents()).toEqual([
       "请选择",
@@ -416,9 +481,9 @@ it("reads a GB18030 NoteExpress text from 知网 as its format, says how it was 
     await expect
       .poll(() => page.getByRole("button", { name: "格式" }).textContent())
       .toContain("NoteExpress");
-    await page
-      .getByText("导出文件 CNKI-20261126.txt · 按 GB18030 编码读出")
-      .waitFor();
+    const row = page.locator('[data-item="export"]');
+    await row.locator(".ui-row-name").getByText("CNKI-20261126.txt").waitFor();
+    await row.getByText("按 GB18030 编码读出", { exact: true }).waitFor();
     if (shots)
       await page.screenshot({
         path: join(shots, "intake-files-recognized.png"),

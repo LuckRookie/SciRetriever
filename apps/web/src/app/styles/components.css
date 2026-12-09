@@ -2153,6 +2153,76 @@
   .ui-row-form-note[data-tone="done"] {
     color: var(--status-done);
   }
+  /* A long list opened under its line (FoldList): quiet small lines, the
+     list scrolling inside past its height, never pushing the page. */
+  .ui-fold-list {
+    max-height: 240px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 2px 0 6px;
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    line-height: 1.6;
+  }
+  .ui-item .ui-fold-list {
+    padding: 0 14px 12px;
+  }
+  .ui-fold-list ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ui-fold-list li {
+    overflow-wrap: anywhere;
+  }
+  .ui-fold-list-title,
+  .ui-fold-list-foot {
+    margin: 6px 0 0;
+    color: var(--fg3);
+  }
+  .ui-fold-list > div:first-child > .ui-fold-list-title {
+    margin-top: 0;
+  }
+  /* A line that opens a list outside a block of rows (FoldLine): its words
+     are the button, › after them turns down with the fold. */
+  .ui-fold-line-hit {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  /* The summary breaks only at its spaces, never inside “其他” or “ppt 4”. */
+  .ui-fold-line-hit > span:first-child {
+    word-break: keep-all;
+  }
+  .ui-fold-line-hit:hover {
+    color: var(--fg);
+  }
+  .ui-fold-line-hit:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+  .ui-fold-line-mark {
+    display: inline-flex;
+    flex: none;
+    color: var(--fg3);
+  }
+  .ui-fold-line-mark svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ui-fold-line-hit[aria-expanded="true"] > [data-turn] > svg {
+    transform: none;
+  }
   .ui-row-form-actions {
     grid-column: 1 / -1;
     display: flex;

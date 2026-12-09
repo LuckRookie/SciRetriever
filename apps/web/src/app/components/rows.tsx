@@ -269,6 +269,78 @@ export function ExpandRow({
   );
 }
 
+/**
+ * A long list opened under its line (a row, or a line in “进行中”): lines
+ * in groups a quiet title may head, then one quiet sentence; past its
+ * height it scrolls inside.
+ */
+export function FoldList({
+  groups,
+  foot,
+  label,
+}: {
+  groups: readonly {
+    readonly title: string | null;
+    readonly lines: readonly string[];
+  }[];
+  foot?: string;
+  label?: string;
+}) {
+  return (
+    <div
+      className="ui-fold-list"
+      {...(label ? { role: "group", "aria-label": label } : {})}
+    >
+      {groups.map((group, index) => (
+        <div key={group.title ?? `group-${index}`}>
+          {group.title ? (
+            <p className="ui-fold-list-title">{group.title}</p>
+          ) : null}
+          <ul>
+            {group.lines.map((line, at) => (
+              <li key={`${line}:${at}`}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {foot ? <p className="ui-fold-list-foot">{foot}</p> : null}
+    </div>
+  );
+}
+/**
+ * One line that opens what is under it (展开), outside a block of rows: the
+ * line is the button, › turns with it.
+ */
+export function FoldLine({
+  summary,
+  children,
+}: {
+  summary: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const panel = useId();
+  return (
+    <div className="ui-fold-line">
+      <button
+        type="button"
+        className="ui-fold-line-hit"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={() => setOpen(!open)}
+      >
+        <span>{summary}</span>
+        <span className="ui-fold-line-mark" data-turn="" aria-hidden="true">
+          <Icon name="chevron" />
+        </span>
+      </button>
+      <Reveal open={open} id={panel}>
+        {children}
+      </Reveal>
+    </div>
+  );
+}
+
 export interface RowOption {
   id: string;
   label: string;

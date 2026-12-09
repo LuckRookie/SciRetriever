@@ -192,6 +192,11 @@
     color: var(--fg3);
     font-size: var(--text-caption);
   }
+  /* What a drop skipped: one line in the state's ink, its list opening
+     under it in the notes' small type. */
+  .progress-item-listing {
+    color: var(--fg2);
+  }
   /* The small ring beside 任务 and in the chip: it turns while work runs. */
   .progress-ring {
     display: inline-block;

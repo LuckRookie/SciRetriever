@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { IntakeBatchId } from "@sciretriever/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "../components/index.js";
+import { Button, FoldLine, FoldList } from "../components/index.js";
 import { useApi } from "../data/query.js";
 import { navigate } from "../data/url.js";
 import { paperTitle, readLiterature } from "../data/library.js";
@@ -169,6 +169,18 @@ function Item({
             <li key={`${note}:${i}`}>{note}</li>
           ))}
         </ul>
+      ) : null}
+      {item.listing ? (
+        // One line however many: the list opens under it (展开).
+        <div className="progress-item-listing">
+          <FoldLine summary={item.listing.summary}>
+            <FoldList
+              groups={item.listing.groups}
+              {...(item.listing.foot ? { foot: item.listing.foot } : {})}
+              label={item.listing.summary}
+            />
+          </FoldLine>
+        </div>
       ) : null}
     </li>
   );

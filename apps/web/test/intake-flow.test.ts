@@ -243,6 +243,52 @@ it("builds a dropped folder's layout under the one target folder and says how ma
   ).not.toHaveProperty("path_folders");
 });
 
+it("sorts one drop into a file batch and a batch per export, each its own item, the first telling what was skipped and why none was paired (technical 03 6.4.19)", async () => {
+  const store = createProgressStore();
+  const { api, calls } = fakeApi([batchValue("finished", { created: 1 })]);
+  const bib = (key: string) =>
+    new File(
+      [
+        `@article{${key},\n  title = {X},\n  file = {:x.pdf:application/pdf}\n}\n`,
+      ],
+      `${key}.bib`,
+    );
+  await importDropped(
+    api,
+    [
+      { file: bib("b"), path: null },
+      { file: bib("a"), path: null },
+      pdf("x.pdf"),
+      { file: new File(["slides"], "talk.ppt"), path: null },
+    ],
+    { id: FOLDER, label: "含能材料" },
+    () => {},
+    store,
+  );
+  const made = calls
+    .filter((c) => c.path === "/api/v1/intake/batches")
+    .map((c) => c.body as Record<string, unknown>);
+  // The PDFs first, then the exports by name; the folder is every batch's.
+  expect(made.map((b) => [b.format, b.file_name, b.folder_ids])).toEqual([
+    ["file", null, [FOLDER]],
+    ["bibtex", "a.bib", [FOLDER]],
+    ["bibtex", "b.bib", [FOLDER]],
+  ]);
+  // Both exports name x.pdf: neither is paired, it goes in the file batch.
+  expect(calls.filter((c) => c.path.endsWith("/file-items"))).toHaveLength(1);
+  const items = store.get().items;
+  expect(items).toHaveLength(3);
+  const first = items.at(-1)!;
+  expect(first.notes).toEqual([
+    "几个导出文件都写到了本次的文件，均未配对；要按导出文件配对，请分别放入",
+  ]);
+  expect(first.listing).toMatchObject({
+    summary: "已跳过 1 个非 PDF 文件 · ppt 1",
+    groups: [{ title: null, lines: ["talk.ppt"] }],
+  });
+  expect(items.filter((i) => i.listing)).toHaveLength(1);
+});
+
 it("has a way back at every step: 取消 while sending and recognizing, 停止 (asked once) while writing", async () => {
   const store = createProgressStore();
   const { api, calls } = fakeApi([
