@@ -667,13 +667,21 @@ function medianWordGap(
     .filter((ch) => ch.c.trim().length > 0)
     .sort((a, b) => a.box[0] - b.box[0]);
   const gaps: number[] = [];
+  const wideJustifiedGaps: number[] = [];
   const minWordGap = Math.max(1.0, fontSize * 0.14);
   const maxNormalWordGap = Math.max(4.5, fontSize * 1.15);
+  const maxJustifiedWordGap = Math.max(9.0, fontSize * 2.5);
   for (let i = 1; i < nonSpace.length; i++) {
     const g = nonSpace[i]!.box[0] - nonSpace[i - 1]!.box[2];
     if (g > minWordGap && g < maxNormalWordGap) gaps.push(g);
+    else if (g >= maxNormalWordGap && g < maxJustifiedWordGap)
+      wideJustifiedGaps.push(g);
   }
-  return gaps.length ? median(gaps) : fontSize * 0.25;
+  if (gaps.length) return median(gaps);
+  // A justified line whose word spaces are all stretched beyond 1.15x font size
+  // (e.g. narrow 2-column chemistry prose) still has its own median word gap.
+  if (wideJustifiedGaps.length) return median(wideJustifiedGaps);
+  return fontSize * 0.25;
 }
 
 function isLeadingShortMarker(text: string): boolean {
@@ -740,15 +748,26 @@ function buildExtractedLineFromChars(
   };
 }
 
+type JustifiedSpanChecker = (
+  spanX0: number,
+  spanX1: number,
+  gapX0: number,
+  gapX1: number,
+  cy: number,
+  fontSize: number,
+) => boolean;
+
 /**
  * Split a single MuPDF horizontal line whenever two adjacent glyphs have a gap
  * clearly wider than normal word spacing (> 1x font size AND > 4x median word
- * spacing, spec 9.10 v3). Preserves TOC trailing page numbers/dot leaders and
- * short leading section/list markers.
+ * spacing, spec 9.10 v3). Preserves TOC trailing page numbers/dot leaders,
+ * short leading section/list markers, and stretched justified body lines whose
+ * left and right edges align with neighboring lines in the same column.
  */
 function splitWideGapLine(
   line: ExtractedPdfLine,
   rightMarginX: number,
+  isJustifiedColumnGap?: JustifiedSpanChecker,
 ): readonly ExtractedPdfLine[] {
   if (line.horizontal === false || line.non_space_count < 2) return [line];
   const wordSpace = medianWordGap(line.chars, line.avg_size);
@@ -760,6 +779,7 @@ function splitWideGapLine(
     .sort((a, b) => a.ch.box[0] - b.ch.box[0]);
   if (indexed.length < 2) return [line];
 
+  const lineCy = (line.tight[1] + line.tight[3]) / 2;
   const splitAtNonSpace: number[] = [];
   for (let i = 1; i < indexed.length; i++) {
     const prev = indexed[i - 1]!.ch;
@@ -767,6 +787,21 @@ function splitWideGapLine(
     const gap = next.box[0] - prev.box[2];
     const minSize = Math.min(prev.size, next.size, line.avg_size);
     if (!(gap > minSize && gap > wordSpace * 4)) continue;
+
+    // Keep stretched inter-word spaces on a full-column justified body line.
+    if (
+      isJustifiedColumnGap &&
+      isJustifiedColumnGap(
+        line.tight[0],
+        line.tight[2],
+        prev.box[2],
+        next.box[0],
+        lineCy,
+        line.avg_size,
+      )
+    ) {
+      continue;
+    }
 
     // Keep trailing standalone number / dot leader attached to the line.
     const restText = indexed
@@ -860,6 +895,7 @@ function blocksWideGapHorizontalMerge(
   gapX: number,
   isRightAnchor: boolean,
   isDotLeader: boolean,
+  isJustifiedColumnGap?: JustifiedSpanChecker,
 ): boolean {
   if (isRightAnchor || isDotLeader) return false;
   const left = clusterCharMetrics(leftLines);
@@ -875,6 +911,33 @@ function blocksWideGapHorizontalMerge(
     gapX <= maxSize * 2.2
   ) {
     return false;
+  }
+
+  // Two segments on the exact same baseline and matching font size whose
+  // combined span aligns with both left (or first-line indent) and right
+  // column margins of neighboring lines belong to one stretched justified line.
+  if (
+    isJustifiedColumnGap &&
+    baselineDiff <= 1.5 &&
+    minSize >= maxSize * 0.85
+  ) {
+    const leftBox = unionBoxes(leftLines.map((l) => l.tight));
+    const rightBox = unionBoxes(rightLines.map((l) => l.tight));
+    const cy =
+      (Math.min(leftBox[1], rightBox[1]) + Math.max(leftBox[3], rightBox[3])) /
+      2;
+    if (
+      isJustifiedColumnGap(
+        leftBox[0],
+        rightBox[2],
+        leftBox[2],
+        rightBox[0],
+        cy,
+        maxSize,
+      )
+    ) {
+      return false;
+    }
   }
 
   // Wide gap clearly larger than word spacing (> 1x font size AND > 3.8x median
@@ -926,9 +989,101 @@ export function buildVisualLines(
   const W = page.width;
   const rightMarginX = page.bounds[0] + W * 0.72;
 
+  // Pre-index raw horizontal lines per (band, col) so wide-gap checks can tell
+  // a stretched justified body line (flush with neighboring column margins and
+  // crossed by adjacent lines) from a side-float/table wrap.
+  const rawHorizByCol = new Map<
+    string,
+    { tight: TranslatedPageBox; cy: number; fontSize: number }[]
+  >();
+  for (const rawLine of page.lines) {
+    if (rawLine.horizontal === false || rawLine.non_space_count < 2) continue;
+    const bc = bandColumnOfBox(rawLine.tight, bands);
+    const key = bandColumnKey(bc);
+    const list = rawHorizByCol.get(key);
+    const item = {
+      tight: rawLine.tight,
+      cy: (rawLine.tight[1] + rawLine.tight[3]) / 2,
+      fontSize: rawLine.avg_size,
+    };
+    if (list) list.push(item);
+    else rawHorizByCol.set(key, [item]);
+  }
+
+  const isJustifiedColumnGap: JustifiedSpanChecker = (
+    spanX0,
+    spanX1,
+    gapX0,
+    gapX1,
+    cy,
+    fontSize,
+  ) => {
+    const probeBox: TranslatedPageBox = [
+      spanX0,
+      cy - fontSize * 0.4,
+      spanX1,
+      cy + fontSize * 0.4,
+    ];
+    const bc = bandColumnOfBox(probeBox, bands);
+    const colLines = rawHorizByCol.get(bandColumnKey(bc));
+    if (!colLines || colLines.length < 3) return false;
+
+    // Expand to the full same-baseline, same-font-size row extent in this column
+    // so a justified line that MuPDF already broke into 3+ fragments (e.g. wide
+    // stretched word spaces) is evaluated against its true left/right row edges.
+    let rowX0 = spanX0;
+    let rowX1 = spanX1;
+    const sameRowTolY = Math.max(2.0, fontSize * 0.25);
+    for (const other of colLines) {
+      if (Math.abs(other.cy - cy) > sameRowTolY) continue;
+      const minFs = Math.min(other.fontSize, fontSize);
+      const maxFs = Math.max(other.fontSize, fontSize);
+      if (minFs < maxFs * 0.85) continue;
+      if (other.tight[0] < rowX0) rowX0 = other.tight[0];
+      if (other.tight[2] > rowX1) rowX1 = other.tight[2];
+    }
+    if (rowX1 - rowX0 < fontSize * 8) return false;
+
+    let flushMarginNeighbors = 0;
+    let crossingNeighbor = false;
+    const maxIndent = Math.max(14, fontSize * 2.5);
+    const seamTol = 4;
+
+    for (const other of colLines) {
+      const dy = Math.abs(other.cy - cy);
+      if (dy <= Math.max(3, fontSize * 0.45) || dy > 80) continue;
+      const rightMatch = Math.abs(other.tight[2] - rowX1) <= 4;
+      const leftDiff = rowX0 - other.tight[0];
+      const leftMatch =
+        Math.abs(leftDiff) <= 4 || (leftDiff > 0 && leftDiff <= maxIndent);
+      if (rightMatch && leftMatch) flushMarginNeighbors++;
+      if (
+        dy <= 60 &&
+        other.tight[0] <= gapX0 - 2 &&
+        other.tight[2] >= gapX1 + 2
+      ) {
+        crossingNeighbor = true;
+      }
+      // If a closely adjacent line starts a separate right-side block aligned
+      // at `gapX1`, this gap is a vertical side-float/table seam, not justification.
+      if (
+        dy <= Math.max(24, fontSize * 3.5) &&
+        other.tight[0] > rowX0 + fontSize * 3 &&
+        Math.abs(other.tight[0] - gapX1) <= seamTol
+      ) {
+        return false;
+      }
+    }
+    return flushMarginNeighbors >= 2 && crossingNeighbor;
+  };
+
   for (const rawLine of page.lines) {
     if (rawLine.horizontal === false) continue;
-    for (const line of splitWideGapLine(rawLine, rightMarginX)) {
+    for (const line of splitWideGapLine(
+      rawLine,
+      rightMarginX,
+      isJustifiedColumnGap,
+    )) {
       const h = line.tight[3] - line.tight[1];
       const isSmallMath =
         h <= 7.5 &&
@@ -978,11 +1133,31 @@ export function buildVisualLines(
         0,
         Math.max(line.tight[0] - cl.tight[2], cl.tight[0] - line.tight[2]),
       );
-      const maxGap = Math.max(20, Math.min(line.avg_size, ch) * 2.2);
-      if (gapX > maxGap && !isRightAnchor && !isDotLeader) continue;
-
       const leftLines = cl.tight[0] <= line.tight[0] ? cl.lines : [line];
       const rightLines = cl.tight[0] <= line.tight[0] ? [line] : cl.lines;
+      const maxGap = Math.max(20, Math.min(line.avg_size, ch) * 2.2);
+      if (gapX > maxGap && !isRightAnchor && !isDotLeader) {
+        const leftBox = unionBoxes(leftLines.map((l) => l.tight));
+        const rightBox = unionBoxes(rightLines.map((l) => l.tight));
+        const pairCy =
+          (Math.min(leftBox[1], rightBox[1]) +
+            Math.max(leftBox[3], rightBox[3])) /
+          2;
+        const maxJustifiedGap = Math.max(36, line.avg_size * 4.5);
+        if (
+          gapX > maxJustifiedGap ||
+          !isJustifiedColumnGap(
+            leftBox[0],
+            rightBox[2],
+            leftBox[2],
+            rightBox[0],
+            pairCy,
+            line.avg_size,
+          )
+        ) {
+          continue;
+        }
+      }
       if (
         gapX > 0 &&
         blocksWideGapHorizontalMerge(
@@ -991,6 +1166,7 @@ export function buildVisualLines(
           gapX,
           isRightAnchor,
           isDotLeader,
+          isJustifiedColumnGap,
         )
       )
         continue;
@@ -1034,10 +1210,35 @@ export function buildVisualLines(
           0,
           Math.max(b.tight[0] - a.tight[2], a.tight[0] - b.tight[2]),
         );
-        const maxGap = Math.max(20, Math.min(ah, bh) * 2.2);
-        if (gapX > maxGap) continue;
         const leftLines = a.tight[0] <= b.tight[0] ? a.lines : b.lines;
         const rightLines = a.tight[0] <= b.tight[0] ? b.lines : a.lines;
+        const maxGap = Math.max(20, Math.min(ah, bh) * 2.2);
+        if (gapX > maxGap) {
+          const leftBox = unionBoxes(leftLines.map((l) => l.tight));
+          const rightBox = unionBoxes(rightLines.map((l) => l.tight));
+          const pairCy =
+            (Math.min(leftBox[1], rightBox[1]) +
+              Math.max(leftBox[3], rightBox[3])) /
+            2;
+          const pairFs = Math.max(
+            leftLines[0]?.avg_size ?? 10,
+            rightLines[0]?.avg_size ?? 10,
+          );
+          const maxJustifiedGap = Math.max(36, pairFs * 4.5);
+          if (
+            gapX > maxJustifiedGap ||
+            !isJustifiedColumnGap(
+              leftBox[0],
+              rightBox[2],
+              leftBox[2],
+              rightBox[0],
+              pairCy,
+              pairFs,
+            )
+          ) {
+            continue;
+          }
+        }
         if (
           gapX > 0 &&
           blocksWideGapHorizontalMerge(
@@ -1046,6 +1247,7 @@ export function buildVisualLines(
             gapX,
             false,
             false,
+            isJustifiedColumnGap,
           )
         )
           continue;
@@ -1238,12 +1440,12 @@ export function orderedMatchCount(needle: string, haystack: string): number {
   return orderedMatchDetail(needle, haystack).matched;
 }
 
-function spanCoverageAndPrecision(
+function spanCoverageAndPrecisionCompact(
   leafCompact: string,
   leafAlnum: string,
-  spanText: string,
+  spanCompact: string,
+  spanAlnum: string,
 ): { coverage: number; precision: number; matched: number } {
-  const spanCompact = compactNormalizedText(spanText, true, true);
   if (!leafCompact.length || !spanCompact.length) {
     return { coverage: 0, precision: 0, matched: 0 };
   }
@@ -1251,11 +1453,7 @@ function spanCoverageAndPrecision(
   const covCompact = mCompact / leafCompact.length;
   const precCompact = mCompact / spanCompact.length;
 
-  if (!leafAlnum.length) {
-    return { coverage: covCompact, precision: precCompact, matched: mCompact };
-  }
-  const spanAlnum = compactAlnumText(spanText, true);
-  if (!spanAlnum.length) {
+  if (!leafAlnum.length || !spanAlnum.length) {
     return { coverage: covCompact, precision: precCompact, matched: mCompact };
   }
   const mAlnum = orderedMatchCount(leafAlnum, spanAlnum);
@@ -1271,6 +1469,19 @@ function spanCoverageAndPrecision(
     return { coverage: covAlnum, precision: precAlnum, matched: mAlnum };
   }
   return { coverage: covCompact, precision: precCompact, matched: mCompact };
+}
+
+function appendCompactLine(
+  acc: string,
+  nextCompact: string,
+  prevEndedHyphen: boolean,
+  nextStartsLower: boolean,
+): string {
+  if (!acc) return nextCompact;
+  if (prevEndedHyphen && nextStartsLower && acc.endsWith("-")) {
+    return `${acc.slice(0, -1)}${nextCompact}`;
+  }
+  return `${acc}${nextCompact}`;
 }
 
 interface BandColumn {
@@ -1532,7 +1743,18 @@ export function redactionBoxBelongsToLeaf(
   pageLines: readonly ExtractedPdfLine[],
   leafSource: string,
 ): boolean {
-  const boxText = textInsideRect(rect, pageLines);
+  let boxText = textInsideRect(rect, pageLines);
+  // Legacy publisher math fonts (e.g. Elsevier AdvMath) encode `=` as `¼`
+  // (U+00BC). Normalize before NFKD tokenization so `¼` does not expand into
+  // phantom digits `1` and `4` when the leaf itself contains `=`, not `¼`.
+  if (
+    boxText.includes("¼") &&
+    leafSource.includes("=") &&
+    !leafSource.includes("¼") &&
+    !leafSource.includes("1/4")
+  ) {
+    boxText = boxText.replace(/¼/gu, "=");
+  }
   const boxWords = reviewTokens(boxText, true).map(foldWord).filter(Boolean);
   if (!boxWords.length) return true;
 
@@ -1606,9 +1828,8 @@ export function redactionBoxBelongsToLeaf(
     ) {
       return true;
     }
-    // Allow 1-character alphabetic typo/encoding quirk on >= 3-letter words
-    // (e.g. PDF double-bond glyph `CHvN` vs `CH=N` -> `chn` in leafCompact,
-    // or 1-char proofread typo), never on pure numbers.
+    // Allow 1-character alphabetic typo/encoding quirk on >= 3-letter words,
+    // never on pure numbers.
     if (w.length >= 3 && /^[a-z]+$/u.test(w)) {
       if (
         leafTokens.some(
@@ -1620,14 +1841,33 @@ export function redactionBoxBelongsToLeaf(
       ) {
         return true;
       }
-      // Single spurious font-encoded symbol letter inserted between two pieces
-      // (e.g. `CH=N` encoded as `CHvN` where deleting 1 letter yields `chn` in leafCompact).
-      if (w.length <= 6) {
-        for (let k = 1; k < w.length - 1; k++) {
-          const withoutOne = w.slice(0, k) + w.slice(k + 1);
-          if (withoutOne.length >= 3 && leafCompact.includes(withoutOne)) {
+    }
+    // Single font-encoded symbol/dash letter inserted between two contiguous
+    // pieces of the leaf (e.g. Elsevier en-dash encoded as `e` in `[9e12]`,
+    // `300e400`, `UVevis`, `Ultravioletevisible`, `densityevoltage`, or `CHvN`
+    // for `CH=N`). Purely numeric foreign tokens have no interior letter and
+    // numeric ranges additionally require both endpoint tokens in leafTokenSet.
+    if (w.length >= 3 && /^[\p{L}\p{N}]+$/u.test(w)) {
+      const hasDigit = /\d/u.test(w);
+      for (let k = 1; k < w.length - 1; k++) {
+        if (!/[a-z]/u.test(w[k]!)) continue;
+        const left = w.slice(0, k);
+        const right = w.slice(k + 1);
+        const withoutOne = `${left}${right}`;
+        if (hasDigit) {
+          if (
+            leafTokenSet.has(left) &&
+            leafTokenSet.has(right) &&
+            (leafCompact.includes(withoutOne) ||
+              rawCompact.includes(withoutOne))
+          ) {
             return true;
           }
+        } else if (
+          withoutOne.length >= 3 &&
+          (leafCompact.includes(withoutOne) || rawCompact.includes(withoutOne))
+        ) {
+          return true;
         }
       }
     }
@@ -1898,6 +2138,13 @@ export function planPageLayout(
       compactNormalizedText(vl.text, true, true),
     );
     const candAlnum = candidates.map((vl) => compactAlnumText(vl.text, true));
+    const candEndsHyphen = candidates.map((vl) =>
+      /[-\u00ad\u2010\u2011]$/u.test(vl.text.trimEnd()),
+    );
+    const candStartsLower = candidates.map((vl) =>
+      /^[a-z]/u.test(vl.text.trimStart()),
+    );
+    const candBc = candidates.map((vl) => bandColumnOfBox(vl.tight, bands));
 
     let bestSpan: {
       start: number;
@@ -1907,13 +2154,37 @@ export function planPageLayout(
       score: number;
     } | null = null;
 
+    const minPrecision = Math.max(
+      minPrecisionFloor,
+      leafCompact.length <= 12 ? 0.6 : 0.55,
+    );
+    const minSpanCompactLen = Math.ceil(
+      leafCompact.length * MATCH_COVERAGE_THRESHOLD,
+    );
+    const minSpanAlnumLen = Math.ceil(
+      leafAlnum.length * MATCH_COVERAGE_THRESHOLD,
+    );
     const maxSpanCompactLen = Math.max(
       leafCompact.length * 1.65 + 40,
       leafAlnum.length * 1.65 + 40,
     );
 
+    const buildSliceStrings = (from: number, to: number) => {
+      let sc = "";
+      let sa = "";
+      for (let k = from; k <= to; k++) {
+        sc = appendCompactLine(
+          sc,
+          candCompact[k]!,
+          k > from && candEndsHyphen[k - 1]!,
+          candStartsLower[k]!,
+        );
+        sa += candAlnum[k]!;
+      }
+      return { sc, sa };
+    };
+
     for (let start = 0; start < candidates.length; start++) {
-      const firstC = candCompact[start]!;
       const firstA = candAlnum[start]!;
       if (firstA.length >= 3 && leafAlnum.length >= 3) {
         const probe = firstA.slice(0, Math.min(4, firstA.length));
@@ -1932,16 +2203,18 @@ export function planPageLayout(
         }
       }
 
-      let cumCompactLen = 0;
-      let joined = "";
-      let prevCoverage = 0;
+      let spanCompact = "";
+      let spanAlnum = "";
+      let prevSpanCompact = "";
+      let prevSpanAlnum = "";
+      let prevCovCached: number | null = null;
 
       for (let end = start; end < candidates.length; end++) {
         if (end > start) {
           const prevVl = candidates[end - 1]!;
           const currVl = candidates[end]!;
-          const prevBc = bandColumnOfBox(prevVl.tight, bands);
-          const currBc = bandColumnOfBox(currVl.tight, bands);
+          const prevBc = candBc[end - 1]!;
+          const currBc = candBc[end]!;
           const sameCol =
             prevBc.band === currBc.band && prevBc.col === currBc.col;
           const gapY = currVl.tight[1] - prevVl.tight[3];
@@ -1954,34 +2227,59 @@ export function planPageLayout(
             break;
         }
 
-        joined =
-          end === start
-            ? candidates[end]!.text
-            : `${joined}\n${candidates[end]!.text}`;
-        cumCompactLen +=
-          firstC.length && end === start
-            ? firstC.length
-            : candCompact[end]!.length;
+        prevSpanCompact = spanCompact;
+        prevSpanAlnum = spanAlnum;
+        spanCompact = appendCompactLine(
+          spanCompact,
+          candCompact[end]!,
+          end > start && candEndsHyphen[end - 1]!,
+          candStartsLower[end]!,
+        );
+        spanAlnum += candAlnum[end]!;
 
-        const { coverage, precision } = spanCoverageAndPrecision(
+        if (spanCompact.length > maxSpanCompactLen) break;
+
+        // Mathematical lower bound: orderedMatchCount <= haystack.length, so
+        // spans shorter than 90% of both compact and alnum cannot reach >= 90%.
+        if (
+          spanCompact.length < minSpanCompactLen &&
+          spanAlnum.length < minSpanAlnumLen
+        ) {
+          prevCovCached = null;
+          continue;
+        }
+
+        const { coverage, precision } = spanCoverageAndPrecisionCompact(
           leafCompact,
           leafAlnum,
-          joined,
+          spanCompact,
+          spanAlnum,
         );
 
-        const addedChars = (coverage - prevCoverage) * leafCompact.length;
-        prevCoverage = coverage;
-        const lineCompactLen = candCompact[end]!.length;
-        const lineContributes =
-          end === start ||
-          (addedChars > 0.5 &&
+        let lineContributes = true;
+        if (
+          end > start &&
+          coverage >= MATCH_COVERAGE_THRESHOLD &&
+          precision >= minPrecision
+        ) {
+          const prevCoverage =
+            prevCovCached !== null
+              ? prevCovCached
+              : spanCoverageAndPrecisionCompact(
+                  leafCompact,
+                  leafAlnum,
+                  prevSpanCompact,
+                  prevSpanAlnum,
+                ).coverage;
+          const addedChars = (coverage - prevCoverage) * leafCompact.length;
+          const lineCompactLen = candCompact[end]!.length;
+          lineContributes =
+            addedChars > 0.5 &&
             (lineCompactLen <= 3 ||
-              addedChars >= Math.ceil(lineCompactLen * 0.35)));
+              addedChars >= Math.ceil(lineCompactLen * 0.35));
+        }
+        prevCovCached = coverage;
 
-        const minPrecision = Math.max(
-          minPrecisionFloor,
-          leafCompact.length <= 12 ? 0.6 : 0.55,
-        );
         if (
           coverage >= MATCH_COVERAGE_THRESHOLD &&
           precision >= minPrecision &&
@@ -1989,14 +2287,12 @@ export function planPageLayout(
         ) {
           let firstNeeded = true;
           if (end > start) {
-            const withoutFirst = candidates
-              .slice(start + 1, end + 1)
-              .map((v) => v.text)
-              .join("\n");
-            const sub = spanCoverageAndPrecision(
+            const withoutFirst = buildSliceStrings(start + 1, end);
+            const sub = spanCoverageAndPrecisionCompact(
               leafCompact,
               leafAlnum,
-              withoutFirst,
+              withoutFirst.sc,
+              withoutFirst.sa,
             );
             const firstCompactLen = candCompact[start]!.length;
             const firstContribRatio = coverage - sub.coverage;
@@ -2030,8 +2326,6 @@ export function planPageLayout(
             }
           }
         }
-
-        if (cumCompactLen > maxSpanCompactLen) break;
       }
     }
 

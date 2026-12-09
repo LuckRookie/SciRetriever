@@ -1640,4 +1640,86 @@ doc.save(scriptArgs[0], "compress");
     expect(remaining).toContain("density");
     expect(remaining).toContain("magnetization");
   });
+
+  it("keeps wide-word-space justified body lines flush with column margins intact and accepts publisher-encoded dashes", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-justified-");
+    const pdfPath = join(dir, "justified-wide-gap.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-justified.js");
+    // Single 250pt column (x=40..290) with 8pt Times-Roman justified prose.
+    // Line 2 has huge stretched inter-word spaces (~16-20pt, > 2x font size)
+    // between long chemical names while its left (40) and right (290) edges
+    // align with the neighboring justified lines in the column.
+    // Line 3 contains Elsevier-style font-encoded en-dashes (`[1e4]`, `UVevis`).
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 8 Tf",
+  "1 0 0 1 40 700 Tm 2.3 Tw (Dye-sensitized solar cells have drawn tremendous interest across many) Tj",
+  "1 0 0 1 40 689 Tm 0 Tw (benzo[1,9]quinolizino) Tj",
+  "1 0 0 1 134 689 Tm (acridine) Tj",
+  "1 0 0 1 184 689 Tm (derivatives) Tj",
+  "1 0 0 1 240 689 Tm (were) Tj",
+  "1 0 0 1 273 689 Tm (used) Tj",
+  "1 0 0 1 40 678 Tm 1.5 Tw (as sensitizers [1e4] and studied by UVevis spectroscopy in solution with) Tj",
+  "1 0 0 1 40 667 Tm 3.4 Tw (high conversion efficiency and strong electron-donating capability in) Tj",
+  "1 0 0 1 40 656 Tm 0 Tw (practical photovoltaic devices.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-justified-chem",
+            type: "text",
+            role: "body",
+            region: [60, 100, 490, 200],
+            source:
+              "Dye-sensitized solar cells have drawn tremendous interest across many benzo[1,9]quinolizino acridine derivatives were used as sensitizers [1-4] and studied by UV-vis spectroscopy in solution with high conversion efficiency and strong electron-donating capability in practical photovoltaic devices.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("justified-pdf"),
+      shaHex("justified-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    const item = p1.groups.flatMap((g) => g.items)[0]!;
+    expect(item.leaf_id).toBe("leaf-justified-chem");
+    // All 5 visual lines stay intact (the wide-gap 2nd line was NOT split).
+    expect(item.lines.length).toBe(5);
+    expect(item.align).toBe("justify");
+
+    const clean = await extractPdfGeometry(cleanPdfPath, runtime);
+    expect(clean.pages[0]!.total_non_space_chars).toBe(0);
+  });
 });

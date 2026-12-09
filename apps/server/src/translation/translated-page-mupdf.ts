@@ -156,29 +156,25 @@ function isObfuscatedFontName(font, name) {
 
 // Measure rendered vertical stem thickness (stemEm) and serif foot flare (flare)
 // for obfuscated subset fonts (e.g. TNQ AdvOT* fonts whose PDF /Flags and
-// /FontWeight omit weight or misreport the Serif flag). Cached per font name.
+// /FontWeight omit weight or misreport the Serif flag). Cached per base font name.
 var docGlyphMetrics = {};
 function measureGlyph(font, ch, size) {
   var g = font.encodeCharacter(ch.charCodeAt(0));
   if (!g) return null;
-  var W = 128, H = 128;
+  var W = 60, H = 60;
   var pix = new Pixmap(ColorSpace.DeviceGray, [0, 0, W, H], false);
   pix.clear(255);
   var dev = new DrawDevice(Matrix.identity, pix);
   var text = new Text();
-  text.showGlyph(font, [size, 0, 0, -size, 16, 98], g, ch.charCodeAt(0), false);
+  text.showGlyph(font, [size, 0, 0, -size, 8, 46], g, ch.charCodeAt(0), false);
   dev.fillText(text, Matrix.identity, ColorSpace.DeviceGray, [0], 1);
   dev.close();
   var minX = W, minY = H, maxX = -1, maxY = -1, ink = 0;
-  function alpha(x, y) {
-    if (x < 0 || y < 0 || x >= W || y >= H) return 0;
-    return (255 - pix.getSample(x, y, 0)) / 255;
-  }
   for (var y = 0; y < H; y++) {
     for (var x = 0; x < W; x++) {
-      var a = alpha(x, y);
-      if (a > 0.1) {
-        ink += a;
+      var v = 255 - pix.getSample(x, y, 0);
+      if (v > 25) {
+        ink += v / 255;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -186,23 +182,25 @@ function measureGlyph(font, ch, size) {
       }
     }
   }
-  if (ink < 18 || maxY <= minY) return null;
+  if (ink < 4.5 || maxY <= minY) return null;
   var gh = maxY - minY + 1;
   var runs = [];
-  for (var y = minY + Math.floor(gh * 0.35); y <= minY + Math.floor(gh * 0.65); y++) {
+  var yMid0 = minY + Math.floor(gh * 0.35);
+  var yMid1 = minY + Math.floor(gh * 0.65);
+  for (var y2 = yMid0; y2 <= yMid1; y2++) {
     var r = 0;
-    for (var x = minX; x <= maxX + 1; x++) {
-      var a = x <= maxX ? alpha(x, y) : 0;
-      if (a > 0.15) r += a;
+    for (var x2 = minX; x2 <= maxX + 1; x2++) {
+      var a2 = x2 <= maxX ? (255 - pix.getSample(x2, y2, 0)) / 255 : 0;
+      if (a2 > 0.15) r += a2;
       else if (r > 0.5) { runs.push(r); r = 0; }
     }
   }
   runs.sort(function (a, b) { return a - b; });
   var medRun = runs.length ? runs[Math.floor(runs.length / 2)] : 0;
   var rowInk = [];
-  for (var y = minY; y <= maxY; y++) {
+  for (var y3 = minY; y3 <= maxY; y3++) {
     var s = 0;
-    for (var x = minX; x <= maxX; x++) s += alpha(x, y);
+    for (var x3 = minX; x3 <= maxX; x3++) s += (255 - pix.getSample(x3, y3, 0)) / 255;
     rowInk.push(s);
   }
   var midInk = rowInk.slice(Math.floor(gh * 0.4), Math.floor(gh * 0.7)).sort(function (a, b) { return a - b; });
@@ -213,22 +211,19 @@ function measureGlyph(font, ch, size) {
 }
 function getObfuscatedMetrics(font, name) {
   if (!font || !name || !isObfuscatedFontName(font, name)) return null;
-  if (Object.prototype.hasOwnProperty.call(docGlyphMetrics, name)) return docGlyphMetrics[name];
-  var weightChars = ["n", "m", "h", "i", "l", "r", "o", "e", "a", "c", "H", "I", "E"];
-  var flareChars = ["n", "m", "h", "i", "l", "r", "p", "H", "I", "F"];
+  var cacheKey = stripSubsetPrefix(name) || name;
+  if (Object.prototype.hasOwnProperty.call(docGlyphMetrics, cacheKey)) return docGlyphMetrics[cacheKey];
+  // Prioritized representative glyphs that measure both stem weight and serif
+  // flare; stop once 4 glyphs render to avoid redundant pixmap scans.
+  var sampleChars = ["n", "h", "i", "r", "H", "p", "m", "I", "l", "F", "o", "e", "a", "E"];
   var stems = [], flares = [];
-  var cache = {};
   try {
-    for (var i = 0; i < weightChars.length; i++) {
-      var c = weightChars[i];
-      var m = measureGlyph(font, c, 90);
-      cache[c] = m;
-      if (m) stems.push(m.stemEm);
-    }
-    for (var j = 0; j < flareChars.length; j++) {
-      var fc = flareChars[j];
-      var fm = Object.prototype.hasOwnProperty.call(cache, fc) ? cache[fc] : measureGlyph(font, fc, 90);
-      if (fm) flares.push(fm.flare);
+    for (var i = 0; i < sampleChars.length && stems.length < 4; i++) {
+      var m = measureGlyph(font, sampleChars[i], 44);
+      if (m) {
+        stems.push(m.stemEm);
+        flares.push(m.flare);
+      }
     }
   } catch (_err) {}
   stems.sort(function (a, b) { return a - b; });
@@ -237,7 +232,7 @@ function getObfuscatedMetrics(font, name) {
     stemEm: stems.length >= 2 ? stems[Math.floor(stems.length / 2)] : -1,
     flare: flares.length >= 2 ? flares[Math.floor(flares.length / 2)] : -1
   };
-  docGlyphMetrics[name] = res;
+  docGlyphMetrics[cacheKey] = res;
   return res;
 }
 
