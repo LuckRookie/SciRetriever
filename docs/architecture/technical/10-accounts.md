@@ -373,7 +373,7 @@ shared = true
 | 项 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
 |---|---|---|
 | 自己的模型 | `[providers.*]`、`[models.*]` | `[providers.<名字>]` |
-| 每类工作的选择 | `[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | — |
+| 默认模型与每类工作的选择 | `[defaults].model`；`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | — |
 | 自己的解析服务 | `[parsing]` | `[mineru]` |
 | 解析服务的选择 | `[parsing].source = "shared"` 或 `"own"`（省略时：有自己的就是 `own`，否则 `shared`） | — |
 
@@ -386,17 +386,22 @@ shared = true
 
 库进程启动时把两层合成一份运行配置，交给现有的 Configuration owner 校验，校验规则不变。
 
+- **默认模型**：系统层与账号层都可以写 `[defaults].model`。系统层没写时，取系统层的 `[analyze].model`，所以现有配置不用迁移。
 - **每类模型工作**依次取第一个可用的：
-  1. 本人的选择：`shared:` 引用要求那个模型仍是 `shared = true`；不带前缀的要求本人有这个模型；
-  2. 跟随管理员：系统层对这类工作的选择，且那个模型是 `shared = true`；
-  3. 原有回退：回到分析模型（照第 1、2 步取到的）；
-  4. 都没有：这类工作不可用，需要它的步骤照现有的“缺少配置”处理。
-- 第 1 步的选择失效时（停止放出、本人删掉了模型），不让库起不来：记下 `selection-unavailable`，按第 2 步往下走，设置页在这一行写明原因。
+  1. 本人对这类工作的指定；
+  2. 本人的默认模型；
+  3. 管理员对这类工作的指定；
+  4. 管理员的默认模型；
+  5. 都没有：这类工作不可用，需要它的步骤照现有的“缺少配置”处理。
+  - 管理员自己的库只走第 1、2 步，用的是系统层。
+  - “可用”指：`shared:` 引用要求那个模型仍是 `shared = true`；不带前缀的要求本人有这个模型；并且模型具备这类工作所需的能力（全文校订、浏览器要图像）。不可用的跳过。
+  - 原来“未指定时用分析模型”的回退，由默认模型取代；分析只是普通的一类工作。
+- 第 1、2 步的指定失效时（停止放出、本人删掉了模型、能力不够），不让库起不来：记下 `selection-unavailable`，往下一步走，设置页在这一行写明原因。
 - **解析服务**：`source = "own"` 用本人的 `[parsing]` 与 `[mineru]`；`shared` 用系统层的，要求它 `shared = true`；不满足时解析不可用，设置页写明原因。
 - 合成结果写入运行快照，每类工作一行，供额度判断（11.3）与设置页显示：
 
 ```json
-{"assignments": [{"work": "analyze", "model": "shared:openai/gpt-x", "source": "shared", "via": "own-choice" | "follow-admin" | "fallback", "problem": null | "selection-unavailable"}],
+{"assignments": [{"work": "default" | "analyze" | ..., "model": "shared:openai/gpt-x", "source": "shared" | "own", "via": "own-work" | "own-default" | "admin-work" | "admin-default" | "none", "problem": null | "selection-unavailable"}],
  "parsing": {"source": "shared" | "own" | null, "problem": null | "not-shared"}}
 ```
 
