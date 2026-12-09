@@ -80,8 +80,8 @@ function AssignmentRow({ page, spec }: { page: ModelPage; spec: WorkSpec }) {
               {
                 id: INHERIT,
                 label: "使用管理员的默认",
-                ...(a?.via === "admin-default" && a.model
-                  ? { detail: modelName(page, a.model) }
+                ...(page.adminDefault
+                  ? { detail: modelName(page, page.adminDefault) }
                   : {}),
               },
             ]

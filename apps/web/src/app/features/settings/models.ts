@@ -102,6 +102,8 @@ export interface ModelPage {
   providers: readonly ProviderEntry[];
   /** A member's models from the administrator, read only. */
   offered: readonly ModelEntry[];
+  /** The administrator's default, when it is offered to members. */
+  adminDefault: string | null;
 }
 
 const object = (value: unknown): JsonRecord =>
@@ -242,7 +244,8 @@ export function modelPage(
       selected: chosen,
     });
   }
-  return { member, assignments, choices, providers, offered };
+  const adminDefault = text(object(runtime.admin_default).model) || null;
+  return { member, assignments, choices, providers, offered, adminDefault };
 }
 
 const REASONING: Readonly<Record<string, string>> = {

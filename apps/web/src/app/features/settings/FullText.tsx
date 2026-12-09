@@ -308,7 +308,13 @@ function MemberParsing() {
           ) : (
             <>
               <strong>管理员提供</strong>
-              <span className="settings-assignment-origin">MinerU</span>
+              <span className="settings-assignment-origin">
+                {state.shared_connection_mode === "remote"
+                  ? "MinerU · 远程"
+                  : state.shared_connection_mode === "loopback"
+                    ? "MinerU · 本机"
+                    : "MinerU"}
+              </span>
             </>
           )}
         </MenuRow>
