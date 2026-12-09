@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import PDFs and/or a bibliography export file through one intake batch (03 6.4.16).
+"""Import PDFs and/or bibliography export files through intake batches (03 6.4.16, 6.4.19).
 
 Usage:
   import_files.py [--config-dir DIR] [--wait SECONDS] [--folder NAME_OR_ID ...] PATH [PATH ...]
@@ -7,19 +7,19 @@ Usage:
 Works on Windows, macOS, and Linux using only the Python standard library.
 Collects PDFs and bibliography export files (BibTeX, BibLaTeX, RIS, CSL JSON,
 EndNote Tagged, EndNote XML, NoteExpress) under the given files and folders
-without following symbolic links. Creates one intake batch (source=null,
-optional folder_ids), submits the export file (at most one, <= 7 MiB) as data
-segment 0 and PDFs as file items with safe relative paths for server pairing,
-starts preview and waits for recognition and admission to finish, searches the
-given paths once more for any remaining pending files (via upload_files.py
-without guessing), calls /finish so missing files are recorded instead of
-waiting for expiry, and prints the report summary.
+without following symbolic links, and sorts them into batches per 6.4.19:
+- One file batch for remaining PDFs (with path_folders=true when any comes from a folder);
+- One batch per used export file (<= 7 MiB), with a uniquely paired export carrying
+  the PDFs it mentions for server-side pairing (6.4.3).
+Starts preview, waits for recognition and admission, searches the given paths once more
+for any remaining pending files (via upload_files.py without guessing), calls /finish,
+and prints per-batch summaries plus skipped/unused file notes.
 
 Connection files are those of upload_files.py (default ~/.config/sciretriever).
 No token is accepted on the command line or printed, and no full local path is
-printed. Only the batch ID and the given paths are stored locally
+printed. Only the batch IDs and the given paths are stored locally
 (import-files.json in the config directory); re-running with the same paths
-resumes an unfinished batch.
+resumes unfinished batches (legacy single-batch state files are also supported).
 """
 import argparse
 import collections as counters
@@ -48,6 +48,14 @@ MAX_FOLDERS = 100
 #: Export file byte ceiling, matching Web "找文献 -> 文件" (IMPORT_FILE_LIMIT).
 IMPORT_FILE_LIMIT = 7 * 1024 * 1024
 DEFAULT_WAIT = 600
+
+#: Maximum skipped file names listed individually in summary (6.4.16).
+MAX_SKIPPED_LISTED = 20
+MULTIPLE_MENTIONING_NOTE = (
+    "几个导出文件都写到了本次的文件，均未配对；要按导出文件配对，请分别放入"
+)
+_MENTION_BEFORE_DELIMS = frozenset("/\\:{")
+_MENTION_AFTER_DELIMS = frozenset(":;}\"'<,)>]")
 
 SUPPORTED_FORMATS_TEXT = (
     "PDF；BibTeX（.bib/.bibtex）、BibLaTeX（.bib/.biblatex）、RIS（.ris/.txt）、"
@@ -243,19 +251,57 @@ def _folder_relative(root: Path, full: Path, name: str) -> str | None:
     return valid_relative_path(rel, name)
 
 
+def export_mentions_file(export_text: str, file_name: str) -> bool:
+    """Whether export_text mentions file_name as the final path segment (03 6.4.19).
+
+    Case-insensitive; immediately preceded by '/', '\\', ':', '{', whitespace, or
+    start of line, and ending at a path-segment boundary (end of text, whitespace,
+    or a field/path terminator rather than another path segment or filename char).
+    """
+    if not file_name or not export_text:
+        return False
+    needle = file_name.casefold()
+    haystack = export_text.casefold()
+    if needle not in haystack:
+        return False
+    length = len(haystack)
+    needle_len = len(needle)
+    start = 0
+    while True:
+        idx = haystack.find(needle, start)
+        if idx < 0:
+            return False
+        before_ok = (
+            idx == 0
+            or haystack[idx - 1] in _MENTION_BEFORE_DELIMS
+            or haystack[idx - 1].isspace()
+        )
+        end = idx + needle_len
+        after_ok = (
+            end == length
+            or haystack[end] in _MENTION_AFTER_DELIMS
+            or haystack[end].isspace()
+        )
+        if before_ok and after_ok:
+            return True
+        start = idx + 1
+
+
 def collect(paths):
     """Collect and classify files under paths without following symlinks.
 
-    Returns (pdfs, exports, unknown):
-    - pdfs: list of {"path": abs_str, "relative": str|None, "name": str}
+    Returns (pdfs, exports, others):
+    - pdfs: list of {"path": abs_str, "relative": str|None, "name": str,
+                     "display": str, "from_folder": bool}
     - exports: list of {"path": abs_str, "relative": str|None, "name": str,
-                        "format": str, "size": int}
-    - unknown: list of {"display": str, "name": str} (never full local path)
+                        "display": str, "from_folder": bool, "format": str, "size": int}
+    - others: list of {"path": abs_str, "display": str, "name": str, "from_folder": bool}
+      (never prints full local path)
     """
-    pdfs, exports, unknown = [], [], []
+    pdfs, exports, others = [], [], []
     seen = set()
 
-    def classify(full: Path, relative: str | None, display: str) -> None:
+    def classify(full: Path, relative: str | None, display: str, from_folder: bool) -> None:
         resolved = str(full.resolve())
         if resolved in seen:
             return
@@ -265,11 +311,24 @@ def collect(paths):
         head5 = _read_head(resolved, 5)
         if ext == "pdf" or head5 == b"%PDF-":
             if accepted_name(name):
-                pdfs.append({"path": resolved, "relative": relative, "name": name})
-                if len(pdfs) > MAX_FILES:
-                    raise TooMany()
+                pdfs.append(
+                    {
+                        "path": resolved,
+                        "relative": relative,
+                        "name": name,
+                        "display": display,
+                        "from_folder": from_folder,
+                    }
+                )
             else:
-                unknown.append({"display": display, "name": name})
+                others.append(
+                    {
+                        "path": resolved,
+                        "display": display,
+                        "name": name,
+                        "from_folder": from_folder,
+                    }
+                )
             return
         opening = _read_head(resolved, 65536)
         fmt = detect_bibliography_format(name, _decode_opening_lenient(opening))
@@ -279,19 +338,30 @@ def collect(paths):
                     "path": resolved,
                     "relative": relative,
                     "name": name,
+                    "display": display,
+                    "from_folder": from_folder,
                     "format": fmt,
                     "size": os.path.getsize(resolved),
                 }
             )
             return
-        unknown.append({"display": display, "name": name})
+        others.append(
+            {
+                "path": resolved,
+                "display": display,
+                "name": name,
+                "from_folder": from_folder,
+            }
+        )
 
     for given in paths:
         root = Path(given).expanduser()
         if root.is_symlink():
             continue
         if root.is_file():
-            classify(root, None, root.name)
+            if root.name.startswith("."):
+                continue
+            classify(root, None, root.name, False)
             continue
         if not root.is_dir():
             raise OSError("Not a file or folder")
@@ -310,8 +380,8 @@ def collect(paths):
                     continue
                 relative = _folder_relative(root, full, name)
                 display = full.relative_to(root).as_posix()
-                classify(full, relative, display)
-    return pdfs, exports, unknown
+                classify(full, relative, display, True)
+    return pdfs, exports, others
 
 
 def index_paths(paths):
@@ -464,24 +534,39 @@ def load_state(directory):
         return None
 
 
-def save_state(directory, batch_id, paths):
+def save_state(directory, batches, paths):
+    """Persist batch IDs for the current run (only logical keys, batch IDs, and paths)."""
     path = Path(directory) / STATE_FILE
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
+    entries = [
+        {"key": item["key"], "batch_id": item["batch_id"]}
+        for item in batches
+        if isinstance(item.get("batch_id"), str)
+    ]
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)
-        json.dump({"batch_id": batch_id, "paths": paths}, stream, ensure_ascii=False)
+        json.dump({"batches": entries, "paths": paths}, stream, ensure_ascii=False)
 
 
-def clear_state(directory, batch_id=None):
+def clear_state(directory, expected_ids=None):
     path = Path(directory) / STATE_FILE
     try:
         if path.is_symlink():
             return
-        if batch_id is not None:
+        if expected_ids is not None:
             current = load_state(directory)
-            if not current or current.get("batch_id") != batch_id:
+            if not current:
+                return
+            current_ids = set()
+            if isinstance(current.get("batch_id"), str):
+                current_ids.add(current["batch_id"])
+            if isinstance(current.get("batches"), list):
+                for entry in current["batches"]:
+                    if isinstance(entry, dict) and isinstance(entry.get("batch_id"), str):
+                        current_ids.add(entry["batch_id"])
+            if not (current_ids & set(expected_ids)):
                 return
         path.unlink()
     except OSError:
@@ -600,7 +685,51 @@ def _collect_non_admitted(report_items, batch_items):
     return rows
 
 
-def _print_report(
+def _format_extension_counts(skipped_files):
+    counts = counters.Counter()
+    for item in skipped_files:
+        suffix = Path(item["name"]).suffix
+        ext = suffix[1:].lower() if suffix.startswith(".") and len(suffix) > 1 else "无扩展名"
+        counts[ext] += 1
+    ordered = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    top = ordered[:3]
+    rest = sum(count for _, count in ordered[3:])
+    parts = [f"{ext} {count}" for ext, count in top]
+    if rest:
+        parts.append(f"其他 {rest}")
+    return " · ".join(parts)
+
+
+def _print_skipped_and_notes(plan, output):
+    if plan["multiple_mentioning"]:
+        print(f"注明：{MULTIPLE_MENTIONING_NOTE}。", file=output)
+
+    rejected_exports = plan["rejected_exports"]
+    if rejected_exports:
+        print(f"未导入的导出文件（共 {len(rejected_exports)} 个）：", file=output)
+        for exported, reason in rejected_exports:
+            print(f"  {exported['display']}（{reason}）", file=output)
+
+    skipped = plan["skipped_files"]
+    if skipped:
+        ext_summary = _format_extension_counts(skipped)
+        print(f"已跳过 {len(skipped)} 个非 PDF 文件（{ext_summary}）：", file=output)
+        for item in skipped[:MAX_SKIPPED_LISTED]:
+            print(f"  {item['display']}", file=output)
+        if len(skipped) > MAX_SKIPPED_LISTED:
+            print(f"  以及另外 {len(skipped) - MAX_SKIPPED_LISTED} 个", file=output)
+
+    unused = plan["unused_exports"]
+    if unused:
+        shown = [item["display"] for item in unused[:MAX_SKIPPED_LISTED]]
+        more = f" 以及另外 {len(unused) - MAX_SKIPPED_LISTED} 个" if len(unused) > MAX_SKIPPED_LISTED else ""
+        print(
+            f"未使用的书目导出文件（共 {len(unused)} 个，未提交）：{'、'.join(shown)}{more}",
+            file=output,
+        )
+
+
+def _print_batch_report(
     client,
     batch_id,
     batch_obj,
@@ -608,10 +737,11 @@ def _print_report(
     report_items,
     batch_items,
     file_statuses,
-    unknown,
     upload_item_failures,
     pending_failures,
     output,
+    *,
+    header=None,
 ):
     records = summary.get("records") or {}
     files = summary.get("files") or {}
@@ -624,6 +754,8 @@ def _print_report(
     result_text = batch_obj.get("result") or batch_obj.get("state") or "finished"
     batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch_id, safe='')}"
 
+    if header:
+        print(header, file=output)
     print(f"批次编号：{batch_id}（结果：{result_text}）", file=output)
     print(f"批次页：{batch_url}", file=output)
     existing_note = f"（含补全 {rc('enriched')} 篇）" if rc("enriched") else ""
@@ -673,45 +805,209 @@ def _print_report(
             )
             print(f"  {name}（{reason}）", file=output)
 
-    if unknown:
-        print(f"未识别的文件（未提交，共 {len(unknown)} 个）：", file=output)
-        for item in unknown:
-            print(f"  {item['display']}", file=output)
-
     if upload_item_failures:
         summary_text = "，".join(f"{k} {v}" for k, v in sorted(upload_item_failures.items()))
         print(f"未能提交的文件（重跑可补交）：{summary_text}", file=output)
 
 
-def _prepare_export(exports):
-    if len(exports) > 1:
-        names = "、".join(e["name"] for e in exports)
-        raise InputProblem(
-            f"一次只接受一个导出文件，这次找到了 {len(exports)} 个：{names}。请分开导入。未建批次。"
-        )
-    if not exports:
-        return None
-    exported = exports[0]
+def _load_export(exported):
     if exported["size"] > IMPORT_FILE_LIMIT:
         raise InputProblem(
-            f"导出文件 {exported['name']} 超过 7 MiB 上限，请拆成几个文件分别导入。未建批次。"
+            f"导出文件 {exported['name']} 超过 7 MiB 上限，请拆成几个文件分别导入。"
         )
     try:
         raw = Path(exported["path"]).read_bytes()
     except OSError:
-        raise InputProblem(f"无法读取导出文件：{exported['name']}。未建批次。") from None
+        raise InputProblem(f"无法读取导出文件：{exported['name']}。") from None
     try:
         text, encoding = decode_bibliography_bytes(raw)
     except UnicodeDecodeError:
         raise InputProblem(
-            f"导出文件 {exported['name']} 不是有效的 UTF-8、UTF-16 或 GB18030 文本。未建批次。"
+            f"导出文件 {exported['name']} 不是有效的 UTF-8、UTF-16 或 GB18030 文本。"
         ) from None
     fmt = detect_bibliography_format(exported["name"], text) or exported["format"]
     if not bibliography_encoding_accepted(fmt, encoding):
         raise InputProblem(
-            f"导出文件 {exported['name']}（{fmt}）仅支持 UTF-8 编码，当前文件为 {encoding}。未建批次。"
+            f"导出文件 {exported['name']}（{fmt}）仅支持 UTF-8 编码，当前文件为 {encoding}。"
         )
     return {**exported, "format": fmt, "text": text, "encoding": encoding}
+
+
+def plan_batches(pdfs, exports, others):
+    """Sort collected files into intake batches according to 03 6.4.19."""
+    valid_exports = []
+    unused_exports = []
+    rejected_exports = []
+
+    for exp in exports:
+        try:
+            loaded = _load_export(exp)
+        except InputProblem as error:
+            if exp["from_folder"]:
+                unused_exports.append(exp)
+            else:
+                rejected_exports.append((exp, str(error)))
+            continue
+        valid_exports.append(loaded)
+
+    mentioning = []
+    for exp in valid_exports:
+        mentioned_pdfs = [p for p in pdfs if export_mentions_file(exp["text"], p["name"])]
+        mentioned_others = [o for o in others if export_mentions_file(exp["text"], o["name"])]
+        exp["mentioned_pdfs"] = mentioned_pdfs
+        exp["mentioned_others"] = mentioned_others
+        if mentioned_pdfs or mentioned_others:
+            mentioning.append(exp)
+
+    multiple_mentioning = len(mentioning) >= 2
+    paired_export = mentioning[0] if len(mentioning) == 1 else None
+    paired_pdf_paths = (
+        {p["path"] for p in paired_export["mentioned_pdfs"]}
+        if paired_export is not None
+        else set()
+    )
+    paired_other_paths = (
+        {o["path"] for o in paired_export["mentioned_others"]}
+        if paired_export is not None
+        else set()
+    )
+
+    used_exports = []
+    for exp in valid_exports:
+        if exp is paired_export or not exp["from_folder"]:
+            used_exports.append(exp)
+        else:
+            unused_exports.append(exp)
+
+    used_exports.sort(key=lambda e: (e["name"].casefold(), e["display"]))
+    unused_exports.sort(key=lambda e: (e["display"].casefold(), e["name"].casefold()))
+
+    remaining_pdfs = [p for p in pdfs if p["path"] not in paired_pdf_paths]
+    if len(remaining_pdfs) > MAX_FILES:
+        raise TooMany()
+
+    batches = []
+    if remaining_pdfs:
+        use_path_folders = any(p["from_folder"] for p in remaining_pdfs)
+        batches.append(
+            {
+                "key": "file",
+                "kind": "file",
+                "format": "file",
+                "file_name": None,
+                "scope": f"{len(remaining_pdfs)} 个 PDF",
+                "path_folders": use_path_folders,
+                "export": None,
+                "pdfs": remaining_pdfs,
+            }
+        )
+
+    used_keys = counters.Counter()
+    for exp in used_exports:
+        attached_pdfs = list(exp["mentioned_pdfs"]) if exp is paired_export else []
+        if len(attached_pdfs) > MAX_FILES:
+            raise TooMany()
+        base_key = f"export:{exp['display']}"
+        used_keys[base_key] += 1
+        key = base_key if used_keys[base_key] == 1 else f"{base_key}#{used_keys[base_key]}"
+        scope = (
+            f"导出文件 {exp['name']} 与 {len(attached_pdfs)} 个 PDF"
+            if attached_pdfs
+            else f"导出文件 {exp['name']}"
+        )
+        batches.append(
+            {
+                "key": key,
+                "kind": "export",
+                "format": exp["format"],
+                "file_name": exp["name"][:1024],
+                "scope": scope,
+                "path_folders": False,
+                "export": exp,
+                "pdfs": attached_pdfs,
+            }
+        )
+
+    skipped_files = [o for o in others if o["path"] not in paired_other_paths]
+
+    return {
+        "batches": batches,
+        "skipped_files": skipped_files,
+        "unused_exports": unused_exports,
+        "rejected_exports": rejected_exports,
+        "multiple_mentioning": multiple_mentioning,
+    }
+
+
+def _restore_saved_batches(client, config_dir, given, planned_batches):
+    """Restore resumable batch IDs from local state (supporting both new multi-batch and legacy single-batch formats)."""
+    state = load_state(config_dir)
+    if not state or state.get("paths") != given:
+        return {}
+
+    saved_entries = []
+    legacy = False
+    if isinstance(state.get("batches"), list):
+        for entry in state["batches"]:
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("key"), str)
+                and isinstance(entry.get("batch_id"), str)
+            ):
+                saved_entries.append((entry["key"], entry["batch_id"]))
+    elif isinstance(state.get("batch_id"), str):
+        legacy = True
+        saved_entries.append((None, state["batch_id"]))
+
+    if not saved_entries:
+        return {}
+
+    restored = {}
+    planned_keys = [b["key"] for b in planned_batches]
+    planned_key_set = set(planned_keys)
+    all_saved_ids = [bid for _, bid in saved_entries]
+
+    for key, saved_id in saved_entries:
+        try:
+            candidate = client.call("/api/v1/intake/batches/" + saved_id + "/status", {})["batch"]
+        except upload.RequestFailure as error:
+            if error.code != "intake-batch-missing":
+                raise
+            continue
+        if candidate.get("state") not in ("collecting", "running", "finished"):
+            continue
+        already_previewed = candidate.get("state") != "collecting" or (
+            (candidate.get("recognition") or {}).get("state") in ("running", "done")
+        )
+        target_key = key
+        if legacy:
+            if len(planned_batches) == 1:
+                target_key = planned_keys[0]
+            else:
+                fmt = candidate.get("format")
+                fname = candidate.get("file_name")
+                if fmt == "file" and "file" in planned_key_set:
+                    target_key = "file"
+                else:
+                    matched = next(
+                        (
+                            b["key"]
+                            for b in planned_batches
+                            if b["kind"] == "export" and b["file_name"] == fname
+                        ),
+                        planned_keys[0] if planned_keys else None,
+                    )
+                    target_key = matched
+        if target_key and target_key in planned_key_set and target_key not in restored:
+            restored[target_key] = {
+                "batch_id": saved_id,
+                "current": candidate,
+                "already_previewed": already_previewed,
+            }
+
+    if not restored:
+        clear_state(config_dir, all_saved_ids)
+    return restored
 
 
 def run(
@@ -726,118 +1022,114 @@ def run(
     clock=time.monotonic,
 ):
     try:
-        pdfs, exports, unknown = collect(paths)
-    except TooMany:
-        print(f"PDF 超过一个批次的上限（{MAX_FILES} 个）；请分成几次导入。未建批次。", file=output)
-        return 2
+        pdfs, exports, others = collect(paths)
     except OSError:
         print("给定的路径不是可读的文件或文件夹。未建批次。", file=output)
         return 2
 
     try:
-        exported = _prepare_export(exports)
-    except InputProblem as error:
-        print(str(error), file=output)
+        plan = plan_batches(pdfs, exports, others)
+    except TooMany:
+        print(f"PDF 超过一个批次的上限（{MAX_FILES} 个）；请分成几次导入。未建批次。", file=output)
         return 2
 
-    if exported is None and not pdfs:
+    planned_batches = plan["batches"]
+    if not planned_batches:
+        if plan["rejected_exports"]:
+            for _, reason in plan["rejected_exports"]:
+                print(f"{reason}未建批次。", file=output)
+            return 2
         print(f"没有可以导入的文件（仅支持：{SUPPORTED_FORMATS_TEXT}）。未建批次。", file=output)
-        if unknown:
-            print(f"未识别的文件（共 {len(unknown)} 个）：", file=output)
-            for item in unknown:
-                print(f"  {item['display']}", file=output)
+        _print_skipped_and_notes(plan, output)
         return 2
 
     given = [str(Path(p).expanduser().resolve()) for p in paths]
+    restored = _restore_saved_batches(client, config_dir, given, planned_batches)
 
-    # Check local resume state before resolving folders / creating a new batch.
-    state = load_state(config_dir)
-    batch_id = None
-    current = None
-    already_previewed = False
-    if state and state.get("paths") == given and isinstance(state.get("batch_id"), str):
-        saved_id = state["batch_id"]
-        try:
-            candidate = client.call("/api/v1/intake/batches/" + saved_id + "/status", {})["batch"]
-            if candidate.get("state") in ("collecting", "running", "finished"):
-                batch_id = saved_id
-                current = candidate
-                already_previewed = candidate.get("state") != "collecting" or (
-                    (candidate.get("recognition") or {}).get("state") in ("running", "done")
-                )
-            else:
-                clear_state(config_dir, saved_id)
-        except upload.RequestFailure as error:
-            if error.code != "intake-batch-missing":
-                raise
-            clear_state(config_dir, saved_id)
-
-    has_folder = any(
-        not Path(p).expanduser().is_symlink() and Path(p).expanduser().is_dir()
-        for p in paths
-    )
-    use_path_folders = has_folder and exported is None
-
-    if batch_id is None:
+    need_create = any(spec["key"] not in restored for spec in planned_batches)
+    folder_ids = []
+    if need_create:
         try:
             folder_ids = resolve_folders(client, list(folders or []))
         except InputProblem as error:
             print(str(error), file=output)
             return 2
 
-        if use_path_folders and len(folder_ids) > 1:
+        if any(spec["path_folders"] for spec in planned_batches) and len(folder_ids) > 1:
             print(
                 "按文件夹层级建文件夹时，--folder 至多只能指定一个目标父文件夹。未建批次。",
                 file=output,
             )
             return 2
 
-        if exported is not None:
-            fmt = exported["format"]
-            file_name = exported["name"][:1024]
-            scope = (
-                f"导出文件 {exported['name']} 与 {len(pdfs)} 个 PDF"
-                if pdfs
-                else f"导出文件 {exported['name']}"
-            )
-        else:
-            fmt = "file"
-            file_name = None
-            scope = f"{len(pdfs)} 个 PDF"
-        create_req = {
-            "format": fmt,
-            "source": None,
-            "scope": scope,
-            "file_name": file_name if (file_name and file_name.strip() and file_name.isprintable()) else None,
-        }
-        if folder_ids:
-            create_req["folder_ids"] = folder_ids
-        if use_path_folders:
-            create_req["path_folders"] = True
-        current = client.call("/api/v1/intake/batches", create_req)["batch"]
-        batch_id = current["batch_id"]
-        save_state(config_dir, batch_id, given)
+    # Build runtime state for each batch; create missing ones and persist state immediately.
+    runs = []
+    for spec in planned_batches:
+        info = restored.get(spec["key"])
+        runs.append(
+            {
+                "spec": spec,
+                "key": spec["key"],
+                "batch_id": info["batch_id"] if info else None,
+                "current": info["current"] if info else None,
+                "already_previewed": info["already_previewed"] if info else False,
+                "preview_called": info["already_previewed"] if info else False,
+                "upload_item_failures": counters.Counter(),
+                "pending_failures": {},
+                "done_waiting": False,
+                "stopped_early": False,
+            }
+        )
 
-    base = "/api/v1/intake/batches/" + batch_id
-    batch_state = current.get("state")
-    upload_item_failures = counters.Counter()
+    for entry in runs:
+        if entry["batch_id"] is None:
+            spec = entry["spec"]
+            file_name = spec["file_name"]
+            create_req = {
+                "format": spec["format"],
+                "source": None,
+                "scope": spec["scope"],
+                "file_name": (
+                    file_name
+                    if (file_name and file_name.strip() and file_name.isprintable())
+                    else None
+                ),
+            }
+            if folder_ids:
+                create_req["folder_ids"] = folder_ids
+            if spec["path_folders"]:
+                create_req["path_folders"] = True
+            current = client.call("/api/v1/intake/batches", create_req)["batch"]
+            entry["batch_id"] = current["batch_id"]
+            entry["current"] = current
+            save_state(config_dir, runs, given)
 
-    # Step 1: submit data segment and file items while collecting (before preview).
-    if batch_state == "collecting" and not already_previewed:
-        if exported is not None:
-            _post_data_segment(client, batch_id, 0, exported["text"])
-        if pdfs:
+    # Step 1: submit data segment and file items for every batch still collecting (before preview).
+    for entry in runs:
+        current = entry["current"]
+        batch_id = entry["batch_id"]
+        spec = entry["spec"]
+        base = "/api/v1/intake/batches/" + batch_id
+        if current.get("state") != "collecting" or entry["already_previewed"]:
+            continue
+        if spec["export"] is not None:
+            _post_data_segment(client, batch_id, 0, spec["export"]["text"])
+        if spec["pdfs"]:
             sent = counters.Counter(
-                i.get("file_name") for i in fetch_items(client, batch_id) if i.get("origin") == "file"
+                i.get("file_name")
+                for i in fetch_items(client, batch_id)
+                if i.get("origin") == "file"
             )
-            for item in pdfs:
+            for item in spec["pdfs"]:
                 name = item["name"]
                 if sent[name]:
                     sent[name] -= 1
                     continue
                 extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
                 if item["relative"]:
-                    extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(item["relative"], safe="")
+                    extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(
+                        item["relative"], safe=""
+                    )
                 try:
                     with open(item["path"], "rb") as stream:
                         client.post(
@@ -850,130 +1142,198 @@ def run(
                 except upload.ConnectionLost:
                     raise
                 except upload.RequestFailure as error:
-                    upload_item_failures[error.code] += 1
+                    entry["upload_item_failures"][error.code] += 1
                 except OSError:
-                    upload_item_failures["local-file-unreadable"] += 1
+                    entry["upload_item_failures"]["local-file-unreadable"] += 1
 
-    # Step 2: trigger preview and wait for recognition + metadata admission to finish.
+    # Step 2: trigger preview and wait for all batches to finish recognition & metadata admission.
     deadline = clock() + wait
-    preview_called = already_previewed
     while True:
-        if batch_state == "collecting":
-            preview = client.call(base + "/preview", {})
-            preview_called = True
-            current = preview.get("batch") or current
-            batch_state = current.get("state")
-            recognition = preview.get("recognition") or {}
-            if batch_state != "collecting":
+        still_waiting = []
+        for entry in runs:
+            if entry["done_waiting"]:
                 continue
-            if recognition.get("state") == "cancelled":
-                break
-            if clock() >= deadline:
+            batch_id = entry["batch_id"]
+            base = "/api/v1/intake/batches/" + batch_id
+            current = entry["current"]
+            batch_state = current.get("state")
+
+            if batch_state == "collecting":
+                preview = client.call(base + "/preview", {})
+                entry["preview_called"] = True
+                current = preview.get("batch") or current
+                entry["current"] = current
+                batch_state = current.get("state")
+                recognition = preview.get("recognition") or {}
+                if batch_state != "collecting":
+                    # Re-check new state immediately on next pass or below.
+                    if batch_state == "running":
+                        progress = current.get("progress") or {}
+                        if progress.get("phase") == "files":
+                            entry["done_waiting"] = True
+                        else:
+                            still_waiting.append((entry, "running", progress))
+                    else:
+                        entry["done_waiting"] = True
+                    continue
+                if recognition.get("state") == "cancelled":
+                    entry["done_waiting"] = True
+                    continue
+                still_waiting.append((entry, "collecting", recognition))
+                continue
+
+            if batch_state == "running":
+                progress = current.get("progress") or {}
+                if progress.get("phase") == "files":
+                    entry["done_waiting"] = True
+                    continue
+                current = client.call(base + "/status", {})["batch"]
+                entry["current"] = current
+                batch_state = current.get("state")
+                if batch_state == "running":
+                    progress = current.get("progress") or {}
+                    if progress.get("phase") == "files":
+                        entry["done_waiting"] = True
+                    else:
+                        still_waiting.append((entry, "running", progress))
+                else:
+                    entry["done_waiting"] = True
+                continue
+
+            entry["done_waiting"] = True
+
+        if not still_waiting:
+            break
+        if clock() >= deadline:
+            for entry, kind, detail in still_waiting:
+                batch_id = entry["batch_id"]
                 batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch_id, safe='')}"
-                print(
-                    f"认篇还在进行（{recognition.get('recognized', 0)}/{recognition.get('total', 0)}），"
-                    "认篇结束后服务端会自动入库。稍后以相同路径重跑即可查看进度与报告。",
-                    file=output,
-                )
+                if kind == "collecting":
+                    print(
+                        f"认篇还在进行（{detail.get('recognized', 0)}/{detail.get('total', 0)}），"
+                        "认篇结束后服务端会自动入库。稍后以相同路径重跑即可查看进度与报告。",
+                        file=output,
+                    )
+                else:
+                    phase = detail.get("phase") or "metadata"
+                    print(
+                        f"服务端正在后台入库（阶段：{phase}，"
+                        f"{detail.get('processed_items', 0)}/{detail.get('total_items', 0)}）。"
+                        "稍后以相同路径重跑即可继续并查看报告。",
+                        file=output,
+                    )
                 print(f"批次 {batch_id}：{batch_url}", file=output)
-                return 1
-            sleep(2)
+            return 1
+        sleep(2)
+
+    # Step 3: for any batch waiting on pending files, search given paths once more and /finish.
+    indexed = None
+    any_stopped_early = False
+    for entry in runs:
+        batch_id = entry["batch_id"]
+        base = "/api/v1/intake/batches/" + batch_id
+        current = entry["current"]
+        batch_state = current.get("state")
+
+        if batch_state in ("cancelled", "withdrawn") or (
+            batch_state == "collecting" and entry["preview_called"]
+        ):
+            entry["stopped_early"] = True
+            any_stopped_early = True
+            batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch_id, safe='')}"
+            print(f"批次 {batch_id} 状态为 {batch_state}，已停止。批次页：{batch_url}", file=output)
             continue
 
         if batch_state == "running":
-            progress = current.get("progress") or {}
-            phase = progress.get("phase")
-            if phase == "files":
-                break
-            if clock() >= deadline:
-                batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch_id, safe='')}"
-                print(
-                    f"服务端正在后台入库（阶段：{phase or 'metadata'}，"
-                    f"{progress.get('processed_items', 0)}/{progress.get('total_items', 0)}）。"
-                    "稍后以相同路径重跑即可继续并查看报告。",
-                    file=output,
-                )
-                print(f"批次 {batch_id}：{batch_url}", file=output)
-                return 1
-            sleep(2)
+            if indexed is None:
+                indexed = index_paths(paths)
+            upload_log = io.StringIO()
+            upload_code = upload.run(
+                client,
+                batch_id,
+                [],
+                output=upload_log,
+                sleep=sleep,
+                locate=lambda item: upload.find(item, indexed),
+                failures=entry["pending_failures"],
+            )
+            if upload_code == 130:
+                print("已中断；以相同路径重跑会继续未完成的批次。", file=output)
+                return 130
+            if upload_code == 2:
+                text = upload_log.getvalue().strip()
+                if text:
+                    print(text, file=output)
+                return 2
+
             current = client.call(base + "/status", {})["batch"]
+            entry["current"] = current
             batch_state = current.get("state")
+            while batch_state == "running":
+                try:
+                    current = client.call(base + "/finish", {})["batch"]
+                    entry["current"] = current
+                    batch_state = current.get("state")
+                    break
+                except upload.RequestFailure as error:
+                    if error.code == "intake-metadata-pending" and clock() < deadline:
+                        sleep(2)
+                        current = client.call(base + "/status", {})["batch"]
+                        entry["current"] = current
+                        batch_state = current.get("state")
+                        continue
+                    raise
+
+    # Step 4: read reports and print per-batch summaries, then run-level notes/skips.
+    multi = len(runs) > 1
+    all_finished = True
+    any_upload_failures = False
+    for index, entry in enumerate(runs, start=1):
+        if entry["stopped_early"]:
+            all_finished = False
             continue
-
-        break
-
-    if batch_state in ("cancelled", "withdrawn") or (
-        batch_state == "collecting" and preview_called
-    ):
-        clear_state(config_dir, batch_id)
-        batch_url = f"{client.address}/?view=disc&session={urllib.parse.quote(batch_id, safe='')}"
-        print(f"批次 {batch_id} 状态为 {batch_state}，已停止。批次页：{batch_url}", file=output)
-        return 2
-
-    # Step 3: search given paths once more for any remaining pending files, then /finish.
-    pending_failures = {}
-    if batch_state == "running":
-        indexed = index_paths(paths)
-        upload_log = io.StringIO()
-        upload_code = upload.run(
+        if index > 1:
+            print("", file=output)
+        batch_id = entry["batch_id"]
+        current = entry["current"]
+        report_batch, summary, report_items = fetch_report(client, batch_id)
+        batch_items = fetch_items(client, batch_id)
+        files_summary = summary.get("files") or {}
+        file_statuses = (
+            fetch_files(client, batch_id, pending=False)
+            if (
+                files_summary.get("missing")
+                or files_summary.get("conflicts")
+                or entry["pending_failures"]
+            )
+            else []
+        )
+        header = f"--- 批次 {index}/{len(runs)}（{entry['spec']['scope']}）---" if multi else None
+        _print_batch_report(
             client,
             batch_id,
-            [],
-            output=upload_log,
-            sleep=sleep,
-            locate=lambda item: upload.find(item, indexed),
-            failures=pending_failures,
+            report_batch or current,
+            summary,
+            report_items,
+            batch_items,
+            file_statuses,
+            entry["upload_item_failures"],
+            entry["pending_failures"],
+            output,
+            header=header,
         )
-        if upload_code == 130:
-            print("已中断；以相同路径重跑会继续同一个批次。", file=output)
-            return 130
-        if upload_code == 2:
-            # Forward sanitized upload failure reason (upload_files never prints secrets/paths).
-            text = upload_log.getvalue().strip()
-            if text:
-                print(text, file=output)
-            return 2
+        if entry["upload_item_failures"]:
+            any_upload_failures = True
+        if (report_batch or current).get("state") != "finished":
+            all_finished = False
 
-        current = client.call(base + "/status", {})["batch"]
-        batch_state = current.get("state")
-        while batch_state == "running":
-            try:
-                current = client.call(base + "/finish", {})["batch"]
-                batch_state = current.get("state")
-                break
-            except upload.RequestFailure as error:
-                if error.code == "intake-metadata-pending" and clock() < deadline:
-                    sleep(2)
-                    current = client.call(base + "/status", {})["batch"]
-                    batch_state = current.get("state")
-                    continue
-                raise
+    _print_skipped_and_notes(plan, output)
 
-    # Step 4: read report and print summary.
-    report_batch, summary, report_items = fetch_report(client, batch_id)
-    batch_items = fetch_items(client, batch_id)
-    files_summary = summary.get("files") or {}
-    file_statuses = (
-        fetch_files(client, batch_id, pending=False)
-        if (files_summary.get("missing") or files_summary.get("conflicts") or pending_failures)
-        else []
-    )
-    _print_report(
-        client,
-        batch_id,
-        report_batch or current,
-        summary,
-        report_items,
-        batch_items,
-        file_statuses,
-        unknown,
-        upload_item_failures,
-        pending_failures,
-        output,
-    )
-    if (report_batch or current).get("state") == "finished":
-        clear_state(config_dir, batch_id)
-    return 1 if upload_item_failures else 0
+    if all_finished or any_stopped_early:
+        clear_state(config_dir, [entry["batch_id"] for entry in runs])
+    if any_stopped_early:
+        return 2
+    return 1 if any_upload_failures else 0
 
 
 def main(argv=None, output=sys.stdout):
@@ -1019,7 +1379,7 @@ def main(argv=None, output=sys.stdout):
         print("文献库返回了无法识别的结果。", file=output)
         return 2
     except KeyboardInterrupt:
-        print("已中断；以相同路径重跑会接着同一个批次，已交的文件不会重交。", file=output)
+        print("已中断；以相同路径重跑会继续未完成的批次，已交的文件不会重交。", file=output)
         return 130
 
 

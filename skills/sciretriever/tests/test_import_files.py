@@ -29,8 +29,132 @@ FOLDER_DUP1 = "33333333-3333-4333-8333-333333333333"
 FOLDER_DUP2 = "44444444-4444-4444-8444-444444444444"
 
 
+class FakeBatch:
+    def __init__(self, batch_id: str, request: dict, library: "FakeLibrary"):
+        self.batch_id = batch_id
+        self.request = request
+        self.library = library
+        self.data_parts = []
+        self.file_items = []
+        self.pending_files = [dict(f) for f in library.pending_files_for(request)]
+        self.uploaded_pending = []
+        self.finished_calls = 0
+        self.state = "collecting"
+        self.result = None
+        self.phase = None
+        self.previewed = False
+        self.running_previews = library.running_previews
+        self.metadata_polls = library.metadata_polls
+        self.report_items = [dict(i) for i in library.report_items_for(request)]
+        self.report_summary = library.report_summary_for(request)
+
+    def batch_obj(self):
+        rec = None
+        if self.state == "collecting":
+            rec = {
+                "state": "running" if self.previewed else "idle",
+                "recognized": 0,
+                "total": len(self.file_items),
+            }
+        progress = (
+            {
+                "phase": self.phase,
+                "processed_items": 0 if self.phase == "metadata" else len(self.file_items),
+                "total_items": max(1, len(self.file_items)),
+            }
+            if self.state == "running"
+            else None
+        )
+        return {
+            "batch_id": self.batch_id,
+            "format": self.request.get("format"),
+            "file_name": self.request.get("file_name"),
+            "state": self.state,
+            "result": self.result,
+            "file_items": len(self.file_items),
+            "recognition": rec,
+            "progress": progress,
+            "full_text": self.full_text_counts(),
+        }
+
+    def finish_recognition(self):
+        self.state = "running"
+        self.phase = "metadata"
+        if self.metadata_polls == 0:
+            self.finish_metadata()
+
+    def finish_metadata(self):
+        if self.pending_files and any(f["status"] == "pending" for f in self.pending_files):
+            self.state = "running"
+            self.phase = "files"
+        else:
+            self.state = "finished"
+            self.phase = None
+            self.recompute_result()
+
+    def recompute_result(self):
+        has_missing = any(f["status"] == "pending" for f in self.pending_files)
+        has_problem = any(
+            i.get("disposition") in ("conflict", "rejected", "excluded")
+            for i in self.report_items
+        ) or any(i.get("disposition") == "rejected" or i.get("unpaired") for i in self.file_items)
+        self.result = "partial" if (has_missing or has_problem) else "completed"
+
+    def full_text_counts(self):
+        if self.report_summary and "full_text" in self.report_summary:
+            return self.report_summary["full_text"]
+        return {"total": 2, "obtained": 1, "missing": 1, "exhausted": 0}
+
+    def build_summary(self):
+        if self.report_summary is not None:
+            summary = json.loads(json.dumps(self.report_summary))
+            summary.setdefault("files", {})
+            summary["files"]["uploaded"] = sum(
+                1 for f in self.pending_files if f["status"] == "uploaded"
+            ) + summary["files"].get("paired_uploaded", 0)
+            summary["files"]["missing"] = sum(
+                1 for f in self.pending_files if f["status"] == "pending"
+            )
+            summary["files"].pop("paired_uploaded", None)
+            return summary
+        rejected = sum(1 for i in self.file_items if i.get("disposition") == "rejected")
+        created = len(self.file_items) - rejected
+        if self.request.get("format") != "file" and not self.file_items:
+            created = max(1, len(self.data_parts))
+        path_folders = (
+            {"created": 2, "reused": 1, "placed": created}
+            if self.request.get("path_folders")
+            else None
+        )
+        return {
+            "records": {
+                "created": created,
+                "enriched": 0,
+                "matched": 1,
+                "restored": 1,
+                "conflicts": 0,
+                "possible_duplicates": 1,
+                "rejected": rejected,
+                "needs_metadata": 1,
+            },
+            "files": {
+                "upload": 0,
+                "hash": 0,
+                "uploaded": sum(1 for f in self.pending_files if f["status"] == "uploaded")
+                + (len(self.file_items) - rejected),
+                "existing": 0,
+                "conflicts": 0,
+                "missing": sum(1 for f in self.pending_files if f["status"] == "pending"),
+                "unpaired": sum(1 for i in self.file_items if i.get("unpaired")),
+            },
+            "full_text": self.full_text_counts(),
+            "excluded": [],
+            "path_folders": path_folders,
+        }
+
+
 class FakeLibrary:
-    """Synthetic intake HTTP server for testing import_files.py."""
+    """Synthetic multi-batch intake HTTP server for testing import_files.py."""
 
     def __init__(self, root):
         self.secret = secrets.token_urlsafe(32)
@@ -41,19 +165,17 @@ class FakeLibrary:
             {"folder_id": FOLDER_DUP2, "parent_id": FOLDER_B, "name": "共享名", "position": 0},
         ]
         self.created = []
-        self.data_parts = []
-        self.file_items = []
+        self.batches: dict[str, FakeBatch] = {}
+        self.batch_order: list[str] = []
+        self._next_seq = 1
         self.pending_files = []
-        self.uploaded_pending = []
-        self.finished_calls = 0
-        self.state = "none"
-        self.result = None
-        self.phase = None
-        self.previewed = False
+        self.pending_files_by_format: dict[str, list[dict]] = {}
         self.running_previews = 0
         self.metadata_polls = 0
         self.report_items = []
+        self.report_items_by_format: dict[str, list[dict]] = {}
         self.report_summary = None
+        self.report_summary_by_format: dict[str, dict] = {}
         library = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -64,7 +186,6 @@ class FakeLibrary:
                 raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.headers.get("Authorization") != "Bearer " + library.secret:
                     return self.send_json(401, {"code": "login-failed"})
-                base = "/api/v1/intake/batches/" + BATCH
                 if self.path == "/api/v1/intake/folders":
                     return self.ok({"items": list(library.folders)})
                 if self.path == "/api/v1/intake/batches":
@@ -72,28 +193,40 @@ class FakeLibrary:
                     if req.get("path_folders") and len(req.get("folder_ids") or []) > 1:
                         return self.send_json(400, {"code": "intake-path-folders-parent"})
                     library.created.append(req)
-                    library.state = "collecting"
-                    library.result = None
-                    library.phase = None
-                    library.previewed = False
-                    return self.ok({"batch": library._batch_obj()})
-                if self.path == base + "/data":
-                    if library.previewed or library.state != "collecting":
+                    bid = library._alloc_batch_id()
+                    batch = FakeBatch(bid, req, library)
+                    library.batches[bid] = batch
+                    library.batch_order.append(bid)
+                    return self.ok({"batch": batch.batch_obj()})
+
+                prefix = "/api/v1/intake/batches/"
+                if not self.path.startswith(prefix):
+                    return self.send_json(404, {"code": "route-missing"})
+                rest = self.path[len(prefix) :]
+                parts = rest.split("/")
+                bid = parts[0]
+                tail = "/" + "/".join(parts[1:])
+                batch = library.batches.get(bid)
+                if batch is None:
+                    return self.send_json(404, {"code": "intake-batch-missing"})
+
+                if tail == "/data":
+                    if batch.previewed or batch.state != "collecting":
                         return self.send_json(409, {"code": "intake-batch-state"})
                     req = json.loads(raw)["request"]
-                    for existing in library.data_parts:
+                    for existing in batch.data_parts:
                         if existing["sequence"] == req["sequence"]:
                             if existing["data"] == req["data"]:
-                                return self.ok({"batch": library._batch_obj()})
+                                return self.ok({"batch": batch.batch_obj()})
                             return self.send_json(409, {"code": "intake-data-conflict"})
-                    library.data_parts.append(req)
-                    return self.ok({"batch": library._batch_obj()})
-                if self.path == base + "/file-items":
-                    if library.previewed or library.state != "collecting":
+                    batch.data_parts.append(req)
+                    return self.ok({"batch": batch.batch_obj()})
+                if tail == "/file-items":
+                    if batch.previewed or batch.state != "collecting":
                         return self.send_json(409, {"code": "intake-batch-state"})
                     name = urllib.parse.unquote(self.headers["X-Sciretriever-File-Name"])
                     relative = self.headers.get("X-Sciretriever-Relative-Path")
-                    item_id = f"{len(library.file_items):08d}-0000-4000-8000-000000000000"
+                    item_id = f"{len(batch.file_items):08d}-0000-4000-8000-000000000000"
                     rejected = not raw.startswith(b"%PDF")
                     item = {
                         "item_id": item_id,
@@ -109,82 +242,82 @@ class FakeLibrary:
                     }
                     if rejected:
                         item["reason"] = "pdf-invalid"
-                    library.file_items.append(item)
+                    batch.file_items.append(item)
                     return self.ok({"item": {k: v for k, v in item.items() if k != "relative"}})
-                if self.path == base + "/items":
+                if tail == "/items":
                     return self.ok(
                         {
                             "items": [
                                 {k: v for k, v in i.items() if k != "relative"}
-                                for i in library.file_items
+                                for i in batch.file_items
                             ],
                             "next_cursor": None,
                         }
                     )
-                if self.path == base + "/preview":
-                    library.previewed = True
-                    if library.running_previews > 0:
-                        library.running_previews -= 1
+                if tail == "/preview":
+                    batch.previewed = True
+                    if batch.running_previews > 0:
+                        batch.running_previews -= 1
                         return self.ok(
                             {
-                                "batch": library._batch_obj(),
+                                "batch": batch.batch_obj(),
                                 "recognition": {
                                     "state": "running",
                                     "recognized": 0,
-                                    "total": max(1, len(library.file_items)),
+                                    "total": max(1, len(batch.file_items)),
                                 },
                                 "summary": {"records": {}},
                             }
                         )
-                    library._finish_recognition()
+                    batch.finish_recognition()
                     return self.ok(
                         {
-                            "batch": library._batch_obj(),
+                            "batch": batch.batch_obj(),
                             "recognition": {
                                 "state": "done",
-                                "recognized": len(library.file_items),
-                                "total": len(library.file_items),
+                                "recognized": len(batch.file_items),
+                                "total": len(batch.file_items),
                             },
-                            "summary": library._build_summary(),
+                            "summary": batch.build_summary(),
                         }
                     )
-                if self.path == base + "/status":
-                    if library.state == "running" and library.phase == "metadata":
-                        if library.metadata_polls > 0:
-                            library.metadata_polls -= 1
+                if tail == "/status":
+                    if batch.state == "running" and batch.phase == "metadata":
+                        if batch.metadata_polls > 0:
+                            batch.metadata_polls -= 1
                         else:
-                            library._finish_metadata()
-                    return self.ok({"batch": library._batch_obj()})
-                if self.path == base + "/files":
+                            batch.finish_metadata()
+                    return self.ok({"batch": batch.batch_obj()})
+                if tail == "/files":
                     req = json.loads(raw)["request"]
                     pending_only = req.get("pending", True)
                     listed = [
-                        f for f in library.pending_files if (not pending_only or f["status"] == "pending")
+                        f for f in batch.pending_files if (not pending_only or f["status"] == "pending")
                     ]
                     return self.ok({"items": listed, "next_cursor": None})
-                if self.path.startswith(base + "/files/") and self.path.endswith("/bytes"):
-                    file_id = urllib.parse.unquote(self.path.split("/")[-2])
-                    for entry in library.pending_files:
+                if tail.startswith("/files/") and tail.endswith("/bytes"):
+                    file_id = urllib.parse.unquote(tail.split("/")[-2])
+                    for entry in batch.pending_files:
                         if entry["file_id"] == file_id:
                             entry["status"] = "uploaded"
-                            library.uploaded_pending.append(file_id)
+                            batch.uploaded_pending.append(file_id)
                             return self.ok({"file": dict(entry)})
                     return self.send_json(404, {"code": "intake-file-missing"})
-                if self.path == base + "/finish":
-                    if library.state == "running" and library.phase == "metadata":
+                if tail == "/finish":
+                    if batch.state == "running" and batch.phase == "metadata":
                         return self.send_json(409, {"code": "intake-metadata-pending"})
-                    library.finished_calls += 1
-                    library.state = "finished"
-                    library.phase = None
-                    library._recompute_result()
-                    return self.ok({"batch": library._batch_obj()})
-                if self.path == base + "/report":
+                    batch.finished_calls += 1
+                    batch.state = "finished"
+                    batch.phase = None
+                    batch.recompute_result()
+                    return self.ok({"batch": batch.batch_obj()})
+                if tail == "/report":
                     return self.ok(
                         {
-                            "batch": library._batch_obj(),
+                            "batch": batch.batch_obj(),
                             "estimated": False,
-                            "summary": library._build_summary(),
-                            "items": list(library.report_items),
+                            "summary": batch.build_summary(),
+                            "items": list(batch.report_items),
                             "next_cursor": None,
                         }
                     )
@@ -217,105 +350,41 @@ class FakeLibrary:
         )
         (self.config / "connection.json").chmod(0o600)
 
-    def _batch_obj(self):
-        rec = None
-        if self.state == "collecting":
-            rec = {
-                "state": "running" if self.previewed else "idle",
-                "recognized": 0,
-                "total": len(self.file_items),
-            }
-        progress = (
-            {
-                "phase": self.phase,
-                "processed_items": 0 if self.phase == "metadata" else len(self.file_items),
-                "total_items": max(1, len(self.file_items)),
-            }
-            if self.state == "running"
-            else None
-        )
-        return {
-            "batch_id": BATCH,
-            "state": self.state,
-            "result": self.result,
-            "file_items": len(self.file_items),
-            "recognition": rec,
-            "progress": progress,
-            "full_text": self._full_text_counts(),
-        }
+    def _alloc_batch_id(self) -> str:
+        seq = self._next_seq
+        self._next_seq += 1
+        if seq == 1:
+            return BATCH
+        return f"87654321-4321-4321-4321-cba987654{seq:03d}"
 
-    def _finish_recognition(self):
-        self.state = "running"
-        self.phase = "metadata"
-        if self.metadata_polls == 0:
-            self._finish_metadata()
+    def pending_files_for(self, req: dict):
+        fmt = req.get("format")
+        if fmt in self.pending_files_by_format:
+            return self.pending_files_by_format[fmt]
+        return self.pending_files
 
-    def _finish_metadata(self):
-        if self.pending_files and any(f["status"] == "pending" for f in self.pending_files):
-            self.state = "running"
-            self.phase = "files"
-        else:
-            self.state = "finished"
-            self.phase = None
-            self._recompute_result()
+    def report_items_for(self, req: dict):
+        fmt = req.get("format")
+        if fmt in self.report_items_by_format:
+            return self.report_items_by_format[fmt]
+        return self.report_items
 
-    def _recompute_result(self):
-        has_missing = any(f["status"] == "pending" for f in self.pending_files)
-        has_problem = any(
-            i.get("disposition") in ("conflict", "rejected", "excluded")
-            for i in self.report_items
-        ) or any(i.get("disposition") == "rejected" or i.get("unpaired") for i in self.file_items)
-        self.result = "partial" if (has_missing or has_problem) else "completed"
+    def report_summary_for(self, req: dict):
+        fmt = req.get("format")
+        if fmt in self.report_summary_by_format:
+            return self.report_summary_by_format[fmt]
+        return self.report_summary
 
-    def _full_text_counts(self):
-        if self.report_summary and "full_text" in self.report_summary:
-            return self.report_summary["full_text"]
-        return {"total": 2, "obtained": 1, "missing": 1, "exhausted": 0}
+    def register_existing_batch(self, batch_id: str, request: dict) -> FakeBatch:
+        batch = FakeBatch(batch_id, request, self)
+        self.batches[batch_id] = batch
+        if batch_id not in self.batch_order:
+            self.batch_order.append(batch_id)
+        return batch
 
-    def _build_summary(self):
-        if self.report_summary is not None:
-            summary = json.loads(json.dumps(self.report_summary))
-            summary.setdefault("files", {})
-            summary["files"]["uploaded"] = sum(
-                1 for f in self.pending_files if f["status"] == "uploaded"
-            ) + summary["files"].get("paired_uploaded", 0)
-            summary["files"]["missing"] = sum(
-                1 for f in self.pending_files if f["status"] == "pending"
-            )
-            summary["files"].pop("paired_uploaded", None)
-            return summary
-        rejected = sum(1 for i in self.file_items if i.get("disposition") == "rejected")
-        created = len(self.file_items) - rejected
-        last_req = self.created[-1] if self.created else {}
-        path_folders = (
-            {"created": 2, "reused": 1, "placed": created}
-            if last_req.get("path_folders")
-            else None
-        )
-        return {
-            "records": {
-                "created": created,
-                "enriched": 0,
-                "matched": 1,
-                "restored": 1,
-                "conflicts": 0,
-                "possible_duplicates": 1,
-                "rejected": rejected,
-                "needs_metadata": 1,
-            },
-            "files": {
-                "upload": 0,
-                "hash": 0,
-                "uploaded": created,
-                "existing": 0,
-                "conflicts": 0,
-                "missing": sum(1 for f in self.pending_files if f["status"] == "pending"),
-                "unpaired": sum(1 for i in self.file_items if i.get("unpaired")),
-            },
-            "full_text": self._full_text_counts(),
-            "excluded": [],
-            "path_folders": path_folders,
-        }
+    @property
+    def last_batch(self) -> FakeBatch:
+        return self.batches[self.batch_order[-1]]
 
     def close(self):
         self.server.shutdown()
@@ -341,6 +410,28 @@ class ImportFilesTests(unittest.TestCase):
         self.assertNotIn(str(self.root), text)
         return code, text
 
+    def test_export_mentions_file_matches_spec_6_4_19_boundaries(self):
+        # Preceded by '/', '\\', ':', '{', whitespace, or start of line; case-insensitive.
+        self.assertTrue(imp.export_mentions_file("file = {PDF:files/Paper.PDF:application/pdf}", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file(r"L1  - C:\Users\Docs\Paper.pdf", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file("file = {PDF:paper.pdf:application/pdf}", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file("file = {paper.pdf}", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file("L1  - paper.pdf\n", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file("paper.pdf\n@article{a,title={T}}", "paper.pdf"))
+        self.assertTrue(imp.export_mentions_file("header\npaper.pdf\n", "PAPER.PDF"))
+        self.assertTrue(imp.export_mentions_file("<url>files/My Paper (2024).pdf</url>", "my paper (2024).pdf"))
+        self.assertTrue(imp.export_mentions_file("file = {a.pdf;b.pdf}", "a.pdf"))
+        self.assertTrue(imp.export_mentions_file("file = {a.pdf;b.pdf}", "b.pdf") is False)  # preceded by ';' not in spec
+
+        # Must NOT match when not preceded by allowed delimiters or not the final path segment.
+        self.assertFalse(imp.export_mentions_file("file = {files/extra_paper.pdf}", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("file = {files/paper.pdf/sub.txt}", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("file = {files/paper.pdf.bak}", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("file = {files/paper.pdf2}", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("title = {A note about something else}", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("", "paper.pdf"))
+        self.assertFalse(imp.export_mentions_file("paper.pdf", ""))
+
     def test_pdfs_only_collects_without_symlinks_and_prints_full_report(self):
         folder = self.root / "papers"
         (folder / "sub").mkdir(parents=True)
@@ -363,8 +454,9 @@ class ImportFilesTests(unittest.TestCase):
         self.assertEqual(self.library.created[0]["format"], "file")
         self.assertIsNone(self.library.created[0]["source"])
         self.assertTrue(self.library.created[0].get("path_folders"))
+        batch = self.library.batches[BATCH]
         self.assertEqual(
-            sorted(i["relative"] for i in self.library.file_items),
+            sorted(i["relative"] for i in batch.file_items),
             ["papers/broken.pdf", "papers/sub/one.pdf", "papers/two.PDF"],
         )
         self.assertIn(f"批次编号：{BATCH}", text)
@@ -378,41 +470,187 @@ class ImportFilesTests(unittest.TestCase):
         self.assertIn("层级文件夹：新建 2 个，沿用 1 个，放入 2 篇。", text)
         self.assertIn("全文取得情况：共 2 篇，已有全文 1 篇，缺全文 1 篇，已穷尽 0 篇", text)
         self.assertIn("broken.pdf（pdf-invalid）", text)
-        self.assertIn("未识别的文件（未提交，共 1 个）", text)
+        self.assertIn("已跳过 1 个非 PDF 文件（md 1）：", text)
         self.assertIn("  readme.md", text)
         self.assertNotIn(".DS_Store", text)
         self.assertNotIn(".hidden_dir", text)
         self.assertNotIn("ignored.pdf", text)
         self.assertNotIn("secret.pdf", text)
-        # Local state is cleared once finished report has been printed.
         self.assertFalse((self.library.config / imp.STATE_FILE).exists())
 
-    def test_export_with_pdfs_pairs_uploads_pending_and_finishes(self):
-        bundle = self.root / "bundle"
-        (bundle / "files").mkdir(parents=True)
-        (bundle / "extra").mkdir(parents=True)
-        bib = (
-            "@article{a,title={Paired paper},file={PDF:files/paired.pdf:application/pdf}}\n"
-            "@article{b,title={Pending found},file={PDF:extra/found_later.pdf:application/pdf}}\n"
-            "@article{c,title={Missing attachment},file={PDF:files/missing.pdf:application/pdf}}\n"
+    def test_folder_with_pdfs_non_pdfs_and_two_unrelated_bibs_creates_single_file_batch_with_path_folders(self):
+        folder = self.root / "courseware"
+        (folder / "topic").mkdir(parents=True)
+        (folder / "topic" / "paper1.pdf").write_bytes(PDF)
+        (folder / "paper2.pdf").write_bytes(PDF)
+        # Two unrelated .bib files inside the folder (mention neither PDF nor other files).
+        (folder / "old_refs.bib").write_text("@article{k1,title={Unrelated One}}\n", encoding="utf-8")
+        (folder / "topic" / "extra.bib").write_text("@article{k2,title={Unrelated Two}}\n", encoding="utf-8")
+        # 24 non-PDF files across 5 extensions to exercise top-3 + 其他 + 20-name truncation.
+        for i in range(10):
+            (folder / f"doc_{i:02d}.caj").write_bytes(b"caj")
+        for i in range(6):
+            (folder / f"slide_{i:02d}.ppt").write_bytes(b"ppt")
+        for i in range(4):
+            (folder / f"arc_{i:02d}.rar").write_bytes(b"rar")
+        for i in range(2):
+            (folder / f"sheet_{i:02d}.xlsx").write_bytes(b"xlsx")
+        for i in range(2):
+            (folder / f"note_{i:02d}.docx").write_bytes(b"docx")
+
+        code, text = self.run_cli(str(folder))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertEqual(self.library.created[0]["format"], "file")
+        self.assertTrue(self.library.created[0].get("path_folders"))
+        batch = self.library.batches[BATCH]
+        self.assertEqual(
+            sorted(i["relative"] for i in batch.file_items),
+            ["courseware/paper2.pdf", "courseware/topic/paper1.pdf"],
         )
-        (bundle / "refs.bib").write_text(bib, encoding="utf-8")
-        (bundle / "files" / "paired.pdf").write_bytes(PDF)
-        (bundle / "extra" / "found_later.pdf").write_bytes(PDF)
-        (bundle / "extra" / "orphan.pdf").write_bytes(PDF)
-        (bundle / "notes.docx").write_bytes(b"PK\x03\x04unknown")
+        self.assertIn("已跳过 24 个非 PDF 文件（caj 10 · ppt 6 · rar 4 · 其他 4）：", text)
+        self.assertIn("  以及另外 4 个", text)
+        self.assertIn(
+            "未使用的书目导出文件（共 2 个，未提交）：old_refs.bib、topic/extra.bib",
+            text,
+        )
+        self.assertNotIn(imp.MULTIPLE_MENTIONING_NOTE, text)
+
+    def test_zotero_folder_export_creates_only_export_batch_and_pairs_pdfs_and_attachments(self):
+        bundle = self.root / "zotero_export"
+        (bundle / "files" / "101").mkdir(parents=True)
+        (bundle / "files" / "102").mkdir(parents=True)
+        bib = (
+            "@article{a,title={Zotero Paper A},file={PDF:files/101/paper_a.pdf:application/pdf;Notes:files/101/supplement.xlsx:application/vnd.ms-excel}}\n"
+            "@article{b,title={Zotero Paper B},file={PDF:files/102/paper_b.pdf:application/pdf}}\n"
+        )
+        (bundle / "My Library.bib").write_text(bib, encoding="utf-8")
+        (bundle / "files" / "101" / "paper_a.pdf").write_bytes(PDF)
+        (bundle / "files" / "101" / "supplement.xlsx").write_bytes(b"PK\x03\x04xlsx")
+        (bundle / "files" / "102" / "paper_b.pdf").write_bytes(PDF)
+        (bundle / "readme.md").write_text("unrelated note", encoding="utf-8")
 
         self.library.pending_files = [
             {
-                "file_id": "aaaa0000-0000-4000-8000-000000000001",
-                "external_id": "extra\\found_later.pdf",  # Windows backslash normalized by upload_files.find
-                "file_name": "found_later.pdf",
-                "size_bytes": len(PDF),
+                "file_id": "aaaa0000-0000-4000-8000-000000000011",
+                "external_id": "files/101/supplement.xlsx",
+                "file_name": "supplement.xlsx",
+                "size_bytes": len(b"PK\x03\x04xlsx"),
                 "expected_sha256": None,
                 "action": "upload",
                 "status": "pending",
                 "reason": None,
             },
+        ]
+
+        code, text = self.run_cli(str(bundle))
+        self.assertEqual(code, 0, text)
+        # Only the export batch is created (no file batch, no path_folders).
+        self.assertEqual(len(self.library.created), 1)
+        self.assertEqual(self.library.created[0]["format"], "bibtex")
+        self.assertEqual(self.library.created[0]["file_name"], "My Library.bib")
+        self.assertFalse(self.library.created[0].get("path_folders", False))
+        batch = self.library.batches[BATCH]
+        self.assertEqual(len(batch.data_parts), 1)
+        self.assertEqual(batch.data_parts[0]["data"], bib)
+        self.assertEqual(
+            sorted(i["relative"] for i in batch.file_items),
+            [
+                "zotero_export/files/101/paper_a.pdf",
+                "zotero_export/files/102/paper_b.pdf",
+            ],
+        )
+        # Mentioned non-PDF attachment is uploaded via pending files and NOT counted as skipped.
+        self.assertEqual(batch.uploaded_pending, ["aaaa0000-0000-4000-8000-000000000011"])
+        self.assertEqual(batch.finished_calls, 1)
+        self.assertNotIn("supplement.xlsx", text)
+        self.assertIn("已跳过 1 个非 PDF 文件（md 1）：", text)
+        self.assertIn("  readme.md", text)
+
+    def test_two_standalone_ris_files_create_two_batches_with_shared_folders(self):
+        ris_b = self.root / "b_second.ris"
+        ris_a = self.root / "a_first.ris"
+        ris_a_text = "TY  - JOUR\nTI  - Paper Alpha\nER  -\n"
+        ris_b_text = "TY  - JOUR\nTI  - Paper Beta\nER  -\n"
+        ris_a.write_text(ris_a_text, encoding="utf-8")
+        ris_b.write_text(ris_b_text, encoding="utf-8")
+
+        code, text = self.run_cli("--folder", "课题组", "--folder", FOLDER_B, str(ris_b), str(ris_a))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.created), 2)
+        # Sorted by export file name: a_first.ris before b_second.ris; --folder applies to both.
+        self.assertEqual([c["file_name"] for c in self.library.created], ["a_first.ris", "b_second.ris"])
+        self.assertEqual([c["format"] for c in self.library.created], ["ris", "ris"])
+        for c in self.library.created:
+            self.assertEqual(c["folder_ids"], [FOLDER_A, FOLDER_B])
+            self.assertFalse(c.get("path_folders", False))
+        self.assertEqual(len(self.library.batch_order), 2)
+        self.assertIn("批次 1/2（导出文件 a_first.ris）", text)
+        self.assertIn("批次 2/2（导出文件 b_second.ris）", text)
+        for bid in self.library.batch_order:
+            self.assertIn(f"批次编号：{bid}", text)
+
+    def test_two_exports_mentioning_pdfs_do_not_pair_and_print_spec_note(self):
+        # Case A: Two exports inside a folder both mention a PDF -> neither pairs,
+        # both folder exports are unused, PDF goes to file batch with path_folders, note printed.
+        folder = self.root / "ambiguous_dir"
+        folder.mkdir()
+        (folder / "shared.pdf").write_bytes(PDF)
+        (folder / "first.bib").write_text(
+            "@article{a,title={A},file={PDF:shared.pdf:application/pdf}}\n", encoding="utf-8"
+        )
+        (folder / "second.ris").write_text(
+            "TY  - JOUR\nTI  - B\nL1  - shared.pdf\nER  -\n", encoding="utf-8"
+        )
+
+        code, text = self.run_cli(str(folder))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertEqual(self.library.created[0]["format"], "file")
+        self.assertTrue(self.library.created[0].get("path_folders"))
+        self.assertEqual(
+            [i["relative"] for i in self.library.batches[self.library.batch_order[0]].file_items],
+            ["ambiguous_dir/shared.pdf"],
+        )
+        self.assertIn(imp.MULTIPLE_MENTIONING_NOTE, text)
+        self.assertIn("未使用的书目导出文件（共 2 个，未提交）：first.bib、second.ris", text)
+
+        # Case B: Two standalone exports + a standalone PDF mentioned by both ->
+        # file batch first (no path_folders), then both standalone exports without PDFs, note printed.
+        self.library.created.clear()
+        self.library.batch_order.clear()
+        self.library.batches.clear()
+        pdf = self.root / "solo.pdf"
+        pdf.write_bytes(PDF)
+        exp1 = self.root / "x.bib"
+        exp2 = self.root / "y.ris"
+        exp1.write_text("@article{x,title={X},file={solo.pdf}}\n", encoding="utf-8")
+        exp2.write_text("TY  - JOUR\nTI  - Y\nL1  - solo.pdf\nER  -\n", encoding="utf-8")
+
+        code, text = self.run_cli(str(exp2), str(pdf), str(exp1))
+        self.assertEqual(code, 0, text)
+        self.assertEqual([c["format"] for c in self.library.created], ["file", "bibtex", "ris"])
+        self.assertEqual([c.get("file_name") for c in self.library.created], [None, "x.bib", "y.ris"])
+        b_file, b_bib, b_ris = [self.library.batches[bid] for bid in self.library.batch_order]
+        self.assertEqual([i["file_name"] for i in b_file.file_items], ["solo.pdf"])
+        self.assertEqual(b_bib.file_items, [])
+        self.assertEqual(b_ris.file_items, [])
+        self.assertIn(imp.MULTIPLE_MENTIONING_NOTE, text)
+
+    def test_paired_export_plus_extra_pdfs_splits_into_file_batch_and_export_batch(self):
+        bundle = self.root / "bundle"
+        (bundle / "files").mkdir(parents=True)
+        (bundle / "extra").mkdir(parents=True)
+        bib = (
+            "@article{a,title={Paired paper},file={PDF:files/paired.pdf:application/pdf}}\n"
+            "@article{b,title={Missing attachment},file={PDF:files/missing.pdf:application/pdf}}\n"
+        )
+        (bundle / "refs.bib").write_text(bib, encoding="utf-8")
+        (bundle / "files" / "paired.pdf").write_bytes(PDF)
+        (bundle / "extra" / "other.pdf").write_bytes(PDF)
+        (bundle / "notes.docx").write_bytes(b"PK\x03\x04unknown")
+
+        self.library.pending_files_by_format["bibtex"] = [
             {
                 "file_id": "aaaa0000-0000-4000-8000-000000000002",
                 "external_id": "files/missing.pdf",
@@ -424,62 +662,20 @@ class ImportFilesTests(unittest.TestCase):
                 "reason": None,
             },
         ]
-        self.library.report_items = [
-            {
-                "sequence": 0,
-                "record_index": 0,
-                "external_id": "orphan-ext",
-                "file_name": "orphan.pdf",
-                "disposition": "excluded",
-                "reason": "unpaired-file",
-            },
-            {
-                "sequence": 0,
-                "record_index": 1,
-                "external_id": "bad-rec",
-                "title": "Broken Record Title",
-                "disposition": "conflict",
-                "reason": "identity-conflict",
-            },
-        ]
-        self.library.report_summary = {
-            "records": {
-                "created": 3,
-                "enriched": 1,
-                "matched": 0,
-                "restored": 0,
-                "conflicts": 1,
-                "possible_duplicates": 0,
-                "rejected": 0,
-                "needs_metadata": 0,
-            },
-            "files": {
-                "paired_uploaded": 1,
-                "existing": 0,
-                "conflicts": 0,
-                "unpaired": 1,
-            },
-            "full_text": {"total": 4, "obtained": 2, "missing": 2, "exhausted": 0},
-            "excluded": [],
-        }
 
         code, text = self.run_cli(str(bundle))
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.library.created[0]["format"], "bibtex")
-        self.assertFalse(self.library.created[0].get("path_folders", False))
-        self.assertNotIn("层级文件夹：", text)
-        self.assertEqual(self.library.created[0]["file_name"], "refs.bib")
-        self.assertEqual(len(self.library.data_parts), 1)
-        self.assertEqual(self.library.data_parts[0]["data"], bib)
-        # Pending file found in given paths was uploaded, missing one was NOT guessed, and /finish ran.
-        self.assertEqual(self.library.uploaded_pending, ["aaaa0000-0000-4000-8000-000000000001"])
-        self.assertEqual(self.library.finished_calls, 1)
-        self.assertEqual(self.library.state, "finished")
-        self.assertIn("未配对的文件 1 个，未交的文件 1 个", text)
-        self.assertIn("orphan.pdf（unpaired-file）", text)
-        self.assertIn("Broken Record Title（identity-conflict）", text)
+        # File batch first (with path_folders for extra/other.pdf), then export batch (with files/paired.pdf).
+        self.assertEqual([c["format"] for c in self.library.created], ["file", "bibtex"])
+        self.assertTrue(self.library.created[0].get("path_folders"))
+        self.assertFalse(self.library.created[1].get("path_folders", False))
+        b_file, b_bib = [self.library.batches[bid] for bid in self.library.batch_order]
+        self.assertEqual([i["relative"] for i in b_file.file_items], ["bundle/extra/other.pdf"])
+        self.assertEqual([i["relative"] for i in b_bib.file_items], ["bundle/files/paired.pdf"])
+        self.assertEqual(b_bib.finished_calls, 1)
         self.assertIn("missing.pdf（file-not-found）", text)
-        self.assertIn("notes.docx", text)
+        self.assertIn("已跳过 1 个非 PDF 文件（docx 1）：", text)
+        self.assertIn("  notes.docx", text)
 
     def test_folder_resolution_by_name_and_id_and_rejects_missing_or_duplicate(self):
         pdf = self.root / "single.pdf"
@@ -512,7 +708,7 @@ class ImportFilesTests(unittest.TestCase):
         self.assertEqual(self.library.created[0]["folder_ids"], [FOLDER_DUP1])
         self.assertFalse(self.library.created[0].get("path_folders", False))
 
-        # Folder import without export enables path_folders and rejects >1 --folder without creating a batch.
+        # Folder import with file batch enables path_folders and rejects >1 --folder without creating a batch.
         self.library.created.clear()
         pdf_dir = self.root / "tree"
         pdf_dir.mkdir()
@@ -537,7 +733,7 @@ class ImportFilesTests(unittest.TestCase):
         code, text = self.run_cli(str(ne))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.library.created[-1]["format"], "noteexpress")
-        self.assertEqual(self.library.data_parts[-1]["data"], ne_text)
+        self.assertEqual(self.library.last_batch.data_parts[-1]["data"], ne_text)
 
         # Verify all other 6.4.14 formats in detect_bibliography_format.
         self.assertEqual(
@@ -564,7 +760,7 @@ class ImportFilesTests(unittest.TestCase):
         )
         self.assertIsNone(imp.detect_bibliography_format("other.json", '{"hello": 1}'))
 
-        # GB18030 CSL JSON is rejected before creating a batch.
+        # GB18030 CSL JSON alone is rejected before creating a batch.
         self.library.created.clear()
         bad_csl = self.root / "gb_csl.json"
         bad_csl.write_bytes('[{"type":"article","title":"中文"}]'.encode("gb18030"))
@@ -573,72 +769,108 @@ class ImportFilesTests(unittest.TestCase):
         self.assertIn("UTF-8", text)
         self.assertEqual(self.library.created, [])
 
-        # Multiple export files rejected before creating a batch.
+        # Oversized standalone export file (> 7 MiB) alone is rejected, but alongside a PDF only blocks the export.
         e1 = self.root / "one.bib"
-        e2 = self.root / "two.ris"
         e1.write_text("@article{a,title={A}}\n", encoding="utf-8")
-        e2.write_text("TY  - JOUR\nTI  - B\nER  -\n", encoding="utf-8")
-        code, text = self.run_cli(str(e1), str(e2))
-        self.assertEqual(code, 2, text)
-        self.assertIn("一次只接受一个导出文件", text)
-        self.assertEqual(self.library.created, [])
-
-        # Oversized export file (> 7 MiB) rejected before creating a batch.
+        pdf = self.root / "ok.pdf"
+        pdf.write_bytes(PDF)
         limit = imp.IMPORT_FILE_LIMIT
         imp.IMPORT_FILE_LIMIT = 10
         try:
             code, text = self.run_cli(str(e1))
+            self.assertEqual(code, 2, text)
+            self.assertIn("7 MiB", text)
+            self.assertEqual(self.library.created, [])
+
+            code, text = self.run_cli(str(e1), str(pdf))
+            self.assertEqual(code, 0, text)
+            self.assertEqual(len(self.library.created), 1)
+            self.assertEqual(self.library.created[0]["format"], "file")
+            self.assertIn("未导入的导出文件（共 1 个）：", text)
+            self.assertIn("one.bib", text)
         finally:
             imp.IMPORT_FILE_LIMIT = limit
-        self.assertEqual(code, 2, text)
-        self.assertIn("7 MiB", text)
-        self.assertEqual(self.library.created, [])
 
-    def test_resume_during_collecting_and_after_background_finish(self):
+    def test_resume_during_collecting_multi_batch_and_legacy_state_file(self):
         folder = self.root / "resume_dir"
         folder.mkdir()
         (folder / "a.pdf").write_bytes(PDF)
         (folder / "b.pdf").write_bytes(PDF)
         (folder / "c.pdf").write_bytes(PDF)
 
-        # 1) Interrupt after 1 file-item during collecting.
-        client = imp.upload.Client(self.library.config)
-        orig_post, count = client.post, [0]
+        # 1) Legacy single-batch state file format ({"batch_id": ..., "paths": [...]}) still resumes cleanly.
+        legacy_batch = self.library.register_existing_batch(
+            BATCH, {"format": "file", "file_name": None, "path_folders": True}
+        )
+        legacy_batch.file_items.append(
+            {
+                "item_id": "00000000-0000-4000-8000-000000000000",
+                "origin": "file",
+                "external_id": "file:00000000-0000-4000-8000-000000000000",
+                "title": None,
+                "file_name": "a.pdf",
+                "possible_duplicates": [],
+                "unpaired": False,
+                "disposition": None,
+                "recognition": None,
+                "relative": "resume_dir/a.pdf",
+            }
+        )
+        state_path = self.library.config / imp.STATE_FILE
+        state_path.write_text(
+            json.dumps({"batch_id": BATCH, "paths": [str(folder.resolve())]}),
+            encoding="utf-8",
+        )
+        code, text = self.run_cli(str(folder))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.library.created, [])  # Reused legacy batch, did NOT create a new one.
+        self.assertEqual(sorted(i["file_name"] for i in legacy_batch.file_items), ["a.pdf", "b.pdf", "c.pdf"])
+        self.assertIn(f"批次编号：{BATCH}", text)
+        self.assertFalse(state_path.exists())
 
-        def interrupt_on_second(path, *args, **kwargs):
-            if path.endswith("/file-items"):
-                count[0] += 1
-                if count[0] == 2:
+        # 2) Multi-batch resume: batch 1 already finished on server while batch 2 interrupted mid-collecting.
+        self.library.created.clear()
+        self.library.batches.clear()
+        self.library.batch_order.clear()
+        self.library._next_seq = 1
+        ris1 = self.root / "part1.ris"
+        ris2 = self.root / "part2.ris"
+        ris1.write_text("TY  - JOUR\nTI  - One\nER  -\n", encoding="utf-8")
+        ris2.write_text("TY  - JOUR\nTI  - Two\nER  -\n", encoding="utf-8")
+
+        client = imp.upload.Client(self.library.config)
+        orig_post, data_posts = client.post, [0]
+
+        def interrupt_on_second_export(path, *args, **kwargs):
+            if path.endswith("/data"):
+                data_posts[0] += 1
+                if data_posts[0] == 2:
                     raise KeyboardInterrupt()
             return orig_post(path, *args, **kwargs)
 
-        client.post = interrupt_on_second
+        client.post = interrupt_on_second_export
         with self.assertRaises(KeyboardInterrupt):
-            imp.run(client, self.library.config, [str(folder)], output=io.StringIO())
-        self.assertEqual(len(self.library.file_items), 1)
-        state = json.loads((self.library.config / imp.STATE_FILE).read_text(encoding="utf-8"))
-        self.assertEqual(sorted(state), ["batch_id", "paths"])
-        self.assertNotIn(self.library.secret, json.dumps(state))
+            imp.run(client, self.library.config, [str(ris1), str(ris2)], output=io.StringIO())
 
-        # Re-run with --wait 0 while recognition is running -> finishes upload without duplicates, stops waiting.
-        self.library.running_previews = 5
-        code, text = self.run_cli("--wait", "0", str(folder))
-        self.assertEqual(code, 1, text)
-        self.assertEqual(len(self.library.created), 1)
-        self.assertEqual(len(self.library.file_items), 3)
-        self.assertTrue((self.library.config / imp.STATE_FILE).exists())
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(saved), ["batches", "paths"])
+        self.assertEqual(len(saved["batches"]), 2)
+        self.assertNotIn(self.library.secret, json.dumps(saved))
 
-        # 2) Server completes admission & finishes in background before user re-runs.
-        self.library.running_previews = 0
-        self.library.state = "finished"
-        self.library.result = "completed"
-        code, text = self.run_cli(str(folder))
+        # Suppose batch 1 already finished in background before re-run, while batch 2 is still collecting.
+        b1, b2 = [self.library.batches[bid] for bid in self.library.batch_order]
+        b1.state = "finished"
+        b1.result = "completed"
+        b1.previewed = True
+
+        code, text = self.run_cli(str(ris1), str(ris2))
         self.assertEqual(code, 0, text)
-        # No second batch created and no files re-uploaded; directly read and printed report.
-        self.assertEqual(len(self.library.created), 1)
-        self.assertEqual(len(self.library.file_items), 3)
-        self.assertIn(f"批次编号：{BATCH}", text)
-        self.assertFalse((self.library.config / imp.STATE_FILE).exists())
+        self.assertEqual(len(self.library.created), 2)  # No extra batches created on resume.
+        self.assertEqual(len(b1.data_parts), 1)
+        self.assertEqual(len(b2.data_parts), 1)
+        self.assertIn(f"批次编号：{b1.batch_id}", text)
+        self.assertIn(f"批次编号：{b2.batch_id}", text)
+        self.assertFalse(state_path.exists())
 
     def test_valid_relative_path_cross_platform_guards(self):
         self.assertEqual(imp.valid_relative_path("dir/a.pdf", "a.pdf"), "dir/a.pdf")
