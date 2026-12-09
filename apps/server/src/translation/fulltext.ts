@@ -57,6 +57,8 @@ export function translatedBlocks(
   );
 }
 const BREAK = /[\s.,;:!?。，、；：！？）)」』]/u;
+/** Punctuation kept at the end of the preceding piece (spec 9.6). */
+const TRAILING_PUNCT = /[.,;:!?。，、；：！？）)」』”’"'\]）》〉】]/u;
 /** Convert UTF-16 formula spans to code-point `[start, end)` indices on `chars`. */
 function formulaCodePointSpans(
   text: string,
@@ -123,6 +125,13 @@ export function splitTranslation(
     }
     const inside = formulaAt(cut);
     if (inside) cut = inside[1];
+    while (
+      cut < chars.length &&
+      !formulaAt(cut) &&
+      TRAILING_PUNCT.test(chars[cut]!)
+    ) {
+      cut++;
+    }
     parts.push(chars.slice(at, cut).join(""));
     at = cut;
   }

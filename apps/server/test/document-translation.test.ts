@@ -596,6 +596,19 @@ it("never cuts inside inline $...$ or display $$...$$ formulas when splitting ac
     "随后测试。",
   ]);
 
+  // Spec 9.6: trailing punctuation after a closing bracket or formula stays in the preceding piece.
+  const parenPeriod =
+    "实现低能光吸收和叠氮自由基的生成（图 1C）。这一独特平台用于实现烯烃官能化。";
+  const parenParts = splitTranslation(parenPeriod, [22, 16]);
+  expect(parenParts).toEqual([
+    "实现低能光吸收和叠氮自由基的生成（图 1C）。",
+    "这一独特平台用于实现烯烃官能化。",
+  ]);
+
+  const formulaPeriod = "甲乙丙丁$a + b, c; d = e$。戊己庚辛";
+  const formulaParts = splitTranslation(formulaPeriod, [1, 1]);
+  expect(formulaParts).toEqual(["甲乙丙丁$a + b, c; d = e$。", "戊己庚辛"]);
+
   // Byte offsets (`translation_start` / `translation_end`) stay exact after the cut shifts.
   const literatureId = "00000000-0000-4000-8000-000000000099";
   const hash = "a".repeat(64);

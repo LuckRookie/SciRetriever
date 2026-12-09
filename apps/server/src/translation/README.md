@@ -8,7 +8,7 @@
 - `document.ts`：建档的 `translate` 一步（`DocumentTranslationService`）与译文/对齐的登记和文件（`DocumentTranslationStore`）。这一步先译全文，再交给 `layers/` 的 `DocumentLayersService.translate` 写阅读层的译文部分。
 - `alignment.ts`：建档的 `align` 一步（`DocumentAlignmentService`），把已存全文译文与校订稿 Markdown 按小块对齐，产出每对原文与译文的 UTF-8 字节范围。
 - `fulltext.ts`、`source.ts`：PDF 视图的对照翻译，读库里的译文与块级对齐，不请求模型。
-- `translated-page-mupdf.ts`、`translated-page-layout.ts`、`translated-page.ts`：译文页的净底 PDF 与排版数据（`translated-page-v1`）。经内置 MuPDF（复用 `proofread/mupdf.ts`）按批提取文字层与横线/图片，按 `proofread/page-review.ts` 的规范化将已译叶块对上连续视觉行，以 0.25pt 间隙收窄删除框后只删文字并核对残留与误删（不过或无文字层时保留原页）；产出每页流式分组、行距与对齐信息，按库缓存至 `~/.sciretriever/cache/translated-page/<key>/`（LRU 上限 50 篇，同 key 并发只生成一次），经 `workbench/http.ts` 提供 `GET /api/translation/fulltext/layout` 与 `GET /api/translation/fulltext/clean-pdf`。
+- `translated-page-mupdf.ts`、`translated-page-layout.ts`、`translated-page.ts`：译文页的净底 PDF 与排版数据（`translated-page-v2`）。经内置 MuPDF（复用 `proofread/mupdf.ts`）按批提取文字层与横线/图片，只合横排的字（非水平水印/侧边页眉不合行、不匹配、不删除），按通栏内容纵向分段后各段找栏间空白，复用 `proofread/page-review.ts` 的规范化将已译叶块对上连续视觉行，以 0.25pt 间隙收窄删除框后只删文字并核对残留与误删（不过或无文字层时保留原页）；产出每页流式分组、行距、对齐、字重、衬线（`serif`）与字母颜色，按库缓存至 `~/.sciretriever/cache/translated-page/<key>/`（LRU 上限 50 篇，同 key 并发只生成一次），经 `workbench/http.ts` 提供 `GET /api/translation/fulltext/layout` 与 `GET /api/translation/fulltext/clean-pdf`。
 
 ## 划词翻译
 

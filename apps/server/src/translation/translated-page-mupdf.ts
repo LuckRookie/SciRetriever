@@ -21,6 +21,7 @@ export interface ExtractedPdfChar {
   readonly font: string;
   readonly bold: boolean;
   readonly italic: boolean;
+  readonly serif?: boolean;
   readonly color: string;
   readonly math: boolean;
 }
@@ -36,6 +37,8 @@ export interface ExtractedPdfLine {
   readonly italic_ratio: number;
   readonly math_ratio: number;
   readonly dom_color: string;
+  /** False when the line's writing direction is not horizontal (rotated watermarks/headers). */
+  readonly horizontal?: boolean;
 }
 
 export interface ExtractedPdfPage {
@@ -70,7 +73,7 @@ type RawCharTuple = readonly [
   number, // 6: oy
   number, // 7: size
   number, // 8: fontIdx
-  number, // 9: flags (1=bold, 2=italic, 4=math)
+  number, // 9: flags (1=bold, 2=italic, 4=math, 8=serif)
   string, // 10: color hex
 ];
 
@@ -79,6 +82,7 @@ interface RawExtractedLine {
   readonly tight: [number, number, number, number];
   readonly text: string;
   readonly chars: RawCharTuple[];
+  readonly horizontal: boolean;
 }
 
 interface RawExtractedPage {
@@ -128,16 +132,69 @@ function colorToHex(color) {
   }
   return "#" + toHexByte(color[0]) + toHexByte(color[1]) + toHexByte(color[2]);
 }
+function stripSubsetPrefix(name) {
+  return (name || "").replace(/^[A-Z]{6}\\+/, "");
+}
 function isMathFont(name) {
   return /(?:CMMI|CMSY|CMEX|MSAM|MSBM|EUFM|EUSM|Math|Symbol|MTMI|MTSY|STIXMath|CambriaMath|LMATH|LatinModernMath|TXSY|TXMI|PXSY|PXMI)/i.test(name);
 }
-function isBoldFont(font, name) {
+function isBoldFont(font, name, desc) {
   if (font && font.isBold && font.isBold()) return true;
-  return /(?:^|[+\\-_])(?:Bold|BX\\d|SFBX|Demi|Medi|Medium|Black|Heavy)/i.test(name);
+  if (desc && desc.weight >= 600) return true;
+  if (desc && desc.flags >= 0 && (desc.flags & 262144) !== 0) return true;
+  var clean = stripSubsetPrefix(name);
+  if (/\\.(?:B|BI)(?:$|[+\\-_])/i.test(clean)) return true;
+  if (/NimbusRom.*Medi/i.test(clean)) return true;
+  return /(?:^|[+\\-_.])(?:SemiBold|Semibold|Semi|Smbd|SemiBd|DemiBold|Demibold|Demi|Bold|Bd|ExtraBold|ExBd|UltraBold|UltBd|Heavy|Hvy|Hv|Black|Blk|Ultra|Super|BX\\d|SFBX|CMB\\d|LMBX)(?:$|[+\\-_.0-9])/i.test(clean);
 }
-function isItalicFont(font, name) {
+function isItalicFont(font, name, desc) {
   if (font && font.isItalic && font.isItalic()) return true;
-  return /(?:^|[+\\-_])(?:Ital|Obliq|Slant|TI\\d|SFTI|SL\\d|SFSL)/i.test(name);
+  if (desc && desc.flags >= 0 && (desc.flags & 64) !== 0) return true;
+  var clean = stripSubsetPrefix(name);
+  if (/\\.(?:I|BI)(?:$|[+\\-_])/i.test(clean)) return true;
+  return /(?:^|[+\\-_.])(?:Ital|Italic|It|Obliq|Oblique|Slant|TI\\d|SFTI|SL\\d|SFSL)(?:$|[+\\-_.0-9])/i.test(clean);
+}
+function isSerifFont(font, name, desc) {
+  var clean = stripSubsetPrefix(name);
+  if (/(?:Sans|Helvetica|Helv|Arial|Myriad|Roboto|Futura|Frutiger|Calibri|Verdana|Tahoma|Trebuchet|Segoe|Inter|Lato|OpenSans|NotoSans|SourceSans|FiraSans|Gill|Univers|Avenir|Gotham|Proxima|Montserrat|Graphik|Franklin|Optima|CentGothic|CenturyGothic|AvantGarde|Akzidenz|DIN|Eurostile|Syntax|MetaPlus|SFPro|SFUI|CMSS|LMSS|SFSS|NimbusSan|URWGothic|DejaVuSans|LiberationSans|FreeSans|Heiti|SimHei|PingFang|MicrosoftYaHei|Meiryo)/i.test(clean)) {
+    return false;
+  }
+  if (/(?:Serif|Times|Roman|NimbusRom|Garamond|Georgia|Palatino|Cambria|Baskerville|Caslon|Minion|Arno|ScalaPro|Sabon|Bembo|Century|Bookman|Charter|Utopia|NewCentury|Rockwell|Clarendon|STIX|XITS|Libertine|LinuxLibertine|Merriweather|Playfair|Lora|Crimson|PTSerif|NotoSerif|SourceSerif|DejaVuSerif|LiberationSerif|FreeSerif|CMR\\d|CMBX|CMTI|CMSL|LMRoman|SFRM|SFBX|SFTI|Songti|SimSun|MingLiU|HiraginoMincho)/i.test(clean)) {
+    return true;
+  }
+  if (desc && desc.flags >= 0) {
+    return (desc.flags & 2) !== 0;
+  }
+  return font && font.isSerif ? Boolean(font.isSerif()) : true;
+}
+function collectPageFontDescriptors(page) {
+  var map = {};
+  try {
+    var obj = page.getObject();
+    var res = obj ? obj.get("Resources") : null;
+    var fonts = res ? res.get("Font") : null;
+    if (fonts && fonts.forEach) {
+      fonts.forEach(function (v) {
+        try {
+          var base = v.get("BaseFont");
+          var bn = base ? base.asName() : "";
+          if (!bn) return;
+          var fd = v.get("FontDescriptor");
+          if (!fd) {
+            var desc = v.get("DescendantFonts");
+            if (desc && desc.length > 0) fd = desc.get(0).get("FontDescriptor");
+          }
+          var flags = fd && fd.get("Flags") ? fd.get("Flags").asNumber() : -1;
+          var weight = fd && fd.get("FontWeight") ? fd.get("FontWeight").asNumber() : -1;
+          var info = { flags: flags, weight: weight };
+          map[bn] = info;
+          var stripped = stripSubsetPrefix(bn);
+          if (!map[stripped]) map[stripped] = info;
+        } catch (_e1) {}
+      });
+    }
+  } catch (_e0) {}
+  return map;
 }
 function transformPoint(ctm, x, y) {
   return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -175,6 +232,7 @@ for (var p = startPage; p < last; p++) {
   var W = bounds[2] - bounds[0];
   var H = bounds[3] - bounds[1];
 
+  var fontDescMap = collectPageFontDescriptors(page);
   var fontMap = {};
   var fonts = [];
   function internFont(name) {
@@ -192,11 +250,13 @@ for (var p = startPage; p < last; p++) {
 
   var st = page.toStructuredText("preserve-whitespace,collect-styles");
   st.walk({
-    beginLine: function (bbox) {
+    beginLine: function (bbox, wmode, dir) {
+      var horizontal = !wmode && (!dir || (Math.abs(dir[0]) > 0.9 && Math.abs(dir[1]) < 0.1));
       curLine = {
         bbox: [round2(bbox[0]), round2(bbox[1]), round2(bbox[2]), round2(bbox[3])],
         text: "",
         chars: [],
+        horizontal: horizontal,
         tx0: 1e9, ty0: 1e9, tx1: -1e9, ty1: -1e9
       };
     },
@@ -206,7 +266,8 @@ for (var p = startPage; p < last; p++) {
           bbox: curLine.bbox,
           tight: [round2(curLine.tx0), round2(curLine.ty0), round2(curLine.tx1), round2(curLine.ty1)],
           text: curLine.text,
-          chars: curLine.chars
+          chars: curLine.chars,
+          horizontal: curLine.horizontal
         });
       }
       curLine = null;
@@ -220,7 +281,12 @@ for (var p = startPage; p < last; p++) {
       var y1 = Math.max(quad[1], quad[3], quad[5], quad[7]);
       var fname = font ? font.getName() : "";
       var fIdx = internFont(fname);
-      var flags = (isBoldFont(font, fname) ? 1 : 0) | (isItalicFont(font, fname) ? 2 : 0) | (isMathFont(fname) ? 4 : 0);
+      var desc = fontDescMap[fname] || fontDescMap[stripSubsetPrefix(fname)] || null;
+      var flags =
+        (isBoldFont(font, fname, desc) ? 1 : 0) |
+        (isItalicFont(font, fname, desc) ? 2 : 0) |
+        (isMathFont(fname) ? 4 : 0) |
+        (isSerifFont(font, fname, desc) ? 8 : 0);
       var hex = colorToHex(color);
       var trimmed = c.trim();
       if (trimmed.length > 0) {
@@ -466,6 +532,7 @@ function hydratePage(raw: RawExtractedPage): ExtractedPdfPage {
       const bold = (t[9] & 1) !== 0;
       const italic = (t[9] & 2) !== 0;
       const math = (t[9] & 4) !== 0;
+      const serif = (t[9] & 8) !== 0;
       const color = t[10];
       if (c.trim().length > 0) {
         nonSpace++;
@@ -484,6 +551,7 @@ function hydratePage(raw: RawExtractedPage): ExtractedPdfPage {
         font: raw.fonts[t[8]] ?? "",
         bold,
         italic,
+        serif,
         color,
         math,
       };
@@ -509,6 +577,7 @@ function hydratePage(raw: RawExtractedPage): ExtractedPdfPage {
       italic_ratio: italicCount / denom,
       math_ratio: mathCount / denom,
       dom_color: domColor,
+      horizontal: rl.horizontal !== false,
     };
   });
 

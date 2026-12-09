@@ -29,6 +29,12 @@ export interface TranslatedPageSourceBlock {
   readonly translated: boolean;
 }
 
+export interface ColumnBand {
+  readonly y0: number;
+  readonly y1: number;
+  readonly gutters: readonly (readonly [number, number])[];
+}
+
 export interface VisualLine {
   readonly idx: number;
   readonly lines: readonly ExtractedPdfLine[];
@@ -40,6 +46,7 @@ export interface VisualLine {
   readonly font_size: number;
   readonly bold: boolean;
   readonly italic: boolean;
+  readonly serif: boolean;
   readonly color: string;
   readonly math_ratio: number;
   readonly trailing: TranslatedPageTrailing | null;
@@ -146,33 +153,35 @@ function isTrailingNumberText(text: string): boolean {
 }
 
 /**
- * Detect vertical column gutters from raw MuPDF lines on a page.
- * Returns gutter x-intervals `[gx0, gx1]` sorted left-to-right.
+ * Detect vertical column gutters within one vertical slice of horizontal lines.
+ * Combines same-baseline pairs and vertically overlapping left/right populations
+ * so staggered baselines (e.g. mixed font sizes across columns) still split.
  */
-function detectColumnGutters(
+function detectGuttersInLines(
   lines: readonly ExtractedPdfLine[],
   bounds: TranslatedPageBox,
 ): readonly (readonly [number, number])[] {
   const [ox, , rx1] = bounds;
   const W = rx1 - ox;
-  if (W < 200 || lines.length < 6) return [];
+  if (W < 200 || lines.length < 4) return [];
 
-  // Narrow-ish lines that could belong to a single column.
   const narrow = lines.filter(
     (l) =>
-      l.non_space_count >= 4 &&
-      l.tight[2] - l.tight[0] < W * 0.62 &&
+      l.horizontal !== false &&
+      l.non_space_count >= 2 &&
+      l.tight[2] - l.tight[0] < W * 0.56 &&
       !isTrailingNumberText(l.text),
   );
-  if (narrow.length < 6) return [];
+  if (narrow.length < 4) return [];
 
-  // Collect horizontal gaps between pairs of narrow lines on the same baseline.
   const binSize = 2;
   const numBins = Math.ceil(W / binSize);
   const gapHits = new Uint32Array(numBins);
   const coverHits = new Uint32Array(numBins);
 
   for (const l of narrow) {
+    // Only substantial lines count against a gutter (ignore tiny 1-2 char symbols).
+    if (l.non_space_count < 3 && l.tight[2] - l.tight[0] < 12) continue;
     const b0 = Math.max(0, Math.floor((l.tight[0] - ox) / binSize));
     const b1 = Math.min(numBins - 1, Math.floor((l.tight[2] - ox) / binSize));
     for (let b = b0; b <= b1; b++) coverHits[b]!++;
@@ -185,15 +194,14 @@ function detectColumnGutters(
       const b = narrow[j]!;
       const bh = Math.max(1, b.tight[3] - b.tight[1]);
       const ovY = rectOverlapY(a.tight, b.tight);
-      if (ovY / Math.min(ah, bh) < 0.35) continue;
+      if (ovY / Math.min(ah, bh) < 0.3) continue;
       const left = a.tight[0] <= b.tight[0] ? a : b;
       const right = left === a ? b : a;
       const gap = right.tight[0] - left.tight[2];
-      if (gap < 10) continue;
-      // Ignore tiny trailing tokens or very narrow table cells when detecting column gutters.
+      if (gap < 8) continue;
       if (
-        left.tight[2] - left.tight[0] < W * 0.14 ||
-        right.tight[2] - right.tight[0] < W * 0.14
+        left.tight[2] - left.tight[0] < W * 0.12 ||
+        right.tight[2] - right.tight[0] < W * 0.12
       )
         continue;
       const g0 = Math.max(0, Math.floor((left.tight[2] - ox) / binSize));
@@ -207,10 +215,48 @@ function detectColumnGutters(
 
   const minBin = Math.floor((W * 0.2) / binSize);
   const maxBin = Math.ceil((W * 0.8) / binSize);
+
+  // Secondary check for staggered baselines: a bin with zero/low cover that
+  // separates >= 2 substantial lines on the left and >= 2 on the right with
+  // overlapping vertical spans.
+  const staggeredSupport = new Uint32Array(numBins);
+  for (let b = minBin; b <= maxBin; b++) {
+    if (coverHits[b]! > 1) continue;
+    const x = ox + b * binSize;
+    let leftCount = 0;
+    let rightCount = 0;
+    let lMinY = Infinity;
+    let lMaxY = -Infinity;
+    let rMinY = Infinity;
+    let rMaxY = -Infinity;
+    for (const l of narrow) {
+      const lw = l.tight[2] - l.tight[0];
+      if (lw < W * 0.12) continue;
+      if (l.tight[2] <= x) {
+        leftCount++;
+        if (l.tight[1] < lMinY) lMinY = l.tight[1];
+        if (l.tight[3] > lMaxY) lMaxY = l.tight[3];
+      } else if (l.tight[0] >= x + binSize) {
+        rightCount++;
+        if (l.tight[1] < rMinY) rMinY = l.tight[1];
+        if (l.tight[3] > rMaxY) rMaxY = l.tight[3];
+      }
+    }
+    if (
+      leftCount >= 2 &&
+      rightCount >= 2 &&
+      Math.min(lMaxY, rMaxY) - Math.max(lMinY, rMinY) >= 12
+    ) {
+      staggeredSupport[b] = Math.min(leftCount, rightCount);
+    }
+  }
+
   const gutters: [number, number][] = [];
   let runStart = -1;
   for (let b = minBin; b <= maxBin; b++) {
-    const isGutterBin = gapHits[b]! >= 3 && coverHits[b]! <= 2;
+    const support = Math.max(gapHits[b]!, staggeredSupport[b]!);
+    const maxCover = support >= 5 ? Math.min(2, Math.floor(support * 0.15)) : 0;
+    const isGutterBin = support >= 2 && coverHits[b]! <= maxCover;
     if (isGutterBin) {
       if (runStart < 0) runStart = b;
     } else if (runStart >= 0) {
@@ -228,11 +274,265 @@ function detectColumnGutters(
   return gutters;
 }
 
-function crossesGutter(
+/**
+ * Partition the page vertically at full-width spanning content (titles,
+ * abstracts, wide figures/tables, wide horizontal rules) and detect column
+ * gutters independently per vertical band (spec 9.10 v2).
+ */
+export function detectColumnBands(
+  horizLines: readonly ExtractedPdfLine[],
+  page: Pick<ExtractedPdfPage, "bounds" | "width" | "images" | "rules">,
+  keptBoxes: readonly TranslatedPageBox[] = [],
+): readonly ColumnBand[] {
+  const [, oy, , py1] = page.bounds;
+  const W = page.width;
+  if (W < 200) return [{ y0: oy, y1: py1, gutters: [] }];
+
+  // A horizontal line counts as a full-width spanning divider when it spans
+  // >= 62% of the page, OR spans >= 50% with no sibling horizontal line sitting
+  // cleanly beside it (distinguishes natcomms's 58% solo abstract from Wiley's
+  // 52% left abstract column that sits next to a right column).
+  const hasHorizontalSibling = (line: ExtractedPdfLine): boolean => {
+    const lh = Math.max(1, line.tight[3] - line.tight[1]);
+    for (const other of horizLines) {
+      if (other === line || other.non_space_count < 3) continue;
+      const oh = Math.max(1, other.tight[3] - other.tight[1]);
+      if (rectOverlapY(line.tight, other.tight) / Math.min(lh, oh) < 0.3)
+        continue;
+      const gap = Math.max(
+        other.tight[0] - line.tight[2],
+        line.tight[0] - other.tight[2],
+      );
+      if (gap >= 8 && other.tight[2] - other.tight[0] >= W * 0.12) return true;
+    }
+    return false;
+  };
+
+  // Collect y-intervals of wide spanning items (full-width lines, figures, tables).
+  const wideRanges: [number, number][] = [];
+  for (const l of horizLines) {
+    if (l.non_space_count < 4 || isTrailingNumberText(l.text)) continue;
+    const lw = l.tight[2] - l.tight[0];
+    if (lw >= W * 0.62 || (lw >= W * 0.5 && !hasHorizontalSibling(l))) {
+      wideRanges.push([l.tight[1], l.tight[3]]);
+    }
+  }
+  for (const img of page.images) {
+    if (img[2] - img[0] >= W * 0.55 && img[3] - img[1] >= 14) {
+      wideRanges.push([img[1], img[3]]);
+    }
+  }
+  for (const kb of keptBoxes) {
+    if (kb[2] - kb[0] >= W * 0.55 && kb[3] - kb[1] >= 14) {
+      wideRanges.push([kb[1], kb[3]]);
+    }
+  }
+
+  wideRanges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const mergedWide: [number, number][] = [];
+  for (const [wy0, wy1] of wideRanges) {
+    const prev = mergedWide.at(-1);
+    if (prev && wy0 <= prev[1] + 14) {
+      prev[1] = Math.max(prev[1], wy1);
+    } else {
+      mergedWide.push([wy0, wy1]);
+    }
+  }
+
+  // Wide horizontal rules can separate bands whose column geometry changes
+  // (e.g. an asymmetric top abstract+column above a symmetric 2-column body).
+  const ruleSplits = page.rules
+    .filter((r) => r[2] - r[0] >= W * 0.45)
+    .map((r) => (r[1] + r[3]) / 2)
+    .sort((a, b) => a - b);
+
+  // Build alternating spanning (no gutters) and narrow (gutter-detected) bands.
+  const rawBands: ColumnBand[] = [];
+  let cursor = oy;
+
+  const pushNarrowRegion = (y0: number, y1: number) => {
+    if (y1 - y0 < 8) return;
+    const bandLines = horizLines.filter((l) => {
+      const cy = (l.tight[1] + l.tight[3]) / 2;
+      return cy >= y0 && cy <= y1;
+    });
+    const gutters = detectGuttersInLines(bandLines, page.bounds);
+    if (gutters.length > 0 || y1 - y0 < 100 || bandLines.length < 10) {
+      rawBands.push({ y0: round2(y0), y1: round2(y1), gutters });
+      return;
+    }
+
+    // No single gutter fits the entire tall band: try splitting at any wide
+    // horizontal rule or vertical layout-shift boundary inside [y0, y1].
+    const splitCandidates = new Set<number>();
+    for (const ry of ruleSplits) {
+      if (ry > y0 + 24 && ry < y1 - 24) splitCandidates.add(round2(ry));
+    }
+    // Also add candidate split points where a vertical gap >= 10pt exists
+    // between sorted line intervals or at quantile boundaries of line y-centers.
+    const ys = [...bandLines]
+      .map((l) => [l.tight[1], l.tight[3]] as const)
+      .sort((a, b) => a[0] - b[0]);
+    let maxY = ys[0]![1];
+    for (let i = 1; i < ys.length; i++) {
+      if (ys[i]![0] - maxY >= 10) {
+        const mid = (maxY + ys[i]![0]) / 2;
+        if (mid > y0 + 24 && mid < y1 - 24) splitCandidates.add(round2(mid));
+      }
+      if (ys[i]![1] > maxY) maxY = ys[i]![1];
+    }
+    // Probe coarse vertical checkpoints if text columns are staggered with no full-width y gap.
+    for (const frac of [0.25, 0.35, 0.45, 0.55, 0.65, 0.75]) {
+      const probeY = round2(y0 + (y1 - y0) * frac);
+      if (probeY > y0 + 24 && probeY < y1 - 24) splitCandidates.add(probeY);
+    }
+
+    let bestSplit: {
+      y: number;
+      topG: readonly (readonly [number, number])[];
+      botG: readonly (readonly [number, number])[];
+      score: number;
+    } | null = null;
+    for (const sy of splitCandidates) {
+      const topLines = bandLines.filter(
+        (l) => (l.tight[1] + l.tight[3]) / 2 < sy,
+      );
+      const botLines = bandLines.filter(
+        (l) => (l.tight[1] + l.tight[3]) / 2 >= sy,
+      );
+      if (topLines.length < 4 || botLines.length < 4) continue;
+      const topG = detectGuttersInLines(topLines, page.bounds);
+      const botG = detectGuttersInLines(botLines, page.bounds);
+      if (!topG.length && !botG.length) continue;
+      const score =
+        (topG.length ? topLines.length : 0) +
+        (botG.length ? botLines.length : 0) +
+        (topG.length && botG.length ? 100 : 0);
+      if (!bestSplit || score > bestSplit.score) {
+        bestSplit = { y: sy, topG, botG, score };
+      }
+    }
+
+    if (bestSplit) {
+      // Refine split y to the exact boundary between lines that cross topG vs botG.
+      let refinedY = bestSplit.y;
+      if (bestSplit.topG.length && bestSplit.botG.length) {
+        const topMid = (bestSplit.topG[0]![0] + bestSplit.topG[0]![1]) / 2;
+        const botMid = (bestSplit.botG[0]![0] + bestSplit.botG[0]![1]) / 2;
+        if (Math.abs(topMid - botMid) > 8) {
+          // Find the lowest line crossing botMid (belongs to top layout) and
+          // highest line crossing topMid (belongs to bottom layout).
+          let lastTopLayoutY = y0;
+          let firstBotLayoutY = y1;
+          for (const l of bandLines) {
+            if (l.non_space_count < 3) continue;
+            const cy = (l.tight[1] + l.tight[3]) / 2;
+            const crossesBot =
+              l.tight[0] < botMid - 2 && l.tight[2] > botMid + 2;
+            const crossesTop =
+              l.tight[0] < topMid - 2 && l.tight[2] > topMid + 2;
+            if (crossesBot && !crossesTop && cy <= refinedY + 80) {
+              if (l.tight[3] > lastTopLayoutY) lastTopLayoutY = l.tight[3];
+            } else if (crossesTop && !crossesBot && cy >= refinedY - 80) {
+              if (l.tight[1] < firstBotLayoutY) firstBotLayoutY = l.tight[1];
+            }
+          }
+          if (
+            lastTopLayoutY > y0 &&
+            firstBotLayoutY < y1 &&
+            lastTopLayoutY <= firstBotLayoutY + 4
+          ) {
+            refinedY = round2((lastTopLayoutY + firstBotLayoutY) / 2);
+          }
+        }
+      }
+      const topLines = bandLines.filter(
+        (l) => (l.tight[1] + l.tight[3]) / 2 < refinedY,
+      );
+      const botLines = bandLines.filter(
+        (l) => (l.tight[1] + l.tight[3]) / 2 >= refinedY,
+      );
+      rawBands.push({
+        y0: round2(y0),
+        y1: refinedY,
+        gutters: detectGuttersInLines(topLines, page.bounds),
+      });
+      rawBands.push({
+        y0: refinedY,
+        y1: round2(y1),
+        gutters: detectGuttersInLines(botLines, page.bounds),
+      });
+    } else {
+      rawBands.push({ y0: round2(y0), y1: round2(y1), gutters: [] });
+    }
+  };
+
+  for (const [wy0, wy1] of mergedWide) {
+    if (wy0 > cursor + 2) pushNarrowRegion(cursor, wy0);
+    rawBands.push({
+      y0: round2(Math.max(cursor, wy0)),
+      y1: round2(wy1),
+      gutters: [],
+    });
+    cursor = Math.max(cursor, wy1);
+  }
+  if (py1 > cursor + 2) pushNarrowRegion(cursor, py1);
+
+  if (!rawBands.length) return [{ y0: oy, y1: py1, gutters: [] }];
+
+  // Merge adjacent bands that both have no column gutters so single-column
+  // pages (like FEAT) stay in one continuous band rather than splitting groups.
+  const mergedBands: ColumnBand[] = [];
+  for (const band of rawBands) {
+    const prev = mergedBands.at(-1);
+    if (prev && prev.gutters.length === 0 && band.gutters.length === 0) {
+      mergedBands[mergedBands.length - 1] = {
+        y0: prev.y0,
+        y1: band.y1,
+        gutters: [],
+      };
+    } else {
+      mergedBands.push(band);
+    }
+  }
+  return mergedBands;
+}
+
+function bandIndexAtY(y: number, bands: readonly ColumnBand[]): number {
+  for (let i = 0; i < bands.length; i++) {
+    const b = bands[i]!;
+    if (y >= b.y0 - 0.5 && y <= b.y1 + 0.5) return i;
+  }
+  // Nearest band fallback
+  let best = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < bands.length; i++) {
+    const b = bands[i]!;
+    const d = y < b.y0 ? b.y0 - y : y > b.y1 ? y - b.y1 : 0;
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function guttersAtY(
+  y: number,
+  bands: readonly ColumnBand[],
+): readonly (readonly [number, number])[] {
+  if (!bands.length) return [];
+  return bands[bandIndexAtY(y, bands)]!.gutters;
+}
+
+function crossesBandGutter(
   a: TranslatedPageBox,
   b: TranslatedPageBox,
-  gutters: readonly (readonly [number, number])[],
+  bands: readonly ColumnBand[],
 ): boolean {
+  const cy = (Math.min(a[1], b[1]) + Math.max(a[3], b[3])) / 2;
+  const gutters = guttersAtY(cy, bands);
+  if (!gutters.length) return false;
   const left = a[0] <= b[0] ? a : b;
   const right = left === a ? b : a;
   for (const [gx0, gx1] of gutters) {
@@ -312,12 +612,13 @@ function detectTrailingOnChars(
 }
 
 /**
- * Group MuPDF structured lines into visual lines by vertical overlap while
- * respecting column gutters and keeping subscripts/superscripts attached.
+ * Group horizontal MuPDF structured lines into visual lines by vertical overlap
+ * while respecting per-band column gutters and keeping subscripts/superscripts
+ * attached. Non-horizontal lines (rotated watermarks/side headers) are excluded.
  */
 export function buildVisualLines(
   page: ExtractedPdfPage,
-  gutters: readonly (readonly [number, number])[],
+  bands: readonly ColumnBand[],
 ): readonly VisualLine[] {
   const primary: ExtractedPdfLine[] = [];
   const small: ExtractedPdfLine[] = [];
@@ -325,6 +626,7 @@ export function buildVisualLines(
   const rightMarginX = page.bounds[0] + W * 0.72;
 
   for (const line of page.lines) {
+    if (line.horizontal === false) continue;
     const h = line.tight[3] - line.tight[1];
     const isSmallMath =
       h <= 7.5 &&
@@ -354,6 +656,8 @@ export function buildVisualLines(
         (line.tight[1] + line.tight[3]) / 2 - (cl.tight[1] + cl.tight[3]) / 2,
       );
       if (!(ratioY >= 0.45 || (cyDiff <= 3.0 && ovY > 0))) continue;
+      // Avoid merging a tall ornament/drop-cap box across two separate text lines.
+      if (Math.max(lh, ch) > Math.min(lh, ch) * 2.2 && cyDiff > 4.5) continue;
 
       const isRightAnchor =
         isTrailingNumberText(line.text) && line.tight[0] > rightMarginX;
@@ -363,7 +667,7 @@ export function buildVisualLines(
       if (
         !isRightAnchor &&
         !isDotLeader &&
-        crossesGutter(cl.tight, line.tight, gutters)
+        crossesBandGutter(cl.tight, line.tight, bands)
       )
         continue;
 
@@ -371,7 +675,7 @@ export function buildVisualLines(
         0,
         Math.max(line.tight[0] - cl.tight[2], cl.tight[0] - line.tight[2]),
       );
-      const maxGap = Math.max(26, Math.min(line.avg_size, ch) * 2.8);
+      const maxGap = Math.max(20, Math.min(line.avg_size, ch) * 2.2);
       if (gapX > maxGap && !isRightAnchor && !isDotLeader) continue;
 
       const score = ratioY - cyDiff * 0.05 - gapX * 0.002;
@@ -407,12 +711,13 @@ export function buildVisualLines(
           (a.tight[1] + a.tight[3]) / 2 - (b.tight[1] + b.tight[3]) / 2,
         );
         if (!(ratioY >= 0.45 || (cyDiff <= 3.0 && ovY > 0))) continue;
-        if (crossesGutter(a.tight, b.tight, gutters)) continue;
+        if (Math.max(ah, bh) > Math.min(ah, bh) * 2.2 && cyDiff > 4.5) continue;
+        if (crossesBandGutter(a.tight, b.tight, bands)) continue;
         const gapX = Math.max(
           0,
           Math.max(b.tight[0] - a.tight[2], a.tight[0] - b.tight[2]),
         );
-        const maxGap = Math.max(26, Math.min(ah, bh) * 2.8);
+        const maxGap = Math.max(20, Math.min(ah, bh) * 2.2);
         if (gapX > maxGap) continue;
         a.lines.push(...b.lines);
         a.tight = unionBoxes([a.tight, b.tight]);
@@ -477,6 +782,9 @@ export function buildVisualLines(
     const boldCount = nonSpace.filter((ch) => ch.bold).length;
     const italicCount = nonSpace.filter((ch) => ch.italic).length;
     const mathCount = nonSpace.filter((ch) => ch.math).length;
+    const serifPool = nonSpace.filter((ch) => !ch.math);
+    const serifSource = serifPool.length ? serifPool : nonSpace;
+    const serifCount = serifSource.filter((ch) => ch.serif !== false).length;
     // Letters decide the colour: leader dots and page numbers are often
     // printed in another colour than the entry they follow.
     const letters = nonSpace.filter((ch) => /\p{L}/u.test(ch.c));
@@ -507,6 +815,7 @@ export function buildVisualLines(
       font_size: fontSize,
       bold: nonSpaceCount > 0 && boldCount / nonSpaceCount >= 0.5,
       italic: nonSpaceCount > 0 && italicCount / nonSpaceCount >= 0.5,
+      serif: serifSource.length === 0 || serifCount / serifSource.length >= 0.5,
       color,
       math_ratio: nonSpaceCount > 0 ? mathCount / nonSpaceCount : 0,
       trailing,
@@ -625,35 +934,48 @@ function spanCoverageAndPrecision(
   return { coverage: covCompact, precision: precCompact, matched: mCompact };
 }
 
-function columnIndexOfBox(
+interface BandColumn {
+  readonly band: number;
+  readonly col: number; // -1 when spanning across a gutter in this band
+}
+
+function bandColumnOfBox(
   box: TranslatedPageBox,
-  gutters: readonly (readonly [number, number])[],
-): number {
-  if (!gutters.length) return 0;
-  for (let i = 0; i < gutters.length; i++) {
-    const [gx0, gx1] = gutters[i]!;
+  bands: readonly ColumnBand[],
+): BandColumn {
+  if (!bands.length) return { band: 0, col: 0 };
+  const cy = (box[1] + box[3]) / 2;
+  const band = bandIndexAtY(cy, bands);
+  const gutters = bands[band]!.gutters;
+  if (!gutters.length) return { band, col: 0 };
+  for (const [gx0, gx1] of gutters) {
     const mid = (gx0 + gx1) / 2;
-    if (box[0] < mid - 12 && box[2] > mid + 12) return -1; // Spans across gutter
+    if (box[0] < mid - 12 && box[2] > mid + 12) return { band, col: -1 };
   }
   const cx = (box[0] + box[2]) / 2;
   let col = 0;
   for (const [gx0, gx1] of gutters) {
     if (cx > (gx0 + gx1) / 2) col++;
   }
-  return col;
+  return { band, col };
+}
+
+function bandColumnKey(bc: BandColumn): string {
+  return `${bc.band}:${bc.col}`;
 }
 
 function sortLinesReadingOrder(
   lines: readonly VisualLine[],
-  gutters: readonly (readonly [number, number])[],
+  bands: readonly ColumnBand[],
 ): VisualLine[] {
   return [...lines].sort((a, b) => {
-    const ca = columnIndexOfBox(a.tight, gutters);
-    const cb = columnIndexOfBox(b.tight, gutters);
-    if (ca === -1 || cb === -1 || ca === cb) {
+    const ba = bandColumnOfBox(a.tight, bands);
+    const bb = bandColumnOfBox(b.tight, bands);
+    if (ba.band !== bb.band) return ba.band - bb.band;
+    if (ba.col === -1 || bb.col === -1 || ba.col === bb.col) {
       return a.tight[1] - b.tight[1] || a.tight[0] - b.tight[0];
     }
-    return ca - cb || a.tight[1] - b.tight[1];
+    return ba.col - bb.col || a.tight[1] - b.tight[1];
   });
 }
 
@@ -789,8 +1111,16 @@ export function planPageLayout(
     };
   }
 
-  const gutters = detectColumnGutters(page.lines, page.bounds);
-  const vlines = buildVisualLines(page, gutters);
+  const horizLines = page.lines.filter((l) => l.horizontal !== false);
+  const nonHorizLines = page.lines.filter((l) => l.horizontal === false);
+  const keptRegionBoxes: TranslatedPageBox[] = [];
+  for (const kb of keptBlocks) {
+    if (kb.region && (kb.type === "image" || kb.type === "table")) {
+      keptRegionBoxes.push(regionToPdfBox(kb.region, page.bounds));
+    }
+  }
+  const bands = detectColumnBands(horizLines, page, keptRegionBoxes);
+  const vlines = buildVisualLines(page, bands);
   const usedVlines = new Set<number>();
 
   // Track shared regions (e.g. list items or TOC entries sharing one box) so
@@ -806,13 +1136,15 @@ export function planPageLayout(
   const padX = page.width * REGION_PAD_X_RATIO;
   const padY = page.height * REGION_PAD_Y_RATIO;
 
-  for (const leaf of translatedLeaves) {
+  const tryMatchLeaf = (
+    leaf: TranslatedPageSourceBlock,
+    curPadX: number,
+    curPadY: number,
+    minPrecisionFloor = 0.55,
+  ): boolean => {
     const leafCompact = compactNormalizedText(leaf.source, false);
     const leafAlnum = compactAlnumText(leaf.source, false);
-    if (!leafCompact.length) {
-      unplaced.push(leaf.leaf_id);
-      continue;
-    }
+    if (!leafCompact.length) return false;
 
     const regionKey = leaf.region ? leaf.region.join(",") : null;
     const regionPt = leaf.region
@@ -824,10 +1156,10 @@ export function planPageLayout(
 
     const expanded: TranslatedPageBox | null = regionPt
       ? [
-          regionPt[0] - padX,
-          regionPt[1] - padY,
-          regionPt[2] + padX,
-          regionPt[3] + padY,
+          regionPt[0] - curPadX,
+          regionPt[1] - curPadY,
+          regionPt[2] + curPadX,
+          regionPt[3] + curPadY,
         ]
       : null;
 
@@ -852,15 +1184,11 @@ export function planPageLayout(
           rectOverlapX(vl.tight, expanded) / lw >= 0.5
         );
       }),
-      gutters,
+      bands,
     );
 
-    if (!candidates.length) {
-      unplaced.push(leaf.leaf_id);
-      continue;
-    }
+    if (!candidates.length) return false;
 
-    // Precompute compact length of each candidate line for fast pruning.
     const candCompact = candidates.map((vl) =>
       compactNormalizedText(vl.text, true, true),
     );
@@ -882,13 +1210,11 @@ export function planPageLayout(
     for (let start = 0; start < candidates.length; start++) {
       const firstC = candCompact[start]!;
       const firstA = candAlnum[start]!;
-      // Quick filter: first line must share at least a small anchor with the start of the leaf
-      // (unless the line is tiny, like a single bullet/symbol).
       if (firstA.length >= 3 && leafAlnum.length >= 3) {
         const probe = firstA.slice(0, Math.min(4, firstA.length));
         const headWindow = leafAlnum.slice(
           0,
-          Math.max(32, Math.floor(leafAlnum.length * 0.45)),
+          Math.max(40, Math.floor(leafAlnum.length * 0.45)),
         );
         if (
           !headWindow.includes(probe) &&
@@ -909,13 +1235,15 @@ export function planPageLayout(
         if (end > start) {
           const prevVl = candidates[end - 1]!;
           const currVl = candidates[end]!;
+          const prevBc = bandColumnOfBox(prevVl.tight, bands);
+          const currBc = bandColumnOfBox(currVl.tight, bands);
           const sameCol =
-            columnIndexOfBox(prevVl.tight, gutters) ===
-            columnIndexOfBox(currVl.tight, gutters);
+            prevBc.band === currBc.band && prevBc.col === currBc.col;
           const gapY = currVl.tight[1] - prevVl.tight[3];
+          const baseDelta = currVl.baseline_y - prevVl.baseline_y;
           if (
             sameCol &&
-            (gapY < -Math.max(10, prevVl.font_size) ||
+            (baseDelta < -Math.max(4, prevVl.font_size * 0.5) ||
               gapY > Math.max(54, prevVl.font_size * 4.8))
           )
             break;
@@ -936,18 +1264,18 @@ export function planPageLayout(
           joined,
         );
 
-        // Trim check: extending with a line that adds zero matched characters
-        // never makes a better ending boundary (prevents dragging in equations).
         const addedMatched = matched - prevMatchCount;
         prevMatchCount = matched;
 
-        const minPrecision = leafCompact.length <= 12 ? 0.6 : 0.55;
+        const minPrecision = Math.max(
+          minPrecisionFloor,
+          leafCompact.length <= 12 ? 0.6 : 0.55,
+        );
         if (
           coverage >= MATCH_COVERAGE_THRESHOLD &&
           precision >= minPrecision &&
           (end === start || addedMatched > 0)
         ) {
-          // Verify first line is genuinely needed when span has >= 2 lines.
           let firstNeeded = true;
           if (end > start) {
             const withoutFirst = candidates
@@ -966,7 +1294,6 @@ export function planPageLayout(
 
           if (firstNeeded) {
             const f1 = (2 * coverage * precision) / (coverage + precision);
-            // Slight preference for spans inside the unpadded region and earlier sequential order.
             let regionBonus = 0;
             if (regionPt) {
               const spanBox = unionBoxes(
@@ -989,10 +1316,7 @@ export function planPageLayout(
       }
     }
 
-    if (!bestSpan) {
-      unplaced.push(leaf.leaf_id);
-      continue;
-    }
+    if (!bestSpan) return false;
 
     const chosen = candidates.slice(bestSpan.start, bestSpan.end + 1);
     for (const vl of chosen) usedVlines.add(vl.idx);
@@ -1001,13 +1325,44 @@ export function planPageLayout(
       sharedRegionCursorY.set(regionKey, lastBottom - 1);
     }
     matchedItemsRaw.push({ leaf, vls: chosen });
+    return true;
+  };
+
+  // Pass 1: standard ±3% H / ±2% W window around each leaf's region.
+  const retryLeaves: TranslatedPageSourceBlock[] = [];
+  for (const leaf of translatedLeaves) {
+    if (!tryMatchLeaf(leaf, padX, padY)) {
+      retryLeaves.push(leaf);
+    }
   }
 
-  // Collect all KEEP char boxes (every visual line not owned by any placed leaf).
+  // Pass 2: figure/table captions and footnotes occasionally receive a figure
+  // sub-panel or table bbox rather than the caption text immediately above/below.
+  // Expand the search across full page width within ±20% H for long unmatched
+  // captions/footnotes (still requiring >= 90% coverage and >= 60% precision).
+  for (const leaf of retryLeaves) {
+    const canExpand =
+      leaf.region !== null &&
+      (leaf.type === "caption" || leaf.type === "footnote") &&
+      compactNormalizedText(leaf.source, false).length >= 25;
+    if (canExpand && tryMatchLeaf(leaf, page.width, page.height * 0.2, 0.6)) {
+      continue;
+    }
+    unplaced.push(leaf.leaf_id);
+  }
+
+  // Collect all KEEP char boxes: every horizontal visual line not owned by any
+  // placed leaf PLUS every non-horizontal line (rotated watermarks/headers) so
+  // redaction rectangles leave 0.25pt clearance and never erase rotated glyphs.
   const keepCharBoxes: TranslatedPageBox[] = [];
   for (const vl of vlines) {
     if (usedVlines.has(vl.idx)) continue;
     for (const ch of vl.chars) {
+      if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
+    }
+  }
+  for (const nh of nonHorizLines) {
+    for (const ch of nh.chars) {
       if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
     }
   }
@@ -1053,22 +1408,23 @@ export function planPageLayout(
   }
   const defaultPitchRatio = median(pagePitchRatios, 1.25);
 
-  // Assign each matched item to its column and compute column horizontal bounds.
+  // Assign each matched item to its (band, column) and compute column horizontal bounds.
   const enriched = matchedItemsRaw.map(({ leaf, vls }) => {
     const box = unionBoxes(vls.map((v) => v.tight));
-    const col = columnIndexOfBox(box, gutters);
-    return { leaf, vls, box, col };
+    const bc = bandColumnOfBox(box, bands);
+    const colKey = bandColumnKey(bc);
+    return { leaf, vls, box, bc, colKey };
   });
 
-  const colBounds = new Map<number, { left: number; right: number }>();
+  const colBounds = new Map<string, { left: number; right: number }>();
   for (const entry of enriched) {
-    const prev = colBounds.get(entry.col);
+    const prev = colBounds.get(entry.colKey);
     const itemRight = Math.max(
       entry.box[2],
       ...entry.vls.map((v) => v.trailing?.right ?? v.tight[2]),
     );
     if (!prev) {
-      colBounds.set(entry.col, { left: entry.box[0], right: itemRight });
+      colBounds.set(entry.colKey, { left: entry.box[0], right: itemRight });
     } else {
       prev.left = Math.min(prev.left, entry.box[0]);
       prev.right = Math.max(prev.right, itemRight);
@@ -1076,7 +1432,7 @@ export function planPageLayout(
   }
 
   // Build TranslatedPageItem for each matched leaf.
-  const placedItems = enriched.map(({ leaf, vls, box, col }) => {
+  const placedItems = enriched.map(({ leaf, vls, box, bc, colKey }) => {
     const allNonSpace: ExtractedPdfChar[] = [];
     for (const vl of vls) {
       for (const ch of vl.chars) {
@@ -1093,6 +1449,11 @@ export function planPageLayout(
       allNonSpace.length > 0 && boldCount / allNonSpace.length >= 0.5;
     const italic =
       allNonSpace.length > 0 && italicCount / allNonSpace.length >= 0.5;
+    const serifPool = allNonSpace.filter((ch) => !ch.math);
+    const serifSource = serifPool.length ? serifPool : allNonSpace;
+    const serifCount = serifSource.filter((ch) => ch.serif !== false).length;
+    const serif =
+      serifSource.length === 0 || serifCount / serifSource.length >= 0.5;
     const itemLetters = allNonSpace.filter((ch) => /\p{L}/u.test(ch.c));
     const color = modeString(
       (itemLetters.length ? itemLetters : allNonSpace).map((ch) => ch.color),
@@ -1113,7 +1474,7 @@ export function planPageLayout(
     const lastVl = vls.at(-1)!;
     const trailing = lastVl.trailing;
 
-    const cb = colBounds.get(col) ?? { left: box[0], right: box[2] };
+    const cb = colBounds.get(colKey) ?? { left: box[0], right: box[2] };
     const colWidth = Math.max(1, cb.right - cb.left);
     const colCenter = (cb.left + cb.right) / 2;
 
@@ -1128,49 +1489,86 @@ export function planPageLayout(
       Math.max(...vls.map((v) => (v.trailing ? v.main_right : v.tight[2]))),
     );
 
-    // Detect alignment.
-    const isCentered =
-      !trailing &&
-      vls.every(
-        (v) =>
-          Math.abs((v.tight[0] + v.tight[2]) / 2 - colCenter) <= 8 &&
-          v.tight[2] - v.tight[0] < colWidth * 0.8,
-      ) &&
-      box[0] > cb.left + 12;
-
-    const isRightAligned =
-      !trailing &&
-      !isCentered &&
-      vls.every((v) => Math.abs(v.tight[2] - cb.right) <= 4) &&
-      box[0] > cb.left + colWidth * 0.18;
-
     const allLinesShortOfRight =
       vls.length >= 2 &&
       vls.slice(0, -1).every((v) => v.tight[2] < cb.right - 14);
-    const rightX = trailing
+    const candidateRightX = trailing
       ? round2(Math.max(box[2], trailing.right))
-      : isCentered
-        ? round2(cb.right)
-        : allLinesShortOfRight
-          ? maxLineRight
-          : round2(Math.max(maxLineRight, cb.right));
+      : allLinesShortOfRight
+        ? maxLineRight
+        : round2(Math.max(maxLineRight, cb.right));
 
+    // Alignment (spec 9.10 v2):
+    // - Justify: majority of non-last lines flush right AND continuation lines
+    //   align at the same left edge (first-line indent does not change this).
+    // - Right: lines flush right AND left edges ragged (not a uniform
+    //   continuation left edge / first-line indent).
+    // - Center: both left and right edges ragged/indented AND line midpoints
+    //   aligned along the column center.
+    // - Left: otherwise.
+    const rightTol = Math.max(8, fontSize * 1.0);
+    const nonLast = vls.length >= 2 ? vls.slice(0, -1) : [];
+    const contLines = vls.length >= 2 ? vls.slice(1) : [];
+    const contLeftMin = contLines.length
+      ? Math.min(...contLines.map((v) => v.tight[0]))
+      : firstX;
+    const contLeftMax = contLines.length
+      ? Math.max(...contLines.map((v) => v.tight[0]))
+      : firstX;
+    const contLeftAligned =
+      contLines.length > 0 && contLeftMax - contLeftMin <= 4;
+    const nonLastFlushRightCount = nonLast.filter(
+      (v) => candidateRightX - v.tight[2] <= rightTol,
+    ).length;
+    const majorityNonLastFlushRight =
+      nonLast.length > 0 && nonLastFlushRightCount * 2 >= nonLast.length;
+    const isJustified =
+      !trailing &&
+      leaf.type !== "title" &&
+      vls.length >= 2 &&
+      contLeftAligned &&
+      majorityNonLastFlushRight;
+
+    const isCentered =
+      !trailing &&
+      !isJustified &&
+      vls.every(
+        (v) =>
+          Math.abs((v.tight[0] + v.tight[2]) / 2 - colCenter) <= 8 &&
+          v.tight[2] - v.tight[0] < colWidth * 0.85,
+      ) &&
+      vls.some((v) => v.tight[0] > cb.left + 12) &&
+      vls.some((v) => cb.right - v.tight[2] > 12);
+
+    const allFlushRight = vls.every(
+      (v) => Math.abs(v.tight[2] - cb.right) <= 4,
+    );
+    const raggedLeft =
+      vls.length >= 2
+        ? // Multi-line right-aligned must have ragged continuation left edges
+          // (or every line deeply shifted right with distinct left starts),
+          // never a normal first-line-indented paragraph.
+          !contLeftAligned ||
+          (box[0] > cb.left + colWidth * 0.25 &&
+            Math.max(...vls.map((v) => v.tight[0])) -
+              Math.min(...vls.map((v) => v.tight[0])) >
+              6)
+        : vls[0]!.tight[2] - vls[0]!.tight[0] < colWidth * 0.72 &&
+          vls[0]!.tight[0] > cb.left + colWidth * 0.22;
+
+    const isRightAligned =
+      !trailing && !isJustified && !isCentered && allFlushRight && raggedLeft;
+
+    const rightX = isCentered ? round2(cb.right) : candidateRightX;
     if (isCentered) {
       firstX = round2(cb.left);
       hangX = round2(cb.left);
     }
 
-    const nonLastReachRight =
-      vls.length >= 2 &&
-      vls
-        .slice(0, -1)
-        .every((v) => rightX - v.tight[2] <= Math.max(12, fontSize * 1.4));
-
     let align: TranslatedPageAlign;
     if (isCentered) align = "center";
     else if (isRightAligned) align = "right";
-    else if (leaf.type !== "title" && !trailing && nonLastReachRight)
-      align = "justify";
+    else if (isJustified) align = "justify";
     else align = "left";
 
     const item: TranslatedPageItem = {
@@ -1183,51 +1581,51 @@ export function planPageLayout(
       font_size: fontSize,
       bold,
       italic,
+      serif,
       color,
       line_pitch: linePitch,
       trailing,
     };
 
-    return { item, box, col };
+    return { item, box, bc, colKey };
   });
 
-  // Collect all KEEP anchors (untranslated lines, horizontal rules, images, kept figure/table boxes).
+  // Collect all KEEP anchors (untranslated horizontal lines, horizontal rules, images, kept figure/table boxes).
   const keepAnchors: TranslatedPageBox[] = [];
   for (const vl of vlines) {
     if (!usedVlines.has(vl.idx)) keepAnchors.push(vl.tight);
   }
   for (const rule of page.rules) keepAnchors.push(rule);
   for (const img of page.images) keepAnchors.push(img);
-  for (const kb of keptBlocks) {
-    if (kb.region && (kb.type === "image" || kb.type === "table")) {
-      keepAnchors.push(regionToPdfBox(kb.region, page.bounds));
-    }
-  }
+  for (const kb of keptRegionBoxes) keepAnchors.push(kb);
 
-  // Partition placed items by column and merge adjacent items with no intervening keep anchors.
-  const byCol = new Map<number, typeof placedItems>();
+  // Partition placed items by (band, column) and merge adjacent items with no intervening keep anchors.
+  const byCol = new Map<string, typeof placedItems>();
   for (const entry of placedItems) {
-    const list = byCol.get(entry.col);
+    const list = byCol.get(entry.colKey);
     if (list) list.push(entry);
-    else byCol.set(entry.col, [entry]);
+    else byCol.set(entry.colKey, [entry]);
   }
-  const colOrder = [...byCol.keys()].sort((a, b) => a - b);
+  const colOrder = [...byCol.entries()]
+    .map(([key, entries]) => ({ key, bc: entries[0]!.bc, entries }))
+    .sort((a, b) => a.bc.band - b.bc.band || a.bc.col - b.bc.col);
 
   interface DraftGroup {
-    readonly col: number;
+    readonly bc: BandColumn;
+    readonly colKey: string;
     readonly entries: (typeof placedItems)[number][];
   }
   const draftGroups: DraftGroup[] = [];
 
-  for (const col of colOrder) {
-    const colEntries = byCol
-      .get(col)!
-      .sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+  for (const { key: colKey, bc, entries } of colOrder) {
+    const colEntries = [...entries].sort(
+      (a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0],
+    );
 
     for (const entry of colEntries) {
       const prevGroup = draftGroups.at(-1);
       let canMerge = false;
-      if (prevGroup && prevGroup.col === col) {
+      if (prevGroup && prevGroup.colKey === colKey) {
         const prev = prevGroup.entries.at(-1)!;
         const bandX0 = Math.min(prev.box[0], entry.box[0]) - 2;
         const bandX1 = Math.max(prev.box[2], entry.box[2]) + 2;
@@ -1245,18 +1643,19 @@ export function planPageLayout(
       if (canMerge) {
         prevGroup!.entries.push(entry);
       } else {
-        draftGroups.push({ col, entries: [entry] });
+        draftGroups.push({ bc, colKey, entries: [entry] });
       }
     }
   }
 
-  // Sort groups in reading order (full-width top bands first by y, then columns).
+  // Sort groups in reading order (band top-to-bottom, then column left-to-right).
   draftGroups.sort((a, b) => {
+    if (a.bc.band !== b.bc.band) return a.bc.band - b.bc.band;
     const ay0 = a.entries[0]!.box[1];
     const by0 = b.entries[0]!.box[1];
-    if (a.col === b.col) return ay0 - by0;
-    if (a.col === -1 || b.col === -1) return ay0 - by0;
-    return a.col - b.col || ay0 - by0;
+    if (a.bc.col === b.bc.col) return ay0 - by0;
+    if (a.bc.col === -1 || b.bc.col === -1) return ay0 - by0;
+    return a.bc.col - b.bc.col || ay0 - by0;
   });
 
   // Compute each group's available box [x0, y0, x1, y1].

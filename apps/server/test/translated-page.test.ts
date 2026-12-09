@@ -673,4 +673,291 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       await session.close();
     }
   });
+
+  it("ignores vertical rotated watermarks when matching body text and preserves them in clean.pdf", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-rot-");
+    const pdfPath = join(dir, "rotated-watermark.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-rot.js");
+    const script = `
+var doc = new PDFDocument();
+var fontSans = doc.addSimpleFont(new Font("Helvetica"));
+var fontSerif = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: fontSerif, F2: fontSans } });
+var content = [
+  "BT",
+  // Rotated 90-degree vertical margin watermark along the left edge (dir = [0, -1])
+  "/F2 8 Tf 0 1 -1 0 18 180 Tm (Downloaded via Jilin University Library on 2026-12-09 for personal use only.) Tj",
+  // Horizontal body lines at the same y-range as the vertical watermark
+  "/F1 10 Tf",
+  "1 0 0 1 56 500 Tm (Vertical margin watermarks must never merge into horizontal prose lines.) Tj",
+  "1 0 0 1 56 486 Tm (Body paragraphs remain matched and the rotated watermark stays intact.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-body-rot",
+            type: "text",
+            role: "body",
+            region: [80, 350, 900, 420],
+            source:
+              "Vertical margin watermarks must never merge into horizontal prose lines. Body paragraphs remain matched and the rotated watermark stays intact.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(shaHex("rot-pdf"), shaHex("rot-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(p1.groups).toHaveLength(1);
+    expect(p1.groups[0]!.items[0]!.leaf_id).toBe("leaf-body-rot");
+    expect(p1.groups[0]!.items[0]!.serif).toBe(true);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    // Re-extract clean.pdf: rotated watermark stays intact, horizontal prose is gone.
+    const clean = await extractPdfGeometry(cleanPdfPath, runtime);
+    const nonHoriz = clean.pages[0]!.lines.filter(
+      (l) => l.horizontal === false,
+    );
+    expect(nonHoriz.length).toBeGreaterThan(0);
+    expect(nonHoriz.map((l) => l.text).join(" ")).toContain(
+      "Downloaded via Jilin University",
+    );
+    const horiz = clean.pages[0]!.lines.filter((l) => l.horizontal !== false);
+    expect(horiz.map((l) => l.text).join(" ")).not.toContain(
+      "Vertical margin watermarks",
+    );
+  });
+
+  it("detects two columns below a full-width spanning title/abstract and reports bold + serif per item", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-cols-");
+    const pdfPath = join(dir, "two-col.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-cols.js");
+    const script = `
+var doc = new PDFDocument();
+var fontSansBold = doc.addSimpleFont(new Font("Helvetica-Bold"));
+var fontSans = doc.addSimpleFont(new Font("Helvetica"));
+var fontSerif = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { FB: fontSansBold, FS: fontSans, FR: fontSerif } });
+var content = [
+  "BT",
+  // Full-width spanning sans-serif bold title at top
+  "/FB 15 Tf",
+  "1 0 0 1 50 720 Tm (Photophysical Design Principles of Transition Metal Complexes) Tj",
+  // Full-width spanning abstract across the middle gutter
+  "/FS 10 Tf",
+  "1 0 0 1 50 692 Tm (This spanning abstract crosses the page center to verify that per-band column) Tj",
+  "1 0 0 1 50 678 Tm (detection keeps the two-column body section below cleanly split into columns.) Tj",
+  // Two-column serif body below (left col x=50..285, gutter 285..315, right col x=315..550)
+  "/FR 10 Tf",
+  "1 0 0 1 50 630 Tm (Left column first line introduces the model.) Tj",
+  "1 0 0 1 50 616 Tm (Left column second line extends the study.) Tj",
+  "1 0 0 1 50 602 Tm (Left column third line reports key yields.) Tj",
+  "1 0 0 1 315 630 Tm (Right column first line examines dynamics.) Tj",
+  "1 0 0 1 315 616 Tm (Right column second line discusses spectra.) Tj",
+  "1 0 0 1 315 602 Tm (Right column third line concludes results.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-title",
+            type: "title",
+            role: "title",
+            region: [70, 70, 920, 115],
+            source:
+              "Photophysical Design Principles of Transition Metal Complexes",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-abstract",
+            type: "text",
+            role: "abstract",
+            region: [70, 115, 920, 165],
+            source:
+              "This spanning abstract crosses the page center to verify that per-band column detection keeps the two-column body section below cleanly split into columns.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-left-col",
+            type: "text",
+            role: "body",
+            region: [70, 195, 480, 260],
+            source:
+              "Left column first line introduces the model. Left column second line extends the study. Left column third line reports key yields.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-right-col",
+            type: "text",
+            role: "body",
+            region: [505, 195, 920, 260],
+            source:
+              "Right column first line examines dynamics. Right column second line discusses spectra. Right column third line concludes results.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(shaHex("col-pdf"), shaHex("col-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    const items = p1.groups.flatMap((g) => g.items);
+    const titleItem = items.find((i) => i.leaf_id === "leaf-title")!;
+    const absItem = items.find((i) => i.leaf_id === "leaf-abstract")!;
+    const leftItem = items.find((i) => i.leaf_id === "leaf-left-col")!;
+    const rightItem = items.find((i) => i.leaf_id === "leaf-right-col")!;
+
+    expect(titleItem.bold).toBe(true);
+    expect(titleItem.serif).toBe(false);
+    expect(absItem.bold).toBe(false);
+    expect(absItem.serif).toBe(false);
+    expect(leftItem.serif).toBe(true);
+    expect(rightItem.serif).toBe(true);
+
+    // Left and right columns stay in separate groups with disjoint x ranges.
+    const leftGroup = p1.groups.find((g) =>
+      g.items.some((i) => i.leaf_id === "leaf-left-col"),
+    )!;
+    const rightGroup = p1.groups.find((g) =>
+      g.items.some((i) => i.leaf_id === "leaf-right-col"),
+    )!;
+    expect(leftGroup).not.toBe(rightGroup);
+    expect(leftGroup.box[2]).toBeLessThan(rightGroup.box[0]);
+  });
+
+  it("classifies first-line-indented justified paragraphs as justify rather than right", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-align-");
+    const pdfPath = join(dir, "indent-justify.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-align.js");
+    // Draw a 2-line and a 4-line first-line-indented justified paragraph (both
+    // with continuation lines aligned at x=72 and non-last lines reaching x≈500).
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 10 Tf",
+  // 2-line paragraph with first-line indent (+18pt) and both lines flush at right margin (~495)
+  "1 0 0 1 90 700 Tm 0.9 Tw (All other d-electron configurations show clear ligand field effects across many complex) Tj",
+  "1 0 0 1 72 686 Tm 0.8 Tw (families, producing distinct excited-state lifetimes across coordination geometries in work.) Tj",
+  // 4-line paragraph with first-line indent (+18pt), first 3 lines flush right (~495), last line short
+  "1 0 0 1 90 656 Tm 0.9 Tw (Although extensive works have examined precious metal emitters for practical lighting,) Tj",
+  "1 0 0 1 72 642 Tm 0.6 Tw (earth-abundant manganese complexes offer a compelling sustainable alternative for optical) Tj",
+  "1 0 0 1 72 628 Tm 0.8 Tw (devices because their emission wavelengths can be tuned systematically by ligand design) Tj",
+  "1 0 0 1 72 614 Tm 0 Tw (across the visible spectrum.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-two-line",
+            type: "text",
+            role: "body",
+            region: [100, 100, 860, 150],
+            source:
+              "All other d-electron configurations show clear ligand field effects across many complex families, producing distinct excited-state lifetimes across coordination geometries in work.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-four-line",
+            type: "text",
+            role: "body",
+            region: [100, 160, 860, 240],
+            source:
+              "Although extensive works have examined precious metal emitters for practical lighting, earth-abundant manganese complexes offer a compelling sustainable alternative for optical devices because their emission wavelengths can be tuned systematically by ligand design across the visible spectrum.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("align-pdf"),
+      shaHex("align-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    const items = p1.groups.flatMap((g) => g.items);
+    const twoLine = items.find((i) => i.leaf_id === "leaf-two-line")!;
+    const fourLine = items.find((i) => i.leaf_id === "leaf-four-line")!;
+
+    expect(twoLine.first_x).toBeGreaterThan(twoLine.hang_x + 10);
+    expect(twoLine.align).toBe("justify");
+    expect(fourLine.first_x).toBeGreaterThan(fourLine.hang_x + 10);
+    expect(fourLine.align).toBe("justify");
+  });
 });

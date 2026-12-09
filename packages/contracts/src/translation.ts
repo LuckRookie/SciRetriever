@@ -392,7 +392,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v1" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v2" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
@@ -415,6 +415,8 @@ export interface TranslatedPageItem {
   readonly font_size: number;
   readonly bold: boolean;
   readonly italic: boolean;
+  /** True when the majority of characters use a serif typeface (v2+; defaults true if absent in v1 payloads). */
+  readonly serif?: boolean;
   readonly color: string;
   readonly line_pitch: number;
   readonly trailing: TranslatedPageTrailing | null;
@@ -508,20 +510,44 @@ export function parseTranslatedPageLayout(
       const gr = exactRecord(g, ["box", "items"]);
       if (!Array.isArray(gr.items)) throw new ContractValidationError();
       const items = gr.items.map((it): TranslatedPageItem => {
-        const ir = exactRecord(it, [
-          "leaf_id",
-          "lines",
-          "first_x",
-          "hang_x",
-          "right_x",
-          "align",
-          "font_size",
-          "bold",
-          "italic",
-          "color",
-          "line_pitch",
-          "trailing",
-        ]);
+        const hasSerif =
+          Boolean(it) &&
+          typeof it === "object" &&
+          !Array.isArray(it) &&
+          Object.hasOwn(it as object, "serif");
+        const ir = exactRecord(
+          it,
+          hasSerif
+            ? [
+                "leaf_id",
+                "lines",
+                "first_x",
+                "hang_x",
+                "right_x",
+                "align",
+                "font_size",
+                "bold",
+                "italic",
+                "serif",
+                "color",
+                "line_pitch",
+                "trailing",
+              ]
+            : [
+                "leaf_id",
+                "lines",
+                "first_x",
+                "hang_x",
+                "right_x",
+                "align",
+                "font_size",
+                "bold",
+                "italic",
+                "color",
+                "line_pitch",
+                "trailing",
+              ],
+        );
         if (
           typeof ir.leaf_id !== "string" ||
           !ID.test(ir.leaf_id) ||
@@ -529,6 +555,7 @@ export function parseTranslatedPageLayout(
           !["justify", "left", "center", "right"].includes(String(ir.align)) ||
           typeof ir.bold !== "boolean" ||
           typeof ir.italic !== "boolean" ||
+          (hasSerif && typeof ir.serif !== "boolean") ||
           typeof ir.color !== "string" ||
           !COLOR_HEX.test(ir.color)
         )
@@ -559,6 +586,7 @@ export function parseTranslatedPageLayout(
           font_size: finiteNum(ir.font_size),
           bold: ir.bold,
           italic: ir.italic,
+          serif: hasSerif ? (ir.serif as boolean) : true,
           color: ir.color,
           line_pitch: finiteNum(ir.line_pitch),
           trailing,
