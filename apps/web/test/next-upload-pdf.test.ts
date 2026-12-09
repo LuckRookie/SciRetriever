@@ -126,10 +126,15 @@ it("says why a supplement was refused and keeps the paper as it was", async () =
 it("accepts a PDF from the workspace's advanced tools through intake as well", async () => {
   const w = await nextWorkspace({
     path: "/?view=set&setting=advanced",
-    ready: "#maintenance-pdf",
+    ready: ".maintenance-rows",
   });
   try {
     const page = w.page;
+    // 系统 → 维护工具: the tool opens in its row.
+    await page
+      .getByRole("button", { name: "采用与解析材料", exact: true })
+      .click();
+    await page.locator("#maintenance-pdf").waitFor({ state: "attached" });
     const sent = uploads(page);
     // The paper is picked from the library; a pasted number finds it too.
     await page

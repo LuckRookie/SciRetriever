@@ -3,7 +3,7 @@ import { TypeScriptConfigurationOwner } from "../../server/src/configuration/own
 import { executeConfiguration } from "../../server/src/entry/configuration-operations.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
-it("preserves drafts across section publications and conflicts, explains restart binding, and clears credentials", async () => {
+it("saves rows as they change, refuses a save over a newer configuration, explains restart binding, and clears credentials", async () => {
   let owner: TypeScriptConfigurationOwner;
   let baseline = "",
     failStatus = false,
@@ -64,60 +64,60 @@ it("preserves drafts across section publications and conflicts, explains restart
   });
   try {
     const page = w.page;
-    await page.getByRole("tab", { name: "解析全文", exact: true }).click();
-    const profile = page.locator(".ui-definition", { hasText: "解析方式" });
+    const tab = (name: string) =>
+      page
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link", { name, exact: true })
+        .click();
+    const published = () =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+          "/api/configuration/publish-json",
+      );
+    await tab("全文处理");
+    // The parsing profile is read-only, inside the parsing service's row.
+    await page.getByRole("button", { name: "MinerU", exact: true }).click();
+    const profile = page.locator('[data-item="archive-profile"]');
     await profile.waitFor();
     expect(await profile.textContent()).toContain("vlm-engine");
+    // A number saves as it is left (page specs “设置 → 保存”); no block save.
+    let publication = published();
     await page
       .getByRole("textbox", { name: "每篇标签上限", exact: true })
       .fill("9");
-    // A number field commits on leaving it; then the section's save appears.
     await page.keyboard.press("Tab");
-    const publication = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/api/configuration/publish-json",
-    );
-    await page
-      .getByRole("button", { name: "保存解析全文的设置", exact: true })
-      .click();
     expect((await publication).status()).toBe(200);
     await expect
       .poll(
         async () => (await owner!.read()).configuration.tags.max_per_literature,
       )
       .toBe(9);
+    expect(
+      await page.getByRole("button", { name: /保存解析全文/u }).count(),
+    ).toBe(0);
     // The per-document call budget is gone; archive stops on repeated errors or no progress.
     expect(
       await page.getByRole("textbox", { name: "每篇矫正调用上限" }).count(),
     ).toBe(0);
-    await page.getByRole("tab", { name: "运行状态", exact: true }).click();
+    await tab("系统");
     const runtime = page.locator(".settings-runtime[data-state]");
     await expect.poll(() => runtime.textContent()).toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
-    await page.getByRole("tab", { name: "获取 PDF", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: "浏览器个人资料", exact: true })
-      .fill("synthetic-unsaved-profile");
+    await tab("获取 PDF");
+    publication = published();
     await page
       .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("501");
-    armStatus = true;
-    await page
-      .getByRole("button", { name: "保存来源配置", exact: true })
-      .click();
+    await page.keyboard.press("Enter");
+    expect((await publication).status()).toBe(200);
     await expect
-      .poll(() => page.getByRole("status").allTextContents())
-      .toContainEqual(expect.stringContaining("状态读取失败"));
-    expect((await owner!.read()).configuration.sources.metadata.limit).toBe(
-      501,
-    );
-    await page.getByRole("tab", { name: "运行状态", exact: true }).click();
-    await page.getByRole("tab", { name: "获取 PDF", exact: true }).click();
-    expect(
-      await page
-        .getByRole("textbox", { name: "浏览器个人资料", exact: true })
-        .inputValue(),
-    ).toBe("synthetic-unsaved-profile");
+      .poll(
+        async () => (await owner!.read()).configuration.sources.metadata.limit,
+      )
+      .toBe(501);
+    // Changed elsewhere meanwhile: the save is refused, the row says why and
+    // shows the saved number again.
     const saved = await owner!.read(),
       changed = structuredClone(saved.configuration);
     const updated = {
@@ -131,18 +131,23 @@ it("preserves drafts across section publications and conflicts, explains restart
     await page
       .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("43");
-    await page
-      .getByRole("button", { name: "保存来源配置", exact: true })
-      .click();
+    await page.keyboard.press("Enter");
     await expect
       .poll(() => page.getByRole("alert").allTextContents())
-      .toContainEqual(expect.stringContaining("保存冲突"));
-    expect(
-      await page
-        .getByRole("textbox", { name: "书目结果上限", exact: true })
-        .inputValue(),
-    ).toBe("43");
+      .toContainEqual(expect.stringContaining("配置已被其他操作修改"));
+    await expect
+      .poll(() =>
+        page
+          .getByRole("textbox", { name: "书目结果上限", exact: true })
+          .inputValue(),
+      )
+      .toBe("501");
     expect((await owner!.read()).configuration.sources.metadata.limit).toBe(88);
+    // An unsaved edit on the model page is asked about before leaving.
+    await tab("模型");
+    await page
+      .getByRole("button", { name: "添加模型服务", exact: true })
+      .click();
     await page
       .getByRole("button", { name: /^文献库/ })
       .first()
@@ -150,12 +155,12 @@ it("preserves drafts across section publications and conflicts, explains restart
     await page.getByRole("dialog", { name: "保留未保存的修改？" }).waitFor();
     await page.getByRole("button", { name: "继续编辑", exact: true }).click();
     expect(new URL(page.url()).searchParams.get("view")).toBe("set");
-    await page.getByRole("tab", { name: "高级", exact: true }).click();
+    await tab("系统");
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
     await page.getByRole("button", { name: "读取保存值", exact: true }).click();
-    await page.getByRole("tab", { name: "获取 PDF", exact: true }).click();
+    await tab("获取 PDF");
     await expect
       .poll(() =>
         page
@@ -165,14 +170,14 @@ it("preserves drafts across section publications and conflicts, explains restart
       .toBe("88");
     // There is no “凭据” section: keys sit beside their services and sources.
     expect(
-      await page.getByRole("tab", { name: "凭据", exact: true }).count(),
+      await page.getByRole("link", { name: "凭据", exact: true }).count(),
     ).toBe(0);
     // The configuration changed outside this page above; wait for the directory to be read again.
     const reread = page.waitForResponse((r) =>
       r.url().includes("/api/configuration/sources"),
     );
-    await page.getByRole("tab", { name: "运行状态", exact: true }).click();
-    await page.getByRole("tab", { name: "获取 PDF", exact: true }).click();
+    await tab("系统");
+    await tab("获取 PDF");
     await reread;
     const directory = page.getByRole("region", {
       name: "文献来源",
@@ -200,7 +205,7 @@ it("preserves drafts across section publications and conflicts, explains restart
         () => `${location.href}\n${JSON.stringify(history.state)}`,
       ),
     ).not.toContain(syntheticSecret);
-    await page.getByRole("tab", { name: "运行状态", exact: true }).click();
+    await tab("系统");
     expect(await runtime.textContent()).toContain("重启服务后生效");
     expect(await runtime.textContent()).toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");

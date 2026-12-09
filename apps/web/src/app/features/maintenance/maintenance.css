@@ -4,10 +4,28 @@
     gap: var(--space-5);
     padding: var(--space-5);
   }
-  /* Inside settings the tools follow the sections, without a page's margin. */
-  .maintenance-page[data-embedded="true"] {
-    padding: 0;
-    gap: var(--space-3);
+  /* Inside “设置 → 系统” each tool is a row of an expandable list; opened,
+     the tool sits under its row like any row's editor. */
+  .maintenance-tool[data-layout="row"] {
+    padding: 6px 14px 18px 32px;
+  }
+  .maintenance-part + .maintenance-part {
+    margin-top: var(--space-3);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .maintenance-part > h3 {
+    margin: 0;
+    font-size: var(--text-control);
+    font-weight: 600;
+  }
+  .maintenance-output[data-layout="row"] {
+    margin: 0;
+    padding: var(--space-2) 14px var(--space-3) 32px;
+    color: var(--fg2);
+  }
+  .maintenance-output[data-layout="row"] > p {
+    margin: 0;
   }
   .maintenance-grid {
     display: grid;

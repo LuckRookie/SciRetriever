@@ -4,93 +4,73 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Fragment, useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
-  Badge,
   Button,
-  Definition,
-  Definitions,
   ErrorNotice,
-  LocalTime,
-  Radio,
-  RadioGroup,
-  Section,
+  ExpandRow,
+  FormLine,
+  FormNote,
+  Row,
+  RowForm,
+  RowSection,
+  Rows,
   TextField,
 } from "../../components/index.js";
 import { ApiError } from "../../data/api.js";
 import {
   accountFailure,
+  accountUsage,
   auditText,
   changePassword,
   listAudit,
-  createAccount,
-  listAccounts,
-  manageAccount,
-  resetPassword,
-  resetServices,
-  accountUsage,
-  setQuota,
   QUOTA_LABELS,
-  LIMIT_SOURCES,
-  type CategoryUsage,
-  type QuotaCategory,
   type Account,
   type AccountRole,
-  type ManagedAccount,
+  type CategoryUsage,
+  type QuotaCategory,
 } from "../../data/accounts.js";
+import { PASSWORD_RULE, passwordFailure } from "../../data/auth.js";
 import {
-  OWN_SERVICE_FAILURES,
-  PASSWORD_RULE,
-  passwordFailure,
-} from "../../data/auth.js";
+  browserName,
+  readBrowserSessions,
+  signOutBrowser,
+} from "../../data/browser-sessions.js";
 import { useApi } from "../../data/query.js";
-import { errorMessage } from "../../strings.js";
+import { usePresenceList } from "../../motion/templates.js";
+import { errorMessage, localTime, shortTime } from "../../strings.js";
 
-const ROLES: Readonly<Record<AccountRole, string>> = {
+export const ROLES: Readonly<Record<AccountRole, string>> = {
   admin: "管理员",
   member: "成员",
 };
-const accountsKey = ["accounts"] as const;
-const failureText = (error: unknown, fallback = "") =>
+export const accountsKey = ["accounts"] as const;
+export const usageKey = ["account", "usage"] as const;
+export const failureText = (error: unknown, fallback = "") =>
   (error instanceof ApiError &&
     (accountFailure(error.code) || passwordFailure(error.code))) ||
   fallback ||
   errorMessage(error);
 
-/**
- * A block's last row (page specs “设置”): its save at the bottom right, with
- * “有未保存的改动” beside it while there is something to save.
- */
-function SaveRow({
-  dirty,
-  label,
-  pending,
-  onPress,
-}: {
-  dirty: boolean;
-  label: string;
-  pending: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <>
-      {dirty ? (
-        <span className="ui-block-footer-note">有未保存的改动</span>
-      ) : null}
-      <Button
-        variant={dirty ? "primary" : "secondary"}
-        isPending={pending}
-        disabledReason={dirty ? undefined : "尚无改动"}
-        onPress={onPress}
-      >
-        {label}
-      </Button>
-    </>
-  );
+/** An amount of Agents use: tokens, in 万 once they are many. */
+export function amount(value: number): string {
+  if (value < 10_000) return value.toLocaleString();
+  const tenThousands = value / 10_000;
+  return `${Number.isInteger(tenThousands) ? tenThousands : tenThousands.toFixed(1)} 万`;
+}
+/** “150 / 180”, “31 / 50 页”, or “已用 n，不限”. */
+export function usageFigures(row: CategoryUsage): string {
+  const unit = row.category === "parsing" ? " 页" : "";
+  const used =
+    row.category === "parsing" ? row.used.toLocaleString() : amount(row.used);
+  if (row.limit === null) return `已用 ${used}${unit}，不限`;
+  const limit =
+    row.category === "parsing" ? row.limit.toLocaleString() : amount(row.limit);
+  return `${used} / ${limit}${unit}`;
 }
 
-/** A new password and the same again, with the rule under them. */
-function NewPasswordFields({
+/** A new password and the same again, two lines of a row's editor. */
+export function NewPasswordLines({
   value,
   again,
   onValue,
@@ -105,16 +85,17 @@ function NewPasswordFields({
 }) {
   return (
     <>
-      <Definition term={label} description={PASSWORD_RULE}>
+      <FormLine label={label}>
         <TextField
           label={label}
           type="password"
           autoComplete="new-password"
+          placeholder={PASSWORD_RULE}
           value={value}
           onChange={onValue}
         />
-      </Definition>
-      <Definition term="再输一次">
+      </FormLine>
+      <FormLine label="再输一次">
         <TextField
           label="再输一次"
           type="password"
@@ -125,355 +106,111 @@ function NewPasswordFields({
             ? { errorMessage: "两次输入的密码不一致。" }
             : {})}
         />
-      </Definition>
+      </FormLine>
     </>
   );
 }
 
-/** 修改密码: current, new and again; the other browsers sign in again after it. */
-function ChangePassword() {
+/**
+ * 我的账号: who this is; 密码 opens its change in place. Once changed it
+ * says so, and that the other devices sign in again.
+ */
+function MyAccount({ me }: { me: Account }) {
   const api = useApi();
-  const [current, setCurrent] = useState(""),
+  const [open, setOpen] = useState(false),
+    [current, setCurrent] = useState(""),
     [next, setNext] = useState(""),
     [again, setAgain] = useState(""),
-    [done, setDone] = useState(false);
+    [changedAt, setChangedAt] = useState<Date | null>(null);
   const change = useMutation({
     mutationFn: () => changePassword(api, current, next),
     onSuccess: () => {
       setCurrent("");
       setNext("");
       setAgain("");
-      setDone(true);
+      setChangedAt(new Date());
     },
   });
-  const dirty = !!(current || next || again);
+  const ready = !!current && !!next && next === again;
   return (
-    <Section
-      title="修改密码"
-      footer={
-        <SaveRow
-          dirty={dirty}
-          label="修改密码"
-          pending={change.isPending}
-          onPress={() => {
-            if (!current || !next || next !== again) return;
-            setDone(false);
-            change.mutate();
-          }}
-        />
-      }
-    >
-      <Definitions>
-        <Definition term="当前密码">
-          <TextField
-            label="当前密码"
-            type="password"
-            autoComplete="current-password"
-            value={current}
-            onChange={(value) => {
-              setCurrent(value);
-              setDone(false);
-            }}
-          />
-        </Definition>
-        <NewPasswordFields
-          value={next}
-          again={again}
-          onValue={setNext}
-          onAgain={setAgain}
-        />
-      </Definitions>
-      {done ? (
-        <p className="settings-account-done" role="status">
-          已修改，其他浏览器需要重新登录。
-        </p>
-      ) : null}
-      {change.isError ? (
-        <ErrorNotice message={failureText(change.error)} />
-      ) : null}
-    </Section>
-  );
-}
-
-/** 新建账号: the block that opens above the table. */
-function NewAccount({ onClose }: { onClose: () => void }) {
-  const api = useApi(),
-    queries = useQueryClient();
-  const [username, setUsername] = useState(""),
-    [displayName, setDisplayName] = useState(""),
-    [role, setRole] = useState<AccountRole>("member"),
-    [password, setPassword] = useState(""),
-    [again, setAgain] = useState("");
-  const create = useMutation({
-    mutationFn: () =>
-      createAccount(api, {
-        username: username.trim(),
-        displayName: displayName.trim() || username.trim(),
-        role,
-        initialPassword: password,
-      }),
-    onSuccess: () => {
-      void queries.invalidateQueries({ queryKey: accountsKey });
-      onClose();
-    },
-  });
-  const ready = !!username.trim() && !!password && password === again;
-  return (
-    <div className="settings-account-new" role="group" aria-label="新建账号">
-      <p className="ui-description">此人首次登录后需要修改密码。</p>
-      <Definitions>
-        <Definition term="用户名">
-          <TextField
-            label="用户名"
-            autoComplete="off"
-            value={username}
-            onChange={setUsername}
-          />
-        </Definition>
-        <Definition term="显示名" description="不填时与用户名相同。">
-          <TextField
-            label="显示名"
-            autoComplete="off"
-            value={displayName}
-            onChange={setDisplayName}
-          />
-        </Definition>
-        <Definition term="身份">
-          <RadioGroup
-            label="身份"
-            segmented
-            value={role}
-            onChange={(value) =>
-              setRole(value === "admin" ? "admin" : "member")
+    <RowSection title="我的账号">
+      <Rows>
+        <Row name="用户名">
+          <strong>{me.username}</strong>
+        </Row>
+        <Row name="显示名">
+          <strong>{me.displayName || me.username}</strong>
+        </Row>
+        <Row name="身份">{ROLES[me.role]}</Row>
+        <ExpandRow
+          name="密码"
+          open={open}
+          onOpenChange={(value) => {
+            setOpen(value);
+            if (!value) {
+              setCurrent("");
+              setNext("");
+              setAgain("");
+              change.reset();
             }
-          >
-            <Radio value="member">成员</Radio>
-            <Radio value="admin">管理员</Radio>
-          </RadioGroup>
-        </Definition>
-        <NewPasswordFields
-          label="初始密码"
-          value={password}
-          again={again}
-          onValue={setPassword}
-          onAgain={setAgain}
-        />
-      </Definitions>
-      {create.isError ? (
-        <ErrorNotice message={failureText(create.error)} />
-      ) : null}
-      <div className="settings-account-actions">
-        <Button variant="text" onPress={onClose}>
-          取消
-        </Button>
-        <Button
-          variant="primary"
-          isPending={create.isPending}
-          disabledReason={
-            ready ? undefined : "填写用户名，并输入两次相同的初始密码"
-          }
-          onPress={() => create.mutate()}
-        >
-          新建账号
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** 重置密码, opened in its row: a new password and the same again. */
-function ResetPassword({
-  account,
-  onClose,
-}: {
-  account: ManagedAccount;
-  onClose: () => void;
-}) {
-  const api = useApi(),
-    queries = useQueryClient();
-  const [password, setPassword] = useState(""),
-    [again, setAgain] = useState("");
-  const reset = useMutation({
-    mutationFn: () => resetPassword(api, account.id, password),
-    onSuccess: () => {
-      void queries.invalidateQueries({ queryKey: accountsKey });
-      onClose();
-    },
-  });
-  return (
-    <div
-      className="settings-account-reset"
-      role="group"
-      aria-label={`重置密码：${account.username}`}
-    >
-      <Definitions>
-        <NewPasswordFields
-          value={password}
-          again={again}
-          onValue={setPassword}
-          onAgain={setAgain}
-        />
-      </Definitions>
-      <p className="ui-description">
-        重置后此人立即退出登录，下次登录时需要修改密码。
-      </p>
-      {reset.isError ? (
-        <ErrorNotice message={failureText(reset.error)} />
-      ) : null}
-      <div className="settings-account-actions">
-        <Button variant="text" onPress={onClose}>
-          取消
-        </Button>
-        <Button
-          variant="primary"
-          isPending={reset.isPending}
-          disabledReason={
-            password && password === again ? undefined : "输入两次相同的新密码"
-          }
-          onPress={() => reset.mutate()}
-        >
-          重置密码
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** “已用 n / 额度” or “已用 n，不限”, in the page's numbers. */
-const usageFigures = (row: CategoryUsage) =>
-  row.limit === null
-    ? `已用 ${row.used.toLocaleString()}，不限`
-    : `已用 ${row.used.toLocaleString()} / ${row.limit.toLocaleString()}`;
-const usageKey = ["account", "usage"] as const;
-
-/**
- * 额度, opened in its row (page specs “设置 → 账号”): one number a kind,
- * empty for no limit, and 恢复默认 back to the service's default.
- */
-function QuotaEditor({
-  account,
-  onClose,
-}: {
-  account: ManagedAccount;
-  onClose: () => void;
-}) {
-  const api = useApi(),
-    queries = useQueryClient();
-  const limit = (category: QuotaCategory) => {
-    const value = account.usage?.categories.find(
-      (row) => row.category === category,
-    )?.limit;
-    return value === null || value === undefined ? "" : String(value);
-  };
-  const [values, setValues] = useState<Record<QuotaCategory, string>>({
-    agents: limit("agents"),
-    parsing: limit("parsing"),
-  });
-  const source = (category: QuotaCategory) =>
-    account.usage?.categories.find((row) => row.category === category)
-      ?.limitSource ?? null;
-  // 恢复默认 is for the kinds set for this account only.
-  const own = (["agents", "parsing"] as const).filter(
-    (category) => source(category) === "account",
-  );
-  // A save sets only the kinds changed here: an untouched default stays
-  // the default, rather than becoming a limit of its own.
-  const changed = (["agents", "parsing"] as const).filter(
-    (category) => values[category].trim() !== limit(category),
-  );
-  const valid = (value: string) => /^\d*$/u.test(value.trim());
-  const save = useMutation({
-    mutationFn: (change: "values" | "default") =>
-      setQuota(
-        api,
-        account.id,
-        change === "default"
-          ? { reset: own }
-          : Object.fromEntries(
-              changed.map((category) => [
-                category,
-                values[category].trim() ? Number(values[category]) : null,
-              ]),
-            ),
-      ),
-    onSuccess: () => {
-      void queries.invalidateQueries({ queryKey: accountsKey });
-      void queries.invalidateQueries({ queryKey: usageKey });
-      onClose();
-    },
-  });
-  const ready = valid(values.agents) && valid(values.parsing);
-  return (
-    <div
-      className="settings-account-reset"
-      role="group"
-      aria-label={`额度：${account.username}`}
-    >
-      <Definitions>
-        {(["agents", "parsing"] as const).map((category) => (
-          <Definition
-            key={category}
-            term={`${QUOTA_LABELS[category]}额度`}
-            description="每月的量；留空为不限。"
-          >
-            <span className="settings-quota-field">
-              <TextField
-                label={`${QUOTA_LABELS[category]}额度`}
-                autoComplete="off"
-                value={values[category]}
-                onChange={(value) =>
-                  setValues((current) => ({ ...current, [category]: value }))
-                }
-                {...(valid(values[category])
-                  ? {}
-                  : { errorMessage: "请填写不小于 0 的整数，或留空。" })}
-              />
-              {source(category) ? (
-                <span
-                  className="settings-quota-source"
-                  data-source={source(category)}
+          }}
+          body={
+            <RowForm
+              label="修改密码"
+              end={
+                <Button
+                  variant="primary"
+                  isPending={change.isPending}
+                  disabledReason={
+                    ready ? undefined : "填写当前密码，并输入两次相同的新密码"
+                  }
+                  onPress={() => change.mutate()}
                 >
-                  {LIMIT_SOURCES[source(category)!]}
-                </span>
+                  修改密码
+                </Button>
+              }
+            >
+              <FormLine label="当前密码">
+                <TextField
+                  label="当前密码"
+                  type="password"
+                  autoComplete="current-password"
+                  value={current}
+                  onChange={(value) => {
+                    setCurrent(value);
+                    setChangedAt(null);
+                  }}
+                />
+              </FormLine>
+              <NewPasswordLines
+                value={next}
+                again={again}
+                onValue={setNext}
+                onAgain={setAgain}
+              />
+              {changedAt ? (
+                <FormNote tone="done" role="status">
+                  已修改，其他设备需要重新登录。
+                </FormNote>
               ) : null}
-            </span>
-          </Definition>
-        ))}
-      </Definitions>
-      {save.isError ? <ErrorNotice message={failureText(save.error)} /> : null}
-      <div className="settings-account-actions">
-        <Button variant="text" onPress={onClose}>
-          取消
-        </Button>
-        <Button
-          isPending={save.isPending && save.variables === "default"}
-          disabledReason={own.length ? undefined : "两类都已是默认额度"}
-          onPress={() => save.mutate("default")}
-        >
-          恢复默认
-        </Button>
-        <Button
-          variant="primary"
-          isPending={save.isPending && save.variables === "values"}
-          disabledReason={
-            !ready
-              ? "请填写不小于 0 的整数，或留空"
-              : changed.length
-                ? undefined
-                : "尚无改动"
+              {change.isError ? (
+                <FormNote tone="problem" role="alert">
+                  {failureText(change.error)}
+                </FormNote>
+              ) : null}
+            </RowForm>
           }
-          onPress={() => save.mutate("values")}
         >
-          保存额度
-        </Button>
-      </div>
-    </div>
+          {changedAt ? `已修改于 ${shortTime(changedAt)}` : "已设置"}
+        </ExpandRow>
+      </Rows>
+    </RowSection>
   );
 }
 
 /**
  * 本月用量 (page specs “设置 → 账号”; technical 10, 11.5): Agents and
- * 文件解析, each used, its limit or 不限, and a bar; a kind on one's own
+ * 文件解析, a bar and the figures; a kind running wholly on one's own
  * service is not counted.
  */
 function MonthlyUsage() {
@@ -482,24 +219,27 @@ function MonthlyUsage() {
     queryKey: usageKey,
     queryFn: ({ signal }) => accountUsage(api, signal),
   });
+  const month = usage.data?.month
+    ? `${Number(usage.data.month.slice(5, 7))} 月 · 每月 1 日重置`
+    : "每月 1 日重置";
   return (
-    <Section title="本月用量">
+    <RowSection title="本月用量" aside={month}>
       {usage.isError ? (
         <ErrorNotice
           message={errorMessage(usage.error)}
           onRetry={() => void usage.refetch()}
         />
-      ) : usage.isPending ? (
-        <p role="status">正在读取本月用量…</p>
       ) : (
-        <Definitions>
-          {(["agents", "parsing"] as const).map((category) => {
+        <Rows>
+          {(["agents", "parsing"] as QuotaCategory[]).map((category) => {
             const row = usage.data?.categories.find(
               (item) => item.category === category,
             );
             return (
-              <Definition key={category} term={QUOTA_LABELS[category]}>
-                {usage.data?.own[category] ? (
+              <Row key={category} name={QUOTA_LABELS[category]}>
+                {usage.isPending ? (
+                  <span role="status">正在读取…</span>
+                ) : usage.data?.own[category] ? (
                   <span className="settings-usage-own">
                     使用你自己的服务，不计额度
                   </span>
@@ -510,10 +250,6 @@ function MonthlyUsage() {
                     data-warning={row.warning || undefined}
                     data-exhausted={row.exhausted || undefined}
                   >
-                    <span className="settings-usage-figures">
-                      {usageFigures(row)}
-                      {row.exhausted ? " · 已用完" : null}
-                    </span>
                     {row.limit === null ? null : (
                       <span className="settings-usage-track" aria-hidden="true">
                         <i
@@ -525,279 +261,118 @@ function MonthlyUsage() {
                         />
                       </span>
                     )}
+                    <span className="settings-usage-figures">
+                      {usageFigures(row)}
+                      {row.exhausted ? " · 已用完" : null}
+                    </span>
                   </span>
                 ) : (
                   "—"
                 )}
-              </Definition>
+              </Row>
             );
           })}
-        </Definitions>
+        </Rows>
       )}
-    </Section>
+    </RowSection>
   );
 }
 
-const libraryState = (library: ManagedAccount["library"]): ReactNode =>
-  library.failed ? (
-    <Badge status="failed">出错</Badge>
-  ) : library.open || library.busy ? (
-    <Badge status="completed">已打开</Badge>
-  ) : (
-    <Badge status="unavailable">未打开</Badge>
-  );
-
+const sessionsKey = ["auth-sessions"] as const;
 /**
- * 账号管理 (page specs “设置 → 账号”; technical 10, 6): one row an account,
- * nothing of anyone's papers; 新建账号 opens above the table, 重置密码 in its
- * row, 停用 asks first.
+ * 登录的设备: each signed-in browser a row, the current one marked; the
+ * others each have 退出. Below, 退出其他设备 (asked once) and 退出登录.
  */
-function ManageAccounts({ me }: { me: Account }) {
+function Devices() {
   const api = useApi(),
     queries = useQueryClient();
-  const [quotaOf, setQuotaOf] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false),
-    [resetting, setResetting] = useState<string | null>(null);
-  const accounts = useQuery({
-    queryKey: accountsKey,
-    queryFn: ({ signal }) => listAccounts(api, signal),
+  const sessions = useQuery({
+    queryKey: sessionsKey,
+    queryFn: ({ signal }) => readBrowserSessions(api, signal),
   });
-  const act = useMutation({
-    mutationFn: ({
-      id,
-      action,
-    }: {
-      id: string;
-      action: "disable" | "enable" | "reopen" | "reset-services";
-    }) =>
-      action === "reset-services"
-        ? resetServices(api, id)
-        : manageAccount(api, id, action),
-    onSettled: () => void queries.invalidateQueries({ queryKey: accountsKey }),
+  const signOut = useMutation({
+    mutationFn: (id: string) => signOutBrowser(api, id),
+    onSettled: () => void queries.invalidateQueries({ queryKey: sessionsKey }),
   });
-  const busy = (id: string, action: string) =>
-    act.isPending &&
-    act.variables?.id === id &&
-    act.variables.action === action;
+  const others = (sessions.data ?? []).filter((session) => !session.current);
+  const everyOther = useMutation({
+    mutationFn: async () => {
+      for (const session of others) await signOutBrowser(api, session.id);
+    },
+    onSettled: () => void queries.invalidateQueries({ queryKey: sessionsKey }),
+  });
+  const logout = useMutation({ mutationFn: () => api.logout() });
+  const failure = signOut.error ?? everyOther.error ?? logout.error;
+  const rows = usePresenceList(sessions.data ?? [], (session) => session.id);
   return (
-    <Section
-      title="账号管理"
-      action={
-        creating ? null : (
-          <Button onPress={() => setCreating(true)}>新建账号</Button>
-        )
-      }
-    >
-      {creating ? <NewAccount onClose={() => setCreating(false)} /> : null}
-      {accounts.isError ? (
+    <RowSection title="登录的设备" label="登录的设备">
+      {sessions.isError ? (
         <ErrorNotice
-          message={errorMessage(accounts.error)}
-          onRetry={() => void accounts.refetch()}
+          message={errorMessage(sessions.error)}
+          onRetry={() => void sessions.refetch()}
         />
-      ) : accounts.isPending ? (
-        <p role="status">正在读取账号…</p>
       ) : (
-        <div className="ui-table-wrap">
-          <table className="ui-data-table settings-accounts" aria-label="账号">
-            <thead>
-              <tr>
-                <th scope="col">用户名</th>
-                <th scope="col">身份</th>
-                <th scope="col">状态</th>
-                <th scope="col">文献库</th>
-                <th scope="col">最近登录</th>
-                <th scope="col">本月用量</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {accounts.data.map((item) => {
-                const self = item.id === me.id;
-                return (
-                  <Fragment key={item.id}>
-                    <tr data-account={item.username}>
-                      <td>
-                        <span className="settings-account-name">
-                          {item.username}
-                        </span>
-                        {item.displayName &&
-                        item.displayName !== item.username ? (
-                          <span className="settings-account-display">
-                            {item.displayName}
-                          </span>
-                        ) : null}
-                      </td>
-                      <td>{ROLES[item.role]}</td>
-                      <td>
-                        {item.status === "disabled" ? (
-                          <Badge status="unavailable">已停用</Badge>
-                        ) : (
-                          <Badge status="completed">启用</Badge>
-                        )}
-                      </td>
-                      <td>{libraryState(item.library)}</td>
-                      <td>
-                        {item.lastLoginAt ? (
-                          <LocalTime value={item.lastLoginAt} />
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="settings-account-usage">
-                        {item.usage
-                          ? item.usage.categories.map((row) => (
-                              <span key={row.category}>
-                                {QUOTA_LABELS[row.category]}{" "}
-                                {item.usage!.own[row.category]
-                                  ? "自己的服务"
-                                  : usageFigures(row)}
-                                {!item.usage!.own[row.category] &&
-                                row.limitSource ? (
-                                  <span
-                                    className="settings-quota-source"
-                                    data-source={row.limitSource}
-                                  >
-                                    {LIMIT_SOURCES[row.limitSource]}
-                                  </span>
-                                ) : null}
-                              </span>
-                            ))
-                          : "—"}
-                      </td>
-                      <td className="settings-account-ops">
-                        {item.status === "disabled" ? (
-                          <Button
-                            variant="text"
-                            size="compact"
-                            aria-label={`启用：${item.username}`}
-                            isPending={busy(item.id, "enable")}
-                            onPress={() =>
-                              act.mutate({ id: item.id, action: "enable" })
-                            }
-                          >
-                            启用
-                          </Button>
-                        ) : self ? null : (
-                          <Button
-                            variant="text"
-                            size="compact"
-                            aria-label={`停用：${item.username}`}
-                            isPending={busy(item.id, "disable")}
-                            confirm={{
-                              title: `停用「${item.username}」？`,
-                              description:
-                                "停用后此人立即退出登录，文献库原样保留。",
-                              confirmLabel: "停用",
-                            }}
-                            onPress={() =>
-                              act.mutate({ id: item.id, action: "disable" })
-                            }
-                          >
-                            停用
-                          </Button>
-                        )}
-                        <Button
-                          variant="text"
-                          size="compact"
-                          aria-label={`重置密码：${item.username}`}
-                          aria-expanded={resetting === item.id}
-                          onPress={() =>
-                            setResetting(resetting === item.id ? null : item.id)
-                          }
-                        >
-                          重置密码
-                        </Button>
-                        <Button
-                          variant="text"
-                          size="compact"
-                          aria-label={`额度：${item.username}`}
-                          aria-expanded={quotaOf === item.id}
-                          onPress={() =>
-                            setQuotaOf(quotaOf === item.id ? null : item.id)
-                          }
-                        >
-                          额度
-                        </Button>
-                        {item.library.failed ? (
-                          // Hovered, it says why (page specs “设置 → 账号”).
-                          <span
-                            className="settings-account-why"
-                            title={item.library.failureReason ?? undefined}
-                          >
-                            <Button
-                              variant="text"
-                              size="compact"
-                              aria-label={`重新打开：${item.username}`}
-                              isPending={busy(item.id, "reopen")}
-                              onPress={() =>
-                                act.mutate({ id: item.id, action: "reopen" })
-                              }
-                            >
-                              重新打开
-                            </Button>
-                          </span>
-                        ) : null}
-                        {item.library.failed &&
-                        item.library.failureCode &&
-                        OWN_SERVICE_FAILURES.has(item.library.failureCode) ? (
-                          <Button
-                            variant="text"
-                            size="compact"
-                            aria-label={`恢复统一配置：${item.username}`}
-                            isPending={busy(item.id, "reset-services")}
-                            confirm={{
-                              title: `恢复「${item.username}」的统一配置？`,
-                              description:
-                                "将删除此人自己的模型服务与解析服务，含密钥，然后重新打开文献库。",
-                              confirmLabel: "恢复统一配置",
-                            }}
-                            onPress={() =>
-                              act.mutate({
-                                id: item.id,
-                                action: "reset-services",
-                              })
-                            }
-                          >
-                            恢复统一配置
-                          </Button>
-                        ) : null}
-                      </td>
-                    </tr>
-                    {resetting === item.id ? (
-                      <tr className="settings-account-expanded">
-                        <td colSpan={7}>
-                          <ResetPassword
-                            account={item}
-                            onClose={() => setResetting(null)}
-                          />
-                        </td>
-                      </tr>
-                    ) : null}
-                    {quotaOf === item.id ? (
-                      <tr className="settings-account-expanded">
-                        <td colSpan={7}>
-                          <QuotaEditor
-                            account={item}
-                            onClose={() => setQuotaOf(null)}
-                          />
-                        </td>
-                      </tr>
-                    ) : null}
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <Rows label="已登录的浏览器">
+          {rows.map(({ key, item: session, state }) => (
+            <Row
+              key={key}
+              presence={state}
+              item="device"
+              name={browserName(session)}
+            >
+              <span
+                className="settings-device-used"
+                title={localTime(session.last_used_at)}
+              >
+                最近使用 {shortTime(session.last_used_at)}
+              </span>
+              {session.current ? (
+                <span className="settings-device-current">当前</span>
+              ) : (
+                <Button
+                  variant="text"
+                  size="compact"
+                  aria-label={`退出：${browserName(session)}`}
+                  isPending={
+                    signOut.isPending && signOut.variables === session.id
+                  }
+                  onPress={() => signOut.mutate(session.id)}
+                >
+                  退出
+                </Button>
+              )}
+            </Row>
+          ))}
+        </Rows>
       )}
-      {act.isError ? <ErrorNotice message={failureText(act.error)} /> : null}
-    </Section>
+      <div className="ui-row-section-foot">
+        {others.length ? (
+          <Button
+            variant="text"
+            isPending={everyOther.isPending}
+            confirm={{
+              title: "退出其他设备？",
+              description:
+                "除这台以外，所列设备都需要重新登录；已提交的后台任务继续运行。",
+              confirmLabel: "退出其他设备",
+            }}
+            onPress={() => everyOther.mutate()}
+          >
+            退出其他设备
+          </Button>
+        ) : null}
+        <Button isPending={logout.isPending} onPress={() => logout.mutate()}>
+          退出登录
+        </Button>
+      </div>
+      {failure ? <ErrorNotice message={errorMessage(failure)} /> : null}
+    </RowSection>
   );
 }
 
 /**
- * 维护记录 (page specs “设置 → 账号”; technical 10, 9.5): every record
- * about this account, newest first, twenty at a time.
+ * 维护记录 (page specs “设置 → 账号”; technical 10, 9.5): what was done to
+ * this account, newest first, twenty at a time.
  */
 function MaintenanceRecords({ me }: { me: Account }) {
   const api = useApi();
@@ -809,87 +384,68 @@ function MaintenanceRecords({ me }: { me: Account }) {
   });
   const rows = (records.data?.pages ?? []).flatMap((page) => page.items);
   return (
-    <Section title="维护记录">
+    <RowSection title="维护记录">
       {records.isError && !records.data ? (
         <ErrorNotice
           message={errorMessage(records.error)}
           onRetry={() => void records.refetch()}
         />
       ) : records.isPending ? (
-        <p role="status">正在读取维护记录…</p>
+        <p role="status" className="settings-quiet">
+          正在读取维护记录…
+        </p>
+      ) : rows.length ? (
+        <Rows label="维护记录" className="settings-audit">
+          {rows.map((item) => {
+            const { text, raw } = auditText(item, me.username);
+            return (
+              <Row
+                key={item.id}
+                plain
+                item="audit"
+                name={<span {...(raw ? { title: raw } : {})}>{text}</span>}
+              >
+                <span title={localTime(item.at)}>
+                  {shortTime(item.at)}
+                  {item.actorName ? ` · ${item.actorName}` : null}
+                </span>
+              </Row>
+            );
+          })}
+        </Rows>
       ) : (
-        <>
-          {rows.length ? (
-            <div className="ui-table-wrap">
-              <table
-                className="ui-data-table settings-audit"
-                aria-label="维护记录"
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">时间</th>
-                    <th scope="col">事项</th>
-                    <th scope="col">操作者</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((item) => {
-                    const { text, raw } = auditText(item, me.username);
-                    return (
-                      <tr key={item.id}>
-                        <td>
-                          <LocalTime value={item.at} />
-                        </td>
-                        <td {...(raw ? { title: raw } : {})}>{text}</td>
-                        <td>{item.actorName ?? "—"}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="ui-description">没有记录</p>
-          )}
-          {records.hasNextPage ? (
-            <div className="settings-account-actions">
-              <Button
-                variant="text"
-                isPending={records.isFetchingNextPage}
-                onPress={() => void records.fetchNextPage()}
-              >
-                显示更多
-              </Button>
-            </div>
-          ) : null}
-          {records.isError && records.data ? (
-            <ErrorNotice message={errorMessage(records.error)} />
-          ) : null}
-        </>
+        <p className="settings-quiet">没有记录</p>
       )}
-    </Section>
+      {records.hasNextPage ? (
+        <div className="ui-row-section-foot">
+          <Button
+            variant="text"
+            isPending={records.isFetchingNextPage}
+            onPress={() => void records.fetchNextPage()}
+          >
+            显示更多
+          </Button>
+        </div>
+      ) : null}
+      {records.isError && records.data ? (
+        <ErrorNotice message={errorMessage(records.error)} />
+      ) : null}
+    </RowSection>
   );
 }
 
 /**
- * “设置 → 账号” (page specs): only on a service with accounts. 我的账号,
- * 修改密码 and 维护记录 for everyone; the administrator also manages the
- * accounts.
+ * “设置 → 账号” (page specs): 我的账号, 本月用量, 登录的设备 and 维护记录
+ * on a service with accounts; a single-library service has only its
+ * signed-in devices.
  */
-export function AccountSettings({ me }: { me: Account }) {
+export function AccountSettings({ me }: { me: Account | null }) {
   return (
     <>
-      <Section title="我的账号">
-        <Definitions>
-          <Definition term="用户名">{me.username}</Definition>
-          <Definition term="显示名">{me.displayName || "—"}</Definition>
-          <Definition term="身份">{ROLES[me.role]}</Definition>
-        </Definitions>
-      </Section>
-      <ChangePassword />
-      {me.role === "admin" ? <ManageAccounts me={me} /> : null}
-      <MonthlyUsage />
-      <MaintenanceRecords me={me} />
+      {me ? <MyAccount me={me} /> : null}
+      {me ? <MonthlyUsage /> : null}
+      <Devices />
+      {me ? <MaintenanceRecords me={me} /> : null}
     </>
   );
 }

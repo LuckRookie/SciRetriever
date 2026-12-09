@@ -470,9 +470,10 @@ describe("durable task workbench", () => {
         exact: true,
       });
       const submit = async (key: string, count: number) => {
+        // 系统 → 维护工具: one row a tool, opened in place.
         await page.goto(`${server.origin}/?view=set&setting=advanced`);
         await page
-          .getByRole("tab", { name: "索引与请求", exact: true })
+          .getByRole("button", { name: "提交加工请求 JSON", exact: true })
           .click();
         await page.getByLabel("加工请求 JSON", { exact: true }).fill(
           JSON.stringify({

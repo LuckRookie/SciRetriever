@@ -4,9 +4,6 @@ import { TypeScriptConfigurationOwner } from "../../server/src/configuration/own
 import { executeConfiguration } from "../../server/src/entry/configuration-operations.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
-/** Design core rule 6: today 14:28, this year 11月19日 14:28, else 2025年11月19日. */
-const RULE_SIX =
-  /^(?:\d{2}:\d{2}|\d{1,2}月\d{1,2}日 \d{2}:\d{2}|\d{4}年\d{1,2}月\d{1,2}日)$/u;
 /** The pen's colour as the browser resolves it, for comparing text buttons. */
 const penColour = (page: Page) =>
   page.evaluate(() => {
@@ -18,7 +15,7 @@ const penColour = (page: Page) =>
     return colour;
   });
 
-it("orders settings by task, lands old addresses, keeps keys beside their services and saves each block at its bottom right", async () => {
+it("groups the settings, lands old addresses, keeps keys beside their services, saves a row as it changes, and lists the maintenance tools (page specs “设置”)", async () => {
   let owner: TypeScriptConfigurationOwner;
   let baseline = "";
   const w = await nextWorkspace({
@@ -54,76 +51,60 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
   });
   try {
     const page = w.page;
-    const navigation = page.getByRole("tablist", { name: "设置分区" });
-    // Page specs “设置”: the sections in the order of the things people do.
-    expect(await navigation.getByRole("tab").allTextContents()).toEqual([
-      "外观",
-      "模型服务",
+    const navigation = page.getByRole("navigation", { name: "设置分区" });
+    const link = (name: string) =>
+      navigation.getByRole("link", { name, exact: true });
+    // Page specs “设置 → 结构”: three groups; a single-library service has
+    // no 成员. The group names are quiet words, not links or buttons.
+    expect(await navigation.getByRole("link").allTextContents()).toEqual([
+      "账号",
+      "外观与阅读",
+      "模型",
+      "全文处理",
+      "Agent 接入",
       "获取 PDF",
-      "解析全文",
-      "Agent 与扩展",
       "网络",
-      "文献库文件",
-      "运行状态",
-      "高级",
+      "系统",
     ]);
     expect(
-      await navigation
-        .getByRole("tab", { name: "外观", exact: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    // Refreshing the configuration is no longer a page action.
-    expect(
-      await page.getByRole("button", { name: "刷新配置", exact: true }).count(),
-    ).toBe(0);
-    // Signing out belongs to no section: the signed-in browsers and the
-    // ways out are the page's last part.
-    const logout = page.locator(
-      ".settings-content > .settings-browsers > .settings-logout",
-    );
-    expect(await logout.getByRole("button").allTextContents()).toEqual([
-      "退出所有浏览器",
-      "退出登录",
+      await navigation.locator(".settings-nav-label").allTextContents(),
+    ).toEqual(["个人", "文献库", "管理"]);
+    expect(await navigation.getByRole("button").count()).toBe(0);
+    // Group names hang left; their sections are indented under them.
+    const [label, item] = await Promise.all([
+      navigation.locator(".settings-nav-label").first().boundingBox(),
+      link("账号").boundingBox(),
     ]);
-    expect(
-      await page.evaluate(() => {
-        const content = document.querySelector(".settings-content")!;
-        return content.lastElementChild?.classList.contains(
-          "settings-browsers",
-        );
-      }),
-    ).toBe(true);
-    // An inline text action is written in the pen's colour (rule 10).
-    expect(
-      await logout
-        .getByRole("button", { name: "退出登录", exact: true })
-        .evaluate((button) => getComputedStyle(button).color),
-    ).toBe(await penColour(page));
+    expect(item!.x - label!.x).toBe(12);
+    expect(await link("账号").getAttribute("aria-current")).toBe("page");
+    // The signed-in devices are part of 账号, not the page's foot.
+    await page.getByRole("region", { name: "登录的设备" }).waitFor();
+    expect(await page.locator(".settings-browsers").count()).toBe(0);
 
     // Addresses of the earlier sections land on their new homes.
     for (const [old, label] of [
       ["sources", "获取 PDF"],
-      ["parser", "解析全文"],
-      ["archive", "解析全文"],
-      ["cred", "模型服务"],
-      ["paths", "文献库文件"],
+      ["parser", "全文处理"],
+      ["archive", "全文处理"],
+      ["cred", "模型"],
+      ["paths", "系统"],
+      ["status", "系统"],
+      ["advanced", "系统"],
     ] as const) {
       await page.goto(`${w.origin}/?view=set&setting=${old}`);
       await expect
         .poll(() =>
           navigation
-            .getByRole("tab", { selected: true })
+            .locator('[aria-current="page"]')
             .textContent()
             .catch(() => ""),
         )
         .toBe(label);
     }
-    expect(await page.getByRole("tab", { name: "凭据" }).count()).toBe(0);
+    expect(await page.getByRole("link", { name: "凭据" }).count()).toBe(0);
 
     // A model service in one place: address, key and models together.
-    await navigation
-      .getByRole("tab", { name: "模型服务", exact: true })
-      .click();
+    await link("模型").click();
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
       .click();
@@ -201,75 +182,99 @@ it("orders settings by task, lands old addresses, keeps keys beside their servic
       "synthetic-service",
     );
 
-    // A parameter block: one sentence per parameter, the note beside the save.
-    await navigation
-      .getByRole("tab", { name: "解析全文", exact: true })
-      .click();
-    const parameters = page.locator(".ui-section").filter({
-      has: page.getByRole("heading", { name: "参数", exact: true }),
-    });
-    for (const term of ["每篇标签上限", "候选检索数量", "回溯批量"])
-      expect(
-        await parameters
-          .locator(".ui-definition", { hasText: term })
-          .locator("dt p")
-          .textContent(),
-      ).toMatch(/调大/u);
-    expect(
-      await parameters.locator(".ui-block-footer").textContent(),
-    ).not.toContain("有未保存的改动");
+    // 文献标注: setting rows; a number saves when it is left, “已保存”
+    // shows beside it, and no block has a save of its own.
+    await link("全文处理").click();
+    const tagging = page.getByRole("region", { name: "文献标注" });
+    const rows = tagging.locator(".ui-row");
+    expect(await rows.locator(".ui-row-name").allTextContents()).toEqual([
+      "每篇标签上限",
+      "候选标签数量",
+      "补标批量",
+    ]);
+    expect(await tagging.getByRole("button", { name: /保存/u }).count()).toBe(
+      0,
+    );
+    // A row is 50 high; the name keeps its width; the values end on one edge.
+    const boxes = await rows.evaluateAll((elements) =>
+      elements.map((row) => {
+        const name = row.querySelector(".ui-row-name")!.getBoundingClientRect(),
+          field = row.querySelector(".ui-number")!.getBoundingClientRect();
+        return {
+          height: row.getBoundingClientRect().height,
+          name: name.width,
+          right: Math.round(field.right),
+        };
+      }),
+    );
+    for (const box of boxes) {
+      expect(box.height).toBe(50);
+      expect(box.name).toBeGreaterThan(60);
+    }
+    expect(new Set(boxes.map((box) => box.right)).size).toBe(1);
+    const saved = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/configuration/publish-json",
+    );
     await page
       .getByRole("textbox", { name: "每篇标签上限", exact: true })
       .fill("11");
-    await expect
-      .poll(() => parameters.locator(".ui-block-footer").textContent())
-      .toContain("有未保存的改动");
-    // Rule 11: the name column is at most 240 px, the control right after it.
-    const row = parameters.locator(".ui-definition").first();
-    const [term, control] = await Promise.all([
-      row.locator("dt").boundingBox(),
-      row.locator("dd").boundingBox(),
-    ]);
-    expect(term!.width).toBeLessThanOrEqual(240);
-    expect(control!.x - (term!.x + term!.width)).toBeLessThanOrEqual(32);
-    await parameters
-      .getByRole("button", { name: "保存解析全文的设置", exact: true })
-      .click();
+    await page.keyboard.press("Enter");
+    expect((await saved).status()).toBe(200);
+    await tagging
+      .locator('[data-item="tags.max_per_literature"] .ui-save-note', {
+        hasText: "已保存",
+      })
+      .waitFor();
     await expect
       .poll(
         async () => (await owner!.read()).configuration.tags.max_per_literature,
       )
       .toBe(11);
-    await expect
-      .poll(() => parameters.locator(".ui-block-footer").textContent())
-      .not.toContain("有未保存的改动");
 
-    // 高级: the tools themselves, no embedded snapshot page, our own file button.
-    await navigation.getByRole("tab", { name: "高级", exact: true }).click();
-    await page.locator(".maintenance-page").waitFor();
+    // 系统: an aside's text button is quiet ink, not the pen.
+    await link("系统").click();
+    const refresh = page
+      .getByRole("region", { name: "运行状态" })
+      .getByRole("button", { name: "刷新", exact: true });
+    expect(
+      await refresh.evaluate((button) => getComputedStyle(button).color),
+    ).not.toBe(await penColour(page));
+    // 维护工具: one row a tool, the tool itself opening under it; no
+    // snapshot page inside, our own file button.
+    const tools = page.getByRole("group", { name: "维护工具" });
+    expect(await tools.locator(".ui-row-name").allTextContents()).toEqual([
+      "采用与解析材料",
+      "Agent 单篇分析",
+      "规范与交付",
+      "全文索引",
+      "提交加工请求 JSON",
+    ]);
+    await tools
+      .getByRole("button", { name: "采用与解析材料", exact: true })
+      .click();
     expect(await page.locator(".snapshot-list, .snapshot-detail").count()).toBe(
       0,
     );
-    expect(await page.locator(".maintenance-page .ui-card").count()).toBe(0);
+    expect(await tools.locator(".ui-card").count()).toBe(0);
     expect(
       await page
         .getByRole("textbox", { name: "文献编号", exact: true })
         .count(),
     ).toBe(0);
-    await page.getByRole("searchbox", { name: "文献", exact: true }).waitFor();
-    const file = page.locator(".maintenance-page .ui-file-picker").first();
+    await tools.getByRole("searchbox", { name: "文献", exact: true }).waitFor();
+    const file = tools.locator(".ui-file-picker").first();
     expect(await file.locator("button.ui-button").textContent()).toBe(
       "选择 PDF",
     );
     expect(await file.textContent()).toContain("未选择文件");
     expect(
-      await page
-        .locator('.maintenance-page input[type="file"]')
+      await tools
+        .locator('input[type="file"]')
         .evaluateAll((inputs) =>
           inputs.every((input) => input.getBoundingClientRect().width <= 1),
         ),
     ).toBe(true);
-    expect(await page.locator(".maintenance-page").textContent()).not.toMatch(
+    expect(await tools.textContent()).not.toMatch(
       /Choose File|No file chosen/u,
     );
 

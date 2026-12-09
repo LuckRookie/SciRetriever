@@ -1,29 +1,74 @@
 /**
- * Settings sections, by the thing a person comes to do (page specs “设置”):
- * appearance first, the library files and maintenance last.
+ * Settings sections in three groups (page specs “设置 → 结构”): 个人, 文献库,
+ * and 管理, which only an administrator sees. A service without accounts
+ * has no 成员; one that is not a workspace has 外观与阅读 only.
  */
-export const SETTINGS_SECTIONS = [
-  { id: "appearance", label: "外观" },
-  { id: "models", label: "模型服务" },
-  { id: "acquire", label: "获取 PDF" },
-  { id: "fulltext", label: "解析全文" },
-  { id: "agents", label: "Agent 与扩展" },
-  { id: "network", label: "网络" },
-  { id: "paths", label: "文献库文件" },
-  { id: "status", label: "运行状态" },
-  { id: "advanced", label: "高级" },
-] as const;
-/** 账号, first, only on a service with accounts (page specs “设置”). */
-export const ACCOUNT_SECTION = { id: "account", label: "账号" } as const;
 export type SettingsSection =
-  | (typeof SETTINGS_SECTIONS)[number]["id"]
-  | typeof ACCOUNT_SECTION.id;
+  | "account"
+  | "appearance"
+  | "models"
+  | "fulltext"
+  | "agents"
+  | "members"
+  | "acquire"
+  | "network"
+  | "system";
+export interface SettingsGroup {
+  label: string;
+  items: readonly { id: SettingsSection; label: string }[];
+}
+export const SECTION_LABELS: Readonly<Record<SettingsSection, string>> = {
+  account: "账号",
+  appearance: "外观与阅读",
+  models: "模型",
+  fulltext: "全文处理",
+  agents: "Agent 接入",
+  members: "成员",
+  acquire: "获取 PDF",
+  network: "网络",
+  system: "系统",
+};
+const item = (id: SettingsSection) => ({ id, label: SECTION_LABELS[id] });
+
+/** The groups this person sees on this kind of service. */
+export function settingsGroups({
+  workspace,
+  accounts,
+  member,
+}: {
+  workspace: boolean;
+  /** A service with accounts (someone is signed in by name). */
+  accounts: boolean;
+  member: boolean;
+}): SettingsGroup[] {
+  if (!workspace) return [{ label: "个人", items: [item("appearance")] }];
+  return [
+    { label: "个人", items: [item("account"), item("appearance")] },
+    {
+      label: "文献库",
+      items: [item("models"), item("fulltext"), item("agents")],
+    },
+    ...(member
+      ? []
+      : [
+          {
+            label: "管理",
+            items: [
+              ...(accounts ? [item("members")] : []),
+              item("acquire"),
+              item("network"),
+              item("system"),
+            ],
+          },
+        ]),
+  ];
+}
 
 /**
- * Where an address of an earlier section lands: the source directory moved
- * into “获取 PDF”, parsing and the archive parameters into “解析全文”, the
- * credentials next to the services they belong to, and the retired device
- * connections into “Agent 与扩展”.
+ * Where an address of an earlier section lands: sources into 获取 PDF,
+ * parsing and the tag parameters into 全文处理, credentials beside their
+ * services, the retired device connections into Agent 接入, and the old
+ * 文献库文件, 运行状态 and 高级 into 系统.
  */
 const FORMER: Readonly<Record<string, SettingsSection>> = {
   sources: "acquire",
@@ -32,13 +77,21 @@ const FORMER: Readonly<Record<string, SettingsSection>> = {
   cred: "models",
   credentials: "models",
   devices: "agents",
+  paths: "system",
+  status: "system",
+  advanced: "system",
 };
 
-/** The section an address opens, among those this kind of workspace offers. */
+/** The section an address opens, among those offered; the first otherwise. */
 export function settingsSection(
   value: string | null | undefined,
   offered: readonly string[],
+  fallback?: string,
 ): string {
   const id = value ? (FORMER[value] ?? value) : null;
-  return id && offered.includes(id) ? id : (offered[0] ?? "appearance");
+  return id && offered.includes(id)
+    ? id
+    : fallback && offered.includes(fallback)
+      ? fallback
+      : (offered[0] ?? "appearance");
 }

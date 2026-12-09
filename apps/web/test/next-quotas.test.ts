@@ -12,7 +12,7 @@ import { startPortal } from "./portal-fixture.js";
  * Monthly quotas of the shared services (page specs “设置 → 账号”, “任务与
  * Agent 会话”; technical 10, 11): a member's 本月用量, the 80% line on the
  * task page, a task paused when the quota is used up, and the
- * administrator's 额度 in the accounts table letting it go on.
+ * administrator's 额度 in the member's row under 成员 letting it go on.
  */
 const shots = process.env.SCIRETRIEVER_WEB_F7_SHOTS;
 async function shoot(page: Page, name: string) {
@@ -144,6 +144,7 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     "",
     '[models."sysllm/shared-model"]',
     "stream = false",
+    "shared = true",
     "",
     "[analyze]",
     'model = "sysllm/shared-model"',
@@ -162,18 +163,21 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await admin.goto(portal.origin);
     await signIn(admin, "admin", WORKBENCH_TEST_PASSWORD);
     await admin.waitForURL((url) => url.pathname === "/");
-    await admin.goto(`${portal.origin}/?view=set&setting=account`);
-    const table = admin.getByRole("table", { name: "账号" });
+    await admin.goto(`${portal.origin}/?view=set&setting=members`);
+    const people = admin.getByRole("group", { name: "成员", exact: true });
     const ids: Record<string, string> = {};
     for (const username of ["alice", "carol"]) {
       const before = new Set(await readdir(portal.dataRoot));
-      await admin.getByRole("button", { name: "新建账号" }).click();
-      const form = admin.getByRole("group", { name: "新建账号" });
+      await people
+        .getByRole("button", { name: "新建成员", exact: true })
+        .click();
+      const form = admin.getByRole("group", { name: "新建成员" });
       await form.getByLabel("用户名").fill(username);
       await form.getByLabel("初始密码").fill("initial-pass-1");
       await form.getByLabel("再输一次").fill("initial-pass-1");
-      await form.getByRole("button", { name: "新建账号" }).click();
-      await table.locator(`tr[data-account="${username}"]`).waitFor();
+      await form.getByRole("button", { name: "新建", exact: true }).click();
+      await people.locator(`[data-item="member:${username}"]`).waitFor();
+      await form.waitFor({ state: "detached" });
       ids[username] = (await readdir(portal.dataRoot)).find(
         (name) => !before.has(name),
       )!;
@@ -189,6 +193,9 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
         "",
         '[models."own/m"]',
         "stream = false",
+        "",
+        "[defaults]",
+        'model = "own/m"',
         "",
         "[analyze]",
         'model = "own/m"',
@@ -326,7 +333,7 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     const usage = page.locator('.settings-usage[data-category="agents"]');
     await expect
       .poll(() => usage.locator(".settings-usage-figures").textContent())
-      .toBe("已用 150 / 180");
+      .toBe("150 / 180");
     expect(await usage.getAttribute("data-warning")).toBe("true");
     const width = await usage
       .locator(".settings-usage-track > i")
@@ -388,36 +395,33 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
 
     // The administrator raises Alice's quota in her row: the task goes on.
     await admin.reload();
-    const row = table.locator('tr[data-account="alice"]');
-    await expect
-      .poll(() => row.locator(".settings-account-usage").textContent())
-      .toContain("Agents 已用 300 / 180");
+    const row = people.locator('[data-item="member:alice"]');
+    const agentsUse = row.locator('.ui-row-value [data-usage="agents"]');
+    await expect.poll(() => agentsUse.textContent()).toBe("Agents 300 / 180");
     expect(
-      await table
-        .locator('tr[data-account="carol"] .settings-account-usage')
+      await people
+        .locator(
+          '[data-item="member:carol"] .ui-row-value [data-usage="agents"]',
+        )
         .textContent(),
-    ).toContain("Agents 自己的服务");
-    // Where each limit comes from: both the service's default so far, so
-    // there is nothing to restore.
-    const sources = (scope: typeof row) =>
-      scope.locator(".settings-quota-source").allTextContents();
-    expect(await sources(row)).toEqual(["默认", "默认"]);
-    await admin.getByRole("button", { name: "额度：alice" }).click();
-    const editor = admin.getByRole("group", { name: "额度：alice" });
-    expect(await sources(editor)).toEqual(["默认", "默认"]);
+    ).toBe("Agents 自己的服务");
+    // Opened, where each limit comes from: both the service's default so
+    // far, so there is nothing to restore.
+    await people.getByRole("button", { name: "alice", exact: true }).click();
+    const editor = admin.getByRole("group", { name: "成员：alice" });
+    const sources = () =>
+      editor.locator(".settings-quota-source").allTextContents();
+    expect(await sources()).toEqual(["默认", "默认"]);
     expect(
-      await editor.getByRole("button", { name: "恢复默认" }).isDisabled(),
-    ).toBe(true);
-    const agents = editor.getByLabel("Agents额度");
+      await editor.getByRole("button", { name: /恢复默认$/u }).count(),
+    ).toBe(0);
+    const agents = editor.getByLabel("Agents 额度");
     expect(await agents.inputValue()).toBe("180");
     await agents.fill("1000");
-    await editor.getByRole("button", { name: "保存额度" }).click();
-    await editor.waitFor({ state: "detached" });
-    await expect
-      .poll(() => row.locator(".settings-account-usage").textContent())
-      .toContain("Agents 已用 300 / 1,000");
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
+    await expect.poll(() => agentsUse.textContent()).toBe("Agents 300 / 1,000");
     // Only the kind changed is set for her; 文件解析 keeps the default.
-    expect(await sources(row)).toEqual(["单独设置", "默认"]);
+    await expect.poll(sources).toEqual(["单独设置", "默认"]);
     await expect
       .poll(
         () => detail.locator(".task-detail-header .ui-badge").textContent(),
@@ -431,20 +435,13 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
       })
       .toBe("completed");
 
-    // 恢复默认: back to 180 for the month.
-    await admin.getByRole("button", { name: "额度：alice" }).click();
-    expect(await sources(editor)).toEqual(["单独设置", "默认"]);
-    expect(
-      await editor.getByRole("button", { name: "恢复默认" }).isDisabled(),
-    ).toBe(false);
-    await table.scrollIntoViewIfNeeded();
+    // 恢复默认, beside the limit set for her: back to 180 for the month.
     await shoot(admin, "F12-admin-quota");
-    await editor.getByRole("button", { name: "恢复默认" }).click();
-    await editor.waitFor({ state: "detached" });
-    await expect
-      .poll(() => row.locator(".settings-account-usage").textContent())
-      .toContain("/ 180");
-    expect(await sources(row)).toEqual(["默认", "默认"]);
+    await editor
+      .getByRole("button", { name: "Agents 额度恢复默认", exact: true })
+      .click();
+    await expect.poll(() => agentsUse.textContent()).toContain("/ 180");
+    await expect.poll(sources).toEqual(["默认", "默认"]);
     expect(errors).toEqual([]);
   } finally {
     await portal.close();

@@ -1,11 +1,9 @@
-import { probeReason } from "../../strings.js";
 import {
-  lazy,
-  Suspense,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,67 +18,57 @@ import {
   Definitions,
   Dialog,
   ErrorNotice,
-  Icon,
-  IconButton,
   PageHeader,
-  PageNote,
   Radio,
   RadioGroup,
   Section,
   Select,
-  Switch,
-  Tabs,
-  TechDetails,
   TextField,
-  NumberField,
 } from "../../components/index.js";
 import { ApiError } from "../../data/api.js";
 import { useApi } from "../../data/query.js";
-import { useUrlState, registerNavigationGuard } from "../../data/url.js";
-import { preferences } from "../../data/preferences.js";
-import { ThemePicker, ThemeTimeSelect } from "./ThemePicker.js";
+import {
+  navigate,
+  registerNavigationGuard,
+  useUrlState,
+} from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
-import { useMotionPreference } from "../../motion/index.js";
-import { readingFont } from "../reader/input/reading-font.js";
-import {
-  MEASURE_LABELS,
-  readingLayout,
-  type Measure,
-} from "../reader/input/reading-layout.js";
-import { TEXT_SCALE } from "../reader/input/scale.js";
+import { useSlide } from "../../motion/templates.js";
 import { record, type JsonRecord } from "../../data/wire.js";
-import { copyText, randomId } from "../../../browser-platform.js";
-import {
-  errorMessage,
-  fullTextStrings,
-  translationLanguageName,
-} from "../../strings.js";
-import {
-  MODEL_APIS,
-  MODEL_REASONING,
-  runtimeStatus,
-} from "./configuration-data.js";
+import { randomId } from "../../../browser-platform.js";
+import { errorMessage } from "../../strings.js";
+import { MODEL_APIS, MODEL_REASONING } from "./configuration-data.js";
 import { ApplyConfiguration } from "../sources/ApplyConfiguration.js";
 import {
-  ACCOUNT_SECTION,
-  SETTINGS_SECTIONS,
+  SECTION_LABELS,
+  settingsGroups,
   settingsSection,
+  type SettingsGroup,
+  type SettingsSection,
 } from "./sections.js";
 import { useAccount } from "../../data/accounts.js";
 import { AccountSettings } from "./Account.js";
-import { LOCKED_NOTE, LOCKED_SECTIONS, SettingsLocked } from "./locked.js";
+import { LOCKED_NOTE, SettingsLocked } from "./locked.js";
 import { SecretField } from "./SecretField.js";
 import { NetworkSettings, networkOf } from "./Network.js";
-import { AgentsAndExtension } from "./Agents.js";
-import { SignedInBrowsers } from "./Browsers.js";
+import { AgentAccess } from "./Agents.js";
 import { useSharedViewPart } from "../../data/shared-view.js";
+import { sourceDirectoryKey } from "../sources/SourceDirectory.js";
+import { Appearance } from "./Appearance.js";
+import { MembersSettings } from "./Members.js";
+import { AcquireSettings } from "./Acquire.js";
+import { FullTextSettings } from "./FullText.js";
+import { SystemSettings, SystemWithoutConfiguration } from "./System.js";
+import { Probe } from "./Probe.js";
 import {
-  SourceDirectoryPanel,
-  sourceDirectoryKey,
-} from "../sources/SourceDirectory.js";
+  SettingsConfigurationContext,
+  fieldAt,
+  withField,
+  type FieldChange,
+  type SettingsConfiguration,
+} from "./configuration.js";
 import "./settings.css";
 
-const Maintenance = lazy(() => import("../maintenance/Maintenance.js"));
 /**
  * Runtime settings saved field by field: each group is one block with its own
  * save, and a save publishes only that block's fields (page specs “设置”).
@@ -103,24 +91,14 @@ const GROUPS = {
     ["tags", "consolidation_model"],
     ["tags", "backfill_model"],
   ],
-  browser: [
-    ["browser", "enabled"],
-    ["browser", "profile"],
-    ["browser", "model"],
-  ],
   parser: [
     ["parsing", "base_url"],
     ["parsing", "connection_mode"],
     ["parsing", "model_identity"],
   ],
-  params: [
-    ["tags", "max_per_literature"],
-    ["tags", "candidate_k"],
-    ["tags", "backfill_batch"],
-  ],
 } as const satisfies Record<string, readonly (readonly [string, string])[]>;
 type Group = keyof typeof GROUPS;
-const RUNTIME_SECTIONS = ["browser", "parsing", "analyze", "tags", "proofread"];
+const RUNTIME_SECTIONS = ["parsing", "analyze", "tags", "proofread"];
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 /** The two kinds a member may bring their own of (technical 10, 10.1). */
 type ServiceCategory = "agents" | "parsing";
@@ -181,8 +159,6 @@ function MemberLock({
     </SettingsLocked.Provider>
   );
 }
-/** The network section saves its two halves separately; each has its own mark. */
-const networkMarks = { proxy: "network-proxy", via_proxy: "network-routes" };
 interface ProviderRow {
   id: string;
   name: string;
@@ -226,6 +202,79 @@ function registry(config: JsonRecord) {
     ),
   };
 }
+/**
+ * The section list down the left (page specs “设置 → 结构”): group names
+ * hang at the left edge, quiet and not pressable; the sections are indented
+ * under them. The current one is a soft patch that slides to a new choice
+ * (滑块). On a narrow screen a menu under the page header takes its place.
+ */
+function SettingsNavigation({
+  groups,
+  section,
+  onChange,
+}: {
+  groups: SettingsGroup[];
+  section: string;
+  onChange: (section: string) => void;
+}) {
+  const root = useRef<HTMLElement>(null);
+  useSlide(root, ".settings-nav-indicator", section);
+  return (
+    <nav className="settings-navigation" aria-label="设置分区" ref={root}>
+      <div className="settings-nav-groups">
+        {groups.map((group) => (
+          <div
+            key={group.label}
+            className="settings-nav-group"
+            role="group"
+            aria-label={group.label}
+          >
+            <span className="settings-nav-label" aria-hidden="true">
+              {group.label}
+            </span>
+            {group.items.map((item) => (
+              <a
+                key={item.id}
+                className="settings-nav-item"
+                href={`?view=set&setting=${item.id}`}
+                aria-current={item.id === section ? "page" : undefined}
+                onClick={(event) => {
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.button !== 0
+                  )
+                    return;
+                  event.preventDefault();
+                  onChange(item.id);
+                }}
+              >
+                {item.id === section ? (
+                  <span className="settings-nav-indicator" aria-hidden="true" />
+                ) : null}
+                <span className="settings-nav-text">{item.label}</span>
+              </a>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="settings-navigation-narrow">
+        <Select
+          label="设置分区"
+          value={section}
+          onChange={onChange}
+          options={groups.flatMap((group) =>
+            group.items.map((item) => ({
+              value: item.id,
+              label: `${group.label} · ${SECTION_LABELS[item.id]}`,
+            })),
+          )}
+        />
+      </div>
+    </nav>
+  );
+}
 export default function Settings() {
   const api = useApi(),
     shell = useShell(),
@@ -235,23 +284,20 @@ export default function Settings() {
   // member reads the configuration without changing it.
   const me = useAccount().data ?? null;
   const member = me?.role === "member";
-  const sectionTabs =
-    api.kind === "workspace"
-      ? [...(me ? [ACCOUNT_SECTION] : []), ...SETTINGS_SECTIONS]
-      : SETTINGS_SECTIONS.filter(
-          (tab) =>
-            tab.id === "appearance" ||
-            (api.kind === "maintenance" && tab.id === "advanced"),
-        );
-  // Addresses of the earlier sections (`setting=sources`, `cred`, …) land on
-  // their new homes; the first section, 外观, is the default.
-  const [section, setSection] = useState(() =>
-      settingsSection(
-        route.parameters.get("setting") ?? route.parameters.get("section"),
-        sectionTabs.map((tab) => tab.id),
-      ),
-    ),
-    [draft, setDraft] = useState<JsonRecord | null>(null),
+  const groups = settingsGroups({
+    workspace: api.kind === "workspace",
+    accounts: !!me,
+    member,
+  });
+  const offered = groups.flatMap((group) => group.items.map((item) => item.id));
+  // Addresses of the earlier sections (`setting=sources`, `advanced`, …)
+  // land on their new homes; 账号 comes first.
+  const asked =
+    route.parameters.get("setting") ?? route.parameters.get("section");
+  const section = settingsSection(asked, offered) as SettingsSection;
+  const setSection = (next: string) =>
+    navigate({ setting: next }, { replace: true, force: true });
+  const [draft, setDraft] = useState<JsonRecord | null>(null),
     [snapshot, setSnapshot] = useState<JsonRecord | null>(null),
     [runtime, setRuntime] = useState<JsonRecord>({}),
     [providers, setProviders] = useState<ProviderRow[]>([]),
@@ -259,20 +305,6 @@ export default function Settings() {
     [dirty, setDirty] = useState(new Set<string>()),
     [message, setMessage] = useState(""),
     [refreshConfirm, setRefreshConfirm] = useState(false);
-  // The account is read after the first render: an address that asked for
-  // 账号 opens it once it is known to be there.
-  const asked =
-    route.parameters.get("setting") ?? route.parameters.get("section");
-  useEffect(() => {
-    if (me && asked === ACCOUNT_SECTION.id) setSection(ACCOUNT_SECTION.id);
-  }, [me, asked]);
-  // 模型服务 and 解析全文 are locked block by block: a member may bring their
-  // own Agents or parsing service (technical 10, 10.4).
-  const locked =
-    member &&
-    LOCKED_SECTIONS.has(section) &&
-    section !== "models" &&
-    section !== "fulltext";
   /** A member's choice not yet saved; otherwise the saved configuration's. */
   const [ownChoice, setOwnChoice] = useState<
       Partial<Record<ServiceCategory, boolean>>
@@ -282,7 +314,10 @@ export default function Settings() {
   // 共同视野: the section's id only, never a value being filled in.
   useSharedViewPart(
     "settings",
-    () => SHARED_VIEW_SETTINGS_SECTIONS.find((id) => id === section) ?? null,
+    () =>
+      SHARED_VIEW_SETTINGS_SECTIONS.find(
+        (id) => id === (section === "system" ? "advanced" : section),
+      ) ?? null,
     section,
   );
   const dirtyNow = useRef(dirty);
@@ -323,7 +358,11 @@ export default function Settings() {
   const read = useQuery({
     queryKey: ["configuration", "read"],
     queryFn: ({ signal }) => api.read("/api/configuration/read", signal),
-    enabled: api.kind === "workspace" && section !== "appearance",
+    enabled:
+      api.kind === "workspace" &&
+      section !== "appearance" &&
+      section !== "account" &&
+      section !== "agents",
     retry: false,
   });
   const readiness = useQuery({
@@ -466,14 +505,6 @@ export default function Settings() {
                   ),
                 }
               : structuredClone(config[name]);
-        // The half of the network section that was not saved keeps its draft.
-        if (current && variables.sections.includes("network"))
-          for (const [field, part] of Object.entries(networkMarks))
-            if (!marks.includes(part) && dirtyNow.current.has(part))
-              next.network = {
-                ...record(next.network, "network"),
-                [field]: record(current.network, "network")[field],
-              };
         return next;
       });
       if (variables.sections.includes("providers")) {
@@ -481,17 +512,11 @@ export default function Settings() {
         setProviders(rows.providers);
         setModels(rows.models);
       }
-      setDirty((current) => {
-        const left = new Set(
-          [...current].filter((name) => !marks.includes(name)),
-        );
-        if (!Object.values(networkMarks).some((part) => left.has(part)))
-          left.delete("network");
-        return left;
-      });
-      const text = variables.sections.includes("paths")
-        ? "文献库位置已保存。当前服务仍使用启动时的数据库，重启服务后生效；已有数据未移动。"
-        : `${variables.sections.includes("sources") ? "来源配置" : variables.sections.includes("providers") ? "模型服务" : variables.sections.includes("network") ? "网络设置" : "运行配置"}已保存并重新读取。${result.application_restart_required === true ? "当前服务需重启后应用新配置。" : ""}`;
+      setDirty(
+        (current) =>
+          new Set([...current].filter((name) => !marks.includes(name))),
+      );
+      const text = `${variables.sections.includes("providers") ? "模型服务" : "运行配置"}已保存并重新读取。${result.application_restart_required === true ? "当前服务需重启后应用新配置。" : ""}`;
       setMessage(text);
       shell.notify(text);
       // The source directory saves against the newest revision too.
@@ -538,6 +563,97 @@ export default function Settings() {
       ...(pressed.current ? { block: pressed.current } : {}),
     });
   };
+  /**
+   * Saves a few fields at once (page specs “设置 → 保存”): menus, switches
+   * and numbers as they change, a row's editor with its 保存. Saves queue
+   * one after another, each against the revision the last one left; the
+   * rest of the configuration keeps its saved value, and the model page's
+   * unsaved edits stay in its draft.
+   */
+  const latest = useRef(snapshot);
+  useLayoutEffect(() => {
+    latest.current = snapshot;
+  }, [snapshot]);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const saveFields = useCallback(
+    (changes: readonly FieldChange[]) => {
+      const run = queue.current.then(async () => {
+        const base = latest.current;
+        if (!base) throw new Error("当前配置尚未读取，请刷新后重试。");
+        const sections = [...new Set(changes.map(([name]) => name))];
+        const conflict = (error: unknown) =>
+          error instanceof ApiError && error.code === "configuration-conflict";
+        const publishOn = (snapshot: JsonRecord) => {
+          let configuration = structuredClone(
+            record(snapshot.configuration, "saved configuration"),
+          );
+          for (const [name, key, value] of changes)
+            configuration = withField(configuration, name, key, value);
+          return api.request("/api/configuration/publish-json", {
+            configuration,
+            baseline: snapshot.revision,
+            sections,
+          });
+        };
+        let result: JsonRecord;
+        try {
+          try {
+            result = await publishOn(base);
+          } catch (error) {
+            if (!conflict(error)) throw error;
+            // Saved elsewhere meanwhile (the source directory saves on its
+            // own): go on over the newer revision only when none of these
+            // fields moved there; otherwise refuse, as before.
+            const fresh = record(
+                (await api.read("/api/configuration/read")).snapshot,
+                "snapshot",
+              ),
+              before = record(base.configuration, "saved configuration"),
+              after = record(fresh.configuration, "saved configuration");
+            if (
+              changes.some(
+                ([name, key]) =>
+                  JSON.stringify(fieldAt(before, name, key)) !==
+                  JSON.stringify(fieldAt(after, name, key)),
+              )
+            )
+              throw error;
+            result = await publishOn(fresh);
+          }
+        } catch (error) {
+          throw new Error(
+            conflict(error)
+              ? "配置已被其他操作修改，请重新读取配置后再改。"
+              : `未保存：${errorMessage(error)}`,
+          );
+        }
+        const saved = record(result.snapshot, "snapshot"),
+          config = record(saved.configuration, "configuration");
+        latest.current = saved;
+        setSnapshot(saved);
+        setRuntime(result);
+        // These fields now are what was saved; the draft keeps its other edits.
+        setDraft((current) => {
+          let next = current ?? config;
+          for (const [name, key] of changes)
+            next = withField(
+              next,
+              name,
+              key,
+              structuredClone(fieldAt(config, name, key)),
+            );
+          return next;
+        });
+        void queries.invalidateQueries({ queryKey: sourceDirectoryKey });
+        void queries.invalidateQueries({
+          queryKey: ["configuration", "status"],
+        });
+      });
+      queue.current = run.catch(() => {});
+      return run;
+    },
+    [api, queries],
+  );
   const savedConfiguration = snapshot
     ? record(snapshot.configuration, "saved configuration")
     : null;
@@ -647,38 +763,6 @@ export default function Settings() {
     onError: (error) =>
       setMessage(`切回统一配置未完成：${errorMessage(error)}`),
   });
-  /** Saves one half of the network section; the other keeps its saved value. */
-  const saveNetwork = (field: keyof typeof networkMarks) => {
-    if (!draft || !savedConfiguration) return;
-    const current = networkOf(draft),
-      next = { ...networkOf(savedConfiguration), [field]: current[field] };
-    if (typeof next.proxy === "string") next.proxy = next.proxy.trim() || null;
-    save(["network"], { ...draft, network: next }, [networkMarks[field]]);
-  };
-  /** A half edited back to its saved value is no longer an unsaved change. */
-  const editNetwork = (field: keyof typeof networkMarks, value: unknown) => {
-    setDraft((current) =>
-      current
-        ? { ...current, network: { ...networkOf(current), [field]: value } }
-        : current,
-    );
-    // Lists compare as sets: unticking and ticking again restores the saved value.
-    const canonical = (v: unknown) =>
-      JSON.stringify(v, (_, x: unknown) =>
-        Array.isArray(x) ? [...(x as string[])].sort() : x,
-      );
-    const same =
-      canonical(value) === canonical(networkOf(savedConfiguration)[field]);
-    setDirty((current) => {
-      const next = new Set(current);
-      if (same) next.delete(networkMarks[field]);
-      else next.add(networkMarks[field]);
-      if (Object.values(networkMarks).some((part) => next.has(part)))
-        next.add("network");
-      else next.delete("network");
-      return next;
-    });
-  };
   const proxied = networkOf(savedConfiguration).via_proxy;
   const refresh = async () => {
     setRefreshConfirm(false);
@@ -700,7 +784,6 @@ export default function Settings() {
       (value) => ({ value, label: value }),
     ),
   ];
-  const runtimeNote = runtimeStatus(runtime);
   const saveModels = () => {
     if (!draft) return;
     try {
@@ -857,23 +940,6 @@ export default function Settings() {
       () => saveGroup(group),
       ownService,
       blocked,
-    );
-  const pathValue = (path: string | null | undefined, label: string) =>
-    path ? (
-      <span className="settings-path">
-        <code title={path}>{path}</code>
-        <IconButton
-          size="inline"
-          variant="text"
-          aria-label={`复制${label}`}
-          icon={<Icon name="copy" />}
-          onPress={() =>
-            void copyText(path).then(() => shell.notify(`${label}已复制`))
-          }
-        />
-      </span>
-    ) : (
-      "当前进程未提供"
     );
   const credentials = readiness.data?.credentials;
   /** Whether a key is saved for this service; the value itself never comes back. */
@@ -1186,6 +1252,234 @@ export default function Settings() {
       </MemberLock>
     </Section>
   );
+  /** A member's parsing service: still the earlier block (part B redoes it). */
+  const memberParsing = draft ? (
+    <Section
+      title="解析服务"
+      description="MinerU 将 PDF 识别为版面与文字，是解析全文的第一步。"
+      note={member && !ownParsing ? LOCKED_NOTE : undefined}
+      footer={groupFooter(
+        "parser",
+        "保存解析服务",
+        ownParsing,
+        ownParsing && remoteOnly(str(value("parsing", "base_url"))).errorMessage
+          ? `服务地址${REMOTE_ONLY}`
+          : undefined,
+      )}
+    >
+      {member ? (
+        <ServiceChoice
+          label="解析服务来源"
+          own={ownParsing}
+          onChange={(next) => chooseOwn("parsing", next)}
+        />
+      ) : null}
+      <MemberLock locked={member && !ownParsing}>
+        <Definitions>
+          <Definition term="地址" description="MinerU 服务的地址。">
+            <TextField
+              label="MinerU 服务地址"
+              width="long"
+              {...(ownParsing
+                ? remoteOnly(str(value("parsing", "base_url")))
+                : {})}
+              value={str(value("parsing", "base_url"))}
+              onChange={(value) => edit("parsing", "base_url", value || null)}
+            />
+          </Definition>
+          <Definition
+            term="连接方式"
+            description={
+              ownParsing
+                ? "你自己的解析服务只能是远程服务：须使用 HTTPS 并填写访问令牌。"
+                : "本机服务使用 loopback；远程服务须使用 HTTPS 并填写访问令牌。"
+            }
+          >
+            <Select
+              label="MinerU 连接模式"
+              value={str(value("parsing", "connection_mode"))}
+              onChange={(value) =>
+                edit("parsing", "connection_mode", value || null)
+              }
+              options={
+                ownParsing
+                  ? [
+                      {
+                        value: "remote",
+                        label: "远程 HTTPS",
+                      },
+                    ]
+                  : [
+                      { value: "", label: "未配置" },
+                      {
+                        value: "loopback",
+                        label: "本机 loopback",
+                      },
+                      {
+                        value: "remote",
+                        label: "远程 HTTPS",
+                      },
+                    ]
+              }
+            />
+          </Definition>
+          <Definition term="模型" description="MinerU 使用的解析模型名称。">
+            <TextField
+              label="MinerU 模型"
+              value={str(value("parsing", "model_identity"))}
+              onChange={(value) =>
+                edit("parsing", "model_identity", value || null)
+              }
+            />
+          </Definition>
+          <Definition
+            term="访问令牌"
+            description="远程 MinerU 要求时填写；保存后只显示“已保存”，不回显。"
+          >
+            <SecretField
+              label="MinerU 访问令牌"
+              saved={credentials?.mineru === true}
+              namespace="mineru"
+              target="mineru"
+              baseline={str(snapshot?.revision)}
+              onResult={onCredential}
+            />
+          </Definition>
+          {member && !savedOwn("parsing") ? null : (
+            <Definition
+              term="连接测试"
+              description="用已保存的配置访问解析服务。"
+            >
+              <Probe owner="parse" />
+            </Definition>
+          )}
+        </Definitions>
+      </MemberLock>
+    </Section>
+  ) : null;
+  const configuration: SettingsConfiguration | null =
+    snapshot && draft && savedConfiguration
+      ? {
+          saved: savedConfiguration,
+          draft,
+          revision: str(snapshot.revision),
+          runtime,
+          readiness: readiness.data,
+          readinessFailed: readiness.isError,
+          refetchReadiness: () => void readiness.refetch(),
+          saveFields,
+          onCredential,
+        }
+      : null;
+  const body = (() => {
+    switch (section) {
+      case "account":
+        return <AccountSettings me={me} />;
+      case "appearance":
+        return <Appearance />;
+      case "agents":
+        return <AgentAccess accounts={!!me} />;
+      case "members":
+        return me ? (
+          <MembersSettings me={me} configured={!!configuration} />
+        ) : null;
+      default:
+        break;
+    }
+    if (!configuration)
+      return read.isError ? (
+        section === "system" ? (
+          // The maintenance tools work without the configuration.
+          <SystemWithoutConfiguration
+            error={read.error}
+            onRetry={() => void refresh()}
+          />
+        ) : (
+          <ErrorNotice message="配置读取失败，请重试。" onRetry={refresh} />
+        )
+      ) : (
+        <p role="status" className="settings-quiet">
+          正在读取配置…
+        </p>
+      );
+    switch (section) {
+      case "fulltext":
+        return (
+          <FullTextSettings member={member} memberParsing={memberParsing} />
+        );
+      case "acquire":
+        return <AcquireSettings />;
+      case "network":
+        return (
+          <NetworkSettings
+            authentication={
+              readiness.data?.network?.proxy_authentication === true
+            }
+          />
+        );
+      case "system":
+        return (
+          <SystemSettings
+            reloading={read.isFetching}
+            onReload={() =>
+              unsaved ? setRefreshConfirm(true) : void refresh()
+            }
+          />
+        );
+      default:
+        return (
+          <>
+            <Section
+              title="模型服务"
+              description="每个服务一组，含地址、密钥、模型与连接测试。"
+              note={member && !ownAgents ? LOCKED_NOTE : undefined}
+              footer={saveButton(
+                ["providers", "models"],
+                "保存模型服务",
+                saveModels,
+                ownAgents,
+              )}
+            >
+              {member ? (
+                <ServiceChoice
+                  label="模型服务来源"
+                  own={ownAgents}
+                  onChange={(next) => chooseOwn("agents", next)}
+                />
+              ) : null}
+              <MemberLock locked={member && !ownAgents}>
+                {providers.length ? null : (
+                  <p className="settings-empty">尚无模型服务。</p>
+                )}
+                {providers.map(providerBlock)}
+              </MemberLock>
+              <div
+                className="settings-provider-add"
+                hidden={member && !ownAgents}
+              >
+                <Button
+                  onPress={() => {
+                    setProviders([
+                      ...providers,
+                      {
+                        id: randomId(),
+                        name: "",
+                        api: "openai-responses",
+                        url: "",
+                      },
+                    ]);
+                    mark("providers");
+                  }}
+                >
+                  添加模型服务
+                </Button>
+              </div>
+            </Section>
+            {rolesSection}
+          </>
+        );
+    }
+  })();
   return (
     <section className="settings-page">
       <PageHeader
@@ -1203,596 +1497,21 @@ export default function Settings() {
         }
       />
       <div className="settings-layout">
-        <nav className="settings-navigation" aria-label="设置分区导航">
-          <Tabs
-            label="设置分区"
-            orientation="vertical"
-            value={section}
-            onChange={setSection}
-            items={[...sectionTabs]}
-          />
-          <div className="settings-navigation-narrow">
-            <Select
-              label="设置分区"
-              value={section}
-              onChange={setSection}
-              options={sectionTabs.map((tab) => ({
-                value: tab.id,
-                label: tab.label,
-              }))}
-            />
-          </div>
-        </nav>
+        <SettingsNavigation
+          groups={groups}
+          section={section}
+          onChange={setSection}
+        />
         <div className="settings-content" data-section={section}>
-          <SettingsLocked.Provider value={locked}>
-            <fieldset
-              className="settings-locked"
-              disabled={locked}
-              data-locked={locked ? "" : undefined}
-            >
-              {section === ACCOUNT_SECTION.id && me ? (
-                <AccountSettings me={me} />
-              ) : section === "appearance" ? (
-                <Appearance />
-              ) : section === "agents" ? (
-                <AgentsAndExtension accounts={!!me} />
-              ) : section === "advanced" ? (
-                <>
-                  {api.kind === "workspace" ? (
-                    <Section title="配置">
-                      <Definitions>
-                        <Definition
-                          term="重新读取配置"
-                          description="从配置文件重新读取已保存的值；本页未保存的改动将被替换。"
-                        >
-                          <Button
-                            isDisabled={publish.isPending}
-                            onPress={() =>
-                              unsaved ? setRefreshConfirm(true) : void refresh()
-                            }
-                          >
-                            重新读取配置
-                          </Button>
-                        </Definition>
-                      </Definitions>
-                    </Section>
-                  ) : null}
-                  {member ? null : (
-                    <Suspense fallback={<p role="status">正在打开高级工具…</p>}>
-                      <Maintenance embedded />
-                    </Suspense>
-                  )}
-                </>
-              ) : read.isPending ? (
-                <p role="status">正在读取配置…</p>
-              ) : read.isError ? (
-                <ErrorNotice
-                  message="配置读取失败，请重试。"
-                  onRetry={refresh}
-                />
-              ) : (
-                draft && (
-                  <>
-                    {section === "models" && (
-                      <>
-                        <Section
-                          title="模型服务"
-                          description="每个服务一组，含地址、密钥、模型与连接测试。"
-                          note={member && !ownAgents ? LOCKED_NOTE : undefined}
-                          footer={saveButton(
-                            ["providers", "models"],
-                            "保存模型服务",
-                            saveModels,
-                            ownAgents,
-                          )}
-                        >
-                          {member ? (
-                            <ServiceChoice
-                              label="模型服务来源"
-                              own={ownAgents}
-                              onChange={(next) => chooseOwn("agents", next)}
-                            />
-                          ) : null}
-                          <MemberLock locked={member && !ownAgents}>
-                            {providers.length ? null : (
-                              <p className="settings-empty">尚无模型服务。</p>
-                            )}
-                            {providers.map(providerBlock)}
-                          </MemberLock>
-                          <div
-                            className="settings-provider-add"
-                            hidden={member && !ownAgents}
-                          >
-                            <Button
-                              onPress={() => {
-                                setProviders([
-                                  ...providers,
-                                  {
-                                    id: randomId(),
-                                    name: "",
-                                    api: "openai-responses",
-                                    url: "",
-                                  },
-                                ]);
-                                mark("providers");
-                              }}
-                            >
-                              添加模型服务
-                            </Button>
-                          </div>
-                        </Section>
-                        {rolesSection}
-                      </>
-                    )}
-                    {section === "acquire" && (
-                      <>
-                        <Section
-                          title="文献来源"
-                          note={locked ? LOCKED_NOTE : undefined}
-                        >
-                          <SourceDirectoryPanel />
-                        </Section>
-                        <Section
-                          title="主题检索"
-                          footer={saveButton(
-                            ["sources"],
-                            "保存来源配置",
-                            () => {
-                              const limit = Number(
-                                record(
-                                  record(draft.sources, "sources").metadata,
-                                  "metadata",
-                                ).limit,
-                              );
-                              if (!Number.isSafeInteger(limit) || limit < 1)
-                                setMessage("结果上限需为正整数。");
-                              else save(["sources"]);
-                            },
-                          )}
-                        >
-                          <Definitions>
-                            <Definition
-                              term="书目结果上限"
-                              description="每个来源每次检索最多读取的条数。调大则结果更全，但耗时更长、占用的来源配额更多。"
-                            >
-                              <TextField
-                                label="书目结果上限"
-                                width="short"
-                                value={String(
-                                  record(
-                                    record(draft.sources, "sources").metadata,
-                                    "metadata",
-                                  ).limit ?? 500,
-                                )}
-                                onChange={(limit) => {
-                                  const sources = record(
-                                    draft.sources,
-                                    "sources",
-                                  );
-                                  setDraft({
-                                    ...draft,
-                                    sources: {
-                                      ...sources,
-                                      metadata: {
-                                        ...record(sources.metadata, "metadata"),
-                                        limit: Number(limit),
-                                      },
-                                    },
-                                  });
-                                  mark("sources");
-                                }}
-                              />
-                            </Definition>
-                          </Definitions>
-                        </Section>
-                        <Section
-                          title="受控浏览器"
-                          description="自动途径未能获取 PDF 时，Browser Agent 使用它打开出版社页面。"
-                          footer={groupFooter("browser", "保存浏览器设置")}
-                        >
-                          <Definitions>
-                            <Definition
-                              term="启用浏览器"
-                              description="关闭后仅通过 API 与公开网站获取 PDF，不打开浏览器。"
-                            >
-                              <Switch
-                                isSelected={
-                                  value("browser", "enabled") === true
-                                }
-                                onChange={(value) =>
-                                  edit("browser", "enabled", value)
-                                }
-                              >
-                                启用浏览器
-                              </Switch>
-                            </Definition>
-                            <Definition
-                              term="浏览器个人资料"
-                              description="浏览器保存登录状态与 Cookie 的目录；使用已登录机构账号的个人资料可获取更多全文。"
-                            >
-                              <TextField
-                                label="浏览器个人资料"
-                                width="long"
-                                value={str(value("browser", "profile"))}
-                                onChange={(value) =>
-                                  edit("browser", "profile", value || null)
-                                }
-                              />
-                            </Definition>
-                            <Definition
-                              term="浏览器模型"
-                              description="与“模型服务”中的角色绑定为同一项，须支持图像。"
-                            >
-                              <Select
-                                label="浏览器模型"
-                                value={str(value("browser", "model"))}
-                                onChange={(value) =>
-                                  edit("browser", "model", value || null)
-                                }
-                                options={modelOptions}
-                              />
-                            </Definition>
-                            {member ? null : (
-                              <Definition
-                                term="连接测试"
-                                description="使用已保存的配置和密钥测试一次，可能消耗模型额度。"
-                              >
-                                <Probe owner="browser-model" image />
-                              </Definition>
-                            )}
-                          </Definitions>
-                        </Section>
-                      </>
-                    )}
-                    {section === "fulltext" && (
-                      <>
-                        <Section
-                          title="解析服务"
-                          description="MinerU 将 PDF 识别为版面与文字，是解析全文的第一步。"
-                          note={member && !ownParsing ? LOCKED_NOTE : undefined}
-                          footer={groupFooter(
-                            "parser",
-                            "保存解析服务",
-                            ownParsing,
-                            ownParsing &&
-                              remoteOnly(str(value("parsing", "base_url")))
-                                .errorMessage
-                              ? `服务地址${REMOTE_ONLY}`
-                              : undefined,
-                          )}
-                        >
-                          {member ? (
-                            <ServiceChoice
-                              label="解析服务来源"
-                              own={ownParsing}
-                              onChange={(next) => chooseOwn("parsing", next)}
-                            />
-                          ) : null}
-                          <MemberLock locked={member && !ownParsing}>
-                            <Definitions>
-                              <Definition
-                                term="地址"
-                                description="MinerU 服务的地址。"
-                              >
-                                <TextField
-                                  label="MinerU 服务地址"
-                                  width="long"
-                                  {...(ownParsing
-                                    ? remoteOnly(
-                                        str(value("parsing", "base_url")),
-                                      )
-                                    : {})}
-                                  value={str(value("parsing", "base_url"))}
-                                  onChange={(value) =>
-                                    edit("parsing", "base_url", value || null)
-                                  }
-                                />
-                              </Definition>
-                              <Definition
-                                term="连接方式"
-                                description={
-                                  ownParsing
-                                    ? "你自己的解析服务只能是远程服务：须使用 HTTPS 并填写访问令牌。"
-                                    : "本机服务使用 loopback；远程服务须使用 HTTPS 并填写访问令牌。"
-                                }
-                              >
-                                <Select
-                                  label="MinerU 连接模式"
-                                  value={str(
-                                    value("parsing", "connection_mode"),
-                                  )}
-                                  onChange={(value) =>
-                                    edit(
-                                      "parsing",
-                                      "connection_mode",
-                                      value || null,
-                                    )
-                                  }
-                                  options={
-                                    ownParsing
-                                      ? [
-                                          {
-                                            value: "remote",
-                                            label: "远程 HTTPS",
-                                          },
-                                        ]
-                                      : [
-                                          { value: "", label: "未配置" },
-                                          {
-                                            value: "loopback",
-                                            label: "本机 loopback",
-                                          },
-                                          {
-                                            value: "remote",
-                                            label: "远程 HTTPS",
-                                          },
-                                        ]
-                                  }
-                                />
-                              </Definition>
-                              <Definition
-                                term="模型"
-                                description="MinerU 使用的解析模型名称。"
-                              >
-                                <TextField
-                                  label="MinerU 模型"
-                                  value={str(
-                                    value("parsing", "model_identity"),
-                                  )}
-                                  onChange={(value) =>
-                                    edit(
-                                      "parsing",
-                                      "model_identity",
-                                      value || null,
-                                    )
-                                  }
-                                />
-                              </Definition>
-                              <Definition
-                                term="访问令牌"
-                                description="远程 MinerU 要求时填写；保存后只显示“已保存”，不回显。"
-                              >
-                                <SecretField
-                                  label="MinerU 访问令牌"
-                                  saved={credentials?.mineru === true}
-                                  namespace="mineru"
-                                  target="mineru"
-                                  baseline={str(snapshot?.revision)}
-                                  onResult={onCredential}
-                                />
-                              </Definition>
-                              {member && !savedOwn("parsing") ? null : (
-                                <Definition
-                                  term="连接测试"
-                                  description="用已保存的配置访问解析服务。"
-                                >
-                                  <Probe owner="parse" />
-                                </Definition>
-                              )}
-                            </Definitions>
-                          </MemberLock>
-                        </Section>
-                        <MemberLock locked={member}>
-                          <Section
-                            title="参数"
-                            note={
-                              member && ownParsing ? LOCKED_NOTE : undefined
-                            }
-                            footer={groupFooter("params", "保存解析全文的设置")}
-                          >
-                            {readiness.data?.diagnostics?.some(
-                              (d) => d.code === "configuration-option-removed",
-                            ) ? (
-                              <PageNote>
-                                配置文件中仍有已删除的“每篇矫正调用上限”（
-                                <code>proofread.max_calls_per_document</code>
-                                ）。该项已不再生效：整理与校订在同一校验错误连续出现
-                                3 次，或连续 8
-                                次调用无进展时停止。可从配置文件中删除该行。
-                              </PageNote>
-                            ) : null}
-                            <Definitions>
-                              {(
-                                [
-                                  [
-                                    "max_per_literature",
-                                    "每篇标签上限",
-                                    1,
-                                    32,
-                                    "每篇文献最多添加的标签数。调大则标签更细，但也更杂。",
-                                  ],
-                                  [
-                                    "candidate_k",
-                                    "候选检索数量",
-                                    1,
-                                    64,
-                                    "添加标签前从词表中筛选出的候选数量。调大则不易遗漏，但每次调用更长、费用更高。",
-                                  ],
-                                  [
-                                    "backfill_batch",
-                                    "回溯批量",
-                                    1,
-                                    64,
-                                    "补充新标签时每批处理的文献篇数。调大则完成更快，但单次失败影响的篇数也更多。",
-                                  ],
-                                ] as const
-                              ).map(([key, label, min, max, description]) => (
-                                <Definition
-                                  key={key}
-                                  term={label}
-                                  description={`${description}（${min}–${max}）`}
-                                >
-                                  <NumberField
-                                    live
-                                    label={label}
-                                    minValue={min}
-                                    maxValue={max}
-                                    value={Number(value("tags", key) ?? min)}
-                                    onChange={(v) => edit("tags", key, v)}
-                                  />
-                                </Definition>
-                              ))}
-                              <Definition
-                                term="解析方式"
-                                description="部署时选定的解析流程，只读。"
-                              >
-                                <span className="settings-readonly">
-                                  {str(value("parsing", "archive_profile")) ||
-                                    "vlm-engine"}
-                                </span>
-                              </Definition>
-                            </Definitions>
-                          </Section>
-                        </MemberLock>
-                        {/* Reading-experience 9: the language archiving translates
-                        into; set in the configuration file only. */}
-                        <Section
-                          title={fullTextStrings.settingsTitle}
-                          description={fullTextStrings.settingsDescription}
-                        >
-                          <Definitions>
-                            <Definition
-                              term={fullTextStrings.settingsLanguage}
-                              description={fullTextStrings.settingsLanguageHelp}
-                            >
-                              <span className="settings-readonly">
-                                {translationLanguageName(
-                                  str(
-                                    draft.translation &&
-                                      typeof draft.translation === "object"
-                                      ? value("translation", "target_language")
-                                      : null,
-                                  ) || "zh-Hans",
-                                )}
-                              </span>
-                            </Definition>
-                          </Definitions>
-                        </Section>
-                      </>
-                    )}
-                    {section === "paths" && (
-                      <Section
-                        title="文献库文件"
-                        description="改动须重启服务后生效；已有文件不会移动。"
-                        note={locked ? LOCKED_NOTE : undefined}
-                        footer={saveButton(["paths"], "保存文献库位置")}
-                      >
-                        <Definitions>
-                          <Definition
-                            term="文献库文件"
-                            description="保存书目、文件夹与任务记录的数据库文件。"
-                            value={pathValue(
-                              api.workspace.catalog,
-                              "数据库路径",
-                            )}
-                          >
-                            <TextField
-                              label="文献库文件"
-                              width="long"
-                              value={str(value("paths", "catalog_path"))}
-                              onChange={(value) =>
-                                edit("paths", "catalog_path", value || null)
-                              }
-                            />
-                          </Definition>
-                          <Definition
-                            term="文件存放位置"
-                            description="PDF、解析材料与全文存放的目录。"
-                            value={pathValue(
-                              api.workspace.artifacts,
-                              "文件存放位置",
-                            )}
-                          >
-                            <TextField
-                              label="文件存放位置"
-                              width="long"
-                              value={str(value("paths", "artifact_root"))}
-                              onChange={(value) =>
-                                edit("paths", "artifact_root", value || null)
-                              }
-                            />
-                          </Definition>
-                        </Definitions>
-                      </Section>
-                    )}
-                    {section === "network" && savedConfiguration && (
-                      <NetworkSettings
-                        configuration={draft}
-                        saved={savedConfiguration}
-                        authentication={
-                          readiness.data?.network?.proxy_authentication === true
-                        }
-                        baseline={str(snapshot?.revision)}
-                        proxyAction={saveButton(
-                          [networkMarks.proxy],
-                          "保存代理",
-                          () => saveNetwork("proxy"),
-                        )}
-                        routesAction={saveButton(
-                          [networkMarks.via_proxy],
-                          "保存代理范围",
-                          () => saveNetwork("via_proxy"),
-                        )}
-                        onProxy={(proxy) => editNetwork("proxy", proxy)}
-                        onRoutes={(routes) => editNetwork("via_proxy", routes)}
-                        onCredential={onCredential}
-                      />
-                    )}
-                    {section === "status" && (
-                      <Section
-                        title="运行状态"
-                        action={
-                          <Button onPress={() => void readiness.refetch()}>
-                            刷新状态
-                          </Button>
-                        }
-                      >
-                        <p
-                          className="settings-runtime"
-                          data-state={runtimeNote.state}
-                        >
-                          {runtimeNote.message}
-                        </p>
-                        {readiness.isError ? (
-                          <ErrorNotice
-                            message="状态读取失败，已保存配置保持不变。"
-                            onRetry={() => void readiness.refetch()}
-                          />
-                        ) : (
-                          <Definitions>
-                            {readiness.data?.items.map((item) => (
-                              <Definition
-                                key={`${item.owner}/${item.target}`}
-                                term={`${item.owner} / ${item.target}`}
-                                description={item.next_action}
-                              >
-                                <span className="settings-readonly">
-                                  {item.state}
-                                </span>
-                              </Definition>
-                            ))}
-                          </Definitions>
-                        )}
-                      </Section>
-                    )}
-                  </>
-                )
-              )}
-            </fieldset>
-          </SettingsLocked.Provider>
-          <p role={publish.isError ? "alert" : "status"}>{message}</p>
-          {snapshot &&
-          section !== "appearance" &&
-          section !== ACCOUNT_SECTION.id ? (
-            <TechDetails>
-              <p>
-                配置版本：<code>{str(snapshot.revision)}</code>
-              </p>
-            </TechDetails>
-          ) : null}
-          {api.kind === "workspace" ? (
-            // The signed-in browsers belong to no section: the page's last part.
-            <SignedInBrowsers />
+          <SettingsConfigurationContext.Provider value={configuration}>
+            {body}
+          </SettingsConfigurationContext.Provider>
+          {message && section === "models" ? (
+            <p role={publish.isError ? "alert" : "status"}>{message}</p>
+          ) : message && section === "system" ? (
+            <p role="status" className="settings-quiet">
+              {message}
+            </p>
           ) : null}
         </div>
       </div>
@@ -1864,148 +1583,3 @@ export default function Settings() {
     </section>
   );
 }
-function Appearance() {
-  const shell = useShell(),
-    motion = useMotionPreference();
-  // The same one value as the reader's scale (reading-experience 4.5).
-  const font = String(
-      useSyncExternalStore(
-        readingFont.subscribe,
-        readingFont.get,
-        readingFont.get,
-      ),
-    ),
-    // The same one line length as the reader's “排版 → 行宽” (plan 25 block 30).
-    lines = useSyncExternalStore(
-      readingLayout.subscribe,
-      readingLayout.get,
-      readingLayout.get,
-    );
-  return (
-    <Section
-      title="外观与阅读"
-      description="偏好保存在当前浏览器，不会更改文献库内容。"
-    >
-      <Definitions>
-        <Definition term="主题">
-          <ThemePicker />
-        </Definition>
-        {shell.theme === "system" ? (
-          <>
-            <Definition term="日间" description="系统为浅色时。">
-              <ThemeTimeSelect time="day" />
-            </Definition>
-            <Definition term="夜间" description="系统为深色时。">
-              <ThemeTimeSelect time="night" />
-            </Definition>
-          </>
-        ) : null}
-        <Definition term="默认阅读字号" description="阅读页可临时调整。">
-          <Select
-            label="默认阅读字号"
-            value={font}
-            onChange={(value) => readingFont.set(Number(value), "now")}
-            options={Array.from(
-              { length: TEXT_SCALE.max - TEXT_SCALE.min + 1 },
-              (_, index) => TEXT_SCALE.min + index,
-            ).map((value) => ({
-              value: String(value),
-              label: `${value} px`,
-            }))}
-          />
-        </Definition>
-        <Definition term="阅读行宽">
-          <Select
-            label="阅读行宽"
-            value={lines.measure}
-            onChange={(value) =>
-              readingLayout.set({ measure: value as Measure })
-            }
-            options={(Object.keys(MEASURE_LABELS) as Measure[]).map(
-              (value) => ({ value, label: MEASURE_LABELS[value] }),
-            )}
-          />
-        </Definition>
-        <Definition term="动效" description="系统的“减少动效”设置同样生效。">
-          <Select
-            label="动效"
-            value={motion.preference}
-            onChange={(value) => {
-              const choice =
-                value === "reduced"
-                  ? "reduced"
-                  : value === "full"
-                    ? "full"
-                    : "system";
-              motion.setPreference(choice);
-              preferences.write("sciretriever:motion:v1", choice);
-            }}
-            options={[
-              { value: "system", label: "跟随系统" },
-              { value: "reduced", label: "减少动效" },
-              { value: "full", label: "完整动效" },
-            ]}
-          />
-        </Definition>
-      </Definitions>
-    </Section>
-  );
-}
-function Probe({
-  owner,
-  target = null,
-  image = false,
-}: {
-  owner: string;
-  target?: string | null;
-  image?: boolean;
-}) {
-  const api = useApi();
-  const probe = useMutation({
-    mutationFn: () =>
-      api.request("/api/configuration/probe", { owner, target, image }),
-  });
-  return (
-    <div className="configuration-probe">
-      <Button
-        variant="process"
-        confirm={{
-          title: "测试连接",
-          description:
-            "会使用当前已保存的配置和凭据访问外部服务，可能消耗模型额度。尚未保存的草稿不会参与测试。",
-          confirmLabel: "测试",
-        }}
-        isPending={probe.isPending}
-        onPress={() => probe.mutate()}
-      >
-        测试 {target ?? (owner === "parse" ? "解析服务" : "浏览器模型")}
-      </Button>
-      {probe.isError && (
-        <p role="alert">
-          测试未完成：{errorMessage(probe.error)}。配置未改变。
-        </p>
-      )}
-      {probe.data && <ProbeResult value={probe.data.result} />}
-    </div>
-  );
-}
-function ProbeResult({ value }: { value: unknown }) {
-  const result = record(value, "probe"),
-    outcome = str(result.outcome),
-    reason = str(result.reason);
-  return (
-    <p role="status" data-outcome={outcome}>
-      {outcome === "passed"
-        ? result.egress === "proxy"
-          ? "测试通过，经代理连接正常。"
-          : "测试通过，连接正常。"
-        : `测试结果：${probeOutcomes[outcome] ?? outcome}。${reason ? probeReason(reason) : ""}`}
-    </p>
-  );
-}
-const probeOutcomes: Readonly<Record<string, string>> = {
-  failed: "失败",
-  blocked: "未执行",
-  skipped: "已跳过",
-  unavailable: "不可用",
-};

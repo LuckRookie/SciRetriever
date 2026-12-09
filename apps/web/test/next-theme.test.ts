@@ -35,13 +35,17 @@ it("follows the system with separate day and night themes, and keeps an explicit
     await page.emulateMedia({ colorScheme: "light" });
     await expect.poll(theme).toBe("light");
     // The night theme is chosen on its own and applies once the OS is dark.
-    await page.getByRole("button", { name: "夜读 夜间主题" }).click();
-    await page.getByRole("option", { name: "烛光", exact: true }).click();
+    await page.getByRole("button", { name: "夜间主题", exact: true }).click();
+    await page
+      .getByRole("menuitemradio", { name: "烛光", exact: true })
+      .click();
     expect(await theme()).toBe("light");
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(theme).toBe("candle");
-    await page.getByRole("button", { name: "纸墨 日间主题" }).click();
-    await page.getByRole("option", { name: "豆绿", exact: true }).click();
+    await page.getByRole("button", { name: "日间主题", exact: true }).click();
+    await page
+      .getByRole("menuitemradio", { name: "豆绿", exact: true })
+      .click();
     await page.emulateMedia({ colorScheme: "light" });
     await expect.poll(theme).toBe("bean");
     expect(

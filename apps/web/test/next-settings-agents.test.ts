@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 
-it("keeps only 共同视野 on “Agent 与扩展”: no command, sentence, download or key (ADR 0077)", async () => {
+it("keeps only 共同视野 on “Agent 接入”: no command, sentence, download or key (ADR 0077)", async () => {
   const w = await nextWorkspace({
     path: "/?view=set",
     ready: ".settings-content",
@@ -15,17 +15,19 @@ it("keeps only 共同视野 on “Agent 与扩展”: no command, sentence, down
     page.on("request", (request) =>
       asked.push(new URL(request.url()).pathname),
     );
-    await page.getByRole("tab", { name: "Agent 与扩展", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "设置分区" })
+      .getByRole("link", { name: "Agent 接入", exact: true })
+      .click();
     const content = page.locator(".settings-content");
     await content.locator(".settings-shared-view").waitFor();
-    // One block, 共同视野, and nothing else in the section (the signed-in
-    // browsers below belong to no section).
+    // One section, 共同视野, and nothing else: a single-library service has
+    // no Agent 钥匙.
     const section = await content.evaluate((element) => {
       const own = element.cloneNode(true) as HTMLElement;
-      own.querySelector(".settings-browsers")?.remove();
       return {
         headings: [...own.querySelectorAll("h2")].map((h) => h.textContent),
-        sections: own.querySelectorAll(".ui-section").length,
+        sections: own.querySelectorAll(".ui-row-section").length,
         buttons: own.querySelectorAll("button, a[href]").length,
         code: own.querySelectorAll("pre, code").length,
         text: own.textContent ?? "",
@@ -66,7 +68,7 @@ it("keeps only 共同视野 on “Agent 与扩展”: no command, sentence, down
   }
 }, 90000);
 
-it("lands the address of the retired 设备连接 on “Agent 与扩展”", async () => {
+it("lands the address of the retired 设备连接 on “Agent 接入”", async () => {
   const w = await nextWorkspace({
     path: "/?view=set&setting=devices",
     ready: ".settings-shared-view",
@@ -74,9 +76,10 @@ it("lands the address of the retired 设备连接 on “Agent 与扩展”", asy
   try {
     expect(
       await w.page
-        .getByRole("tab", { name: "Agent 与扩展", exact: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link", { name: "Agent 接入", exact: true })
+        .getAttribute("aria-current"),
+    ).toBe("page");
     const asked: string[] = [];
     w.page.on("request", (request) =>
       asked.push(new URL(request.url()).pathname),

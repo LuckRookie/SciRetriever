@@ -53,8 +53,8 @@ const last = (sent: Sent[]) =>
   sent.filter((s) => s.enabled === true).at(-1)?.view ?? null;
 const sectionTab = (page: Page, name: string) =>
   page
-    .getByRole("navigation", { name: "设置分区导航" })
-    .getByRole("tab", { name, exact: true });
+    .getByRole("navigation", { name: "设置分区" })
+    .getByRole("link", { name, exact: true });
 
 it("hands the service the page's view: the library's chosen papers, the paper read and its place, the settings section; nothing once turned off", async () => {
   const w = await nextWorkspace();
@@ -112,19 +112,19 @@ it("hands the service the page's view: the library's chosen papers, the paper re
     // Settings: the section's id only.
     await page.goto(`${w.origin}/?view=set`);
     await page.locator(".settings-content").waitFor();
-    await sectionTab(page, "Agent 与扩展").click();
+    await sectionTab(page, "Agent 接入").click();
     await expect.poll(() => last(sent)?.settings).toBe("agents");
     expect(last(sent)!.reading).toBeNull();
-    // The switch: on by default, with its two lines.
+    // The switch row, on by default, and when an Agent last read.
     const block = page.locator(".settings-shared-view");
     const toggle = block.getByRole("switch", {
-      name: "让 Agent 看到我正在看的内容",
+      name: "让 Agent 看到当前页面",
     });
+    const reads = block
+      .locator(".ui-row", { hasText: "读取记录" })
+      .locator(".ui-row-value");
     expect(await toggle.isChecked()).toBe(true);
-    expect(await block.locator("p").allTextContents()).toEqual([
-      "Agent 可读取当前打开的页面、所选文献、阅读位置与所选文字；仅限当前时刻，不留记录。",
-      "尚无 Agent 读取记录",
-    ]);
+    await expect.poll(() => reads.textContent()).toBe("尚无");
     await block.scrollIntoViewIfNeeded();
     await shot(page, "settings-shared-view-on");
     // Every view the page sent, the service took.
@@ -141,30 +141,27 @@ it("hands the service the page's view: the library's chosen papers, the paper re
       reading: null,
     });
 
-    // Off: the first line says so; the service holds and takes nothing.
+    // Off, saved as it flips: the service holds and takes nothing.
     await toggle.click({ force: true });
     await expect.poll(() => w.sharedView.getSettings().enabled).toBe(false);
-    await expect
-      .poll(() => block.locator("p").first().textContent())
-      .toBe("Agent 无法读取当前查看的内容；Agent 展示的内容仍显示在“进行中”。");
+    expect(await toggle.isChecked()).toBe(false);
+    await block.locator(".ui-save-note", { hasText: "已保存" }).waitFor();
     await shot(page, "settings-shared-view-off");
     const taken = sent.filter((s) => s.enabled === true).length;
-    await sectionTab(page, "外观").click();
+    await sectionTab(page, "外观与阅读").click();
     await page.waitForTimeout(1500);
     expect(sent.filter((s) => s.enabled === true).length).toBe(taken);
     expect((await w.sharedView.queryViews({}, AGENT)).views).toEqual([]);
     // On again: sent at once.
-    await sectionTab(page, "Agent 与扩展").click();
+    await sectionTab(page, "Agent 接入").click();
     await toggle.click({ force: true });
     await expect
       .poll(() => sent.filter((s) => s.enabled === true).length)
       .toBeGreaterThan(taken);
     // Read by an Agent: when, by rule 6.
     await page.reload();
-    await sectionTab(page, "Agent 与扩展").click();
-    await expect
-      .poll(() => block.locator("p").nth(1).textContent())
-      .toMatch(/^最近一次被 Agent 读取：\d\d:\d\d$/u);
+    await sectionTab(page, "Agent 接入").click();
+    await expect.poll(() => reads.textContent()).toMatch(/^最近 \d\d:\d\d$/u);
     expect(sent.filter((s) => s.status !== 200)).toEqual([]);
     expect(w.errors).toEqual([]);
   } finally {

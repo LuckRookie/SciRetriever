@@ -69,7 +69,30 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       expect((await r).status()).toBe(200);
     };
     const tab = async (name: string) =>
-      page.getByRole("tab", { name, exact: true }).click();
+      page
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link", { name, exact: true })
+        .click();
+    /**
+     * A number in a row saves as it is left (page specs “设置 → 保存”). Just
+     * after the directory saved on its own the first try meets the newer
+     * revision; the limit did not move there, so it is saved over it.
+     */
+    const limit = async (value: string, saved = Number(value)) => {
+      const r = page.waitForResponse(
+        (r) =>
+          r.url().includes("/api/configuration/publish-json") &&
+          r.status() === 200,
+      );
+      await page
+        .getByRole("textbox", { name: "书目结果上限", exact: true })
+        .fill(value);
+      await page.keyboard.press("Enter");
+      await r;
+      await expect
+        .poll(async () => (await sources()).metadata.limit)
+        .toBe(saved);
+    };
     // Sources are chosen and configured in the directory; each change saves at once.
     const directory = page.getByRole("region", {
       name: "文献来源",
@@ -104,11 +127,8 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
         database: "WOS-Synthetic",
         edition: "2026",
       });
-    // The form-level limit keeps what the directory saved.
-    await page
-      .getByRole("textbox", { name: "书目结果上限", exact: true })
-      .fill("37");
-    await save("保存来源配置");
+    // The limit row keeps what the directory saved.
+    await limit("37");
     expect(await sources()).toMatchObject({
       metadata: {
         mode: "custom",
@@ -129,21 +149,9 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     await expect
       .poll(async () => (await sources()).acquisition)
       .toMatchObject({ mode: "auto", providers: [] });
-    // An invalid limit is refused and nothing is written.
-    const beforeInvalid = (await owner!.read()).revision;
-    await page
-      .getByRole("textbox", { name: "书目结果上限", exact: true })
-      .fill("0");
-    await page
-      .getByRole("button", { name: "保存来源配置", exact: true })
-      .click();
-    await expect
-      .poll(() => page.getByText("结果上限需为正整数。").count())
-      .toBeGreaterThan(0);
-    expect((await owner!.read()).revision).toBe(beforeInvalid);
-    await page
-      .getByRole("textbox", { name: "书目结果上限", exact: true })
-      .fill("37");
+    // Below one is not a limit: the box keeps to its least, one.
+    await limit("0", 1);
+    await limit("37");
     // A source missing a required value says so on its row until it is filled.
     await expect
       .poll(() => row("Unpaywall").textContent())
@@ -162,28 +170,45 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
     const saved = await owner!.read();
     expect(saved.configuration.providers).toEqual(providers);
     expect(saved.configuration.models).toEqual(models);
-    // The browser lives with getting PDFs, the parser with the full text.
-    await page
-      .getByRole("textbox", { name: "浏览器个人资料", exact: true })
-      .fill("web-fixture");
-    await save("保存浏览器设置");
-    await tab("解析全文");
-    await page
+    // The browser lives with getting PDFs, the parser with the full text;
+    // each is edited in its row and saved there.
+    const profileRow = page.locator('[data-item="browser.profile"]');
+    const editProfile = async (value: string) => {
+      await page
+        .getByRole("button", { name: "浏览器个人资料", exact: true })
+        .click();
+      const form = page.getByRole("group", { name: "浏览器个人资料" });
+      await form
+        .getByRole("textbox", { name: "浏览器个人资料", exact: true })
+        .fill(value);
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      return form;
+    };
+    await editProfile("web-fixture");
+    await expect
+      .poll(() => profileRow.locator(".ui-row-value").textContent())
+      .toContain("web-fixture");
+    await tab("全文处理");
+    await page.getByRole("button", { name: "MinerU", exact: true }).click();
+    const parser = page.getByRole("group", { name: "解析服务" });
+    await parser
       .getByRole("textbox", { name: "MinerU 服务地址", exact: true })
       .fill("http://127.0.0.1:8000");
-    await select(page, page, "MinerU 连接模式", "本机 loopback");
-    await page
+    await parser.locator(".ui-choice", { hasText: "本机" }).click();
+    await parser
       .getByRole("textbox", { name: "MinerU 模型", exact: true })
       .fill("synthetic-parser");
-    await save("保存解析服务");
-    const runtime = await owner!.read();
-    expect(runtime.configuration).toMatchObject({
-      browser: { profile: "web-fixture" },
-      parsing: {
+    await save("保存");
+    await expect
+      .poll(async () => (await owner!.read()).configuration.parsing)
+      .toMatchObject({
         base_url: "http://127.0.0.1:8000",
         connection_mode: "loopback",
         model_identity: "synthetic-parser",
-      },
+      });
+    const runtime = await owner!.read();
+    expect(runtime.configuration).toMatchObject({
+      browser: { profile: "web-fixture" },
     });
     expect(runtime.configuration.sources).toEqual(saved.configuration.sources);
     await owner!.publishConfiguration(
@@ -197,18 +222,15 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       runtime.revision,
       ["browser"],
     );
+    // Changed elsewhere meanwhile: the save is refused, the row says why,
+    // and what was typed stays.
     await tab("获取 PDF");
-    await page
-      .getByRole("textbox", { name: "浏览器个人资料", exact: true })
-      .fill("draft-after-conflict");
-    await page
-      .getByRole("button", { name: "保存浏览器设置", exact: true })
-      .click();
+    const conflicted = await editProfile("draft-after-conflict");
     await expect
-      .poll(() => page.getByRole("alert").allTextContents())
-      .toContainEqual(expect.stringContaining("草稿仍保留"));
+      .poll(() => conflicted.getByRole("alert").allTextContents())
+      .toContainEqual(expect.stringContaining("配置已被其他操作修改"));
     expect(
-      await page
+      await conflicted
         .getByRole("textbox", { name: "浏览器个人资料", exact: true })
         .inputValue(),
     ).toBe("draft-after-conflict");
@@ -226,13 +248,16 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       });
     });
     const beforeProbe = (await owner!.read()).revision;
-    // The parser is tested under 解析全文, the browser model under 获取 PDF.
+    // The parser is tested in its row under 全文处理, the browser model
+    // under 获取 PDF.
     const results: string[] = [];
     for (const [section, name] of [
-      ["解析全文", "测试 解析服务"],
+      ["全文处理", "测试 解析服务"],
       ["获取 PDF", "测试 浏览器模型"],
     ] as const) {
       await tab(section);
+      if (section === "全文处理")
+        await page.getByRole("button", { name: "MinerU", exact: true }).click();
       await page.getByRole("button", { name, exact: true }).click();
       await page
         .getByRole("dialog", { name: "测试连接" })
@@ -252,23 +277,19 @@ it("preserves source parameters and runtime sections, rejects incomplete setting
       { owner: "browser-model", target: null, image: true },
     ]);
     expect(results).toEqual([
-      "测试通过，连接正常。",
-      "测试结果：失败。模型服务拒绝了 API key，请在“模型服务”中检查该服务的密钥。",
+      "测试通过",
+      "失败：模型服务拒绝了 API key，请在“模型服务”中检查该服务的密钥。",
     ]);
     expect((await owner!.read()).revision).toBe(beforeProbe);
-    await tab("高级");
+    // Nothing unsaved is left on the model page: 重新读取配置 asks nothing.
+    await tab("系统");
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
-    await page.getByRole("button", { name: "读取保存值", exact: true }).click();
     await tab("获取 PDF");
     await expect
-      .poll(() =>
-        page
-          .getByRole("textbox", { name: "浏览器个人资料", exact: true })
-          .inputValue(),
-      )
-      .toBe("external-change");
+      .poll(() => profileRow.locator(".ui-row-value").textContent())
+      .toContain("external-change");
     await page.setViewportSize({ width: 390, height: 844 });
     expect(
       await page.evaluate(

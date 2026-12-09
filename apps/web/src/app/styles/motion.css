@@ -1,0 +1,121 @@
+/*
+ * The four motion templates (design core “动效模版”). Every movement in the
+ * product is one of these; a new component picks one and adds nothing else.
+ * The scripts are `motion/templates.tsx`.
+ *
+ * 滑块  an indicator moves to its new place: transform, --dur-3, --ease-out,
+ *       measured once at the change (`useSlide`; the switch's knob below).
+ * 展开  a row's detail opens under it: grid rows 0fr → 1fr in --dur-3, its
+ *       content fades in and rises 6 px 60 ms later; closing folds in 180 ms
+ *       at once; the row's › turns 90° with it (`Reveal`).
+ * 浮层  menus, popovers and tips grow from their anchor: 4 px and 0.98 in
+ *       --dur-2, out in 120 ms (`.ui-popover`, `.ui-tooltip`; keyframes in
+ *       components.css).
+ * 增删  a new row unfolds (展开 on the row itself) and fades in; a removed
+ *       row fades, then folds (`usePresenceList`, `data-presence`).
+ *
+ * Pressing scales to 0.98 (icon buttons 0.92) in 90 ms. Under reduced
+ * motion all four are immediate.
+ */
+@layer components {
+  :root {
+    --m-slide: var(--dur-3) var(--ease-out);
+    --m-unfold: var(--dur-3) var(--ease-out);
+    --m-fold: 180ms var(--ease-in);
+    --m-fade-in: var(--dur-2) var(--ease-out) 60ms;
+    --m-fade-out: var(--dur-1) var(--ease-in);
+  }
+
+  /* 展开 */
+  .ui-reveal {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--m-fold);
+  }
+  .ui-reveal[data-open] {
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--m-unfold);
+  }
+  .ui-reveal-clip {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .ui-reveal-body {
+    opacity: 0;
+    transform: translateY(-6px);
+    transition:
+      opacity var(--m-fade-out),
+      transform var(--m-fade-out);
+  }
+  .ui-reveal[data-open] .ui-reveal-body {
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity var(--m-fade-in),
+      transform var(--m-fade-in);
+  }
+  /* The mark of a row that opens: › turns down with the fold. */
+  [data-turn] > svg {
+    transform: rotate(-90deg);
+    transition: transform var(--m-unfold);
+  }
+  [aria-expanded="true"] ~ [data-turn] > svg {
+    transform: none;
+  }
+
+  /* 增删 */
+  .ui-item {
+    display: grid;
+    grid-template-rows: 1fr;
+  }
+  .ui-item-clip {
+    min-height: 0;
+  }
+  .ui-item[data-presence] > .ui-item-clip {
+    overflow: hidden;
+  }
+  .ui-item[data-presence="enter"] {
+    grid-template-rows: 0fr;
+  }
+  .ui-item[data-presence="enter"] > .ui-item-clip {
+    opacity: 0;
+  }
+  .ui-item[data-presence="entering"] {
+    transition: grid-template-rows var(--m-unfold);
+  }
+  .ui-item[data-presence="entering"] > .ui-item-clip {
+    transition: opacity var(--m-fade-in);
+  }
+  .ui-item[data-presence="leave"] {
+    grid-template-rows: 0fr;
+    pointer-events: none;
+    transition: grid-template-rows var(--m-fold) 120ms;
+  }
+  .ui-item[data-presence="leave"] > .ui-item-clip {
+    opacity: 0;
+    transition: opacity var(--m-fade-out);
+  }
+
+  /* Reduced motion: the templates are immediate, fades included. */
+  :root[data-reduced-motion="true"]
+    :is(
+      .ui-reveal,
+      .ui-reveal-body,
+      .ui-item,
+      .ui-item-clip,
+      [data-turn] > svg
+    ) {
+    transition: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(
+      .ui-reveal,
+      .ui-reveal-body,
+      .ui-item,
+      .ui-item-clip,
+      [data-turn] > svg
+    ) {
+      transition: none !important;
+    }
+  }
+}

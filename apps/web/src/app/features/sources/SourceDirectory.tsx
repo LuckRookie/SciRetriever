@@ -21,6 +21,8 @@ import {
   Checkbox,
   ErrorNotice,
   Icon,
+  Row,
+  Rows,
   SegmentedControl,
   Select,
   Skeleton,
@@ -269,9 +271,9 @@ export function SourceDirectoryPanel() {
   const browser = d.builtin_tests[0];
   return (
     <section className="source-directory" aria-label="文献来源">
-      <div className="source-modes">
-        <div className="source-mode">
-          <span>书目</span>
+      {/* How sources are chosen: two setting rows (page specs “获取 PDF”). */}
+      <Rows className="source-modes">
+        <Row name="书目来源">
           <SegmentedControl
             label="书目来源方式"
             value={d.saved.metadata.mode}
@@ -287,9 +289,8 @@ export function SourceDirectoryPanel() {
               { id: "custom", label: "自定义" },
             ]}
           />
-        </div>
-        <div className="source-mode">
-          <span>PDF</span>
+        </Row>
+        <Row name="PDF 来源">
           <SegmentedControl
             label="PDF 来源方式"
             value={d.saved.pdf.mode}
@@ -301,8 +302,8 @@ export function SourceDirectoryPanel() {
               { id: "custom", label: "自定义" },
             ]}
           />
-        </div>
-      </div>
+        </Row>
+      </Rows>
       {failure ? (
         <>
           <ErrorNotice message={failure.message} />

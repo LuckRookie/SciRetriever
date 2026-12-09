@@ -9,7 +9,7 @@ import { startPortal } from "./portal-fixture.js";
  * A member's library that does not open because of their own services
  * (page specs “登录”, “设置 → 账号”; technical 10, 10.3): the sign-in page
  * says why and offers 恢复为统一配置; the administrator can do the same from
- * the accounts table.
+ * their row under 设置 → 成员.
  */
 const shots = process.env.SCIRETRIEVER_WEB_F7_SHOTS;
 async function shoot(page: Page, name: string) {
@@ -54,19 +54,22 @@ it("sends a member whose own services keep their library shut to the sign-in pag
     await admin.goto(portal.origin);
     await signIn(admin, "admin", WORKBENCH_TEST_PASSWORD);
     await admin.waitForURL((url) => url.pathname === "/");
-    await admin.goto(`${portal.origin}/?view=set&setting=account`);
-    const table = admin.getByRole("table", { name: "账号" });
+    await admin.goto(`${portal.origin}/?view=set&setting=members`);
+    const people = admin.getByRole("group", { name: "成员", exact: true });
     // Two members, each library broken before it is first opened.
     const libraries: Record<string, string> = {};
     for (const username of ["reader", "other"]) {
       const before = new Set(await readdir(portal.dataRoot));
-      await admin.getByRole("button", { name: "新建账号" }).click();
-      const form = admin.getByRole("group", { name: "新建账号" });
+      await people
+        .getByRole("button", { name: "新建成员", exact: true })
+        .click();
+      const form = admin.getByRole("group", { name: "新建成员" });
       await form.getByLabel("用户名").fill(username);
       await form.getByLabel("初始密码").fill("initial-pass-1");
       await form.getByLabel("再输一次").fill("initial-pass-1");
-      await form.getByRole("button", { name: "新建账号" }).click();
-      await table.locator(`tr[data-account="${username}"]`).waitFor();
+      await form.getByRole("button", { name: "新建", exact: true }).click();
+      await people.locator(`[data-item="member:${username}"]`).waitFor();
+      await form.waitFor({ state: "detached" });
       const added = (await readdir(portal.dataRoot)).filter(
         (name) => !before.has(name),
       );
@@ -116,18 +119,26 @@ it("sends a member whose own services keep their library shut to the sign-in pag
       .getByRole("heading", { name: "文献库暂时打不开" })
       .waitFor();
     await admin.reload();
-    const row = table.locator('tr[data-account="other"]');
-    await row.getByText("出错").waitFor();
-    expect(
-      await row.locator(".settings-account-why").getAttribute("title"),
-    ).toBeTruthy();
+    const row = people.locator('[data-item="member:other"]');
+    const problem = row.locator(".settings-member-problem").first();
+    await problem.waitFor();
+    // Hovered, it says why.
+    expect(await problem.getAttribute("title")).toBeTruthy();
     // The member who restored their own is open again: no such action.
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+    const readerEditor = admin.getByRole("group", { name: "成员：reader" });
+    await readerEditor.getByRole("button", { name: "重置密码" }).waitFor();
     expect(
-      await admin.getByRole("button", { name: "恢复统一配置：reader" }).count(),
+      await readerEditor
+        .getByRole("button", { name: "恢复为统一配置" })
+        .count(),
     ).toBe(0);
-    await table.scrollIntoViewIfNeeded();
+    await people.getByRole("button", { name: "other", exact: true }).click();
+    const otherEditor = admin.getByRole("group", { name: "成员：other" });
     await shoot(admin, "F12a-admin-reset");
-    await admin.getByRole("button", { name: "恢复统一配置：other" }).click();
+    await otherEditor
+      .getByRole("button", { name: "恢复为统一配置", exact: true })
+      .click();
     const confirm = admin.getByRole("dialog");
     await confirm
       .getByText(
@@ -135,17 +146,17 @@ it("sends a member whose own services keep their library shut to the sign-in pag
       )
       .waitFor();
     await confirm
-      .getByRole("button", { name: "恢复统一配置", exact: true })
+      .getByRole("button", { name: "恢复为统一配置", exact: true })
       .click();
-    await admin
-      .getByRole("button", { name: "恢复统一配置：other" })
+    await otherEditor
+      .getByRole("button", { name: "恢复为统一配置", exact: true })
       .waitFor({ state: "detached" });
     await card(other).getByRole("button", { name: "重试" }).click();
     await other.waitForURL((url) => url.pathname === "/");
     await other.getByLabel("主导航").waitFor();
     // 维护记录 says who restored it (page specs “设置 → 账号”).
     const records = (page: Page) =>
-      page.getByRole("table", { name: "维护记录" }).locator("tbody");
+      page.getByRole("group", { name: "维护记录" });
     await member.goto(`${portal.origin}/?view=set&setting=account`);
     await records(member).getByText("你恢复为统一配置").waitFor();
     await other.goto(`${portal.origin}/?view=set&setting=account`);

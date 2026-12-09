@@ -26,12 +26,17 @@ async function assets() {
   return result;
 }
 
-/** Settings are by section; the library files are in “文献库文件” (page specs “设置”). */
+/** The library files are under 系统 → 文献库位置 (page specs “设置”). */
 async function pathsSection(page: Page) {
   await page
-    .getByRole("tablist", { name: "设置分区" })
-    .getByRole("tab", { name: "文献库文件", exact: true })
+    .getByRole("navigation", { name: "设置分区" })
+    .getByRole("link", { name: "系统", exact: true })
     .click();
+}
+/** A library location's row, opened: its form. */
+async function openPath(page: Page, name: string) {
+  await page.getByRole("button", { name, exact: true }).click();
+  return page.getByRole("group", { name, exact: true });
 }
 
 describe("formal Web launch and database binding", () => {
@@ -162,27 +167,32 @@ describe("formal Web launch and database binding", () => {
           .getByRole("button", { name: "设置", exact: true })
           .click();
         await pathsSection(page);
+        // Each location is edited in its row and saved there.
+        const catalogForm = await openPath(page, "文献库文件");
         await expect
           .poll(() =>
-            page
+            catalogForm
               .getByRole("textbox", { name: "文献库文件", exact: true })
               .inputValue(),
           )
           .toBe(catalog);
         const nextCatalog = join(home, "other.sqlite");
         const nextArtifacts = join(home, "other-materials");
-        await page
+        await catalogForm
           .getByRole("textbox", { name: "文献库文件", exact: true })
           .fill(nextCatalog);
-        await page
+        await catalogForm
+          .getByRole("button", { name: "保存", exact: true })
+          .click();
+        await catalogForm.getByText("已保存，重启服务后生效").waitFor();
+        const artifactsForm = await openPath(page, "文件存放位置");
+        await artifactsForm
           .getByRole("textbox", { name: "文件存放位置", exact: true })
           .fill(nextArtifacts);
-        await page
-          .getByRole("button", { name: "保存文献库位置", exact: true })
+        await artifactsForm
+          .getByRole("button", { name: "保存", exact: true })
           .click();
-        await expect
-          .poll(() => page.locator("main").textContent())
-          .toContain("当前服务仍使用启动时的数据库");
+        await artifactsForm.getByText("已保存，重启服务后生效").waitFor();
         expect((await owner.read()).configuration.paths).toMatchObject({
           catalog_path: nextCatalog,
           artifact_root: nextArtifacts,
@@ -196,9 +206,10 @@ describe("formal Web launch and database binding", () => {
         });
         await page.reload();
         await pathsSection(page);
+        const reopened = await openPath(page, "文献库文件");
         await expect
           .poll(() =>
-            page
+            reopened
               .getByRole("textbox", { name: "文献库文件", exact: true })
               .inputValue(),
           )

@@ -8,6 +8,7 @@ import "./styles/font-faces-cjk.css";
 import "./styles/font-faces-kai.css";
 import "./styles/base.css";
 import "./styles/components.css";
+import "./styles/motion.css";
 import "./styles/pages.css";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";

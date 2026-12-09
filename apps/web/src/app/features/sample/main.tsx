@@ -20,6 +20,7 @@ import {
 import "../../styles/tokens.css";
 import "../../styles/base.css";
 import "../../styles/components.css";
+import "../../styles/motion.css";
 import "../../../../entry/public/react-aria.css";
 import "./sample.css";
 const labels: Record<DemoPhase, string> = {

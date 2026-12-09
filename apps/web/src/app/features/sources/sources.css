@@ -4,18 +4,10 @@
     gap: var(--space-4);
     min-width: 0;
   }
-  .source-modes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-5);
-  }
-  .source-mode {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .source-mode > span {
-    color: var(--fg2);
+  /* The two ways of choosing sources are setting rows; the segmented
+     control sits in a row's value. */
+  .source-modes .ui-segmented > .ui-tab-list {
+    margin: 0;
   }
   .source-heading {
     margin: 0;

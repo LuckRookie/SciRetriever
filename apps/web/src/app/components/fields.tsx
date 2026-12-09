@@ -369,12 +369,20 @@ export function NumberField({
 }) {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(value);
+  // A value set from outside (a failed save put back) shows even in focus;
+  // the value this field reported itself does not reset what is typed.
+  const [given, setGiven] = useState(value);
+  if (!Object.is(given, value)) {
+    setGiven(value);
+    setDraft(value);
+  }
   return (
     <AriaNumberField
       className={fieldClass(field.width, "short")}
       value={focused ? draft : value}
       onChange={(next) => {
         setDraft(next);
+        setGiven(next);
         onChange(next);
       }}
       isDisabled={field.isDisabled ?? false}
@@ -408,8 +416,10 @@ export function NumberField({
                       next !== value &&
                       (minValue === undefined || next >= minValue) &&
                       (maxValue === undefined || next <= maxValue)
-                    )
+                    ) {
+                      setGiven(next);
                       onChange(next);
+                    }
                   },
                 }
               : {})}
@@ -518,23 +528,32 @@ export function RadioGroup({
     </AriaRadioGroup>
   );
 }
+/**
+ * A switch (design core “开关”): a 28×16 groove, pale off and ink on; its
+ * knob moves with the slide template. The words beside it name the thing
+ * and do not change with it; in a setting row the row's name is the name
+ * (`aria-label`) and the switch stands alone.
+ */
 export function Switch({
   children,
   isSelected,
   onChange,
   isDisabled = false,
+  "aria-label": ariaLabel,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   isSelected: boolean;
   onChange: (value: boolean) => void;
   isDisabled?: boolean;
+  "aria-label"?: string;
 }) {
   return (
     <AriaSwitch
-      className="ui-choice"
+      className="ui-choice ui-switch"
       isSelected={isSelected}
       onChange={onChange}
       isDisabled={isDisabled}
+      {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
     >
       <span className="ui-switch-track">
         <span />

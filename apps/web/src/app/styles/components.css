@@ -559,29 +559,36 @@
   .ui-choice[data-selected] .ui-radio-mark {
     border: 5px solid var(--blue);
   }
+  /* 开关 (design core): a 28×16 groove, pale off and ink on; the knob is
+     paper and slides over (滑块) with a little give. */
   .ui-switch-track {
-    width: 34px;
-    height: 20px;
-    background: var(--control-border);
+    flex-shrink: 0;
+    width: 28px;
+    height: 16px;
+    background: var(--line2);
     border-radius: var(--radius-pill);
     padding: 2px;
     display: flex;
     align-items: center;
-    transition: background-color var(--dur-1);
+    transition: background-color var(--dur-2) var(--ease-out);
   }
   .ui-switch-track > span {
-    background: var(--bg);
+    background: var(--surface-raised);
     border-radius: var(--radius-round);
-    width: 16px;
-    height: 16px;
+    width: 12px;
+    height: 12px;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.22);
     transition: transform var(--dur-2) var(--ease-press);
   }
+  .ui-choice[data-hovered] .ui-switch-track {
+    background: var(--line3);
+  }
   .ui-choice[data-selected] .ui-switch-track {
-    background: var(--blue);
+    background: var(--fg);
   }
   .ui-choice[data-selected] .ui-switch-track > span {
-    transform: translateX(14px);
-    background: var(--blue-fg);
+    transform: translateX(12px);
+    background: var(--bg);
   }
   .ui-tab-list {
     display: flex;
@@ -866,7 +873,7 @@
   @keyframes ui-pop-in {
     from {
       opacity: 0;
-      transform: translate(var(--pop-x), var(--pop-y)) scale(0.97);
+      transform: translate(var(--pop-x), var(--pop-y)) scale(0.98);
     }
   }
   @keyframes ui-pop-out {
@@ -1667,7 +1674,8 @@
     background: var(--surface-sunken);
   }
   .ui-block .ui-segmented-options,
-  .ui-block .ui-segmented > .ui-tab-list {
+  .ui-block .ui-segmented > .ui-tab-list,
+  .ui-rows .ui-segmented > .ui-tab-list {
     background: var(--active);
   }
   .ui-radio-segmented .ui-choice {
@@ -1818,5 +1826,415 @@
   }
   details[open] > summary::before {
     transform: translateY(-2px) rotate(45deg);
+  }
+}
+
+@layer components {
+  /* Setting rows and expandable lists (design core “设置行”, “展开列表”;
+     `components/rows.tsx`). A section is a title and one soft block of
+     rows; a row is 50 high, name left, value right, the lightest hairline
+     between rows. */
+  .ui-row-section {
+    min-width: 0;
+  }
+  .ui-row-section > header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin: 0 0 14px;
+  }
+  .ui-row-section > header h2 {
+    margin: 0;
+    font: 600 var(--type-section) / var(--lh-heading) var(--sans);
+  }
+  .ui-row-section-aside {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Below a block, at its right edge: the section's own way out (退出登录). */
+  .ui-row-section-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+  .ui-rows {
+    --field-fill: var(--surface);
+    --row-mark: 0px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-lg);
+    padding: 6px;
+  }
+  /* Every row keeps a column for › or ⌄ once one row of the block has it,
+     so the values of a block end on one right edge. */
+  .ui-rows:has(.ui-row-mark) {
+    --row-mark: 26px;
+  }
+  .ui-item {
+    position: relative;
+  }
+  .ui-rows .ui-item + .ui-item::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+    transition: opacity var(--dur-out) var(--ease-out);
+  }
+  /* A row being pointed at or open is its own soft patch: no rule cuts it. */
+  .ui-rows
+    .ui-item:is(
+      :has(> .ui-item-clip > .ui-row[data-press]:hover),
+      [data-open]
+    )::before,
+  .ui-rows
+    .ui-item:is(:has(> .ui-item-clip > .ui-row[data-press]:hover), [data-open])
+    + .ui-item::before {
+    opacity: 0;
+    transition: none;
+  }
+  .ui-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) var(--row-mark);
+    align-items: center;
+    min-height: 50px;
+    padding: 0 14px;
+    border-radius: var(--radius-sm);
+    transition: background-color var(--dur-out) var(--ease-out);
+  }
+  .ui-row-name {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: 12px 24px 12px 0;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  /* A record rather than a setting: its words take the room, the value
+     (a time) keeps its own. */
+  .ui-row[data-plain] {
+    grid-template-columns: minmax(0, 1fr) auto var(--row-mark);
+  }
+  .ui-row[data-plain] .ui-row-name {
+    font-weight: 400;
+    white-space: normal;
+  }
+  /* A second, quieter part of a name: a user name beside a display name. */
+  .ui-row-name small {
+    color: var(--fg3);
+    font-size: var(--text-secondary);
+    font-weight: 400;
+  }
+  .ui-row-value {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+    min-width: 0;
+    color: var(--fg2);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .ui-row-value strong {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  /* A text button at the end of a value: its word, not its patch, meets
+     the edge the other values end on. */
+  .ui-row-value
+    > :is(.ui-button[data-variant="text"], .ui-disabled-action):last-child,
+  .ui-row-section-aside
+    > :is(.ui-button[data-variant="text"], .ui-disabled-action):last-child {
+    margin-right: calc(-1 * var(--space-3));
+  }
+  .ui-row-mark {
+    display: flex;
+    justify-content: flex-end;
+    color: var(--fg3);
+  }
+  .ui-row-mark svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ui-row-error {
+    grid-column: 1 / -1;
+    padding: 0 0 10px;
+    color: var(--t-red);
+    font-size: var(--text-caption);
+  }
+  /* A pressable row: one invisible button over the whole row opens it;
+     a switch or 退出 in its value stays pressable on its own. */
+  .ui-row-hit {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    cursor: pointer;
+    outline: none;
+  }
+  .ui-row[data-press] > :not(.ui-row-hit) {
+    position: relative;
+    pointer-events: none;
+  }
+  .ui-row[data-press]
+    :is(
+      button,
+      a,
+      input,
+      label,
+      select,
+      textarea,
+      [role="switch"],
+      .ui-disabled-action
+    ) {
+    pointer-events: auto;
+  }
+  .ui-row[data-press]:has(> .ui-row-hit:hover),
+  .ui-row[data-press]:has(> .ui-row-hit[aria-expanded="true"]) {
+    background: var(--hover-soft);
+    transition: none;
+  }
+  .ui-row[data-press]:has(> .ui-row-hit:active),
+  .ui-row[data-press]:has(> .ui-row-hit[data-pressed]) {
+    background: var(--hover);
+  }
+  .ui-row[data-press]:has(
+      > .ui-row-hit:is(:focus-visible, [data-focus-visible])
+    ) {
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+  .ui-row[data-disabled] {
+    color: var(--fg3);
+  }
+  .ui-row[data-disabled] > .ui-row-hit {
+    cursor: default;
+  }
+  /* “＋ 添加……”, the list's last row. */
+  .ui-row[data-add] {
+    min-height: 42px;
+    color: var(--fg2);
+  }
+  .ui-row[data-add] .ui-row-name {
+    gap: 10px;
+    font-weight: 400;
+    padding-block: 10px;
+  }
+  .ui-row[data-add]:has(> .ui-row-hit:hover) {
+    color: var(--fg);
+  }
+  .ui-row-plus {
+    width: 10px;
+    color: var(--fg3);
+    text-align: center;
+  }
+  /* “已保存” beside a value for a moment; it takes no room. */
+  .ui-save-note {
+    position: absolute;
+    right: 100%;
+    margin-right: var(--space-3);
+    white-space: nowrap;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 400ms var(--ease-out);
+  }
+  .ui-save-note[data-state="saving"],
+  .ui-save-note[data-state="saved"] {
+    opacity: 1;
+    transition: opacity var(--dur-1) var(--ease-out);
+  }
+  .ui-save-note[data-state="saved"] {
+    color: var(--status-done);
+  }
+  /* Controls in a row: the row's name is their name. */
+  :is(.ui-row-value, .ui-row-form) .ui-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .ui-row-value .ui-field {
+    width: auto;
+  }
+  /* A number in a row reads to its right edge, like a figure in a table;
+     no steppers there. */
+  .ui-row-value .ui-number,
+  .ui-row-form .ui-number {
+    width: 112px;
+    padding: 0 var(--space-3);
+  }
+  .ui-row-value .ui-number-input,
+  .ui-row-form .ui-number-input {
+    text-align: right;
+  }
+  /* The editor under a row: one way of laying out every form in a list. */
+  .ui-row-form {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    align-items: center;
+    gap: 14px 18px;
+    padding: 6px 14px 16px 32px;
+  }
+  .ui-row-form-label {
+    color: var(--fg2);
+    font-size: var(--text-control);
+  }
+  .ui-row-form-control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    min-width: 0;
+    color: var(--fg2);
+  }
+  .ui-row-form-control > .ui-field {
+    width: min(100%, var(--field-medium));
+  }
+  .ui-row-form-control > .ui-field-long {
+    width: min(100%, 440px);
+  }
+  .ui-row-form-control > .ui-field-short {
+    width: 112px;
+  }
+  .ui-row-form-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--fg2);
+    font-size: var(--text-control);
+  }
+  .ui-row-form-note[data-tone="problem"] {
+    color: var(--t-red);
+  }
+  .ui-row-form-note[data-tone="done"] {
+    color: var(--status-done);
+  }
+  .ui-row-form-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding-top: var(--space-1);
+  }
+  .ui-row-form-start,
+  .ui-row-form-end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .ui-row-form-start {
+    margin-left: calc(-1 * var(--space-3));
+  }
+  .ui-row-form-end {
+    margin-left: auto;
+  }
+  /* Text buttons here (修改, 刷新, 替换, 清除, 退出) are quiet ink with a
+     soft patch when pointed at; the pen is kept for links that go
+     elsewhere. */
+  :is(.ui-rows, .ui-row-section-aside, .ui-row-section-foot)
+    .ui-button[data-variant="text"]:not(.ui-icon-button) {
+    color: var(--fg2);
+  }
+  :is(.ui-rows, .ui-row-section-aside, .ui-row-section-foot)
+    .ui-button[data-variant="text"]:not(.ui-icon-button)[data-hovered] {
+    color: var(--fg);
+    background: var(--hover);
+  }
+  :is(.ui-rows, .ui-row-section-foot)
+    .ui-button.ui-button-danger[data-variant="text"]:not(.ui-icon-button) {
+    color: var(--t-red);
+  }
+  /* The menu of a row: from its right, as wide as its choices. */
+  .ui-popover.ui-row-menu {
+    min-width: 240px;
+    max-width: min(380px, calc(100vw - 24px));
+  }
+  .ui-row-menu .ui-menu {
+    padding: 2px;
+  }
+  .ui-row-menu-heading {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
+    color: var(--fg3);
+  }
+  .ui-row-option {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .ui-row-option-check {
+    visibility: hidden;
+    align-self: center;
+    display: flex;
+    color: var(--fg);
+  }
+  .ui-row-option-check svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ui-row-option[data-selected] .ui-row-option-check {
+    visibility: visible;
+  }
+  .ui-row-option-detail {
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    text-align: right;
+  }
+  .ui-row-option[data-disabled] {
+    opacity: 1;
+    color: var(--fg3);
+  }
+  /* A row whose value is too large for its right side (the theme cards):
+     the value goes under the name, across the row. */
+  .ui-row[data-stack] {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 14px;
+  }
+  .ui-row[data-stack] .ui-row-value {
+    justify-content: flex-start;
+    text-align: left;
+  }
+  @media (max-width: 640px) {
+    .ui-row {
+      grid-template-columns: minmax(0, 1fr) var(--row-mark);
+    }
+    .ui-row-name {
+      white-space: normal;
+      padding-bottom: 0;
+    }
+    .ui-row-value {
+      grid-column: 1;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      padding-bottom: 12px;
+      text-align: left;
+    }
+    .ui-row-form {
+      grid-template-columns: minmax(0, 1fr);
+      padding-left: 14px;
+    }
   }
 }

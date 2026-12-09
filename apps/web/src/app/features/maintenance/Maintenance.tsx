@@ -10,14 +10,24 @@ import {
   type ExtractionSpec,
 } from "@sciretriever/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { randomId } from "../../../browser-platform.js";
 import {
   Button,
   Checkbox,
   ErrorNotice,
+  ExpandRow,
   FilePicker,
   PageHeader,
+  RowSection,
+  Rows,
   Section,
   SegmentedControl,
   Select,
@@ -48,26 +58,63 @@ import {
 } from "../retrieval/IndexLine.js";
 import { maintain } from "./transport.js";
 
+/**
+ * Where a tool is drawn: its own titled section on the maintenance page;
+ * one row of the expandable list under “设置 → 系统 → 维护工具”, opening to
+ * the tool itself (page specs “设置”); or a part inside such a row.
+ */
+const ToolLayout = createContext<"page" | "rows" | "inner">("page");
+
 export default function Maintenance({
   deliveryOnly = false,
   embedded = false,
 }: {
   deliveryOnly?: boolean;
-  /** Inside the settings page, which already has its title. */
+  /** Inside the settings page: the tools as one expandable list. */
   embedded?: boolean;
 }) {
   const api = useApi(),
     shell = useShell(),
     route = useUrlState();
   const [tab, setTab] = useState(deliveryOnly ? "delivery" : "materials");
+  const delivery = (
+    <Delivery
+      onUseSelected={async () => {
+        const ids = shell.selected.size
+          ? [...shell.selected]
+          : await scopeIds(api, route.query, route.sort);
+        const inputs = [];
+        for (const [index, id] of ids.entries()) {
+          const detail = await readLiterature(api, id);
+          inputs.push({
+            input_id: `source-${index + 1}`,
+            literature_id: id,
+            asset_id: detail.primary_pdf?.asset.asset_id ?? null,
+            asset_sha256: detail.primary_pdf?.asset.sha256 ?? null,
+            document_version_id: null,
+          });
+        }
+        return JSON.stringify(inputs, null, 2);
+      }}
+    />
+  );
+  if (embedded)
+    return (
+      <RowSection title="维护工具">
+        <Rows label="维护工具" className="maintenance-rows">
+          <ToolLayout.Provider value="rows">
+            {api.kind === "query" ? null : <Materials />}
+            <Tool title="规范与交付">{delivery}</Tool>
+            {api.kind === "query" ? null : <Indexes />}
+          </ToolLayout.Provider>
+        </Rows>
+      </RowSection>
+    );
   return (
-    <section className="maintenance-page" data-embedded={embedded}>
-      {/* In settings the page already has its title; the tools need no other. */}
-      {embedded ? null : (
-        <PageHeader title={deliveryOnly ? "规范与交付" : "高级维护"} />
-      )}
+    <section className="maintenance-page">
+      <PageHeader title={deliveryOnly ? "规范与交付" : "高级维护"} />
       {!deliveryOnly && api.kind !== "query" ? (
-        // A second level under the settings sections: a segmented control.
+        // A second level under the page title: a segmented control.
         <SegmentedControl
           label="维护功能"
           value={tab}
@@ -80,25 +127,7 @@ export default function Maintenance({
         />
       ) : null}
       {api.kind === "query" || tab === "delivery" ? (
-        <Delivery
-          onUseSelected={async () => {
-            const ids = shell.selected.size
-              ? [...shell.selected]
-              : await scopeIds(api, route.query, route.sort);
-            const inputs = [];
-            for (const [index, id] of ids.entries()) {
-              const detail = await readLiterature(api, id);
-              inputs.push({
-                input_id: `source-${index + 1}`,
-                literature_id: id,
-                asset_id: detail.primary_pdf?.asset.asset_id ?? null,
-                asset_sha256: detail.primary_pdf?.asset.sha256 ?? null,
-                document_version_id: null,
-              });
-            }
-            return JSON.stringify(inputs, null, 2);
-          }}
-        />
+        delivery
       ) : tab === "materials" ? (
         <Materials />
       ) : (
@@ -107,12 +136,67 @@ export default function Maintenance({
     </section>
   );
 }
-/** One maintenance tool: a titled section on a soft block, no framed card. */
+/** One maintenance tool, drawn as its layout says. */
 function Tool({ title, children }: { title: string; children: ReactNode }) {
+  const layout = useContext(ToolLayout);
+  const [open, setOpen] = useState(false);
+  if (layout === "rows")
+    return (
+      <ExpandRow
+        name={title}
+        open={open}
+        onOpenChange={setOpen}
+        body={
+          <ToolLayout.Provider value="inner">
+            <div className="maintenance-tool" data-layout="row">
+              {children}
+            </div>
+          </ToolLayout.Provider>
+        }
+      />
+    );
+  if (layout === "inner")
+    return (
+      <div className="maintenance-part">
+        <h3>{title}</h3>
+        <div className="maintenance-tool">{children}</div>
+      </div>
+    );
   return (
     <Section title={title}>
       <div className="maintenance-tool">{children}</div>
     </Section>
+  );
+}
+/**
+ * What a group's tools report, after them. In the settings list it is a
+ * line of the list of its own, there only while it has something to say.
+ */
+function ToolOutput({
+  shown,
+  children,
+}: {
+  shown: boolean;
+  children: ReactNode;
+}) {
+  if (useContext(ToolLayout) !== "rows")
+    return <div className="maintenance-output">{children}</div>;
+  return shown ? (
+    <div className="ui-item">
+      <div className="ui-item-clip">
+        <div className="maintenance-output" data-layout="row">
+          {children}
+        </div>
+      </div>
+    </div>
+  ) : null;
+}
+/** A group of tools: in the settings list each tool is a row of its own. */
+function Tools({ children }: { children: ReactNode }) {
+  return useContext(ToolLayout) === "rows" ? (
+    <>{children}</>
+  ) : (
+    <div className="maintenance-grid">{children}</div>
   );
 }
 function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
@@ -475,7 +559,7 @@ function Materials() {
     }
   };
   return (
-    <div className="maintenance-grid">
+    <Tools>
       <Tool title="采用与解析材料">
         {/* Chosen from the library, not typed as a machine number. */}
         <LiteraturePicker
@@ -742,7 +826,7 @@ function Materials() {
           启动单篇分析
         </Button>
       </Tool>
-      <div className="maintenance-output">
+      <ToolOutput shown={!!status || !!active || !!result}>
         <p role="status">{status}</p>
         {active ? (
           <Button
@@ -761,8 +845,8 @@ function Materials() {
             <pre>{JSON.stringify(result, null, 2)}</pre>
           </TechDetails>
         ) : null}
-      </div>
-    </div>
+      </ToolOutput>
+    </Tools>
   );
 }
 /** The rebuild runs on the server; the card only reads and queues it. */
@@ -820,7 +904,7 @@ function Indexes() {
     [start, setStart] = useState(false),
     [task, setTask] = useState("");
   return (
-    <div className="maintenance-grid">
+    <Tools>
       <IndexCard />
       {api.kind === "workspace" ? (
         <Tool title="提交加工请求 JSON">
@@ -887,6 +971,6 @@ function Indexes() {
           ) : null}
         </Tool>
       ) : null}
-    </div>
+    </Tools>
   );
 }

@@ -63,7 +63,7 @@ const signedIn = async (origin: string, cookie: string) =>
 /** Design core rule 6 for today: the clock only. */
 const TODAY = /^\d\d:\d\d$/u;
 
-it("lists the signed-in browsers at the page's foot, signs one out, and signs every browser out after asking", async () => {
+it("lists the signed-in devices under 账号, signs one out, signs the others out after asking, and signs out (page specs “设置 → 账号”)", async () => {
   const w = await nextWorkspace({
     path: "/?view=set",
     ready: ".settings-content",
@@ -77,39 +77,32 @@ it("lists the signed-in browsers at the page's foot, signs one out, and signs ev
     const unknown = await signInAs(w.origin, "synthetic-client/1.0");
     await page.setViewportSize({ width: 2000, height: 1000 });
     await page.reload();
-    const part = page.getByRole("region", { name: "已登录的浏览器" });
-    const rows = part.locator(".settings-browser");
+    // 账号 is the first section; 登录的设备 is part of it.
+    expect(
+      await page
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link", { name: "账号", exact: true })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    const part = page.getByRole("region", { name: "登录的设备" });
+    const rows = part.locator('[data-item="device"]');
     await part.waitFor();
     await expect.poll(() => rows.count()).toBe(3);
     // The current one first, marked; neither name known: 未知浏览器.
-    const names = await rows
-      .locator(".settings-browser-name")
-      .allTextContents();
-    expect(names[0]).toMatch(/^Chrome · Linux当前$/u);
+    const names = await rows.locator(".ui-row-name").allTextContents();
+    expect(names[0]).toBe("Chrome · Linux");
+    expect(
+      await rows.first().locator(".settings-device-current").textContent(),
+    ).toBe("当前");
     expect(names.slice(1).sort()).toEqual(["Firefox · Windows", "未知浏览器"]);
     // Times by design core rule 6, the full time on hover.
-    for (const times of await rows
-      .locator(".settings-browser-times")
-      .allTextContents()) {
-      const [signed, used] = times.split(" · ");
-      expect(signed!.replace(/^登录 /u, "")).toMatch(TODAY);
-      expect(used!.replace(/^最近使用 /u, "")).toMatch(TODAY);
-    }
+    for (const used of await rows
+      .locator(".settings-device-used")
+      .allTextContents())
+      expect(used.replace(/^最近使用 /u, "")).toMatch(TODAY);
     expect(
-      await rows
-        .first()
-        .locator(".settings-browser-times > span")
-        .first()
-        .getAttribute("title"),
+      await rows.first().locator(".settings-device-used").getAttribute("title"),
     ).toMatch(/^\d{4}\/\d\d\/\d\d \d\d:\d\d$/u);
-    // In no section: the page's last part, under a rule.
-    expect(
-      await page.evaluate(() =>
-        document
-          .querySelector(".settings-content")!
-          .lastElementChild?.classList.contains("settings-browsers"),
-      ),
-    ).toBe(true);
     await part.scrollIntoViewIfNeeded();
     await shot(page, "settings-browsers");
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -125,14 +118,20 @@ it("lists the signed-in browsers at the page's foot, signs one out, and signs ev
     expect(await signedIn(w.origin, unknown)).toBe(true);
     expect(new URL(page.url()).pathname).toBe("/");
 
-    // 退出所有浏览器: asked once, then the login page; every login ends.
+    // 退出其他设备: asked once; every other login ends, this one stays.
     await part
-      .getByRole("button", { name: "退出所有浏览器", exact: true })
+      .getByRole("button", { name: "退出其他设备", exact: true })
       .click();
-    const ask = page.getByRole("dialog", { name: "退出所有浏览器？" });
-    await ask.getByRole("button", { name: "全部退出", exact: true }).click();
-    await page.waitForURL((url) => url.pathname === "/auth");
+    const ask = page.getByRole("dialog", { name: "退出其他设备？" });
+    await ask
+      .getByRole("button", { name: "退出其他设备", exact: true })
+      .click();
+    await expect.poll(() => rows.count()).toBe(1);
     expect(await signedIn(w.origin, unknown)).toBe(false);
+    expect(new URL(page.url()).pathname).toBe("/");
+    // 退出登录: this browser, then the login page.
+    await part.getByRole("button", { name: "退出登录", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/auth");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

@@ -344,9 +344,14 @@ it("keeps one line length: settings' “阅读行宽” and “排版 → 行宽
         ],
         [OLD, MEASURE],
       );
-    const settingsWidth = page
-      .getByRole("button", { name: /阅读行宽/u })
-      .and(page.locator('[aria-haspopup="listbox"]'));
+    // “阅读行宽” is a setting row whose menu opens from its right.
+    const settingsWidth = page.getByRole("button", {
+      name: "阅读行宽",
+      exact: true,
+    });
+    const settingsWidthValue = page
+      .locator(".ui-row", { has: settingsWidth })
+      .locator(".ui-row-value");
     const panelWidth = async (name: string) => {
       const panel = await openType(page);
       const selected = await panel
@@ -367,7 +372,7 @@ it("keeps one line length: settings' “阅读行宽” and “排版 → 行宽
       [OLD, MEASURE],
     );
     await page.reload();
-    const shown = async () => (await settingsWidth.innerText()).trim();
+    const shown = async () => (await settingsWidthValue.innerText()).trim();
     await expect.poll(shown).toBe("宽");
     expect(await stored()).toEqual([null, "wide"]);
     // The old key is not read again: a stray one changes nothing.
@@ -379,11 +384,11 @@ it("keeps one line length: settings' “阅读行宽” and “排版 → 行宽
     await settingsWidth.click();
     expect(
       await page
-        .getByRole("listbox")
-        .getByRole("option")
+        .getByRole("menu")
+        .getByRole("menuitemradio")
         .evaluateAll((items) => items.map((item) => item.textContent?.trim())),
     ).toEqual(["窄", "适中", "宽"]);
-    await page.getByRole("option", { name: "窄", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "窄", exact: true }).click();
     await expect.poll(stored).toEqual(["comfortable", "narrow"]);
     await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();

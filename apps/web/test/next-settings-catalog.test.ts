@@ -114,7 +114,10 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     expect((await owner!.read()).configuration.providers).toEqual({});
     expect((await owner!.read()).configuration.models).toEqual({});
     const tab = async (name: string) =>
-      page.getByRole("tab", { name, exact: true }).click();
+      page
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link", { name, exact: true })
+        .click();
     const message = async (text: string) =>
       expect
         .poll(() => page.getByRole("status").allTextContents())
@@ -126,11 +129,22 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
       await page.getByRole("button", { name, exact: true }).click();
       expect((await response).status()).toBe(200);
     };
+    // A number in a row saves as it is left (page specs “设置 → 保存”).
     await tab("获取 PDF");
+    const limitSaved = page.waitForResponse((r) =>
+      r.url().includes("/api/configuration/publish-json"),
+    );
     await page
       .getByRole("textbox", { name: "书目结果上限", exact: true })
       .fill("777");
-    await tab("模型服务");
+    await page.keyboard.press("Enter");
+    expect((await limitSaved).status()).toBe(200);
+    await expect
+      .poll(
+        async () => (await owner!.read()).configuration.sources.metadata.limit,
+      )
+      .toBe(777);
+    await tab("模型");
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
       .click();
@@ -163,21 +177,46 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
         stream: false,
       },
     });
-    expect(registered.configuration.sources.metadata.limit).toBe(500);
+    // The model page's save kept the number saved before it.
+    expect(registered.configuration.sources.metadata.limit).toBe(777);
+    // The browser's model is chosen with the others under “模型”.
+    await select(page, "浏览器模型", "vision-fixture/remote-vision");
+    await save("保存角色绑定");
+    await message("运行配置已保存");
     await tab("获取 PDF");
     expect(
       await page
         .getByRole("textbox", { name: "书目结果上限", exact: true })
         .inputValue(),
     ).toBe("777");
-    await tab("获取 PDF");
-    await select(page, "浏览器模型", "vision-fixture/remote-vision");
-    await check(page, "启用浏览器", true, "switch");
+    // The browser is turned on once it has a profile: until then its
+    // switch is off and says so. The profile is edited in its row.
+    const enable = page.getByRole("switch", {
+      name: "启用浏览器",
+      exact: true,
+    });
+    expect(await enable.isDisabled()).toBe(true);
+    expect(
+      await page.locator('[data-item="browser.enabled"]').textContent(),
+    ).toContain("先填写浏览器个人资料");
     await page
+      .getByRole("button", { name: "浏览器个人资料", exact: true })
+      .click();
+    const profile = page.getByRole("group", { name: "浏览器个人资料" });
+    await profile
       .getByRole("textbox", { name: "浏览器个人资料", exact: true })
       .fill("synthetic-profile");
-    await save("保存浏览器设置");
-    await message("运行配置已保存");
+    const profileSaved = page.waitForResponse((r) =>
+      r.url().includes("/api/configuration/publish-json"),
+    );
+    await profile.getByRole("button", { name: "保存", exact: true }).click();
+    expect((await profileSaved).status()).toBe(200);
+    // A switch saves as it flips.
+    const switched = page.waitForResponse((r) =>
+      r.url().includes("/api/configuration/publish-json"),
+    );
+    await check(page, "启用浏览器", true, "switch");
+    expect((await switched).status()).toBe(200);
     expect((await owner!.read()).configuration.browser).toMatchObject({
       enabled: true,
       profile: "synthetic-profile",
@@ -198,7 +237,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
         .getByRole("button", { name: "测试", exact: true })
         .click();
       await expect.poll(() => calls.length).toBe(beforeProbe + 1);
-      await message("测试通过，连接正常。");
+      await message("测试通过");
       expect((await owner!.read()).revision).toBe(before);
     };
     let beforeProbe = 0;
@@ -210,7 +249,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
     });
     expect(await page.content()).not.toContain(key);
     expect(JSON.stringify(await owner!.read())).not.toContain(key);
-    await tab("模型服务");
+    await tab("模型");
     const duplicateRevision = (await owner!.read()).revision;
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
@@ -226,13 +265,13 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
       .click();
     await message("模型服务名称重复");
     expect((await owner!.read()).revision).toBe(duplicateRevision);
-    // Reading the saved values again is a maintenance tool now (高级).
-    await tab("高级");
+    // Reading the saved values again is under 系统 → 配置.
+    await tab("系统");
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
     await page.getByRole("button", { name: "读取保存值", exact: true }).click();
-    await tab("模型服务");
+    await tab("模型");
     await expect
       .poll(() =>
         page.getByRole("textbox", { name: /模型服务 \d 名称/ }).count(),
@@ -274,7 +313,7 @@ it("registers an empty model catalog, binds and probes the saved Browser model, 
       model: "remote-vision-v2",
       authorization: `Bearer ${key}`,
     });
-    await tab("模型服务");
+    await tab("模型");
     await page.getByRole("button", { name: "移除模型", exact: true }).click();
     await message("模型仍有角色绑定");
     await page

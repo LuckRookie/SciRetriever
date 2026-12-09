@@ -31,7 +31,8 @@ import {
   Tooltip as AriaTooltip,
   TooltipTrigger,
 } from "react-aria-components";
-import { AnimatedPanel, useMotionPreference } from "../motion/index.js";
+import { AnimatedPanel } from "../motion/index.js";
+import { useSlide } from "../motion/templates.js";
 import { Icon } from "./icons.js";
 import { Button, IconButton } from "./actions.js";
 export interface TabItem {
@@ -59,43 +60,16 @@ function TabNavigation({
   segmented,
   orientation = "horizontal",
 }: TabsProps & { segmented: boolean }) {
-  const { reduced } = useMotionPreference();
   const root = useRef<HTMLDivElement>(null);
-  const from = useRef<DOMRect | null>(null);
-  const indicator = () =>
-    root.current?.querySelector<HTMLElement>(
-      ".ui-tab[data-selected] .ui-tab-indicator",
-    );
-  // The indicator glides from the old tab only when the selection changes, so
-  // the page is measured once per change instead of on every render.
-  useLayoutEffect(() => {
-    const before = from.current,
-      now = indicator();
-    from.current = null;
-    if (!before || !now || reduced) return;
-    const after = now.getBoundingClientRect();
-    if (!after.width || !after.height) return;
-    now.animate(
-      [
-        {
-          transformOrigin: "0 0",
-          transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width}, ${before.height / after.height})`,
-        },
-        { transformOrigin: "0 0", transform: "none" },
-      ],
-      { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)" },
-    );
-  }, [value, reduced]);
+  // 滑块: the indicator glides from the old tab when the selection changes.
+  useSlide(root, ".ui-tab[data-selected] .ui-tab-indicator", value);
   return (
     <AriaTabs
       ref={root}
       className={segmented ? "ui-segmented" : "ui-tabs"}
       orientation={orientation}
       selectedKey={value}
-      onSelectionChange={(key) => {
-        from.current = indicator()?.getBoundingClientRect() ?? null;
-        onChange(String(key));
-      }}
+      onSelectionChange={(key) => onChange(String(key))}
       disabledKeys={items
         .filter((item) => item.disabled)
         .map((item) => item.id)}

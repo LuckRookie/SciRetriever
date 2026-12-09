@@ -1,17 +1,21 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { LITERATURE_SOURCE_IDS } from "@sciretriever/contracts";
 import {
   Button,
-  Checkbox,
-  Definition,
-  Definitions,
-  Section,
+  ExpandRow,
+  FormLine,
+  FormNote,
+  Row,
+  RowForm,
+  RowSection,
+  Rows,
+  Switch,
   TechDetails,
   TextField,
+  useRowSave,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
-import { LOCKED_NOTE, useSettingsLocked } from "./locked.js";
 import { record, type JsonRecord } from "../../data/wire.js";
 import { sourceName } from "../../data/acquisition-wording.js";
 import {
@@ -19,6 +23,7 @@ import {
   sourceDirectoryKey,
 } from "../sources/SourceDirectory.js";
 import { errorMessage, probeReason } from "../../strings.js";
+import { useSettingsConfiguration } from "./configuration.js";
 
 export interface NetworkRoutes {
   sources: string[];
@@ -74,202 +79,97 @@ export function isLocalService(url: unknown) {
     /^fe80:/u.test(host)
   );
 }
+const PROXY_FORM = /^http:\/\/[^\s/:@]+:\d{1,5}\/?$/u;
 
-export function NetworkSettings({
-  configuration,
-  saved,
-  authentication,
-  baseline,
-  proxyAction,
-  routesAction,
-  onProxy,
-  onRoutes,
-  onCredential,
-}: {
-  /** The draft configuration. */
-  configuration: JsonRecord;
-  /** The saved configuration: tests, credentials and switches follow it. */
-  saved: JsonRecord;
-  authentication: boolean;
-  baseline: string;
-  proxyAction: ReactNode;
-  routesAction: ReactNode;
-  onProxy: (proxy: string | null) => void;
-  onRoutes: (routes: NetworkRoutes) => void;
-  onCredential: (result: JsonRecord) => void;
-}) {
-  const api = useApi(),
-    // A member reads the network without testing it (page specs “设置”).
-    locked = useSettingsLocked();
-  // Sources carry the names the source table shows.
-  const directory = useQuery({
-    queryKey: sourceDirectoryKey,
-    queryFn: ({ signal }) => readSourceDirectory(api, signal),
-    retry: false,
+/** 代理地址, opened in place: the address and 保存 (or 清除). */
+function ProxyAddress({ saved }: { saved: string | null }) {
+  const configuration = useSettingsConfiguration();
+  const [open, setOpen] = useState(false),
+    [value, setValue] = useState(saved ?? "");
+  const save = useMutation({
+    mutationFn: (proxy: string | null) =>
+      configuration.saveFields([["network", "proxy", proxy]]),
+    onSuccess: () => setOpen(false),
   });
-  const name = (source: string) =>
-    directory.data?.rows.find((row) => row.source === source)?.name ??
-    sourceName(source);
-  const draft = networkOf(configuration),
-    savedProxy = networkOf(saved).proxy,
-    routes = draft.via_proxy;
-  const providers = Object.entries(
-    record(configuration.providers ?? {}, "providers"),
-  )
-    .filter(([, value]) => !isLocalService(record(value, "provider").base_url))
-    .map(([name]) => name);
-  const parsing = record(configuration.parsing ?? {}, "parsing"),
-    mineru =
-      parsing.connection_mode === "remote" && !isLocalService(parsing.base_url);
-  const toggle = (list: string[], name: string, on: boolean) =>
-    on
-      ? [...list.filter((n) => n !== name), name]
-      : list.filter((n) => n !== name);
+  const typed = value.trim();
+  const valid = PROXY_FORM.test(typed);
   return (
-    <>
-      <Section
-        title="代理"
-        description="仅支持 HTTP CONNECT。填写地址不改变任何请求，使用代理的服务在下一节选择。"
-        note={locked ? LOCKED_NOTE : undefined}
-        footer={proxyAction}
-      >
-        <Definitions>
-          <Definition
-            term="代理地址"
-            description="http://主机:端口，可为本机或局域网地址。"
-          >
+    <ExpandRow
+      name="代理地址"
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setValue(saved ?? "");
+        save.reset();
+      }}
+      body={
+        <RowForm
+          label="代理地址"
+          start={
+            saved ? (
+              <Button
+                variant="text"
+                isPending={save.isPending && save.variables === null}
+                confirm={{
+                  title: "清除代理地址？",
+                  description: "清除后所有服务直接连接。",
+                  confirmLabel: "清除",
+                }}
+                onPress={() => save.mutate(null)}
+              >
+                清除
+              </Button>
+            ) : null
+          }
+          end={
+            <Button
+              variant="primary"
+              isPending={save.isPending && save.variables !== null}
+              disabledReason={
+                !valid
+                  ? "填写 http://主机:端口"
+                  : typed === saved
+                    ? "尚无改动"
+                    : undefined
+              }
+              onPress={() => save.mutate(typed)}
+            >
+              保存
+            </Button>
+          }
+        >
+          <FormLine label="地址">
             <TextField
               label="代理地址"
               width="long"
               placeholder="http://127.0.0.1:7890"
-              value={draft.proxy ?? ""}
-              onChange={(value) => onProxy(value || null)}
+              value={value}
+              onChange={setValue}
+              {...(typed && !valid
+                ? { errorMessage: "只接受 http://主机:端口" }
+                : {})}
             />
-          </Definition>
-          {locked ? null : (
-            <Definition
-              term="测试代理"
-              description="使用已保存的地址连接一台公网主机，仅检查代理能否连通。"
-            >
-              <ProxyTest configured={!!savedProxy} />
-            </Definition>
-          )}
-          <Definition
-            term="认证"
-            description="代理要求用户名和密码时填写；保存后不回显。"
-          >
-            {savedProxy ? (
-              <ProxyAuthentication
-                configured={authentication}
-                baseline={baseline}
-                onResult={onCredential}
-              />
-            ) : (
-              <span className="settings-network-note">
-                保存代理地址后可填写。
-              </span>
-            )}
-          </Definition>
-        </Definitions>
-      </Section>
-      <Section
-        title="使用代理的服务"
-        description="所选服务经代理连接，其余直接连接。本机或局域网上的服务始终直接连接，不在此列出。"
-        footer={routesAction}
-      >
-        {savedProxy ? (
-          <Definitions>
-            <Definition
-              term="文献来源"
-              description="来源的检索、下载与测试；DOI 解析指获取 PDF 时对 doi.org 的解析。"
-            >
-              <span className="settings-choices">
-                {LITERATURE_SOURCE_IDS.map((source) => (
-                  <Checkbox
-                    key={source}
-                    isSelected={routes.sources.includes(source)}
-                    onChange={(on) =>
-                      onRoutes({
-                        ...routes,
-                        sources: toggle(routes.sources, source, on),
-                      })
-                    }
-                  >
-                    {name(source)}
-                  </Checkbox>
-                ))}
-                <Checkbox
-                  isSelected={routes.doi_resolution}
-                  onChange={(on) => onRoutes({ ...routes, doi_resolution: on })}
-                >
-                  DOI 解析
-                </Checkbox>
-              </span>
-            </Definition>
-            <Definition
-              term="模型"
-              description="该服务商的全部模型调用与模型测试。"
-            >
-              {providers.length ? (
-                <span className="settings-choices">
-                  {providers.map((name) => (
-                    <Checkbox
-                      key={name}
-                      isSelected={routes.providers.includes(name)}
-                      onChange={(on) =>
-                        onRoutes({
-                          ...routes,
-                          providers: toggle(routes.providers, name, on),
-                        })
-                      }
-                    >
-                      {name}
-                    </Checkbox>
-                  ))}
-                </span>
-              ) : (
-                <span className="settings-network-note">
-                  无远程模型服务，本机服务始终直连。
-                </span>
-              )}
-            </Definition>
-            <Definition
-              term="解析服务"
-              description="提交、轮询与取回解析结果。"
-            >
-              {mineru ? (
-                <Checkbox
-                  isSelected={routes.mineru}
-                  onChange={(on) => onRoutes({ ...routes, mineru: on })}
-                >
-                  MinerU
-                </Checkbox>
-              ) : (
-                <span className="settings-network-note">
-                  无远程 MinerU，本机服务始终直连。
-                </span>
-              )}
-            </Definition>
-            <Definition
-              term="浏览器"
-              description="所有出版社页面共用一个浏览器，只能整体选择。"
-            >
-              <Checkbox
-                isSelected={routes.browser}
-                onChange={(on) => onRoutes({ ...routes, browser: on })}
-              >
-                浏览器
-              </Checkbox>
-            </Definition>
-          </Definitions>
-        ) : (
-          <p className="settings-network-empty">填写并保存代理地址后可选择。</p>
-        )}
-      </Section>
-    </>
+          </FormLine>
+          {save.isError ? (
+            <FormNote tone="problem" role="alert">
+              {errorMessage(save.error)}
+            </FormNote>
+          ) : null}
+        </RowForm>
+      }
+    >
+      {saved ? (
+        <code className="settings-mono">
+          <bdi>{saved}</bdi>
+        </code>
+      ) : (
+        "未填写"
+      )}
+    </ExpandRow>
   );
 }
 
+/** 测试代理: the saved address only, no question first; the result beside it. */
 function ProxyTest({ configured }: { configured: boolean }) {
   const api = useApi();
   const probe = useMutation({
@@ -286,25 +186,20 @@ function ProxyTest({ configured }: { configured: boolean }) {
       : null,
     reason = typeof result?.reason === "string" ? result.reason : "";
   return (
-    <div className="configuration-probe">
-      <span className="settings-network-test">
-        <Button
-          isDisabled={!configured}
-          isPending={probe.isPending}
-          onPress={() => probe.mutate()}
+    <Row
+      name="连接测试"
+      error={probe.isError ? `测试未完成：${errorMessage(probe.error)}` : ""}
+    >
+      {result ? (
+        <span
+          role="status"
+          className="settings-test-result"
+          data-outcome={String(result.outcome)}
         >
-          测试代理
-        </Button>
-        {result ? (
-          <span role="status" data-outcome={String(result.outcome)}>
-            {result.outcome === "passed"
-              ? `已连通 · ${Number(execution?.elapsed_ms ?? 0)} ms`
-              : "错误"}
-          </span>
-        ) : null}
-      </span>
-      {probe.isError ? (
-        <p role="alert">测试未完成：{errorMessage(probe.error)}</p>
+          {result.outcome === "passed"
+            ? `已连通 · ${Number(execution?.elapsed_ms ?? 0)} ms`
+            : "错误"}
+        </span>
       ) : null}
       {result && result.outcome !== "passed" && reason ? (
         <TechDetails>
@@ -313,32 +208,40 @@ function ProxyTest({ configured }: { configured: boolean }) {
           </p>
         </TechDetails>
       ) : null}
-    </div>
+      <Button
+        variant="text"
+        aria-label="测试代理"
+        disabledReason={configured ? undefined : "先保存代理地址"}
+        isPending={probe.isPending}
+        onPress={() => probe.mutate()}
+      >
+        测试
+      </Button>
+    </Row>
   );
 }
 
-function ProxyAuthentication({
-  configured,
-  baseline,
-  onResult,
-}: {
-  configured: boolean;
-  baseline: string;
-  onResult: (result: JsonRecord) => void;
-}) {
-  const api = useApi();
-  const [editing, setEditing] = useState(false),
+/** 认证: “已配置” or “未配置”; opened, a user name and password, never shown back. */
+function ProxyAuthentication({ configured }: { configured: boolean }) {
+  const api = useApi(),
+    configuration = useSettingsConfiguration();
+  const [open, setOpen] = useState(false),
     [user, setUser] = useState(""),
-    [message, setMessage] = useState("");
+    [message, setMessage] = useState<{ text: string; problem?: boolean }>({
+      text: "",
+    });
   const secret = useRef<HTMLInputElement>(null);
   const submit = async (edit: JsonRecord) => {
     try {
-      onResult(
-        await api.request("/api/configuration/credential", { edit, baseline }),
+      configuration.onCredential(
+        await api.request("/api/configuration/credential", {
+          edit,
+          baseline: configuration.revision,
+        }),
       );
       return true;
     } catch (error) {
-      setMessage(`认证未保存：${errorMessage(error)}`);
+      setMessage({ text: `认证未保存：${errorMessage(error)}`, problem: true });
       return false;
     }
   };
@@ -346,11 +249,11 @@ function ProxyAuthentication({
     const password = secret.current?.value ?? "";
     if (secret.current) secret.current.value = "";
     if (!user.trim() || !password) {
-      setMessage("请填写用户名和密码。");
+      setMessage({ text: "请填写用户名和密码。", problem: true });
       return;
     }
     if (user.includes(":")) {
-      setMessage("用户名不能包含冒号。");
+      setMessage({ text: "用户名不能包含冒号。", problem: true });
       return;
     }
     if (
@@ -361,88 +264,282 @@ function ProxyAuthentication({
         value: `${user.trim()}:${password}`,
       })
     ) {
-      setEditing(false);
       setUser("");
-      setMessage("认证已保存，下一次连接代理时生效。");
+      setOpen(false);
+      setMessage({ text: "" });
     }
   };
-  if (configured && !editing)
-    return (
-      <span className="settings-network-auth">
-        <span className="settings-network-note">已配置</span>
-        <Button size="compact" onPress={() => setEditing(true)}>
-          替换
-        </Button>
-        <Button
-          size="compact"
-          variant="text"
-          confirm={{
-            title: "清除代理认证",
-            description: "清除后，下一次连接代理时不再发送用户名和密码。",
-            confirmLabel: "清除",
-          }}
-          onPress={async () => {
-            if (
-              await submit({
-                namespace: "proxy",
-                target: "proxy",
-                kind: "remove",
-              })
-            )
-              setMessage("认证已清除。");
-          }}
-        >
-          清除
-        </Button>
-        {message ? <span role="status">{message}</span> : null}
-      </span>
-    );
-  if (!editing)
-    return (
-      <span className="settings-network-auth">
-        <span className="settings-network-note">未配置</span>
-        <Button size="compact" onPress={() => setEditing(true)}>
-          填写
-        </Button>
-        {message ? <span role="status">{message}</span> : null}
-      </span>
-    );
   return (
-    <div className="settings-network-credential">
-      <TextField
-        label="代理用户名"
-        placeholder="用户名"
-        autoComplete="off"
-        value={user}
-        onChange={setUser}
-      />
-      <span className="credential-field">
-        <input
-          ref={secret}
-          className="ui-input"
-          aria-label="代理密码"
-          placeholder="密码"
-          type="password"
-          autoComplete="new-password"
-        />
-      </span>
-      <span className="settings-record-actions">
-        <Button variant="primary" onPress={save}>
-          保存认证
-        </Button>
-        <Button
-          variant="text"
-          onPress={() => {
-            if (secret.current) secret.current.value = "";
-            setUser("");
-            setEditing(false);
-            setMessage("");
-          }}
+    <ExpandRow
+      name="认证"
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setUser("");
+        setMessage({ text: "" });
+      }}
+      body={
+        <RowForm
+          label="代理认证"
+          start={
+            configured ? (
+              <Button
+                variant="text"
+                confirm={{
+                  title: "清除代理认证",
+                  description: "清除后，下一次连接代理时不再发送用户名和密码。",
+                  confirmLabel: "清除",
+                }}
+                onPress={async () => {
+                  if (
+                    await submit({
+                      namespace: "proxy",
+                      target: "proxy",
+                      kind: "remove",
+                    })
+                  )
+                    setOpen(false);
+                }}
+              >
+                清除
+              </Button>
+            ) : null
+          }
+          end={
+            <Button variant="primary" onPress={save}>
+              保存
+            </Button>
+          }
         >
-          取消
-        </Button>
-      </span>
-      {message ? <p role="status">{message}</p> : null}
+          <FormLine label="用户名">
+            <TextField
+              label="代理用户名"
+              autoComplete="off"
+              value={user}
+              onChange={setUser}
+            />
+          </FormLine>
+          <FormLine label="密码">
+            <span className="credential-field">
+              <input
+                ref={secret}
+                className="ui-input"
+                aria-label="代理密码"
+                type="password"
+                autoComplete="new-password"
+              />
+            </span>
+          </FormLine>
+          {message.text ? (
+            <FormNote
+              tone={message.problem ? "problem" : undefined}
+              role={message.problem ? "alert" : "status"}
+            >
+              {message.text}
+            </FormNote>
+          ) : null}
+        </RowForm>
+      }
+    >
+      {configured ? "已配置" : "未配置"}
+    </ExpandRow>
+  );
+}
+
+/** A switch inside an opened route row: one requester. */
+function RouteSwitch({
+  name,
+  on,
+  onChange,
+}: {
+  name: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="settings-route">
+      <span>{name}</span>
+      <Switch aria-label={name} isSelected={on} onChange={onChange} />
     </div>
+  );
+}
+
+/**
+ * “设置 → 网络” (page specs; ADR 0056): 代理 and 走代理. The address and its
+ * authentication are edited in their rows; a requester's switch saves as
+ * it flips. Services on this machine or the local network are not listed:
+ * they always connect directly.
+ */
+export function NetworkSettings({
+  authentication,
+}: {
+  authentication: boolean;
+}) {
+  const api = useApi(),
+    configuration = useSettingsConfiguration();
+  const directory = useQuery({
+    queryKey: sourceDirectoryKey,
+    queryFn: ({ signal }) => readSourceDirectory(api, signal),
+    retry: false,
+  });
+  const name = (source: string) =>
+    directory.data?.rows.find((row) => row.source === source)?.name ??
+    sourceName(source);
+  const saved = networkOf(configuration.saved);
+  const [routes, setRoutes] = useState<NetworkRoutes | null>(null);
+  const shown = routes ?? saved.via_proxy;
+  const [open, setOpen] = useState<"sources" | "providers" | null>(null);
+  const sourcesSave = useRowSave(),
+    providersSave = useRowSave(),
+    mineruSave = useRowSave(),
+    browserSave = useRowSave();
+  const change = (next: NetworkRoutes, row: ReturnType<typeof useRowSave>) => {
+    setRoutes(next);
+    void row
+      .run(() => configuration.saveFields([["network", "via_proxy", next]]))
+      .then(() => setRoutes(null));
+  };
+  const providers = Object.entries(
+    record(configuration.saved.providers ?? {}, "providers"),
+  )
+    .filter(([, value]) => !isLocalService(record(value, "provider").base_url))
+    .map(([provider]) => provider);
+  const parsing = record(configuration.saved.parsing ?? {}, "parsing"),
+    mineru =
+      parsing.connection_mode === "remote" && !isLocalService(parsing.base_url);
+  const toggle = (list: string[], item: string, on: boolean) =>
+    on
+      ? [...list.filter((n) => n !== item), item]
+      : list.filter((n) => n !== item);
+  const listed = (items: string[], all: number) =>
+    !items.length
+      ? "全部直连"
+      : items.length === all
+        ? "全部经代理"
+        : items.length <= 2
+          ? items.join("、")
+          : `${items.slice(0, 2).join("、")} 等 ${items.length} 个`;
+  const sources = [
+    ...shown.sources.map(name),
+    ...(shown.doi_resolution ? ["DOI 解析"] : []),
+  ];
+  return (
+    <>
+      <RowSection title="代理">
+        <Rows>
+          <ProxyAddress saved={saved.proxy} />
+          <ProxyTest configured={!!saved.proxy} />
+          {saved.proxy ? (
+            <ProxyAuthentication configured={authentication} />
+          ) : null}
+        </Rows>
+      </RowSection>
+      <RowSection title="走代理">
+        {saved.proxy ? (
+          <Rows>
+            <ExpandRow
+              name="文献来源"
+              save={sourcesSave.state}
+              error={sourcesSave.error}
+              open={open === "sources"}
+              onOpenChange={(next) => setOpen(next ? "sources" : null)}
+              body={
+                <div className="settings-routes-list">
+                  {LITERATURE_SOURCE_IDS.map((source) => (
+                    <RouteSwitch
+                      key={source}
+                      name={name(source)}
+                      on={shown.sources.includes(source)}
+                      onChange={(on) =>
+                        change(
+                          {
+                            ...shown,
+                            sources: toggle(shown.sources, source, on),
+                          },
+                          sourcesSave,
+                        )
+                      }
+                    />
+                  ))}
+                  <RouteSwitch
+                    name="DOI 解析"
+                    on={shown.doi_resolution}
+                    onChange={(on) =>
+                      change({ ...shown, doi_resolution: on }, sourcesSave)
+                    }
+                  />
+                </div>
+              }
+            >
+              {listed(sources, LITERATURE_SOURCE_IDS.length + 1)}
+            </ExpandRow>
+            {providers.length ? (
+              <ExpandRow
+                name="模型服务"
+                save={providersSave.state}
+                error={providersSave.error}
+                open={open === "providers"}
+                onOpenChange={(next) => setOpen(next ? "providers" : null)}
+                body={
+                  <div className="settings-routes-list">
+                    {providers.map((provider) => (
+                      <RouteSwitch
+                        key={provider}
+                        name={provider}
+                        on={shown.providers.includes(provider)}
+                        onChange={(on) =>
+                          change(
+                            {
+                              ...shown,
+                              providers: toggle(shown.providers, provider, on),
+                            },
+                            providersSave,
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                }
+              >
+                {listed(
+                  shown.providers.filter((p) => providers.includes(p)),
+                  providers.length,
+                )}
+              </ExpandRow>
+            ) : null}
+            {mineru ? (
+              <Row
+                name="解析服务"
+                save={mineruSave.state}
+                error={mineruSave.error}
+              >
+                <Switch
+                  aria-label="解析服务走代理"
+                  isSelected={shown.mineru}
+                  onChange={(on) =>
+                    change({ ...shown, mineru: on }, mineruSave)
+                  }
+                />
+              </Row>
+            ) : null}
+            <Row
+              name="浏览器"
+              save={browserSave.state}
+              error={browserSave.error}
+            >
+              <Switch
+                aria-label="浏览器走代理"
+                isSelected={shown.browser}
+                onChange={(on) =>
+                  change({ ...shown, browser: on }, browserSave)
+                }
+              />
+            </Row>
+          </Rows>
+        ) : (
+          <p className="settings-quiet">先填写并保存代理地址</p>
+        )}
+      </RowSection>
+    </>
   );
 }

@@ -50,47 +50,53 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await admin.waitForURL((url) => url.pathname === "/");
     await admin.getByLabel("主导航").waitFor();
 
-    // 设置 → 账号: first in the sections; my account, and the accounts.
+    // 设置: 账号 first; the people are under 管理 → 成员.
     await settings(admin, portal.origin, "account");
-    const nav = admin.getByRole("tablist", { name: "设置分区" });
-    await nav.getByRole("tab", { name: "账号", selected: true }).waitFor();
+    const nav = admin.getByRole("navigation", { name: "设置分区" });
+    await nav
+      .getByRole("link", { name: "账号", exact: true })
+      .and(admin.locator('[aria-current="page"]'))
+      .waitFor();
     expect(
       await nav
-        .getByRole("tab")
-        .evaluateAll((tabs) => tabs.map((tab) => tab.textContent?.trim())),
+        .getByRole("link")
+        .evaluateAll((links) => links.map((link) => link.textContent?.trim())),
     ).toEqual([
       "账号",
-      "外观",
-      "模型服务",
+      "外观与阅读",
+      "模型",
+      "全文处理",
+      "Agent 接入",
+      "成员",
       "获取 PDF",
-      "解析全文",
-      "Agent 与扩展",
       "网络",
-      "文献库文件",
-      "运行状态",
-      "高级",
+      "系统",
     ]);
-    const table = admin.getByRole("table", { name: "账号" });
-    await table.locator('tr[data-account="admin"]').waitFor();
+    await settings(admin, portal.origin, "members");
+    const people = admin.getByRole("group", { name: "成员", exact: true });
+    await people.locator('[data-item="member:admin"]').waitFor();
     // No 停用 on one's own row.
+    await people.getByRole("button", { name: "admin", exact: true }).click();
+    await admin.getByRole("group", { name: "成员：admin" }).waitFor();
     expect(
-      await admin.getByRole("button", { name: "停用：admin" }).count(),
+      await admin
+        .getByRole("group", { name: "成员：admin" })
+        .getByRole("button", { name: "停用" })
+        .count(),
     ).toBe(0);
-    await admin.getByRole("button", { name: "新建账号" }).click();
-    const form = admin.getByRole("group", { name: "新建账号" });
+    // “＋ 新建成员” is the list's last row; it opens in place.
+    await people.getByRole("button", { name: "新建成员", exact: true }).click();
+    const form = admin.getByRole("group", { name: "新建成员" });
     await form.getByLabel("用户名").fill("reader");
     await form.getByLabel("显示名").fill("读者");
     await form.getByLabel("初始密码").fill("initial-pass-1");
     await form.getByLabel("再输一次").fill("initial-pass-1");
-    await form.getByRole("button", { name: "新建账号" }).click();
-    const row = table.locator('tr[data-account="reader"]');
+    await form.getByRole("button", { name: "新建", exact: true }).click();
+    const row = people.locator('[data-item="member:reader"]');
     await row.waitFor();
     expect(await row.textContent()).toContain("读者");
-    expect(await row.textContent()).toContain("成员");
-    expect(await row.textContent()).toContain("启用");
-    await admin
-      .locator(".settings-page")
-      .evaluate((page) => page.scrollIntoView({ block: "start" }));
+    expect(await row.textContent()).toContain("reader");
+    await form.waitFor({ state: "detached" });
     await shoot(admin, "settings-account-admin");
 
     // The member signs in with the initial password and sets a new one.
@@ -140,12 +146,16 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     ).not.toBeNull();
     await member.unroute(refused);
 
-    // A member's settings: my account only; the configuration read only.
+    // A member's settings: my account; no 管理 group, no 成员.
     await settings(member, portal.origin, "account");
     await member.getByRole("heading", { name: "我的账号" }).waitFor();
     expect(
-      await member.getByRole("heading", { name: "账号管理" }).count(),
-    ).toBe(0);
+      await member
+        .getByRole("navigation", { name: "设置分区" })
+        .getByRole("link")
+        .allTextContents(),
+    ).toEqual(["账号", "外观与阅读", "模型", "全文处理", "Agent 接入"]);
+    expect(await member.getByRole("heading", { name: "成员" }).count()).toBe(0);
     expect(await member.locator(".settings-content").textContent()).toContain(
       "成员",
     );
@@ -179,7 +189,7 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await settings(member, portal.origin, "agents");
     await member.getByRole("heading", { name: "共同视野" }).waitFor();
     await member
-      .getByRole("switch", { name: "让 Agent 看到我正在看的内容" })
+      .getByRole("switch", { name: "让 Agent 看到当前页面" })
       .waitFor();
     await member.getByRole("heading", { name: "Agent 钥匙" }).waitFor();
     expect(await member.getByText("成员的 Agent 钥匙尚未开放").count()).toBe(0);
@@ -208,14 +218,18 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await handover.getByRole("button", { name: "我已交给 Agent" }).click();
     await handover.waitFor({ state: "detached" });
     const keyRow = member
-      .getByRole("table", { name: "Agent 钥匙" })
-      .locator('tr[data-key="我的 Claude"]');
+      .getByRole("group", { name: "Agent 钥匙" })
+      .locator('[data-item="key:我的 Claude"]');
     await keyRow.waitFor();
     expect(
       await member.locator(".settings-content").textContent(),
     ).not.toContain(key);
     await shoot(member, "F10-member-agents");
-    // Revoked (asked first): the Agent is refused from then on.
+    // Revoked in its opened row (asked first): the Agent is refused from
+    // then on.
+    await keyRow
+      .getByRole("button", { name: "我的 Claude", exact: true })
+      .click();
     await member.getByRole("button", { name: "吊销：我的 Claude" }).click();
     const askRevoke = member.getByRole("dialog");
     await askRevoke.getByText("吊销后用这把钥匙的 Agent 立即断开。").waitFor();
@@ -226,10 +240,11 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     // The administrator's keys: the key file's row, which is not revoked
     // here, beside a key of their own.
     await settings(admin, portal.origin, "agents");
-    const adminKeys = admin.getByRole("table", { name: "Agent 钥匙" });
-    const fileRow = adminKeys.locator('tr[data-key="原 web 钥匙"]');
+    const adminKeys = admin.getByRole("group", { name: "Agent 钥匙" });
+    const fileRow = adminKeys.locator('[data-item="key:原 web 钥匙"]');
     await fileRow.waitFor();
-    expect(await fileRow.textContent()).toContain("在服务器的密钥文件里");
+    expect(await fileRow.textContent()).toContain("原 Web 密钥");
+    expect(await fileRow.textContent()).toContain("在服务器的密钥文件中");
     expect(await fileRow.getByRole("button").count()).toBe(0);
     await admin.getByRole("button", { name: "新建钥匙" }).click();
     const adminNew = admin.getByRole("group", { name: "新建钥匙" });
@@ -239,19 +254,19 @@ it("signs in by user name, lets the administrator make a member who sets a new p
       .getByRole("group", { name: "交给 Agent 的内容" })
       .getByRole("button", { name: "我已交给 Agent" })
       .click();
-    await adminKeys.locator('tr[data-key="实验室的 Codex"]').waitFor();
+    await adminKeys.locator('[data-item="key:实验室的 Codex"]').waitFor();
     await shoot(admin, "F10-admin-keys");
 
     // The administrator resets the member's password: the member, signed
     // out, sets their own again and finds it in 维护记录.
-    await settings(admin, portal.origin, "account");
-    await admin.getByRole("button", { name: "重置密码：reader" }).click();
-    const reset = admin.getByRole("group", { name: "重置密码：reader" });
+    await settings(admin, portal.origin, "members");
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+    const reset = admin.getByRole("group", { name: "成员：reader" });
+    await reset.getByRole("button", { name: "重置密码", exact: true }).click();
     await reset.getByLabel("新密码", { exact: true }).fill("reset-pass-33");
     await reset.getByLabel("再输一次").fill("reset-pass-33");
     await reset.getByRole("button", { name: "重置密码", exact: true }).click();
-    await reset.waitFor({ state: "detached" });
-    await table.scrollIntoViewIfNeeded();
+    await reset.getByText("密码已重置", { exact: false }).waitFor();
     await shoot(admin, "F10-accounts-table");
     await member.goto(portal.origin);
     await member.waitForURL((url) => url.pathname === "/auth");
@@ -263,14 +278,16 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await member.getByRole("button", { name: "保存并进入" }).click();
     await member.waitForURL((url) => url.pathname === "/");
     await settings(member, portal.origin, "account");
-    const records = member.getByRole("table", { name: "维护记录" });
+    const records = member.getByRole("group", { name: "维护记录" });
     await records
-      .locator("tr", { hasText: "管理员重置了密码" })
+      .locator('[data-item="audit"]', { hasText: "管理员重置了密码" })
       .first()
       .waitFor();
     // Every record about the member, newest first, in the page's words.
     expect(
-      await records.locator("tbody td:nth-child(2)").allTextContents(),
+      await records
+        .locator('[data-item="audit"] .ui-row-name')
+        .allTextContents(),
     ).toEqual([
       "你修改了密码",
       "管理员重置了密码",
@@ -281,13 +298,17 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await shoot(member, "F10-maintenance-records");
 
     // Disabled by the administrator (asked first): signed out at once.
-    await settings(admin, portal.origin, "account");
-    await admin.getByRole("button", { name: "停用：reader" }).click();
+    await settings(admin, portal.origin, "members");
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+    await admin
+      .getByRole("group", { name: "成员：reader" })
+      .getByRole("button", { name: "停用", exact: true })
+      .click();
     const ask = admin.getByRole("dialog");
     await ask.getByText("停用后此人立即退出登录，文献库原样保留。").waitFor();
     await ask.getByRole("button", { name: "停用", exact: true }).click();
-    await table
-      .locator('tr[data-account="reader"]', { hasText: "已停用" })
+    await people
+      .locator('[data-item="member:reader"]', { hasText: "已停用" })
       .waitFor();
     await member.reload();
     await member.waitForURL((url) => url.pathname === "/auth");

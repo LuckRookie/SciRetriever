@@ -5,3 +5,4 @@ export * from "./content.js";
 export * from "./icons.js";
 export * from "./table.js";
 export * from "./status.js";
+export * from "./rows.js";

@@ -206,13 +206,18 @@ async function scanWindows(p: Page, empty = false, members = false) {
   await p.reload();
 }
 async function openSettings(p: Page, name: string) {
-  // Desktop lists sections down the side; narrow screens use a menu.
-  const tab = p.getByRole("tab", { name, exact: true });
+  // Desktop lists sections down the side, under their groups; narrow
+  // screens use a menu whose items name the group too.
+  const link = p
+    .getByRole("navigation", { name: "设置分区" })
+    .getByRole("link", { name, exact: true });
   await p.locator(".settings-navigation").waitFor();
-  if (await tab.isVisible()) await tab.click();
+  if (await link.isVisible()) await link.click();
   else {
     await p.locator(".settings-navigation-narrow button").click();
-    await p.getByRole("option", { name, exact: true }).click();
+    await p
+      .getByRole("option", { name: new RegExp(` · ${name}$`, "u") })
+      .click();
   }
 }
 /** Searches the sample library once its index is current. */
@@ -1261,15 +1266,14 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     ready: '.task-page.archive-page [aria-label="需处理的问题列表"]',
   },
   ...[
-    "外观",
-    "模型服务",
+    "账号",
+    "外观与阅读",
+    "模型",
+    "全文处理",
+    "Agent 接入",
     "获取 PDF",
-    "解析全文",
-    "Agent 与扩展",
     "网络",
-    "文献库文件",
-    "运行状态",
-    "高级",
+    "系统",
   ].map(
     (name, i): DesignSamplePage => ({
       id: `settings-${i + 1}`,
@@ -1280,9 +1284,11 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       ready:
         name === "获取 PDF"
           ? ".source-table"
-          : name === "高级"
-            ? ".maintenance-page"
-            : ".settings-content .ui-section",
+          : name === "系统"
+            ? ".maintenance-rows"
+            : name === "模型"
+              ? ".settings-content .ui-section"
+              : ".settings-content .ui-row-section",
     }),
   ),
   {
@@ -1300,16 +1306,15 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     ready: ".source-editor",
   },
   {
-    id: "settings-dirty",
-    name: "设置 · 未保存改动",
+    id: "settings-row-open",
+    name: "设置 · 展开一行",
     route: route("set"),
-    interaction: "在解析全文分区输入一个新数值，不离开输入框",
+    interaction: "在全文处理分区展开解析服务一行",
     prepare: async (p) => {
-      await openSettings(p, "解析全文");
-      const field = p.getByRole("textbox", { name: "每篇标签上限" });
-      await field.fill("12");
+      await openSettings(p, "全文处理");
+      await p.getByRole("button", { name: "MinerU", exact: true }).click();
     },
-    ready: '.settings-content .ui-button[data-variant="primary"]',
+    ready: ".settings-content .ui-row-form",
   },
   {
     id: "retrieval-unfolded",
