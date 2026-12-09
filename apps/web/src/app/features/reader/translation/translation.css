@@ -252,6 +252,18 @@
     color: white;
     font: 500 12px / 1.6 var(--sans);
   }
+  /* ADR 0051: under the blocks, each block's cover takes in its original's
+     ink (descenders, an italic's overhang, a line's last stop), which the
+     parser's box leaves out; the translation keeps that box. */
+  .ft-covers {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .ft-cover {
+    position: absolute;
+    background: white;
+  }
   .ft-block {
     --mark-c: 247 203 45;
     position: absolute;

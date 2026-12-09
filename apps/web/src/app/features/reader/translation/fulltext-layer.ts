@@ -84,6 +84,33 @@ export function locatedRun(
   });
   return bestCovered < target.length * 0.4 ? null : best;
 }
+type Region = readonly [number, number, number, number];
+/**
+ * The text layer's spans as one reading of the page: each leaf span's
+ * letters (`words`) and its box in 0–1000 page coordinates, null for a
+ * span of blanks. Null when the page is not laid out (hidden).
+ */
+interface PageSpans {
+  readonly words: readonly string[];
+  readonly boxes: readonly (Region | null)[];
+}
+function readSpans(view: PdfPageView): PageSpans | null {
+  const page = view.element.getBoundingClientRect();
+  if (!page.width || !page.height) return null;
+  const spans = [...view.text.querySelectorAll<HTMLElement>("span")].filter(
+    (s) => !s.querySelector("span"),
+  );
+  const x = (v: number) => ((v - page.left) / page.width) * 1000,
+    y = (v: number) => ((v - page.top) / page.height) * 1000;
+  return {
+    words: spans.map((span) => words(span.textContent ?? "")),
+    boxes: spans.map((span): Region | null => {
+      if (!(span.textContent ?? "").trim()) return null;
+      const r = span.getBoundingClientRect();
+      return [x(r.left), y(r.top), x(r.right), y(r.bottom)];
+    }),
+  };
+}
 /**
  * Where the text layer prints a block: the longest run of consecutive spans
  * whose letters follow one another in the block's text, as 0–1000 page
@@ -93,44 +120,213 @@ export function locatedRun(
  * “Dye” under “…of the dyes.”) does not extend the run. Null when that
  * run covers less than 40 % of the block.
  */
-function locate(
-  block: FullTextBlock,
-  view: PdfPageView,
-): readonly [number, number, number, number] | null {
+function locate(block: FullTextBlock, spans: PageSpans): Region | null {
   const target = words(block.source);
   if (target.length < 8) return null;
-  const spans = [...view.text.querySelectorAll<HTMLElement>("span")].filter(
-    (s) => !s.querySelector("span"),
-  );
-  const run = locatedRun(
-    target,
-    spans.map((span) => words(span.textContent ?? "")),
-  );
+  const run = locatedRun(target, spans.words);
   if (!run) return null;
   // The short spans passed over inside the run (a “×”, an exponent) are the block's too.
-  const best = spans.slice(run[0], run[run.length - 1]! + 1);
-  const page = view.element.getBoundingClientRect();
   let x0 = Infinity,
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (const span of best) {
-    const r = span.getBoundingClientRect();
-    x0 = Math.min(x0, r.left);
-    y0 = Math.min(y0, r.top);
-    x1 = Math.max(x1, r.right);
-    y1 = Math.max(y1, r.bottom);
+  for (let i = run[0]!; i <= run[run.length - 1]!; i++) {
+    const b = spans.boxes[i];
+    if (!b) continue;
+    x0 = Math.min(x0, b[0]);
+    y0 = Math.min(y0, b[1]);
+    x1 = Math.max(x1, b[2]);
+    y1 = Math.max(y1, b[3]);
   }
-  const to = (v: number, from: number, size: number) =>
-    Math.round(((v - from) / size) * 1000);
-  return [
-    to(x0, page.left, page.width),
-    to(y0, page.top, page.height),
-    to(x1, page.left, page.width),
-    to(y1, page.top, page.height),
-  ];
+  if (x0 > x1) return null;
+  return [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
 }
-type Region = readonly [number, number, number, number];
+/** How far, in page points, a cover reaches past its block's glyphs. */
+const OUTSET_PT = 1.5;
+/**
+ * The furthest, in page points, a block's own glyphs are taken outside its
+ * region: a descender, an exponent, a line's last stop; never a column.
+ */
+const REACH_PT = 6;
+/** Slack, in 0–1000, for a span's centre to lie in a block (as `marksByBlock`). */
+const SLACK = 4;
+/**
+ * pdf.js sets a span one font size tall from the font's ascent: a deep
+ * descender may pass its bottom by this share of its height.
+ */
+const DESCENT = 0.15;
+/**
+ * The spans of a block found on the text layer (its located run): the run,
+ * the short spans passed over inside it, and one short span (a stop, a
+ * bracket) just before and just after it on the same line.
+ */
+export function runSpans(
+  run: readonly number[],
+  pieces: readonly string[],
+  boxes: readonly (Region | null)[],
+): Set<number> {
+  const own = new Set<number>();
+  if (!run.length) return own;
+  const first = run[0]!,
+    last = run[run.length - 1]!;
+  for (let i = first; i <= last; i++) own.add(i);
+  for (const [i, by] of [
+    [first - 1, first],
+    [last + 1, last],
+  ] as const) {
+    const s = boxes[i],
+      t = boxes[by];
+    if (!s || !t || (pieces[i] ?? "").length >= 3) continue;
+    const cy = (s[1] + s[3]) / 2;
+    if (cy >= t[1] && cy <= t[3]) own.add(i);
+  }
+  return own;
+}
+/**
+ * What a translated block covers on the page copy (ADR 0051: its original
+ * is covered), in 0–1000 page coordinates. The parser's region is not the
+ * print's ink: descenders, an italic's overhang, exponents and a line's
+ * last stop stand outside it. So the cover is the region with every span
+ * of the block's own (`own`, or one whose centre lies in the region), each
+ * a little deeper for its descenders, kept within REACH_PT of the region
+ * and grown OUTSET_PT all round; it stops at the region of a block whose
+ * print stays (`keep`) beside it. The translation is still set in the
+ * region; the region still serves selection, marks and alignment.
+ */
+export function coverOf(
+  region: Region,
+  spans: readonly (Region | null)[],
+  own: ReadonlySet<number>,
+  keep: readonly Region[],
+  page: { readonly width: number; readonly height: number },
+): Region {
+  const [r0, s0, r1, s1] = region;
+  let [x0, y0, x1, y1] = region;
+  spans.forEach((b, i) => {
+    if (!b) return;
+    const cx = (b[0] + b[2]) / 2,
+      cy = (b[1] + b[3]) / 2;
+    const inside =
+      cx >= r0 - SLACK &&
+      cx <= r1 + SLACK &&
+      cy >= s0 - SLACK &&
+      cy <= s1 + SLACK;
+    if (!inside && !own.has(i)) return;
+    x0 = Math.min(x0, b[0]);
+    y0 = Math.min(y0, b[1]);
+    x1 = Math.max(x1, b[2]);
+    y1 = Math.max(y1, b[3] + (b[3] - b[1]) * DESCENT);
+  });
+  const reachX = (REACH_PT * 1000) / page.width,
+    reachY = (REACH_PT * 1000) / page.height,
+    outX = (OUTSET_PT * 1000) / page.width,
+    outY = (OUTSET_PT * 1000) / page.height;
+  x0 = Math.max(x0, r0 - reachX) - outX;
+  y0 = Math.max(y0, s0 - reachY) - outY;
+  x1 = Math.min(x1, r1 + reachX) + outX;
+  y1 = Math.min(y1, s1 + reachY) + outY;
+  for (const [k0, l0, k1, l1] of keep) {
+    // A kept block the region itself overlaps was covered before; left so.
+    if (k0 < r1 && k1 > r0 && l0 < s1 && l1 > s0) continue;
+    if (!(k0 < x1 && k1 > x0 && l0 < y1 && l1 > y0)) continue;
+    if (l0 >= s1) y1 = Math.min(y1, l0);
+    else if (l1 <= s0) y0 = Math.max(y0, l1);
+    else if (k0 >= r1) x1 = Math.min(x1, k0);
+    else if (k1 <= r0) x0 = Math.max(x0, k1);
+  }
+  return [x0, y0, x1, y1];
+}
+/** Overlap, in 0–1000, two items found one above the other may have: their lines' spans touching. */
+const TOUCH = 4;
+/**
+ * Where each of several blocks the parser gave one box (`shared`, as
+ * MinerU gives a list's items its list's box) is set, in order, as wide as
+ * that box. An item found on the text layer (`found`, its centre in the
+ * box) stands where it was found, clamped to the box; the items not found
+ * share the gap left between their found neighbours (or the box's top or
+ * bottom) by the length of their originals (`lengths`), after a found item
+ * above takes a quarter of the gap per item for its leading. Each item then
+ * reaches down to the next one's top, the last to the box's bottom. When
+ * none is found, the found ones are out of order, or a gap is empty, the
+ * box is shared out from the top by length alone.
+ */
+export function itemBoxes(
+  shared: Region,
+  found: readonly (Region | null)[],
+  lengths: readonly number[],
+): Region[] {
+  const [x0, top, x1, bottom] = shared;
+  const weight = (i: number) => Math.max(1, lengths[i] ?? 1);
+  const split = (a: number, b: number, items: readonly number[]) => {
+    const total = items.reduce((sum, i) => sum + weight(i), 0);
+    let y = a;
+    return items.map((i): [number, number] => {
+      const from = y;
+      y += ((b - a) * weight(i)) / total;
+      return [from, y];
+    });
+  };
+  const all = () =>
+    split(
+      top,
+      bottom,
+      found.map((_, i) => i),
+    ).map(([a, b]): Region => [x0, a, x1, b]);
+  const at = found.map((f): [number, number] | null => {
+    if (!f) return null;
+    const cx = (f[0] + f[2]) / 2,
+      cy = (f[1] + f[3]) / 2;
+    if (cx < x0 - SLACK || cx > x1 + SLACK) return null;
+    if (cy < top - SLACK || cy > bottom + SLACK) return null;
+    const a = Math.max(top, f[1]),
+      b = Math.min(bottom, f[3]);
+    return b > a ? [a, b] : null;
+  });
+  if (!at.some(Boolean)) return all();
+  let before: [number, number] | null = null;
+  for (const a of at) {
+    if (!a) continue;
+    if (before && a[0] < before[1]) {
+      if (before[1] - a[0] > TOUCH) return all();
+      before[1] = a[0];
+    }
+    before = a;
+  }
+  const out: [number, number][] = [];
+  for (let i = 0; i < at.length; ) {
+    const here = at[i];
+    if (here) {
+      out[i++] = here;
+      continue;
+    }
+    let j = i;
+    while (j < at.length && !at[j]) j++;
+    const a = i ? out[i - 1]![1] : top,
+      b = j < at.length ? at[j]![0] : bottom;
+    if (b - a <= 0) return all();
+    const items = Array.from({ length: j - i }, (_, k) => i + k);
+    // A found item above keeps its line's leading: its spans stop at the
+    // descenders, a line set in its box needs the space below them too.
+    const lead = i ? (b - a) / (4 * items.length) : 0;
+    split(a + lead, b, items).forEach((range, k) => (out[i + k] = range));
+    i = j;
+  }
+  return out.map(
+    ([a], k): Region => [
+      x0,
+      a,
+      x1,
+      k + 1 < out.length ? out[k + 1]![0] : bottom,
+    ],
+  );
+}
+/**
+ * A translation's leading Markdown list marker (“- ”, “* ”) shown as the
+ * print's bullet; one character for one, so the stored text's offsets
+ * still fall on the words shown.
+ */
+export const listMark = (translation: string) =>
+  translation.replace(/^(\s*)[-*](?=\s)/u, "$1•");
 /** Whether a block's text and a mark's words overlap: one holds the other's head or tail. */
 function shares(source: string, quote: string) {
   if (!source || !quote) return true;
@@ -205,6 +401,21 @@ export function marksByBlock(
     for (const i of agreed.length ? agreed : owners) out[i]!.push(m);
   }
   return out;
+}
+/** Puts an element over a box of the page, given in 0–1000 page coordinates. */
+const place = (el: HTMLElement, [x0, y0, x1, y1]: Region) => {
+  Object.assign(el.style, {
+    left: `${x0 / 10}%`,
+    top: `${y0 / 10}%`,
+    width: `${(x1 - x0) / 10}%`,
+    height: `${(y1 - y0) / 10}%`,
+  });
+};
+/** A block's cover, and what it is measured from. */
+interface CoverItem {
+  readonly el: HTMLElement;
+  readonly block: FullTextBlock;
+  readonly region: Region;
 }
 const setSize = (el: HTMLElement, pt: number) => {
   el.style.fontSize = `calc(${pt.toFixed(2)}px * var(--ft-scale, 1))`;
@@ -469,6 +680,37 @@ export function createFullTextLayer(
     fitted = new Map<string, Fitted>(),
     located = new Map<string, Region | null>();
   /*
+   * Each page's covers (ADR 0051), and whether they were measured on its
+   * text layer. Drawn from the regions alone while the text layer has no
+   * spans to read; measured once it has, without laying the blocks out again.
+   */
+  const covers = new Map<
+    number,
+    {
+      page: FullTextPage;
+      measured: boolean;
+      keep: readonly Region[];
+      items: readonly CoverItem[];
+    }
+  >();
+  const coverFor = (
+    block: FullTextBlock,
+    region: Region,
+    spans: PageSpans | null,
+    keep: readonly Region[],
+    view: PdfPageView,
+  ) => {
+    if (!spans) return coverOf(region, [], new Set(), keep, view);
+    let own = new Set<number>();
+    if (block.placement !== "region") {
+      const run = locatedRun(words(block.source), spans.words);
+      if (run) own = runSpans(run, spans.words, spans.boxes);
+    }
+    return coverOf(region, spans.boxes, own, keep, view);
+  };
+  const measured = (spans: PageSpans | null) =>
+    !!spans && spans.boxes.some(Boolean);
+  /*
    * Spec 3.5: a selection stays on the translated pages or off them. Where
    * the press falls decides which text can be selected until the next
    * press: the translated blocks, or the original's text layers.
@@ -724,6 +966,7 @@ export function createFullTextLayer(
     drawn.delete(view.page);
     built.delete(view.page);
     copied.delete(view.page);
+    covers.delete(view.page);
     sourcePlaces.delete(view.page);
     if (drawnMarks.delete(view.page)) paintTwinMarks();
   };
@@ -768,12 +1011,27 @@ export function createFullTextLayer(
     const before = built.get(n);
     if (page && before?.page === page && before.marks === marks) {
       offerAligned(n, twin, page);
+      // Covers drawn before the text layer had spans: measured now, in place.
+      const kept = covers.get(n);
+      if (kept?.page === page && !kept.measured) {
+        const spans = readSpans(view);
+        if (measured(spans)) {
+          const boxes = kept.items.map(({ block, region }) =>
+            coverFor(block, region, spans, kept.keep, view),
+          );
+          kept.items.forEach(({ el }, i) => place(el, boxes[i]!));
+          kept.measured = true;
+        }
+      }
       return;
     }
-    for (const el of twin.querySelectorAll(".ft-block, .ft-bars, .ft-unplaced"))
+    for (const el of twin.querySelectorAll(
+      ".ft-covers, .ft-block, .ft-bars, .ft-unplaced",
+    ))
       el.remove();
     if (!page) {
       built.delete(n);
+      covers.delete(n);
       if (drawnMarks.delete(n)) paintTwinMarks();
       return;
     }
@@ -794,19 +1052,64 @@ export function createFullTextLayer(
     const placed: {
       block: FullTextBlock;
       translation: string;
-      region: readonly [number, number, number, number];
+      region: Region;
+      /** The box the parser gave this block and others alike (list items). */
+      shared?: Region;
     }[] = [];
+    const spans = readSpans(view);
     for (const block of page.blocks) {
       const translation = block.translation;
       if (!translation) continue;
       const at = `${n}\u0000${block.leaf_id}`;
-      if (block.placement !== "region" && !located.has(at))
-        located.set(at, locate(block, view));
+      // A page not laid out (hidden) is read again on its next drawing.
+      if (block.placement !== "region" && !located.has(at) && spans)
+        located.set(at, locate(block, spans));
       const region =
-        block.placement === "region" ? block.region : located.get(at)!;
+        block.placement === "region" ? block.region : located.get(at);
       if (region) placed.push({ block, translation, region });
       else unplaced.push(block);
     }
+    // Blocks the parser gave one box between them (MinerU's list items
+    // share their list's box): each is set where the text layer prints it,
+    // within that box; the box is covered as one.
+    const sharing = new Map<string, number[]>();
+    placed.forEach(({ block, region }, i) => {
+      if (block.placement !== "region") return;
+      const key = region.join(",");
+      sharing.set(key, [...(sharing.get(key) ?? []), i]);
+    });
+    for (const group of sharing.values()) {
+      if (group.length < 2) continue;
+      const shared = placed[group[0]!]!.region;
+      const found = group.map((i) => {
+        const block = placed[i]!.block,
+          at = `${n}\u0000${block.leaf_id}`;
+        if (!located.has(at) && spans) located.set(at, locate(block, spans));
+        return located.get(at) ?? null;
+      });
+      const boxes = itemBoxes(
+        shared,
+        found,
+        group.map((i) => placed[i]!.block.source.length),
+      );
+      group.forEach((i, k) => {
+        placed[i] = { ...placed[i]!, region: boxes[k]!, shared };
+      });
+    }
+    // Untranslated blocks keep their print: no cover reaches into them.
+    const keep = page.blocks.flatMap((b) =>
+      !b.translation && b.region ? [b.region] : [],
+    );
+    const coverBoxes = placed.map(({ block, region, shared }) =>
+      coverFor(block, shared ?? region, spans, keep, view),
+    );
+    // Every cover lies under every block: one block's cover never hides
+    // another's translation.
+    const coverLayer = document.createElement("div");
+    coverLayer.className = "ft-covers";
+    coverLayer.setAttribute("aria-hidden", "true");
+    twin.append(coverLayer);
+    const coverItems: CoverItem[] = [];
     const fitting: {
       el: HTMLElement;
       html: string;
@@ -826,7 +1129,10 @@ export function createFullTextLayer(
       inside: readonly ReadingMark[];
       block: FullTextBlock;
     }[] = [];
-    for (const [index, { block, translation, region }] of placed.entries()) {
+    for (const [
+      index,
+      { block, translation, region, shared },
+    ] of placed.entries()) {
       const [x0, y0, x1, y1] = region,
         el = document.createElement("div");
       el.className = "ft-block";
@@ -839,13 +1145,14 @@ export function createFullTextLayer(
       });
       el.dataset.type = block.type;
       el.dataset.role = block.role;
-      Object.assign(el.style, {
-        left: `${x0 / 10}%`,
-        top: `${y0 / 10}%`,
-        width: `${(x1 - x0) / 10}%`,
-        height: `${(y1 - y0) / 10}%`,
-      });
-      const html = markdown.parseInline(translation, {
+      place(el, region);
+      const cover = document.createElement("div");
+      cover.className = "ft-cover";
+      cover.dataset.leafId = block.leaf_id;
+      place(cover, coverBoxes[index]!);
+      coverLayer.append(cover);
+      coverItems.push({ el: cover, block, region: shared ?? region });
+      const html = markdown.parseInline(listMark(translation), {
         async: false,
       }) as string;
       el.innerHTML = html;
@@ -887,6 +1194,12 @@ export function createFullTextLayer(
         else delete f.el.dataset.overflow;
       }
     };
+    covers.set(n, {
+      page,
+      measured: measured(spans),
+      keep,
+      items: coverItems,
+    });
     fitAll();
     offerAligned(n, twin, page);
     // ADR 0076, spec 3.5: a mark on an aligned block is drawn under the
