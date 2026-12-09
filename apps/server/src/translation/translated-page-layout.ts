@@ -477,8 +477,11 @@ export function buildVisualLines(
     const boldCount = nonSpace.filter((ch) => ch.bold).length;
     const italicCount = nonSpace.filter((ch) => ch.italic).length;
     const mathCount = nonSpace.filter((ch) => ch.math).length;
+    // Letters decide the colour: leader dots and page numbers are often
+    // printed in another colour than the entry they follow.
+    const letters = nonSpace.filter((ch) => /\p{L}/u.test(ch.c));
     const color = modeString(
-      nonSpace.map((ch) => ch.color),
+      (letters.length ? letters : nonSpace).map((ch) => ch.color),
       "#000000",
     );
     const baselineY = round2(
@@ -1090,8 +1093,9 @@ export function planPageLayout(
       allNonSpace.length > 0 && boldCount / allNonSpace.length >= 0.5;
     const italic =
       allNonSpace.length > 0 && italicCount / allNonSpace.length >= 0.5;
+    const itemLetters = allNonSpace.filter((ch) => /\p{L}/u.test(ch.c));
     const color = modeString(
-      allNonSpace.map((ch) => ch.color),
+      (itemLetters.length ? itemLetters : allNonSpace).map((ch) => ch.color),
       "#000000",
     );
 
