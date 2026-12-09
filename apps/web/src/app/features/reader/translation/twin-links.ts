@@ -290,7 +290,8 @@ export function layTwinLinks(options: {
   const ordered = [...list].sort(
     (a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0],
   );
-  const used = new Map<string, number>();
+  /** Places taken, by item set (a leaf set in two places is two) and words. */
+  const used = new Map<Element, Map<string, number>>();
   for (const link of ordered) {
     if (options.kept || !flowLayer || !scaled) {
       keep(link);
@@ -318,11 +319,12 @@ export function layTwinLinks(options: {
     };
     // The k-th link with the same words takes their k-th place.
     const find = (needle: string, alone: boolean): Box[] => {
-      const key = `${on.item.leaf_id}\u0000${needle}`,
-        nth = used.get(key) ?? 0;
+      const mine = used.get(on.el) ?? new Map<string, number>(),
+        nth = mine.get(needle) ?? 0;
       const range = findInBlock(on.el, needle, nth, alone);
       if (!range) return [];
-      used.set(key, nth + 1);
+      mine.set(needle, nth + 1);
+      used.set(on.el, mine);
       return joinLines([...range.getClientRects()]).map(toFlow);
     };
     const words = wordsUnder(view, link.box);

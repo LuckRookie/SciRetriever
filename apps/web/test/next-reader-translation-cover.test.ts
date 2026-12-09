@@ -930,8 +930,14 @@ it("sets a page's type as large as it has room for with every item at its origin
       { ...block("head2", "Results", "结果"), type: "title" },
       block("para2", "Data", "数据按编号排列，在同样条件下测量。"),
       // One paragraph in two columns: one translation unit.
-      { ...block("split1", "Split", "丙".repeat(28)), unit_id: "u-split" },
-      { ...block("split2", "Split", "丁行。"), unit_id: "u-split" },
+      block("split1", "Split", "丙".repeat(28)),
+      block("split2", "Split", "丁行。"),
+      // One leaf set in two places, each part its own words (v4).
+      block(
+        "twofig",
+        "Figure 2 here. Figure 3 here.",
+        "图 2 的说明文字。图 3 的说明文字。",
+      ),
     ]);
     const small = (leaf: string, lines: Box[], right: number) =>
       layoutItem(leaf, lines, {
@@ -1035,8 +1041,33 @@ it("sets a page's type as large as it has room for with every item at its origin
               items: [small("split1", [[72, 720, 300, 729]], 300)],
             },
             {
-              box: [320, 720, 540, 770],
-              items: [small("split2", [[320, 720, 540, 729]], 540)],
+              box: [320, 720, 540, 735],
+              items: [
+                {
+                  ...small("split2", [[320, 720, 540, 729]], 540),
+                  continues: "split1",
+                },
+              ],
+            },
+            {
+              box: [72, 745, 300, 760],
+              items: [
+                {
+                  ...small("twofig", [[72, 745, 300, 754]], 300),
+                  translation: "图 2 的说明文字。",
+                },
+              ],
+            },
+            {
+              box: [320, 745, 540, 760],
+              items: [
+                {
+                  ...small("twofig", [[320, 745, 540, 754]], 540),
+                  translation: "图 3 的说明文字。",
+                  continues: "twofig",
+                  color_runs: [{ text: "3", color: "#cc0000" }],
+                },
+              ],
             },
           ]),
           body_font_size: 8,
@@ -1054,14 +1085,15 @@ it("sets a page's type as large as it has room for with every item at its origin
       b = await at("b"),
       wide = await at("wide");
     // Spec 9.10 “本页系数”: the page's text (the long paragraphs) as large
-    // as it has room for; the tight group of “甲…” and “乙” smaller on its
-    // own, larger than 0.94 of the 8-point body and no larger than leaves
-    // “甲…” on its one line: a step larger (0.035) would set it on two and
-    // push “乙” from its place, which stays.
+    // as it has room for; the tight item “甲…” smaller on its own, larger
+    // than 0.94 of the 8-point body and no larger than leaves it on its one
+    // line: a step larger (0.035) would set it on two and push “乙” from
+    // its place, which stays. “乙”, with room below it, is not held back:
+    // it is as large as the page's text.
     const formulaSet = await at("formula"),
       plainSet = await at("plain");
     expect(a.size).toBeGreaterThan(8 * 0.94 + 0.03);
-    expect(b.size).toBe(a.size);
+    expect(b.size).toBe(wide.size);
     expect(wide.size).toBeGreaterThan(a.size);
     expect(formulaSet.size).toBe(wide.size);
     expect(plainSet.size).toBe(wide.size);
@@ -1071,11 +1103,31 @@ it("sets a page's type as large as it has room for with every item at its origin
     const para2 = await at("para2");
     expect(para2.size).toBe(wide.size);
     expect(Math.abs(mid(para2.lines[0]!) - 653.8)).toBeLessThan(2);
-    // A paragraph in two columns is one size: the tighter part's.
+    // A paragraph in two columns (the layout's `continues`) is one size:
+    // the tighter part's.
     const split1 = await at("split1"),
       split2 = await at("split2");
     expect(split1.size).toBeLessThan(wide.size);
     expect(split2.size).toBe(split1.size);
+    // A leaf set in two places: each part its own words, its colour runs
+    // found in them, both one size.
+    const parts = page.locator(`${TWIN} .ft-block[data-leaf-id="twofig"]`);
+    expect(await parts.count()).toBe(2);
+    expect(await parts.nth(0).textContent()).toBe("图 2 的说明文字。");
+    expect(await parts.nth(1).textContent()).toBe("图 3 的说明文字。");
+    expect(
+      await parts
+        .nth(1)
+        .locator(".ft-color")
+        .evaluateAll((els) =>
+          els.map((e) => [e.textContent, getComputedStyle(e).color]),
+        ),
+    ).toEqual([["3", "rgb(204, 0, 0)"]]);
+    expect(await parts.nth(0).locator(".ft-color").count()).toBe(0);
+    const sizes = await parts.evaluateAll((els) =>
+      els.map((e) => (e as HTMLElement).style.fontSize),
+    );
+    expect(sizes[1]).toBe(sizes[0]);
     expect(a.lines.length).toBe(1);
     expect(Math.abs(mid(b.lines[0]!) - 116.5)).toBeLessThan(2);
     const linesAt = (size: number) =>

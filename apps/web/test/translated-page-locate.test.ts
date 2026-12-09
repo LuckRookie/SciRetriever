@@ -21,6 +21,8 @@ import {
   TIGHT_LEADING,
   gapsOf,
   listMark,
+  pageStep,
+  sameUnitSteps,
   wordsOf,
 } from "../src/app/features/reader/translation/typeset.js";
 import {
@@ -213,5 +215,52 @@ describe("links on the translated page", () => {
     expect(needles("Crooks")).toEqual(["Crooks"]);
     expect(needles("23")).toEqual(["23"]);
     expect(linkKey("ﬁ 2")).toBe("fi2");
+  });
+});
+
+describe("the page's coefficient (spec 9.10 “本页系数”)", () => {
+  it("is set by two thirds of the running text, not its captions, headings or footnotes", () => {
+    // Two thirds of the running text have room for step 6 or not.
+    expect(pageStep([0, 6, 6], [300, 100, 100])).toBe(0);
+    expect(pageStep([6, 0], [400, 100])).toBe(6);
+    // A caption and a footnote, tight at step 0, do not hold the page's
+    // paragraph back (counted, they would: 400 of 800 letters).
+    expect(pageStep([6, 0, 0], [400, 0, 0], [400, 300, 100])).toBe(6);
+    expect(pageStep([6, 0, 0], [400, 300, 100])).toBe(0);
+    // A page with no running text counts all its letters.
+    expect(pageStep([2, 6], [0, 0], [10, 30])).toBe(6);
+  });
+  it("sets one paragraph's parts in one size, the smaller: by `continues`, else by unit", () => {
+    const at = (leaf_id: string, continues: string | null, unit?: string) => ({
+      item: { leaf_id, continues },
+      unit,
+    });
+    // translated-page-v4: “b” continues “a”; a leaf in two places (“c”
+    // twice, its second part continuing itself); “d” shares a's unit but
+    // the layout does not join it.
+    expect(
+      sameUnitSteps(
+        [
+          at("a", null, "u"),
+          at("b", "a"),
+          at("c", null),
+          at("c", "c"),
+          at("d", null, "u"),
+        ],
+        [6, 3, 2, 6, 6],
+      ),
+    ).toEqual([3, 3, 2, 2, 6]);
+    // An older layout, none continuing: the translation units.
+    expect(
+      sameUnitSteps(
+        [
+          at("a", null, "u"),
+          at("b", null),
+          at("c", null, "u"),
+          at("d", null, "u"),
+        ],
+        [6, 5, 3, -1],
+      ),
+    ).toEqual([3, 5, 3, -1]);
   });
 });

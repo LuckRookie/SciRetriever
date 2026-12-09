@@ -71,10 +71,14 @@ export interface SetItem {
   readonly original?: string | undefined;
   /** The translation unit the item belongs to: a paragraph split across columns or round a figure is one unit. */
   readonly unit?: string | null | undefined;
+  /** The block's type (paragraph, caption, footnote …). */
+  readonly type?: string | undefined;
 }
 /** How a group was set: its coefficient, its leading (times the type), and whether it still overflows. */
 export interface GroupFit {
   readonly k: number;
+  /** Each item's own coefficient, when they differ (spec 9.10: each item as large as it has room for); else `k` for all. */
+  readonly ks?: readonly number[];
   readonly lead: number;
   readonly overflow: boolean;
 }
@@ -552,8 +556,9 @@ export interface GroupSet {
 const blocksOf = (element: HTMLElement) =>
   element.querySelectorAll<HTMLElement>(":scope > .ft-block");
 /**
- * Writes a group's sizes for coefficient `k` and leading `lead` (times the
- * type): each item's type is its base size times `k`. Each item starts
+ * Writes a group's sizes for coefficient `k` (one for the group, or one
+ * per item) and leading `lead` (times the type): each item's type is its
+ * base size times its coefficient. Each item starts
  * where its original's first line stood (spec 9.10 “每项从原文首行的位置开始”),
  * its first line's middle on that line's middle: a shorter translation
  * leaves space below it, and the next item is still at its own place. An
@@ -569,14 +574,19 @@ const blocksOf = (element: HTMLElement) =>
  */
 export function applyFit(
   { element, group, items, sizes }: GroupSet,
-  k: number,
+  k: number | readonly number[],
   lead: number,
 ): { top: number; pushed: number[] } {
   const blocks = blocksOf(element);
-  const shrink = Math.min(1, (k / COEFFICIENT) * (lead / LEADING));
+  const kOf = (i: number) => (typeof k === "number" ? k : k[i]!);
+  const shrink = (i: number) =>
+    Math.min(
+      1,
+      (Math.max(kOf(i - 1), kOf(i)) / COEFFICIENT) * (lead / LEADING),
+    );
   const leadings = items.map(({ item }, i) => {
     const el = blocks[i],
-      size = sizes[i]! * k,
+      size = sizes[i]! * kOf(i),
       // An item of one original line (a contents entry, a heading) keeps
       // its original line's height, so a run of them does not drift down;
       // never tighter than 1.2 times the type, never looser than the group's.
@@ -620,8 +630,9 @@ export function applyFit(
       const closest =
         lastMiddle +
         Math.max(
-          apart * shrink,
-          LAST_LEADING * Math.max(sizes[i - 1]!, sizes[i]!) * k,
+          apart * shrink(i),
+          LAST_LEADING *
+            Math.max(sizes[i - 1]! * kOf(i - 1), sizes[i]! * kOf(i)),
         ) -
         leadings[i]! / 2;
       const margin = Math.max(closest, at) - below;
@@ -630,7 +641,7 @@ export function applyFit(
     }
     below = el.getBoundingClientRect().bottom - origin;
     lastMiddle =
-      lastLineMiddle(el, sizes[i]! * k, below - leadings[i]! / 2) - origin;
+      lastLineMiddle(el, sizes[i]! * kOf(i), below - leadings[i]! / 2) - origin;
   });
   return { top, pushed };
 }
@@ -652,12 +663,34 @@ function lastLineMiddle(el: HTMLElement, size: number, fallback: number) {
     ? most
     : fallback + el.parentElement!.getBoundingClientRect().top;
 }
-/** How far, in points, a group's words stand past its right edge (a formula too long to break). */
-function wider(element: HTMLElement): number {
-  let most = 0;
-  for (const block of blocksOf(element))
-    most = Math.max(most, block.scrollWidth - block.clientWidth);
-  return most;
+/**
+ * How far, in points, each item's words stand past its right edge (a
+ * formula too long to break): its visible words only, its formulas' parts
+ * that cannot break and its letters. (Not its scroll width: a formula's
+ * hidden MathML, one pixel wide where the formula starts, counts there and
+ * stands out at a line's end.)
+ */
+function wider(element: HTMLElement): number[] {
+  return [...blocksOf(element)].map((block) => {
+    const box = block.getBoundingClientRect(),
+      right = box.left + block.clientLeft + block.clientWidth;
+    let most = 0;
+    for (const base of block.querySelectorAll(".katex-base"))
+      most = Math.max(most, base.getBoundingClientRect().right - right);
+    const words = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        node.parentElement?.closest(".katex")
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT,
+    });
+    const range = document.createRange();
+    for (let node = words.nextNode(); node; node = words.nextNode()) {
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects())
+        if (r.width > 0) most = Math.max(most, r.right - right);
+    }
+    return most;
+  });
 }
 /** How tall a group's words are set, from its top to its last item's bottom (its floats left out). */
 function heightOf(element: HTMLElement): number {
@@ -768,24 +801,32 @@ function* settle(
  * while to measure); what it sets is the same however it is driven.
  *
  * Each group is first set at COEFFICIENT; a group that does not fit there
- * is set smaller on its own (`settle`). Every other group then finds its
- * own largest coefficient, in steps of RISE from COEFFICIENT up to CEILING,
- * at which it has room in three senses:
+ * is set smaller on its own (`settle`). In every other group each item
+ * then finds its own largest coefficient, in steps of RISE from
+ * COEFFICIENT up to CEILING, at which the group has room in three senses:
  * - its words fit down to its bottom at the leading it had at COEFFICIENT
  *   (a larger type never costs a tighter leading);
  * - no item stands lower than it did at COEFFICIENT (by more than
  *   PUSH_SLACK): a larger type that sets an item on more lines and pushes
  *   the next one away from its original's place is no room;
- * - nothing that cannot break (a formula) stands further past its right
- *   edge than at COEFFICIENT.
- * The page's coefficient: the groups ordered by their own largest, the
+ * - nothing that cannot break (a formula) stands further past its item's
+ *   right edge than at COEFFICIENT.
+ * The group is first tried as a whole (most groups have room at one
+ * step for all their items); from the step all have room at, each item
+ * in turn, top down, is tried larger with the ones before it at theirs:
+ * an item that would push the next one from its place stays smaller, and
+ * does not hold back the items that have room below them.
+ * The page's coefficient: the items ordered by their own largest, the
  * largest first, the one at which their translated letters reach two
- * thirds of the page's (`pageStep`). Each group takes the smaller of its
+ * thirds of the page's running text (`pageStep`; paragraphs and lists,
+ * not captions, headings or footnotes). Each item takes the smaller of its
  * own and the page's: most of a page's text is one size and as large as
- * it can be, and a tight group (a heading, a contents entry, a paragraph
- * between formulas) is smaller on its own without holding the page back.
- * Measured in the ruler; loose justified lines are then left-aligned
- * (`looseLines`).
+ * it can be, and a tight item (a paragraph between formulas, one whose
+ * translation runs as long as its original) is smaller on its own without
+ * holding the page back. The parts of one paragraph on the page (carried
+ * to the next column, or on below a figure) take the smallest of theirs
+ * (`sameUnitSteps`). Measured in the ruler; loose justified lines are
+ * then left-aligned (`looseLines`).
  */
 export function* fitPageSteps(
   sets: readonly GroupSet[],
@@ -796,8 +837,8 @@ export function* fitPageSteps(
     yield;
   }
   const steps = Math.round((CEILING - COEFFICIENT) / RISE);
-  /** Each group's own largest step; −1 for a group set below COEFFICIENT. */
-  const own = sets.map(() => -1);
+  /** Each item's own largest step; −1 in a group set below COEFFICIENT. */
+  const own = sets.map((set) => set.items.map(() => -1));
   for (const [i, set] of sets.entries()) {
     const { fit, pushed } = first[i]!;
     if (fit.overflow || fit.k < COEFFICIENT) continue;
@@ -809,15 +850,20 @@ export function* fitPageSteps(
         free: set.group.box[3] - top + SLACK,
       };
     });
-    const room = (step: number) =>
+    const room = (each: readonly number[]) =>
       inRuler(set.element, () => {
-        const { top, pushed: now } = applyFit(set, riseK(step), fit.lead);
+        const { top, pushed: now } = applyFit(
+          set,
+          each.map((step) => riseK(step)),
+          fit.lead,
+        );
         return (
           heightOf(set.element) <= set.group.box[3] - top + SLACK &&
           now.every((p, j) => p <= pushed[j]! + PUSH_SLACK) &&
-          wider(set.element) <= start.wide + SLACK
+          wider(set.element).every((w, j) => w <= start.wide[j]! + SLACK)
         );
       });
+    const all = (step: number) => set.items.map(() => step);
     // Running text takes about k² of the room it is set in (its lines
     // longer and taller): the first step tried is the one the page before
     // chose (its sizes already measured), else where that says the room
@@ -834,7 +880,7 @@ export function* fitPageSteps(
     let low = 0,
       high = steps + 1;
     const probe = (step: number) => {
-      if (room(step)) low = step;
+      if (room(all(step))) low = step;
       else high = step;
     };
     if (guess > 0 && guess < steps) {
@@ -849,78 +895,131 @@ export function* fitPageSteps(
       probe((low + high) >> 1);
       yield;
     }
-    own[i] = low;
+    const each = all(low);
+    if (low < steps && set.items.length > 1)
+      for (const j of each.keys()) {
+        let up = low,
+          over = steps + 1;
+        while (over - up > 1) {
+          // The ceiling first: an item with room to spare is set in one.
+          const step = over > steps ? steps : (up + over) >> 1;
+          each[j] = step;
+          if (room(each)) up = step;
+          else over = step;
+          yield;
+        }
+        each[j] = up;
+      }
+    own[i] = each;
   }
   const page = pageStep(
-    own,
-    sets.map((set) =>
-      set.items.reduce(
-        (n, i) => n + i.translation.replace(/\s+/gu, "").length,
-        0,
-      ),
+    own.flat(),
+    sets.flatMap((set) =>
+      set.items.map((i) => (RUNNING.has(i.type ?? "") ? lettersOf(i) : 0)),
     ),
+    sets.flatMap((set) => set.items.map(lettersOf)),
   );
   recent = page;
   const step = sameUnitSteps(
-    sets,
-    own.map((o) => (o < 0 ? -1 : Math.min(o, page))),
+    sets.flatMap((set) => set.items),
+    own.flat().map((o) => (o < 0 ? -1 : Math.min(o, page))),
   );
   const fits: GroupFit[] = [];
+  let at = 0;
   for (const [i, set] of sets.entries()) {
     const { fit } = first[i]!;
-    const got = step[i]! < 0 ? fit : { ...fit, k: riseK(step[i]!) };
+    const mine = step.slice(at, (at += set.items.length));
+    const got: GroupFit = mine.some((s) => s < 0)
+      ? fit
+      : {
+          ...fit,
+          k: riseK(Math.max(...mine)),
+          ks: mine.map((s) => riseK(s)),
+        };
     refitGroup(set, got);
     fits.push(got);
     yield;
   }
   return fits;
 }
+/** An item's translated letters, its blanks left out. */
+const lettersOf = (item: SetItem) =>
+  item.translation.replace(/\s+/gu, "").length;
 /**
- * One paragraph in one size: groups holding parts of the same translation
- * unit on the page (a paragraph carried to the next column, or on below a
- * figure) take the smallest of their steps. Groups set below COEFFICIENT
- * (step −1) keep theirs.
+ * The block types of a page's running text, whose letters set the page's
+ * coefficient: captions, headings and footnotes are short or set apart,
+ * and size with it, not for it.
+ */
+const RUNNING = new Set(["text", "list"]);
+/**
+ * One paragraph in one size (spec 9.10): the parts of one paragraph on
+ * the page (carried to the next column, on below a figure, or a leaf set
+ * in two places) take the smallest of their steps. The layout says which
+ * item continues which (`continues`: the leaf of the part before); a
+ * layout that says it of none (before translated-page-v4) leaves it to
+ * the translation units. Items set below COEFFICIENT (step −1) keep theirs.
  */
 export function sameUnitSteps(
-  sets: readonly Pick<GroupSet, "items">[],
+  items: readonly {
+    readonly item: {
+      readonly leaf_id: string;
+      readonly continues?: string | null;
+    };
+    readonly unit?: string | null | undefined;
+  }[],
   steps: readonly number[],
 ): number[] {
-  const out = [...steps];
-  for (let changed = true; changed; ) {
-    changed = false;
-    const least = new Map<string, number>();
-    sets.forEach((set, i) => {
-      if (out[i]! < 0) return;
-      for (const { unit } of set.items)
-        if (unit)
-          least.set(unit, Math.min(least.get(unit) ?? Infinity, out[i]!));
+  const root = items.map((_, i) => i);
+  const find = (i: number): number =>
+    root[i] === i ? i : (root[i] = find(root[i]!));
+  const join = (i: number, j: number) => {
+    root[find(i)] = find(j);
+  };
+  const byLeaf = new Map<string, number[]>();
+  items.forEach(({ item }, i) =>
+    byLeaf.set(item.leaf_id, [...(byLeaf.get(item.leaf_id) ?? []), i]),
+  );
+  if (items.some(({ item }) => item.continues))
+    items.forEach(({ item }, i) => {
+      for (const j of item.continues ? (byLeaf.get(item.continues) ?? []) : [])
+        if (j !== i) join(i, j);
     });
-    sets.forEach((set, i) => {
-      if (out[i]! < 0) return;
-      for (const { unit } of set.items) {
-        const k = unit ? least.get(unit) : undefined;
-        if (k !== undefined && k < out[i]!) {
-          out[i] = k;
-          changed = true;
-        }
-      }
+  else {
+    const byUnit = new Map<string, number>();
+    items.forEach(({ unit }, i) => {
+      if (!unit) return;
+      const j = byUnit.get(unit);
+      if (j === undefined) byUnit.set(unit, i);
+      else join(i, j);
     });
   }
-  return out;
+  const least = new Map<number, number>();
+  steps.forEach((step, i) => {
+    if (step < 0) return;
+    const r = find(i);
+    least.set(r, Math.min(least.get(r) ?? Infinity, step));
+  });
+  return steps.map((step, i) => (step < 0 ? step : least.get(find(i))!));
 }
-/** Of the page's translated letters, the share its coefficient is set for. */
+/** Of the page's running text's letters, the share its coefficient is set for. */
 const PAGE_SHARE = 2 / 3;
 /**
- * The page's step (spec 9.10 “本页系数”): the groups ordered by their own
- * largest step, the largest first; the step of the group at which their
- * letters reach PAGE_SHARE of the page's. Groups set below COEFFICIENT
- * (step −1) count last; the page's step is never below 0.
+ * The page's step (spec 9.10 “本页系数”): the items ordered by their own
+ * largest step, the largest first; the step of the item at which their
+ * letters reach PAGE_SHARE of the page's. `letters` counts the running
+ * text only; a page with none counts `all` instead. Items set below
+ * COEFFICIENT (step −1) count last; the page's step is never below 0.
  */
-export function pageStep(own: readonly number[], letters: readonly number[]) {
-  const total = letters.reduce((a, b) => a + b, 0);
+export function pageStep(
+  own: readonly number[],
+  letters: readonly number[],
+  all: readonly number[] = letters,
+) {
+  const counted = letters.some((n) => n > 0) ? letters : all;
+  const total = counted.reduce((a, b) => a + b, 0);
   if (!total) return Math.max(0, ...own);
   const order = own
-    .map((step, i) => ({ step, letters: letters[i]! }))
+    .map((step, i) => ({ step, letters: counted[i]! }))
     .sort((a, b) => b.step - a.step);
   let sum = 0;
   for (const { step, letters } of order) {
@@ -941,7 +1040,7 @@ export function fitPage(sets: readonly GroupSet[]): GroupFit[] {
 export function refitGroup(set: GroupSet, fit: GroupFit) {
   inRuler(set.element, () => {
     unbreak(set.element);
-    applyFit(set, fit.k, fit.lead);
+    applyFit(set, fit.ks ?? fit.k, fit.lead);
     looseLines(set.element);
   });
 }

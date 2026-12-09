@@ -314,6 +314,8 @@ export function layoutItem(
     line_pitch: number;
     trailing: { text: string; right: number; leader: boolean } | null;
     color_runs: { text: string; color: string }[];
+    continues: string | null;
+    translation: string | null;
   }> = {},
 ) {
   const x0 = Math.min(...lines.map((l) => l[0])),
@@ -400,7 +402,7 @@ export async function translatedLayout(
       await route.fulfill({
         json: {
           key: LAYOUT_KEY,
-          rule_version: "translated-page-v3",
+          rule_version: "translated-page-v4",
           pages: options.pages.filter((p) => p.page >= from! && p.page <= to!),
         },
       });

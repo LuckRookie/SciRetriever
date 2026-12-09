@@ -228,6 +228,12 @@ export interface TranslatedBlock {
   readonly source: string;
 }
 const blockInfo = new WeakMap<Element, TranslatedBlock>();
+/**
+ * Where a part of a leaf set in two places stands in the leaf's
+ * translation (characters, [start, end)): its aligned pairs are the ones
+ * whose words lie there.
+ */
+const partOf = new WeakMap<Element, readonly [number, number]>();
 /** The text a selection may begin in on the PDF: a translated page, or an original's text layer. */
 const TEXT = ".ft-twin, .textLayer";
 const elementOf = (node: Node) =>
@@ -607,12 +613,17 @@ export function createFullTextLayer(
       at = utf8Indexer(translation);
     const pieces: [number, number][] = [],
       owners: number[] = [];
+    // A part of a leaf set in two places holds only its own words.
+    const [from, to] = partOf.get(el) ?? [0, translation.length];
     pairs.forEach((pair, k) => {
       for (const [a, b] of pair.translation) {
         const x = Math.max(a, ts),
           y = Math.min(b, te);
         if (y <= x) continue;
-        pieces.push([at(x - ts), at(y - ts)]);
+        const p = Math.max(at(x - ts), from),
+          q = Math.min(at(y - ts), to);
+        if (q <= p) continue;
+        pieces.push([p, q]);
         owners.push(k);
       }
     });
@@ -921,15 +932,20 @@ export function createFullTextLayer(
     layout.groups.forEach((group, gi) => {
       const items: SetItem[] = group.items.flatMap((item) => {
         const block = byLeaf.get(item.leaf_id);
+        // A leaf set in two places (spec 9.10, translated-page-v4): each
+        // part its own words, its colour runs found in them alone.
+        const part = item.translation ?? null;
         return block
           ? [
               {
                 item,
-                translation: block.translation!,
-                original: item.color_runs?.length
-                  ? sourceText(block.source)
-                  : undefined,
+                translation: part ?? block.translation!,
+                original:
+                  item.color_runs?.length && part === null
+                    ? sourceText(block.source)
+                    : undefined,
                 unit: block.unit_id,
+                type: block.type,
               },
             ]
           : [];
@@ -946,6 +962,11 @@ export function createFullTextLayer(
           region = linesRegion(item, layout.size);
         el.dataset.type = block.type;
         el.dataset.role = block.role;
+        const part = item.translation ?? null;
+        if (part !== null) {
+          const at = block.translation!.indexOf(part);
+          if (at >= 0) partOf.set(el, [at, at + part.length]);
+        }
         blockInfo.set(el, {
           page: n,
           leafId: block.leaf_id,
