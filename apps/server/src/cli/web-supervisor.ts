@@ -294,6 +294,8 @@ class ManagedLibraryProcess {
   startupWaiter: Promise<string | null> | undefined;
   private resolveStartupWaiter: ((socket: string | null) => void) | undefined;
   private hasBeenReady = false;
+  /** Monotonic epoch incremented on reopen() so a stale failing worker's exit cannot re-mark failed. */
+  private reopenEpoch = 0;
 
   constructor(private readonly ctx: ManagedLibraryContext) {
     this.accountId = ctx.accountId;
@@ -762,6 +764,7 @@ class ManagedLibraryProcess {
     this.touch();
     this.generation++;
     const generation = this.generation;
+    const launchEpoch = this.reopenEpoch;
     const ownerKey = `${this.accountId}:${generation}`;
     const runtimeId = randomUUID();
     const startupPermit = randomUUID();
@@ -1297,7 +1300,13 @@ class ManagedLibraryProcess {
       } else if (message.event === "startup-failed") {
         this.clearStartupTimer();
         startupFailed = true;
-        this.failed = true;
+        if (this.child === worker) {
+          this.child = undefined;
+        }
+        const staleReopen = launchEpoch !== this.reopenEpoch;
+        if (!staleReopen) {
+          this.failed = true;
+        }
         const code =
           typeof message.code === "string" &&
           /^[a-z0-9][a-z0-9._-]{0,95}$/iu.test(message.code)
@@ -1307,8 +1316,11 @@ class ManagedLibraryProcess {
           typeof message.reason === "string" && message.reason.trim().length > 0
             ? message.reason.trim().slice(0, 256)
             : "Library process failed during startup.";
-        this.failureCode = code;
-        this.failureReason = reason;
+        if (!staleReopen) {
+          this.failureCode = code;
+          this.failureReason = reason;
+          void this.releaseLocks();
+        }
         log.error("library-startup-failed", {
           account_id: this.accountId,
           generation,
@@ -1392,32 +1404,51 @@ class ManagedLibraryProcess {
       this.clearStartupTimer();
       this.ctx.resources.releaseOwner(ownerKey);
       startupFailed = true;
-      this.failed = true;
-      this.failureCode ??= "web-worker-start-failed";
-      this.failureReason ??= "Library worker process failed to launch.";
+      if (this.child === worker) {
+        this.child = undefined;
+      }
+      if (launchEpoch === this.reopenEpoch) {
+        this.failed = true;
+        this.failureCode ??= "web-worker-start-failed";
+        this.failureReason ??= "Library worker process failed to launch.";
+      }
       this.diagnostic(
         "web-worker-start-failed",
         undefined,
         undefined,
         undefined,
         {
-          failure_code: this.failureCode,
-          reason: this.failureReason,
+          failure_code: this.failureCode ?? "web-worker-start-failed",
+          reason:
+            this.failureReason ?? "Library worker process failed to launch.",
         },
       );
       this.settleStartupWaiter(null);
       this.rejectFirst(
-        new WebSupervisorError(this.failureCode, this.failureReason),
+        new WebSupervisorError(
+          this.failureCode ?? "web-worker-start-failed",
+          this.failureReason ?? "Library worker process failed to launch.",
+        ),
       );
     });
 
     worker.once("exit", (code, signal) => {
-      this.clearStartupTimer();
-      this.ctx.resources.releaseOwner(ownerKey);
       resolveExit();
+      this.ctx.resources.releaseOwner(ownerKey);
+      if (launchEpoch !== this.reopenEpoch) {
+        if (worker === this.child) {
+          this.clearStartupTimer();
+          this.cancelPending();
+          this.child = undefined;
+          this.settleStartupWaiter(null);
+          void this.releaseLocks();
+        }
+        return;
+      }
+      this.clearStartupTimer();
       this.cancelPending();
-      if (worker !== this.child) return;
-      this.child = undefined;
+      if (worker !== this.child && !startupFailed) return;
+      if (worker === this.child) this.child = undefined;
       if (
         !workerReady &&
         !this.portalStopping &&
@@ -1489,7 +1520,12 @@ class ManagedLibraryProcess {
         this.failures.push(now);
         this.diagnostic("web-crash-backoff");
         await sleep(delay);
-        if (!this.portalStopping && !this.gracefulStopping && !this.failed) {
+        if (
+          launchEpoch === this.reopenEpoch &&
+          !this.portalStopping &&
+          !this.gracefulStopping &&
+          !this.failed
+        ) {
           this.launch(false, null);
         }
       });
@@ -1564,11 +1600,15 @@ class ManagedLibraryProcess {
   }
 
   reopen(): void {
+    this.reopenEpoch++;
     this.failed = false;
     this.failureCode = null;
     this.failureReason = null;
     this.backingOff = false;
     this.failures.length = 0;
+    if (!this.isOpen && !this.startupWaiter) {
+      this.child = undefined;
+    }
     if (
       this.alwaysOn &&
       !this.isOpen &&
@@ -1985,6 +2025,14 @@ export async function startWebSupervisor(
                     }
                   }
                 }
+                // Any system-layer publish or credential update clears failed flags on
+                // member libraries so the next request reopens them on demand.
+                for (const lib of libraries.values()) {
+                  if (lib.alwaysOn) continue;
+                  if (lib.failed) {
+                    lib.reopen();
+                  }
+                }
                 if (
                   sections.some((s) =>
                     [
@@ -1995,6 +2043,7 @@ export async function startWebSupervisor(
                       "analyze",
                       "proofread",
                       "tags",
+                      "credentials",
                     ].includes(s),
                   )
                 ) {
@@ -2022,6 +2071,10 @@ export async function startWebSupervisor(
   function markNonAdminLibrariesStale(): void {
     for (const lib of libraries.values()) {
       if (lib.alwaysOn) continue;
+      if (lib.failed) {
+        lib.reopen();
+        continue;
+      }
       if (lib.isOpen || lib.isStarting) {
         lib.configStale = true;
         void recycleIfIdle(lib, "web-config-stale-close");

@@ -32,6 +32,7 @@ import { parseCredentialText } from "../src/configuration/credentials.js";
 import { parseConfiguration } from "../src/configuration/index.js";
 import { recordServiceProbeResult } from "../src/configuration/service-probe-state.js";
 import type {
+  AdminDefaultModelState,
   AvailableModelEntry,
   ModelAssignmentEntry,
   ParsingAssignmentState,
@@ -204,6 +205,7 @@ interface ConfigReadResponse {
     available_models?: AvailableModelEntry[];
   };
   assignments: ModelAssignmentEntry[];
+  admin_default?: AdminDefaultModelState;
   parsing: ParsingAssignmentState;
   available_models: AvailableModelEntry[];
   services: { parsing: string; agents: string };
@@ -414,12 +416,17 @@ describe("ADR 0082: Admin shares services, members choose (share-and-choose)", (
         problem: null,
       },
     );
+    expect(aliceRead1.admin_default).toEqual({
+      model: "shared:sys/model-a",
+      problem: null,
+    });
     // System parsing is shared = false -> Alice's parsing is unavailable with reason `not-shared`.
     expect(aliceRead1.parsing).toMatchObject({
       source: null,
       desired_source: "shared",
       problem: "not-shared",
       shared_available: false,
+      shared_connection_mode: null,
     });
     expect(aliceRead1.runtime_capabilities?.parsing.assembled).toBe(false);
 
@@ -1120,6 +1127,10 @@ origin = "https://sys-llm.example"
 
     const after = await owner.readPublicSnapshot();
     expect(after.configuration.defaults.model).toBe("own/default-vlm");
+    expect(after.admin_default).toEqual({
+      model: "shared:sys/admin-default",
+      problem: null,
+    });
     for (const work of [
       "default",
       "analyze",
@@ -1333,4 +1344,308 @@ model = "sys/text"
     );
     expect(rolesNoImg.find((r) => r.role === "proofreading")).toBeUndefined();
   });
+
+  it("recovers a failed member library automatically after admin saves missing provider credentials (no portal restart), and exposes admin_default & parsing.shared_connection_mode without leaking URLs or secrets", async () => {
+    const home = await makeTempDir("sr-bug57-home-");
+    const dataRoot = await makeTempDir("sr-bug57-data-");
+    const mockLlm = await startMockLoopbackLlm();
+
+    await mkdir(join(home, ".sciretriever"), { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(home, ".sciretriever", "config.toml"),
+      [
+        "[execution]",
+        "max_concurrency = 1",
+        "",
+        "[sources.acquisition]",
+        'mode = "custom"',
+        "providers = []",
+        "",
+        "[accounts]",
+        `data_root = ${JSON.stringify(dataRoot)}`,
+        "",
+        "[parsing]",
+        'connection_mode = "loopback"',
+        'base_url = "http://127.0.0.1:18089"',
+        'model_identity = "sys-mineru-v1"',
+        "shared = true",
+        "",
+        "[providers.local]",
+        'api = "openai-chat-completions"',
+        `base_url = ${JSON.stringify(mockLlm.baseUrl)}`,
+        "",
+        '[models."local/ok"]',
+        "image = true",
+        "stream = false",
+        "shared = false",
+        "",
+        "[analyze]",
+        'model = "local/ok"',
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+
+    const server: WebSupervisor = await startWebSupervisor({
+      home,
+      port: 0,
+      access: workbenchTestAccess,
+      workerEntry: resolve("apps/server/dist/cli/web-worker.js"),
+      readMountInfo: async () =>
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+    cleanups.push(() => server.close());
+
+    const origin = new URL(
+      server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
+    ).origin;
+
+    const adminCookie = await portalLogin(
+      origin,
+      "admin",
+      WORKBENCH_TEST_PASSWORD,
+    );
+    const admin = await attachClient(origin, adminCookie);
+
+    const createAlice = await admin.call("/api/accounts", {
+      username: "alice",
+      display_name: "Alice",
+      role: "member",
+      initial_password: "alice-temp-password-1",
+    });
+    expect(createAlice.status).toBe(201);
+
+    const aliceCookie = await loginAndChangePassword(
+      origin,
+      "alice",
+      "alice-temp-password-1",
+      "alice-real-password-1",
+    );
+
+    // 1. Admin adds a remote HTTPS provider + shared default model WITHOUT saving its API key yet.
+    const adminRead1 = (await (
+      await admin.call("/api/configuration/read")
+    ).json()) as ConfigReadResponse;
+    const publishMissingKey = await admin.call(
+      "/api/configuration/publish-json",
+      {
+        configuration: {
+          ...adminRead1.snapshot.configuration,
+          providers: {
+            ...(adminRead1.snapshot.configuration.providers as Record<
+              string,
+              object
+            >),
+            remote: {
+              api: "openai-chat-completions",
+              base_url: "https://remote-shared-llm.example/v1",
+            },
+          },
+          models: {
+            ...(adminRead1.snapshot.configuration.models as Record<
+              string,
+              object
+            >),
+            "remote/gpt": {
+              reasoning: "medium",
+              image: true,
+              stream: false,
+              shared: true,
+            },
+          },
+          defaults: { model: "remote/gpt" },
+        },
+        baseline: adminRead1.snapshot.revision,
+        sections: ["providers", "models", "defaults"],
+      },
+    );
+    expect(publishMissingKey.status).toBe(200);
+    const publishedBody =
+      (await publishMissingKey.json()) as ConfigReadResponse;
+
+    // 2. Alice hits her library -> startup fails because `providers.remote` lacks an API key -> 503.
+    const firstAttempt = await fetch(`${origin}/api/configuration/read`, {
+      headers: { Cookie: aliceCookie },
+    });
+    expect(firstAttempt.status).toBe(503);
+    const failedAccount = (await (
+      await fetch(`${origin}/api/account`, {
+        headers: { Cookie: aliceCookie },
+      })
+    ).json()) as {
+      library?: { failed: boolean; failure_code?: string };
+    };
+    expect(failedAccount.library?.failed).toBe(true);
+    expect(failedAccount.library?.failure_code).toBe(
+      "configuration-credential-missing",
+    );
+
+    // 3. Admin saves the missing provider API key via `/api/configuration/credential` (NO portal restart!).
+    const saveKey = await admin.call("/api/configuration/credential", {
+      edit: {
+        namespace: "model",
+        target: "remote",
+        kind: "set",
+        value: "sk-remote-secret-999",
+      },
+      baseline: publishedBody.snapshot.revision,
+    });
+    expect(saveKey.status).toBe(200);
+
+    // Failed flag is cleared immediately; Alice's very next request succeeds without restarting the portal!
+    const recoveredAccount = (await (
+      await fetch(`${origin}/api/account`, {
+        headers: { Cookie: aliceCookie },
+      })
+    ).json()) as {
+      library?: { failed: boolean; failure_code?: string };
+    };
+    expect(recoveredAccount.library?.failed).toBe(false);
+
+    const alice = await attachClient(origin, aliceCookie);
+    const aliceRead = (await (
+      await alice.call("/api/configuration/read")
+    ).json()) as ConfigReadResponse;
+
+    // 4. Verify `admin_default` and `parsing.shared_connection_mode` with zero URL/secret leaks.
+    expect(aliceRead.admin_default).toEqual({
+      model: "shared:remote/gpt",
+      problem: null,
+    });
+    expect(aliceRead.parsing).toMatchObject({
+      source: "shared",
+      shared_available: true,
+      shared_connection_mode: "loopback",
+      problem: null,
+    });
+    const rawRead = JSON.stringify(aliceRead);
+    expect(rawRead).not.toContain("https://remote-shared-llm.example");
+    expect(rawRead).not.toContain("127.0.0.1:18089");
+    expect(rawRead).not.toContain("sk-remote-secret-999");
+
+    // 5. Alice sets her own `[defaults].model`, yet `admin_default` still shows admin's shared default.
+    const saveAliceOwn = await alice.call("/api/configuration/publish-json", {
+      configuration: {
+        ...aliceRead.snapshot.configuration,
+        providers: {
+          own: {
+            api: "openai-chat-completions",
+            base_url: "https://alice-own.example/v1",
+          },
+        },
+        models: {
+          "own/default": {
+            reasoning: "default",
+            image: true,
+            stream: true,
+          },
+        },
+        defaults: { model: "own/default" },
+      },
+      baseline: aliceRead.snapshot.revision,
+      sections: ["providers", "models", "defaults"],
+    });
+    expect(saveAliceOwn.status).toBe(200);
+    const ownRead = (await saveAliceOwn.json()) as ConfigReadResponse;
+    expect(ownRead.assignments.find((a) => a.work === "default")).toMatchObject(
+      {
+        model: "own/default",
+        source: "own",
+        via: "own-default",
+      },
+    );
+    expect(ownRead.admin_default).toEqual({
+      model: "shared:remote/gpt",
+      problem: null,
+    });
+
+    // 6. Admin unshares `remote/gpt` and switches shared parsing to remote HTTPS (with token):
+    //    `admin_default` reports `{ model: null, problem: "not-shared" }`,
+    //    `parsing.shared_connection_mode` reports `"remote"`, and neither URL nor token leaks.
+    const adminRead2 = (await (
+      await admin.call("/api/configuration/read")
+    ).json()) as ConfigReadResponse;
+    const unshareAndRemoteParse = await admin.call(
+      "/api/configuration/publish-json",
+      {
+        configuration: {
+          ...adminRead2.snapshot.configuration,
+          models: {
+            ...(adminRead2.snapshot.configuration.models as Record<
+              string,
+              object
+            >),
+            "remote/gpt": {
+              reasoning: "medium",
+              image: true,
+              stream: false,
+              shared: false,
+            },
+          },
+          parsing: {
+            ...(adminRead2.snapshot.configuration.parsing as object),
+            connection_mode: "remote",
+            base_url: "https://sys-remote-mineru.example/api",
+            model_identity: "sys-mineru-remote",
+            remote_upload_authorized: true,
+            shared: true,
+          },
+        },
+        baseline: adminRead2.snapshot.revision,
+        sections: ["models", "parsing"],
+      },
+    );
+    expect(unshareAndRemoteParse.status).toBe(200);
+    const afterRemoteParse =
+      (await unshareAndRemoteParse.json()) as ConfigReadResponse;
+    expect(
+      (
+        await admin.call("/api/configuration/credential", {
+          edit: {
+            namespace: "mineru",
+            target: "mineru",
+            kind: "set",
+            value: "mineru-secret-token-777",
+          },
+          baseline: afterRemoteParse.snapshot.revision,
+        })
+      ).status,
+    ).toBe(200);
+    // Also save Alice's own provider key so her worker boots cleanly with `own/default`.
+    await writeFile(
+      join(
+        dataRoot,
+        (
+          (await (
+            await fetch(`${origin}/api/account`, {
+              headers: { Cookie: aliceCookie },
+            })
+          ).json()) as { id: string }
+        ).id,
+        ".sciretriever",
+        "credentials.toml",
+      ),
+      `[providers.own]\napi_key = "sk-alice-own"\norigin = "https://alice-own.example"\n`,
+      { mode: 0o600 },
+    );
+
+    const aliceReopened = await attachClient(origin, aliceCookie);
+    const readFinal = (await (
+      await aliceReopened.call("/api/configuration/read")
+    ).json()) as ConfigReadResponse;
+    expect(readFinal.admin_default).toEqual({
+      model: null,
+      problem: "not-shared",
+    });
+    expect(readFinal.parsing).toMatchObject({
+      source: "shared",
+      shared_available: true,
+      shared_connection_mode: "remote",
+      problem: null,
+    });
+    const rawFinal = JSON.stringify(readFinal);
+    expect(rawFinal).not.toContain("https://sys-remote-mineru.example");
+    expect(rawFinal).not.toContain("mineru-secret-token-777");
+    expect(rawFinal).not.toContain("sk-remote-secret-999");
+  }, 60_000);
 });

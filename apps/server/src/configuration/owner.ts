@@ -180,11 +180,17 @@ export interface ModelAssignmentEntry {
   readonly selected?: string | null;
 }
 
+export interface AdminDefaultModelState {
+  readonly model: string | null;
+  readonly problem: "not-shared" | null;
+}
+
 export interface ParsingAssignmentState {
   readonly source: "shared" | "own" | null;
   readonly desired_source?: "shared" | "own";
   readonly problem: "not-shared" | null;
   readonly shared_available?: boolean;
+  readonly shared_connection_mode?: "loopback" | "remote" | null;
   readonly shared_last_test?: ServiceProbeRecord | null;
 }
 
@@ -234,6 +240,7 @@ export interface TypeScriptConfigurationSnapshot {
   readonly configuration: OrdinaryConfiguration;
   readonly services?: ConfigurationServicesSource;
   readonly assignments?: readonly ModelAssignmentEntry[];
+  readonly admin_default?: AdminDefaultModelState;
   readonly parsing?: ParsingAssignmentState;
   readonly available_models?: readonly AvailableModelEntry[];
 }

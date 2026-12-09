@@ -36,6 +36,7 @@ import {
   ConfigurationAdminOnlyError,
   ConfigurationOwnerError,
   TypeScriptConfigurationOwner,
+  type AdminDefaultModelState,
   type AvailableModelEntry,
   type ConfigurationSection,
   type ConfigurationServicesSource,
@@ -143,6 +144,7 @@ export interface InternalSharedModelInfo {
 
 export interface ResolvedAccountServicePlan {
   readonly assignments: readonly ModelAssignmentEntry[];
+  readonly admin_default: AdminDefaultModelState;
   readonly parsing: ParsingAssignmentState;
   readonly runtimeDefaultModel: string | null;
   readonly runtimeWorkModels: Readonly<Record<ModelWork, string | null>>;
@@ -160,6 +162,7 @@ export interface SynthesizedConfigurationResult {
   readonly accountRevision: string;
   readonly services: ConfigurationServicesSource;
   readonly assignments: readonly ModelAssignmentEntry[];
+  readonly admin_default: AdminDefaultModelState;
   readonly parsing: ParsingAssignmentState;
   readonly sharedProviders: ReadonlyMap<string, string>;
   readonly internalToSharedModels: ReadonlyMap<string, InternalSharedModelInfo>;
@@ -658,8 +661,19 @@ export function resolveAccountServiceAssignments(
       tag_backfill: backfillRes.runtimeRef,
     });
 
+  const adminDefCandidate = checkAdminCandidate(adminDefaultRef, false);
+  const admin_default: AdminDefaultModelState = Object.freeze(
+    adminDefCandidate !== null
+      ? { model: adminDefCandidate.displayRef, problem: null }
+      : { model: null, problem: "not-shared" },
+  );
+
   // Parsing service resolution (spec §10.3).
   const desiredSource = desiredAccountParsingSource(accountLayer);
+  const sharedConnectionMode: "loopback" | "remote" | null = systemConfig
+    .parsing.shared
+    ? systemConfig.parsing.connection_mode
+    : null;
   let parsing: ParsingAssignmentState;
   if (desiredSource === "own") {
     parsing = Object.freeze({
@@ -667,6 +681,7 @@ export function resolveAccountServiceAssignments(
       desired_source: "own",
       problem: null,
       shared_available: systemConfig.parsing.shared,
+      shared_connection_mode: sharedConnectionMode,
     });
   } else if (systemConfig.parsing.shared) {
     parsing = Object.freeze({
@@ -674,6 +689,7 @@ export function resolveAccountServiceAssignments(
       desired_source: "shared",
       problem: null,
       shared_available: true,
+      shared_connection_mode: sharedConnectionMode,
     });
   } else {
     parsing = Object.freeze({
@@ -681,11 +697,13 @@ export function resolveAccountServiceAssignments(
       desired_source: "shared",
       problem: "not-shared",
       shared_available: false,
+      shared_connection_mode: null,
     });
   }
 
   return {
     assignments,
+    admin_default,
     parsing,
     runtimeDefaultModel: defaultRes.runtimeRef,
     runtimeWorkModels,
@@ -910,6 +928,9 @@ export function buildAdminReadProjection(
     source: systemConfig.parsing.base_url ? "own" : null,
     problem: null,
     shared_available: systemConfig.parsing.shared,
+    shared_connection_mode: systemConfig.parsing.shared
+      ? systemConfig.parsing.connection_mode
+      : null,
     shared_last_test: probeState.parsing,
   });
 
@@ -1497,6 +1518,7 @@ export async function synthesizeTwoLayerConfiguration(input: {
     accountRevision,
     services: plan.services,
     assignments: plan.assignments,
+    admin_default: plan.admin_default,
     parsing: plan.parsing,
     sharedProviders: plan.sharedProviders,
     internalToSharedModels: plan.internalToSharedModels,
@@ -1842,6 +1864,10 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
     const parsing: ParsingAssignmentState = Object.freeze({
       ...current.parsing,
       shared_available: current.systemSnapshot.configuration.parsing.shared,
+      shared_connection_mode: current.systemSnapshot.configuration.parsing
+        .shared
+        ? current.systemSnapshot.configuration.parsing.connection_mode
+        : null,
       shared_last_test: current.systemSnapshot.configuration.parsing.shared
         ? probeState.parsing
         : null,
@@ -1854,6 +1880,7 @@ export class LayeredConfigurationOwner extends TypeScriptConfigurationOwner {
       ),
       services: current.services,
       assignments: current.assignments,
+      admin_default: current.admin_default,
       parsing,
       available_models,
     };

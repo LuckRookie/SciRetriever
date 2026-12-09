@@ -77,6 +77,7 @@ import {
   type ConfigurationProbeRequest,
   type ConfigurationProbeResult,
   type ConfigurationSection,
+  type AdminDefaultModelState,
   type ConfigurationServicesSource,
   type ModelAssignmentEntry,
   type ParsingAssignmentState,
@@ -307,6 +308,7 @@ export interface WorkbenchHttpOptions {
       signal?: AbortSignal,
     ): Promise<{
       readonly assignments?: readonly ModelAssignmentEntry[];
+      readonly admin_default?: AdminDefaultModelState;
       readonly parsing?: ParsingAssignmentState;
       readonly available_models?: readonly AvailableModelEntry[];
     }>;
@@ -625,6 +627,7 @@ function runtimeConfigurationState(
   routes?: AcquisitionRouteState,
   projection?: {
     readonly assignments?: readonly ModelAssignmentEntry[];
+    readonly admin_default?: AdminDefaultModelState;
     readonly parsing?: ParsingAssignmentState;
     readonly available_models?: readonly AvailableModelEntry[];
   },
@@ -633,6 +636,7 @@ function runtimeConfigurationState(
   readonly runtime_services: ConfigurationServicesSource;
   readonly assignments?: readonly ModelAssignmentEntry[];
   readonly runtime_assignments?: readonly ModelAssignmentEntry[];
+  readonly admin_default?: AdminDefaultModelState;
   readonly parsing?: ParsingAssignmentState;
   readonly runtime_parsing?: ParsingAssignmentState;
   readonly available_models?: readonly AvailableModelEntry[];
@@ -678,6 +682,7 @@ function runtimeConfigurationState(
         ? false
         : null;
   const assignments = projection?.assignments ?? snapshot.assignments;
+  const adminDefault = projection?.admin_default ?? snapshot.admin_default;
   const parsing = projection?.parsing ?? snapshot.parsing;
   const availableModels =
     projection?.available_models ?? snapshot.available_models;
@@ -688,6 +693,7 @@ function runtimeConfigurationState(
     ...(configuration.runtime_assignments
       ? { runtime_assignments: configuration.runtime_assignments }
       : {}),
+    ...(adminDefault ? { admin_default: adminDefault } : {}),
     ...(parsing ? { parsing } : {}),
     ...(configuration.runtime_parsing
       ? { runtime_parsing: configuration.runtime_parsing }

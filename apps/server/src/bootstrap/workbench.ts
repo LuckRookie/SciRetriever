@@ -57,7 +57,6 @@ import {
   TypeScriptConfigurationOwner,
   type ConfigurationProbeRequest,
   type ConfigurationProbeSeams,
-  type ConfigurationSection,
   type TypeScriptConfigurationSnapshot,
 } from "../configuration/owner.js";
 import { readServiceProbeState } from "../configuration/service-probe-state.js";
@@ -169,7 +168,7 @@ function configurationHttpAdapter(
   probeSeams: ConfigurationProbeSeams = {},
   lifecycle?: ConfigurationLifecycle,
   onSystemConfigurationPublished?: (
-    sections: readonly ConfigurationSection[],
+    sections: readonly string[],
   ) => Promise<void> | void,
 ): NonNullable<WorkbenchHttpOptions["configuration"]> {
   const sources = sourceConfiguration(owner);
@@ -213,6 +212,7 @@ function configurationHttpAdapter(
     if (owner instanceof LayeredConfigurationOwner) {
       return {
         ...(snap.assignments ? { assignments: snap.assignments } : {}),
+        ...(snap.admin_default ? { admin_default: snap.admin_default } : {}),
         ...(snap.parsing ? { parsing: snap.parsing } : {}),
         ...(snap.available_models
           ? { available_models: snap.available_models }
@@ -233,11 +233,25 @@ function configurationHttpAdapter(
   };
   return {
     lifecycleFlushed: () => lifecycle?.flushed(),
-    sourceOperation: (operation, value, signal) =>
-      executeConfiguration(owner, operation, value, signal, {
-        ...probeSeams,
-        network: application.networkBudget,
-      }),
+    sourceOperation: async (operation, value, signal) => {
+      const result = await executeConfiguration(
+        owner,
+        operation,
+        value,
+        signal,
+        {
+          ...probeSeams,
+          network: application.networkBudget,
+        },
+      );
+      if (
+        !(owner instanceof LayeredConfigurationOwner) &&
+        (operation === "source-save" || operation === "source-selection")
+      ) {
+        await onSystemConfigurationPublished?.(["sources"]);
+      }
+      return result;
+    },
     runtime_revision: application.configuration_revision,
     runtime_services: application.configuration_services,
     ...(application.configuration_assignments
@@ -301,6 +315,12 @@ function configurationHttpAdapter(
     },
     credential: async (edit, baseline, signal) => {
       await owner.credential(edit, baseline, signal);
+      if (!(owner instanceof LayeredConfigurationOwner)) {
+        const sections = ["credentials"];
+        if (edit.namespace === "model") sections.push("providers");
+        else if (edit.namespace === "mineru") sections.push("parsing");
+        await onSystemConfigurationPublished?.(sections);
+      }
       return application.configurationStatus(signal);
     },
   };
@@ -486,9 +506,9 @@ export interface ProductionWorkbenchOptions {
   /** Test/operator probe seam; production defaults to the Configuration owner probe. */
   readonly configurationProbeSeams?: ConfigurationProbeSeams;
   readonly lifecycle?: ConfigurationLifecycle;
-  /** Portal hook: invoked after admin publishes system-layer configuration sections. */
+  /** Portal hook: invoked after admin publishes system-layer configuration or credentials. */
   readonly onSystemConfigurationPublished?: (
-    sections: readonly ConfigurationSection[],
+    sections: readonly string[],
   ) => Promise<void> | void;
 }
 export async function startProductionWorkbench(
