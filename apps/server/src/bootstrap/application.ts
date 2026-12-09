@@ -164,14 +164,22 @@ import {
 } from "../configuration/credentials.js";
 import {
   effectiveBrowserConcurrency,
+  effectiveDefaultModel,
   loadConfiguration,
   parseConfiguration,
   type OrdinaryConfiguration,
 } from "../configuration/index.js";
 import {
+  SHARED_MODEL_PREFIX,
+  type InternalSharedModelInfo,
+} from "../configuration/account-layer.js";
+import {
   SYSTEM_SERVICES_SOURCE,
   TypeScriptConfigurationOwner,
   type ConfigurationServicesSource,
+  type ModelAssignmentEntry,
+  type ModelWork,
+  type ParsingAssignmentState,
 } from "../configuration/owner.js";
 import { AnnotationReadService } from "../document/annotation-read.js";
 import { StructureAnnotationService } from "../document/annotations.js";
@@ -375,6 +383,10 @@ export interface Application {
   readonly configuration_revision: string;
   /** Active layer source for parsing and agents services captured at startup (spec §10.2). */
   readonly configuration_services: ConfigurationServicesSource;
+  /** Resolved per-work model assignments captured at startup (ADR 0082 / spec §10.3). */
+  readonly configuration_assignments?: readonly ModelAssignmentEntry[];
+  /** Resolved parsing service source & problem captured at startup (ADR 0082 / spec §10.3). */
+  readonly configuration_parsing?: ParsingAssignmentState;
   readonly credentials: CredentialBundle;
   readonly database: SqliteWorker;
   readonly files: FileStore;
@@ -586,6 +598,13 @@ export interface ApplicationOptions {
   readonly portalQuota?: PortalQuotaClient;
   readonly configurationSnapshot?: import("../configuration/owner.js").TypeScriptConfigurationSnapshot;
   readonly startupCredentials?: CredentialBundle;
+  /** True when running an isolated member library (ADR 0081/0082). */
+  readonly isIsolatedLibrary?: boolean;
+  /** Map from internal runtime shared model ref -> public shared ref & system provider info. */
+  readonly internalToSharedModels?: ReadonlyMap<
+    string,
+    InternalSharedModelInfo
+  >;
   /** System-layer configuration/credentials when an account overrides Agents (browser model stays system-owned, §10.1). */
   readonly systemConfiguration?: OrdinaryConfiguration;
   readonly systemCredentials?: CredentialBundle;
@@ -1573,43 +1592,84 @@ async function createApplicationOwned(
     const logger = createLogger("application");
     const configurationServices: ConfigurationServicesSource =
       configurationSnapshot.services ?? SYSTEM_SERVICES_SOURCE;
+    const configurationAssignments = configurationSnapshot.assignments;
+    const configurationParsing = configurationSnapshot.parsing;
+    const internalToSharedModels = options.internalToSharedModels;
+    const isIsolatedLibrary =
+      options.isIsolatedLibrary === true ||
+      (options.systemHome !== undefined &&
+        resolve(options.systemHome) !== resolve(home));
+    const isWorkShared = (work: ModelWork): boolean => {
+      if (!isIsolatedLibrary) return true;
+      const entry = configurationAssignments?.find(
+        (item) => item.work === work,
+      );
+      if (entry) return entry.source === "shared";
+      return configurationServices.agents === "system";
+    };
+    const isParsingShared = (): boolean => {
+      if (!isIsolatedLibrary) return true;
+      if (configurationParsing) return configurationParsing.source === "shared";
+      return configurationServices.parsing === "system";
+    };
     const portalQuota = options.portalQuota;
     const checkUnifiedQuota = portalQuota
       ? async (
           category: QuotaCategory,
           signal?: AbortSignal,
+          work?: ModelWork,
         ): Promise<void> => {
-          if (configurationServices[category] !== "system") return;
+          if (category === "parsing") {
+            if (!isParsingShared()) return;
+          } else if (work !== undefined) {
+            if (!isWorkShared(work)) return;
+          } else if (
+            isIsolatedLibrary &&
+            !(
+              configurationAssignments?.some(
+                (item) => item.source === "shared",
+              ) ?? configurationServices.agents === "system"
+            )
+          ) {
+            return;
+          }
           const res = await portalQuota.checkQuota(category, signal);
           if (!res.allowed) {
             throw new QuotaExhaustedError(category, res.used, res.limit);
           }
         }
       : undefined;
-    const reportAgentsUsage =
-      portalQuota && configurationServices.agents === "system"
-        ? (usage: {
-            readonly role: string;
-            readonly provider: string;
-            readonly model: string;
-            readonly input_tokens: number;
-            readonly output_tokens: number;
-            readonly job_id: string | null;
-            readonly literature_id: string | null;
-            readonly step: string | null;
-          }) => {
-            if (usage.input_tokens <= 0 && usage.output_tokens <= 0) return;
-            portalQuota.reportUsage({
-              category: "agents",
-              model_ref: `${usage.provider}/${usage.model}`,
-              input_tokens: usage.input_tokens,
-              output_tokens: usage.output_tokens,
-              job_id: usage.job_id,
-              literature_id: usage.literature_id,
-              step: usage.step,
-            });
+    const reportAgentsUsage = portalQuota
+      ? (usage: {
+          readonly role: string;
+          readonly provider: string;
+          readonly model: string;
+          readonly input_tokens: number;
+          readonly output_tokens: number;
+          readonly job_id: string | null;
+          readonly literature_id: string | null;
+          readonly step: string | null;
+        }) => {
+          if (usage.input_tokens <= 0 && usage.output_tokens <= 0) return;
+          let modelRef: string;
+          if (isIsolatedLibrary) {
+            if (!usage.provider.startsWith(SHARED_MODEL_PREFIX)) return;
+            modelRef = `${usage.provider.slice(SHARED_MODEL_PREFIX.length)}/${usage.model}`;
+          } else {
+            if (configurationServices.agents === "account") return;
+            modelRef = `${usage.provider}/${usage.model}`;
           }
-        : undefined;
+          portalQuota.reportUsage({
+            category: "agents",
+            model_ref: modelRef,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            job_id: usage.job_id,
+            literature_id: usage.literature_id,
+            step: usage.step,
+          });
+        }
+      : undefined;
     const translationUsageRecorder: AgentTraceRecorder | undefined =
       reportAgentsUsage
         ? {
@@ -1644,16 +1704,16 @@ async function createApplicationOwned(
         : undefined;
     agentTraces = new AgentTraceService(database, reportAgentsUsage);
     await agentTraces.initialize();
-    const primaryAgentModels =
-      configurationServices.agents === "account"
-        ? configuredAgentModels(configuration).filter(
-            (entry) => entry.role !== "browser",
-          )
-        : configuredAgentModels(configuration);
-    const systemModelGate =
-      configurationServices.agents === "system"
-        ? options.portalGate
-        : undefined;
+    const primaryAgentModels = isIsolatedLibrary
+      ? configuredAgentModels(configuration).filter(
+          (entry) => entry.role !== "browser",
+        )
+      : configuredAgentModels(configuration);
+    const shouldGateModel = (reference: string): boolean => {
+      if (isIsolatedLibrary)
+        return internalToSharedModels?.has(reference) === true;
+      return configurationServices.agents !== "account";
+    };
     const primaryBindings = buildAgentBindings(
       configuration,
       credentials,
@@ -1663,10 +1723,12 @@ async function createApplicationOwned(
         configurationOwner.hasCurrentCredential(namespace, provider, field),
       options.agentTransportFactory,
       primaryAgentModels,
-      systemModelGate,
+      options.portalGate,
+      shouldGateModel,
+      internalToSharedModels,
     );
     const browserSystemBindings =
-      configurationServices.agents === "account" &&
+      isIsolatedLibrary &&
       options.systemConfiguration &&
       options.systemCredentials &&
       options.systemConfiguration.browser.enabled &&
@@ -1705,17 +1767,30 @@ async function createApplicationOwned(
     translationCache = new TranslationCache(
       join(home, ".sciretriever", "cache", "translations.sqlite"),
     );
+    const translationDisplayToRuntime = new Map<string, string>();
+    for (const reference of Object.keys(configuration.models)) {
+      if (agentModel(configuration, "translation", reference) === null)
+        continue;
+      const sharedInfo = internalToSharedModels?.get(reference);
+      const displayRef = sharedInfo ? sharedInfo.displayRef : reference;
+      translationDisplayToRuntime.set(displayRef, reference);
+    }
+    const defaultModelRef = effectiveDefaultModel(configuration);
+    const translationDefaultModel =
+      defaultModelRef !== null
+        ? (internalToSharedModels?.get(defaultModelRef)?.displayRef ??
+          defaultModelRef)
+        : null;
     const translation = new TranslationService({
-      models: Object.keys(configuration.models).filter(
-        (reference) =>
-          agentModel(configuration, "translation", reference) !== null,
-      ),
-      defaultModel: configuration.analyze.model,
+      models: [...translationDisplayToRuntime.keys()],
+      defaultModel: translationDefaultModel,
       cache: translationCache,
-      runtime: (reference) => {
-        let runtime = translationRuntimes.get(reference);
+      runtime: (displayRef) => {
+        const runtimeRef =
+          translationDisplayToRuntime.get(displayRef) ?? displayRef;
+        let runtime = translationRuntimes.get(runtimeRef);
         if (!runtime) {
-          const model = agentModel(configuration, "translation", reference);
+          const model = agentModel(configuration, "translation", runtimeRef);
           let bindings: readonly AgentBinding[] = [];
           try {
             if (model)
@@ -1733,13 +1808,15 @@ async function createApplicationOwned(
                   ),
                 options.agentTransportFactory,
                 [model],
-                systemModelGate,
+                options.portalGate,
+                shouldGateModel,
+                internalToSharedModels,
               );
           } catch {
             // A model without its startup credential stays unavailable.
           }
           runtime = new DshAgentRuntime(bindings, translationUsageRecorder);
-          translationRuntimes.set(reference, runtime);
+          translationRuntimes.set(runtimeRef, runtime);
         }
         return runtime;
       },
@@ -1855,7 +1932,7 @@ async function createApplicationOwned(
       );
       if (parsingPorts?.rawParser) {
         const rawParser =
-          options.portalGate && configurationServices.parsing === "system"
+          options.portalGate && isParsingShared()
             ? gateRawParserBackend(parsingPorts.rawParser, options.portalGate)
             : parsingPorts.rawParser;
         rawParsing = new RawParsingService(
@@ -1869,7 +1946,7 @@ async function createApplicationOwned(
           rawParser,
           rawParseStorage,
           configuration.parsing.archive_profile,
-          portalQuota && configurationServices.parsing === "system"
+          portalQuota && isParsingShared()
             ? {
                 checkQuota: (signal) => checkUnifiedQuota!("parsing", signal),
                 onParsedUsage: ({ pages }) => {
@@ -1939,7 +2016,7 @@ async function createApplicationOwned(
         },
         configuration.proofread.max_concurrent_pages,
         checkUnifiedQuota
-          ? (signal) => checkUnifiedQuota("agents", signal)
+          ? (signal) => checkUnifiedQuota("agents", signal, "proofread")
           : undefined,
       );
       proofreading = new ProofreadService(
@@ -2356,7 +2433,12 @@ async function createApplicationOwned(
         ARCHIVE_LANE_CONCURRENCY.lane2,
         options.portalGate,
         portalQuota
-          ? { client: portalQuota, services: configurationServices }
+          ? {
+              client: portalQuota,
+              services: configurationServices,
+              isWorkShared,
+              isParsingShared,
+            }
           : undefined,
       );
     if (processorService && processorRead && jobs && processingTasks)
@@ -2797,6 +2879,12 @@ async function createApplicationOwned(
       configuration,
       configuration_revision: configurationSnapshot.revision,
       configuration_services: configurationServices,
+      ...(configurationAssignments
+        ? { configuration_assignments: configurationAssignments }
+        : {}),
+      ...(configurationParsing
+        ? { configuration_parsing: configurationParsing }
+        : {}),
       credentials,
       database,
       files,
@@ -3308,6 +3396,8 @@ function buildAgentBindings(
     configuration,
   ),
   portalGate?: PortalResourceGate,
+  shouldGateModel?: (reference: string) => boolean,
+  internalToSharedModels?: ReadonlyMap<string, InternalSharedModelInfo>,
 ): readonly AgentBinding[] {
   const bindings: AgentBinding[] = [];
   const adapters = new Map<string, AgentAdapter>();
@@ -3326,6 +3416,13 @@ function buildAgentBindings(
     provider,
     config,
   } of models) {
+    const sharedInfo = internalToSharedModels?.get(reference);
+    const displayProvider = sharedInfo
+      ? `${SHARED_MODEL_PREFIX}${sharedInfo.sysProvider}`
+      : providerName;
+    const useModelGate =
+      portalGate !== undefined &&
+      (shouldGateModel ? shouldGateModel(reference) : true);
     const key = `${providerName}\u0000${reference}`;
     let adapter = adapters.get(key);
     if (!adapter) {
@@ -3384,7 +3481,7 @@ function buildAgentBindings(
         if (request.endpoint !== target)
           throw new AgentFailure("agent-configuration");
         let lease: PortalResourceLease | undefined;
-        if (portalGate) {
+        if (useModelGate && portalGate) {
           try {
             lease = await portalGate.acquire("model", request.signal);
           } catch (error) {
@@ -3412,7 +3509,7 @@ function buildAgentBindings(
         }
       };
       const adapterConfig = {
-        provider: providerName,
+        provider: displayProvider,
         model: modelName,
         endpoint: target,
         credential: null,
@@ -3452,7 +3549,7 @@ function buildAgentBindings(
     if (config.image) capabilities.push("image_input");
     bindings.push({
       role,
-      provider: providerName,
+      provider: displayProvider,
       model: modelName,
       capabilities,
       reasoning: config.reasoning,

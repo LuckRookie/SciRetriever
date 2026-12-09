@@ -5,7 +5,8 @@
 ## 内容入口
 
 - [index.ts](index.ts)：配置模型、解析与公开入口。
-- [account-layer.ts](account-layer.ts)：账号层 `config.toml` / `credentials.toml` 白名单严格校验、系统层与账号层合成（文件解析与 Agents 服务整类替换，浏览器模型维持系统层），以及成员专用的 `LayeredConfigurationOwner` 写入与切回统一配置。
+- [account-layer.ts](account-layer.ts)：账号层 `config.toml` / `credentials.toml` 白名单严格校验（含 `shared:` 模型引用与 `[parsing].source`）、两层四步合成与进程内隔离共享名、成员脱敏只读视图（可选模型、工作分配与解析状态），以及成员专用的 `LayeredConfigurationOwner` 写入与重置恢复。
+- [service-probe-state.ts](service-probe-state.ts)：原子缓存管理员最近一次模型与解析连接测试结果及时间（`0600`，不含密钥与地址），供成员读取放出服务的测试状态。
 - [account-library.ts](account-library.ts)：为成员库进程与 CLI/stdio MCP `--account` 共享的“系统配置 + 账号库目录”两层上下文加载，不把成员路径或服务回写到系统 `config.toml`。
 - [owner.ts](owner.ts)：配置读取、保存和诊断的所有者；Web 启动通过 `ensureStoragePaths` 仅补齐缺失路径并保存共享配置，默认数据位于用户 `~/.sciretriever/` 下。数据库初始化仍由 Storage 负责。
 - [acquisition-selection.ts](acquisition-selection.ts)：只根据配置与字段存在性解析 PDF Auto/Custom 来源及生效/待生效路线差异；owner 的 `acquisitionRoutes` 按指定配置快照投影，供读取和保存响应使用，不调用独立的 `status` 就绪检查。

@@ -76,6 +76,7 @@ export interface ParsingConfig {
   readonly connection_mode: "loopback" | "remote" | null;
   readonly model_identity: string | null;
   readonly remote_upload_authorized: boolean;
+  readonly shared: boolean;
 }
 export interface ProviderConfig {
   readonly api: string;
@@ -93,6 +94,10 @@ export interface ModelConfig {
     | "max";
   readonly image: boolean;
   readonly stream: boolean;
+  readonly shared: boolean;
+}
+export interface DefaultsConfig {
+  readonly model: string | null;
 }
 export interface AnalyzeConfig {
   readonly model: string | null;
@@ -165,6 +170,7 @@ export interface OrdinaryConfiguration {
   readonly parsing: ParsingConfig;
   readonly providers: Readonly<Record<string, ProviderConfig>>;
   readonly models: Readonly<Record<string, ModelConfig>>;
+  readonly defaults: DefaultsConfig;
   readonly analyze: AnalyzeConfig;
   readonly tags: TagsConfig;
   readonly proofread: {
@@ -187,6 +193,7 @@ const ROOT_KEYS = [
   "parsing",
   "providers",
   "models",
+  "defaults",
   "analyze",
   "tags",
   "proofread",
@@ -879,6 +886,7 @@ function parseConfigurationObject(
       "model_identity",
       "remote_upload_authorized",
       "archive_profile",
+      "shared",
     ],
   );
   const assets = optionalRecord(raw.assets);
@@ -895,6 +903,7 @@ function parseConfigurationObject(
       "backfill_model",
     ],
   );
+  const defaultsRaw = exact(optionalRecord(raw.defaults), [], ["model"]);
   const analyzeRaw = exact(
     optionalRecord(raw.analyze),
     [],
@@ -997,7 +1006,7 @@ function parseConfigurationObject(
   for (const [reference, item] of Object.entries(modelsRaw)) {
     if (normalizeModelReference(reference) !== reference || reference in models)
       invalid();
-    const record = exact(item, [], ["reasoning", "image", "stream"]);
+    const record = exact(item, [], ["reasoning", "image", "stream", "shared"]);
     const provider = reference.slice(0, reference.indexOf("/"));
     if (!(provider in providers)) invalid();
     const reasoning = enumValue(
@@ -1008,6 +1017,7 @@ function parseConfigurationObject(
       reasoning,
       image: record.image === undefined ? false : booleanValue(record.image),
       stream: record.stream === undefined ? true : booleanValue(record.stream),
+      shared: record.shared === undefined ? false : booleanValue(record.shared),
     });
   }
   const analyze: AnalyzeConfig = Object.freeze({
@@ -1078,6 +1088,13 @@ function parseConfigurationObject(
             new Set(TRANSLATION_LANGUAGES.map((l) => l.code)),
           ),
   });
+  const defaultsModelRaw = textOrNull(defaultsRaw.model);
+  const defaultsModel =
+    defaultsModelRaw === null
+      ? null
+      : normalizeModelReference(defaultsModelRaw);
+  if (defaultsModel !== null && !(defaultsModel in models)) invalid();
+  const defaults: DefaultsConfig = Object.freeze({ model: defaultsModel });
   const analyzeModel =
     analyze.model === null ? null : normalizeModelReference(analyze.model);
   if (analyzeModel !== null && !(analyzeModel in models)) invalid();
@@ -1167,9 +1184,12 @@ function parseConfigurationObject(
       connection_mode: connection,
       model_identity: textOrNull(parsing.model_identity),
       remote_upload_authorized: remoteUpload,
+      shared:
+        parsing.shared === undefined ? false : booleanValue(parsing.shared),
     }),
     providers: Object.freeze(providers),
     models: Object.freeze(models),
+    defaults,
     analyze: Object.freeze({ ...analyze, model: analyzeModel }),
     tags,
     proofread,
@@ -1210,6 +1230,17 @@ function nullableNonNegative(value: unknown): number | null {
     invalid();
   return value;
 }
+/**
+ * Effective default model (ADR 0082 / spec §10.3):
+ * uses `[defaults].model` when explicitly configured, otherwise falls back to
+ * `[analyze].model` so existing configurations need no migration.
+ */
+export function effectiveDefaultModel(
+  configuration: OrdinaryConfiguration,
+): string | null {
+  return configuration.defaults.model ?? configuration.analyze.model;
+}
+
 export function parseConfiguration(
   input: string | Uint8Array,
 ): OrdinaryConfiguration {

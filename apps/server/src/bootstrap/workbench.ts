@@ -48,6 +48,7 @@ import { bundlePreview } from "../configuration/credentials.js";
 import { BrowserCandidateIntake } from "../acquisition/browser-intake.js";
 import { CandidateAbandonmentError } from "../acquisition/candidate-abandonment.js";
 import {
+  buildAdminReadProjection,
   LayeredConfigurationOwner,
   type AccountServiceCategory,
 } from "../configuration/account-layer.js";
@@ -56,7 +57,10 @@ import {
   TypeScriptConfigurationOwner,
   type ConfigurationProbeRequest,
   type ConfigurationProbeSeams,
+  type ConfigurationSection,
+  type TypeScriptConfigurationSnapshot,
 } from "../configuration/owner.js";
+import { readServiceProbeState } from "../configuration/service-probe-state.js";
 import { WorkbenchSession } from "../workbench/session.js";
 import { ProductionWorkbenchSession } from "../workbench/production-session.js";
 import { resolveMupdfRuntime } from "../proofread/mupdf.js";
@@ -164,6 +168,9 @@ function configurationHttpAdapter(
   owner: TypeScriptConfigurationOwner,
   probeSeams: ConfigurationProbeSeams = {},
   lifecycle?: ConfigurationLifecycle,
+  onSystemConfigurationPublished?: (
+    sections: readonly ConfigurationSection[],
+  ) => Promise<void> | void,
 ): NonNullable<WorkbenchHttpOptions["configuration"]> {
   const sources = sourceConfiguration(owner);
   sources.runtime = {
@@ -199,6 +206,31 @@ function configurationHttpAdapter(
       );
     return snapshot;
   };
+  const readProjection = async (
+    snap: TypeScriptConfigurationSnapshot,
+    signal?: AbortSignal,
+  ) => {
+    if (owner instanceof LayeredConfigurationOwner) {
+      return {
+        ...(snap.assignments ? { assignments: snap.assignments } : {}),
+        ...(snap.parsing ? { parsing: snap.parsing } : {}),
+        ...(snap.available_models
+          ? { available_models: snap.available_models }
+          : {}),
+      };
+    }
+    const [creds, probeState] = await Promise.all([
+      owner.loadCredentials(signal),
+      readServiceProbeState(owner.home),
+    ]);
+    return buildAdminReadProjection(snap.configuration, creds, probeState);
+  };
+  const readPublicSnapshot = async (signal?: AbortSignal) => {
+    if (owner instanceof LayeredConfigurationOwner) {
+      return owner.readPublicSnapshot(signal);
+    }
+    return owner.read(signal);
+  };
   return {
     lifecycleFlushed: () => lifecycle?.flushed(),
     sourceOperation: (operation, value, signal) =>
@@ -208,20 +240,37 @@ function configurationHttpAdapter(
       }),
     runtime_revision: application.configuration_revision,
     runtime_services: application.configuration_services,
+    ...(application.configuration_assignments
+      ? { runtime_assignments: application.configuration_assignments }
+      : {}),
+    ...(application.configuration_parsing
+      ? { runtime_parsing: application.configuration_parsing }
+      : {}),
     runtime_capabilities: describeWorkbenchRuntime(application),
     status: (signal) => application.configurationStatus(signal),
-    read: (signal) => owner.read(signal),
+    read: (signal) => readPublicSnapshot(signal),
+    readProjection,
     acquisitionRoutes: (snapshot, signal) =>
       application.configurationAcquisitionRoutes(snapshot, signal),
     diff: (payload, baseline, signal) => owner.diff(payload, baseline, signal),
-    publish: (payload, baseline, sections, signal) =>
-      owner
+    publish: async (payload, baseline, sections, signal) => {
+      const updated = await owner
         .publish(payload, baseline, sections, signal)
-        .then(updateLibraryState),
-    publishConfiguration: (configuration, baseline, sections, signal) =>
-      owner
+        .then(updateLibraryState);
+      if (!(owner instanceof LayeredConfigurationOwner)) {
+        await onSystemConfigurationPublished?.(sections);
+      }
+      return readPublicSnapshot(signal).catch(() => updated);
+    },
+    publishConfiguration: async (configuration, baseline, sections, signal) => {
+      const updated = await owner
         .publishConfiguration(configuration, baseline, sections, signal)
-        .then(updateLibraryState),
+        .then(updateLibraryState);
+      if (!(owner instanceof LayeredConfigurationOwner)) {
+        await onSystemConfigurationPublished?.(sections);
+      }
+      return readPublicSnapshot(signal).catch(() => updated);
+    },
     ...(owner instanceof LayeredConfigurationOwner
       ? {
           resetAccountService: async (
@@ -437,6 +486,10 @@ export interface ProductionWorkbenchOptions {
   /** Test/operator probe seam; production defaults to the Configuration owner probe. */
   readonly configurationProbeSeams?: ConfigurationProbeSeams;
   readonly lifecycle?: ConfigurationLifecycle;
+  /** Portal hook: invoked after admin publishes system-layer configuration sections. */
+  readonly onSystemConfigurationPublished?: (
+    sections: readonly ConfigurationSection[],
+  ) => Promise<void> | void;
 }
 export async function startProductionWorkbench(
   options: ProductionWorkbenchOptions,
@@ -654,6 +707,7 @@ async function startProductionWorkbenchOwned(
         configurationOwner,
         options.configurationProbeSeams,
         options.lifecycle,
+        options.onSystemConfigurationPublished,
       ),
     });
     return { ...http, session, application: app, close };

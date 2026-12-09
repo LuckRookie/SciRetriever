@@ -63,6 +63,7 @@ import type { QueryApplication } from "../bootstrap/application.js";
 import type { BrowserPageInfo } from "../browser/host.js";
 import {
   MEMBER_ALLOWED_SECTIONS,
+  SHARED_MODEL_PREFIX,
   type AccountServiceCategory,
 } from "../configuration/account-layer.js";
 import {
@@ -72,10 +73,13 @@ import {
   SYSTEM_SERVICES_SOURCE,
   isConfigurationProbeOwner,
   isConfigurationSection,
+  type AvailableModelEntry,
   type ConfigurationProbeRequest,
   type ConfigurationProbeResult,
   type ConfigurationSection,
   type ConfigurationServicesSource,
+  type ModelAssignmentEntry,
+  type ParsingAssignmentState,
   type TypeScriptConfigurationDiff,
   type TypeScriptConfigurationSnapshot,
   type TypeScriptCredentialEdit,
@@ -290,10 +294,22 @@ export interface WorkbenchHttpOptions {
     readonly runtime_revision?: string;
     /** Active layer source for parsing and agents captured at startup (spec §10.2). */
     readonly runtime_services?: ConfigurationServicesSource;
+    /** Resolved per-work model assignments captured at startup (ADR 0082 / spec §10.3). */
+    readonly runtime_assignments?: readonly ModelAssignmentEntry[];
+    /** Resolved parsing service source & problem captured at startup (ADR 0082 / spec §10.3). */
+    readonly runtime_parsing?: ParsingAssignmentState;
     /** Actual process assembly snapshot; null/absent means the caller cannot confirm it. */
     readonly runtime_capabilities?: WorkbenchRuntimeCapabilities | null;
     status(signal?: AbortSignal): Promise<ConfigurationReadiness>;
     read?(signal?: AbortSignal): Promise<TypeScriptConfigurationSnapshot>;
+    readProjection?(
+      snapshot: TypeScriptConfigurationSnapshot,
+      signal?: AbortSignal,
+    ): Promise<{
+      readonly assignments?: readonly ModelAssignmentEntry[];
+      readonly parsing?: ParsingAssignmentState;
+      readonly available_models?: readonly AvailableModelEntry[];
+    }>;
     /** Route-only projection; configuration reads/publications must not invoke status. */
     acquisitionRoutes?(
       snapshot: TypeScriptConfigurationSnapshot,
@@ -377,6 +393,7 @@ const CONFIGURATION_ROOT_KEYS = [
   "parsing",
   "providers",
   "models",
+  "defaults",
   "analyze",
   "proofread",
   "translation",
@@ -606,9 +623,19 @@ function runtimeConfigurationState(
   configuration: NonNullable<WorkbenchHttpOptions["configuration"]>,
   snapshot: TypeScriptConfigurationSnapshot,
   routes?: AcquisitionRouteState,
+  projection?: {
+    readonly assignments?: readonly ModelAssignmentEntry[];
+    readonly parsing?: ParsingAssignmentState;
+    readonly available_models?: readonly AvailableModelEntry[];
+  },
 ): {
   readonly services: ConfigurationServicesSource;
   readonly runtime_services: ConfigurationServicesSource;
+  readonly assignments?: readonly ModelAssignmentEntry[];
+  readonly runtime_assignments?: readonly ModelAssignmentEntry[];
+  readonly parsing?: ParsingAssignmentState;
+  readonly runtime_parsing?: ParsingAssignmentState;
+  readonly available_models?: readonly AvailableModelEntry[];
   readonly acquisition_routes?: AcquisitionRouteState;
   readonly runtime_configuration_current: boolean | null;
   readonly ordinary_configuration_restart_required: boolean | null;
@@ -650,9 +677,22 @@ function runtimeConfigurationState(
       : ordinaryRestartRequired === false && capabilityRestartRequired === false
         ? false
         : null;
+  const assignments = projection?.assignments ?? snapshot.assignments;
+  const parsing = projection?.parsing ?? snapshot.parsing;
+  const availableModels =
+    projection?.available_models ?? snapshot.available_models;
   return {
     services: snapshot.services ?? SYSTEM_SERVICES_SOURCE,
     runtime_services: configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+    ...(assignments ? { assignments } : {}),
+    ...(configuration.runtime_assignments
+      ? { runtime_assignments: configuration.runtime_assignments }
+      : {}),
+    ...(parsing ? { parsing } : {}),
+    ...(configuration.runtime_parsing
+      ? { runtime_parsing: configuration.runtime_parsing }
+      : {}),
+    ...(availableModels ? { available_models: availableModels } : {}),
     ...(routes ? { acquisition_routes: routes } : {}),
     runtime_configuration_current: current,
     ordinary_configuration_restart_required: ordinaryRestartRequired,
@@ -1944,6 +1984,16 @@ export async function startWorkbenchHttp(
           services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
           runtime_services:
             options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+          ...(snapshot?.assignments
+            ? { assignments: snapshot.assignments }
+            : {}),
+          ...(options.configuration.runtime_assignments
+            ? { runtime_assignments: options.configuration.runtime_assignments }
+            : {}),
+          ...(snapshot?.parsing ? { parsing: snapshot.parsing } : {}),
+          ...(options.configuration.runtime_parsing
+            ? { runtime_parsing: options.configuration.runtime_parsing }
+            : {}),
         });
         return;
       }
@@ -1953,12 +2003,17 @@ export async function startWorkbenchHttp(
           return;
         }
         const snapshot = await options.configuration.read();
+        const [routes, projection] = await Promise.all([
+          options.configuration.acquisitionRoutes?.(snapshot),
+          options.configuration.readProjection?.(snapshot),
+        ]);
         json(response, 200, {
           snapshot,
           ...runtimeConfigurationState(
             options.configuration,
             snapshot,
-            await options.configuration.acquisitionRoutes?.(snapshot),
+            routes,
+            projection,
           ),
         });
         return;
@@ -2562,6 +2617,16 @@ export async function startWorkbenchHttp(
           services: snapshot?.services ?? SYSTEM_SERVICES_SOURCE,
           runtime_services:
             options.configuration.runtime_services ?? SYSTEM_SERVICES_SOURCE,
+          ...(snapshot?.assignments
+            ? { assignments: snapshot.assignments }
+            : {}),
+          ...(options.configuration.runtime_assignments
+            ? { runtime_assignments: options.configuration.runtime_assignments }
+            : {}),
+          ...(snapshot?.parsing ? { parsing: snapshot.parsing } : {}),
+          ...(options.configuration.runtime_parsing
+            ? { runtime_parsing: options.configuration.runtime_parsing }
+            : {}),
         });
         return;
       }
@@ -2571,12 +2636,17 @@ export async function startWorkbenchHttp(
           return;
         }
         const snapshot = await options.configuration.read();
+        const [routes, projection] = await Promise.all([
+          options.configuration.acquisitionRoutes?.(snapshot),
+          options.configuration.readProjection?.(snapshot),
+        ]);
         json(response, 200, {
           snapshot,
           ...runtimeConfigurationState(
             options.configuration,
             snapshot,
-            await options.configuration.acquisitionRoutes?.(snapshot),
+            routes,
+            projection,
           ),
         });
         return;
@@ -2627,12 +2697,17 @@ export async function startWorkbenchHttp(
           command.baseline,
           command.sections as ConfigurationSection[],
         );
+        const [routes, projection] = await Promise.all([
+          options.configuration.acquisitionRoutes?.(snapshot),
+          options.configuration.readProjection?.(snapshot),
+        ]);
         json(response, 200, {
           snapshot,
           ...runtimeConfigurationState(
             options.configuration,
             snapshot,
-            await options.configuration.acquisitionRoutes?.(snapshot),
+            routes,
+            projection,
           ),
         });
         return;
@@ -2668,7 +2743,8 @@ export async function startWorkbenchHttp(
             (key) =>
               (key !== "network" &&
                 key !== "translation" &&
-                key !== "accounts") ||
+                key !== "accounts" &&
+                key !== "defaults") ||
               (command.configuration !== null &&
                 typeof command.configuration === "object" &&
                 Object.hasOwn(command.configuration, key)),
@@ -2679,12 +2755,17 @@ export async function startWorkbenchHttp(
           command.baseline,
           command.sections as ConfigurationSection[],
         );
+        const [routes, projection] = await Promise.all([
+          options.configuration.acquisitionRoutes?.(snapshot),
+          options.configuration.readProjection?.(snapshot),
+        ]);
         json(response, 200, {
           snapshot,
           ...runtimeConfigurationState(
             options.configuration,
             snapshot,
-            await options.configuration.acquisitionRoutes?.(snapshot),
+            routes,
+            projection,
           ),
         });
         return;
@@ -2730,13 +2811,27 @@ export async function startWorkbenchHttp(
           invalidInput();
         if (portal?.role === "member") {
           const current = await options.configuration.read?.();
-          const services = current?.services ?? SYSTEM_SERVICES_SOURCE;
+          const ownProviders = current?.configuration.providers ?? {};
+          const ownModels = current?.configuration.models ?? {};
+          const analyzeAssignment = current?.assignments?.find(
+            (a) => a.work === "analyze",
+          );
+          const ownParsingConfigured =
+            current?.parsing?.source === "own" ||
+            (typeof current?.configuration.parsing.base_url === "string" &&
+              current.configuration.parsing.base_url.length > 0 &&
+              current.parsing?.desired_source === "own");
           const allowed =
-            (command.owner === "parse" && services.parsing === "account") ||
-            ((command.owner === "provider" ||
-              command.owner === "model" ||
-              command.owner === "analyze") &&
-              services.agents === "account");
+            (command.owner === "parse" && ownParsingConfigured) ||
+            (command.owner === "provider" &&
+              typeof command.target === "string" &&
+              Object.hasOwn(ownProviders, command.target)) ||
+            (command.owner === "model" &&
+              typeof command.target === "string" &&
+              !command.target.startsWith(SHARED_MODEL_PREFIX) &&
+              Object.hasOwn(ownModels, command.target)) ||
+            (command.owner === "analyze" &&
+              analyzeAssignment?.source === "own");
           if (!allowed) {
             json(response, 403, { code: "admin-only" });
             return;

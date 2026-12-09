@@ -149,6 +149,7 @@ export function runWebWorker(
   let lifecycle: ManagedConfigurationLifecycle | undefined;
   let starting: Promise<void> | undefined, closing: Promise<void> | undefined;
   const cancelRequests = new Map<string, (accepted: boolean) => void>();
+  const publishAcks = new Map<string, () => void>();
   const send = (value: object, onSent?: () => void) => {
     if (!process.connected) {
       onSent?.();
@@ -194,6 +195,9 @@ export function runWebWorker(
       credentials,
       systemConfiguration,
       systemCredentials,
+      isIsolatedLibrary,
+      parsing,
+      internalToSharedModels,
     } = await loadAccountLibraryContext(
       request.system_home,
       request.library_home,
@@ -206,6 +210,9 @@ export function runWebWorker(
       configuration: snapshot.configuration,
       credentials,
       services: snapshot.services ?? SYSTEM_SERVICES_SOURCE,
+      ...(parsing ? { parsing } : {}),
+      ...(internalToSharedModels ? { internalToSharedModels } : {}),
+      isIsolatedLibrary,
       systemConfiguration,
       systemCredentials,
     });
@@ -229,6 +236,29 @@ export function runWebWorker(
           send(packet({ event: "cancel", request: value, nonce }));
         }),
     );
+    const notifySystemConfigPublished =
+      request.role === "admin"
+        ? (sections: readonly string[]) =>
+            new Promise<void>((resolve) => {
+              const nonce = randomUUID();
+              const timer = setTimeout(() => {
+                publishAcks.delete(nonce);
+                resolve();
+              }, 2000);
+              timer.unref();
+              publishAcks.set(nonce, () => {
+                clearTimeout(timer);
+                resolve();
+              });
+              send(
+                packet({
+                  event: "system-config-published",
+                  nonce,
+                  sections: [...sections],
+                }),
+              );
+            })
+        : undefined;
     running = await startWorkbench({
       home: request.library_home,
       systemHome: request.system_home,
@@ -240,11 +270,16 @@ export function runWebWorker(
         externalPort: request.portal_port,
       },
       lifecycle,
+      ...(notifySystemConfigPublished
+        ? { onSystemConfigurationPublished: notifySystemConfigPublished }
+        : {}),
       applicationOptions: {
         systemHome: request.system_home,
         configurationOwner: owner,
         configurationSnapshot: snapshot,
         startupCredentials: credentials,
+        isIsolatedLibrary,
+        ...(internalToSharedModels ? { internalToSharedModels } : {}),
         systemConfiguration,
         systemCredentials,
         portalGate: portalResources,
@@ -409,6 +444,14 @@ export function runWebWorker(
       if (portalResources.handleCommand(m)) return;
       if (m.command === "stop") {
         void close(0);
+        return;
+      }
+      if (m.command === "system-config-published-ack") {
+        const ack = publishAcks.get(String(m.nonce));
+        if (ack) {
+          publishAcks.delete(String(m.nonce));
+          ack();
+        }
         return;
       }
       if (m.command === "session-revoked") {

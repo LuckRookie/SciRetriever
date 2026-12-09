@@ -91,6 +91,7 @@ assets
 parsing
 providers
 models
+defaults
 analyze
 translation
 execution
@@ -302,6 +303,7 @@ Storage 的固定合同控制，不由自由配置绕过。
 | `connection_mode`          | `loopback`、`remote` 或省略 | 未配置  | 显式选择本机或远程边界。                                        |
 | `model_identity`           | 非空字符串或省略            | 未配置  | 写入 parser-neutral provenance 的部署模型身份。                 |
 | `remote_upload_authorized` | Boolean                     | `false` | 远程上传必须由 operator 明确授权；loopback 模式必须为 `false`。 |
+| `shared`                   | Boolean                     | `false` | 仅系统层有效；开启后向成员提供此统一解析服务，默认关闭。        |
 
 `content` 补全要求 `base_url`、`connection_mode` 和 `model_identity` 全部存在；远程
 模式还要求 `remote_upload_authorized = true`。当前固定实现是 MinerU 3.4.4、protocol
@@ -341,14 +343,14 @@ Provider name 来自 `[providers.<name>]` 的子表名，只允许以字母或�
 query、fragment、不规范主机、远程 IP literal 和 HTTPS loopback 都会被拒绝。
 
 Model 的唯一身份就是 TOML 子表名中的完整 `provider/model` reference；第一个 `/` 之前必须对应
-已经存在的 Provider，之后是最多 512 bytes 的 NFC、单行 UTF-8 远端 model identity。Model 只
-接受三个字段：
+已经存在的 Provider，之后是最多 512 bytes 的 NFC、单行 UTF-8 远端 model identity。Model 只接受四个字段：
 
 | 字段        | 类型                                                                    | 默认值    | 用途                                                  |
 | ----------- | ----------------------------------------------------------------------- | --------- | ----------------------------------------------------- |
 | `reasoning` | `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max` | `default` | 该 Model 的思考程度。                                 |
 | `image`     | Boolean                                                                 | `false`   | 该 Model 是否能读取图片；Download 只允许选择 `true`。 |
 | `stream`    | Boolean                                                                 | `true`    | 是否使用该 API 的流式响应；三种当前协议统一遵守。     |
+| `shared`    | Boolean                                                                 | `false`   | 仅系统层有效；开启后成员可见并可选用此模型，默认关闭。 |
 
 `default` 让 adapter 完全省略 wire reasoning 字段；其它值按适用 API 精确编码，不降级、近似映射
 或失败后重试 default。省略 `stream` 等价于 `stream = true`；开启时 adapter 请求有界 SSE 并在 Agents 内重建完整结果；
@@ -363,6 +365,15 @@ decision 与内部安全上限。
 Provider 被任一 Model 引用时不能删除；Model 被 Analyze 或 Browser 选择时也不能删除。一个
 `provider/model` 只有一份配置；需要改变思考程度时直接编辑该 Model，而不是创建本地别名、预设
 或 Profile。
+
+### `[defaults]`
+
+`[defaults]` 设置默认模型，供未单独指定模型的各类工作（摘要与分析、全文校订、文献标注、标签词表整理、补标已有文献）使用；若某类工作要求图像能力（如全文校订）而默认模型不支持图像，则跳过默认模型继续往下一步取用。系统层与账号层都可配置；系统层省略时沿用系统层 `[analyze].model`，现有配置无需迁移。
+
+```toml
+[defaults]
+model = "openai/operator-selected-model"
+```
 
 ### `[analyze]`
 

@@ -1,7 +1,9 @@
 import {
   AccountConfigurationError,
+  isInternalSharedProvider,
   LayeredConfigurationOwner,
   synthesizeTwoLayerConfiguration,
+  type InternalSharedModelInfo,
 } from "./account-layer.js";
 import {
   AccountCredentialSectionError,
@@ -12,12 +14,14 @@ import {
 } from "./credentials.js";
 import {
   ConfigurationBoundaryError,
+  effectiveDefaultModel,
   type OrdinaryConfiguration,
 } from "./index.js";
 import {
   ConfigurationOwnerError,
   SYSTEM_SERVICES_SOURCE,
   type ConfigurationServicesSource,
+  type ParsingAssignmentState,
   type TypeScriptConfigurationOwner,
 } from "./owner.js";
 
@@ -72,25 +76,26 @@ function boundAgentRoles(
   readonly providerName: string;
   readonly baseUrl: string;
 }[] {
+  const defaultModel = effectiveDefaultModel(configuration);
+  const pick = (
+    explicit: string | null,
+    requiresImage: boolean,
+  ): string | null => {
+    const usable = (ref: string | null): string | null => {
+      if (ref === null) return null;
+      const cfg = configuration.models[ref];
+      if (!cfg) return null;
+      if (requiresImage && !cfg.image) return null;
+      return ref;
+    };
+    return usable(explicit) ?? usable(defaultModel);
+  };
   const roleRefs: readonly (readonly [string, string | null])[] = [
-    ["分析", configuration.analyze.model],
-    [
-      "校订矫正",
-      configuration.proofread.model ?? configuration.analyze.model,
-    ],
-    ["文献标签", configuration.tags.model ?? configuration.analyze.model],
-    [
-      "词表整理",
-      configuration.tags.consolidation_model ??
-        configuration.tags.model ??
-        configuration.analyze.model,
-    ],
-    [
-      "标签回溯",
-      configuration.tags.backfill_model ??
-        configuration.tags.model ??
-        configuration.analyze.model,
-    ],
+    ["分析", pick(configuration.analyze.model, false)],
+    ["校订矫正", pick(configuration.proofread.model, true)],
+    ["文献标签", pick(configuration.tags.model, false)],
+    ["词表整理", pick(configuration.tags.consolidation_model, false)],
+    ["标签回溯", pick(configuration.tags.backfill_model, false)],
     ...(includeBrowser && configuration.browser.enabled
       ? ([["browser", configuration.browser.model]] as const)
       : []),
@@ -125,12 +130,17 @@ function assertProviderCredential(
   baseUrl: string,
   role: string,
   reference: string,
+  sharedInfo?: InternalSharedModelInfo,
 ): void {
+  const displayProvider = sharedInfo
+    ? `管理员提供的服务 ${sharedInfo.sysProvider}`
+    : `模型服务 ${providerName}`;
+  const displayRef = sharedInfo ? sharedInfo.displayRef : reference;
   const parsed = cleanOrigin(baseUrl);
   if (!parsed) {
     throw new ConfigurationStartupPreflightError(
       "configuration-invalid",
-      `模型服务 ${providerName} 的地址无效。`,
+      `${displayProvider} 的地址无效。`,
     );
   }
   const present = bundlePreview(credentials).sections.some(
@@ -144,13 +154,13 @@ function assertProviderCredential(
   if (parsed.local && present) {
     throw new ConfigurationStartupPreflightError(
       "configuration-credential-invalid",
-      `本机模型服务 ${providerName} 不应保存密钥。`,
+      `本机${displayProvider}不应保存密钥。`,
     );
   }
   if (!parsed.local && !present) {
     throw new ConfigurationStartupPreflightError(
       "configuration-credential-missing",
-      `模型服务 ${providerName} 没有填密钥（${role}模型 ${reference} 用到它）。`,
+      `${displayProvider}没有填密钥（${role}模型 ${displayRef} 用到它）。`,
     );
   }
 }
@@ -158,38 +168,55 @@ function assertProviderCredential(
 /**
  * Verify that the synthesized configuration and credentials satisfy every
  * runtime startup requirement (bound model provider keys and remote parsing
- * bearer tokens) without reading or exposing secret values.
+ * bearer tokens) without reading or exposing secret values (spec §10.4).
  */
 export function validateStartupConfigurationAndCredentials(input: {
   readonly configuration: OrdinaryConfiguration;
   readonly credentials: CredentialBundle;
   readonly services: ConfigurationServicesSource;
+  readonly parsing?: ParsingAssignmentState;
+  readonly internalToSharedModels?: ReadonlyMap<
+    string,
+    InternalSharedModelInfo
+  >;
+  readonly isIsolatedLibrary?: boolean;
   readonly systemConfiguration?: OrdinaryConfiguration;
   readonly systemCredentials?: CredentialBundle;
 }): void {
   const { configuration, credentials, services } = input;
+  const isMember = input.isIsolatedLibrary === true;
 
   // 1. Validate credentials for all bound Agents models (mirrors buildAgentBindings).
   const checkedProviders = new Set<string>();
-  for (const binding of boundAgentRoles(
-    configuration,
-    services.agents !== "account",
-  )) {
+  for (const binding of boundAgentRoles(configuration, !isMember)) {
     const key = `${binding.providerName}\0${binding.baseUrl}`;
     if (checkedProviders.has(key)) continue;
     checkedProviders.add(key);
+    const sharedInfo =
+      input.internalToSharedModels?.get(binding.reference) ??
+      (isInternalSharedProvider(binding.providerName)
+        ? {
+            internalRef: binding.reference,
+            internalProvider: binding.providerName,
+            systemRef: binding.reference,
+            displayRef: `shared:${binding.reference}`,
+            sysProvider: binding.providerName,
+            model: binding.reference.slice(binding.reference.indexOf("/") + 1),
+          }
+        : undefined);
     assertProviderCredential(
       credentials,
       binding.providerName,
       binding.baseUrl,
       binding.role,
       binding.reference,
+      sharedInfo,
     );
   }
 
-  // When Agents uses the account layer, Browser model remains system-owned.
+  // Browser model is always system-owned for isolated member libraries.
   if (
-    services.agents === "account" &&
+    isMember &&
     input.systemConfiguration &&
     input.systemCredentials &&
     input.systemConfiguration.browser.enabled &&
@@ -212,10 +239,17 @@ export function validateStartupConfigurationAndCredentials(input: {
   }
 
   // 2. Validate remote parsing completeness and bearer token.
+  // When a member's parsing is unavailable (`source === null`, e.g. `not-shared`),
+  // parsing stays unavailable without blocking startup.
+  const parsingSource = input.parsing?.source;
+  if (isMember && parsingSource === null) return;
+
   const parsing = configuration.parsing;
   if (parsing.connection_mode === "remote") {
     const enforceRemoteCreds =
-      services.parsing === "account" || parsing.remote_upload_authorized;
+      parsingSource === "own" ||
+      services.parsing === "account" ||
+      parsing.remote_upload_authorized;
     if (enforceRemoteCreds) {
       if (!parsing.base_url) {
         throw new ConfigurationStartupPreflightError(
@@ -247,7 +281,9 @@ export function validateStartupConfigurationAndCredentials(input: {
       if (!hasToken) {
         throw new ConfigurationStartupPreflightError(
           "configuration-credential-missing",
-          `解析服务（${parsed.origin}）没有填访问令牌。`,
+          parsingSource === "shared"
+            ? "管理员提供的远程解析服务没有填访问令牌。"
+            : `解析服务（${parsed.origin}）没有填访问令牌。`,
         );
       }
     }
@@ -277,6 +313,9 @@ export async function preflightConfigurationBeforeApply(
         configuration: synthesized.configuration,
         credentials: synthesized.credentials,
         services: synthesized.services,
+        parsing: synthesized.parsing,
+        internalToSharedModels: synthesized.internalToSharedModels,
+        isIsolatedLibrary: true,
         systemConfiguration: systemSnapshot.configuration,
         systemCredentials,
       });
@@ -289,6 +328,7 @@ export async function preflightConfigurationBeforeApply(
       configuration: snapshot.configuration,
       credentials,
       services: SYSTEM_SERVICES_SOURCE,
+      isIsolatedLibrary: false,
     });
   } catch (error) {
     if (error instanceof ConfigurationStartupPreflightError) throw error;
@@ -301,30 +341,30 @@ export async function preflightConfigurationBeforeApply(
     if (error instanceof AccountCredentialSectionError) {
       throw new ConfigurationStartupPreflightError(
         "account-configuration-invalid",
-        error.message,
+        error.reason,
       );
     }
     if (error instanceof CredentialBoundaryError) {
       throw new ConfigurationStartupPreflightError(
         "configuration-credential-invalid",
-        "Credentials file is invalid or unreadable.",
+        "缺少运行所需的密钥，或密钥文件有误。",
       );
     }
     if (error instanceof ConfigurationOwnerError) {
       throw new ConfigurationStartupPreflightError(
         "configuration-invalid",
-        error.reason ?? "Configuration validation failed.",
+        error.reason ?? "配置未通过校验。",
       );
     }
     if (error instanceof ConfigurationBoundaryError) {
       throw new ConfigurationStartupPreflightError(
         "configuration-invalid",
-        "Configuration file is invalid.",
+        "配置文件有误。",
       );
     }
     throw new ConfigurationStartupPreflightError(
       "configuration-invalid",
-      "Configuration failed pre-apply validation.",
+      "启动前校验未通过，请检查配置与密钥。",
     );
   }
 }

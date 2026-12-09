@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import {
   LayeredConfigurationOwner,
   synthesizeTwoLayerConfiguration,
+  type InternalSharedModelInfo,
 } from "./account-layer.js";
 import { loadCredentialBundle, type CredentialBundle } from "./credentials.js";
 import type { OrdinaryConfiguration } from "./index.js";
@@ -9,6 +10,8 @@ import {
   SYSTEM_SERVICES_SOURCE,
   TypeScriptConfigurationOwner,
   type ConfigurationServicesSource,
+  type ModelAssignmentEntry,
+  type ParsingAssignmentState,
   type TypeScriptConfigurationSnapshot,
 } from "./owner.js";
 
@@ -23,12 +26,18 @@ export interface AccountLibraryContext {
   readonly systemConfiguration: OrdinaryConfiguration;
   readonly systemCredentials: CredentialBundle;
   readonly services: ConfigurationServicesSource;
+  readonly assignments?: readonly ModelAssignmentEntry[];
+  readonly parsing?: ParsingAssignmentState;
+  readonly internalToSharedModels?: ReadonlyMap<
+    string,
+    InternalSharedModelInfo
+  >;
 }
 
 /**
  * Load system-layer configuration and credentials while isolating catalog/artifact
- * paths and synthesizing any account-layer overrides (`[parsing]` / Agents) for
- * isolated account libraries (spec §§2, 9.5, 10).
+ * paths and synthesizing any account-layer overrides (ADR 0082 / spec §§2, 9.5, 10)
+ * for isolated account libraries.
  * Shared by portal library workers, CLI `--account`, and stdio MCP `--account`.
  * Never writes member paths or member services back to system `config.toml`.
  */
@@ -82,6 +91,8 @@ export async function loadAccountLibraryContext(
     revision: synthesized.revision,
     configuration: synthesized.configuration,
     services: synthesized.services,
+    assignments: synthesized.assignments,
+    parsing: synthesized.parsing,
   };
   return {
     systemHome: sys,
@@ -94,5 +105,8 @@ export async function loadAccountLibraryContext(
     systemConfiguration: rawSnapshot.configuration,
     systemCredentials,
     services: synthesized.services,
+    assignments: synthesized.assignments,
+    parsing: synthesized.parsing,
+    internalToSharedModels: synthesized.internalToSharedModels,
   };
 }

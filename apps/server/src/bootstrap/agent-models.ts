@@ -1,29 +1,33 @@
-import type { OrdinaryConfiguration } from "../configuration/index.js";
+import {
+  effectiveDefaultModel,
+  type OrdinaryConfiguration,
+} from "../configuration/index.js";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
 export function configuredAgentModels(configuration: OrdinaryConfiguration) {
   const values = [];
+  const defaultModel = effectiveDefaultModel(configuration);
+  const pick = (
+    explicit: string | null,
+    requiresImage: boolean,
+  ): string | null => {
+    const usable = (ref: string | null): string | null => {
+      if (ref === null) return null;
+      const cfg = configuration.models[ref];
+      if (!cfg) return null;
+      if (requiresImage && !cfg.image) return null;
+      return ref;
+    };
+    return usable(explicit) ?? usable(defaultModel);
+  };
   const roleModels: readonly [
     import("../agents/protocol.js").AgentRole,
     string | null,
   ][] = [
-    ["analysis", configuration.analyze.model],
-    [
-      "proofreading",
-      configuration.proofread.model ?? configuration.analyze.model,
-    ],
-    ["tagging", configuration.tags.model ?? configuration.analyze.model],
-    [
-      "tag-consolidation",
-      configuration.tags.consolidation_model ??
-        configuration.tags.model ??
-        configuration.analyze.model,
-    ],
-    [
-      "tag-backfill",
-      configuration.tags.backfill_model ??
-        configuration.tags.model ??
-        configuration.analyze.model,
-    ],
+    ["analysis", pick(configuration.analyze.model, false)],
+    ["proofreading", pick(configuration.proofread.model, true)],
+    ["tagging", pick(configuration.tags.model, false)],
+    ["tag-consolidation", pick(configuration.tags.consolidation_model, false)],
+    ["tag-backfill", pick(configuration.tags.backfill_model, false)],
     [
       "browser",
       configuration.browser.enabled ? configuration.browser.model : null,

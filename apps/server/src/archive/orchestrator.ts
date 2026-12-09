@@ -97,6 +97,7 @@ export interface ArchiveRuntime {
   readonly checkQuota?: (
     category: QuotaCategory,
     signal?: AbortSignal,
+    work?: import("../configuration/owner.js").ModelWork,
   ) => Promise<void>;
   /**
    * Parse a part that has no raw parse for the deployment profile yet: Web, CLI
@@ -944,7 +945,11 @@ export class ArchiveOrchestrator {
       return;
     }
     if (["metadata", "tags", "layers", "translate", "align"].includes(step)) {
-      await this.runtime.checkQuota?.("agents", signal);
+      await this.runtime.checkQuota?.(
+        "agents",
+        signal,
+        step === "tags" ? "tags" : "analyze",
+      );
     }
     const start = performance.now();
     let output: Record<string, unknown> = {};

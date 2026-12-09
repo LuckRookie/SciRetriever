@@ -404,6 +404,10 @@ export class ProcessingTaskService {
         readonly agents: "account" | "system";
         readonly parsing: "account" | "system";
       };
+      readonly isWorkShared?: (
+        work: import("../../configuration/owner.js").ModelWork,
+      ) => boolean;
+      readonly isParsingShared?: () => boolean;
     },
   ) {
     if (
@@ -538,11 +542,25 @@ export class ProcessingTaskService {
       if (category && pauseInfo.category && pauseInfo.category !== category)
         continue;
       const targetCategory = pauseInfo.category ?? category;
-      if (
-        targetCategory &&
-        this.portalQuota &&
-        this.portalQuota.services[targetCategory] === "system"
-      ) {
+      const needsCategoryQuota =
+        targetCategory === "parsing"
+          ? this.portalQuota?.isParsingShared
+            ? this.portalQuota.isParsingShared()
+            : this.portalQuota?.services.parsing === "system"
+          : targetCategory === "agents"
+            ? this.portalQuota?.services.agents === "system" ||
+              (this.portalQuota?.isWorkShared !== undefined &&
+                (
+                  [
+                    "analyze",
+                    "proofread",
+                    "tags",
+                    "tag_consolidation",
+                    "tag_backfill",
+                  ] as const
+                ).some((w) => this.portalQuota!.isWorkShared!(w)))
+            : false;
+      if (targetCategory && this.portalQuota && needsCategoryQuota) {
         const check = await this.portalQuota.client.checkQuota(targetCategory);
         if (!check.allowed) continue;
       }
@@ -560,9 +578,19 @@ export class ProcessingTaskService {
   private async assertQuota(
     category: QuotaCategory,
     signal?: AbortSignal,
+    work?: import("../../configuration/owner.js").ModelWork,
   ): Promise<void> {
-    if (!this.portalQuota || this.portalQuota.services[category] !== "system")
+    if (!this.portalQuota) return;
+    if (category === "parsing") {
+      const usesShared = this.portalQuota.isParsingShared
+        ? this.portalQuota.isParsingShared()
+        : this.portalQuota.services.parsing === "system";
+      if (!usesShared) return;
+    } else if (work && this.portalQuota.isWorkShared) {
+      if (!this.portalQuota.isWorkShared(work)) return;
+    } else if (this.portalQuota.services[category] !== "system") {
       return;
+    }
     const check = await this.portalQuota.client.checkQuota(category, signal);
     if (!check.allowed) {
       throw new QuotaExhaustedError(category, check.used, check.limit);
@@ -1369,7 +1397,7 @@ export class ProcessingTaskService {
           case "backfill-tags": {
             if (!this.runtime.tags)
               throw new ProcessingTaskError("tags-unavailable");
-            await this.assertQuota("agents", signal);
+            await this.assertQuota("agents", signal, "tag_backfill");
             return this.runtime.tags.backfill(
               operation.request.tag_ids,
               false,
@@ -1384,7 +1412,7 @@ export class ProcessingTaskService {
           case "run-processor": {
             if (!this.runtime.processors)
               throw new ProcessingTaskError("processor-unavailable");
-            await this.assertQuota("agents", signal);
+            await this.assertQuota("agents", signal, "analyze");
             return this.runtime.processors.execute(operation.request, signal);
           }
           case "parse-documents": {
@@ -1409,7 +1437,7 @@ export class ProcessingTaskService {
               throw new ProcessingTaskError(
                 "original-text-bibliography-unavailable",
               );
-            await this.assertQuota("agents", signal);
+            await this.assertQuota("agents", signal, "analyze");
             return {
               ...(await this.runtime.originalTextBibliography.readOne(
                 operation.request.literature_id,

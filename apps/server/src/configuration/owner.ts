@@ -96,12 +96,20 @@ import {
   DEFAULT_ACCOUNTS_BROWSER_SESSIONS,
   DEFAULT_ACCOUNTS_MODEL_CONCURRENCY,
   DEFAULT_ACCOUNTS_PARSING_CONCURRENCY,
+  effectiveDefaultModel,
+  parseToml,
   readConfigurationBytes,
   parseConfiguration,
   publishConfiguration,
   type AccountsConfig,
+  type DefaultsConfig,
+  type ModelConfig,
   type OrdinaryConfiguration,
 } from "./index.js";
+import {
+  recordServiceProbeResult,
+  type ServiceProbeRecord,
+} from "./service-probe-state.js";
 
 export class ConfigurationOwnerError extends Error {
   constructor(
@@ -137,22 +145,97 @@ export const SYSTEM_SERVICES_SOURCE: ConfigurationServicesSource =
     agents: "system",
   });
 
+export type ModelWork =
+  | "analyze"
+  | "proofread"
+  | "tags"
+  | "tag_consolidation"
+  | "tag_backfill";
+
+export type AssignmentWork = "default" | ModelWork;
+
+export type ModelAssignmentVia =
+  | "own-work"
+  | "own-default"
+  | "admin-work"
+  | "admin-default"
+  | "none";
+
+export const MODEL_WORKS: readonly ModelWork[] = Object.freeze([
+  "analyze",
+  "proofread",
+  "tags",
+  "tag_consolidation",
+  "tag_backfill",
+]);
+
+export interface ModelAssignmentEntry {
+  readonly work: AssignmentWork;
+  /** Public reference ("shared:<p>/<m>" for shared models, "<own>/<m>" for own models, or null). */
+  readonly model: string | null;
+  readonly source: "shared" | "own" | null;
+  readonly via: ModelAssignmentVia;
+  readonly problem: "selection-unavailable" | null;
+  /** The account's saved selection (even if currently unavailable), or null when not explicitly chosen. */
+  readonly selected?: string | null;
+}
+
+export interface ParsingAssignmentState {
+  readonly source: "shared" | "own" | null;
+  readonly desired_source?: "shared" | "own";
+  readonly problem: "not-shared" | null;
+  readonly shared_available?: boolean;
+  readonly shared_last_test?: ServiceProbeRecord | null;
+}
+
+export type AvailableModelEntry =
+  | {
+      readonly reference: string;
+      readonly source: "shared";
+      readonly provider: string;
+      readonly model: string;
+      readonly image: boolean;
+      readonly stream: boolean;
+      readonly reasoning: ModelConfig["reasoning"];
+      readonly last_test: ServiceProbeRecord | null;
+      readonly shared?: boolean;
+    }
+  | {
+      readonly reference: string;
+      readonly source: "own";
+      readonly provider: string;
+      readonly model: string;
+      readonly api: string;
+      readonly base_url: string;
+      readonly credential_present: boolean;
+      readonly image: boolean;
+      readonly stream: boolean;
+      readonly reasoning: ModelConfig["reasoning"];
+      readonly last_test: ServiceProbeRecord | null;
+      readonly shared?: boolean;
+    };
+
 export type ConfigurationSection =
   | "network"
   | "paths"
   | "sources"
   | "providers"
   | "models"
+  | "defaults"
   | "proofread"
   | "tags"
   | "analyze"
   | "browser"
-  | "parsing";
+  | "parsing"
+  | "accounts";
 
 export interface TypeScriptConfigurationSnapshot {
   readonly revision: string;
   readonly configuration: OrdinaryConfiguration;
   readonly services?: ConfigurationServicesSource;
+  readonly assignments?: readonly ModelAssignmentEntry[];
+  readonly parsing?: ParsingAssignmentState;
+  readonly available_models?: readonly AvailableModelEntry[];
 }
 
 export interface TypeScriptConfigurationDiff
@@ -168,11 +251,13 @@ export const CONFIGURATION_SECTIONS: readonly ConfigurationSection[] = [
   "sources",
   "providers",
   "models",
+  "defaults",
   "tags",
   "proofread",
   "analyze",
   "browser",
   "parsing",
+  "accounts",
 ] as const;
 
 const MAX_BYTES = 1_048_576;
@@ -277,22 +362,72 @@ function writeTable(
 }
 
 function accountsSectionForRender(
-  accounts: AccountsConfig,
+  accounts: AccountsConfig | undefined,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (accounts.data_root !== null) out.data_root = accounts.data_root;
-  if (accounts.default_agents_quota !== null)
+  if (!accounts) return out;
+  if (accounts.data_root !== null && accounts.data_root !== undefined)
+    out.data_root = accounts.data_root;
+  if (
+    accounts.default_agents_quota !== null &&
+    accounts.default_agents_quota !== undefined
+  )
     out.default_agents_quota = accounts.default_agents_quota;
-  if (accounts.default_parsing_quota !== null)
+  if (
+    accounts.default_parsing_quota !== null &&
+    accounts.default_parsing_quota !== undefined
+  )
     out.default_parsing_quota = accounts.default_parsing_quota;
-  if (accounts.model_concurrency !== DEFAULT_ACCOUNTS_MODEL_CONCURRENCY)
+  if (
+    accounts.model_concurrency !== undefined &&
+    accounts.model_concurrency !== DEFAULT_ACCOUNTS_MODEL_CONCURRENCY
+  )
     out.model_concurrency = accounts.model_concurrency;
-  if (accounts.parsing_concurrency !== DEFAULT_ACCOUNTS_PARSING_CONCURRENCY)
+  if (
+    accounts.parsing_concurrency !== undefined &&
+    accounts.parsing_concurrency !== DEFAULT_ACCOUNTS_PARSING_CONCURRENCY
+  )
     out.parsing_concurrency = accounts.parsing_concurrency;
-  if (accounts.browser_sessions !== DEFAULT_ACCOUNTS_BROWSER_SESSIONS)
+  if (
+    accounts.browser_sessions !== undefined &&
+    accounts.browser_sessions !== DEFAULT_ACCOUNTS_BROWSER_SESSIONS
+  )
     out.browser_sessions = accounts.browser_sessions;
-  if (Object.keys(accounts.model_weights).length > 0)
+  if (accounts.model_weights && Object.keys(accounts.model_weights).length > 0)
     out.model_weights = accounts.model_weights;
+  return out;
+}
+
+function parsingSectionForRender(
+  parsing: OrdinaryConfiguration["parsing"],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    archive_profile: parsing.archive_profile,
+    base_url: parsing.base_url,
+    connection_mode: parsing.connection_mode,
+    model_identity: parsing.model_identity,
+    remote_upload_authorized: parsing.remote_upload_authorized,
+  };
+  if (parsing.shared) out.shared = true;
+  return out;
+}
+
+function defaultsSectionForRender(
+  defaults: DefaultsConfig | undefined,
+): Record<string, unknown> {
+  if (!defaults || defaults.model === null || defaults.model === undefined) {
+    return {};
+  }
+  return { model: defaults.model };
+}
+
+function modelSectionForRender(model: ModelConfig): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    reasoning: model.reasoning,
+    image: model.image,
+    stream: model.stream,
+  };
+  if (model.shared) out.shared = true;
   return out;
 }
 
@@ -304,6 +439,7 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
     "paths",
     "sources",
     "parsing",
+    "defaults",
     "tags",
     "proofread",
     "translation",
@@ -320,7 +456,11 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
         ? (root[section] ?? parseOutboundNetworkConfiguration())
         : section === "accounts"
           ? accountsSectionForRender(configuration.accounts)
-          : root[section]) as Record<string, unknown>,
+          : section === "parsing"
+            ? parsingSectionForRender(configuration.parsing)
+            : section === "defaults"
+              ? defaultsSectionForRender(configuration.defaults)
+              : root[section]) as Record<string, unknown>,
     );
   for (const [provider, value] of Object.entries(configuration.providers))
     writeTable(
@@ -329,11 +469,7 @@ function renderConfiguration(configuration: OrdinaryConfiguration): string {
       value as unknown as Record<string, unknown>,
     );
   for (const [model, value] of Object.entries(configuration.models))
-    writeTable(
-      lines,
-      ["models", model],
-      value as unknown as Record<string, unknown>,
-    );
+    writeTable(lines, ["models", model], modelSectionForRender(value));
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
@@ -357,7 +493,13 @@ function renderSections(
       [section],
       (section === "network"
         ? (root[section] ?? parseOutboundNetworkConfiguration())
-        : root[section]) as Record<string, unknown>,
+        : section === "accounts"
+          ? accountsSectionForRender(configuration.accounts)
+          : section === "parsing"
+            ? parsingSectionForRender(configuration.parsing)
+            : section === "defaults"
+              ? defaultsSectionForRender(configuration.defaults)
+              : root[section]) as Record<string, unknown>,
     );
   }
   if (sections.includes("providers"))
@@ -369,11 +511,7 @@ function renderSections(
       );
   if (sections.includes("models"))
     for (const [model, value] of Object.entries(configuration.models))
-      writeTable(
-        lines,
-        ["models", model],
-        value as unknown as Record<string, unknown>,
-      );
+      writeTable(lines, ["models", model], modelSectionForRender(value));
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
@@ -570,17 +708,19 @@ function readiness(
       parserConfigured ? "set-credential" : "configure",
     );
   }
+  const effectiveAnalyzeModel =
+    configuration.analyze.model ?? effectiveDefaultModel(configuration);
   add(
     "analyze",
     "content",
-    configuration.analyze.model !== null,
+    effectiveAnalyzeModel !== null,
     "analysis-configuration-incomplete",
     "configure",
   );
   add(
     "analyze",
     "reference",
-    configuration.analyze.model !== null,
+    effectiveAnalyzeModel !== null,
     "analysis-configuration-incomplete",
     "configure",
   );
@@ -732,6 +872,8 @@ function validateCredentialEdit(
  * share one revision check and one filesystem lock.
  */
 export class TypeScriptConfigurationOwner {
+  readonly isAccountLayered: boolean = false;
+
   constructor(
     readonly home = homedir(),
     readonly networkResolver?: import("../network/policy.js").Resolver,
@@ -883,11 +1025,61 @@ export class TypeScriptConfigurationOwner {
     if (revision(baseline) !== current.revision)
       throw new ConfigurationOwnerError("configuration-conflict");
     const merged = { ...current.configuration } as OrdinaryConfiguration;
-    for (const section of sections)
-      (merged as unknown as Record<string, unknown>)[section] = sectionValue(
-        candidate,
-        section,
-      );
+    for (const section of sections) {
+      if (section === "accounts") {
+        // Spec §11.1: web/UI publish of `[accounts]` allows only default quotas and
+        // concurrency caps; `data_root` and `model_weights` stay config-file-only.
+        let rawAccounts: Record<string, unknown> | undefined;
+        try {
+          const parsedRaw = parseToml(payload);
+          if (
+            parsedRaw.accounts &&
+            typeof parsedRaw.accounts === "object" &&
+            !Array.isArray(parsedRaw.accounts)
+          ) {
+            rawAccounts = parsedRaw.accounts as Record<string, unknown>;
+          }
+        } catch {
+          invalid();
+        }
+        if (
+          rawAccounts &&
+          Object.hasOwn(rawAccounts, "data_root") &&
+          candidate.accounts.data_root !==
+            current.configuration.accounts.data_root
+        ) {
+          throw new ConfigurationOwnerError(
+            "configuration-invalid",
+            "data_root 只能在配置文件中修改。",
+          );
+        }
+        if (
+          rawAccounts &&
+          Object.hasOwn(rawAccounts, "model_weights") &&
+          !same(
+            candidate.accounts.model_weights,
+            current.configuration.accounts.model_weights,
+          )
+        ) {
+          throw new ConfigurationOwnerError(
+            "configuration-invalid",
+            "model_weights 只能在配置文件中修改。",
+          );
+        }
+        (merged as unknown as Record<string, unknown>).accounts = Object.freeze(
+          {
+            ...candidate.accounts,
+            data_root: current.configuration.accounts.data_root,
+            model_weights: current.configuration.accounts.model_weights,
+          },
+        );
+      } else {
+        (merged as unknown as Record<string, unknown>)[section] = sectionValue(
+          candidate,
+          section,
+        );
+      }
+    }
     // Validate the committed graph: selected exits may belong to an untouched section.
     await validateNetworkServiceDns(
       merged.network,
@@ -920,6 +1112,45 @@ export class TypeScriptConfigurationOwner {
     sections: readonly ConfigurationSection[],
     signal?: AbortSignal,
   ): Promise<TypeScriptConfigurationSnapshot> {
+    if (
+      sections.includes("accounts") &&
+      configuration &&
+      typeof configuration === "object" &&
+      !Array.isArray(configuration)
+    ) {
+      const cfg = configuration as Record<string, unknown>;
+      const rawAccounts = cfg.accounts;
+      if (
+        rawAccounts !== undefined &&
+        rawAccounts !== null &&
+        typeof rawAccounts === "object" &&
+        !Array.isArray(rawAccounts)
+      ) {
+        const current = await this.read(signal);
+        const rec = rawAccounts as Record<string, unknown>;
+        if (
+          Object.hasOwn(rec, "data_root") &&
+          (rec.data_root ?? null) !== current.configuration.accounts.data_root
+        ) {
+          throw new ConfigurationOwnerError(
+            "configuration-invalid",
+            "data_root 只能在配置文件中修改。",
+          );
+        }
+        if (
+          Object.hasOwn(rec, "model_weights") &&
+          !same(
+            rec.model_weights ?? {},
+            current.configuration.accounts.model_weights,
+          )
+        ) {
+          throw new ConfigurationOwnerError(
+            "configuration-invalid",
+            "model_weights 只能在配置文件中修改。",
+          );
+        }
+      }
+    }
     let payload: string;
     try {
       payload = renderConfigurationText(configuration as OrdinaryConfiguration);
@@ -1550,7 +1781,45 @@ export class ConfigurationProbeSession {
       throw new ConfigurationProbeError("configuration-probe-invalid");
     }
     this.checkCancelled(options.signal);
-    return this.finalize(owner, target, value, started);
+    const finalized = this.finalize(owner, target, value, started);
+    if (!this.owner.isAccountLayered) {
+      const tested_at = new Date().toISOString();
+      const modelsUpdate: Record<string, ServiceProbeRecord> = {};
+      let parsingUpdate: ServiceProbeRecord | undefined;
+      const effectiveAnalyzeRef =
+        this.configuration.analyze.model ??
+        effectiveDefaultModel(this.configuration);
+      if (owner === "model" && target) {
+        modelsUpdate[target] = { outcome: finalized.outcome, tested_at };
+      } else if (owner === "analyze" && effectiveAnalyzeRef) {
+        modelsUpdate[effectiveAnalyzeRef] = {
+          outcome: finalized.outcome,
+          tested_at,
+        };
+      } else if (owner === "parse") {
+        parsingUpdate = { outcome: finalized.outcome, tested_at };
+      } else if (owner === "all" && finalized.results) {
+        for (const item of finalized.results) {
+          if (item.owner === "parse") {
+            parsingUpdate = { outcome: item.outcome, tested_at };
+          } else if (item.owner === "analyze" && effectiveAnalyzeRef) {
+            modelsUpdate[effectiveAnalyzeRef] = {
+              outcome: item.outcome,
+              tested_at,
+            };
+          }
+        }
+      }
+      if (Object.keys(modelsUpdate).length > 0 || parsingUpdate) {
+        await recordServiceProbeResult(this.owner.home, {
+          ...(Object.keys(modelsUpdate).length > 0
+            ? { models: modelsUpdate }
+            : {}),
+          ...(parsingUpdate ? { parsing: parsingUpdate } : {}),
+        }).catch(() => undefined);
+      }
+    }
+    return finalized;
   }
 
   private async probeProxy(options: {
@@ -1975,7 +2244,8 @@ export class ConfigurationProbeSession {
     const resolved =
       reference ??
       (owner === "analyze"
-        ? this.configuration.analyze.model
+        ? (this.configuration.analyze.model ??
+          effectiveDefaultModel(this.configuration))
         : this.configuration.browser.model);
     if (resolved === null)
       return draft(
@@ -2583,7 +2853,8 @@ export class ConfigurationProbeSession {
     items.push(
       this.item(
         "analyze",
-        this.configuration.analyze.model,
+        this.configuration.analyze.model ??
+          effectiveDefaultModel(this.configuration),
         await this.probeAgentModel("analyze", null, false, options),
         started,
       ),

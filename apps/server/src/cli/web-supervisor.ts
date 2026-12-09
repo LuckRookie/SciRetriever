@@ -23,13 +23,19 @@ import { parseConfigurationApplyState } from "@sciretriever/contracts";
 import {
   readAccountLayerConfig,
   resetAccountServiceFilesOnDisk,
+  resolveAccountServiceAssignments,
   type AccountServiceResetScope,
 } from "../configuration/account-layer.js";
-import type { ConfigurationServicesSource } from "../configuration/owner.js";
+import type {
+  ConfigurationServicesSource,
+  ModelAssignmentEntry,
+  ParsingAssignmentState,
+} from "../configuration/owner.js";
 import {
   loadConfiguration,
   parseConfiguration,
   resolveAccountsDataRoot,
+  type OrdinaryConfiguration,
 } from "../configuration/index.js";
 import { unmanagedApply, sourceDetails } from "../configuration/sources.js";
 import { createLogger } from "../logging/index.js";
@@ -204,6 +210,9 @@ interface ManagedLibraryContext {
   readonly onOperatorStop: () => void;
   readonly onProtocolFailure: () => void;
   readonly onAdminHandoffApplied?: () => void;
+  readonly onAdminConfigPublished?: (
+    sections: readonly string[],
+  ) => Promise<void>;
   readonly onQuotaCheck: (
     accountId: string,
     category: QuotaCategory,
@@ -372,7 +381,12 @@ class ManagedLibraryProcess {
     // ready (a failed start) is escalated, so the portal does not hang.
     if (worker !== undefined && this.readyWorkers.has(worker)) {
       if (!(await raceTimeout(graceMs)))
-        this.diagnostic("web-worker-stop-stuck", undefined, undefined, worker.pid);
+        this.diagnostic(
+          "web-worker-stop-stuck",
+          undefined,
+          undefined,
+          worker.pid,
+        );
       await this.childExited;
       return;
     }
@@ -1245,6 +1259,23 @@ class ManagedLibraryProcess {
           this.applyRun?.catch(() => undefined) ?? Promise.resolve()
         ).then(() => this.handoff(request));
         void this.applyRun.catch(() => undefined);
+      } else if (message.event === "system-config-published") {
+        const nonce = typeof message.nonce === "string" ? message.nonce : "";
+        const sections = Array.isArray(message.sections)
+          ? message.sections.filter((s): s is string => typeof s === "string")
+          : [];
+        void (
+          this.alwaysOn && this.ctx.onAdminConfigPublished
+            ? this.ctx.onAdminConfigPublished(sections).catch(() => undefined)
+            : Promise.resolve()
+        ).finally(() => {
+          this.post(worker, {
+            command: "system-config-published-ack",
+            version: 1,
+            generation,
+            nonce,
+          });
+        });
       } else if (message.event === "cancel") {
         const request = message.request as { request_id?: unknown };
         const accepted =
@@ -1722,27 +1753,30 @@ export async function startWebSupervisor(
     return run;
   }
 
-  async function detectAccountServices(
+  async function detectAccountServiceSummary(
     account: AccountRecord,
-  ): Promise<ConfigurationServicesSource> {
+    systemConfig: OrdinaryConfiguration,
+  ): Promise<{
+    readonly services: ConfigurationServicesSource;
+    readonly assignments?: readonly ModelAssignmentEntry[];
+    readonly parsing?: ParsingAssignmentState;
+  }> {
     if (
       account.role === "admin" ||
       resolve(account.library_home) === systemHome
     ) {
-      return { parsing: "system", agents: "system" };
+      return { services: { parsing: "system", agents: "system" } };
     }
     try {
       const { layer } = await readAccountLayerConfig(account.library_home);
+      const plan = resolveAccountServiceAssignments(systemConfig, layer);
       return {
-        parsing: layer?.parsing !== undefined ? "account" : "system",
-        agents:
-          layer?.providers !== undefined &&
-          Object.keys(layer.providers).length > 0
-            ? "account"
-            : "system",
+        services: plan.services,
+        assignments: plan.assignments,
+        parsing: plan.parsing,
       };
     } catch {
-      return { parsing: "system", agents: "system" };
+      return { services: { parsing: "system", agents: "system" } };
     }
   }
 
@@ -1938,6 +1972,44 @@ export async function startWebSupervisor(
                   }
                 });
                 markNonAdminLibrariesStale();
+              },
+              onAdminConfigPublished: async (sections: readonly string[]) => {
+                if (sections.includes("accounts")) {
+                  await refreshResourceLimits();
+                  for (const openLib of libraries.values()) {
+                    if (openLib.isOpen) {
+                      await notifyQuotaAvailableForAccount(
+                        openLib.accountId,
+                        ACCOUNT_QUOTA_CATEGORIES,
+                      );
+                    }
+                  }
+                }
+                if (
+                  sections.some((s) =>
+                    [
+                      "models",
+                      "parsing",
+                      "providers",
+                      "defaults",
+                      "analyze",
+                      "proofread",
+                      "tags",
+                    ].includes(s),
+                  )
+                ) {
+                  const recycles: Promise<boolean>[] = [];
+                  for (const lib of libraries.values()) {
+                    if (lib.alwaysOn) continue;
+                    if (lib.isOpen || lib.isStarting) {
+                      lib.configStale = true;
+                      recycles.push(
+                        recycleIfIdle(lib, "web-config-stale-close"),
+                      );
+                    }
+                  }
+                  await Promise.allSettled(recycles);
+                }
               },
             }
           : {}),
@@ -2186,16 +2258,26 @@ export async function startWebSupervisor(
       getAccountUsage: async (accountId) => {
         const account = store.findAccountById(accountId);
         if (!account) return null;
-        const [fresh, services] = await Promise.all([
-          readSystemConfiguration(),
-          detectAccountServices(account),
-        ]);
+        const fresh = await readSystemConfiguration();
+        const serviceSummary = await detectAccountServiceSummary(
+          account,
+          fresh,
+        );
         const month = localYearMonth(getNow());
         const summary = store.getUsageSummary(accountId, month, {
           agents: fresh.accounts.default_agents_quota,
           parsing: fresh.accounts.default_parsing_quota,
         });
-        return { ...summary, services };
+        return {
+          ...summary,
+          services: serviceSummary.services,
+          ...(serviceSummary.assignments
+            ? { assignments: serviceSummary.assignments }
+            : {}),
+          ...(serviceSummary.parsing
+            ? { parsing: serviceSummary.parsing }
+            : {}),
+        };
       },
       onQuotaChanged: async (accountId, categories) => {
         await notifyQuotaAvailableForAccount(accountId, categories);

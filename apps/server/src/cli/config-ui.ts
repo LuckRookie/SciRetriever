@@ -761,7 +761,12 @@ async function modelsPage(
         ...copyConfig(snapshot.configuration),
         models: {
           ...snapshot.configuration.models,
-          [reference]: { reasoning, image, stream },
+          [reference]: {
+            reasoning,
+            image,
+            stream,
+            shared: snapshot.configuration.models[reference]?.shared ?? false,
+          },
         },
       };
       await publishWithReview(
@@ -980,6 +985,7 @@ async function parsePage(
         connection_mode: null,
         model_identity: null,
         remote_upload_authorized: false,
+        shared: false,
       },
     };
   else {
@@ -1019,6 +1025,7 @@ async function parsePage(
         connection_mode: mode,
         model_identity: modelIdentity,
         remote_upload_authorized: authorized,
+        shared: current.shared,
       },
     };
   }

@@ -92,6 +92,7 @@ describe("ordinary configuration boundary", () => {
       connection_mode: null,
       model_identity: null,
       remote_upload_authorized: false,
+      shared: false,
     });
   });
 
@@ -116,6 +117,7 @@ policy_overrides = [{ rate_limit_group = "browser-generic", minimum_start_interv
       reasoning: "default",
       image: true,
       stream: false,
+      shared: false,
     });
     expect(configuration.sources.metadata.providers).toEqual([
       "crossref",
@@ -148,6 +150,7 @@ base_url = "https://example.invalid/v1"
       reasoning: "default",
       image: false,
       stream: true,
+      shared: false,
     });
   });
 

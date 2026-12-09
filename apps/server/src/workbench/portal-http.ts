@@ -13,7 +13,11 @@ import {
 import type { Duplex } from "node:stream";
 import { parseStrictJsonObject } from "@sciretriever/contracts";
 import type { AccountServiceResetScope } from "../configuration/account-layer.js";
-import type { ConfigurationServicesSource } from "../configuration/owner.js";
+import type {
+  ConfigurationServicesSource,
+  ModelAssignmentEntry,
+  ParsingAssignmentState,
+} from "../configuration/owner.js";
 import {
   AUTH_PUBLIC_ASSETS,
   LOGIN_BODY_BYTES,
@@ -106,6 +110,8 @@ export interface PortalAccountManager {
 
 export interface PortalAccountUsagePayload extends AccountUsageSummary {
   readonly services: ConfigurationServicesSource;
+  readonly assignments?: readonly ModelAssignmentEntry[];
+  readonly parsing?: ParsingAssignmentState;
 }
 
 export interface PortalHttpOptions {

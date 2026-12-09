@@ -19,7 +19,9 @@ import {
 } from "../src/cli/web-supervisor.js";
 import {
   AccountConfigurationError,
+  INTERNAL_SHARED_PROVIDER_PREFIX,
   synthesizeTwoLayerConfiguration,
+  toInternalSharedProvider,
 } from "../src/configuration/account-layer.js";
 import {
   bundlePreview,
@@ -191,6 +193,7 @@ connection_mode = "remote"
 base_url = "https://sys-mineru.example/api"
 model_identity = "sys-mineru"
 remote_upload_authorized = true
+shared = true
 
 [providers.sys]
 api = "openai-responses"
@@ -200,6 +203,7 @@ base_url = "https://sys-llm.example/v1"
 reasoning = "default"
 image = false
 stream = true
+shared = true
 
 [models."sys/vlm"]
 reasoning = "default"
@@ -282,23 +286,33 @@ origin = "https://sys-llm.example"
         }),
       ).rejects.toMatchObject({ code: "account-configuration-invalid" });
     }
-    expect(res1.configuration.providers.sys?.base_url).toBe(
+    const internalSys = toInternalSharedProvider("sys");
+    expect(res1.configuration.providers[internalSys]?.base_url).toBe(
       "https://sys-llm.example/v1",
     );
-    expect(res1.configuration.analyze.model).toBe("sys/m");
-    // System mineru credential is NOT leaked when parsing is account-owned; system LLM key IS kept.
+    expect(res1.configuration.analyze.model).toBe(`${internalSys}/m`);
+    expect(res1.assignments.find((a) => a.work === "analyze")).toMatchObject({
+      model: "shared:sys/m",
+      source: "shared",
+      via: "admin-work",
+      problem: null,
+    });
+    // System mineru credential is NOT leaked when parsing is account-owned;
+    // system LLM key is bound under the internal shared provider name.
     const prev1 = bundlePreview(res1.credentials).sections;
     expect(prev1.some((s) => s.section === "mineru")).toBe(false);
-    expect(prev1.some((s) => s.section === "providers.sys")).toBe(true);
+    expect(prev1.some((s) => s.section === `providers.${internalSys}`)).toBe(
+      true,
+    );
 
-    // 2. Account layer has [providers.x], [models."x/m"], [analyze].model = "x/m" (no [tags].model):
-    //    Agents uses account exclusively; [tags]/[proofread] fall back to x/m, NEVER to sys/m;
-    //    system browser.model stays valid without polluting account models.
+    // 2. Account layer has [providers.x], [models."x/m"] (image = true), [defaults].model = "x/m":
+    //    Per ADR 0082, every unchosen work uses member's own default model (`x/m`, via `own-default`),
+    //    and system browser.model stays valid without polluting account models.
     const accAgents = await makeTempDir("sciretriever-2l-agents-");
     await mkdir(join(accAgents, ".sciretriever"), { mode: 0o700 });
     await writeFile(
       join(accAgents, ".sciretriever", "config.toml"),
-      `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n\n[models."x/m"]\nimage = false\nstream = true\n\n[analyze]\nmodel = "x/m"\n`,
+      `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n\n[models."x/m"]\nimage = true\nstream = true\n\n[defaults]\nmodel = "x/m"\n`,
       { mode: 0o600 },
     );
     await writeFile(
@@ -306,8 +320,49 @@ origin = "https://sys-llm.example"
       `[providers.x]\napi_key = "x-secret"\norigin = "https://x.example"\n`,
       { mode: 0o600 },
     );
+    const unsharedSystemConfig = parseConfiguration(`
+[parsing]
+connection_mode = "remote"
+base_url = "https://sys-mineru.example/api"
+model_identity = "sys-mineru"
+remote_upload_authorized = true
+shared = true
+
+[providers.sys]
+api = "openai-responses"
+base_url = "https://sys-llm.example/v1"
+
+[models."sys/m"]
+reasoning = "default"
+image = false
+stream = true
+
+[models."sys/vlm"]
+reasoning = "default"
+image = true
+stream = true
+
+[analyze]
+model = "sys/m"
+max_input_bytes = 200000
+
+[proofread]
+model = "sys/m"
+max_concurrent_pages = 4
+
+[tags]
+model = "sys/m"
+consolidation_model = "sys/m"
+backfill_model = "sys/m"
+max_per_literature = 8
+
+[browser]
+enabled = true
+profile = "default"
+model = "sys/vlm"
+`);
     const res2 = await synthesizeTwoLayerConfiguration({
-      systemConfiguration: systemConfig,
+      systemConfiguration: unsharedSystemConfig,
       systemRevision: sysRev,
       systemCredentials,
       accountHome: accAgents,
@@ -317,9 +372,9 @@ origin = "https://sys-llm.example"
     expect(Object.keys(res2.configuration.models)).toEqual(["x/m"]);
     expect(res2.configuration.analyze.model).toBe("x/m");
     expect(res2.configuration.analyze.max_input_bytes).toBe(200000);
-    expect(res2.configuration.tags.model).toBeNull();
+    expect(res2.configuration.tags.model).toBe("x/m");
     expect(res2.configuration.tags.max_per_literature).toBe(8);
-    expect(res2.configuration.proofread.model).toBeNull();
+    expect(res2.configuration.proofread.model).toBe("x/m");
     expect(res2.configuration.proofread.max_concurrent_pages).toBe(4);
     expect(res2.configuration.browser.model).toBe("sys/vlm");
     const agentRoles = configuredAgentModels(res2.configuration);
@@ -341,8 +396,28 @@ origin = "https://sys-llm.example"
     expect(prev2.some((s) => s.section === "providers.sys")).toBe(false);
     expect(prev2.some((s) => s.section === "mineru")).toBe(true);
 
-    // 3. Rejects account layer referencing system model, disallowed section, disallowed field,
-    //    disallowed credential section, bad file mode, and symlink.
+    // 3. Account layer referencing an unprefixed non-own model marks selection-unavailable
+    //    without blocking boot (spec §10.3), while disallowed sections/fields/creds/modes/symlinks fail.
+    const accMissingRef = await makeTempDir("sciretriever-2l-missingref-");
+    await mkdir(join(accMissingRef, ".sciretriever"), { mode: 0o700 });
+    await writeFile(
+      join(accMissingRef, ".sciretriever", "config.toml"),
+      `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n[models."x/m"]\n[tags]\nmodel = "sys/m"\n`,
+      { mode: 0o600 },
+    );
+    const resMissingRef = await synthesizeTwoLayerConfiguration({
+      systemConfiguration: systemConfig,
+      systemRevision: sysRev,
+      systemCredentials,
+      accountHome: accMissingRef,
+    });
+    expect(
+      resMissingRef.assignments.find((a) => a.work === "tags"),
+    ).toMatchObject({
+      problem: "selection-unavailable",
+      model: "shared:sys/m",
+      via: "admin-work",
+    });
     const expectInvalid = async (
       setup: (dir: string) => Promise<void>,
       expectedSubstring: string,
@@ -387,10 +462,10 @@ origin = "https://sys-llm.example"
       (dir) =>
         writeFile(
           join(dir, ".sciretriever", "config.toml"),
-          `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n[models."x/m"]\n[tags]\nmodel = "sys/m"\n`,
+          `[providers.x]\napi = "openai-responses"\nbase_url = "https://x.example/v1"\n[models."x/m"]\nshared = true\n`,
           { mode: 0o600 },
         ),
-      "未通过校验",
+      "不允许自己配置的项：models.x/m.shared",
     );
     await expectInvalid(
       (dir) =>
@@ -534,6 +609,7 @@ origin = "https://sys-llm.example"
 connection_mode = "loopback"
 base_url = "http://127.0.0.1:18081"
 model_identity = "sys-mineru"
+shared = true
 
 [providers.sys]
 api = "openai-responses"
@@ -543,6 +619,7 @@ base_url = "http://127.0.0.1:18080/v1"
 reasoning = "default"
 image = false
 stream = true
+shared = true
 
 [analyze]
 model = "sys/m"
@@ -689,6 +766,9 @@ max_input_bytes = 250000
           stream: true,
         },
       },
+      defaults: {
+        model: "myprov/chat",
+      },
       analyze: {
         ...(read1.snapshot.configuration.analyze as object),
         model: "myprov/chat",
@@ -697,7 +777,7 @@ max_input_bytes = 250000
     const saveAgents = await alice.call("/api/configuration/publish-json", {
       configuration: aliceCandidate,
       baseline: read1.snapshot.revision,
-      sections: ["providers", "models", "analyze"],
+      sections: ["providers", "models", "defaults", "analyze"],
     });
     expect(saveAgents.status).toBe(200);
     const savedBody = (await saveAgents.json()) as {
@@ -941,6 +1021,18 @@ max_input_bytes = 250000
       };
       services: { parsing: string; agents: string };
       runtime_services: { parsing: string; agents: string };
+      assignments: {
+        work: string;
+        model: string | null;
+        source: string | null;
+        via: string | null;
+        problem: string | null;
+      }[];
+      available_models: {
+        reference: string;
+        source: string;
+        base_url?: string;
+      }[];
       runtime_configuration_current: boolean;
     };
     expect(readFinal.services).toEqual({ parsing: "system", agents: "system" });
@@ -949,10 +1041,26 @@ max_input_bytes = 250000
       agents: "system",
     });
     expect(readFinal.runtime_configuration_current).toBe(true);
-    expect(Object.keys(readFinal.snapshot.configuration.providers)).toEqual([
-      "sys",
+    // Member read view never exposes system providers or internal shared provider names.
+    expect(Object.keys(readFinal.snapshot.configuration.providers)).toEqual([]);
+    expect(JSON.stringify(readFinal)).not.toContain(
+      INTERNAL_SHARED_PROVIDER_PREFIX,
+    );
+    expect(JSON.stringify(readFinal)).not.toContain("127.0.0.1:18080");
+    expect(
+      readFinal.assignments.find((a) => a.work === "analyze"),
+    ).toMatchObject({
+      model: "shared:sys/m",
+      source: "shared",
+      via: "admin-work",
+      problem: null,
+    });
+    expect(readFinal.available_models).toEqual([
+      expect.objectContaining({
+        reference: "shared:sys/m",
+        source: "shared",
+      }),
     ]);
-    expect(readFinal.snapshot.configuration.analyze.model).toBe("sys/m");
 
     // Admin and Bob PIDs STILL untouched, and system config.toml untouched!
     expect(() => process.kill(adminPidBefore, 0)).not.toThrow();

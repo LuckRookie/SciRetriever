@@ -1123,32 +1123,45 @@ export async function loadAccountCredentialBundle(
 }
 
 /**
- * Compose an effective runtime CredentialBundle from system and account layers (spec §10.2).
- * Literature source credentials, proxy, and cloakbrowser always come from the system layer.
- * `[mineru]` and `[providers.*]` come exclusively from whichever layer owns that service class.
+ * Compose an effective runtime CredentialBundle from system and account layers (ADR 0082 / spec §10.3).
+ * - Literature source credentials, proxy, and cloakbrowser always come from the system layer.
+ * - `[mineru]` comes from the account layer (`"own"`), system layer (`"shared"`), or neither (`null`).
+ * - `[providers.*]` contains ALL member own providers from `accountBundle`, PLUS system provider
+ *   credentials re-keyed under process-local internal names (`sharedProviders: internal -> sysProvider`)
+ *   so shared models and own models coexist without collision or credential leakage.
  */
 export function composeLayeredCredentialBundle(
   systemBundle: CredentialBundle,
   accountBundle: CredentialBundle,
-  services: {
-    readonly parsing: "account" | "system";
-    readonly agents: "account" | "system";
+  options: {
+    readonly parsing: "shared" | "own" | null;
+    readonly sharedProviders: ReadonlyMap<string, string>;
   },
 ): CredentialBundle {
   const sys = bundles.get(systemBundle as object);
   const acc = bundles.get(accountBundle as object);
   if (!sys || !acc) invalid();
   const providers = cloneClaims(sys.providers);
-  const models = cloneClaims(
-    services.agents === "account" ? acc.models : sys.models,
-  );
+  const models = cloneClaims(acc.models);
+  for (const [internalProvider, sysProvider] of options.sharedProviders) {
+    for (const claim of sys.models.values()) {
+      if (claim.provider !== sysProvider) continue;
+      const rekeyed: CredentialClaims = {
+        ...claim,
+        provider: internalProvider,
+      };
+      models.set(grantKey(internalProvider, claim.field), rekeyed);
+    }
+  }
   const core = new Map<string, CredentialClaims>();
   for (const [key, claim] of sys.core) {
     if (claim.provider !== "mineru") core.set(key, { ...claim });
   }
-  const mineruSource = services.parsing === "account" ? acc.core : sys.core;
-  for (const [key, claim] of mineruSource) {
-    if (claim.provider === "mineru") core.set(key, { ...claim });
+  if (options.parsing === "own" || options.parsing === "shared") {
+    const mineruSource = options.parsing === "own" ? acc.core : sys.core;
+    for (const [key, claim] of mineruSource) {
+      if (claim.provider === "mineru") core.set(key, { ...claim });
+    }
   }
   const previews: CredentialSectionPreview[] = [];
   for (const item of sys.preview.sections) {
@@ -1156,17 +1169,26 @@ export function composeLayeredCredentialBundle(
       continue;
     previews.push(item);
   }
-  const mineruPreviews =
-    services.parsing === "account"
-      ? acc.preview.sections
-      : sys.preview.sections;
-  for (const item of mineruPreviews) {
-    if (item.section === "mineru") previews.push(item);
+  if (options.parsing === "own" || options.parsing === "shared") {
+    const mineruPreviews =
+      options.parsing === "own" ? acc.preview.sections : sys.preview.sections;
+    for (const item of mineruPreviews) {
+      if (item.section === "mineru") previews.push(item);
+    }
   }
-  const modelPreviews =
-    services.agents === "account" ? acc.preview.sections : sys.preview.sections;
-  for (const item of modelPreviews) {
+  for (const item of acc.preview.sections) {
     if (item.section.startsWith("providers.")) previews.push(item);
+  }
+  for (const [internalProvider, sysProvider] of options.sharedProviders) {
+    const sysSection = `providers.${sysProvider}`;
+    for (const item of sys.preview.sections) {
+      if (item.section === sysSection) {
+        previews.push({
+          ...item,
+          section: `providers.${internalProvider}`,
+        });
+      }
+    }
   }
   return makeBundle(providers, models, core, previews);
 }
