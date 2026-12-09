@@ -2706,20 +2706,31 @@ export async function runCli(
         ...(error instanceof WebKeyFileError
           ? { key_file: error.keyFile, reason: error.reason }
           : {}),
+        ...(error instanceof WebSupervisorError && error.reason
+          ? { reason: error.reason }
+          : {}),
         ...(args[0] === "web"
           ? {
               next_action:
                 error instanceof WebKeyFileError
                   ? `Web 密钥文件无效（${error.keyFile}，${error.reason}）；请删掉这个文件后重新启动服务。`
-                  : error instanceof WorkbenchAccessError
-                    ? error.code === "web-password-required"
-                      ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to use or generate web-key."
-                      : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
-                    : configuration
-                      ? "Check sciretriever config status and the configured catalog/artifact paths."
-                      : catalog
-                        ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
-                        : "Check the local port, build assets and configuration before restarting Web.",
+                  : error instanceof WebSupervisorError &&
+                      error.code === "socket-dir-invalid"
+                    ? "Check ownership, symlink status and 0700 permissions of the private runtime socket directory before restarting Web."
+                    : error instanceof WorkbenchAccessError
+                      ? error.code === "web-password-required"
+                        ? "Set SCIRETRIEVER_WEB_PASSWORD to at least 12 characters, or unset it to use or generate web-key."
+                        : "Use web --port 4174. Optional --host accepts an IPv4 listening address. --origin is no longer needed or supported."
+                      : configuration ||
+                          (error instanceof WebSupervisorError &&
+                            (error.code === "configuration-invalid" ||
+                              error.code ===
+                                "configuration-credential-invalid" ||
+                              error.code === "account-configuration-invalid"))
+                        ? "Check sciretriever config status and the configured catalog/artifact paths."
+                        : catalog
+                          ? "Check the configured catalog parent directory and inspect any existing catalog with sciretriever storage schema-inspect; only the current catalog layout is supported."
+                          : "Check the local port, build assets and configuration before restarting Web.",
             }
           : {}),
         ...(error instanceof ProcessorQueryError

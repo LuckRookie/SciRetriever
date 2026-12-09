@@ -42,10 +42,8 @@ import {
 import {
   ACCOUNT_QUOTA_CATEGORIES,
   AccountStore,
-  accountSocketPath,
   computeAgentsUsageAmount,
   localYearMonth,
-  portalRunDir,
   type AccountQuotaCategory,
   type AccountRecord,
   type AccountRole,
@@ -61,6 +59,11 @@ import {
   type PortalLibraryStatus,
 } from "../workbench/portal-http.js";
 import { PortalResourceCoordinator } from "../workbench/portal-resources.js";
+import {
+  PortalSocketDirError,
+  resolveAccountSocketPath,
+  type PortalSocketRuntimeEnv,
+} from "../workbench/socket-path.js";
 import { resolveWebKeyFile, WebKeyFileError } from "../workbench/web-key.js";
 
 export const WEB_LIFECYCLE_PROTOCOL = 1;
@@ -121,6 +124,8 @@ export interface WebSupervisorOptions {
     pid?: number;
     exit_code?: number | null;
     signal?: string | null;
+    failure_code?: string;
+    reason?: string;
   }) => void;
   /** Internal package/isolated-process seam; the public CLI never accepts a worker path. */
   readonly workerEntry?: string;
@@ -130,6 +135,8 @@ export interface WebSupervisorOptions {
   readonly beforeMigrationCommit?: (db: DatabaseSync) => void;
   /** Internal test seam: override `/proc/self/mountinfo` reader for filesystem checks. */
   readonly readMountInfo?: () => Promise<string>;
+  /** Internal test seam: override XDG_RUNTIME_DIR / tmpDir / uid for short private socket dir resolution. */
+  readonly runtimeEnv?: PortalSocketRuntimeEnv;
   /** Internal test seam: override idle shutdown timeout (default LIBRARY_IDLE_TIMEOUT_MS). */
   readonly idleTimeoutMs?: number;
   /** Internal test seam: override idle/stale sweep interval. */
@@ -146,6 +153,8 @@ export interface WebSupervisorOptions {
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
   readonly startupTimeoutMs?: number;
+  /** Internal test seam: override graceful worker stop wait before SIGTERM/SIGKILL escalation. */
+  readonly stopTimeoutMs?: number;
 }
 
 interface Inspector {
@@ -155,11 +164,19 @@ interface Inspector {
   external_busy?: boolean;
 }
 
-const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+const sleep = (ms: number) =>
+  new Promise<void>((done) => {
+    const timer = setTimeout(done, ms);
+    timer.unref();
+  });
 
 export class WebSupervisorError extends Error {
-  constructor(readonly code: string) {
-    super("web supervisor failed");
+  constructor(
+    readonly code: string,
+    readonly reason?: string,
+  ) {
+    super(reason ? `${code}: ${reason}` : code);
+    this.name = "WebSupervisorError";
   }
 }
 
@@ -258,6 +275,9 @@ class ManagedLibraryProcess {
     }
   >();
   private childExited: Promise<void> = Promise.resolve();
+  /** Workers that reported ready: they hold a library and are never killed on a stuck stop. */
+  private readonly readyWorkers = new WeakSet<ChildProcess>();
+  private startupTimer: ReturnType<typeof setTimeout> | undefined;
   private resolveFirst!: (v: WorkerReady) => void;
   private rejectFirst!: (e: unknown) => void;
   readonly firstReady: Promise<WorkerReady>;
@@ -318,11 +338,69 @@ class ManagedLibraryProcess {
     this.lastRequestedAt = Date.now();
   }
 
+  private clearStartupTimer(): void {
+    if (this.startupTimer !== undefined) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = undefined;
+    }
+  }
+
+  private async waitForChildExit(
+    worker: ChildProcess | undefined,
+    graceMs: number,
+  ): Promise<void> {
+    const isAlive = () =>
+      worker !== undefined &&
+      worker.exitCode === null &&
+      worker.signalCode === null;
+    const raceTimeout = async (ms: number): Promise<boolean> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          this.childExited.then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), ms);
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    // A worker that served a library is only reported when its stop hangs,
+    // never killed (01 4.3.3, spec 10 3.4). Only one that never became
+    // ready (a failed start) is escalated, so the portal does not hang.
+    if (worker !== undefined && this.readyWorkers.has(worker)) {
+      if (!(await raceTimeout(graceMs)))
+        this.diagnostic("web-worker-stop-stuck", undefined, undefined, worker.pid);
+      await this.childExited;
+      return;
+    }
+    if (await raceTimeout(graceMs)) return;
+    if (isAlive()) {
+      try {
+        worker!.kill("SIGTERM");
+      } catch {
+        // Process already exited.
+      }
+      if (await raceTimeout(1500)) return;
+    }
+    if (isAlive()) {
+      try {
+        worker!.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+      await raceTimeout(1000);
+    }
+  }
+
   private diagnostic(
     code: string,
     exit_code?: number | null,
     signal?: string | null,
     pid?: number,
+    extra?: { readonly failure_code?: string; readonly reason?: string },
   ) {
     this.ctx.options.onDiagnostic?.({
       code,
@@ -331,6 +409,8 @@ class ManagedLibraryProcess {
       ...(pid === undefined ? {} : { pid }),
       ...(exit_code === undefined ? {} : { exit_code }),
       ...(signal === undefined ? {} : { signal }),
+      ...(extra?.failure_code ? { failure_code: extra.failure_code } : {}),
+      ...(extra?.reason ? { reason: extra.reason } : {}),
     });
   }
 
@@ -694,19 +774,34 @@ class ManagedLibraryProcess {
       env: process.env,
     });
     this.child = worker;
+    this.clearStartupTimer();
     const startupTimer = setTimeout(() => {
+      if (this.startupTimer === startupTimer) this.startupTimer = undefined;
       startupFailed = true;
       this.failureCode ??= "web-startup-timeout";
-      this.failureReason ??= "Library process timed out during startup.";
-      this.diagnostic("web-startup-timeout");
+      this.failureReason ??= "文献库启动超时。";
+      log.error("library-startup-timeout", {
+        account_id: this.accountId,
+        generation,
+        failure_code: this.failureCode,
+        failure_reason: this.failureReason,
+      });
+      this.diagnostic("web-startup-timeout", undefined, undefined, undefined, {
+        failure_code: this.failureCode,
+        reason: this.failureReason,
+      });
       this.settleStartupWaiter(null);
-      this.rejectFirst(new WebSupervisorError("web-startup-timeout"));
+      this.rejectFirst(
+        new WebSupervisorError(this.failureCode, this.failureReason),
+      );
       if (this.alwaysOn && !this.hasBeenReady) this.ctx.onProtocolFailure();
       else {
         this.failed = true;
         this.post(worker, { command: "stop", version: 1, generation });
       }
     }, this.ctx.options.startupTimeoutMs ?? 60000);
+    startupTimer.unref();
+    this.startupTimer = startupTimer;
 
     let resolveExit!: () => void;
     this.childExited = new Promise<void>((done) => {
@@ -720,6 +815,7 @@ class ManagedLibraryProcess {
         typeof unknownMessage !== "object" ||
         Array.isArray(unknownMessage)
       ) {
+        this.clearStartupTimer();
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
         this.settleStartupWaiter(null);
@@ -733,6 +829,7 @@ class ManagedLibraryProcess {
       }
       const message = unknownMessage as Record<string, unknown>;
       if (message.version !== 1 || message.generation !== generation) {
+        this.clearStartupTimer();
         startupFailed = true;
         this.diagnostic("web-ipc-invalid");
         this.settleStartupWaiter(null);
@@ -745,7 +842,7 @@ class ManagedLibraryProcess {
         return;
       }
       if (message.event === "ready") {
-        clearTimeout(startupTimer);
+        this.clearStartupTimer();
         if (this.portalStopping || this.gracefulStopping) {
           this.post(worker, { command: "stop", version: 1, generation });
           return;
@@ -790,6 +887,7 @@ class ManagedLibraryProcess {
           socket_path: this.socketPath,
         };
         workerReady = true;
+        this.readyWorkers.add(worker);
         this.hasBeenReady = true;
         this.ready = r;
         this.diagnostic("web-worker-ready", undefined, undefined, r.pid);
@@ -1166,6 +1264,7 @@ class ManagedLibraryProcess {
           accepted,
         });
       } else if (message.event === "startup-failed") {
+        this.clearStartupTimer();
         startupFailed = true;
         this.failed = true;
         const code =
@@ -1179,18 +1278,30 @@ class ManagedLibraryProcess {
             : "Library process failed during startup.";
         this.failureCode = code;
         this.failureReason = reason;
+        log.error("library-startup-failed", {
+          account_id: this.accountId,
+          generation,
+          failure_code: code,
+          failure_reason: reason,
+        });
         if (
           code === "web-key-file-invalid" &&
           typeof message.key_file === "string"
         ) {
-          this.diagnostic(code);
+          this.diagnostic(code, undefined, undefined, undefined, {
+            failure_code: code,
+            reason,
+          });
           this.settleStartupWaiter(null);
           this.rejectFirst(new WebKeyFileError(message.key_file, reason));
         } else if (
           code === "catalog-addition-required" &&
           typeof message.addition === "string"
         ) {
-          this.diagnostic(code);
+          this.diagnostic(code, undefined, undefined, undefined, {
+            failure_code: code,
+            reason,
+          });
           this.settleStartupWaiter(null);
           this.rejectFirst(
             new CatalogSchemaError(code, undefined, message.addition),
@@ -1200,9 +1311,13 @@ class ManagedLibraryProcess {
             code === "account-configuration-invalid"
               ? code
               : "web-startup-failed",
+            undefined,
+            undefined,
+            undefined,
+            { failure_code: code, reason },
           );
           this.settleStartupWaiter(null);
-          this.rejectFirst(new WebSupervisorError(code));
+          this.rejectFirst(new WebSupervisorError(code, reason));
         }
       } else if (message.event === "operator-stop") {
         operatorStopped = true;
@@ -1243,19 +1358,30 @@ class ManagedLibraryProcess {
     });
 
     worker.once("error", () => {
-      clearTimeout(startupTimer);
+      this.clearStartupTimer();
       this.ctx.resources.releaseOwner(ownerKey);
       startupFailed = true;
       this.failed = true;
       this.failureCode ??= "web-worker-start-failed";
       this.failureReason ??= "Library worker process failed to launch.";
-      this.diagnostic("web-worker-start-failed");
+      this.diagnostic(
+        "web-worker-start-failed",
+        undefined,
+        undefined,
+        undefined,
+        {
+          failure_code: this.failureCode,
+          reason: this.failureReason,
+        },
+      );
       this.settleStartupWaiter(null);
-      this.rejectFirst(new WebSupervisorError("web-worker-start-failed"));
+      this.rejectFirst(
+        new WebSupervisorError(this.failureCode, this.failureReason),
+      );
     });
 
     worker.once("exit", (code, signal) => {
-      clearTimeout(startupTimer);
+      this.clearStartupTimer();
       this.ctx.resources.releaseOwner(ownerKey);
       resolveExit();
       this.cancelPending();
@@ -1294,7 +1420,10 @@ class ManagedLibraryProcess {
         void this.releaseLocks();
         if (!this.firstSettled) {
           this.rejectFirst(
-            new WebSupervisorError(this.failureCode ?? "web-startup-failed"),
+            new WebSupervisorError(
+              this.failureCode ?? "web-startup-failed",
+              this.failureReason ?? undefined,
+            ),
           );
         }
         return;
@@ -1371,16 +1500,22 @@ class ManagedLibraryProcess {
       this.backingOff = false;
       this.configStale = false;
       this.applyCancelled = true;
+      this.clearStartupTimer();
+      this.cancelPending();
       this.settleStartupWaiter(null);
       this.diagnostic(reason);
-      if (this.child) {
-        this.post(this.child, {
+      const worker = this.child;
+      if (worker) {
+        this.post(worker, {
           command: "stop",
           version: 1,
           generation: this.generation,
         });
       }
-      await this.childExited;
+      await this.waitForChildExit(
+        worker,
+        this.ctx.options.stopTimeoutMs ?? 5000,
+      );
       await this.applyRun;
       await this.releaseLocks();
       this.ready = undefined;
@@ -1414,11 +1549,14 @@ class ManagedLibraryProcess {
   }
 
   async stop(protocolFailed = false): Promise<void> {
+    const worker = this.child;
     if (!this.portalStopping) {
       this.portalStopping = true;
       this.gracefulStopping = true;
       this.backingOff = false;
       this.applyCancelled = true;
+      this.clearStartupTimer();
+      this.cancelPending();
       this.settleStartupWaiter(null);
       this.update({
         state: protocolFailed ? "failed" : "stopping",
@@ -1435,8 +1573,8 @@ class ManagedLibraryProcess {
             }
           : {}),
       });
-      if (this.child) {
-        this.post(this.child, {
+      if (worker) {
+        this.post(worker, {
           command: "stop",
           version: 1,
           generation: this.generation,
@@ -1444,7 +1582,11 @@ class ManagedLibraryProcess {
       }
     }
     await this.closingRun;
-    await this.childExited;
+    await this.waitForChildExit(
+      worker ?? this.child,
+      this.ctx.options.stopTimeoutMs ??
+        (protocolFailed || this.failed ? 2000 : 5000),
+    );
     await this.applyRun;
     await this.releaseLocks();
   }
@@ -1550,8 +1692,11 @@ export async function startWebSupervisor(
 
   let portal: PortalHttpServer | undefined;
   const libraries = new Map<string, ManagedLibraryProcess>();
+  /** Portal-owned mapping from account_id to its resolved Unix socket path (handles short-hash fallback). */
+  const socketPathsByAccount = new Map<string, string>();
   let adminAccountId = "";
   let stopping = false;
+  let stopPromise: Promise<void> | undefined;
   let protocolFailed = false;
   let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
   let monthCheckTimer: ReturnType<typeof setInterval> | undefined;
@@ -1726,11 +1871,35 @@ export async function startWebSupervisor(
     return run;
   }
 
-  function getOrCreateLibrary(account: {
-    readonly account_id: string;
-    readonly role: AccountRole;
-    readonly library_home: string;
-  }): ManagedLibraryProcess {
+  async function resolveSocketPathForAccount(
+    accountId: string,
+  ): Promise<string> {
+    const cached = socketPathsByAccount.get(accountId);
+    if (cached) return cached;
+    try {
+      const resolved = await resolveAccountSocketPath(
+        systemHome,
+        accountId,
+        options.runtimeEnv,
+      );
+      socketPathsByAccount.set(accountId, resolved.socketPath);
+      return resolved.socketPath;
+    } catch (error: unknown) {
+      if (error instanceof PortalSocketDirError) {
+        throw new WebSupervisorError(error.code, error.reason);
+      }
+      throw error;
+    }
+  }
+
+  function getOrCreateLibrary(
+    account: {
+      readonly account_id: string;
+      readonly role: AccountRole;
+      readonly library_home: string;
+    },
+    socketPath: string,
+  ): ManagedLibraryProcess {
     let lib = libraries.get(account.account_id);
     if (!lib) {
       const alwaysOn = account.account_id === adminAccountId;
@@ -1740,7 +1909,7 @@ export async function startWebSupervisor(
         alwaysOn,
         libraryHome: account.library_home,
         systemHome,
-        socketPath: accountSocketPath(systemHome, account.account_id),
+        socketPath,
         entry,
         portal: portal!,
         resources,
@@ -1872,7 +2041,28 @@ export async function startWebSupervisor(
         if (!freshAccount || freshAccount.status !== "active") {
           return { kind: "error", code: "library-unavailable" };
         }
-        const lib = getOrCreateLibrary(freshAccount);
+        let socketPath: string;
+        try {
+          socketPath = await resolveSocketPathForAccount(
+            freshAccount.account_id,
+          );
+        } catch (error: unknown) {
+          log.error("member-socket-dir-invalid", {
+            account_id: freshAccount.account_id,
+            code:
+              error instanceof WebSupervisorError
+                ? error.code
+                : "socket-dir-invalid",
+            reason:
+              error instanceof WebSupervisorError
+                ? error.reason
+                : error instanceof Error
+                  ? error.message
+                  : "socket directory invalid",
+          });
+          return { kind: "error", code: "library-unavailable" };
+        }
+        const lib = getOrCreateLibrary(freshAccount, socketPath);
         await lib.waitClosing();
         const postCloseAccount = store.findAccountById(accountId);
         if (!postCloseAccount || postCloseAccount.status !== "active") {
@@ -1933,30 +2123,27 @@ export async function startWebSupervisor(
     return { ok: true, socketPath };
   }
 
-  async function stop(): Promise<void> {
-    if (!stopping) {
-      stopping = true;
+  function stop(): Promise<void> {
+    if (stopPromise) return stopPromise;
+    stopping = true;
+    stopPromise = (async () => {
       if (idleSweepTimer) clearInterval(idleSweepTimer);
       if (monthCheckTimer) clearInterval(monthCheckTimer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
-      await portal?.stopAccepting();
+      await portal?.stopAccepting().catch(() => undefined);
       await Promise.allSettled(
         [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
       );
       resources.close();
-      await portal?.close();
-      store.close();
+      await portal?.close().catch(() => undefined);
+      try {
+        store.close();
+      } catch {
+        // Store already closed.
+      }
       resolveStopped(protocolFailed ? 1 : 0);
-      return;
-    }
-    if (idleSweepTimer) clearInterval(idleSweepTimer);
-    if (monthCheckTimer) clearInterval(monthCheckTimer);
-    await Promise.allSettled(
-      [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
-    );
-    resources.close();
-    await portal?.close();
-    store.close();
+    })();
+    return stopPromise;
   }
 
   const abort = () => {
@@ -1969,7 +2156,8 @@ export async function startWebSupervisor(
     if (!admin) throw new WebSupervisorError("admin-account-missing");
     adminAccountId = admin.account_id;
 
-    await mkdir(portalRunDir(systemHome), { recursive: true, mode: 0o700 });
+    // Resolve and validate the private socket path before binding the external TCP port.
+    const adminSocketPath = await resolveSocketPathForAccount(admin.account_id);
     const defaultAuthBase = new URL(
       import.meta.url.endsWith(".ts") ? "../../dist/web/" : "../web/",
       import.meta.url,
@@ -2088,7 +2276,7 @@ export async function startWebSupervisor(
     });
 
     // 3. Start the always-on admin library process on its private Unix socket.
-    const adminLibrary = getOrCreateLibrary(admin);
+    const adminLibrary = getOrCreateLibrary(admin, adminSocketPath);
     adminLibrary.launch(false, null);
 
     await adminLibrary.firstReady;
@@ -2119,6 +2307,24 @@ export async function startWebSupervisor(
       close: stop,
     };
   } catch (error) {
+    const failureCode =
+      error instanceof WebSupervisorError ||
+      error instanceof WebKeyFileError ||
+      error instanceof CatalogSchemaError
+        ? error.code
+        : "web-startup-failed";
+    const failureReason =
+      error instanceof WebSupervisorError || error instanceof WebKeyFileError
+        ? error.reason
+        : error instanceof CatalogSchemaError
+          ? error.reason
+          : error instanceof Error
+            ? error.message
+            : undefined;
+    log.error("portal-startup-failed", {
+      code: failureCode,
+      ...(failureReason ? { reason: failureReason } : {}),
+    });
     protocolFailed = true;
     await stop();
     options.signal?.removeEventListener("abort", abort);

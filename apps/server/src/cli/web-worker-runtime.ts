@@ -33,12 +33,16 @@ import {
 import { IpcPortalResourceClient } from "./portal-resource-ipc.js";
 import type { WebWorkerStart } from "./web-supervisor.js";
 
-function classifyStartupFailure(error: unknown): {
+function classifyStartupFailure(rawError: unknown): {
   readonly code: string;
   readonly reason: string;
   readonly key_file?: string;
   readonly addition?: string;
 } {
+  let error: unknown = rawError;
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    error = error.errors[0];
+  }
   if (error instanceof ConfigurationStartupPreflightError) {
     return { code: error.code, reason: error.reason.slice(0, 256) };
   }
@@ -54,17 +58,13 @@ function classifyStartupFailure(error: unknown): {
   if (error instanceof CredentialBoundaryError) {
     return {
       code: "configuration-credential-invalid",
-      reason:
-        "缺少运行所需的密钥，或密钥文件有误。",
+      reason: "缺少运行所需的密钥，或密钥文件有误。",
     };
   }
   if (error instanceof ConfigurationOwnerError) {
     return {
       code: error.code,
-      reason: (error.reason ?? "配置未通过校验。").slice(
-        0,
-        256,
-      ),
+      reason: (error.reason ?? "配置未通过校验。").slice(0, 256),
     };
   }
   if (error instanceof ConfigurationBoundaryError) {
@@ -108,6 +108,31 @@ function classifyStartupFailure(error: unknown): {
       reason: "文献库启动时配置发生了变化，请重试。",
     };
   }
+  if (error instanceof Error) {
+    if (error.message.startsWith("Portal socket path is not a socket:")) {
+      return {
+        code: "web-socket-path-invalid",
+        reason: "文献库内部 socket 路径被非 socket 文件占用。",
+      };
+    }
+    const errno = error as NodeJS.ErrnoException & { syscall?: string };
+    if (errno.code === "EINVAL" || errno.code === "ENAMETOOLONG") {
+      return {
+        code: "web-socket-listen-failed",
+        reason: `文献库内部 Unix socket 监听失败（${errno.code}，路径可能过长或无效）。`,
+      };
+    }
+    if (
+      errno.syscall === "listen" &&
+      typeof errno.code === "string" &&
+      errno.code.length > 0
+    ) {
+      return {
+        code: "web-socket-listen-failed",
+        reason: `文献库内部 Unix socket 监听失败（${errno.code}）。`,
+      };
+    }
+  }
   return {
     code: "web-startup-failed",
     reason: "文献库启动失败。",
@@ -124,13 +149,18 @@ export function runWebWorker(
   let lifecycle: ManagedConfigurationLifecycle | undefined;
   let starting: Promise<void> | undefined, closing: Promise<void> | undefined;
   const cancelRequests = new Map<string, (accepted: boolean) => void>();
-  const send = (value: object) => {
-    if (!process.connected) return;
+  const send = (value: object, onSent?: () => void) => {
+    if (!process.connected) {
+      onSent?.();
+      return;
+    }
     try {
       process.send?.(value, (error: Error | null) => {
         if (error) void close(0);
+        onSent?.();
       });
     } catch {
+      onSent?.();
       void close(0);
     }
   };
@@ -347,16 +377,28 @@ export function runWebWorker(
           return;
         }
         start = m as unknown as WebWorkerStart;
-        starting = boot(start).catch((error: unknown) => {
+        starting = boot(start).catch(async (error: unknown) => {
           const failure = classifyStartupFailure(error);
+          portalResources.close();
+          if (running) {
+            const partial = running;
+            running = undefined;
+            await partial.close().catch(() => undefined);
+          }
+          process.exitCode = 1;
           send(
             packet({
               event: "startup-failed",
               ...failure,
             }),
+            () => {
+              if (process.connected) process.disconnect?.();
+            },
           );
-          process.exitCode = 1;
-          if (process.connected) process.disconnect?.();
+          const exitGuard = setTimeout(() => {
+            process.exit(1);
+          }, 1000);
+          exitGuard.unref();
         });
         return;
       }

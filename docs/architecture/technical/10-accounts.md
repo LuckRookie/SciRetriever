@@ -26,7 +26,7 @@
 |---|---|---|
 | `~/.sciretriever/` | 系统配置目录。`config.toml`、`credentials.toml` 是系统层配置；`web-key` 是管理员的钥匙 | 管理员（经配置中心） |
 | `~/.sciretriever/accounts.sqlite` | 账号库（第 8 节） | 门户 |
-| `~/.sciretriever/run/` | 各库进程的 socket，`<账号 id>.sock`。目录 0700 | 门户建目录，库进程建 socket |
+| `~/.sciretriever/run/` | 各库进程的 socket，`<账号 id>.sock`。目录 0700。路径超过 100 字节（Unix socket 上限 107）时改放 `$XDG_RUNTIME_DIR/sciretriever/`，没有它时放 `/tmp/sciretriever-<uid>/`：须是本用户的真实目录、0700，否则拒绝启动；文件名仍过长时用账号 id 的短哈希 | 门户建目录，库进程建 socket |
 | 管理员的库目录 | 就是 `~/.sciretriever/`。catalog 与文件位置照 `config.toml [paths]`，与现在相同 | — |
 | `<数据根>/<账号 id>/` | 成员的库目录，以及后来新建的管理员的库目录（迁移出的第一个管理员除外）。下设 `.sciretriever/`，放 `catalog.sqlite`、`artifacts/`、缓存与运行文件 | 门户建目录（0700），库进程写内容 |
 
