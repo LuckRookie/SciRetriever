@@ -1649,11 +1649,11 @@ export async function startWorkbenchHttp(
             ) &&
             !(
               pathname === "/api/translation/fulltext/layout" &&
-              ["document_version_id", "target_language"].includes(key)
+              ["document_version_id", "target_language", "pages"].includes(key)
             ) &&
             !(
               pathname === "/api/translation/fulltext/clean-pdf" &&
-              ["layout_key"].includes(key)
+              ["layout_key", "page"].includes(key)
             ),
         ) ||
         new Set(queryKeys).size !== queryKeys.length
@@ -1796,6 +1796,7 @@ export async function startWorkbenchHttp(
             url.searchParams.get("document_version_id"),
             url.searchParams.get("target_language"),
             abort.signal,
+            url.searchParams.get("pages"),
           );
           json(response, 200, layout);
         } catch (error) {
@@ -1833,6 +1834,7 @@ export async function startWorkbenchHttp(
         try {
           const { bytes, etag } = await options.translatedPage.cleanPdf(
             url.searchParams.get("layout_key"),
+            url.searchParams.get("page"),
           );
           const ifNoneMatch = request.headers["if-none-match"]?.trim();
           const cacheHeaders = {

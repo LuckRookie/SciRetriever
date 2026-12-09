@@ -21,6 +21,7 @@ import {
   parseDocumentTranslationFile,
   parseProofreadBlocksV1,
   parseTranslatedPageLayout,
+  parseTranslatedPageLayoutPage,
   type DocumentRef,
   type DocumentTranslationFile,
   type TranslatedPageBox,
@@ -45,6 +46,7 @@ import {
 } from "./translated-page-layout.js";
 import {
   extractPdfGeometry,
+  redactAndVerifyPages,
   redactAndVerifyPdf,
   type RedactionPageReport,
 } from "./translated-page-mupdf.js";
@@ -52,6 +54,35 @@ import {
 const DOC_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
 const KEPT_ROLES: ReadonlySet<string> = new Set(["references", "authors"]);
 const MAX_PDF_BYTES = 256 * 1024 * 1024;
+/** Number of pages generated per window on a cache miss: requested page + next 3 pages (spec 9.10). */
+export const TRANSLATED_PAGE_WINDOW_SIZE = 4;
+
+export function parseTranslatedPagesParam(value: string): {
+  readonly start: number;
+  readonly end: number;
+} {
+  const m = /^([1-9]\d{0,4})(?:-([1-9]\d{0,4}))?$/u.exec(value);
+  if (!m) throw new TranslationInputError();
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : start;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 1 ||
+    end > 20_000 ||
+    start > end
+  )
+    throw new TranslationInputError();
+  return { start, end };
+}
+
+export function parseTranslatedSinglePageParam(value: string): number {
+  if (!/^[1-9]\d{0,4}$/u.test(value)) throw new TranslationInputError();
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 20_000)
+    throw new TranslationInputError();
+  return n;
+}
 
 export class TranslatedPageUnavailableError extends Error {
   readonly code = "translated-page-unavailable" as const;
@@ -79,6 +110,138 @@ export interface BuildTranslatedPageResult {
   readonly layout: TranslatedPageLayout;
   readonly reports: readonly RedactionPageReport[];
   readonly plans: readonly PageLayoutPlan[];
+}
+
+function assembleLayoutPage(
+  plan: PageLayoutPlan,
+  report: RedactionPageReport | undefined,
+  blocks: readonly TranslatedPageSourceBlock[],
+): TranslatedPageLayoutPage {
+  const pageNumber = plan.page_index + 1;
+  const allTranslatedIds = blocks
+    .filter((b) => b.translated)
+    .map((b) => b.leaf_id);
+
+  if (!report || report.status === "no-text-layer") {
+    return {
+      page: pageNumber,
+      status: "no-text-layer",
+      reason: report?.reason ?? "no-text-layer",
+      size: plan.size,
+      body_font_size: 0,
+      groups: [],
+      unplaced: allTranslatedIds,
+    };
+  }
+
+  if (report.status === "verify-failed") {
+    return {
+      page: pageNumber,
+      status: "verify-failed",
+      reason: report.reason ?? "verify-failed",
+      size: plan.size,
+      body_font_size: plan.body_font_size,
+      groups: [],
+      unplaced: allTranslatedIds,
+    };
+  }
+
+  return {
+    page: pageNumber,
+    status: "ok",
+    reason: null,
+    size: plan.size,
+    body_font_size: plan.body_font_size,
+    groups: plan.groups,
+    unplaced: plan.unplaced,
+  };
+}
+
+export interface BuildTranslatedPageWindowResult {
+  readonly page_count: number;
+  readonly pages: readonly TranslatedPageLayoutPage[];
+  readonly pdfPathsByPage: ReadonlyMap<number, string>;
+  readonly reports: readonly RedactionPageReport[];
+  readonly plans: readonly PageLayoutPlan[];
+}
+
+/**
+ * Generate translated-page layout geometry and per-page single-page clean PDFs
+ * for a window of 0-based `pageIndices` (spec 9.10 v3).
+ */
+export async function buildTranslatedPageWindow(options: {
+  readonly pdfPath: string;
+  readonly outDir: string;
+  readonly pageIndices: readonly number[];
+  readonly blocksByPage: ReadonlyMap<
+    number,
+    readonly TranslatedPageSourceBlock[]
+  >;
+  readonly runtime: MupdfRuntime;
+  readonly signal?: AbortSignal;
+}): Promise<BuildTranslatedPageWindowResult> {
+  const extracted = await extractPdfGeometry(
+    options.pdfPath,
+    options.runtime,
+    options.signal,
+    options.pageIndices,
+  );
+
+  const plans: PageLayoutPlan[] = [];
+  const rectsByPage = new Map<number, readonly TranslatedPageBox[]>();
+  const validIndices: number[] = [];
+
+  for (const page of extracted.pages) {
+    const blocks = options.blocksByPage.get(page.page_index) ?? [];
+    const plan = planPageLayout(page, blocks);
+    plans.push(plan);
+    rectsByPage.set(page.page_index, plan.redact_rects);
+    validIndices.push(page.page_index);
+  }
+
+  if (!validIndices.length) {
+    return {
+      page_count: extracted.page_count,
+      pages: [],
+      pdfPathsByPage: new Map(),
+      reports: [],
+      plans: [],
+    };
+  }
+
+  const verified = await redactAndVerifyPages(
+    options.pdfPath,
+    options.outDir,
+    rectsByPage,
+    validIndices,
+    options.runtime,
+    options.signal,
+  );
+
+  const reportByPage = new Map<number, RedactionPageReport>();
+  for (const r of verified.reports) reportByPage.set(r.page_index, r);
+
+  const pdfPathsByPage = new Map<number, string>();
+  const pages = plans.map((plan) => {
+    const pageNumber = plan.page_index + 1;
+    pdfPathsByPage.set(
+      pageNumber,
+      join(options.outDir, `page-${pageNumber}.pdf`),
+    );
+    return assembleLayoutPage(
+      plan,
+      reportByPage.get(plan.page_index),
+      options.blocksByPage.get(plan.page_index) ?? [],
+    );
+  });
+
+  return {
+    page_count: verified.page_count,
+    pages,
+    pdfPathsByPage,
+    reports: verified.reports,
+    plans,
+  };
 }
 
 /**
@@ -125,47 +288,13 @@ export async function buildTranslatedPageArtifacts(options: {
   const reportByPage = new Map<number, RedactionPageReport>();
   for (const r of verified.reports) reportByPage.set(r.page_index, r);
 
-  const pages: TranslatedPageLayoutPage[] = plans.map((plan) => {
-    const report = reportByPage.get(plan.page_index);
-    const pageNumber = plan.page_index + 1;
-    const allTranslatedIds = (options.blocksByPage.get(plan.page_index) ?? [])
-      .filter((b) => b.translated)
-      .map((b) => b.leaf_id);
-
-    if (!report || report.status === "no-text-layer") {
-      return {
-        page: pageNumber,
-        status: "no-text-layer",
-        reason: report?.reason ?? "no-text-layer",
-        size: plan.size,
-        body_font_size: 0,
-        groups: [],
-        unplaced: allTranslatedIds,
-      };
-    }
-
-    if (report.status === "verify-failed") {
-      return {
-        page: pageNumber,
-        status: "verify-failed",
-        reason: report.reason ?? "verify-failed",
-        size: plan.size,
-        body_font_size: plan.body_font_size,
-        groups: [],
-        unplaced: allTranslatedIds,
-      };
-    }
-
-    return {
-      page: pageNumber,
-      status: "ok",
-      reason: null,
-      size: plan.size,
-      body_font_size: plan.body_font_size,
-      groups: plan.groups,
-      unplaced: plan.unplaced,
-    };
-  });
+  const pages: TranslatedPageLayoutPage[] = plans.map((plan) =>
+    assembleLayoutPage(
+      plan,
+      reportByPage.get(plan.page_index),
+      options.blocksByPage.get(plan.page_index) ?? [],
+    ),
+  );
 
   return {
     layout: {
@@ -178,10 +307,34 @@ export async function buildTranslatedPageArtifacts(options: {
   };
 }
 
+export interface TranslatedPageCacheMeta {
+  readonly key: string;
+  readonly rule_version: string;
+  readonly page_count: number;
+}
+
+async function atomicWriteFile(
+  targetPath: string,
+  data: string | Uint8Array,
+): Promise<void> {
+  const tmpPath = `${targetPath}.tmp-${randomUUID()}`;
+  try {
+    if (typeof data === "string") {
+      await writeFile(tmpPath, data, { encoding: "utf8", mode: 0o600 });
+    } else {
+      await writeFile(tmpPath, data, { mode: 0o600 });
+    }
+    await rename(tmpPath, targetPath);
+  } finally {
+    await rm(tmpPath, { force: true });
+  }
+}
+
 /**
  * Per-library disk LRU cache for translated-page artifacts (`translated-page/<key>/`).
- * Stores `layout.json` and `clean.pdf`; updates mtime on reads and evicts oldest
- * entries once the count exceeds `limit` (default 50).
+ * Stores per-page pairs (`page-<n>.json` + `page-<n>.pdf`) and `meta.json` (v3),
+ * plus optional whole-document `layout.json` + `clean.pdf` for legacy callers.
+ * Updates mtime on reads and evicts oldest papers once the count exceeds `limit` (50).
  */
 export class TranslatedPageCache {
   private readonly limit: number;
@@ -204,6 +357,96 @@ export class TranslatedPageCache {
     } catch {
       // Best-effort LRU timestamp update.
     }
+  }
+
+  async readMeta(key: string): Promise<TranslatedPageCacheMeta | null> {
+    try {
+      const raw = await readFile(join(this.entryDir(key), "meta.json"), "utf8");
+      const parsed = JSON.parse(raw) as Partial<TranslatedPageCacheMeta>;
+      if (
+        parsed.key !== key ||
+        typeof parsed.rule_version !== "string" ||
+        !Number.isSafeInteger(parsed.page_count) ||
+        (parsed.page_count ?? -1) < 0
+      ) {
+        return null;
+      }
+      return {
+        key: parsed.key,
+        rule_version: parsed.rule_version,
+        page_count: parsed.page_count!,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async readPage(
+    key: string,
+    pageNum: number,
+  ): Promise<TranslatedPageLayoutPage | null> {
+    const dir = this.entryDir(key);
+    try {
+      const [raw, pdfStat] = await Promise.all([
+        readFile(join(dir, `page-${pageNum}.json`), "utf8"),
+        stat(join(dir, `page-${pageNum}.pdf`)),
+      ]);
+      if (!pdfStat.isFile() || pdfStat.size <= 0) return null;
+      const parsed = parseTranslatedPageLayoutPage(JSON.parse(raw));
+      if (parsed.page !== pageNum) return null;
+      await this.touch(key);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async readCleanPdfPage(
+    key: string,
+    pageNum: number,
+  ): Promise<Uint8Array | null> {
+    const dir = this.entryDir(key);
+    try {
+      const bytes = await readFile(join(dir, `page-${pageNum}.pdf`));
+      if (bytes.length === 0) return null;
+      await this.touch(key);
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+
+  async writePages(
+    key: string,
+    ruleVersion: string,
+    pageCount: number,
+    pages: readonly TranslatedPageLayoutPage[],
+    pdfPathsByPage: ReadonlyMap<number, string>,
+  ): Promise<void> {
+    const dir = this.entryDir(key);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await Promise.all(
+      pages.map(async (page) => {
+        const pdfPath = pdfPathsByPage.get(page.page);
+        if (!pdfPath) return;
+        const pdfBytes = await readFile(pdfPath);
+        await atomicWriteFile(join(dir, `page-${page.page}.pdf`), pdfBytes);
+        await atomicWriteFile(
+          join(dir, `page-${page.page}.json`),
+          JSON.stringify(page),
+        );
+      }),
+    );
+    await atomicWriteFile(
+      join(dir, "meta.json"),
+      JSON.stringify({
+        key,
+        rule_version: ruleVersion,
+        page_count: pageCount,
+      }),
+    );
+    await this.touch(key);
+    await this.evict(key);
   }
 
   async readLayout(key: string): Promise<TranslatedPageLayout | null> {
@@ -240,39 +483,23 @@ export class TranslatedPageCache {
     layout: TranslatedPageLayout,
     cleanPdfPath: string,
   ): Promise<void> {
-    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
-    const stageDir = join(this.rootDir, `.tmp-${key}-${randomUUID()}`);
     const targetDir = this.entryDir(key);
-    try {
-      await mkdir(stageDir, { mode: 0o700 });
-      const pdfBytes = await readFile(cleanPdfPath);
-      await Promise.all([
-        writeFile(join(stageDir, "layout.json"), JSON.stringify(layout), {
-          encoding: "utf8",
-          mode: 0o600,
+    await mkdir(targetDir, { recursive: true, mode: 0o700 });
+    const pdfBytes = await readFile(cleanPdfPath);
+    await Promise.all([
+      atomicWriteFile(join(targetDir, "clean.pdf"), pdfBytes),
+      atomicWriteFile(join(targetDir, "layout.json"), JSON.stringify(layout)),
+      atomicWriteFile(
+        join(targetDir, "meta.json"),
+        JSON.stringify({
+          key,
+          rule_version: layout.rule_version,
+          page_count: layout.pages.length,
         }),
-        writeFile(join(stageDir, "clean.pdf"), pdfBytes, { mode: 0o600 }),
-      ]);
-      try {
-        await rename(stageDir, targetDir);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EEXIST" || code === "ENOTEMPTY") {
-          // Concurrent process won the race; keep existing entry if valid.
-          const existing = await this.readLayout(key);
-          if (!existing) {
-            await rm(targetDir, { recursive: true, force: true });
-            await rename(stageDir, targetDir);
-          }
-        } else {
-          throw error;
-        }
-      }
-      await this.touch(key);
-      await this.evict(key);
-    } finally {
-      await rm(stageDir, { recursive: true, force: true });
-    }
+      ),
+    ]);
+    await this.touch(key);
+    await this.evict(key);
   }
 
   private async evict(keepKey: string): Promise<void> {
@@ -562,17 +789,26 @@ function awaitWithSignal<T>(
 }
 
 /**
- * Translated-page service with per-library disk LRU cache and single-flight
- * deduplication (ADR 0083, document spec 9.10).
+ * Translated-page service with per-library disk LRU cache, per-page window
+ * generation, and per-page single-flight deduplication (ADR 0083, spec 9.10).
  */
 export class TranslatedPageService {
   readonly cache: TranslatedPageCache;
   private readonly inFlight = new Map<string, Promise<TranslatedPageLayout>>();
+  private readonly inFlightPages = new Map<
+    string,
+    Promise<TranslatedPageLayoutPage | null>
+  >();
   private readonly resolveRuntime: () => Promise<MupdfRuntime | undefined>;
   private readonly generate: (
     key: string,
     resolution: TranslatedPageMaterialResolution,
   ) => Promise<TranslatedPageLayout>;
+  private readonly generateWindow: (
+    key: string,
+    resolution: TranslatedPageMaterialResolution,
+    pageNums: readonly number[],
+  ) => Promise<ReadonlyMap<number, TranslatedPageLayoutPage>>;
 
   constructor(
     private readonly options: {
@@ -581,13 +817,21 @@ export class TranslatedPageService {
       readonly language?: TranslationLanguage;
       readonly cacheLimit?: number;
       readonly resolveRuntime?: () => Promise<MupdfRuntime | undefined>;
-      /** Optional test seam overriding artifact generation. */
+      /** Optional test seam overriding whole-document artifact generation. */
       readonly generate?: (options: {
         readonly key: string;
         readonly resolution: TranslatedPageMaterialResolution;
         readonly cache: TranslatedPageCache;
         readonly runtime: MupdfRuntime;
       }) => Promise<TranslatedPageLayout>;
+      /** Optional test seam overriding per-page window generation. */
+      readonly generateWindow?: (options: {
+        readonly key: string;
+        readonly pageNums: readonly number[];
+        readonly resolution: TranslatedPageMaterialResolution;
+        readonly cache: TranslatedPageCache;
+        readonly runtime: MupdfRuntime;
+      }) => Promise<ReadonlyMap<number, TranslatedPageLayoutPage>>;
     },
   ) {
     this.cache = new TranslatedPageCache(
@@ -632,6 +876,51 @@ export class TranslatedPageService {
         await rm(workDir, { recursive: true, force: true });
       }
     };
+    this.generateWindow = async (key, resolution, pageNums) => {
+      const runtime = await this.resolveRuntime();
+      if (!runtime) {
+        throw new TranslatedPageUnavailableError("mupdf-unavailable");
+      }
+      if (options.generateWindow) {
+        return options.generateWindow({
+          key,
+          pageNums,
+          resolution,
+          cache: this.cache,
+          runtime,
+        });
+      }
+      const { pdfBytes, blocksByPage } = await resolution.loadInputs();
+      const workDir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-win-"));
+      try {
+        const pdfPath = join(workDir, "source.pdf");
+        await writeFile(pdfPath, pdfBytes);
+        const built = await buildTranslatedPageWindow({
+          pdfPath,
+          outDir: workDir,
+          pageIndices: pageNums.map((n) => n - 1),
+          blocksByPage,
+          runtime,
+        });
+        await this.cache.writePages(
+          key,
+          TRANSLATED_PAGE_RULE_VERSION,
+          built.page_count,
+          built.pages,
+          built.pdfPathsByPage,
+        );
+        const byPage = new Map<number, TranslatedPageLayoutPage>();
+        for (const p of built.pages) byPage.set(p.page, p);
+        return byPage;
+      } catch (error) {
+        if (error instanceof TranslatedPageUnavailableError) throw error;
+        throw new TranslatedPageUnavailableError("generation-failed", {
+          cause: error,
+        });
+      } finally {
+        await rm(workDir, { recursive: true, force: true });
+      }
+    };
   }
 
   private resolveLanguage(value: unknown): TranslationLanguage {
@@ -643,10 +932,147 @@ export class TranslatedPageService {
     return value;
   }
 
+  private async layoutPages(
+    key: string,
+    resolution: TranslatedPageMaterialResolution,
+    range: { readonly start: number; readonly end: number },
+    signal?: AbortSignal,
+  ): Promise<TranslatedPageLayout> {
+    const meta = await this.cache.readMeta(key);
+    const effectiveEnd = meta
+      ? Math.min(range.end, meta.page_count)
+      : range.end;
+    if (effectiveEnd < range.start) {
+      return {
+        key,
+        rule_version: TRANSLATED_PAGE_RULE_VERSION,
+        pages: [],
+      };
+    }
+
+    const requestedNums: number[] = [];
+    for (let n = range.start; n <= effectiveEnd; n++) requestedNums.push(n);
+
+    const results = new Map<number, TranslatedPageLayoutPage>();
+    const waitList: Promise<void>[] = [];
+    const missing: number[] = [];
+
+    const cachedList = await Promise.all(
+      requestedNums.map((n) => this.cache.readPage(key, n)),
+    );
+    for (let i = 0; i < requestedNums.length; i++) {
+      const n = requestedNums[i]!;
+      const hit = cachedList[i];
+      if (hit) {
+        results.set(n, hit);
+        continue;
+      }
+      const existing = this.inFlightPages.get(`${key}:${n}`);
+      if (existing) {
+        waitList.push(
+          existing.then((page) => {
+            if (page) results.set(n, page);
+          }),
+        );
+      } else {
+        missing.push(n);
+      }
+    }
+
+    // Group missing pages into windows of [p .. p + 3] (spec 9.10), skipping
+    // pages already cached or already being generated by another request.
+    const scheduled = new Set<number>();
+    for (const startPage of missing) {
+      if (scheduled.has(startPage)) continue;
+      const rawEnd = meta
+        ? Math.min(meta.page_count, startPage + TRANSLATED_PAGE_WINDOW_SIZE - 1)
+        : startPage + TRANSLATED_PAGE_WINDOW_SIZE - 1;
+      const candNums: number[] = [];
+      for (let wp = startPage; wp <= rawEnd; wp++) {
+        if (scheduled.has(wp) || this.inFlightPages.has(`${key}:${wp}`))
+          continue;
+        candNums.push(wp);
+      }
+      const candCached = await Promise.all(
+        candNums.map((wp) => this.cache.readPage(key, wp)),
+      );
+      const windowNums: number[] = [];
+      for (let i = 0; i < candNums.length; i++) {
+        const wp = candNums[i]!;
+        if (candCached[i]) {
+          if (wp >= range.start && wp <= effectiveEnd) {
+            results.set(wp, candCached[i]!);
+          }
+          continue;
+        }
+        // Re-check inFlightPages after async readPage to avoid duplicate starts.
+        const raceExisting = this.inFlightPages.get(`${key}:${wp}`);
+        if (raceExisting) {
+          if (wp >= range.start && wp <= effectiveEnd) {
+            waitList.push(
+              raceExisting.then((page) => {
+                if (page) results.set(wp, page);
+              }),
+            );
+          }
+          continue;
+        }
+        windowNums.push(wp);
+        scheduled.add(wp);
+      }
+      // Only spawn a window if at least one requested page in [start..effectiveEnd]
+      // actually still needs generation (never spawn a prefetch-only tail window
+      // when another concurrent caller already started generating the requested page).
+      const hasRequestedInWindow = windowNums.some(
+        (wp) => wp >= range.start && wp <= effectiveEnd,
+      );
+      if (!windowNums.length || !hasRequestedInWindow) continue;
+
+      const windowPromise = this.generateWindow(key, resolution, windowNums);
+      for (const wp of windowNums) {
+        const pKey = `${key}:${wp}`;
+        const perPagePromise = windowPromise
+          .then((byPage) => byPage.get(wp) ?? null)
+          .finally(() => {
+            if (this.inFlightPages.get(pKey) === perPagePromise) {
+              this.inFlightPages.delete(pKey);
+            }
+          });
+        this.inFlightPages.set(pKey, perPagePromise);
+        if (wp >= range.start && wp <= effectiveEnd) {
+          waitList.push(
+            perPagePromise.then((page) => {
+              if (page) results.set(wp, page);
+            }),
+          );
+        } else {
+          // Suppress unhandled rejection for prefetch pages outside caller's range;
+          // caller's own requested pages in waitList surface any error.
+          perPagePromise.catch(() => {});
+        }
+      }
+    }
+
+    if (waitList.length) {
+      await awaitWithSignal(Promise.all(waitList), signal);
+    }
+
+    const pages = requestedNums
+      .map((n) => results.get(n))
+      .filter((p): p is TranslatedPageLayoutPage => p !== undefined);
+
+    return {
+      key,
+      rule_version: TRANSLATED_PAGE_RULE_VERSION,
+      pages,
+    };
+  }
+
   async layout(
     documentVersionId: unknown,
     targetLanguage: unknown,
     signal?: AbortSignal,
+    pagesParam?: unknown,
   ): Promise<TranslatedPageLayout> {
     if (
       typeof documentVersionId !== "string" ||
@@ -654,6 +1080,14 @@ export class TranslatedPageService {
     )
       throw new TranslationInputError();
     const language = this.resolveLanguage(targetLanguage);
+    const hasPages =
+      pagesParam !== undefined && pagesParam !== null && pagesParam !== "";
+    if (hasPages && typeof pagesParam !== "string") {
+      throw new TranslationInputError();
+    }
+    const range = hasPages
+      ? parseTranslatedPagesParam(pagesParam as string)
+      : null;
 
     const resolution = await this.options.resolveMaterial(
       documentVersionId,
@@ -665,6 +1099,10 @@ export class TranslatedPageService {
       resolution.translation_sha256,
       TRANSLATED_PAGE_RULE_VERSION,
     );
+
+    if (range) {
+      return this.layoutPages(key, resolution, range, signal);
+    }
 
     const cached = await this.cache.readLayout(key);
     if (cached) return cached;
@@ -689,8 +1127,20 @@ export class TranslatedPageService {
 
   async cleanPdf(
     key: unknown,
+    pageParam?: unknown,
   ): Promise<{ readonly bytes: Uint8Array; readonly etag: string }> {
     if (!isTranslatedPageKey(key)) throw new TranslationInputError();
+    const hasPage =
+      pageParam !== undefined && pageParam !== null && pageParam !== "";
+    if (hasPage) {
+      if (typeof pageParam !== "string") throw new TranslationInputError();
+      const pageNum = parseTranslatedSinglePageParam(pageParam);
+      const bytes = await this.cache.readCleanPdfPage(key, pageNum);
+      if (!bytes) {
+        throw new TranslatedPageUnavailableError("clean-pdf-not-found");
+      }
+      return { bytes, etag: `"${key}-p${pageNum}"` };
+    }
     const bytes = await this.cache.readCleanPdf(key);
     if (!bytes) {
       throw new TranslatedPageUnavailableError("clean-pdf-not-found");

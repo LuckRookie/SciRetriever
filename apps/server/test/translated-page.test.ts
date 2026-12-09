@@ -22,6 +22,7 @@ import {
 } from "../src/proofread/mupdf.js";
 import {
   planPageLayout,
+  redactionBoxBelongsToLeaf,
   type TranslatedPageSourceBlock,
 } from "../src/translation/translated-page-layout.js";
 import {
@@ -1034,5 +1035,459 @@ doc.save(scriptArgs[0], "compress");
     expect(cleanText).not.toMatch(/excited/i);
     expect(cleanText).not.toMatch(/state/i);
     expect(cleanText).toContain("Kept unrelated note below figure caption.");
+  });
+
+  it("keeps a table wrapped beside body text intact and reports it as an obstacle", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-wrap-");
+    const pdfPath = join(dir, "wraptable.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-wrap.js");
+    // Full-width lead paragraph, followed by 4 lines wrapped left of a kept
+    // side table (gap ≈ 18pt > 1x font size and > 4x word space), followed by
+    // a full-width continuation paragraph below the table.
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 10 Tf",
+  "1 0 0 1 72 700 Tm (We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.) Tj",
+  "1 0 0 1 72 684 Tm (Comparison with Neural TI. We report the results on) Tj",
+  "1 0 0 1 72 672 Tm (standard benchmarks. For accuracy it is crucial that) Tj",
+  "1 0 0 1 72 660 Tm (the learned energy matches the sample distribution) Tj",
+  "1 0 0 1 72 648 Tm (along the entire interpolant path with preconditioning.) Tj",
+  "1 0 0 1 72 632 Tm (Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.) Tj",
+  "ET",
+  // Side table at x=365..500, y_pdf=648..684 (top-down y ≈ 108..144)
+  "q 0.5 w 365 686 m 500 686 l S 365 646 m 500 646 l S Q",
+  "BT /F1 8 Tf",
+  "1 0 0 1 368 676 Tm (Table 1: Benchmark) Tj",
+  "1 0 0 1 368 662 Tm (GMM-40) Tj",
+  "1 0 0 1 428 662 Tm (0.1 +/- 0.2) Tj",
+  "1 0 0 1 368 651 Tm (LJ-79) Tj",
+  "1 0 0 1 428 651 Tm (356.9 +/- 1.8) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-lead",
+            type: "text",
+            role: "body",
+            region: [110, 105, 880, 130],
+            source:
+              "We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-wrapped",
+            type: "text",
+            role: "body",
+            region: [110, 130, 580, 195],
+            source:
+              "Comparison with Neural TI. We report the results on standard benchmarks. For accuracy it is crucial that the learned energy matches the sample distribution along the entire interpolant path with preconditioning.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-table",
+            type: "table",
+            role: "body",
+            region: [596, 130, 825, 195],
+            source: "Table 1: Benchmark GMM-40 0.1 +/- 0.2 LJ-79 356.9 +/- 1.8",
+            translated: false,
+          },
+          {
+            leaf_id: "leaf-after",
+            type: "text",
+            role: "body",
+            region: [110, 195, 880, 225],
+            source:
+              "Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(shaHex("wrap-pdf"), shaHex("wrap-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    const report1 = result.reports[0]!;
+    expect(p1.status).toBe("ok");
+    expect(report1.residue).toBe(0);
+    expect(report1.lost).toBe(0);
+    expect(p1.unplaced).toEqual([]);
+
+    // The wrapped body group must report the kept side table in `obstacles`.
+    const wrapGroup = p1.groups.find((g) =>
+      g.items.some((i) => i.leaf_id === "leaf-wrapped"),
+    )!;
+    expect(wrapGroup).toBeDefined();
+    expect(wrapGroup.obstacles).toBeDefined();
+    expect(wrapGroup.obstacles!.length).toBeGreaterThan(0);
+    expect(
+      wrapGroup.obstacles!.some((ob) => ob[0] >= 355 && ob[2] >= 460),
+    ).toBe(true);
+
+    const wrappedItem = wrapGroup.items.find(
+      (i) => i.leaf_id === "leaf-wrapped",
+    )!;
+    expect(Math.max(...wrappedItem.lines.map((l) => l[2]))).toBeLessThan(360);
+
+    // Verify all table numbers and caption survive untouched in clean.pdf.
+    const cleanGeom = await extractPdfGeometry(cleanPdfPath, runtime);
+    const cleanText = cleanGeom.pages[0]!.lines.map((l) => l.text).join("\n");
+    expect(cleanText).toContain("Table 1: Benchmark");
+    expect(cleanText).toContain("GMM-40");
+    expect(cleanText).toContain("356.9");
+    expect(cleanText).not.toContain("Comparison with Neural TI");
+  });
+
+  it("refuses to redact and moves a leaf to unplaced when a redaction box contains foreign words", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-own-");
+    const pdfPath = join(dir, "foreign.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-foreign.js");
+    // A line whose redaction box inevitably contains foreign tokens ("FOREIGNTABLE 9994")
+    // sitting right next to the leaf's prose with normal single-space gap.
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 10 Tf",
+  "1 0 0 1 72 700 Tm (Adaptive transport improves free energy estimation across states in) Tj",
+  "1 0 0 1 72 686 Tm (many molecular benchmark systems and FOREIGNTABLE 9994) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const sourceText =
+      "Adaptive transport improves free energy estimation across states in many molecular benchmark systems and";
+    const geom = await extractPdfGeometry(pdfPath, runtime);
+    const pg = geom.pages[0]!;
+    expect(
+      redactionBoxBelongsToLeaf(pg.lines[1]!.tight, pg.lines, sourceText),
+    ).toBe(false);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-foreign-1",
+            type: "text",
+            role: "body",
+            region: [100, 100, 900, 160],
+            source: sourceText,
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const plan = planPageLayout(pg, blocksByPage.get(0)!);
+    expect(plan.ownership_rejected).toBe(1);
+    expect(plan.matched_leaves).toBe(0);
+    expect(plan.redact_rects).toEqual([]);
+    expect(plan.unplaced).toEqual(["leaf-foreign-1"]);
+
+    const key = computeTranslatedPageKey(shaHex("own-pdf"), shaHex("own-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+    expect(result.layout.pages[0]!.unplaced).toEqual(["leaf-foreign-1"]);
+
+    const cleanGeom = await extractPdfGeometry(cleanPdfPath, runtime);
+    const cleanText = cleanGeom.pages[0]!.lines.map((l) => l.text).join("\n");
+    expect(cleanText).toContain("FOREIGNTABLE");
+    expect(cleanText).toContain("9994");
+  });
+
+  it("extracts color_runs for non-dominant colored citations and references", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-color-");
+    const pdfPath = join(dir, "colors.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-color.js");
+    // Black paragraph with blue citation ("Zwanzig", "1954") and red section/eq refs ("Section 2", "34").
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 10 Tf",
+  "0 0 0 rg 1 0 0 1 72 700 Tm (Free energy perturbation [FEP, ) Tj",
+  "0.478 0.471 0.722 rg (Zwanzig) Tj",
+  "0 0 0 rg (, ) Tj",
+  "0.478 0.471 0.722 rg (1954) Tj",
+  "0 0 0 rg (] is reviewed in ) Tj",
+  "0.753 0.314 0.094 rg (Section 2) Tj",
+  "0 0 0 rg ( and eq. \\\\() Tj",
+  "0.753 0.314 0.094 rg (34) Tj",
+  "0 0 0 rg (\\\\).) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-color-1",
+            type: "text",
+            role: "body",
+            region: [100, 100, 900, 140],
+            source:
+              "Free energy perturbation [FEP, Zwanzig, 1954] is reviewed in Section 2 and eq. (34).",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(shaHex("col-pdf"), shaHex("col-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const item = result.layout.pages[0]!.groups[0]!.items[0]!;
+    expect(item.color).toBe("#000000");
+    expect(item.color_runs).toEqual([
+      { text: "Zwanzig", color: "#7a78b8" },
+      { text: "1954", color: "#7a78b8" },
+      { text: "Section 2", color: "#c05018" },
+      { text: "34", color: "#c05018" },
+    ]);
+  });
+
+  it("generates only the requested 4-page window, deduplicates concurrent page requests, and serves single-page clean-pdf", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-win-");
+    const pdfPath = join(dir, "eight-pages.pdf");
+    const scriptPath = join(dir, "mk-8p.js");
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var resources = doc.addObject({ Font: { F1: font } });
+for (var p = 1; p <= 8; p++) {
+  var content = [
+    "BT /F1 11 Tf",
+    "1 0 0 1 72 700 Tm (Synthetic page " + p + " paragraph content for per-page window test.) Tj",
+    "ET"
+  ].join("\\n");
+  var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+  doc.insertPage(-1, page);
+}
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const pdfBytes = await readFile(pdfPath);
+    const blocksByPage = new Map<
+      number,
+      readonly TranslatedPageSourceBlock[]
+    >();
+    for (let p = 0; p < 8; p++) {
+      blocksByPage.set(p, [
+        {
+          leaf_id: `leaf-p${p + 1}`,
+          type: "text",
+          role: "body",
+          region: [100, 100, 900, 140],
+          source: `Synthetic page ${p + 1} paragraph content for per-page window test.`,
+          translated: true,
+        },
+      ]);
+    }
+
+    const cacheDir = join(dir, "cache");
+    let loadCalls = 0;
+    const service = new TranslatedPageService({
+      cacheDir,
+      language: "zh-Hans",
+      resolveRuntime: async () => runtime,
+      resolveMaterial: async () => ({
+        primary_pdf_sha256: shaHex("8p-pdf"),
+        translation_sha256: shaHex("8p-tr"),
+        loadInputs: async () => {
+          loadCalls++;
+          return { pdfBytes, blocksByPage };
+        },
+      }),
+    });
+
+    // Concurrent requests for page 1 and page 2 share one 4-page window generation [1..4].
+    const [l1, l2] = await Promise.all([
+      service.layout("doc-8p", "zh-Hans", undefined, "1-1"),
+      service.layout("doc-8p", "zh-Hans", undefined, "2-2"),
+    ]);
+    expect(loadCalls).toBe(1);
+    expect(l1.rule_version).toBe(TRANSLATED_PAGE_RULE_VERSION);
+    expect(l1.pages.map((p) => p.page)).toEqual([1]);
+    expect(l2.pages.map((p) => p.page)).toEqual([2]);
+
+    // Only window pages 1..4 exist in cache; pages 5..8 were not generated.
+    const cachedFiles = await readdir(join(cacheDir, l1.key));
+    for (let p = 1; p <= 4; p++) {
+      expect(cachedFiles).toContain(`page-${p}.json`);
+      expect(cachedFiles).toContain(`page-${p}.pdf`);
+    }
+    for (let p = 5; p <= 8; p++) {
+      expect(cachedFiles).not.toContain(`page-${p}.json`);
+      expect(cachedFiles).not.toContain(`page-${p}.pdf`);
+    }
+
+    // Requesting page 3..4 hits cache without triggering another generation.
+    const l34 = await service.layout("doc-8p", "zh-Hans", undefined, "3-4");
+    expect(loadCalls).toBe(1);
+    expect(l34.pages.map((p) => p.page)).toEqual([3, 4]);
+
+    // Verify HTTP routes support `pages=a-b` and `page=n`, ETag/304, and 400/404 errors.
+    const session = new WorkbenchSession(
+      "00000000-0000-4000-8000-000000000002",
+      {
+        start: async () => undefined,
+        navigate: async () => ({ url: "about:blank", title: "" }),
+        snapshot: async () => ({ url: "about:blank", title: "", text: "" }),
+        screenshot: async () => Buffer.alloc(0),
+        close: async () => undefined,
+      } as never,
+      {
+        max_actions: 10,
+        max_model_calls: 1,
+        max_retries: 1,
+        max_bytes: 1024,
+        deadline_ms: 10_000,
+      },
+    );
+    const server = await startWorkbenchHttp({
+      access: workbenchTestAccess,
+      session,
+      translatedPage: service,
+      assets: new Map([
+        ["/", { contentType: "text/html", body: "<html></html>" }],
+      ]),
+    });
+    try {
+      const authCookie = await workbenchLogin(server.origin);
+      const root = await fetch(server.origin, {
+        headers: { Cookie: authCookie },
+      });
+      const cookie = `${authCookie}; ${root.headers.get("set-cookie")!.split(";")[0]!}`;
+      const clientRes = await fetch(`${server.origin}/api/clients`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          Origin: server.origin,
+          "X-Workbench-Init": "1",
+        },
+        body: "{}",
+      });
+      expect(clientRes.status).toBe(201);
+      const { client_id: clientId } = (await clientRes.json()) as {
+        client_id: string;
+      };
+      const headers = { Cookie: cookie };
+
+      const layoutRes = await fetch(
+        `${server.origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=1-2`,
+        { headers },
+      );
+      expect(layoutRes.status).toBe(200);
+      const layoutBody = (await layoutRes.json()) as TranslatedPageLayout;
+      expect(layoutBody.pages.map((p) => p.page)).toEqual([1, 2]);
+      expect(loadCalls).toBe(1);
+
+      const pdfRes = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
+        { headers },
+      );
+      expect(pdfRes.status).toBe(200);
+      const etag = pdfRes.headers.get("etag");
+      expect(etag).toBe(`"${l1.key}-p1"`);
+      const singlePdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+      const singlePdfPath = join(dir, "returned-p1.pdf");
+      await writeFile(singlePdfPath, singlePdfBytes);
+      const singleGeom = await extractPdfGeometry(singlePdfPath, runtime);
+      expect(singleGeom.page_count).toBe(1);
+      expect(singleGeom.pages[0]!.total_non_space_chars).toBe(0);
+
+      // 304 on matching ETag
+      const notMod = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=1`,
+        { headers: { ...headers, "If-None-Match": etag! } },
+      );
+      expect(notMod.status).toBe(304);
+
+      // 404 for ungenerated page 6 clean-pdf
+      const missingRes = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=6`,
+        { headers },
+      );
+      expect(missingRes.status).toBe(404);
+
+      // 400 for invalid pages/page query params
+      const badPages = await fetch(
+        `${server.origin}/api/translation/fulltext/layout?client_id=${clientId}&document_version_id=doc-8p&target_language=zh-Hans&pages=5-2`,
+        { headers },
+      );
+      expect(badPages.status).toBe(400);
+
+      const badPage = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?client_id=${clientId}&layout_key=${l1.key}&page=0`,
+        { headers },
+      );
+      expect(badPage.status).toBe(400);
+    } finally {
+      await server.close();
+    }
   });
 });

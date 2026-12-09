@@ -392,7 +392,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v2" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v3" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
@@ -403,6 +403,11 @@ export interface TranslatedPageTrailing {
   readonly text: string;
   readonly right: number;
   readonly leader: boolean;
+}
+
+export interface TranslatedPageColorRun {
+  readonly text: string;
+  readonly color: string;
 }
 
 export interface TranslatedPageItem {
@@ -418,12 +423,16 @@ export interface TranslatedPageItem {
   /** True when the majority of characters use a serif typeface (v2+; defaults true if absent in v1 payloads). */
   readonly serif?: boolean;
   readonly color: string;
+  /** Source text spans whose color differs from this item's dominant color (v3+; defaults [] if absent). */
+  readonly color_runs?: readonly TranslatedPageColorRun[];
   readonly line_pitch: number;
   readonly trailing: TranslatedPageTrailing | null;
 }
 
 export interface TranslatedPageGroup {
   readonly box: TranslatedPageBox;
+  /** Unredacted obstacles inside `box` that browser layout wraps around (v3+; defaults [] if absent). */
+  readonly obstacles?: readonly TranslatedPageBox[];
   readonly items: readonly TranslatedPageItem[];
 }
 
@@ -465,6 +474,159 @@ const parseBox = (value: unknown): TranslatedPageBox => {
 };
 const COLOR_HEX = /^#[0-9a-f]{6}$/u;
 
+const parseColorRun = (value: unknown): TranslatedPageColorRun => {
+  const cr = exactRecord(value, ["text", "color"]);
+  if (
+    typeof cr.text !== "string" ||
+    !cr.text ||
+    cr.text.length > 256 ||
+    typeof cr.color !== "string" ||
+    !COLOR_HEX.test(cr.color)
+  )
+    throw new ContractValidationError();
+  return Object.freeze({ text: cr.text, color: cr.color });
+};
+
+export function parseTranslatedPageLayoutPage(
+  entry: unknown,
+): TranslatedPageLayoutPage {
+  const p = exactRecord(entry, [
+    "page",
+    "status",
+    "reason",
+    "size",
+    "body_font_size",
+    "groups",
+    "unplaced",
+  ]);
+  if (
+    !Number.isSafeInteger(p.page) ||
+    (p.page as number) < 1 ||
+    (p.page as number) > 20_000 ||
+    !["ok", "no-text-layer", "verify-failed"].includes(String(p.status)) ||
+    (p.reason !== null &&
+      (typeof p.reason !== "string" || p.reason.length > 512)) ||
+    !Array.isArray(p.size) ||
+    p.size.length !== 2 ||
+    !Array.isArray(p.groups) ||
+    !Array.isArray(p.unplaced)
+  )
+    throw new ContractValidationError();
+  const size: readonly [number, number] = Object.freeze([
+    finiteNum(p.size[0]),
+    finiteNum(p.size[1]),
+  ] as const);
+  const body_font_size = finiteNum(p.body_font_size);
+  const groups = p.groups.map((g): TranslatedPageGroup => {
+    const hasObstacles =
+      Boolean(g) &&
+      typeof g === "object" &&
+      !Array.isArray(g) &&
+      Object.hasOwn(g as object, "obstacles");
+    const gr = exactRecord(
+      g,
+      hasObstacles ? ["box", "obstacles", "items"] : ["box", "items"],
+    );
+    if (
+      !Array.isArray(gr.items) ||
+      (hasObstacles && !Array.isArray(gr.obstacles))
+    )
+      throw new ContractValidationError();
+    const obstacles = hasObstacles
+      ? Object.freeze((gr.obstacles as unknown[]).map(parseBox))
+      : Object.freeze([]);
+    const items = gr.items.map((it): TranslatedPageItem => {
+      const isObj = Boolean(it) && typeof it === "object" && !Array.isArray(it);
+      const hasSerif = isObj && Object.hasOwn(it as object, "serif");
+      const hasColorRuns = isObj && Object.hasOwn(it as object, "color_runs");
+      const expectedKeys = [
+        "leaf_id",
+        "lines",
+        "first_x",
+        "hang_x",
+        "right_x",
+        "align",
+        "font_size",
+        "bold",
+        "italic",
+        ...(hasSerif ? ["serif"] : []),
+        "color",
+        ...(hasColorRuns ? ["color_runs"] : []),
+        "line_pitch",
+        "trailing",
+      ];
+      const ir = exactRecord(it, expectedKeys);
+      if (
+        typeof ir.leaf_id !== "string" ||
+        !ID.test(ir.leaf_id) ||
+        !Array.isArray(ir.lines) ||
+        !["justify", "left", "center", "right"].includes(String(ir.align)) ||
+        typeof ir.bold !== "boolean" ||
+        typeof ir.italic !== "boolean" ||
+        (hasSerif && typeof ir.serif !== "boolean") ||
+        typeof ir.color !== "string" ||
+        !COLOR_HEX.test(ir.color) ||
+        (hasColorRuns && !Array.isArray(ir.color_runs))
+      )
+        throw new ContractValidationError();
+      const color_runs = hasColorRuns
+        ? Object.freeze((ir.color_runs as unknown[]).map(parseColorRun))
+        : Object.freeze([]);
+      let trailing: TranslatedPageTrailing | null = null;
+      if (ir.trailing !== null) {
+        const tr = exactRecord(ir.trailing, ["text", "right", "leader"]);
+        if (
+          typeof tr.text !== "string" ||
+          !tr.text ||
+          tr.text.length > 64 ||
+          typeof tr.leader !== "boolean"
+        )
+          throw new ContractValidationError();
+        trailing = Object.freeze({
+          text: tr.text,
+          right: finiteNum(tr.right),
+          leader: tr.leader,
+        });
+      }
+      return Object.freeze({
+        leaf_id: ir.leaf_id,
+        lines: Object.freeze(ir.lines.map(parseBox)),
+        first_x: finiteNum(ir.first_x),
+        hang_x: finiteNum(ir.hang_x),
+        right_x: finiteNum(ir.right_x),
+        align: ir.align as TranslatedPageAlign,
+        font_size: finiteNum(ir.font_size),
+        bold: ir.bold,
+        italic: ir.italic,
+        serif: hasSerif ? (ir.serif as boolean) : true,
+        color: ir.color,
+        color_runs,
+        line_pitch: finiteNum(ir.line_pitch),
+        trailing,
+      });
+    });
+    return Object.freeze({
+      box: parseBox(gr.box),
+      obstacles,
+      items: Object.freeze(items),
+    });
+  });
+  const unplaced = p.unplaced.map((u) => {
+    if (typeof u !== "string" || !ID.test(u))
+      throw new ContractValidationError();
+    return u;
+  });
+  return Object.freeze({
+    page: p.page as number,
+    status: p.status as TranslatedPageStatus,
+    reason: p.reason as string | null,
+    size,
+    body_font_size,
+    groups: Object.freeze(groups),
+    unplaced: Object.freeze(unplaced),
+  });
+}
+
 export function parseTranslatedPageLayout(
   value: unknown,
 ): TranslatedPageLayout {
@@ -478,140 +640,7 @@ export function parseTranslatedPageLayout(
     r.pages.length > 20_000
   )
     throw new ContractValidationError();
-  const pages = r.pages.map((entry): TranslatedPageLayoutPage => {
-    const p = exactRecord(entry, [
-      "page",
-      "status",
-      "reason",
-      "size",
-      "body_font_size",
-      "groups",
-      "unplaced",
-    ]);
-    if (
-      !Number.isSafeInteger(p.page) ||
-      (p.page as number) < 1 ||
-      (p.page as number) > 20_000 ||
-      !["ok", "no-text-layer", "verify-failed"].includes(String(p.status)) ||
-      (p.reason !== null &&
-        (typeof p.reason !== "string" || p.reason.length > 512)) ||
-      !Array.isArray(p.size) ||
-      p.size.length !== 2 ||
-      !Array.isArray(p.groups) ||
-      !Array.isArray(p.unplaced)
-    )
-      throw new ContractValidationError();
-    const size: readonly [number, number] = Object.freeze([
-      finiteNum(p.size[0]),
-      finiteNum(p.size[1]),
-    ] as const);
-    const body_font_size = finiteNum(p.body_font_size);
-    const groups = p.groups.map((g): TranslatedPageGroup => {
-      const gr = exactRecord(g, ["box", "items"]);
-      if (!Array.isArray(gr.items)) throw new ContractValidationError();
-      const items = gr.items.map((it): TranslatedPageItem => {
-        const hasSerif =
-          Boolean(it) &&
-          typeof it === "object" &&
-          !Array.isArray(it) &&
-          Object.hasOwn(it as object, "serif");
-        const ir = exactRecord(
-          it,
-          hasSerif
-            ? [
-                "leaf_id",
-                "lines",
-                "first_x",
-                "hang_x",
-                "right_x",
-                "align",
-                "font_size",
-                "bold",
-                "italic",
-                "serif",
-                "color",
-                "line_pitch",
-                "trailing",
-              ]
-            : [
-                "leaf_id",
-                "lines",
-                "first_x",
-                "hang_x",
-                "right_x",
-                "align",
-                "font_size",
-                "bold",
-                "italic",
-                "color",
-                "line_pitch",
-                "trailing",
-              ],
-        );
-        if (
-          typeof ir.leaf_id !== "string" ||
-          !ID.test(ir.leaf_id) ||
-          !Array.isArray(ir.lines) ||
-          !["justify", "left", "center", "right"].includes(String(ir.align)) ||
-          typeof ir.bold !== "boolean" ||
-          typeof ir.italic !== "boolean" ||
-          (hasSerif && typeof ir.serif !== "boolean") ||
-          typeof ir.color !== "string" ||
-          !COLOR_HEX.test(ir.color)
-        )
-          throw new ContractValidationError();
-        let trailing: TranslatedPageTrailing | null = null;
-        if (ir.trailing !== null) {
-          const tr = exactRecord(ir.trailing, ["text", "right", "leader"]);
-          if (
-            typeof tr.text !== "string" ||
-            !tr.text ||
-            tr.text.length > 64 ||
-            typeof tr.leader !== "boolean"
-          )
-            throw new ContractValidationError();
-          trailing = Object.freeze({
-            text: tr.text,
-            right: finiteNum(tr.right),
-            leader: tr.leader,
-          });
-        }
-        return Object.freeze({
-          leaf_id: ir.leaf_id,
-          lines: Object.freeze(ir.lines.map(parseBox)),
-          first_x: finiteNum(ir.first_x),
-          hang_x: finiteNum(ir.hang_x),
-          right_x: finiteNum(ir.right_x),
-          align: ir.align as TranslatedPageAlign,
-          font_size: finiteNum(ir.font_size),
-          bold: ir.bold,
-          italic: ir.italic,
-          serif: hasSerif ? (ir.serif as boolean) : true,
-          color: ir.color,
-          line_pitch: finiteNum(ir.line_pitch),
-          trailing,
-        });
-      });
-      return Object.freeze({
-        box: parseBox(gr.box),
-        items: Object.freeze(items),
-      });
-    });
-    const unplaced = p.unplaced.map((u) => {
-      if (typeof u !== "string" || !ID.test(u))
-        throw new ContractValidationError();
-      return u;
-    });
-    return Object.freeze({
-      page: p.page as number,
-      status: p.status as TranslatedPageStatus,
-      reason: p.reason as string | null,
-      size,
-      body_font_size,
-      groups: Object.freeze(groups),
-      unplaced: Object.freeze(unplaced),
-    });
-  });
+  const pages = r.pages.map(parseTranslatedPageLayoutPage);
   return Object.freeze({
     key: r.key,
     rule_version: r.rule_version,

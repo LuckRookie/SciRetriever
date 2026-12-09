@@ -1,6 +1,7 @@
 import type {
   TranslatedPageAlign,
   TranslatedPageBox,
+  TranslatedPageColorRun,
   TranslatedPageGroup,
   TranslatedPageItem,
   TranslatedPageTrailing,
@@ -62,6 +63,7 @@ export interface PageLayoutPlan {
   readonly redact_rects: readonly TranslatedPageBox[];
   readonly matched_leaves: number;
   readonly total_translated_leaves: number;
+  readonly ownership_rejected: number;
 }
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
@@ -253,23 +255,45 @@ function detectGuttersInLines(
 
   const gutters: [number, number][] = [];
   let runStart = -1;
+  let runMaxSupport = 0;
+  const pushGutter = (startBin: number, endBin: number, maxSup: number) => {
+    const x0 = ox + startBin * binSize;
+    const x1 = ox + endBin * binSize;
+    if (x1 - x0 < 8) return;
+    // Do not treat a narrow wrapped side-float (e.g. a 2-line wraptable caption
+    // occupying < 22% of page width) as a multi-column gutter.
+    if (maxSup < 4) {
+      const mid = (x0 + x1) / 2;
+      let leftMaxW = 0;
+      let rightMaxW = 0;
+      for (const l of narrow) {
+        const lw = l.tight[2] - l.tight[0];
+        if (l.tight[2] <= mid + 2 && lw > leftMaxW) leftMaxW = lw;
+        else if (l.tight[0] >= mid - 2 && lw > rightMaxW) rightMaxW = lw;
+      }
+      if (Math.min(leftMaxW, rightMaxW) < W * 0.22) return;
+    }
+    gutters.push([round2(x0), round2(x1)]);
+  };
   for (let b = minBin; b <= maxBin; b++) {
     const support = Math.max(gapHits[b]!, staggeredSupport[b]!);
     const maxCover = support >= 5 ? Math.min(2, Math.floor(support * 0.15)) : 0;
     const isGutterBin = support >= 2 && coverHits[b]! <= maxCover;
     if (isGutterBin) {
-      if (runStart < 0) runStart = b;
+      if (runStart < 0) {
+        runStart = b;
+        runMaxSupport = support;
+      } else if (support > runMaxSupport) {
+        runMaxSupport = support;
+      }
     } else if (runStart >= 0) {
-      const x0 = ox + runStart * binSize;
-      const x1 = ox + b * binSize;
-      if (x1 - x0 >= 8) gutters.push([round2(x0), round2(x1)]);
+      pushGutter(runStart, b, runMaxSupport);
       runStart = -1;
+      runMaxSupport = 0;
     }
   }
   if (runStart >= 0) {
-    const x0 = ox + runStart * binSize;
-    const x1 = ox + maxBin * binSize;
-    if (x1 - x0 >= 8) gutters.push([round2(x0), round2(x1)]);
+    pushGutter(runStart, maxBin, runMaxSupport);
   }
   return gutters;
 }
@@ -611,10 +635,263 @@ function detectTrailingOnChars(
   return { trailing: null, mainRight: trailingRight };
 }
 
+function medianWordGap(
+  chars: readonly ExtractedPdfChar[],
+  fontSize: number,
+): number {
+  const nonSpace = chars
+    .filter((ch) => ch.c.trim().length > 0)
+    .sort((a, b) => a.box[0] - b.box[0]);
+  const gaps: number[] = [];
+  const minWordGap = Math.max(1.0, fontSize * 0.14);
+  const maxNormalWordGap = Math.max(4.5, fontSize * 1.15);
+  for (let i = 1; i < nonSpace.length; i++) {
+    const g = nonSpace[i]!.box[0] - nonSpace[i - 1]!.box[2];
+    if (g > minWordGap && g < maxNormalWordGap) gaps.push(g);
+  }
+  return gaps.length ? median(gaps) : fontSize * 0.25;
+}
+
+function isLeadingShortMarker(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 6 || /\s/u.test(t)) return false;
+  return /^(?:[•·▪▫◦\-–—*]|\(?[A-Za-z0-9]{1,3}\)?|[A-Za-z0-9]{1,3}[.)]|[A-Z](?:\.\d+)*|\d+(?:\.\d+)*)$/u.test(
+    t,
+  );
+}
+
+function buildExtractedLineFromChars(
+  chars: readonly ExtractedPdfChar[],
+  horizontal: boolean,
+): ExtractedPdfLine | null {
+  const nonSpace = chars.filter((ch) => ch.c.trim().length > 0);
+  if (!nonSpace.length) return null;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  let sizeSum = 0;
+  let boldCount = 0;
+  let italicCount = 0;
+  let mathCount = 0;
+  const colorCounts = new Map<string, number>();
+  for (const ch of nonSpace) {
+    if (ch.box[0] < x0) x0 = ch.box[0];
+    if (ch.box[1] < y0) y0 = ch.box[1];
+    if (ch.box[2] > x1) x1 = ch.box[2];
+    if (ch.box[3] > y1) y1 = ch.box[3];
+    sizeSum += ch.size;
+    if (ch.bold) boldCount++;
+    if (ch.italic) italicCount++;
+    if (ch.math) mathCount++;
+    colorCounts.set(ch.color, (colorCounts.get(ch.color) ?? 0) + 1);
+  }
+  let domColor = "#000000";
+  let maxColor = -1;
+  for (const [hex, cnt] of colorCounts) {
+    if (cnt > maxColor) {
+      maxColor = cnt;
+      domColor = hex;
+    }
+  }
+  const tight: TranslatedPageBox = [
+    round2(x0),
+    round2(y0),
+    round2(x1),
+    round2(y1),
+  ];
+  const denom = nonSpace.length || 1;
+  return {
+    bbox: tight,
+    tight,
+    text: chars.map((ch) => ch.c).join(""),
+    chars,
+    non_space_count: nonSpace.length,
+    avg_size: round2(sizeSum / denom),
+    bold_ratio: boldCount / denom,
+    italic_ratio: italicCount / denom,
+    math_ratio: mathCount / denom,
+    dom_color: domColor,
+    horizontal,
+  };
+}
+
+/**
+ * Split a single MuPDF horizontal line whenever two adjacent glyphs have a gap
+ * clearly wider than normal word spacing (> 1x font size AND > 4x median word
+ * spacing, spec 9.10 v3). Preserves TOC trailing page numbers/dot leaders and
+ * short leading section/list markers.
+ */
+function splitWideGapLine(
+  line: ExtractedPdfLine,
+  rightMarginX: number,
+): readonly ExtractedPdfLine[] {
+  if (line.horizontal === false || line.non_space_count < 2) return [line];
+  const wordSpace = medianWordGap(line.chars, line.avg_size);
+
+  // Map non-space indices in original char order (sorted left-to-right if needed).
+  const indexed = line.chars
+    .map((ch, idx) => ({ ch, idx }))
+    .filter((e) => e.ch.c.trim().length > 0)
+    .sort((a, b) => a.ch.box[0] - b.ch.box[0]);
+  if (indexed.length < 2) return [line];
+
+  const splitAtNonSpace: number[] = [];
+  for (let i = 1; i < indexed.length; i++) {
+    const prev = indexed[i - 1]!.ch;
+    const next = indexed[i]!.ch;
+    const gap = next.box[0] - prev.box[2];
+    const minSize = Math.min(prev.size, next.size, line.avg_size);
+    if (!(gap > minSize && gap > wordSpace * 4)) continue;
+
+    // Keep trailing standalone number / dot leader attached to the line.
+    const restText = indexed
+      .slice(i)
+      .map((e) => e.ch.c)
+      .join("")
+      .trim();
+    if (
+      (isTrailingNumberText(restText) && next.box[0] > rightMarginX * 0.7) ||
+      /^[.·\s]+(?:\d{1,4}|\(\d{1,4}[a-z]?\))?$/u.test(restText)
+    ) {
+      continue;
+    }
+
+    // Keep short leading section/list marker (e.g. "A  Algorithm", "4  Experiments").
+    const segStart = splitAtNonSpace.length ? splitAtNonSpace.at(-1)! : 0;
+    const prefixText = indexed
+      .slice(segStart, i)
+      .map((e) => e.ch.c)
+      .join("")
+      .trim();
+    if (
+      segStart === 0 &&
+      isLeadingShortMarker(prefixText) &&
+      gap <= Math.max(prev.size, next.size, line.avg_size) * 2.2
+    ) {
+      continue;
+    }
+
+    splitAtNonSpace.push(i);
+  }
+
+  if (!splitAtNonSpace.length) return [line];
+
+  const out: ExtractedPdfLine[] = [];
+  let startNs = 0;
+  const boundaries = [...splitAtNonSpace, indexed.length];
+  for (const endNs of boundaries) {
+    const slice = indexed.slice(startNs, endNs);
+    const minOrigIdx = Math.min(...slice.map((e) => e.idx));
+    const maxOrigIdx = Math.max(...slice.map((e) => e.idx));
+    // Reconstruct segment chars including internal spaces in x order.
+    const segChars = line.chars.filter(
+      (ch, idx) =>
+        idx >= minOrigIdx &&
+        idx <= maxOrigIdx &&
+        (ch.c.trim().length === 0 ||
+          (ch.box[0] >= slice[0]!.ch.box[0] - 0.5 &&
+            ch.box[2] <= slice.at(-1)!.ch.box[2] + 0.5)),
+    );
+    const built = buildExtractedLineFromChars(
+      segChars.length ? segChars : slice.map((e) => e.ch),
+      true,
+    );
+    if (built) out.push(built);
+    startNs = endNs;
+  }
+  return out.length ? out : [line];
+}
+
+function clusterCharMetrics(lines: readonly ExtractedPdfLine[]): {
+  chars: ExtractedPdfChar[];
+  fontSize: number;
+  baselineY: number;
+  text: string;
+} {
+  const chars: ExtractedPdfChar[] = [];
+  const sortedLines = [...lines].sort((a, b) => a.tight[0] - b.tight[0]);
+  for (const l of sortedLines) {
+    for (const ch of l.chars) chars.push(ch);
+  }
+  const nonSpace = chars.filter((ch) => ch.c.trim().length > 0);
+  const fontSize = modeNumber(
+    nonSpace.map((ch) => ch.size),
+    sortedLines[0]?.avg_size ?? 10,
+  );
+  const baselineY = median(
+    nonSpace.map((ch) => ch.oy),
+    sortedLines[0]?.tight[3] ?? 0,
+  );
+  const text = sortedLines
+    .map((l) => l.text.trim())
+    .filter(Boolean)
+    .join(" ");
+  return { chars, fontSize, baselineY, text };
+}
+
+function blocksWideGapHorizontalMerge(
+  leftLines: readonly ExtractedPdfLine[],
+  rightLines: readonly ExtractedPdfLine[],
+  gapX: number,
+  isRightAnchor: boolean,
+  isDotLeader: boolean,
+): boolean {
+  if (isRightAnchor || isDotLeader) return false;
+  const left = clusterCharMetrics(leftLines);
+  const right = clusterCharMetrics(rightLines);
+  const minSize = Math.min(left.fontSize, right.fontSize);
+  const maxSize = Math.max(left.fontSize, right.fontSize);
+  const baselineDiff = Math.abs(left.baselineY - right.baselineY);
+
+  // Short leading section/list marker on the same baseline stays attached.
+  if (
+    isLeadingShortMarker(left.text) &&
+    baselineDiff <= Math.max(2.0, minSize * 0.25) &&
+    gapX <= maxSize * 2.2
+  ) {
+    return false;
+  }
+
+  // Wide gap clearly larger than word spacing (> 1x font size AND > 3.8x median
+  // word spacing of the line) separates wrapped body text from adjacent
+  // tables/captions and prevents cross-column merges. When one side is a tiny
+  // subscripted inline token (e.g. `Φdeg,` at the end of a justified line),
+  // compare against the main line's font size and actual justified word gaps.
+  const leftNs = left.chars.filter((c) => c.c.trim().length > 0);
+  const rightNs = right.chars.filter((c) => c.c.trim().length > 0);
+  // Two full-length multi-word lines separated by > 1.45x font size are
+  // separate columns/wraps even when justified word spaces are wide.
+  if (leftNs.length >= 15 && rightNs.length >= 15 && gapX > minSize * 1.45) {
+    return true;
+  }
+  const effSize =
+    (leftNs.length <= 6 || rightNs.length <= 6) &&
+    baselineDiff <= Math.max(1.8, maxSize * 0.22)
+      ? maxSize
+      : minSize;
+  const wordSpace = medianWordGap([...left.chars, ...right.chars], effSize);
+  if (gapX > effSize && gapX > wordSpace * 3.8) return true;
+
+  // Two distinct text runs separated horizontally (>= 0.75x font size) whose
+  // baselines do not align (> 1.8pt / 0.22x font size) are not on the same line
+  // (e.g. a wrapped table caption slightly shifted vertically beside body text).
+  if (
+    gapX >= minSize * 0.75 &&
+    baselineDiff > Math.max(1.8, minSize * 0.22) &&
+    left.chars.filter((c) => c.c.trim().length > 0).length >= 3 &&
+    right.chars.filter((c) => c.c.trim().length > 0).length >= 3
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Group horizontal MuPDF structured lines into visual lines by vertical overlap
- * while respecting per-band column gutters and keeping subscripts/superscripts
- * attached. Non-horizontal lines (rotated watermarks/side headers) are excluded.
+ * while respecting per-band column gutters, wide horizontal gaps (spec 9.10 v3),
+ * and keeping subscripts/superscripts attached. Non-horizontal lines are excluded.
  */
 export function buildVisualLines(
   page: ExtractedPdfPage,
@@ -625,18 +902,20 @@ export function buildVisualLines(
   const W = page.width;
   const rightMarginX = page.bounds[0] + W * 0.72;
 
-  for (const line of page.lines) {
-    if (line.horizontal === false) continue;
-    const h = line.tight[3] - line.tight[1];
-    const isSmallMath =
-      h <= 7.5 &&
-      line.avg_size <= 7.5 &&
-      line.non_space_count <= 3 &&
-      line.math_ratio >= 0.8;
-    const isRightEqNum =
-      isEqNumberText(line.text) && line.tight[0] > rightMarginX;
-    if (isSmallMath && !isRightEqNum) small.push(line);
-    else primary.push(line);
+  for (const rawLine of page.lines) {
+    if (rawLine.horizontal === false) continue;
+    for (const line of splitWideGapLine(rawLine, rightMarginX)) {
+      const h = line.tight[3] - line.tight[1];
+      const isSmallMath =
+        h <= 7.5 &&
+        line.avg_size <= 7.5 &&
+        line.non_space_count <= 3 &&
+        line.math_ratio >= 0.8;
+      const isRightEqNum =
+        isEqNumberText(line.text) && line.tight[0] > rightMarginX;
+      if (isSmallMath && !isRightEqNum) small.push(line);
+      else primary.push(line);
+    }
   }
 
   primary.sort((a, b) => a.tight[1] - b.tight[1] || a.tight[0] - b.tight[0]);
@@ -677,6 +956,20 @@ export function buildVisualLines(
       );
       const maxGap = Math.max(20, Math.min(line.avg_size, ch) * 2.2);
       if (gapX > maxGap && !isRightAnchor && !isDotLeader) continue;
+
+      const leftLines = cl.tight[0] <= line.tight[0] ? cl.lines : [line];
+      const rightLines = cl.tight[0] <= line.tight[0] ? [line] : cl.lines;
+      if (
+        gapX > 0 &&
+        blocksWideGapHorizontalMerge(
+          leftLines,
+          rightLines,
+          gapX,
+          isRightAnchor,
+          isDotLeader,
+        )
+      )
+        continue;
 
       const score = ratioY - cyDiff * 0.05 - gapX * 0.002;
       if (score > bestScore) {
@@ -719,6 +1012,19 @@ export function buildVisualLines(
         );
         const maxGap = Math.max(20, Math.min(ah, bh) * 2.2);
         if (gapX > maxGap) continue;
+        const leftLines = a.tight[0] <= b.tight[0] ? a.lines : b.lines;
+        const rightLines = a.tight[0] <= b.tight[0] ? b.lines : a.lines;
+        if (
+          gapX > 0 &&
+          blocksWideGapHorizontalMerge(
+            leftLines,
+            rightLines,
+            gapX,
+            false,
+            false,
+          )
+        )
+          continue;
         a.lines.push(...b.lines);
         a.tight = unionBoxes([a.tight, b.tight]);
         clusters.splice(j, 1);
@@ -1095,6 +1401,370 @@ function detectSingleLineHangX(vl: VisualLine, type: string): number {
   return firstX;
 }
 
+function foldWord(word: string): string {
+  return word
+    .normalize("NFKD")
+    .replace(/[\p{M}\u02c6\u02dc\u00af\u02d9\u02da\u02dd]/gu, "")
+    .toLowerCase();
+}
+
+function ocrFold(s: string): string {
+  return s.replace(/[il]/gu, "1").replace(/o/gu, "0");
+}
+
+function isOneEditAway(a: string, b: string): boolean {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < la && j < lb) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    edits++;
+    if (edits > 1) return false;
+    if (la === lb) {
+      i++;
+      j++;
+    } else if (la > lb) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return edits + (la - i) + (lb - j) <= 1;
+}
+
+const LIGATURES = ["f", "ff", "fi", "fl", "ffi", "ffl"] as const;
+
+function textInsideRect(
+  rect: TranslatedPageBox,
+  pageLines: readonly ExtractedPdfLine[],
+): string {
+  const parts: string[] = [];
+  for (const line of pageLines) {
+    if (
+      line.tight[2] < rect[0] ||
+      line.tight[0] > rect[2] ||
+      line.tight[3] < rect[1] ||
+      line.tight[1] > rect[3]
+    )
+      continue;
+    const lineNonSpace = line.chars.filter((ch) => ch.c.trim().length > 0);
+    const lineBodySize = modeNumber(
+      lineNonSpace.map((ch) => ch.size),
+      line.avg_size,
+    );
+    const lineBaseline = median(
+      lineNonSpace
+        .filter((ch) => ch.size >= lineBodySize * 0.85)
+        .map((ch) => ch.oy),
+      line.tight[3],
+    );
+    const hasNormalBodyText = lineNonSpace.some(
+      (ch) => ch.size >= lineBodySize * 0.85 && /\p{L}/u.test(ch.c),
+    );
+    let buf = "";
+    for (const ch of line.chars) {
+      if (!ch.c.trim()) {
+        if (buf.length > 0 && !buf.endsWith(" ")) buf += " ";
+        continue;
+      }
+      const cx = (ch.box[0] + ch.box[2]) / 2;
+      const cy = (ch.box[1] + ch.box[3]) / 2;
+      if (cx >= rect[0] && cx <= rect[2] && cy >= rect[1] && cy <= rect[3]) {
+        // Ignore tiny raised superscript citation digits (e.g. `Å.102,103`) on
+        // a normal prose line that OCR/layout parsing may have dropped.
+        if (
+          hasNormalBodyText &&
+          ch.size < lineBodySize * 0.82 &&
+          ch.oy < lineBaseline - 1.5 &&
+          /^[0-9,\-–—]$/u.test(ch.c)
+        ) {
+          continue;
+        }
+        buf += ch.c;
+      } else if (buf.length > 0 && !buf.endsWith(" ")) {
+        buf += " ";
+      }
+    }
+    const trimmed = buf.trim();
+    if (trimmed) parts.push(trimmed);
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Spec 9.10 v3 redaction check #3 (删除框归属): verify every normalized word
+ * whose glyphs fall inside `rect` belongs to `leafSource`. Any foreign word
+ * (e.g. a table number or unrelated text sharing the same y) fails the check.
+ */
+export function redactionBoxBelongsToLeaf(
+  rect: TranslatedPageBox,
+  pageLines: readonly ExtractedPdfLine[],
+  leafSource: string,
+): boolean {
+  const boxText = textInsideRect(rect, pageLines);
+  const boxWords = reviewTokens(boxText, true).map(foldWord).filter(Boolean);
+  if (!boxWords.length) return true;
+
+  const leafTokens = reviewTokens(leafSource, false)
+    .map(foldWord)
+    .filter(Boolean);
+  // Also preserve raw alphanumeric tokens (e.g. LaTeX operators `\exp`, `\log`,
+  // `\eta` that reviewNormalize strips when not in its GREEK map).
+  const rawTokens = foldWord(leafSource).match(/[\p{L}\p{N}]+/gu) ?? [];
+  const leafTokenSet = new Set([...leafTokens, ...rawTokens]);
+  const leafCompact = leafTokens.join("");
+  const rawCompact = rawTokens.join("");
+  const leafCompactOcr = ocrFold(leafCompact);
+  const rawCompactOcr = ocrFold(rawCompact);
+  const hasMath = leafSource.includes("$") || leafSource.includes("\\");
+  if (!leafCompact.length && !rawCompact.length) return false;
+
+  const wordOwned = (w: string, wi: number): boolean => {
+    if (!w) return true;
+    if (leafTokenSet.has(w)) return true;
+    if (leafCompact.includes(w) || rawCompact.includes(w)) return true;
+    if (w.length >= 2 && !/^\d+$/u.test(w)) {
+      const wOcr = ocrFold(w);
+      if (leafCompactOcr.includes(wOcr) || rawCompactOcr.includes(wOcr))
+        return true;
+    }
+    // Single character in a math-bearing leaf (e.g. variable or Greek glyph).
+    if (w.length === 1 && hasMath && !/\d/u.test(w)) return true;
+    // Inline math symbols glued to a variable or reordered sub/superscripts
+    // (e.g. `ηlr`, `uψ`, `LDSM` from `\mathcal{L}_U^{\mathrm{DSM}}`).
+    if (hasMath) {
+      if (/[^a-z0-9]/u.test(w)) {
+        const asciiParts = w.match(/[a-z0-9]+/gu) ?? [];
+        if (
+          asciiParts.every(
+            (p) =>
+              p.length === 1 ||
+              leafCompact.includes(p) ||
+              rawCompact.includes(p),
+          )
+        ) {
+          return true;
+        }
+      }
+      if (w.length >= 2 && w.length <= 8 && /^[a-z0-9]+$/u.test(w)) {
+        for (let k = 1; k < w.length; k++) {
+          const left = w.slice(0, k);
+          const right = w.slice(k);
+          if (
+            (leafCompact.includes(left) || rawCompact.includes(left)) &&
+            (leafCompact.includes(right) || rawCompact.includes(right)) &&
+            (left.length >= 2 || right.length >= 2)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    // PDF Type1/CFF fonts occasionally drop ff/fi/fl ligatures into split halves.
+    const prev = wi > 0 ? boxWords[wi - 1]! : "";
+    const next = wi + 1 < boxWords.length ? boxWords[wi + 1]! : "";
+    if (
+      /^[a-z]+$/u.test(w) &&
+      LIGATURES.some(
+        (lig) =>
+          (prev && leafCompact.includes(`${prev}${lig}${w}`)) ||
+          (next && leafCompact.includes(`${w}${lig}${next}`)) ||
+          leafCompact.includes(`${lig}${w}`) ||
+          leafCompact.includes(`${w}${lig}`),
+      )
+    ) {
+      return true;
+    }
+    // Allow 1-character alphabetic typo/encoding quirk on >= 3-letter words
+    // (e.g. PDF double-bond glyph `CHvN` vs `CH=N` -> `chn` in leafCompact,
+    // or 1-char proofread typo), never on pure numbers.
+    if (w.length >= 3 && /^[a-z]+$/u.test(w)) {
+      if (
+        leafTokens.some(
+          (t) =>
+            t.length >= 3 &&
+            Math.abs(t.length - w.length) <= 1 &&
+            isOneEditAway(w, t),
+        )
+      ) {
+        return true;
+      }
+      // Single spurious font-encoded symbol letter inserted between two pieces
+      // (e.g. `CH=N` encoded as `CHvN` where deleting 1 letter yields `chn` in leafCompact).
+      if (w.length <= 6) {
+        for (let k = 1; k < w.length - 1; k++) {
+          const withoutOne = w.slice(0, k) + w.slice(k + 1);
+          if (withoutOne.length >= 3 && leafCompact.includes(withoutOne)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  let unknownShort = 0;
+  let ownedCount = 0;
+  for (let wi = 0; wi < boxWords.length; wi++) {
+    const w = boxWords[wi]!;
+    if (wordOwned(w, wi)) {
+      ownedCount++;
+      continue;
+    }
+    // Any multi-digit number or >= 4-letter real word not in the leaf is foreign.
+    if (/\d{2,}/u.test(w) || w.length >= 4) return false;
+    // Allow at most 1 short (<= 3 char, non-numeric) custom-font glyph quirk
+    // (e.g. `ev` for `\tilde{\nu}` in symbol fonts) inside a line that clearly
+    // belongs to this leaf; reject any standalone or repeated foreign tokens.
+    if (/\d/u.test(w) && !hasMath) return false;
+    unknownShort++;
+    if (unknownShort > 1) return false;
+  }
+  if (unknownShort > 0 && ownedCount < 3) return false;
+  return true;
+}
+
+/**
+ * Extract contiguous text runs whose glyph color differs from the item's
+ * dominant color (spec 9.10 v3 `color_runs`: citations, links, emphasis).
+ */
+function extractColorRuns(
+  vls: readonly VisualLine[],
+  mainColor: string,
+): readonly TranslatedPageColorRun[] {
+  const runs: TranslatedPageColorRun[] = [];
+  const seen = new Set<string>();
+  let curColor = "";
+  let curText = "";
+
+  const flush = () => {
+    if (!curColor || !curText) {
+      curColor = "";
+      curText = "";
+      return;
+    }
+    const cleaned = curText.replace(/\s+/gu, " ").trim();
+    if (
+      cleaned.length > 0 &&
+      cleaned.length <= 256 &&
+      /[\p{L}\p{N}]/u.test(cleaned)
+    ) {
+      const key = `${curColor}\0${cleaned}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        runs.push({ text: cleaned, color: curColor });
+      }
+    }
+    curColor = "";
+    curText = "";
+  };
+
+  for (let vi = 0; vi < vls.length; vi++) {
+    const vl = vls[vi]!;
+    if (vi > 0 && curColor) {
+      if (curText.endsWith("-")) {
+        curText = curText.slice(0, -1);
+      } else {
+        curText += " ";
+      }
+    }
+    for (const ml of vl.lines) {
+      for (const ch of ml.chars) {
+        if (!ch.c.trim()) {
+          if (curColor) curText += " ";
+          continue;
+        }
+        if (ch.color !== mainColor) {
+          if (ch.color === curColor) {
+            curText += ch.c;
+          } else {
+            flush();
+            curColor = ch.color;
+            curText = ch.c;
+          }
+        } else {
+          flush();
+        }
+      }
+    }
+  }
+  flush();
+  return runs;
+}
+
+function collectGroupObstacles(
+  groupBox: TranslatedPageBox,
+  itemLines: readonly TranslatedPageBox[],
+  keepAnchors: readonly TranslatedPageBox[],
+  siblingBoxes: readonly TranslatedPageBox[],
+): readonly TranslatedPageBox[] {
+  const overlapsItemLine = (box: TranslatedPageBox, pad = 0): boolean =>
+    itemLines.some(
+      (lb) =>
+        lb[0] < box[2] + pad &&
+        lb[2] > box[0] - pad &&
+        lb[1] < box[3] + pad &&
+        lb[3] > box[1] - pad,
+    );
+
+  const raw: TranslatedPageBox[] = [];
+  const consider = (a: TranslatedPageBox) => {
+    // Must lie strictly inside the group box (not merely bordering its top/bottom edge).
+    if (a[1] >= groupBox[3] - 1 || a[3] <= groupBox[1] + 1) return;
+    const ovX = rectOverlapX(a, groupBox);
+    const ovY = rectOverlapY(a, groupBox);
+    if (ovX < 4 || ovY < 2) return;
+    // Clip to groupBox and verify it does not cover the group's own deleted lines.
+    const clipped: TranslatedPageBox = [
+      round2(Math.max(groupBox[0], a[0])),
+      round2(Math.max(groupBox[1], a[1])),
+      round2(Math.min(groupBox[2], a[2])),
+      round2(Math.min(groupBox[3], a[3])),
+    ];
+    if (clipped[2] - clipped[0] < 4 || clipped[3] - clipped[1] < 2) return;
+    if (overlapsItemLine(clipped, 0)) return;
+    raw.push(clipped);
+  };
+
+  for (const a of keepAnchors) consider(a);
+  for (const sb of siblingBoxes) consider(sb);
+  if (!raw.length) return [];
+
+  // Merge nearby obstacle fragments (e.g. table cells + horizontal rules +
+  // side caption) into coherent wrap boxes without overlapping placed lines.
+  const merged: TranslatedPageBox[] = raw.map((b) => [...b]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < merged.length && !changed; i++) {
+      for (let j = i + 1; j < merged.length; j++) {
+        const a = merged[i]!;
+        const b = merged[j]!;
+        const gapX = Math.max(0, Math.max(b[0] - a[2], a[0] - b[2]));
+        const gapY = Math.max(0, Math.max(b[1] - a[3], a[1] - b[3]));
+        if (gapX > 14 || gapY > 12) continue;
+        const u = unionBoxes([a, b]);
+        if (overlapsItemLine(u, 1)) continue;
+        merged[i] = u;
+        merged.splice(j, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  return merged
+    .filter((b) => b[2] - b[0] >= 4 && b[3] - b[1] >= 4)
+    .sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+}
+
 /**
  * Plan translated-page geometry, flow groups and safe redaction rectangles
  * for one PDF page (document spec 9.10).
@@ -1117,6 +1787,7 @@ export function planPageLayout(
       redact_rects: [],
       matched_leaves: 0,
       total_translated_leaves: translatedLeaves.length,
+      ownership_rejected: 0,
     };
   }
 
@@ -1238,7 +1909,7 @@ export function planPageLayout(
 
       let cumCompactLen = 0;
       let joined = "";
-      let prevMatchCount = 0;
+      let prevCoverage = 0;
 
       for (let end = start; end < candidates.length; end++) {
         if (end > start) {
@@ -1267,14 +1938,20 @@ export function planPageLayout(
             ? firstC.length
             : candCompact[end]!.length;
 
-        const { coverage, precision, matched } = spanCoverageAndPrecision(
+        const { coverage, precision } = spanCoverageAndPrecision(
           leafCompact,
           leafAlnum,
           joined,
         );
 
-        const addedMatched = matched - prevMatchCount;
-        prevMatchCount = matched;
+        const addedChars = (coverage - prevCoverage) * leafCompact.length;
+        prevCoverage = coverage;
+        const lineCompactLen = candCompact[end]!.length;
+        const lineContributes =
+          end === start ||
+          (addedChars > 0.5 &&
+            (lineCompactLen <= 3 ||
+              addedChars >= Math.ceil(lineCompactLen * 0.35)));
 
         const minPrecision = Math.max(
           minPrecisionFloor,
@@ -1283,7 +1960,7 @@ export function planPageLayout(
         if (
           coverage >= MATCH_COVERAGE_THRESHOLD &&
           precision >= minPrecision &&
-          (end === start || addedMatched > 0)
+          lineContributes
         ) {
           let firstNeeded = true;
           if (end > start) {
@@ -1296,7 +1973,15 @@ export function planPageLayout(
               leafAlnum,
               withoutFirst,
             );
-            if (sub.matched >= matched && sub.precision >= precision) {
+            const firstCompactLen = candCompact[start]!.length;
+            const firstContribRatio = coverage - sub.coverage;
+            const firstContribChars = firstContribRatio * leafCompact.length;
+            if (
+              (sub.coverage >= coverage - 1e-6 &&
+                sub.precision >= precision - 1e-6) ||
+              (firstCompactLen > 3 &&
+                firstContribChars < Math.ceil(firstCompactLen * 0.35))
+            ) {
               firstNeeded = false;
             }
           }
@@ -1438,29 +2123,63 @@ export function planPageLayout(
     unplaced.push(leaf.leaf_id);
   }
 
-  // Collect all KEEP char boxes: every horizontal visual line not owned by any
-  // placed leaf PLUS every non-horizontal line (rotated watermarks/headers) so
-  // redaction rectangles leave 0.25pt clearance and never erase rotated glyphs.
-  const keepCharBoxes: TranslatedPageBox[] = [];
-  for (const vl of vlines) {
-    if (usedVlines.has(vl.idx)) continue;
-    for (const ch of vl.chars) {
-      if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
-    }
-  }
-  for (const nh of nonHorizLines) {
-    for (const ch of nh.chars) {
-      if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
-    }
-  }
-
-  // Build safe redaction rects (each matched visual line inset by 0.25pt from KEEP chars).
-  const redactRects: TranslatedPageBox[] = [];
-  for (const { vls } of matchedItemsRaw) {
-    for (const vl of vls) {
-      for (const rect of buildLineRedactRects(vl, keepCharBoxes)) {
-        redactRects.push(rect);
+  // Build safe redaction rects and enforce spec 9.10 v3 check #3 (删除框归属):
+  // if any redaction rect contains words not belonging to its leaf's source,
+  // drop that leaf to `unplaced` and recompute KEEP clearances.
+  let ownershipRejected = 0;
+  let redactRects: TranslatedPageBox[] = [];
+  while (true) {
+    const keepCharBoxes: TranslatedPageBox[] = [];
+    for (const vl of vlines) {
+      if (usedVlines.has(vl.idx)) continue;
+      for (const ch of vl.chars) {
+        if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
       }
+    }
+    for (const nh of nonHorizLines) {
+      for (const ch of nh.chars) {
+        if (ch.c.trim().length > 0) keepCharBoxes.push(ch.box);
+      }
+    }
+
+    const keepLines: ExtractedPdfLine[] = [...nonHorizLines];
+    for (const vl of vlines) {
+      if (usedVlines.has(vl.idx)) continue;
+      for (const ml of vl.lines) keepLines.push(ml);
+    }
+
+    const nextRects: TranslatedPageBox[] = [];
+    let rejectedAny = false;
+    for (let i = matchedItemsRaw.length - 1; i >= 0; i--) {
+      const entry = matchedItemsRaw[i]!;
+      const leafRects: TranslatedPageBox[] = [];
+      for (const vl of entry.vls) {
+        for (const rect of buildLineRedactRects(vl, keepCharBoxes)) {
+          leafRects.push(rect);
+        }
+      }
+      // Check ownership against this leaf's own lines plus all KEEP/unplaced
+      // lines (other placed leaves are independently verified and deleted).
+      const checkLines: ExtractedPdfLine[] = [...keepLines];
+      for (const vl of entry.vls) {
+        for (const ml of vl.lines) checkLines.push(ml);
+      }
+      const allOwned = leafRects.every((rect) =>
+        redactionBoxBelongsToLeaf(rect, checkLines, entry.leaf.source),
+      );
+      if (!allOwned) {
+        matchedItemsRaw.splice(i, 1);
+        for (const vl of entry.vls) usedVlines.delete(vl.idx);
+        unplaced.push(entry.leaf.leaf_id);
+        ownershipRejected++;
+        rejectedAny = true;
+      } else {
+        for (const rect of leafRects) nextRects.push(rect);
+      }
+    }
+    if (!rejectedAny) {
+      redactRects = nextRects;
+      break;
     }
   }
 
@@ -1576,14 +2295,26 @@ export function planPageLayout(
       Math.max(...vls.map((v) => (v.trailing ? v.main_right : v.tight[2]))),
     );
 
+    // If another placed item sits to the right on the same horizontal band
+    // (e.g. side-by-side subfigure captions `(a)`, `(b)`, `(c)`), cap right_x
+    // before that sibling so side-by-side groups do not overlap horizontally.
+    let colRightLimit = cb.right;
+    for (const other of enriched) {
+      if (other.leaf.leaf_id === leaf.leaf_id || other.colKey !== colKey)
+        continue;
+      if (other.box[0] >= box[2] + 4 && rectOverlapY(box, other.box) > 0) {
+        colRightLimit = Math.min(colRightLimit, other.box[0] - 6);
+      }
+    }
+
     const allLinesShortOfRight =
       vls.length >= 2 &&
-      vls.slice(0, -1).every((v) => v.tight[2] < cb.right - 14);
+      vls.slice(0, -1).every((v) => v.tight[2] < colRightLimit - 14);
     const candidateRightX = trailing
       ? round2(Math.max(box[2], trailing.right))
       : allLinesShortOfRight
         ? maxLineRight
-        : round2(Math.max(maxLineRight, cb.right));
+        : round2(Math.max(maxLineRight, colRightLimit));
 
     // Alignment (spec 9.10 v2):
     // - Justify: majority of non-last lines flush right AND continuation lines
@@ -1658,6 +2389,8 @@ export function planPageLayout(
     else if (isJustified) align = "justify";
     else align = "left";
 
+    const colorRuns = extractColorRuns(vls, color);
+
     const item: TranslatedPageItem = {
       leaf_id: leaf.leaf_id,
       lines: vls.map((v) => v.tight),
@@ -1670,6 +2403,7 @@ export function planPageLayout(
       italic,
       serif,
       color,
+      color_runs: colorRuns,
       line_pitch: linePitch,
       trailing,
     };
@@ -1686,7 +2420,9 @@ export function planPageLayout(
   for (const img of page.images) keepAnchors.push(img);
   for (const kb of keptRegionBoxes) keepAnchors.push(kb);
 
-  // Partition placed items by (band, column) and merge adjacent items with no intervening keep anchors.
+  // Partition placed items by (band, column) and merge adjacent vertically-stacked
+  // items with no intervening keep anchors. Horizontally disjoint side-by-side items
+  // (e.g. a wrapped table caption beside body text) stay in separate groups.
   const byCol = new Map<string, typeof placedItems>();
   for (const entry of placedItems) {
     const list = byCol.get(entry.colKey);
@@ -1710,10 +2446,24 @@ export function planPageLayout(
     );
 
     for (const entry of colEntries) {
-      const prevGroup = draftGroups.at(-1);
-      let canMerge = false;
-      if (prevGroup && prevGroup.colKey === colKey) {
-        const prev = prevGroup.entries.at(-1)!;
+      let targetGroup: DraftGroup | null = null;
+      // Find the most recent compatible group in this column sitting above `entry`.
+      for (let gi = draftGroups.length - 1; gi >= 0; gi--) {
+        const cand = draftGroups[gi]!;
+        if (cand.colKey !== colKey) continue;
+        const prev = cand.entries.at(-1)!;
+        // Side-by-side horizontally disjoint items never merge into one flow group.
+        const horizDisjoint =
+          entry.box[0] >= prev.box[2] + 4 || prev.box[0] >= entry.box[2] + 4;
+        const vertOverlapping =
+          entry.box[1] < prev.box[3] - 2 && prev.box[1] < entry.box[3] - 2;
+        if (horizDisjoint && vertOverlapping) continue;
+        // Allow up to 6pt vertical overlap for tall math accents / over-arrows
+        // (e.g. `\vec{X}` in Algorithm 1) when stacked below `prev`.
+        if (entry.box[1] < prev.box[1] - 2 || entry.box[1] < prev.box[3] - 6)
+          continue;
+        if (rectOverlapX(prev.box, entry.box) <= 0) continue;
+
         const bandX0 = Math.min(prev.box[0], entry.box[0]) - 2;
         const bandX1 = Math.max(prev.box[2], entry.box[2]) + 2;
         const gapTop = prev.box[3];
@@ -1724,11 +2474,14 @@ export function planPageLayout(
           // Anchor intersects the vertical corridor between prev and entry.
           return a[3] > gapTop - 1 && a[1] < gapBot + 1;
         });
-        if (!blocked) canMerge = true;
+        if (!blocked) {
+          targetGroup = cand;
+        }
+        break;
       }
 
-      if (canMerge) {
-        prevGroup!.entries.push(entry);
+      if (targetGroup) {
+        targetGroup.entries.push(entry);
       } else {
         draftGroups.push({ bc, colKey, entries: [entry] });
       }
@@ -1770,7 +2523,7 @@ export function planPageLayout(
     };
   });
 
-  const groups: TranslatedPageGroup[] = draftGroups.map((g, gi) => {
+  const finalBoxes: TranslatedPageBox[] = draftGroups.map((_g, gi) => {
     const rb = rawBoxes[gi]!;
     let nearestBelow = Infinity;
 
@@ -1794,8 +2547,22 @@ export function planPageLayout(
       ? round2(Math.min(pageBottom, Math.max(rb.lastY1, nearestBelow)))
       : round2(Math.min(pageBottom, rb.lastY1 + rb.lastPitch));
 
+    return [rb.gx0, rb.gy0, rb.gx1, gy1];
+  });
+
+  const groups: TranslatedPageGroup[] = draftGroups.map((g, gi) => {
+    const box = finalBoxes[gi]!;
+    const groupItemLines = g.entries.flatMap((e) => e.item.lines);
+    const siblingBoxes = finalBoxes.filter((_b, oi) => oi !== gi);
+    const obstacles = collectGroupObstacles(
+      box,
+      groupItemLines,
+      keepAnchors,
+      siblingBoxes,
+    );
     return {
-      box: [rb.gx0, rb.gy0, rb.gx1, gy1],
+      box,
+      obstacles,
       items: g.entries.map((e) => e.item),
     };
   });
@@ -1809,5 +2576,6 @@ export function planPageLayout(
     redact_rects: redactRects,
     matched_leaves: matchedItemsRaw.length,
     total_translated_leaves: translatedLeaves.length,
+    ownership_rejected: ownershipRejected,
   };
 }
