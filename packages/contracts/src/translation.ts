@@ -392,7 +392,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v3" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v4" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
@@ -427,6 +427,10 @@ export interface TranslatedPageItem {
   readonly color_runs?: readonly TranslatedPageColorRun[];
   readonly line_pitch: number;
   readonly trailing: TranslatedPageTrailing | null;
+  /** Previous leaf_id on the same page that this item continues (same unit, paragraph-break merge, or split-cluster part); null when none. */
+  readonly continues?: string | null;
+  /** Sliced translation for this part when a single leaf splits into multiple separated clusters on the page; absent/null when the full leaf translation applies. */
+  readonly translation?: string | null;
 }
 
 export interface TranslatedPageGroup {
@@ -539,6 +543,9 @@ export function parseTranslatedPageLayoutPage(
       const isObj = Boolean(it) && typeof it === "object" && !Array.isArray(it);
       const hasSerif = isObj && Object.hasOwn(it as object, "serif");
       const hasColorRuns = isObj && Object.hasOwn(it as object, "color_runs");
+      const hasContinues = isObj && Object.hasOwn(it as object, "continues");
+      const hasTranslation =
+        isObj && Object.hasOwn(it as object, "translation");
       const expectedKeys = [
         "leaf_id",
         "lines",
@@ -554,6 +561,8 @@ export function parseTranslatedPageLayoutPage(
         ...(hasColorRuns ? ["color_runs"] : []),
         "line_pitch",
         "trailing",
+        ...(hasContinues ? ["continues"] : []),
+        ...(hasTranslation ? ["translation"] : []),
       ];
       const ir = exactRecord(it, expectedKeys);
       if (
@@ -566,12 +575,22 @@ export function parseTranslatedPageLayoutPage(
         (hasSerif && typeof ir.serif !== "boolean") ||
         typeof ir.color !== "string" ||
         !COLOR_HEX.test(ir.color) ||
-        (hasColorRuns && !Array.isArray(ir.color_runs))
+        (hasColorRuns && !Array.isArray(ir.color_runs)) ||
+        (hasContinues &&
+          ir.continues !== null &&
+          (typeof ir.continues !== "string" || !ID.test(ir.continues))) ||
+        (hasTranslation &&
+          ir.translation !== null &&
+          (typeof ir.translation !== "string" ||
+            ir.translation.length > 65_536))
       )
         throw new ContractValidationError();
       const color_runs = hasColorRuns
         ? Object.freeze((ir.color_runs as unknown[]).map(parseColorRun))
         : Object.freeze([]);
+      const continues: string | null = hasContinues
+        ? (ir.continues as string | null)
+        : null;
       let trailing: TranslatedPageTrailing | null = null;
       if (ir.trailing !== null) {
         const tr = exactRecord(ir.trailing, ["text", "right", "leader"]);
@@ -603,6 +622,10 @@ export function parseTranslatedPageLayoutPage(
         color_runs,
         line_pitch: finiteNum(ir.line_pitch),
         trailing,
+        continues,
+        ...(hasTranslation
+          ? { translation: ir.translation as string | null }
+          : {}),
       });
     });
     return Object.freeze({

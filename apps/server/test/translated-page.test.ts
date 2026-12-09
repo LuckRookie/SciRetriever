@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   TRANSLATED_PAGE_CACHE_LIMIT,
   TRANSLATED_PAGE_RULE_VERSION,
+  parseTranslatedPageLayoutPage,
+  type DocumentTranslationFile,
   type TranslatedPageLayout,
 } from "@sciretriever/contracts";
 import {
@@ -23,6 +25,7 @@ import {
 import {
   planPageLayout,
   redactionBoxBelongsToLeaf,
+  splitLeafClusterTranslation,
   type TranslatedPageSourceBlock,
 } from "../src/translation/translated-page-layout.js";
 import {
@@ -35,6 +38,7 @@ import {
   TranslatedPageUnavailableError,
   buildTranslatedPageArtifacts,
   computeTranslatedPageKey,
+  mapBlocksByPage,
 } from "../src/translation/translated-page.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { WorkbenchSession } from "../src/workbench/session.js";
@@ -1721,5 +1725,376 @@ doc.save(scriptArgs[0], "compress");
 
     const clean = await extractPdfGeometry(cleanPdfPath, runtime);
     expect(clean.pages[0]!.total_non_space_chars).toBe(0);
+  });
+
+  it("splits a single leaf separated by an intervening figure into two parts with label-cut translation and continues", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-splitcluster-");
+    const pdfPath = join(dir, "split-caption.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-split.js");
+    // One merged caption leaf spans two separated vertical clusters:
+    //   Cluster 0 (above Figure 3 image): y≈180..201 (Figure 2 caption, full width)
+    //   Intervening Figure 3 image box + Figure 4 image box: y≈207..311
+    //   Cluster 1 (below Figure 3 image): y≈322..342 (Figure 3 caption, left col)
+    // Beside Cluster 1 sits Figure 4 caption on the right col (y≈322..354).
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
+  "BT /F1 10 Tf",
+  "1 0 0 1 108 602 Tm (Figure 2: Two states of the reference molecule and their estimator dynamics along training in both) Tj",
+  "1 0 0 1 108 591 Tm (benchmark systems under standard equilibrium sampling conditions and comparisons.) Tj",
+  "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
+  "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
+  "1 0 0 1 353 462 Tm (Figure 4: Umbrella samples and) Tj",
+  "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
+  "1 0 0 1 353 440 Tm (two umbrella windows in equilibrium.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const mergedId = "leaf-merged-fig23";
+    const fig4Id = "leaf-fig4";
+    const fullMergedTrans =
+      "图 2: 参考分子的两个状态及其在两个测试体系中随迭代变化的训练动态。图 3: 八个晶格构型示例，展示了网格上大多为正或为负的自旋畴。";
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-fig3-img",
+            type: "image",
+            role: "methods",
+            region: [179, 261, 560, 393],
+            source: "",
+            translated: false,
+          },
+          {
+            leaf_id: mergedId,
+            type: "caption",
+            role: "methods",
+            region: [179, 261, 560, 393],
+            source:
+              "Figure 2: Two states of the reference molecule and their estimator dynamics along training in both benchmark systems under standard equilibrium sampling conditions and comparisons. Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+            translated: true,
+            translation: fullMergedTrans,
+          },
+          {
+            leaf_id: "leaf-fig4-img",
+            type: "image",
+            role: "methods",
+            region: [588, 261, 810, 393],
+            source: "",
+            translated: false,
+          },
+          {
+            leaf_id: fig4Id,
+            type: "caption",
+            role: "methods",
+            region: [588, 261, 810, 393],
+            source:
+              "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrella windows in equilibrium.",
+            translated: true,
+            translation: "图 4: 平衡态下两个伞形窗口的样本与重加权直方图。",
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("splitcluster-pdf"),
+      shaHex("splitcluster-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    const mergedParts = p1.groups
+      .flatMap((g) => g.items.map((item) => ({ group: g, item })))
+      .filter((x) => x.item.leaf_id === mergedId);
+    expect(mergedParts.length).toBe(2);
+
+    const [part0, part1] = mergedParts as [
+      (typeof mergedParts)[number],
+      (typeof mergedParts)[number],
+    ];
+    // Part 0 stays strictly above the image (y < 208); Part 1 stays below the image (y > 315).
+    expect(part0.group).not.toBe(part1.group);
+    expect(part0.group.box[3]).toBeLessThanOrEqual(210);
+    expect(part1.group.box[1]).toBeGreaterThanOrEqual(315);
+    expect(part0.item.continues).toBeNull();
+    expect(part1.item.continues).toBe(mergedId);
+    expect(part0.item.translation).toBe(
+      "图 2: 参考分子的两个状态及其在两个测试体系中随迭代变化的训练动态。",
+    );
+    expect(part1.item.translation).toBe(
+      "图 3: 八个晶格构型示例，展示了网格上大多为正或为负的自旋畴。",
+    );
+
+    // Proportional fallback when the second cluster has no figure/table label.
+    const propCut = splitLeafClusterTranslation(
+      "第一部分讨论样品制备方法。第二部分展示实验测量结果。",
+      [
+        "The first half discusses sample preparation methods.",
+        "The second half presents experimental measurement results.",
+      ],
+    );
+    expect(propCut).toEqual([
+      "第一部分讨论样品制备方法。",
+      "第二部分展示实验测量结果。",
+    ]);
+
+    // Contract round-trip preserves continues and translation.
+    const parsed = parseTranslatedPageLayoutPage(
+      JSON.parse(JSON.stringify(p1)),
+    );
+    const parsedParts = parsed.groups
+      .flatMap((g) => g.items)
+      .filter((i) => i.leaf_id === mergedId);
+    expect(parsedParts[0]!.continues).toBeNull();
+    expect(parsedParts[0]!.translation).toBe(part0.item.translation);
+    expect(parsedParts[1]!.continues).toBe(mergedId);
+    expect(parsedParts[1]!.translation).toBe(part1.item.translation);
+  });
+
+  it("links cross-column paragraph continuations via unit_id and paragraph-break-v3 while keeping backward-compatible parsing", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-continues-");
+    const pdfPath = join(dir, "continues.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-continues.js");
+    // Two columns:
+    //   Left col:  leaf-u1 (bottom part 1 of shared unit), leaf-pb1 (part 1 merged only via paragraph-break-v3)
+    //   Right col: leaf-u2 (continues leaf-u1 via unit_id), leaf-pb2 (continues leaf-pb1 via paragraph-break-v3),
+    //              leaf-sep (explicit "keep" decision -> continues: null)
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 9 Tf",
+  // Left column (x=45..280)
+  "1 0 0 1 45 700 Tm (Dye-sensitized solar cells have drawn tremendous interest) Tj",
+  "1 0 0 1 45 688 Tm (in recent years due to their relatively low cost and easy) Tj",
+  "1 0 0 1 45 650 Tm (Electronically excited states can generally decay via two) Tj",
+  "1 0 0 1 45 638 Tm (competing relaxation channels inside molecular complexes) Tj",
+  // Right column (x=315..555)
+  "1 0 0 1 315 700 Tm (fabrication, environment-friendly features, and very high) Tj",
+  "1 0 0 1 315 688 Tm (photovoltaic conversion efficiency across solar devices.) Tj",
+  "1 0 0 1 315 650 Tm (namely nonradiative vibrational decay and direct radiative) Tj",
+  "1 0 0 1 315 638 Tm (luminescence emission observed across transition metals.) Tj",
+  "1 0 0 1 315 600 Tm (This separate paragraph starts a new topic independently.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const rawBlocks = [
+      {
+        leaf_id: "leaf-u1",
+        type: "text",
+        role: "introduction",
+        region: [70, 100, 470, 150] as const,
+        page_index: 0,
+        source:
+          "Dye-sensitized solar cells have drawn tremendous interest in recent years due to their relatively low cost and easy",
+      },
+      {
+        leaf_id: "leaf-u2",
+        type: "text",
+        role: "introduction",
+        region: [510, 100, 920, 150] as const,
+        page_index: 0,
+        source:
+          "fabrication, environment-friendly features, and very high photovoltaic conversion efficiency across solar devices.",
+      },
+      {
+        leaf_id: "leaf-pb1",
+        type: "text",
+        role: "results-discussion",
+        region: [70, 165, 470, 215] as const,
+        page_index: 0,
+        source:
+          "Electronically excited states can generally decay via two competing relaxation channels inside molecular complexes",
+      },
+      {
+        leaf_id: "leaf-pb2",
+        type: "text",
+        role: "results-discussion",
+        region: [510, 165, 920, 215] as const,
+        page_index: 0,
+        source:
+          "namely nonradiative vibrational decay and direct radiative luminescence emission observed across transition metals.",
+      },
+      {
+        leaf_id: "leaf-sep",
+        type: "text",
+        role: "results-discussion",
+        region: [510, 225, 920, 260] as const,
+        page_index: 0,
+        source: "This separate paragraph starts a new topic independently.",
+      },
+    ];
+
+    const translationFile: DocumentTranslationFile = {
+      schema_version: 1,
+      literature_id: "lit-1",
+      asset_id: "asset-1",
+      document_version_id: "doc-1",
+      annotation_id: null,
+      content_version: shaHex("cv"),
+      target_language: "zh-Hans",
+      status: "complete",
+      units: [
+        // Source 1: shared unit_id across leaf-u1 -> leaf-u2
+        {
+          unit_id: "leaf-u1",
+          segment_ids: ["leaf-u1", "leaf-u2"],
+          source_sha256: shaHex("u12"),
+          translation:
+            "染料敏化太阳能电池因成本低、制备简便、环境友好和光电转换效率高而受到广泛关注。",
+          model: "test",
+          prompt_version: "document-translation-v2",
+        },
+        // Source 2: leaf-pb1 and leaf-pb2 were translated as SEPARATE units (no shared unit_id)
+        {
+          unit_id: "leaf-pb1",
+          segment_ids: ["leaf-pb1"],
+          source_sha256: shaHex("pb1"),
+          translation: "电子激发态通常可以通过分子配合物中的两条竞争通道弛豫",
+          model: "test",
+          prompt_version: "document-translation-v2",
+        },
+        {
+          unit_id: "leaf-pb2",
+          segment_ids: ["leaf-pb2"],
+          source_sha256: shaHex("pb2"),
+          translation: "即非辐射振动弛豫以及在过渡金属中观察到的直接辐射发光。",
+          model: "test",
+          prompt_version: "document-translation-v2",
+        },
+        {
+          unit_id: "leaf-sep",
+          segment_ids: ["leaf-sep"],
+          source_sha256: shaHex("sep"),
+          translation: "这一独立段落开启了一个新主题。",
+          model: "test",
+          prompt_version: "document-translation-v2",
+        },
+      ],
+    };
+
+    const arrangement = {
+      break_candidates: [
+        {
+          candidate_id: "cand-merge-pb",
+          left_leaf_id: "leaf-pb1",
+          right_leaf_id: "leaf-pb2",
+          skipped_leaf_ids: [],
+          input_sha256: shaHex("in"),
+          rule_version: "paragraph-break-v3",
+          left_ends_with_hyphen: false,
+          boundary: "column" as const,
+          automatic: false,
+        },
+        {
+          candidate_id: "cand-keep-sep",
+          left_leaf_id: "leaf-pb2",
+          right_leaf_id: "leaf-sep",
+          skipped_leaf_ids: [],
+          input_sha256: shaHex("in"),
+          rule_version: "paragraph-break-v3",
+          left_ends_with_hyphen: false,
+          boundary: null,
+          automatic: false,
+        },
+      ],
+      break_decisions: [
+        { candidate_id: "cand-merge-pb", decision: "merge" as const },
+        {
+          candidate_id: "cand-keep-sep",
+          decision: "keep" as const,
+          reason: "new paragraph",
+        },
+      ],
+      operations: [],
+    };
+
+    const blocksByPage = mapBlocksByPage(
+      rawBlocks,
+      translationFile,
+      arrangement,
+    );
+    const key = computeTranslatedPageKey(
+      shaHex("continues-pdf"),
+      shaHex("continues-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    const byId = new Map(
+      p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+    );
+    expect(byId.get("leaf-u1")!.continues).toBeNull();
+    expect(byId.get("leaf-u2")!.continues).toBe("leaf-u1");
+    expect(byId.get("leaf-pb1")!.continues).toBeNull();
+    expect(byId.get("leaf-pb2")!.continues).toBe("leaf-pb1");
+    expect(byId.get("leaf-sep")!.continues).toBeNull();
+
+    // Old cached layout JSON lacking `continues` and `translation` parses with continues=null.
+    const legacyJson = JSON.parse(JSON.stringify(p1)) as {
+      groups: { items: Record<string, unknown>[] }[];
+    };
+    for (const g of legacyJson.groups) {
+      for (const it of g.items) {
+        delete it.continues;
+        delete it.translation;
+      }
+    }
+    const parsedLegacy = parseTranslatedPageLayoutPage(legacyJson);
+    for (const g of parsedLegacy.groups) {
+      for (const it of g.items) {
+        expect(it.continues).toBeNull();
+        expect(it.translation).toBeUndefined();
+      }
+    }
   });
 });

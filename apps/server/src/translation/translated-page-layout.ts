@@ -1,12 +1,15 @@
-import type {
-  TranslatedPageAlign,
-  TranslatedPageBox,
-  TranslatedPageColorRun,
-  TranslatedPageGroup,
-  TranslatedPageItem,
-  TranslatedPageTrailing,
+import {
+  TRANSLATION_FIGURE_WORDS,
+  formulaSpans,
+  type TranslatedPageAlign,
+  type TranslatedPageBox,
+  type TranslatedPageColorRun,
+  type TranslatedPageGroup,
+  type TranslatedPageItem,
+  type TranslatedPageTrailing,
 } from "@sciretriever/contracts";
 import { reviewNormalize, reviewTokens } from "../proofread/page-review.js";
+import { splitTranslation } from "./fulltext.js";
 import type {
   ExtractedPdfChar,
   ExtractedPdfLine,
@@ -28,6 +31,10 @@ export interface TranslatedPageSourceBlock {
   readonly source: string;
   /** True when this block has a translation and its original glyphs should be removed. */
   readonly translated: boolean;
+  /** This leaf's translated text (used only when split across multiple separated line clusters on the page). */
+  readonly translation?: string | null;
+  /** Previous leaf_id on the same page that this leaf continues (same unit or paragraph-break merge). */
+  readonly continues?: string | null;
 }
 
 export interface ColumnBand {
@@ -2030,6 +2037,216 @@ function collectGroupObstacles(
     .sort((a, b) => a[1] - b[1] || a[0] - b[0]);
 }
 
+type FigureLabelKind = "figure" | "table" | "scheme";
+
+const FIGURE_LABEL_WORDS: Readonly<Record<FigureLabelKind, readonly string[]>> =
+  {
+    figure: [
+      ...new Set([
+        "Figure",
+        "Figures",
+        "Fig.",
+        "Fig",
+        ...Object.values(TRANSLATION_FIGURE_WORDS).map((w) => w.figure),
+      ]),
+    ].sort((a, b) => b.length - a.length),
+    table: [
+      ...new Set([
+        "Table",
+        "Tables",
+        "Tab.",
+        "Tab",
+        ...Object.values(TRANSLATION_FIGURE_WORDS).map((w) => w.table),
+      ]),
+    ].sort((a, b) => b.length - a.length),
+    scheme: [
+      ...new Set([
+        "Scheme",
+        "Schemes",
+        ...Object.values(TRANSLATION_FIGURE_WORDS).map((w) => w.scheme),
+      ]),
+    ].sort((a, b) => b.length - a.length),
+  };
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function detectLeadingFigureLabel(
+  text: string,
+): { readonly kind: FigureLabelKind; readonly num: string } | null {
+  const trimmed = text.trimStart();
+  for (const kind of ["figure", "table", "scheme"] as const) {
+    const wordsAlt = FIGURE_LABEL_WORDS[kind].map(escapeRegExp).join("|");
+    const re = new RegExp(
+      `^(?:${wordsAlt})\\s*([A-Za-z]?\\d+[A-Za-z]?|[IVXLCDM]+)(?:\\s*[:：.．\\-–—]|(?=\\s|$))`,
+      "iu",
+    );
+    const m = re.exec(trimmed);
+    if (m?.[1]) {
+      return { kind, num: m[1] };
+    }
+  }
+  return null;
+}
+
+/**
+ * Split one leaf's translation across `clusterTexts.length` separated visual
+ * clusters on the same page. When a subsequent cluster opens with a figure,
+ * table, or scheme label (e.g. "Figure 3:", "Fig. 3", "Table 2") and the
+ * translation contains the matching label ("图 3", "图3：", "表 2", ...), cut
+ * right before that label; otherwise fall back to spec 9.6 `splitTranslation`.
+ */
+export function splitLeafClusterTranslation(
+  translation: string,
+  clusterTexts: readonly string[],
+): string[] {
+  const n = clusterTexts.length;
+  if (n <= 1) return [translation];
+
+  const formulas = formulaSpans(translation);
+  const inFormula = (pos: number): boolean =>
+    formulas.some(([s, e]) => pos > s && pos < e);
+  const weights = clusterTexts.map((t) => Math.max(1, [...t].length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+
+  // Locate label-anchored cut points (UTF-16 offsets) for boundaries 1..n-1.
+  const anchors = new Map<number, number>();
+  let searchFrom = 1;
+  let cumWeight = weights[0]!;
+
+  for (let i = 1; i < n; i++) {
+    const label = detectLeadingFigureLabel(clusterTexts[i]!);
+    const propTarget = Math.round(
+      (translation.length * cumWeight) / totalWeight,
+    );
+    if (label) {
+      const wordsAlt = FIGURE_LABEL_WORDS[label.kind]
+        .map(escapeRegExp)
+        .join("|");
+      const re = new RegExp(
+        `(?:${wordsAlt})\\s*${escapeRegExp(label.num)}(?![A-Za-z0-9])`,
+        "giu",
+      );
+      const candidates: { idx: number; score: number }[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(translation)) !== null) {
+        const idx = m.index;
+        if (idx < searchFrom || idx >= translation.length) continue;
+        if (inFormula(idx)) continue;
+        const firstCh = m[0]![0] ?? "";
+        if (
+          /[A-Za-z]/u.test(firstCh) &&
+          idx > 0 &&
+          /[A-Za-z0-9]/u.test(translation[idx - 1]!)
+        ) {
+          continue;
+        }
+        const before = translation.slice(0, idx);
+        const after = translation.slice(idx + m[0]!.length);
+        let score = 0;
+        if (/^\s*[:：.．\-–—]/u.test(after)) score += 4;
+        if (/[。！？.!?\n]\s*$/u.test(before)) score += 3;
+        if (
+          Math.abs(idx - propTarget) <= Math.max(24, translation.length * 0.4)
+        ) {
+          score += 1;
+        }
+        candidates.push({ idx, score });
+      }
+      if (candidates.length) {
+        candidates.sort(
+          (a, b) =>
+            b.score - a.score ||
+            Math.abs(a.idx - propTarget) - Math.abs(b.idx - propTarget),
+        );
+        const best = candidates[0]!;
+        if (best.score >= 2 || candidates.length === 1) {
+          anchors.set(i, best.idx);
+          searchFrom = best.idx + 1;
+        }
+      }
+    }
+    cumWeight += weights[i]!;
+  }
+
+  // Split each span between consecutive anchored boundaries using §9.6 `splitTranslation`.
+  const out: string[] = [];
+  let prevIdx = 0;
+  let prevOffset = 0;
+  const boundaries = [...anchors.entries()].sort((a, b) => a[0] - b[0]);
+  boundaries.push([n, translation.length]);
+
+  for (const [endIdx, endOffset] of boundaries) {
+    const sliceText = translation.slice(prevOffset, endOffset).trim();
+    const count = endIdx - prevIdx;
+    if (count === 1) {
+      out.push(sliceText);
+    } else {
+      const segWeights = weights.slice(prevIdx, endIdx);
+      for (const piece of splitTranslation(sliceText, segWeights)) {
+        out.push(piece.trim());
+      }
+    }
+    prevIdx = endIdx;
+    prevOffset = endOffset;
+  }
+  return out;
+}
+
+/**
+ * Split one matched leaf's visual lines into vertical clusters whenever an
+ * intervening obstacle (image, table, other placed item, horizontal rule) or a
+ * large vertical gap (> 3x line pitch) or column jump separates them.
+ */
+function splitLeafVisualLinesIntoClusters(
+  vls: readonly VisualLine[],
+  leafPitch: number,
+  keepAnchors: readonly TranslatedPageBox[],
+  otherLeafLineBoxes: readonly TranslatedPageBox[],
+): VisualLine[][] {
+  if (vls.length <= 1) return [[...vls]];
+  const clusters: VisualLine[][] = [[vls[0]!]];
+  const minInterveningGap = Math.max(6, leafPitch * 0.6);
+  const largeGapThreshold = Math.max(leafPitch * 3, 24);
+
+  for (let k = 1; k < vls.length; k++) {
+    const prev = vls[k - 1]!;
+    const curr = vls[k]!;
+    const gapTop = prev.tight[3];
+    const gapBot = curr.tight[1];
+    const gapY = gapBot - gapTop;
+    const baseDelta = curr.baseline_y - prev.baseline_y;
+
+    let shouldSplit =
+      gapY > largeGapThreshold ||
+      baseDelta < -Math.max(4, prev.font_size * 0.5);
+
+    if (!shouldSplit && gapY >= minInterveningGap) {
+      const bandX0 = Math.min(prev.tight[0], curr.tight[0]) - 2;
+      const bandX1 = Math.max(prev.tight[2], curr.tight[2]) + 2;
+      const hasBetween = (boxes: readonly TranslatedPageBox[]): boolean =>
+        boxes.some(
+          (a) =>
+            a[2] > bandX0 &&
+            a[0] < bandX1 &&
+            a[3] > gapTop + 1 &&
+            a[1] < gapBot - 1,
+        );
+      if (hasBetween(keepAnchors) || hasBetween(otherLeafLineBoxes)) {
+        shouldSplit = true;
+      }
+    }
+
+    if (shouldSplit) {
+      clusters.push([curr]);
+    } else {
+      clusters.at(-1)!.push(curr);
+    }
+  }
+  return clusters;
+}
+
 /**
  * Plan translated-page geometry, flow groups and safe redaction rectangles
  * for one PDF page (document spec 9.10).
@@ -2533,12 +2750,97 @@ export function planPageLayout(
   }
   const defaultPitchRatio = median(pagePitchRatios, 1.25);
 
-  // Assign each matched item to its (band, column) and compute column horizontal bounds.
-  const enriched = matchedItemsRaw.map(({ leaf, vls }) => {
-    const box = unionBoxes(vls.map((v) => v.tight));
+  // Collect all KEEP anchors (untranslated horizontal lines, horizontal rules, images, kept figure/table boxes).
+  const keepAnchors: TranslatedPageBox[] = [];
+  for (const vl of vlines) {
+    if (!usedVlines.has(vl.idx)) keepAnchors.push(vl.tight);
+  }
+  for (const rule of page.rules) keepAnchors.push(rule);
+  for (const img of page.images) keepAnchors.push(img);
+  for (const kb of keptRegionBoxes) keepAnchors.push(kb);
+
+  const placedLeafIds = new Set(matchedItemsRaw.map((e) => e.leaf.leaf_id));
+
+  // Split any matched leaf whose visual lines form multiple vertically separated
+  // clusters (e.g. a figure image or another group sitting between two parts)
+  // into separate parts, slicing its translation per spec 9.6 / label rule.
+  const expandedParts: {
+    readonly leaf: TranslatedPageSourceBlock;
+    readonly vls: readonly VisualLine[];
+    readonly continues: string | null;
+    readonly slicedTranslation?: string;
+  }[] = [];
+
+  for (let ei = 0; ei < matchedItemsRaw.length; ei++) {
+    const entry = matchedItemsRaw[ei]!;
+    const { leaf, vls } = entry;
+    const leafFs = modeNumber(
+      vls.map((v) => v.font_size),
+      bodyFontSize || 10,
+    );
+    const leafDeltas: number[] = [];
+    for (let k = 1; k < vls.length; k++) {
+      const d = vls[k]!.baseline_y - vls[k - 1]!.baseline_y;
+      if (d >= leafFs * 0.95 && d <= leafFs * 2.8) leafDeltas.push(d);
+    }
+    const leafPitch = leafDeltas.length
+      ? median(leafDeltas)
+      : leafFs * defaultPitchRatio;
+
+    const otherLeafLineBoxes: TranslatedPageBox[] = [];
+    for (let oj = 0; oj < matchedItemsRaw.length; oj++) {
+      if (oj === ei) continue;
+      for (const ovl of matchedItemsRaw[oj]!.vls) {
+        otherLeafLineBoxes.push(ovl.tight);
+      }
+    }
+
+    const clusters = splitLeafVisualLinesIntoClusters(
+      vls,
+      leafPitch,
+      keepAnchors,
+      otherLeafLineBoxes,
+    );
+    const baseContinues =
+      leaf.continues &&
+      leaf.continues !== leaf.leaf_id &&
+      placedLeafIds.has(leaf.continues)
+        ? leaf.continues
+        : null;
+
+    if (clusters.length <= 1) {
+      expandedParts.push({
+        leaf,
+        vls,
+        continues: baseContinues,
+      });
+    } else {
+      const clusterTexts = clusters.map((cl) =>
+        cl.map((v) => v.text.trim()).join(" "),
+      );
+      const sliced =
+        typeof leaf.translation === "string" && leaf.translation.trim().length
+          ? splitLeafClusterTranslation(leaf.translation, clusterTexts)
+          : null;
+      clusters.forEach((cl, partIdx) => {
+        expandedParts.push({
+          leaf,
+          vls: cl,
+          continues: partIdx === 0 ? baseContinues : leaf.leaf_id,
+          ...(sliced && sliced[partIdx] !== undefined
+            ? { slicedTranslation: sliced[partIdx]! }
+            : {}),
+        });
+      });
+    }
+  }
+
+  // Assign each matched part to its (band, column) and compute column horizontal bounds.
+  const enriched = expandedParts.map((part) => {
+    const box = unionBoxes(part.vls.map((v) => v.tight));
     const bc = bandColumnOfBox(box, bands);
     const colKey = bandColumnKey(bc);
-    return { leaf, vls, box, bc, colKey };
+    return { ...part, box, bc, colKey };
   });
 
   const colBounds = new Map<string, { left: number; right: number }>();
@@ -2556,8 +2858,9 @@ export function planPageLayout(
     }
   }
 
-  // Build TranslatedPageItem for each matched leaf.
-  const placedItems = enriched.map(({ leaf, vls, box, bc, colKey }) => {
+  // Build TranslatedPageItem for each matched leaf part.
+  const placedItems = enriched.map((entry) => {
+    const { leaf, vls, box, bc, colKey, continues, slicedTranslation } = entry;
     const allNonSpace: ExtractedPdfChar[] = [];
     for (const vl of vls) {
       for (const ch of vl.chars) {
@@ -2621,8 +2924,7 @@ export function planPageLayout(
     let colRightLimit = cb.right;
     let hasSideSibling = false;
     for (const other of enriched) {
-      if (other.leaf.leaf_id === leaf.leaf_id || other.colKey !== colKey)
-        continue;
+      if (other === entry || other.colKey !== colKey) continue;
       if (rectOverlapY(box, other.box) <= 0) continue;
       if (other.box[0] >= box[2] + 4) {
         colRightLimit = Math.min(colRightLimit, other.box[0] - 6);
@@ -2737,19 +3039,14 @@ export function planPageLayout(
       color_runs: colorRuns,
       line_pitch: linePitch,
       trailing,
+      continues,
+      ...(slicedTranslation !== undefined
+        ? { translation: slicedTranslation }
+        : {}),
     };
 
     return { item, box, bc, colKey };
   });
-
-  // Collect all KEEP anchors (untranslated horizontal lines, horizontal rules, images, kept figure/table boxes).
-  const keepAnchors: TranslatedPageBox[] = [];
-  for (const vl of vlines) {
-    if (!usedVlines.has(vl.idx)) keepAnchors.push(vl.tight);
-  }
-  for (const rule of page.rules) keepAnchors.push(rule);
-  for (const img of page.images) keepAnchors.push(img);
-  for (const kb of keptRegionBoxes) keepAnchors.push(kb);
 
   // Partition placed items by (band, column) and merge adjacent vertically-stacked
   // items with no intervening keep anchors. Horizontally disjoint side-by-side items
@@ -2799,6 +3096,23 @@ export function planPageLayout(
         const bandX1 = Math.max(prev.box[2], entry.box[2]) + 2;
         const gapTop = prev.box[3];
         const gapBot = entry.box[1];
+
+        // Do not merge into a side-by-side group if the widened union box would
+        // overlap another sibling group in the same column (e.g. a full-width
+        // caption below `(a)`, `(b)`, `(c)` subcaptions).
+        const candUnion = unionBoxes([
+          ...cand.entries.map((e) => e.box),
+          entry.box,
+        ]);
+        const overlapsSiblingGroup = draftGroups.some((other) => {
+          if (other === cand || other.colKey !== colKey) return false;
+          const otherBox = unionBoxes(other.entries.map((e) => e.box));
+          return (
+            rectOverlapX(candUnion, otherBox) > 2 &&
+            rectOverlapY(candUnion, otherBox) > 2
+          );
+        });
+        if (overlapsSiblingGroup) continue;
 
         const blocked = keepAnchors.some((a) => {
           if (a[2] <= bandX0 || a[0] >= bandX1) return false;

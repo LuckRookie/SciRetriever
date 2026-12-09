@@ -22,6 +22,7 @@ import {
   parseProofreadBlocksV1,
   parseTranslatedPageLayout,
   parseTranslatedPageLayoutPage,
+  type ArrangementSnapshot,
   type DocumentRef,
   type DocumentTranslationFile,
   type TranslatedPageBox,
@@ -39,6 +40,7 @@ import {
   TRANSLATED_UNIT_TYPES,
   type DocumentTranslationStore,
 } from "./document.js";
+import { splitTranslation } from "./fulltext.js";
 import {
   planPageLayout,
   type PageLayoutPlan,
@@ -555,6 +557,14 @@ export type TranslatedPageMaterialResolver = (
   signal?: AbortSignal,
 ) => Promise<TranslatedPageMaterialResolution>;
 
+/** Optional paragraph-continuation metadata from proofread arrangement (`paragraph-break-v3`). */
+export type ArrangementContinuationInput = Partial<
+  Pick<
+    ArrangementSnapshot,
+    "break_candidates" | "break_decisions" | "operations"
+  >
+>;
+
 /** Build per-page blocks from an arranged or legacy proofread version and its stored translation. */
 export function mapBlocksByPage(
   blocks: readonly {
@@ -566,17 +576,93 @@ export function mapBlocksByPage(
     readonly source: string;
   }[],
   translationFile: DocumentTranslationFile,
+  arrangement?: ArrangementContinuationInput | null,
 ): Map<number, TranslatedPageSourceBlock[]> {
-  const translatedLeafIds = new Set<string>();
+  const pageByLeaf = new Map<string, number>();
+  const sourceByLeaf = new Map<string, string>();
+  for (const b of blocks) {
+    pageByLeaf.set(b.leaf_id, b.page_index);
+    sourceByLeaf.set(b.leaf_id, b.source);
+  }
+
+  // Per-leaf translation pieces (spec 9.6) and Source 1 continuations (same unit_id).
+  const translationByLeaf = new Map<string, string>();
+  const continuesByLeaf = new Map<string, string>();
   for (const unit of translationFile.units) {
+    for (let i = 1; i < unit.segment_ids.length; i++) {
+      const prevId = unit.segment_ids[i - 1]!;
+      const currId = unit.segment_ids[i]!;
+      const prevPage = pageByLeaf.get(prevId);
+      const currPage = pageByLeaf.get(currId);
+      if (
+        prevPage !== undefined &&
+        prevPage === currPage &&
+        prevId !== currId &&
+        !continuesByLeaf.has(currId)
+      ) {
+        continuesByLeaf.set(currId, prevId);
+      }
+    }
     if (unit.translation === null) continue;
-    for (const segId of unit.segment_ids) translatedLeafIds.add(segId);
+    if (unit.segment_ids.length === 1) {
+      translationByLeaf.set(unit.segment_ids[0]!, unit.translation);
+    } else if (unit.segment_ids.length > 1) {
+      const pieces = splitTranslation(
+        unit.translation,
+        unit.segment_ids.map((id) => [...(sourceByLeaf.get(id) ?? "")].length),
+      );
+      unit.segment_ids.forEach((segId, idx) => {
+        translationByLeaf.set(segId, pieces[idx] ?? "");
+      });
+    }
+  }
+
+  // Source 2 continuations: proofread `paragraph-break-v3` decisions & merge operations.
+  if (arrangement) {
+    const decisionByCandidate = new Map<string, "merge" | "keep">();
+    for (const d of arrangement.break_decisions ?? []) {
+      decisionByCandidate.set(d.candidate_id, d.decision);
+    }
+    for (const c of arrangement.break_candidates ?? []) {
+      const dec = decisionByCandidate.get(c.candidate_id);
+      const isMerged =
+        dec === "merge" || (dec === undefined && c.automatic === true);
+      if (!isMerged) continue;
+      const leftPage = pageByLeaf.get(c.left_leaf_id);
+      const rightPage = pageByLeaf.get(c.right_leaf_id);
+      if (
+        leftPage !== undefined &&
+        leftPage === rightPage &&
+        c.left_leaf_id !== c.right_leaf_id &&
+        !continuesByLeaf.has(c.right_leaf_id)
+      ) {
+        continuesByLeaf.set(c.right_leaf_id, c.left_leaf_id);
+      }
+    }
+    for (const op of arrangement.operations ?? []) {
+      if (op.kind !== "merge") continue;
+      for (let i = 1; i < op.leaf_ids.length; i++) {
+        const prevId = op.leaf_ids[i - 1]!;
+        const currId = op.leaf_ids[i]!;
+        const prevPage = pageByLeaf.get(prevId);
+        const currPage = pageByLeaf.get(currId);
+        if (
+          prevPage !== undefined &&
+          prevPage === currPage &&
+          prevId !== currId &&
+          !continuesByLeaf.has(currId)
+        ) {
+          continuesByLeaf.set(currId, prevId);
+        }
+      }
+    }
   }
 
   const byPage = new Map<number, TranslatedPageSourceBlock[]>();
   for (const b of blocks) {
+    const leafTranslation = translationByLeaf.get(b.leaf_id);
     const isTranslated =
-      translatedLeafIds.has(b.leaf_id) &&
+      leafTranslation !== undefined &&
       TRANSLATED_UNIT_TYPES.has(b.type) &&
       !KEPT_ROLES.has(b.role) &&
       b.source.trim().length > 0;
@@ -587,6 +673,10 @@ export function mapBlocksByPage(
       region: b.region,
       source: b.source,
       translated: isTranslated,
+      ...(isTranslated ? { translation: leafTranslation } : {}),
+      ...(continuesByLeaf.has(b.leaf_id)
+        ? { continues: continuesByLeaf.get(b.leaf_id)! }
+        : {}),
     };
     const list = byPage.get(b.page_index);
     if (list) list.push(entry);
@@ -673,81 +763,89 @@ export function createTranslatedPageResolver(options: {
           loadSignal,
         );
 
-        const blocks = await options.documents.withVerifiedTextVersion(
-          version.document_version_id,
-          async (v, _bytes, structure) => {
-            if (v.schema_version !== 2) {
-              throw new TranslatedPageUnavailableError(
-                "document-not-proofread",
-              );
-            }
-            if (isArrangedBuilder(v.builder_version)) {
-              const output = await options.corrected.load(
+        const { blocks, arrangement } =
+          await options.documents.withVerifiedTextVersion(
+            version.document_version_id,
+            async (v, _bytes, structure) => {
+              if (v.schema_version !== 2) {
+                throw new TranslatedPageUnavailableError(
+                  "document-not-proofread",
+                );
+              }
+              if (isArrangedBuilder(v.builder_version)) {
+                const output = await options.corrected.load(
+                  v.proofread_id,
+                  loadSignal,
+                );
+                if (!output) {
+                  throw new TranslatedPageUnavailableError(
+                    "proofread-source-missing",
+                  );
+                }
+                return {
+                  blocks: output.bundle.leaves.flatMap((leaf) =>
+                    leaf.destination.kind === "assigned"
+                      ? [
+                          {
+                            leaf_id: leaf.leaf.leaf_id,
+                            type: leaf.leaf.type,
+                            role: leaf.destination.target.role,
+                            region: leaf.leaf.region,
+                            page_index: leaf.leaf.page_index,
+                            source:
+                              leaf.corrected_text ?? leaf.leaf.original_text,
+                          },
+                        ]
+                      : [],
+                  ),
+                  arrangement: output.bundle.arrangement,
+                };
+              }
+              const legacySource = await options.legacy.documentSource(
                 v.proofread_id,
                 loadSignal,
               );
-              if (!output) {
-                throw new TranslatedPageUnavailableError(
-                  "proofread-source-missing",
-                );
-              }
-              return output.bundle.leaves.flatMap((leaf) =>
-                leaf.destination.kind === "assigned"
-                  ? [
-                      {
-                        leaf_id: leaf.leaf.leaf_id,
-                        type: leaf.leaf.type,
-                        role: leaf.destination.target.role,
-                        region: leaf.leaf.region,
-                        page_index: leaf.leaf.page_index,
-                        source: leaf.corrected_text ?? leaf.leaf.original_text,
-                      },
-                    ]
-                  : [],
-              );
-            }
-            const legacySource = await options.legacy.documentSource(
-              v.proofread_id,
-              loadSignal,
-            );
-            const parsedBlocks = parseProofreadBlocksV1(
-              JSON.parse(
-                new TextDecoder("utf-8", { fatal: true }).decode(
-                  legacySource.blocks,
+              const parsedBlocks = parseProofreadBlocksV1(
+                JSON.parse(
+                  new TextDecoder("utf-8", { fatal: true }).decode(
+                    legacySource.blocks,
+                  ),
                 ),
-              ),
-              v.resources.map((r) => r.reference),
-            );
-            const roles = new Map(
-              annotation?.segment_roles.map((s) => [s.segment_id, s.role]),
-            );
-            const segments = new Map(
-              structure.segments.flatMap((s) =>
-                "block_id" in s ? [[s.block_id, s] as const] : [],
-              ),
-            );
-            return parsedBlocks.blocks.flatMap((block) => {
-              const seg = segments.get(block.block_id);
-              return seg
-                ? [
-                    {
-                      leaf_id: block.block_id,
-                      type: block.type,
-                      role: roles.get(seg.segment_id) ?? "",
-                      region: block.region,
-                      page_index: block.page,
-                      source: block.text,
-                    },
-                  ]
-                : [];
-            });
-          },
-          loadSignal,
-        );
+                v.resources.map((r) => r.reference),
+              );
+              const roles = new Map(
+                annotation?.segment_roles.map((s) => [s.segment_id, s.role]),
+              );
+              const segments = new Map(
+                structure.segments.flatMap((s) =>
+                  "block_id" in s ? [[s.block_id, s] as const] : [],
+                ),
+              );
+              return {
+                blocks: parsedBlocks.blocks.flatMap((block) => {
+                  const seg = segments.get(block.block_id);
+                  return seg
+                    ? [
+                        {
+                          leaf_id: block.block_id,
+                          type: block.type,
+                          role: roles.get(seg.segment_id) ?? "",
+                          region: block.region,
+                          page_index: block.page,
+                          source: block.text,
+                        },
+                      ]
+                    : [];
+                }),
+                arrangement: null,
+              };
+            },
+            loadSignal,
+          );
 
         return {
           pdfBytes,
-          blocksByPage: mapBlocksByPage(blocks, translationFile),
+          blocksByPage: mapBlocksByPage(blocks, translationFile, arrangement),
         };
       },
     };
