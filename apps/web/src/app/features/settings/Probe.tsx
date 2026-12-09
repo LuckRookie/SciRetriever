@@ -36,6 +36,7 @@ export function Probe({
   image = false,
   label = "测试连接",
   name,
+  onDone,
 }: {
   owner: string;
   target?: string | null;
@@ -43,11 +44,14 @@ export function Probe({
   label?: string;
   /** What is tested, for the button's accessible name. */
   name?: string;
+  /** After a test finished: the page reads the kept result again. */
+  onDone?: () => void;
 }) {
   const api = useApi();
   const probe = useMutation({
     mutationFn: () =>
       api.request("/api/configuration/probe", { owner, target, image }),
+    onSettled: () => onDone?.(),
   });
   return (
     <span className="configuration-probe">

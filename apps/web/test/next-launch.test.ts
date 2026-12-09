@@ -3,7 +3,6 @@ import {
   showAllLibraryStatuses,
 } from "./next-workspace-fixture.js";
 import { SCHEMA_VERSION } from "../../server/src/storage/sqlite/schema.js";
-import { loginWorkbenchPage } from "../../server/test/workbench-auth-fixture.js";
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +23,23 @@ async function assets() {
   const result = new Map(await nextAssets());
   result.set("/", result.get("/")!);
   return result;
+}
+/**
+ * `web` serves the portal with accounts: one signs in by name. The first
+ * start makes the administrator “admin” whose password is the key file's
+ * key (ADR 0077); a password alone is refused as incomplete input (400).
+ */
+async function signInAsAdministrator(
+  page: Page,
+  origin: string,
+  password: string,
+) {
+  const response = await page.request.post(`${origin}/auth/login`, {
+    headers: { Origin: origin, "X-Workbench-Init": "1" },
+    data: { username: "admin", password },
+  });
+  if (!response.ok())
+    throw new Error(`Administrator sign-in failed: ${response.status()}`);
 }
 
 /** The library files are under 系统 → 文献库位置 (page specs “设置”). */
@@ -129,7 +145,7 @@ describe("formal Web launch and database binding", () => {
             await route.abort();
           }
         });
-        await loginWorkbenchPage(page, new URL(address).origin, apiKey);
+        await signInAsAdministrator(page, new URL(address).origin, apiKey);
         await page.goto(address);
         await page
           .getByLabel("主导航")

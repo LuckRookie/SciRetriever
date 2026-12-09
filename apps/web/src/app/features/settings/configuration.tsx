@@ -5,21 +5,26 @@ import type { JsonRecord } from "../../data/wire.js";
 /**
  * One field a save changes: its section, its key, the new value. The key may
  * name a field inside a field (“metadata.limit”), so a save changes only that
- * and leaves what others changed beside it.
+ * and leaves what others changed beside it. A key that may hold a dot of
+ * its own (the model “qiuzk/gpt-4.1”) is given as its parts instead; the
+ * value `undefined` removes the key.
  */
+export type FieldKey = string | readonly string[];
 export type FieldChange = readonly [
   section: string,
-  key: string,
+  key: FieldKey,
   value: unknown,
 ];
+const keyParts = (key: FieldKey): readonly string[] =>
+  typeof key === "string" ? key.split(".") : key;
 /** The value at a section's key (dotted for a field inside), or undefined. */
 export function fieldAt(
   configuration: JsonRecord,
   section: string,
-  key: string,
+  key: FieldKey,
 ): unknown {
   let value: unknown = configuration[section];
-  for (const part of key.split(".")) {
+  for (const part of keyParts(key)) {
     if (!value || typeof value !== "object" || Array.isArray(value))
       return undefined;
     value = (value as JsonRecord)[part];
@@ -30,7 +35,7 @@ export function fieldAt(
 export function withField(
   configuration: JsonRecord,
   section: string,
-  key: string,
+  key: FieldKey,
   value: unknown,
 ): JsonRecord {
   const set = (current: unknown, path: readonly string[]): JsonRecord => {
@@ -39,12 +44,17 @@ export function withField(
         ? (current as JsonRecord)
         : {};
     const [head, ...rest] = path;
+    if (!rest.length && value === undefined) {
+      const left = { ...base };
+      delete left[head!];
+      return left;
+    }
     return {
       ...base,
       [head!]: rest.length ? set(base[head!], rest) : value,
     };
   };
-  return set(configuration, [section, ...key.split(".")]);
+  return set(configuration, [section, ...keyParts(key)]);
 }
 
 /**
@@ -56,8 +66,6 @@ export function withField(
 export interface SettingsConfiguration {
   /** The saved configuration. */
   saved: JsonRecord;
-  /** The page's working copy: the saved one plus the model page's edits. */
-  draft: JsonRecord;
   revision: string;
   /** What the running service reported with the last read or save. */
   runtime: JsonRecord;
@@ -68,6 +76,10 @@ export interface SettingsConfiguration {
   saveFields: (changes: readonly FieldChange[]) => Promise<void>;
   /** After a credential was saved or cleared through its own interface. */
   onCredential: (result: JsonRecord) => void;
+  /** Reads the configuration again: a connection test's kept result. */
+  reread: () => void;
+  /** A member of a service with accounts: their own layer and choices. */
+  member: boolean;
 }
 export const SettingsConfigurationContext =
   createContext<SettingsConfiguration | null>(null);

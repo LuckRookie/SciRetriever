@@ -34,6 +34,7 @@ function ResultLimit() {
         label="书目结果上限"
         stepper={false}
         minValue={1}
+        suffix="条 / 来源"
         value={pending ?? saved}
         onChange={(value) => {
           if (!Number.isSafeInteger(value) || value < 1 || value === saved)
@@ -46,7 +47,6 @@ function ResultLimit() {
             .then(() => setPending(undefined));
         }}
       />
-      <span className="settings-unit">条 / 来源</span>
     </Row>
   );
 }

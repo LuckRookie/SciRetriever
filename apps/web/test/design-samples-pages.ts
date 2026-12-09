@@ -1286,9 +1286,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
           ? ".source-table"
           : name === "系统"
             ? ".maintenance-rows"
-            : name === "模型"
-              ? ".settings-content .ui-section"
-              : ".settings-content .ui-row-section",
+            : ".settings-content .ui-row-section",
     }),
   ),
   {

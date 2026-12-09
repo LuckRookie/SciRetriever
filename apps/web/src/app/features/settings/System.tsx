@@ -20,21 +20,54 @@ import { useApi } from "../../data/query.js";
 import { useShell } from "../../shell/context.js";
 import { copyText } from "../../../browser-platform.js";
 import { errorMessage } from "../../strings.js";
+import { sourceName } from "../../data/acquisition-wording.js";
 import { field, text, useSettingsConfiguration } from "./configuration.js";
 import { runtimeStatus } from "./configuration-data.js";
 
 const Maintenance = lazy(() => import("../maintenance/Maintenance.js"));
 
-const OWNERS: Readonly<Record<ConfigurationReadinessItem["owner"], string>> = {
-  storage: "文献库",
-  parsing: "解析服务",
-  tags: "文献标注",
-  analyze: "摘要与分析",
-  browser: "浏览器",
-  "model-provider": "模型服务",
-  metadata: "书目来源",
-  acquisition: "PDF 来源",
+/**
+ * A status line's name for people (page specs “设置 → 系统”): what it is,
+ * never its internal identifier; those go to 技术详情.
+ */
+const PROFILES: Readonly<Record<string, string>> = {
+  pipeline: "流水线",
+  "vlm-engine": "视觉语言模型",
 };
+const ANALYSIS: Readonly<Record<string, string>> = {
+  content: "正文",
+  reference: "参考文献",
+};
+function itemName(item: ConfigurationReadinessItem): string {
+  switch (item.owner) {
+    case "storage":
+      return "文献库";
+    case "parsing": {
+      const profile = item.target.startsWith("mineru:")
+        ? item.target.slice("mineru:".length)
+        : "";
+      return profile
+        ? `解析服务（${PROFILES[profile] ?? "其他方式"}）`
+        : "解析服务";
+    }
+    case "analyze":
+      return ANALYSIS[item.target]
+        ? `摘要与分析（${ANALYSIS[item.target]}）`
+        : "摘要与分析";
+    case "tags":
+      return "文献标注";
+    case "browser":
+      return "浏览器获取 PDF";
+    case "model-provider":
+      return `模型服务 ${item.target}`;
+    case "metadata":
+      return `书目来源 ${sourceName(item.target)}`;
+    case "acquisition":
+      return `PDF 来源 ${sourceName(item.target)}`;
+    default:
+      return "其他";
+  }
+}
 const NEXT: Readonly<
   Record<ConfigurationReadinessItem["next_action"], string>
 > = {
@@ -169,6 +202,21 @@ export function SystemSettings({
   const api = useApi(),
     configuration = useSettingsConfiguration();
   const runtime = runtimeStatus(configuration.runtime);
+  const items = configuration.readiness?.items ?? [];
+  // The line above the rows says only the conclusion; the reasons are in
+  // 技术详情 (page specs “设置 → 系统”).
+  const open = items.filter((item) => item.state !== "ready").length;
+  const summary =
+    [
+      open ? `有 ${open} 项需要配置` : "",
+      runtime.state === "restart-required"
+        ? "已保存的配置需重启服务后生效"
+        : runtime.state === "current" && !open
+          ? "配置与运行中的一致"
+          : "",
+    ]
+      .filter(Boolean)
+      .join("；") || "运行状态无法确认";
   const removed = configuration.readiness?.diagnostics?.filter(
     (d) => d.code === "configuration-option-removed",
   );
@@ -206,35 +254,45 @@ export function SystemSettings({
             onRetry={configuration.refetchReadiness}
           />
         ) : (
-          <Rows label="运行状态">
-            <Row
-              plain
-              item="runtime"
-              name={
-                <span className="settings-runtime" data-state={runtime.state}>
-                  {runtime.message}
-                </span>
-              }
-            />
-            {configuration.readiness?.items.map((item) => (
+          <>
+            <Rows label="运行状态">
               <Row
-                key={`${item.owner}/${item.target}`}
-                item={`status:${item.owner}/${item.target}`}
+                plain
+                item="runtime"
                 name={
-                  <>
-                    {OWNERS[item.owner] ?? item.owner}
-                    {item.target && item.target !== item.owner ? (
-                      <small>{item.target}</small>
-                    ) : null}
-                  </>
+                  <span className="settings-runtime" data-state={runtime.state}>
+                    {summary}
+                  </span>
                 }
-              >
-                <span data-state={item.state} className="settings-status">
-                  {stateText(item)}
-                </span>
-              </Row>
-            ))}
-          </Rows>
+              />
+              {items.map((item) => (
+                <Row
+                  key={`${item.owner}/${item.target}`}
+                  item={`status:${item.owner}/${item.target}`}
+                  name={itemName(item)}
+                >
+                  <span data-state={item.state} className="settings-status">
+                    {stateText(item)}
+                  </span>
+                </Row>
+              ))}
+            </Rows>
+            <TechDetails>
+              <p>{runtime.message}</p>
+              {items.length ? (
+                <ul className="settings-status-codes">
+                  {items.map((item) => (
+                    <li key={`${item.owner}/${item.target}`}>
+                      {itemName(item)}：
+                      <code>
+                        {item.owner}/{item.target} · {item.state} · {item.code}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </TechDetails>
+          </>
         )}
       </RowSection>
       <RowSection title="配置">

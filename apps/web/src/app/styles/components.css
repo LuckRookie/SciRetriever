@@ -1872,10 +1872,15 @@
     border-radius: var(--radius-lg);
     padding: 6px;
   }
-  /* Every row keeps a column for › or ⌄ once one row of the block has it,
-     so the values of a block end on one right edge. */
+  /* A block keeps a column for › or ⌄ once one row of it has one; a row
+     without its own mark lets its value run into that column, so a switch,
+     a button or a figure ends on the block's edge with the marks, not short
+     of it (the approved settings mockup, 2026-12-09). */
   .ui-rows:has(.ui-row-mark) {
     --row-mark: 26px;
+  }
+  .ui-row:not([data-stack], :has(> .ui-row-mark)) > .ui-row-value {
+    grid-column: 2 / -1;
   }
   .ui-item {
     position: relative;
@@ -2044,11 +2049,15 @@
     color: var(--fg3);
     text-align: center;
   }
-  /* “已保存” beside a value for a moment; it takes no room. */
+  /* “已保存” beside a value for a moment; it takes no room: a box of one
+     pixel, given back, just before the value, its words running out to
+     the left, so it stays beside the value however wide the row is. */
   .ui-save-note {
-    position: absolute;
-    right: 100%;
-    margin-right: var(--space-3);
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    width: 1px;
+    margin-left: -1px;
     white-space: nowrap;
     color: var(--fg3);
     font-size: var(--text-caption);
@@ -2086,6 +2095,22 @@
   .ui-row-value .ui-number-input,
   .ui-row-form .ui-number-input {
     text-align: right;
+  }
+  /* A unit inside the box, after the number (“页 / 月”); in a block where
+     one number has a unit, every box takes the same width, so the boxes
+     and their figures end on one edge. */
+  .ui-number-suffix {
+    flex: none;
+    margin-left: 6px;
+    color: var(--fg3);
+    white-space: nowrap;
+  }
+  .ui-row-value .ui-number:has(.ui-number-suffix),
+  .ui-row-form .ui-number:has(.ui-number-suffix),
+  .ui-rows:has(.ui-number-suffix) .ui-row-value .ui-number {
+    display: flex;
+    align-items: center;
+    width: var(--field-short);
   }
   /* The editor under a row: one way of laying out every form in a list. */
   .ui-row-form {
@@ -2217,7 +2242,16 @@
     justify-content: flex-start;
     text-align: left;
   }
+  /* There the value starts at the left: “已保存” follows it. */
+  .ui-row[data-stack] .ui-save-note {
+    order: 1;
+    justify-content: flex-start;
+  }
   @media (max-width: 640px) {
+    .ui-save-note {
+      order: 1;
+      justify-content: flex-start;
+    }
     .ui-row {
       grid-template-columns: minmax(0, 1fr) var(--row-mark);
     }
@@ -2225,7 +2259,8 @@
       white-space: normal;
       padding-bottom: 0;
     }
-    .ui-row-value {
+    .ui-row-value,
+    .ui-row:not([data-stack], :has(> .ui-row-mark)) > .ui-row-value {
       grid-column: 1;
       justify-content: flex-start;
       flex-wrap: wrap;

@@ -440,18 +440,23 @@ export function SourceDirectoryPanel() {
               </Fragment>
             );
           })}
+          {/* The browser's runtime is the list's last row: no uses, no
+              configuration, its test in the test column. */}
+          {browser && !locked ? (
+            <tr className="source-row source-builtin">
+              <th scope="row">Browser Agent 运行环境</th>
+              <td colSpan={5} />
+              <td className="source-test">
+                <TestCell
+                  slot={browser.test}
+                  disabled={busy}
+                  onTest={() => void test("browser", browser.source_revision)}
+                />
+              </td>
+            </tr>
+          ) : null}
         </tbody>
       </table>
-      {browser && !locked ? (
-        <div className="source-builtin">
-          <span>Browser Agent 运行环境</span>
-          <TestCell
-            slot={browser.test}
-            disabled={busy}
-            onTest={() => void test("browser", browser.source_revision)}
-          />
-        </div>
-      ) : null}
     </section>
   );
 }

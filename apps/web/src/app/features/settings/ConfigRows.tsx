@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   NumberField,
   Row,
@@ -29,8 +29,8 @@ export function ConfigNumberRow({
   keyName: string;
   min?: number;
   max?: number;
-  /** After the box: “/ 月”, “页 / 月”. */
-  unit?: ReactNode;
+  /** Inside the box after the number: “/ 月”, “页 / 月”. */
+  unit?: string;
   /** Empty means no limit (null). */
   empty?: boolean;
   /** Shown when the configuration has no value. */
@@ -61,6 +61,7 @@ export function ConfigNumberRow({
         {...(min === undefined ? {} : { minValue: min })}
         {...(max === undefined ? {} : { maxValue: max })}
         {...(empty ? { placeholder: "不限" } : {})}
+        {...(unit ? { suffix: unit } : {})}
         value={shown === null ? Number.NaN : shown}
         onChange={(value) => {
           const next = Number.isFinite(value) ? value : empty ? null : saved;
@@ -74,7 +75,6 @@ export function ConfigNumberRow({
             });
         }}
       />
-      {unit ? <span className="settings-unit">{unit}</span> : null}
     </Row>
   );
 }

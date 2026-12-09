@@ -103,67 +103,82 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     }
     expect(await page.getByRole("link", { name: "凭据" }).count()).toBe(0);
 
-    // A model service in one place: address, key and models together.
+    // A model service in one place (page specs “设置 → 模型”): its name
+    // and address over its models; 编辑服务 opens the protocol, address
+    // and key; the key only once the service exists.
     await link("模型").click();
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
       .click();
-    await page
-      .getByRole("textbox", { name: "模型服务 1 名称", exact: true })
+    const adding = page.getByRole("group", { name: "新的模型服务" });
+    await adding
+      .getByRole("textbox", { name: "模型服务名称", exact: true })
       .fill("synthetic-service");
-    await page
-      .getByRole("textbox", { name: "模型服务 1 服务地址", exact: true })
+    await adding
+      .getByRole("textbox", { name: "模型服务地址", exact: true })
       .fill("https://provider.example.test/v1");
-    const service = page.getByRole("group", { name: "模型服务 1" });
     // A key cannot be stored for a service that is not saved yet.
-    expect(
-      await service
-        .getByRole("button", { name: "填写", exact: true })
-        .isDisabled(),
-    ).toBe(true);
-    await service
-      .getByRole("button", { name: "添加模型", exact: true })
-      .click();
-    await service
-      .getByRole("textbox", { name: "模型 1 远程名称", exact: true })
-      .fill("remote-model");
-    const services = page.locator(".ui-section").filter({
-      has: page.getByRole("heading", { name: "模型服务", exact: true }),
-    });
-    const footer = services.locator(".ui-block-footer");
-    expect(await footer.textContent()).toContain("有未保存的改动");
-    const save = footer.getByRole("button", {
-      name: "保存模型服务",
-      exact: true,
-    });
-    expect(await save.getAttribute("data-variant")).toBe("primary");
-    // The save sits at the bottom right of the section's block.
+    expect(await adding.getByRole("button", { name: "填写" }).count()).toBe(0);
+    // The editor's save sits at its bottom right, inside the list's block.
+    const add = adding.getByRole("button", { name: "添加", exact: true });
+    expect(await add.getAttribute("data-variant")).toBe("primary");
+    const services = page.getByRole("group", { name: "模型服务", exact: true });
     const [block, button] = await Promise.all([
-      services.locator(".ui-block").boundingBox(),
-      save.boundingBox(),
+      services.boundingBox(),
+      add.boundingBox(),
     ]);
     expect(block!.x + block!.width - (button!.x + button!.width)).toBeLessThan(
       40,
     );
+    const published = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/configuration/publish-json",
+    );
+    await add.click();
+    expect((await published).status()).toBe(200);
+    await expect
+      .poll(async () => (await owner!.read()).configuration.providers)
+      .toHaveProperty(["synthetic-service"]);
+    // No page-wide save: nothing waits to be saved.
     expect(
-      block!.y + block!.height - (button!.y + button!.height),
-    ).toBeLessThan(40);
-    await save.click();
+      await page.getByRole("button", { name: /保存模型服务/u }).count(),
+    ).toBe(0);
+    const service = page.getByRole("group", {
+      name: "synthetic-service 的服务设置",
+    });
+    await page
+      .getByRole("button", { name: "为 synthetic-service 添加模型" })
+      .click();
+    const model = page.getByRole("group", {
+      name: "synthetic-service 的新模型",
+    });
+    await model
+      .getByRole("textbox", {
+        name: "synthetic-service 的新模型 的模型名",
+        exact: true,
+      })
+      .fill("remote-model");
+    await model.getByRole("button", { name: "添加", exact: true }).click();
     await expect
       .poll(async () => (await owner!.read()).configuration.models)
       .toHaveProperty(["synthetic-service/remote-model"]);
-    await expect
-      .poll(() => footer.textContent())
-      .not.toContain("有未保存的改动");
+    // The model is a row of its service; untested, its dot says so.
+    const row = page.locator(
+      '[data-item="model:synthetic-service/remote-model"]',
+    );
+    await row.waitFor();
     expect(
-      await footer
-        .getByRole("button", { name: "保存模型服务", exact: true })
-        .isDisabled(),
-    ).toBe(true);
+      await row.locator(".settings-model-state").getAttribute("aria-label"),
+    ).toBe("未测试");
     // The key: only “已保存” or “未填写”, never the value.
+    await page
+      .getByRole("button", { name: "编辑服务 synthetic-service", exact: true })
+      .click();
     expect(await service.locator(".settings-secret-state").textContent()).toBe(
       "未填写",
     );
+    expect(
+      await page.locator(".settings-service-head").first().textContent(),
+    ).toContain("未填密钥");
     const secret = "synthetic-service-key-never-shown";
     await service.getByRole("button", { name: "填写", exact: true }).click();
     await service
@@ -172,11 +187,17 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     const stored = page.waitForResponse(
       (r) => new URL(r.url()).pathname === "/api/configuration/credential",
     );
-    await service.getByRole("button", { name: "保存", exact: true }).click();
+    await service
+      .locator(".settings-secret")
+      .getByRole("button", { name: "保存", exact: true })
+      .click();
     expect((await stored).status()).toBe(200);
     await expect
       .poll(() => service.locator(".settings-secret-state").textContent())
       .toBe("已保存");
+    await expect
+      .poll(() => page.locator(".settings-service-head").first().textContent())
+      .not.toContain("未填密钥");
     expect(await page.locator("body").textContent()).not.toContain(secret);
     expect(JSON.stringify(await owner!.status())).toContain(
       "synthetic-service",
@@ -239,6 +260,20 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     expect(
       await refresh.evaluate((button) => getComputedStyle(button).color),
     ).not.toBe(await penColour(page));
+    // 运行状态: the line above says only the conclusion; each line is named
+    // for people, the internal names are in 技术详情.
+    const state = page.getByRole("region", { name: "运行状态" });
+    const names = await state
+      .getByRole("group", { name: "运行状态" })
+      .locator(".ui-row-name")
+      .allTextContents();
+    expect(names[0]).toMatch(/^(有 \d+ 项需要配置|配置与运行中的一致)/u);
+    expect(names).toContain("解析服务（流水线）");
+    expect(names).toContain("摘要与分析（正文）");
+    expect(names.join("\n")).not.toMatch(/mineru|content|reference|catalog/u);
+    expect(await state.locator(".ui-tech-details").textContent()).toContain(
+      "parsing/mineru:pipeline",
+    );
     // 维护工具: one row a tool, the tool itself opening under it; no
     // snapshot page inside, our own file button.
     const tools = page.getByRole("group", { name: "维护工具" });

@@ -1,7 +1,9 @@
 @layer pages {
+  /* As wide as navigation + gap + content, so the header's 应用配置 ends
+     on the content column's right edge. */
   .settings-page {
     padding: var(--space-6) var(--page-gutter) 160px;
-    max-width: var(--page-max);
+    max-width: min(var(--page-max), calc(188px + 64px + 780px + 2 * var(--page-gutter)));
   }
   /* The section list down the left, 188 wide; the content one column of
      at most 780 (page specs “设置 → 结构”). */
@@ -117,10 +119,6 @@
   }
   p.settings-quiet {
     margin: 0;
-  }
-  .settings-unit {
-    color: var(--fg3);
-    white-space: nowrap;
   }
   .settings-problem,
   .settings-member-problem {
@@ -263,32 +261,6 @@
       padding-left: 14px;
     }
   }
-  /* The model page until part B: its blocks keep their earlier layout. */
-  .settings-grid {
-    display: grid;
-    grid-template-columns: repeat(
-      auto-fill,
-      minmax(min(100%, 240px), var(--field-medium))
-    );
-    align-items: end;
-    gap: var(--space-4) var(--space-5);
-  }
-  .settings-grid > .ui-field-long {
-    grid-column: 1 / -1;
-  }
-  .settings-choices {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--space-5);
-  }
-  .settings-record-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: start;
-    gap: var(--space-2);
-    margin-top: var(--space-4);
-  }
   .credential-field {
     display: grid;
     width: min(100%, var(--field-medium));
@@ -300,47 +272,6 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--space-3);
-  }
-  .settings-service-choice {
-    margin-bottom: var(--space-5);
-    padding-bottom: var(--space-5);
-    border-bottom: 1px solid var(--line);
-  }
-  /* Model services: one group per service, separated by the lightest line;
-     address, key, models and tests in one place (page specs “设置”). */
-  .settings-provider {
-    padding-block: var(--space-4) var(--space-3);
-    border-bottom: 1px solid var(--line);
-  }
-  .settings-provider > h3 {
-    margin: 0 0 var(--space-1);
-    font-size: var(--text-interface);
-    font-weight: 600;
-  }
-  .settings-provider > .ui-button[data-variant="text"] {
-    margin-left: calc(-1 * var(--space-3));
-  }
-  .settings-provider-add {
-    padding-block: var(--space-4);
-  }
-  .settings-empty {
-    margin: var(--space-4) 0 0;
-    color: var(--fg2);
-    font-size: var(--text-caption);
-  }
-  .settings-models {
-    display: grid;
-    gap: var(--space-3);
-    justify-items: start;
-    width: 100%;
-  }
-  .settings-model {
-    width: 100%;
-    padding-bottom: var(--space-3);
-    border-bottom: 1px solid var(--line);
-  }
-  .settings-model .settings-record-actions {
-    margin-top: var(--space-2);
   }
   .settings-secret {
     display: inline-flex;
@@ -354,31 +285,143 @@
   .settings-secret[data-saved="true"] .settings-secret-state {
     color: var(--fg);
   }
-  .settings-locked {
+
+  /* 模型分配 (page specs “设置 → 模型”): the default first, heavier and a
+     little apart from the works that fall back to it. */
+  .settings-assignments .ui-item[data-item="assign:default"] {
+    margin-bottom: 6px;
+  }
+  .settings-assignments .ui-item[data-item="assign:default"] .ui-row-name {
+    font-weight: 600;
+  }
+  .settings-assignments
+    .ui-item[data-item="assign:default"]
+    + .ui-item::before {
+    display: none;
+  }
+  /* The value says where the model comes from: a model chosen here in
+     ink with its source beside it; one taken from the default quiet; a
+     choice that no longer holds in the warning ink. */
+  .settings-assignment {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
     min-width: 0;
-    margin: 0;
+  }
+  .settings-assignment strong {
+    font-weight: 500;
+  }
+  .settings-assignment-origin,
+  .settings-service-address {
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+  .settings-assignment:is([data-kind="inherited"], [data-kind="quiet"]) {
+    color: var(--fg3);
+  }
+  .settings-assignment[data-kind="unset"] {
+    color: var(--t-red);
+  }
+  .settings-assignment[data-kind="fallback"] {
+    color: var(--t-yellow);
+  }
+
+  /* 模型服务: one block, a group per service under its name and address;
+     the groups are parted by the lightest line, the models of a group are
+     not. */
+  .settings-services {
     padding: 0;
-    border: 0;
   }
-  /* Locked like a disabled field (components “A locked value is printed”):
-     a quiet ground, a broken rule; switches and choices pale. */
-  .settings-locked:disabled :is(.ui-input, .ui-select, .ui-search, .ui-number) {
-    border-style: dashed;
-    border-color: var(--line3);
-    background: var(--surface-sunken);
-    box-shadow: none;
-    cursor: default;
+  .settings-services .ui-item::before {
+    display: none;
   }
-  .settings-locked:disabled :is(.ui-choice, .ui-switch, .ui-button) {
-    opacity: var(--disabled-opacity);
-    cursor: default;
+  .settings-service-group {
+    padding: 4px 6px 6px;
   }
-  /* A member's choice between the unified configuration and their own
-     service, at the top of 模型服务 and 解析服务 (page specs “设置”). */
-  .settings-service-choice {
-    margin-bottom: var(--space-5);
-    padding-bottom: var(--space-5);
-    border-bottom: 1px solid var(--line);
+  .settings-service-group + .settings-service-group {
+    border-top: 1px solid var(--line);
+  }
+  .settings-service-group[data-add] {
+    padding-top: 6px;
+  }
+  .settings-service-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-height: 44px;
+    padding: 12px 14px 4px;
+  }
+  .settings-service-name {
+    font-weight: 600;
+  }
+  .settings-service-problem {
+    color: var(--t-red);
+    font-size: var(--text-caption);
+  }
+  .settings-service-head > .ui-button,
+  .settings-service-head > .ui-disabled-action {
+    margin-left: auto;
+    margin-right: calc(var(--row-mark) - var(--space-3));
+  }
+  .settings-egress {
+    color: var(--fg3);
+    font-size: var(--text-caption);
+  }
+  /* A model's row: the test state as a dot (its words for assistive tools
+     and on hover), the name, its traits quiet beside it. */
+  .settings-model-name {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+  .settings-model-name small {
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    font-weight: 400;
+  }
+  .settings-model-state {
+    flex: none;
+    align-self: center;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: var(--radius-round);
+    background: var(--line3);
+  }
+  .settings-model-state[data-state="passed"] {
+    background: var(--status-done);
+  }
+  .settings-model-state[data-state="failed"] {
+    background: var(--t-red);
+  }
+  .settings-model-uses {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 向成员提供: the switch and its name, quiet, the name not rewritten. */
+  .settings-share-label {
+    color: var(--fg2);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+  .ui-row-value .ui-switch {
+    min-height: 0;
+  }
+  /* 技术详情 of 运行状态: each line's internal name and code. */
+  .settings-status-codes {
+    margin: var(--space-2) 0 0;
+    padding-left: var(--space-4);
+    color: var(--fg2);
+  }
+  .settings-status-codes code {
+    font-family: var(--mono);
+    font-size: var(--text-caption);
   }
   /* “设置 → 外观” (design core “主题”): one card per theme. Each preview
      wears its theme through `data-theme-preview`, so it may use only the

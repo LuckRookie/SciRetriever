@@ -101,8 +101,14 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       await page.getByRole("textbox", { name: "每篇矫正调用上限" }).count(),
     ).toBe(0);
     await tab("系统");
+    // The line says the conclusion; which source waits is in 技术详情.
     const runtime = page.locator(".settings-runtime[data-state]");
-    await expect.poll(() => runtime.textContent()).toContain("core");
+    const details = page
+      .getByRole("region", { name: "运行状态" })
+      .locator(".ui-tech-details");
+    await expect.poll(() => details.textContent()).toContain("core");
+    expect(await runtime.textContent()).toContain("重启服务后生效");
+    expect(await runtime.textContent()).not.toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
     await tab("获取 PDF");
     publication = published();
@@ -143,7 +149,9 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       )
       .toBe("501");
     expect((await owner!.read()).configuration.sources.metadata.limit).toBe(88);
-    // An unsaved edit on the model page is asked about before leaving.
+    // Every setting saves where it changes, so the page holds no draft:
+    // leaving it asks nothing, and reading the configuration again replaces
+    // nothing unsaved.
     await tab("模型");
     await page
       .getByRole("button", { name: "添加模型服务", exact: true })
@@ -152,14 +160,15 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       .getByRole("button", { name: /^文献库/ })
       .first()
       .click();
-    await page.getByRole("dialog", { name: "保留未保存的修改？" }).waitFor();
-    await page.getByRole("button", { name: "继续编辑", exact: true }).click();
-    expect(new URL(page.url()).searchParams.get("view")).toBe("set");
-    await tab("系统");
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("view"))
+      .not.toBe("set");
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    await page.goto(`${w.origin}/?view=set&setting=system`);
     await page
       .getByRole("button", { name: "重新读取配置", exact: true })
       .click();
-    await page.getByRole("button", { name: "读取保存值", exact: true }).click();
+    expect(await page.getByRole("dialog").count()).toBe(0);
     await tab("获取 PDF");
     await expect
       .poll(() =>
@@ -207,7 +216,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
     ).not.toContain(syntheticSecret);
     await tab("系统");
     expect(await runtime.textContent()).toContain("重启服务后生效");
-    expect(await runtime.textContent()).toContain("core");
+    expect(await details.textContent()).toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
     expect(w.errors).toEqual([]);
   } finally {

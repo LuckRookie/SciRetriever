@@ -353,6 +353,7 @@ export function NumberField({
   formatOptions,
   live = false,
   stepper = true,
+  suffix,
   ...field
 }: FieldProps & {
   value: number;
@@ -366,6 +367,8 @@ export function NumberField({
   live?: boolean;
   /** Plus and minus buttons, only where stepping means something (design core rule 11). */
   stepper?: boolean;
+  /** The unit, inside the box after the number (“/ 月”, “页 / 月”). */
+  suffix?: string;
 }) {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -424,6 +427,11 @@ export function NumberField({
                 }
               : {})}
           />
+          {suffix ? (
+            <span className="ui-number-suffix" aria-hidden="true">
+              {suffix}
+            </span>
+          ) : null}
           {stepper ? (
             <>
               <Button

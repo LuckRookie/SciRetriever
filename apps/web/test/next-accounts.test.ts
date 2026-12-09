@@ -27,7 +27,7 @@ async function signIn(page: Page, username: string, password: string) {
 const settings = (page: Page, origin: string, section: string) =>
   page.goto(`${origin}/?view=set&setting=${section}`);
 
-it("signs in by user name, lets the administrator make a member who sets a new password first, keeps a member's configuration read only, and signs a disabled member out (page specs “登录”, “设置 → 账号”)", async () => {
+it("signs in by user name, lets the administrator make a member who sets a new password first, shows a member the model page without the administrator's settings, and signs a disabled member out (page specs “登录”, “设置 → 账号”)", async () => {
   const portal = await startPortal();
   const errors: string[] = [];
   try {
@@ -161,22 +161,27 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     );
     await shoot(member, "settings-account-member");
     await settings(member, portal.origin, "models");
-    // Part of the first block's description, right under its title.
-    await member
-      .locator(".ui-section")
-      .first()
-      .locator("header .ui-section-note", { hasText: "由管理员统一配置" })
-      .waitFor();
+    // A member's model page (page specs “设置 → 模型”): each work and the
+    // model it uses, in words — nothing provided yet, so 未设置 — and their
+    // own services beside it; no browser row, nothing to save or apply.
+    await member.getByRole("heading", { name: "模型分配" }).waitFor();
     await member.getByRole("heading", { name: "模型服务" }).waitFor();
-    // A member publishes no configuration: no 应用配置.
+    expect(
+      await member.locator('[data-item="assign:default"]').textContent(),
+    ).toContain("未设置");
+    expect(
+      await member
+        .getByRole("button", { name: "浏览器获取 PDF", exact: true })
+        .count(),
+    ).toBe(0);
     expect(await member.getByRole("button", { name: "应用配置" }).count()).toBe(
       0,
     );
-    // Locked block by block: a member may bring their own services here.
-    expect(
-      await member.locator("fieldset.settings-locked[disabled]").count(),
-    ).toBeGreaterThan(0);
-    for (const name of [/^保存/u, /^测试/u, /^添加/u])
+    expect(await member.locator("fieldset.settings-locked").count()).toBe(0);
+    await member
+      .getByRole("button", { name: "添加我的模型服务", exact: true })
+      .waitFor();
+    for (const name of [/^保存/u, /^测试/u])
       expect(
         await member
           .locator(".settings-content")

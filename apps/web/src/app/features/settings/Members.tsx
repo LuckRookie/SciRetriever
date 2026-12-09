@@ -277,6 +277,7 @@ function MemberEditor({
                 live
                 minValue={0}
                 placeholder="不限"
+                suffix={category === "parsing" ? "页 / 月" : "/ 月"}
                 value={values[category] ?? Number.NaN}
                 onChange={(value) =>
                   setValues((current) => ({
@@ -285,9 +286,6 @@ function MemberEditor({
                   }))
                 }
               />
-              <span className="settings-unit">
-                {category === "parsing" ? "页 / 月" : "/ 月"}
-              </span>
               {source(category) ? (
                 <span
                   className="settings-quota-source"

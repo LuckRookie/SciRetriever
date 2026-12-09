@@ -171,10 +171,10 @@
   .source-secret-state {
     color: var(--fg3);
   }
-  .source-builtin {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
+  /* The browser runtime's row: the last of the list, its test in line
+     with the others'. */
+  .source-builtin > th {
+    white-space: nowrap;
   }
   .apply-configuration {
     display: flex;
@@ -218,6 +218,13 @@
       grid-column: 3 / -1;
       padding-top: 0;
       text-align: right;
+    }
+    .source-builtin > td[colspan] {
+      display: none;
+    }
+    .source-builtin > .source-test {
+      grid-column: 2 / -1;
+      padding-top: var(--space-2);
     }
     .source-table thead tr:last-child {
       display: grid;
