@@ -346,62 +346,83 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - 维护命令进入本人的库。
   只写时间、事项与操作者的名字。
 
-## 10. 两层配置（第三期）
+## 10. 两层配置：放出与自选（第三期，ADR 0082 修订）
 
-### 10.1 两类可以自配的服务
+### 10.1 放出（系统层）
 
-成员可以用自己的服务替换统一配置中的两类，每类整类替换，不与统一配置混用。管理员（包括后建的）对这两类的写入一律写系统层：
+- 系统层的每个模型多一个字段 `shared`，统一解析服务的 `[parsing]` 也多一个 `shared`，都是布尔，默认 `false`：
 
-| 类 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
+```toml
+[models."openai/gpt-x"]
+reasoning = "medium"
+shared = true          # 提供给成员
+
+[parsing]
+connection_mode = "remote"
+shared = true
+```
+
+- 只有 `shared = true` 的模型与解析服务对成员可见、可选。Provider 本身不放出；放出某个模型，成员用的是这个模型所在 Provider 的地址与密钥，但看不到密钥。
+- 管理员自己的库照旧使用系统层的全部模型，不受 `shared` 影响。
+- 浏览器与它的模型（`[browser]`）只在系统层，成员不选。
+
+### 10.2 自选（账号层）
+
+成员的账号层可以写这些，各项都可省略：
+
+| 项 | 普通配置（账号层 `config.toml`） | 凭据（账号层 `credentials.toml`） |
 |---|---|---|
-| 文件解析服务 | `[parsing]` | `[mineru]` |
-| Agents 服务 | `[providers.*]`、`[models.*]`，以及角色绑定中的模型引用：`[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | `[providers.<名字>]` |
+| 自己的模型 | `[providers.*]`、`[models.*]` | `[providers.<名字>]` |
+| 每类工作的选择 | `[analyze].model`、`[proofread].model`、`[tags].model`、`[tags].consolidation_model`、`[tags].backfill_model` | — |
+| 自己的解析服务 | `[parsing]` | `[mineru]` |
+| 解析服务的选择 | `[parsing].source = "shared"` 或 `"own"`（省略时：有自己的就是 `own`，否则 `shared`） | — |
 
-- 浏览器模型（`[browser]` 的模型）不在其中：浏览器由系统统一托管，它的模型与凭据跟系统层走。合成校验时豁免已通过系统层校验的 `[browser].model`；系统层 `network.via_proxy` 里指向已被替换掉的服务的项，合成时去掉。
-- 成员自配的服务必须是远程的：`[parsing].connection_mode` 只能是 `remote`（规则照系统层：https、主机名、明确授权上传），`[providers.*].base_url` 只能是 https。否则成员可以让服务器去访问它自己本机上的服务。主机名解析到内网地址的情形本期不拦，成员是管理员建的、可信的人；以后放开注册时要补。
-- 并发、数量、路径、来源、代理、浏览器等其余各项，只在系统层。
+- **引用放出的模型**写成 `shared:<provider>/<model>`，例如 `[analyze].model = "shared:openai/gpt-x"`；不带前缀的引用只指本人的模型。所以两边同名也不会混淆。
+- 自己的服务必须是远程的：`[parsing].connection_mode` 只能是 `remote`（https、主机名、明确授权上传），`[providers.*].base_url` 只能是 https。主机名解析到内网地址的情形本期不拦，以后放开注册时补。
 - 账号层出现上表以外的 section 或字段时，该库进程拒绝启动，返回 `account-configuration-invalid`。账号页写明原因，管理员库不受影响。
+- 并发、数量、路径、来源、代理、浏览器等其余各项，只在系统层。
 
-### 10.2 生效规则
+### 10.3 生效规则
 
-- **文件解析服务**：账号层有 `[parsing]` 时，用账号层的 `[parsing]` 与 `[mineru]`；没有时用系统层的。
-- **Agents 服务**：账号层有任一 `[providers.*]` 时，整类用账号层的：
-  - Provider、Model 与它们的密钥都用账号层的；
-  - 角色绑定也只能引用账号层的 Model。账号层没写的绑定，按原规则回退到账号层的 `[analyze].model`；
-  - 不回退到系统层的任何 Model。
-  没有时，整类用系统层的。
-- 两份配置合成一份运行配置后再交给现有的 Configuration owner 校验，校验规则不变。
-- 合成发生在库进程启动时。每类用的是谁的，写入运行快照，供额度判断（11.3）与设置页显示：`services: {parsing: "account" | "system", agents: "account" | "system"}`。
+库进程启动时把两层合成一份运行配置，交给现有的 Configuration owner 校验，校验规则不变。
 
-### 10.3 编辑与生效
+- **每类模型工作**依次取第一个可用的：
+  1. 本人的选择：`shared:` 引用要求那个模型仍是 `shared = true`；不带前缀的要求本人有这个模型；
+  2. 跟随管理员：系统层对这类工作的选择，且那个模型是 `shared = true`；
+  3. 原有回退：回到分析模型（照第 1、2 步取到的）；
+  4. 都没有：这类工作不可用，需要它的步骤照现有的“缺少配置”处理。
+- 第 1 步的选择失效时（停止放出、本人删掉了模型），不让库起不来：记下 `selection-unavailable`，按第 2 步往下走，设置页在这一行写明原因。
+- **解析服务**：`source = "own"` 用本人的 `[parsing]` 与 `[mineru]`；`shared` 用系统层的，要求它 `shared = true`；不满足时解析不可用，设置页写明原因。
+- 合成结果写入运行快照，每类工作一行，供额度判断（11.3）与设置页显示：
 
-- 成员在设置页对这两类的写入，只写自己库目录下的账号层文件。规则同系统层：
-  - 0600、临时文件加改名；
-  - revision CAS；
-  - 凭据不回显。
-- 其余配置写入照旧返回 `admin-only`。
-- 切回统一配置：POST `/api/configuration/account-service/reset`，`{category: "parsing" | "agents", baseline}`，删除账号层的这一类，含凭据。
-- 应用之前先做启动前校验：两层合成、Configuration owner 校验，以及运行所需的凭据都在（Provider 的密钥、远程解析的 token）。不通过就拒绝这次应用，返回 400 `{code, reason}`，库进程保持原来那一代。
-- 库进程起不来时，不论什么原因，门户都记下安全的原因码与说明，放进 `/api/account` 与 `/api/accounts` 的 `library.failure_code` / `failure_reason`，不含密钥。账号层无效时原因码为 `account-configuration-invalid`，缺凭据时为 `configuration-credential-missing`。
+```json
+{"assignments": [{"work": "analyze", "model": "shared:openai/gpt-x", "source": "shared", "via": "own-choice" | "follow-admin" | "fallback", "problem": null | "selection-unavailable"}],
+ "parsing": {"source": "shared" | "own" | null, "problem": null | "not-shared"}}
+```
+
+- 合成后，放出的模型在运行配置里换成一个只存在于这个进程里的内部名字，带系统层 Provider 的地址与密钥；成员的接口与日志里只出现 `shared:` 引用，不出现系统层的密钥与 Provider 配置。
+
+### 10.4 编辑与生效
+
+- 成员的写入只写自己库目录下的账号层文件。规则同系统层：0600、临时文件加改名、revision CAS、凭据不回显。其余配置写入照旧返回 `admin-only`。
+- 读取：成员读到的“可选模型”= 放出的模型（只给名字、Provider 名、能力：图像、流式、推理强度；不给地址与密钥）+ 本人的模型（完整，凭据只显示是否已存）。
+- 应用之前先做启动前校验：两层合成、Configuration owner 校验，以及本人选到的服务所需的凭据都在。不通过就拒绝这次应用，返回 400 `{code, reason}`，库进程保持原来那一代。
+- 库进程起不来时，门户记下安全的原因码与说明，放进 `/api/account` 与 `/api/accounts` 的 `library.failure_code` / `failure_reason`，不含密钥。账号层无效时原因码为 `account-configuration-invalid`，缺凭据时为 `configuration-credential-missing`。
 - 不经库进程的恢复，用于库因账号层起不来、网页进不去的时候：
   - 本人：POST `/api/account/services/reset`，`{category: "agents" | "parsing" | "all"}`。库进程不可用时，CSRF 用登录那一套（同源、`X-Workbench-Init: 1`、JSON）。
   - 管理员：POST `/api/accounts/<id>/reset-services`，同样的请求体，默认 `all`。
-  - 两者都只删账号层的文件（含凭据），不读内容，然后重开库，写审计 `account.service-reset`。
+  - `agents` 删除本人的模型、Provider 凭据与全部工作选择；`parsing` 删除本人的 `[parsing]`、`[mineru]` 与 `source`。都不读内容，然后重开库，写审计 `account.service-reset`。
   - 库起不来时，打开工作台页面（GET `/`）的请求重定向到 `/auth?next=%2F&library=<原因码>`，由登录页说明原因并提供恢复；API 请求照旧 503。
-- 管理员对这两类的写入，写系统层，与现在相同。管理员自己的库不使用账号层。
-- 账号层改动后，由该库自己的“应用配置”换代，只重启这一个库进程，走原配置发布协议的库内部分（[01 4.3.3](01-product-interface.md#433-web-守护与应用配置)）。门户协调这一个子进程的换代，不影响其他库。
-- 来源测试、模型与解析服务的连接测试：
-  - 成员只能测试自己账号层的服务；
-  - 测试统一服务仍是管理员的事。
-- 管理员发布系统层后，照 3.5 关闭其他库。重开时，用自己服务的那一类不受影响。
+- 管理员的写入写系统层，与现在相同；`shared` 开关也是系统层写入。管理员自己的库不使用账号层。
+- 账号层改动后，由该库自己的“应用配置”换代，只重启这一个库进程。系统层发布后，照 3.5 关闭其他库，重开时按 10.3 重新合成。
+- 连接测试：成员能测试自己的服务；放出的服务由管理员测试，成员只看到管理员最近一次测试的结果（通过与否、时间），不能发起。
 
-### 10.4 界面
+### 10.5 界面
 
-- 设置页“模型服务”与“解析全文 → 解析服务”顶部各加一个选择：“使用统一配置（管理员提供）”或“使用我自己的服务”。
-  - 选前者：照现在的只读显示；
-  - 选后者：显示可编辑的服务块。“模型服务”下是角色绑定，没有浏览器模型。
-  - 从“我自己的”切回“统一配置”，要先确认，确认后删除账号层的这一类，含密钥。
-- 页面规格见 [page-specs](../web/page-specs.md)“设置”。
+见 [page-specs](../web/page-specs.md)“设置”。要点：
+
+- 放出的与自己的在同一个列表里，来源标记区分；每类工作一行，从这个列表里选。
+- 管理员是同一个页面，每个模型、解析服务多一个“提供给成员”开关。
 
 ## 11. 额度与总闸（第四期）
 
@@ -425,6 +446,7 @@ browser_sessions = 2                  # 同时打开的浏览器会话
 ```
 
 - 每人的额度覆盖默认值，存在账号库里（11.3），不写进配置文件。
+- 默认额度与三项总并发，管理员也能在网页上改（ADR 0082 第 6 条）：写的是系统层 `[accounts]` 的这几项，走系统层配置发布；`data_root` 与 `model_weights` 仍只在配置文件里。
 - 本机同时解析与建档的篇数，总量沿用 `ARCHIVE_LANE_CONCURRENCY`（第一道、第二道各 4），由所有库共享，不另设配置项。
 
 ### 11.2 总闸
@@ -478,7 +500,7 @@ CREATE TABLE usage_entries(
 - 一个账号某一类的额度：有 `account_quotas` 行就用它，没有就用系统层的默认额度。
 - **记账**：
   - 库进程在每一步结束时，按这一步实际用的统一服务，发 IPC `usage`：
-    - Agents：每个 Model 的输入、输出 token；
+    - Agents：每个 Model 的输入、输出 token；（混用时按这一步用的模型来源判断：只有 `shared:` 的模型计入）
     - 解析：页数。
   - 门户折算，并在一个事务里写 `usage_entries`、累加 `usage_monthly`。
   - Agents 的折算量为 `ceil((输入 + 输出) × 系数)`。
