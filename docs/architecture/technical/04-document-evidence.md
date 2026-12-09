@@ -1191,7 +1191,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 **接口。**
 
 - `GET /api/translation/fulltext/layout?document_version_id=…&target_language=…`：返回 `{ key, rule_version, pages }`。缓存里没有时当场生成：同一个 key 同时只生成一次，其余请求等它。生成失败返回 `translated-page-unavailable`，并写明原因。
-- `GET /api/translation/fulltext/clean-pdf?key=…`：返回净底 PDF（`application/pdf`，`ETag` 为 key）。
+- `GET /api/translation/fulltext/clean-pdf?layout_key=…`：返回净底 PDF（`application/pdf`，`ETag` 为 key）。
 - 两个接口与译文页的其他接口一样只供 Web 阅读页使用，按账号的文献库隔离。
 
 **缓存。**

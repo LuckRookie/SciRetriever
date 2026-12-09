@@ -1,0 +1,676 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  TRANSLATED_PAGE_CACHE_LIMIT,
+  TRANSLATED_PAGE_RULE_VERSION,
+  type TranslatedPageLayout,
+} from "@sciretriever/contracts";
+import {
+  resolveMupdfRuntime,
+  type MupdfRuntime,
+} from "../src/proofread/mupdf.js";
+import {
+  planPageLayout,
+  type TranslatedPageSourceBlock,
+} from "../src/translation/translated-page-layout.js";
+import {
+  extractPdfGeometry,
+  type ExtractedPdfPage,
+} from "../src/translation/translated-page-mupdf.js";
+import {
+  TranslatedPageCache,
+  TranslatedPageService,
+  TranslatedPageUnavailableError,
+  buildTranslatedPageArtifacts,
+  computeTranslatedPageKey,
+} from "../src/translation/translated-page.js";
+import { startWorkbenchHttp } from "../src/workbench/http.js";
+import { WorkbenchSession } from "../src/workbench/session.js";
+import {
+  workbenchLogin,
+  workbenchTestAccess,
+} from "./workbench-auth-fixture.js";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function runMutool(
+  runtime: MupdfRuntime,
+  args: readonly string[],
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      runtime.executable,
+      args,
+      { encoding: "utf8", timeout: 30_000 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(stderr || err.message, { cause: err }));
+        else resolve(stdout);
+      },
+    );
+  });
+}
+
+/**
+ * Create a 3-page synthetic PDF via bundled MuPDF:
+ * - Page 1 (index 0): 2-line paragraph + display equation right below + 3-item list.
+ * - Page 2 (index 1): Scanned-like page with only a vector box (no text layer).
+ * - Page 3 (index 2): Tight body line adjacent to an equation line below it.
+ */
+async function createSyntheticTestPdf(
+  runtime: MupdfRuntime,
+  outPdfPath: string,
+): Promise<void> {
+  const dir = await makeTempDir("sciretriever-tpage-mkpdf-");
+  const scriptPath = join(dir, "mkpdf.js");
+  // PDF coordinates have origin at bottom-left (y increases upward), page 612 x 792.
+  const script = `
+var outPath = scriptArgs[0];
+var doc = new PDFDocument();
+var fontObj = doc.addSimpleFont(new Font("Helvetica"));
+var fontBold = doc.addSimpleFont(new Font("Helvetica-Bold"));
+var resources = doc.addObject({ Font: { F1: fontObj, F2: fontBold } });
+
+function addPage(content) {
+  var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+  doc.insertPage(-1, page);
+}
+
+// Page 1: Paragraph + display equation + 3-item list sharing one region
+var p1 = [
+  "BT /F1 11 Tf",
+  "1 0 0 1 72 700 Tm (The quick brown fox jumps over the lazy dog in a laboratory test.) Tj",
+  "1 0 0 1 72 685 Tm (Adaptive transport improves free energy estimation across states.) Tj",
+  // Display equation right below the paragraph
+  "1 0 0 1 200 662 Tm (E = mc^2 + alpha * beta) Tj",
+  // 3-item bullet list below the equation
+  "1 0 0 1 72 630 Tm (- First item explains the convergence bound clearly.) Tj",
+  "1 0 0 1 72 614 Tm (- Second item describes the adaptive schedule in detail.) Tj",
+  "1 0 0 1 72 598 Tm (- Third item summarizes the final variance reduction.) Tj",
+  "ET"
+].join("\\n");
+addPage(p1);
+
+// Page 2: Image/drawing-only page with zero text glyphs
+var p2 = [
+  "q 0.85 0.85 0.85 rg 72 400 468 300 re f Q"
+].join("\\n");
+addPage(p2);
+
+// Page 3: Body line very close above an equation line (only ~1.2pt gap)
+var p3 = [
+  "BT /F1 11 Tf",
+  "1 0 0 1 72 700 Tm (Consider the following closely spaced identity:) Tj",
+  "1 0 0 1 120 688.5 Tm (Z = integral exp(-beta H(x)) dx) Tj",
+  "ET"
+].join("\\n");
+addPage(p3);
+
+doc.save(outPath, "compress");
+`;
+  await writeFile(scriptPath, script, "utf8");
+  await runMutool(runtime, ["run", scriptPath, outPdfPath]);
+}
+
+function shaHex(s: string): string {
+  return createHash("sha256").update(s, "utf8").digest("hex");
+}
+
+describe("translated-page (ADR 0083, spec 9.10)", () => {
+  it("matches paragraph + 3-item shared-region list, preserves equation, marks scanned page no-text-layer, and narrows tight redaction rect", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-e2e-");
+    const pdfPath = join(dir, "synthetic.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    await createSyntheticTestPdf(runtime, pdfPath);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-para-1",
+            type: "text",
+            role: "body",
+            region: [100, 100, 900, 160],
+            source:
+              "The quick brown fox jumps over the lazy dog in a laboratory test. Adaptive transport improves free energy estimation across states.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-eq-1",
+            type: "interline_equation",
+            role: "body",
+            region: [300, 155, 700, 180],
+            source: "$$E = mc^2 + \\alpha \\cdot \\beta$$",
+            translated: false,
+          },
+          // Three list items sharing the exact same MinerU region box
+          {
+            leaf_id: "leaf-list-1",
+            type: "list",
+            role: "body",
+            region: [100, 190, 900, 270],
+            source: "- First item explains the convergence bound clearly.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-list-2",
+            type: "list",
+            role: "body",
+            region: [100, 190, 900, 270],
+            source: "- Second item describes the adaptive schedule in detail.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-list-3",
+            type: "list",
+            role: "body",
+            region: [100, 190, 900, 270],
+            source: "- Third item summarizes the final variance reduction.",
+            translated: true,
+          },
+        ],
+      ],
+      [
+        1,
+        [
+          {
+            leaf_id: "leaf-scan-1",
+            type: "text",
+            role: "body",
+            region: [100, 100, 900, 300],
+            source: "Scanned page text from OCR.",
+            translated: true,
+          },
+        ],
+      ],
+      [
+        2,
+        [
+          {
+            leaf_id: "leaf-tight-1",
+            type: "text",
+            role: "body",
+            region: [100, 100, 900, 130],
+            source: "Consider the following closely spaced identity:",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("pdf-1"),
+      shaHex("trans-1"),
+      TRANSLATED_PAGE_RULE_VERSION,
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    expect(result.layout.key).toBe(key);
+    expect(result.layout.rule_version).toBe(TRANSLATED_PAGE_RULE_VERSION);
+    expect(result.layout.pages).toHaveLength(3);
+
+    // Page 1 assertions
+    const page1 = result.layout.pages[0]!;
+    const report1 = result.reports[0]!;
+    expect(page1.page).toBe(1);
+    expect(page1.status).toBe("ok");
+    expect(page1.reason).toBeNull();
+    expect(page1.unplaced).toEqual([]);
+    expect(report1.residue).toBe(0);
+    expect(report1.lost).toBe(0);
+
+    // Paragraph and 3 list items should be split into 2 groups separated by the equation.
+    expect(page1.groups).toHaveLength(2);
+    expect(page1.groups[0]!.items.map((it) => it.leaf_id)).toEqual([
+      "leaf-para-1",
+    ]);
+    expect(page1.groups[0]!.items[0]!.lines).toHaveLength(2);
+    expect(page1.groups[1]!.items.map((it) => it.leaf_id)).toEqual([
+      "leaf-list-1",
+      "leaf-list-2",
+      "leaf-list-3",
+    ]);
+    // Each list item owns its own distinct visual line (no overlap).
+    const listY0s = page1.groups[1]!.items.map((it) => it.lines[0]![1]);
+    expect(listY0s[0]!).toBeLessThan(listY0s[1]!);
+    expect(listY0s[1]!).toBeLessThan(listY0s[2]!);
+
+    // Re-extract clean.pdf: translated text removed, equation preserved!
+    const cleanExtracted = await extractPdfGeometry(cleanPdfPath, runtime);
+    expect(cleanExtracted.page_count).toBe(3);
+    const cleanP1Text = cleanExtracted.pages[0]!.lines.map((l) => l.text).join(
+      " ",
+    );
+    expect(cleanP1Text).toContain("E = mc^2 + alpha * beta");
+    expect(cleanP1Text).not.toContain("quick brown fox");
+    expect(cleanP1Text).not.toContain("First item");
+    expect(cleanP1Text).not.toContain("Second item");
+    expect(cleanP1Text).not.toContain("Third item");
+
+    // Page 2 assertions: scanned/image-only page -> no-text-layer
+    const page2 = result.layout.pages[1]!;
+    expect(page2.page).toBe(2);
+    expect(page2.status).toBe("no-text-layer");
+    expect(page2.groups).toEqual([]);
+    expect(page2.unplaced).toEqual(["leaf-scan-1"]);
+
+    // Page 3 assertions: tightly spaced line above equation redacted cleanly
+    const page3 = result.layout.pages[2]!;
+    const report3 = result.reports[2]!;
+    expect(page3.page).toBe(3);
+    expect(page3.status).toBe("ok");
+    expect(report3.residue).toBe(0);
+    expect(report3.lost).toBe(0);
+    const cleanP3Text = cleanExtracted.pages[2]!.lines.map((l) => l.text).join(
+      " ",
+    );
+    expect(cleanP3Text).toContain("Z = integral exp(-beta H(x)) dx");
+    expect(cleanP3Text).not.toContain("Consider the following");
+  });
+
+  it("narrows redaction rect to maintain >= 0.25pt clearance from adjacent equation characters", () => {
+    const makeChar = (
+      c: string,
+      box: readonly [number, number, number, number],
+      math = false,
+    ) => ({
+      c,
+      box,
+      ox: box[0],
+      oy: box[3],
+      size: 10,
+      font: math ? "CMMI10" : "Helvetica",
+      bold: false,
+      italic: false,
+      color: "#000000",
+      math,
+    });
+
+    const page: ExtractedPdfPage = {
+      page_index: 0,
+      bounds: [0, 0, 612, 792],
+      width: 612,
+      height: 792,
+      total_non_space_chars: 18,
+      rules: [],
+      images: [],
+      lines: [
+        {
+          bbox: [72, 100, 260, 112],
+          tight: [72, 100, 260, 112],
+          text: "Body line above",
+          chars: [..."Body line above"].map((c, idx) =>
+            makeChar(c, [72 + idx * 10, 100, 81 + idx * 10, 112]),
+          ),
+          non_space_count: 13,
+          avg_size: 10,
+          bold_ratio: 0,
+          italic_ratio: 0,
+          math_ratio: 0,
+          dom_color: "#000000",
+        },
+        {
+          // Tall equation symbol whose top (111.9) slightly touches the body line's bottom (112.0)
+          bbox: [120, 111.9, 170, 126],
+          tight: [120, 111.9, 170, 126],
+          text: "sum x",
+          chars: [
+            makeChar("∑", [120, 111.9, 132, 126], true),
+            makeChar("x", [136, 115, 144, 124], true),
+          ],
+          non_space_count: 2,
+          avg_size: 12,
+          bold_ratio: 0,
+          italic_ratio: 0,
+          math_ratio: 1,
+          dom_color: "#000000",
+        },
+      ],
+    };
+
+    const plan = planPageLayout(page, [
+      {
+        leaf_id: "leaf-body",
+        type: "text",
+        role: "body",
+        region: [100, 120, 500, 150],
+        source: "Body line above",
+        translated: true,
+      },
+    ]);
+
+    expect(plan.unplaced).toEqual([]);
+    expect(plan.redact_rects.length).toBeGreaterThan(0);
+    // Every redact rect horizontally overlapping the equation symbol [120, 132]
+    // must stop at least 0.25pt above 111.9 (<= 111.65).
+    for (const r of plan.redact_rects) {
+      if (r[2] > 120 - 0.25 && r[0] < 132 + 0.25) {
+        expect(r[3]).toBeLessThanOrEqual(111.65);
+      }
+    }
+  });
+
+  it("deduplicates concurrent requests for the same key (single-flight)", async () => {
+    const cacheDir = await makeTempDir("sciretriever-tpage-sf-");
+    let generateCalls = 0;
+
+    const pdfSha = shaHex("same-pdf");
+    const transSha = shaHex("same-trans");
+    const service = new TranslatedPageService({
+      cacheDir,
+      language: "zh-Hans",
+      resolveRuntime: async () => ({ executable: "fake", version: "1.28.6" }),
+      resolveMaterial: async () => ({
+        primary_pdf_sha256: pdfSha,
+        translation_sha256: transSha,
+        loadInputs: async () => ({
+          pdfBytes: new Uint8Array(),
+          blocksByPage: new Map(),
+        }),
+      }),
+      generate: async ({ key, cache }) => {
+        generateCalls++;
+        await new Promise((r) => setTimeout(r, 60));
+        const layout: TranslatedPageLayout = {
+          key,
+          rule_version: TRANSLATED_PAGE_RULE_VERSION,
+          pages: [
+            {
+              page: 1,
+              status: "ok",
+              reason: null,
+              size: [612, 792],
+              body_font_size: 10,
+              groups: [],
+              unplaced: [],
+            },
+          ],
+        };
+        const dummyPdf = join(cacheDir, "dummy.pdf");
+        await writeFile(dummyPdf, "%PDF-1.4\n%%EOF\n");
+        await cache.write(key, layout, dummyPdf);
+        return layout;
+      },
+    });
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => service.layout("doc-v1", "zh-Hans")),
+    );
+
+    expect(generateCalls).toBe(1);
+    const expectedKey = computeTranslatedPageKey(pdfSha, transSha);
+    for (const r of results) expect(r.key).toBe(expectedKey);
+
+    // Subsequent call reads directly from disk cache without regenerating.
+    const cached = await service.layout("doc-v1", "zh-Hans");
+    expect(cached.key).toBe(expectedKey);
+    expect(generateCalls).toBe(1);
+  });
+
+  it("evicts the least-recently-used entry when cache exceeds 50 documents", async () => {
+    const cacheDir = await makeTempDir("sciretriever-tpage-lru-");
+    const cache = new TranslatedPageCache(
+      cacheDir,
+      TRANSLATED_PAGE_CACHE_LIMIT,
+    );
+    const dummyPdf = join(cacheDir, "source.pdf");
+    await writeFile(dummyPdf, "%PDF-1.4\n%%EOF\n");
+
+    const keys = Array.from(
+      { length: TRANSLATED_PAGE_CACHE_LIMIT + 1 },
+      (_, i) => shaHex(`doc-${i}`),
+    );
+    const makeLayout = (key: string): TranslatedPageLayout => ({
+      key,
+      rule_version: TRANSLATED_PAGE_RULE_VERSION,
+      pages: [
+        {
+          page: 1,
+          status: "ok",
+          reason: null,
+          size: [612, 792],
+          body_font_size: 10,
+          groups: [],
+          unplaced: [],
+        },
+      ],
+    });
+
+    // Populate 50 entries with distinct ascending timestamps.
+    const baseSec = Math.floor(Date.now() / 1000) - 500;
+    for (let i = 0; i < TRANSLATED_PAGE_CACHE_LIMIT; i++) {
+      const k = keys[i]!;
+      await cache.write(k, makeLayout(k), dummyPdf);
+      const t = new Date((baseSec + i) * 1000);
+      await utimes(join(cacheDir, k), t, t);
+    }
+
+    // Touch keys[0] via readLayout so keys[1] becomes the least-recently-used entry.
+    const hit0 = await cache.readLayout(keys[0]!);
+    expect(hit0?.key).toBe(keys[0]);
+
+    // Write the 51st entry -> should evict keys[1] and retain keys[0] and keys[50].
+    const lastKey = keys[TRANSLATED_PAGE_CACHE_LIMIT]!;
+    await cache.write(lastKey, makeLayout(lastKey), dummyPdf);
+
+    const remaining = (await readdir(cacheDir)).filter((n) =>
+      /^[0-9a-f]{64}$/u.test(n),
+    );
+    expect(remaining).toHaveLength(TRANSLATED_PAGE_CACHE_LIMIT);
+    expect(remaining).not.toContain(keys[1]);
+    expect(remaining).toContain(keys[0]);
+    expect(remaining).toContain(lastKey);
+  });
+
+  it("serves layout and clean-pdf HTTP routes with ETag, 304, auth and error codes", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const home = await makeTempDir("sciretriever-tpage-http-");
+    const pdfPath = join(home, "synthetic.pdf");
+    await createSyntheticTestPdf(runtime, pdfPath);
+    const pdfBytes = await readFile(pdfPath);
+    const pdfSha = createHash("sha256").update(pdfBytes).digest("hex");
+    const transSha = shaHex("http-trans");
+
+    const translatedPage = new TranslatedPageService({
+      cacheDir: join(home, ".sciretriever", "cache", "translated-page"),
+      language: "zh-Hans",
+      resolveMaterial: async (docVersionId) => {
+        if (docVersionId !== "doc-ver-1") {
+          throw new TranslatedPageUnavailableError("translation-missing");
+        }
+        return {
+          primary_pdf_sha256: pdfSha,
+          translation_sha256: transSha,
+          loadInputs: async () => ({
+            pdfBytes,
+            blocksByPage: new Map([
+              [
+                0,
+                [
+                  {
+                    leaf_id: "leaf-para-1",
+                    type: "text",
+                    role: "body",
+                    region: [100, 100, 900, 160],
+                    source:
+                      "The quick brown fox jumps over the lazy dog in a laboratory test. Adaptive transport improves free energy estimation across states.",
+                    translated: true,
+                  },
+                ],
+              ],
+            ]),
+          }),
+        };
+      },
+    });
+
+    const session = new WorkbenchSession(
+      "00000000-0000-4000-8000-000000000001",
+      {
+        pageId: "p1",
+        url: () => "about:blank",
+        title: async () => "test",
+        snapshot: async () => ({
+          url: "about:blank",
+          title: "test",
+          html: "",
+          text: "",
+          links: [],
+        }),
+        navigate: async () => undefined,
+        click: async () => undefined,
+        type: async () => undefined,
+        scroll: async () => undefined,
+        screenshot: async () => Buffer.alloc(0),
+        close: async () => undefined,
+      } as never,
+      {
+        max_actions: 10,
+        max_model_calls: 1,
+        max_retries: 1,
+        max_bytes: 1024,
+        deadline_ms: 10_000,
+      },
+    );
+
+    const server = await startWorkbenchHttp({
+      access: workbenchTestAccess,
+      session,
+      translatedPage,
+      assets: new Map([
+        ["/", { contentType: "text/html", body: "<html></html>" }],
+      ]),
+    });
+    try {
+      // Login & register a Web client
+      const authCookie = await workbenchLogin(server.origin);
+      const root = await fetch(server.origin, {
+        headers: { Cookie: authCookie },
+      });
+      const cookie = `${authCookie}; ${root.headers.get("set-cookie")!.split(";")[0]!}`;
+
+      const clientRes = await fetch(`${server.origin}/api/clients`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          Origin: server.origin,
+          "X-Workbench-Init": "1",
+        },
+        body: "{}",
+      });
+      expect(clientRes.status).toBe(201);
+      const { client_id } = (await clientRes.json()) as { client_id: string };
+
+      // Missing client_id rejected with 401
+      const unauth = await fetch(
+        `${server.origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(unauth.status).toBe(401);
+
+      // Valid layout request
+      const layoutRes = await fetch(
+        `${server.origin}/api/translation/fulltext/layout?document_version_id=doc-ver-1&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(layoutRes.status).toBe(200);
+      const layoutBody = (await layoutRes.json()) as TranslatedPageLayout;
+      expect(layoutBody.rule_version).toBe(TRANSLATED_PAGE_RULE_VERSION);
+      expect(layoutBody.pages).toHaveLength(3);
+      expect(layoutBody.pages[0]!.status).toBe("ok");
+      expect(layoutBody.pages[1]!.status).toBe("no-text-layer");
+
+      // Fetch clean PDF with ETag
+      const pdfRes = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(pdfRes.status).toBe(200);
+      expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+      expect(pdfRes.headers.get("etag")).toBe(`"${layoutBody.key}"`);
+      const cleanBuf = Buffer.from(await pdfRes.arrayBuffer());
+      expect(cleanBuf.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+      // Conditional GET returns 304
+      const notMod = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        {
+          headers: {
+            Cookie: cookie,
+            "If-None-Match": `"${layoutBody.key}"`,
+          },
+        },
+      );
+      expect(notMod.status).toBe(304);
+
+      // Missing translation returns 409 translated-page-unavailable
+      const missingRes = await fetch(
+        `${server.origin}/api/translation/fulltext/layout?document_version_id=missing-ver&target_language=zh-Hans&client_id=${encodeURIComponent(client_id)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(missingRes.status).toBe(409);
+      expect(await missingRes.json()).toEqual({
+        code: "translated-page-unavailable",
+        reason: "translation-missing",
+      });
+
+      // Unknown clean-pdf key returns 404 translated-page-unavailable
+      const unknownPdf = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?layout_key=${"0".repeat(64)}&client_id=${encodeURIComponent(client_id)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(unknownPdf.status).toBe(404);
+      expect(await unknownPdf.json()).toEqual({
+        code: "translated-page-unavailable",
+        reason: "clean-pdf-not-found",
+      });
+
+      // A credential-looking parameter is still refused on this route.
+      const badKey = await fetch(
+        `${server.origin}/api/translation/fulltext/clean-pdf?key=${layoutBody.key}&client_id=${encodeURIComponent(client_id)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(badKey.status).toBe(400);
+      expect((await badKey.json()).code).toBe("credential-in-url");
+    } finally {
+      await server.close();
+      await session.close();
+    }
+  });
+});

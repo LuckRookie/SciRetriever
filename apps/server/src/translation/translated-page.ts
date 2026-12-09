@@ -1,0 +1,700 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  TRANSLATED_PAGE_CACHE_LIMIT,
+  TRANSLATED_PAGE_RULE_VERSION,
+  TranslationInputError,
+  isTranslatedPageKey,
+  isTranslationLanguage,
+  parseDocumentTranslationFile,
+  parseProofreadBlocksV1,
+  parseTranslatedPageLayout,
+  type DocumentRef,
+  type DocumentTranslationFile,
+  type TranslatedPageBox,
+  type TranslatedPageLayout,
+  type TranslatedPageLayoutPage,
+  type TranslationLanguage,
+} from "@sciretriever/contracts";
+import { isArrangedBuilder } from "../archive/render.js";
+import type { DocumentReadService } from "../document/read.js";
+import { resolveMupdfRuntime, type MupdfRuntime } from "../proofread/mupdf.js";
+import type { SqliteArchiveTextStorage } from "../storage/archive-text.js";
+import type { SqliteProofreadStorage } from "../storage/proofread.js";
+import type { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
+import {
+  TRANSLATED_UNIT_TYPES,
+  type DocumentTranslationStore,
+} from "./document.js";
+import {
+  planPageLayout,
+  type PageLayoutPlan,
+  type TranslatedPageSourceBlock,
+} from "./translated-page-layout.js";
+import {
+  extractPdfGeometry,
+  redactAndVerifyPdf,
+  type RedactionPageReport,
+} from "./translated-page-mupdf.js";
+
+const DOC_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
+const KEPT_ROLES: ReadonlySet<string> = new Set(["references", "authors"]);
+const MAX_PDF_BYTES = 256 * 1024 * 1024;
+
+export class TranslatedPageUnavailableError extends Error {
+  readonly code = "translated-page-unavailable" as const;
+  constructor(
+    readonly reason: string,
+    options?: ErrorOptions,
+  ) {
+    super(`translated-page-unavailable: ${reason}`, options);
+    this.name = "TranslatedPageUnavailableError";
+  }
+}
+
+/** Deterministic cache key: SHA-256 of primary PDF sha256, translation sha256, and rule version. */
+export function computeTranslatedPageKey(
+  primaryPdfSha256: string,
+  translationSha256: string,
+  ruleVersion: string = TRANSLATED_PAGE_RULE_VERSION,
+): string {
+  return createHash("sha256")
+    .update(`${primaryPdfSha256}\0${translationSha256}\0${ruleVersion}`, "utf8")
+    .digest("hex");
+}
+
+export interface BuildTranslatedPageResult {
+  readonly layout: TranslatedPageLayout;
+  readonly reports: readonly RedactionPageReport[];
+  readonly plans: readonly PageLayoutPlan[];
+}
+
+/**
+ * Generate translated-page layout geometry and a glyph-removed clean PDF
+ * from a primary PDF and per-page source blocks (ADR 0083, spec 9.10).
+ */
+export async function buildTranslatedPageArtifacts(options: {
+  readonly key: string;
+  readonly pdfPath: string;
+  readonly outPdfPath: string;
+  readonly blocksByPage: ReadonlyMap<
+    number,
+    readonly TranslatedPageSourceBlock[]
+  >;
+  readonly runtime: MupdfRuntime;
+  readonly ruleVersion?: string;
+  readonly signal?: AbortSignal;
+}): Promise<BuildTranslatedPageResult> {
+  const ruleVersion = options.ruleVersion ?? TRANSLATED_PAGE_RULE_VERSION;
+  const extracted = await extractPdfGeometry(
+    options.pdfPath,
+    options.runtime,
+    options.signal,
+  );
+
+  const plans: PageLayoutPlan[] = [];
+  const rectsByPage = new Map<number, readonly TranslatedPageBox[]>();
+
+  for (const page of extracted.pages) {
+    const blocks = options.blocksByPage.get(page.page_index) ?? [];
+    const plan = planPageLayout(page, blocks);
+    plans.push(plan);
+    rectsByPage.set(page.page_index, plan.redact_rects);
+  }
+
+  const verified = await redactAndVerifyPdf(
+    options.pdfPath,
+    options.outPdfPath,
+    rectsByPage,
+    options.runtime,
+    options.signal,
+  );
+
+  const reportByPage = new Map<number, RedactionPageReport>();
+  for (const r of verified.reports) reportByPage.set(r.page_index, r);
+
+  const pages: TranslatedPageLayoutPage[] = plans.map((plan) => {
+    const report = reportByPage.get(plan.page_index);
+    const pageNumber = plan.page_index + 1;
+    const allTranslatedIds = (options.blocksByPage.get(plan.page_index) ?? [])
+      .filter((b) => b.translated)
+      .map((b) => b.leaf_id);
+
+    if (!report || report.status === "no-text-layer") {
+      return {
+        page: pageNumber,
+        status: "no-text-layer",
+        reason: report?.reason ?? "no-text-layer",
+        size: plan.size,
+        body_font_size: 0,
+        groups: [],
+        unplaced: allTranslatedIds,
+      };
+    }
+
+    if (report.status === "verify-failed") {
+      return {
+        page: pageNumber,
+        status: "verify-failed",
+        reason: report.reason ?? "verify-failed",
+        size: plan.size,
+        body_font_size: plan.body_font_size,
+        groups: [],
+        unplaced: allTranslatedIds,
+      };
+    }
+
+    return {
+      page: pageNumber,
+      status: "ok",
+      reason: null,
+      size: plan.size,
+      body_font_size: plan.body_font_size,
+      groups: plan.groups,
+      unplaced: plan.unplaced,
+    };
+  });
+
+  return {
+    layout: {
+      key: options.key,
+      rule_version: ruleVersion,
+      pages,
+    },
+    reports: verified.reports,
+    plans,
+  };
+}
+
+/**
+ * Per-library disk LRU cache for translated-page artifacts (`translated-page/<key>/`).
+ * Stores `layout.json` and `clean.pdf`; updates mtime on reads and evicts oldest
+ * entries once the count exceeds `limit` (default 50).
+ */
+export class TranslatedPageCache {
+  private readonly limit: number;
+
+  constructor(
+    readonly rootDir: string,
+    limit: number = TRANSLATED_PAGE_CACHE_LIMIT,
+  ) {
+    this.limit = Math.max(1, limit);
+  }
+
+  private entryDir(key: string): string {
+    return join(this.rootDir, key);
+  }
+
+  private async touch(key: string): Promise<void> {
+    try {
+      const now = new Date();
+      await utimes(this.entryDir(key), now, now);
+    } catch {
+      // Best-effort LRU timestamp update.
+    }
+  }
+
+  async readLayout(key: string): Promise<TranslatedPageLayout | null> {
+    const dir = this.entryDir(key);
+    try {
+      const [raw, pdfStat] = await Promise.all([
+        readFile(join(dir, "layout.json"), "utf8"),
+        stat(join(dir, "clean.pdf")),
+      ]);
+      if (!pdfStat.isFile() || pdfStat.size <= 0) return null;
+      const parsed = parseTranslatedPageLayout(JSON.parse(raw));
+      if (parsed.key !== key) return null;
+      await this.touch(key);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async readCleanPdf(key: string): Promise<Uint8Array | null> {
+    const dir = this.entryDir(key);
+    try {
+      const bytes = await readFile(join(dir, "clean.pdf"));
+      if (bytes.length === 0) return null;
+      await this.touch(key);
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+
+  async write(
+    key: string,
+    layout: TranslatedPageLayout,
+    cleanPdfPath: string,
+  ): Promise<void> {
+    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+    const stageDir = join(this.rootDir, `.tmp-${key}-${randomUUID()}`);
+    const targetDir = this.entryDir(key);
+    try {
+      await mkdir(stageDir, { mode: 0o700 });
+      const pdfBytes = await readFile(cleanPdfPath);
+      await Promise.all([
+        writeFile(join(stageDir, "layout.json"), JSON.stringify(layout), {
+          encoding: "utf8",
+          mode: 0o600,
+        }),
+        writeFile(join(stageDir, "clean.pdf"), pdfBytes, { mode: 0o600 }),
+      ]);
+      try {
+        await rename(stageDir, targetDir);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST" || code === "ENOTEMPTY") {
+          // Concurrent process won the race; keep existing entry if valid.
+          const existing = await this.readLayout(key);
+          if (!existing) {
+            await rm(targetDir, { recursive: true, force: true });
+            await rename(stageDir, targetDir);
+          }
+        } else {
+          throw error;
+        }
+      }
+      await this.touch(key);
+      await this.evict(key);
+    } finally {
+      await rm(stageDir, { recursive: true, force: true });
+    }
+  }
+
+  private async evict(keepKey: string): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(this.rootDir);
+    } catch {
+      return;
+    }
+    const keys = names.filter((n) => isTranslatedPageKey(n));
+    if (keys.length <= this.limit) return;
+
+    const entries = await Promise.all(
+      keys.map(async (k) => {
+        try {
+          const s = await stat(this.entryDir(k));
+          return { key: k, mtimeMs: s.mtimeMs };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const valid = entries
+      .filter((e): e is { key: string; mtimeMs: number } => e !== null)
+      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.key.localeCompare(b.key));
+
+    let excess = valid.length - this.limit;
+    for (const entry of valid) {
+      if (excess <= 0) break;
+      if (entry.key === keepKey) continue;
+      await rm(this.entryDir(entry.key), { recursive: true, force: true });
+      excess--;
+    }
+  }
+}
+
+export interface TranslatedPageMaterialResolution {
+  readonly primary_pdf_sha256: string;
+  readonly translation_sha256: string;
+  /** Lazily invoked only on cache miss to read primary PDF bytes and per-page blocks. */
+  readonly loadInputs: (signal?: AbortSignal) => Promise<{
+    readonly pdfBytes: Uint8Array;
+    readonly blocksByPage: ReadonlyMap<
+      number,
+      readonly TranslatedPageSourceBlock[]
+    >;
+  }>;
+}
+
+export type TranslatedPageMaterialResolver = (
+  documentVersionId: string,
+  targetLanguage: TranslationLanguage,
+  signal?: AbortSignal,
+) => Promise<TranslatedPageMaterialResolution>;
+
+/** Build per-page blocks from an arranged or legacy proofread version and its stored translation. */
+export function mapBlocksByPage(
+  blocks: readonly {
+    readonly leaf_id: string;
+    readonly type: string;
+    readonly role: string;
+    readonly region: readonly [number, number, number, number] | null;
+    readonly page_index: number;
+    readonly source: string;
+  }[],
+  translationFile: DocumentTranslationFile,
+): Map<number, TranslatedPageSourceBlock[]> {
+  const translatedLeafIds = new Set<string>();
+  for (const unit of translationFile.units) {
+    if (unit.translation === null) continue;
+    for (const segId of unit.segment_ids) translatedLeafIds.add(segId);
+  }
+
+  const byPage = new Map<number, TranslatedPageSourceBlock[]>();
+  for (const b of blocks) {
+    const isTranslated =
+      translatedLeafIds.has(b.leaf_id) &&
+      TRANSLATED_UNIT_TYPES.has(b.type) &&
+      !KEPT_ROLES.has(b.role) &&
+      b.source.trim().length > 0;
+    const entry: TranslatedPageSourceBlock = {
+      leaf_id: b.leaf_id,
+      type: b.type,
+      role: b.role,
+      region: b.region,
+      source: b.source,
+      translated: isTranslated,
+    };
+    const list = byPage.get(b.page_index);
+    if (list) list.push(entry);
+    else byPage.set(b.page_index, [entry]);
+  }
+  return byPage;
+}
+
+/**
+ * Default resolver wired in production bootstrap: resolves a fixed document
+ * version, its stored translation, its primary PDF bytes and its proofread leaves.
+ */
+export function createTranslatedPageResolver(options: {
+  readonly documents: Pick<
+    DocumentReadService,
+    "withVerifiedTextVersion" | "withMaterialFile"
+  >;
+  readonly corrected: Pick<SqliteArchiveTextStorage, "load">;
+  readonly legacy: Pick<SqliteProofreadStorage, "documentSource">;
+  readonly annotations: Pick<SqliteAnnotationStorage, "current">;
+  readonly translations: Pick<DocumentTranslationStore, "lookup" | "load">;
+}): TranslatedPageMaterialResolver {
+  return async (documentVersionId, targetLanguage, signal) => {
+    let version: DocumentRef;
+    try {
+      version = await options.documents.withVerifiedTextVersion(
+        documentVersionId,
+        async (v) => v,
+        signal,
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new TranslatedPageUnavailableError("document-not-found", {
+        cause: error,
+      });
+    }
+
+    if (version.schema_version !== 2) {
+      throw new TranslatedPageUnavailableError("document-not-proofread");
+    }
+
+    const annotation = await options.annotations.current(
+      version.document_version_id,
+      signal,
+    );
+    const found = await options.translations.lookup(
+      version,
+      annotation?.annotation_id ?? null,
+      signal,
+      targetLanguage,
+    );
+    if (!found.row) {
+      throw new TranslatedPageUnavailableError(
+        found.state === "stale" ? "translation-stale" : "translation-missing",
+      );
+    }
+
+    const row = found.row;
+    return {
+      primary_pdf_sha256: version.source_material_ref.asset_sha256,
+      translation_sha256: row.sha256,
+      loadInputs: async (loadSignal) => {
+        const translationFile = parseDocumentTranslationFile(
+          await options.translations.load(row, loadSignal),
+        );
+
+        const pdfBytes = await options.documents.withMaterialFile(
+          {
+            literature_id: version.source_material_ref.literature_id,
+            asset_id: version.source_material_ref.asset_id,
+            asset_sha256: version.source_material_ref.asset_sha256,
+          },
+          async (material, rangeChunks) => {
+            if (material.byte_size > MAX_PDF_BYTES) {
+              throw new TranslatedPageUnavailableError("pdf-too-large");
+            }
+            const chunks: Uint8Array[] = [];
+            for await (const chunk of rangeChunks(0, material.byte_size)) {
+              loadSignal?.throwIfAborted();
+              chunks.push(chunk);
+            }
+            return Buffer.concat(chunks);
+          },
+          loadSignal,
+        );
+
+        const blocks = await options.documents.withVerifiedTextVersion(
+          version.document_version_id,
+          async (v, _bytes, structure) => {
+            if (v.schema_version !== 2) {
+              throw new TranslatedPageUnavailableError(
+                "document-not-proofread",
+              );
+            }
+            if (isArrangedBuilder(v.builder_version)) {
+              const output = await options.corrected.load(
+                v.proofread_id,
+                loadSignal,
+              );
+              if (!output) {
+                throw new TranslatedPageUnavailableError(
+                  "proofread-source-missing",
+                );
+              }
+              return output.bundle.leaves.flatMap((leaf) =>
+                leaf.destination.kind === "assigned"
+                  ? [
+                      {
+                        leaf_id: leaf.leaf.leaf_id,
+                        type: leaf.leaf.type,
+                        role: leaf.destination.target.role,
+                        region: leaf.leaf.region,
+                        page_index: leaf.leaf.page_index,
+                        source: leaf.corrected_text ?? leaf.leaf.original_text,
+                      },
+                    ]
+                  : [],
+              );
+            }
+            const legacySource = await options.legacy.documentSource(
+              v.proofread_id,
+              loadSignal,
+            );
+            const parsedBlocks = parseProofreadBlocksV1(
+              JSON.parse(
+                new TextDecoder("utf-8", { fatal: true }).decode(
+                  legacySource.blocks,
+                ),
+              ),
+              v.resources.map((r) => r.reference),
+            );
+            const roles = new Map(
+              annotation?.segment_roles.map((s) => [s.segment_id, s.role]),
+            );
+            const segments = new Map(
+              structure.segments.flatMap((s) =>
+                "block_id" in s ? [[s.block_id, s] as const] : [],
+              ),
+            );
+            return parsedBlocks.blocks.flatMap((block) => {
+              const seg = segments.get(block.block_id);
+              return seg
+                ? [
+                    {
+                      leaf_id: block.block_id,
+                      type: block.type,
+                      role: roles.get(seg.segment_id) ?? "",
+                      region: block.region,
+                      page_index: block.page,
+                      source: block.text,
+                    },
+                  ]
+                : [];
+            });
+          },
+          loadSignal,
+        );
+
+        return {
+          pdfBytes,
+          blocksByPage: mapBlocksByPage(blocks, translationFile),
+        };
+      },
+    };
+  };
+}
+
+function awaitWithSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Translated-page service with per-library disk LRU cache and single-flight
+ * deduplication (ADR 0083, document spec 9.10).
+ */
+export class TranslatedPageService {
+  readonly cache: TranslatedPageCache;
+  private readonly inFlight = new Map<string, Promise<TranslatedPageLayout>>();
+  private readonly resolveRuntime: () => Promise<MupdfRuntime | undefined>;
+  private readonly generate: (
+    key: string,
+    resolution: TranslatedPageMaterialResolution,
+  ) => Promise<TranslatedPageLayout>;
+
+  constructor(
+    private readonly options: {
+      readonly cacheDir: string;
+      readonly resolveMaterial: TranslatedPageMaterialResolver;
+      readonly language?: TranslationLanguage;
+      readonly cacheLimit?: number;
+      readonly resolveRuntime?: () => Promise<MupdfRuntime | undefined>;
+      /** Optional test seam overriding artifact generation. */
+      readonly generate?: (options: {
+        readonly key: string;
+        readonly resolution: TranslatedPageMaterialResolution;
+        readonly cache: TranslatedPageCache;
+        readonly runtime: MupdfRuntime;
+      }) => Promise<TranslatedPageLayout>;
+    },
+  ) {
+    this.cache = new TranslatedPageCache(
+      options.cacheDir,
+      options.cacheLimit ?? TRANSLATED_PAGE_CACHE_LIMIT,
+    );
+    this.resolveRuntime = options.resolveRuntime ?? resolveMupdfRuntime;
+    this.generate = async (key, resolution) => {
+      const runtime = await this.resolveRuntime();
+      if (!runtime) {
+        throw new TranslatedPageUnavailableError("mupdf-unavailable");
+      }
+      if (options.generate) {
+        return options.generate({
+          key,
+          resolution,
+          cache: this.cache,
+          runtime,
+        });
+      }
+      const { pdfBytes, blocksByPage } = await resolution.loadInputs();
+      const workDir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-gen-"));
+      try {
+        const pdfPath = join(workDir, "source.pdf");
+        const outPdfPath = join(workDir, "clean.pdf");
+        await writeFile(pdfPath, pdfBytes);
+        const { layout } = await buildTranslatedPageArtifacts({
+          key,
+          pdfPath,
+          outPdfPath,
+          blocksByPage,
+          runtime,
+        });
+        await this.cache.write(key, layout, outPdfPath);
+        return layout;
+      } catch (error) {
+        if (error instanceof TranslatedPageUnavailableError) throw error;
+        throw new TranslatedPageUnavailableError("generation-failed", {
+          cause: error,
+        });
+      } finally {
+        await rm(workDir, { recursive: true, force: true });
+      }
+    };
+  }
+
+  private resolveLanguage(value: unknown): TranslationLanguage {
+    if (value === null || value === undefined || value === "") {
+      if (!this.options.language) throw new TranslationInputError();
+      return this.options.language;
+    }
+    if (!isTranslationLanguage(value)) throw new TranslationInputError();
+    return value;
+  }
+
+  async layout(
+    documentVersionId: unknown,
+    targetLanguage: unknown,
+    signal?: AbortSignal,
+  ): Promise<TranslatedPageLayout> {
+    if (
+      typeof documentVersionId !== "string" ||
+      !DOC_VERSION_ID.test(documentVersionId)
+    )
+      throw new TranslationInputError();
+    const language = this.resolveLanguage(targetLanguage);
+
+    const resolution = await this.options.resolveMaterial(
+      documentVersionId,
+      language,
+      signal,
+    );
+    const key = computeTranslatedPageKey(
+      resolution.primary_pdf_sha256,
+      resolution.translation_sha256,
+      TRANSLATED_PAGE_RULE_VERSION,
+    );
+
+    const cached = await this.cache.readLayout(key);
+    if (cached) return cached;
+
+    let pending = this.inFlight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          // Double-check cache inside single-flight entry in case another caller just finished.
+          const recheck = await this.cache.readLayout(key);
+          if (recheck) return recheck;
+          return await this.generate(key, resolution);
+        } finally {
+          this.inFlight.delete(key);
+        }
+      })();
+      this.inFlight.set(key, pending);
+    }
+
+    return awaitWithSignal(pending, signal);
+  }
+
+  async cleanPdf(
+    key: unknown,
+  ): Promise<{ readonly bytes: Uint8Array; readonly etag: string }> {
+    if (!isTranslatedPageKey(key)) throw new TranslationInputError();
+    const bytes = await this.cache.readCleanPdf(key);
+    if (!bytes) {
+      throw new TranslatedPageUnavailableError("clean-pdf-not-found");
+    }
+    return { bytes, etag: `"${key}"` };
+  }
+}

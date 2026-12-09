@@ -1,0 +1,612 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  TranslatedPageBox,
+  TranslatedPageStatus,
+} from "@sciretriever/contracts";
+import type { MupdfRuntime } from "../proofread/mupdf.js";
+
+/** Maximum pages processed in one `mutool run` extraction batch. */
+const EXTRACT_BATCH_SIZE = 80;
+const MUPDF_TIMEOUT_MS = 180_000;
+
+export interface ExtractedPdfChar {
+  readonly c: string;
+  readonly box: TranslatedPageBox;
+  readonly ox: number;
+  readonly oy: number;
+  readonly size: number;
+  readonly font: string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly color: string;
+  readonly math: boolean;
+}
+
+export interface ExtractedPdfLine {
+  readonly bbox: TranslatedPageBox;
+  readonly tight: TranslatedPageBox;
+  readonly text: string;
+  readonly chars: readonly ExtractedPdfChar[];
+  readonly non_space_count: number;
+  readonly avg_size: number;
+  readonly bold_ratio: number;
+  readonly italic_ratio: number;
+  readonly math_ratio: number;
+  readonly dom_color: string;
+}
+
+export interface ExtractedPdfPage {
+  readonly page_index: number;
+  readonly bounds: TranslatedPageBox;
+  readonly width: number;
+  readonly height: number;
+  readonly total_non_space_chars: number;
+  readonly lines: readonly ExtractedPdfLine[];
+  readonly rules: readonly TranslatedPageBox[];
+  readonly images: readonly TranslatedPageBox[];
+}
+
+export interface RedactionPageReport {
+  readonly page_index: number;
+  readonly status: TranslatedPageStatus;
+  readonly reason: string | null;
+  readonly pre_total: number;
+  readonly pre_outside: number;
+  readonly post_outside: number;
+  readonly residue: number;
+  readonly lost: number;
+}
+
+type RawCharTuple = readonly [
+  string, // 0: char
+  number, // 1: x0
+  number, // 2: y0
+  number, // 3: x1
+  number, // 4: y1
+  number, // 5: ox
+  number, // 6: oy
+  number, // 7: size
+  number, // 8: fontIdx
+  number, // 9: flags (1=bold, 2=italic, 4=math)
+  string, // 10: color hex
+];
+
+interface RawExtractedLine {
+  readonly bbox: [number, number, number, number];
+  readonly tight: [number, number, number, number];
+  readonly text: string;
+  readonly chars: RawCharTuple[];
+}
+
+interface RawExtractedPage {
+  readonly page_index: number;
+  readonly bounds: [number, number, number, number];
+  readonly total_non_space_chars: number;
+  readonly fonts: string[];
+  readonly lines: RawExtractedLine[];
+  readonly rules: [number, number, number, number][];
+  readonly images: [number, number, number, number][];
+}
+
+interface RawExtractOutput {
+  readonly page_count: number;
+  readonly pages: RawExtractedPage[];
+}
+
+// MuPDF JavaScript executed by `mutool run` to extract per-page character
+// geometry, styles, horizontal rules and raster image boxes in one pass.
+const EXTRACT_SCRIPT = `
+var pdfPath = scriptArgs[0];
+var outPath = scriptArgs[1];
+var startPage = Number(scriptArgs[2]);
+var endPage = Number(scriptArgs[3]);
+
+function round2(v) { return Math.round(v * 100) / 100; }
+function toHexByte(v) {
+  var n = Math.max(0, Math.min(255, Math.round(v * 255)));
+  var h = n.toString(16);
+  return h.length < 2 ? "0" + h : h;
+}
+function colorToHex(color) {
+  if (typeof color === "number") {
+    var r = ((color >> 16) & 255) / 255;
+    var g = ((color >> 8) & 255) / 255;
+    var b = (color & 255) / 255;
+    return "#" + toHexByte(r) + toHexByte(g) + toHexByte(b);
+  }
+  if (!color || !color.length) return "#000000";
+  if (color.length === 1) {
+    var g1 = toHexByte(color[0]);
+    return "#" + g1 + g1 + g1;
+  }
+  if (color.length >= 4) {
+    var k = color[3];
+    return "#" + toHexByte((1 - color[0]) * (1 - k)) + toHexByte((1 - color[1]) * (1 - k)) + toHexByte((1 - color[2]) * (1 - k));
+  }
+  return "#" + toHexByte(color[0]) + toHexByte(color[1]) + toHexByte(color[2]);
+}
+function isMathFont(name) {
+  return /(?:CMMI|CMSY|CMEX|MSAM|MSBM|EUFM|EUSM|Math|Symbol|MTMI|MTSY|STIXMath|CambriaMath|LMATH|LatinModernMath|TXSY|TXMI|PXSY|PXMI)/i.test(name);
+}
+function isBoldFont(font, name) {
+  if (font && font.isBold && font.isBold()) return true;
+  return /(?:^|[+\\-_])(?:Bold|BX\\d|SFBX|Demi|Medi|Medium|Black|Heavy)/i.test(name);
+}
+function isItalicFont(font, name) {
+  if (font && font.isItalic && font.isItalic()) return true;
+  return /(?:^|[+\\-_])(?:Ital|Obliq|Slant|TI\\d|SFTI|SL\\d|SFSL)/i.test(name);
+}
+function transformPoint(ctm, x, y) {
+  return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
+}
+function rectFromUnitCtm(ctm) {
+  var p0 = transformPoint(ctm, 0, 0);
+  var p1 = transformPoint(ctm, 1, 0);
+  var p2 = transformPoint(ctm, 0, 1);
+  var p3 = transformPoint(ctm, 1, 1);
+  return [
+    round2(Math.min(p0[0], p1[0], p2[0], p3[0])),
+    round2(Math.min(p0[1], p1[1], p2[1], p3[1])),
+    round2(Math.max(p0[0], p1[0], p2[0], p3[0])),
+    round2(Math.max(p0[1], p1[1], p2[1], p3[1]))
+  ];
+}
+function recordRule(rules, path, ctm, stroke) {
+  var bb = stroke ? path.getBounds(stroke, ctm) : path.getBounds(null, ctm);
+  if (!bb) return;
+  var w = bb[2] - bb[0];
+  var h = bb[3] - bb[1];
+  if (h <= 4.5 && w >= 20) {
+    rules.push([round2(bb[0]), round2(bb[1]), round2(bb[2]), round2(bb[3])]);
+  }
+}
+
+var doc = Document.openDocument(pdfPath);
+var totalPages = doc.countPages();
+var last = Math.min(totalPages, endPage);
+var pages = [];
+
+for (var p = startPage; p < last; p++) {
+  var page = doc.loadPage(p);
+  var bounds = page.getBounds();
+  var W = bounds[2] - bounds[0];
+  var H = bounds[3] - bounds[1];
+
+  var fontMap = {};
+  var fonts = [];
+  function internFont(name) {
+    var key = name || "";
+    if (Object.prototype.hasOwnProperty.call(fontMap, key)) return fontMap[key];
+    var idx = fonts.length;
+    fonts.push(key);
+    fontMap[key] = idx;
+    return idx;
+  }
+
+  var lines = [];
+  var curLine = null;
+  var totalNonSpace = 0;
+
+  var st = page.toStructuredText("preserve-whitespace,collect-styles");
+  st.walk({
+    beginLine: function (bbox) {
+      curLine = {
+        bbox: [round2(bbox[0]), round2(bbox[1]), round2(bbox[2]), round2(bbox[3])],
+        text: "",
+        chars: [],
+        tx0: 1e9, ty0: 1e9, tx1: -1e9, ty1: -1e9
+      };
+    },
+    endLine: function () {
+      if (curLine && curLine.chars.length > 0 && curLine.tx0 < curLine.tx1) {
+        lines.push({
+          bbox: curLine.bbox,
+          tight: [round2(curLine.tx0), round2(curLine.ty0), round2(curLine.tx1), round2(curLine.ty1)],
+          text: curLine.text,
+          chars: curLine.chars
+        });
+      }
+      curLine = null;
+    },
+    onChar: function (c, origin, font, size, quad, color) {
+      if (!curLine) return;
+      curLine.text += c;
+      var x0 = Math.min(quad[0], quad[2], quad[4], quad[6]);
+      var y0 = Math.min(quad[1], quad[3], quad[5], quad[7]);
+      var x1 = Math.max(quad[0], quad[2], quad[4], quad[6]);
+      var y1 = Math.max(quad[1], quad[3], quad[5], quad[7]);
+      var fname = font ? font.getName() : "";
+      var fIdx = internFont(fname);
+      var flags = (isBoldFont(font, fname) ? 1 : 0) | (isItalicFont(font, fname) ? 2 : 0) | (isMathFont(fname) ? 4 : 0);
+      var hex = colorToHex(color);
+      var trimmed = c.trim();
+      if (trimmed.length > 0) {
+        totalNonSpace++;
+        if (x0 < curLine.tx0) curLine.tx0 = x0;
+        if (y0 < curLine.ty0) curLine.ty0 = y0;
+        if (x1 > curLine.tx1) curLine.tx1 = x1;
+        if (y1 > curLine.ty1) curLine.ty1 = y1;
+      }
+      curLine.chars.push([
+        c,
+        round2(x0), round2(y0), round2(x1), round2(y1),
+        round2(origin[0]), round2(origin[1]),
+        round2(size),
+        fIdx,
+        flags,
+        hex
+      ]);
+    }
+  });
+
+  var rules = [];
+  var images = [];
+  try {
+    page.run({
+      fillPath: function (path, evenOdd, ctm) {
+        recordRule(rules, path, ctm, null);
+      },
+      strokePath: function (path, stroke, ctm) {
+        recordRule(rules, path, ctm, stroke);
+      },
+      fillImage: function (_image, ctm) {
+        var r = rectFromUnitCtm(ctm);
+        var rw = r[2] - r[0], rh = r[3] - r[1];
+        if (rw >= 8 && rh >= 8 && !(rw > W * 0.92 && rh > H * 0.92)) {
+          images.push(r);
+        }
+      },
+      fillImageMask: function (_image, ctm) {
+        var r = rectFromUnitCtm(ctm);
+        var rw = r[2] - r[0], rh = r[3] - r[1];
+        if (rw >= 8 && rh >= 8 && !(rw > W * 0.92 && rh > H * 0.92)) {
+          images.push(r);
+        }
+      }
+    }, Matrix.identity);
+  } catch (_err) {
+    // Ignore optional non-text device extraction issues; text extraction stays intact.
+  }
+
+  pages.push({
+    page_index: p,
+    bounds: [round2(bounds[0]), round2(bounds[1]), round2(bounds[2]), round2(bounds[3])],
+    total_non_space_chars: totalNonSpace,
+    fonts: fonts,
+    lines: lines,
+    rules: rules,
+    images: images
+  });
+}
+
+var buf = new Buffer();
+buf.write(JSON.stringify({ page_count: totalPages, pages: pages }));
+buf.save(outPath);
+`;
+
+// MuPDF JavaScript executed by `mutool run` to verify every page's text-only
+// redactions and then emit a clean PDF where only verified pages are redacted.
+const REDACT_SCRIPT = `
+var pdfPath = scriptArgs[0];
+var planPath = scriptArgs[1];
+var outPdfPath = scriptArgs[2];
+var reportPath = scriptArgs[3];
+
+var plan = JSON.parse(read(planPath));
+var rectsByPage = plan.pages || {};
+
+function countChars(page, rects) {
+  var st = page.toStructuredText("preserve-whitespace");
+  var total = 0;
+  var inside = 0;
+  st.walk({
+    onChar: function (c, _origin, _font, _size, quad) {
+      if (!c.trim()) return;
+      total++;
+      if (!rects || !rects.length) return;
+      var cx = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
+      var cy = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
+      for (var i = 0; i < rects.length; i++) {
+        var r = rects[i];
+        if (cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]) {
+          inside++;
+          break;
+        }
+      }
+    }
+  });
+  return { total: total, inside: inside };
+}
+
+function applyPageRedactions(page, rects) {
+  for (var i = 0; i < rects.length; i++) {
+    var annot = page.createAnnotation("Redact");
+    annot.setRect(rects[i]);
+    annot.update();
+  }
+  // black_boxes=false, image_method=0 (NONE), line_art=0 (NONE), text=0 (REMOVE)
+  page.applyRedactions(false, 0, 0, 0);
+}
+
+var verifyDoc = Document.openDocument(pdfPath);
+var totalPages = verifyDoc.countPages();
+var reports = [];
+var verifiedPages = {};
+
+for (var p = 0; p < totalPages; p++) {
+  var page = verifyDoc.loadPage(p);
+  var rects = rectsByPage[String(p)] || [];
+  var before = countChars(page, rects);
+  if (before.total === 0) {
+    reports.push({
+      page_index: p,
+      status: "no-text-layer",
+      reason: "no-text-layer",
+      pre_total: 0,
+      pre_outside: 0,
+      post_outside: 0,
+      residue: 0,
+      lost: 0
+    });
+    continue;
+  }
+  if (!rects.length) {
+    reports.push({
+      page_index: p,
+      status: "ok",
+      reason: null,
+      pre_total: before.total,
+      pre_outside: before.total,
+      post_outside: before.total,
+      residue: 0,
+      lost: 0
+    });
+    continue;
+  }
+
+  applyPageRedactions(page, rects);
+  var after = countChars(page, rects);
+  var preOutside = before.total - before.inside;
+  var postOutside = after.total - after.inside;
+  var residue = after.inside;
+  var lost = Math.max(0, preOutside - postOutside);
+  var extra = Math.max(0, postOutside - preOutside);
+
+  if (residue === 0 && postOutside === preOutside) {
+    verifiedPages[String(p)] = true;
+    reports.push({
+      page_index: p,
+      status: "ok",
+      reason: null,
+      pre_total: before.total,
+      pre_outside: preOutside,
+      post_outside: postOutside,
+      residue: 0,
+      lost: 0
+    });
+  } else {
+    var reason = "residue=" + residue + ", lost=" + lost + (extra > 0 ? ", extra=" + extra : "");
+    reports.push({
+      page_index: p,
+      status: "verify-failed",
+      reason: reason,
+      pre_total: before.total,
+      pre_outside: preOutside,
+      post_outside: postOutside,
+      residue: residue,
+      lost: lost
+    });
+  }
+}
+
+// Re-open original PDF so any verify-failed or no-text-layer page stays untouched.
+var outDoc = Document.openDocument(pdfPath);
+for (var p2 = 0; p2 < totalPages; p2++) {
+  if (!verifiedPages[String(p2)]) continue;
+  var outRects = rectsByPage[String(p2)] || [];
+  if (!outRects.length) continue;
+  applyPageRedactions(outDoc.loadPage(p2), outRects);
+}
+outDoc.save(outPdfPath, "compress,garbage");
+
+var buf = new Buffer();
+buf.write(JSON.stringify({ page_count: totalPages, reports: reports }));
+buf.save(reportPath);
+`;
+
+function runMutool(
+  runtime: MupdfRuntime,
+  args: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      runtime.executable,
+      args,
+      {
+        encoding: "utf8",
+        timeout: MUPDF_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        ...(signal ? { signal } : {}),
+      },
+      (error, _stdout, stderr) => {
+        if (!error) {
+          resolve();
+          return;
+        }
+        const detail = stderr?.trim();
+        reject(
+          new Error(
+            detail
+              ? `mupdf failed: ${detail.slice(0, 240)}`
+              : `mupdf failed: ${error.message}`,
+            { cause: error },
+          ),
+        );
+      },
+    );
+  });
+}
+
+function hydratePage(raw: RawExtractedPage): ExtractedPdfPage {
+  const [bx0, by0, bx1, by1] = raw.bounds;
+  const lines: ExtractedPdfLine[] = raw.lines.map((rl) => {
+    let nonSpace = 0;
+    let sizeSum = 0;
+    let boldCount = 0;
+    let italicCount = 0;
+    let mathCount = 0;
+    const colorCounts = new Map<string, number>();
+
+    const chars: ExtractedPdfChar[] = rl.chars.map((t) => {
+      const c = t[0];
+      const bold = (t[9] & 1) !== 0;
+      const italic = (t[9] & 2) !== 0;
+      const math = (t[9] & 4) !== 0;
+      const color = t[10];
+      if (c.trim().length > 0) {
+        nonSpace++;
+        sizeSum += t[7];
+        if (bold) boldCount++;
+        if (italic) italicCount++;
+        if (math) mathCount++;
+        colorCounts.set(color, (colorCounts.get(color) ?? 0) + 1);
+      }
+      return {
+        c,
+        box: [t[1], t[2], t[3], t[4]],
+        ox: t[5],
+        oy: t[6],
+        size: t[7],
+        font: raw.fonts[t[8]] ?? "",
+        bold,
+        italic,
+        color,
+        math,
+      };
+    });
+
+    let domColor = "#000000";
+    let maxColor = -1;
+    for (const [hex, count] of colorCounts) {
+      if (count > maxColor) {
+        maxColor = count;
+        domColor = hex;
+      }
+    }
+    const denom = nonSpace || 1;
+    return {
+      bbox: rl.bbox,
+      tight: rl.tight,
+      text: rl.text,
+      chars,
+      non_space_count: nonSpace,
+      avg_size: Math.round((sizeSum / denom) * 100) / 100,
+      bold_ratio: boldCount / denom,
+      italic_ratio: italicCount / denom,
+      math_ratio: mathCount / denom,
+      dom_color: domColor,
+    };
+  });
+
+  return {
+    page_index: raw.page_index,
+    bounds: raw.bounds,
+    width: Math.round((bx1 - bx0) * 100) / 100,
+    height: Math.round((by1 - by0) * 100) / 100,
+    total_non_space_chars: raw.total_non_space_chars,
+    lines,
+    rules: raw.rules,
+    images: raw.images,
+  };
+}
+
+/**
+ * Extract structured text geometry, styles, rules and images for every page of
+ * a PDF using bundled MuPDF. Runs one `mutool run` per batch (never per page).
+ */
+export async function extractPdfGeometry(
+  pdfPath: string,
+  runtime: MupdfRuntime,
+  signal?: AbortSignal,
+): Promise<{
+  readonly page_count: number;
+  readonly pages: readonly ExtractedPdfPage[];
+}> {
+  const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-ext-"));
+  try {
+    const scriptPath = join(dir, "extract.js");
+    await writeFile(scriptPath, EXTRACT_SCRIPT, "utf8");
+
+    const allPages: ExtractedPdfPage[] = [];
+    let totalPages = 0;
+    let start = 0;
+
+    while (true) {
+      signal?.throwIfAborted();
+      const end = start + EXTRACT_BATCH_SIZE;
+      const outPath = join(dir, `batch-${start}.json`);
+      await runMutool(
+        runtime,
+        ["run", scriptPath, pdfPath, outPath, String(start), String(end)],
+        signal,
+      );
+      const parsed = JSON.parse(
+        await readFile(outPath, "utf8"),
+      ) as RawExtractOutput;
+      totalPages = parsed.page_count;
+      for (const page of parsed.pages) allPages.push(hydratePage(page));
+      start = end;
+      if (start >= totalPages) break;
+    }
+
+    return { page_count: totalPages, pages: allPages };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Verify per-page text-only redactions and emit a clean PDF in one `mutool run`
+ * invocation. Pages failing verification remain unmodified in `outPdfPath`.
+ */
+export async function redactAndVerifyPdf(
+  pdfPath: string,
+  outPdfPath: string,
+  rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>,
+  runtime: MupdfRuntime,
+  signal?: AbortSignal,
+): Promise<{
+  readonly page_count: number;
+  readonly reports: readonly RedactionPageReport[];
+}> {
+  const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-red-"));
+  try {
+    const scriptPath = join(dir, "redact.js");
+    const planPath = join(dir, "plan.json");
+    const reportPath = join(dir, "report.json");
+    const pagesObj: Record<string, readonly TranslatedPageBox[]> = {};
+    for (const [pageIndex, rects] of rectsByPage) {
+      pagesObj[String(pageIndex)] = rects;
+    }
+    await Promise.all([
+      writeFile(scriptPath, REDACT_SCRIPT, "utf8"),
+      writeFile(planPath, JSON.stringify({ pages: pagesObj }), "utf8"),
+    ]);
+    await runMutool(
+      runtime,
+      ["run", scriptPath, pdfPath, planPath, outPdfPath, reportPath],
+      signal,
+    );
+    const report = JSON.parse(await readFile(reportPath, "utf8")) as {
+      page_count: number;
+      reports: RedactionPageReport[];
+    };
+    return report;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

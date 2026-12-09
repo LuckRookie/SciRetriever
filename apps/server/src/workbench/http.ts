@@ -128,6 +128,10 @@ import {
   type TranslationService,
 } from "../translation/service.js";
 import type { FullTextTranslation } from "../translation/fulltext.js";
+import {
+  TranslatedPageUnavailableError,
+  type TranslatedPageService,
+} from "../translation/translated-page.js";
 import { RetrievalIndexError } from "../retrieval/index.js";
 import { KnowledgeContextError } from "../retrieval/knowledge-query.js";
 import { MaterialContextError } from "../retrieval/query.js";
@@ -261,6 +265,8 @@ export interface WorkbenchHttpOptions {
   readonly translation?: Pick<TranslationService, "catalog" | "translate">;
   /** Full-text translation (ADR 0051); Web only, kept outside the catalog. */
   readonly fullTextTranslation?: Pick<FullTextTranslation, "summary" | "page">;
+  /** Translated-page clean PDF and layout geometry (ADR 0083); Web only, cached per library. */
+  readonly translatedPage?: Pick<TranslatedPageService, "layout" | "cleanPdf">;
   /** Explicit article completion; absent from the synthetic preview. */
   readonly acquisition?: { start(articleId: string): void };
   readonly tabs?: {
@@ -1640,6 +1646,14 @@ export async function startWorkbenchHttp(
             !(
               pathname === "/api/translation/fulltext" &&
               ["literature_id", "target_language"].includes(key)
+            ) &&
+            !(
+              pathname === "/api/translation/fulltext/layout" &&
+              ["document_version_id", "target_language"].includes(key)
+            ) &&
+            !(
+              pathname === "/api/translation/fulltext/clean-pdf" &&
+              ["layout_key"].includes(key)
             ),
         ) ||
         new Set(queryKeys).size !== queryKeys.length
@@ -1757,6 +1771,100 @@ export async function startWorkbenchHttp(
           if (error instanceof TranslationInputError) invalidInput();
           if (error instanceof TranslationError) {
             json(response, 409, { code: error.code });
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
+      if (
+        request.method === "GET" &&
+        pathname === "/api/translation/fulltext/layout"
+      ) {
+        if (!options.translatedPage) {
+          json(response, 503, {
+            code: "translated-page-unavailable",
+            reason: "service-unavailable",
+          });
+          return;
+        }
+        const abort = new AbortController();
+        const onAborted = () => abort.abort();
+        request.once("aborted", onAborted);
+        try {
+          const layout = await options.translatedPage.layout(
+            url.searchParams.get("document_version_id"),
+            url.searchParams.get("target_language"),
+            abort.signal,
+          );
+          json(response, 200, layout);
+        } catch (error) {
+          if (abort.signal.aborted) return;
+          if (error instanceof TranslationInputError) invalidInput();
+          if (error instanceof TranslatedPageUnavailableError) {
+            const status =
+              error.reason === "mupdf-unavailable" ||
+              error.reason === "generation-failed"
+                ? 503
+                : 409;
+            json(response, status, {
+              code: error.code,
+              reason: error.reason,
+            });
+            return;
+          }
+          throw error;
+        } finally {
+          request.off("aborted", onAborted);
+        }
+        return;
+      }
+      if (
+        request.method === "GET" &&
+        pathname === "/api/translation/fulltext/clean-pdf"
+      ) {
+        if (!options.translatedPage) {
+          json(response, 503, {
+            code: "translated-page-unavailable",
+            reason: "service-unavailable",
+          });
+          return;
+        }
+        try {
+          const { bytes, etag } = await options.translatedPage.cleanPdf(
+            url.searchParams.get("layout_key"),
+          );
+          const ifNoneMatch = request.headers["if-none-match"]?.trim();
+          const cacheHeaders = {
+            ETag: etag,
+            "Cache-Control": "private, max-age=31536000, immutable",
+            Vary: "Cookie, Authorization, Origin, Sec-Fetch-Site",
+          };
+          if (
+            ifNoneMatch &&
+            (ifNoneMatch === "*" ||
+              ifNoneMatch
+                .split(",")
+                .some((tag) => tag.trim().replace(/^W\//u, "") === etag))
+          ) {
+            response.writeHead(304, cacheHeaders);
+            response.end();
+            return;
+          }
+          response.writeHead(200, {
+            "Content-Type": "application/pdf",
+            "Content-Length": String(bytes.byteLength),
+            "X-Content-Type-Options": "nosniff",
+            ...cacheHeaders,
+          });
+          response.end(bytes);
+        } catch (error) {
+          if (error instanceof TranslationInputError) invalidInput();
+          if (error instanceof TranslatedPageUnavailableError) {
+            json(response, 404, {
+              code: error.code,
+              reason: error.reason,
+            });
             return;
           }
           throw error;

@@ -67,6 +67,10 @@ import {
 import { DocumentAlignmentService } from "../translation/alignment.js";
 import { fullTextSource } from "../translation/source.js";
 import {
+  TranslatedPageService,
+  createTranslatedPageResolver,
+} from "../translation/translated-page.js";
+import {
   DocumentLayersService,
   DocumentLayersStore,
   layersTranslationCurrent,
@@ -311,6 +315,8 @@ export interface Application {
   readonly translation: TranslationService;
   /** Full-text translation placed on the page (ADR 0051), kept outside the catalog. */
   readonly fullTextTranslation: FullTextTranslation;
+  /** Translated-page clean PDF and layout geometry (ADR 0083), cached per library. */
+  readonly translatedPage: TranslatedPageService;
   readonly archive: ArchiveService;
   readonly tags: TagService;
   readonly metadataFields: LiteratureMetadataService;
@@ -2749,6 +2755,17 @@ async function createApplicationOwned(
           corrected: new SqliteArchiveTextStorage(database, files),
           legacy: new SqliteProofreadStorage(database, files),
           annotations: new SqliteAnnotationStorage(database, files),
+        }),
+      }),
+      translatedPage: new TranslatedPageService({
+        cacheDir: join(home, ".sciretriever", "cache", "translated-page"),
+        language: configuration.translation.target_language,
+        resolveMaterial: createTranslatedPageResolver({
+          documents: documentRead,
+          corrected: new SqliteArchiveTextStorage(database, files),
+          legacy: new SqliteProofreadStorage(database, files),
+          annotations: new SqliteAnnotationStorage(database, files),
+          translations: translationStore,
         }),
       }),
       snapshots: new SnapshotService(database, library),

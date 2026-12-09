@@ -692,6 +692,7 @@ async function startProductionWorkbenchOwned(
       ...createMetadataOperations(app),
       translation: app.translation,
       fullTextTranslation: app.fullTextTranslation,
+      translatedPage: app.translatedPage,
       query: {
         application: query,
         ...(app.maintenance
@@ -1025,6 +1026,7 @@ export async function startSyntheticWorkbench(options: {
       sharedView,
       access: { home: options.home, ...options.access },
       session,
+      translatedPage: application.translatedPage,
       query: { application: query },
       ...(application.maintenance
         ? { maintenance: application.maintenance }

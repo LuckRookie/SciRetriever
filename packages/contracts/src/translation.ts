@@ -387,3 +387,206 @@ export function parseDocumentTranslateRequest(
     target_language: r.target_language,
   });
 }
+
+/**
+ * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
+ * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
+ */
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v1" as const;
+export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
+
+export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
+export type TranslatedPageAlign = "justify" | "left" | "center" | "right";
+export type TranslatedPageBox = readonly [number, number, number, number];
+
+export interface TranslatedPageTrailing {
+  readonly text: string;
+  readonly right: number;
+  readonly leader: boolean;
+}
+
+export interface TranslatedPageItem {
+  readonly leaf_id: string;
+  readonly lines: readonly TranslatedPageBox[];
+  readonly first_x: number;
+  readonly hang_x: number;
+  readonly right_x: number;
+  readonly align: TranslatedPageAlign;
+  readonly font_size: number;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly color: string;
+  readonly line_pitch: number;
+  readonly trailing: TranslatedPageTrailing | null;
+}
+
+export interface TranslatedPageGroup {
+  readonly box: TranslatedPageBox;
+  readonly items: readonly TranslatedPageItem[];
+}
+
+export interface TranslatedPageLayoutPage {
+  /** One-based PDF page number (1..pageCount). */
+  readonly page: number;
+  readonly status: TranslatedPageStatus;
+  readonly reason: string | null;
+  readonly size: readonly [number, number];
+  readonly body_font_size: number;
+  readonly groups: readonly TranslatedPageGroup[];
+  readonly unplaced: readonly string[];
+}
+
+export interface TranslatedPageLayout {
+  readonly key: string;
+  readonly rule_version: string;
+  readonly pages: readonly TranslatedPageLayoutPage[];
+}
+
+export function isTranslatedPageKey(value: unknown): value is string {
+  return typeof value === "string" && DIGEST.test(value);
+}
+
+const finiteNum = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    throw new ContractValidationError();
+  return value;
+};
+const parseBox = (value: unknown): TranslatedPageBox => {
+  if (!Array.isArray(value) || value.length !== 4)
+    throw new ContractValidationError();
+  return Object.freeze([
+    finiteNum(value[0]),
+    finiteNum(value[1]),
+    finiteNum(value[2]),
+    finiteNum(value[3]),
+  ] as const);
+};
+const COLOR_HEX = /^#[0-9a-f]{6}$/u;
+
+export function parseTranslatedPageLayout(
+  value: unknown,
+): TranslatedPageLayout {
+  const r = exactRecord(value, ["key", "rule_version", "pages"]);
+  if (
+    !isTranslatedPageKey(r.key) ||
+    typeof r.rule_version !== "string" ||
+    !r.rule_version ||
+    r.rule_version.length > 64 ||
+    !Array.isArray(r.pages) ||
+    r.pages.length > 20_000
+  )
+    throw new ContractValidationError();
+  const pages = r.pages.map((entry): TranslatedPageLayoutPage => {
+    const p = exactRecord(entry, [
+      "page",
+      "status",
+      "reason",
+      "size",
+      "body_font_size",
+      "groups",
+      "unplaced",
+    ]);
+    if (
+      !Number.isSafeInteger(p.page) ||
+      (p.page as number) < 1 ||
+      (p.page as number) > 20_000 ||
+      !["ok", "no-text-layer", "verify-failed"].includes(String(p.status)) ||
+      (p.reason !== null &&
+        (typeof p.reason !== "string" || p.reason.length > 512)) ||
+      !Array.isArray(p.size) ||
+      p.size.length !== 2 ||
+      !Array.isArray(p.groups) ||
+      !Array.isArray(p.unplaced)
+    )
+      throw new ContractValidationError();
+    const size: readonly [number, number] = Object.freeze([
+      finiteNum(p.size[0]),
+      finiteNum(p.size[1]),
+    ] as const);
+    const body_font_size = finiteNum(p.body_font_size);
+    const groups = p.groups.map((g): TranslatedPageGroup => {
+      const gr = exactRecord(g, ["box", "items"]);
+      if (!Array.isArray(gr.items)) throw new ContractValidationError();
+      const items = gr.items.map((it): TranslatedPageItem => {
+        const ir = exactRecord(it, [
+          "leaf_id",
+          "lines",
+          "first_x",
+          "hang_x",
+          "right_x",
+          "align",
+          "font_size",
+          "bold",
+          "italic",
+          "color",
+          "line_pitch",
+          "trailing",
+        ]);
+        if (
+          typeof ir.leaf_id !== "string" ||
+          !ID.test(ir.leaf_id) ||
+          !Array.isArray(ir.lines) ||
+          !["justify", "left", "center", "right"].includes(String(ir.align)) ||
+          typeof ir.bold !== "boolean" ||
+          typeof ir.italic !== "boolean" ||
+          typeof ir.color !== "string" ||
+          !COLOR_HEX.test(ir.color)
+        )
+          throw new ContractValidationError();
+        let trailing: TranslatedPageTrailing | null = null;
+        if (ir.trailing !== null) {
+          const tr = exactRecord(ir.trailing, ["text", "right", "leader"]);
+          if (
+            typeof tr.text !== "string" ||
+            !tr.text ||
+            tr.text.length > 64 ||
+            typeof tr.leader !== "boolean"
+          )
+            throw new ContractValidationError();
+          trailing = Object.freeze({
+            text: tr.text,
+            right: finiteNum(tr.right),
+            leader: tr.leader,
+          });
+        }
+        return Object.freeze({
+          leaf_id: ir.leaf_id,
+          lines: Object.freeze(ir.lines.map(parseBox)),
+          first_x: finiteNum(ir.first_x),
+          hang_x: finiteNum(ir.hang_x),
+          right_x: finiteNum(ir.right_x),
+          align: ir.align as TranslatedPageAlign,
+          font_size: finiteNum(ir.font_size),
+          bold: ir.bold,
+          italic: ir.italic,
+          color: ir.color,
+          line_pitch: finiteNum(ir.line_pitch),
+          trailing,
+        });
+      });
+      return Object.freeze({
+        box: parseBox(gr.box),
+        items: Object.freeze(items),
+      });
+    });
+    const unplaced = p.unplaced.map((u) => {
+      if (typeof u !== "string" || !ID.test(u))
+        throw new ContractValidationError();
+      return u;
+    });
+    return Object.freeze({
+      page: p.page as number,
+      status: p.status as TranslatedPageStatus,
+      reason: p.reason as string | null,
+      size,
+      body_font_size,
+      groups: Object.freeze(groups),
+      unplaced: Object.freeze(unplaced),
+    });
+  });
+  return Object.freeze({
+    key: r.key,
+    rule_version: r.rule_version,
+    pages: Object.freeze(pages),
+  });
+}
