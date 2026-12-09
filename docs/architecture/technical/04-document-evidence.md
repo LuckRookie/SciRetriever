@@ -1130,6 +1130,91 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
   - 假模型下各一条服务端测试：全部对上；块号不对与一块两用的丢弃规则；单元没回答时重试后记为没有对应、步骤 `failed` 而文献照常就绪；单块单元不请求模型；沿用（含内容版本变了后的位置换算）；跨接缝的一对分成两段；没有译文与 `same-language` 直接完成；`from_step: align` 不重翻。
   - 读取：`translation` 操作与 PDF 译文页接口带出对应各一条；旧库（没有新列）打开与读取一条。
 
+### 9.10 译文页的版面
+
+依据 [ADR 0083](../decisions/0083-translated-page-removes-original-glyphs.md)，取代 ADR 0051 的盖白底与按版面框定位。规则版本 `translated-page-v1`。原型与实测见 `sandbox/runs/2026-12-09-translated-pdf/agy/`。尚待实现。
+
+**输入。** 主 PDF、这一版内容在所选语言下的译文（9.4）与每页的块（`/api/translation/fulltext/page` 已给出的 `leaf_id`、`type`、`region`、`source`、`translation`）。只处理有译文的块。
+
+**读文字层（服务端，MuPDF `toStructuredText`）。** 每页取每个字符的四角坐标、字号、字体、粗细、斜体与颜色，按纵向重叠合成视觉行。一行记：外框、起点、终点、字号的众数、粗细与斜体（多数字符的取值）、颜色的众数，以及行末单独的数字（与前文隔开一段空白或一串引导点；记下它的文字、右端和有没有引导点）。
+
+**对上叶块。**
+
+- 叶块的原文与行的文字都先做 6.3 的规范化（NFKC、断行连字符、LaTeX 记号、连接号与引号），再去掉空白。
+- 在叶块的版面框外扩一段范围内（初值：上下各 3% 页高，左右各 2% 页宽）按阅读顺序找一串连续的行，使它们的文字依次覆盖叶块原文的 90% 以上（初值）；同一行不分给两个叶块。版面框只用来缩小范围，不作位置。
+- 共用一个版面框的几个叶块（列表各项）依次在框内往下找，各得自己的行。
+- 对不上的叶块不删原文，进 `unplaced`。
+
+**净底 PDF。**
+
+- 对每个对上的叶块，为它的每一行做一个删除框：行的外框，向内收到不碰任何不删的字符（留 0.25pt 间隙）。
+- MuPDF 编校：只删文字，不删图片，不删矢量线条（`applyRedactions(false, 0, 0, 0)`），不画任何填充。
+- 核对，任何一项不过，这一页就用原页，不删：
+  1. 删除前这一页有可取的文字（有文字层）。没有时记 `no-text-layer`。
+  2. 删除后重新取文字：中心落在删除框里的字符为 0；删除框外的字符数与删除前相同。不符时记 `verify-failed`，写明残留与误删的个数。
+- 一篇一份净底 PDF，与主 PDF 页数相同、页面大小相同。
+
+**排版数据。** 每页一项：
+
+```text
+{ page, status: "ok" | "no-text-layer" | "verify-failed", reason,
+  size: [w, h],                       // pt
+  body_font_size,                     // 本页正文行字号的中位数
+  groups: [{ box: [x0, y0, x1, y1],   // 这一组可用的区域，pt
+             items: [{ leaf_id, lines: [[x0, y0, x1, y1], …],
+                       first_x, hang_x, right_x,   // 首行起点、续行起点、右边界
+                       align: "justify" | "left" | "center" | "right",
+                       font_size, bold, italic, color,
+                       line_pitch,                 // 原文行距
+                       trailing: { text, right, leader } | null }] }],
+  unplaced: [leaf_id, …] }
+```
+
+- **分组**：同一栏里相邻的已放置的块，中间没有不删的内容（公式、图表、未翻译的文字）时合成一组。栏按行起点的分布分出，跨栏不合组。
+- **组的区域**：左右取各行的最小起点与最大终点，上取第一行的顶，下取到下方最近的不删内容的顶（没有时取最后一行的底再加一个行距）。
+
+**浏览器排版。**
+
+- 译文页的底图是净底 PDF 这一页，由 pdf.js 渲染；`status` 不是 `ok` 的页显示原页，页上注明原因：
+  - `no-text-layer`：“此页无文字层，译文请在读本中查看”；
+  - `verify-failed`：“此页无法替换原文”。
+- 每组一个绝对定位的容器，在其中按顺序流式排各项：
+  - 中文字号 = 原文字号 × 本页系数（初值 0.94）；
+  - 行距取原文行距；
+  - 首行缩进 = `first_x − hang_x`，左边距 = `hang_x − 组左`，右边距 = `组右 − right_x`；
+  - 对齐、粗细、斜体与颜色照原文；
+  - `trailing` 在 `right` 处右对齐，有引导点时以点线连接。
+- 整组排不下时，先把行距降到 1.25 倍字号，再把这一组的系数一起降低，下限是初值的 0.8 倍（初值）。仍排不下的组，标“排版溢出”，悬停显示原因。
+- 底图上不画底色。行内公式用 KaTeX。
+- 译文块的 `leaf_id`、选字、批注、对看与右键菜单照 [阅读体验 3.5](../web/reading-experience.md) 不变。`blockInfo.region` 改为这一项各行的外框。
+
+**接口。**
+
+- `GET /api/translation/fulltext/layout?document_version_id=…&target_language=…`：返回 `{ key, rule_version, pages }`。缓存里没有时当场生成：同一个 key 同时只生成一次，其余请求等它。生成失败返回 `translated-page-unavailable`，并写明原因。
+- `GET /api/translation/fulltext/clean-pdf?key=…`：返回净底 PDF（`application/pdf`，`ETag` 为 key）。
+- 两个接口与译文页的其他接口一样只供 Web 阅读页使用，按账号的文献库隔离。
+
+**缓存。**
+
+- 净底 PDF 与排版数据放在这个文献库的缓存目录 `translated-page/<key>/`。key 是主 PDF 的 sha256、译文文件的 sha256、规则版本三者的散列。
+- 读到时更新最近使用时间；最多 50 篇，满了删除最久没用的。
+- 不登记，不改库结构；删除后下次打开重算。
+
+**验证。**
+
+- 服务端（合成 PDF）：
+  - 一段正文、一个三项列表共用一个版面框、一个展示公式紧挨正文：各项对上自己的行；删除后残留为 0，公式字符不少；
+  - 扫描页（只有图像）记 `no-text-layer`；
+  - 删除框会碰到公式字符时收窄；
+  - 同一 key 并发请求只生成一次；
+  - 缓存满 50 的淘汰。
+- 浏览器：
+  - 夹具页上，各组按排版数据放置，底图来自净底 PDF，没有白底；
+  - 排不下时整组缩小，到下限后标溢出；
+  - `status` 不是 `ok` 的页显示原页与说明；
+  - 选字、批注、对看的测试照旧通过。
+- 真实论文（只读复制到 sandbox）：FEAT 第 16、22、30、33、36 页，以及一篇双栏论文的两页。截图对比原件页与译文页，看有没有原文残留、切边、叠字、溢出。
+
 ## 10. 阅读层：概览与脉络
 
 依据 [ADR 0069](../decisions/0069-reading-layers-as-one-folded-page.md)、[ADR 0070](../decisions/0070-book-style-annotated-copy.md) 与 [ADR 0073](../decisions/0073-reading-layers-written-paragraph-by-paragraph.md)；决定的理由见这几份 ADR。版本 3（按段写）已实现（计划 28 的 09 块 A），版本 4（依据为原文摘录，ADR 0074）已实现（计划 28 的 9.5e 块 C），都只用假模型验证过；真实文献上的质量与花费见计划 28 的 09 块。阅读页上三层的样子与换层见[阅读体验第 3 节](../web/reading-experience.md#3-视图)。
