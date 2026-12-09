@@ -112,9 +112,17 @@ export function menuTarget(probe: TargetProbe): MenuTarget | null {
       rect: probe.selection.rects.at(-1) ?? null,
       ...(probe.selection.translated ? { translated: true } : {}),
     };
-  // A translated page holds no marks, links or pictures of its own: a
-  // block on it, else the page (spec 3.5).
+  // A translated page holds no marks or pictures of its own: a link laid
+  // on it (its menu as the original's), else a block on it, else the page
+  // (spec 3.5).
   if (el.closest(TWIN)) {
+    const link = probe.linkAt?.(probe.x, probe.y);
+    if (link)
+      return {
+        kind: "link",
+        element: link,
+        internal: link.hasAttribute("data-reading-fragment"),
+      };
     const block = el.closest<HTMLElement>(TWIN_BLOCK);
     if (block) return { kind: "translated", element: block };
     const page = el.closest<HTMLElement>("[data-pdf-page]");

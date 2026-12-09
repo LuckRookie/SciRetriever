@@ -5,6 +5,7 @@ import type {
 import type {
   LibraryPaper,
   PageBox,
+  PdfPageLink,
   PdfLinkServices,
   PdfStructure,
   ReferenceEntry,
@@ -295,19 +296,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
       const layer = document.createElement("div");
       layer.className = "pdf-links";
       for (const link of list) {
-        const a = document.createElement("a");
-        a.className = "pdf-link";
-        a.dataset.link = link.kind;
-        a.tabIndex = -1;
-        if (link.kind === "external") {
-          a.href = link.url;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-        } else {
-          a.href = "#";
-          // The context menu's internal link: “跳到此处”.
-          a.setAttribute("data-reading-fragment", "");
-        }
+        const a = anchor(link);
         const [x0, y0, x1, y1] = link.box;
         Object.assign(a.style, {
           left: `${x0 / 10}%`,
@@ -315,35 +304,71 @@ export function createPdfLinks(options: PdfLinkOptions) {
           width: `${(x1 - x0) / 10}%`,
           height: `${(y1 - y0) / 10}%`,
         });
-        a.addEventListener("click", (event) => {
-          event.preventDefault();
-          void activate(a);
-        });
-        links.set(a, link);
         layer.append(a);
       }
       element.append(layer);
     });
   };
+  /**
+   * A link's anchor: a transparent area that previews, jumps and opens
+   * (spec 3.5 “链接”). The original page lays one over each link; the
+   * translated page lays its own where the link's words are set.
+   */
+  const anchor = (link: PdfLink): HTMLAnchorElement => {
+    const a = document.createElement("a");
+    a.className = "pdf-link";
+    a.dataset.link = link.kind;
+    a.tabIndex = -1;
+    if (link.kind === "external") {
+      a.href = link.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    } else {
+      a.href = "#";
+      // The context menu's internal link: “跳到此处”.
+      a.setAttribute("data-reading-fragment", "");
+    }
+    a.addEventListener("click", (event) => {
+      event.preventDefault();
+      void activate(a);
+    });
+    links.set(a, link);
+    return a;
+  };
+  /** A drawn page's links for another layer (the translated page, spec 3.5). */
+  const forPage = (n: number) => ({
+    list: () => linksOf(n),
+    anchor: (link: PdfPageLink) => anchor(link as PdfLink),
+  });
   /** The tools that mark take the pointer: links do not answer (spec 3.5). */
   const marking = () => {
     const tool = body.dataset.markTool;
     return tool === "pen" || tool === "region";
   };
-  /** The link drawn under a point of an original page (not its translation). */
+  const holds = (r: DOMRect, x: number, y: number) =>
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  /**
+   * The link drawn under a point: on a translated page its own links (an
+   * area of several parts where its words run over lines), else the
+   * original page's.
+   */
   const linkAt = (x: number, y: number): HTMLAnchorElement | null => {
     if (!body.isConnected || marking()) return null;
+    const twin = document.elementFromPoint(x, y)?.closest(".ft-twin");
+    if (twin) {
+      if (!body.contains(twin)) return null;
+      for (const a of twin.querySelectorAll<HTMLAnchorElement>(
+        ".pdf-links > .pdf-link",
+      )) {
+        const parts = a.children.length ? [...a.children] : [a];
+        if (parts.some((p) => holds(p.getBoundingClientRect(), x, y))) return a;
+      }
+      return null;
+    }
     for (const a of body.querySelectorAll<HTMLAnchorElement>(
       ".reading-pdf-page > .pdf-links > .pdf-link",
-    )) {
-      const r = a.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        // Over the translated page laid over the original: no link.
-        const top = document.elementFromPoint(x, y);
-        if (top?.closest(".ft-twin")) return null;
-        return a;
-      }
-    }
+    ))
+      if (holds(a.getBoundingClientRect(), x, y)) return a;
     return null;
   };
   const registered = { linkAt };
@@ -991,8 +1016,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
     if (event.button !== 0 || !from || marking()) return;
     if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > 4) return;
     if (!getSelection()?.isCollapsed) return;
-    if ((event.target as Element).closest?.(".pdf-link-preview, .ft-twin"))
-      return;
+    if ((event.target as Element).closest?.(".pdf-link-preview")) return;
     const a = linkAt(event.clientX, event.clientY);
     if (!a) return;
     event.preventDefault();
@@ -1023,6 +1047,7 @@ export function createPdfLinks(options: PdfLinkOptions) {
   addEventListener("keydown", keys, true);
   return {
     page,
+    forPage,
     /** What a link points at, for tests and the reader (spec 3.5 “认出目标”). */
     locate,
     destroy() {

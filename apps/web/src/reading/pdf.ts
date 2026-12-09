@@ -610,6 +610,7 @@ export async function renderPdf(
         text: entry.text,
         width: base.width,
         height: base.height,
+        ...(links ? { links: links.forPage(n) } : {}),
       });
       links?.page(n, placeholder, p);
       ctx.root.dataset.readingReady = "true";
@@ -842,6 +843,7 @@ export async function renderPdf(
           text: r.text,
           width: size.width,
           height: size.height,
+          ...(links ? { links: links.forPage(n) } : {}),
         });
     }
   };

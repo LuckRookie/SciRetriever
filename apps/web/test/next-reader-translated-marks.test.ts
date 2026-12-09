@@ -3,7 +3,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
-import { storedTranslation } from "./stored-translation.js";
+import {
+  layoutItem,
+  layoutPage,
+  letterPoints,
+  storedTranslation,
+  translatedLayout,
+} from "./stored-translation.js";
 
 /**
  * Reading-experience 3.5 (Owner 2026-11-30: “只画色线”): on the PDF's
@@ -84,6 +90,32 @@ it("draws marks on the translated page as colour bars beside their block, with t
     // version line below, which holds no marked words.
     const top = await regionOf(page, ["Synthetic", "DOI"]),
       below = await regionOf(page, ["Version"]);
+    // The layout (ADR 0083): each block on its own lines of the page.
+    const title = letterPoints(await regionOf(page, ["Synthetic"])),
+      doi = letterPoints(await regionOf(page, ["DOI"])),
+      version = letterPoints(below);
+    await translatedLayout(page, {
+      pages: [
+        layoutPage(1, [
+          {
+            box: [title[0], title[1], 560, doi[3] + 4],
+            items: [
+              layoutItem("top", [title, doi], {
+                right_x: 560,
+                font_size: 14,
+                line_pitch: 24,
+              }),
+            ],
+          },
+          {
+            box: [version[0], version[1], 560, version[3] + 12],
+            items: [
+              layoutItem("below", [version], { right_x: 560, font_size: 14 }),
+            ],
+          },
+        ]),
+      ],
+    });
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext/page",
       async (route) => {
@@ -154,8 +186,8 @@ it("draws marks on the translated page as colour bars beside their block, with t
         }),
       };
     });
-    // No wash: the block keeps its white ground.
-    expect(look.ground).toBe("rgb(255, 255, 255)");
+    // No wash and no ground: the translation lies on the clean page (ADR 0083).
+    expect(look.ground).toBe("rgba(0, 0, 0, 0)");
     expect(look.marks).toBe("2");
     expect(look.bars.map((b) => b.color).sort()).toEqual(["blue", "green"]);
     for (const b of look.bars) {
@@ -207,11 +239,10 @@ it("draws marks on the translated page as colour bars beside their block, with t
   }
 }, 180000);
 
-// The Owner's paper, 2026-12-03: captions boxed over their table or figure
-// are placed by the text layer (ADR 0051 §3); one with inline math in its
-// source ("$J - V$", "$\mathrm{TiO}_2$") is found there too, not left
-// “未放置”, and nothing covers the table's box.
-it("places a caption with inline math by the text layer, never over its table's box (ADR 0051 §3)", async () => {
+// The Owner's paper, 2026-12-03: a caption the parser boxed over its table
+// or figure. ADR 0083: it is set on the lines the layout found for it, one
+// line high, never over the table's box, not left “未放置”.
+it("sets a caption the parser boxed over its table on its own lines from the layout (ADR 0083)", async () => {
   const w = await nextWorkspace({ ready: "body", translation: false });
   try {
     const page = w.page,
@@ -253,6 +284,22 @@ it("places a caption with inline math by the text layer, never over its table's 
     );
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(".reading-pdf-page .textLayer span").first().waitFor();
+    const title = letterPoints(await regionOf(page, ["Synthetic"]));
+    await translatedLayout(page, {
+      pages: [
+        layoutPage(1, [
+          {
+            box: [title[0], title[1], 560, title[3] + 4],
+            items: [
+              layoutItem("caption", [title], {
+                right_x: 560,
+                font_size: 14,
+              }),
+            ],
+          },
+        ]),
+      ],
+    });
     await readerLanguage(page, "bilingual");
     const twin = page.locator(".ft-twin[data-state='ready']").first();
     await twin.waitFor();

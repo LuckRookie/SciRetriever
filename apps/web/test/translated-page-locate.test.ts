@@ -1,198 +1,188 @@
 /**
- * reading-experience 3.5: a caption the parser gave a table's whole box is
- * placed where the text layer prints it, and that place stops at the
- * caption: a table header word that repeats a piece of it is not taken in.
- * Spans are the text layer of Table 1's page in the Owner's dye paper.
+ * Document spec 9.10 “浏览器排版” (ADR 0083): where the translated page's
+ * items and links go comes from the server's layout, not from the text
+ * layer. These are the rules that read it: a block's place for marks and
+ * menus, one size for a page's body, the space between items, the words
+ * set (a hanging label, a list marker, a trailing number), and which item
+ * a link lies on (reading-experience 3.5 “译文页上的链接”).
  */
 import { describe, expect, it } from "vitest";
+import type { TranslatedPageItem } from "@sciretriever/contracts";
+import { linesRegion } from "../src/app/features/reader/translation/fulltext-layer.js";
 import {
-  coverOf,
-  itemBoxes,
+  baseSize,
+  COEFFICIENT,
+  FLOOR,
+  LEADING,
+  TIGHT_LEADING,
+  gapsOf,
   listMark,
-  locatedRun,
-  runSpans,
-  words,
-} from "../src/app/features/reader/translation/fulltext-layer.js";
+  wordsOf,
+} from "../src/app/features/reader/translation/typeset.js";
+import {
+  coversItem,
+  itemUnder,
+  linkKey,
+  needles,
+  startsItem,
+} from "../src/app/features/reader/translation/twin-links.js";
 
-const SPANS = [
-  "Table 1",
-  "Optical and electrochemical parameters of the dyes.",
-  "Dye",
-  "λ",
-  "abs [nm]",
-  "a ",
-  "(",
-  "ε",
-  "λ",
-  "onset",
-  "[nm]",
-  "λ",
-  "abs(TiO2)",
-  "E",
-  "0-",
-  "HOMO",
-  "LUMO",
-];
+type Box = [number, number, number, number];
+const item = (
+  lines: Box[],
+  more: Partial<TranslatedPageItem> = {},
+): TranslatedPageItem => ({
+  leaf_id: "leaf",
+  lines,
+  first_x: lines[0]![0],
+  hang_x: lines[1]?.[0] ?? lines[0]![0],
+  right_x: 504,
+  align: "justify",
+  font_size: 10,
+  bold: false,
+  italic: false,
+  color: "#000000",
+  line_pitch: 10.91,
+  trailing: null,
+  ...more,
+});
 
-describe("locatedRun", () => {
-  it("stops a table caption before the header word that repeats it", () => {
-    const target = words(
-      "Table 1 Optical and electrochemical parameters of the dyes.",
+describe("an item's place", () => {
+  it("is the outer box of its original lines, in 0–1000 page coordinates (blockInfo.region)", () => {
+    const at = linesRegion(
+      item([
+        [155.32, 194.38, 504, 203.29],
+        [163.79, 205.29, 504, 214.2],
+      ]),
+      [612, 792],
     );
-    expect(locatedRun(target, SPANS.map(words))).toEqual([0, 1]);
-  });
-  it("passes over short spans and the letters of inline math", () => {
-    const target = words(
-      "Fig. 2. Absorption spectra of C1 ($1 \\times 10^{-5}$ M), C2 ($0.4 \\times 10^{-5}$ M) and C1 + C2 dyes",
-    );
-    const spans = [
-      "Fig. 2.",
-      "Absorption spectra of C1 (1",
-      "×",
-      "10",
-      "M), C2 (0.4",
-      "×",
-      "10",
-      "5 ",
-      "M) and C1",
-      "+",
-      "C2 dyes",
-    ];
-    expect(locatedRun(target, spans.map(words))).toEqual([0, 1, 4, 8, 10]);
-  });
-  it("finds nothing when the run holds too little of the block", () => {
-    expect(
-      locatedRun(words("A long paragraph about something else"), ["dye"]),
-    ).toBeNull();
+    expect(at).toEqual([253.8, 245.4, 823.5, 270.5]);
   });
 });
 
-/**
- * ADR 0051: a translated block covers its original. The parser's box stops
- * about the baseline; the text layer's spans hold the descenders, the
- * italic's overhang and the last stop. A US letter page, 0–1000 coordinates.
- */
-describe("coverOf", () => {
-  type Box = readonly [number, number, number, number];
-  const PAGE = { width: 612, height: 792 };
-  // A paragraph's box, its last line's descenders passing its bottom.
-  const REGION: Box = [100, 200, 800, 260];
-  const LINES: Box[] = [
-    [100, 199, 812, 214],
-    [100, 214, 790, 229],
-    [100, 229, 806, 244],
-    [100, 247, 640, 263],
-  ];
-  // A display formula just below, as its own spans.
-  const FORMULA: Box = [400, 276, 560, 296];
-  const SPANS: Box[] = [...LINES, [420, 276, 540, 294], [540, 276, 560, 290]];
-  it("takes in the spans that pass the region, grown a little all round", () => {
-    const [x0, y0, x1, y1] = coverOf(REGION, SPANS, new Set(), [], PAGE);
-    for (const [a, b, c, d] of LINES) {
-      expect(x0).toBeLessThan(a);
-      expect(y0).toBeLessThan(b);
-      expect(x1).toBeGreaterThan(c);
-      expect(y1).toBeGreaterThan(d);
-    }
-    // 1.5 pt beyond the ink, the last line a little deeper for its descenders.
-    expect(y1).toBeCloseTo(263 + 16 * 0.15 + (1.5 * 1000) / 792, 5);
-    expect(x0).toBeCloseTo(100 - (1.5 * 1000) / 612, 5);
+describe("type", () => {
+  it("sets a page's body lines at one size, a heading or a footnote at its own", () => {
+    const page = { body_font_size: 10 };
+    expect(baseSize(item([[0, 0, 1, 1]], { font_size: 9.9 }), page)).toBe(10);
+    expect(baseSize(item([[0, 0, 1, 1]], { font_size: 10.1 }), page)).toBe(10);
+    expect(baseSize(item([[0, 0, 1, 1]], { font_size: 17.2 }), page)).toBe(
+      17.2,
+    );
+    expect(baseSize(item([[0, 0, 1, 1]], { font_size: 8 }), page)).toBe(8);
   });
-  it("leaves the display formula below it uncovered", () => {
-    const [x0, y0, x1, y1] = coverOf(REGION, SPANS, new Set(), [], PAGE);
-    const meets =
-      x0 < FORMULA[2] && x1 > FORMULA[0] && y0 < FORMULA[3] && y1 > FORMULA[1];
-    expect(meets).toBe(false);
+  it("starts at 0.94 of the original and goes no lower than 0.8 of that", () => {
+    expect(COEFFICIENT).toBe(0.94);
+    expect(COEFFICIENT * FLOOR).toBeCloseTo(0.752, 6);
+    // Leading 1.4 times the type, brought down step by step to 1.2 first.
+    expect(LEADING).toBe(1.4);
+    expect(TIGHT_LEADING).toBe(1.2);
   });
-  it("reaches no further than 6 pt past the region, whatever a span says", () => {
-    const wide: Box[] = [[100, 240, 990, 255]];
-    const [, , x1] = coverOf(REGION, wide, new Set(), [], PAGE);
-    expect(x1).toBeCloseTo(800 + (6 * 1000) / 612 + (1.5 * 1000) / 612, 5);
-  });
-  it("stops at a block whose print stays", () => {
-    const keep: Box[] = [[100, 262, 800, 300]];
-    const [, , , y1] = coverOf(REGION, SPANS, new Set(), keep, PAGE);
-    expect(y1).toBe(262);
-  });
-  it("takes in a located block's short span just past its run, on the same line", () => {
-    const pieces = ["note", "thejagged", "glyphedges", "", "e"];
-    const boxes: Box[] = [
-      [100, 400, 140, 415],
-      [140, 400, 300, 415],
-      [300, 400, 480, 415],
-      [480, 401, 486, 414],
-      [100, 430, 110, 445],
-    ];
-    const own = runSpans([0, 1, 2], pieces, boxes);
-    expect([...own].sort()).toEqual([0, 1, 2, 3]);
-    const [, , x1] = coverOf([100, 400, 480, 415], boxes, own, [], PAGE);
-    expect(x1).toBeGreaterThan(486);
+  it("keeps the extra space above an item beyond one line of the item before", () => {
+    const gaps = gapsOf([
+      item([
+        [108, 100, 504, 109],
+        [108, 110.91, 504, 119.91],
+      ]),
+      // A new paragraph 2.8 pt further than a line apart.
+      item([[108, 124.51, 504, 133.51]]),
+      // The next line of a list, a line apart.
+      item([[108, 135.42, 504, 144.42]]),
+    ]);
+    expect(gaps[0]).toBe(0);
+    expect(gaps[1]).toBeCloseTo(2.69, 2);
+    expect(gaps[2]).toBeCloseTo(0, 6);
   });
 });
 
-/**
- * MinerU gives a list's items its list's box (FEAT, NeurIPS 2025: nine items
- * in [248, 469, 825, 912] on page 16). Each item is set where the text
- * layer prints it, within that box, the ones not found in the gaps between.
- */
-describe("itemBoxes", () => {
-  type Box = readonly [number, number, number, number];
-  const SHARED: Box = [200, 300, 800, 420];
-  const apart = (boxes: readonly Box[]) =>
-    boxes.every((b, i) => i === 0 || b[1] >= boxes[i - 1]![3] - 1e-9);
-  it("sets each found item where it was found, as wide as the box, down to the next one", () => {
-    const boxes = itemBoxes(
-      SHARED,
-      [
-        [210, 302, 700, 318],
-        [210, 340, 650, 356],
-        [210, 380, 790, 396],
-      ],
-      [40, 30, 50],
-    );
-    expect(boxes).toEqual([
-      [200, 302, 800, 340],
-      [200, 340, 800, 380],
-      [200, 380, 800, 420],
-    ]);
-  });
-  it("puts an item not found in the gap between its found neighbours", () => {
-    const boxes = itemBoxes(
-      SHARED,
-      [[210, 302, 700, 318], null, [210, 380, 790, 396]],
-      [40, 2, 50],
-    );
-    // The item above keeps a quarter of the gap for its leading.
-    expect(boxes[0]).toEqual([200, 302, 800, 333.5]);
-    expect(boxes[1]).toEqual([200, 333.5, 800, 380]);
-    expect(boxes[0]![1]).toBe(302);
-    expect(boxes[2]![1]).toBe(380);
-    expect(apart(boxes)).toBe(true);
-  });
-  it("shares the box out by length when nothing is found, or what is found is out of order", () => {
-    expect(itemBoxes(SHARED, [null, null, null], [10, 10, 40])).toEqual([
-      [200, 300, 800, 320],
-      [200, 320, 800, 340],
-      [200, 340, 800, 420],
-    ]);
-    const crossed = itemBoxes(
-      SHARED,
-      [[210, 380, 700, 396], null, [210, 302, 790, 318]],
-      [1, 1, 1],
-    );
-    expect(crossed.map((b) => b[1])).toEqual([300, 340, 380]);
-  });
-  it("takes nothing found outside the box (the same words elsewhere on the page)", () => {
-    const boxes = itemBoxes(SHARED, [[210, 600, 700, 616], null], [1, 1]);
-    expect(boxes).toEqual([
-      [200, 300, 800, 360],
-      [200, 360, 800, 420],
-    ]);
-  });
+describe("the words set", () => {
   it("shows a leading list marker as a bullet, and leaves a numbering as it is", () => {
     expect(listMark("- 批大小")).toBe("• 批大小");
     expect(listMark("* 预热")).toBe("• 预热");
     expect(listMark("(a) 批大小")).toBe("(a) 批大小");
     expect(listMark("*强调* 的词")).toBe("*强调* 的词");
+  });
+  it("keeps a hanging label in the original's hang, the words after it at the continuation start", () => {
+    const hanging = item([[155.32, 145.16, 454.2, 154.07]], {
+      first_x: 155.32,
+      hang_x: 163.48,
+    });
+    const { html, text } = wordsOf(
+      hanging,
+      "- 回答 NA 表示论文不包含理论结果。",
+    );
+    expect(text).toBe("• 回答 NA 表示论文不包含理论结果。");
+    expect(html).toMatch(
+      /^<span class="ft-hang" style="min-width:8\.16px">• <\/span>回答 NA/u,
+    );
+    // No hang, no label; a CJK first word is never one.
+    expect(wordsOf(item([[108, 0, 504, 9]]), "C.1 变分界").html).not.toContain(
+      "ft-hang",
+    );
+    expect(
+      wordsOf(item([[108, 0, 504, 9]], { hang_x: 122.6 }), "命题 3.3 成立")
+        .html,
+    ).not.toContain("ft-hang");
+  });
+  it("leaves a trailing number the translation repeats to the trailing column, formulas by KaTeX", () => {
+    const entry = item([[122.94, 279.91, 504, 288.82]], {
+      first_x: 122.94,
+      hang_x: 145.5,
+      trailing: { text: "24", right: 504, leader: true },
+    });
+    const { html, text } = wordsOf(
+      entry,
+      "C.1 变分界（公式 $(29)$）和 IWAE 界。 24",
+    );
+    expect(text).toBe("C.1 变分界（公式 $(29)$）和 IWAE 界。");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain('<span class="ft-hang"');
+  });
+});
+
+describe("links on the translated page", () => {
+  const ref = item([
+    [108, 100, 504, 109],
+    [108, 111, 300, 120],
+  ]);
+  const toc = item([[108, 200, 504, 209]], { first_x: 108, hang_x: 122.6 });
+  const items = [
+    { item: ref, name: "ref" },
+    { item: toc, name: "toc" },
+  ];
+  it("finds the item a link lies on, or none over kept print", () => {
+    expect(itemUnder([200, 100, 230, 109], items)?.name).toBe("ref");
+    expect(itemUnder([480, 210, 500, 230], items)).toBeNull();
+    // Only grazing an item's line: kept print.
+    expect(itemUnder([150, 119, 170, 140], items)).toBeNull();
+  });
+  it("counts the lines a link meets: most of them make the whole item the link", () => {
+    // A contents entry's title only: it meets the entry's one line.
+    expect(coversItem([107, 198, 160, 211], toc)).toBe(true);
+    // A word on one of two lines.
+    expect(coversItem([200, 100, 230, 109], ref)).toBe(false);
+    // Both lines of the paragraph.
+    expect(coversItem([200, 100, 230, 120], ref)).toBe(true);
+    // Grazing the line above by a point does not meet it.
+    expect(coversItem([200, 108, 230, 121], ref)).toBe(false);
+  });
+  it("takes a link starting at an item's hanging label as the item's own", () => {
+    expect(startsItem([107, 198, 160, 211], toc)).toBe(true);
+    expect(startsItem([140, 198, 160, 211], toc)).toBe(false);
+    // An item without a label: a link opening its line is a word's.
+    expect(startsItem([107, 99, 140, 110], ref)).toBe(false);
+  });
+  it("looks for the link's words, then its numberings: numbers and letters standing alone", () => {
+    expect(needles("Kabsch, 1976")).toEqual(["Kabsch,1976", "1976"]);
+    expect(needles("Table 4")).toEqual(["Table4", "4"]);
+    expect(needles("Equation (29)")).toEqual(["Equation(29)", "29"]);
+    expect(needles("Section C")).toEqual(["SectionC", "C"]);
+    expect(needles("Proposition 3.2")).toEqual(["Proposition3.2", "3.2"]);
+    expect(needles("C.1 Variational bounds")).toEqual([
+      "C.1Variationalbounds",
+      "C.1",
+    ]);
+    expect(needles("Crooks")).toEqual(["Crooks"]);
+    expect(needles("23")).toEqual(["23"]);
+    expect(linkKey("ﬁ 2")).toBe("fi2");
   });
 });

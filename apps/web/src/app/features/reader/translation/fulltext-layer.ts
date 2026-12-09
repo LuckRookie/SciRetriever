@@ -4,6 +4,9 @@ import {
   type FullTextBlock,
   type FullTextPage,
   type ReadingMark,
+  type TranslatedPageItem,
+  type TranslatedPageLayout,
+  type TranslatedPageLayoutPage,
 } from "@sciretriever/contracts";
 import {
   alignedPairs,
@@ -24,23 +27,49 @@ import {
 import type { PdfPageView } from "../../../../reading/contract.js";
 import { markdown } from "../../../../reading/markdown.js";
 import { originalPdfText } from "../../../../reading/marks.js";
+import { acquireCleanPdf } from "./clean-pdf.js";
+import { layTwinLinks } from "./twin-links.js";
+import {
+  refitGroup,
+  baseSize,
+  fitGroup,
+  gapsOf,
+  groupElement,
+  type GroupFit,
+  type SetItem,
+} from "./typeset.js";
 
 export type FullTextMode = "off" | "pair" | "only";
-/** Translation type in page points: it scales with the page like the print does. */
-const START_PT = 10,
-  TITLE_PT = 14,
-  MIN_PT = 6;
+/**
+ * What the translated pages are drawn on (ADR 0083): the layout and the
+ * clean PDF while they are read, once read, or why they could not be.
+ */
+export type TranslatedPageSource =
+  | { readonly state: "pending" }
+  | { readonly state: "failed"; readonly reason: string }
+  | {
+      readonly state: "ready";
+      readonly layout: TranslatedPageLayout;
+      /** The clean PDF's bytes (`/api/translation/fulltext/clean-pdf`). */
+      readonly pdf: Uint8Array;
+    };
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
-/** Letters a located run may pass over between two spans: those of skipped short spans. */
-const SKIP = 12;
+/** What a page that keeps its original says (document spec 9.10). */
+export const KEPT_NOTE = {
+  "no-text-layer": "此页无文字层，译文请在读本中查看",
+  other: "此页无法替换原文",
+} as const;
+/** The mark of a group set at the lowest size and still too long (spec 9.10). */
+export const OVERFLOW_NOTE = "排版溢出";
+const OVERFLOW_REASON =
+  "字号已缩到下限，这一组译文仍超出原文所占的区域，与下方内容重叠";
 
 /**
  * The letters and digits of a text, compared alike in the parser's source
- * and the PDF's text layer: a formula keeps its letters ("$J - V$" is the
- * print's "J–V", "$J_{SC}$" its "JSC") without its commands, and Greek
- * letters are left out on both sides (the source writes "\chi", the print
- * "χ"). Captions with inline math are then found on the text layer.
+ * and a mark's quote: a formula keeps its letters ("$J - V$" is the print's
+ * "J–V") without its commands, and Greek letters are left out on both
+ * sides (the source writes "\chi", the print "χ").
  */
 export const words = (s: string) =>
   s
@@ -49,284 +78,32 @@ export const words = (s: string) =>
     .replace(/\\[a-z]+/gu, "")
     .replace(/[\u0370-\u03ff]/gu, "")
     .replace(/[^\p{L}\p{N}]+/gu, "");
-/**
- * The spans (as indices) of the longest run whose letters follow one another
- * in the target: each span found after the previous one, at most SKIP letters
- * on; spans under three letters are passed over. Null when the run holds
- * less than 40 % of the target's letters.
- */
-export function locatedRun(
-  target: string,
-  pieces: readonly string[],
-): number[] | null {
-  let best: number[] = [],
-    run: number[] = [],
-    covered = 0,
-    bestCovered = 0,
-    at = 0;
-  pieces.forEach((w, i) => {
-    if (w.length < 3) return;
-    const next = run.length ? target.indexOf(w, at) : -1;
-    if (next >= 0 && next - at <= SKIP) {
-      run.push(i);
-      covered += w.length;
-      at = next + w.length;
-    } else {
-      const start = target.indexOf(w);
-      run = start >= 0 ? [i] : [];
-      covered = start >= 0 ? w.length : 0;
-      at = start >= 0 ? start + w.length : 0;
-    }
-    if (covered > bestCovered) {
-      best = [...run];
-      bestCovered = covered;
-    }
-  });
-  return bestCovered < target.length * 0.4 ? null : best;
-}
 type Region = readonly [number, number, number, number];
-/**
- * The text layer's spans as one reading of the page: each leaf span's
- * letters (`words`) and its box in 0–1000 page coordinates, null for a
- * span of blanks. Null when the page is not laid out (hidden).
- */
-interface PageSpans {
-  readonly words: readonly string[];
-  readonly boxes: readonly (Region | null)[];
-}
-function readSpans(view: PdfPageView): PageSpans | null {
-  const page = view.element.getBoundingClientRect();
-  if (!page.width || !page.height) return null;
-  const spans = [...view.text.querySelectorAll<HTMLElement>("span")].filter(
-    (s) => !s.querySelector("span"),
-  );
-  const x = (v: number) => ((v - page.left) / page.width) * 1000,
-    y = (v: number) => ((v - page.top) / page.height) * 1000;
-  return {
-    words: spans.map((span) => words(span.textContent ?? "")),
-    boxes: spans.map((span): Region | null => {
-      if (!(span.textContent ?? "").trim()) return null;
-      const r = span.getBoundingClientRect();
-      return [x(r.left), y(r.top), x(r.right), y(r.bottom)];
-    }),
-  };
-}
-/**
- * Where the text layer prints a block: the longest run of consecutive spans
- * whose letters follow one another in the block's text, as 0–1000 page
- * coordinates. Each span must be found after the previous one, at most a
- * few letters on (short spans and Greek letters are skipped), so a word
- * just below the block that happens to repeat a piece of it (a table's
- * “Dye” under “…of the dyes.”) does not extend the run. Null when that
- * run covers less than 40 % of the block.
- */
-function locate(block: FullTextBlock, spans: PageSpans): Region | null {
-  const target = words(block.source);
-  if (target.length < 8) return null;
-  const run = locatedRun(target, spans.words);
-  if (!run) return null;
-  // The short spans passed over inside the run (a “×”, an exponent) are the block's too.
+/** The outer box of an item's original lines, in 0–1000 page coordinates. */
+export function linesRegion(
+  item: Pick<TranslatedPageItem, "lines">,
+  size: readonly [number, number],
+): Region {
+  const [w, h] = size;
   let x0 = Infinity,
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (let i = run[0]!; i <= run[run.length - 1]!; i++) {
-    const b = spans.boxes[i];
-    if (!b) continue;
-    x0 = Math.min(x0, b[0]);
-    y0 = Math.min(y0, b[1]);
-    x1 = Math.max(x1, b[2]);
-    y1 = Math.max(y1, b[3]);
+  for (const [a, b, c, d] of item.lines) {
+    x0 = Math.min(x0, a);
+    y0 = Math.min(y0, b);
+    x1 = Math.max(x1, c);
+    y1 = Math.max(y1, d);
   }
-  if (x0 > x1) return null;
-  return [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+  if (x0 > x1) return [0, 0, 0, 0];
+  const r = (v: number) => Math.round(v * 10) / 10;
+  return [
+    r((x0 / w) * 1000),
+    r((y0 / h) * 1000),
+    r((x1 / w) * 1000),
+    r((y1 / h) * 1000),
+  ];
 }
-/** How far, in page points, a cover reaches past its block's glyphs. */
-const OUTSET_PT = 1.5;
-/**
- * The furthest, in page points, a block's own glyphs are taken outside its
- * region: a descender, an exponent, a line's last stop; never a column.
- */
-const REACH_PT = 6;
-/** Slack, in 0–1000, for a span's centre to lie in a block (as `marksByBlock`). */
-const SLACK = 4;
-/**
- * pdf.js sets a span one font size tall from the font's ascent: a deep
- * descender may pass its bottom by this share of its height.
- */
-const DESCENT = 0.15;
-/**
- * The spans of a block found on the text layer (its located run): the run,
- * the short spans passed over inside it, and one short span (a stop, a
- * bracket) just before and just after it on the same line.
- */
-export function runSpans(
-  run: readonly number[],
-  pieces: readonly string[],
-  boxes: readonly (Region | null)[],
-): Set<number> {
-  const own = new Set<number>();
-  if (!run.length) return own;
-  const first = run[0]!,
-    last = run[run.length - 1]!;
-  for (let i = first; i <= last; i++) own.add(i);
-  for (const [i, by] of [
-    [first - 1, first],
-    [last + 1, last],
-  ] as const) {
-    const s = boxes[i],
-      t = boxes[by];
-    if (!s || !t || (pieces[i] ?? "").length >= 3) continue;
-    const cy = (s[1] + s[3]) / 2;
-    if (cy >= t[1] && cy <= t[3]) own.add(i);
-  }
-  return own;
-}
-/**
- * What a translated block covers on the page copy (ADR 0051: its original
- * is covered), in 0–1000 page coordinates. The parser's region is not the
- * print's ink: descenders, an italic's overhang, exponents and a line's
- * last stop stand outside it. So the cover is the region with every span
- * of the block's own (`own`, or one whose centre lies in the region), each
- * a little deeper for its descenders, kept within REACH_PT of the region
- * and grown OUTSET_PT all round; it stops at the region of a block whose
- * print stays (`keep`) beside it. The translation is still set in the
- * region; the region still serves selection, marks and alignment.
- */
-export function coverOf(
-  region: Region,
-  spans: readonly (Region | null)[],
-  own: ReadonlySet<number>,
-  keep: readonly Region[],
-  page: { readonly width: number; readonly height: number },
-): Region {
-  const [r0, s0, r1, s1] = region;
-  let [x0, y0, x1, y1] = region;
-  spans.forEach((b, i) => {
-    if (!b) return;
-    const cx = (b[0] + b[2]) / 2,
-      cy = (b[1] + b[3]) / 2;
-    const inside =
-      cx >= r0 - SLACK &&
-      cx <= r1 + SLACK &&
-      cy >= s0 - SLACK &&
-      cy <= s1 + SLACK;
-    if (!inside && !own.has(i)) return;
-    x0 = Math.min(x0, b[0]);
-    y0 = Math.min(y0, b[1]);
-    x1 = Math.max(x1, b[2]);
-    y1 = Math.max(y1, b[3] + (b[3] - b[1]) * DESCENT);
-  });
-  const reachX = (REACH_PT * 1000) / page.width,
-    reachY = (REACH_PT * 1000) / page.height,
-    outX = (OUTSET_PT * 1000) / page.width,
-    outY = (OUTSET_PT * 1000) / page.height;
-  x0 = Math.max(x0, r0 - reachX) - outX;
-  y0 = Math.max(y0, s0 - reachY) - outY;
-  x1 = Math.min(x1, r1 + reachX) + outX;
-  y1 = Math.min(y1, s1 + reachY) + outY;
-  for (const [k0, l0, k1, l1] of keep) {
-    // A kept block the region itself overlaps was covered before; left so.
-    if (k0 < r1 && k1 > r0 && l0 < s1 && l1 > s0) continue;
-    if (!(k0 < x1 && k1 > x0 && l0 < y1 && l1 > y0)) continue;
-    if (l0 >= s1) y1 = Math.min(y1, l0);
-    else if (l1 <= s0) y0 = Math.max(y0, l1);
-    else if (k0 >= r1) x1 = Math.min(x1, k0);
-    else if (k1 <= r0) x0 = Math.max(x0, k1);
-  }
-  return [x0, y0, x1, y1];
-}
-/** Overlap, in 0–1000, two items found one above the other may have: their lines' spans touching. */
-const TOUCH = 4;
-/**
- * Where each of several blocks the parser gave one box (`shared`, as
- * MinerU gives a list's items its list's box) is set, in order, as wide as
- * that box. An item found on the text layer (`found`, its centre in the
- * box) stands where it was found, clamped to the box; the items not found
- * share the gap left between their found neighbours (or the box's top or
- * bottom) by the length of their originals (`lengths`), after a found item
- * above takes a quarter of the gap per item for its leading. Each item then
- * reaches down to the next one's top, the last to the box's bottom. When
- * none is found, the found ones are out of order, or a gap is empty, the
- * box is shared out from the top by length alone.
- */
-export function itemBoxes(
-  shared: Region,
-  found: readonly (Region | null)[],
-  lengths: readonly number[],
-): Region[] {
-  const [x0, top, x1, bottom] = shared;
-  const weight = (i: number) => Math.max(1, lengths[i] ?? 1);
-  const split = (a: number, b: number, items: readonly number[]) => {
-    const total = items.reduce((sum, i) => sum + weight(i), 0);
-    let y = a;
-    return items.map((i): [number, number] => {
-      const from = y;
-      y += ((b - a) * weight(i)) / total;
-      return [from, y];
-    });
-  };
-  const all = () =>
-    split(
-      top,
-      bottom,
-      found.map((_, i) => i),
-    ).map(([a, b]): Region => [x0, a, x1, b]);
-  const at = found.map((f): [number, number] | null => {
-    if (!f) return null;
-    const cx = (f[0] + f[2]) / 2,
-      cy = (f[1] + f[3]) / 2;
-    if (cx < x0 - SLACK || cx > x1 + SLACK) return null;
-    if (cy < top - SLACK || cy > bottom + SLACK) return null;
-    const a = Math.max(top, f[1]),
-      b = Math.min(bottom, f[3]);
-    return b > a ? [a, b] : null;
-  });
-  if (!at.some(Boolean)) return all();
-  let before: [number, number] | null = null;
-  for (const a of at) {
-    if (!a) continue;
-    if (before && a[0] < before[1]) {
-      if (before[1] - a[0] > TOUCH) return all();
-      before[1] = a[0];
-    }
-    before = a;
-  }
-  const out: [number, number][] = [];
-  for (let i = 0; i < at.length; ) {
-    const here = at[i];
-    if (here) {
-      out[i++] = here;
-      continue;
-    }
-    let j = i;
-    while (j < at.length && !at[j]) j++;
-    const a = i ? out[i - 1]![1] : top,
-      b = j < at.length ? at[j]![0] : bottom;
-    if (b - a <= 0) return all();
-    const items = Array.from({ length: j - i }, (_, k) => i + k);
-    // A found item above keeps its line's leading: its spans stop at the
-    // descenders, a line set in its box needs the space below them too.
-    const lead = i ? (b - a) / (4 * items.length) : 0;
-    split(a + lead, b, items).forEach((range, k) => (out[i + k] = range));
-    i = j;
-  }
-  return out.map(
-    ([a], k): Region => [
-      x0,
-      a,
-      x1,
-      k + 1 < out.length ? out[k + 1]![0] : bottom,
-    ],
-  );
-}
-/**
- * A translation's leading Markdown list marker (“- ”, “* ”) shown as the
- * print's bullet; one character for one, so the stored text's offsets
- * still fall on the words shown.
- */
-export const listMark = (translation: string) =>
-  translation.replace(/^(\s*)[-*](?=\s)/u, "$1•");
 /** Whether a block's text and a mark's words overlap: one holds the other's head or tail. */
 function shares(source: string, quote: string) {
   if (!source || !quote) return true;
@@ -402,86 +179,6 @@ export function marksByBlock(
   }
   return out;
 }
-/** Puts an element over a box of the page, given in 0–1000 page coordinates. */
-const place = (el: HTMLElement, [x0, y0, x1, y1]: Region) => {
-  Object.assign(el.style, {
-    left: `${x0 / 10}%`,
-    top: `${y0 / 10}%`,
-    width: `${(x1 - x0) / 10}%`,
-    height: `${(y1 - y0) / 10}%`,
-  });
-};
-/** A block's cover, and what it is measured from. */
-interface CoverItem {
-  readonly el: HTMLElement;
-  readonly block: FullTextBlock;
-  readonly region: Region;
-}
-const setSize = (el: HTMLElement, pt: number) => {
-  el.style.fontSize = `calc(${pt.toFixed(2)}px * var(--ft-scale, 1))`;
-};
-/**
- * Where blocks are measured: one block kept in a box of its own off screen,
- * its words and size changed for each translation. Laid out in place, a
- * block takes the whole page with it (its text layer, the copied picture),
- * some 30 ms a step; a new element anywhere costs about as much again. The
- * one kept element costs a fraction of a millisecond a step.
- */
-let ruler: HTMLElement | null = null;
-const rulerBlock = () => {
-  if (!ruler?.isConnected) {
-    const host = document.createElement("div");
-    host.className = "ft-ruler";
-    host.setAttribute("aria-hidden", "true");
-    ruler = document.createElement("div");
-    ruler.className = "ft-block";
-    host.append(ruler);
-    document.body.append(host);
-  }
-  return ruler;
-};
-/**
- * The largest type, in page points, at which a translation fits its block
- * of `width` × `height` page points, between `min` and `start`. The size is
- * written in page points times the page's scale (`--ft-scale` on the twin),
- * so a page drawn wider or narrower keeps the same lines. A halving search.
- */
-function fit(
-  html: string,
-  type: string,
-  width: number,
-  height: number,
-  start: number,
-  min: number,
-): Fitted {
-  const el = rulerBlock();
-  el.dataset.type = type;
-  el.style.width = `${width}px`;
-  el.style.height = `${height}px`;
-  el.innerHTML = html;
-  const at = (pt: number) => {
-    el.style.fontSize = `${pt}px`;
-    return (
-      el.scrollHeight <= el.clientHeight + 1 &&
-      el.scrollWidth <= el.clientWidth + 1
-    );
-  };
-  if (at(start)) return { pt: start, overflow: false };
-  let low = min,
-    high = start;
-  for (let i = 0; i < 7 && high - low > 0.15; i++) {
-    const mid = (low + high) / 2;
-    if (at(mid)) low = mid;
-    else high = mid;
-  }
-  return { pt: low, overflow: !at(low) };
-}
-/** A block's fitted type, in page points: the same at every scale of the page. */
-interface Fitted {
-  readonly pt: number;
-  readonly overflow: boolean;
-}
-
 /** A block of a translated page as the context menu reads it (reading-experience 3.5). */
 export interface TranslatedBlock {
   readonly page: number;
@@ -648,9 +345,13 @@ function notes(
   pop.querySelector<HTMLElement>(".ft-mark-go")?.focus();
 }
 /**
- * The translated page beside each PDF page (ADR 0051): a copy of the page
- * drawing with every translated block covered and written over in place.
- * It lives as long as one PDF mount; Reader feeds it pages, data and marks.
+ * The translated page beside each PDF page (ADR 0051, ADR 0083): the clean
+ * PDF's page (the paper's own page with the translated lines' text
+ * removed) drawn as the original is, and over it, on a layer with no
+ * ground, the translation set in groups where the removed lines stood. A
+ * page that could not be cleaned shows the original and says why. It
+ * lives as long as one PDF mount; Reader feeds it pages, the layout, data
+ * and marks.
  */
 export function createFullTextLayer(
   container: () => HTMLElement | null,
@@ -662,54 +363,42 @@ export function createFullTextLayer(
     drawn = new Map<number, FullTextPage | undefined>();
   let marks: readonly ReadingMark[] = [],
     mode: FullTextMode = "off",
-    pageWidth = "";
+    pageWidth = "",
+    source: TranslatedPageSource = { state: "pending" },
+    /** The layout's pages by number. */
+    layoutPages = new Map<number, TranslatedPageLayoutPage>(),
+    clean: {
+      key: string;
+      doc: ReturnType<typeof acquireCleanPdf>["doc"];
+      release: () => void;
+    } | null = null;
   /*
    * Scrolling draws pages again and again (a page comes into view, is drawn
-   * sharp, leaves, comes back). What a page's translation needs is worked
-   * out once and kept: each block's place on the text layer, its fitted
-   * type (scale-free, in page points), and the blocks themselves while the
-   * page's data and the marks are the same. A new drawing of the page only
-   * copies its picture. Measuring a block's type lays the page out several
-   * times; doing it on every drawing made scrolling stall.
+   * sharp, leaves, comes back). A page's translation is set once and kept
+   * while its data, the marks and the layout are the same; each group's
+   * fitted size (in page points, the same at every zoom) is kept longer. A
+   * new drawing of the page only draws its picture again, and only when
+   * its size changed.
    */
   const built = new Map<
       number,
-      { page: FullTextPage; marks: readonly ReadingMark[] }
+      {
+        page: FullTextPage | undefined;
+        marks: readonly ReadingMark[];
+        source: TranslatedPageSource;
+      }
     >(),
-    copied = new Map<number, HTMLCanvasElement>(),
-    fitted = new Map<string, Fitted>(),
-    located = new Map<string, Region | null>();
-  /*
-   * Each page's covers (ADR 0051), and whether they were measured on its
-   * text layer. Drawn from the regions alone while the text layer has no
-   * spans to read; measured once it has, without laying the blocks out again.
-   */
-  const covers = new Map<
-    number,
-    {
-      page: FullTextPage;
-      measured: boolean;
-      keep: readonly Region[];
-      items: readonly CoverItem[];
-    }
-  >();
-  const coverFor = (
-    block: FullTextBlock,
-    region: Region,
-    spans: PageSpans | null,
-    keep: readonly Region[],
-    view: PdfPageView,
-  ) => {
-    if (!spans) return coverOf(region, [], new Set(), keep, view);
-    let own = new Set<number>();
-    if (block.placement !== "region") {
-      const run = locatedRun(words(block.source), spans.words);
-      if (run) own = runSpans(run, spans.words, spans.boxes);
-    }
-    return coverOf(region, spans.boxes, own, keep, view);
-  };
-  const measured = (spans: PageSpans | null) =>
-    !!spans && spans.boxes.some(Boolean);
+    fitted = new Map<string, GroupFit>(),
+    /** What each twin's picture is: the original copied, or the clean page drawn at a scale. */
+    bases = new Map<
+      number,
+      | { kind: "original"; from: HTMLCanvasElement }
+      | { kind: "clean"; scale: number }
+    >(),
+    /** A clean page being drawn, by page: newer drawings make it stale. */
+    painting = new Map<number, { scale: number; cancel: () => void }>(),
+    /** Whether each twin's translation is set (or has nothing to wait for). */
+    contentReady = new Map<number, boolean>();
   /*
    * Spec 3.5: a selection stays on the translated pages or off them. Where
    * the press falls decides which text can be selected until the next
@@ -906,7 +595,7 @@ export function createFullTextLayer(
   /** The page's aligned blocks offer their pairs again (its text layer may be new). */
   const offerAligned = (n: number, twin: HTMLElement, page: FullTextPage) => {
     for (const el of twin.querySelectorAll<HTMLElement>(
-      ":scope > .ft-block[data-leaf-id]",
+      ".ft-block[data-leaf-id]",
     )) {
       const block = page.blocks.find((b) => b.leaf_id === el.dataset.leafId);
       setAligned(
@@ -961,15 +650,292 @@ export function createFullTextLayer(
     );
   };
   document.addEventListener("click", clicked);
+  /** Ready once its picture and its translation are both in place. */
+  const settle = (n: number, twin: HTMLElement) => {
+    twin.dataset.state =
+      contentReady.get(n) && bases.has(n) ? "ready" : "pending";
+  };
+  const stopPainting = (n: number) => {
+    painting.get(n)?.cancel();
+    painting.delete(n);
+  };
   const clear = (view: PdfPageView) => {
-    view.element.querySelector(":scope > .ft-twin")?.remove();
+    const gone = view.element.querySelector<HTMLElement>(":scope > .ft-twin");
+    if (gone) {
+      unlaid.delete(gone);
+      sized.unobserve(gone);
+      gone.remove();
+    }
     drawn.delete(view.page);
     built.delete(view.page);
-    copied.delete(view.page);
-    covers.delete(view.page);
+    bases.delete(view.page);
+    contentReady.delete(view.page);
+    stopPainting(view.page);
     sourcePlaces.delete(view.page);
     if (drawnMarks.delete(view.page)) paintTwinMarks();
   };
+  /**
+   * What page `n` of the translation is drawn on: the clean page; the
+   * original (the page could not be cleaned, or the layout could not be
+   * had); or nothing yet, while the layout and the clean PDF are read.
+   */
+  const kindOf = (n: number) => {
+    if (source.state === "pending") return { kind: "pending" as const };
+    if (source.state === "failed")
+      return {
+        kind: "original" as const,
+        note: KEPT_NOTE.other,
+        reason: source.reason,
+      };
+    const layout = layoutPages.get(n);
+    if (!layout)
+      return {
+        kind: "original" as const,
+        note: KEPT_NOTE.other,
+        reason: "no-layout",
+      };
+    if (layout.status !== "ok")
+      return {
+        kind: "original" as const,
+        note:
+          layout.status === "no-text-layer"
+            ? KEPT_NOTE["no-text-layer"]
+            : KEPT_NOTE.other,
+        reason: layout.reason ?? layout.status,
+      };
+    return { kind: "clean" as const, layout };
+  };
+  /** Puts a finished picture under the twin's other layers. */
+  const setPicture = (twin: HTMLElement, canvas: HTMLCanvasElement) => {
+    const was = twin.querySelector(":scope > canvas");
+    if (was) {
+      if (was !== canvas) was.replaceWith(canvas);
+    } else twin.prepend(canvas);
+  };
+  /** The original page's drawing, copied: a page that keeps its original. */
+  const copyOriginal = (n: number, view: PdfPageView, twin: HTMLElement) => {
+    stopPainting(n);
+    const from =
+      view.element.querySelector<HTMLCanvasElement>(":scope > canvas");
+    const was = bases.get(n);
+    if (!from || !from.width) return;
+    if (was?.kind === "original" && was.from === from) return;
+    const canvas = document.createElement("canvas");
+    canvas.dataset.base = "original";
+    canvas.width = from.width;
+    canvas.height = from.height;
+    canvas.getContext("2d")?.drawImage(from, 0, 0);
+    setPicture(twin, canvas);
+    bases.set(n, { kind: "original", from });
+  };
+  /**
+   * The clean page, drawn by PDF.js at the original page's scale and the
+   * screen's density (as `reading/pdf.ts` draws it). A drawing at another
+   * scale replaces the picture in one step once it is done.
+   */
+  const paintClean = (
+    n: number,
+    view: PdfPageView,
+    twin: HTMLElement,
+    width: number,
+  ) => {
+    const scale = width / view.width;
+    const was = bases.get(n);
+    if (was?.kind === "clean" && Math.abs(was.scale - scale) < 1e-6) return;
+    if (painting.get(n)?.scale === scale) return;
+    stopPainting(n);
+    const doc = clean?.doc;
+    if (!doc) return;
+    let stopped = false;
+    let task: { cancel(): void } | null = null;
+    painting.set(n, {
+      scale,
+      cancel: () => {
+        stopped = true;
+        task?.cancel();
+      },
+    });
+    void (async () => {
+      try {
+        const pdf = await doc;
+        if (stopped) return;
+        const p = await pdf.getPage(n);
+        if (stopped) return;
+        const viewport = p.getViewport({ scale }),
+          ratio = Math.min(devicePixelRatio || 1, 2),
+          canvas = document.createElement("canvas");
+        canvas.dataset.base = "clean";
+        canvas.width = Math.ceil(viewport.width * ratio);
+        canvas.height = Math.ceil(viewport.height * ratio);
+        const render = p.render({
+          canvas,
+          viewport,
+          ...(ratio === 1 ? {} : { transform: [ratio, 0, 0, ratio, 0, 0] }),
+        });
+        task = render;
+        await render.promise;
+        if (stopped || !twin.isConnected) return;
+        painting.delete(n);
+        setPicture(twin, canvas);
+        bases.set(n, { kind: "clean", scale });
+        settle(n, twin);
+      } catch {
+        if (stopped) return;
+        // The clean page cannot be drawn: the original, said so.
+        painting.delete(n);
+        built.delete(n);
+        layoutPages.delete(n);
+        draw(n);
+      }
+    })();
+  };
+  /** The note of a page that keeps its original: what it says, and why on hover. */
+  const keptNote = (twin: HTMLElement, note: string, reason: string) => {
+    const el = document.createElement("div");
+    el.className = "ft-kept";
+    el.setAttribute("role", "note");
+    el.textContent = note;
+    el.title = `${note}（${reason}）`;
+    twin.append(el);
+  };
+  /**
+   * The page's translation set by its layout (spec 9.10 “浏览器排版”):
+   * each group a box at its place in a layer as large as the page in
+   * points, scaled with the page; its items flowing in it. Returns the
+   * blocks set, with what marks and menus read of them.
+   */
+  const setGroups = (
+    n: number,
+    twin: HTMLElement,
+    page: FullTextPage,
+    layout: TranslatedPageLayoutPage,
+    key: string,
+  ) => {
+    const [w, h] = layout.size;
+    const flow = document.createElement("div");
+    flow.className = "ft-flow";
+    Object.assign(flow.style, { width: `${w}px`, height: `${h}px` });
+    const byLeaf = new Map(
+      page.blocks.flatMap((b) =>
+        b.translation ? [[b.leaf_id, b] as const] : [],
+      ),
+    );
+    const placed: {
+      el: HTMLElement;
+      block: FullTextBlock;
+      region: Region;
+      group: HTMLElement;
+      item: TranslatedPageItem;
+    }[] = [];
+    const refit: (() => void)[] = [];
+    layout.groups.forEach((group, gi) => {
+      const items: SetItem[] = group.items.flatMap((item) => {
+        const block = byLeaf.get(item.leaf_id);
+        return block ? [{ item, translation: block.translation! }] : [];
+      });
+      if (!items.length) return;
+      const sizes = items.map(({ item }) => baseSize(item, layout)),
+        gaps = gapsOf(items.map(({ item }) => item));
+      const { element, blocks } = groupElement(group, items);
+      flow.append(element);
+      const fitKey = [key, n, gi, ...items.map((i) => i.translation)].join(
+        "\u0000",
+      );
+      const mark = (fit: GroupFit) => {
+        element.querySelector(":scope > .ft-overflow")?.remove();
+        if (!fit.overflow) {
+          delete element.dataset.overflow;
+          return;
+        }
+        element.dataset.overflow = "true";
+        const badge = document.createElement("span");
+        badge.className = "ft-overflow";
+        badge.textContent = OVERFLOW_NOTE;
+        badge.title = OVERFLOW_REASON;
+        element.append(badge);
+      };
+      const fit = () => {
+        const got = fitGroup(element, group, items, sizes, gaps);
+        fitted.set(fitKey, got);
+        mark(got);
+      };
+      const known = fitted.get(fitKey);
+      if (known) {
+        refitGroup(element, group, items, sizes, gaps, known);
+        mark(known);
+      } else fit();
+      refit.push(fit);
+      items.forEach(({ item }, i) => {
+        const el = blocks[i]!,
+          block = byLeaf.get(item.leaf_id)!,
+          region = linesRegion(item, layout.size);
+        el.dataset.type = block.type;
+        el.dataset.role = block.role;
+        blockInfo.set(el, {
+          page: n,
+          leafId: block.leaf_id,
+          region,
+          source: block.source,
+        });
+        placed.push({ el, block, region, group: element, item });
+      });
+    });
+    twin.append(flow);
+    return { placed, refit, flow };
+  };
+  /**
+   * Lays the page's links once they are read (reading-experience 3.5
+   * “译文页上的链接”): over a page that keeps its original (`layout`
+   * null) where they are; otherwise on the translation's words. A newer
+   * drawing of the page (its layer gone) takes the place of this one.
+   */
+  const layLinks = (
+    twin: HTMLElement,
+    view: PdfPageView,
+    layout: TranslatedPageLayoutPage | null,
+    placed: readonly { el: HTMLElement; item: TranslatedPageItem }[],
+    flow: HTMLElement | null,
+  ) => {
+    const links = view.links;
+    if (!links) return;
+    const owner = flow ?? twin.querySelector(":scope > .ft-kept");
+    void links
+      .list()
+      .then((list) => {
+        if (!owner?.isConnected || !twin.isConnected) return;
+        twin.querySelector(":scope > .pdf-links")?.remove();
+        flow?.querySelector(":scope > .pdf-links")?.remove();
+        if (!list.length) return;
+        const made = layTwinLinks({
+          view,
+          list,
+          size: layout?.size ?? [view.width, view.height],
+          items: placed,
+          flow,
+          kept: !layout,
+        });
+        if (made.page.childElementCount) twin.append(made.page);
+        if (made.flow?.childElementCount) flow!.append(made.flow);
+        // The translation not laid out yet (its page out of view): its
+        // links are laid as soon as it is, not on the page's next build.
+        if (made.deferred) {
+          unlaid.set(twin, () => layLinks(twin, view, layout, placed, flow));
+          sized.observe(twin);
+        }
+      })
+      .catch(() => undefined);
+  };
+  /** Translated pages whose links wait for the page to be laid out. */
+  const unlaid = new Map<HTMLElement, () => void>();
+  const sized = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      const lay = unlaid.get(target as HTMLElement);
+      if (!lay || !contentRect.width || !target.isConnected) continue;
+      unlaid.delete(target as HTMLElement);
+      sized.unobserve(target);
+      lay();
+    }
+  });
   const draw = (n: number) => {
     const view = views.get(n);
     if (!view || !view.element.isConnected) return;
@@ -988,55 +954,63 @@ export function createFullTextLayer(
       pageWidth = reserved;
       container()?.style.setProperty("--ft-page-width", reserved);
     }
-    // The page drawing underneath: figures, formulas and kept text stay
-    // visible. Copied once per drawing of the page, not per change here.
-    const source =
-      view.element.querySelector<HTMLCanvasElement>(":scope > canvas");
-    let canvas = twin.querySelector("canvas");
-    if (source && source.width && (copied.get(n) !== source || !canvas)) {
-      if (!canvas) {
-        canvas = document.createElement("canvas");
-        twin.prepend(canvas);
-      }
-      canvas.width = source.width;
-      canvas.height = source.height;
-      canvas.getContext("2d")?.drawImage(source, 0, 0);
-      copied.set(n, source);
-    }
-    const page = data.get(n);
-    twin.dataset.state = page ? "ready" : "pending";
-    drawn.set(n, page);
     twin.style.setProperty("--ft-scale", String(width / view.width));
+    const what = kindOf(n);
+    const layout = what.kind === "clean" ? what.layout : null;
+    // The picture underneath, drawn again only when the page's size changed.
+    if (what.kind === "pending") {
+      stopPainting(n);
+      twin.querySelector(":scope > canvas")?.remove();
+      bases.delete(n);
+    } else if (what.kind === "original") copyOriginal(n, view, twin);
+    else paintClean(n, view, twin, width);
+    const flowScale = layout ? width / layout.size[0] : 1;
+    twin.style.setProperty("--ft-flow-scale", String(flowScale));
+    const page = data.get(n);
+    drawn.set(n, page);
     follow();
     const before = built.get(n);
-    if (page && before?.page === page && before.marks === marks) {
-      offerAligned(n, twin, page);
-      // Covers drawn before the text layer had spans: measured now, in place.
-      const kept = covers.get(n);
-      if (kept?.page === page && !kept.measured) {
-        const spans = readSpans(view);
-        if (measured(spans)) {
-          const boxes = kept.items.map(({ block, region }) =>
-            coverFor(block, region, spans, kept.keep, view),
-          );
-          kept.items.forEach(({ el }, i) => place(el, boxes[i]!));
-          kept.measured = true;
-        }
-      }
+    if (
+      before &&
+      before.page === page &&
+      before.marks === marks &&
+      before.source === source
+    ) {
+      if (page && layout) offerAligned(n, twin, page);
+      settle(n, twin);
       return;
     }
     for (const el of twin.querySelectorAll(
-      ".ft-covers, .ft-block, .ft-bars, .ft-unplaced",
+      ":scope > :is(.ft-flow, .ft-bars, .ft-unplaced, .ft-kept, .ft-region-mark, .pdf-links)",
     ))
       el.remove();
-    if (!page) {
-      built.delete(n);
-      covers.delete(n);
+    built.set(n, { page, marks, source });
+    if (what.kind !== "clean") {
       if (drawnMarks.delete(n)) paintTwinMarks();
+      contentReady.set(n, what.kind === "original");
+      if (what.kind === "original") {
+        keptNote(twin, what.note, what.reason);
+        // The original kept whole: its links where they are.
+        layLinks(twin, view, null, [], null);
+      }
+      settle(n, twin);
       return;
     }
-    built.set(n, { page, marks });
-    const unplaced: FullTextBlock[] = [];
+    const cleanLayout = what.layout;
+    // A page whose layout sets nothing waits for no translation.
+    const needed =
+      cleanLayout.groups.length > 0 || cleanLayout.unplaced.length > 0;
+    if (!page) {
+      if (drawnMarks.delete(n)) paintTwinMarks();
+      contentReady.set(n, !needed);
+      settle(n, twin);
+      return;
+    }
+    const key = source.state === "ready" ? source.layout.key : "";
+    const { placed, refit, flow } = setGroups(n, twin, page, cleanLayout, key);
+    // The page's links on the words they stand on (spec 3.5).
+    const relink = () => layLinks(twin, view, cleanLayout, placed, flow);
+    relink();
     // A mark running on to the next page marks the blocks there too: each
     // page reads the mark's line boxes on that page.
     const pageMarks = marks.flatMap((m): ReadingMark[] => {
@@ -1047,170 +1021,37 @@ export function createFullTextLayer(
         ? [{ ...m, pdf: { sha256: m.pdf.sha256, page: n, rects: next.rects } }]
         : [];
     });
-    // Every place is read before anything is written, so the text layer is
-    // measured once rather than after each block.
-    const placed: {
-      block: FullTextBlock;
-      translation: string;
-      region: Region;
-      /** The box the parser gave this block and others alike (list items). */
-      shared?: Region;
-    }[] = [];
-    const spans = readSpans(view);
-    for (const block of page.blocks) {
-      const translation = block.translation;
-      if (!translation) continue;
-      const at = `${n}\u0000${block.leaf_id}`;
-      // A page not laid out (hidden) is read again on its next drawing.
-      if (block.placement !== "region" && !located.has(at) && spans)
-        located.set(at, locate(block, spans));
-      const region =
-        block.placement === "region" ? block.region : located.get(at);
-      if (region) placed.push({ block, translation, region });
-      else unplaced.push(block);
-    }
-    // Blocks the parser gave one box between them (MinerU's list items
-    // share their list's box): each is set where the text layer prints it,
-    // within that box; the box is covered as one.
-    const sharing = new Map<string, number[]>();
-    placed.forEach(({ block, region }, i) => {
-      if (block.placement !== "region") return;
-      const key = region.join(",");
-      sharing.set(key, [...(sharing.get(key) ?? []), i]);
-    });
-    for (const group of sharing.values()) {
-      if (group.length < 2) continue;
-      const shared = placed[group[0]!]!.region;
-      const found = group.map((i) => {
-        const block = placed[i]!.block,
-          at = `${n}\u0000${block.leaf_id}`;
-        if (!located.has(at) && spans) located.set(at, locate(block, spans));
-        return located.get(at) ?? null;
-      });
-      const boxes = itemBoxes(
-        shared,
-        found,
-        group.map((i) => placed[i]!.block.source.length),
-      );
-      group.forEach((i, k) => {
-        placed[i] = { ...placed[i]!, region: boxes[k]!, shared };
-      });
-    }
-    // Untranslated blocks keep their print: no cover reaches into them.
-    const keep = page.blocks.flatMap((b) =>
-      !b.translation && b.region ? [b.region] : [],
-    );
-    const coverBoxes = placed.map(({ block, region, shared }) =>
-      coverFor(block, shared ?? region, spans, keep, view),
-    );
-    // Every cover lies under every block: one block's cover never hides
-    // another's translation.
-    const coverLayer = document.createElement("div");
-    coverLayer.className = "ft-covers";
-    coverLayer.setAttribute("aria-hidden", "true");
-    twin.append(coverLayer);
-    const coverItems: CoverItem[] = [];
-    const fitting: {
-      el: HTMLElement;
-      html: string;
-      type: string;
-      box: readonly [number, number];
-      start: number;
-      key: string;
-    }[] = [];
     const marked = marksByBlock(
       placed.map((p) => ({ region: p.region, source: p.block.source })),
       pageMarks,
       view,
     );
-    const withMarks: {
-      el: HTMLElement;
-      region: Region;
-      inside: readonly ReadingMark[];
-      block: FullTextBlock;
-    }[] = [];
-    for (const [
-      index,
-      { block, translation, region, shared },
-    ] of placed.entries()) {
-      const [x0, y0, x1, y1] = region,
-        el = document.createElement("div");
-      el.className = "ft-block";
-      el.dataset.leafId = block.leaf_id;
-      blockInfo.set(el, {
-        page: n,
-        leafId: block.leaf_id,
-        region,
-        source: block.source,
-      });
-      el.dataset.type = block.type;
-      el.dataset.role = block.role;
-      place(el, region);
-      const cover = document.createElement("div");
-      cover.className = "ft-cover";
-      cover.dataset.leafId = block.leaf_id;
-      place(cover, coverBoxes[index]!);
-      coverLayer.append(cover);
-      coverItems.push({ el: cover, block, region: shared ?? region });
-      const html = markdown.parseInline(listMark(translation), {
-        async: false,
-      }) as string;
-      el.innerHTML = html;
-      const inside = marked[index]!;
-      if (inside.length) withMarks.push({ el, region, inside, block });
-      twin.append(el);
-      const key = [n, block.leaf_id, translation, region.join(",")].join(
-        "\u0000",
-      );
-      const known = fitted.get(key);
-      if (known) {
-        setSize(el, known.pt);
-        if (known.overflow) el.dataset.overflow = "true";
-      } else
-        fitting.push({
-          el,
-          html,
-          type: block.type,
-          box: [
-            ((x1 - x0) / 1000) * view.width,
-            ((y1 - y0) / 1000) * view.height,
-          ],
-          start: block.type === "title" ? TITLE_PT : START_PT,
-          key,
-        });
-    }
-    const fitAll = () => {
-      // All measured in the ruler first, then all written: a size written on
-      // the page between two measurements would lay the page out again.
-      const sizes = fitting.map((f) =>
-        fit(f.html, f.type, f.box[0], f.box[1], f.start, MIN_PT),
-      );
-      for (const [i, f] of fitting.entries()) {
-        const got = sizes[i]!;
-        fitted.set(f.key, got);
-        if (!f.el.isConnected) continue;
-        setSize(f.el, got.pt);
-        if (got.overflow) f.el.dataset.overflow = "true";
-        else delete f.el.dataset.overflow;
-      }
-    };
-    covers.set(n, {
-      page,
-      measured: measured(spans),
-      keep,
-      items: coverItems,
-    });
-    fitAll();
     offerAligned(n, twin, page);
+    // Where each marked block is set, in 0–1000 page coordinates: its bars
+    // stand beside the translation, as tall as it is set.
+    const [pw, ph] = cleanLayout.size;
+    const setBox = (el: HTMLElement, group: HTMLElement): Region => {
+      const left = group.offsetLeft,
+        top = group.offsetTop + el.offsetTop;
+      return [
+        (left / pw) * 1000,
+        (top / ph) * 1000,
+        ((left + group.offsetWidth) / pw) * 1000,
+        ((top + el.offsetHeight) / ph) * 1000,
+      ];
+    };
     // ADR 0076, spec 3.5: a mark on an aligned block is drawn under the
     // translated words paired with the original words it covers; a mark
     // drawn there no more has the block's bar, which stays for the rest.
     const drawnHere: TwinMark[] = [];
+    const withMarks = placed.flatMap((p, i) =>
+      marked[i]!.length ? [{ ...p, inside: marked[i]! }] : [],
+    );
     const box = withMarks.some((w) => alignmentOf(page, w.block))
       ? view.element.getBoundingClientRect()
       : null;
     const scale = box ? box.width / view.width : 1;
-    for (const { el, region, inside, block } of withMarks) {
+    for (const { el, inside, block, group } of withMarks) {
       const pairs = box && alignmentOf(page, block) ? alignedPairs(el) : null;
       const rest = inside.filter((m) => {
         if (!pairs?.length || m.kind !== "highlight" || !m.pdf) return true;
@@ -1234,32 +1075,44 @@ export function createFullTextLayer(
       });
       if (!rest.length) continue;
       el.dataset.marks = String(rest.length);
-      el.before(bars(region, rest, onMark));
+      twin.append(bars(setBox(el, group), rest, onMark));
     }
     if (drawnHere.length) drawnMarks.set(n, drawnHere);
     else drawnMarks.delete(n);
     paintTwinMarks();
-    // A face still on its way measures with the fallback's widths: fit again
-    // once the page's fonts are in.
+    // A face still on its way sets with the fallback's widths: set again
+    // once the page's fonts are in, the bars with it.
     if (document.fonts && document.fonts.status !== "loaded")
       void document.fonts.ready.then(() => {
-        if (twin?.isConnected && drawn.get(n) === page) fitAll();
+        if (!twin?.isConnected || built.get(n)?.page !== page) return;
+        for (const fit of refit) fit();
+        relink();
+        if (withMarks.length) {
+          built.delete(n);
+          draw(n);
+        }
       });
     // Region marks keep their box on the translated page.
     for (const m of pageMarks)
       if (m.kind === "region" && m.pdf)
         for (const [rx, ry, rw, rh] of m.pdf.rects) {
-          const box = document.createElement("div");
-          box.className = "ft-block ft-region-mark";
-          box.dataset.color = m.color;
-          Object.assign(box.style, {
+          const mark = document.createElement("div");
+          mark.className = "ft-region-mark";
+          mark.dataset.color = m.color;
+          Object.assign(mark.style, {
             left: `${(rx / view.width) * 100}%`,
             top: `${(ry / view.height) * 100}%`,
             width: `${(rw / view.width) * 100}%`,
             height: `${(rh / view.height) * 100}%`,
           });
-          twin.append(box);
+          twin.append(mark);
         }
+    // Blocks with a translation the layout could not place (spec 9.10):
+    // their original stays printed; the count is marked, the words on hover.
+    const set = new Set(placed.map((p) => p.block.leaf_id));
+    const unplaced = page.blocks.filter(
+      (b) => b.translation && !set.has(b.leaf_id),
+    );
     if (unplaced.length) {
       const badge = document.createElement("div");
       badge.className = "ft-unplaced";
@@ -1267,15 +1120,37 @@ export function createFullTextLayer(
       badge.title = unplaced.map((b) => b.translation).join("\n\n");
       twin.append(badge);
     }
+    contentReady.set(n, true);
+    settle(n, twin);
+  };
+  /** Opens the layout's clean PDF, letting the one before go. */
+  const takeSource = (next: TranslatedPageSource) => {
+    source = next;
+    layoutPages = new Map(
+      next.state === "ready" ? next.layout.pages.map((p) => [p.page, p]) : [],
+    );
+    const key = next.state === "ready" ? next.layout.key : null;
+    if (clean && clean.key !== key) {
+      for (const n of [...painting.keys()]) stopPainting(n);
+      for (const [n, base] of bases) if (base.kind === "clean") bases.delete(n);
+      clean.release();
+      clean = null;
+    }
+    if (next.state === "ready" && !clean) {
+      const held = acquireCleanPdf(next.layout.key, next.pdf);
+      clean = { key: next.layout.key, ...held };
+    }
   };
   return {
-    /** A PDF page was drawn (again): copy it and lay its translation over it. */
+    /** A PDF page was drawn (again): its translated page follows it. */
     page(view: PdfPageView) {
       views.set(view.page, view);
-      // Only drawn pages keep a copy; pages scrolled away let theirs go.
+      // Only drawn pages keep a picture; pages scrolled away let theirs go.
       for (const [n, v] of views)
         if (n !== view.page && !v.element.dataset.rendered) {
           v.element.querySelector(":scope > .ft-twin canvas")?.remove();
+          bases.delete(n);
+          stopPainting(n);
           views.delete(n);
         }
       draw(view.page);
@@ -1287,6 +1162,12 @@ export function createFullTextLayer(
       // laid out again, not every page drawn so far.
       for (const n of views.keys())
         if (drawn.get(n) !== data.get(n) || !drawn.has(n)) draw(n);
+    },
+    /** The layout and the clean PDF (ADR 0083), or why there are none. */
+    setLayout(next: TranslatedPageSource) {
+      if (next === source) return;
+      takeSource(next);
+      for (const n of views.keys()) draw(n);
     },
     setMarks(next: readonly ReadingMark[]) {
       marks = next;
@@ -1318,7 +1199,10 @@ export function createFullTextLayer(
       data.clear();
       drawn.clear();
       fitted.clear();
-      located.clear();
+      clean?.release();
+      sized.disconnect();
+      unlaid.clear();
+      clean = null;
       const root = container();
       if (root) {
         delete root.dataset.fulltext;

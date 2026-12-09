@@ -27,6 +27,22 @@ export interface PdfControls {
   go(page: number): void;
   zoomTo(zoom: ReadingPosition["zoom"]): void;
 }
+/** A link annotation of a page: where it is (0–1000 page coordinates). */
+export interface PdfPageLink {
+  readonly kind: "internal" | "external";
+  readonly page: number;
+  readonly box: PageBox;
+}
+/**
+ * A drawn page's links as another layer lays them (the translated page,
+ * reading-experience 3.5 “译文页上的链接”): the page's link annotations,
+ * and an anchor for one of them that previews, jumps, opens and takes the
+ * menu as the original page's own do.
+ */
+export interface PdfPageLinks {
+  list(): Promise<readonly PdfPageLink[]>;
+  anchor(link: PdfPageLink): HTMLAnchorElement;
+}
 /** One drawn PDF page: its box, its text layer and its size in PDF units at scale 1. */
 export interface PdfPageView {
   readonly page: number;
@@ -34,6 +50,8 @@ export interface PdfPageView {
   readonly text: HTMLElement;
   readonly width: number;
   readonly height: number;
+  /** The page's links, where the PDF view lays them. */
+  readonly links?: PdfPageLinks;
 }
 export interface ReaderOutlineEntry {
   /** null: the paper has no heading here; show the role name instead (ADR 0054). */

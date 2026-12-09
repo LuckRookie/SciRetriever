@@ -840,6 +840,7 @@ export default function Reader() {
       translationSummary?.target_language ??
       translation.settings.language,
     notify,
+    documentRef?.document_version_id ?? null,
   );
   const fullTextLayer = useRef<FullTextLayer | null>(null),
     fullTextMode = useRef(fullText.mode),
@@ -855,6 +856,9 @@ export default function Reader() {
   // Bumped whenever another view becomes active, so its twin layer catches up.
   const [viewToken, setViewToken] = useState(0);
   const appliedMode = useRef(new WeakMap<FullTextLayer, string>());
+  useEffect(() => {
+    fullTextLayer.current?.setLayout(fullText.layout);
+  }, [fullText.layout, ready, viewToken]);
   useEffect(() => {
     fullTextLayer.current?.setPages(fullText.pages);
   }, [fullText.pages, ready, viewToken]);
@@ -2260,6 +2264,7 @@ export default function Reader() {
     const twins = companionTwins.current,
       left = companionFrame.current;
     if (!twins || !left) return;
+    twins.setLayout(fullText.layout);
     twins.setPages(fullText.pages);
     twins.setMarks([]);
     const want = fullText.mode === "only" ? "only" : "off";
@@ -2269,7 +2274,13 @@ export default function Reader() {
     left.pdfColumns = 1;
     twins.setMode(want);
     requestAnimationFrame(restore);
-  }, [showPair, fullText.pages, fullText.mode, companionToken]);
+  }, [
+    showPair,
+    fullText.pages,
+    fullText.layout,
+    fullText.mode,
+    companionToken,
+  ]);
   const invalidMetadata =
     source.value?.kind === "metadata" &&
     detail.data &&

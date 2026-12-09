@@ -346,6 +346,13 @@ it("says why there is no translation, reads the original meanwhile without forge
       (request) =>
         new URL(request.url()).pathname === "/api/translation/fulltext/page",
     );
+    // ADR 0083: the translated pages' layout, read once for the version and language.
+    const layouts: URL[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/translation/fulltext/layout")
+        layouts.push(url);
+    });
     await page.reload();
     await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
     const body = (await pageRead).postDataJSON() as {
@@ -359,11 +366,22 @@ it("says why there is no translation, reads the original meanwhile without forge
     );
     await page.locator(".ft-twin[data-state='ready']").first().waitFor();
     expect(await says(page)).toBe("原");
+    expect(layouts.length).toBe(1);
+    expect(layouts[0]!.searchParams.get("target_language")).toBe("zh-Hans");
+    expect(layouts[0]!.searchParams.get("document_version_id")).toMatch(/\S/u);
+    // The server here holds no translation to lay out: the page keeps its
+    // original and says so, with no translation drawn over it.
+    expect(await page.locator(".ft-twin .ft-kept").first().innerText()).toBe(
+      "此页无法替换原文",
+    );
+    expect(await page.locator(".ft-twin .ft-block").count()).toBe(0);
     // The pair: each page with its translated page beside it.
     await readerLanguage(page, "bilingual");
     await expect
       .poll(() => ball(page).getAttribute("data-paired"))
       .toBe("true");
+    // Not read again for the same version and language.
+    expect(layouts.length).toBe(1);
     await shot(page, "pdf-bilingual");
     expect(asked).toEqual([]);
     expect(w.errors).toEqual([]);
