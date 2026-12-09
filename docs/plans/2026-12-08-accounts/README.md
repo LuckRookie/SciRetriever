@@ -55,3 +55,5 @@ Owner 2026-12-08：“三个 bug -> Agent 钥匙 ->然后一直做到第四期�
 - 2026-12-09：第三、四期完成，部署 f40289e0。账号库自动从 v1 升到 v3（只加表）；升级前用 SQLite 在线备份留了 `~/.sciretriever/accounts.sqlite.bak-v1-2026-12-09`（0600）。文献数 354,573 不变；MCP 经门户正常。
   - 回滚注意：退回 f40289e0 之前的版本前，先把账号库换回这份备份（旧版本不认识新表的版本号），并照前一条处理 `config.toml`。
   - 观察到的不稳定测试（单独跑都通过）：`web-supervisor` 的“stale saved target”、`configuration-source-probes` 的 admission、网页 `next-tasks` 的“列出打开的批次”，都只在多文件并行时失败过一次。
+- 2026-12-09：沙盒端到端检查（Owner：“建立一个虚拟环境进行测试”）。门户在 4190，HOME 在 `/workplace/home/duanjw/sbx-acct`，与真实库无关；脚本与截图在 `sandbox/runs/2026-12-09-accounts-sandbox/`。32 项全部通过：管理员用原密钥登录、建成员、首次改密码、三库互不可见、成员写系统配置被拒、钥匙只显示一次、凭钥匙的 MCP 只看见本人的库、吊销即 401、额度默认与单独设置、停用即断开与启用恢复、CLI `--account` 留下维护记录。
+  - 发现一个 bug：HOME 较深时，库进程的 socket 路径超过 107 字节，管理员库起不来，门户也不说原因（55 号在修）。
