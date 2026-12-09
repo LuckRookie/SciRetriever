@@ -1490,4 +1490,154 @@ doc.save(scriptArgs[0], "compress");
       await server.close();
     }
   });
+
+  it("places two side-by-side figure captions separately even with a narrow (~7.5pt) gutter and image-box regions", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-sidecaps-");
+    const pdfPath = join(dir, "side-by-side-captions.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-sidecaps.js");
+    // Full-width body paragraph above and below; in the middle band two plots
+    // sit side-by-side with a ~7.5pt horizontal gap between their captions:
+    //   Left caption:  x ≈ 108..345.5, y ≈ 322..342 (2 lines)
+    //   Right caption: x ≈ 353..504,   y ≈ 322..354 (3 lines, justified first line)
+    // Both caption leaves carry the figure image bbox above (y ≈ 206..311) rather
+    // than the caption text bbox, matching real MinerU output on side-by-side minipages.
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Times-Roman"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  // Plot boxes and kept axis labels inside y=206..311 (PDF bottom-up y=481..586)
+  "0.5 w 110 481 232 105 re S 360 481 136 105 re S",
+  "BT",
+  // Full-width top intro line (PDF y=600 -> top-down y≈182)
+  "/F1 10 Tf",
+  "1 0 0 1 108 600 Tm (Figure 2: Overview of training dynamics and estimator comparison across the full page width.) Tj",
+  // Kept axis labels inside right plot (PDF y=540, 500 -> top-down y≈252, 292)
+  "/F1 6 Tf",
+  "1 0 0 1 368 540 Tm (density) Tj",
+  "1 0 0 1 405 486 Tm (magnetization) Tj",
+  // Side-by-side captions below the two figures (PDF y=462, 451, 440 -> top-down y≈322, 333, 344)
+  "/F1 10 Tf",
+  // Left caption line 1 ends near x=345.5; right caption starts at x=353 (~7.5pt gutter)
+  "1 0 0 1 108 462 Tm (Figure 3: Eight example lattice configurations. We can see) Tj",
+  "1 0 0 1 108 451 Tm (that the lattices are either mostly positive or negative.) Tj",
+  "1 0 0 1 353 462 Tm (Figure 4:) Tj",
+  "1 0 0 1 404 462 Tm (Umbrella samples and) Tj",
+  "1 0 0 1 353 451 Tm (reweighted histogram. We denote the) Tj",
+  "1 0 0 1 353 440 Tm (two umbrellas as ua and ub.) Tj",
+  // Full-width body paragraph below (PDF y=400 -> top-down y≈382)
+  "1 0 0 1 108 400 Tm (We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-fig2-cap",
+            type: "caption",
+            role: "methods",
+            region: [176, 225, 825, 252],
+            source:
+              "Figure 2: Overview of training dynamics and estimator comparison across the full page width.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-fig3-img",
+            type: "image",
+            role: "methods",
+            region: [179, 260, 560, 393],
+            source: "",
+            translated: false,
+          },
+          {
+            leaf_id: "leaf-fig3-cap",
+            type: "caption",
+            role: "methods",
+            // Image bbox above the caption text
+            region: [179, 260, 560, 393],
+            source:
+              "Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-fig4-img",
+            type: "image",
+            role: "methods",
+            region: [588, 260, 810, 393],
+            source: "",
+            translated: false,
+          },
+          {
+            leaf_id: "leaf-fig4-cap",
+            type: "caption",
+            role: "methods",
+            // Image bbox above the caption text
+            region: [588, 260, 810, 393],
+            source:
+              "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrellas as ua and ub.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-body-below",
+            type: "text",
+            role: "results-discussion",
+            region: [176, 480, 825, 515],
+            source:
+              "We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("sidecaps-pdf"),
+      shaHex("sidecaps-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+
+    const fig3Group = p1.groups.find((g) =>
+      g.items.some((i) => i.leaf_id === "leaf-fig3-cap"),
+    );
+    const fig4Group = p1.groups.find((g) =>
+      g.items.some((i) => i.leaf_id === "leaf-fig4-cap"),
+    );
+    expect(fig3Group).toBeDefined();
+    expect(fig4Group).toBeDefined();
+    expect(fig3Group).not.toBe(fig4Group);
+    // Left and right side-by-side captions occupy disjoint horizontal boxes.
+    expect(fig3Group!.box[2]).toBeLessThan(fig4Group!.box[0]);
+
+    // Clean PDF removed all caption text while preserving plot axis labels.
+    const clean = await extractPdfGeometry(cleanPdfPath, runtime);
+    const remaining = clean.pages[0]!.lines.map((l) => l.text).join(" ");
+    expect(remaining).not.toContain("Figure 3");
+    expect(remaining).not.toContain("Figure 4");
+    expect(remaining).toContain("density");
+    expect(remaining).toContain("magnetization");
+  });
 });

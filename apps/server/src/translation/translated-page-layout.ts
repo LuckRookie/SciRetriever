@@ -200,7 +200,7 @@ function detectGuttersInLines(
       const left = a.tight[0] <= b.tight[0] ? a : b;
       const right = left === a ? b : a;
       const gap = right.tight[0] - left.tight[2];
-      if (gap < 8) continue;
+      if (gap < 6.5) continue;
       if (
         left.tight[2] - left.tight[0] < W * 0.12 ||
         right.tight[2] - right.tight[0] < W * 0.12
@@ -257,19 +257,43 @@ function detectGuttersInLines(
   let runStart = -1;
   let runMaxSupport = 0;
   const pushGutter = (startBin: number, endBin: number, maxSup: number) => {
-    const x0 = ox + startBin * binSize;
-    const x1 = ox + endBin * binSize;
-    if (x1 - x0 < 8) return;
+    const binX0 = ox + startBin * binSize;
+    const binX1 = ox + endBin * binSize;
+    const mid = (binX0 + binX1) / 2;
+    // Refine quantized bin edges to the exact horizontal gap between adjacent
+    // non-crossing columns so a narrow 7-8pt minipage/caption gutter is not
+    // lost to 2pt bin rounding.
+    let exactX0 = binX0 - binSize;
+    let exactX1 = binX1 + binSize;
+    let sawLeft = false;
+    let sawRight = false;
+    for (const l of narrow) {
+      if (l.non_space_count < 3 && l.tight[2] - l.tight[0] < 12) continue;
+      if (l.tight[2] <= mid) {
+        if (!sawLeft || l.tight[2] > exactX0) {
+          exactX0 = l.tight[2];
+          sawLeft = true;
+        }
+      } else if (l.tight[0] >= mid) {
+        if (!sawRight || l.tight[0] < exactX1) {
+          exactX1 = l.tight[0];
+          sawRight = true;
+        }
+      }
+    }
+    const x0 = sawLeft ? Math.max(binX0 - binSize, exactX0) : binX0;
+    const x1 = sawRight ? Math.min(binX1 + binSize, exactX1) : binX1;
+    if (x1 - x0 < 6.5) return;
     // Do not treat a narrow wrapped side-float (e.g. a 2-line wraptable caption
     // occupying < 22% of page width) as a multi-column gutter.
     if (maxSup < 4) {
-      const mid = (x0 + x1) / 2;
+      const refinedMid = (x0 + x1) / 2;
       let leftMaxW = 0;
       let rightMaxW = 0;
       for (const l of narrow) {
         const lw = l.tight[2] - l.tight[0];
-        if (l.tight[2] <= mid + 2 && lw > leftMaxW) leftMaxW = lw;
-        else if (l.tight[0] >= mid - 2 && lw > rightMaxW) rightMaxW = lw;
+        if (l.tight[2] <= refinedMid + 2 && lw > leftMaxW) leftMaxW = lw;
+        else if (l.tight[0] >= refinedMid - 2 && lw > rightMaxW) rightMaxW = lw;
       }
       if (Math.min(leftMaxW, rightMaxW) < W * 0.22) return;
     }
@@ -1749,7 +1773,8 @@ function collectGroupObstacles(
         const b = merged[j]!;
         const gapX = Math.max(0, Math.max(b[0] - a[2], a[0] - b[2]));
         const gapY = Math.max(0, Math.max(b[1] - a[3], a[1] - b[3]));
-        if (gapX > 14 || gapY > 12) continue;
+        const maxMergeGapX = gapY === 0 && rectOverlapY(a, b) >= 24 ? 24 : 14;
+        if (gapX > maxMergeGapX || gapY > 12) continue;
         const u = unionBoxes([a, b]);
         if (overlapsItemLine(u, 1)) continue;
         merged[i] = u;
@@ -2295,15 +2320,21 @@ export function planPageLayout(
       Math.max(...vls.map((v) => (v.trailing ? v.main_right : v.tight[2]))),
     );
 
-    // If another placed item sits to the right on the same horizontal band
+    // If another placed item sits beside this one on the same horizontal band
     // (e.g. side-by-side subfigure captions `(a)`, `(b)`, `(c)`), cap right_x
-    // before that sibling so side-by-side groups do not overlap horizontally.
+    // before any right sibling and do not treat the item as centered/right-aligned
+    // across the full column width.
     let colRightLimit = cb.right;
+    let hasSideSibling = false;
     for (const other of enriched) {
       if (other.leaf.leaf_id === leaf.leaf_id || other.colKey !== colKey)
         continue;
-      if (other.box[0] >= box[2] + 4 && rectOverlapY(box, other.box) > 0) {
+      if (rectOverlapY(box, other.box) <= 0) continue;
+      if (other.box[0] >= box[2] + 4) {
         colRightLimit = Math.min(colRightLimit, other.box[0] - 6);
+        hasSideSibling = true;
+      } else if (box[0] >= other.box[2] + 4) {
+        hasSideSibling = true;
       }
     }
 
@@ -2350,6 +2381,7 @@ export function planPageLayout(
     const isCentered =
       !trailing &&
       !isJustified &&
+      !hasSideSibling &&
       vls.every(
         (v) =>
           Math.abs((v.tight[0] + v.tight[2]) / 2 - colCenter) <= 8 &&
@@ -2375,7 +2407,12 @@ export function planPageLayout(
           vls[0]!.tight[0] > cb.left + colWidth * 0.22;
 
     const isRightAligned =
-      !trailing && !isJustified && !isCentered && allFlushRight && raggedLeft;
+      !trailing &&
+      !isJustified &&
+      !isCentered &&
+      !hasSideSibling &&
+      allFlushRight &&
+      raggedLeft;
 
     const rightX = isCentered ? round2(cb.right) : candidateRightX;
     if (isCentered) {
