@@ -66,6 +66,45 @@ const OVERFLOW_REASON =
   "字号已缩到下限，这一组译文仍超出原文所占的区域，与下方内容重叠";
 
 /**
+ * The words of a text as spec 6.3 compares them: compatibility forms,
+ * lower case, a formula's commands left out, a word broken at a line end
+ * by a hyphen joined again; a word is a run of letters and digits.
+ */
+const printWords = (s: string) =>
+  s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\\[a-z]+/gu, " ")
+    .replace(/(?<=\p{L})[-­‐]\s+(?=\p{L})/gu, "")
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+/** A page's text layer as `inPrint` reads it. */
+export interface PrintedText {
+  readonly words: ReadonlySet<string>;
+  /** Its letters and digits run together, for a word the layer split. */
+  readonly run: string;
+}
+/** The words of a page's text layer, its spans kept apart. */
+export function printedText(text: string): PrintedText {
+  const words = printWords(text);
+  return { words: new Set(words), run: words.join("") };
+}
+/** Words this long are also looked for inside the run of the text layer. */
+const RUN_WORD = 4;
+/**
+ * Whether any word of a block's original is on the page's text layer
+ * (spec 9.10 “对上叶块”): a block none of whose words is there is words
+ * inside a figure (a compound's number, a panel's letter), never on the
+ * text layer, and is not marked unplaced. A page with no text read at
+ * all decides nothing: every block counts as printed.
+ */
+export function inPrint(source: string, page: PrintedText): boolean {
+  if (!page.words.size) return true;
+  return printWords(source).some(
+    (w) => page.words.has(w) || (w.length >= RUN_WORD && page.run.includes(w)),
+  );
+}
+
+/**
  * The letters and digits of a text, compared alike in the parser's source
  * and a mark's quote: a formula keeps its letters ("$J - V$" is the print's
  * "J–V") without its commands, and Greek letters are left out on both
@@ -801,7 +840,7 @@ export function createFullTextLayer(
   /**
    * The page's translation set by its layout (spec 9.10 “浏览器排版”):
    * each group a box at its place in a layer as large as the page in
-   * points, scaled with the page; its items flowing in it. Returns the
+   * points, scaled with the page; its items at their originals' places. Returns the
    * blocks set, with what marks and menus read of them.
    */
   const setGroups = (
@@ -1109,10 +1148,20 @@ export function createFullTextLayer(
         }
     // Blocks with a translation the layout could not place (spec 9.10):
     // their original stays printed; the count is marked, the words on hover.
+    // Words inside a figure, none of them on the original page's text
+    // layer, stay in the figure unmarked.
     const set = new Set(placed.map((p) => p.block.leaf_id));
-    const unplaced = page.blocks.filter(
-      (b) => b.translation && !set.has(b.leaf_id),
-    );
+    let printed: PrintedText | null = null;
+    const unplaced = page.blocks.filter((b) => {
+      if (!b.translation || set.has(b.leaf_id)) return false;
+      printed ??= printedText(
+        [...view.text.querySelectorAll("span")]
+          .filter((s) => !s.querySelector("span"))
+          .map((s) => s.textContent ?? "")
+          .join(" "),
+      );
+      return inPrint(b.source, printed);
+    });
     if (unplaced.length) {
       const badge = document.createElement("div");
       badge.className = "ft-unplaced";

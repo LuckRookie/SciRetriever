@@ -3,20 +3,37 @@ import katex from "katex";
 import { escape as e, imagePlaceholder } from "./dom.js";
 import { renderTable } from "./table.js";
 
-const math = (text: string, displayMode: boolean) =>
-  katex.renderToString(text, {
-    displayMode,
-    trust: false,
-    // Parsed text puts plain Unicode in formulas (“177–178^{\circ}C”): drawn
-    // as it is rather than as a red error; anything else stays strict.
-    strict: (code: string) =>
-      code === "unknownSymbol" || code === "unicodeTextInMathMode"
-        ? "ignore"
-        : "error",
-    throwOnError: false,
-    maxExpand: 1000,
-    maxSize: 20,
-  });
+/**
+ * Macros KaTeX lacks but stored text uses: `\\AA` (ångström, a text-mode
+ * command in LaTeX) is refused in math mode. Only the drawing changes; the
+ * stored text keeps what it says.
+ */
+const MACROS: Record<string, string> = { "\\AA": "\\text{Å}" };
+/**
+ * A formula KaTeX cannot parse is shown as its source, in the text's own
+ * colour, the parser's message on hover: never as red text.
+ */
+const math = (text: string, displayMode: boolean) => {
+  try {
+    return katex.renderToString(text, {
+      displayMode,
+      trust: false,
+      // Parsed text puts plain Unicode in formulas (“177–178^{\circ}C”): drawn
+      // as it is rather than as an error; anything else stays strict.
+      strict: (code: string) =>
+        code === "unknownSymbol" || code === "unicodeTextInMathMode"
+          ? "ignore"
+          : "error",
+      throwOnError: true,
+      macros: { ...MACROS },
+      maxExpand: 1000,
+      maxSize: 20,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return `<span class="katex-error" title="${e(reason)}">${e(text)}</span>`;
+  }
+};
 /** Raw markup is escaped except for rebuilt table structure. Media are filled only by the document owner. */
 function createMarkdown(allowFragments: boolean) {
   const instance: Marked = new Marked({

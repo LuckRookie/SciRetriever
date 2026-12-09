@@ -671,3 +671,187 @@ it("shows the original page and says why when a page cannot be cleaned or the la
     await w.close();
   }
 }, 180000);
+
+/**
+ * A page of a three-line paragraph, a heading, a one-line paragraph, and
+ * two single lines close together.
+ */
+function placesPdf(): Buffer {
+  return onePagePdf([
+    line(720, [
+      ["F1", "Experimental methods were carried out as follows in every case,"],
+    ]),
+    line(708, [
+      ["F1", "with the samples dried overnight before each measurement run,"],
+    ]),
+    line(696, [
+      ["F1", "and stored under argon until they were weighed again."],
+    ]),
+    line(672, [["F1", "Results"]]),
+    line(652, [
+      ["F1", "Crystal data were collected at low temperature on the device."],
+    ]),
+    line(600, [["F1", "Short line one."]]),
+    line(588, [["F1", "Short line two."]]),
+  ]);
+}
+
+it("starts each item at its original's first line, pushes the next one down only after a longer one, sets a sans-serif original in Hei, and leaves words inside a figure unmarked (spec 9.10)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: { sourcePdf: placesPdf() },
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(SPANS).first().waitFor();
+    const methods = [
+      await pointsOf(page, ["Experimental"]),
+      await pointsOf(page, ["with the"]),
+      await pointsOf(page, ["and stored"]),
+    ];
+    const results = await pointsOf(page, ["Results"]),
+      crystal = await pointsOf(page, ["Crystal"]),
+      one = await pointsOf(page, ["Short line one"]),
+      two = await pointsOf(page, ["Short line two"]);
+    const right = Math.max(...methods.map((l) => l[2]));
+    await serveBlocks(page, [
+      block(
+        "methods",
+        "Experimental methods were carried out as follows in every case, with the samples dried overnight before each measurement run, and stored under argon until they were weighed again.",
+        // Far shorter than its three lines.
+        "实验方法如下。",
+      ),
+      { ...block("results", "Results", "结果"), type: "title" },
+      block(
+        "crystal",
+        "Crystal data were collected at low temperature on the device.",
+        "晶体数据在低温下收集（$\\lambda = 0.71073\\AA$）。",
+      ),
+      block(
+        "one",
+        "Short line one.",
+        // Far longer than its one line: it reaches past the next item's start.
+        "第一句短句的译文比原文长得多，".repeat(5),
+      ),
+      block("two", "Short line two.", "第二句短句。"),
+      // Words inside a figure (none on the text layer), and a paragraph
+      // on it that the layout could not place.
+      block("figure", "MeO $^{t}$Bu", "甲氧基 叔丁基"),
+      block("lost", "Crystal data were collected", "未能放置的一段"),
+    ]);
+    await translatedLayout(page, {
+      pages: [
+        layoutPage(
+          1,
+          [
+            {
+              box: [72, methods[0]![1], right, crystal[3] + 12],
+              items: [
+                layoutItem("methods", methods, {
+                  align: "justify",
+                  right_x: right,
+                }),
+                layoutItem("results", [results], {
+                  bold: true,
+                  font_size: 12,
+                  serif: false,
+                  right_x: right,
+                }),
+                layoutItem("crystal", [crystal], {
+                  right_x: right,
+                  serif: true,
+                }),
+              ],
+            },
+            {
+              box: [72, one[1], 300, one[1] + 160],
+              items: [
+                layoutItem("one", [[72, one[1], 300, one[3]]], {
+                  right_x: 300,
+                }),
+                layoutItem("two", [[72, two[1], 300, two[3]]], {
+                  right_x: 300,
+                }),
+              ],
+            },
+          ],
+          { unplaced: ["figure", "lost"] },
+        ),
+      ],
+    });
+    await readerLanguage(page, "bilingual");
+    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
+    await page.locator(`${TWIN} .ft-block[data-leaf-id="two"]`).waitFor();
+    await shot(page, "places-page.png");
+    const mid = (l: { top: number; bottom: number }) => (l.top + l.bottom) / 2;
+    const middleOf = (b: Box) => (b[1] + b[3]) / 2;
+    const at = async (leaf: string) =>
+      (await placeOf(page, `.ft-block[data-leaf-id="${leaf}"]`))!;
+
+    // A short translation leaves space below it: the heading and the next
+    // paragraph are still at their own heights.
+    const methodsSet = await at("methods"),
+      resultsSet = await at("results"),
+      crystalSet = await at("crystal");
+    expect(methodsSet.lines.length).toBe(1);
+    expect(
+      Math.abs(mid(methodsSet.lines[0]!) - middleOf(methods[0]!)),
+    ).toBeLessThan(2);
+    expect(
+      Math.abs(mid(resultsSet.lines[0]!) - middleOf(results)),
+    ).toBeLessThan(2);
+    expect(
+      Math.abs(mid(crystalSet.lines[0]!) - middleOf(crystal)),
+    ).toBeLessThan(2);
+    expect(resultsSet.box.top - methodsSet.box.bottom).toBeGreaterThan(20);
+
+    // A longer translation pushes the next item down, right after it.
+    const oneSet = await at("one"),
+      twoSet = await at("two");
+    expect(oneSet.lines.length).toBeGreaterThanOrEqual(3);
+    expect(twoSet.box.top).toBeGreaterThanOrEqual(oneSet.box.bottom - 0.5);
+    expect(twoSet.box.top - oneSet.box.bottom).toBeLessThan(12);
+    expect(mid(twoSet.lines[0]!) - middleOf(two)).toBeGreaterThan(10);
+    expect(twoSet.size).toBeCloseTo(9.4, 2);
+    expect(await page.locator(`${TWIN} .ft-overflow`).count()).toBe(0);
+
+    // The face follows the original: Hei for a sans-serif one, Song for a
+    // serif one and for an item without the field (an older layout).
+    const face = (leaf: string) =>
+      page
+        .locator(`${TWIN} .ft-block[data-leaf-id="${leaf}"]`)
+        .evaluate((el) => ({
+          face: (el as HTMLElement).dataset.face,
+          family: getComputedStyle(el).fontFamily,
+        }));
+    const hei = await face("results");
+    expect(hei.face).toBe("sans");
+    expect(hei.family).toMatch(/^"Noto Sans SC"/u);
+    expect(hei.family).toMatch(/sans-serif$/u);
+    for (const leaf of ["methods", "crystal", "one"]) {
+      const song = await face(leaf);
+      expect(song.face).toBe("serif");
+      expect(song.family).toMatch(/^"Noto Serif SC"/u);
+    }
+
+    // `\AA` is drawn by KaTeX, not refused in red.
+    const crystalBlock = page.locator(
+      `${TWIN} .ft-block[data-leaf-id="crystal"]`,
+    );
+    expect(await crystalBlock.locator(".katex").count()).toBe(1);
+    expect(await page.locator(`${TWIN} .katex-error`).count()).toBe(0);
+
+    // The figure's words are not marked; the paragraph on the text layer is.
+    const badge = page.locator(`${TWIN} .ft-unplaced`);
+    expect(await badge.innerText()).toBe("1 段未放置");
+    expect(await badge.getAttribute("title")).toBe("未能放置的一段");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);

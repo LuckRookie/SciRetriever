@@ -280,6 +280,7 @@ export function layoutItem(
     font_size: number;
     bold: boolean;
     italic: boolean;
+    serif: boolean;
     color: string;
     line_pitch: number;
     trailing: { text: string; right: number; leader: boolean } | null;

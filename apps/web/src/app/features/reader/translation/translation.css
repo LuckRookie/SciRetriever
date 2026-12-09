@@ -255,8 +255,8 @@
   /* ADR 0083, document spec 9.10: the translation lies on a layer with no
      ground over the clean page. The layer is as large as the page in
      points and scaled with the page, so the lines are the same at every
-     zoom. Each group stands where its original lines stood; its items
-     flow in it. */
+     zoom. Each group stands where its original lines stood; each item
+     starts at its original's first line, or under a longer one before. */
   .ft-flow {
     position: absolute;
     top: 0;
@@ -268,8 +268,8 @@
     position: absolute;
     box-sizing: border-box;
     font-family:
-      "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC",
-      serif;
+      "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "思源宋体",
+      "Songti SC", serif;
     font-kerning: normal;
     word-break: break-word;
     overflow-wrap: break-word;
@@ -278,6 +278,13 @@
     --mark-c: 247 203 45;
     box-sizing: border-box;
     text-align: start;
+  }
+  /* Spec 9.10 “字体按 serif”: a serif original in the Song face (the
+     group's), a sans-serif one in the Hei face. */
+  .ft-block[data-face="sans"] {
+    font-family:
+      "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "思源黑体",
+      "PingFang SC", sans-serif;
   }
   .ft-block[data-align="justify"] {
     text-align: justify;
@@ -305,6 +312,9 @@
     /* A label is Latin (“•”, “(a)”, “C.1”): the print's kind of face, not
        the CJK face's narrow middle dot. */
     font-family: "Source Serif 4", "Times New Roman", "Liberation Serif", serif;
+  }
+  .ft-block[data-face="sans"] .ft-hang {
+    font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
   }
   /* A trailing number (a contents page's) at the original's right edge,
      joined by dots where the original's were. */

@@ -8,7 +8,11 @@
  */
 import { describe, expect, it } from "vitest";
 import type { TranslatedPageItem } from "@sciretriever/contracts";
-import { linesRegion } from "../src/app/features/reader/translation/fulltext-layer.js";
+import {
+  inPrint,
+  linesRegion,
+  printedText,
+} from "../src/app/features/reader/translation/fulltext-layer.js";
 import {
   baseSize,
   COEFFICIENT,
@@ -136,6 +140,31 @@ describe("the words set", () => {
     expect(text).toBe("C.1 变分界（公式 $(29)$）和 IWAE 界。");
     expect(html).toContain('class="katex"');
     expect(html).toContain('<span class="ft-hang"');
+  });
+});
+
+describe("words inside a figure (spec 9.10 “对上叶块”)", () => {
+  const page = printedText(
+    "Fig. 2 Synthesis of com- pounds 1a and 2b . Hydrogen bonds stabilize the 3,5-diamino ring",
+  );
+  it("are not on the text layer: none of the block's words is there", () => {
+    // A structure's labels and a panel's letters drawn in the figure.
+    expect(inPrint("MeO $^{t}$Bu", page)).toBe(false);
+    expect(inPrint("4c", page)).toBe(false);
+    expect(inPrint("(c)", page)).toBe(false);
+    expect(inPrint("→", page)).toBe(false);
+  });
+  it("a block with any word on the text layer is printed, and still marked when not placed", () => {
+    expect(inPrint("Hydrogen bonds", page)).toBe(true);
+    expect(inPrint("compounds $\\mathbf{1a}$", page)).toBe(true);
+    // A word broken at a line end, or split by the text layer.
+    expect(inPrint("compounds", page)).toBe(true);
+    expect(inPrint("stabilize", printedText("stabi lize"))).toBe(true);
+    // A short word is matched only whole: “a” is not inside “and”.
+    expect(inPrint("a", printedText("and then"))).toBe(false);
+  });
+  it("a page with no text read decides nothing", () => {
+    expect(inPrint("(c)", printedText(""))).toBe(true);
   });
 });
 

@@ -50,6 +50,26 @@ it("keeps glued inline formulas inline and draws plain Unicode in a formula", ()
   expect(html.match(/class="katex-display"/g)).toHaveLength(1);
 });
 
+it("draws \\AA as an ångström and a formula KaTeX refuses as its source, never in red", () => {
+  // Nature Communications p. 8: “(λ = 0.71073\AA)”, a text-mode command
+  // KaTeX refuses in math mode.
+  const html = markdown.parseInline("波长 $\\lambda = 0.71073\\AA$。", {
+    async: false,
+  }) as string;
+  expect(html).toContain('class="katex"');
+  expect(html).not.toContain("katex-error");
+  expect(html).toContain("˚");
+  // The stored text is not rewritten: the TeX annotation keeps `\AA`.
+  expect(html).toContain("0.71073\\AA</annotation>");
+  const refused = markdown.parseInline("得 $\\notacommand{x}$。", {
+    async: false,
+  }) as string;
+  expect(refused).toMatch(
+    /<span class="katex-error" title="[^"]*">\\notacommand\{x\}<\/span>/u,
+  );
+  expect(refused).not.toMatch(/color|#cc0000/u);
+});
+
 // Real Chromium work reached 1.8 s under Full (36/12) load, too close to the 5 s default.
 it("renders corrected HTML tables with spans and math while refusing active markup and remote resources", async () => {
   const { build } = await import("esbuild");

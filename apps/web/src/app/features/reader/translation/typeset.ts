@@ -150,7 +150,9 @@ function holdClosing(block: HTMLElement) {
 }
 /**
  * One group's element: a box at the group's place holding its items, each
- * a `.ft-block` flowing under the one before. Each item keeps its
+ * a `.ft-block` at its original's place or under the one before (see
+ * `applyFit`), in the Song or the Hei face as its original is serif or
+ * not. Each item keeps its
  * original's first-line start (as an indent), its continuation start (as
  * its left padding), its right edge, alignment, weight, slant and colour;
  * a trailing number stands at its right, joined by dots where the
@@ -172,6 +174,9 @@ export function groupElement(
     el.className = "ft-block";
     el.dataset.leafId = item.leaf_id;
     el.dataset.align = item.align;
+    // Spec 9.10: a serif original in the Song face, a sans-serif one in the
+    // Hei face; a layout without the field (v1) counts as serif.
+    el.dataset.face = item.serif === false ? "sans" : "serif";
     const right = item.trailing ? item.trailing.right : item.right_x;
     Object.assign(el.style, {
       paddingLeft: `${Math.max(0, item.hang_x - x0)}px`,
@@ -209,9 +214,15 @@ export function groupElement(
 }
 /**
  * Writes a group's sizes for coefficient `k` and leading `lead` (times the
- * type): each item's type is its base size times `k`; the space above it
- * shrinks as the leading and the type do. Returns where the group's top
- * stands: its first line's middle on the original's first line's middle.
+ * type): each item's type is its base size times `k`. Each item starts
+ * where its original's first line stood (spec 9.10 “每项从原文首行的位置开始”),
+ * its first line's middle on that line's middle: a shorter translation
+ * leaves space below it, and the next item is still at its own place. An
+ * item set longer than its original, reaching past the next one's start,
+ * pushes that one down, the space between them shrunk as the leading and
+ * the type are. Returns where the group's top stands. The group is laid
+ * out (in the ruler) while this runs: each item's place is read from the
+ * one set before it.
  */
 export function applyFit(
   element: HTMLElement,
@@ -223,19 +234,44 @@ export function applyFit(
   lead: number,
 ): number {
   const blocks = element.children;
-  let top = group.box[1];
   const shrink = (k / COEFFICIENT) * (lead / LEADING);
+  const leadings = items.map(({ item }, i) => {
+    const el = blocks[i] as HTMLElement | undefined,
+      size = sizes[i]! * k,
+      // An item of one original line (a contents entry, a heading) keeps
+      // its original line's height, so a run of them does not drift down;
+      // never tighter than 1.2 times the type, never looser than the group's.
+      leading =
+        item.lines.length === 1
+          ? Math.min(
+              size * lead,
+              Math.max(size * TIGHT_LEADING, item.line_pitch),
+            )
+          : size * lead;
+    if (el) {
+      el.style.fontSize = `${size.toFixed(3)}px`;
+      el.style.lineHeight = `${leading.toFixed(3)}px`;
+      el.style.marginTop = "0px";
+    }
+    return leading;
+  });
+  const first = items[0]?.item.lines[0];
+  const top = first ? middle(first) - leadings[0]! / 2 : group.box[1];
+  element.style.top = `${top.toFixed(3)}px`;
+  if (items.length < 2) return top;
+  const origin = element.getBoundingClientRect().top;
+  let below = 0;
   items.forEach(({ item }, i) => {
     const el = blocks[i] as HTMLElement | undefined;
     if (!el) return;
-    const size = sizes[i]! * k,
-      leading = size * lead;
-    el.style.fontSize = `${size.toFixed(3)}px`;
-    el.style.lineHeight = `${leading.toFixed(3)}px`;
-    el.style.marginTop = `${(gaps[i]! * shrink).toFixed(3)}px`;
-    if (i === 0 && item.lines[0]) top = middle(item.lines[0]) - leading / 2;
+    if (i > 0) {
+      const line = item.lines[0];
+      const at = line ? middle(line) - leadings[i]! / 2 - top : -Infinity;
+      const margin = Math.max(gaps[i]! * shrink, at - below);
+      el.style.marginTop = `${margin.toFixed(3)}px`;
+    }
+    below = el.getBoundingClientRect().bottom - origin;
   });
-  element.style.top = `${top.toFixed(3)}px`;
   return top;
 }
 /**
