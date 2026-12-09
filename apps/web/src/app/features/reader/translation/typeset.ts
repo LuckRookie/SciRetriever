@@ -4,6 +4,7 @@ import type {
   TranslatedPageLayoutPage,
 } from "@sciretriever/contracts";
 import { markdown } from "../../../../reading/markdown.js";
+import { findInBlock, linkKey, numberings } from "./twin-links.js";
 
 /**
  * The translated page's type (ADR 0083 §3, document spec 9.10 “浏览器排版”).
@@ -13,8 +14,36 @@ import { markdown } from "../../../../reading/markdown.js";
  */
 /** The page's coefficient: translated type is the original's size times this. */
 export const COEFFICIENT = 0.94;
+/**
+ * The most a page's coefficient goes up to (spec 9.10 “本页系数取放得下的最大值”):
+ * the page's coefficient is the largest, from COEFFICIENT up to this, at
+ * which every group of the page has room (see `fitPage`).
+ */
+export const CEILING = 1.15;
+/**
+ * Coefficients are tried on fixed steps, the same on every page: few
+ * sizes, since the browser measures each new size of a face afresh (slow
+ * for CJK faces, about a quarter of a second for a paragraph). The page's
+ * coefficient goes up from COEFFICIENT to CEILING in steps of RISE; a group
+ * that does not fit goes down towards the floor in steps of STEP.
+ */
+const RISE = 0.035;
+const STEP = 0.015;
+/** A coefficient on the steps: COEFFICIENT and `j` steps down (j < 0). */
+const gridK = (j: number) => Math.round((COEFFICIENT + j * STEP) * 1000) / 1000;
+/** A page's coefficient: COEFFICIENT and `j` steps up. */
+const riseK = (j: number) => Math.round((COEFFICIENT + j * RISE) * 1000) / 1000;
+/** The step the page set last chose: tried first on the next (its sizes are measured). */
+let recent = -1;
+/**
+ * Points an item may stand lower than it did at COEFFICIENT before a larger
+ * coefficient counts as pushing it away from its original's place.
+ */
+const PUSH_SLACK = 0.5;
 /** The lowest a group's coefficient goes, as a share of COEFFICIENT. */
 export const FLOOR = 0.8;
+/** The steps below COEFFICIENT that stay above the floor. */
+const BELOW = Math.floor((COEFFICIENT * (1 - FLOOR)) / STEP - 1e-9);
 /** Leading, times the type: CJK needs more than the original's (about 1.16). */
 export const LEADING = 1.4;
 /** The leading a group that does not fit is brought down to, step by step, before its type. */
@@ -38,6 +67,10 @@ export const listMark = (translation: string) =>
 export interface SetItem {
   readonly item: TranslatedPageItem;
   readonly translation: string;
+  /** The original's words as shown, for placing its colour runs; none: runs placed by the translation alone. */
+  readonly original?: string | undefined;
+  /** The translation unit the item belongs to: a paragraph split across columns or round a figure is one unit. */
+  readonly unit?: string | null | undefined;
 }
 /** How a group was set: its coefficient, its leading (times the type), and whether it still overflows. */
 export interface GroupFit {
@@ -169,7 +202,10 @@ export function groupElement(
     left: `${x0}px`,
     width: `${Math.max(1, x1 - x0)}px`,
   });
-  const blocks = items.map(({ item, translation }) => {
+  const placesToAvoid = avoidsOf(group);
+  for (const avoid of placesToAvoid) element.append(avoid.spacer, avoid.el);
+  if (placesToAvoid.length) avoids.set(element, placesToAvoid);
+  const blocks = items.map(({ item, translation, original }) => {
     const el = document.createElement("div");
     el.className = "ft-block";
     el.dataset.leafId = item.leaf_id;
@@ -207,11 +243,314 @@ export function groupElement(
       el.innerHTML = html;
     }
     holdClosing(el);
+    paintRuns(el, item.color_runs ?? [], original ?? "");
     element.append(el);
     return el;
   });
   return { element, blocks };
 }
+/** Points kept between the translation and a place it goes round. */
+const AVOID_GAP = 2;
+/** Less room than this beside a place, in points: the translation goes under it instead. */
+const AVOID_ROOM = 24;
+/** A place the translation goes round: a float as tall as it, on the side away from the text. */
+interface Avoid {
+  readonly el: HTMLElement;
+  /** A float of no width before it, as tall as from the float above to its top. */
+  readonly spacer: HTMLElement;
+  readonly box: readonly [number, number, number, number];
+  readonly side: "left" | "right";
+}
+const avoids = new WeakMap<HTMLElement, readonly Avoid[]>();
+/**
+ * A group's obstacles (spec 9.10 “避让区”: a table, a figure, their
+ * captions, words left unplaced) as floats the translation flows round:
+ * each on the side of the group it is nearer, as wide as from that edge
+ * to its far side and a little more, so the lines beside it end short of
+ * it; one leaving too little room beside it takes the whole width, and the
+ * lines go on below it. Their heights are written by `applyFit`, which
+ * knows where the group's top stands.
+ */
+function avoidsOf(group: TranslatedPageGroup): Avoid[] {
+  const [gx0, , gx1] = group.box,
+    width = gx1 - gx0;
+  const out = [...(group.obstacles ?? [])]
+    .filter((b) => b[2] > gx0 && b[0] < gx1 && b[3] > b[1])
+    .sort((a, b) => a[1] - b[1] || a[0] - b[0])
+    .map((box): Avoid => {
+      const left = box[0] - gx0,
+        right = gx1 - box[2];
+      const side = left >= right ? "right" : "left";
+      let wide =
+        side === "right" ? gx1 - box[0] + AVOID_GAP : box[2] - gx0 + AVOID_GAP;
+      if (Math.max(left, right) < AVOID_ROOM) wide = width;
+      const el = document.createElement("span");
+      el.className = "ft-avoid";
+      el.dataset.side = side;
+      el.setAttribute("aria-hidden", "true");
+      Object.assign(el.style, {
+        float: side,
+        clear: side,
+        width: `${Math.max(0, Math.min(width, wide)).toFixed(3)}px`,
+      });
+      // A float's margin keeps lines away as its box does: the space above
+      // it is a float of no width, which lines pass.
+      const spacer = document.createElement("span");
+      spacer.className = "ft-avoid";
+      spacer.setAttribute("aria-hidden", "true");
+      Object.assign(spacer.style, { float: side, clear: side, width: "0px" });
+      return { el, spacer, box, side };
+    });
+  return out;
+}
+/**
+ * Writes the floats' heights for a group whose top stands at `top`: each
+ * float's top as high as floats may go (not above an earlier float's top,
+ * below an earlier one on its side); the spacer before it as tall as from
+ * there to its obstacle's top, the float as tall as the obstacle.
+ */
+function placeAvoids(element: HTMLElement, top: number) {
+  const list = avoids.get(element);
+  if (!list) return;
+  let highest = 0;
+  const bottom = { left: 0, right: 0 };
+  for (const { el, spacer, box, side } of list) {
+    const from = box[1] - top,
+      to = box[3] - top;
+    const at = Math.max(highest, bottom[side]);
+    const gap = Math.max(0, from - at),
+      height = Math.max(0, to - at - gap);
+    spacer.style.height = `${gap.toFixed(3)}px`;
+    el.style.height = `${height.toFixed(3)}px`;
+    highest = at + gap;
+    bottom[side] = at + gap + height;
+  }
+}
+/** A text's words in a colour of their own, as one span per text node they cover. */
+function paint(range: Range, color: string) {
+  const root = range.commonAncestorContainer;
+  const nodes: Text[] = [];
+  if (root instanceof Text) nodes.push(root);
+  else {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode())
+      if (range.intersectsNode(n) && !n.parentElement?.closest(".katex"))
+        nodes.push(n as Text);
+  }
+  const parts = nodes.map((node) => ({
+    node,
+    from: node === range.startContainer ? range.startOffset : 0,
+    to: node === range.endContainer ? range.endOffset : node.length,
+  }));
+  for (const { node, from, to } of parts) {
+    if (to <= from) continue;
+    if (to < node.length) node.splitText(to);
+    const words = from > 0 ? node.splitText(from) : node;
+    const span = document.createElement("span");
+    span.className = "ft-color";
+    span.style.color = color;
+    words.before(span);
+    span.append(words);
+  }
+}
+/** What parts the numbers of a citation list (“1,2”, “3–9”). */
+const CITE_LIST = /[,，–—-]/u;
+/** Brackets a citation stands in: half and full width. */
+const OPEN = /[([（【［]/u,
+  CLOSE = /[)\]）】］]/u;
+/** Whether a place in a text, given the text before it, stands inside brackets. */
+const bracketed = (before: string) => {
+  let depth = 0;
+  for (const ch of before)
+    if (OPEN.test(ch)) depth++;
+    else if (CLOSE.test(ch) && depth > 0) depth--;
+  return depth > 0;
+};
+const ALNUM = /[A-Za-z0-9]/u;
+/** A text as `linkKey` compares it, with whether a blank stood before each letter. */
+interface Keyed {
+  readonly text: string;
+  readonly spaced: readonly boolean[];
+}
+function keyed(original: string): Keyed {
+  let text = "",
+    blank = false;
+  const spaced: boolean[] = [];
+  for (const ch of original.normalize("NFKC")) {
+    if (/\s/u.test(ch)) {
+      blank = true;
+      continue;
+    }
+    text += ch;
+    spaced.push(blank);
+    blank = false;
+  }
+  return { text, spaced };
+}
+/** Where `needle` stands in a text; `alone`: not inside a longer word or number (as `findInBlock` counts it). */
+function placesIn(
+  { text, spaced }: Keyed,
+  needle: string,
+  alone: boolean,
+): number[] {
+  const out: number[] = [];
+  for (
+    let at = text.indexOf(needle);
+    at >= 0;
+    at = text.indexOf(needle, at + 1)
+  ) {
+    const end = at + needle.length;
+    if (
+      alone &&
+      !(
+        (at === 0 || spaced[at] || !ALNUM.test(text[at - 1]!)) &&
+        (end >= text.length || spaced[end] || !ALNUM.test(text[end]!))
+      )
+    )
+      continue;
+    out.push(at);
+  }
+  return out;
+}
+/** Every place of `needle` in a block's shown words (see `findInBlock`), in order. */
+function rangesIn(block: HTMLElement, needle: string, alone: boolean): Range[] {
+  const out: Range[] = [];
+  for (let k = 0; ; k++) {
+    const range = findInBlock(block, needle, k, alone);
+    if (!range) return out;
+    out.push(range);
+  }
+}
+/** Whether a range of a block stands inside brackets. */
+function rangeBracketed(block: HTMLElement, range: Range): boolean {
+  const before = document.createRange();
+  before.setStart(block, 0);
+  before.setEnd(range.startContainer, range.startOffset);
+  return bracketed(before.toString());
+}
+/**
+ * The places in the translation of the original's places `chosen` (by
+ * their order among all `source` places of the same words): the same
+ * order when both texts have the words as often; else, when every chosen
+ * place is a bracketed one (a citation), the same order among the
+ * bracketed places, when both have as many; else none (spec 9.10 颜色片段:
+ * 宁可不染，也不染错).
+ */
+function matchPlaces(
+  sourceText: Keyed,
+  source: readonly number[],
+  chosen: readonly number[],
+  block: HTMLElement,
+  ranges: readonly Range[],
+): Range[] {
+  if (ranges.length === source.length) return chosen.map((i) => ranges[i]!);
+  const inS = source.flatMap((p, i) =>
+    bracketed(sourceText.text.slice(0, p)) ? [i] : [],
+  );
+  const inT = ranges.filter((r) => rangeBracketed(block, r));
+  if (inS.length !== inT.length || !chosen.every((i) => inS.includes(i)))
+    return [];
+  return chosen.map((i) => inT[inS.indexOf(i)]!);
+}
+/**
+ * An item's colour runs (spec 9.10 “颜色片段”: a citation, a link, a word
+ * in an accent colour) in their colour where the translation has the same
+ * words, found as a link's words are (`twin-links.ts`): the run's words,
+ * else their numbering. The runs with the same words are placed by their
+ * order among all the places of those words in the original item, not
+ * among the runs alone: all of them when every place is a run; else the
+ * bracketed places (citations) when the runs are as many as those; else
+ * the run is not placed. Each is then coloured at its place in the
+ * translation (`matchPlaces`); a run that cannot be placed for certain is
+ * left uncoloured. A formula whose shown words are exactly a run's (a
+ * citation set as a superscript, “$^{[12]}$”), or a list of runs (“1,2”),
+ * takes the run's colour whole.
+ */
+export function paintRuns(
+  block: HTMLElement,
+  runs: readonly { readonly text: string; readonly color: string }[],
+  /** The original item's words, as shown. */
+  original: string,
+) {
+  const sourceText = keyed(original);
+  const byWords = new Map<string, { text: string; colors: string[] }>();
+  for (const run of runs) {
+    const whole = linkKey(run.text);
+    if (!whole) continue;
+    const known = byWords.get(whole);
+    if (known) known.colors.push(run.color);
+    else byWords.set(whole, { text: run.text, colors: [run.color] });
+  }
+  const toPaint: [Range, string][] = [];
+  for (const [whole, { text, colors }] of byWords) {
+    const source = placesIn(sourceText, whole, false);
+    // Which of the original's places are the runs.
+    const chosen =
+      colors.length === source.length
+        ? source.map((_, i) => i)
+        : (() => {
+            const inBrackets = source.flatMap((p, i) =>
+              bracketed(sourceText.text.slice(0, p)) ? [i] : [],
+            );
+            return inBrackets.length === colors.length ? inBrackets : null;
+          })();
+    const ranges = rangesIn(block, whole, false);
+    if (ranges.length) {
+      // The original's words not found as such: placed only when every
+      // place in the translation is a run.
+      const got = !source.length
+        ? ranges.length === colors.length
+          ? ranges
+          : []
+        : chosen
+          ? matchPlaces(sourceText, source, chosen, block, ranges)
+          : [];
+      got.forEach((r, i) => toPaint.push([r, colors[i]!]));
+      continue;
+    }
+    if (!chosen || !source.length) continue;
+    // Not in the translation as such: its numbering (“图 4” for “Fig. 4”).
+    for (const n of numberings(text)) {
+      const found = rangesIn(block, n, true);
+      if (!found.length) continue;
+      const places = placesIn(sourceText, n, true);
+      // Each chosen run's numbering, by its order among the numbering's places.
+      const inner = chosen.map((i) =>
+        places.findIndex(
+          (p) => p >= source[i]! && p + n.length <= source[i]! + whole.length,
+        ),
+      );
+      if (inner.every((i) => i >= 0))
+        matchPlaces(sourceText, places, inner, block, found).forEach((r, i) =>
+          toPaint.push([r, colors[i]!]),
+        );
+      break;
+    }
+  }
+  for (const [range, color] of toPaint) paint(range, color);
+  // A formula that is exactly a run's words, or a list of runs (a
+  // citation “1,2” or “3–9” whose numbers the print coloured one by one):
+  // the whole formula in the colour, nothing inside it split.
+  for (const formula of block.querySelectorAll<HTMLElement>(".katex")) {
+    const shown = linkKey(
+      formula.querySelector(".katex-html")?.textContent ?? "",
+    );
+    if (!shown) continue;
+    const parts = byWords.has(shown) ? [shown] : shown.split(CITE_LIST);
+    if (parts.every((part) => byWords.has(part)))
+      formula.style.color = byWords.get(parts[0]!)!.colors[0]!;
+  }
+}
+/** A group as it is set: its element, its layout, its items and their sizes. */
+export interface GroupSet {
+  readonly element: HTMLElement;
+  readonly group: TranslatedPageGroup;
+  readonly items: readonly SetItem[];
+  readonly sizes: readonly number[];
+}
+/** The items of a group's element, without its floats. */
+const blocksOf = (element: HTMLElement) =>
+  element.querySelectorAll<HTMLElement>(":scope > .ft-block");
 /**
  * Writes a group's sizes for coefficient `k` and leading `lead` (times the
  * type): each item's type is its base size times `k`. Each item starts
@@ -219,24 +558,24 @@ export function groupElement(
  * its first line's middle on that line's middle: a shorter translation
  * leaves space below it, and the next item is still at its own place. An
  * item set longer than its original, reaching past the next one's start,
- * pushes that one down, the space between them shrunk as the leading and
- * the type are. Returns where the group's top stands. The group is laid
- * out (in the ruler) while this runs: each item's place is read from the
- * one set before it.
+ * pushes that one down, its first line as far below the last line before
+ * as the originals' were, shrunk as the leading and the type are (never
+ * widened past the original's): the line boxes' leading may overlap, the
+ * words do not, so a heading's taller line box does not push the paragraph
+ * under it from its place. Returns where the
+ * group's top stands and how far each item was pushed below its place, in
+ * points. The group is laid out (in the ruler) while this runs: each
+ * item's place is read from the one set before it.
  */
 export function applyFit(
-  element: HTMLElement,
-  group: TranslatedPageGroup,
-  items: readonly SetItem[],
-  sizes: readonly number[],
-  gaps: readonly number[],
+  { element, group, items, sizes }: GroupSet,
   k: number,
   lead: number,
-): number {
-  const blocks = element.children;
-  const shrink = (k / COEFFICIENT) * (lead / LEADING);
+): { top: number; pushed: number[] } {
+  const blocks = blocksOf(element);
+  const shrink = Math.min(1, (k / COEFFICIENT) * (lead / LEADING));
   const leadings = items.map(({ item }, i) => {
-    const el = blocks[i] as HTMLElement | undefined,
+    const el = blocks[i],
       size = sizes[i]! * k,
       // An item of one original line (a contents entry, a heading) keeps
       // its original line's height, so a run of them does not drift down;
@@ -258,21 +597,76 @@ export function applyFit(
   const first = items[0]?.item.lines[0];
   const top = first ? middle(first) - leadings[0]! / 2 : group.box[1];
   element.style.top = `${top.toFixed(3)}px`;
-  if (items.length < 2) return top;
+  placeAvoids(element, top);
+  const pushed = items.map(() => 0);
+  if (items.length < 2) return { top, pushed };
   const origin = element.getBoundingClientRect().top;
-  let below = 0;
+  let below = 0,
+    /** The middle of the last line set so far, as its words stand. */
+    lastMiddle = 0;
   items.forEach(({ item }, i) => {
-    const el = blocks[i] as HTMLElement | undefined;
+    const el = blocks[i];
     if (!el) return;
     if (i > 0) {
       const line = item.lines[0];
       const at = line ? middle(line) - leadings[i]! / 2 - top : -Infinity;
-      const margin = Math.max(gaps[i]! * shrink, at - below);
+      // The closest it may come: its first line as far below the last line
+      // before as the original's were apart (closer as the type and the
+      // leading are made smaller), never closer than LAST_LEADING times the
+      // larger type. Line boxes may overlap in their leading, words do not:
+      // an item stays at its place unless the one before runs longer.
+      const last = items[i - 1]!.item.lines.at(-1);
+      const apart = line && last ? middle(line) - middle(last) : 0;
+      const closest =
+        lastMiddle +
+        Math.max(
+          apart * shrink,
+          LAST_LEADING * Math.max(sizes[i - 1]!, sizes[i]!) * k,
+        ) -
+        leadings[i]! / 2;
+      const margin = Math.max(closest, at) - below;
       el.style.marginTop = `${margin.toFixed(3)}px`;
+      if (line) pushed[i] = Math.max(0, below + margin - at);
     }
     below = el.getBoundingClientRect().bottom - origin;
+    lastMiddle =
+      lastLineMiddle(el, sizes[i]! * k, below - leadings[i]! / 2) - origin;
   });
-  return top;
+  return { top, pushed };
+}
+/**
+ * The middle of a block's last line of words, in client coordinates: its
+ * lowest run of text no taller than a line (a formula's tall parts left
+ * out); `fallback` (relative to the group) when it has none. A line box
+ * can stand taller than its leading (a fallback face's ascent), so its
+ * words, not its box, say where the line is.
+ */
+function lastLineMiddle(el: HTMLElement, size: number, fallback: number) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  let most = -Infinity;
+  for (const r of range.getClientRects())
+    if (r.width > 0.5 && r.height > 0.5 && r.height < size * 1.6)
+      most = Math.max(most, (r.top + r.bottom) / 2);
+  return Number.isFinite(most)
+    ? most
+    : fallback + el.parentElement!.getBoundingClientRect().top;
+}
+/** How far, in points, a group's words stand past its right edge (a formula too long to break). */
+function wider(element: HTMLElement): number {
+  let most = 0;
+  for (const block of blocksOf(element))
+    most = Math.max(most, block.scrollWidth - block.clientWidth);
+  return most;
+}
+/** How tall a group's words are set, from its top to its last item's bottom (its floats left out). */
+function heightOf(element: HTMLElement): number {
+  const blocks = blocksOf(element),
+    last = blocks[blocks.length - 1];
+  if (!last) return 0;
+  return (
+    last.getBoundingClientRect().bottom - element.getBoundingClientRect().top
+  );
 }
 /**
  * Where groups are measured: off screen, laid out alone, so a step of the
@@ -306,72 +700,249 @@ function inRuler<T>(element: HTMLElement, work: () => T): T {
  */
 const LEADINGS = [LEADING, 1.35, 1.3, 1.25, TIGHT_LEADING];
 /**
- * Sets a group (spec 9.10): at the page's coefficient and 1.4 times the
- * type for leading if it fits down to the group's bottom; else with the
- * leading brought down step by step to 1.2; else with the whole group's
- * coefficient lowered together, down to FLOOR of it. What still does not
- * fit is set at the floor and marked as overflowing. Measured in the
- * ruler; loose justified lines are then left-aligned (`looseLines`).
+ * Sets a group at the page's coefficient `base` (spec 9.10): with 1.4
+ * times the type for leading if it fits down to the group's bottom; else
+ * with the leading brought down step by step to 1.2; else with the whole
+ * group's coefficient lowered together, down to FLOOR of COEFFICIENT. What
+ * still does not fit is set at the floor and marked as overflowing. Runs
+ * in the ruler; returns the fit and how far each item was pushed down.
  */
-export function fitGroup(
-  element: HTMLElement,
-  group: TranslatedPageGroup,
-  items: readonly SetItem[],
-  sizes: readonly number[],
-  gaps: readonly number[],
-): GroupFit {
-  return inRuler(element, () => {
-    unbreak(element);
-    const fits = (k: number, lead: number) => {
-      const top = applyFit(element, group, items, sizes, gaps, k, lead);
-      return element.offsetHeight <= group.box[3] - top + SLACK;
-    };
-    let result: GroupFit | null = null;
-    for (const lead of LEADINGS)
-      if (fits(COEFFICIENT, lead)) {
-        result = { k: COEFFICIENT, lead, overflow: false };
-        break;
-      }
-    if (!result) {
-      const floor = COEFFICIENT * FLOOR;
-      // A slot between two formulas is often only as tall as the original
-      // lines (about 1.1 times their type): the last resort is that leading.
-      const lead = fits(floor, TIGHT_LEADING)
-        ? TIGHT_LEADING
-        : fits(floor, LAST_LEADING)
-          ? LAST_LEADING
-          : null;
-      if (lead === null)
-        result = { k: floor, lead: LAST_LEADING, overflow: true };
-      else {
-        let low = floor,
-          high = COEFFICIENT;
-        for (let i = 0; i < 7 && high - low > 0.004; i++) {
-          const mid = (low + high) / 2;
-          if (fits(mid, lead)) low = mid;
-          else high = mid;
-        }
-        result = { k: low, lead, overflow: false };
-      }
+function* settle(
+  set: GroupSet,
+  base: number,
+): Generator<void, { fit: GroupFit; pushed: number[] }, void> {
+  inRuler(set.element, () => unbreak(set.element));
+  // Each measurement on its own, the caller free to yield in between.
+  const fits = (k: number, lead: number) =>
+    inRuler(set.element, () => {
+      const { top } = applyFit(set, k, lead);
+      return heightOf(set.element) <= set.group.box[3] - top + SLACK;
+    });
+  let result: GroupFit | null = null;
+  for (const lead of LEADINGS) {
+    const ok = fits(base, lead);
+    yield;
+    if (ok) {
+      result = { k: base, lead, overflow: false };
+      break;
     }
-    applyFit(element, group, items, sizes, gaps, result.k, result.lead);
-    looseLines(element);
-    return result;
-  });
+  }
+  if (!result) {
+    const floor = COEFFICIENT * FLOOR;
+    // A slot between two formulas is often only as tall as the original
+    // lines (about 1.1 times their type): the last resort is that leading.
+    let lead: number | null = null;
+    if (fits(floor, TIGHT_LEADING)) lead = TIGHT_LEADING;
+    else {
+      yield;
+      if (fits(floor, LAST_LEADING)) lead = LAST_LEADING;
+    }
+    yield;
+    if (lead === null)
+      result = { k: floor, lead: LAST_LEADING, overflow: true };
+    else {
+      // On the same steps as the page's coefficient, so the sizes tried
+      // repeat from group to group and page to page (each new size is
+      // measured afresh by the browser).
+      // Step −BELOW − 1 is the floor itself, which fits; step 0 does not.
+      const at = (j: number) => (j < -BELOW ? floor : gridK(j));
+      let low = -BELOW - 1,
+        high = 0;
+      while (high - low > 1) {
+        const mid = Math.floor((low + high) / 2);
+        if (fits(at(mid), lead)) low = mid;
+        else high = mid;
+        yield;
+      }
+      result = { k: at(low), lead, overflow: false };
+    }
+  }
+  const fit = result;
+  const { pushed } = inRuler(set.element, () => applyFit(set, fit.k, fit.lead));
+  return { fit, pushed };
+}
+/**
+ * Sets a page's groups (spec 9.10 “系数取放得下的最大值”), a step at a
+ * time: it yields after each measurement, so the caller can let the
+ * browser draw and scroll in between (a new size of a CJK face takes a
+ * while to measure); what it sets is the same however it is driven.
+ *
+ * Each group is first set at COEFFICIENT; a group that does not fit there
+ * is set smaller on its own (`settle`). Every other group then finds its
+ * own largest coefficient, in steps of RISE from COEFFICIENT up to CEILING,
+ * at which it has room in three senses:
+ * - its words fit down to its bottom at the leading it had at COEFFICIENT
+ *   (a larger type never costs a tighter leading);
+ * - no item stands lower than it did at COEFFICIENT (by more than
+ *   PUSH_SLACK): a larger type that sets an item on more lines and pushes
+ *   the next one away from its original's place is no room;
+ * - nothing that cannot break (a formula) stands further past its right
+ *   edge than at COEFFICIENT.
+ * The page's coefficient: the groups ordered by their own largest, the
+ * largest first, the one at which their translated letters reach two
+ * thirds of the page's (`pageStep`). Each group takes the smaller of its
+ * own and the page's: most of a page's text is one size and as large as
+ * it can be, and a tight group (a heading, a contents entry, a paragraph
+ * between formulas) is smaller on its own without holding the page back.
+ * Measured in the ruler; loose justified lines are then left-aligned
+ * (`looseLines`).
+ */
+export function* fitPageSteps(
+  sets: readonly GroupSet[],
+): Generator<void, GroupFit[], void> {
+  const first: { fit: GroupFit; pushed: number[] }[] = [];
+  for (const set of sets) {
+    first.push(yield* settle(set, COEFFICIENT));
+    yield;
+  }
+  const steps = Math.round((CEILING - COEFFICIENT) / RISE);
+  /** Each group's own largest step; −1 for a group set below COEFFICIENT. */
+  const own = sets.map(() => -1);
+  for (const [i, set] of sets.entries()) {
+    const { fit, pushed } = first[i]!;
+    if (fit.overflow || fit.k < COEFFICIENT) continue;
+    const start = inRuler(set.element, () => {
+      const { top } = applyFit(set, COEFFICIENT, fit.lead);
+      return {
+        wide: wider(set.element),
+        used: heightOf(set.element),
+        free: set.group.box[3] - top + SLACK,
+      };
+    });
+    const room = (step: number) =>
+      inRuler(set.element, () => {
+        const { top, pushed: now } = applyFit(set, riseK(step), fit.lead);
+        return (
+          heightOf(set.element) <= set.group.box[3] - top + SLACK &&
+          now.every((p, j) => p <= pushed[j]! + PUSH_SLACK) &&
+          wider(set.element) <= start.wide + SLACK
+        );
+      });
+    // Running text takes about k² of the room it is set in (its lines
+    // longer and taller): the first step tried is the one the page before
+    // chose (its sizes already measured), else where that says the room
+    // ends, so a page tries few sizes.
+    const guess =
+      recent > 0
+        ? recent
+        : Math.floor(
+            (COEFFICIENT * Math.sqrt(start.free / Math.max(1, start.used)) -
+              COEFFICIENT) /
+              RISE,
+          );
+    // Step `low` has room, step `high` has not (past the last: none).
+    let low = 0,
+      high = steps + 1;
+    const probe = (step: number) => {
+      if (room(step)) low = step;
+      else high = step;
+    };
+    if (guess > 0 && guess < steps) {
+      probe(guess);
+      yield;
+    }
+    if (high > steps && low < steps) {
+      probe(steps);
+      yield;
+    }
+    while (high - low > 1) {
+      probe((low + high) >> 1);
+      yield;
+    }
+    own[i] = low;
+  }
+  const page = pageStep(
+    own,
+    sets.map((set) =>
+      set.items.reduce(
+        (n, i) => n + i.translation.replace(/\s+/gu, "").length,
+        0,
+      ),
+    ),
+  );
+  recent = page;
+  const step = sameUnitSteps(
+    sets,
+    own.map((o) => (o < 0 ? -1 : Math.min(o, page))),
+  );
+  const fits: GroupFit[] = [];
+  for (const [i, set] of sets.entries()) {
+    const { fit } = first[i]!;
+    const got = step[i]! < 0 ? fit : { ...fit, k: riseK(step[i]!) };
+    refitGroup(set, got);
+    fits.push(got);
+    yield;
+  }
+  return fits;
+}
+/**
+ * One paragraph in one size: groups holding parts of the same translation
+ * unit on the page (a paragraph carried to the next column, or on below a
+ * figure) take the smallest of their steps. Groups set below COEFFICIENT
+ * (step −1) keep theirs.
+ */
+export function sameUnitSteps(
+  sets: readonly Pick<GroupSet, "items">[],
+  steps: readonly number[],
+): number[] {
+  const out = [...steps];
+  for (let changed = true; changed; ) {
+    changed = false;
+    const least = new Map<string, number>();
+    sets.forEach((set, i) => {
+      if (out[i]! < 0) return;
+      for (const { unit } of set.items)
+        if (unit)
+          least.set(unit, Math.min(least.get(unit) ?? Infinity, out[i]!));
+    });
+    sets.forEach((set, i) => {
+      if (out[i]! < 0) return;
+      for (const { unit } of set.items) {
+        const k = unit ? least.get(unit) : undefined;
+        if (k !== undefined && k < out[i]!) {
+          out[i] = k;
+          changed = true;
+        }
+      }
+    });
+  }
+  return out;
+}
+/** Of the page's translated letters, the share its coefficient is set for. */
+const PAGE_SHARE = 2 / 3;
+/**
+ * The page's step (spec 9.10 “本页系数”): the groups ordered by their own
+ * largest step, the largest first; the step of the group at which their
+ * letters reach PAGE_SHARE of the page's. Groups set below COEFFICIENT
+ * (step −1) count last; the page's step is never below 0.
+ */
+export function pageStep(own: readonly number[], letters: readonly number[]) {
+  const total = letters.reduce((a, b) => a + b, 0);
+  if (!total) return Math.max(0, ...own);
+  const order = own
+    .map((step, i) => ({ step, letters: letters[i]! }))
+    .sort((a, b) => b.step - a.step);
+  let sum = 0;
+  for (const { step, letters } of order) {
+    sum += letters;
+    if (sum >= total * PAGE_SHARE) return Math.max(0, step);
+  }
+  return 0;
+}
+/** Sets a page's groups in one go (`fitPageSteps` driven to its end). */
+export function fitPage(sets: readonly GroupSet[]): GroupFit[] {
+  const steps = fitPageSteps(sets);
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+  }
 }
 /** Writes a fit found before, its loose lines left-aligned again. */
-export function refitGroup(
-  element: HTMLElement,
-  group: TranslatedPageGroup,
-  items: readonly SetItem[],
-  sizes: readonly number[],
-  gaps: readonly number[],
-  fit: GroupFit,
-) {
-  inRuler(element, () => {
-    unbreak(element);
-    applyFit(element, group, items, sizes, gaps, fit.k, fit.lead);
-    looseLines(element);
+export function refitGroup(set: GroupSet, fit: GroupFit) {
+  inRuler(set.element, () => {
+    unbreak(set.element);
+    applyFit(set, fit.k, fit.lead);
+    looseLines(set.element);
   });
 }
 /**
@@ -453,7 +1024,13 @@ function looseLines(element: HTMLElement) {
         em = parseFloat(style.fontSize),
         right =
           block.getBoundingClientRect().right - parseFloat(style.paddingRight);
-      const lines: { first: Atom; right: number; gaps: number }[] = [];
+      const lines: {
+        first: Atom;
+        right: number;
+        gaps: number;
+        top: number;
+        bottom: number;
+      }[] = [];
       let last: DOMRect | null = null;
       for (const atom of atomsOf(block)) {
         const line = lines[lines.length - 1];
@@ -462,14 +1039,38 @@ function looseLines(element: HTMLElement) {
           continue;
         }
         if (!line || (last && atom.box.left < last.left - 0.5 * em)) {
-          lines.push({ first: atom, right: atom.box.right, gaps: 0 });
+          lines.push({
+            first: atom,
+            right: atom.box.right,
+            gaps: 0,
+            top: atom.box.top,
+            bottom: atom.box.bottom,
+          });
         } else line.right = Math.max(line.right, atom.box.right);
         if (atom.gap) lines[lines.length - 1]!.gaps++;
         last = atom.box;
       }
+      // A line beside a place the group goes round ends at the place.
+      const floats = [
+        ...element.querySelectorAll<HTMLElement>(
+          ':scope > .ft-avoid[data-side="right"]',
+        ),
+      ].map((f) => f.getBoundingClientRect());
+      const edge = (line: { top: number; bottom: number }) =>
+        Math.min(
+          right,
+          ...floats
+            .filter(
+              (f) =>
+                f.height > 0 &&
+                f.top < (line.top + line.bottom) / 2 &&
+                f.bottom > (line.top + line.bottom) / 2,
+            )
+            .map((f) => f.left),
+        );
       // The line's gaps to open, and where the next line starts.
       const ends = lines.slice(0, -1).flatMap((line, i) => {
-        const slack = right - line.right;
+        const slack = edge(line) - line.right;
         return slack / Math.max(1, line.gaps) > LOOSE_GAP_EM * em
           ? [lines[i + 1]!.first]
           : [];

@@ -5,7 +5,6 @@ import {
   type FullTextPage,
   type ReadingMark,
   type TranslatedPageItem,
-  type TranslatedPageLayout,
   type TranslatedPageLayoutPage,
 } from "@sciretriever/contracts";
 import {
@@ -27,32 +26,32 @@ import {
 import type { PdfPageView } from "../../../../reading/contract.js";
 import { markdown } from "../../../../reading/markdown.js";
 import { originalPdfText } from "../../../../reading/marks.js";
-import { acquireCleanPdf } from "./clean-pdf.js";
+import { acquireCleanPdf, warmCleanPdf } from "./clean-pdf.js";
+import type {
+  TranslatedPageState,
+  TranslatedPages,
+} from "./translated-pages.js";
 import { layTwinLinks } from "./twin-links.js";
 import {
-  refitGroup,
   baseSize,
-  fitGroup,
-  gapsOf,
+  fitPageSteps,
   groupElement,
+  refitGroup,
   type GroupFit,
+  type GroupSet,
   type SetItem,
 } from "./typeset.js";
 
 export type FullTextMode = "off" | "pair" | "only";
 /**
- * What the translated pages are drawn on (ADR 0083): the layout and the
- * clean PDF while they are read, once read, or why they could not be.
+ * What the translated pages are drawn on (ADR 0083): nothing yet (the
+ * text version not known), why there is nothing, or the reader of the
+ * pages' layout and clean pages, page by page (spec 9.10 “按页生成”).
  */
 export type TranslatedPageSource =
   | { readonly state: "pending" }
   | { readonly state: "failed"; readonly reason: string }
-  | {
-      readonly state: "ready";
-      readonly layout: TranslatedPageLayout;
-      /** The clean PDF's bytes (`/api/translation/fulltext/clean-pdf`). */
-      readonly pdf: Uint8Array;
-    };
+  | { readonly state: "pages"; readonly pages: TranslatedPages };
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
 /** What a page that keeps its original says (document spec 9.10). */
@@ -60,10 +59,11 @@ export const KEPT_NOTE = {
   "no-text-layer": "此页无文字层，译文请在读本中查看",
   other: "此页无法替换原文",
 } as const;
-/** The mark of a group set at the lowest size and still too long (spec 9.10). */
-export const OVERFLOW_NOTE = "排版溢出";
-const OVERFLOW_REASON =
-  "字号已缩到下限，这一组译文仍超出原文所占的区域，与下方内容重叠";
+/**
+ * What the dot beside a group set at the lowest size and still too long
+ * says on hover (spec 9.10); the page itself says nothing.
+ */
+export const OVERFLOW_NOTE = "此处译文排不下，已缩到最小字号";
 
 /**
  * The words of a text as spec 6.3 compares them: compatibility forms,
@@ -404,13 +404,23 @@ export function createFullTextLayer(
     mode: FullTextMode = "off",
     pageWidth = "",
     source: TranslatedPageSource = { state: "pending" },
-    /** The layout's pages by number. */
-    layoutPages = new Map<number, TranslatedPageLayoutPage>(),
-    clean: {
+    /** Stops listening to the pages' reader. */
+    unlisten: (() => void) | null = null;
+  /** Each drawn page's clean PDF, open while the page is drawn. */
+  const cleanDocs = new Map<
+    number,
+    {
       key: string;
       doc: ReturnType<typeof acquireCleanPdf>["doc"];
       release: () => void;
-    } | null = null;
+    }
+  >();
+  /** Pages whose clean page could not be drawn: they show their original. */
+  const broken = new Set<number>();
+  const letClean = (n: number) => {
+    cleanDocs.get(n)?.release();
+    cleanDocs.delete(n);
+  };
   /*
    * Scrolling draws pages again and again (a page comes into view, is drawn
    * sharp, leaves, comes back). A page's translation is set once and kept
@@ -424,15 +434,17 @@ export function createFullTextLayer(
       {
         page: FullTextPage | undefined;
         marks: readonly ReadingMark[];
-        source: TranslatedPageSource;
+        /** What the page stood on: its state in the pages' reader, or the source. */
+        basis: unknown;
       }
     >(),
-    fitted = new Map<string, GroupFit>(),
+    /** Each page's groups as fitted, by the page's layout key, page and words. */
+    fitted = new Map<string, GroupFit[]>(),
     /** What each twin's picture is: the original copied, or the clean page drawn at a scale. */
     bases = new Map<
       number,
       | { kind: "original"; from: HTMLCanvasElement }
-      | { kind: "clean"; scale: number }
+      | { kind: "clean"; scale: number; key: string }
     >(),
     /** A clean page being drawn, by page: newer drawings make it stale. */
     painting = new Map<number, { scale: number; cancel: () => void }>(),
@@ -710,6 +722,7 @@ export function createFullTextLayer(
     bases.delete(view.page);
     contentReady.delete(view.page);
     stopPainting(view.page);
+    letClean(view.page);
     sourcePlaces.delete(view.page);
     if (drawnMarks.delete(view.page)) paintTwinMarks();
   };
@@ -719,30 +732,45 @@ export function createFullTextLayer(
    * had); or nothing yet, while the layout and the clean PDF are read.
    */
   const kindOf = (n: number) => {
-    if (source.state === "pending") return { kind: "pending" as const };
+    if (source.state === "pending")
+      return { kind: "pending" as const, basis: source };
     if (source.state === "failed")
       return {
         kind: "original" as const,
         note: KEPT_NOTE.other,
         reason: source.reason,
+        basis: source,
       };
-    const layout = layoutPages.get(n);
-    if (!layout)
+    const state: TranslatedPageState = source.pages.page(n);
+    if (state.state === "pending")
+      return { kind: "pending" as const, basis: state };
+    if (state.state === "failed")
       return {
         kind: "original" as const,
         note: KEPT_NOTE.other,
-        reason: "no-layout",
+        reason: state.reason,
+        basis: state,
       };
-    if (layout.status !== "ok")
+    const layout = state.layout;
+    if (layout.status !== "ok" || !state.pdf || broken.has(n))
       return {
         kind: "original" as const,
         note:
           layout.status === "no-text-layer"
             ? KEPT_NOTE["no-text-layer"]
             : KEPT_NOTE.other,
-        reason: layout.reason ?? layout.status,
+        reason: broken.has(n)
+          ? "clean-page-unreadable"
+          : (layout.reason ?? layout.status),
+        basis: state,
       };
-    return { kind: "clean" as const, layout };
+    return {
+      kind: "clean" as const,
+      layout,
+      key: state.key,
+      pdf: state.pdf,
+      basis: state,
+    };
   };
   /** Puts a finished picture under the twin's other layers. */
   const setPicture = (twin: HTMLElement, canvas: HTMLCanvasElement) => {
@@ -777,14 +805,31 @@ export function createFullTextLayer(
     view: PdfPageView,
     twin: HTMLElement,
     width: number,
+    key: string,
+    pdf: Uint8Array,
   ) => {
     const scale = width / view.width;
+    // The page's own one-page clean PDF, opened while it is drawn.
+    let open = cleanDocs.get(n);
+    if (open && open.key !== key) {
+      letClean(n);
+      stopPainting(n);
+      open = undefined;
+    }
+    if (!open) {
+      open = { key, ...acquireCleanPdf(`${key}:${n}`, pdf) };
+      cleanDocs.set(n, open);
+    }
     const was = bases.get(n);
-    if (was?.kind === "clean" && Math.abs(was.scale - scale) < 1e-6) return;
+    if (
+      was?.kind === "clean" &&
+      was.key === key &&
+      Math.abs(was.scale - scale) < 1e-6
+    )
+      return;
     if (painting.get(n)?.scale === scale) return;
     stopPainting(n);
-    const doc = clean?.doc;
-    if (!doc) return;
+    const doc = open.doc;
     let stopped = false;
     let task: { cancel(): void } | null = null;
     painting.set(n, {
@@ -798,7 +843,7 @@ export function createFullTextLayer(
       try {
         const pdf = await doc;
         if (stopped) return;
-        const p = await pdf.getPage(n);
+        const p = await pdf.getPage(1);
         if (stopped) return;
         const viewport = p.getViewport({ scale }),
           ratio = Math.min(devicePixelRatio || 1, 2),
@@ -816,14 +861,15 @@ export function createFullTextLayer(
         if (stopped || !twin.isConnected) return;
         painting.delete(n);
         setPicture(twin, canvas);
-        bases.set(n, { kind: "clean", scale });
+        bases.set(n, { kind: "clean", scale, key });
         settle(n, twin);
       } catch {
         if (stopped) return;
         // The clean page cannot be drawn: the original, said so.
         painting.delete(n);
         built.delete(n);
-        layoutPages.delete(n);
+        broken.add(n);
+        letClean(n);
         draw(n);
       }
     })();
@@ -849,6 +895,10 @@ export function createFullTextLayer(
     page: FullTextPage,
     layout: TranslatedPageLayoutPage,
     key: string,
+    /** Whether this drawing of the page still stands. */
+    alive: () => boolean,
+    /** What an earlier drawing left on the page, taken off when this one is put on. */
+    stale: readonly Element[],
   ) => {
     const [w, h] = layout.size;
     const flow = document.createElement("div");
@@ -866,44 +916,30 @@ export function createFullTextLayer(
       group: HTMLElement;
       item: TranslatedPageItem;
     }[] = [];
-    const refit: (() => void)[] = [];
+    const sets: GroupSet[] = [];
+    const words: string[] = [];
     layout.groups.forEach((group, gi) => {
       const items: SetItem[] = group.items.flatMap((item) => {
         const block = byLeaf.get(item.leaf_id);
-        return block ? [{ item, translation: block.translation! }] : [];
+        return block
+          ? [
+              {
+                item,
+                translation: block.translation!,
+                original: item.color_runs?.length
+                  ? sourceText(block.source)
+                  : undefined,
+                unit: block.unit_id,
+              },
+            ]
+          : [];
       });
       if (!items.length) return;
-      const sizes = items.map(({ item }) => baseSize(item, layout)),
-        gaps = gapsOf(items.map(({ item }) => item));
+      const sizes = items.map(({ item }) => baseSize(item, layout));
       const { element, blocks } = groupElement(group, items);
       flow.append(element);
-      const fitKey = [key, n, gi, ...items.map((i) => i.translation)].join(
-        "\u0000",
-      );
-      const mark = (fit: GroupFit) => {
-        element.querySelector(":scope > .ft-overflow")?.remove();
-        if (!fit.overflow) {
-          delete element.dataset.overflow;
-          return;
-        }
-        element.dataset.overflow = "true";
-        const badge = document.createElement("span");
-        badge.className = "ft-overflow";
-        badge.textContent = OVERFLOW_NOTE;
-        badge.title = OVERFLOW_REASON;
-        element.append(badge);
-      };
-      const fit = () => {
-        const got = fitGroup(element, group, items, sizes, gaps);
-        fitted.set(fitKey, got);
-        mark(got);
-      };
-      const known = fitted.get(fitKey);
-      if (known) {
-        refitGroup(element, group, items, sizes, gaps, known);
-        mark(known);
-      } else fit();
-      refit.push(fit);
+      sets.push({ element, group, items, sizes });
+      words.push(String(gi), ...items.map((i) => i.translation));
       items.forEach(({ item }, i) => {
         const el = blocks[i]!,
           block = byLeaf.get(item.leaf_id)!,
@@ -919,8 +955,55 @@ export function createFullTextLayer(
         placed.push({ el, block, region, group: element, item });
       });
     });
-    twin.append(flow);
-    return { placed, refit, flow };
+    // The page's groups are fitted together (spec 9.10: one coefficient for
+    // the page); a fit found before is written again as it was.
+    const fitKey = [key, n, ...words].join("\u0000");
+    const dots = document.createElement("div");
+    dots.className = "ft-dots";
+    const mark = (fits: readonly GroupFit[]) => {
+      dots.replaceChildren();
+      sets.forEach((set, i) => {
+        const fit = fits[i]!;
+        if (!fit.overflow) {
+          delete set.element.dataset.overflow;
+          return;
+        }
+        set.element.dataset.overflow = "true";
+        // Spec 9.10: a small dot outside the page's right edge, level with
+        // the group's first line; what it means on hover.
+        const first = set.items[0]!.item.lines[0];
+        const y = first ? (first[1] + first[3]) / 2 : set.group.box[1];
+        const dot = document.createElement("span");
+        dot.className = "ft-overflow-dot";
+        dot.title = OVERFLOW_NOTE;
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", OVERFLOW_NOTE);
+        dot.dataset.leafId = set.items[0]!.item.leaf_id;
+        dot.style.top = `${((y / h) * 100).toFixed(3)}%`;
+        dots.append(dot);
+      });
+    };
+    const put = () => {
+      for (const el of stale) el.remove();
+      twin.append(flow, dots);
+    };
+    const known = fitted.get(fitKey);
+    if (known && known.length === sets.length) {
+      sets.forEach((set, i) => refitGroup(set, known[i]!));
+      mark(known);
+      put();
+      return { placed, flow, ready: null, forget: () => fitted.delete(fitKey) };
+    }
+    // Set a step at a time between the browser's other work (see `fitLater`);
+    // put on the page once set, in place of what was there.
+    const ready = fitLater(n, alive, fitPageSteps(sets)).then((got) => {
+      if (!got || !alive()) return false;
+      fitted.set(fitKey, got);
+      mark(got);
+      put();
+      return true;
+    });
+    return { placed, flow, ready, forget: () => fitted.delete(fitKey) };
   };
   /**
    * Lays the page's links once they are read (reading-experience 3.5
@@ -997,12 +1080,15 @@ export function createFullTextLayer(
     const what = kindOf(n);
     const layout = what.kind === "clean" ? what.layout : null;
     // The picture underneath, drawn again only when the page's size changed.
+    // A page not ready shows neither an older drawing nor its original.
     if (what.kind === "pending") {
       stopPainting(n);
       twin.querySelector(":scope > canvas")?.remove();
       bases.delete(n);
-    } else if (what.kind === "original") copyOriginal(n, view, twin);
-    else paintClean(n, view, twin, width);
+    } else if (what.kind === "original") {
+      letClean(n);
+      copyOriginal(n, view, twin);
+    } else paintClean(n, view, twin, width, what.key, what.pdf);
     const flowScale = layout ? width / layout.size[0] : 1;
     twin.style.setProperty("--ft-flow-scale", String(flowScale));
     const page = data.get(n);
@@ -1013,17 +1099,21 @@ export function createFullTextLayer(
       before &&
       before.page === page &&
       before.marks === marks &&
-      before.source === source
+      before.basis === what.basis
     ) {
       if (page && layout) offerAligned(n, twin, page);
       settle(n, twin);
       return;
     }
-    for (const el of twin.querySelectorAll(
-      ":scope > :is(.ft-flow, .ft-bars, .ft-unplaced, .ft-kept, .ft-region-mark, .pdf-links)",
-    ))
-      el.remove();
-    built.set(n, { page, marks, source });
+    const stale = [
+      ...twin.querySelectorAll(
+        ":scope > :is(.ft-flow, .ft-dots, .ft-bars, .ft-unplaced, .ft-kept, .ft-region-mark, .pdf-links)",
+      ),
+    ];
+    const token = { page, marks, basis: what.basis };
+    built.set(n, token);
+    const alive = () => built.get(n) === token && twin.isConnected;
+    if (what.kind !== "clean" || !page) for (const el of stale) el.remove();
     if (what.kind !== "clean") {
       if (drawnMarks.delete(n)) paintTwinMarks();
       contentReady.set(n, what.kind === "original");
@@ -1045,150 +1135,270 @@ export function createFullTextLayer(
       settle(n, twin);
       return;
     }
-    const key = source.state === "ready" ? source.layout.key : "";
-    const { placed, refit, flow } = setGroups(n, twin, page, cleanLayout, key);
-    // The page's links on the words they stand on (spec 3.5).
-    const relink = () => layLinks(twin, view, cleanLayout, placed, flow);
-    relink();
-    // A mark running on to the next page marks the blocks there too: each
-    // page reads the mark's line boxes on that page.
-    const pageMarks = marks.flatMap((m): ReadingMark[] => {
-      if (!m.pdf) return [];
-      if (m.pdf.page === n) return [m];
-      const next = m.pdf.continued;
-      return next?.page === n && m.kind !== "region"
-        ? [{ ...m, pdf: { sha256: m.pdf.sha256, page: n, rects: next.rects } }]
-        : [];
-    });
-    const marked = marksByBlock(
-      placed.map((p) => ({ region: p.region, source: p.block.source })),
-      pageMarks,
-      view,
+    const { placed, flow, ready, forget } = setGroups(
+      n,
+      twin,
+      page,
+      cleanLayout,
+      what.key,
+      alive,
+      stale,
     );
-    offerAligned(n, twin, page);
-    // Where each marked block is set, in 0–1000 page coordinates: its bars
-    // stand beside the translation, as tall as it is set.
-    const [pw, ph] = cleanLayout.size;
-    const setBox = (el: HTMLElement, group: HTMLElement): Region => {
-      const left = group.offsetLeft,
-        top = group.offsetTop + el.offsetTop;
-      return [
-        (left / pw) * 1000,
-        (top / ph) * 1000,
-        ((left + group.offsetWidth) / pw) * 1000,
-        ((top + el.offsetHeight) / ph) * 1000,
-      ];
-    };
-    // ADR 0076, spec 3.5: a mark on an aligned block is drawn under the
-    // translated words paired with the original words it covers; a mark
-    // drawn there no more has the block's bar, which stays for the rest.
-    const drawnHere: TwinMark[] = [];
-    const withMarks = placed.flatMap((p, i) =>
-      marked[i]!.length ? [{ ...p, inside: marked[i]! }] : [],
-    );
-    const box = withMarks.some((w) => alignmentOf(page, w.block))
-      ? view.element.getBoundingClientRect()
-      : null;
-    const scale = box ? box.width / view.width : 1;
-    for (const { el, inside, block, group } of withMarks) {
-      const pairs = box && alignmentOf(page, block) ? alignedPairs(el) : null;
-      const rest = inside.filter((m) => {
-        if (!pairs?.length || m.kind !== "highlight" || !m.pdf) return true;
-        const rects = m.pdf.rects;
-        const covered = (source: Range) =>
-          [...source.getClientRects()].some((r) => {
-            const x = ((r.left + r.right) / 2 - box!.left) / scale,
-              y = ((r.top + r.bottom) / 2 - box!.top) / scale;
-            return rects.some(
-              ([rx, ry, rw, rh]) =>
-                x >= rx - 1 &&
-                x <= rx + rw + 1 &&
-                y >= ry - 1 &&
-                y <= ry + rh + 1,
-            );
-          });
-        const ranges = pairedWith(pairs, covered);
-        if (!ranges.length) return true;
-        drawnHere.push({ mark: m, ranges });
-        return false;
+    const finish = () => {
+      // The page's links on the words they stand on (spec 3.5).
+      const relink = () => layLinks(twin, view, cleanLayout, placed, flow);
+      relink();
+      // A mark running on to the next page marks the blocks there too: each
+      // page reads the mark's line boxes on that page.
+      const pageMarks = marks.flatMap((m): ReadingMark[] => {
+        if (!m.pdf) return [];
+        if (m.pdf.page === n) return [m];
+        const next = m.pdf.continued;
+        return next?.page === n && m.kind !== "region"
+          ? [
+              {
+                ...m,
+                pdf: { sha256: m.pdf.sha256, page: n, rects: next.rects },
+              },
+            ]
+          : [];
       });
-      if (!rest.length) continue;
-      el.dataset.marks = String(rest.length);
-      twin.append(bars(setBox(el, group), rest, onMark));
-    }
-    if (drawnHere.length) drawnMarks.set(n, drawnHere);
-    else drawnMarks.delete(n);
-    paintTwinMarks();
-    // A face still on its way sets with the fallback's widths: set again
-    // once the page's fonts are in, the bars with it.
-    if (document.fonts && document.fonts.status !== "loaded")
-      void document.fonts.ready.then(() => {
-        if (!twin?.isConnected || built.get(n)?.page !== page) return;
-        for (const fit of refit) fit();
-        relink();
-        if (withMarks.length) {
+      const marked = marksByBlock(
+        placed.map((p) => ({ region: p.region, source: p.block.source })),
+        pageMarks,
+        view,
+      );
+      offerAligned(n, twin, page);
+      // Where each marked block is set, in 0–1000 page coordinates: its bars
+      // stand beside the translation, as tall as it is set.
+      const [pw, ph] = cleanLayout.size;
+      const setBox = (el: HTMLElement, group: HTMLElement): Region => {
+        const left = group.offsetLeft,
+          top = group.offsetTop + el.offsetTop;
+        return [
+          (left / pw) * 1000,
+          (top / ph) * 1000,
+          ((left + group.offsetWidth) / pw) * 1000,
+          ((top + el.offsetHeight) / ph) * 1000,
+        ];
+      };
+      // ADR 0076, spec 3.5: a mark on an aligned block is drawn under the
+      // translated words paired with the original words it covers; a mark
+      // drawn there no more has the block's bar, which stays for the rest.
+      const drawnHere: TwinMark[] = [];
+      const withMarks = placed.flatMap((p, i) =>
+        marked[i]!.length ? [{ ...p, inside: marked[i]! }] : [],
+      );
+      const box = withMarks.some((w) => alignmentOf(page, w.block))
+        ? view.element.getBoundingClientRect()
+        : null;
+      const scale = box ? box.width / view.width : 1;
+      for (const { el, inside, block, group } of withMarks) {
+        const pairs = box && alignmentOf(page, block) ? alignedPairs(el) : null;
+        const rest = inside.filter((m) => {
+          if (!pairs?.length || m.kind !== "highlight" || !m.pdf) return true;
+          const rects = m.pdf.rects;
+          const covered = (source: Range) =>
+            [...source.getClientRects()].some((r) => {
+              const x = ((r.left + r.right) / 2 - box!.left) / scale,
+                y = ((r.top + r.bottom) / 2 - box!.top) / scale;
+              return rects.some(
+                ([rx, ry, rw, rh]) =>
+                  x >= rx - 1 &&
+                  x <= rx + rw + 1 &&
+                  y >= ry - 1 &&
+                  y <= ry + rh + 1,
+              );
+            });
+          const ranges = pairedWith(pairs, covered);
+          if (!ranges.length) return true;
+          drawnHere.push({ mark: m, ranges });
+          return false;
+        });
+        if (!rest.length) continue;
+        el.dataset.marks = String(rest.length);
+        twin.append(bars(setBox(el, group), rest, onMark));
+      }
+      if (drawnHere.length) drawnMarks.set(n, drawnHere);
+      else drawnMarks.delete(n);
+      paintTwinMarks();
+      // A face still on its way sets with the fallback's widths: set again
+      // once the page's fonts are in, the bars and links with it.
+      if (document.fonts && document.fonts.status !== "loaded")
+        void document.fonts.ready.then(() => {
+          if (!alive()) return;
+          forget();
           built.delete(n);
           draw(n);
-        }
+        });
+      // Region marks keep their box on the translated page.
+      for (const m of pageMarks)
+        if (m.kind === "region" && m.pdf)
+          for (const [rx, ry, rw, rh] of m.pdf.rects) {
+            const mark = document.createElement("div");
+            mark.className = "ft-region-mark";
+            mark.dataset.color = m.color;
+            Object.assign(mark.style, {
+              left: `${(rx / view.width) * 100}%`,
+              top: `${(ry / view.height) * 100}%`,
+              width: `${(rw / view.width) * 100}%`,
+              height: `${(rh / view.height) * 100}%`,
+            });
+            twin.append(mark);
+          }
+      // Blocks with a translation the layout could not place (spec 9.10):
+      // their original stays printed; the count is marked, the words on hover.
+      // Words inside a figure, none of them on the original page's text
+      // layer, stay in the figure unmarked.
+      const set = new Set(placed.map((p) => p.block.leaf_id));
+      let printed: PrintedText | null = null;
+      const unplaced = page.blocks.filter((b) => {
+        if (!b.translation || set.has(b.leaf_id)) return false;
+        printed ??= printedText(
+          [...view.text.querySelectorAll("span")]
+            .filter((s) => !s.querySelector("span"))
+            .map((s) => s.textContent ?? "")
+            .join(" "),
+        );
+        return inPrint(b.source, printed);
       });
-    // Region marks keep their box on the translated page.
-    for (const m of pageMarks)
-      if (m.kind === "region" && m.pdf)
-        for (const [rx, ry, rw, rh] of m.pdf.rects) {
-          const mark = document.createElement("div");
-          mark.className = "ft-region-mark";
-          mark.dataset.color = m.color;
-          Object.assign(mark.style, {
-            left: `${(rx / view.width) * 100}%`,
-            top: `${(ry / view.height) * 100}%`,
-            width: `${(rw / view.width) * 100}%`,
-            height: `${(rh / view.height) * 100}%`,
-          });
-          twin.append(mark);
-        }
-    // Blocks with a translation the layout could not place (spec 9.10):
-    // their original stays printed; the count is marked, the words on hover.
-    // Words inside a figure, none of them on the original page's text
-    // layer, stay in the figure unmarked.
-    const set = new Set(placed.map((p) => p.block.leaf_id));
-    let printed: PrintedText | null = null;
-    const unplaced = page.blocks.filter((b) => {
-      if (!b.translation || set.has(b.leaf_id)) return false;
-      printed ??= printedText(
-        [...view.text.querySelectorAll("span")]
-          .filter((s) => !s.querySelector("span"))
-          .map((s) => s.textContent ?? "")
-          .join(" "),
-      );
-      return inPrint(b.source, printed);
-    });
-    if (unplaced.length) {
-      const badge = document.createElement("div");
-      badge.className = "ft-unplaced";
-      badge.textContent = `${unplaced.length} 段未放置`;
-      badge.title = unplaced.map((b) => b.translation).join("\n\n");
-      twin.append(badge);
-    }
-    contentReady.set(n, true);
-    settle(n, twin);
+      if (unplaced.length) {
+        const badge = document.createElement("div");
+        badge.className = "ft-unplaced";
+        badge.textContent = `${unplaced.length} 段未放置`;
+        badge.title = unplaced.map((b) => b.translation).join("\n\n");
+        twin.append(badge);
+      }
+      contentReady.set(n, true);
+      settle(n, twin);
+    };
+    // A page set anew keeps what it showed until the new setting is put on;
+    // a page with nothing yet says it is being prepared.
+    if (ready) {
+      if (!stale.some((el) => el.classList.contains("ft-flow")))
+        contentReady.set(n, false);
+      settle(n, twin);
+      void ready.then((ok) => {
+        if (ok && alive()) finish();
+      });
+    } else finish();
   };
-  /** Opens the layout's clean PDF, letting the one before go. */
+  /*
+   * Spec 9.10 and the Owner's “滚动不卡”: pages are set a step at a time
+   * (one measurement of one group), each step in a task of its own, the
+   * page most in view first; the browser draws and scrolls in between.
+   */
+  const fitting: {
+    n: number;
+    alive: () => boolean;
+    steps: Generator<void, GroupFit[], void>;
+    done: (fits: GroupFit[] | null) => void;
+  }[] = [];
+  let fittingRuns = false;
+  const yieldToMain = () => {
+    const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } })
+      .scheduler;
+    return s?.yield
+      ? s.yield()
+      : new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
+  const runFitting = async () => {
+    if (fittingRuns) return;
+    fittingRuns = true;
+    try {
+      while (fitting.length) {
+        for (let i = fitting.length - 1; i >= 0; i--)
+          if (!fitting[i]!.alive()) fitting.splice(i, 1)[0]!.done(null);
+        if (!fitting.length) break;
+        const job = fitting
+          .slice()
+          .sort((a, b) => shown(b.n) - shown(a.n) || a.n - b.n)[0]!;
+        try {
+          const step = job.steps.next();
+          if (step.done) {
+            fitting.splice(fitting.indexOf(job), 1);
+            job.done(step.value);
+          }
+        } catch {
+          fitting.splice(fitting.indexOf(job), 1);
+          job.done(null);
+        }
+        await yieldToMain();
+      }
+    } finally {
+      fittingRuns = false;
+    }
+  };
+  const fitLater = (
+    n: number,
+    alive: () => boolean,
+    steps: Generator<void, GroupFit[], void>,
+  ) =>
+    new Promise<GroupFit[] | null>((done) => {
+      fitting.push({ n, alive, steps, done });
+      void runFitting();
+    });
+  /** How much of page `n` is in view, in pixels of height. */
+  const shown = (k: number) => {
+    const r = views.get(k)?.element.getBoundingClientRect();
+    return r
+      ? Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0))
+      : 0;
+  };
+  /** Takes the pages' reader, listening to it; the pages of the one before go. */
   const takeSource = (next: TranslatedPageSource) => {
+    const was = source;
     source = next;
-    layoutPages = new Map(
-      next.state === "ready" ? next.layout.pages.map((p) => [p.page, p]) : [],
-    );
-    const key = next.state === "ready" ? next.layout.key : null;
-    if (clean && clean.key !== key) {
-      for (const n of [...painting.keys()]) stopPainting(n);
-      for (const [n, base] of bases) if (base.kind === "clean") bases.delete(n);
-      clean.release();
-      clean = null;
+    unlisten?.();
+    unlisten = null;
+    if (
+      was.state === "pages" &&
+      next.state === "pages" &&
+      was.pages === next.pages
+    )
+      return;
+    for (const n of [...painting.keys()]) stopPainting(n);
+    for (const [n, base] of bases) if (base.kind === "clean") bases.delete(n);
+    for (const n of [...cleanDocs.keys()]) letClean(n);
+    broken.clear();
+    if (next.state === "pages") {
+      // PDF.js and its worker made ready while the first pages are read.
+      warmCleanPdf();
+      // A page read (or failed) is drawn as soon as it is in.
+      unlisten = next.pages.subscribe((pages) => {
+        for (const n of pages) if (views.has(n)) drawSoon(n);
+      });
     }
-    if (next.state === "ready" && !clean) {
-      const held = acquireCleanPdf(next.layout.key, next.pdf);
-      clean = { key: next.layout.key, ...held };
+  };
+  /*
+   * Pages read together (a window of four) are drawn one at a time, the
+   * first first, each in a task of its own: setting a page takes a while,
+   * and the first page's clean page is drawn (in PDF.js's worker) while the
+   * next is set.
+   */
+  const soon = new Set<number>();
+  let soonTimer: ReturnType<typeof setTimeout> | null = null;
+  const drawSoon = (n: number) => {
+    soon.add(n);
+    // A moment for the pages read together to come in together.
+    soonTimer ??= setTimeout(drawNext, 30);
+  };
+  let held = 0;
+  const drawNext = () => {
+    soonTimer = null;
+    if (!soon.size) return;
+    // A clean page being drawn (PDF.js paints on this thread) goes first,
+    // for up to about a second.
+    if (painting.size && held++ < 50) {
+      soonTimer = setTimeout(drawNext, 20);
+      return;
     }
+    held = 0;
+    // The page most in view first, then the one before the others.
+    const n = [...soon].sort((a, b) => shown(b) - shown(a) || a - b)[0]!;
+    soon.delete(n);
+    if (views.has(n)) draw(n);
+    if (soon.size) soonTimer = setTimeout(drawNext, 0);
   };
   return {
     /** A PDF page was drawn (again): its translated page follows it. */
@@ -1200,6 +1410,7 @@ export function createFullTextLayer(
           v.element.querySelector(":scope > .ft-twin canvas")?.remove();
           bases.delete(n);
           stopPainting(n);
+          letClean(n);
           views.delete(n);
         }
       draw(view.page);
@@ -1248,10 +1459,15 @@ export function createFullTextLayer(
       data.clear();
       drawn.clear();
       fitted.clear();
-      clean?.release();
+      for (const job of fitting.splice(0)) job.done(null);
+      soon.clear();
+      if (soonTimer) clearTimeout(soonTimer);
+      soonTimer = null;
+      unlisten?.();
+      unlisten = null;
+      for (const n of [...cleanDocs.keys()]) letClean(n);
       sized.disconnect();
       unlaid.clear();
-      clean = null;
       const root = container();
       if (root) {
         delete root.dataset.fulltext;

@@ -213,7 +213,9 @@
     left: calc(100% + 24px);
     width: 100%;
     height: 100%;
-    overflow: hidden;
+    /* The overflow dots stand outside its right edge; the translation's
+       layer is clipped to the page instead. */
+    overflow: visible;
     background: white;
     color: #1d1d1b;
     box-shadow: var(--shadow-1);
@@ -241,7 +243,7 @@
     height: 100%;
   }
   .ft-twin[data-state="pending"]::after {
-    content: "正在读取本页译文…";
+    content: "正在准备本页译文…";
     position: absolute;
     top: 12px;
     left: 50%;
@@ -261,8 +263,15 @@
     position: absolute;
     top: 0;
     left: 0;
+    overflow: hidden;
     transform: scale(var(--ft-flow-scale, 1));
     transform-origin: 0 0;
+  }
+  /* Spec 9.10 “避让区”: a place the group's words go round (a table, a
+     figure beside the text); it holds nothing and takes no pointer. */
+  .ft-avoid {
+    display: block;
+    pointer-events: none;
   }
   .ft-group {
     position: absolute;
@@ -339,8 +348,17 @@
   .ft-trail {
     flex: none;
   }
+  /* Spec 9.10 “行内公式不撑高行”: a formula's parts taller than the line
+     (a superscript, a subscript, a fraction) reach into the leading and do
+     not make their line taller. The formula's own box takes no height on
+     the line, and each of its pieces counts one em less above and below. */
   .ft-block .katex {
     font-size: 1em;
+    line-height: 0;
+  }
+  .ft-block .katex .katex-base {
+    line-height: 1.2;
+    margin-block: -1em;
   }
   /* Spec 3.5 “译文页上的链接”: the original page's links laid where their
      words stand on the translated page, over the page (kept print) or in
@@ -386,20 +404,25 @@
     pointer-events: none;
     contain: strict;
   }
-  /* A group set at the lowest size and still too long (spec 9.10): marked
-     in the margin beside its first line, clear of the page's content. */
-  .ft-overflow {
+  /* A group set at the lowest size and still too long (spec 9.10): a small
+     dot outside the page's right edge, level with the group's first line;
+     what it means on hover. The page itself says nothing. */
+  .ft-dots {
     position: absolute;
-    top: 0;
-    right: calc(100% + 3px);
-    white-space: nowrap;
-    padding: 0 3px;
-    border-radius: 2px;
+    inset: 0;
+    pointer-events: none;
+  }
+  .ft-overflow-dot {
+    position: absolute;
+    left: calc(100% + 5px);
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    border-radius: 50%;
     background: var(--status-problem);
-    color: white;
-    font: 600 6px / 1.6 var(--sans);
+    opacity: 0.7;
+    pointer-events: auto;
     cursor: help;
-    user-select: none;
   }
   /* A page that keeps its original (spec 9.10): it says why. */
   .ft-kept {

@@ -227,6 +227,35 @@ export interface PdfAnnotation {
   /** The point (PDF units) on the same page an internal link goes to. */
   to?: [number, number];
 }
+/** US-letter pages, each of the given content lines, in Times Roman (F1). */
+export function pagesPdf(pages: readonly string[][]): Buffer {
+  const n = pages.length;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${n} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+    ...pages.flatMap((lines, i) => {
+      const content = lines.join("\n");
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
+        `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+      ];
+    }),
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const [i, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(body));
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
+    .map((o) => `${String(o).padStart(10, "0")} 00000 n `)
+    .join(
+      "\n",
+    )}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body);
+}
 /**
  * A US-letter page of the given content lines, in Times Roman (F1) and
  * Times Italic (F2), with link annotations when given.
@@ -284,6 +313,7 @@ export function layoutItem(
     color: string;
     line_pitch: number;
     trailing: { text: string; right: number; leader: boolean } | null;
+    color_runs: { text: string; color: string }[];
   }> = {},
 ) {
   const x0 = Math.min(...lines.map((l) => l[0])),
@@ -307,7 +337,11 @@ export function layoutItem(
 /** A page of a translated layout: `ok` with its groups, or another status. */
 export function layoutPage(
   page: number,
-  groups: { box: Box; items: ReturnType<typeof layoutItem>[] }[],
+  groups: {
+    box: Box;
+    obstacles?: Box[];
+    items: ReturnType<typeof layoutItem>[];
+  }[],
   more: Partial<{
     status: "ok" | "no-text-layer" | "verify-failed";
     reason: string | null;
@@ -328,25 +362,30 @@ export function layoutPage(
 /** A layout key: the server's is a sha256. */
 export const LAYOUT_KEY = "ab".repeat(32);
 /**
- * The translated pages' layout and clean PDF (ADR 0083) as served replies:
- * `/api/translation/fulltext/layout` gives `pages` (or fails with `fail`),
- * `/api/translation/fulltext/clean-pdf` gives `clean` (a blank page when
- * none is given). The requests made are recorded.
+ * The translated pages' layout and clean pages (ADR 0083, spec 9.10 “接口”)
+ * as served replies: `/api/translation/fulltext/layout?pages=a-b` gives the
+ * pages of `pages` in that range (or fails with `fail`), and
+ * `/api/translation/fulltext/clean-pdf?page=n` gives page n's clean page,
+ * `clean` (a blank page when none is given; a function for one per page).
+ * The requests made are recorded; `delay` holds each layout reply.
  */
 export async function translatedLayout(
   page: Page,
   options: {
     pages: ReturnType<typeof layoutPage>[];
-    clean?: Buffer;
+    clean?: Buffer | ((page: number) => Buffer);
     fail?: { status: number; reason: string };
+    delay?: number;
   },
 ) {
   const asked = { layout: [] as URL[], clean: [] as URL[] };
-  const clean = options.clean ?? onePagePdf([]);
   await page.route(
     (url) => url.pathname === "/api/translation/fulltext/layout",
     async (route) => {
-      asked.layout.push(new URL(route.request().url()));
+      const url = new URL(route.request().url());
+      asked.layout.push(url);
+      if (options.delay)
+        await new Promise((done) => setTimeout(done, options.delay));
       if (options.fail)
         return route.fulfill({
           status: options.fail.status,
@@ -355,11 +394,14 @@ export async function translatedLayout(
             reason: options.fail.reason,
           },
         });
+      const [from, to] = (url.searchParams.get("pages") ?? "1-99999")
+        .split("-")
+        .map(Number);
       await route.fulfill({
         json: {
           key: LAYOUT_KEY,
-          rule_version: "translated-page-v1",
-          pages: options.pages,
+          rule_version: "translated-page-v3",
+          pages: options.pages.filter((p) => p.page >= from! && p.page <= to!),
         },
       });
     },
@@ -367,10 +409,19 @@ export async function translatedLayout(
   await page.route(
     (url) => url.pathname === "/api/translation/fulltext/clean-pdf",
     async (route) => {
-      asked.clean.push(new URL(route.request().url()));
+      const url = new URL(route.request().url());
+      asked.clean.push(url);
+      const n = Number(url.searchParams.get("page") ?? 1);
+      const clean =
+        typeof options.clean === "function"
+          ? options.clean(n)
+          : (options.clean ?? onePagePdf([]));
       await route.fulfill({
         body: clean,
-        headers: { "content-type": "application/pdf", etag: LAYOUT_KEY },
+        headers: {
+          "content-type": "application/pdf",
+          etag: `${LAYOUT_KEY}-p${n}`,
+        },
       });
     },
   );

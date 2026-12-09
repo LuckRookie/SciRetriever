@@ -141,7 +141,19 @@ async function open() {
   await translatedLayout(page, {
     pages: [
       layoutPage(1, [
-        { ...item(ref), items: [layoutItem("ref", [ref], { right_x: 540 })] },
+        {
+          ...item(ref),
+          items: [
+            layoutItem("ref", [ref], {
+              right_x: 540,
+              // Spec 9.10 “颜色片段”: the print's links in their colours.
+              color_runs: [
+                { text: "Table 4", color: "#0000ff" },
+                { text: "Kabsch, 1976", color: "#cc0000" },
+              ],
+            }),
+          ],
+        },
         {
           ...item(toc),
           items: [
@@ -263,9 +275,11 @@ it("lays a link on the same words in the translation, a number kept as it is, wi
       const el = document.querySelector(
         `${TWIN} .ft-block[data-leaf-id="ref"]`,
       )!;
-      const node = [...el.childNodes].find((n) =>
-        (n.textContent ?? "").includes("Kabsch"),
-      )!;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Node | null = walker.nextNode();
+      while (node && !(node.textContent ?? "").includes("Kabsch"))
+        node = walker.nextNode();
+      node = node!;
       const at = node.textContent!.indexOf("Kabsch");
       const r = document.createRange();
       r.setStart(node, at);
@@ -289,6 +303,22 @@ it("lays a link on the same words in the translation, a number kept as it is, wi
     expect(
       await wordAt(page, (c.left + c.right) / 2 + 0.5, (c.top + c.bottom) / 2),
     ).toContain("C");
+    // Spec 9.10 “颜色片段”: a run found whole in the translation is in its
+    // colour; one that is not, by its number; nothing else is coloured.
+    const colours = await page
+      .locator(`${TWIN} .ft-block[data-leaf-id="ref"] .ft-color`)
+      .evaluateAll((list) =>
+        list.map((el) => [el.textContent, getComputedStyle(el).color]),
+      );
+    expect(colours).toEqual([
+      ["4", "rgb(0, 0, 255)"],
+      ["Kabsch, 1976", "rgb(204, 0, 0)"],
+    ]);
+    expect(
+      await page
+        .locator(`${TWIN} .ft-block[data-leaf-id="see"] .ft-color`)
+        .count(),
+    ).toBe(0);
     // The menu of a link, as on the original page.
     await page.mouse.click((p.left + p.right) / 2, (p.top + p.bottom) / 2, {
       button: "right",

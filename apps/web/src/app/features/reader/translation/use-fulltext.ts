@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  parseTranslatedPageLayout,
   type FullTextPage,
   type FullTextSummary,
   type TranslationLanguage,
@@ -10,6 +9,7 @@ import { useApi } from "../../../data/query.js";
 import { record } from "../../../data/wire.js";
 import { translationUnavailable } from "../../../strings.js";
 import type { FullTextMode, TranslatedPageSource } from "./fulltext-layer.js";
+import { createTranslatedPages } from "./translated-pages.js";
 
 /** Pages asked for at the same time (ADR 0051 §4). */
 const PARALLEL = 3;
@@ -35,8 +35,8 @@ const PENDING: TranslatedPageSource = { state: "pending" };
  * three at once, showing each page as it comes back. The pages carry the
  * library's stored translation; no model is asked, so nothing is confirmed
  * first and nothing is translated again. Beside them, once per version and
- * language, the translated pages' layout and clean PDF (ADR 0083); while
- * they are read the pages count as still being read.
+ * language, the translated pages' layout and clean pages (ADR 0083), read
+ * page by page as the pages are drawn (spec 9.10 “按页生成”).
  */
 export function useFullTextTranslation(
   literatureId: string,
@@ -54,17 +54,22 @@ export function useFullTextTranslation(
   const [progress, setProgress] = useState<FullTextProgress | null>(null);
   const [layout, setLayout] = useState<TranslatedPageSource>(PENDING);
   const abort = useRef<AbortController | null>(null),
-    layoutAbort = useRef<AbortController | null>(null),
-    /** The version and language the layout was asked for. */
-    layoutFor = useRef<string | null>(null);
+    /** The version and language the layout is read for, and its pages. */
+    layoutFor = useRef<{
+      key: string;
+      pages: ReturnType<typeof createTranslatedPages>;
+    } | null>(null);
   const latest = useRef(language);
   latest.current = language;
   const version = useRef(documentVersionId);
   version.current = documentVersionId;
+  const dropLayout = () => {
+    layoutFor.current?.pages.dispose();
+    layoutFor.current = null;
+  };
   useEffect(() => {
     abort.current?.abort();
-    layoutAbort.current?.abort();
-    layoutFor.current = null;
+    dropLayout();
     setMode("off");
     setPages(new Map());
     setProgress(null);
@@ -73,59 +78,32 @@ export function useFullTextTranslation(
   useEffect(
     () => () => {
       abort.current?.abort();
-      layoutAbort.current?.abort();
+      dropLayout();
     },
     [],
   );
   /**
-   * Reads the layout, then the clean PDF it names (spec 9.10 “接口”): once
-   * for a version and language, again only after a failure. The first
-   * request may wait while the server makes them.
+   * The translated pages' layout and clean pages (spec 9.10 “接口”): one
+   * reader for a version and language, which reads each page as a layer
+   * draws it; pages that failed are asked again on the next opening.
    */
-  const readLayout = useCallback(async () => {
+  const readLayout = useCallback(() => {
     const id = version.current,
       lang = latest.current,
       key = `${id ?? ""}|${lang}`;
-    if (layoutFor.current === key) return;
-    layoutAbort.current?.abort();
-    layoutFor.current = key;
-    setLayout(PENDING);
+    const was = layoutFor.current;
+    if (was?.key === key) {
+      was.pages.retry();
+      return;
+    }
+    dropLayout();
     if (!id) {
-      layoutFor.current = null;
       setLayout({ state: "failed", reason: "no-document-version" });
       return;
     }
-    const controller = new AbortController();
-    layoutAbort.current = controller;
-    try {
-      const value = parseTranslatedPageLayout(
-        await api.read(
-          `/api/translation/fulltext/layout?document_version_id=${encodeURIComponent(id)}&target_language=${encodeURIComponent(lang)}`,
-          controller.signal,
-        ),
-      );
-      const response = await api.fetch(
-        `/api/translation/fulltext/clean-pdf?layout_key=${encodeURIComponent(value.key)}`,
-        { signal: controller.signal },
-      );
-      if (!response.ok) await api.json(response);
-      const pdf = new Uint8Array(await response.arrayBuffer());
-      if (controller.signal.aborted) return;
-      setLayout({ state: "ready", layout: value, pdf });
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      // Asked again on the next opening.
-      layoutFor.current = null;
-      setLayout({
-        state: "failed",
-        reason:
-          error instanceof ApiError
-            ? error.message
-            : error instanceof Error
-              ? error.name
-              : "unavailable",
-      });
-    }
+    const pages = createTranslatedPages(api, id, lang);
+    layoutFor.current = { key, pages };
+    setLayout({ state: "pages", pages });
   }, [api]);
 
   const request = useCallback(
@@ -203,7 +181,7 @@ export function useFullTextTranslation(
         setMode("off");
         return;
       }
-      void readLayout();
+      readLayout();
       void run(summary.pages.filter((p) => p.blocks).map((p) => p.page_index));
     } catch (error) {
       notify(message(error, latest.current));
@@ -214,7 +192,7 @@ export function useFullTextTranslation(
   const opened = useRef(mode);
   opened.current = mode;
   useEffect(() => {
-    if (opened.current !== "off" && documentVersionId) void readLayout();
+    if (opened.current !== "off" && documentVersionId) readLayout();
   }, [documentVersionId, readLayout]);
   const close = useCallback(() => {
     abort.current?.abort();
@@ -230,11 +208,7 @@ export function useFullTextTranslation(
     setMode,
     pages,
     layout,
-    // The pages count as read once their layout and clean PDF are in.
-    progress:
-      progress && layout.state === "pending" && mode !== "off"
-        ? { ...progress, running: true }
-        : progress,
+    progress,
     open,
     close,
     cancel,

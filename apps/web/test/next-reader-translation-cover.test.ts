@@ -9,6 +9,7 @@ import {
   layoutPage,
   letterPoints,
   onePagePdf,
+  pagesPdf,
   storedTranslation,
   translatedLayout,
 } from "./stored-translation.js";
@@ -18,9 +19,10 @@ import {
  * clean PDF's page (the translated lines' text removed by the server) with
  * the translation set over it on a layer with no ground: each group where
  * the layout puts it, its items flowing in it with the original's starts,
- * right edge, alignment and slant; a group that does not fit is set
- * smaller as a whole, and marked “排版溢出” at the floor. A page that could
- * not be cleaned shows its original and says why. Screenshots go to
+ * right edge, alignment and slant; the page's type as large as it has
+ * room for; a group that does not fit is set smaller as a whole, and
+ * marked by a dot in the margin at the floor. A page that could not be
+ * cleaned shows its original and says why. Screenshots go to
  * SCIRETRIEVER_F24_SHOTS when it is set.
  */
 const SHOTS = process.env.SCIRETRIEVER_F24_SHOTS;
@@ -213,7 +215,7 @@ const grounds = (page: Page) =>
       [...document.querySelectorAll<HTMLElement>(`${TWIN} *`)].filter(
         (el) =>
           el.tagName !== "CANVAS" &&
-          !el.closest(".ft-unplaced, .ft-kept, .ft-overflow, .ft-bars") &&
+          !el.closest(".ft-unplaced, .ft-kept, .ft-dots, .ft-bars") &&
           getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)",
       ).length,
     TWIN,
@@ -298,7 +300,8 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
     await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
     await page.locator(`${TWIN} .ft-block[data-leaf-id="note"]`).waitFor();
 
-    // One layout for this paper and language, and its clean PDF.
+    // Spec 9.10 “按页生成”: the layout of the page drawn and the next ones
+    // (the server's window of four), and the page's own clean page.
     expect(asked.layout.length).toBe(1);
     expect(asked.layout[0]!.searchParams.get("target_language")).toBe(
       "zh-Hans",
@@ -306,9 +309,13 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
     expect(asked.layout[0]!.searchParams.get("document_version_id")).toMatch(
       /^[0-9a-f-]{36}$/u,
     );
-    expect(asked.clean.map((u) => u.searchParams.get("layout_key"))).toEqual([
-      LAYOUT_KEY,
-    ]);
+    expect(asked.layout[0]!.searchParams.get("pages")).toBe("1-4");
+    expect(
+      asked.clean.map((u) => [
+        u.searchParams.get("layout_key"),
+        u.searchParams.get("page"),
+      ]),
+    ).toEqual([[LAYOUT_KEY, "1"]]);
     // The picture is the clean page: the paragraph's ink is gone from it,
     // the formula's is there, as on the original.
     const twinCanvas = `${TWIN} > canvas`,
@@ -330,12 +337,15 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
 
     // The paragraph: its group at the layout's box, its first line on the
     // original's first line, its lines between the starts and the right
-    // edge, its type the page's body size times 0.94; it stops above the
-    // formula.
+    // edge; it stops above the formula. Its type is the page's body size
+    // times the page's coefficient, the largest the page has room for
+    // (spec 9.10): with room to spare, above 0.94, at most 1.15; the note
+    // on the same page at the same size.
     const para = (await placeOf(page, '.ft-block[data-leaf-id="para"]'))!;
-    expect(para.size).toBeCloseTo(9.4, 2);
+    expect(para.size).toBeGreaterThan(9.4 + 0.05);
+    expect(para.size).toBeLessThanOrEqual(11.5 + 1e-6);
     // Leading 1.4 times the type (spec 9.10), not the original's.
-    expect(para.leading).toBeCloseTo(9.4 * 1.4, 2);
+    expect(para.leading).toBeCloseTo(para.size * 1.4, 2);
     expect(para.box.left).toBeCloseTo(72, 0);
     expect(para.box.right).toBeCloseTo(right, 0);
     const mid = (l: { top: number; bottom: number }) => (l.top + l.bottom) / 2;
@@ -350,6 +360,7 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
     expect(para.box.bottom).toBeLessThanOrEqual(formula[1] + 0.5);
     // The note below the formula: an italic original is set upright (no CJK italic).
     const noteSet = (await placeOf(page, '.ft-block[data-leaf-id="note"]'))!;
+    expect(noteSet.size).toBe(para.size);
     expect(noteSet.italic).toBe("normal");
     expect(noteSet.box.top).toBeGreaterThan(formula[3]);
 
@@ -555,22 +566,44 @@ it("hangs list bullets and labels as printed, sets a contents entry's number at 
     expect(restSet.lines.length).toBe(1);
     const groups = page.locator(`${TWIN} .ft-group`);
     expect(await groups.nth(2).getAttribute("data-overflow")).toBeNull();
-    // The heading cannot fit at the floor: set at it, and marked.
+    // The heading cannot fit at the floor: set at it, and marked by a small
+    // dot outside the page's right edge, level with its first line; the
+    // page itself says nothing (spec 9.10).
     const headingSet = (await placeOf(
       page,
       '.ft-block[data-leaf-id="heading"]',
     ))!;
     expect(headingSet.size).toBeCloseTo(9.4 * 0.8, 2);
     expect(await groups.nth(0).getAttribute("data-overflow")).toBe("true");
-    const badge = groups.nth(0).locator(".ft-overflow");
-    expect(await badge.innerText()).toBe("排版溢出");
-    expect(await badge.getAttribute("title")).toContain("下限");
-    expect(await page.locator(`${TWIN} .ft-overflow`).count()).toBe(1);
+    const dots = page.locator(`${TWIN} .ft-overflow-dot`);
+    expect(await dots.count()).toBe(1);
+    expect(await dots.getAttribute("title")).toBe(
+      "此处译文排不下，已缩到最小字号",
+    );
+    expect(await dots.getAttribute("data-leaf-id")).toBe("heading");
+    expect(await dots.innerText()).toBe("");
+    const dot = (await placeOf(page, ".ft-overflow-dot"))!;
+    expect(dot.box.left).toBeGreaterThan(612);
+    expect(dot.box.right - dot.box.left).toBeLessThan(8);
+    expect(
+      Math.abs(
+        (dot.box.top + dot.box.bottom) / 2 - (heading[1] + heading[3]) / 2,
+      ),
+    ).toBeLessThan(1.5);
+    expect(await page.locator(`${TWIN} .ft-overflow`).count()).toBe(0);
     expect(await grounds(page)).toBe(0);
     // A justified line whose formula went on to the next line: set flush
     // left by a break at its end, not stretched (the Owner, 2026-12-09).
     const loose = page.locator(`${TWIN} .ft-block[data-leaf-id="proof"]`);
-    expect(await loose.locator(".ft-br").count()).toBe(1);
+    // (At the page's larger type the words after the formula's line go on
+    // to another line too, which is also set flush left.)
+    expect(await loose.locator(".ft-br").count()).toBeGreaterThanOrEqual(1);
+    expect(
+      await loose
+        .locator(".ft-br")
+        .first()
+        .evaluate((br) => !!br.nextElementSibling?.matches(".katex")),
+    ).toBe(true);
     const proofSet = (await placeOf(page, '.ft-block[data-leaf-id="proof"]'))!;
     expect(proofSet.lines.length).toBeGreaterThanOrEqual(2);
     expect(proofSet.lines[0]!.right).toBeLessThan(300 - 2 * proofSet.size);
@@ -805,9 +838,12 @@ it("starts each item at its original's first line, pushes the next one down only
     expect(
       Math.abs(mid(resultsSet.lines[0]!) - middleOf(results)),
     ).toBeLessThan(2);
-    expect(
-      Math.abs(mid(crystalSet.lines[0]!) - middleOf(crystal)),
-    ).toBeLessThan(2);
+    // (Its line is its widest run: the formula's accent and scripts are
+    // runs of their own, above and below it.)
+    const crystalLine = crystalSet.lines.reduce((a, b) =>
+      b.right - b.left > a.right - a.left ? b : a,
+    );
+    expect(Math.abs(mid(crystalLine) - middleOf(crystal))).toBeLessThan(2);
     expect(resultsSet.box.top - methodsSet.box.bottom).toBeGreaterThan(20);
 
     // A longer translation pushes the next item down, right after it.
@@ -817,8 +853,11 @@ it("starts each item at its original's first line, pushes the next one down only
     expect(twoSet.box.top).toBeGreaterThanOrEqual(oneSet.box.bottom - 0.5);
     expect(twoSet.box.top - oneSet.box.bottom).toBeLessThan(12);
     expect(mid(twoSet.lines[0]!) - middleOf(two)).toBeGreaterThan(10);
+    // A larger type would push “two” further from its place: the page's
+    // coefficient stays at 0.94 (spec 9.10, see `fitPage`).
     expect(twoSet.size).toBeCloseTo(9.4, 2);
-    expect(await page.locator(`${TWIN} .ft-overflow`).count()).toBe(0);
+    expect(crystalSet.size).toBe(twoSet.size);
+    expect(await page.locator(`${TWIN} .ft-overflow-dot`).count()).toBe(0);
 
     // The face follows the original: Hei for a sans-serif one, Song for a
     // serif one and for an item without the field (an older layout).
@@ -850,6 +889,386 @@ it("starts each item at its original's first line, pushes the next one down only
     const badge = page.locator(`${TWIN} .ft-unplaced`);
     expect(await badge.innerText()).toBe("1 段未放置");
     expect(await badge.getAttribute("title")).toBe("未能放置的一段");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);
+
+it("sets a page's type as large as it has room for with every item at its original's place, goes round a table beside the text, and keeps a formula from making its line taller (spec 9.10)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: { sourcePdf: placesPdf() },
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(SPANS).first().waitFor();
+    const text = "图中数据按样品的编号排列，每一组都在同样的条件下测量并记录。";
+    await serveBlocks(page, [
+      // Twenty-eight letters: one line of 228 points, two at a larger size.
+      block("a", "A", "甲".repeat(28)),
+      block("b", "B", "乙行。"),
+      block("wide", "Wide", text.repeat(9)),
+      block("formula", "F", `设 $x_{i_{j}}^{2^{n}}$ 为${text}${text}`),
+      block("plain", "P", `设 x 为${text}${text}`),
+      block(
+        "cite",
+        "Bennett acceptance ratio [BAR, Bennett, 1976] extends it; see [12] and 3,4.",
+        "Bennett 接受率 [BAR, Bennett, 1976] 将其推广；见$^{[12]}$与$^{3,4}$。",
+      ),
+      block(
+        "twice",
+        "Smith showed that Smith's model works.",
+        "Smith 证明了该模型有效。",
+      ),
+      // A heading with its paragraph one original line below it.
+      { ...block("head2", "Results", "结果"), type: "title" },
+      block("para2", "Data", "数据按编号排列，在同样条件下测量。"),
+      // One paragraph in two columns: one translation unit.
+      { ...block("split1", "Split", "丙".repeat(28)), unit_id: "u-split" },
+      { ...block("split2", "Split", "丁行。"), unit_id: "u-split" },
+    ]);
+    const small = (leaf: string, lines: Box[], right: number) =>
+      layoutItem(leaf, lines, {
+        font_size: 8,
+        line_pitch: 10,
+        right_x: right,
+      });
+    const TABLE: Box = [440, 140, 540, 220];
+    await translatedLayout(page, {
+      pages: [
+        {
+          ...layoutPage(1, [
+            {
+              box: [72, 100, 300, 160],
+              items: [
+                small("a", [[72, 100, 300, 109]], 300),
+                small("b", [[72, 112, 300, 121]], 300),
+              ],
+            },
+            {
+              box: [320, 100, 540, 330],
+              obstacles: [TABLE],
+              items: [
+                small(
+                  "wide",
+                  [
+                    [320, 100, 540, 109],
+                    [320, 110, 540, 119],
+                  ],
+                  540,
+                ),
+              ],
+            },
+            {
+              box: [72, 400, 300, 520],
+              items: [
+                small(
+                  "formula",
+                  [
+                    [72, 400, 300, 409],
+                    [72, 410, 300, 419],
+                  ],
+                  300,
+                ),
+              ],
+            },
+            {
+              box: [320, 400, 548, 520],
+              items: [
+                small(
+                  "plain",
+                  [
+                    [320, 400, 548, 409],
+                    [320, 410, 548, 419],
+                  ],
+                  548,
+                ),
+              ],
+            },
+            {
+              box: [72, 560, 540, 620],
+              items: [
+                layoutItem("cite", [[72, 560, 540, 569]], {
+                  font_size: 8,
+                  line_pitch: 10,
+                  right_x: 540,
+                  // Spec 9.10 “颜色片段”: the citation's name, not the
+                  // heading's; a citation set as a formula.
+                  color_runs: [
+                    { text: "Bennett", color: "#0000ff" },
+                    { text: "[12]", color: "#ff0000" },
+                    { text: "3", color: "#00aa00" },
+                    { text: "4", color: "#00aa00" },
+                  ],
+                }),
+                layoutItem("twice", [[72, 590, 540, 599]], {
+                  font_size: 8,
+                  line_pitch: 10,
+                  right_x: 540,
+                  // One of two, not in brackets: cannot be placed for certain.
+                  color_runs: [{ text: "Smith", color: "#00aa00" }],
+                }),
+              ],
+            },
+            {
+              box: [72, 640, 540, 700],
+              items: [
+                small("head2", [[72, 640, 540, 649]], 540),
+                small(
+                  "para2",
+                  [
+                    [72, 649.3, 540, 658.3],
+                    [72, 658.6, 540, 667.6],
+                  ],
+                  540,
+                ),
+              ].map((it) => ({ ...it, line_pitch: 9.3 })),
+            },
+            {
+              box: [72, 720, 300, 731],
+              items: [small("split1", [[72, 720, 300, 729]], 300)],
+            },
+            {
+              box: [320, 720, 540, 770],
+              items: [small("split2", [[320, 720, 540, 729]], 540)],
+            },
+          ]),
+          body_font_size: 8,
+        },
+      ],
+    });
+    await readerLanguage(page, "bilingual");
+    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
+    await page.locator(`${TWIN} .ft-block[data-leaf-id="plain"]`).waitFor();
+    await shot(page, "page-coefficient.png");
+    const at = async (leaf: string) =>
+      (await placeOf(page, `.ft-block[data-leaf-id="${leaf}"]`))!;
+    const mid = (l: { top: number; bottom: number }) => (l.top + l.bottom) / 2;
+    const a = await at("a"),
+      b = await at("b"),
+      wide = await at("wide");
+    // Spec 9.10 “本页系数”: the page's text (the long paragraphs) as large
+    // as it has room for; the tight group of “甲…” and “乙” smaller on its
+    // own, larger than 0.94 of the 8-point body and no larger than leaves
+    // “甲…” on its one line: a step larger (0.035) would set it on two and
+    // push “乙” from its place, which stays.
+    const formulaSet = await at("formula"),
+      plainSet = await at("plain");
+    expect(a.size).toBeGreaterThan(8 * 0.94 + 0.03);
+    expect(b.size).toBe(a.size);
+    expect(wide.size).toBeGreaterThan(a.size);
+    expect(formulaSet.size).toBe(wide.size);
+    expect(plainSet.size).toBe(wide.size);
+    // A heading's line box, taller than the original's line, overlaps the
+    // paragraph's in their leading: the paragraph stays at its place and is
+    // as large as the page's text.
+    const para2 = await at("para2");
+    expect(para2.size).toBe(wide.size);
+    expect(Math.abs(mid(para2.lines[0]!) - 653.8)).toBeLessThan(2);
+    // A paragraph in two columns is one size: the tighter part's.
+    const split1 = await at("split1"),
+      split2 = await at("split2");
+    expect(split1.size).toBeLessThan(wide.size);
+    expect(split2.size).toBe(split1.size);
+    expect(a.lines.length).toBe(1);
+    expect(Math.abs(mid(b.lines[0]!) - 116.5)).toBeLessThan(2);
+    const linesAt = (size: number) =>
+      page.evaluate(
+        ({ TWIN, size }) => {
+          const el = document.querySelector<HTMLElement>(
+            `${TWIN} .ft-block[data-leaf-id="a"]`,
+          )!;
+          const copy = el.cloneNode(true) as HTMLElement;
+          Object.assign(copy.style, {
+            position: "fixed",
+            left: "0",
+            top: "0",
+            width: "228px",
+            fontSize: `${size}px`,
+            fontFamily: getComputedStyle(el).fontFamily,
+          });
+          document.body.append(copy);
+          const lines = Math.round(
+            copy.getBoundingClientRect().height /
+              parseFloat(el.style.lineHeight),
+          );
+          copy.remove();
+          return lines;
+        },
+        { TWIN, size },
+      );
+    expect(await linesAt(a.size)).toBe(1);
+    expect(await linesAt(a.size + 8 * 0.035)).toBe(2);
+
+    // The table beside the text: the lines at its height end before it,
+    // the lines below it run to the group's right edge again.
+    const beside = wide.lines.filter(
+      (l) => l.bottom > TABLE[1] + 1 && l.top < TABLE[3] - 1,
+    );
+    expect(beside.length).toBeGreaterThanOrEqual(3);
+    for (const l of beside) expect(l.right).toBeLessThanOrEqual(TABLE[0]);
+    expect(
+      wide.lines.some((l) => l.bottom < TABLE[1] && l.right > TABLE[0] + 40),
+    ).toBe(true);
+    expect(
+      wide.lines.some((l) => l.top > TABLE[3] && l.right > TABLE[0] + 40),
+    ).toBe(true);
+    expect(wide.box.bottom).toBeLessThanOrEqual(330 + 0.5);
+
+    // A formula with stacked scripts: its lines no taller than the same
+    // words' with a plain letter (spec 9.10 “行内公式不撑高行”).
+    const formula = formulaSet,
+      plain = plainSet;
+    const tall = (s: typeof formula) => s.box.bottom - s.box.top;
+    expect(formula.leading).toBe(plain.leading);
+    expect(Math.abs(tall(formula) - tall(plain))).toBeLessThan(0.5);
+    const count = Math.round(tall(formula) / formula.leading);
+    expect(count).toBeGreaterThanOrEqual(2);
+    expect(Math.abs(tall(formula) - count * formula.leading)).toBeLessThan(0.5);
+    expect(await page.locator(`${TWIN} .ft-overflow-dot`).count()).toBe(0);
+
+    // Colour runs placed by their order among all the original's places of
+    // the same words: the “Bennett” in the citation, not the heading's; a
+    // formula that is exactly a run's words in its colour; a run that
+    // cannot be placed for certain left uncoloured.
+    const coloured = await page
+      .locator(`${TWIN} .ft-block[data-leaf-id="cite"] .ft-color`)
+      .evaluateAll((list) =>
+        list.map((el) => {
+          const before = document.createRange();
+          before.setStart(el.closest(".ft-block")!, 0);
+          before.setEnd(el, 0);
+          return [
+            before.toString().trim(),
+            el.textContent,
+            getComputedStyle(el).color,
+          ];
+        }),
+      );
+    expect(coloured).toEqual([
+      ["Bennett 接受率 [BAR,", "Bennett", "rgb(0, 0, 255)"],
+    ]);
+    expect(
+      await page
+        .locator(`${TWIN} .ft-block[data-leaf-id="cite"] .katex`)
+        .evaluateAll((list) => list.map((el) => getComputedStyle(el).color)),
+    ).toEqual(["rgb(255, 0, 0)", "rgb(0, 170, 0)"]);
+    expect(
+      await page
+        .locator(`${TWIN} .ft-block[data-leaf-id="twice"] .ft-color`)
+        .count(),
+    ).toBe(0);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);
+
+it("reads the translated pages page by page: the pages drawn with the next ones, each its own clean page, a page not ready said so on a blank page (spec 9.10 “按页生成”)", async () => {
+  const PAGES = 8;
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: {
+      sourcePdf: pagesPdf(
+        Array.from({ length: PAGES }, (_, i) => [
+          `BT 72 700 Td /F1 10 Tf (Page ${i + 1} opens with this sentence.) Tj ET`,
+          `BT 72 600 Td /F1 10 Tf (Kept line ${i + 1}.) Tj ET`,
+        ]),
+      ),
+      pageCount: PAGES,
+    },
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await serveBlocks(page, [block("p", "Page opens", "本页以这句话开头。")]);
+    // Every page has a block to translate.
+    await page.route(
+      (url) => url.pathname === "/api/translation/fulltext",
+      (route) =>
+        route.fulfill({
+          json: {
+            summary: {
+              literature_id: new URL(route.request().url()).searchParams.get(
+                "literature_id",
+              ),
+              target_language: "zh-Hans",
+              page_count: PAGES,
+              state: "complete",
+              pages: Array.from({ length: PAGES }, (_, i) => ({
+                page_index: i,
+                blocks: 1,
+                saved: true,
+              })),
+            },
+          },
+        }),
+    );
+    const asked = await translatedLayout(page, {
+      pages: Array.from({ length: PAGES }, (_, i) =>
+        layoutPage(i + 1, [
+          {
+            box: [72, 88, 540, 110],
+            items: [layoutItem("p", [[72, 90, 300, 102]], { right_x: 540 })],
+          },
+        ]),
+      ),
+      clean: (n) =>
+        onePagePdf([`BT 72 600 Td /F1 10 Tf (Kept line ${n}.) Tj ET`]),
+      delay: 1500,
+    });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(SPANS).first().waitFor();
+    await readerLanguage(page, "bilingual");
+    // Not ready: the page says it is being prepared, with neither an older
+    // drawing nor the original under it.
+    const pending = page.locator(`${TWIN}[data-state="pending"]`);
+    await pending.waitFor();
+    expect(await page.locator(`${TWIN} > canvas`).count()).toBe(0);
+    expect(
+      await pending.evaluate((el) => getComputedStyle(el, "::after").content),
+    ).toBe('"正在准备本页译文…"');
+    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
+    expect(
+      await page.locator(`${TWIN} > canvas`).getAttribute("data-base"),
+    ).toBe("clean");
+    // The first page asked for with the next three, never the whole paper;
+    // a clean page for each page drawn, not for the pages further on.
+    const range = (u: URL) => u.searchParams.get("pages") ?? "";
+    expect(range(asked.layout[0]!)).toBe("1-4");
+    expect(asked.layout.every((u) => /^\d+-\d+$/u.test(range(u)))).toBe(true);
+    const cleanPages = () =>
+      asked.clean.map((u) => Number(u.searchParams.get("page")));
+    expect(cleanPages().every((n) => n >= 1)).toBe(true);
+    expect(cleanPages()).toContain(1);
+    expect(Math.max(...cleanPages())).toBeLessThanOrEqual(4);
+    // The last page, scrolled to: asked for then, on its own clean page.
+    const last = `.reading-pdf-page[data-pdf-page="${PAGES}"]`;
+    await page
+      .locator(last)
+      .evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await page.locator(`${last} > .ft-twin[data-state="ready"]`).waitFor();
+    await page
+      .locator(`${last} > .ft-twin .ft-block[data-leaf-id="p"]`)
+      .waitFor();
+    expect(cleanPages()).toContain(PAGES);
+    expect(
+      asked.layout.some((u) => {
+        const [from, to] = range(u).split("-").map(Number);
+        return from! > 4 && from! <= PAGES && to! >= PAGES;
+      }),
+    ).toBe(true);
+    // Each clean page read once.
+    expect(new Set(cleanPages()).size).toBe(cleanPages().length);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
