@@ -75,13 +75,67 @@ function formulaCodePointSpans(
   toCp[text.length] = chars.length;
   return utf16.map(([start, end]) => [toCp[start]!, toCp[end]!] as const);
 }
+const OPEN_TO_CLOSE: Readonly<Record<string, string>> = {
+  "[": "]",
+  "(": ")",
+  "（": "）",
+  "【": "】",
+};
+const CLOSERS = new Set(Object.values(OPEN_TO_CLOSE));
+
+/**
+ * Atomic code-point `[start, end)` spans that `splitTranslation` must never
+ * cut inside: `$…$` / `$$…$$` formulas and matched `[…]`, `(…)`, `（…）`, `【…】`
+ * brackets (spec 9.6).
+ */
+function protectedCodePointSpans(
+  text: string,
+  chars: readonly string[],
+): readonly (readonly [number, number])[] {
+  const formulas = formulaCodePointSpans(text, chars);
+  const insideFormula = (cp: number) =>
+    formulas.some(([start, end]) => cp >= start && cp < end);
+
+  const raw: [number, number][] = formulas.map(([s, e]) => [s, e]);
+  const stack: { close: string; start: number }[] = [];
+  for (let cp = 0; cp < chars.length; cp++) {
+    if (insideFormula(cp)) continue;
+    const ch = chars[cp]!;
+    const close = OPEN_TO_CLOSE[ch];
+    if (close) {
+      stack.push({ close, start: cp });
+      continue;
+    }
+    if (CLOSERS.has(ch)) {
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k]!.close === ch) {
+          raw.push([stack[k]!.start, cp + 1]);
+          stack.length = k;
+          break;
+        }
+      }
+    }
+  }
+  if (!raw.length) return [];
+  raw.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [raw[0]!];
+  for (let i = 1; i < raw.length; i++) {
+    const [s, e] = raw[i]!;
+    const prev = merged.at(-1)!;
+    if (s < prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+  return merged;
+}
+
 /**
  * Split a unit's translation over the page regions of its leaves (spec 9.6):
  * by each leaf's share of the source characters, at the punctuation nearest
  * to each cut; without punctuation nearby the cut falls where the share says.
- * Whitespace and punctuation inside `$…$` / `$$…$$` formulas do not count as
- * cut points, and a cut never lands inside a formula (a proportional cut
- * landing inside a formula moves to right after that formula).
+ * Whitespace and punctuation inside `$…$` / `$$…$$` formulas or matched
+ * `[…]`, `(…)`, `（…）`, `【…】` brackets do not count as cut points, and a cut
+ * never lands inside one (a proportional cut landing inside moves to right
+ * after it). Trailing punctuation stays in the preceding piece.
  */
 export function splitTranslation(
   translation: string,
@@ -89,9 +143,23 @@ export function splitTranslation(
 ): string[] {
   if (weights.length <= 1) return [translation];
   const chars = [...translation],
-    formulas = formulaCodePointSpans(translation, chars),
-    formulaAt = (pos: number) =>
-      formulas.find(([start, end]) => pos > start && pos < end),
+    spans = protectedCodePointSpans(translation, chars),
+    protectedAt = (pos: number) =>
+      spans.find(([start, end]) => pos > start && pos < end),
+    isBreakAfter = (pos: number) => {
+      const ch = chars[pos - 1]!;
+      if (!BREAK.test(ch)) return false;
+      // Do not split a decimal/section number like `4.1` or `1,000`.
+      if (
+        (ch === "." || ch === ",") &&
+        pos >= 2 &&
+        pos < chars.length &&
+        /\d/u.test(chars[pos - 2]!) &&
+        /\d/u.test(chars[pos]!)
+      )
+        return false;
+      return true;
+    },
     total = weights.reduce((a, b) => a + Math.max(0, b), 0) || 1,
     window = Math.max(1, Math.floor(chars.length / weights.length / 2));
   const parts: string[] = [];
@@ -107,8 +175,8 @@ export function splitTranslation(
       if (
         after > at &&
         after <= chars.length &&
-        !formulaAt(after) &&
-        BREAK.test(chars[after - 1]!)
+        !protectedAt(after) &&
+        isBreakAfter(after)
       ) {
         cut = after;
         break;
@@ -116,18 +184,18 @@ export function splitTranslation(
       if (
         before > at &&
         before <= chars.length &&
-        !formulaAt(before) &&
-        BREAK.test(chars[before - 1]!)
+        !protectedAt(before) &&
+        isBreakAfter(before)
       ) {
         cut = before;
         break;
       }
     }
-    const inside = formulaAt(cut);
+    const inside = protectedAt(cut);
     if (inside) cut = inside[1];
     while (
       cut < chars.length &&
-      !formulaAt(cut) &&
+      !protectedAt(cut) &&
       TRAILING_PUNCT.test(chars[cut]!)
     ) {
       cut++;

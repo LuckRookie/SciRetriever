@@ -960,4 +960,79 @@ doc.save(scriptArgs[0], "compress");
     expect(fourLine.first_x).toBeGreaterThan(fourLine.hang_x + 10);
     expect(fourLine.align).toBe("justify");
   });
+
+  it("includes and redacts a very short trailing paragraph line beyond 90% coverage", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-tail-");
+    const pdfPath = join(dir, "short-tail.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-tail.js");
+    // 3-line caption where lines 1-2 cover >91% of source text and the 3rd line
+    // ("excited state.") is very short and sits just below the initial region bottom.
+    // A kept line further below verifies redaction does not over-delete.
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 9 Tf",
+  "1 0 0 1 72 700 Tm (Figure 1. Representative photophysical relaxation pathways that control the) Tj",
+  "1 0 0 1 72 689 Tm (lifetime and photochemical reactivity from an electronically) Tj",
+  "1 0 0 1 72 678 Tm (excited state.) Tj",
+  "1 0 0 1 72 640 Tm (Kept unrelated note below figure caption.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-fig1",
+            type: "caption",
+            role: "caption",
+            // Tight MinerU box that stops right after line 2 (y≈108pt out of 792pt => 136/1000)
+            region: [110, 105, 860, 136],
+            source:
+              "Figure 1. Representative photophysical relaxation pathways that control the lifetime and photochemical reactivity from an electronically excited state.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(shaHex("tail-pdf"), shaHex("tail-tr"));
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    const report1 = result.reports[0]!;
+    expect(p1.status).toBe("ok");
+    expect(report1.residue).toBe(0);
+    expect(report1.lost).toBe(0);
+
+    const item = p1.groups
+      .flatMap((g) => g.items)
+      .find((i) => i.leaf_id === "leaf-fig1")!;
+    expect(item.lines).toHaveLength(3);
+
+    const cleanGeom = await extractPdfGeometry(cleanPdfPath, runtime);
+    const cleanText = cleanGeom.pages[0]!.lines.map((l) => l.text).join("\n");
+    expect(cleanText).not.toMatch(/excited/i);
+    expect(cleanText).not.toMatch(/state/i);
+    expect(cleanText).toContain("Kept unrelated note below figure caption.");
+  });
 });

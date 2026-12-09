@@ -703,6 +703,46 @@ it("never cuts inside inline $...$ or display $$...$$ formulas when splitting ac
   expect(b0.translation!.includes(formula)).toBe(true);
 });
 
+it("never cuts inside matched brackets or decimal section numbers when splitting across regions", () => {
+  const cite = "[25a,26,32,33,35a,36,41,42]";
+  const sentence = `离子型锰配合物将在后文讨论${cite}由于这些配合物具有顺磁性而难以表征。`;
+  for (const weights of [
+    [1, 1],
+    [2, 1],
+    [3, 2],
+    [1, 2],
+  ] as const) {
+    const parts = splitTranslation(sentence, weights);
+    expect(parts).toHaveLength(2);
+    expect(parts.join("")).toBe(sentence);
+    expect(parts.filter((p) => p.includes(cite))).toHaveLength(1);
+    expect(parts[1]!.startsWith("35a")).toBe(false);
+  }
+
+  // Proportional cuts landing inside [...], (...), （...）, or 【...】 move right after the closer.
+  expect(splitTranslation("甲乙丙丁[35a,36,41,42]戊己庚辛", [1, 1])).toEqual([
+    "甲乙丙丁[35a,36,41,42]",
+    "戊己庚辛",
+  ]);
+  expect(splitTranslation("甲乙丙丁(a, b, c; d)戊己庚辛", [1, 1])).toEqual([
+    "甲乙丙丁(a, b, c; d)",
+    "戊己庚辛",
+  ]);
+  expect(
+    splitTranslation("甲乙丙丁（图 1A，图 1B）。戊己庚辛", [1, 1]),
+  ).toEqual(["甲乙丙丁（图 1A，图 1B）。", "戊己庚辛"]);
+  expect(splitTranslation("甲乙丙丁【注 1，见上】戊己庚辛", [1, 1])).toEqual([
+    "甲乙丙丁【注 1，见上】",
+    "戊己庚辛",
+  ]);
+
+  // Decimal/section numbers like `4.1` are never split at the dot.
+  const sectionText = "未观察到摩擦发光。将在第4.1节综述这些配合物的应用。";
+  const sectionParts = splitTranslation(sectionText, [14, 10]);
+  expect(sectionParts.join("")).toBe(sectionText);
+  expect(sectionParts.some((p) => p.includes("4.1"))).toBe(true);
+});
+
 it("translates a paragraph merged across pages as one unit and places it back on both pages", async () => {
   const e = await fixture({
     sourcePdf: twoPagePdf(),

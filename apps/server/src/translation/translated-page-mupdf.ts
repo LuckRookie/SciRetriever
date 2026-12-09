@@ -138,6 +138,108 @@ function stripSubsetPrefix(name) {
 function isMathFont(name) {
   return /(?:CMMI|CMSY|CMEX|MSAM|MSBM|EUFM|EUSM|Math|Symbol|MTMI|MTSY|STIXMath|CambriaMath|LMATH|LatinModernMath|TXSY|TXMI|PXSY|PXMI)/i.test(name);
 }
+var KNOWN_SANS_RE = /(?:Sans|Helvetica|Helv|Arial|Myriad|Roboto|Futura|Frutiger|Calibri|Verdana|Tahoma|Trebuchet|Segoe|Inter|Lato|OpenSans|NotoSans|SourceSans|FiraSans|Gill|Univers|Avenir|Gotham|Proxima|Montserrat|Graphik|Franklin|Optima|CentGothic|CenturyGothic|AvantGarde|Akzidenz|DIN|Eurostile|Syntax|MetaPlus|SFPro|SFUI|CMSS|LMSS|SFSS|NimbusSan|URWGothic|DejaVuSans|LiberationSans|FreeSans|Heiti|SimHei|PingFang|MicrosoftYaHei|Meiryo)/i;
+var KNOWN_SERIF_RE = /(?:Serif|Times|Roman|NimbusRom|Garamond|Georgia|Palatino|Cambria|Baskerville|Caslon|Minion|Arno|ScalaPro|Sabon|Bembo|Century|Bookman|Charter|Utopia|NewCentury|Rockwell|Clarendon|STIX|XITS|Libertine|LinuxLibertine|Merriweather|Playfair|Lora|Crimson|PTSerif|NotoSerif|SourceSerif|DejaVuSerif|LiberationSerif|FreeSerif|CMR\\d|CMBX|CMTI|CMSL|LMRoman|SFRM|SFBX|SFTI|Songti|SimSun|MingLiU|HiraginoMincho)/i;
+var KNOWN_BOLD_NAME_RE = /(?:^|[+\\-_.])(?:SemiBold|Semibold|Semi|Smbd|SemiBd|DemiBold|Demibold|Demi|Bold|Bd|ExtraBold|ExBd|UltraBold|UltBd|Heavy|Hvy|Hv|Black|Blk|Ultra|Super|BX\\d|SFBX|CMB\\d|LMBX)(?:$|[+\\-_.0-9])/i;
+var KNOWN_REGULAR_NAME_RE = /(?:^|[+\\-_.])(?:Regular|Regu|Roman|Book|Light|Lt|Thin|Medium|Medi|Subhead|Normal)(?:$|[+\\-_.0-9])/i;
+
+var KNOWN_MONO_RE = /(?:^|[+\\-_.])(?:Mono|Courier|Consolas|Inconsolata|Menlo|Monaco|SFTT|CMTT|LMTT|NimbusMono|DejaVuSansMono|LiberationMono|FreeMono)(?:$|[+\\-_.0-9])/i;
+
+function isObfuscatedFontName(font, name) {
+  if (font && font.isMono && font.isMono()) return false;
+  var clean = stripSubsetPrefix(name);
+  if (!clean) return false;
+  if (isMathFont(clean) || KNOWN_MONO_RE.test(clean) || KNOWN_SANS_RE.test(clean) || KNOWN_SERIF_RE.test(clean)) return false;
+  return true;
+}
+
+// Measure rendered vertical stem thickness (stemEm) and serif foot flare (flare)
+// for obfuscated subset fonts (e.g. TNQ AdvOT* fonts whose PDF /Flags and
+// /FontWeight omit weight or misreport the Serif flag). Cached per font name.
+var docGlyphMetrics = {};
+function measureGlyph(font, ch, size) {
+  var g = font.encodeCharacter(ch.charCodeAt(0));
+  if (!g) return null;
+  var W = 128, H = 128;
+  var pix = new Pixmap(ColorSpace.DeviceGray, [0, 0, W, H], false);
+  pix.clear(255);
+  var dev = new DrawDevice(Matrix.identity, pix);
+  var text = new Text();
+  text.showGlyph(font, [size, 0, 0, -size, 16, 98], g, ch.charCodeAt(0), false);
+  dev.fillText(text, Matrix.identity, ColorSpace.DeviceGray, [0], 1);
+  dev.close();
+  var minX = W, minY = H, maxX = -1, maxY = -1, ink = 0;
+  function alpha(x, y) {
+    if (x < 0 || y < 0 || x >= W || y >= H) return 0;
+    return (255 - pix.getSample(x, y, 0)) / 255;
+  }
+  for (var y = 0; y < H; y++) {
+    for (var x = 0; x < W; x++) {
+      var a = alpha(x, y);
+      if (a > 0.1) {
+        ink += a;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (ink < 18 || maxY <= minY) return null;
+  var gh = maxY - minY + 1;
+  var runs = [];
+  for (var y = minY + Math.floor(gh * 0.35); y <= minY + Math.floor(gh * 0.65); y++) {
+    var r = 0;
+    for (var x = minX; x <= maxX + 1; x++) {
+      var a = x <= maxX ? alpha(x, y) : 0;
+      if (a > 0.15) r += a;
+      else if (r > 0.5) { runs.push(r); r = 0; }
+    }
+  }
+  runs.sort(function (a, b) { return a - b; });
+  var medRun = runs.length ? runs[Math.floor(runs.length / 2)] : 0;
+  var rowInk = [];
+  for (var y = minY; y <= maxY; y++) {
+    var s = 0;
+    for (var x = minX; x <= maxX; x++) s += alpha(x, y);
+    rowInk.push(s);
+  }
+  var midInk = rowInk.slice(Math.floor(gh * 0.4), Math.floor(gh * 0.7)).sort(function (a, b) { return a - b; });
+  var botInk = rowInk.slice(Math.max(0, gh - Math.max(2, Math.ceil(gh * 0.1))));
+  var midMed = midInk.length ? midInk[Math.floor(midInk.length / 2)] : 1;
+  var botMax = Math.max.apply(null, botInk);
+  return { stemEm: medRun / size, flare: botMax / Math.max(1, midMed) };
+}
+function getObfuscatedMetrics(font, name) {
+  if (!font || !name || !isObfuscatedFontName(font, name)) return null;
+  if (Object.prototype.hasOwnProperty.call(docGlyphMetrics, name)) return docGlyphMetrics[name];
+  var weightChars = ["n", "m", "h", "i", "l", "r", "o", "e", "a", "c", "H", "I", "E"];
+  var flareChars = ["n", "m", "h", "i", "l", "r", "p", "H", "I", "F"];
+  var stems = [], flares = [];
+  var cache = {};
+  try {
+    for (var i = 0; i < weightChars.length; i++) {
+      var c = weightChars[i];
+      var m = measureGlyph(font, c, 90);
+      cache[c] = m;
+      if (m) stems.push(m.stemEm);
+    }
+    for (var j = 0; j < flareChars.length; j++) {
+      var fc = flareChars[j];
+      var fm = Object.prototype.hasOwnProperty.call(cache, fc) ? cache[fc] : measureGlyph(font, fc, 90);
+      if (fm) flares.push(fm.flare);
+    }
+  } catch (_err) {}
+  stems.sort(function (a, b) { return a - b; });
+  flares.sort(function (a, b) { return a - b; });
+  var res = {
+    stemEm: stems.length >= 2 ? stems[Math.floor(stems.length / 2)] : -1,
+    flare: flares.length >= 2 ? flares[Math.floor(flares.length / 2)] : -1
+  };
+  docGlyphMetrics[name] = res;
+  return res;
+}
+
 function isBoldFont(font, name, desc) {
   if (font && font.isBold && font.isBold()) return true;
   if (desc && desc.weight >= 600) return true;
@@ -145,7 +247,11 @@ function isBoldFont(font, name, desc) {
   var clean = stripSubsetPrefix(name);
   if (/\\.(?:B|BI)(?:$|[+\\-_])/i.test(clean)) return true;
   if (/NimbusRom.*Medi/i.test(clean)) return true;
-  return /(?:^|[+\\-_.])(?:SemiBold|Semibold|Semi|Smbd|SemiBd|DemiBold|Demibold|Demi|Bold|Bd|ExtraBold|ExBd|UltraBold|UltBd|Heavy|Hvy|Hv|Black|Blk|Ultra|Super|BX\\d|SFBX|CMB\\d|LMBX)(?:$|[+\\-_.0-9])/i.test(clean);
+  if (KNOWN_BOLD_NAME_RE.test(clean)) return true;
+  if (KNOWN_REGULAR_NAME_RE.test(clean)) return false;
+  var metrics = getObfuscatedMetrics(font, name);
+  if (metrics && metrics.stemEm > 0) return metrics.stemEm >= 0.128;
+  return false;
 }
 function isItalicFont(font, name, desc) {
   if (font && font.isItalic && font.isItalic()) return true;
@@ -156,12 +262,10 @@ function isItalicFont(font, name, desc) {
 }
 function isSerifFont(font, name, desc) {
   var clean = stripSubsetPrefix(name);
-  if (/(?:Sans|Helvetica|Helv|Arial|Myriad|Roboto|Futura|Frutiger|Calibri|Verdana|Tahoma|Trebuchet|Segoe|Inter|Lato|OpenSans|NotoSans|SourceSans|FiraSans|Gill|Univers|Avenir|Gotham|Proxima|Montserrat|Graphik|Franklin|Optima|CentGothic|CenturyGothic|AvantGarde|Akzidenz|DIN|Eurostile|Syntax|MetaPlus|SFPro|SFUI|CMSS|LMSS|SFSS|NimbusSan|URWGothic|DejaVuSans|LiberationSans|FreeSans|Heiti|SimHei|PingFang|MicrosoftYaHei|Meiryo)/i.test(clean)) {
-    return false;
-  }
-  if (/(?:Serif|Times|Roman|NimbusRom|Garamond|Georgia|Palatino|Cambria|Baskerville|Caslon|Minion|Arno|ScalaPro|Sabon|Bembo|Century|Bookman|Charter|Utopia|NewCentury|Rockwell|Clarendon|STIX|XITS|Libertine|LinuxLibertine|Merriweather|Playfair|Lora|Crimson|PTSerif|NotoSerif|SourceSerif|DejaVuSerif|LiberationSerif|FreeSerif|CMR\\d|CMBX|CMTI|CMSL|LMRoman|SFRM|SFBX|SFTI|Songti|SimSun|MingLiU|HiraginoMincho)/i.test(clean)) {
-    return true;
-  }
+  if (KNOWN_SANS_RE.test(clean)) return false;
+  if (KNOWN_SERIF_RE.test(clean)) return true;
+  var metrics = getObfuscatedMetrics(font, name);
+  if (metrics && metrics.flare > 0) return metrics.flare >= 1.48;
   if (desc && desc.flags >= 0) {
     return (desc.flags & 2) !== 0;
   }

@@ -844,14 +844,18 @@ function compactAlnumText(text: string, layer: boolean): string {
 
 /**
  * Fast ordered anchor-sync alignment between a normalized leaf string `needle`
- * and a candidate span string `haystack`. Requires multi-character anchors on
- * resync so scattered single characters cannot produce false matches.
+ * and a candidate span string `haystack`. Returns both the number of matched
+ * characters and the furthest index reached in `needle` (for tail extension).
  */
-export function orderedMatchCount(needle: string, haystack: string): number {
-  if (!needle.length || !haystack.length) return 0;
+function orderedMatchDetail(
+  needle: string,
+  haystack: string,
+): { matched: number; needleEnd: number } {
+  if (!needle.length || !haystack.length) return { matched: 0, needleEnd: 0 };
   let i = 0;
   let j = 0;
   let matched = 0;
+  let needleEnd = 0;
   const maxLook = 48;
 
   while (i < needle.length && j < haystack.length) {
@@ -859,6 +863,7 @@ export function orderedMatchCount(needle: string, haystack: string): number {
       matched++;
       i++;
       j++;
+      needleEnd = i;
       continue;
     }
 
@@ -896,7 +901,11 @@ export function orderedMatchCount(needle: string, haystack: string): number {
       else j++;
     }
   }
-  return matched;
+  return { matched, needleEnd };
+}
+
+export function orderedMatchCount(needle: string, haystack: string): number {
+  return orderedMatchDetail(needle, haystack).matched;
 }
 
 function spanCoverageAndPrecision(
@@ -1318,7 +1327,85 @@ export function planPageLayout(
 
     if (!bestSpan) return false;
 
-    const chosen = candidates.slice(bestSpan.start, bestSpan.end + 1);
+    const chosen: VisualLine[] = candidates.slice(
+      bestSpan.start,
+      bestSpan.end + 1,
+    );
+
+    // Spec 9.10 tail extension: once a leaf reaches >= 90% coverage, keep
+    // checking immediately following unused lines in the same column (even if
+    // just outside the initial region pad or across a band seam). Include any
+    // trailing line that contains real normalized words all falling inside
+    // the leaf's remaining unmatched source text.
+    const chosenIdxSet = new Set(chosen.map((v) => v.idx));
+    let joinedText = chosen.map((v) => v.text).join("\n");
+    while (true) {
+      const curSpanAlnum = compactAlnumText(joinedText, true);
+      const curAlnumDetail = orderedMatchDetail(leafAlnum, curSpanAlnum);
+      const remAlnum = leafAlnum.slice(curAlnumDetail.needleEnd);
+      const curSpanCompact = compactNormalizedText(joinedText, true, true);
+      const curCompactDetail = orderedMatchDetail(leafCompact, curSpanCompact);
+      const remCompact = leafCompact.slice(curCompactDetail.needleEnd);
+      if (!remAlnum.length) break;
+
+      const lastVl = chosen.at(-1)!;
+      const spanBox = unionBoxes(chosen.map((v) => v.tight));
+      const maxGapY = Math.max(18, lastVl.font_size * 2.2);
+      const minGapY = -Math.max(4, lastVl.font_size * 0.5);
+      const minX = spanBox[0] - Math.max(24, lastVl.font_size * 2.5);
+      const maxX = spanBox[2] + 8;
+
+      let nextCandidate: VisualLine | null = null;
+      for (const vl of vlines) {
+        if (usedVlines.has(vl.idx) || chosenIdxSet.has(vl.idx)) continue;
+        const gapY = vl.tight[1] - lastVl.tight[3];
+        if (gapY < minGapY || gapY > maxGapY) continue;
+        if (vl.baseline_y <= lastVl.baseline_y + 2) continue;
+        if (crossesBandGutter(lastVl.tight, vl.tight, bands)) continue;
+        // Must align horizontally inside the item's column span.
+        if (vl.tight[0] < minX || vl.tight[0] > maxX) continue;
+        if (vl.tight[2] > spanBox[2] + Math.max(24, lastVl.font_size * 2.5))
+          continue;
+        if (
+          !nextCandidate ||
+          vl.baseline_y < nextCandidate.baseline_y ||
+          (vl.baseline_y === nextCandidate.baseline_y &&
+            Math.abs(vl.tight[0] - spanBox[0]) <
+              Math.abs(nextCandidate.tight[0] - spanBox[0]))
+        ) {
+          nextCandidate = vl;
+        }
+      }
+      if (!nextCandidate) break;
+
+      // Require real normalized word characters (never swallow lone punctuation/symbols).
+      const nextAlnum = compactAlnumText(nextCandidate.text, true);
+      if (!nextAlnum.length) break;
+      const nextCompact = compactNormalizedText(nextCandidate.text, true, true);
+      if (
+        nextAlnum.length > remAlnum.length + 4 &&
+        nextCompact.length > remCompact.length + 6
+      )
+        break;
+
+      const extendedText = `${joinedText}\n${nextCandidate.text}`;
+      const extSpanAlnum = compactAlnumText(extendedText, true);
+      const extAlnumDetail = orderedMatchDetail(leafAlnum, extSpanAlnum);
+      const addedAlnum = extAlnumDetail.matched - curAlnumDetail.matched;
+
+      // Also verify directly against the remaining tail (handles hyphen join cleanly).
+      const directTailMatched = orderedMatchCount(nextAlnum, remAlnum);
+      const fitsRemaining =
+        (addedAlnum >= Math.ceil(nextAlnum.length * 0.9) ||
+          directTailMatched === nextAlnum.length) &&
+        addedAlnum > 0;
+      if (!fitsRemaining) break;
+
+      chosen.push(nextCandidate);
+      chosenIdxSet.add(nextCandidate.idx);
+      joinedText = extendedText;
+    }
+
     for (const vl of chosen) usedVlines.add(vl.idx);
     if (regionKey) {
       const lastBottom = Math.max(...chosen.map((v) => v.tight[3]));
