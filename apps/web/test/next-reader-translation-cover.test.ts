@@ -1326,3 +1326,134 @@ it("reads the translated pages page by page: the pages drawn with the next ones,
     await w.close();
   }
 }, 180000);
+
+it("reads the translated page in view ahead while the reading page is idle, for a paper with a complete translation only, and sets a page only once its faces are in (spec 9.10 “按页生成”)", async () => {
+  const PAGES = 6;
+  // Letters outside the interface's: their face slices are not loaded yet.
+  const RARE = "鳕鲽鲟鳜";
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: {
+      sourcePdf: pagesPdf(
+        Array.from({ length: PAGES }, (_, i) => [
+          `BT 72 700 Td /F1 10 Tf (Page ${i + 1} opens with this sentence.) Tj ET`,
+          `BT 72 600 Td /F1 10 Tf (Kept line ${i + 1}.) Tj ET`,
+        ]),
+      ),
+      pageCount: PAGES,
+    },
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const stored = await storedTranslation(page, { state: "partial" });
+    await serveBlocks(page, [
+      block("p", "Page opens", `本页以这句话开头：${RARE}。`),
+    ]);
+    await page.route(
+      (url) => url.pathname === "/api/translation/fulltext",
+      (route) =>
+        route.fulfill({
+          json: {
+            summary: {
+              literature_id: id,
+              target_language: "zh-Hans",
+              page_count: PAGES,
+              state: "complete",
+              pages: Array.from({ length: PAGES }, (_, i) => ({
+                page_index: i,
+                blocks: 1,
+                saved: true,
+              })),
+            },
+          },
+        }),
+    );
+    const asked = await translatedLayout(page, {
+      pages: Array.from({ length: PAGES }, (_, i) =>
+        layoutPage(i + 1, [
+          {
+            box: [72, 88, 540, 110],
+            items: [layoutItem("p", [[72, 90, 300, 102]], { right_x: 540 })],
+          },
+        ]),
+      ),
+      clean: (n) =>
+        onePagePdf([`BT 72 600 Td /F1 10 Tf (Kept line ${n}.) Tj ET`]),
+    });
+    const range = (u: URL) => u.searchParams.get("pages") ?? "";
+    const cleanPages = () =>
+      asked.clean.map((u) => Number(u.searchParams.get("page")));
+    // A translation with paragraphs missing: nothing is read ahead.
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(SPANS).first().waitFor();
+    await page.waitForTimeout(2500);
+    expect(asked.layout).toEqual([]);
+    expect(asked.clean).toEqual([]);
+    // A complete one: page 1's window and its clean page, while idle.
+    stored.state = "complete";
+    await page.reload();
+    await page.locator(SPANS).first().waitFor();
+    await expect
+      .poll(() => asked.layout.map(range), { timeout: 5000 })
+      .toEqual(["1-4"]);
+    await expect.poll(cleanPages, { timeout: 5000 }).toEqual([1]);
+    const hasRare = () =>
+      page.evaluate(
+        (rare) => document.fonts.check('16px "Noto Serif SC"', rare),
+        RARE,
+      );
+    expect(await hasRare()).toBe(false);
+    // Whether the rare letters' faces were in when page 1's words were
+    // first put on it.
+    await page.evaluate(
+      ({ TWIN, RARE }) => {
+        const seen = window as unknown as { facesAtFirst: boolean | null };
+        seen.facesAtFirst = null;
+        const watch = new MutationObserver((changes) => {
+          for (const c of changes)
+            for (const n of c.addedNodes)
+              if (
+                n instanceof HTMLElement &&
+                n.classList.contains("ft-flow") &&
+                n.parentElement?.matches(TWIN) &&
+                seen.facesAtFirst === null
+              ) {
+                seen.facesAtFirst = document.fonts.check(
+                  '16px "Noto Serif SC"',
+                  RARE,
+                );
+                watch.disconnect();
+              }
+        });
+        watch.observe(document.body, { subtree: true, childList: true });
+      },
+      { TWIN, RARE },
+    );
+    await readerLanguage(page, "bilingual");
+    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
+    await page.locator(`${TWIN} .ft-block[data-leaf-id="p"]`).waitFor();
+    await page.waitForTimeout(800);
+    // Opening asks nothing more for page 1: its layout and clean page as read.
+    expect(
+      asked.layout.filter((u) => range(u).split("-").map(Number)[0] === 1),
+    ).toHaveLength(1);
+    expect(cleanPages().filter((n) => n === 1)).toHaveLength(1);
+    // Its faces were in before it was set: set with the rare letters' own.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { facesAtFirst: boolean | null }).facesAtFirst,
+      ),
+    ).toBe(true);
+    expect(await hasRare()).toBe(true);
+    expect(
+      await page.locator(`${TWIN} .ft-block[data-leaf-id="p"]`).textContent(),
+    ).toContain(RARE);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);

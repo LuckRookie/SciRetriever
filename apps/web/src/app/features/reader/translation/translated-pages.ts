@@ -29,6 +29,13 @@ export interface TranslatedPages {
   page(n: number): TranslatedPageState;
   /** Told the pages whose state changed. */
   subscribe(listener: (pages: readonly number[]) => void): () => void;
+  /**
+   * Reads page `n`'s layout, with the next pages' (the server's window),
+   * and its clean PDF before the page is drawn (the reading page, idle,
+   * before the translation is opened). What fails is asked again when the
+   * translation is opened (`retry`).
+   */
+  prefetch(n: number): void;
   /** Pages that failed are asked again when next drawn. */
   retry(): void;
   dispose(): void;
@@ -198,6 +205,25 @@ export function createTranslatedPages(
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    prefetch(n) {
+      if (controller.signal.aborted || whole || n < 1) return;
+      if (layouts.has(n)) {
+        const layout = layouts.get(n)!;
+        if (layout.status === "ok" && !pdfs.has(n)) void readPdf(n);
+        return;
+      }
+      if (asking.has(n) || failed.has(n)) return;
+      let to = n + WINDOW - 1;
+      for (let m = n + 1; m <= to; m++)
+        if (layouts.has(m) || asking.has(m)) {
+          to = m - 1;
+          break;
+        }
+      void readLayouts(n, to).then(() => {
+        const layout = layouts.get(n);
+        if (layout?.status === "ok" && !pdfs.has(n)) void readPdf(n);
+      });
     },
     retry() {
       if (!whole && !failed.size) return;

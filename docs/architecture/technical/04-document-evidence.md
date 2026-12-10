@@ -1132,7 +1132,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 ### 9.10 译文页的版面
 
-依据 [ADR 0083](../decisions/0083-translated-page-removes-original-glyphs.md)，取代 ADR 0051 的盖白底与按版面框定位。规则版本 `translated-page-v3`（v2 补了横排、分栏、对齐、粗细与衬线；v3 补了隔开的字分行、删除框归属、避让区、颜色片段与按页生成）。原型与实测见 `sandbox/runs/2026-12-09-translated-pdf/agy/`。尚待实现。
+依据 [ADR 0083](../decisions/0083-translated-page-removes-original-glyphs.md)，取代 ADR 0051 的盖白底与按版面框定位。规则版本 `translated-page-v5`（v2 补了横排、分栏、对齐、粗细与衬线；v3 补了隔开的字分行、删除框归属、避让区、颜色片段与按页生成；v4 把一块分在两处的拆成两段；v5 补了列表符号与编号）。原型与实测见 `sandbox/runs/2026-12-09-translated-pdf/agy/`。
 
 **输入。** 主 PDF、这一版内容在所选语言下的译文（9.4）与每页的块（`/api/translation/fulltext/page` 已给出的 `leaf_id`、`type`、`region`、`source`、`translation`）。只处理有译文的块。
 
@@ -1217,7 +1217,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 **接口。**
 
-- **按页生成。** 不再一次生成整篇：读者翻到哪一页，就生成那一页和后面几页（初值：本页及其后 3 页一次 `mutool run`）。每页的排版数据与单页的净底 PDF 分开缓存，已生成的页直接读。第一次打开译文页只等这几页，约一秒，不等整篇。
+- **按页生成。** 不再一次生成整篇：读者翻到哪一页，就生成那一页和后面几页（初值：本页及其后 3 页一次 `mutool run`）。每页的排版数据与单页的净底 PDF 分开缓存，已生成的页直接读。第一次打开译文页只等这几页，约一秒，不等整篇。在 PDF 视图里读一篇译文完整的论文时，空闲时先取当前页的这几页和当前页的净底，点开译文就不再等服务端。每页排版前先加载本页文字要用的字体分片，到齐后只排一次，不先用替代字体排一遍。
 - `GET /api/translation/fulltext/layout?document_version_id=…&target_language=…&pages=a-b`：返回 `{ key, rule_version, pages }`，只含所问的页。缓存里没有的页当场生成：同一页同时只生成一次，其余请求等它。生成失败返回 `translated-page-unavailable`，并写明原因。
 - `GET /api/translation/fulltext/clean-pdf?layout_key=…&page=n`：返回第 n 页的单页净底 PDF。
 - 两个接口与译文页的其他接口一样只供 Web 阅读页使用，按账号的文献库隔离。

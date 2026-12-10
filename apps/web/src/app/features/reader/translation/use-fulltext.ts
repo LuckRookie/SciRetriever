@@ -10,6 +10,7 @@ import { record } from "../../../data/wire.js";
 import { translationUnavailable } from "../../../strings.js";
 import type { FullTextMode, TranslatedPageSource } from "./fulltext-layer.js";
 import { createTranslatedPages } from "./translated-pages.js";
+import { warmMathFaces } from "./typeset.js";
 
 /** Pages asked for at the same time (ADR 0051 §4). */
 const PARALLEL = 3;
@@ -54,15 +55,18 @@ export function useFullTextTranslation(
   const [progress, setProgress] = useState<FullTextProgress | null>(null);
   const [layout, setLayout] = useState<TranslatedPageSource>(PENDING);
   const abort = useRef<AbortController | null>(null),
-    /** The version and language the layout is read for, and its pages. */
+    /** The version and language the layout is read for, its pages, and the source the layer is given. */
     layoutFor = useRef<{
       key: string;
       pages: ReturnType<typeof createTranslatedPages>;
+      source: TranslatedPageSource;
     } | null>(null);
   const latest = useRef(language);
   latest.current = language;
   const version = useRef(documentVersionId);
   version.current = documentVersionId;
+  const opened = useRef(mode);
+  opened.current = mode;
   const dropLayout = () => {
     layoutFor.current?.pages.dispose();
     layoutFor.current = null;
@@ -87,24 +91,47 @@ export function useFullTextTranslation(
    * reader for a version and language, which reads each page as a layer
    * draws it; pages that failed are asked again on the next opening.
    */
+  const pagesFor = useCallback(
+    (id: string, lang: TranslationLanguage) => {
+      const key = `${id}|${lang}`;
+      const was = layoutFor.current;
+      if (was?.key === key) return was;
+      dropLayout();
+      const pages = createTranslatedPages(api, id, lang);
+      const made = { key, pages, source: { state: "pages", pages } as const };
+      layoutFor.current = made;
+      return made;
+    },
+    [api],
+  );
   const readLayout = useCallback(() => {
-    const id = version.current,
-      lang = latest.current,
-      key = `${id ?? ""}|${lang}`;
-    const was = layoutFor.current;
-    if (was?.key === key) {
-      was.pages.retry();
-      return;
-    }
-    dropLayout();
+    const id = version.current;
     if (!id) {
+      dropLayout();
       setLayout({ state: "failed", reason: "no-document-version" });
       return;
     }
-    const pages = createTranslatedPages(api, id, lang);
-    layoutFor.current = { key, pages };
-    setLayout({ state: "pages", pages });
-  }, [api]);
+    const was = layoutFor.current,
+      made = pagesFor(id, latest.current);
+    // Read before (`prefetch`), or opened before: what failed is asked again.
+    if (made === was) made.pages.retry();
+    setLayout(made.source);
+  }, [pagesFor]);
+  /**
+   * Reads page `n`'s translated page ahead of the translation being opened
+   * (spec 9.10 “按页生成”: the reading page, idle, when the paper has a
+   * complete translation): its layout with the server's window, and its
+   * clean page. Opening the translation then draws them as they are.
+   */
+  const prefetch = useCallback(
+    (n: number) => {
+      const id = version.current;
+      if (!id || opened.current !== "off") return;
+      pagesFor(id, latest.current).pages.prefetch(n);
+      warmMathFaces();
+    },
+    [pagesFor],
+  );
 
   const request = useCallback(
     async (page: number, signal: AbortSignal) => {
@@ -164,6 +191,8 @@ export function useFullTextTranslation(
   /** Turns the view on and reads the pages that have text to translate. */
   const open = useCallback(async () => {
     setMode((m) => (m === "off" ? "pair" : m));
+    // The translated pages are read while the summary is asked for.
+    readLayout();
     try {
       const value = await api.read(
         `/api/translation/fulltext?literature_id=${encodeURIComponent(literatureId)}&target_language=${encodeURIComponent(latest.current)}`,
@@ -181,7 +210,6 @@ export function useFullTextTranslation(
         setMode("off");
         return;
       }
-      readLayout();
       void run(summary.pages.filter((p) => p.blocks).map((p) => p.page_index));
     } catch (error) {
       notify(message(error, latest.current));
@@ -189,8 +217,6 @@ export function useFullTextTranslation(
     }
   }, [api, literatureId, notify, run, readLayout]);
   // A version known only after the pages were opened (or a new one) is laid out then.
-  const opened = useRef(mode);
-  opened.current = mode;
   useEffect(() => {
     if (opened.current !== "off" && documentVersionId) readLayout();
   }, [documentVersionId, readLayout]);
@@ -213,6 +239,7 @@ export function useFullTextTranslation(
     close,
     cancel,
     retry: (indexes: readonly number[]) => void run(indexes),
+    prefetch,
   };
 }
 export type ReaderFullText = ReturnType<typeof useFullTextTranslation>;

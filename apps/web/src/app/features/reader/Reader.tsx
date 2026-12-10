@@ -2244,6 +2244,36 @@ export default function Reader() {
     fullText.mode,
     leafBeside,
   ]);
+  // Spec 9.10 “按页生成”: a paper with a complete translation, read in its
+  // PDF, has the translated page it is on read while the page is idle, so
+  // opening the translation does not wait on the server for it.
+  const pdfPageNow = useRef(1);
+  pdfPageNow.current = pdf?.page ?? 1;
+  const prefetchTranslatedPage = fullText.prefetch,
+    documentVersion = documentRef?.document_version_id ?? null;
+  useEffect(() => {
+    if (
+      api.kind !== "workspace" ||
+      mode !== "pdf" ||
+      translationSummary?.state !== "complete" ||
+      !documentVersion
+    )
+      return;
+    const run = () => prefetchTranslatedPage(pdfPageNow.current);
+    if (typeof requestIdleCallback === "function") {
+      const handle = requestIdleCallback(run, { timeout: 2000 });
+      return () => cancelIdleCallback(handle);
+    }
+    const handle = window.setTimeout(run, 500);
+    return () => clearTimeout(handle);
+  }, [
+    api.kind,
+    mode,
+    translationSummary?.state,
+    documentVersion,
+    chosenLanguage,
+    prefetchTranslatedPage,
+  ]);
   useEffect(() => {
     if (mode !== "doc") return;
     frame.current?.markBlocks?.(

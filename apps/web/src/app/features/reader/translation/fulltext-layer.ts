@@ -34,6 +34,7 @@ import type {
 import { layTwinLinks } from "./twin-links.js";
 import {
   baseSize,
+  facesFor,
   fitPageSteps,
   groupElement,
   refitGroup,
@@ -52,6 +53,8 @@ export type TranslatedPageSource =
   | { readonly state: "pending" }
   | { readonly state: "failed"; readonly reason: string }
   | { readonly state: "pages"; readonly pages: TranslatedPages };
+/** The longest a page's clean page waits for a page more in view (`behind`). */
+const BEHIND_MS = 4000;
 /** Gap between a page and its twin, the same as fit zoom leaves for it. */
 const GAP = 24;
 /** What a page that keeps its original says (document spec 9.10). */
@@ -852,6 +855,12 @@ export function createFullTextLayer(
     });
     void (async () => {
       try {
+        // A page more in view and not ready yet is drawn first: PDF.js
+        // paints on this thread, between the steps that set that page.
+        for (let waited = 0; waited < BEHIND_MS && behind(n); waited += 30) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          if (stopped) return;
+        }
         const pdf = await doc;
         if (stopped) return;
         const p = await pdf.getPage(1);
@@ -1013,18 +1022,37 @@ export function createFullTextLayer(
       sets.forEach((set, i) => refitGroup(set, known[i]!));
       mark(known);
       put();
-      return { placed, flow, ready: null, forget: () => fitted.delete(fitKey) };
+      return {
+        placed,
+        flow,
+        ready: null,
+        forget: () => fitted.delete(fitKey),
+        facesIn: () => true,
+      };
     }
     // Set a step at a time between the browser's other work (see `fitLater`);
     // put on the page once set, in place of what was there.
-    const ready = fitLater(n, alive, fitPageSteps(sets)).then((got) => {
-      if (!got || !alive()) return false;
-      fitted.set(fitKey, got);
-      mark(got);
-      put();
-      return true;
-    });
-    return { placed, flow, ready, forget: () => fitted.delete(fitKey) };
+    // The page's faces in first (`facesFor`), so it is set once.
+    let facesIn = false;
+    const ready = facesFor(sets)
+      .then((all) => {
+        facesIn = all;
+        return alive() ? fitLater(n, alive, fitPageSteps(sets)) : null;
+      })
+      .then((got) => {
+        if (!got || !alive()) return false;
+        fitted.set(fitKey, got);
+        mark(got);
+        put();
+        return true;
+      });
+    return {
+      placed,
+      flow,
+      ready,
+      forget: () => fitted.delete(fitKey),
+      facesIn: () => facesIn,
+    };
   };
   /**
    * Lays the page's links once they are read (reading-experience 3.5
@@ -1156,7 +1184,7 @@ export function createFullTextLayer(
       settle(n, twin);
       return;
     }
-    const { placed, flow, ready, forget } = setGroups(
+    const { placed, flow, ready, forget, facesIn } = setGroups(
       n,
       twin,
       page,
@@ -1165,7 +1193,7 @@ export function createFullTextLayer(
       alive,
       stale,
     );
-    const finish = () => {
+    const finish = (view: PdfPageView) => {
       // The page's links on the words they stand on (spec 3.5).
       const relink = () => layLinks(twin, view, cleanLayout, placed, flow);
       relink();
@@ -1244,8 +1272,10 @@ export function createFullTextLayer(
       else drawnMarks.delete(n);
       paintTwinMarks();
       // A face still on its way sets with the fallback's widths: set again
-      // once the page's fonts are in, the bars and links with it.
-      if (document.fonts && document.fonts.status !== "loaded")
+      // once the page's fonts are in, the bars and links with it. (A page
+      // whose own faces came before it was set is not set again for faces
+      // another page is waiting for.)
+      if (!facesIn() && document.fonts && document.fonts.status !== "loaded")
         void document.fonts.ready.then(() => {
           if (!alive()) return;
           forget();
@@ -1300,9 +1330,10 @@ export function createFullTextLayer(
         contentReady.set(n, false);
       settle(n, twin);
       void ready.then((ok) => {
-        if (ok && alive()) finish();
+        // The PDF page may have been drawn again meanwhile: the latest.
+        if (ok && alive()) finish(views.get(n) ?? view);
       });
-    } else finish();
+    } else finish(view);
   };
   /*
    * Spec 9.10 and the Owner's “滚动不卡”: pages are set a step at a time
@@ -1311,18 +1342,30 @@ export function createFullTextLayer(
    */
   const fitting: {
     n: number;
+    /** When it was queued (`Date.now()`). */
+    since: number;
     alive: () => boolean;
     steps: Generator<void, GroupFit[], void>;
     done: (fits: GroupFit[] | null) => void;
   }[] = [];
   let fittingRuns = false;
-  const yieldToMain = () => {
-    const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } })
-      .scheduler;
-    return s?.yield
-      ? s.yield()
-      : new Promise<void>((resolve) => setTimeout(resolve, 0));
-  };
+  /*
+   * Each step in a task of its own, queued behind what came in meanwhile:
+   * the clean page's PDF.js messages from its worker, input, drawing. (A
+   * continuation given priority over them, `scheduler.yield`, held the
+   * clean page back until the whole page was set.)
+   */
+  const turns: (() => void)[] = [];
+  let channel: MessageChannel | null = null;
+  const yieldToMain = () =>
+    new Promise<void>((resolve) => {
+      if (!channel) {
+        channel = new MessageChannel();
+        channel.port1.onmessage = () => turns.shift()?.();
+      }
+      turns.push(resolve);
+      channel.port2.postMessage(null);
+    });
   const runFitting = async () => {
     if (fittingRuns) return;
     fittingRuns = true;
@@ -1334,6 +1377,12 @@ export function createFullTextLayer(
         const job = fitting
           .slice()
           .sort((a, b) => shown(b.n) - shown(a.n) || a.n - b.n)[0]!;
+        // A page more in view still on its way (its words or faces not in
+        // yet) is set first: this one waits for it, for up to BEHIND_MS.
+        if (behind(job.n) && Date.now() - job.since < BEHIND_MS) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          continue;
+        }
         try {
           const step = job.steps.next();
           if (step.done) {
@@ -1356,9 +1405,29 @@ export function createFullTextLayer(
     steps: Generator<void, GroupFit[], void>,
   ) =>
     new Promise<GroupFit[] | null>((done) => {
-      fitting.push({ n, alive, steps, done });
+      fitting.push({ n, since: Date.now(), alive, steps, done });
       void runFitting();
     });
+  /**
+   * Whether a page more in view than page `n` is still being made ready:
+   * its translated page comes first (its clean page drawn and its type set
+   * before page `n`'s clean page is drawn).
+   */
+  const behind = (n: number) => {
+    const mine = shown(n);
+    for (const [m, view] of views)
+      if (
+        m !== n &&
+        shown(m) > mine &&
+        view.element.querySelector<HTMLElement>(":scope > .ft-twin")?.dataset
+          .state === "pending"
+      )
+        return true;
+    return false;
+  };
+  /** The pages drawn, the one most in view first (then by number). */
+  const inView = () =>
+    [...views.keys()].sort((a, b) => shown(b) - shown(a) || a - b);
   /** How much of page `n` is in view, in pixels of height. */
   const shown = (k: number) => {
     const r = views.get(k)?.element.getBoundingClientRect();
@@ -1441,18 +1510,18 @@ export function createFullTextLayer(
       for (const [index, page] of pages) data.set(index + 1, page);
       // Pages come back one by one: only a page whose translation changed is
       // laid out again, not every page drawn so far.
-      for (const n of views.keys())
+      for (const n of inView())
         if (drawn.get(n) !== data.get(n) || !drawn.has(n)) draw(n);
     },
     /** The layout and the clean PDF (ADR 0083), or why there are none. */
     setLayout(next: TranslatedPageSource) {
       if (next === source) return;
       takeSource(next);
-      for (const n of views.keys()) draw(n);
+      for (const n of inView()) draw(n);
     },
     setMarks(next: readonly ReadingMark[]) {
       marks = next;
-      if (mode !== "off") for (const n of views.keys()) draw(n);
+      if (mode !== "off") for (const n of inView()) draw(n);
     },
     setMode(next: FullTextMode) {
       if (next === mode) return;
@@ -1462,7 +1531,7 @@ export function createFullTextLayer(
         if (next === "off") delete root.dataset.fulltext;
         else root.dataset.fulltext = next;
       }
-      for (const n of views.keys()) draw(n);
+      for (const n of inView()) draw(n);
     },
     destroy() {
       stopFollow?.();
@@ -1481,6 +1550,9 @@ export function createFullTextLayer(
       drawn.clear();
       fitted.clear();
       for (const job of fitting.splice(0)) job.done(null);
+      for (const go of turns.splice(0)) go();
+      channel?.port1.close();
+      channel = null;
       soon.clear();
       if (soonTimer) clearTimeout(soonTimer);
       soonTimer = null;

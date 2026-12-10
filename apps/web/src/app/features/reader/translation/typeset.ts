@@ -33,6 +33,10 @@ const STEP = 0.015;
 const gridK = (j: number) => Math.round((COEFFICIENT + j * STEP) * 1000) / 1000;
 /** A page's coefficient: COEFFICIENT and `j` steps up. */
 const riseK = (j: number) => Math.round((COEFFICIENT + j * RISE) * 1000) / 1000;
+/** The steps from COEFFICIENT up to CEILING. */
+const STEPS = Math.round((CEILING - COEFFICIENT) / RISE);
+/** CEILING, on the steps. */
+const TOP = riseK(STEPS);
 /** The step the page set last chose: tried first on the next (its sizes are measured). */
 let recent = -1;
 /**
@@ -728,6 +732,192 @@ function inRuler<T>(element: HTMLElement, work: () => T): T {
   }
 }
 /**
+ * Loads the faces most formulas are set in (KaTeX's main, math italic and AMS
+ * symbol faces) ahead of a translated page, so its first page does not wait on
+ * them (`facesFor`). The CJK slices of the common letters are loaded with
+ * the interface's (`warmInterfaceFonts`); the rest depend on the page's
+ * words and are loaded with them.
+ */
+export function warmMathFaces() {
+  const fonts = typeof document === "undefined" ? undefined : document.fonts;
+  if (!fonts) return;
+  for (const font of [
+    "16px KaTeX_Main",
+    "italic 16px KaTeX_Math",
+    "16px KaTeX_AMS",
+  ])
+    void fonts.load(font, "x").catch(() => undefined);
+}
+/** The longest a page waits for its faces before it is set with what has come. */
+const FACES_WAIT_MS = 4000;
+/** A web face and the letters it covers (its unicode-range, parsed). */
+interface Face {
+  readonly face: FontFace;
+  readonly ranges: readonly (readonly [number, number])[];
+}
+/** The document's web faces by family, read again when faces are added. */
+let faceBook: { size: number; byFamily: Map<string, Face[]> } | null = null;
+const familyKey = (name: string) =>
+  name
+    .trim()
+    .replace(/^["']|["']$/gu, "")
+    .toLowerCase();
+/** A unicode-range descriptor as ranges of code points. */
+function rangesOf(descriptor: string): [number, number][] {
+  return descriptor.split(",").flatMap((part): [number, number][] => {
+    const m = /u\+([0-9a-f?]+)(?:-([0-9a-f]+))?/iu.exec(part.trim());
+    if (!m) return [];
+    const [, from, to] = m as unknown as [string, string, string | undefined];
+    if (from.includes("?"))
+      return [
+        [
+          parseInt(from.replace(/\?/gu, "0"), 16),
+          parseInt(from.replace(/\?/gu, "f"), 16),
+        ],
+      ];
+    const a = parseInt(from, 16);
+    return [[a, to ? parseInt(to, 16) : a]];
+  });
+}
+function webFaces(fonts: FontFaceSet): Map<string, Face[]> {
+  if (faceBook?.size === fonts.size) return faceBook.byFamily;
+  const byFamily = new Map<string, Face[]>();
+  fonts.forEach((face) => {
+    const key = familyKey(face.family);
+    const list = byFamily.get(key) ?? [];
+    list.push({ face, ranges: rangesOf(face.unicodeRange) });
+    byFamily.set(key, list);
+  });
+  faceBook = { size: fonts.size, byFamily };
+  return byFamily;
+}
+/** A face's weights: its descriptor's range, or its one weight. */
+function weightsOf(face: FontFace): [number, number] {
+  const named = (w: string) =>
+    w === "bold" ? 700 : w === "normal" ? 400 : Number(w);
+  const [a = 400, b = a] = face.weight.trim().split(/\s+/u).map(named);
+  return [a, b];
+}
+/**
+ * The web faces the browser takes `letters` from when they are set in a
+ * face of `family` (a computed font-family list), `style` and `weight`:
+ * for each letter, the first family in the list with a web face covering
+ * it, of the style and weight (else of any); a family that is not a web
+ * face (one installed, or generic) ends the search, as the browser may
+ * take the letter from it.
+ */
+function facesOfLetters(
+  fonts: FontFaceSet,
+  family: string,
+  style: string,
+  weight: number,
+  letters: Iterable<string>,
+): Set<FontFace> {
+  const book = webFaces(fonts);
+  const families = family
+    .split(",")
+    .map(familyKey)
+    .map((name) => {
+      const all = book.get(name);
+      if (!all) return null;
+      const styled = all.filter((f) => f.face.style === style);
+      const pool = styled.length ? styled : all;
+      const weighted = pool.filter((f) => {
+        const [a, b] = weightsOf(f.face);
+        return weight >= a && weight <= b;
+      });
+      return weighted.length ? weighted : pool;
+    });
+  const out = new Set<FontFace>();
+  for (const letter of letters) {
+    const cp = letter.codePointAt(0)!;
+    for (const faces of families) {
+      if (!faces) break;
+      const hit = faces.filter(({ ranges }) =>
+        ranges.some(([a, b]) => cp >= a && cp <= b),
+      );
+      if (!hit.length) continue;
+      for (const { face } of hit) out.add(face);
+      break;
+    }
+  }
+  return out;
+}
+/**
+ * Has the faces a page's groups are set in loaded before they are measured
+ * (spec 9.10): for each run of words, the web faces its letters are taken
+ * from as it is styled (the CJK face's unicode-range slices for those
+ * letters, a formula's KaTeX faces, a label's Latin face) are loaded, and
+ * the page waits for them. Nothing is laid out for it: a layout while a
+ * face is on its way shapes with the fallback, which is slow and gives the
+ * fallback's widths. Measured with the faces themselves, a page is set
+ * once. Resolves false when they did not all come within FACES_WAIT_MS
+ * (the page is then set with what has come, and again once they are in).
+ */
+export async function facesFor(sets: readonly GroupSet[]): Promise<boolean> {
+  const fonts = typeof document === "undefined" ? undefined : document.fonts;
+  if (!fonts || !sets.length) return true;
+  const host = rulerHost();
+  const places = sets.map(({ element }) => ({
+    element,
+    parent: element.parentNode,
+    next: element.nextSibling,
+  }));
+  /** The letters of each face as styled: style, weight and family list. */
+  const letters = new Map<string, Set<string>>();
+  for (const { element } of places) host.append(element);
+  try {
+    const styled = new Map<Element, Set<string>>();
+    for (const { element } of places) {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = (node as Text).data,
+          parent = node.parentElement;
+        if (!parent || !text.trim()) continue;
+        let mine = styled.get(parent);
+        if (!mine) {
+          const style = getComputedStyle(parent);
+          const key = `${style.fontStyle}|${style.fontWeight}|${style.fontFamily}`;
+          mine = letters.get(key) ?? new Set();
+          letters.set(key, mine);
+          styled.set(parent, mine);
+        }
+        for (const letter of text) if (letter.trim()) mine.add(letter);
+      }
+    }
+  } finally {
+    // Put back from the last, so each one's next sibling is in place again.
+    for (const { element, parent, next } of places.reverse())
+      if (parent) parent.insertBefore(element, next);
+      else element.remove();
+  }
+  const needed = new Set<FontFace>();
+  for (const [key, set] of letters) {
+    const [style = "normal", weight = "400", family = ""] = key.split("|");
+    for (const face of facesOfLetters(
+      fonts,
+      family,
+      style,
+      Number(weight),
+      set,
+    ))
+      if (face.status !== "loaded") needed.add(face);
+  }
+  if (!needed.size) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const all = await Promise.race([
+    Promise.all([...needed].map((face) => face.load())).then(
+      () => true,
+      () => false,
+    ),
+    new Promise<boolean>((done) => {
+      timer = setTimeout(() => done(false), FACES_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  return all;
+}
+/**
  * The leadings tried, from the initial one down to the tight one, before
  * the type is made smaller (spec 9.10: “先把行距逐步降到 1.2 倍字号”).
  */
@@ -743,14 +933,10 @@ const LEADINGS = [LEADING, 1.35, 1.3, 1.25, TIGHT_LEADING];
 function* settle(
   set: GroupSet,
   base: number,
-): Generator<void, { fit: GroupFit; pushed: number[] }, void> {
-  inRuler(set.element, () => unbreak(set.element));
+  measure: Measure,
+): Generator<void, { fit: GroupFit; pushed: readonly number[] }, void> {
   // Each measurement on its own, the caller free to yield in between.
-  const fits = (k: number, lead: number) =>
-    inRuler(set.element, () => {
-      const { top } = applyFit(set, k, lead);
-      return heightOf(set.element) <= set.group.box[3] - top + SLACK;
-    });
+  const fits = (k: number, lead: number) => measure(set, k, lead).fits;
   let result: GroupFit | null = null;
   for (const lead of LEADINGS) {
     const ok = fits(base, lead);
@@ -791,8 +977,58 @@ function* settle(
     }
   }
   const fit = result;
-  const { pushed } = inRuler(set.element, () => applyFit(set, fit.k, fit.lead));
-  return { fit, pushed };
+  return { fit, pushed: measure(set, fit.k, fit.lead).pushed };
+}
+/** A group measured at a size and a leading (see `measurer`). */
+interface Measured {
+  /** Where the group's top stands. */
+  readonly top: number;
+  /** Whether its words fit down to its bottom. */
+  readonly fits: boolean;
+  /** How tall its words are set. */
+  readonly used: number;
+  /** How far each item was pushed below its place. */
+  readonly pushed: readonly number[];
+  /** How far each item's words stand past its right edge. */
+  readonly wide: readonly number[];
+}
+type Measure = (
+  set: GroupSet,
+  k: number | readonly number[],
+  lead: number,
+) => Measured;
+/**
+ * Measures groups in the ruler, each size and leading of a group once: a
+ * step of the search that asks again for a size already measured reads
+ * what was measured (the same group laid out the same way measures the
+ * same). The breaks `looseLines` put in are taken out of each group before
+ * its first measurement.
+ */
+function measurer(): Measure {
+  const known = new Map<GroupSet, Map<string, Measured>>();
+  return (set, k, lead) => {
+    let mine = known.get(set);
+    if (!mine) {
+      inRuler(set.element, () => unbreak(set.element));
+      known.set(set, (mine = new Map()));
+    }
+    const key = `${set.items.map((_, i) => (typeof k === "number" ? k : k[i]!)).join(",")}|${lead}`;
+    const was = mine.get(key);
+    if (was) return was;
+    const got = inRuler(set.element, (): Measured => {
+      const { top, pushed } = applyFit(set, k, lead);
+      const used = heightOf(set.element);
+      return {
+        top,
+        fits: used <= set.group.box[3] - top + SLACK,
+        used,
+        pushed,
+        wide: wider(set.element),
+      };
+    });
+    mine.set(key, got);
+    return got;
+  };
 }
 /**
  * Sets a page's groups (spec 9.10 “系数取放得下的最大值”), a step at a
@@ -811,6 +1047,11 @@ function* settle(
  *   the next one away from its original's place is no room;
  * - nothing that cannot break (a formula) stands further past its item's
  *   right edge than at COEFFICIENT.
+ * A group is first measured at CEILING (most have room there): one that
+ * fits at it with the initial leading, pushes no item and stands past no
+ * right edge has room at every step below it as well, and needs no other
+ * size measured (each new size of a CJK face costs the browser a while).
+ * Every size and leading of a group is measured once (`measurer`).
  * The group is first tried as a whole (most groups have room at one
  * step for all their items); from the step all have room at, each item
  * in turn, top down, is tried larger with the ones before it at theirs:
@@ -831,38 +1072,53 @@ function* settle(
 export function* fitPageSteps(
   sets: readonly GroupSet[],
 ): Generator<void, GroupFit[], void> {
-  const first: { fit: GroupFit; pushed: number[] }[] = [];
-  for (const set of sets) {
-    first.push(yield* settle(set, COEFFICIENT));
-    yield;
-  }
-  const steps = Math.round((CEILING - COEFFICIENT) / RISE);
+  const measure = measurer();
+  const steps = STEPS;
   /** Each item's own largest step; −1 in a group set below COEFFICIENT. */
   const own = sets.map((set) => set.items.map(() => -1));
+  /** The groups with room at CEILING as they are. */
+  const roomy = new Set<number>();
+  const first: { fit: GroupFit; pushed: readonly number[] }[] = [];
+  for (const [i, set] of sets.entries()) {
+    const ceiling = measure(set, TOP, LEADING);
+    yield;
+    if (
+      ceiling.fits &&
+      ceiling.pushed.every((p) => p <= PUSH_SLACK) &&
+      ceiling.wide.every((w) => w <= SLACK)
+    ) {
+      first.push({
+        fit: { k: COEFFICIENT, lead: LEADING, overflow: false },
+        pushed: ceiling.pushed,
+      });
+      own[i] = set.items.map(() => steps);
+      roomy.add(i);
+      continue;
+    }
+    first.push(yield* settle(set, COEFFICIENT, measure));
+    yield;
+  }
   for (const [i, set] of sets.entries()) {
     const { fit, pushed } = first[i]!;
-    if (fit.overflow || fit.k < COEFFICIENT) continue;
-    const start = inRuler(set.element, () => {
-      const { top } = applyFit(set, COEFFICIENT, fit.lead);
-      return {
-        wide: wider(set.element),
-        used: heightOf(set.element),
-        free: set.group.box[3] - top + SLACK,
-      };
-    });
-    const room = (each: readonly number[]) =>
-      inRuler(set.element, () => {
-        const { top, pushed: now } = applyFit(
-          set,
-          each.map((step) => riseK(step)),
-          fit.lead,
-        );
-        return (
-          heightOf(set.element) <= set.group.box[3] - top + SLACK &&
-          now.every((p, j) => p <= pushed[j]! + PUSH_SLACK) &&
-          wider(set.element).every((w, j) => w <= start.wide[j]! + SLACK)
-        );
-      });
+    if (fit.overflow || fit.k < COEFFICIENT || roomy.has(i)) continue;
+    const at = measure(set, COEFFICIENT, fit.lead);
+    const start = {
+      wide: at.wide,
+      used: at.used,
+      free: set.group.box[3] - at.top + SLACK,
+    };
+    const room = (each: readonly number[]) => {
+      const got = measure(
+        set,
+        each.map((step) => riseK(step)),
+        fit.lead,
+      );
+      return (
+        got.fits &&
+        got.pushed.every((p, j) => p <= pushed[j]! + PUSH_SLACK) &&
+        got.wide.every((w, j) => w <= start.wide[j]! + SLACK)
+      );
+    };
     const all = (step: number) => set.items.map(() => step);
     // Running text takes about k² of the room it is set in (its lines
     // longer and taller): the first step tried is the one the page before
