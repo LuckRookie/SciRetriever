@@ -486,3 +486,241 @@ it("groups a caption-less table with its note and refuses notes on non-tables in
     }),
   ).toThrow();
 });
+
+it("normalizes chapter-prefixed and formula-initial numbered headings in v7 while preserving v4 bytes (035740bf)", async () => {
+  const f = await archiveTextFixture([
+    {
+      text: "Surface Structures of Elemental and Compound Semiconductors",
+      type: "title",
+      page: 0,
+    },
+    { text: "C.B. DUKE", page: 0 },
+    { text: "Xerox Webster Research Center", page: 0 },
+    { text: "6.1. Introduction", type: "title", page: 1 },
+    { text: "6.1.1. Scope and purpose", type: "title", page: 1 },
+    { text: "The purpose of this chapter is to survey surfaces.", page: 1 },
+    { text: "6.2. Elemental semiconductors", type: "title", page: 2 },
+    { text: "6.2.1. Silicon", type: "title", page: 2 },
+    {
+      text: "6.2.1.1. Overview of Si surface structures",
+      type: "title",
+      page: 2,
+    },
+    { text: "6.2.1.2. $Si(111)(2\\times 1)$", type: "title", page: 3 },
+    { text: "Cleaved Si(111) reconstructs.", page: 3 },
+    { text: "References", type: "title", page: 4 },
+    { text: "[1] Synthetic reference.", type: "reference", page: 4 },
+  ]);
+  const ids = arranged(f.source).leaves.map((l) => l.leaf_id);
+  const ops: ArrangementOperation[] = [
+    assigned(ids[0]!, "title"),
+    assigned(ids[1]!, "authors"),
+    assigned(ids[2]!, "end-matter"),
+    {
+      kind: "assign",
+      leaf_id: ids[3]!,
+      target: { role: "introduction" },
+      presentation: { kind: "section-heading" },
+    },
+    {
+      kind: "assign",
+      leaf_id: ids[4]!,
+      target: { role: "introduction" },
+      presentation: { kind: "subheading", level: 2 },
+    },
+    assigned(ids[5]!, "introduction"),
+    {
+      kind: "assign",
+      leaf_id: ids[6]!,
+      target: { role: "results-discussion" },
+      presentation: { kind: "section-heading" },
+    },
+    {
+      kind: "assign",
+      leaf_id: ids[7]!,
+      target: { role: "results-discussion" },
+      presentation: { kind: "subheading", level: 2 },
+    },
+    {
+      kind: "assign",
+      leaf_id: ids[8]!,
+      target: { role: "results-discussion" },
+      presentation: { kind: "subheading", level: 3 },
+    },
+    {
+      kind: "assign",
+      leaf_id: ids[9]!,
+      target: { role: "results-discussion" },
+      presentation: { kind: "subheading", level: 3 },
+    },
+    assigned(ids[10]!, "results-discussion"),
+    {
+      kind: "assign",
+      leaf_id: ids[11]!,
+      target: { role: "references" },
+      presentation: { kind: "section-heading" },
+    },
+    assigned(ids[12]!, "references"),
+  ];
+  const b = bundle(f.source, ops);
+  expect(arrangedBuilderFor(b)).toBe("source-order-leaves-v7");
+
+  const v7 = renderArrangement(b, [], "source-order-leaves-v7");
+  const sec = (title: string) =>
+    v7.structure.sections.find((s) => s.title === title)!;
+  const affil = v7.structure.sections.find(
+    (s) => s.section_id === `s-${ids[2]}`,
+  )!;
+  expect(sec("6.1. Introduction").level).toBe(2);
+  expect(sec("6.1.1. Scope and purpose").level).toBe(3);
+  expect(sec("6.2. Elemental semiconductors").level).toBe(2);
+  expect(sec("6.2.1. Silicon").level).toBe(3);
+  expect(sec("6.2.1.1. Overview of Si surface structures").level).toBe(4);
+  expect(sec("6.2.1.2. $Si(111)(2\\times 1)$").level).toBe(4);
+  // First-page affiliation section closes before 6.1 instead of wrapping the whole chapter.
+  expect(affil.end_utf8).toBe(sec("6.1. Introduction").start_utf8);
+
+  // Historical v4 reproduces the pre-v7 heading levels and wrapping behavior identically.
+  const v4 = renderArrangement(b, [], "source-order-leaves-v4");
+  expect(
+    v4.structure.sections.find((s) => s.title === "6.1. Introduction")!.level,
+  ).toBe(3);
+  expect(
+    v4.structure.sections.find(
+      (s) => s.title === "6.2.1.2. $Si(111)(2\\times 1)$",
+    )!.level,
+  ).toBe(3);
+  const v4Affil = v4.structure.sections.find(
+    (s) => s.section_id === `s-${ids[2]}`,
+  )!;
+  expect(v4Affil.end_utf8).toBe(
+    v4.structure.sections.find((s) => s.title === "References")!.start_utf8,
+  );
+});
+
+it("closes first-page article_info before a deeper body heading in v7", async () => {
+  const f = await archiveTextFixture([
+    { text: "Synthetic Article", type: "title", page: 0 },
+    { text: "Department of Physics, Example University", page: 0 },
+    { text: "Background", type: "title", page: 0 },
+    { text: "Body text begins here.", page: 0 },
+  ]);
+  const ids = arranged(f.source).leaves.map((l) => l.leaf_id);
+  const b = bundle(f.source, [
+    assigned(ids[0]!, "title"),
+    assigned(ids[1]!, "end-matter"),
+    {
+      kind: "assign",
+      leaf_id: ids[2]!,
+      target: { role: "introduction" },
+      presentation: { kind: "subheading", level: 3 },
+    },
+    assigned(ids[3]!, "introduction"),
+  ]);
+  expect(arrangedBuilderFor(b)).toBe("source-order-leaves-v7");
+  const v7 = renderArrangement(b, [], "source-order-leaves-v7");
+  const affil = v7.structure.sections.find(
+    (s) => s.section_id === `s-${ids[1]}`,
+  )!;
+  const bg = v7.structure.sections.find((s) => s.title === "Background")!;
+  expect(affil.end_utf8).toBe(bg.start_utf8);
+  // Historical v4 keeps old nesting.
+  const v4 = renderArrangement(b, [], "source-order-leaves-v4");
+  const v4Affil = v4.structure.sections.find(
+    (s) => s.section_id === `s-${ids[1]}`,
+  )!;
+  expect(v4Affil.end_utf8).toBeGreaterThan(bg.start_utf8);
+});
+
+it("opens a new body section for Extended Data figures after end-matter in v7 while keeping body-internal floats unsplit (0dd2e454)", async () => {
+  const f = await archiveTextFixture([
+    {
+      text: "Bevel-edge epitaxy of ferroelectric rBN single crystal",
+      type: "title",
+      page: 0,
+    },
+    { text: "Growth of rBN", type: "title", page: 0 },
+    { text: "Main body paragraph.", page: 0 },
+    { text: "", type: "image", image: true, page: 1 },
+    { text: "Fig. 1 | Body figure caption.", type: "caption", page: 1 },
+    { text: "Additional information", type: "title", page: 2 },
+    {
+      text: "Correspondence and requests for materials should be addressed to the authors.",
+      page: 2,
+    },
+    { text: "", type: "image", image: true, page: 3 },
+    {
+      text: "Extended Data Fig. 1 | Designing terrace and bevel facets.",
+      type: "caption",
+      page: 3,
+    },
+  ]);
+  const ids = arranged(f.source).leaves.map((l) => l.leaf_id);
+  const b = bundle(f.source, [
+    assigned(ids[0]!, "title"),
+    {
+      kind: "assign",
+      leaf_id: ids[1]!,
+      target: { role: "introduction" },
+      presentation: { kind: "section-heading" },
+    },
+    assigned(ids[2]!, "introduction"),
+    // A figure assigned to results-discussion inside body stays in Growth of rBN (no spurious split).
+    assigned(ids[3]!, "results-discussion"),
+    assigned(ids[4]!, "results-discussion"),
+    {
+      kind: "caption",
+      object_leaf_id: ids[3]!,
+      caption_leaf_ids: [ids[4]!],
+      object_kind: "figure",
+    },
+    {
+      kind: "assign",
+      leaf_id: ids[5]!,
+      target: { role: "end-matter" },
+      presentation: { kind: "section-heading" },
+    },
+    assigned(ids[6]!, "end-matter"),
+    // Extended Data Fig. 1 after Additional information (end-matter) has a body role.
+    assigned(ids[7]!, "results-discussion"),
+    assigned(ids[8]!, "results-discussion"),
+    {
+      kind: "caption",
+      object_leaf_id: ids[7]!,
+      caption_leaf_ids: [ids[8]!],
+      object_kind: "figure",
+    },
+  ]);
+  expect(arrangedBuilderFor(b)).toBe("source-order-leaves-v7");
+  const v7 = renderArrangement(
+    b,
+    f.source.raw.resources,
+    "source-order-leaves-v7",
+  );
+  const addInfo = v7.structure.sections.find(
+    (s) => s.title === "Additional information",
+  )!;
+  const extSec = v7.structure.sections.find(
+    (s) => s.section_id === `s-${ids[7]}`,
+  )!;
+  expect(extSec).toMatchObject({ level: 2, title: null });
+  expect(addInfo.end_utf8).toBe(extSec.start_utf8);
+  // Body-internal float (ids[3]) did NOT open a new section.
+  expect(
+    v7.structure.sections.find((s) => s.section_id === `s-${ids[3]}`),
+  ).toBeUndefined();
+  const annot = arrangementAnnotation(doc, "main", b, v7);
+  expect(
+    annot.sections.find((s) => s.section_id === extSec.section_id)?.role,
+  ).toBe("results-discussion");
+
+  // Historical v4 keeps Extended Data Fig. 1 inside Additional information.
+  const v4 = renderArrangement(
+    b,
+    f.source.raw.resources,
+    "source-order-leaves-v4",
+  );
+  expect(
+    v4.structure.sections.find((s) => s.section_id === `s-${ids[7]}`),
+  ).toBeUndefined();
+});

@@ -326,7 +326,7 @@ export function arrangeSourceLayout(
   return { nodes: grouped, article_info: info, groups };
 }
 /** Numbering wins; recurring PDF styles are used only with consistent nesting. */
-export function headingLevels(bundle: ArchiveTextBundleV2) {
+export function headingLevels(bundle: ArchiveTextBundleV2, v7 = false) {
   const roots = new Map(bundle.source_blocks.map((b) => [b.root_block_id, b]));
   const headings = bundle.leaves.filter(
     (r) =>
@@ -346,10 +346,38 @@ export function headingLevels(bundle: ArchiveTextBundleV2) {
     body,
     (r) => roots.get(r.leaf.source.root_block_id)?.pdf_geometry,
   );
+  const numberedRe = v7
+    ? /^\s*(\d+(?:\.\d+)*)(?:\.?\s+|[)．]\s*)(?:\p{L}|\$)/u
+    : /^\s*(\d+(?:\.\d+)*)(?:\.?\s+|[)．]\s*)\p{L}/u;
+  const numberedParts = new Map<string, readonly string[]>();
+  for (const r of body) {
+    const m = numberedRe.exec(r.corrected_text.replace(/^#{1,6}\s+/u, ""));
+    if (m) numberedParts.set(r.leaf.leaf_id, m[1]!.split("."));
+  }
+  const bodyNumbered = [...numberedParts.values()];
+  const nonAbstractTop = body.filter(
+    (r) =>
+      r.destination.kind === "assigned" &&
+      r.destination.presentation.kind === "section-heading" &&
+      r.destination.target.role !== "abstract",
+  );
+  // Book chapters number every body section with a shared leading chapter prefix (e.g. 6.1, 6.2, 6.2.1):
+  // shift numbered depths down by 1 so top-level sections start at level 2 instead of nesting under level-2 front matter.
+  const chapterPrefixed =
+    v7 &&
+    bodyNumbered.length >= 2 &&
+    bodyNumbered.every((parts) => parts.length >= 2) &&
+    new Set(bodyNumbered.map((parts) => parts[0])).size === 1 &&
+    new Set(bodyNumbered.map((parts) => parts[1])).size >= 2 &&
+    nonAbstractTop.length > 0 &&
+    nonAbstractTop.every(
+      (r) => (numberedParts.get(r.leaf.leaf_id)?.length ?? 0) >= 2,
+    ) &&
+    nonAbstractTop.some((r) => numberedParts.get(r.leaf.leaf_id)?.length === 2);
   for (const r of headings) {
     const d = r.destination;
     if (d.kind !== "assigned") continue;
-    const numbered = /^\s*(\d+(?:\.\d+)*)(?:\.?\s+|[)．]\s*)\p{L}/u.exec(
+    const numbered = numberedRe.exec(
       r.corrected_text.replace(/^#{1,6}\s+/u, ""),
     );
     const level =
@@ -358,7 +386,15 @@ export function headingLevels(bundle: ArchiveTextBundleV2) {
         : ["end-matter", "references"].includes(d.target.role)
           ? 2
           : numbered
-            ? Math.min(6, numbered[1]!.split(".").length + 1)
+            ? Math.min(
+                6,
+                Math.max(
+                  2,
+                  numbered[1]!.split(".").length -
+                    (chapterPrefixed ? 1 : 0) +
+                    1,
+                ),
+              )
             : reliable
               ? (guessed[body.indexOf(r)] ?? 2)
               : d.presentation.kind === "subheading"

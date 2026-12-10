@@ -57,6 +57,7 @@ import {
   ARRANGED_DOCUMENT_BUILDER,
   LONG_DOCUMENT_BUILDER,
   TABLE_NOTE_DOCUMENT_BUILDER,
+  SECTION_HIERARCHY_DOCUMENT_BUILDER,
   arrangedBuilderFor,
 } from "./render.js";
 
@@ -310,6 +311,7 @@ export class ArchiveTextPipeline {
         ARRANGED_DOCUMENT_BUILDER,
         LONG_DOCUMENT_BUILDER,
         TABLE_NOTE_DOCUMENT_BUILDER,
+        SECTION_HIERARCHY_DOCUMENT_BUILDER,
       ].includes(fixed.version.builder_version)
     )
       throw new ArchiveTextError("archive-contract-obsolete");
