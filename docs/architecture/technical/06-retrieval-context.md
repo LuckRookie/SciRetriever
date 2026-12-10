@@ -798,7 +798,7 @@ Context 是临时读取结果，不持久化成 KnowledgeArtifact。若用户要
 
 ### 4.6 并发、取消与性能边界
 
-当前 QueryApplication 的库读取按[存储 2.5](07-versioned-storage.md#25-sqlite-连接策略)分为短请求与长请求两道，各由一个只读 SQLite worker 执行；材料与知识检索共用另一个只读 worker；数量都不随请求增加。维护 Application 的空闲 WAL 检查另有自己的 worker（同见存储 2.5）。冷检索和 `data_version` 变化后的首次读取都只做固定大小的身份/布局检查，不运行全库健康检查；具体检查和维护边界见 [4.9](#49-材料-context-的实现边界)。应用关闭先 drain 两个 Context service，再关闭检索 worker 和材料 reader；启动失败复用同一清理路径。维护 Application 为索引构建持有一个独立 SQLite worker，避免整代完整性检查的同步工作堵住建档普通读写队列；全部 generation/repair 状态留在这个连接，共享 catalog 写入 admission，批量写入仍按同一规则串行。HTTP 取消不终止共享 worker，已发送的同步 SQLite 工作仍需结算。
+当前 QueryApplication 的库读取按[存储 2.5](07-versioned-storage.md#25-sqlite-连接策略)分为短请求与长请求两道：短请求由一个只读 SQLite worker 执行，长请求由按需懒启动的只读 SQLite worker 池（上限 `max(2, min(4, floor(核数 / 2)))`）并发执行；材料与知识检索共用另一个只读 worker；数量都不随请求增加。维护 Application 的空闲 WAL 检查另有自己的 worker（同见存储 2.5）。冷检索和 `data_version` 变化后的首次读取都只做固定大小的身份/布局检查，不运行全库健康检查；具体检查和维护边界见 [4.9](#49-材料-context-的实现边界)。应用关闭先 drain 两个 Context service，再关闭检索 worker 和材料 reader；启动失败复用同一清理路径。维护 Application 为索引构建持有一个独立 SQLite worker，避免整代完整性检查的同步工作堵住建档普通读写队列；全部 generation/repair 状态留在这个连接，共享 catalog 写入 admission，批量写入仍按同一规则串行。HTTP 取消不终止共享 worker，已发送的同步 SQLite 工作仍需结算。
 
 一次读取内部使用已提交 snapshot 和固定 artifact 引用，不混合两个 current 版本。跨页是否固定数据库 snapshot 取决于协议；现有 Library 分页只保证单页一致，新协议若固定索引 generation也不能假称底层业务永不变化。
 

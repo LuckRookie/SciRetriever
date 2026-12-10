@@ -72,7 +72,7 @@ import {
 import { Worker } from "node:worker_threads";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, type Logger } from "../../logging/index.js";
 import {
@@ -1919,9 +1919,9 @@ export class SqliteWorker {
     if (lane) {
       const send = async () => {
         if (this.closed || this.failed) throw new SqliteWorkerError();
-        return lane
-          .reader(this.path, this.options)
-          .sendLocal<T>(command, signal, this.stopReads.signal);
+        return lane.run<T>(this.path, this.options, command, (reader) =>
+          reader.sendLocal<T>(command, signal, this.stopReads.signal),
+        );
       };
       if (this.initialized || this.readOnly) return send();
       const open = () => this.sendLocal({ kind: "schema" });
@@ -4903,25 +4903,130 @@ interface SqliteWorkerOptions {
   /** Invoked after intake batch finish, trash write, or collection changes (spec 10-accounts.md §12.1). */
   readonly onLibraryCountChanged?: () => void;
 }
-/** Shared by the two application graphs of one Workbench, created on demand. */
+const READ_LANE_MIN_WORKERS = 2;
+const READ_LANE_MAX_WORKERS = 4;
+const READ_LANE_RANKING_AFFINITY_LIMIT = 128;
+
+/** Default long-read worker pool size derived from CPU cores: clamp(floor(cores / 2), 2, 4). */
+export function defaultReadLaneWorkers(
+  cpuCount = availableParallelism(),
+): number {
+  return Math.max(
+    READ_LANE_MIN_WORKERS,
+    Math.min(READ_LANE_MAX_WORKERS, Math.floor(cpuCount / 2)),
+  );
+}
+
+/**
+ * Shared by the two application graphs of one Workbench.
+ * Spawns read-only long-read workers lazily up to `capacity` so idle memory
+ * stays at 0–1 worker while concurrent long reads execute in parallel under WAL.
+ */
 export class SqliteReadLane {
-  private worker: SqliteWorker | undefined;
+  private readonly maxWorkers: number;
+  private readonly slots: {
+    readonly worker: SqliteWorker;
+    inFlight: number;
+  }[] = [];
+  private readonly rankingAffinity = new Map<string, number>();
   private catalog: string | undefined;
   private closed = false;
-  reader(path: string, options: SqliteWorkerOptions) {
+
+  constructor(maxWorkers = defaultReadLaneWorkers()) {
+    if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1)
+      throw new SqliteWorkerError();
+    this.maxWorkers = maxWorkers;
+  }
+
+  get capacity(): number {
+    return this.maxWorkers;
+  }
+
+  get spawnedWorkers(): number {
+    return this.slots.length;
+  }
+
+  private rememberRanking(rankingId: string, slotIndex: number): void {
+    if (this.rankingAffinity.has(rankingId)) {
+      this.rankingAffinity.delete(rankingId);
+    } else if (this.rankingAffinity.size >= READ_LANE_RANKING_AFFINITY_LIMIT) {
+      const oldest = this.rankingAffinity.keys().next().value;
+      if (oldest !== undefined) this.rankingAffinity.delete(oldest);
+    }
+    this.rankingAffinity.set(rankingId, slotIndex);
+  }
+
+  private selectSlot(
+    path: string,
+    options: SqliteWorkerOptions,
+    rankingId?: string,
+  ): number {
     if (this.closed || (this.catalog !== undefined && this.catalog !== path))
       throw new SqliteWorkerError();
     this.catalog = path;
-    return (this.worker ??= new SqliteWorker(path, undefined, {
-      readOnly: true,
-      longReadWorker: true,
-      taskDetailCacheDirectory: options.taskDetailCacheDirectory,
-      maxTags: options.maxTags,
-      archiveProfile: options.archiveProfile,
-    }));
+    if (rankingId !== undefined) {
+      const preferred = this.rankingAffinity.get(rankingId);
+      if (preferred !== undefined && preferred < this.slots.length)
+        return preferred;
+    }
+    for (let i = 0; i < this.slots.length; i++) {
+      if (this.slots[i]!.inFlight === 0) return i;
+    }
+    if (this.slots.length < this.maxWorkers) {
+      const worker = new SqliteWorker(path, undefined, {
+        readOnly: true,
+        longReadWorker: true,
+        taskDetailCacheDirectory: options.taskDetailCacheDirectory,
+        maxTags: options.maxTags,
+        archiveProfile: options.archiveProfile,
+      });
+      this.slots.push({ worker, inFlight: 0 });
+      return this.slots.length - 1;
+    }
+    let best = 0;
+    for (let i = 1; i < this.slots.length; i++) {
+      if (this.slots[i]!.inFlight < this.slots[best]!.inFlight) best = i;
+    }
+    return best;
   }
+
+  async run<T>(
+    path: string,
+    options: SqliteWorkerOptions,
+    command: SqliteCommand,
+    execute: (worker: SqliteWorker) => Promise<T>,
+  ): Promise<T> {
+    const affinityId =
+      command.kind === "library_search_page"
+        ? command.request.after?.ranking_id
+        : undefined;
+    const slotIndex = this.selectSlot(path, options, affinityId);
+    const slot = this.slots[slotIndex]!;
+    slot.inFlight++;
+    try {
+      const result = await execute(slot.worker);
+      if (
+        command.kind === "library_search_page" &&
+        result &&
+        typeof result === "object" &&
+        "ranking_id" in result &&
+        typeof (result as { ranking_id?: unknown }).ranking_id === "string"
+      ) {
+        this.rememberRanking(
+          (result as { ranking_id: string }).ranking_id,
+          slotIndex,
+        );
+      }
+      return result;
+    } finally {
+      slot.inFlight--;
+    }
+  }
+
   async close() {
     this.closed = true;
-    await this.worker?.close();
+    this.rankingAffinity.clear();
+    const workers = this.slots.splice(0).map((slot) => slot.worker);
+    await Promise.all(workers.map((worker) => worker.close()));
   }
 }

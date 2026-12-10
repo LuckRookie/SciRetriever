@@ -15,7 +15,11 @@ import {
   TaskDetailCache,
   type TaskDetailRead,
 } from "../src/storage/sqlite/task-detail-engine.js";
-import { SqliteReadLane, SqliteWorker } from "../src/storage/sqlite/worker.js";
+import {
+  defaultReadLaneWorkers,
+  SqliteReadLane,
+  SqliteWorker,
+} from "../src/storage/sqlite/worker.js";
 
 const at = "2026-11-22T00:00:00.000Z";
 const jobId = "read-lane-job";
@@ -390,6 +394,65 @@ it("counts sibling versions as one paper across both read lanes", async () => {
   } finally {
     db.close();
     await whole.close();
+    await f.close();
+  }
+});
+
+it("sizes the long-read pool from CPU cores and spawns workers lazily", async () => {
+  expect(defaultReadLaneWorkers(1)).toBe(2);
+  expect(defaultReadLaneWorkers(2)).toBe(2);
+  expect(defaultReadLaneWorkers(4)).toBe(2);
+  expect(defaultReadLaneWorkers(6)).toBe(3);
+  expect(defaultReadLaneWorkers(8)).toBe(4);
+  expect(defaultReadLaneWorkers(32)).toBe(4);
+
+  const f = await fixture();
+  try {
+    expect(f.lane.spawnedWorkers).toBe(0);
+    await f.worker.snapshotCounts();
+    expect(f.lane.spawnedWorkers).toBe(1);
+    // Sequential long reads reuse the idle worker instead of spawning more.
+    await f.worker.snapshotCounts();
+    expect(f.lane.spawnedWorkers).toBe(1);
+  } finally {
+    await f.close();
+  }
+});
+
+it("runs concurrent long reads in parallel so a fast long read finishes before an earlier slow long read", async () => {
+  const f = await fixture();
+  const { seen, spy } = trackWorkers();
+  try {
+    await seedEvents(f.worker, f.path, 75_000);
+    let slowDone = false;
+    const slow = f.worker.taskDetailEvents(jobId, at, true).finally(() => {
+      slowDone = true;
+    });
+    await vi.waitFor(() =>
+      expect(seen.has("execution_task_detail_replay")).toBe(true),
+    );
+    const replayWorker = seen.get("execution_task_detail_replay");
+    expect(replayWorker).toBeDefined();
+
+    // A second long read starts while the slow replay occupies the first long worker
+    // and completes on a second long worker without waiting for the first to finish.
+    let counts;
+    try {
+      counts = await f.worker.snapshotCounts();
+      expect(counts.tables.schema_identity).toBe(1);
+      expect(counts.tables.literatures).toBe(0);
+      expect(slowDone).toBe(false);
+      expect(seen.get("snapshot_counts")).toBeDefined();
+      expect(seen.get("snapshot_counts")).not.toBe(replayWorker);
+      expect(f.lane.spawnedWorkers).toBe(2);
+    } finally {
+      await slow.catch(() => undefined);
+    }
+
+    const replayed = successful(await slow);
+    expect(replayed.rows_read).toBe(75_000);
+  } finally {
+    spy.mockRestore();
     await f.close();
   }
 });
