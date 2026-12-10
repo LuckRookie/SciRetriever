@@ -104,7 +104,9 @@ it("paginates a 30,000-record library, bounds rendered rows, restores scroll and
     const p = w.page;
     await showAllLibraryStatuses(p);
     // The total is written once, beside the title (page specs “文献库”).
-    const count = p.locator(".ui-page-header .ui-page-count");
+    const count = p.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     await expect.poll(() => count.textContent()).toBe("共 30,002 篇");
     expect(await p.locator(".library-quick").textContent()).not.toMatch(
       /已显示|共/u,
@@ -608,7 +610,9 @@ it("writes the scope's total once beside the title, “符合 n 篇 / 共 m 篇�
         started.push(path);
     });
     await page.reload();
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     await expect.poll(() => count.textContent()).toBe("共 6 篇");
     // The “全文已取得 … / 总数 …” line is gone; the total is said once.
     expect(await page.getByLabel("全文取得情况").count()).toBe(0);
@@ -714,7 +718,9 @@ it("shows the title's count for the whole library, an intake batch and a folder 
     await page.emulateMedia({ reducedMotion: "reduce" });
     await seedFullText(w);
     await page.reload();
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     const shot = (name: string) =>
       page.screenshot({ path: join(output, `${name}.png`) });
     await expect.poll(() => count.textContent()).toBe("共 6 篇");

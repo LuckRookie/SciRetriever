@@ -682,13 +682,18 @@
   .library-top-wrap > .ui-button.library-top[data-hovered] {
     color: var(--fg);
   }
-  /* The title with its count on the left, the tools on the right; where
-     the two no longer fit, the tools take the next line. */
+  /* The title with its count (and a search's one line) on a row of its
+     own, the tools always on the row under it, at every width: nothing
+     moves when the count arrives. */
   .library-controls > .ui-page-header {
     align-items: center;
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-4);
     margin: var(--space-4) 0 var(--space-1);
+  }
+  .library-controls > .ui-page-header > :first-child {
+    flex: 1 0 100%;
+    min-width: 0;
   }
   .library-controls > .ui-page-header > .library-toolbar-actions {
     flex: none;
@@ -1164,15 +1169,16 @@
      begins; “已加入” stays, it is the row's state now. Once a selection
      is on, every row shows its box and its “加入文献库”. */
   .paper-row > .paper-check,
-  .paper-tools > :not(.paper-collected) {
+  .paper-tools > :not(.paper-collected),
+  .paper-meta > .paper-collect {
     opacity: 0;
     transition: opacity var(--dur-out) var(--ease-out);
   }
-  .paper-row:hover :is(.paper-check, .paper-tools > *) {
+  .paper-row:hover :is(.paper-check, .paper-tools > *, .paper-collect) {
     transition-duration: 0ms;
   }
   .paper-row:is(:hover, :focus-within, [data-selected])
-    :is(.paper-check, .paper-tools > *),
+    :is(.paper-check, .paper-tools > *, .paper-collect),
   /* Not `.paper-tools:has([aria-expanded="true"]) > *`: with that rule
      every element added anywhere in the app (a PDF page's text layer, a
      translated block) cost about 120 ms of style work. */
@@ -1183,7 +1189,7 @@
     opacity: 1;
   }
   @media (hover: none) {
-    .paper-row :is(.paper-check, .paper-tools > *) {
+    .paper-row :is(.paper-check, .paper-tools > *, .paper-collect) {
       opacity: 1;
     }
   }
@@ -1236,25 +1242,48 @@
     width: 136px;
   }
   /* “加入文献库”: a quiet action in the pen's colour, with its plus. */
-  .paper-tools .ui-button.paper-collect,
-  .paper-tools .ui-button.paper-collect[data-hovered],
-  .paper-tools .ui-button.paper-collect > svg {
+  .ui-button.paper-collect,
+  .ui-button.paper-collect[data-hovered],
+  .ui-button.paper-collect > svg {
     color: var(--blue);
   }
-  .paper-tools .ui-button.paper-collect {
+  .ui-button.paper-collect {
     padding-inline: var(--space-2);
     font-size: var(--text-secondary);
   }
-  /* Beside the library's own total: quieter than it, a way to the batches. */
+  /* In the list it follows the citation's own text, start-aligned, 12 px
+     after it (the gap and the button's own padding), at the citation's
+     height: near the title at every width. */
+  .paper-meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .paper-meta > .paper-citation {
+    min-width: 0;
+  }
+  .paper-meta > .ui-button.paper-collect {
+    flex: none;
+    height: auto;
+    min-height: 0;
+    /* Its hover ground reaches past the line; the line keeps its height,
+       so candidate rows are as tall as the others. */
+    margin-block: -6px;
+    padding: 2px var(--space-1);
+    line-height: 1.5;
+  }
+  .paper-meta > .paper-collected {
+    flex: none;
+    padding-inline: var(--space-1) 0;
+  }
+  /* Beside the library's own total, a way to list the candidates: a text
+     link in the pen's colour, as “仅限文献库”, not a second count. */
   .ui-page-count > .ui-button.library-candidates {
     margin-inline-start: var(--space-3);
     padding-inline: var(--space-1);
-    color: var(--fg3);
-    font-size: var(--text-secondary);
     font-variant-numeric: tabular-nums;
-  }
-  .ui-page-count > .ui-button.library-candidates[data-hovered] {
-    color: var(--blue);
   }
   .paper-collected {
     padding-inline: var(--space-2);
@@ -1654,10 +1683,9 @@
   .library-search-scope {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-4);
-    padding-bottom: var(--space-2);
+    margin-top: var(--space-2);
   }
   .library-search-scope > .ui-field {
     display: flex;
@@ -1678,6 +1706,22 @@
   .ui-page-count > .library-count-error {
     margin-inline-start: var(--space-2);
   }
+  /* Links in the count are as tall as its text: the title row keeps its
+     height whether the count, a link or “正在统计…” stands there. */
+  .ui-page-count > .ui-button {
+    height: auto;
+    margin-block: -2px;
+    padding-block: 2px;
+    line-height: inherit;
+  }
+  /* “算出准确数”: a text link after the count, in the count's own size. */
+  .ui-page-count > .ui-button.library-count-exact {
+    padding-inline: var(--space-1);
+    font-size: var(--text-control);
+  }
+  .library-count-pending {
+    color: var(--fg3);
+  }
   .library-relevance-limit,
   .library-status-updating,
   .library-count-at,
@@ -1688,12 +1732,20 @@
   .library-status-updating {
     margin-inline-start: var(--space-2);
   }
-  /* The scan window in words, with the way back and the way on. */
+  /* The scan window in words, then the way back and the way on as text
+     links after a dot, all on the one line. */
   .library-relevance-limit {
     display: inline-flex;
-    align-items: center;
+    align-items: baseline;
     flex-wrap: wrap;
-    gap: 0 var(--space-2);
+  }
+  .library-relevance-limit > [aria-hidden] {
+    margin-inline: 6px 2px;
+  }
+  .library-relevance-limit > .ui-button {
+    height: auto;
+    padding: 0 2px;
+    font-size: var(--text-secondary);
   }
   /* Where a partly ranked working set stops being ranked: one line of
      small type across the row, above its first unranked paper. */
@@ -1703,25 +1755,38 @@
     color: var(--fg3);
     font-size: var(--text-caption);
   }
-  /* A whole-library search in two sections: each opens with a line across
-     the row above its first paper — the name, the count, a word on it. */
+  /* A whole-library search in two sections: each opens with a real head
+     above its first paper — a hairline, then the name in ink at body size,
+     the count and a word on it muted. */
   .paper-section-head {
+    position: relative;
     grid-column: 1 / -1;
     display: flex;
     align-items: baseline;
     gap: var(--space-3);
     /* It covers the row's own padding, so the row's hover, tint and pen
-       line stop below it: the line belongs to the section, not the paper. */
-    margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-2)) var(--space-3);
-    padding: var(--space-4) var(--space-2) var(--space-2);
-    border-bottom: 1px solid var(--line);
+       line stop below it: the head belongs to the section, not the paper. */
+    margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-2)) var(--space-2);
+    padding: calc(var(--space-3) + 1px) var(--space-2) var(--space-1);
     background: var(--bg);
-    color: var(--fg2);
-    font-size: var(--text-secondary);
+    color: var(--fg3);
+    font-size: var(--text-interface);
     cursor: default;
   }
+  .paper-section-head::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    border-top: 1px solid var(--line2);
+  }
+  /* After the papers before it: a gap, and the head also covers the last
+     row's own line, so one hairline marks where the section starts. */
   .paper-row:not(:first-child) > .paper-section-head {
-    padding-top: var(--space-5);
+    margin-top: calc(-1 * var(--space-3) - 1px);
+    padding-top: calc(var(--space-6) + var(--space-3) + 1px);
+  }
+  .paper-row:not(:first-child) > .paper-section-head::before {
+    top: calc(var(--space-6) + 1px);
   }
   .paper-section-head > b {
     color: var(--fg);
@@ -1742,17 +1807,19 @@
     row-gap: 0;
   }
   .paper-row[data-display="table"][data-section-start] > .paper-section-head {
-    margin: 0 calc(-1 * var(--space-2)) var(--space-1);
+    margin: -1px calc(-1 * var(--space-2)) var(--space-1);
   }
-  /* Where the candidates would begin when this window holds none. */
+  /* Where the candidates would begin when this window holds none: the
+     same head, with what was read. */
   .library-candidates-none {
     display: flex;
     align-items: baseline;
     gap: var(--space-3);
-    margin: 0;
-    padding: var(--space-5) var(--space-2) var(--space-2);
-    color: var(--fg2);
-    font-size: var(--text-secondary);
+    margin: var(--space-6) 0 0;
+    padding: var(--space-3) var(--space-2) var(--space-2);
+    border-top: 1px solid var(--line2);
+    color: var(--fg3);
+    font-size: var(--text-interface);
   }
   .library-candidates-none > b {
     color: var(--fg);

@@ -93,8 +93,13 @@ function SourceRow({
   const [open, setOpen] = useState(false);
   return (
     <li className="citation-source" data-status={source.status}>
+      {/* The source's name in ink, its state muted after it. */}
       <span className="citation-source-state">
-        {sourceName(source.source)} · {text}
+        <span className="citation-source-name">
+          {sourceName(source.source)}
+        </span>
+        {" · "}
+        <span className="citation-source-status">{text}</span>
         {source.pending_count > 0 ? (
           <>
             {" · "}

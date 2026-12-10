@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { LiteratureSearchItem } from "@sciretriever/contracts";
+import type {
+  LibrarySort,
+  LiteratureSearchItem,
+} from "@sciretriever/contracts";
 import {
   Button,
   DataTable,
@@ -20,6 +23,7 @@ import {
 } from "../../data/citations.js";
 import {
   emptyQuery,
+  libraryCount,
   viewSort,
   paperTitle,
   paperTitleParts,
@@ -43,6 +47,12 @@ import "./insights.css";
 const LIBRARY_QUERY = {
   ...emptyQuery(),
   collection_scope: "collected" as const,
+};
+/** Which papers a capped read took, by the scope's own order. */
+const READ_ORDER: Partial<Record<LibrarySort, string>> = {
+  "collected-desc": "最近加入的",
+  "intake-desc": "最近新增的",
+  "opened-desc": "最近打开的",
 };
 
 export default function Insights() {
@@ -81,7 +91,8 @@ export default function Insights() {
     queryFn: async ({ signal }) => {
       const items: LiteratureSearchItem[] = [];
       let cursor: string | null = null,
-        total = ids.length;
+        total = ids.length,
+        truncated = false;
       if (selection) {
         for (const id of ids.slice(0, 1000))
           items.push(await readLiterature(api, id, signal));
@@ -90,6 +101,7 @@ export default function Insights() {
         do {
           const page = await searchLibrary(api, query, sort, cursor, signal);
           total = page.total;
+          truncated = page.truncated;
           items.push(...page.items);
           cursor = page.cursor;
           if (cursor) {
@@ -100,7 +112,7 @@ export default function Insights() {
         } while (cursor && items.length < 1000);
       }
       signal.throwIfAborted();
-      return { items: items.slice(0, 1000), total };
+      return { items: items.slice(0, 1000), total, truncated };
     },
   });
   // “材料状态” reads the library's own category counts, so both pages show
@@ -127,6 +139,14 @@ export default function Insights() {
     [selection, papers.data, counts.data],
   );
   const statesTotal = states.reduce((sum, state) => sum + state.count, 0);
+  // Figures 1, 3 and 4 count the papers read, at most 1,000 in the scope's
+  // order; when that is not the whole scope their subtitles say which.
+  const read = papers.data?.items.length ?? 0;
+  const partial =
+    !!papers.data && (papers.data.truncated || papers.data.total > read);
+  const readPhrase = `${
+    selection ? "前" : (READ_ORDER[sort] ?? "前")
+  } ${read.toLocaleString()} 篇`;
   const seeds = useMemo(
     () => (center ? [center] : (papers.data?.items.slice(0, 40) ?? [])),
     [center, papers.data],
@@ -213,10 +233,11 @@ export default function Insights() {
             { id: "network", label: "引用网络" },
           ]}
         />
+        {/* The scope's true total, not the papers read for the charts. */}
         <span className="insights-scope">
           范围：{scopeName}
           {papers.data
-            ? ` · ${papers.data.items.length.toLocaleString()} 篇`
+            ? `（${libraryCount(papers.data.total, papers.data.truncated, "篇")}）`
             : ""}
         </span>
         {!all && (selection || !whole) && (
@@ -256,7 +277,7 @@ export default function Insights() {
                 <Figure
                   number={1}
                   title="年份分布"
-                  meta={`${papers.data.items.length.toLocaleString()} 篇`}
+                  meta={partial ? readPhrase : `${read.toLocaleString()} 篇`}
                 >
                   {asTable ? (
                     <CountTable title="年份分布" rows={groups.year} />
@@ -279,7 +300,11 @@ export default function Insights() {
                   )}
                 </Figure>
                 {groups.venue.length ? (
-                  <Figure number={3} title="期刊" meta="前 10">
+                  <Figure
+                    number={3}
+                    title="期刊"
+                    meta={partial ? `${readPhrase} · 前 10` : "前 10"}
+                  >
                     {asTable ? (
                       <CountTable title="期刊" rows={groups.venue} />
                     ) : (
@@ -294,7 +319,7 @@ export default function Insights() {
                   <Figure
                     number={groups.venue.length ? 4 : 3}
                     title="书目关键词"
-                    meta="前 10"
+                    meta={partial ? `${readPhrase} · 前 10` : "前 10"}
                   >
                     {asTable ? (
                       <CountTable title="书目关键词" rows={groups.keyword} />

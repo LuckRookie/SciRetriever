@@ -85,6 +85,13 @@ it("shows one figure per available distribution, switches all figures to tables 
     const titles = await figures.locator(".ui-figure-title").allTextContents();
     expect(titles.slice(0, 2)).toEqual(["年份分布", "材料状态"]);
     expect(await page.getByRole("tab", { name: "表格" }).count()).toBe(0);
+    // The scope's own total; every paper was read, so no figure says less.
+    expect(await page.locator(".insights-scope").textContent()).toMatch(
+      /^范围：整个文献库（\d+ 篇）$/u,
+    );
+    expect(
+      await figures.first().locator(".ui-figure-meta").textContent(),
+    ).toMatch(/^\d+ 篇$/u);
     const note = (await page.locator(".ui-page-note").textContent()) ?? "";
     expect(note).toContain("不做推断");
     if (!titles.includes("书目关键词"))
@@ -205,6 +212,49 @@ it("counts “材料状态” in the library's quick-filter categories, with the
     for (const name of ["有全文", "有 PDF", "只有书目"])
       expect(rows[name] ?? 0).toBe(quick[name] ?? 0);
     expect(Object.values(rows).reduce((a, b) => a + b, 0)).toBe(quick["全部"]);
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
+
+it("names the whole scope's total and says which papers the capped figures count", async () => {
+  const w = await nextWorkspace({ path: "/?view=lib", ready: ".library-page" });
+  try {
+    const page = w.page;
+    // A library larger than one read: the scope's total stands for it.
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/search",
+      async (route) => {
+        const response = await route.fetch();
+        const value = (await response.json()) as {
+          page: Record<string, unknown>;
+        };
+        value.page.total_count = 354_573;
+        await route.fulfill({ response, json: value });
+      },
+    );
+    await page.goto(`${w.origin}/?view=ins&scope=all`);
+    const scope = page.locator(".insights-scope");
+    await expect
+      .poll(() => scope.textContent())
+      .toBe("范围：整个文献库（354,573 篇）");
+    const figures = page.locator(".insight-figures .ui-figure");
+    await figures.first().waitFor();
+    const metas = Object.fromEntries(
+      await figures.evaluateAll((items) =>
+        items.map((item) => [
+          item.querySelector(".ui-figure-title")?.textContent ?? "",
+          item.querySelector(".ui-figure-meta")?.textContent ?? "",
+        ]),
+      ),
+    ) as Record<string, string>;
+    expect(metas["年份分布"]).toMatch(/^最近加入的 \d+ 篇$/u);
+    for (const title of ["期刊", "书目关键词"])
+      if (metas[title] !== undefined)
+        expect(metas[title]).toMatch(/^最近加入的 \d+ 篇 · 前 10$/u);
+    // Figure 2 counts the whole scope, as before.
+    expect(metas["材料状态"]).toMatch(/^[\d,]+ 篇$/u);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

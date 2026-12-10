@@ -751,24 +751,15 @@ export default function Library() {
   // hits of the index, or a large working set's newest members in its own
   // order. Only the object read changes; the sentences stay the same.
   const members = scanSide === "members";
-  const owner = route.query.folder
-    ? "此文件夹"
-    : route.query.intake_batch_ids.length
-      ? "此批次"
-      : "";
-  /** “最近写入索引的 75,000 条命中”, “这个文件夹最近入库的 8,000 篇”, and their earlier batches. */
+  /** “最近加入的 75,000 条结果”, “最近新增的 8,000 篇”, and their earlier batches. */
   const windowPhrase =
     windowLimit === null
       ? null
       : members
-        ? `${owner}${windowNumber === 1 ? "最近" : "更早"}${order}的${windowNumber === 1 ? "" : `第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 篇`
-        : `${windowNumber === 1 ? "最近写入索引的" : `更早的第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 条命中`;
-  const continueLabel = members
-    ? `在更早${order}的文献里继续找`
-    : "在更早的命中里继续找";
-  const firstWindowLabel = members
-    ? `回到最近${order}的文献`
-    : "回到最近的命中";
+        ? `${windowNumber === 1 ? "最近" : "更早"}${order}的${windowNumber === 1 ? "" : `第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 篇`
+        : `${windowNumber === 1 ? "最近加入的" : `更早的第 ${windowNumber} 批`} ${libraryCount(windowLimit, false)} 条结果`;
+  const continueLabel = "继续查更早的";
+  const firstWindowLabel = members ? `回到最近${order}的` : "回到最近的";
   /** The sorts a window can page: relevance, and a member window's own order. */
   const windowSorts: readonly LibrarySort[] = members
     ? ["relevance", worksetSort]
@@ -784,17 +775,22 @@ export default function Library() {
   // the rest in the set's own order, newest first (page specs “搜索结果”).
   const relevanceScored =
     route.sort === "relevance" ? (windowPage?.relevanceScored ?? null) : null;
+  // Within a window the line already names the batch: only the ranked part
+  // follows, so the whole line stays short.
+  const windowed = scanIncomplete || windowNumber > 1;
   const scoredNote = (() => {
     if (relevanceScored === null) return null;
-    const narrow = "；添加条件或缩小范围后，可对全部文献按相关度排序";
     if (relevanceScored === 0)
-      return `未按相关度排序，按${order}时间从近到远排列${narrow}`;
-    // A count stopped at 10,000, or a lower bound, gives no remainder.
-    const rest =
-      truncated || scanIncomplete
-        ? ""
-        : ` ${libraryCount(Math.max(0, total - relevanceScored), false)} 篇`;
-    return `已按相关度排序最近${order}的 ${libraryCount(relevanceScored, false)} 篇，其余${rest}按${order}时间排在其后${narrow}`;
+      return windowed
+        ? "未按相关度排序"
+        : `未按相关度排序，按${order}时间从近到远排列`;
+    const ranked = `前 ${libraryCount(relevanceScored, false)} 篇按相关度排序`;
+    if (windowed) return ranked;
+    // A count stopped at 10,000 gives no remainder.
+    const rest = truncated
+      ? ""
+      : ` ${libraryCount(Math.max(0, total - relevanceScored), false)} 篇`;
+    return `${ranked}，其余${rest}按${order}时间排列`;
   })();
   const sortLimited = firstPage
     ? overCountLimit(total, truncated) || scanIncomplete || windowNumber > 1
@@ -1739,6 +1735,8 @@ export default function Library() {
             parseLibrarySearchRequest({ query: route.query, sort }).sort,
           )
         }
+        // Why the others are off, once at the top of the menu.
+        {...(sortLimited ? { note: SORT_LIMIT_REASON } : {})}
         options={LIBRARY_MENU_SORTS.filter(
           (value) =>
             value === route.sort ||
@@ -1758,7 +1756,7 @@ export default function Library() {
           (scanIncomplete || windowNumber > 1
             ? !windowSorts.includes(value)
             : value !== allowedSort)
-            ? { disabled: true, description: SORT_LIMIT_REASON }
+            ? { disabled: true }
             : {}),
         }))}
       />
@@ -1888,6 +1886,12 @@ export default function Library() {
       : route.query.collection_scope === "collected"
         ? "在文献库里搜索"
         : "搜索文献";
+  // While a count is on its way its place says so, so the title row holds
+  // its words from the start; a failed read says nothing here.
+  const counting = (failed: boolean) =>
+    failed ? undefined : (
+      <span className="library-count-pending">正在统计…</span>
+    );
   /** Totals at the title, once (page specs “文献库”, “超过一万篇”). */
   const headerCount = (() => {
     // Nothing in a window is said below the list, not as “0 篇”.
@@ -1898,7 +1902,9 @@ export default function Library() {
     )
       return undefined;
     if (view === "search")
-      return next.data ? (
+      return !next.data ? (
+        counting(next.isError)
+      ) : (
         <CountFigure
           key={`${JSON.stringify(effective)}:${windowCursor ?? ""}`}
           query={effective}
@@ -1910,8 +1916,9 @@ export default function Library() {
           prefix={windowNumber > 1 ? "本页结果 " : ""}
           suffix="符合"
         />
-      ) : undefined;
-    if (scopeTotal === undefined || (narrowed && !next.data)) return undefined;
+      );
+    if (scopeTotal === undefined) return counting(scopeCounts.isError);
+    if (narrowed && !next.data) return counting(next.isError);
     const prefix = view === "recent" ? "最近 30 天 · " : "";
     const scopeText = libraryCount(
       scopeTotal,
@@ -1983,51 +1990,52 @@ export default function Library() {
         选择全部 {libraryCount(total, truncated, "篇")}符合条件的文献
       </Button>
     ) : null;
-  // Under the title row: the search's scope, the notices, the material
-  // classes, the conditions with the words of the results, and the filter
-  // panel. They stay with the title only when the reader pins the top.
+  // Directly under the title, before the tools: where a search looks and how
+  // much of it was read, in one line (page specs “搜索结果”).
+  const searchScope =
+    view === "search" ? (
+      <SearchScope
+        query={route.query}
+        origin={
+          origin ??
+          (inView
+            ? {
+                scope: {
+                  ...(route.query.folder ? { folder: route.query.folder } : {}),
+                  ...(route.query.recently_opened
+                    ? { recently_opened: true }
+                    : {}),
+                  ...(route.query.intake_batch_ids.length
+                    ? { intake_batch_ids: route.query.intake_batch_ids }
+                    : {}),
+                },
+                name: pageName,
+              }
+            : null)
+        }
+        relevanceLimit={
+          route.sort === "relevance" && !emptyWindow
+            ? (firstPage?.relevanceLimit ?? null)
+            : null
+        }
+        scoredNote={scoredNote}
+        continueLabel={continueLabel}
+        firstWindowLabel={firstWindowLabel}
+        windowPhrase={
+          (scanIncomplete || windowNumber > 1) && !emptyWindow
+            ? windowPhrase
+            : null
+        }
+        onFirstWindow={windowNumber > 1 ? firstWindow : null}
+        onContinue={emptyWindow ? null : continueWindow}
+        onChange={updateQuery}
+      />
+    ) : null;
+  // Under the title row and its tools: the notices, the material classes,
+  // the conditions with the words of the results, and the filter panel.
+  // They stay with the title only when the reader pins the top.
   const controlsRest = (
     <>
-      {view === "search" ? (
-        <SearchScope
-          query={route.query}
-          origin={
-            origin ??
-            (inView
-              ? {
-                  scope: {
-                    ...(route.query.folder
-                      ? { folder: route.query.folder }
-                      : {}),
-                    ...(route.query.recently_opened
-                      ? { recently_opened: true }
-                      : {}),
-                    ...(route.query.intake_batch_ids.length
-                      ? { intake_batch_ids: route.query.intake_batch_ids }
-                      : {}),
-                  },
-                  name: pageName,
-                }
-              : null)
-          }
-          relevanceLimit={
-            route.sort === "relevance" && !emptyWindow
-              ? (firstPage?.relevanceLimit ?? null)
-              : null
-          }
-          scoredNote={scoredNote}
-          continueLabel={continueLabel}
-          firstWindowLabel={firstWindowLabel}
-          windowPhrase={
-            (scanIncomplete || windowNumber > 1) && !emptyWindow
-              ? windowPhrase
-              : null
-          }
-          onFirstWindow={windowNumber > 1 ? firstWindow : null}
-          onContinue={emptyWindow ? null : continueWindow}
-          onChange={updateQuery}
-        />
-      ) : null}
       {(next.data?.pages[0]?.backfillPending ?? 0) > 0 ? (
         <p role="status" className="library-notice">
           此标签还有 {next.data!.pages[0]!.backfillPending} 篇待回溯。
@@ -2242,6 +2250,7 @@ export default function Library() {
         </div>
         <PageHeader
           title={view === "search" ? `搜索“${route.query.text}”` : pageName}
+          note={searchScope}
           count={
             candidateCount > 0 ? (
               <>
@@ -2306,7 +2315,7 @@ export default function Library() {
             sectioned && libraryHits.data && libraryHits.data.items.length ? (
               <>
                 <b>文献库里</b>
-                <span>
+                <span className="paper-section-count">
                   {libraryCount(
                     libraryHits.data.total,
                     libraryHits.data.truncated,
@@ -2331,11 +2340,11 @@ export default function Library() {
             sectioned ? (
               <>
                 <b>候选</b>
-                <span>
-                  {lowerBound ? "至少 " : ""}
+                <span className="paper-section-count">
+                  {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
                   {libraryCount(
                     Math.max(0, total - (libraryHits.data?.total ?? 0)),
-                    truncated,
+                    { truncated, incomplete: lowerBound },
                     "篇",
                   )}
                 </span>
@@ -2358,7 +2367,7 @@ export default function Library() {
             ) : scanIncomplete && continueWindow && windowPhrase ? (
               // Nothing in this window is not nothing in the library.
               <EmptyState
-                title={`${windowPhrase}中无结果，更早的尚未查询`}
+                title={`${windowPhrase}里没有符合的，更早的尚未查询`}
                 action={
                   <Button
                     variant="text"
@@ -2430,7 +2439,7 @@ export default function Library() {
               windowPhrase ? (
                 <p className="library-candidates-none" role="status">
                   <b>候选</b>
-                  {windowPhrase}中无结果，更早的尚未查询
+                  {windowPhrase}里没有，更早的尚未查询
                 </p>
               ) : null}
               {/* At the end of a window, the way on to the earlier hits. */}
@@ -3651,8 +3660,9 @@ const LibraryRow = memo(function LibraryRow({
   // The row's menu open: its tools stay shown (pages.css).
   const [menuOpen, setMenuOpen] = useState(false);
   // Only discovered: said at the end of the citation, the batch that found
-  // it one press away, and “加入文献库” among the row's own actions, in the same
-  // place; once pressed, “已加入” there (page specs “搜索结果”).
+  // it one press away, and “加入文献库” right after the citation (in a table,
+  // among the row's own actions); once pressed, “已加入” in the same place
+  // (page specs “搜索结果”).
   const discovered = item.collected === false;
   const origin = discovered ? (item.discovery_origin ?? null) : null;
   const collectControl =
@@ -3691,7 +3701,8 @@ const LibraryRow = memo(function LibraryRow({
       data-menu-open={menuOpen || undefined}
       {...(table ? { role: "cell" } : {})}
     >
-      {collectControl}
+      {/* In the list it follows the citation instead (below). */}
+      {table ? collectControl : null}
       <IconButton
         className="paper-preview"
         size="compact"
@@ -3803,7 +3814,7 @@ const LibraryRow = memo(function LibraryRow({
       if (
         selectingRange() ||
         (event.target as Element).closest?.(
-          ".paper-check, .paper-tools, .paper-children, .paper-expand",
+          ".paper-check, .paper-tools, .paper-collect, .paper-children, .paper-expand",
         )
       )
         event.preventDefault();
@@ -3887,7 +3898,16 @@ const LibraryRow = memo(function LibraryRow({
       <div className="paper-main">
         {toggle}
         {open(paperTitleText)}
-        {citation}
+        {/* “加入文献库” right after the citation's own text, so it stays
+            near the title at any width (page specs “搜索结果”). */}
+        {collectControl ? (
+          <span className="paper-meta">
+            {citation}
+            {collectControl}
+          </span>
+        ) : (
+          citation
+        )}
       </div>
       {/* One column on the right: the status, then the row's actions,
           side by side (page specs “搜索结果”). */}
@@ -4456,20 +4476,21 @@ function CountFigure({
   >({ kind: "idle" });
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
+  // The time follows the whole number group, never inside it.
   if (state.kind === "done")
     return (
       <>
         {prefix}
         {libraryCount(state.total, false, "篇")}
+        {suffix}
         <span className="library-count-at">
-          （截至{" "}
+          {" · "}
           {new Date(state.at).toLocaleTimeString("zh-CN", {
             hour: "2-digit",
             minute: "2-digit",
-          })}
-          ）
+          })}{" "}
+          算出
         </span>
-        {suffix}
       </>
     );
   const compute = async () => {
@@ -4496,7 +4517,13 @@ function CountFigure({
           </span>
         ) : (
           <>
-            <Button size="compact" onPress={() => void compute()}>
+            {/* A text link after the count, never heavier than the title. */}
+            <Button
+              variant="text"
+              size="compact"
+              className="library-count-exact"
+              onPress={() => void compute()}
+            >
               算出准确数
             </Button>
             {state.kind === "failed" ? (
@@ -4512,9 +4539,10 @@ function CountFigure({
 }
 
 /**
- * Where a search looks (page specs “搜索结果”): from the band the whole
- * library or only the collected papers; from a working set that set or the
- * whole library. Switching keeps the words and the conditions.
+ * Where a search looks and how much of it was read, in one line under the
+ * title (page specs “搜索结果”): a whole-library search narrowed to the
+ * library can take that off; a working set's search can widen to the whole
+ * library. Switching keeps the words and the conditions.
  */
 function SearchScope({
   query,
@@ -4535,7 +4563,7 @@ function SearchScope({
   scoredNote: string | null;
   /** The scan window, when older hits are left or an earlier one is shown. */
   windowPhrase: string | null;
-  /** “在更早的命中里继续找”, or by the set's own order for a member window. */
+  /** “继续查更早的”. */
   continueLabel: string;
   firstWindowLabel: string;
   onFirstWindow: (() => void) | null;
@@ -4580,29 +4608,37 @@ function SearchScope({
         >
           仅限文献库
         </FilterChip>
-      ) : (
-        <span />
-      )}
-      {relevanceLimit || windowPhrase || onFirstWindow || scoredNote ? (
+      ) : null}
+      {note ? (
         <span className="library-relevance-limit">
-          {windowPhrase ? `在${windowPhrase}里` : ""}
-          {/* One sentence when both hold: the window, then the ranking. */}
-          {scoredNote
-            ? `${windowPhrase ? "，" : ""}${scoredNote}`
-            : relevanceLimit
-              ? `按相关度显示前 ${relevanceLimit.toLocaleString()} 条`
-              : windowPhrase
-                ? "查找"
-                : ""}
+          {/* One short sentence: what was read, then how it is ranked. */}
+          {windowPhrase
+            ? `只查了${windowPhrase}${
+                scoredNote
+                  ? `，${scoredNote}`
+                  : relevanceLimit
+                    ? `，按相关度显示前 ${relevanceLimit.toLocaleString()} 篇`
+                    : ""
+              }`
+            : (scoredNote ??
+              (relevanceLimit
+                ? `按相关度显示前 ${relevanceLimit.toLocaleString()} 篇`
+                : ""))}
           {onFirstWindow ? (
-            <Button variant="text" size="compact" onPress={onFirstWindow}>
-              {firstWindowLabel}
-            </Button>
+            <>
+              <span aria-hidden="true"> · </span>
+              <Button variant="text" size="inline" onPress={onFirstWindow}>
+                {firstWindowLabel}
+              </Button>
+            </>
           ) : null}
           {onContinue ? (
-            <Button variant="text" size="compact" onPress={onContinue}>
-              {continueLabel}
-            </Button>
+            <>
+              <span aria-hidden="true"> · </span>
+              <Button variant="text" size="inline" onPress={onContinue}>
+                {continueLabel}
+              </Button>
+            </>
           ) : null}
         </span>
       ) : null}

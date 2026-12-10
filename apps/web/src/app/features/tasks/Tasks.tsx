@@ -740,7 +740,14 @@ export function TaskDetails({ id }: { id: string }) {
         <ErrorNotice message={task.runtime_failure} />
       ) : null}
       <TaskSummary task={task} />
-      {task.source_results && acquisitionTask(task.job) ? (
+      {/* “该任务无逐来源记录” only when the page has nothing by source: under
+          a “来源” group with rows it would contradict them. */}
+      {task.source_results &&
+      acquisitionTask(task.job) &&
+      !(
+        task.source_results.availability === "unrecorded" &&
+        task.citation_source_cooldowns.length > 0
+      ) ? (
         task.source_results.pdf ? (
           <Disclosure title="渠道表现">
             <SourceResults value={task.source_results} />

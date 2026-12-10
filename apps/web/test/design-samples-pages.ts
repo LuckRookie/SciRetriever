@@ -456,24 +456,24 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     interaction:
       "搜索文献，文献库里有命中，候选在最近写入索引的一批命中里没有（扫描窗口与零结果均为模拟）",
     prepare: (p) => scanWindows(p, true),
-    ready: '.library-window-end .ui-button:has-text("在更早的命中里继续找")',
+    ready: '.library-window-end .ui-button:has-text("继续查更早的")',
   },
   {
     id: "search-window-second",
     name: "搜索 · 更早的第 2 批",
     route: route("lib", `&query=${query({ text: "Synthetic" })}`),
     interaction:
-      "按“在更早的命中里继续找”，换到更早的第 2 批（扫描窗口按合同样式模拟）",
+      "按“继续查更早的”，换到更早的第 2 批（扫描窗口按合同样式模拟）",
     prepare: async (p) => {
       await scanWindows(p);
       await p
         .locator(".library-search-scope")
-        .getByRole("button", { name: "在更早的命中里继续找", exact: true })
+        .getByRole("button", { name: "继续查更早的", exact: true })
         .click();
-      // The pointer leaves the spot, so “回到最近的命中” shows at rest.
+      // The pointer leaves the spot, so “回到最近的” shows at rest.
       await p.mouse.move(0, 0);
     },
-    ready: '.library-search-scope .ui-button:has-text("回到最近的命中")',
+    ready: '.library-search-scope .ui-button:has-text("回到最近的")',
   },
   {
     id: "search-window-sort",
@@ -545,7 +545,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     interaction:
       "在超过一万篇的文件夹里搜索，最近新增的 8,000 篇里没有（成员窗口与零结果均为模拟）",
     prepare: (p) => scanWindows(p, true, true),
-    ready: '.library-empty .ui-button:has-text("在更早新增的文献里继续找")',
+    ready: '.library-empty .ui-button:has-text("继续查更早的")',
   },
   {
     id: "folder-members-second",
@@ -553,16 +553,16 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: (ids: DesignSampleIds) =>
       `/?view=lib&query=${query({ text: "Synthetic", folder: { id: ids.folder, include_descendants: true } })}`,
     interaction:
-      "按“在更早新增的文献里继续找”，换到更早新增的第 2 批（成员窗口按合同样式模拟）",
+      "按“继续查更早的”，换到更早新增的第 2 批（成员窗口按合同样式模拟）",
     prepare: async (p) => {
       await scanWindows(p, false, true);
       await p
         .locator(".library-search-scope")
-        .getByRole("button", { name: "在更早新增的文献里继续找", exact: true })
+        .getByRole("button", { name: "继续查更早的", exact: true })
         .click();
       await p.mouse.move(0, 0);
     },
-    ready: '.library-search-scope .ui-button:has-text("回到最近新增的文献")',
+    ready: '.library-search-scope .ui-button:has-text("回到最近新增的")',
   },
   {
     id: "library-over-limit",

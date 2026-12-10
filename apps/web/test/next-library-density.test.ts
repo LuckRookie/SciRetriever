@@ -117,7 +117,9 @@ it("keeps the toolbar on one line and leaves the search words out of the filter 
     expect(new Set(tops).size).toBe(1);
     // Searching: the words stay in the box, no chip, no count on 筛选.
     // The library is searched from the box at its top (page specs “搜索框”).
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     await expect.poll(() => count.textContent()).toBe("共 2 篇");
     const band = page.getByRole("searchbox", { name: "搜索文献" });
     await band.fill("Unparsed");

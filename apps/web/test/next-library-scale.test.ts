@@ -88,9 +88,54 @@ it("tops the library with one search box and no band, counts the collected in th
     // the same, once.
     const collected = await sidebarCount(page).textContent();
     await expect
-      .poll(() => page.locator(".ui-page-header .ui-page-count").textContent())
+      .poll(() =>
+        page
+          .locator(
+            ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+          )
+          .textContent(),
+      )
       // The candidates' own count follows it, as a way to list them.
       .toMatch(new RegExp(`^共 ${collected} 篇候选 \\d+ 篇$`, "u"));
+    // The tools sit on their own row under the title, so nothing moves when
+    // the count arrives; until it does, its place says so.
+    const titleBox = (await page
+      .getByRole("heading", { level: 1 })
+      .boundingBox())!;
+    expect(
+      (await page.locator(".library-toolbar-actions").boundingBox())!.y,
+    ).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+    let releaseCounts: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseCounts = resolve;
+    });
+    const countsUrl = (url: URL) =>
+      url.pathname === "/api/v1/query/library-counts";
+    await page.route(countsUrl, async (route) => {
+      await held;
+      await route.continue().catch(() => {});
+    });
+    await page.reload();
+    await expect
+      .poll(() => page.locator(".ui-page-header .ui-page-count").textContent())
+      .toBe("正在统计…");
+    const toolsWhileCounting = (await page
+      .locator(".library-toolbar-actions")
+      .boundingBox())!.y;
+    releaseCounts();
+    await expect
+      .poll(() =>
+        page
+          .locator(
+            ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+          )
+          .textContent(),
+      )
+      .toMatch(new RegExp(`^共 ${collected} 篇候选 \\d+ 篇$`, "u"));
+    expect(
+      (await page.locator(".library-toolbar-actions").boundingBox())!.y,
+    ).toBe(toolsWhileCounting);
+    await page.unroute(countsUrl);
     // One search box, at the top of the page, above the title.
     const box = page.getByRole("searchbox", { name: "搜索文献" });
     expect(
@@ -120,7 +165,13 @@ it("tops the library with one search box and no band, counts the collected in th
       0,
     );
     await expect
-      .poll(() => page.locator(".ui-page-header .ui-page-count").textContent())
+      .poll(() =>
+        page
+          .locator(
+            ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+          )
+          .textContent(),
+      )
       .toBe("2 篇符合");
     const heads = page.locator(".paper-section-head");
     await expect.poll(() => heads.count()).toBe(1);
@@ -231,7 +282,8 @@ it("marks only-discovered rows with where they came from and collects one in pla
       if (path === "/api/v1/query/search") requests.push(path);
     });
     // “加入文献库” is a row action: out of sight until the row is touched or
-    // focused, then in the pen's colour beside the other actions.
+    // focused, then in the pen's colour right after the citation, near the
+    // title at any width.
     const collectOf = (id: string) =>
       row(id).getByRole("button", { name: "加入文献库", exact: true });
     const shown = (id: string) =>
@@ -240,7 +292,23 @@ it("marks only-discovered rows with where they came from and collects one in pla
     await expect.poll(() => shown(DISCOVERED[0][0])).toBe("0");
     await row(DISCOVERED[0][0]).hover();
     await expect.poll(() => shown(DISCOVERED[0][0])).toBe("1");
-    // The status and the actions share one line on the right.
+    expect(
+      await row(DISCOVERED[0][0])
+        .locator(".paper-meta > .paper-collect")
+        .count(),
+    ).toBe(1);
+    const citationEnd = await row(DISCOVERED[0][0])
+      .locator(".paper-citation")
+      .evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const rects = [...range.getClientRects()];
+        return Math.max(...rects.map((rect) => rect.right));
+      });
+    const collectStart = (await collectOf(DISCOVERED[0][0]).boundingBox())!.x;
+    expect(collectStart - citationEnd).toBeGreaterThanOrEqual(0);
+    expect(collectStart - citationEnd).toBeLessThanOrEqual(16);
+    // The status and the other actions stay on the right.
     expect(
       await row(DISCOVERED[0][0]).locator(".paper-side > .paper-tools").count(),
     ).toBe(1);
@@ -250,7 +318,7 @@ it("marks only-discovered rows with where they came from and collects one in pla
     await expect.poll(() => shown(DISCOVERED[1][0])).toBe("1");
     await page.keyboard.press("Enter");
     await row(DISCOVERED[1][0])
-      .locator(".paper-tools")
+      .locator(".paper-meta")
       .getByText("已加入", { exact: true })
       .waitFor();
     expect(await collectOf(DISCOVERED[1][0]).count()).toBe(0);
@@ -373,7 +441,9 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
       new URL(`/?view=lib&query=${encode({ author: "Imaginary" })}`, page.url())
         .href,
     );
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     await expect
       .poll(() => count.textContent())
       .toMatch(/^符合 1 万篇以上 \/ 共 \d+ 篇算出准确数(候选 \d+ 篇)?$/u);
@@ -398,9 +468,7 @@ it("says “1 万篇以上” beyond 10,000, works the exact number out on reque
     release();
     await expect
       .poll(() => count.textContent())
-      .toMatch(
-        /^符合 12,345 篇（截至 \d\d:\d\d） \/ 共 \d+ 篇(候选 \d+ 篇)?$/u,
-      );
+      .toMatch(/^符合 12,345 篇 \/ 共 \d+ 篇 · \d\d:\d\d 算出(候选 \d+ 篇)?$/u);
     // Asked for exactly this query, the collected papers by an author.
     expect(exact).toEqual([
       expect.objectContaining({
@@ -483,9 +551,13 @@ it("beyond 10,000 keeps only the view's own sort, and offers it in words when th
         .filter(([label]) => label !== "最近加入")
         .every(([, disabled]) => disabled),
     ).toBe(true);
-    expect(await page.getByRole("listbox").textContent()).toContain(
+    expect(await page.locator(".ui-select-note").textContent()).toBe(
       "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
+    // Said once at the top, not under every disabled item.
+    expect(
+      await page.getByRole("listbox").locator(".ui-description").count(),
+    ).toBe(0);
     await page.keyboard.press("Escape");
     // The table's heads do not sort either.
     await page.getByRole("tab", { name: "表格", exact: true }).click();
@@ -633,6 +705,8 @@ it("lists a citation expansion's rate-limited sources under the summary, with th
     expect(
       await sources.locator('.citation-source[data-status="disabled"]').count(),
     ).toBe(1);
+    // The rows are the record by source: no sentence saying there is none.
+    expect(await page.getByText("该任务无逐来源记录。").count()).toBe(0);
     await sources
       .getByRole("button", { name: "待补查 37 项", exact: true })
       .click();
@@ -811,15 +885,24 @@ it("says a search with older hits unread finds at least so many, goes on to the 
       new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
         .href,
     );
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     // A lower bound, never an exact number.
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
     const scope = page.locator(".library-search-scope");
     await expect
       .poll(() => scope.locator(".library-relevance-limit").textContent())
       .toBe(
-        "在最近写入索引的 75,000 条命中里按相关度显示前 1,000 条在更早的命中里继续找",
+        "只查了最近加入的 75,000 条结果，按相关度显示前 1,000 篇 · 继续查更早的",
       );
+    // One line directly under the title, above the tools.
+    expect(
+      await page.locator(".ui-page-header .library-search-scope").count(),
+    ).toBe(1);
+    expect((await scope.boundingBox())!.y).toBeLessThan(
+      (await page.locator(".library-toolbar-actions").boundingBox())!.y,
+    );
     const quick = page.locator(".library-status-filters");
     await expect
       .poll(() =>
@@ -831,7 +914,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
       .toMatch(/^\d+\+$/u);
     // At the end of the window, the way on, beside the rows.
     const end = page.locator(".library-window-end");
-    await end.getByRole("button", { name: "在更早的命中里继续找" }).waitFor();
+    await end.getByRole("button", { name: "继续查更早的" }).waitFor();
 
     // Only relevance can be paged: the others are disabled, saying why.
     await page
@@ -850,7 +933,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     expect(
       states.filter(([label]) => label !== "相关度").every(([, off]) => off),
     ).toBe(true);
-    expect(await page.getByRole("listbox").textContent()).toContain(
+    expect(await page.locator(".ui-select-note").textContent()).toBe(
       "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     await page.keyboard.press("Escape");
@@ -858,7 +941,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
     // On to the earlier hits: the list and the counts move together.
     asked.length = 0;
     await end
-      .getByRole("button", { name: "在更早的命中里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .click();
     await expect.poll(() => count.textContent()).toBe("本页结果 2 篇符合");
     await expect
@@ -868,10 +951,10 @@ it("says a search with older hits unread finds at least so many, goes on to the 
       .toEqual(expect.arrayContaining(["search", "library-counts"]));
     await expect
       .poll(() => scope.locator(".library-relevance-limit").textContent())
-      .toBe("在更早的第 2 批 75,000 条命中里查找回到最近的命中");
+      .toBe("只查了更早的第 2 批 75,000 条结果 · 回到最近的");
     // The last window: nothing older to go on to.
     expect(
-      await page.getByRole("button", { name: "在更早的命中里继续找" }).count(),
+      await page.getByRole("button", { name: "继续查更早的" }).count(),
     ).toBe(0);
     await expect
       .poll(() =>
@@ -883,7 +966,7 @@ it("says a search with older hits unread finds at least so many, goes on to the 
       .toMatch(/^\d+$/u);
     // And back to the newest hits.
     await scope
-      .getByRole("button", { name: "回到最近的命中", exact: true })
+      .getByRole("button", { name: "回到最近的", exact: true })
       .click();
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
     expect(w.errors).toEqual([]);
@@ -903,15 +986,19 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     );
     const empty = page.locator(".library-empty");
     await empty
-      .getByText("最近写入索引的 75,000 条命中中无结果，更早的尚未查询", {
+      .getByText("最近加入的 75,000 条结果里没有符合的，更早的尚未查询", {
         exact: true,
       })
       .waitFor();
     expect(await empty.getByText("无符合条件的文献").count()).toBe(0);
     // No “至少 0 篇”, and the line beside the sort keeps quiet: the list says it.
-    expect(await page.locator(".ui-page-header .ui-page-count").count()).toBe(
-      0,
-    );
+    expect(
+      await page
+        .locator(
+          ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+        )
+        .count(),
+    ).toBe(0);
     expect(
       await page
         .locator(".library-search-scope .library-relevance-limit")
@@ -925,7 +1012,7 @@ it("says nothing was found in the newest hits, not in the library, and merges th
     expect(await all.textContent()).toBe("全部");
     expect(await all.locator(".filter-count").count()).toBe(0);
     await empty
-      .getByRole("button", { name: "在更早的命中里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .waitFor();
     await page.unrouteAll({ behavior: "wait" });
     // Both limits: the 10,000 one says it, once.
@@ -935,8 +1022,21 @@ it("says nothing was found in the newest hits, not in the library, and merges th
         .href,
     );
     await expect
-      .poll(() => page.locator(".ui-page-header .ui-page-count").textContent())
-      .toBe("1 万篇以上符合算出准确数");
+      .poll(() =>
+        page
+          .locator(
+            ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+          )
+          .textContent(),
+      )
+      .toBe("至少 1 万篇符合算出准确数");
+    // The candidates' head says it the same way, never “至少 … 以上”.
+    const candidatesHead = page
+      .locator(".paper-section-head")
+      .filter({ hasText: /^候选/u });
+    await expect
+      .poll(() => candidatesHead.locator(".paper-section-count").textContent())
+      .toBe("至少 1 万篇");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
@@ -954,7 +1054,9 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
       new URL(`/?view=lib&query=${encode({ text: "Discovered" })}`, page.url())
         .href,
     );
-    const count = page.locator(".ui-page-header .ui-page-count");
+    const count = page.locator(
+      ".ui-page-header .ui-page-count:not(:has(.library-count-pending))",
+    );
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
     const quick = page.locator(".library-status-filters");
     const chip = (name: RegExp) => quick.getByRole("button", { name });
@@ -964,7 +1066,7 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
     asked.length = 0;
     await page
       .locator(".library-search-scope")
-      .getByRole("button", { name: "在更早的命中里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .click();
     await expect
       .poll(
@@ -997,7 +1099,7 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
     await expect.poll(() => count.textContent()).toBe("至少 2 篇符合");
     await page
       .locator(".library-search-scope")
-      .getByRole("button", { name: "在更早的命中里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .click();
     await expect
       .poll(() =>
@@ -1006,7 +1108,7 @@ it("counts the quick filters in an earlier window too, and goes back to the newe
           .textContent(),
       )
       .toBe(
-        "在最近写入索引的 75,000 条命中里按相关度显示前 1,000 条在更早的命中里继续找",
+        "只查了最近加入的 75,000 条结果，按相关度显示前 1,000 篇 · 继续查更早的",
       );
     expect(await count.textContent()).toBe("至少 2 篇符合");
     expect(await page.getByRole("alert").count()).toBe(0);
@@ -1076,9 +1178,7 @@ it("says when relevance ranked only part of a working set, with the set's own or
     const note = page.locator(".library-search-scope .library-relevance-limit");
     await expect
       .poll(() => note.textContent())
-      .toBe(
-        "已按相关度排序最近新增的 1 篇，其余 1 篇按新增时间排在其后；添加条件或缩小范围后，可对全部文献按相关度排序",
-      );
+      .toBe("前 1 篇按相关度排序，其余 1 篇按新增时间排列");
     // A quiet line where the ranked rows end.
     const rows = page.locator(".paper-row");
     await rows.nth(1).waitFor();
@@ -1108,9 +1208,7 @@ it("says when relevance ranked only part of a working set, with the set's own or
     });
     await expect
       .poll(() => note.textContent())
-      .toBe(
-        "未按相关度排序，按加入时间从近到远排列；添加条件或缩小范围后，可对全部文献按相关度排序",
-      );
+      .toBe("未按相关度排序，按加入时间从近到远排列");
     await rows.first().waitFor();
     expect(await page.locator(".paper-unranked").count()).toBe(0);
     expect(w.errors).toEqual([]);
@@ -1153,7 +1251,7 @@ it("says what a large working set's window reads: its newest members in its own 
     await inFolder("Discovered");
     await expect
       .poll(() => line.textContent())
-      .toBe("在此文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
+      .toBe("只查了最近新增的 8,000 篇 · 继续查更早的");
     // Relevance and the set's own order can be paged; the others cannot.
     await page
       .getByRole("button", { name: /排序/u })
@@ -1167,34 +1265,34 @@ it("says what a large working set's window reads: its newest members in its own 
         .map((item) => item.querySelector('[slot="label"]')?.textContent),
     );
     expect(open.sort()).toEqual(["最近新增", "相关度"].sort());
-    expect(await page.getByRole("listbox").textContent()).toContain(
+    expect(await page.locator(".ui-select-note").textContent()).toBe(
       "超过 1 万篇时仅支持这几种排序；请添加条件或缩小范围",
     );
     await page.keyboard.press("Escape");
     // The earlier members, and back.
     await line
-      .getByRole("button", { name: "在更早新增的文献里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .click();
     await expect
       .poll(() => line.textContent())
-      .toBe("在此文件夹更早新增的第 2 批 8,000 篇里查找回到最近新增的文献");
+      .toBe("只查了更早新增的第 2 批 8,000 篇 · 回到最近新增的");
     await line
-      .getByRole("button", { name: "回到最近新增的文献", exact: true })
+      .getByRole("button", { name: "回到最近新增的", exact: true })
       .click();
     await expect
       .poll(() => line.textContent())
-      .toBe("在此文件夹最近新增的 8,000 篇里查找在更早新增的文献里继续找");
+      .toBe("只查了最近新增的 8,000 篇 · 继续查更早的");
 
     // Nothing among them: said of the members, with the way on.
     await inFolder("Nothing");
     const empty = page.locator(".library-empty");
     await empty
-      .getByText("此文件夹最近新增的 8,000 篇中无结果，更早的尚未查询", {
+      .getByText("最近新增的 8,000 篇里没有符合的，更早的尚未查询", {
         exact: true,
       })
       .waitFor();
     await empty
-      .getByRole("button", { name: "在更早新增的文献里继续找", exact: true })
+      .getByRole("button", { name: "继续查更早的", exact: true })
       .waitFor();
 
     // With a partial ranking: one sentence, no remainder for a lower bound.
@@ -1203,9 +1301,7 @@ it("says what a large working set's window reads: its newest members in its own 
     await inFolder("Discovered");
     await expect
       .poll(() => line.textContent())
-      .toBe(
-        "在此文件夹最近新增的 8,000 篇里，已按相关度排序最近新增的 1 篇，其余按新增时间排在其后；添加条件或缩小范围后，可对全部文献按相关度排序在更早新增的文献里继续找",
-      );
+      .toBe("只查了最近新增的 8,000 篇，前 1 篇按相关度排序 · 继续查更早的");
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

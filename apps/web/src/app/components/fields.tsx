@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -203,6 +204,7 @@ export function Select({
   options,
   placeholder = "请选择",
   prefix,
+  note,
   ...field
 }: FieldProps & {
   value: string;
@@ -211,7 +213,10 @@ export function Select({
   placeholder?: string;
   /** Words shown before the value in the button, as in “排序：最近入库”. */
   prefix?: string;
+  /** One muted line at the top of the open list, said once for all options. */
+  note?: string;
 }) {
+  const noteId = useId();
   return (
     <AriaSelect
       className={fieldClass(field.width, "medium")}
@@ -239,7 +244,16 @@ export function Select({
           <Icon name="chevron" />
         </Button>
         <Popover className="ui-popover" placement="bottom start">
-          <ListBox className="ui-listbox" items={options}>
+          {note ? (
+            <p id={noteId} className="ui-select-note">
+              {note}
+            </p>
+          ) : null}
+          <ListBox
+            className="ui-listbox"
+            items={options}
+            {...(note ? { "aria-describedby": noteId } : {})}
+          >
             {(option) => (
               <ListBoxItem
                 className="ui-option"

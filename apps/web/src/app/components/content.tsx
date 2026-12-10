@@ -21,11 +21,14 @@ export function PageHeader({
   title,
   count,
   description,
+  note,
   action,
 }: {
   title: string;
   count?: ReactNode;
   description?: string;
+  /** The page's own line under the title row, before the tools. */
+  note?: ReactNode;
   action?: ReactNode;
 }) {
   return (
@@ -38,6 +41,7 @@ export function PageHeader({
           )}
         </div>
         {description ? <p>{description}</p> : null}
+        {note}
       </div>
       {action}
     </header>

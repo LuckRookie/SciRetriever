@@ -432,18 +432,21 @@
     color: var(--fg3);
     overflow-wrap: anywhere;
   }
-  /* A citation expansion's rate-limited sources, one line each. */
+  /* A citation expansion's rate-limited sources, one line each: the
+     source's name in ink at body size, its state muted; a stopped source
+     takes the warning colour on its state only. */
   .citation-source {
     padding: var(--space-2) 0;
     border-bottom: 1px solid var(--line);
-    font-size: var(--text-secondary);
-    color: var(--fg2);
-  }
-  .citation-source[data-status="disabled"] .citation-source-state {
-    color: var(--t-red);
-  }
-  .citation-source[data-status="recovered"] .citation-source-state {
+    font-size: var(--text-interface);
     color: var(--fg3);
+  }
+  .citation-source-name {
+    color: var(--fg);
+    font-weight: 400;
+  }
+  .citation-source[data-status="disabled"] .citation-source-status {
+    color: var(--t-red);
   }
   .citation-source-sample {
     display: grid;

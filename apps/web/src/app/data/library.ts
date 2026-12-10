@@ -256,10 +256,11 @@ export async function readLibraryCounts(
  * A library number in words (page specs “超过一万篇”, “搜索结果”): a count
  * limited to 10,000 is “1 万篇以上” with its unit, “1 万+” without one; a
  * count from a scan with older hits still unread is a lower bound, “至少 n
- * 篇” or “n+”; when both hold, the 10,000 limit says it alone. None found
- * yet with older hits unread is no number at all, “”: “0” would say there
- * are none. Every other number as it is. Every library count on a page goes
- * through here.
+ * 篇” or “n+”; when both hold, one phrase says both, “至少 1 万篇” (never
+ * “至少” and “以上” together), “1 万+” without a unit. None found yet with
+ * older hits unread is no number at all, “”: “0” would say there are none.
+ * Every other number as it is. Every library count on a page goes through
+ * here.
  */
 export function libraryCount(
   value: number,
@@ -278,7 +279,12 @@ export function libraryCount(
     incomplete = false,
     lowerBound = true,
   } = typeof limits === "boolean" ? { truncated: limits } : limits;
-  if (truncated) return unit ? `1 万${unit}以上` : "1 万+";
+  if (truncated)
+    return !unit
+      ? "1 万+"
+      : incomplete && lowerBound
+        ? `至少 1 万${unit}`
+        : `1 万${unit}以上`;
   const number = value.toLocaleString();
   if (incomplete && value === 0) return "";
   if (incomplete && lowerBound)
@@ -295,7 +301,7 @@ export const scanIncompleteReason = (side: "hits" | "members" | null) =>
 export const SCAN_INCOMPLETE_MEMBERS_REASON =
   "本次搜索仅查询了此范围内最近的一部分文献，更早的尚未查询；请添加条件缩小范围。";
 export const SCAN_INCOMPLETE_REASON =
-  "本次搜索仅查询了最近写入索引的命中，更早的尚未查询；请添加条件缩小范围。";
+  "本次搜索只查了最近加入的一部分结果，更早的尚未查询；请添加条件缩小范围。";
 /** Beyond 10,000 papers only the sorts with an index remain (technical 06 2.1.2). */
 export const overCountLimit = (total: number, truncated: boolean) =>
   truncated || total > LIBRARY_COUNT_LIMIT;
