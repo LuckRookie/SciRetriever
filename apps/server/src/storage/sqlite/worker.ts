@@ -1739,12 +1739,41 @@ export class SqliteWorker {
       );
     };
     if (copy.kind === "idle_wal_checkpoint") return send();
-    return this.timeRead(read, () =>
+    const shouldNotifyCount =
+      (copy.kind === "import_write" &&
+        (copy.action as { readonly op?: unknown }).op === "finish") ||
+      (copy.kind === "intake_write" &&
+        (copy.action as { readonly operation?: unknown }).operation ===
+          "finish") ||
+      (copy.kind === "intake_withdrawal_write" &&
+        ((copy.command as { readonly operation?: unknown }).operation ===
+          "withdraw" ||
+          (copy.command as { readonly operation?: unknown }).operation ===
+            "restore")) ||
+      copy.kind === "capture_write" ||
+      copy.kind === "library_collect" ||
+      copy.kind === "library_uncollect";
+    const result = this.timeRead(read, () =>
       this.admission &&
       (!read || (!this.initialized && !this.longReader(copy, read)))
         ? this.admission.run(send, signal)
         : send(),
     );
+    if (!shouldNotifyCount || !this.options.onLibraryCountChanged)
+      return result;
+    return result.then((value) => {
+      this.notifyLibraryCountChanged();
+      return value;
+    });
+  }
+  private notifyLibraryCountChanged(): void {
+    const callback = this.options.onLibraryCountChanged;
+    if (!callback) return;
+    try {
+      callback();
+    } catch {
+      // Observer failures must never break database writes.
+    }
   }
   async writeMetadataSegment<T>(
     write: (expired: () => boolean) => Promise<T>,
@@ -1756,7 +1785,12 @@ export class SqliteWorker {
     write: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    return this.writeSegment(write, LIBRARY_SELECTION_COMMANDS, signal);
+    const result = this.writeSegment(write, LIBRARY_SELECTION_COMMANDS, signal);
+    if (!this.options.onLibraryCountChanged) return result;
+    return result.then((value) => {
+      this.notifyLibraryCountChanged();
+      return value;
+    });
   }
   private async writeSegment<T>(
     write: (expired: () => boolean) => Promise<T>,
@@ -2136,7 +2170,10 @@ export class SqliteWorker {
           );
         return reply.value;
       };
-    return write ? this.admission!.run(send, signal) : send();
+    if (!write) return send();
+    const result = await this.admission!.run(send, signal);
+    this.notifyLibraryCountChanged();
+    return result;
   }
   /** Paper file attachments and links; writes take business admission. */
   async attachments(
@@ -2214,7 +2251,10 @@ export class SqliteWorker {
           throw new DuplicateError(reply.code ?? "duplicate-storage-failed");
         return reply.value;
       };
-    return write ? this.admission!.run(send, signal) : send();
+    if (!write) return send();
+    const result = await this.admission!.run(send, signal);
+    this.notifyLibraryCountChanged();
+    return result;
   }
   async filters(
     value: {
@@ -4012,6 +4052,7 @@ export class SqliteWorker {
       if (offset < validated.length)
         await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    this.notifyLibraryCountChanged();
     return { segments, max_segment_ms: maxSegmentMs };
   }
   /** Null when an explicit ID is absent or hidden; `collection-pending`
@@ -4824,6 +4865,8 @@ interface SqliteWorkerOptions {
   readonly longReadWorker?: boolean;
   readonly taskDetailCacheDirectory?: string | undefined;
   readonly readLogger?: Pick<Logger, "warn">;
+  /** Invoked after intake batch finish, trash write, or collection changes (spec 10-accounts.md §12.1). */
+  readonly onLibraryCountChanged?: () => void;
 }
 /** Shared by the two application graphs of one Workbench, created on demand. */
 export class SqliteReadLane {

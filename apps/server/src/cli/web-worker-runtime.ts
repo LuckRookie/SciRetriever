@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { startProductionWorkbench } from "../bootstrap/workbench.js";
 import { AccountConfigurationError } from "../configuration/account-layer.js";
@@ -171,6 +172,44 @@ export function runWebWorker(
   const portalResources = new IpcPortalResourceClient((event) =>
     send(packet(event)),
   );
+  const runDetached = AsyncLocalStorage.snapshot();
+  let libraryStatsInFlight: Promise<void> | undefined;
+  let libraryStatsDirty = false;
+  function reportLibraryStats(): Promise<void> {
+    if (closing || !running) return Promise.resolve();
+    if (libraryStatsInFlight) {
+      libraryStatsDirty = true;
+      return libraryStatsInFlight;
+    }
+    libraryStatsInFlight = (async () => {
+      do {
+        libraryStatsDirty = false;
+        if (closing || !running) break;
+        try {
+          // Reuse the exact count shown on the Library page (`collection_scope: "collected"`, spec §12.1).
+          const counts = await running.application.library.counts({
+            collection_scope: "collected",
+          });
+          if (!closing) {
+            send(packet({ event: "library-stats", literatures: counts.total }));
+          }
+        } catch {
+          // Best-effort count reporting must never disrupt library operations.
+        }
+      } while (libraryStatsDirty && !closing && running);
+    })().finally(() => {
+      libraryStatsInFlight = undefined;
+    });
+    return libraryStatsInFlight;
+  }
+  const triggerLibraryStats = () => {
+    if (closing) return;
+    runDetached(() => {
+      setImmediate(() => {
+        void reportLibraryStats();
+      });
+    });
+  };
   async function close(code: number): Promise<void> {
     if (closing) return closing;
     closing = (async () => {
@@ -285,6 +324,7 @@ export function runWebWorker(
         portalGate: portalResources,
         portalQuota: portalResources,
         networkBudget: portalResources.networkBudget,
+        onLibraryCountChanged: triggerLibraryStats,
         ...(request.handoff
           ? {
               restartBootstrapPermit: issueRestartBootstrapPermit(
@@ -302,6 +342,9 @@ export function runWebWorker(
       d.binding_revision !== request.target_binding_revision
     )
       throw new Error("startup-target-stale");
+    // Send initial library count right before `ready` over FIFO IPC so the portal
+    // has the up-to-date count as soon as the worker becomes ready (spec §12.1).
+    await reportLibraryStats();
     send(
       packet({
         event: "ready",

@@ -326,3 +326,265 @@ it("signs in by user name, lets the administrator make a member who sets a new p
     await portal.close();
   }
 }, 300_000);
+
+it("shows each library's size, its last 12 months' use and disk use with 重新统计, and where new members' libraries go, with the reason a place is refused (page specs “设置 → 成员”; technical 10, 12)", async () => {
+  const portal = await startPortal();
+  const errors: string[] = [];
+  try {
+    const context = await portal.browser.newContext({
+      viewport: { width: 1440, height: 900 },
+    });
+    const admin = await context.newPage();
+    admin.on("pageerror", (error) => errors.push(error.message));
+    await admin.goto(portal.origin);
+    await signIn(admin, "admin", WORKBENCH_TEST_PASSWORD);
+    await admin.waitForURL((url) => url.pathname === "/");
+    await admin.getByLabel("主导航").waitFor();
+
+    // The phase-5 routes, stubbed to the shapes of technical 10, 12.4: the
+    // administrator's library is measured, “reader” not yet, “writer”'s
+    // is being measured.
+    const GB = 1024 ** 3;
+    const stats: Record<string, Record<string, unknown>> = {
+      reader: {
+        literatures: null,
+        literatures_at: null,
+        disk_bytes: null,
+        disk_at: null,
+        measuring: false,
+      },
+      writer: {
+        literatures: 40,
+        literatures_at: "2026-12-09T08:00:00Z",
+        disk_bytes: null,
+        disk_at: null,
+        measuring: true,
+      },
+    };
+    let adminStats: Record<string, unknown> = {
+      literatures: 12345,
+      literatures_at: "2026-12-09T08:00:00Z",
+      disk_bytes: Math.round(3.2 * GB),
+      disk_at: "2026-12-09T06:30:00Z",
+      measuring: false,
+    };
+    const member = (id: string, username: string, displayName: string) => ({
+      id,
+      username,
+      display_name: displayName,
+      role: "member",
+      status: "active",
+      created_at: "2026-11-01T00:00:00Z",
+      last_login_at: "2026-12-08T10:00:00Z",
+      library: { open: true, busy: false, failed: false },
+      usage: null,
+    });
+    await admin.route(
+      (url) => url.pathname === "/api/accounts",
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const response = await route.fetch();
+        const body = (await response.json()) as {
+          accounts: Record<string, unknown>[];
+        };
+        body.accounts = [
+          ...body.accounts.map((entry) => ({
+            ...entry,
+            library_stats: adminStats,
+          })),
+          {
+            ...member("acct-reader", "reader", "读者"),
+            library_stats: stats.reader,
+          },
+          {
+            ...member("acct-writer", "writer", "作者"),
+            library_stats: stats.writer,
+          },
+        ];
+        await route.fulfill({ response, json: body });
+      },
+    );
+    // Newest first, 12 months; the administrator's use starts in 2026-08.
+    const months = Array.from({ length: 12 }, (_, at) => {
+      const date = new Date(Date.UTC(2026, 11 - at, 1));
+      return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+    });
+    const used: Record<string, [number, number]> = {
+      "2026-12": [15000, 31],
+      "2026-11": [820, 0],
+      "2026-09": [0, 12],
+      "2026-08": [1200, 4],
+    };
+    await admin.route(
+      (url) => /^\/api\/accounts\/[^/]+\/usage-history$/u.test(url.pathname),
+      (route) => {
+        const own = route.request().url().includes("/acct-") ? {} : used;
+        return route.fulfill({
+          json: {
+            months: months.map((month) => ({
+              month,
+              agents: own[month]?.[0] ?? 0,
+              parsing: own[month]?.[1] ?? 0,
+            })),
+          },
+        });
+      },
+    );
+    let measured = 0;
+    await admin.route(
+      (url) => /^\/api\/accounts\/[^/]+\/measure-disk$/u.test(url.pathname),
+      (route) => {
+        measured += 1;
+        // Queued: the next read says 统计中, the one after the new figure.
+        adminStats = { ...adminStats, measuring: true };
+        setTimeout(() => {
+          adminStats = {
+            ...adminStats,
+            measuring: false,
+            disk_bytes: 4 * GB,
+            disk_at: new Date().toISOString(),
+          };
+        }, 1_000);
+        return route.fulfill({ json: { ok: true } });
+      },
+    );
+    let root = {
+      path: "/srv/sciretriever/accounts",
+      total_bytes: 2000 * GB,
+      free_bytes: Math.round(812.4 * GB),
+      supported: true,
+    };
+    const refusals: Record<string, string> = {
+      "relative/place": "accounts-data-root-not-absolute",
+      "/proc/locked": "accounts-data-root-not-writable",
+      "/mnt/nfs/libraries": "accounts-data-root-unsupported",
+    };
+    const posted: string[] = [];
+    await admin.route(
+      (url) => url.pathname === "/api/accounts/data-root",
+      (route) => {
+        if (route.request().method() === "GET")
+          return route.fulfill({ json: root });
+        const { path } = route.request().postDataJSON() as { path: string };
+        posted.push(path);
+        if (refusals[path])
+          return route.fulfill({
+            status: 400,
+            json: { code: refusals[path] },
+          });
+        root = { ...root, path };
+        return route.fulfill({ json: root });
+      },
+    );
+
+    await settings(admin, portal.origin, "members");
+    const people = admin.getByRole("group", { name: "成员", exact: true });
+    const row = (name: string) =>
+      people.locator(`[data-item="member:${name}"]`);
+    const size = (name: string) =>
+      row(name).locator(".ui-row-value [data-library]").first().textContent();
+    // The size in each row: known, not yet measured, being measured.
+    await expect.poll(() => size("admin")).toBe("12,345 篇 · 3.2 GB");
+    expect(await size("reader")).toBe("—");
+    expect(await size("writer")).toBe("40 篇 · 统计中");
+    // The row stays one line.
+    const height = await row("admin")
+      .locator(".ui-row")
+      .first()
+      .evaluate((element) => element.getBoundingClientRect().height);
+    expect(height).toBeLessThan(60);
+    await shoot(admin, "F28-members-1440");
+
+    // Opened: 近 12 个月用量 from the earliest month with use, newest first.
+    await people.getByRole("button", { name: "admin", exact: true }).click();
+    const editor = admin.getByRole("group", { name: "成员：admin" });
+    const history = editor.getByRole("table", { name: "近 12 个月用量" });
+    await history.waitFor();
+    expect(
+      await history
+        .locator("tbody tr")
+        .evaluateAll((rows) => rows.map((tr) => tr.getAttribute("data-month"))),
+    ).toEqual(["2026-12", "2026-11", "2026-10", "2026-09", "2026-08"]);
+    expect(
+      await history.locator('tr[data-month="2026-12"]').textContent(),
+    ).toBe("2026年12月1.5 万31 页");
+    expect(
+      await history.locator('tr[data-month="2026-10"]').textContent(),
+    ).toBe("2026年10月00 页");
+    // 磁盘占用 and 重新统计: 统计中 until a later read shows the new figure.
+    expect(await editor.locator("[data-disk]").textContent()).toBe("3.2 GB");
+    await shoot(admin, "F28-member-open-1440");
+    await editor.getByRole("button", { name: "重新统计" }).click();
+    await expect
+      .poll(() => editor.locator("[data-disk]").textContent())
+      .toBe("统计中");
+    expect(await size("admin")).toBe("12,345 篇 · 统计中");
+    expect(measured).toBe(1);
+    await expect
+      .poll(() => editor.locator("[data-disk]").textContent(), {
+        timeout: 20_000,
+      })
+      .toBe("4.0 GB");
+    expect(await size("admin")).toBe("12,345 篇 · 4.0 GB");
+    // A member without use: a short line, no months.
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+    const readerEditor = admin.getByRole("group", { name: "成员：reader" });
+    await readerEditor.getByText("还没有用量").waitFor();
+    expect(await readerEditor.locator("[data-disk]").textContent()).toBe("—");
+    await people.getByRole("button", { name: "reader", exact: true }).click();
+
+    // 新成员的库位置: the path with 复制, the room on its disk; opened, a
+    // refused place says why under the field.
+    const place = admin.locator('[data-item="data-root"]');
+    await place.waitFor();
+    expect(await place.locator(".settings-path code").textContent()).toBe(
+      "/srv/sciretriever/accounts",
+    );
+    expect(await place.locator("[data-room]").textContent()).toBe(
+      "剩余 812.4 GB / 共 2,000.0 GB",
+    );
+    await place.getByRole("button", { name: "复制新成员的库位置" }).waitFor();
+    await place
+      .getByRole("button", { name: "新成员的库位置", exact: true })
+      .click();
+    const form = admin.getByRole("group", { name: "新成员的库位置" });
+    await form.getByText("只影响以后新建的成员，已有的库不搬").waitFor();
+    const field = form.getByLabel("新成员的库位置");
+    for (const [path, reason] of [
+      ["relative/place", "不是绝对路径。"],
+      ["/proc/locked", "这个位置不可写。"],
+      ["/mnt/nfs/libraries", "不是本机磁盘。"],
+    ] as const) {
+      await field.fill(path);
+      await form.getByRole("button", { name: "保存" }).click();
+      await form.getByText(reason, { exact: true }).waitFor();
+      expect(await field.getAttribute("aria-invalid")).toBe("true");
+      if (path === "/mnt/nfs/libraries") {
+        await place.scrollIntoViewIfNeeded();
+        await shoot(admin, "F28-data-root-refused-1440");
+      }
+    }
+    await field.fill("/data/libraries");
+    await form.getByRole("button", { name: "保存" }).click();
+    await form.getByText("已保存。").waitFor();
+    await expect
+      .poll(() => place.locator(".settings-path code").textContent())
+      .toBe("/data/libraries");
+    expect(posted).toEqual([
+      "relative/place",
+      "/proc/locked",
+      "/mnt/nfs/libraries",
+      "/data/libraries",
+    ]);
+
+    // The same at 2000 px: one line a member, the editor open.
+    await admin.setViewportSize({ width: 2000, height: 1100 });
+    await people.getByRole("button", { name: "admin", exact: true }).click();
+    await history.waitFor();
+    await people.scrollIntoViewIfNeeded();
+    await shoot(admin, "F28-member-open-2000");
+    expect(errors).toEqual([]);
+  } finally {
+    await portal.close();
+  }
+}, 300_000);

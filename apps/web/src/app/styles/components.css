@@ -2141,6 +2141,11 @@
   .ui-row-form-control > .ui-field-short {
     width: 112px;
   }
+  /* A number with its unit inside is as wide as its box, so what follows
+     it (“默认”) starts after the box rather than over it. */
+  .ui-row-form-control > .ui-field-short:has(.ui-number-suffix) {
+    width: var(--field-short);
+  }
   .ui-row-form-note {
     grid-column: 1 / -1;
     margin: 0;

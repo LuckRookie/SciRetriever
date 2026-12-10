@@ -4178,6 +4178,7 @@ export * from "./reading-layers-read.js";
 export * from "./duplicates.js";
 export * from "./attachments.js";
 export * from "./notes.js";
+export * from "./accounts.js";
 
 /** The bibliographic sources in use, by name, in the order they are asked. */
 export interface MetadataSourcesInUse {

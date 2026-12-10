@@ -16,6 +16,7 @@ import {
   type QuotaCategory,
 } from "../application/portal-gate.js";
 import type {
+  AccountsDataRoot,
   ConfigurationApplyRequest,
   ConfigurationApplyState,
 } from "@sciretriever/contracts";
@@ -26,10 +27,11 @@ import {
   resolveAccountServiceAssignments,
   type AccountServiceResetScope,
 } from "../configuration/account-layer.js";
-import type {
-  ConfigurationServicesSource,
-  ModelAssignmentEntry,
-  ParsingAssignmentState,
+import {
+  TypeScriptConfigurationOwner,
+  type ConfigurationServicesSource,
+  type ModelAssignmentEntry,
+  type ParsingAssignmentState,
 } from "../configuration/owner.js";
 import {
   loadConfiguration,
@@ -55,7 +57,15 @@ import {
   type AccountRole,
 } from "../workbench/account-store.js";
 import { loadAuthAssets } from "../workbench/assets.js";
-import { checkDataRootFilesystem } from "../workbench/data-root-fs.js";
+import {
+  checkDataRootFilesystem,
+  readDataRootDiskSpace,
+  validateAndPrepareDataRoot,
+} from "../workbench/data-root-fs.js";
+import {
+  LibraryStatsService,
+  resolveAccountDiskRoots,
+} from "../workbench/library-stats.js";
 import type { WorkbenchStaticAsset } from "../workbench/http.js";
 import {
   startPortalHttp,
@@ -78,6 +88,8 @@ export const LIBRARY_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 export const MAX_OPEN_MEMBER_LIBRARIES = 40;
 /** Spec §11.3: hourly month-rollover check for automatic quota resume. */
 export const QUOTA_MONTH_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+/** Spec §12.1: periodic background sweep interval for due (6h+) library disk scans. */
+export const LIBRARY_DISK_SWEEP_INTERVAL_MS = 30 * 60 * 1000;
 
 const log = createLogger("web.portal");
 
@@ -155,6 +167,12 @@ export interface WebSupervisorOptions {
   readonly now?: () => Date;
   /** Internal test seam: override hourly month-rollover check interval (default 1h). */
   readonly monthCheckIntervalMs?: number;
+  /** Internal test seam: override minimum auto disk-usage re-measure interval (default 6h, §12.1). */
+  readonly diskMeasureIntervalMs?: number;
+  /** Internal test seam: override disk walker event-loop batch size (§12.1). */
+  readonly diskMeasureBatchSize?: number;
+  /** Internal test seam: override periodic due-disk-scan check interval (default 30m). */
+  readonly diskStatsCheckIntervalMs?: number;
   readonly retryDelays?: readonly number[];
   readonly pollMs?: number;
   readonly closeWarningMs?: number;
@@ -221,6 +239,7 @@ interface ManagedLibraryContext {
     accountId: string,
     report: PortalUsageReport,
   ) => Promise<void>;
+  readonly onLibraryStats?: (accountId: string, literatures: number) => void;
 }
 
 /**
@@ -1177,6 +1196,14 @@ class ManagedLibraryProcess {
             })
             .catch(() => undefined);
         }
+      } else if (message.event === "library-stats") {
+        if (
+          typeof message.literatures === "number" &&
+          Number.isSafeInteger(message.literatures) &&
+          message.literatures >= 0
+        ) {
+          this.ctx.onLibraryStats?.(this.accountId, message.literatures);
+        }
       } else if (message.event === "verify-client-result") {
         const id = String(message.nonce);
         const pending = this.pendingVerify.get(id);
@@ -1761,6 +1788,42 @@ export async function startWebSupervisor(
       : {}),
   });
 
+  const getNow = options.now ?? (() => new Date());
+  const systemConfigOwner = new TypeScriptConfigurationOwner(systemHome);
+  const libraryStats = await LibraryStatsService.open({
+    home: systemHome,
+    now: getNow,
+    ...(options.diskMeasureIntervalMs !== undefined
+      ? { minIntervalMs: options.diskMeasureIntervalMs }
+      : {}),
+    ...(options.diskMeasureBatchSize !== undefined
+      ? { batchSize: options.diskMeasureBatchSize }
+      : {}),
+    resolveRoots: async (accountId) => {
+      const account = store.findAccountById(accountId);
+      if (!account) return null;
+      const fresh = await readSystemConfiguration();
+      return resolveAccountDiskRoots(account, systemHome, fresh);
+    },
+  });
+
+  async function buildDataRootInfo(path: string): Promise<AccountsDataRoot> {
+    const [fsCheck, space] = await Promise.all([
+      checkDataRootFilesystem(path, {
+        ...(options.readMountInfo
+          ? { readMountInfo: options.readMountInfo }
+          : {}),
+      }),
+      readDataRootDiskSpace(path),
+    ]);
+    return {
+      path,
+      total_bytes: space.total_bytes,
+      free_bytes: space.free_bytes,
+      supported: fsCheck.supported,
+    };
+  }
+
   let portal: PortalHttpServer | undefined;
   const libraries = new Map<string, ManagedLibraryProcess>();
   /** Portal-owned mapping from account_id to its resolved Unix socket path (handles short-hash fallback). */
@@ -1771,12 +1834,14 @@ export async function startWebSupervisor(
   let protocolFailed = false;
   let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
   let monthCheckTimer: ReturnType<typeof setInterval> | undefined;
+  let diskStatsTimer: ReturnType<typeof setInterval> | undefined;
   let sweepRunning = false;
   let admissionTail: Promise<void> = Promise.resolve();
   let quotaTail: Promise<void> = Promise.resolve();
-  const getNow = options.now ?? (() => new Date());
   const monthCheckIntervalMs =
     options.monthCheckIntervalMs ?? QUOTA_MONTH_CHECK_INTERVAL_MS;
+  const diskStatsCheckIntervalMs =
+    options.diskStatsCheckIntervalMs ?? LIBRARY_DISK_SWEEP_INTERVAL_MS;
   let lastSeenMonth = localYearMonth(getNow());
   let resolveStopped!: (code: number) => void;
   const stopped = new Promise<number>((done) => {
@@ -1998,6 +2063,9 @@ export async function startWebSupervisor(
         },
         onQuotaCheck: handleQuotaCheck,
         onUsageReport: handleUsageReport,
+        onLibraryStats: (accountId, literatures) => {
+          void libraryStats.recordLiteratures(accountId, literatures);
+        },
         ...(alwaysOn
           ? {
               onAdminHandoffApplied: () => {
@@ -2254,12 +2322,14 @@ export async function startWebSupervisor(
     stopPromise = (async () => {
       if (idleSweepTimer) clearInterval(idleSweepTimer);
       if (monthCheckTimer) clearInterval(monthCheckTimer);
+      if (diskStatsTimer) clearInterval(diskStatsTimer);
       // Spec §3.4: stop accepting new requests first, then close all library workers in parallel.
       await portal?.stopAccepting().catch(() => undefined);
       await Promise.allSettled(
         [...libraries.values()].map((lib) => lib.stop(protocolFailed)),
       );
       resources.close();
+      await libraryStats.close().catch(() => undefined);
       await portal?.close().catch(() => undefined);
       try {
         store.close();
@@ -2335,11 +2405,39 @@ export async function startWebSupervisor(
       onQuotaChanged: async (accountId, categories) => {
         await notifyQuotaAvailableForAccount(accountId, categories);
       },
+      now: getNow,
       accounts: {
         getLibraryStatus: async (accountId) => {
           const lib = libraries.get(accountId);
           if (!lib) return { open: false, busy: false, failed: false };
           return lib.status();
+        },
+        getLibraryStats: (accountId) => libraryStats.getStats(accountId),
+        scheduleAllLibraryStats: (accountIds) => {
+          libraryStats.scheduleAllDue(accountIds);
+        },
+        requestDiskMeasure: (accountId) =>
+          libraryStats.requestMeasure(accountId),
+        getDataRoot: async () =>
+          buildDataRootInfo(await readEffectiveDataRoot()),
+        setDataRoot: async (rawPath: string) => {
+          const validated = await validateAndPrepareDataRoot(rawPath, {
+            ...(options.readMountInfo
+              ? { readMountInfo: options.readMountInfo }
+              : {}),
+          });
+          if (!validated.ok) return validated;
+          const previousPath = await readEffectiveDataRoot();
+          const published = await systemConfigOwner.publishAccountsDataRoot(
+            validated.path,
+          );
+          const dataRoot = await buildDataRootInfo(validated.path);
+          return {
+            ok: true as const,
+            changed: published.changed,
+            previousPath,
+            dataRoot,
+          };
         },
         prepareNewMemberLibrary: async (accountId) => {
           const dataRoot = await readEffectiveDataRoot();
@@ -2426,6 +2524,15 @@ export async function startWebSupervisor(
       void checkMonthRollover().catch(() => undefined);
     }, monthCheckIntervalMs);
     monthCheckTimer.unref();
+
+    libraryStats.scheduleAllDue(store.listAccounts().map((a) => a.account_id));
+    diskStatsTimer = setInterval(() => {
+      if (stopping) return;
+      libraryStats.scheduleAllDue(
+        store.listAccounts().map((a) => a.account_id),
+      );
+    }, diskStatsCheckIntervalMs);
+    diskStatsTimer.unref();
 
     return {
       get ready() {

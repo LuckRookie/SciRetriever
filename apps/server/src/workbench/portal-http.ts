@@ -11,7 +11,12 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import { parseStrictJsonObject } from "@sciretriever/contracts";
+import {
+  parseStrictJsonObject,
+  type AccountLibraryStats,
+  type AccountsDataRoot,
+  type AccountsDataRootErrorCode,
+} from "@sciretriever/contracts";
 import type { AccountServiceResetScope } from "../configuration/account-layer.js";
 import type {
   ConfigurationServicesSource,
@@ -85,8 +90,26 @@ export interface PortalLibraryStatus {
   readonly failure_reason?: string | null;
 }
 
+export type PortalDataRootUpdateResult =
+  | {
+      readonly ok: true;
+      readonly changed: boolean;
+      readonly previousPath: string;
+      readonly dataRoot: AccountsDataRoot;
+    }
+  | {
+      readonly ok: false;
+      readonly code: AccountsDataRootErrorCode;
+      readonly reason: string;
+    };
+
 export interface PortalAccountManager {
   getLibraryStatus(accountId: string): Promise<PortalLibraryStatus>;
+  getLibraryStats?(accountId: string): AccountLibraryStats;
+  scheduleAllLibraryStats?(accountIds: readonly string[]): void;
+  requestDiskMeasure?(accountId: string): AccountLibraryStats;
+  getDataRoot?(): Promise<AccountsDataRoot>;
+  setDataRoot?(path: string): Promise<PortalDataRootUpdateResult>;
   prepareNewMemberLibrary(
     accountId: string,
   ): Promise<
@@ -140,6 +163,8 @@ export interface PortalHttpOptions {
     accountId: string,
     categories: readonly AccountQuotaCategory[],
   ) => void | Promise<void>;
+  /** Injectable wall clock for monthly usage and usage-history windows. */
+  readonly now?: () => Date;
 }
 
 export interface PortalHttpServer {
@@ -417,6 +442,7 @@ export async function startPortalHttp(
     account: AccountRecord,
     library: PortalLibraryStatus,
     usage?: PortalAccountUsagePayload | null,
+    libraryStats?: AccountLibraryStats | null,
   ) {
     return {
       id: account.account_id,
@@ -428,8 +454,18 @@ export async function startPortalHttp(
       last_login_at: account.last_login_at,
       library,
       ...(usage ? { usage } : {}),
+      ...(libraryStats ? { library_stats: libraryStats } : {}),
     };
   }
+
+  const EMPTY_LIBRARY_STATS: AccountLibraryStats = Object.freeze({
+    literatures: null,
+    literatures_at: null,
+    disk_bytes: null,
+    disk_at: null,
+    measuring: false,
+  });
+  const getNow = options.now ?? (() => new Date());
 
   async function resolveAccountUsage(
     accountId: string,
@@ -439,7 +475,7 @@ export async function startPortalHttp(
       if (resolved) return resolved;
     }
     return {
-      ...options.store.getUsageSummary(accountId, localYearMonth(), {
+      ...options.store.getUsageSummary(accountId, localYearMonth(getNow()), {
         agents: null,
         parsing: null,
       }),
@@ -1369,7 +1405,14 @@ export async function startPortalHttp(
         json(response, 401, { code: "client-required" });
         return;
       }
-      if (pathname === "/api/accounts" && request.method === "GET") {
+      const usageHistoryMatch =
+        /^\/api\/accounts\/([0-9a-f-]{36})\/usage-history$/iu.exec(pathname);
+      if (
+        request.method === "GET" &&
+        (pathname === "/api/accounts" ||
+          pathname === "/api/accounts/data-root" ||
+          usageHistoryMatch !== null)
+      ) {
         const verified = await options.verifyClient(
           auth.account.account_id,
           auth.session.session_id,
@@ -1387,24 +1430,59 @@ export async function startPortalHttp(
           );
           return;
         }
-        const accounts = options.store.listAccounts();
-        const items = await Promise.all(
-          accounts.map(async (item) =>
-            managedAccountPayload(
-              item,
-              await options.accounts!.getLibraryStatus(item.account_id),
-              await resolveAccountUsage(item.account_id),
+        if (pathname === "/api/accounts") {
+          const accounts = options.store.listAccounts();
+          options.accounts.scheduleAllLibraryStats?.(
+            accounts.map((a) => a.account_id),
+          );
+          const items = await Promise.all(
+            accounts.map(async (item) =>
+              managedAccountPayload(
+                item,
+                await options.accounts!.getLibraryStatus(item.account_id),
+                await resolveAccountUsage(item.account_id),
+                options.accounts!.getLibraryStats?.(item.account_id) ??
+                  EMPTY_LIBRARY_STATS,
+              ),
             ),
-          ),
+          );
+          json(response, 200, { accounts: items });
+          return;
+        }
+        if (pathname === "/api/accounts/data-root") {
+          if (!options.accounts.getDataRoot) {
+            json(response, 503, { code: "accounts-management-unavailable" });
+            return;
+          }
+          json(response, 200, await options.accounts.getDataRoot());
+          return;
+        }
+        const targetAccountId = usageHistoryMatch![1]!;
+        const target = options.store.findAccountById(targetAccountId);
+        if (!target) {
+          json(response, 404, { code: "account-not-found" });
+          return;
+        }
+        json(
+          response,
+          200,
+          options.store.getUsageHistory(targetAccountId, getNow()),
         );
-        json(response, 200, { accounts: items });
+        return;
+      }
+
+      if (usageHistoryMatch !== null) {
+        response.setHeader("Allow", "GET");
+        json(response, 405, { code: "method-not-allowed" });
         return;
       }
 
       if (request.method !== "POST") {
         response.setHeader(
           "Allow",
-          pathname === "/api/accounts" ? "GET, POST" : "POST",
+          pathname === "/api/accounts" || pathname === "/api/accounts/data-root"
+            ? "GET, POST"
+            : "POST",
         );
         json(response, 405, { code: "method-not-allowed" });
         return;
@@ -1521,8 +1599,39 @@ export async function startPortalHttp(
         return;
       }
 
+      if (pathname === "/api/accounts/data-root") {
+        if (!options.accounts.setDataRoot) {
+          json(response, 503, { code: "accounts-management-unavailable" });
+          return;
+        }
+        const bodyKeys = Object.keys(parsedBody.value);
+        const rawPath = parsedBody.value.path;
+        if (bodyKeys.length !== 1 || typeof rawPath !== "string") {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        const updated = await options.accounts.setDataRoot(rawPath);
+        if (!updated.ok) {
+          json(response, 400, { code: updated.code });
+          return;
+        }
+        if (updated.changed) {
+          options.store.recordAudit({
+            actorAccountId: auth.account.account_id,
+            action: "accounts.set-data-root",
+            targetAccountId: null,
+            detail: {
+              previous_path: updated.previousPath,
+              path: updated.dataRoot.path,
+            },
+          });
+        }
+        json(response, 200, updated.dataRoot);
+        return;
+      }
+
       const subMatch =
-        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services|quota)$/iu.exec(
+        /^\/api\/accounts\/([0-9a-f-]{36})\/(disable|enable|reset-password|reopen|reset-services|quota|measure-disk)$/iu.exec(
           pathname,
         );
       if (!subMatch) {
@@ -1748,6 +1857,26 @@ export async function startPortalHttp(
         await options.onQuotaChanged?.(targetAccountId, updated.changed);
         const usage = await resolveAccountUsage(targetAccountId);
         json(response, 200, { account_id: targetAccountId, usage });
+        return;
+      }
+
+      if (action === "measure-disk") {
+        if (Object.keys(parsedBody.value).length !== 0) {
+          json(response, 400, { code: "invalid-command" });
+          return;
+        }
+        if (!options.accounts.requestDiskMeasure) {
+          json(response, 503, { code: "accounts-management-unavailable" });
+          return;
+        }
+        const target = options.store.findAccountById(targetAccountId);
+        if (!target) {
+          json(response, 404, { code: "account-not-found" });
+          return;
+        }
+        const libraryStats =
+          options.accounts.requestDiskMeasure(targetAccountId);
+        json(response, 200, { queued: true, library_stats: libraryStats });
         return;
       }
 

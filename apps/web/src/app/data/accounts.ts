@@ -29,8 +29,37 @@ export interface ManagedAccount extends Account {
     failureCode: string | null;
     failureReason: string | null;
   };
+  /** How big the library is (technical 10, 12.1). */
+  libraryStats: LibraryStats;
+}
+/**
+ * A library's size (technical 10, 12.1): its papers as the library itself
+ * counts them, and its files on disk as the portal last measured them; null
+ * until first said.
+ */
+export interface LibraryStats {
+  literatures: number | null;
+  literaturesAt: string | null;
+  diskBytes: number | null;
+  diskAt: string | null;
+  /** A measuring of the disk is queued or running. */
+  measuring: boolean;
 }
 const text = (value: unknown) => (typeof value === "string" ? value : "");
+const count = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+function readLibraryStats(value: unknown): LibraryStats {
+  const entry = (value && typeof value === "object" ? value : {}) as JsonRecord;
+  return {
+    literatures: count(entry.literatures),
+    literaturesAt: text(entry.literatures_at) || null,
+    diskBytes: count(entry.disk_bytes),
+    diskAt: text(entry.disk_at) || null,
+    measuring: entry.measuring === true,
+  };
+}
 const role = (value: unknown): AccountRole =>
   value === "admin" ? "admin" : "member";
 function readAccount(value: JsonRecord): Account {
@@ -85,8 +114,113 @@ export async function listAccounts(
         failureReason: text(library.failure_reason) || null,
       },
       usage: readUsage(entry.usage),
+      libraryStats: readLibraryStats(entry.library_stats),
     };
   });
+}
+
+/** One month of a member's use (technical 10, 12.2): Agents and pages parsed. */
+export interface UsageMonth {
+  /** `YYYY-MM`. */
+  month: string;
+  agents: number;
+  parsing: number;
+}
+/** Up to 12 months, newest first, months without use included as 0. */
+export interface UsageHistory {
+  months: UsageMonth[];
+}
+export async function usageHistory(
+  api: ApiClient,
+  id: string,
+  signal?: AbortSignal,
+): Promise<UsageHistory> {
+  const value = await api.read(
+    `/api/accounts/${encodeURIComponent(id)}/usage-history`,
+    signal,
+  );
+  const items = Array.isArray(value.months) ? value.months : [];
+  return {
+    months: items
+      .map((item) => {
+        const entry = (
+          item && typeof item === "object" ? item : {}
+        ) as JsonRecord;
+        return {
+          month: text(entry.month),
+          agents: count(entry.agents) ?? 0,
+          parsing: count(entry.parsing) ?? 0,
+        };
+      })
+      .filter((entry) => /^\d{4}-\d{2}$/u.test(entry.month))
+      .slice(0, 12),
+  };
+}
+/** The months to list: from the earliest with any use up to now; none before it. */
+export function usedMonths(history: UsageHistory): UsageMonth[] {
+  let last = -1;
+  history.months.forEach((entry, at) => {
+    if (entry.agents > 0 || entry.parsing > 0) last = at;
+  });
+  return history.months.slice(0, last + 1);
+}
+/** 重新统计: queues measuring this library's disk use again. */
+export function measureDisk(api: ApiClient, id: string) {
+  return api.request(
+    `/api/accounts/${encodeURIComponent(id)}/measure-disk`,
+    {},
+  );
+}
+
+/**
+ * Where new members' libraries go (technical 10, 12.3): the data root, and
+ * the room on its disk, read on each request.
+ */
+export interface DataRoot {
+  path: string;
+  totalBytes: number | null;
+  freeBytes: number | null;
+  /** The path is on a local disk a library can live on. */
+  supported: boolean;
+}
+export async function dataRoot(
+  api: ApiClient,
+  signal?: AbortSignal,
+): Promise<DataRoot> {
+  const value = await api.read("/api/accounts/data-root", signal);
+  return {
+    path: text(value.path),
+    totalBytes: count(value.total_bytes),
+    freeBytes: count(value.free_bytes),
+    supported: value.supported !== false,
+  };
+}
+/** Changes only where libraries made from now on go; none is moved. */
+export function setDataRoot(api: ApiClient, path: string) {
+  return api.request("/api/accounts/data-root", { path });
+}
+/** Why a data root was refused, under its field (technical 10, 12.3). */
+export function dataRootFailure(code: string): string {
+  switch (code) {
+    case "accounts-data-root-not-absolute":
+      return "不是绝对路径。";
+    case "accounts-data-root-not-writable":
+      return "这个位置不可写。";
+    case "accounts-data-root-unsupported":
+      return "不是本机磁盘。";
+    default:
+      return "";
+  }
+}
+/** A size on disk: GB with one decimal, MB below 1 GB. */
+export function diskText(bytes: number): string {
+  const mb = bytes / 1024 / 1024;
+  const figure = (value: number) =>
+    value.toLocaleString("zh-CN", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+  return mb < 1024 ? `${figure(mb)} MB` : `${figure(mb / 1024)} GB`;
 }
 
 /**

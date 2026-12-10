@@ -602,6 +602,8 @@ export interface ApplicationOptions {
   readonly portalGate?: PortalResourceGate;
   /** Portal-enforced monthly quota & usage client in multi-account portal mode (spec 10-accounts.md §11.3). */
   readonly portalQuota?: PortalQuotaClient;
+  /** Invoked after intake batch finish, trash writes, or collection changes so portal updates library count (§12.1). */
+  readonly onLibraryCountChanged?: () => void;
   readonly configurationSnapshot?: import("../configuration/owner.js").TypeScriptConfigurationSnapshot;
   readonly startupCredentials?: CredentialBundle;
   /** True when running an isolated member library (ADR 0081/0082). */
@@ -1082,6 +1084,9 @@ async function createApplicationOwned(
       ),
       maxTags: configuration.tags.max_per_literature,
       archiveProfile: configuration.parsing.archive_profile,
+      ...(options.onLibraryCountChanged
+        ? { onLibraryCountChanged: options.onLibraryCountChanged }
+        : {}),
     });
     await options.afterStage?.("database");
     files = new FileStore(

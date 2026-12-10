@@ -5,9 +5,10 @@
 ## 内容入口
 
 - [access.ts](access.ts)：单用户 IP 直连的地址准入、scrypt 密码验证、有界临时登录与撤销，以及与门户共用的限流、地址校验和身份头编解码工具；不持久化或拥有文献事实。
-- [account-store.ts](account-store.ts)：门户主控的 `<home>/.sciretriever/accounts.sqlite`（WAL、0600、版本化 STRICT 表，含 `agent_keys` v2 增补）、单事务管理员迁移、账号管理（建号、停启用、重置密码、审计读取）、Agent 钥匙增删查、预编译会话读写，以及 CLI `--account` 维护入口的只追加 `maintenance-enter` 审计写入。
-- [data-root-fs.ts](data-root-fs.ts)：检查成员库 `[accounts] data_root` 所在挂载点是否为白名单本机磁盘文件系统，拒绝网络/用户态文件系统并返回 `accounts-data-root-unsupported`。
-- [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`、`/api/account/keys*`、`/api/account/audit`、不经库进程的 `/api/account/services/reset` 与管理员 `/api/accounts/:id/reset-services`）、管理员原 Web 密钥与 `sra_` Agent 钥匙 Bearer 核对、容量 503 提示与身份转发分发。
+- [account-store.ts](account-store.ts)：门户主控的 `<home>/.sciretriever/accounts.sqlite`（WAL、0600、版本化 STRICT 表，含 `agent_keys` v2 与 `account_quotas`/`usage_monthly`/`usage_entries` v3 增补）、单事务管理员迁移、账号管理（建号、停启用、重置密码、额度与历月用量读取、审计读取）、Agent 钥匙增删查、预编译会话读写，以及 CLI `--account` 维护入口的只追加 `maintenance-enter` 审计写入。
+- [data-root-fs.ts](data-root-fs.ts)：检查成员库 `[accounts] data_root` 所在挂载点是否为白名单本机磁盘文件系统，提供 `statfs` 总量与可用量读取以及保存前的绝对路径/父目录可写/0700 创建校验（返回 `accounts-data-root-not-absolute`、`accounts-data-root-not-writable` 或 `accounts-data-root-unsupported`）。
+- [library-stats.ts](library-stats.ts)：门户侧的各库篇数与磁盘占用缓存（`<home>/.sciretriever/accounts-library-stats.json`，0600 原子替换，丢失或损坏自动恢复）与后台磁盘统计器（按 `st_blocks * 512` 计、硬链接去重、不跟符号链接、分批 `setImmediate` 让出事件循环、单库 6 小时自动最小间隔、全局单库串行队列）。
+- [portal-http.ts](portal-http.ts)：门户 HTTP/WS 入口，处理用户名密码登录、必须改密码、账号与会话管理路由（含 `/api/accounts/*`、`/api/accounts/:id/usage-history`、`/api/accounts/:id/measure-disk`、`/api/accounts/data-root`、`/api/account/keys*`、`/api/account/audit`、不经库进程的 `/api/account/services/reset` 与管理员 `/api/accounts/:id/reset-services`）、管理员原 Web 密钥与 `sra_` Agent 钥匙 Bearer 核对、容量 503 提示与身份转发分发。
 - [portal-proxy.ts](portal-proxy.ts)：门户到库进程私有 Unix socket 的 HTTP/SSE 双向流式转发、WebSocket 升级直通、身份头清洗注入，以及会话撤销、钥匙吊销与账号停用时的活动连接断开联动。
 - [portal-resources.ts](portal-resources.ts)：门户资源总闸协调器，统一管理 `model`、`parsing`、`browser`、`lane1`、`lane2` 跨库名额池（同池内按账号轮转、同账号内先来先得）与唯一的 `NetworkBudgetCoordinator`（`network:<AccessScope>`），并在库进程断开或退出时自动收回其全部名额与等待项。
 - [socket-path.ts](socket-path.ts)：解析账号库进程私有 Unix socket 路径；默认使用 `<home>/.sciretriever/run/<account_id>.sock`，超过 100 字节时切换到 `$XDG_RUNTIME_DIR/sciretriever/` 或 `/tmp/sciretriever-<uid>/`，严格校验目录归属、非符号链接与 `0700` 权限，必要时采用短 hash 文件名。

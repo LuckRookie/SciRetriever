@@ -3,7 +3,10 @@
      on the content column's right edge. */
   .settings-page {
     padding: var(--space-6) var(--page-gutter) 160px;
-    max-width: min(var(--page-max), calc(188px + 64px + 780px + 2 * var(--page-gutter)));
+    max-width: min(
+      var(--page-max),
+      calc(188px + 64px + 780px + 2 * var(--page-gutter))
+    );
   }
   /* The section list down the left, 188 wide; the content one column of
      at most 780 (page specs “设置 → 结构”). */
@@ -207,10 +210,39 @@
   .settings-device-used {
     color: var(--fg3);
   }
-  /* 成员: each kind's use, separated by a quiet dot. */
-  .settings-members [data-usage] + [data-usage]::before {
+  /* 成员: the library's size and each kind's use, separated by a quiet
+     dot, on one line. */
+  .settings-members :is([data-library], [data-usage]) + [data-usage]::before {
     content: "·";
     margin-right: var(--space-3);
+    color: var(--fg3);
+  }
+  .settings-members .ui-row-value > * {
+    white-space: nowrap;
+  }
+  /* 近 12 个月用量: a quiet line a month, figures in columns. */
+  .settings-history {
+    border-collapse: collapse;
+    font-size: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg2);
+  }
+  .settings-history th,
+  .settings-history td {
+    padding: 2px 0;
+    font-weight: 400;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .settings-history :is(th, td) + :is(th, td) {
+    padding-left: var(--space-6);
+  }
+  .settings-history th[scope="row"],
+  .settings-history thead th:first-child {
+    text-align: left;
+  }
+  .settings-history thead th {
+    padding-bottom: var(--space-1);
     color: var(--fg3);
   }
   .settings-quota-source {

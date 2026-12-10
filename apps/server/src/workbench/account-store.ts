@@ -4,6 +4,11 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
+  ACCOUNT_USAGE_HISTORY_MAX_MONTHS,
+  type AccountMonthlyUsageEntry,
+  type AccountUsageHistory,
+} from "@sciretriever/contracts";
+import {
   WEB_SESSION_TOUCH_WRITE_INTERVAL_MS,
   WEB_SESSION_TTL_MS,
   derivePasswordHash,
@@ -134,6 +139,27 @@ export function localYearMonth(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   return `${year}-${month}`;
+}
+
+/**
+ * Return up to `count` local-timezone `YYYY-MM` strings ending at `now`,
+ * ordered most-recent first (spec 10-accounts.md §12.2).
+ */
+export function recentYearMonths(
+  now: Date = new Date(),
+  count = ACCOUNT_USAGE_HISTORY_MAX_MONTHS,
+): readonly string[] {
+  const safeCount = Math.max(
+    1,
+    Math.min(ACCOUNT_USAGE_HISTORY_MAX_MONTHS, Math.trunc(count)),
+  );
+  const startYear = now.getFullYear();
+  const startMonth = now.getMonth();
+  const months: string[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    months.push(localYearMonth(new Date(startYear, startMonth - i, 1)));
+  }
+  return months;
 }
 
 /** Convert Agents token usage with configured model weight: ceil((input + output) * weight). */
@@ -460,6 +486,7 @@ export class AccountStore {
   private readonly stmtDeleteQuota: StatementSync;
   private readonly stmtGetMonthlyUsage: StatementSync;
   private readonly stmtGetMonthlyUsageOne: StatementSync;
+  private readonly stmtGetUsageHistoryRange: StatementSync;
   private readonly stmtInsertUsageEntry: StatementSync;
   private readonly stmtAddMonthlyUsage: StatementSync;
 
@@ -639,6 +666,11 @@ export class AccountStore {
     );
     this.stmtGetMonthlyUsageOne = db.prepare(
       `SELECT amount FROM usage_monthly WHERE account_id = ? AND month = ? AND category = ?`,
+    );
+    this.stmtGetUsageHistoryRange = db.prepare(
+      `SELECT month, category, amount
+       FROM usage_monthly
+       WHERE account_id = ? AND month >= ? AND month <= ?`,
     );
     this.stmtInsertUsageEntry = db.prepare(
       `INSERT INTO usage_entries(
@@ -1774,6 +1806,50 @@ export class AccountStore {
       return summarizeUsageCategory(category, used, limit, limitSource);
     });
     return { month, categories };
+  }
+
+  /**
+   * Read monthly usage history directly from `usage_monthly` (spec §12.2):
+   * at most 12 months, most recent first, filling missing months with 0.
+   */
+  getUsageHistory(
+    accountId: string,
+    now: Date = new Date(),
+    monthsCount = ACCOUNT_USAGE_HISTORY_MAX_MONTHS,
+  ): AccountUsageHistory {
+    const months = recentYearMonths(now, monthsCount);
+    const newest = months[0]!;
+    const oldest = months[months.length - 1]!;
+    const rows = this.closed
+      ? []
+      : (this.stmtGetUsageHistoryRange.all(accountId, oldest, newest) as Array<{
+          month: string;
+          category: string;
+          amount: number;
+        }>);
+    const totals = new Map<string, { agents: number; parsing: number }>();
+    for (const row of rows) {
+      const m = String(row.month);
+      let bucket = totals.get(m);
+      if (!bucket) {
+        bucket = { agents: 0, parsing: 0 };
+        totals.set(m, bucket);
+      }
+      if (row.category === "agents") {
+        bucket.agents = Number(row.amount);
+      } else if (row.category === "parsing") {
+        bucket.parsing = Number(row.amount);
+      }
+    }
+    const entries: AccountMonthlyUsageEntry[] = months.map((month) => {
+      const bucket = totals.get(month);
+      return {
+        month,
+        agents: bucket?.agents ?? 0,
+        parsing: bucket?.parsing ?? 0,
+      };
+    });
+    return { months: entries };
   }
 
   recordUsage(input: RecordUsageInput): {

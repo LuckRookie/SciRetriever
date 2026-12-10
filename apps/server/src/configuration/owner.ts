@@ -1167,6 +1167,75 @@ export class TypeScriptConfigurationOwner {
     return this.publish(payload, baseline, sections, signal);
   }
 
+  /**
+   * Persist system-layer `[accounts] data_root` through the same file lock,
+   * comment-preserving merge, validation, and atomic 0600 publish boundary as
+   * other system settings (technical 10-accounts.md §12.3).
+   * Callers must validate the candidate path against §12.3 rules first.
+   */
+  async publishAccountsDataRoot(
+    dataRoot: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly changed: boolean;
+    readonly previous_data_root: string | null;
+    readonly snapshot: TypeScriptConfigurationSnapshot;
+  }> {
+    if (
+      typeof dataRoot !== "string" ||
+      !dataRoot.startsWith("/") ||
+      // eslint-disable-next-line no-control-regex
+      /[\u0000-\u001f\u007f]/u.test(dataRoot)
+    ) {
+      invalid();
+    }
+    return this.admit(async () => {
+      const lock = await acquireFileLock(this.home, "configuration");
+      try {
+        cancelled(signal);
+        const currentBytes = await readBytes(this.home);
+        const current = await snapshot(this.home);
+        const previous = current.configuration.accounts.data_root;
+        if (previous === dataRoot) {
+          return {
+            changed: false,
+            previous_data_root: previous,
+            snapshot: current,
+          };
+        }
+        const merged: OrdinaryConfiguration = {
+          ...current.configuration,
+          accounts: Object.freeze({
+            ...current.configuration.accounts,
+            data_root: dataRoot,
+          }),
+        };
+        const rendered =
+          currentBytes === null
+            ? renderConfiguration(merged)
+            : mergeConfigurationText(
+                new TextDecoder().decode(currentBytes),
+                merged,
+                ["accounts"],
+              );
+        const bytes = new TextEncoder().encode(rendered);
+        await publishConfiguration(
+          this.home,
+          bytes,
+          current.revision === "missing" ? null : current.revision,
+          lock,
+        );
+        return {
+          changed: true,
+          previous_data_root: previous,
+          snapshot: await snapshot(this.home),
+        };
+      } finally {
+        await lock.release();
+      }
+    });
+  }
+
   async loadCredentials(signal?: AbortSignal): Promise<CredentialBundle> {
     cancelled(signal);
     return loadCredentialBundle(this.home);
