@@ -1,8 +1,14 @@
 import { expect, it } from "vitest";
+import { ARTICLE_KINDS } from "@sciretriever/contracts";
+import type { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
 import { ArchiveMetadataService } from "../src/literature/archive-metadata.js";
+import {
+  ARCHIVE_METADATA_METHOD,
+  dshMetadataProposer,
+} from "../src/literature/metadata-agent.js";
 import type { MetadataFragment } from "../src/literature/metadata-proposals.js";
 it("uses DSH over corrected front matter, keeps authority bibliography, applies abstract evidence and reports usage", async () => {
   const e = await coreProcessingFixture({ analysisModel: true });
@@ -463,3 +469,69 @@ it("lets proofread archive metadata replace analysis/original-text title while k
     await e.close();
   }
 }, 40000);
+
+it("prompts all documents to classify article_kind from content with archive-metadata-dsh-v3 and keeps long-document guidance consistent", async () => {
+  const captured: {
+    system: string;
+    payload: { method: string };
+    inputSha: string;
+  }[] = [];
+  const fakeRuntime = {
+    readiness: () => ({ configured: true, missing: [] }),
+    async execute(req: {
+      messages: readonly {
+        role: string;
+        parts: readonly { text?: string }[];
+      }[];
+      input_sha256: string;
+    }) {
+      captured.push({
+        system: req.messages[0]!.parts[0]!.text!,
+        payload: JSON.parse(req.messages[1]!.parts[0]!.text!) as {
+          method: string;
+        },
+        inputSha: req.input_sha256,
+      });
+      return {
+        kind: "structured" as const,
+        value: { proposals: [] },
+        provenance: {
+          provider: "fixture",
+          model: "fixture",
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      };
+    },
+  } as unknown as DshAgentRuntime;
+  const proposer = dshMetadataProposer(fakeRuntime)!;
+  const fragments: MetadataFragment[] = [
+    {
+      fragment_id: "f1",
+      page: 1,
+      role: "abstract",
+      text: "We measure catalytic turnover across five temperatures.",
+    },
+  ];
+
+  await proposer.propose(fragments);
+  await proposer.propose(fragments, undefined, { long_document: true });
+
+  expect(captured).toHaveLength(2);
+  const [normal, longDoc] = captured;
+  expect(normal!.payload.method).toBe("archive-metadata-dsh-v3");
+  expect(normal!.payload.method).toBe(ARCHIVE_METADATA_METHOD);
+  expect(longDoc!.payload.method).toBe("archive-metadata-dsh-v3");
+  for (const kind of ARTICLE_KINDS) {
+    expect(normal!.system).toContain(kind);
+  }
+  expect(normal!.system).toContain("content classification");
+  expect(normal!.system).toContain("Do not guess missing factual");
+  expect(normal!.system).toContain(
+    "When uncertain, classify a paper reporting original results as research-article.",
+  );
+  // Long-document prompt appends only the page-window note, reusing the same article_kind rule.
+  expect(longDoc!.system).toBe(
+    `${normal!.system} These are only the first 20 and last 5 pages of a long document, not the whole paper.`,
+  );
+  expect(longDoc!.inputSha).not.toBe(normal!.inputSha);
+});

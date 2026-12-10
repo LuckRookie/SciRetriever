@@ -20,7 +20,7 @@
 - [metadata-types.ts](metadata-types.ts)：带版本的来源类型映射，由 `metadata-rules.ts` 导出；未知值保守返回空，原始字符串由 observation 保留。Provider observation 保留 `source_type` 和映射版本；统一元数据、查询与后备匹配使用 `publication_form` / `article_kind`。
 
 - `metadata-fields.ts` / `metadata-service.ts`：逐字段裁决、来源、冲突及人工编辑/解锁；与 identity 共同使用单个元数据发布事务和 revision CAS，不建立第二套元数据。
-- `metadata-proposals.ts` / `metadata-agent.ts` / `archive-metadata.ts`：建档内部的 DSH 元数据提议；只读固定校订稿的第一页及 front-matter/abstract/keywords，逐字段核对片段和 DOI。无模型时明确失败，不回退到旧两阶段总结。建档编排由相邻的 `archive/` 模块调用。
+- `metadata-proposals.ts` / `metadata-agent.ts` / `archive-metadata.ts`：建档内部的 DSH 元数据提议（方法版本 `archive-metadata-dsh-v3`）；普通文献读固定校订稿全部保留片段与删除叶块，长文档读前 20 页与最后 5 页，逐字段核对片段和 DOI；书目事实字段不猜测，文章类型（`article_kind`）对所有文档统一按正文内容与结构归类并引用对应片段。无模型时明确失败，不回退到旧两阶段总结。建档编排由相邻的 `archive/` 模块调用。
 
 - [import-adapters.ts](import-adapters.ts)：中性记录、书目格式和网页原始标签的纯适配器登记；decode 只转换输入，不访问时钟、随机数、网络、文件或数据库。[bibliography-attachments.ts](bibliography-attachments.ts) 读取 BibTeX/BibLaTeX file 与 RIS L1，首个有效 PDF 标为 `preferred: true`，其余有效 PDF 与非 PDF 均作为 `preferred: false` 附件引用并推断媒体类型、脱敏本机路径；CSL JSON 不推断附件。
 - [lookup-adapter.ts](lookup-adapter.ts)：`lookup` 格式的纯适配器：按行切分，依次判断 DOI、arXiv 号、PMID、不支持的网址与标题，太短、太长（规范化后超过 500 个码点）与重复的行给出原因，一段超过 200 个非空行整段拒绝（批次合计的上限由入库批次检查）；每个非空行成为一条，`record_index` 为行号减一，`external_id` 为整理后的原文，条目只带给出的一个标识或标题。
