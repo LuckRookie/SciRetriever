@@ -4,6 +4,7 @@ import {
   type ArrangementOperation,
 } from "@sciretriever/contracts";
 import {
+  ARRANGEMENT_SYSTEM,
   ArchiveArrangementService,
   captionPrefixCut,
 } from "../src/archive/arrangement-service.js";
@@ -1307,6 +1308,53 @@ it("bypasses the arrangement checkpoint cache and re-runs host expansion when fo
         presentation: { kind: "content" },
       },
     });
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("instructs arrangement to place trailing Extended Data figures in body roles rather than end-matter", async () => {
+  expect(ARRANGEMENT_SYSTEM).toContain(
+    "Standalone extended-data or supplementary figures/tables placed after references or end-matter",
+  );
+  // Real Nature 0dd2e454 tail pattern: Additional information (end-matter) followed by
+  // Extended Data Fig. 1 image + caption in its own results-discussion section range.
+  const f = await archiveTextFixture([
+    { type: "title", text: "Additional information" },
+    {
+      type: "text",
+      text: "Correspondence and requests for materials should be addressed to the authors.",
+    },
+    { type: "image", text: "", image: true },
+    {
+      type: "caption",
+      text: "Extended Data Fig. 1 | Designing the most suitable terrace and bevel facets.",
+    },
+  ]);
+  const runtime = fakeTextRuntime(async () =>
+    modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        { first: "r1", last: "r2", role: "end-matter", heading: null },
+        { first: "r3", last: "r4", role: "results-discussion", heading: null },
+      ],
+      headings: [{ block: "r1", kind: "section-heading", level: null }],
+      captions: [{ object: "r3", captions: ["r4"], kind: "figure" }],
+    }),
+  );
+  try {
+    const built = await service(runtime, f).build(f.source);
+    expect(built.stop).toBeNull();
+    expect(
+      built.value!.destinations.map((d) =>
+        d.destination.kind === "assigned" ? d.destination.target.role : "drop",
+      ),
+    ).toEqual([
+      "end-matter",
+      "end-matter",
+      "results-discussion",
+      "results-discussion",
+    ]);
   } finally {
     await runtime.close();
   }
