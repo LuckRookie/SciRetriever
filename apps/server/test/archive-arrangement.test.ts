@@ -1198,3 +1198,116 @@ it("expands comma-separated multi-panel caption objects and keeps shared caption
     await prbRuntime.close();
   }
 });
+
+it("bypasses the arrangement checkpoint cache and re-runs host expansion when force is true while preserving locked decisions", async () => {
+  const f = await archiveTextFixture([
+    { type: "image", text: "", image: true },
+    { type: "image", text: "", image: true },
+    { type: "caption", text: "Fig. 1. Shared caption." },
+    { text: "Locked paragraph." },
+  ]);
+  const { cache } = memoryTextCache();
+  let calls = 0;
+  const runtime = fakeTextRuntime(async () => {
+    calls++;
+    return modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        {
+          first: "r1",
+          last: "r4",
+          role: "results-discussion",
+          heading: null,
+        },
+      ],
+      // First call omits caption; forced second call emits a comma-joined multi-panel object
+      // so host-side expansion must split it into two caption operations.
+      captions:
+        calls === 1
+          ? []
+          : [{ object: "r1, r2", captions: ["r3"], kind: "figure" }],
+    });
+  });
+  try {
+    const svc = service(runtime, f, cache);
+    const first = await svc.build(f.source);
+    expect(first.stop).toBeNull();
+    expect(calls).toBe(1);
+    expect(first.value!.operations.filter((o) => o.kind === "caption")).toEqual(
+      [],
+    );
+
+    // Normal build (force = false) hits the checkpoint cache without calling the model.
+    const cached = await svc.build(f.source);
+    expect(calls).toBe(1);
+    expect(
+      cached.value!.operations.filter((o) => o.kind === "caption"),
+    ).toEqual([]);
+
+    // Forced build (force = true) with the exact same cache key skips the checkpoint cache,
+    // re-runs host expansion, and keeps the fresh snapshot on cache-key conflict.
+    const forcedSameKey = await svc.build(
+      f.source,
+      undefined,
+      undefined,
+      [],
+      true,
+    );
+    expect(forcedSameKey.stop).toBeNull();
+    expect(calls).toBe(2);
+    const leaves = forcedSameKey.value!.leaves.map((l) => l.leaf_id);
+    expect(
+      forcedSameKey.value!.operations.filter((o) => o.kind === "caption"),
+    ).toEqual([
+      {
+        kind: "caption",
+        object_leaf_id: leaves[0],
+        caption_leaf_ids: [leaves[2]],
+        object_kind: "figure",
+      },
+      {
+        kind: "caption",
+        object_leaf_id: leaves[1],
+        caption_leaf_ids: [leaves[2]],
+        object_kind: "figure",
+      },
+    ]);
+
+    // Forced build with a locked manual destination in seed preserves that manual decision.
+    const lockedLeaf = first.value!.leaves[3]!.leaf_id;
+    const seed = {
+      ...first.value!,
+      manual_revision: 1,
+      destinations: first.value!.destinations.map((d) =>
+        d.leaf_id === lockedLeaf
+          ? {
+              ...d,
+              locked: true,
+              decision_id: "00000000-0000-4000-8000-000000000042",
+              destination: {
+                kind: "assigned" as const,
+                target: { role: "conclusion" as const },
+                presentation: { kind: "content" as const },
+              },
+            }
+          : d,
+      ),
+    };
+    const forced = await svc.build(f.source, undefined, seed, [], true);
+    expect(forced.stop).toBeNull();
+    expect(calls).toBe(3);
+    expect(
+      forced.value!.destinations.find((d) => d.leaf_id === lockedLeaf),
+    ).toMatchObject({
+      locked: true,
+      decision_id: "00000000-0000-4000-8000-000000000042",
+      destination: {
+        kind: "assigned",
+        target: { role: "conclusion" },
+        presentation: { kind: "content" },
+      },
+    });
+  } finally {
+    await runtime.close();
+  }
+});

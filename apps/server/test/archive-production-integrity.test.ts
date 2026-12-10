@@ -475,3 +475,35 @@ it("bounds Unicode arrangement windows, pins continuations and rejects filter dr
     await e.close();
   }
 }, 30000);
+
+it("forces arrange to re-run on from_step arrange while normal resume still reuses it", async () => {
+  const e = await archiveFixture();
+  try {
+    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+    const first = await e.submit("initial-arrange-build");
+    expect(first.failures).toEqual([]);
+    const firstPart = (await e.app.archive.status(e.id)).parts[0]!,
+      firstArrange = firstPart.steps.find((s) => s.step === "arrange")!;
+    expect(firstArrange.status).toBe("done");
+    expect(firstArrange.calls).toBeGreaterThan(0);
+
+    // Normal resume (from_step: null) reuses lane 1 and does not call the model for arrange.
+    const callsAfterFirst = e.modelCalls;
+    const resumed = await e.submit("normal-resume-build", undefined, null);
+    expect(resumed.failures).toEqual([]);
+    expect(e.modelCalls).toBe(callsAfterFirst);
+
+    // from_step: "arrange" forces arrangement to run again (not reused, calls model).
+    const forced = await e.submit("forced-arrange-build", undefined, "arrange");
+    expect(forced.failures).toEqual([]);
+    expect(e.modelCalls).toBeGreaterThan(callsAfterFirst);
+    const forcedPart = (await e.app.archive.status(e.id)).parts[0]!,
+      forcedArrange = forcedPart.steps.find((s) => s.step === "arrange")!;
+    expect(forcedArrange.status).toBe("done");
+    expect(forcedArrange.calls).toBeGreaterThan(0);
+    expect(forcedArrange.run_id).not.toBe(firstArrange.run_id);
+    expect(forcedArrange.output).not.toHaveProperty("reused", true);
+  } finally {
+    await e.close();
+  }
+}, 30000);

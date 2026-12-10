@@ -301,6 +301,7 @@ export class ArchiveArrangementService {
     signal?: AbortSignal,
     seed?: ArrangementSnapshot,
     lockedTextSpans: readonly SourceSpan[] = [],
+    force = false,
   ): Promise<
     ArchiveTextSessionResult<ArrangementSnapshot> & {
       classification: ArchiveDocumentClassification;
@@ -452,7 +453,9 @@ export class ArchiveArrangementService {
       };
     }
     const segment_count = batches.length;
-    const old = await this.cache.read(key, signal);
+    // `force` (from_step: arrange) skips the post-expansion checkpoint cache so host-side
+    // splitting/expansion/caption rules always run with the current code.
+    const old = force ? null : await this.cache.read(key, signal);
     if (old) {
       try {
         if (old.media_type !== "application/json")
@@ -1223,19 +1226,21 @@ export class ArchiveArrangementService {
             error.code !== "proofread-cache-conflict"
           )
             throw error;
-          const winner = await this.build(
-            source,
-            signal,
-            seed,
-            lockedTextSpans,
-          );
-          return {
-            value: winner.value,
-            classification,
-            segment_count,
-            usage,
-            stop: winner.stop,
-          };
+          if (!force) {
+            const winner = await this.build(
+              source,
+              signal,
+              seed,
+              lockedTextSpans,
+            );
+            return {
+              value: winner.value,
+              classification,
+              segment_count,
+              usage,
+              stop: winner.stop,
+            };
+          }
         }
       return { value, classification, segment_count, usage, stop: null };
     } catch (failure) {

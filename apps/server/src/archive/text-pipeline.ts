@@ -50,7 +50,6 @@ import {
   archiveTextModelIdentity,
   archiveUsageFailure,
 } from "./text-session.js";
-import { FORMAT_RULE } from "./format-normalize.js";
 import {
   renderArrangement,
   arrangementAnnotation,
@@ -359,10 +358,6 @@ export class ArchiveTextPipeline {
       reference_count: annotation.references.length,
     };
   }
-  /**
-   * `force` (from_step: arrange) arranges again when the current arrangement was made
-   * before the notation rule (ADR 0074 §6); a normal resume keeps reusing it.
-   */
   /** Read-only check that the current proofread version matches current raw parse, method and manual decisions. */
   async isTextCurrent(
     asset: string,
@@ -393,6 +388,10 @@ export class ArchiveTextPipeline {
         JSON.stringify(state.decisions.map((d) => String(d.decision_id)).sort())
     );
   }
+  /**
+   * `force` (from_step: arrange) always runs arrangement again (preserving manual
+   * decisions); a normal resume keeps reusing the current arrangement.
+   */
   async arrange(
     asset: string,
     mode: string,
@@ -418,7 +417,7 @@ export class ArchiveTextPipeline {
       textHash(old.version.method) === textHash(this.method()) &&
       (source.raw.page_count <= LONG_DOCUMENT_MAX_PAGES ||
         !!longDocumentInfo(old.bundle.arrangement.classification)) &&
-      (!force || old.bundle.arrangement.format_rule === FORMAT_RULE)
+      !force
     )
       return {
         proofread_id: old.version.proofread_id,
@@ -453,6 +452,7 @@ export class ArchiveTextPipeline {
             return [parseSourceSpan(v.source_span)];
           return [];
         }),
+        force,
       );
     try {
       const output = await archiveTextVersion(

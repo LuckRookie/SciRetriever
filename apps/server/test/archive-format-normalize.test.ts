@@ -292,7 +292,7 @@ it("lets an unreviewed long-document page carry program corrections with a draft
   }
 });
 
-it("reuses an arrangement made before the rule on a normal resume and arranges it again only for from_step arrange (ADR 0074 §6)", async () => {
+it("reuses arrangements on normal resume and always re-arranges on from_step arrange (ADR 0074 §6)", async () => {
   const e = await archiveFixture();
   try {
     await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
@@ -304,16 +304,23 @@ it("reuses an arrangement made before the rule on a normal resume and arranges i
     expect(stored.version.method.arrange).toBe(
       "arrangement-operations-v2/arrangement-single-pass-v2/paragraph-break-v3",
     );
-    // A current arrangement is reused, with or without from_step arrange.
+    // A normal resume reuses the current arrangement without calling the model.
     let calls = e.modelCalls;
     expect(await pipeline.arrange(e.asset.asset_id, "full")).toMatchObject({
       reused: true,
     });
-    expect(
-      await pipeline.arrange(e.asset.asset_id, "full", undefined, true),
-    ).toMatchObject({ reused: true });
     expect(e.modelCalls).toBe(calls);
-    // The same version as an existing document arranged before the rule has it.
+    // from_step: arrange always runs arrangement again (not reused, bypasses checkpoint cache).
+    const forcedCurrent = await pipeline.arrange(
+      e.asset.asset_id,
+      "full",
+      undefined,
+      true,
+    );
+    expect(forcedCurrent).not.toHaveProperty("reused", true);
+    expect(e.modelCalls).toBeGreaterThan(calls);
+    // An existing document arranged before the rule is still reused on a normal resume.
+    calls = e.modelCalls;
     const load = pipeline.storage.load.bind(pipeline.storage);
     vi.spyOn(pipeline.storage, "load").mockImplementation(async (...args) => {
       const out = await load(...args);
@@ -326,17 +333,14 @@ it("reuses an arrangement made before the rule on a normal resume and arranges i
       reused: true,
     });
     expect(e.modelCalls).toBe(calls);
-    calls = e.modelCalls;
     const again = await pipeline.arrange(
       e.asset.asset_id,
       "full",
       undefined,
       true,
     );
-    // It goes back to the arrangement service. This one answers from the checkpoint
-    // its first run saved under the current rule; an old document has none and asks.
     expect(again).not.toHaveProperty("reused", true);
-    expect(e.modelCalls).toBe(calls);
+    expect(e.modelCalls).toBeGreaterThan(calls);
   } finally {
     await e.close();
   }

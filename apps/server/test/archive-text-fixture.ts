@@ -176,7 +176,9 @@ export function memoryTextCache() {
       const old = entries.get(key);
       if (old) {
         if (byteHash(old.bytes) !== byteHash(bytes))
-          throw Error("immutable-cache-conflict");
+          throw Object.assign(Error("immutable-cache-conflict"), {
+            code: "proofread-cache-conflict",
+          });
         return old.id;
       }
       const id = randomUUID();
