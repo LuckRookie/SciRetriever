@@ -96,6 +96,11 @@ describe.each(FILES)("CNKI %s", (file, format) => {
     expect(m[6]).toMatchObject({ volume: "46", issue: "S2", pages: "252-258" });
     expect(m[8]).toMatchObject({ publisher: "北京科技大学" });
     expect(m[9]!.venue).toBe("2025年中国家用电器技术大会");
+    // `<正>` marks the opening of the body, not an abstract: none is kept.
+    expect(m.map((r) => r.abstract === null)).toEqual([
+      false, false, true, true, true, true, false, false, false, false, false,
+      false,
+    ]);
   });
 });
 

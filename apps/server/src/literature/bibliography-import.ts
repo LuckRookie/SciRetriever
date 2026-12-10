@@ -273,6 +273,18 @@ function keywordsOf(fields: Fields): readonly string[] {
   return listField(fields.__keywords) ?? splitKeywords(fields.keywords);
 }
 
+/**
+ * Text the source itself marks as not an abstract is not one (literature
+ * materials 6.4.14): CNKI starts the opening of the body with `<正>` when a
+ * record has no abstract. Kept, it would stand as the paper's own abstract and,
+ * as an imported value, block a provider's real one.
+ */
+const NOT_AN_ABSTRACT = /^\s*<正>/u;
+function abstractOf(value: unknown): string | null {
+  const v = text(value);
+  return v !== null && NOT_AN_ABSTRACT.test(v) ? null : v;
+}
+
 function metadata(
   fields: Fields,
   sourceType: string | null,
@@ -284,7 +296,7 @@ function metadata(
     title: text(fields.title),
     // “姓, 名” is split at the comma; a name without one stays whole.
     authors: named ? named.map((name) => author(name)) : authors(fields.author),
-    abstract: text(fields.abstract),
+    abstract: abstractOf(fields.abstract),
     publication_date: date.date,
     publication_year: year(fields.year) ?? date.year,
     publication_form: mapSourceType(format, sourceType).publication_form,
