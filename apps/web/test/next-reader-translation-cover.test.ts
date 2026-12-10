@@ -682,7 +682,7 @@ it("shows the original page and says why when a page cannot be cleaned or the la
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(SPANS).first().waitFor();
     await readerLanguage(page, "bilingual");
-    await kept("此页无文字层，译文请在读本中查看");
+    await kept("此页无 PDF 自带的文字，译文请在读本中查看");
     await shot(page, "kept-no-text-layer.png");
     // The removal could not be verified on this page.
     (served as { status: string; reason: string | null }).status =

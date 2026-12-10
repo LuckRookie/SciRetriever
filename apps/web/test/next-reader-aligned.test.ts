@@ -3,7 +3,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
-import { storedTranslation } from "./stored-translation.js";
+import {
+  layoutItem,
+  layoutPage,
+  letterPoints,
+  storedTranslation,
+  translatedLayout,
+} from "./stored-translation.js";
 
 /**
  * ADR 0076, reading-experience 3.4.1 and 3.5: a translation aligned with
@@ -400,6 +406,30 @@ it("pairs the PDF's translated page with the original page, marks the original f
       below = await regionOf(page, ["Version"]);
     const SOURCE = "Synthetic literature workbench",
       TRANSLATION = "合成文献工作台";
+    // The layout (ADR 0083): each block on its own lines of the page.
+    const title = letterPoints(top),
+      version = letterPoints(below);
+    await translatedLayout(page, {
+      pages: [
+        layoutPage(1, [
+          {
+            box: [title[0], title[1], 560, title[3] + 12],
+            items: [
+              layoutItem("title", [title], { right_x: 560, font_size: 14 }),
+            ],
+          },
+          {
+            box: [version[0], version[1], 560, version[3] + 12],
+            items: [
+              layoutItem("version", [version], {
+                right_x: 560,
+                font_size: 14,
+              }),
+            ],
+          },
+        ]),
+      ],
+    });
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext/page",
       async (route) => {

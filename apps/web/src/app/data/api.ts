@@ -32,6 +32,11 @@ export class ApiClient {
   clientId = "";
   csrf = "";
   actor = "";
+  /**
+   * `/auth/status` says `accounts: true` only behind the account portal; a
+   * single library has no `/api/account`, so the page does not ask it.
+   */
+  accounts = false;
   view: WorkbenchView | null = null;
   workspace: Workspace = {
     catalog: null,
@@ -95,6 +100,7 @@ export class ApiClient {
       // Accounts 4.2: a new password first, on the login page's own card.
       if (identity.must_change_password === true) this.login();
       this.actor = typeof identity.actor === "string" ? identity.actor : "";
+      this.accounts = identity.accounts === true;
     }
     const response = await fetch("/api/clients", {
       method: "POST",

@@ -566,6 +566,8 @@ it("parses a batch's PDFs only from its dialog: one parse-documents task scoped 
       ...batch,
       estimates: { acquire_pdf: 0, parse: 2 },
     }));
+    // The batch may have stopped asking before the patch was in place.
+    await page.reload();
     const tasks: [string, unknown][] = [];
     await page.route(
       (url) => url.pathname.startsWith("/api/tasks"),

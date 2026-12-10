@@ -821,6 +821,9 @@ export async function startDesignSamples(options: {
       // Translation as the sample configuration has it (plan 25 block 30):
       // the reader reads whether it is set up.
       translation: app.translation,
+      // The translated page as production serves it (ADR 0083): the reader
+      // reads a paper's layout ahead while its PDF is open.
+      translatedPage: app.translatedPage,
       configuration: {
         runtime_revision: (await owner.read()).revision,
         read: owner.read.bind(owner),

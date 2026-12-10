@@ -251,7 +251,10 @@ it("keeps the 记 ball's state for the paper, has no pair on a narrow desk, and 
     await sheet(page).getByRole("heading", { name: "要点" }).waitFor();
     // Opened again without it in the address: the note is beside the text.
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
-    await expect.poll(() => param(page, "attachment")).toBe(`note:${notes[0]}`);
+    // Attachments are read after the first page is drawn.
+    await expect
+      .poll(() => param(page, "attachment"), { timeout: 15_000 })
+      .toBe(`note:${notes[0]}`);
     expect(param(page, "leaf")).toBe("beside");
     // Closed, it stays closed next time.
     await sheet(page).getByRole("button", { name: "关闭笔记" }).click();

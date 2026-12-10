@@ -6,7 +6,8 @@ import type { JsonRecord } from "./wire.js";
 /**
  * Accounts (technical 10; page specs “设置 → 账号”): who is signed in on a
  * service with accounts, and the administrator's list. A single-library
- * service has no `/api/account` (404): no account, nothing else changes.
+ * service has no `/api/account`: `/auth/status` does not say `accounts`, the
+ * page never asks, and there is no account; nothing else changes.
  */
 export type AccountRole = "admin" | "member";
 export interface Account {
@@ -75,6 +76,7 @@ export async function account(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<Account | null> {
+  if (!api.accounts) return null;
   const response = await api.fetch("/api/account", signal ? { signal } : {});
   if (response.status === 404) return null;
   return readAccount(await api.json(response));
@@ -295,6 +297,7 @@ export async function accountUsage(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<AccountUsage | null> {
+  if (!api.accounts) return null;
   return readUsage(await api.read("/api/account/usage", signal));
 }
 /** 额度 in the administrator's table: a number, null for no limit, or back to the default. */

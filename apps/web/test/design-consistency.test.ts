@@ -190,8 +190,9 @@ it("keeps design variables in CSS and avoids geometry transitions", async () => 
     );
     if (file !== "base.css") expect(text).not.toContain("!important");
     expect(text).not.toMatch(/(?:^|[}\n])\s*#[A-Za-z]/u);
+    // `inherit` passes the parent's token through unchanged.
     for (const match of text.matchAll(/border-radius:\s*([^;}]+)/gu))
-      expect(match[1]).toMatch(/var\(--radius-/u);
+      expect(match[1]).toMatch(/var\(--radius-|^inherit\s*$/u);
     for (const match of text.matchAll(/transition:\s*([^;}]+)/gu))
       expect(match[1]).not.toMatch(/\b(?:all|width|height|left|top)\b/u);
   }

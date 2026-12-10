@@ -59,7 +59,7 @@ const BEHIND_MS = 4000;
 const GAP = 24;
 /** What a page that keeps its original says (document spec 9.10). */
 export const KEPT_NOTE = {
-  "no-text-layer": "此页无文字层，译文请在读本中查看",
+  "no-text-layer": "此页无 PDF 自带的文字，译文请在读本中查看",
   other: "此页无法替换原文",
 } as const;
 /**

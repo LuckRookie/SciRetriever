@@ -7,7 +7,13 @@ import {
 } from "../../server/src/workbench/synthetic-fixture.js";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
-import { storedTranslation } from "./stored-translation.js";
+import {
+  layoutItem,
+  layoutPage,
+  letterPoints,
+  storedTranslation,
+  translatedLayout,
+} from "./stored-translation.js";
 
 /**
  * A highlight across a page break (plan 28 24.8): its words run from the
@@ -327,6 +333,21 @@ it("keeps the translated page out of a mark made across a page break beside it (
         });
       },
     );
+    // The layout (ADR 0083): each page's block on a line at its top.
+    await translatedLayout(page, {
+      pages: [1, 2].map((n) =>
+        layoutPage(n, [
+          {
+            box: letterPoints([50, 50, 950, 950]),
+            items: [
+              layoutItem(`p${n}`, [letterPoints([50, 50, 950, 80])], {
+                font_size: 14,
+              }),
+            ],
+          },
+        ]),
+      ),
+    });
     await page.goto(`${w.origin}/?literature=${paper}&reader=pdf`);
     await page
       .locator('.reading-pdf-page[data-pdf-page="1"] .textLayer span')

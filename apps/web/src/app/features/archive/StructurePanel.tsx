@@ -55,7 +55,11 @@ export function StructurePanel({
         cursor: null,
       }),
   });
-  if (query.isPending) return <Skeleton label="正在读取章节角色" />;
+  // Held (`load` false: a hidden panel, or before the first screen), nothing
+  // is being read, so nothing says it is: the skeleton shows only while the
+  // read runs.
+  if (query.isPending)
+    return load ? <Skeleton label="正在读取章节角色" /> : null;
   if (query.error)
     return (
       <ErrorNotice
