@@ -365,9 +365,6 @@
     max-width: 100%;
     margin: 1.5em 0;
   }
-  .react-reader .katex-display > .katex {
-    font-size: 1.1em;
-  }
 }
 
 /* Display math: centred, unboxed, scrolls sideways only when it must.
