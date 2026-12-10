@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  DOCUMENT_TRANSLATION_PROMPT_VERSION,
   TranslationInputError,
   parseRawParse,
   type DocumentRef,
@@ -21,13 +22,17 @@ import {
 } from "../src/agents/protocol.js";
 import { TranslationCache } from "../src/translation/cache.js";
 import {
+  DOCUMENT_TRANSLATION_GLOSSARY_PROMPT_VERSION,
+  canonicalMathSpan,
   countGlossaryMissedUnits,
   documentGlossarySystem,
   documentTranslationSystem,
   documentUnitKey,
   filterGlossaryForTexts,
+  formulaMismatch,
   glossaryDigest,
   mathSpans,
+  mathSpansMatch,
   normalizeUnitText,
   TRANSLATION_PROMPT_VERSION,
   TranslationService,
@@ -343,7 +348,7 @@ const unit = (ids: string[], translation: string | null) => ({
   source_sha256: "0".repeat(64),
   translation,
   model: translation === null ? null : "p/a",
-  prompt_version: translation === null ? null : "document-translation-v3",
+  prompt_version: translation === null ? null : "document-translation-v4",
 });
 const storedFile = (units: ReturnType<typeof unit>[]) =>
   ({
@@ -884,4 +889,174 @@ it("verifies glossary terms against full text, filters per batch, counts missed 
   } finally {
     await cache.close();
   }
+});
+
+it("accepts unbalanced parser parens and LaTeX spacing in formulas on 01396779 V.A paragraph 1 and feeds back genuine formula mismatches", async () => {
+  // Real merged V.A first paragraph from 01396779-67e3-4e78-8203-af1f08372d18:
+  // contains `$(22\% s$ character, see Table I)` (unbalanced `(` inside math) and `$0.5\,\mathrm{eV}$`.
+  const paragraph = [
+    "Let us start our discussion with electronic properties of (100) surfaces. The atoms at the top of the hydrogen-free  $(2\\times 1)$ surface possess one unbound  $sp^{3.59}$ (Ref. 3.59) hybrid orbital  $(22\\% s$ character, see Table I), which gives rise to a  $\\pi$-like bond with the symmetrically arranged neighbor surface atom. The total bond order of this bond, calculated by us via Löwdin orthogonalized hybrid orbitals, $^{62}$ is 1.765. This value is large enough to specify this bond as a double bond, as was done using different methods by Verwoerd. $^{31}$",
+    "The  $\\pi$-like character may clearly be seen from the LDOS shown in Fig. 11. The relatively weak interaction of the free hybrids yields bonding and antibonding states grouped around the Fermi energy inside the bulk-diamond gap region. These states are strongly localized",
+    "to the first surface layer and consequently have only minor influence on the LDOS of lower-lying atoms. Furthermore, a characteristic one-dimensional-like low valence band edge is found at all atoms, accompanied by a small lowering of this edge of about  $0.5\\,\\mathrm{eV}$ on atom 2 compared to bulk diamond. This effect is ascribed to the inclined chains formed by the first and second surface-layer atoms. Along these chains, the hybrid orbitals show increased  $s$ orbital character, whereas the interatomic distances are decreased compared to bulk-diamond values. The interaction between these chains, indicated by the larger  $p$ character of the orbitals parallel to the surface, proves to be more  $p$-like and affects mainly the dominating  $p$ peak in the surface DOS.",
+  ].join("\n");
+
+  expect(canonicalMathSpan("$(22\\% s$")).toBe("$22\\% s$");
+  expect(canonicalMathSpan("$(2\\times 1)$")).toBe("$(2\\times 1)$");
+  expect(canonicalMathSpan("$0.5\\,\\mathrm{eV}$")).toBe("$0.5\\mathrm{eV}$");
+  expect(canonicalMathSpan("$[0, 1)$")).toBe("$[0,1)$");
+
+  // Natural Chinese translation moves the stray `(` outside `$` and writes `$0.5\mathrm{eV}$`.
+  const naturalTranslation =
+    "我们首先讨论 (100) 表面的电子性质。无氢 $(2\\times 1)$ 表面顶部的原子具有一个未成键的 $sp^{3.59}$（参考文献 3.59）杂化轨道（$22\\% s$ 成分，见表 I），该轨道与对称排列的相邻表面原子形成一个类 $\\pi$ 键。我们通过 Löwdin 正交化杂化轨道$^{62}$计算得到该键的总键级为 1.765。该值足以将此键确定为双键，与 Verwoerd 使用不同方法所得的结论一致。$^{31}$ 从图 11 所示的 LDOS 可以清楚地看出其类 $\\pi$ 特征。自由杂化轨道之间相对较弱的相互作用产生了成键态和反键态，集中在体相金刚石带隙区域内的费米能附近。这些态强烈局域于第一表面层，因此对更深层原子的 LDOS 仅有很小的影响。此外，所有原子均呈现出具有一维特征的低能价带边缘，其中原子 2 的该带边相对于体相金刚石略微降低了约 $0.5\\mathrm{eV}$。这一效应归因于第一和第二表面层原子形成的倾斜链。沿这些链的杂化轨道具有更高的 $s$ 轨道成分，而原子间距相对于体相金刚石的数值有所减小。这些链之间的相互作用表现出更强的类 $p$ 特征，平行于表面的轨道具有更高的 $p$ 成分即表明了这一点；这种相互作用主要影响表面 DOS 中占主导地位的 $p$ 峰。";
+  expect(mathSpansMatch(paragraph, naturalTranslation)).toBe(true);
+
+  // Genuine formula edits (changing exponent or dropping balanced parens) are still rejected.
+  const wrongExponent = naturalTranslation.replace("$sp^{3.59}$", "$sp^{3.5}$");
+  expect(mathSpansMatch(paragraph, wrongExponent)).toBe(false);
+  expect(formulaMismatch(paragraph, wrongExponent)).toEqual({
+    missing: ["$sp^{3.59}$"],
+    unexpected: ["$sp^{3.5}$"],
+  });
+  expect(
+    mathSpansMatch(
+      paragraph,
+      naturalTranslation.replace("$(2\\times 1)$", "$2\\times 1$"),
+    ),
+  ).toBe(false);
+
+  // translateUnits accepts naturalTranslation immediately, and when a model genuinely alters
+  // `$sp^{3.59}$` on attempt 1 it passes `formula_feedback` on retry and recovers.
+  const dir = await mkdtemp(join(tmpdir(), "translation-prb-"));
+  dirs.push(dir);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  const sentUnits: {
+    text: string;
+    formula_feedback?: { missing: string[]; unexpected: string[] };
+  }[][] = [];
+  let attempt = 0;
+  const rt = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider: "p",
+      model: "a",
+      capabilities: ["structured_text"],
+      reasoning: "default",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: 4096,
+      adapter: {
+        provider: "p",
+        model: "a",
+        async execute(call: AgentCall): Promise<AgentResult> {
+          attempt++;
+          const userPart = call.messages.find((m) => m.role === "user")!
+            .parts[0]!;
+          const body = JSON.parse(
+            "text" in userPart ? userPart.text : "{}",
+          ) as {
+            units: {
+              id: string;
+              text: string;
+              formula_feedback?: { missing: string[]; unexpected: string[] };
+            }[];
+          };
+          sentUnits.push(body.units);
+          return {
+            kind: "structured",
+            value: {
+              translations: [
+                {
+                  id: body.units[0]!.id,
+                  translation:
+                    attempt === 1 ? wrongExponent : naturalTranslation,
+                },
+              ],
+            },
+            provenance: {
+              provider: "p",
+              model: "a",
+              usage: { input_tokens: 50, output_tokens: 50 },
+            },
+          };
+        },
+      },
+    },
+  ]);
+  try {
+    const svc = new TranslationService({
+      models: ["p/a"],
+      defaultModel: "p/a",
+      runtime: () => rt,
+      cache,
+    });
+    const out = await svc.translateUnits(
+      {
+        title: "Stability of diamond surfaces",
+        sections: ["V. ELECTRONIC PROPERTIES OF DIAMOND SURFACES"],
+        units: [{ id: "e60b43b8", text: paragraph }],
+      },
+      "zh-Hans",
+    );
+    expect(attempt).toBe(2);
+    expect(sentUnits[0]![0]!.formula_feedback).toBeUndefined();
+    expect(sentUnits[1]![0]!.formula_feedback).toEqual({
+      missing: ["$sp^{3.59}$"],
+      unexpected: ["$sp^{3.5}$"],
+    });
+    expect(out.translations.get("e60b43b8")?.translation).toBe(
+      naturalTranslation,
+    );
+    expect(out.mismatches.size).toBe(0);
+  } finally {
+    await cache.close();
+  }
+});
+
+it("keeps abbreviations unexpanded, unifies proper-noun spelling in glossary, and bumps prompt versions", () => {
+  expect(DOCUMENT_TRANSLATION_PROMPT_VERSION).toBe("document-translation-v4");
+  expect(DOCUMENT_TRANSLATION_GLOSSARY_PROMPT_VERSION).toBe(
+    "document-glossary-v2",
+  );
+  const glossaryPrompt = documentGlossarySystem("zh-Hans");
+  expect(glossaryPrompt).toContain(
+    "never expand a standalone abbreviation or compound code",
+  );
+  expect(glossaryPrompt).toContain("multiple spellings or casings");
+  const translatePrompt = documentTranslationSystem("zh-Hans");
+  expect(translatePrompt).toContain(
+    "never expand an abbreviation or compound code",
+  );
+  expect(translatePrompt).toContain("formula_feedback");
+
+  const fullText =
+    "CL-20 void collapse is simulated with MCTS and SYNTHESEUS (also written Syntheseus) using molecular-dynamics (MD) annealing.";
+  const verified = verifyGlossary(
+    [
+      // Expanded compound code & acronym must be dropped.
+      { source: "CL-20", translation: "六硝基六氮杂异伍兹烷" },
+      { source: "MCTS", translation: "蒙特卡洛树搜索" },
+      // Verbatim compound code is kept.
+      { source: "CL-20", translation: "CL-20" },
+      // Proper-noun casing unification is kept.
+      { source: "SYNTHESEUS", translation: "Syntheseus" },
+      // Full-name-with-abbreviation and hyphenated lowercase terms are kept.
+      {
+        source: "molecular-dynamics (MD) annealing",
+        translation: "分子动力学(MD)退火",
+      },
+      { source: "molecular-dynamics", translation: "分子动力学" },
+      { source: "void collapse", translation: "空洞塌缩" },
+    ],
+    fullText,
+  );
+  expect(verified).toEqual([
+    { source: "CL-20", translation: "CL-20" },
+    { source: "SYNTHESEUS", translation: "Syntheseus" },
+    {
+      source: "molecular-dynamics (MD) annealing",
+      translation: "分子动力学(MD)退火",
+    },
+    { source: "molecular-dynamics", translation: "分子动力学" },
+    { source: "void collapse", translation: "空洞塌缩" },
+  ]);
 });

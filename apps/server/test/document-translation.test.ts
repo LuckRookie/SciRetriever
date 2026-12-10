@@ -667,7 +667,7 @@ it("never cuts inside inline $...$ or display $$...$$ formulas when splitting ac
             source_sha256: hash,
             translation: realSentence,
             model: "fixture/model",
-            prompt_version: "document-translation-v3",
+            prompt_version: "document-translation-v4",
           },
         ],
       },
@@ -1142,6 +1142,47 @@ it("proceeds without glossary when extraction fails and reuses stored glossary o
     // 4. from_step: translate forces re-extraction of the glossary.
     await e.submit("translate-glossary-force-again", undefined, "translate");
     expect(glossaryCalls).toBe(2);
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("passes formula_feedback into document repair rounds so a mismatched formula unit recovers", async () => {
+  const e = await fixture();
+  try {
+    const seenFeedback: unknown[] = [];
+    let formulaAttempts = 0;
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => {
+        if (u.text.includes("$E_{1}=h\\nu$")) {
+          formulaAttempts++;
+          seenFeedback.push(
+            (u as { formula_feedback?: unknown }).formula_feedback ?? null,
+          );
+          return {
+            id: u.id,
+            translation:
+              formulaAttempts === 1
+                ? `译文：${u.text.replace("h\\nu", "h\\mu")}`
+                : `译文：${u.text}`,
+          };
+        }
+        return { id: u.id, translation: `译文：${u.text}` };
+      }),
+    }));
+    await e.submit("translate-repair-formula-feedback");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({ status: "done", reason: null });
+    expect(receipt.output.translation).toMatchObject({
+      status: "complete",
+      missing: 0,
+      repair_rounds: 1,
+      repaired: 1,
+    });
+    expect(seenFeedback).toEqual([
+      null,
+      { missing: ["$E_{1}=h\\nu$"], unexpected: ["$E_{1}=h\\mu$"] },
+    ]);
   } finally {
     await e.close();
   }

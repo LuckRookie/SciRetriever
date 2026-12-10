@@ -184,7 +184,7 @@ export function parseFullTextPageRequest(value: unknown): FullTextPageRequest {
  * per literature, primary PDF, proofread content version and language; the
  * catalog registers its identity and counts only.
  */
-export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v3";
+export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v4";
 /** Maximum verified entries stored in a document translation's per-paper glossary (spec 9.3). */
 export const TRANSLATION_GLOSSARY_MAX_ENTRIES = 60;
 /** One verified source-to-target terminology pair for a translated document. */

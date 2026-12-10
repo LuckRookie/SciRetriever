@@ -36,9 +36,10 @@ import { DocumentLayersStore } from "../layers/document.js";
 import {
   TranslationError,
   countGlossaryMissedUnits,
-  mathSpans,
+  mathSpansMatch,
   scanMathSpans,
   type DocumentGlossaryInput,
+  type FormulaMismatch,
   type TranslationService,
   type UnitTranslationUsage,
 } from "./service.js";
@@ -1164,6 +1165,7 @@ export class DocumentTranslationService {
       ).map((s) => [s.section_id, s.title]),
     );
     const truncatedIds = new Set<string>();
+    const formulaFeedback = new Map<string, FormulaMismatch>();
     const runBatches = async (
       roundBatches: readonly SourceUnit[][],
       isRepair: boolean,
@@ -1194,6 +1196,9 @@ export class DocumentTranslationService {
               {
                 force: input.force || isRepair,
                 retry: false,
+                ...(isRepair && formulaFeedback.size
+                  ? { feedback: formulaFeedback }
+                  : {}),
                 ...(signal ? { signal } : {}),
               },
             );
@@ -1215,6 +1220,10 @@ export class DocumentTranslationService {
           }
           calls += result.usage.calls;
           for (const id of result.truncated) truncatedIds.add(id);
+          if (result.mismatches) {
+            for (const [id, mismatch] of result.mismatches)
+              formulaFeedback.set(id, mismatch);
+          }
           inputTokens =
             inputTokens === null || result.usage.input_tokens === null
               ? null
@@ -1226,11 +1235,8 @@ export class DocumentTranslationService {
           for (const u of batch) {
             const hit = result.translations.get(u.unit_id);
             // The service checked formulas against the normalized text; recheck the stored source.
-            if (
-              hit &&
-              JSON.stringify(mathSpans(hit.translation)) ===
-                JSON.stringify(mathSpans(u.source))
-            )
+            if (hit && mathSpansMatch(u.source, hit.translation)) {
+              formulaFeedback.delete(u.unit_id);
               done.set(u.unit_id, {
                 unit_id: u.unit_id,
                 segment_ids: u.segment_ids,
@@ -1239,6 +1245,7 @@ export class DocumentTranslationService {
                 model: hit.model,
                 prompt_version: DOCUMENT_TRANSLATION_PROMPT_VERSION,
               });
+            }
           }
         }
       };
