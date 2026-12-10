@@ -325,6 +325,12 @@
   .ft-block[data-face="sans"] .ft-hang {
     font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
   }
+  /* Spec 9.10 “列表符号与编号从 PDF 取”: the PDF's mark or number the
+     translation lacks, hung like a label in the item's size, weight and
+     colour; drawn, not part of the words (selection and offsets skip it). */
+  .ft-hang[data-marker]::before {
+    content: attr(data-marker) "\00a0";
+  }
   /* A trailing number (a contents page's) at the original's right edge,
      joined by dots where the original's were. */
   .ft-block[data-trailing] {

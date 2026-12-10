@@ -122,15 +122,45 @@ const esc = (s: string) =>
   );
 const inline = (s: string) =>
   markdown.parseInline(s, { async: false }) as string;
+/** A list bullet the PDF prints (a `marker` of one such mark). */
+const BULLET = /^[-*•■–▪●◦·]$/u;
+/** A translation that opens with a list bullet. */
+const OPENS_BULLET = /^\s*(?:[-*](?=\s)|[•■–▪●◦·])/u;
+/**
+ * A translation that opens with a label (spec 9.10 “列表符号与编号从 PDF
+ * 取”): “1.”, “2.2.1”, “(a)”, “[3]”, “a)”, “IV.”.
+ */
+const OPENS_LABEL =
+  /^\s*(?:\d+(?:\.\d+)*\.(?=\s|$|[^\d])|\d+(?:\.\d+)+|[(（][A-Za-z0-9]{1,4}[)）]|\[\d{1,4}(?:[,–-]\d{1,4})*\]|[A-Za-z][)）]|[IVXLCivxlc]+\.(?=\s|$))/u;
+/**
+ * The PDF's list mark or number (the layout's `marker`, translated-page-v5)
+ * when the translation does not already open with one of its kind: a
+ * bullet where the translation opens with no bullet, a number or label
+ * where it opens with no label (a translation opening with “3.5 eV” still
+ * takes the bullet before it). None when the item has no marker.
+ */
+export function markerToHang(
+  item: Pick<TranslatedPageItem, "marker">,
+  translation: string,
+): string | null {
+  const marker = item.marker?.trim();
+  if (!marker) return null;
+  const start = translation.trimStart();
+  if (start.startsWith(marker)) return null;
+  const opens = BULLET.test(marker) ? OPENS_BULLET : OPENS_LABEL;
+  return opens.test(start) ? null : marker;
+}
 /** A hanging label: a short first word with no CJK letters (“•”, “(a)”, “C.1”, “4.”). */
 const LABEL = /^(\s*[^\s\u3000-\u9fff\uff00-\uffef]{1,10}\s+)(?=\S)/u;
 /**
  * The words of an item: its translation as inline Markdown (formulas by
  * KaTeX), a list marker as a bullet. Where the original's first line hangs
  * out from the rest (its first word a label, a bullet), that first word
- * keeps the hang so the text after it starts where the original's did. A
- * trailing number the translation repeats at its end is left to the
- * trailing column.
+ * keeps the hang so the text after it starts where the original's did.
+ * The PDF's mark or number the translation lacks (`markerToHang`) is hung
+ * there the same way, drawn by the hang's style and not part of the words
+ * (the stored text's offsets still fall on the words shown). A trailing
+ * number the translation repeats at its end is left to the trailing column.
  */
 export function wordsOf(
   item: TranslatedPageItem,
@@ -142,6 +172,12 @@ export function wordsOf(
     text = text.replace(new RegExp(`[\\s.·…]*${n}\\s*$`, "u"), "");
   }
   const hang = item.hang_x - item.first_x;
+  const marker = markerToHang(item, translation);
+  if (marker !== null)
+    return {
+      html: `<span class="ft-hang" data-marker="${esc(marker)}" aria-hidden="true" style="min-width:${Math.max(0, hang).toFixed(2)}px"></span>${inline(text.trimStart())}`,
+      text,
+    };
   const label = hang >= 1 ? LABEL.exec(text) : null;
   const html = label
     ? `<span class="ft-hang" style="min-width:${hang.toFixed(2)}px">${inline(label[1]!)}</span>${inline(text.slice(label[1]!.length))}`

@@ -316,6 +316,7 @@ export function layoutItem(
     color_runs: { text: string; color: string }[];
     continues: string | null;
     translation: string | null;
+    marker: string | null;
   }> = {},
 ) {
   const x0 = Math.min(...lines.map((l) => l[0])),
@@ -402,7 +403,7 @@ export async function translatedLayout(
       await route.fulfill({
         json: {
           key: LAYOUT_KEY,
-          rule_version: "translated-page-v4",
+          rule_version: "translated-page-v5",
           pages: options.pages.filter((p) => p.page >= from! && p.page <= to!),
         },
       });

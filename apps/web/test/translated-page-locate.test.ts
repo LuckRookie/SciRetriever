@@ -21,6 +21,7 @@ import {
   TIGHT_LEADING,
   gapsOf,
   listMark,
+  markerToHang,
   pageStep,
   sameUnitSteps,
   wordsOf,
@@ -106,6 +107,31 @@ describe("the words set", () => {
     expect(listMark("* 预热")).toBe("• 预热");
     expect(listMark("(a) 批大小")).toBe("(a) 批大小");
     expect(listMark("*强调* 的词")).toBe("*强调* 的词");
+  });
+  it("hangs the PDF's mark or number only where the translation opens with none (spec 9.10)", () => {
+    const m = (marker: string | null) => ({ marker });
+    expect(markerToHang(m("•"), "本工作的要点")).toBe("•");
+    expect(markerToHang(m("■"), "引言")).toBe("■");
+    expect(markerToHang(m("2.2.1."), "三重态能级")).toBe("2.2.1.");
+    expect(markerToHang(m("(a)"), "样品的照片")).toBe("(a)");
+    // Already marked or numbered: nothing added.
+    expect(markerToHang(m("2.2.1."), "2.2.1. 三重态能级")).toBeNull();
+    expect(markerToHang(m("2.2.1."), "2.2.1 三重态能级")).toBeNull();
+    expect(markerToHang(m("(a)"), "(a) 样品的照片")).toBeNull();
+    expect(markerToHang(m("•"), "- 要点")).toBeNull();
+    expect(markerToHang(m("•"), "• 要点")).toBeNull();
+    expect(markerToHang(m("[3]"), "[3] 作者，期刊")).toBeNull();
+    expect(markerToHang(m("1."), "1. 引言")).toBeNull();
+    expect(markerToHang(m("b)"), "b) 第二项")).toBeNull();
+    expect(markerToHang(m("IV."), "IV. 结论")).toBeNull();
+    // A bullet is withheld only by a bullet, a number only by a label.
+    expect(markerToHang(m("•"), "3.5 eV 的带隙")).toBe("•");
+    expect(markerToHang(m("■"), "1. 引言")).toBe("■");
+    expect(markerToHang(m("1."), "• 引言")).toBe("1.");
+    expect(markerToHang(m("•"), "*强调* 的要点")).toBe("•");
+    // No marker: as before.
+    expect(markerToHang(m(null), "引言")).toBeNull();
+    expect(markerToHang({}, "引言")).toBeNull();
   });
   it("keeps a hanging label in the original's hang, the words after it at the continuation start", () => {
     const hanging = item([[155.32, 145.16, 454.2, 154.07]], {

@@ -1457,3 +1457,142 @@ it("reads the translated page in view ahead while the reading page is idle, for 
     await w.close();
   }
 }, 180000);
+
+it("hangs the PDF's list mark or number (the layout's marker) where the translation lacks one, never twice, and only for an item that has one (spec 9.10 “列表符号与编号从 PDF 取”)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    translation: false,
+    core: {
+      sourcePdf: onePagePdf([
+        "BT 72 700 Td /F1 10 Tf (\\267) Tj ET",
+        line(700, [["F1", "Highlights of the work done here"]], 90),
+        line(670, [["F1", "2.2.1."]], 72),
+        line(670, [["F1", "Triplet energy levels"]], 110),
+        line(640, [["F1", "A plain sentence with no mark."]], 90),
+      ]),
+    },
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await storedTranslation(page, { state: "complete" });
+    await serveBlocks(page, [
+      // The parser left the bullet out: the translation has none.
+      {
+        ...block("bullet", "Highlights of the work done here", "本工作的要点"),
+        type: "list",
+      },
+      // The translation keeps the number: not added again.
+      {
+        ...block(
+          "numbered",
+          "2.2.1. Triplet energy levels",
+          "2.2.1. 三重态能级",
+        ),
+        type: "title",
+      },
+      block("plain", "A plain sentence with no mark.", "一句没有符号的话。"),
+    ]);
+    // Page points from the top: a 10 pt line at baseline y spans 792 − y − 8 … 792 − y + 2.
+    const at = (y: number, x0: number, x1: number): Box => [
+      x0,
+      792 - y - 8,
+      x1,
+      792 - y + 2,
+    ];
+    await translatedLayout(page, {
+      pages: [
+        layoutPage(1, [
+          {
+            box: [72, 82, 540, 160],
+            items: [
+              layoutItem("bullet", [at(700, 72, 300)], {
+                first_x: 72,
+                hang_x: 90,
+                right_x: 540,
+                marker: "•",
+              }),
+              layoutItem("numbered", [at(670, 72, 300)], {
+                first_x: 72,
+                hang_x: 110,
+                right_x: 540,
+                marker: "2.2.1.",
+              }),
+              layoutItem("plain", [at(640, 90, 300)], {
+                first_x: 90,
+                hang_x: 90,
+                right_x: 540,
+              }),
+            ],
+          },
+        ]),
+      ],
+      clean: onePagePdf([]),
+    });
+    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
+    await page.locator(SPANS).first().waitFor();
+    await readerLanguage(page, "bilingual");
+    await page.locator(`${TWIN}[data-state="ready"]`).waitFor();
+    await page.locator(`${TWIN} .ft-block[data-leaf-id="plain"]`).waitFor();
+    const hung = (leaf: string) =>
+      page
+        .locator(`${TWIN} .ft-block[data-leaf-id="${leaf}"]`)
+        .evaluate((el) => {
+          const hang = el.querySelector<HTMLElement>(":scope .ft-hang");
+          const twin = el.closest(".ft-twin")!.getBoundingClientRect();
+          const s = 612 / twin.width;
+          // Where the words start: the first text after the hang.
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const words = [...range.getClientRects()].filter(
+            (r) =>
+              r.width > 0.5 &&
+              (!hang || r.left >= hang.getBoundingClientRect().right - 0.5),
+          );
+          const style = getComputedStyle(el);
+          const mark = hang ? getComputedStyle(hang, "::before") : null;
+          return {
+            marker: hang?.dataset.marker ?? null,
+            drawn: mark?.content ?? null,
+            markSize: mark?.fontSize ?? null,
+            markColor: mark?.color ?? null,
+            markWeight: mark?.fontWeight ?? null,
+            size: style.fontSize,
+            color: style.color,
+            weight: style.fontWeight,
+            hangLeft: hang
+              ? (hang.getBoundingClientRect().left - twin.left) * s
+              : null,
+            wordsLeft: words.length
+              ? (Math.min(...words.map((r) => r.left)) - twin.left) * s
+              : null,
+            text: el.textContent,
+          };
+        });
+    // Missing from the translation: hung at the mark's place, the words at
+    // the original's text start, in the item's own type; not in the words.
+    const bullet = await hung("bullet");
+    expect(bullet.marker).toBe("•");
+    expect(bullet.drawn).toContain("•");
+    expect(bullet.markSize).toBe(bullet.size);
+    expect(bullet.markColor).toBe(bullet.color);
+    expect(bullet.markWeight).toBe(bullet.weight);
+    expect(Math.abs(bullet.hangLeft! - 72)).toBeLessThan(1);
+    expect(Math.abs(bullet.wordsLeft! - 90)).toBeLessThan(1.5);
+    expect(bullet.text).toBe("本工作的要点");
+    // Already numbered: no marker added, the number hung once as a label.
+    const numbered = await hung("numbered");
+    expect(numbered.marker).toBeNull();
+    expect(numbered.text).toBe("2.2.1. 三重态能级");
+    expect(numbered.text!.match(/2\.2\.1/gu)).toHaveLength(1);
+    // No marker: as before.
+    const plain = await hung("plain");
+    expect(plain.marker).toBeNull();
+    expect(plain.drawn).toBeNull();
+    expect(plain.text).toBe("一句没有符号的话。");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 180000);
