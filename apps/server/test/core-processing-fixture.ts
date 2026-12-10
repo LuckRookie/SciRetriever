@@ -54,6 +54,10 @@ export interface LayersTranslationSectionInput {
   readonly section: string | null;
   readonly original_section_line?: string;
   readonly part: { readonly index: number; readonly of: number } | null;
+  readonly glossary?: readonly {
+    readonly source: string;
+    readonly translation: string;
+  }[];
   readonly paragraphs: readonly {
     readonly id: string;
     readonly kind: string | null;
@@ -70,6 +74,10 @@ export interface LayersTranslationSectionInput {
 }
 export interface LayersTranslationDocumentInput {
   readonly title: string | null;
+  readonly glossary?: readonly {
+    readonly source: string;
+    readonly translation: string;
+  }[];
   readonly sections: readonly {
     readonly heading: string | null;
     readonly line: string | null;

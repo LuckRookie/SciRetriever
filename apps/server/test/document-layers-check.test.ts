@@ -4,6 +4,7 @@ import { layersTextFits } from "@sciretriever/contracts";
 import {
   LayersAnswerError,
   authorKeyword,
+  authorKeywords,
   checkDocumentAnswer,
   documentInput,
   documentMainLanguage,
@@ -749,7 +750,7 @@ it("sends data values with words, verifies numbers and formulas, and omits pure 
   expect(formulaDropped.data_values).toBe(1);
 });
 
-it("takes an author keyword from a unit of role keywords, not from its lead-in label alone", () => {
+it("takes an author keyword from a unit of role keywords, skips classification codes, and deduplicates", () => {
   for (const [text, keyword] of [
     ["Keywords", null],
     ["**Key words:**", null],
@@ -757,9 +758,31 @@ it("takes an author keyword from a unit of role keywords, not from its lead-in l
     ["Keywords: perovskite; stability", "perovskite; stability"],
     ["- hole transport;", "hole transport"],
     ["Keyword-based search", "Keyword-based search"],
+    ["COVID-19: vaccine efficacy", "COVID-19: vaccine efficacy"],
     ["钙钛矿", "钙钛矿"],
+    ["PACC: 8115; 8110; 8120; 8230", null],
+    ["**PACS:** 73.20.-r, 68.37.Ef", null],
+    ["MSC 2020: 35Q55, 65M06", null],
+    ["JEL: C10, G12", null],
+    ["CCS: 10010147.10010257", null],
+    ["中图分类号：O484.1", null],
+    ["文献标识码：A", null],
+    ["文章编号：1000-3290(1996)05-0812-06", null],
+    ["XYZ: 12.34; 56.78", null],
   ] as const)
     expect(authorKeyword(text)).toBe(keyword);
+  expect(
+    authorKeywords([
+      { text: "PACC: 8115; 8110; 8120; 8230", translation: null },
+      { text: "Keywords: Perovskite films", translation: null },
+      { text: "perovskite  films;", translation: "钙钛矿薄膜" },
+      { text: "Hole transport", translation: "空穴传输" },
+      { text: "hole transport.", translation: "空穴输运" },
+    ]),
+  ).toEqual([
+    { item: "Perovskite films", translation: "钙钛矿薄膜" },
+    { item: "Hole transport", translation: "空穴传输" },
+  ]);
   const texts = ["Keywords", "perovskite", "A body paragraph."];
   let markdown = "";
   const segments = texts.map((t, i) => {
@@ -1150,4 +1173,87 @@ it("anchors translation section and line calls to original statement, reason and
   const linePrompt = layersTranslationSectionLineSystem("zh-Hans");
   expect(linePrompt).toContain("SAME point as Original section line");
   expect(linePrompt).toContain("never translating the original line");
+});
+
+it("filters per-document glossary into translation section, line and document inputs and prompts", () => {
+  const points = numberedPoints(notes, document(digest()));
+  const asked = [0].map((i) => ({
+    paragraph: PS[i]!,
+    point: points[i]!,
+    translation: `译文：${PS[i]!.source}`,
+    evidence: [0],
+  }));
+  const markdown = Buffer.from(PARAGRAPHS.join("\n\n"));
+  const glossary = [
+    { source: "water", translation: "水相介质" },
+    { source: "yield", translation: "收率" },
+    { source: "perovskite", translation: "钙钛矿" },
+  ];
+  const sec = JSON.parse(
+    translationSectionInput(
+      PLAN,
+      "译文：Results",
+      asked,
+      markdown,
+      null,
+      "The section measures four samples.",
+      glossary,
+    ),
+  ) as { glossary?: { source: string; translation: string }[] };
+  // p1 mentions "water" but not "yield" or "perovskite".
+  expect(sec.glossary).toEqual([{ source: "water", translation: "水相介质" }]);
+  // Without glossary, field is omitted.
+  const secNoGlossary = JSON.parse(
+    translationSectionInput(PLAN, "译文：Results", asked, markdown, null),
+  ) as Record<string, unknown>;
+  expect(secNoGlossary).not.toHaveProperty("glossary");
+
+  const splitLine = sectionLineInput(
+    PLAN,
+    GROUP,
+    [{ short: "p1", statement: "样品一出现峰。" }],
+    "译文：Results",
+    "The section measures four samples.",
+    glossary,
+  );
+  expect(splitLine).toContain("- water => 水相介质");
+  expect(splitLine).toContain("- yield => 收率");
+  expect(splitLine).not.toContain("perovskite");
+
+  const standaloneLine = sectionLineTranslationInput(
+    PLAN,
+    "译文：Results",
+    "The water stability was confirmed.",
+    [],
+    glossary,
+  );
+  expect(standaloneLine).toContain("- water => 水相介质");
+  expect(standaloneLine).not.toContain("yield");
+
+  const doc = JSON.parse(
+    translationDocumentInput(
+      PLAN,
+      {
+        digest: {
+          ...document(digest()).digest,
+          summary: {
+            text: "Four samples were studied in water.",
+            units: ["u1"],
+            key_terms: [],
+          },
+        },
+        data: [],
+      },
+      [],
+      glossary,
+    ),
+  ) as { glossary?: { source: string; translation: string }[] };
+  expect(doc.glossary).toEqual([{ source: "water", translation: "水相介质" }]);
+
+  for (const prompt of [
+    layersTranslationSectionSystem("zh-Hans"),
+    layersTranslationSectionLineSystem("zh-Hans"),
+    layersTranslationDocumentSystem("zh-Hans"),
+  ])
+    expect(prompt).toContain("use the exact listed");
 });

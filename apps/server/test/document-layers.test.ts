@@ -438,7 +438,7 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       translated: true,
     });
     expect(outline.sections[1]).toMatchObject({
-      title: "Introduction",
+      title: "译文：Introduction",
       statement: "译文：译文：Introduction一节确立了稳定的光谱。",
       label: "稳定的光谱",
       translated: true,
@@ -487,6 +487,7 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       translation: { quantity: "译文：Spectrum of the first sample" },
     });
     expect(both.sections[0].translation).toEqual({
+      title: "译文：Abstract",
       statement: "译文：译文：Abstract一节确立了稳定的光谱。",
       label: "稳定的光谱",
     });
@@ -1872,7 +1873,7 @@ it("translates a section line even when the section has no paragraph with both a
     const store = new DocumentLayersStore(e.app.database, e.app.files);
     const saved = await store.load((await layersRow(e))!);
     expect(saved.translation?.prompt_version).toBe(
-      "reading-layers-translation-v11",
+      "reading-layers-translation-v12",
     );
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, {
@@ -1881,9 +1882,11 @@ it("translates a section line even when the section has no paragraph with both a
       text: "translation",
     });
     expect(overview.untranslated).toBe(0);
-    const methods = overview.sections.find((s: Loose) => s.title === "Methods");
+    const methods = overview.sections.find(
+      (s: Loose) => s.title === "译文：Methods",
+    );
     expect(methods).toMatchObject({
-      title: "Methods",
+      title: "译文：Methods",
       statement: "译文：译文：Methods一节确立了稳定的光谱。",
       label: "稳定的光谱",
       translated: true,
@@ -2339,6 +2342,118 @@ it("translates data values with words, rejects altered-number values without mar
     expect(bothMarkdown.markdown).toContain(
       "| Peak of sample 2（样品 2 的峰位） | near 402 nm in water | ¶2 |",
     );
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("passes matching glossary terms to translation layers, translates section titles on read, and filters/deduplicates classification keywords", async () => {
+  const withKeywords = LONG_TEXT.replace(
+    "\n\n# Introduction",
+    "\n\n# Keywords\n\nKeywords:\n\nPACC: 8115; 8110; 8120; 8230\n\nPACC: 8115; 8110; 8120; 8230\n\nsynthetic spectrum\n\nSynthetic spectrum;\n\nwater medium\n\n# Introduction",
+  );
+  const e = await fixture({}, withKeywords);
+  try {
+    e.setGlossary(() => ({
+      terms: [
+        { source: "synthetic spectrum", translation: "合成光谱" },
+        { source: "water", translation: "水相介质" },
+        { source: "introduction", translation: "引言部分" },
+      ],
+    }));
+    // Leave the Conclusion heading untranslated to verify fallback to original title.
+    e.setTranslation((batch) => ({
+      translations: batch.units.flatMap((u) =>
+        u.text.trim() === "Conclusion"
+          ? []
+          : [{ id: u.id, translation: `译文：${u.text}` }],
+      ),
+    }));
+    await e.submit("layers-glossary-titles-keywords");
+    const translated = (await translateStep(e))!;
+    expect(translated.output.layers).toMatchObject({ status: "done" });
+
+    // Glossary entries appearing in each call's input are passed along; unrelated terms are omitted.
+    const abstractCall = e.calls.find(
+      (c) => c.kind === "translation-section" && inSection(c, "Abstract"),
+    )!;
+    expect((abstractCall.input as Loose).glossary).toEqual([
+      { source: "synthetic spectrum", translation: "合成光谱" },
+      { source: "water", translation: "水相介质" },
+    ]);
+    const introCall = e.calls.find(
+      (c) => c.kind === "translation-section" && inSection(c, "Introduction"),
+    )!;
+    expect((introCall.input as Loose).glossary).toEqual([
+      { source: "synthetic spectrum", translation: "合成光谱" },
+      { source: "water", translation: "水相介质" },
+      { source: "introduction", translation: "引言部分" },
+    ]);
+    const docCall = e.calls.find((c) => c.kind === "translation-document")!;
+    expect((docCall.input as Loose).glossary).toEqual([
+      { source: "water", translation: "水相介质" },
+    ]);
+
+    const document_version_id = (await main(e)).document_version_id!;
+    const zhOverview = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "translation",
+    });
+    expect(zhOverview.untranslated).toBe(0);
+    // Translated section titles are used when available; untranslated Conclusion falls back to original.
+    expect(zhOverview.sections.map((s: Loose) => s.title)).toEqual([
+      "译文：Abstract",
+      "译文：Introduction",
+      "译文：Methods",
+      "译文：Results",
+      "Conclusion",
+    ]);
+    expect(zhOverview.sections[1].points[0].section_title).toBe(
+      "译文：Introduction",
+    );
+    // PACC classification lines are excluded and duplicate keywords appear once.
+    expect(zhOverview.keywords).toEqual({
+      source: "author",
+      items: ["译文：synthetic spectrum", "译文：water medium"],
+      translated: true,
+    });
+
+    const bothOverview = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "bilingual",
+    });
+    expect(
+      bothOverview.sections.map((s: Loose) => [s.title, s.translation.title]),
+    ).toEqual([
+      ["Abstract", "译文：Abstract"],
+      ["Introduction", "译文：Introduction"],
+      ["Methods", "译文：Methods"],
+      ["Results", "译文：Results"],
+      ["Conclusion", null],
+    ]);
+
+    const zhMd = await layers(e, {
+      document_version_id,
+      part: "outline",
+      text: "translation",
+      format: "markdown",
+      limit: 50,
+    });
+    expect(zhMd.markdown).toContain("## 译文：Introduction");
+    expect(zhMd.markdown).toContain("## Conclusion");
+    expect(zhMd.markdown).not.toContain("PACC");
+
+    const bothMd = await layers(e, {
+      document_version_id,
+      part: "outline",
+      text: "bilingual",
+      format: "markdown",
+      limit: 50,
+    });
+    expect(bothMd.markdown).toContain("## Introduction（译文：Introduction）");
+    expect(bothMd.markdown).toContain("## Conclusion\n");
   } finally {
     await e.close();
   }

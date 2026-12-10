@@ -31,6 +31,7 @@ import {
   splitSentences,
   utf8Offset,
   type DocumentLayout,
+  type DocumentTranslationGlossaryEntry,
   type LayersDataRow,
   type LayersDigest,
   type LayersEvidence,
@@ -48,7 +49,11 @@ import {
   unitSpan,
   type documentUnits,
 } from "../translation/document.js";
-import { mathSpans, scanMathSpans } from "../translation/service.js";
+import {
+  filterGlossaryForTexts,
+  mathSpans,
+  scanMathSpans,
+} from "../translation/service.js";
 import { locateQuote, locateQuotes } from "./locate.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -405,18 +410,76 @@ export function layersPlan(
 const KEYWORDS_LEAD_IN =
   /^(?:\*\*|__|\*|_)?\s*(?:key\s*-?\s*words?|index\s+terms|关键词|关键字|關鍵詞|關鍵字|キーワード|키워드|주제어)(?![\p{L}\p{N}-])\s*(?:\*\*|__|\*|_)?\s*[:：.．]?\s*(?:\*\*|__|\*|_)?\s*/iu;
 /**
+ * Named bibliographic or classification code prefixes (PACC, PACS, MSC, JEL,
+ * CCS, UDC, CLC, OCIS, DOI, 中图分类号, 文献标识码, 文章编号, etc.).
+ */
+const CLASSIFICATION_CODE_PREFIX =
+  /^(?:\*\*|__|\*|_)?\s*(?:PACC|PACS(?:\s+(?:numbers?|codes?|classifications?))?|MSC(?:\s*\d{4})?|JEL(?:\s+classifications?)?|CCS(?:\s+concepts?)?|UDC|CLC|OCIS(?:\s+codes?)?|DOI|中图(?:法)?分类号|分类号|文献标[识志]码|文章编号)(?![\p{L}\p{N}-])\s*(?:\*\*|__|\*|_)?\s*[:：]/iu;
+/** Generic short uppercase code prefix followed by a colon, e.g. "PACC: 8115; 8110". */
+const GENERIC_CODE_PREFIX =
+  /^(?:\*\*|__|\*|_)?\s*[A-Z]{2,8}(?:\s+\d{4})?\s*(?:\*\*|__|\*|_)?\s*[:：]\s*(.+)$/u;
+/** Whether a line is a classification/code entry rather than an author keyword. */
+function isClassificationCodeLine(text: string): boolean {
+  if (CLASSIFICATION_CODE_PREFIX.test(text)) return true;
+  const generic = GENERIC_CODE_PREFIX.exec(text);
+  if (!generic) return false;
+  const body = generic[1]!.replace(/[\s;；,，、.。]+$/u, "").trim();
+  if (!body || !/\d/u.test(body)) return false;
+  const tokens = body.split(/[\s,;；，、/()]+/u).filter(Boolean);
+  return (
+    tokens.length > 0 &&
+    tokens.every((tok) => /^(?:(?=.*\d)[A-Za-z0-9._+-]+|[A-Z])$/u.test(tok))
+  );
+}
+/**
  * One author keyword from the text of a unit with structure role
  * `keywords` (spec 10.7): a lead-in label, a list marker and closing
- * separators left out; null when nothing is left, that is the unit is
- * only the label.
+ * separators left out; null when nothing is left (only the label) or when the
+ * line is a classification/bibliographic code (PACC, PACS, MSC, JEL, CCS,
+ * 中图分类号, 文献标识码, etc.).
  */
 export function authorKeyword(text: string): string | null {
-  const t = flat(text)
-    .replace(/^(?:[-*+]|\d+[.)])\s+/u, "")
+  const cleaned = flat(text).replace(/^(?:[-*+]|\d+[.)])\s+/u, "");
+  if (!cleaned || isClassificationCodeLine(cleaned)) return null;
+  const t = cleaned
     .replace(KEYWORDS_LEAD_IN, "")
     .replace(/[\s;；,，、.。]+$/u, "")
     .trim();
-  return t || null;
+  if (!t || isClassificationCodeLine(t)) return null;
+  return t;
+}
+/**
+ * Extract and deduplicate author keywords (spec 10.7): each keyword appears
+ * at most once (ignoring whitespace runs, case and NFKC differences), keeping
+ * the first occurrence and adopting a translation from a duplicate if the
+ * first occurrence had none.
+ */
+export function authorKeywords(
+  entries: readonly {
+    readonly text: string;
+    readonly translation?: string | null;
+  }[],
+): { readonly item: string; readonly translation: string | null }[] {
+  const seen = new Map<string, { item: string; translation: string | null }>();
+  const out: { item: string; translation: string | null }[] = [];
+  for (const entry of entries) {
+    const item = authorKeyword(entry.text);
+    if (item === null) continue;
+    const translated = entry.translation
+      ? authorKeyword(entry.translation)
+      : null;
+    const key = layersKeywordKey(item.normalize("NFKC"));
+    const prev = seen.get(key);
+    if (prev) {
+      if (prev.translation === null && translated !== null)
+        prev.translation = translated;
+      continue;
+    }
+    const kept = { item, translation: translated };
+    seen.set(key, kept);
+    out.push(kept);
+  }
+  return out;
 }
 
 /** The headings, indented by level below the highest one. */
@@ -474,11 +537,25 @@ export function sectionInput(
     );
   return lines.join("\n") + "\n";
 }
+const glossaryBlock = (
+  glossary: readonly DocumentTranslationGlossaryEntry[] | undefined,
+  texts: readonly string[],
+): string[] => {
+  const matched = filterGlossaryForTexts(glossary, texts);
+  return matched.length
+    ? [
+        "",
+        "Glossary (use these exact translations for the listed terms):",
+        ...matched.map((g) => `- ${g.source} => ${g.translation}`),
+      ]
+    : [];
+};
+
 /**
  * The input of a section-line call: the notes of a section asked in parts.
  * For the translation part (`heading` given) only the title, the heading's
- * translation, the original section line (when given) and the notes: the
- * context would be in the original language.
+ * translation, the original section line (when given), any matching glossary
+ * entries and the notes: the context would be in the original language.
  */
 export function sectionLineInput(
   plan: LayersPlan,
@@ -486,6 +563,7 @@ export function sectionLineInput(
   notes: readonly { readonly short: string; readonly statement: string }[],
   heading?: string | null,
   originalLine?: string | null,
+  glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {
   return (
     [
@@ -498,6 +576,12 @@ export function sectionLineInput(
             ...(originalLine
               ? ["", "Original section line:", flat(originalLine)]
               : []),
+            ...glossaryBlock(glossary, [
+              plan.title ?? "",
+              group.heading?.line ?? "",
+              originalLine ?? "",
+              ...group.paragraphs.map((p) => p.source),
+            ]),
           ]),
       "",
       "Notes of its paragraphs:",
@@ -508,14 +592,16 @@ export function sectionLineInput(
 /**
  * The input of a translated section-line call when a section has an original
  * line but no translated paragraph notes (spec 10.5): the title, heading,
- * original section line, and any stored paragraph translations (capped to one
- * part's budget) for terminology.
+ * original section line, any matching glossary entries, and any stored
+ * paragraph translations (capped to one part's budget) for terminology.
  */
 export function sectionLineTranslationInput(
   plan: LayersPlan,
   heading: string | null,
   originalLine: string,
   paragraphs: readonly { readonly short: string; readonly text: string }[] = [],
+  glossary?: readonly DocumentTranslationGlossaryEntry[],
+  sourceTexts: readonly string[] = [],
 ): string {
   const lines = [
     `Title: ${plan.title ?? "(none)"}`,
@@ -524,6 +610,11 @@ export function sectionLineTranslationInput(
     "",
     "Original section line:",
     flat(originalLine),
+    ...glossaryBlock(glossary, [
+      plan.title ?? "",
+      originalLine,
+      ...sourceTexts,
+    ]),
   ];
   const kept: string[] = [];
   let budget = 0;
@@ -1089,7 +1180,23 @@ export function translationSectionInput(
   markdown: Uint8Array,
   part: { readonly index: number; readonly of: number } | null,
   originalLine: string | null = null,
+  glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {
+  const sectionId = paragraphs[0]?.paragraph.section_id ?? null;
+  const origHeading = sectionId
+    ? ([...plan.headings.values()].find((h) => h.section_id === sectionId)
+        ?.line ?? "")
+    : "";
+  const matchedGlossary = filterGlossaryForTexts(glossary, [
+    plan.title ?? "",
+    origHeading,
+    originalLine ?? "",
+    ...paragraphs.flatMap((t) => [
+      t.paragraph.source,
+      t.point.statement,
+      t.point.reason ?? "",
+    ]),
+  ]);
   return JSON.stringify({
     title: plan.title,
     section: heading,
@@ -1097,6 +1204,7 @@ export function translationSectionInput(
       ? { original_section_line: flat(originalLine) }
       : {}),
     part,
+    ...(matchedGlossary.length ? { glossary: matchedGlossary } : {}),
     paragraphs: paragraphs.map((t) => ({
       id: t.paragraph.short,
       kind: t.point.kind,
@@ -1232,10 +1340,18 @@ export function translationDocumentInput(
       readonly note: string;
     }[];
   }[],
+  glossary?: readonly DocumentTranslationGlossaryEntry[],
 ): string {
   const { summary, limits } = file.digest;
+  const matchedGlossary = filterGlossaryForTexts(glossary, [
+    plan.title ?? "",
+    summary.text,
+    ...limits.map((l) => l.text),
+    ...file.data.flatMap((d) => [d.quantity, d.value]),
+  ]);
   return JSON.stringify({
     title: plan.title,
+    ...(matchedGlossary.length ? { glossary: matchedGlossary } : {}),
     sections,
     write: {
       summary: summary.text,

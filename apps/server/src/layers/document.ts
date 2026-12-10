@@ -1236,6 +1236,7 @@ export class DocumentLayersService {
     summary: Record<string, unknown>;
   }> {
     const language = stored.target_language;
+    const glossary = stored.glossary;
     const calls: Calls = { usage, model: null, answered: 0 };
     const dropped: PartDropped = {
       points: 0,
@@ -1308,6 +1309,7 @@ export class DocumentLayersService {
           markdown,
           part,
           originalLine,
+          glossary,
         ),
         media_type: "application/json",
         schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
@@ -1411,6 +1413,7 @@ export class DocumentLayersService {
             written,
             heading,
             originalLine.statement,
+            glossary,
           )
         : sectionLineTranslationInput(
             plan,
@@ -1420,6 +1423,11 @@ export class DocumentLayersService {
               const text = unitText.get(p.unit_id);
               return text ? [{ short: p.short, text }] : [];
             }),
+            glossary,
+            [
+              group.heading?.line ?? "",
+              ...group.paragraphs.map((p) => p.source),
+            ],
           );
     };
     await Promise.all(
@@ -1502,7 +1510,12 @@ export class DocumentLayersService {
       },
       attempts: number,
     ) => {
-      const user = translationDocumentInput(plan, slice, sectionSummaries());
+      const user = translationDocumentInput(
+        plan,
+        slice,
+        sectionSummaries(),
+        glossary,
+      );
       for (let attempt = 0; attempt < attempts; attempt++) {
         const reply = await ask({
           system: documentSystem,
@@ -1628,10 +1641,18 @@ export class DocumentLayersService {
           const heading = headings.get(t.paragraph.section_id) ?? null;
           const reply = await ask({
             system,
-            user: translationSectionInput(plan, heading, [t], markdown, {
-              index: 1,
-              of: 1,
-            }),
+            user: translationSectionInput(
+              plan,
+              heading,
+              [t],
+              markdown,
+              {
+                index: 1,
+                of: 1,
+              },
+              null,
+              glossary,
+            ),
             media_type: "application/json",
             schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
             version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,

@@ -21,7 +21,7 @@ import {
   type LayersReadUnitRef,
   type LayersRelationWord,
 } from "@sciretriever/contracts";
-import { authorKeyword, figureCaption, unitSentences } from "./check.js";
+import { authorKeywords, figureCaption, unitSentences } from "./check.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const BLOCK_LABELS = { figure: "图", scheme: "示意图", table: "表" } as const;
@@ -81,6 +81,7 @@ export class LayersReader {
   private readonly index = new Map<string, number>();
   private readonly segments = new Map<string, Segment>();
   private readonly titles = new Map<string, string | null>();
+  private readonly translatedTitles = new Map<string, string>();
   private readonly unitTranslations = new Map<string, string>();
   untranslated = 0;
   constructor(private readonly c: LayersReadContext) {
@@ -93,6 +94,16 @@ export class LayersReader {
     for (const u of c.translation?.units ?? [])
       if (u.translation !== null)
         this.unitTranslations.set(u.unit_id, u.translation);
+    for (const s of c.structure.segments) {
+      if (
+        s.kind !== "heading" ||
+        !s.section_id ||
+        this.translatedTitles.has(s.section_id)
+      )
+        continue;
+      const t = this.unitTranslations.get(s.segment_id);
+      if (t && flat(t)) this.translatedTitles.set(s.section_id, flat(t));
+    }
   }
   private get part() {
     return this.c.file.translation;
@@ -101,7 +112,19 @@ export class LayersReader {
     return decoder.decode(this.c.markdown.subarray(start, end));
   }
   sectionTitle(section_id: string | null) {
-    return section_id === null ? null : (this.titles.get(section_id) ?? null);
+    if (section_id === null) return null;
+    if (this.c.mode === "translation")
+      return (
+        this.translatedTitles.get(section_id) ??
+        this.titles.get(section_id) ??
+        null
+      );
+    return this.titles.get(section_id) ?? null;
+  }
+  private translatedSectionTitle(section_id: string | null) {
+    return section_id === null
+      ? null
+      : (this.translatedTitles.get(section_id) ?? null);
   }
   private paragraph(segment_id: string) {
     return this.index.get(segment_id) ?? 1;
@@ -154,14 +177,18 @@ export class LayersReader {
    * out. Machine keywords in files written 2026-11-29 are not read.
    */
   keywords(): LayersReadKeywords {
-    const author = this.c.structure.segments.flatMap((s) => {
-      if (s.kind === "heading" || this.c.roles.get(s.segment_id) !== "keywords")
-        return [];
-      const item = authorKeyword(this.text(s.start_utf8, s.end_utf8));
-      if (item === null) return [];
-      const t = this.unitTranslations.get(s.segment_id);
-      return [{ item, translation: t ? authorKeyword(t) : null }];
-    });
+    const author = authorKeywords(
+      this.c.structure.segments.flatMap((s) =>
+        s.kind === "heading" || this.c.roles.get(s.segment_id) !== "keywords"
+          ? []
+          : [
+              {
+                text: this.text(s.start_utf8, s.end_utf8),
+                translation: this.unitTranslations.get(s.segment_id) ?? null,
+              },
+            ],
+      ),
+    );
     const found = author;
     const source = author.length ? ("author" as const) : null;
     const items = found.map((k) => k.item);
@@ -451,6 +478,7 @@ export class LayersReader {
       statement: s?.statement ?? null,
       label: s?.label ?? null,
     };
+    const translatedTitle = this.translatedSectionTitle(section_id);
     // A section without a line has nothing to translate.
     if (!s)
       return (
@@ -458,13 +486,24 @@ export class LayersReader {
           ? original
           : this.c.mode === "translation"
             ? { ...original, translated: false }
-            : { ...original, translation: { statement: null, label: null } }
+            : {
+                ...original,
+                translation: {
+                  title: translatedTitle,
+                  statement: null,
+                  label: null,
+                },
+              }
       ) as LayersReadSection;
     const t = this.part?.sections[index] ?? null;
     return this.mode(
       original,
       t ? { statement: t.statement, label: t.label ?? s.label } : null,
-      { statement: t?.statement ?? null, label: t?.label ?? null },
+      {
+        title: translatedTitle,
+        statement: t?.statement ?? null,
+        label: t?.label ?? null,
+      },
     ) as LayersReadSection;
   }
   /** The lines of the given sections, in the document's order. */
@@ -597,7 +636,16 @@ export function layersMarkdownPoint(
 /** A section's heading (untitled sections get none) and its line. */
 export function layersMarkdownSection(section: LayersReadSection): string {
   const out: string[] = [];
-  if (section.title) out.push(`## ${flat(section.title)}`, "");
+  if (section.title) {
+    const title = flat(section.title);
+    const translatedTitle = section.translation?.title
+      ? flat(section.translation.title)
+      : null;
+    out.push(
+      `## ${title}${translatedTitle && translatedTitle !== title ? `（${translatedTitle}）` : ""}`,
+      "",
+    );
+  }
   if (section.statement) out.push(`*节旨：${section.statement}*`, "");
   if (section.translation?.statement)
     out.push(`*${section.translation.statement}*`, "");

@@ -181,6 +181,7 @@ export interface LayersReadSection {
   readonly label: string | null;
   readonly translated?: boolean;
   readonly translation?: {
+    readonly title: string | null;
     readonly statement: string | null;
     readonly label: string | null;
   };
@@ -633,8 +634,14 @@ function sectionLine(v: unknown, mode: DocumentSliceText): LayersReadSection {
     statement: nullableString(r.statement),
     label: nullableString(r.label),
     ...modeFields(r, mode, (t) => {
-      const x = exact(t, ["statement", "label"]);
+      const rec = record(t);
+      const x = exact(rec, [
+        ...(Object.hasOwn(rec, "title") ? ["title"] : []),
+        "statement",
+        "label",
+      ]);
       return {
+        title: x.title === undefined ? null : nullableString(x.title),
         statement: nullableString(x.statement),
         label: nullableString(x.label),
       };
