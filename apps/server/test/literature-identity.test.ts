@@ -12,6 +12,7 @@ function observation(
   n: number,
   input: {
     doi?: string;
+    identifiers?: readonly { namespace: string; value: string }[];
     version_role?: "published" | "preprint" | "accepted-manuscript";
     links?: readonly {
       record_id: string | null;
@@ -35,7 +36,9 @@ function observation(
     metadata: {
       ...FIXTURE_LITERATURE.metadata,
       title: `Observed title ${n}`,
-      identifiers: input.doi ? [{ namespace: "doi", value: input.doi }] : [],
+      identifiers:
+        input.identifiers ??
+        (input.doi ? [{ namespace: "doi", value: input.doi }] : []),
     },
     version_role: input.version_role ?? "published",
     version_links: input.links ?? [],
@@ -183,3 +186,89 @@ it("uses the identifier index beyond ten thousand Literatures", async () => {
     await rm(home, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("links a published observation to an existing arXiv preprint under one MetaLiterature without merging them", async () => {
+  const env = await setup();
+  try {
+    const preprint = await env.app.identity.observe(
+      observation(31, {
+        version_role: "preprint",
+        identifiers: [
+          { namespace: "doi", value: "10.48550/arxiv.2107.14449" },
+          { namespace: "arxiv", value: "2107.14449" },
+        ],
+      }),
+    );
+    expect(preprint).toMatchObject({ disposition: "accepted", created: true });
+    if (preprint.disposition !== "accepted")
+      throw new Error("unexpected preprint decision");
+
+    const published = await env.app.identity.observe(
+      observation(32, {
+        version_role: "published",
+        doi: "10.1007/978-3-030-87592-3_5",
+        links: [
+          {
+            record_id: null,
+            identifiers: [{ namespace: "arxiv", value: "2107.14449" }],
+          },
+        ],
+      }),
+    );
+    expect(published).toMatchObject({ disposition: "accepted", created: true });
+    if (published.disposition !== "accepted")
+      throw new Error("unexpected published decision");
+
+    expect(published.literature_id).not.toBe(preprint.literature_id);
+    expect(published.meta_literature_id).toBe(preprint.meta_literature_id);
+
+    const preprintRow = await env.app.database.getLiterature(
+      preprint.literature_id,
+    );
+    const publishedRow = await env.app.database.getLiterature(
+      published.literature_id,
+    );
+    expect(preprintRow?.version_role).toBe("preprint");
+    expect(publishedRow?.version_role).toBe("published");
+    expect(publishedRow?.metadata.identifiers).toEqual([
+      { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
+    ]);
+  } finally {
+    await env.close();
+  }
+});
+
+it("does not create a placeholder Literature when a version_link target is not in the library", async () => {
+  const env = await setup();
+  try {
+    const before = (await env.app.library.search({ query: {} })).total_count;
+    const published = await env.app.identity.observe(
+      observation(33, {
+        version_role: "published",
+        doi: "10.1007/978-3-030-87592-3_99",
+        links: [
+          {
+            record_id: null,
+            identifiers: [{ namespace: "arxiv", value: "2107.99999" }],
+          },
+        ],
+      }),
+    );
+    expect(published).toMatchObject({ disposition: "accepted", created: true });
+    if (published.disposition !== "accepted")
+      throw new Error("unexpected published decision");
+
+    const after = await env.app.library.search({ query: {} });
+    expect(after.total_count).toBe(before + 1);
+    expect(
+      after.items.some((item) =>
+        item.literature.metadata.identifiers.some(
+          (ident) =>
+            ident.namespace === "arxiv" && ident.value === "2107.99999",
+        ),
+      ),
+    ).toBe(false);
+  } finally {
+    await env.close();
+  }
+});

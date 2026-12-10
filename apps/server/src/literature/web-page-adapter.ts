@@ -1,4 +1,5 @@
 import {
+  arxivIdFromDataCiteDoi,
   EMPTY_METADATA,
   parseLiteratureMetadata,
   parsePublicSourceUrl,
@@ -178,9 +179,7 @@ export function decodeWebPage(value: unknown) {
   const arxivValue =
     clueArxiv(page.url)[0] ??
     clueArxiv(`arXiv:${first("citation_arxiv_id") ?? ""}`)[0] ??
-    (doi?.value.startsWith("10.48550/arxiv.")
-      ? clueArxiv(`arXiv:${doi.value.slice("10.48550/arxiv.".length)}`)[0]
-      : null) ??
+    (doi ? arxivIdFromDataCiteDoi(doi.value) : null) ??
     null;
   const absolute = (value: string | null) => {
     if (!value) return null;

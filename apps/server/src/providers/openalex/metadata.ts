@@ -1,6 +1,9 @@
 import { parseProviderObservation } from "../shared/metadata-values.js";
 import {
+  arxivIdFromDataCiteDoi,
   canonicalJsonBytes,
+  dataCiteDoiFromArxivId,
+  parseIdentifier,
   sha256,
   type MetadataObservation,
   type ProviderLiteratureKey,
@@ -172,6 +175,20 @@ function observation(
   const location = bestLocation.pdf_url ?? oa.oa_url;
   const pdf = safeUrl(location);
 
+  const arxivFromDoi = doi ? arxivIdFromDataCiteDoi(doi) : null;
+  const versionRole = arxivFromDoi
+    ? ("preprint" as const)
+    : ("published" as const);
+  const identifiers = doi
+    ? arxivFromDoi
+      ? [{ namespace: "doi", value: doi }, arxivFromDoi]
+      : [{ namespace: "doi", value: doi }]
+    : [{ namespace: "openalex", value: sourceRecordId }];
+  const linkedArxiv = arxivFromDoi ? null : openAlexLinkedArxiv(record);
+  const versionLinks: readonly ProviderLiteratureKey[] = linkedArxiv
+    ? [{ record_id: null, identifiers: [linkedArxiv] }]
+    : [];
+
   return parseProviderObservation({
     observation_id: options.observationId,
     provenance: {
@@ -199,14 +216,12 @@ function observation(
         [text(biblio.first_page), text(biblio.last_page)]
           .filter(Boolean)
           .join("-") || null,
-      identifiers: doi
-        ? [{ namespace: "doi", value: doi }]
-        : [{ namespace: "openalex", value: sourceRecordId }],
+      identifiers,
       keywords: [],
       subject_terms,
     },
-    version_role: "published",
-    version_links: [],
+    version_role: versionRole,
+    version_links: versionLinks,
     declared_keywords: [],
     reference_texts: [],
     reference_count: Array.isArray(record.referenced_works)
@@ -220,7 +235,7 @@ function observation(
             kind: "direct-file",
             media_type: "application/pdf",
             asset_role: "primary-pdf",
-            version_role: "published",
+            version_role: versionRole,
             access_status: "open",
             license: null,
           },
@@ -233,6 +248,23 @@ function size(value: number | undefined): number {
   if (!Number.isSafeInteger(result) || result < 1 || result > 200)
     throw new TypeError("OpenAlex page size is invalid");
   return result;
+}
+
+function openAlexLinkedArxiv(
+  record: Record<string, unknown>,
+): { readonly namespace: "arxiv"; readonly value: string } | null {
+  const ids =
+    record.ids && typeof record.ids === "object" && !Array.isArray(record.ids)
+      ? (record.ids as Record<string, unknown>)
+      : null;
+  const rawArxiv = ids ? text(ids.arxiv) : null;
+  if (!rawArxiv) return null;
+  try {
+    const parsed = parseIdentifier({ namespace: "arxiv", value: rawArxiv });
+    return { namespace: "arxiv", value: parsed.value.toLowerCase() };
+  } catch {
+    return null;
+  }
 }
 
 function workKey(record: Record<string, unknown>): {
@@ -281,6 +313,12 @@ function openAlexLookupId(key: ProviderLiteratureKey): string {
       (item) => item.namespace === namespace,
     );
     if (identifier) return `${namespace}:${identifier.value}`;
+  }
+  const arxiv = key.identifiers.find((item) => item.namespace === "arxiv");
+  if (arxiv) {
+    const doi = dataCiteDoiFromArxivId(arxiv.value);
+    if (!doi) throw new TypeError("OpenAlex arXiv id is invalid");
+    return `doi:${doi}`;
   }
   throw new TypeError("OpenAlex lookup key is unsupported");
 }

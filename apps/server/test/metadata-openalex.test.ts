@@ -4,6 +4,10 @@ import {
   OpenAlexRestAdapter,
   topicSearchQuery,
 } from "../src/index.js";
+import {
+  IntakeRecognitionService,
+  metadataRecognitionSources,
+} from "../src/literature/intake-recognition.js";
 
 const work = (id: string, title: string) => ({
   id: `https://openalex.org/${id}`,
@@ -349,4 +353,225 @@ it("bounds OpenAlex topic-search per_page by min(pageSize, remaining) without al
   );
   expect(citeResult.raw_item_count).toBe(1);
   expect(new URL(citeCalls[0]!).searchParams.get("per_page")).toBe("2");
+});
+
+it("translates arXiv identifiers (new, old, and versioned) into DataCite DOI lookups, marks arXiv-DOI records as preprints, and puts published ids.arxiv into version_links", async () => {
+  const calls: string[] = [];
+  const adapter = new OpenAlexRestAdapter({
+    origin: "https://api.openalex.test",
+    observationId: (() => {
+      let i = 0;
+      return () => `00000000-0000-4000-9300-${String(++i).padStart(12, "0")}`;
+    })(),
+    provenanceId: () => "00000000-0000-4000-9400-000000000001",
+    clock: () => "2026-09-11T00:00:00Z",
+    transport: {
+      async request(url) {
+        calls.push(url);
+        const decodedPath = decodeURIComponent(new URL(url).pathname);
+        if (decodedPath === "/works/doi:10.48550/arxiv.2009.06819")
+          return {
+            ...work("W2009", "MatScIE synthetic title"),
+            doi: "https://doi.org/10.48550/arXiv.2009.06819",
+            ids: {
+              openalex: "https://openalex.org/W2009",
+              doi: "https://doi.org/10.48550/arXiv.2009.06819",
+              arxiv: "https://arxiv.org/abs/2009.06819",
+            },
+          };
+        if (decodedPath === "/works/doi:10.48550/arxiv.hep-th/9901001")
+          return {
+            ...work("W9901", "Legacy arXiv synthetic title"),
+            doi: "https://doi.org/10.48550/arxiv.hep-th/9901001",
+          };
+        if (decodedPath === "/works/doi:10.48550/arxiv.2107.14449")
+          return {
+            ...work("W2107", "Published arXiv synthetic title"),
+            doi: "https://doi.org/10.1007/978-3-030-87592-3_5",
+            ids: {
+              openalex: "https://openalex.org/W2107",
+              doi: "https://doi.org/10.1007/978-3-030-87592-3_5",
+              arxiv: "https://arxiv.org/abs/2107.14449",
+            },
+          };
+        if (decodedPath === "/works/pmid:12345678")
+          return {
+            ...work("WPM", "PubMed synthetic title"),
+            doi: "https://doi.org/10.1000/pubmed-paper",
+          };
+        throw new Error(`unexpected OpenAlex lookup: ${url}`);
+      },
+    },
+  });
+  const service = new MetadataService({
+    lookup_ports: [adapter],
+    topic_search_ports: [adapter],
+  });
+
+  for (const raw of ["2009.06819", "2009.06819v2"]) {
+    const res = await service.lookup({
+      provider_name: "openalex",
+      key: {
+        record_id: null,
+        identifiers: [{ namespace: "arxiv", value: raw }],
+      },
+      scan_limit: 1,
+    });
+    expect(res.outcome).toBe("SCAN_LIMIT_REACHED");
+    const obs = res.observations[0]!;
+    expect(obs.version_role).toBe("preprint");
+    expect(obs.asset_hints[0]?.version_role).toBe("preprint");
+    expect(obs.metadata.identifiers).toEqual([
+      { namespace: "doi", value: "10.48550/arxiv.2009.06819" },
+      { namespace: "arxiv", value: "2009.06819" },
+    ]);
+    expect(obs.version_links).toEqual([]);
+  }
+
+  for (const raw of ["hep-th/9901001", "hep-th/9901001v1"]) {
+    const res = await service.lookup({
+      provider_name: "openalex",
+      key: {
+        record_id: null,
+        identifiers: [{ namespace: "arxiv", value: raw }],
+      },
+      scan_limit: 1,
+    });
+    expect(res.outcome).toBe("SCAN_LIMIT_REACHED");
+    const obs = res.observations[0]!;
+    expect(obs.version_role).toBe("preprint");
+    expect(obs.metadata.identifiers).toEqual([
+      { namespace: "doi", value: "10.48550/arxiv.hep-th/9901001" },
+      { namespace: "arxiv", value: "hep-th/9901001" },
+    ]);
+    expect(obs.version_links).toEqual([]);
+  }
+
+  const publishedLookup = await service.lookup({
+    provider_name: "openalex",
+    key: {
+      record_id: null,
+      identifiers: [{ namespace: "arxiv", value: "2107.14449" }],
+    },
+    scan_limit: 1,
+  });
+  const pubObs = publishedLookup.observations[0]!;
+  expect(pubObs.version_role).toBe("published");
+  expect(pubObs.asset_hints[0]?.version_role).toBe("published");
+  expect(pubObs.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
+  ]);
+  expect(pubObs.version_links).toEqual([
+    {
+      record_id: null,
+      identifiers: [{ namespace: "arxiv", value: "2107.14449" }],
+    },
+  ]);
+
+  const pmidRes = await service.lookup({
+    provider_name: "openalex",
+    key: {
+      record_id: null,
+      identifiers: [{ namespace: "pmid", value: "12345678" }],
+    },
+    scan_limit: 1,
+  });
+  expect(pmidRes.observations[0]?.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1000/pubmed-paper" },
+  ]);
+
+  expect(calls.map((u) => new URL(u).pathname)).toEqual([
+    "/works/doi%3A10.48550%2Farxiv.2009.06819",
+    "/works/doi%3A10.48550%2Farxiv.2009.06819",
+    "/works/doi%3A10.48550%2Farxiv.hep-th%2F9901001",
+    "/works/doi%3A10.48550%2Farxiv.hep-th%2F9901001",
+    "/works/doi%3A10.48550%2Farxiv.2107.14449",
+    "/works/pmid%3A12345678",
+  ]);
+
+  // Step 2 intake recognition succeeds via OpenAlex arXiv lookup without falling through to step 3 search.
+  calls.length = 0;
+  const recognition = new IntakeRecognitionService(
+    metadataRecognitionSources({
+      service,
+      lookup_selection: ["openalex"],
+      topic_selection: ["openalex"],
+      reference_selection: [],
+    } as never),
+  );
+  const matched = await recognition.recognize(
+    {
+      identifiers: [{ namespace: "arxiv", value: "2009.06819" }],
+      titles: ["MatScIE synthetic title"],
+      text: "MatScIE synthetic title\nAda Lovelace 2026",
+      corroboration: "MatScIE synthetic title\nAda Lovelace 2026",
+      fallback: "MatScIE synthetic title",
+    },
+    new AbortController().signal,
+  );
+  expect(matched.recognition).toMatchObject({ state: "recognized", step: 2 });
+  expect(matched.observation?.version_role).toBe("preprint");
+  expect(matched.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.48550/arxiv.2009.06819" },
+    { namespace: "arxiv", value: "2009.06819" },
+  ]);
+  expect(calls).toHaveLength(1);
+  expect(new URL(calls[0]!).pathname).toBe(
+    "/works/doi%3A10.48550%2Farxiv.2009.06819",
+  );
+
+  // Published work with publisher DOI + version_links arXiv passes all step 2 paths
+  // (file recognize, named lookup 6.4.12, and recognizeByIdentifier).
+  calls.length = 0;
+  const publishedMatched = await recognition.recognize(
+    {
+      identifiers: [{ namespace: "arxiv", value: "2107.14449" }],
+      titles: ["Published arXiv synthetic title"],
+      text: "Published arXiv synthetic title\nAda Lovelace 2026",
+      corroboration: "Published arXiv synthetic title\nAda Lovelace 2026",
+      fallback: "Published arXiv synthetic title",
+    },
+    new AbortController().signal,
+  );
+  expect(publishedMatched.recognition).toMatchObject({
+    state: "recognized",
+    step: 2,
+  });
+  expect(publishedMatched.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
+  ]);
+  expect(publishedMatched.observation?.version_links).toEqual([
+    {
+      record_id: null,
+      identifiers: [{ namespace: "arxiv", value: "2107.14449" }],
+    },
+  ]);
+  expect(calls).toHaveLength(1);
+
+  const namedMatched = await recognition.recognizeNamed(
+    { identifier: { namespace: "arxiv", value: "2107.14449" } },
+    publishedMatched.metadata,
+    new AbortController().signal,
+  );
+  expect(namedMatched.recognition).toMatchObject({
+    state: "recognized",
+    step: 2,
+  });
+  expect(namedMatched.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
+  ]);
+
+  const byIdMatched = await recognition.recognizeByIdentifier(
+    { namespace: "arxiv", value: "2107.14449" },
+    "Published arXiv synthetic title\nAda Lovelace 2026",
+    new AbortController().signal,
+    ["Published arXiv synthetic title"],
+  );
+  expect(byIdMatched.recognition).toMatchObject({
+    state: "recognized",
+    step: 2,
+  });
+  expect(byIdMatched.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
+  ]);
 });

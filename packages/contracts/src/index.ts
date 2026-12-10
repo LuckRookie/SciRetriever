@@ -1235,6 +1235,29 @@ export function parseIdentifier(value: unknown): Identifier {
   }
   return Object.freeze({ namespace, value: identifier });
 }
+const ARXIV_DATACITE_DOI_PREFIX = "10.48550/arxiv.";
+/** Extracts the base arXiv identifier from a DataCite arXiv DOI (`10.48550/arxiv.*`), or null. */
+export function arxivIdFromDataCiteDoi(doi: string): Identifier | null {
+  try {
+    const parsedDoi = parseIdentifier({ namespace: "doi", value: doi });
+    if (!parsedDoi.value.startsWith(ARXIV_DATACITE_DOI_PREFIX)) return null;
+    const raw = parsedDoi.value.slice(ARXIV_DATACITE_DOI_PREFIX.length);
+    return parseIdentifier({ namespace: "arxiv", value: raw.toLowerCase() });
+  } catch (error) {
+    if (error instanceof ContractValidationError) return null;
+    throw error;
+  }
+}
+/** Converts an arXiv identifier (new/old, with or without version) to its DataCite DOI, or null. */
+export function dataCiteDoiFromArxivId(arxiv: string): string | null {
+  try {
+    const parsed = parseIdentifier({ namespace: "arxiv", value: arxiv });
+    return `${ARXIV_DATACITE_DOI_PREFIX}${parsed.value.toLowerCase()}`;
+  } catch (error) {
+    if (error instanceof ContractValidationError) return null;
+    throw error;
+  }
+}
 export function parseAffiliation(
   value: unknown,
   path: readonly string[] = [],

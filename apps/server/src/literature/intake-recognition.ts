@@ -230,6 +230,18 @@ function isNonWorkObservation(observation: MetadataObservation): boolean {
     observation.source_type?.trim().toLowerCase() === "component"
   );
 }
+/** Step 2 identifier match: wanted identifier is on the record itself or one of its version links. */
+function observationHasIdentifier(
+  observation: MetadataObservation,
+  wanted: Identifier,
+): boolean {
+  const matches = (found: Identifier) =>
+    found.namespace === wanted.namespace && found.value === wanted.value;
+  return (
+    observation.metadata.identifiers.some(matches) ||
+    observation.version_links.some((link) => link.identifiers.some(matches))
+  );
+}
 function identity(metadata: LiteratureMetadata) {
   const id =
     metadata.identifiers.find((i) => i.namespace === "doi") ??
@@ -407,10 +419,7 @@ export class IntakeRecognitionService {
             (o) =>
               !isNonWorkObservation(o) &&
               !!o.metadata.title &&
-              o.metadata.identifiers.some(
-                (i) =>
-                  i.namespace === wanted.namespace && i.value === wanted.value,
-              ),
+              observationHasIdentifier(o, wanted),
           );
           if (found) return this.accept(found, 2);
         }
@@ -483,11 +492,7 @@ export class IntakeRecognitionService {
           if (isNonWorkObservation(observation)) continue;
           const title = observation.metadata.title;
           if (
-            observation.metadata.identifiers.some(
-              (found) =>
-                found.namespace === identifier.namespace &&
-                found.value === identifier.value,
-            ) &&
+            observationHasIdentifier(observation, identifier) &&
             titleInClues(title, clues)
           )
             return this.accept(observation, 2);
@@ -546,12 +551,8 @@ export class IntakeRecognitionService {
             if (isNonWorkObservation(observation)) continue;
             const title = observation.metadata.title;
             if (
-              observation.metadata.identifiers.some((found) =>
-                clues.identifiers.some(
-                  (wanted) =>
-                    wanted.namespace === found.namespace &&
-                    wanted.value === found.value,
-                ),
+              clues.identifiers.some((wanted) =>
+                observationHasIdentifier(observation, wanted),
               ) &&
               titleInClues(title, clues)
             )
