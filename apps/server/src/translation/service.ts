@@ -41,10 +41,73 @@ Keep unchanged: numbers, units of measurement, chemical formulas and compound la
 Write every label of a figure, a table or a scheme, at the start of a caption and wherever the text refers to one, as "${w.figure} 8", "${w.table} 3", "${w.scheme} 1": that word, one space, then the number exactly as the original writes it (with its letters and parts, such as S2, 3a, 2b–d or II). Never leave such a label in the original language.
 Return every id once with its translation, and nothing else.`;
 }
+/**
+ * Inline (`$...$`) and display (`$$...$$`) math spans as UTF-16 `[start, end)`
+ * ranges, scanned left to right (spec 9.3).
+ *
+ * - `\` escapes the following character both outside and inside math.
+ * - At `$$`, matches a non-empty `$$...$$` block before a blank line (`\n\n`);
+ *   if unclosed, skips only the leading `$` so a following formula can match.
+ * - At a single `$`, requires a non-whitespace character immediately after the
+ *   opening `$` so a stray `$` after a closed formula (e.g.
+ *   `$p_{\mathrm{z}}$$ character nonbonding $sp^2$`) never swallows plain text
+ *   into a fake math span up to the next formula's opening `$`.
+ */
+export function scanMathSpans(
+  text: string,
+): readonly (readonly [number, number])[] {
+  const spans: [number, number][] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (text[i] !== "$") continue;
+    if (text[i + 1] === "$") {
+      let end = -1;
+      for (let j = i + 2; j < text.length - 1; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === "\n" && text[j + 1] === "\n") break;
+        if (text[j] === "$" && text[j + 1] === "$") {
+          if (j > i + 2) end = j + 2;
+          break;
+        }
+      }
+      if (end > 0) {
+        spans.push([i, end]);
+        i = end - 1;
+      }
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === undefined || /\s/u.test(next)) continue;
+    let end = -1;
+    for (let j = i + 1; j < text.length; j++) {
+      if (text[j] === "\\") {
+        j++;
+        continue;
+      }
+      if (text[j] === "\n" && text[j + 1] === "\n") break;
+      if (text[j] === "$") {
+        end = j + 1;
+        break;
+      }
+    }
+    if (end > 0) {
+      spans.push([i, end]);
+      i = end - 1;
+    }
+  }
+  return spans;
+}
 /** Inline and display math, the spans kept byte for byte (spec 9.3). */
-const MATH = /\$\$[\s\S]+?\$\$|\$(?:\\[\s\S]|[^$\\])+?\$/gu;
 export function mathSpans(text: string): string[] {
-  return [...text.matchAll(MATH)].map((m) => m[0]).sort();
+  return scanMathSpans(text)
+    .map(([start, end]) => text.slice(start, end))
+    .sort();
 }
 /**
  * A unit as sent to the model: NFKC and single spaces outside math, line
@@ -54,9 +117,9 @@ export function normalizeUnitText(text: string): string {
   let out = "",
     at = 0;
   const plain = (s: string) => s.normalize("NFKC").replace(/[^\S\n]+/gu, " ");
-  for (const m of text.matchAll(MATH)) {
-    out += plain(text.slice(at, m.index)) + m[0];
-    at = m.index + m[0].length;
+  for (const [start, end] of scanMathSpans(text)) {
+    out += plain(text.slice(at, start)) + text.slice(start, end);
+    at = end;
   }
   return (out + plain(text.slice(at))).trim();
 }

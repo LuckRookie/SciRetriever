@@ -34,6 +34,7 @@ import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
 import {
   TranslationError,
   mathSpans,
+  scanMathSpans,
   type TranslationService,
   type UnitTranslationUsage,
 } from "./service.js";
@@ -213,11 +214,19 @@ function writing(language: TranslationLanguage): string {
 /** Majority writing system of the units, formulas left out (spec 9.3 step 2). */
 export function majorityWriting(texts: readonly string[]): string | null {
   const counts = new Map<Script, number>();
-  for (const text of texts)
-    for (const char of text.replace(/\$\$[\s\S]+?\$\$|\$[^$]+\$/gu, " ")) {
+  for (const text of texts) {
+    let at = 0;
+    const plain: string[] = [];
+    for (const [start, end] of scanMathSpans(text)) {
+      plain.push(text.slice(at, start));
+      at = end;
+    }
+    plain.push(text.slice(at));
+    for (const char of plain.join(" ")) {
       const s = script(char);
       if (s) counts.set(s, (counts.get(s) ?? 0) + 1);
     }
+  }
   const han = counts.get("han") ?? 0,
     kana = counts.get("kana") ?? 0;
   // Japanese writes Han with kana; a tenth of kana tells it from Chinese.

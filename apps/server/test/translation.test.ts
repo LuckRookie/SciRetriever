@@ -22,6 +22,8 @@ import {
 import { TranslationCache } from "../src/translation/cache.js";
 import {
   documentTranslationSystem,
+  mathSpans,
+  normalizeUnitText,
   TRANSLATION_PROMPT_VERSION,
   TranslationService,
   normalizeTranslationText,
@@ -578,4 +580,100 @@ it("shows the print with no translation when none is stored in the language aske
   ]);
   expect(await full.summary(ID, "zh-Hans")).toMatchObject({ state: "stale" });
   expect(languages).toEqual(["ja", "zh-Hans"]);
+});
+
+it("scans adjacent inline, display, and stray-dollar formulas without swallowing plain text", async () => {
+  // Real sentence from 035740bf (¶75, block 20549cf6): stray `$` after `$p_{\mathrm{z}}$`.
+  const realSentence =
+    "In addition, since the number of adatoms equals the number of rest atoms, the surface is non-metallic, i.e., the distorted  $p^3$ surface states are full and the predominately  $p_{\\mathrm{z}}$$ character nonbonding  $sp^2$ surface states are empty.";
+  expect(mathSpans(realSentence)).toEqual([
+    "$p^3$",
+    "$p_{\\mathrm{z}}$",
+    "$sp^2$",
+  ]);
+  expect(normalizeUnitText(realSentence)).toContain(
+    "$p_{\\mathrm{z}}$$ character nonbonding $sp^2$",
+  );
+
+  expect(mathSpans("$a$$b$")).toEqual(["$a$", "$b$"]);
+  expect(mathSpans("$a$$b$ and $c$$d$")).toEqual(["$a$", "$b$", "$c$", "$d$"]);
+  expect(mathSpans("$(2\\times 1)$$\\pi$-bonded chain")).toEqual([
+    "$(2\\times 1)$",
+    "$\\pi$",
+  ]);
+  expect(mathSpans("$x$ and $y$")).toEqual(["$x$", "$y$"]);
+  expect(mathSpans("Given $x$ and $y$, $$E=mc^2$$ yields $E$.")).toEqual([
+    "$$E=mc^2$$",
+    "$E$",
+    "$x$",
+    "$y$",
+  ]);
+  expect(mathSpans("$a$$$E=mc^2$$ and $$F=ma$$$b$")).toEqual([
+    "$$E=mc^2$$",
+    "$$F=ma$$",
+    "$a$",
+    "$b$",
+  ]);
+  expect(mathSpans("costs \\$5 and $x = \\$1$ plus $a\\\\$")).toEqual([
+    "$a\\\\$",
+    "$x = \\$1$",
+  ]);
+
+  // TranslationService.translateUnits accepts the translated real sentence whether the
+  // model drops or keeps the stray `$`, without rejecting formulas.
+  const dir = await mkdtemp(join(tmpdir(), "translation-math-"));
+  dirs.push(dir);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  const translated =
+    "此外，由于吸附原子数等于剩余原子数，表面呈非金属性，即畸变的 $p^3$ 表面态被填满，而主要呈 $p_{\\mathrm{z}}$ 特征的非键 $sp^2$ 表面态为空。";
+  let calls = 0;
+  const rt = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider: "fixture",
+      model: "p/a",
+      capabilities: ["structured_text"],
+      reasoning: "medium",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: 10_000,
+      adapter: {
+        provider: "fixture",
+        model: "p/a",
+        execute: async () => {
+          calls++;
+          return {
+            kind: "structured",
+            value: { translations: [{ id: "u1", translation: translated }] },
+            provenance: {
+              provider: "fixture",
+              model: "p/a",
+              usage: { input_tokens: 20, output_tokens: 20 },
+            },
+          };
+        },
+      },
+    },
+  ]);
+  try {
+    const svc = new TranslationService({
+      models: ["p/a"],
+      defaultModel: "p/a",
+      runtime: () => rt,
+      cache,
+    });
+    const out = await svc.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "u75", text: realSentence }],
+      },
+      "zh-Hans",
+    );
+    expect(calls).toBe(1);
+    expect(out.translations.get("u75")?.translation).toBe(translated);
+    expect(mathSpans(translated)).toEqual(mathSpans(realSentence));
+  } finally {
+    await cache.close();
+  }
 });
