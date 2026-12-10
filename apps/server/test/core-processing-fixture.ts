@@ -75,8 +75,10 @@ export interface LayersTranslationDocumentInput {
     readonly limits: readonly { readonly id: string; readonly text: string }[];
     readonly data: readonly {
       readonly id: string;
-      /** The name of the measured thing (the row's quantity), never its value. */
+      /** The name of the measured thing (the row's quantity). */
       readonly name: string;
+      /** Present when the row's value contains words to translate. */
+      readonly value?: string;
     }[];
   };
 }
@@ -249,6 +251,7 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
       data: write.data.map((d) => ({
         id: d.id,
         name: `译文：${d.name}`,
+        value: d.value !== undefined ? `译文：${d.value}` : "",
       })),
     };
   }

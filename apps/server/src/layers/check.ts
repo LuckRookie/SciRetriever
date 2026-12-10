@@ -39,6 +39,7 @@ import {
   type LayersRelation,
   type LayersRelationWord,
   type LayersSectionLine,
+  type LayersTranslatedDataRow,
   type LayersTranslatedPoint,
 } from "@sciretriever/contracts";
 import {
@@ -47,6 +48,7 @@ import {
   unitSpan,
   type documentUnits,
 } from "../translation/document.js";
+import { mathSpans, scanMathSpans } from "../translation/service.js";
 import { locateQuote, locateQuotes } from "./locate.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -1113,6 +1115,7 @@ type PartDropped = {
   key_terms: number;
   evidence: number;
   places: number;
+  data_values: number;
 };
 /**
  * The check of a translation section answer (spec 10.5): the same rules as
@@ -1181,6 +1184,26 @@ export function checkTranslationSectionAnswer(
   return { points, line: part ? null : lineOf(section, dropped, originalLine) };
 }
 
+const WORD_OUTSIDE_MATH =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|\p{L}{2,}/u;
+function outsideMath(text: string): string {
+  let out = "",
+    at = 0;
+  for (const [start, end] of scanMathSpans(text)) {
+    out += text.slice(at, start) + " ";
+    at = end;
+  }
+  return out + text.slice(at);
+}
+/**
+ * Whether a data row's `value` contains words outside math spans and should
+ * be sent for translation (spec 10.5). Pure numbers, symbols, single-letter
+ * units and TeX-only values keep the original directly.
+ */
+export function valueNeedsTranslation(value: string): boolean {
+  return WORD_OUTSIDE_MATH.test(outsideMath(value));
+}
+
 /** The JSON input of the translation part's whole-document call. */
 export function translationDocumentInput(
   plan: LayersPlan,
@@ -1207,6 +1230,7 @@ export function translationDocumentInput(
       data: file.data.map((d, i) => ({
         id: `Q${i + 1}`,
         name: d.quantity,
+        ...(valueNeedsTranslation(d.value) ? { value: d.value } : {}),
       })),
     },
   });
@@ -1240,7 +1264,7 @@ export function checkTranslationDocumentAnswer(
     : { kept: [], dropped: strings(value.summary.key_terms).length };
   dropped.key_terms += summaryTerms.dropped;
   const limits = byId(value.limits, "text");
-  const data = byId(value.data, "name");
+  const dataById = new Map(records(value.data).map((r) => [trimmed(r.id), r]));
   return {
     digest: {
       summary: { text: summaryText, key_terms: summaryTerms.kept },
@@ -1257,14 +1281,49 @@ export function checkTranslationDocumentAnswer(
         places: file.digest.advice.places.map(() => null),
       },
     },
-    data: file.data.map((row, i) =>
-      translatedQuantity(text(data.get(`Q${i + 1}`)), row),
-    ),
+    data: file.data.map((row, i): LayersTranslatedDataRow => {
+      const raw = dataById.get(`Q${i + 1}`);
+      return {
+        quantity: translatedQuantity(text(raw?.name), row),
+        value: translatedValue(raw?.value, row, dropped),
+      };
+    }),
   };
 }
 const numbersOf = (s: string): string[] => [
   ...(s.match(/\d+(?:[.,]\d+)*/gu) ?? []),
 ];
+const sameSorted = (a: readonly string[], b: readonly string[]): boolean => {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((x, i) => x === sb[i]);
+};
+/**
+ * A translated data value (spec 10.5): accepted only for rows whose original
+ * `value` was sent for translation; numbers and `$...$`/`$$...$$` formulas
+ * must match the original's multiset exactly. Failing values are rejected
+ * (null, counted in `dropped.data_values`) and fall back to the original on
+ * read without marking the translation part incomplete.
+ */
+function translatedValue(
+  raw: unknown,
+  row: LayersDataRow,
+  dropped: { data_values: number },
+): string | null {
+  if (!valueNeedsTranslation(row.value)) return null;
+  const t = trimmed(raw);
+  if (!t || sameText(t, row.value)) return null;
+  if (
+    codePoints(t) > LAYERS_TRANSLATION_TEXT_MAX ||
+    !sameSorted(numbersOf(t), numbersOf(row.value)) ||
+    !sameSorted(mathSpans(t), mathSpans(row.value))
+  ) {
+    dropped.data_values++;
+    return null;
+  }
+  return t;
+}
 /**
  * A translated quantity is a name (spec 10.5): dropped (null) when it is the
  * original quantity unchanged, the row's value, has no letters once TeX

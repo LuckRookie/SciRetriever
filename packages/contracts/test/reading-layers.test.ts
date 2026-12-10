@@ -377,7 +377,7 @@ it("reads keywords: absent in an earlier version 4 file, never repeated or overl
     target_language: "zh-Hans",
     translation_sha256: D,
     model: "fixture/model",
-    prompt_version: "reading-layers-translation-v9",
+    prompt_version: "reading-layers-translation-v10",
     digest: {
       summary: { text: null, key_terms: [] },
       ...(keywords === undefined ? {} : { keywords }),
@@ -411,6 +411,70 @@ it("reads keywords: absent in an earlier version 4 file, never repeated or overl
   expect(() =>
     parseDocumentLayersFile(file({ digest: two, translation: part(["一"]) })),
   ).toThrow();
+});
+
+it("parses translated data rows in both v10 object shape and legacy string-or-null shape", () => {
+  const rows = [
+    {
+      quantity: "PCE of C1",
+      value: "5.01 %",
+      source: { kind: "unit" as const, unit_id: "u1" },
+    },
+    {
+      quantity: "Dataset size",
+      value: "3.4M samples",
+      source: { kind: "unit" as const, unit_id: "u1" },
+    },
+  ];
+  const makePart = (data: unknown, withDroppedValues = true) => ({
+    target_language: "zh-Hans",
+    translation_sha256: D,
+    model: "fixture/model",
+    prompt_version: "reading-layers-translation-v10",
+    digest: {
+      summary: { text: null, key_terms: [] },
+      keywords: [],
+      limits: [],
+      advice: { text: null, key_terms: [], places: [] },
+    },
+    sections: [null],
+    points: [null, null, null, null],
+    data,
+    dropped: {
+      points: 0,
+      sections: 0,
+      reasons: 0,
+      labels: 0,
+      key_terms: 0,
+      evidence: 0,
+      places: 0,
+      ...(withDroppedValues ? { data_values: 1 } : {}),
+    },
+  });
+  // Legacy version 4 file: data is (string | null)[] and dropped has no data_values.
+  const legacy = parseDocumentLayersFile(
+    file({ data: rows, translation: makePart(["C1 光电效率", null], false) }),
+  );
+  expect(legacy.translation!.data).toEqual([
+    { quantity: "C1 光电效率", value: null },
+    { quantity: null, value: null },
+  ]);
+  expect(legacy.translation!.dropped.data_values).toBe(0);
+  // v10 file: data rows carry both nullable quantity and nullable value.
+  const current = parseDocumentLayersFile(
+    file({
+      data: rows,
+      translation: makePart([
+        { quantity: "C1 光电效率", value: null },
+        { quantity: "数据集规模", value: "3.4M 样本" },
+      ]),
+    }),
+  );
+  expect(current.translation!.data).toEqual([
+    { quantity: "C1 光电效率", value: null },
+    { quantity: "数据集规模", value: "3.4M 样本" },
+  ]);
+  expect(current.translation!.dropped.data_values).toBe(1);
 });
 
 it("measures notes, reasons and labels by CJK characters or words, and finds a label in its statement", () => {

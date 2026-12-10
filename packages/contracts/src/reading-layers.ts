@@ -20,7 +20,7 @@ export const READING_LAYERS_PROMPT_VERSION = "reading-layers-v5";
 export const READING_LAYERS_SECTION_PROMPT_VERSION =
   "reading-layers-section-v7";
 export const READING_LAYERS_TRANSLATION_PROMPT_VERSION =
-  "reading-layers-translation-v9";
+  "reading-layers-translation-v10";
 /**
  * The file layout. Version 4 is ADR 0074's (spec 10.2): evidence is quoted
  * by the model and located by the program. A stored file of another version
@@ -264,12 +264,18 @@ export interface LayersTranslatedText {
   readonly text: string | null;
   readonly key_terms: readonly string[];
 }
+/** A translated data row: the quantity name and optional translated value (null when unchanged, pure numeric, or rejected). */
+export interface LayersTranslatedDataRow {
+  readonly quantity: string | null;
+  readonly value: string | null;
+}
 /**
  * The translation part (spec 10.5), written directly in the target language
  * and bound to one stored translation file by its sha256. Arrays follow the
  * notes, section lines, limits, places and data rows by index; null where a
- * text got no version. Kinds, the trunk, relations, data values and sources
- * are the original's.
+ * text got no version. Kinds, the trunk, relations and sources are the
+ * original's; a data row's value is translated only when it contains words
+ * and keeps its numbers and formulas intact.
  */
 export interface LayersTranslationPart {
   readonly target_language: TranslationLanguage;
@@ -288,8 +294,8 @@ export interface LayersTranslationPart {
   };
   readonly sections: readonly (LayersTranslatedLine | null)[];
   readonly points: readonly (LayersTranslatedPoint | null)[];
-  /** The `quantity` of each data row. */
-  readonly data: readonly (string | null)[];
+  /** The translated `quantity` and optional translated `value` of each data row. */
+  readonly data: readonly LayersTranslatedDataRow[];
   readonly dropped: {
     readonly points: number;
     readonly sections: number;
@@ -298,6 +304,7 @@ export interface LayersTranslationPart {
     readonly key_terms: number;
     readonly evidence: number;
     readonly places: number;
+    readonly data_values: number;
   };
 }
 export interface DocumentLayersFile {
@@ -499,15 +506,50 @@ const DROPPED_KEYS = [
   "places",
   "limits",
 ] as const;
-const PART_DROPPED_KEYS = [
-  "points",
-  "sections",
-  "reasons",
-  "labels",
-  "key_terms",
-  "evidence",
-  "places",
-] as const;
+const partDropped = (v: unknown): LayersTranslationPart["dropped"] => {
+  // Files written before reading-layers-translation-v10 have no `data_values`.
+  const r = exact(v, [
+    "points",
+    "sections",
+    "reasons",
+    "labels",
+    "key_terms",
+    "evidence",
+    "places",
+    ...(isRecord(v) && Object.hasOwn(v, "data_values") ? ["data_values"] : []),
+  ]);
+  return Object.freeze({
+    points: count(r.points),
+    sections: count(r.sections),
+    reasons: count(r.reasons),
+    labels: count(r.labels),
+    key_terms: count(r.key_terms),
+    evidence: count(r.evidence),
+    places: count(r.places),
+    data_values: r.data_values === undefined ? 0 : count(r.data_values),
+  });
+};
+const translatedDataRows = (
+  v: unknown,
+  length: number,
+): readonly LayersTranslatedDataRow[] => {
+  const out = list(v, LAYERS_DATA_MAX, (x) => {
+    // Earlier version 4 files store only the translated quantity string (or null).
+    if (x === null || typeof x === "string") {
+      return Object.freeze({
+        quantity: text(x, LAYERS_TRANSLATION_TEXT_MAX, true),
+        value: null,
+      });
+    }
+    const o = exact(x, ["quantity", "value"]);
+    return Object.freeze({
+      quantity: text(o.quantity, LAYERS_TRANSLATION_TEXT_MAX, true),
+      value: text(o.value, LAYERS_TRANSLATION_TEXT_MAX, true),
+    });
+  });
+  if (out.length !== length) fail();
+  return Object.freeze(out);
+};
 const counts = <K extends string>(v: unknown, keys: readonly K[]) => {
   const r = exact(v, keys);
   return Object.freeze(
@@ -849,8 +891,8 @@ export function parseDocumentLayersFile(value: unknown): DocumentLayersFile {
           });
         }),
       ),
-      data: nullableTexts(t.data, data.length, LAYERS_TRANSLATION_TEXT_MAX),
-      dropped: counts(t.dropped, PART_DROPPED_KEYS),
+      data: translatedDataRows(t.data, data.length),
+      dropped: partDropped(t.dropped),
     });
   }
   return Object.freeze({

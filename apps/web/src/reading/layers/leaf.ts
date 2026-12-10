@@ -964,7 +964,8 @@ export function overviewLeaf(
   if (ov.data.length) {
     const rows = ov.data.map((row) => {
       const quantity =
-        (mode !== "original" && row.translation?.quantity) || row.quantity;
+          (mode !== "original" && row.translation?.quantity) || row.quantity,
+        value = (mode !== "original" && row.translation?.value) || row.value;
       const f =
         row.source.kind === "unit" ? null : port.figure(row.source.segment_id);
       const from =
@@ -975,8 +976,8 @@ export function overviewLeaf(
               figureName(f, row.source.block_kind, mode),
             );
       return {
-        text: `${quantity} ${row.value}`,
-        html: `${richHTML(quantity)} ${richHTML(row.value)}${sources([from])}`,
+        text: `${quantity} ${value}`,
+        html: `${richHTML(quantity)} ${richHTML(value)}${sources([from])}`,
       };
     });
     const zh = langOf(rows.map((r) => r.text).join("")) === "zh-Hans";

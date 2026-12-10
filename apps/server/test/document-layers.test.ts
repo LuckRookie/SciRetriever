@@ -1872,7 +1872,7 @@ it("translates a section line even when the section has no paragraph with both a
     const store = new DocumentLayersStore(e.app.database, e.app.files);
     const saved = await store.load((await layersRow(e))!);
     expect(saved.translation?.prompt_version).toBe(
-      "reading-layers-translation-v9",
+      "reading-layers-translation-v10",
     );
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, {
@@ -1973,7 +1973,11 @@ it("reports layers-translation-incomplete after two repair rounds, publishes par
         // Return the original English data name unchanged: counted as missing.
         return {
           ...base,
-          data: call.input.write.data.map((d) => ({ id: d.id, name: d.name })),
+          data: call.input.write.data.map((d) => ({
+            id: d.id,
+            name: d.name,
+            value: "",
+          })),
         };
       }
       return undefined;
@@ -2010,7 +2014,9 @@ it("reports layers-translation-incomplete after two repair rounds, publishes par
     expect(partial.translation!.points.filter((p) => p !== null)).toHaveLength(
       8,
     );
-    expect(partial.translation!.data).toEqual([null]);
+    expect(partial.translation!.data).toEqual([
+      { quantity: null, value: null },
+    ]);
 
     // Resume fills only the two missing items (p5 and data Q1), reusing everything else.
     const beforeResume = e.calls.length;
@@ -2146,6 +2152,177 @@ it("passes the document primary language so an English abstract in a Chinese pap
     expect(enAbstractSection.statement).toMatch(/[\p{Script=Han}]/u);
     expect(enAbstractSection.points).toHaveLength(1);
     expect(enAbstractSection.points[0].statement).toMatch(/[\p{Script=Han}]/u);
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("translates data values with words, rejects altered-number values without marking incomplete, and skips pure numeric values", async () => {
+  const e = await fixture();
+  try {
+    e.answer((call) => {
+      if (call.kind === "document") {
+        const base = defaultLayersReply(call) as Loose;
+        return {
+          ...base,
+          data: [
+            {
+              quantity: "Threshold of sample 1",
+              value: "above about 401 nm in water",
+              source: "p1",
+            },
+            {
+              quantity: "Peak of sample 2",
+              value: "near 402 nm in water",
+              source: "p1",
+            },
+            {
+              quantity: "Yield of sample 3",
+              value: "403 %",
+              source: "p1",
+            },
+          ],
+        };
+      }
+      if (call.kind === "translation-document") {
+        const base = defaultLayersTranslationReply(call) as Loose;
+        return {
+          ...base,
+          data: [
+            {
+              id: "Q1",
+              name: "样品 1 的阈值",
+              value: "在水中约 401 nm 以上",
+            },
+            {
+              id: "Q2",
+              name: "样品 2 的峰位",
+              // Altered number ("402" -> "4020"): must be rejected and fall back to original.
+              value: "水中约 4020 nm 附近",
+            },
+            {
+              id: "Q3",
+              name: "样品 3 的收率",
+              value: "",
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+    await e.submit("layers-data-values");
+    const translated = (await translateStep(e))!;
+    // Rejected value falls back to original and never marks translation incomplete.
+    expect(translated).toMatchObject({ status: "done", reason: null });
+    expect(translated.output.layers).toMatchObject({
+      status: "done",
+      missing: 0,
+      missing_digest: 0,
+      translated_data_values: 1,
+      dropped: { data_values: 1 },
+    });
+    // Pure numeric value (Q3: "403 %") is not sent for translation.
+    const docCall = e.calls.find((c) => c.kind === "translation-document")!;
+    expect((docCall.input as Loose).write.data).toEqual([
+      {
+        id: "Q1",
+        name: "Threshold of sample 1",
+        value: "above about 401 nm in water",
+      },
+      {
+        id: "Q2",
+        name: "Peak of sample 2",
+        value: "near 402 nm in water",
+      },
+      {
+        id: "Q3",
+        name: "Yield of sample 3",
+      },
+    ]);
+    const document_version_id = (await main(e)).document_version_id!;
+    const zhOverview = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "translation",
+    });
+    expect(zhOverview.untranslated).toBe(0);
+    expect(
+      zhOverview.data.map((r: Loose) => ({
+        quantity: r.quantity,
+        value: r.value,
+        translated: r.translated,
+      })),
+    ).toEqual([
+      {
+        quantity: "样品 1 的阈值",
+        value: "在水中约 401 nm 以上",
+        translated: true,
+      },
+      {
+        quantity: "样品 2 的峰位",
+        value: "near 402 nm in water",
+        translated: true,
+      },
+      {
+        quantity: "样品 3 的收率",
+        value: "403 %",
+        translated: true,
+      },
+    ]);
+    const bothOverview = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "bilingual",
+    });
+    expect(
+      bothOverview.data.map((r: Loose) => ({
+        value: r.value,
+        translation: r.translation,
+      })),
+    ).toEqual([
+      {
+        value: "above about 401 nm in water",
+        translation: {
+          quantity: "样品 1 的阈值",
+          value: "在水中约 401 nm 以上",
+        },
+      },
+      {
+        value: "near 402 nm in water",
+        translation: { quantity: "样品 2 的峰位", value: null },
+      },
+      {
+        value: "403 %",
+        translation: { quantity: "样品 3 的收率", value: null },
+      },
+    ]);
+    const zhMarkdown = await layers(e, {
+      document_version_id,
+      part: "outline",
+      text: "translation",
+      format: "markdown",
+      limit: 50,
+    });
+    expect(zhMarkdown.markdown).toContain(
+      "| 样品 1 的阈值 | 在水中约 401 nm 以上 | ¶2 |",
+    );
+    expect(zhMarkdown.markdown).toContain(
+      "| 样品 2 的峰位 | near 402 nm in water | ¶2 |",
+    );
+    expect(zhMarkdown.markdown).toContain("| 样品 3 的收率 | 403 % | ¶2 |");
+    const bothMarkdown = await layers(e, {
+      document_version_id,
+      part: "outline",
+      text: "bilingual",
+      format: "markdown",
+      limit: 50,
+    });
+    expect(bothMarkdown.markdown).toContain(
+      "| Threshold of sample 1（样品 1 的阈值） | above about 401 nm in water（在水中约 401 nm 以上） | ¶2 |",
+    );
+    expect(bothMarkdown.markdown).toContain(
+      "| Peak of sample 2（样品 2 的峰位） | near 402 nm in water | ¶2 |",
+    );
   } finally {
     await e.close();
   }

@@ -126,13 +126,16 @@ export interface LayersReadAdvice {
 }
 export interface LayersReadDataRow {
   readonly quantity: string;
-  /** Never translated. */
+  /** Translated when it contains words and passes number/formula checks; otherwise the original. */
   readonly value: string;
   readonly source:
     | ({ readonly kind: "unit" } & LayersReadUnitRef)
     | LayersReadBlockRef;
   readonly translated?: boolean;
-  readonly translation?: { readonly quantity: string | null };
+  readonly translation?: {
+    readonly quantity: string | null;
+    readonly value: string | null;
+  };
 }
 export type LayersReadRelationTarget =
   | {
@@ -744,9 +747,17 @@ function overviewParts(r: Record<string, unknown>, mode: DocumentSliceText) {
                 };
               })()
             : blockRef(src),
-        ...modeFields(d, mode, (t) => ({
-          quantity: nullableString(exact(t, ["quantity"]).quantity),
-        })),
+        ...modeFields(d, mode, (t) => {
+          const rec = record(t);
+          const tr = exact(rec, [
+            "quantity",
+            ...(Object.hasOwn(rec, "value") ? ["value"] : []),
+          ]);
+          return {
+            quantity: nullableString(tr.quantity),
+            value: tr.value === undefined ? null : nullableString(tr.value),
+          };
+        }),
       };
     }),
     primary: list(

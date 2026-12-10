@@ -19,6 +19,7 @@ import {
   type DocumentTranslationFile,
   type LayersDigest,
   type LayersNotApplicableReason,
+  type LayersTranslatedDataRow,
   type LayersTranslatedLine,
   type LayersTranslatedPoint,
   type LayersTranslationPart,
@@ -428,7 +429,7 @@ export function layersTranslationComplete(
   if (part.digest.summary.text === null) return false;
   if (file.digest.limits.some((_, i) => part.digest.limits[i] === null))
     return false;
-  if (file.data.some((_, i) => part.data[i] === null)) return false;
+  if (file.data.some((_, i) => part.data[i]!.quantity === null)) return false;
   return true;
 }
 
@@ -1244,6 +1245,7 @@ export class DocumentLayersService {
       key_terms: 0,
       evidence: 0,
       places: 0,
+      data_values: 0,
     };
     const unitText = new Map(
       stored.units
@@ -1272,8 +1274,8 @@ export class DocumentLayersService {
     const limitTexts: (string | null)[] = file.digest.limits.map(
       (_, i) => prior?.digest.limits[i] ?? null,
     );
-    const dataTexts: (string | null)[] = file.data.map(
-      (_, i) => prior?.data[i] ?? null,
+    const dataRows: LayersTranslatedDataRow[] = file.data.map(
+      (_, i) => prior?.data[i] ?? { quantity: null, value: null },
     );
     let unavailable = false;
     const ask = async (
@@ -1542,16 +1544,23 @@ export class DocumentLayersService {
         );
       });
       file.data.forEach((row, i) => {
-        if (dataTexts[i] !== null) return;
+        if (dataRows[i]!.quantity !== null) return;
         tasks.push(
           (async () => {
             const out = await askDocumentItem(
               { digest: emptyDigest, data: [row] },
               1,
             );
-            if (out?.data[0]) {
-              dataTexts[i] = out.data[0];
-              if (countRepaired) fixed++;
+            const item = out?.data[0];
+            if (item) {
+              const cur = dataRows[i]!;
+              const nextQty = cur.quantity ?? item.quantity;
+              dataRows[i] = {
+                quantity: nextQty,
+                value: cur.value ?? item.value,
+              };
+              if (cur.quantity === null && nextQty !== null && countRepaired)
+                fixed++;
             }
           })(),
         );
@@ -1566,14 +1575,18 @@ export class DocumentLayersService {
         document.digest.limits.forEach((t, i) => {
           if (t !== null) limitTexts[i] = t;
         });
-        document.data.forEach((t, i) => {
-          if (t !== null) dataTexts[i] = t;
+        document.data.forEach((d, i) => {
+          const cur = dataRows[i]!;
+          dataRows[i] = {
+            quantity: cur.quantity ?? d.quantity,
+            value: cur.value ?? d.value,
+          };
         });
       }
     } else if (
       summaryObj.text === null ||
       limitTexts.some((t) => t === null) ||
-      dataTexts.some((t) => t === null)
+      dataRows.some((d) => d.quantity === null)
     ) {
       await repairMissingDigestItems(false);
     }
@@ -1593,7 +1606,7 @@ export class DocumentLayersService {
       const missingDigest =
         summaryObj.text === null ||
         limitTexts.some((t) => t === null) ||
-        dataTexts.some((t) => t === null);
+        dataRows.some((d) => d.quantity === null);
       if (!missingPoints.length && !missingSections.length && !missingDigest)
         break;
       repairRounds++;
@@ -1652,11 +1665,17 @@ export class DocumentLayersService {
         places: file.digest.advice.places.map(() => null),
       },
     };
-    const data = dataTexts;
+    const data = dataRows;
     const points = file.points.map((p) => notes.get(p.unit_id) ?? null);
     const sections = file.sections.map((s) => lines.get(s.section_id) ?? null);
     // The advice is no longer translated (spec 10.5): not a digest text here.
-    const digestTexts = [digest.summary.text, ...digest.limits, ...data];
+    // A data row's translated value falls back to the original and never counts as missing.
+    const digestTexts = [
+      digest.summary.text,
+      ...digest.limits,
+      ...data.map((d) => d.quantity),
+    ];
+    const translatedDataValues = data.filter((d) => d.value !== null).length;
     const expectedPoints = file.points.filter((p) =>
       unitText.has(p.unit_id),
     ).length;
@@ -1694,6 +1713,7 @@ export class DocumentLayersService {
       digest: digestTexts.length,
       translated_digest: translatedDigest,
       missing_digest: missingDigest,
+      translated_data_values: translatedDataValues,
       translated: translatedTotal,
       missing: missingTotal,
       repair_rounds: repairRounds,

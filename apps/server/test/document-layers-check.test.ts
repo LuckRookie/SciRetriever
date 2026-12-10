@@ -19,6 +19,7 @@ import {
   sectionLineInput,
   sectionLineTranslationInput,
   translationDocumentInput,
+  valueNeedsTranslation,
   type LayersFigure,
   type LayersGroup,
   type LayersParagraph,
@@ -578,6 +579,7 @@ it("asks the translation part for no keywords; a 2026-11-29 file's machine keywo
       key_terms: 0,
       evidence: 0,
       places: 0,
+      data_values: 0,
     },
   );
   expect(out.digest.keywords).toEqual([null, null]);
@@ -631,16 +633,119 @@ it("sends the data rows' quantities as names and keeps a translated name only wh
       key_terms: 0,
       evidence: 0,
       places: 0,
+      data_values: 0,
     },
   );
   expect(out.data).toEqual([
-    "C1 敏化 DSSC 的光电转换效率",
-    null,
-    null,
-    null,
-    "盐 3 的起始分解温度",
-    null,
+    { quantity: "C1 敏化 DSSC 的光电转换效率", value: null },
+    { quantity: null, value: null },
+    { quantity: null, value: null },
+    { quantity: null, value: null },
+    { quantity: "盐 3 的起始分解温度", value: null },
+    { quantity: null, value: null },
   ]);
+});
+
+it("sends data values with words, verifies numbers and formulas, and omits pure numeric values", () => {
+  expect(valueNeedsTranslation("85 %")).toBe(false);
+  expect(valueNeedsTranslation("5.01 %")).toBe(false);
+  expect(valueNeedsTranslation("29 ± 3°")).toBe(false);
+  expect(valueNeedsTranslation("248 °C")).toBe(false);
+  expect(valueNeedsTranslation("1.4 Å")).toBe(false);
+  expect(valueNeedsTranslation("3.4M")).toBe(false);
+  expect(valueNeedsTranslation("$2.1~\\mathrm{eV}$")).toBe(false);
+  expect(valueNeedsTranslation("above about 300 °C")).toBe(true);
+  expect(valueNeedsTranslation("3.4M samples")).toBe(true);
+  expect(valueNeedsTranslation("0.2–9 solar masses per year")).toBe(true);
+  expect(valueNeedsTranslation("39 % at $450~\\mathrm{nm}$")).toBe(true);
+
+  const rows = [
+    ["Temperature threshold", "above about 300 °C"],
+    ["Dataset size", "3.4M samples"],
+    ["Star formation rate", "0.2–9 solar masses per year"],
+    ["Absorption of C2", "39 % at $450~\\mathrm{nm}$"],
+    ["Yield of step 2", "85 %"],
+    ["Band gap of C3", "$2.1~\\mathrm{eV}$"],
+  ].map(([quantity, value]) => ({
+    quantity: quantity!,
+    value: value!,
+    source: { kind: "unit" as const, unit_id: "u1" },
+  }));
+  const file = { digest: document(digest()).digest, data: rows };
+  const input = JSON.parse(translationDocumentInput(PLAN, file, [])) as {
+    write: { data: { id: string; name: string; value?: string }[] };
+  };
+  expect(input.write.data).toEqual([
+    { id: "Q1", name: "Temperature threshold", value: "above about 300 °C" },
+    { id: "Q2", name: "Dataset size", value: "3.4M samples" },
+    {
+      id: "Q3",
+      name: "Star formation rate",
+      value: "0.2–9 solar masses per year",
+    },
+    { id: "Q4", name: "Absorption of C2", value: "39 % at $450~\\mathrm{nm}$" },
+    { id: "Q5", name: "Yield of step 2" },
+    { id: "Q6", name: "Band gap of C3" },
+  ]);
+
+  const dropped = {
+    points: 0,
+    sections: 0,
+    reasons: 0,
+    labels: 0,
+    key_terms: 0,
+    evidence: 0,
+    places: 0,
+    data_values: 0,
+  };
+  const out = checkTranslationDocumentAnswer(
+    {
+      summary: { text: "四个样品。", key_terms: [] },
+      limits: [],
+      data: [
+        // Matching numbers kept.
+        { id: "Q1", name: "温度阈值", value: "约 300 °C 以上" },
+        // Altered number ("3.4M" -> "340 万") rejected and counted.
+        { id: "Q2", name: "数据集规模", value: "340 万样本" },
+        // Reordered words with matching numbers kept.
+        { id: "Q3", name: "恒星形成率", value: "每年 0.2–9 个太阳质量" },
+        // Matching formula and numbers (reordered) kept.
+        {
+          id: "Q4",
+          name: "C2 的吸收率",
+          value: "在 $450~\\mathrm{nm}$ 处为 39 %",
+        },
+        // Pure numeric value was not sent: ignored even if echoed.
+        { id: "Q5", name: "第二步收率", value: "百分之 85" },
+        { id: "Q6", name: "C3 的带隙", value: "" },
+      ],
+    },
+    file,
+    dropped,
+  );
+  expect(out.data).toEqual([
+    { quantity: "温度阈值", value: "约 300 °C 以上" },
+    { quantity: "数据集规模", value: null },
+    { quantity: "恒星形成率", value: "每年 0.2–9 个太阳质量" },
+    { quantity: "C2 的吸收率", value: "在 $450~\\mathrm{nm}$ 处为 39 %" },
+    { quantity: "第二步收率", value: null },
+    { quantity: "C3 的带隙", value: null },
+  ]);
+  expect(dropped.data_values).toBe(1);
+
+  // Formula altered or stripped is also rejected and counted.
+  const formulaDropped = { ...dropped, data_values: 0 };
+  const badFormula = checkTranslationDocumentAnswer(
+    {
+      summary: { text: "四个样品。", key_terms: [] },
+      limits: [],
+      data: [{ id: "Q4", name: "C2 的吸收率", value: "在 450 nm 处为 39 %" }],
+    },
+    file,
+    formulaDropped,
+  );
+  expect(badFormula.data[3]).toEqual({ quantity: "C2 的吸收率", value: null });
+  expect(formulaDropped.data_values).toBe(1);
 });
 
 it("takes an author keyword from a unit of role keywords, not from its lead-in label alone", () => {
@@ -704,6 +809,7 @@ it("locates translated evidence in the unit's translation, or leaves its positio
     key_terms: 0,
     evidence: 0,
     places: 0,
+    data_values: 0,
   };
   const out = checkTranslationSectionAnswer(
     {
@@ -876,6 +982,7 @@ it("treats translated items identical to the original text as missing", () => {
     key_terms: 0,
     evidence: 0,
     places: 0,
+    data_values: 0,
   };
   const sec = checkTranslationSectionAnswer(
     {
@@ -947,7 +1054,7 @@ it("treats translated items identical to the original text as missing", () => {
   );
   expect(docOut.digest.summary.text).toBeNull();
   expect(docOut.digest.limits).toEqual([null]);
-  expect(docOut.data).toEqual([null]);
+  expect(docOut.data).toEqual([{ quantity: null, value: null }]);
 });
 
 it("resolves document primary language like spec 9.3 and includes it in section and line calls", () => {

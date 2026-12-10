@@ -259,21 +259,32 @@ export class LayersReader {
   data(): LayersReadDataRow[] {
     return this.c.file.data.map((d, i) => {
       const t = this.part?.data[i] ?? null;
-      return this.mode(
-        {
-          quantity: d.quantity,
-          value: d.value,
-          source:
-            d.source.kind === "unit"
-              ? {
-                  kind: "unit" as const,
-                  ...this.unitRefs([d.source.unit_id])[0]!,
-                }
-              : this.block(d.source.segment_id),
-        },
-        t ? { quantity: t } : null,
-        { quantity: t },
-      ) as LayersReadDataRow;
+      const quantity = t?.quantity ?? null;
+      const value = t?.value ?? null;
+      const original: LayersReadDataRow = {
+        quantity: d.quantity,
+        value: d.value,
+        source:
+          d.source.kind === "unit"
+            ? {
+                kind: "unit" as const,
+                ...this.unitRefs([d.source.unit_id])[0]!,
+              }
+            : this.block(d.source.segment_id),
+      };
+      if (this.c.mode === "original") return original;
+      if (quantity === null) this.untranslated++;
+      if (this.c.mode === "translation")
+        return {
+          ...original,
+          quantity: quantity ?? d.quantity,
+          value: value ?? d.value,
+          translated: quantity !== null,
+        };
+      return {
+        ...original,
+        translation: { quantity, value },
+      };
     });
   }
   point(index: number): LayersReadPoint {
@@ -523,7 +534,7 @@ export function layersMarkdownHeader(
     out.push("## 数据", "", "| 量 | 数值 | 出处 |", "| --- | --- | --- |");
     for (const d of data)
       out.push(
-        `| ${cell(d.quantity)}${d.translation?.quantity ? `（${cell(d.translation.quantity)}）` : ""} | ${cell(d.value)} | ¶${d.source.paragraph} |`,
+        `| ${cell(d.quantity)}${d.translation?.quantity ? `（${cell(d.translation.quantity)}）` : ""} | ${cell(d.value)}${d.translation?.value ? `（${cell(d.translation.value)}）` : ""} | ¶${d.source.paragraph} |`,
       );
     out.push("");
   }
