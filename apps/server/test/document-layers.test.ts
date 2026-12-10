@@ -1621,7 +1621,7 @@ it("translates last: the full text after the original layers, then the layers' t
     expect(order.slice(0, text).every((k) => ORIGINAL.includes(k))).toBe(true);
     expect(order.slice(text + 1).every((k) => PART.includes(k))).toBe(true);
     expect(order.filter((k) => PART.includes(k))).toHaveLength(6);
-    // The steps completed in the order of ADR 0074.
+    // Two-lane step order (Technical 04 §6.5 / commit 7f10ca24).
     const events = await e.app.jobs!.listEvents(run.job.job_id, -1, 1000);
     expect(
       events
@@ -1636,10 +1636,10 @@ it("translates last: the full text after the original layers, then the layers' t
       "arrange",
       "proofread",
       "render",
-      "layers",
       "metadata",
       "references",
       "tags",
+      "layers",
       "translate",
       "align",
     ]);
@@ -1648,11 +1648,14 @@ it("translates last: the full text after the original layers, then the layers' t
   }
 }, 0);
 
-it("from_step layers redoes the layers and their translation part only; the full text and the later steps are kept", async () => {
+it("from_step layers redoes the layers and their translation part only; the full text and Lane 1 steps are kept", async () => {
   const e = await fixture();
   try {
     await e.submit("layers-first");
     const first = (await translateStep(e))!;
+    const beforeLane1 = (await main(e)).steps.filter((s) =>
+      ["metadata", "references", "tags"].includes(s.step),
+    );
     const order = track(e);
     await e.submit("layers-again-from-step", undefined, "layers");
     expect(order.filter((k) => k === "text")).toEqual([]);
@@ -1670,11 +1673,15 @@ it("from_step layers redoes the layers and their translation part only; the full
       status: "done",
       translated_points: 9,
     });
-    for (const name of ["metadata", "references", "tags"])
-      expect((await main(e)).steps.find((s) => s.step === name)).toMatchObject({
-        status: "done",
-        calls: 0,
-      });
+    // Technical 04 §6.5 / commit 7f10ca24: metadata/references/tags belong to
+    // Lane 1 ahead of Lane 2 (layers -> translate -> align), so from_step
+    // layers skips Lane 1 and leaves their recorded step receipts untouched.
+    const afterSteps = (await main(e)).steps;
+    expect(beforeLane1).toHaveLength(3);
+    for (const prev of beforeLane1) {
+      expect(prev.status).toBe("done");
+      expect(afterSteps.find((s) => s.step === prev.step)).toEqual(prev);
+    }
   } finally {
     await e.close();
   }

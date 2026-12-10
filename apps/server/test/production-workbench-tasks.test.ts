@@ -22,9 +22,10 @@ import {
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { ProcessingTaskService } from "../src/application/jobs/processing.js";
 import { initializeCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
-import type {
-  ExecutionJobStatus,
-  ExecutionTarget,
+import {
+  SqliteWorker,
+  type ExecutionJobStatus,
+  type ExecutionTarget,
 } from "../src/storage/sqlite/worker.js";
 import { TypeScriptParserArtifactRules } from "../src/parsing/artifact-rules.js";
 import {
@@ -573,43 +574,69 @@ describe("production task workbench composition", () => {
         attention: ["paused", "interrupted", "failed"],
         ended: ["completed", "cancelled", "failed"],
       };
-      const run = vi.spyOn(env.server.application.database, "run");
-      for (const [group, statuses] of Object.entries(groups)) {
-        run.mockClear();
-        const response = await env.call(
-          `/api/tasks?limit=1000${group === "all" ? "" : `&status_group=${group}`}`,
-        );
-        expect(response.status).toBe(200);
-        const tasks = response.value.tasks as { job_id: string }[];
-        expect(tasks).toHaveLength(statuses.length);
-        expect(tasks.map((task) => task.job_id).sort()).toEqual(
-          statuses.map((status) => `progress-${status}`).sort(),
-        );
-        for (const task of tasks)
-          expect(task).toEqual(expected.get(task.job_id));
-        expect(run.mock.calls.map(([command]) => command.kind)).toEqual([
+      // Commit 2aa9cdc6: GET /api/tasks reads through QueryApplication's
+      // read-only SqliteWorker rather than the writer database.
+      const writerCalls: string[] = [];
+      const readerCalls: string[] = [];
+      const originalRun = SqliteWorker.prototype.run;
+      const run = vi
+        .spyOn(SqliteWorker.prototype, "run")
+        .mockImplementation(function (this: SqliteWorker, command, signal) {
+          if (this === env.server.application.database)
+            writerCalls.push(command.kind);
+          else readerCalls.push(command.kind);
+          return originalRun.call(this, command, signal);
+        });
+      try {
+        for (const [group, statuses] of Object.entries(groups)) {
+          writerCalls.length = 0;
+          readerCalls.length = 0;
+          const response = await env.call(
+            `/api/tasks?limit=1000${group === "all" ? "" : `&status_group=${group}`}`,
+          );
+          expect(response.status).toBe(200);
+          const tasks = response.value.tasks as { job_id: string }[];
+          expect(tasks).toHaveLength(statuses.length);
+          expect(tasks.map((task) => task.job_id).sort()).toEqual(
+            statuses.map((status) => `progress-${status}`).sort(),
+          );
+          for (const task of tasks)
+            expect(task).toEqual(expected.get(task.job_id));
+          expect(writerCalls).toEqual([]);
+          // Commit 278eda87: paused jobs also read latest events via
+          // inspectJobPauseInfo for pause_reason/pause_category.
+          expect(readerCalls).toEqual(
+            statuses.includes("paused")
+              ? ["execution_list_jobs", "execution_list_events"]
+              : ["execution_list_jobs"],
+          );
+        }
+        writerCalls.length = 0;
+        readerCalls.length = 0;
+        const first = await env.call("/api/tasks?limit=1&status_group=active");
+        expect(first.value).toMatchObject({
+          tasks: [
+            { job_id: "progress-running", progress: { total: 5, done: 3 } },
+          ],
+          next_cursor: expect.any(String),
+        });
+        expect(writerCalls).toEqual([]);
+        expect(readerCalls).toEqual([
+          "execution_list_jobs",
           "execution_list_jobs",
         ]);
+        const second = await env.call(
+          `/api/tasks?limit=1&status_group=active&cursor=${String(first.value.next_cursor)}`,
+        );
+        expect(second.value).toMatchObject({
+          tasks: [
+            { job_id: "progress-queued", progress: { total: 2, done: 0 } },
+          ],
+          next_cursor: null,
+        });
+      } finally {
+        run.mockRestore();
       }
-      run.mockClear();
-      const first = await env.call("/api/tasks?limit=1&status_group=active");
-      expect(first.value).toMatchObject({
-        tasks: [
-          { job_id: "progress-running", progress: { total: 5, done: 3 } },
-        ],
-        next_cursor: expect.any(String),
-      });
-      expect(run.mock.calls.map(([command]) => command.kind)).toEqual([
-        "execution_list_jobs",
-        "execution_list_jobs",
-      ]);
-      const second = await env.call(
-        `/api/tasks?limit=1&status_group=active&cursor=${String(first.value.next_cursor)}`,
-      );
-      expect(second.value).toMatchObject({
-        tasks: [{ job_id: "progress-queued", progress: { total: 2, done: 0 } }],
-        next_cursor: null,
-      });
       expect(env.parseCalls).toBe(0);
       expect(env.discoveryCalls).toBe(0);
     } finally {

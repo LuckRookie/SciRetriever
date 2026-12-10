@@ -272,15 +272,11 @@ it(
       const progress = await e.app.database.review<{
         items: { steps: { step: string; status: string }[] }[];
       }>("task-run", { job_id: job.job!.job_id });
+      // Technical 04 §6.5 / commit 7f10ca24: when Lane 1 is already complete
+      // and reusable, the task only runs and lists Lane 2.
       expect(progress.items[0]!.steps.map((s) => s.step).sort()).toEqual([
         "align",
-        "arrange",
         "layers",
-        "metadata",
-        "proofread",
-        "references",
-        "render",
-        "tags",
         "translate",
       ]);
       expect(progress.items[0]!.steps.every((s) => s.status === "done")).toBe(

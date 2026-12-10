@@ -264,7 +264,9 @@ it.each(["bibtex", "biblatex", "ris"] as const)(
       }
       const report = await f.app.importSessions.report(s.batch_id);
       expect(report.batch.state).toBe("finished");
-      expect(report.summary.files).toMatchObject({ uploaded: 3, missing: 0 });
+      // ADR 0080 / commit 9cdacfab: summary.files.uploaded counts primary PDFs;
+      // the extra PDF and HTML snapshot are counted under summary.attachments.
+      expect(report.summary.files).toMatchObject({ uploaded: 1, missing: 0 });
       expect(report.summary.attachments).toMatchObject({ files: 2 });
       expect(report.summary.excluded).toEqual(preview.summary.excluded);
       expect(

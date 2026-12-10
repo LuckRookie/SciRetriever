@@ -568,17 +568,37 @@ it("streams valid unverified PDFs through the shared import channel and never re
       ),
     ).toHaveLength(1);
     expect(repeat.file.action).toBe("hash");
-    expect(
-      (
-        await f.call(
-          f.key,
-          `batches/${repeat.batch_id}/files/${repeat.file.file_id}/hash`,
-          {
-            sha256: "b".repeat(64),
-          },
-        )
-      ).file.status,
-    ).toBe("conflict");
+    // ADR 0080 / commit 9cdacfab: a differing PDF on an existing literature is
+    // requested for upload so it becomes an attachment instead of a conflict,
+    // while leaving the primary PDF untouched.
+    const hashed = await f.call(
+      f.key,
+      `batches/${repeat.batch_id}/files/${repeat.file.file_id}/hash`,
+      {
+        sha256: "b".repeat(64),
+      },
+    );
+    expect(hashed.file).toMatchObject({
+      status: "pending",
+      action: "upload",
+    });
+    const otherDelivery = await fetch(
+      `${f.server.origin}/api/v1/intake/batches/${repeat.batch_id}/files/${repeat.file.file_id}/bytes`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${f.key}`,
+          "Content-Type": "application/pdf",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: Buffer.from(workbenchPdf("10.5555/capture-other")),
+      },
+    );
+    expect(otherDelivery.status).toBe(200);
+    expect((await otherDelivery.json()).result.file).toMatchObject({
+      status: "attached",
+      reason: null,
+    });
     expect(
       (await f.app.library.detail(first.literature_id)).primary_pdf!.asset
         .asset_id,

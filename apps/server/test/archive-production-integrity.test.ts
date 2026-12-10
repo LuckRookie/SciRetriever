@@ -355,15 +355,15 @@ it("estimates no-history and partial text reuse without running a model or creat
       total: { calls: null, input_tokens: null, output_tokens: null },
     });
     // Translation is estimated by the primary PDF's pages (ADR 0068).
-    // In the order the steps run (ADR 0074 section 5).
+    // Two-lane step order (Technical 04 §6.5 / commit 7f10ca24).
     expect(initial.components.map((c) => c.step)).toEqual([
       "arrange",
       "proofread",
       "render",
-      "layers",
       "metadata",
       "references",
       "tags",
+      "layers",
       "translate",
       "align",
     ]);

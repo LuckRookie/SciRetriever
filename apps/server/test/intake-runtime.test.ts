@@ -381,13 +381,17 @@ it("resumes an HTTP batch after a committed identity and restart, while a local 
       undefined,
       groups,
     );
-    const observe = f.app.identity.observe.bind(f.app.identity);
+    // Commit 2aa9cdc6: multi-record batches admit in chunks via
+    // database.importAdmitBatch (initial chunk size 12) instead of calling
+    // identity.observe per record. Inject a storage error right after the first
+    // chunk commits so recovery resumes from the committed checkpoint.
+    const admitBatch = f.app.database.importAdmitBatch.bind(f.app.database);
     let calls = 0;
     const injected = vi
-      .spyOn(f.app.identity, "observe")
+      .spyOn(f.app.database, "importAdmitBatch")
       .mockImplementation(async (...args) => {
-        const result = await observe(...args);
-        if (++calls === 5) throw new SqliteWorkerError();
+        const result = await admitBatch(...args);
+        if (++calls === 1) throw new SqliteWorkerError();
         return result;
       });
     expect(
@@ -404,7 +408,7 @@ it("resumes an HTTP batch after a committed identity and restart, while a local 
     const checkpoint = Number(
       f.sql("SELECT count(*) n FROM import_record_results")[0]!.n,
     );
-    expect(checkpoint).toBe(4);
+    expect(checkpoint).toBe(12);
     f.setNow(f.now + 60_000);
     await f.restart(false);
     await delay(200);
@@ -475,11 +479,14 @@ it("persists storage retry counts, waits a minute between attempts and reports u
     const id = await f.create([record(0), record(1)]);
     let attempts = 0;
     const scheduled = vi.spyOn(globalThis, "setTimeout");
+    // Commit 2aa9cdc6: multi-record admission writes via importAdmitBatch.
     const fault = () =>
-      vi.spyOn(f.app.identity, "observe").mockImplementation(async () => {
-        attempts++;
-        throw new SqliteWorkerError();
-      });
+      vi
+        .spyOn(f.app.database, "importAdmitBatch")
+        .mockImplementation(async () => {
+          attempts++;
+          throw new SqliteWorkerError();
+        });
     fault();
     await f.api(f.batchPath(id) + "/preview");
     const failures = () =>
@@ -534,10 +541,13 @@ it("stops processing after three storage failures even when failure checkpoints 
     let attempts = 0,
       checkpoints = 0,
       blocked = true;
-    vi.spyOn(f.app.identity, "observe").mockImplementation(async () => {
-      attempts++;
-      throw new SqliteWorkerError();
-    });
+    // Commit 2aa9cdc6: multi-record admission writes via importAdmitBatch.
+    vi.spyOn(f.app.database, "importAdmitBatch").mockImplementation(
+      async () => {
+        attempts++;
+        throw new SqliteWorkerError();
+      },
+    );
     const original = f.app.database.run.bind(f.app.database);
     vi.spyOn(f.app.database, "run").mockImplementation(
       async (command, signal) => {
@@ -622,16 +632,21 @@ it("stops processing after three storage failures even when failure checkpoints 
   }
 }, 40_000);
 
-it("resets consecutive storage failures after a successfully checkpointed record", async () => {
+it("resets consecutive storage failures after a successfully checkpointed chunk", async () => {
   const f = await fixture();
   try {
-    const id = await f.create([record(0), record(1)]);
-    const observe = f.app.identity.observe.bind(f.app.identity);
+    // Commit 2aa9cdc6: chunked admission starts at 12 records per chunk, so
+    // use 13 records (chunk 1 = 12, chunk 2 = 1) to verify storage_failures
+    // resets to 0 after chunk 1 commits and before chunk 2 fails.
+    const id = await f.create(Array.from({ length: 13 }, (_, i) => record(i)));
+    const admitBatch = f.app.database.importAdmitBatch.bind(f.app.database);
     let attempts = 0;
-    vi.spyOn(f.app.identity, "observe").mockImplementation(async (...args) => {
-      if ([1, 2, 4, 5].includes(++attempts)) throw new SqliteWorkerError();
-      return observe(...args);
-    });
+    vi.spyOn(f.app.database, "importAdmitBatch").mockImplementation(
+      async (...args) => {
+        if ([1, 2, 4, 5].includes(++attempts)) throw new SqliteWorkerError();
+        return admitBatch(...args);
+      },
+    );
     const failures = () =>
       Number(f.sql("SELECT storage_failures n FROM import_sessions")[0]!.n);
     await f.api(f.batchPath(id) + "/preview");
@@ -645,7 +660,7 @@ it("resets consecutive storage failures after a successfully checkpointed record
       await f.app.importSessions.sweep();
       await until(async () => attempts === calls && failures() === count);
     }
-    expect((await f.status(id)).progress!.processed_items).toBe(1);
+    expect((await f.status(id)).progress!.processed_items).toBe(12);
     f.setNow(f.now + 60_000);
     await f.app.importSessions.sweep();
     await until(async () => (await f.status(id)).state === "finished");
@@ -654,9 +669,11 @@ it("resets consecutive storage failures after a successfully checkpointed record
     expect(await f.status(id)).toMatchObject({
       state: "finished",
       result: "completed",
-      counts: { hits: 2, created: 2 },
+      counts: { hits: 13, created: 13 },
     });
-    expect(f.sql("SELECT count(*) n FROM metadata_observations")[0]!.n).toBe(2);
+    expect(f.sql("SELECT count(*) n FROM metadata_observations")[0]!.n).toBe(
+      13,
+    );
   } finally {
     vi.restoreAllMocks();
     await f.close();
@@ -765,10 +782,12 @@ it("streams a PDF larger than 16 MiB via authenticated Web, shares the local-day
     const two = await upload(pdf);
     expect(two.file.status).toBe("existing");
     expect(two.batch_id).toBe(one.batch_id);
-    const conflict = await upload(
+    // ADR 0080 / commit 9cdacfab: a differing PDF is stored as an attachment
+    // rather than rejected as a conflict, while the primary PDF stays intact.
+    const attached = await upload(
       Buffer.from(workbenchPdf("10.5555/different")),
     );
-    expect(conflict.file.status).toBe("conflict");
+    expect(attached.file).toMatchObject({ status: "attached", reason: null });
     const facts = await f.app.database.currentFacts(
       FIXTURE_LITERATURE.literature_id,
     );
@@ -948,12 +967,13 @@ it("keeps CLI and official stdio MCP upload receipts while streaming PDFs above 
   }
 }, 90_000);
 
-it("supports CLI import supplement-pdf with unified uploaded, existing and conflict semantics", async () => {
+it("supports CLI import supplement-pdf with unified uploaded, existing and attached semantics", async () => {
   const f = await fixture();
   try {
     const pdf = Buffer.from(workbenchPdf("10.5555/cli-supplement"));
-    // CLI import supplement-pdf returns unified {batch_id, file} semantics
-    // (uploaded / existing / conflict) and collects a candidate literature.
+    // ADR 0080 / commit 9cdacfab: CLI import supplement-pdf returns unified
+    // {batch_id, file} semantics (uploaded / existing / attached) and collects
+    // a candidate literature.
     const candidateId = parseLiteratureId(
       "00000000-0000-0000-0000-000000000777",
     );
@@ -996,16 +1016,16 @@ it("supports CLI import supplement-pdf with unified uploaded, existing and confl
       batch_id: (first.value as { batch_id: string }).batch_id,
       file: { literature_id: candidateId, status: "existing", reason: null },
     });
-    const conflict = await runCli(
+    const attached = await runCli(
       ["import", "supplement-pdf", candidateId, otherPath],
       { home: f.home, json: true, stdout: () => undefined },
     );
-    expect(conflict.code).toBe(0);
-    expect(conflict.value).toMatchObject({
+    expect(attached.code).toBe(0);
+    expect(attached.value).toMatchObject({
       file: {
         literature_id: candidateId,
-        status: "conflict",
-        reason: "intake-file-conflict",
+        status: "attached",
+        reason: null,
       },
     });
   } finally {
