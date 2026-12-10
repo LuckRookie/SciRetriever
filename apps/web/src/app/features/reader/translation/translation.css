@@ -331,6 +331,22 @@
   .ft-hang[data-marker]::before {
     content: attr(data-marker) "\00a0";
   }
+  /* A single symbol as large as the original's ink (translated-page-v6):
+     sized and moved by `inkMarks` (typeset.ts); no line height of its own,
+     so the line keeps its height and the words their place. */
+  .ft-hang[data-ink] {
+    position: relative;
+    top: var(--mark-top, 0);
+    line-height: 0;
+  }
+  /* The translation's own bullet, hung as a label. */
+  .ft-hang[data-ink]:not([data-marker]) {
+    font-size: var(--mark-size, 1em);
+  }
+  .ft-hang[data-ink][data-marker]::before {
+    font-size: var(--mark-size, 1em);
+    line-height: 0;
+  }
   /* A trailing number (a contents page's) at the original's right edge,
      joined by dots where the original's were. */
   .ft-block[data-trailing] {

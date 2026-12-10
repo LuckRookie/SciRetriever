@@ -1458,7 +1458,7 @@ it("reads the translated page in view ahead while the reading page is idle, for 
   }
 }, 180000);
 
-it("hangs the PDF's list mark or number (the layout's marker) where the translation lacks one, never twice, and only for an item that has one (spec 9.10 “列表符号与编号从 PDF 取”)", async () => {
+it("hangs the PDF's list mark or number (the layout's marker) where the translation lacks one, never twice, and only for an item that has one; a mark in its own colour, a single symbol as large as its ink on the original (spec 9.10 “列表符号与编号从 PDF 取”)", async () => {
   const w = await nextWorkspace({
     ready: "body",
     translation: false,
@@ -1469,6 +1469,10 @@ it("hangs the PDF's list mark or number (the layout's marker) where the translat
         line(670, [["F1", "2.2.1."]], 72),
         line(670, [["F1", "Triplet energy levels"]], 110),
         line(640, [["F1", "A plain sentence with no mark."]], 90),
+        "BT 72 610 Td /F1 10 Tf (\\267) Tj ET",
+        line(610, [["F1", "A blue bullet drawn large"]], 90),
+        line(580, [["F1", "(b)"]], 72),
+        line(580, [["F1", "A blue label"]], 90),
       ]),
     },
   });
@@ -1493,6 +1497,11 @@ it("hangs the PDF's list mark or number (the layout's marker) where the translat
         type: "title",
       },
       block("plain", "A plain sentence with no mark.", "一句没有符号的话。"),
+      {
+        ...block("inked", "A blue bullet drawn large", "画大的蓝色圆点"),
+        type: "list",
+      },
+      { ...block("label", "A blue label", "蓝色的编号"), type: "list" },
     ]);
     // Page points from the top: a 10 pt line at baseline y spans 792 − y − 8 … 792 − y + 2.
     const at = (y: number, x0: number, x1: number): Box => [
@@ -1505,7 +1514,7 @@ it("hangs the PDF's list mark or number (the layout's marker) where the translat
       pages: [
         layoutPage(1, [
           {
-            box: [72, 82, 540, 160],
+            box: [72, 82, 540, 220],
             items: [
               layoutItem("bullet", [at(700, 72, 300)], {
                 first_x: 72,
@@ -1523,6 +1532,23 @@ it("hangs the PDF's list mark or number (the layout's marker) where the translat
                 first_x: 90,
                 hang_x: 90,
                 right_x: 540,
+              }),
+              // translated-page-v6: the mark's colour, and a symbol's ink.
+              layoutItem("inked", [at(610, 72, 300)], {
+                first_x: 72,
+                hang_x: 90,
+                right_x: 540,
+                marker: "•",
+                marker_color: "#1f5fbf",
+                marker_ink: { width: 6, height: 6 },
+              }),
+              layoutItem("label", [at(580, 72, 300)], {
+                first_x: 72,
+                hang_x: 90,
+                right_x: 540,
+                marker: "(b)",
+                marker_color: "#1f5fbf",
+                marker_ink: null,
               }),
             ],
           },
@@ -1591,6 +1617,75 @@ it("hangs the PDF's list mark or number (the layout's marker) where the translat
     expect(plain.marker).toBeNull();
     expect(plain.drawn).toBeNull();
     expect(plain.text).toBe("一句没有符号的话。");
+    // A number in its colour, at the item's own size.
+    const blue = "rgb(31, 95, 191)";
+    const label = await hung("label");
+    expect(label.marker).toBe("(b)");
+    expect(label.markColor).toBe(blue);
+    expect(label.markSize).toBe(label.size);
+    // A symbol in its colour, its ink as tall as the original's (6 pt at
+    // the page's scale), centred on the middle of the line's letters; the
+    // words still at the original's text start.
+    const inked = await hung("inked");
+    expect(inked.markColor).toBe(blue);
+    expect(Math.abs(inked.wordsLeft! - 90)).toBeLessThan(1.5);
+    const geometry = await page
+      .locator(`${TWIN} .ft-block[data-leaf-id="inked"]`)
+      .evaluate((el) => {
+        const twin = el.closest(".ft-twin")!.getBoundingClientRect();
+        const hang = el.querySelector(".ft-hang")!.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const words = [...range.getClientRects()].filter((r) => r.width > 0.5);
+        const top = Math.min(...words.map((r) => r.top)),
+          bottom = Math.max(...words.map((r) => r.bottom));
+        return {
+          scale: twin.width / 612,
+          left: hang.left,
+          right: hang.left + 18 * (twin.width / 612),
+          top: top - 20,
+          bottom: bottom + 20,
+          middle: (top + bottom) / 2,
+        };
+      });
+    const shot = await page.screenshot({
+      clip: {
+        x: geometry.left - 2,
+        y: geometry.top,
+        width: geometry.right - geometry.left,
+        height: geometry.bottom - geometry.top,
+      },
+    });
+    // The blue rows of the shot: the mark's ink.
+    const rows = await page.evaluate(async (png) => {
+      const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(
+        new Blob([bytes], { type: "image/png" }),
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+      const blue: number[] = [];
+      for (let y = 0; y < bitmap.height; y++)
+        for (let x = 0; x < bitmap.width; x++) {
+          const i = (y * bitmap.width + x) * 4;
+          if (data[i + 2]! - data[i]! > 60) {
+            blue.push(y);
+            break;
+          }
+        }
+      return blue;
+    }, shot.toString("base64"));
+    expect(rows.length).toBeGreaterThan(0);
+    const inkHeight = rows.at(-1)! - rows[0]! + 1;
+    expect(Math.abs(inkHeight - 6 * geometry.scale)).toBeLessThanOrEqual(1);
+    const inkMiddle = geometry.top + (rows[0]! + rows.at(-1)! + 1) / 2;
+    expect(Math.abs(inkMiddle - geometry.middle)).toBeLessThan(
+      3 * geometry.scale,
+    );
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

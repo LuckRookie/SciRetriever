@@ -150,6 +150,24 @@ export function markerToHang(
   const opens = BULLET.test(marker) ? OPENS_BULLET : OPENS_LABEL;
   return opens.test(start) ? null : marker;
 }
+/**
+ * A hung mark's look from the PDF (spec 9.10, translated-page-v6): its
+ * colour where it differs from the item's (`marker_color`), and for a
+ * single symbol the height of its ink (`marker_ink`, sized by `inkMarks`);
+ * a number keeps the item's type.
+ */
+function markStyle(
+  item: Pick<TranslatedPageItem, "marker_color" | "marker_ink">,
+  mark: string,
+): { ink: string; color: string } {
+  return {
+    ink:
+      item.marker_ink && [...mark].length === 1
+        ? ` data-ink="${item.marker_ink.height.toFixed(2)}"`
+        : "",
+    color: item.marker_color ? `;color:${item.marker_color}` : "",
+  };
+}
 /** A hanging label: a short first word with no CJK letters (“•”, “(a)”, “C.1”, “4.”). */
 const LABEL = /^(\s*[^\s\u3000-\u9fff\uff00-\uffef]{1,10}\s+)(?=\S)/u;
 /**
@@ -173,16 +191,85 @@ export function wordsOf(
   }
   const hang = item.hang_x - item.first_x;
   const marker = markerToHang(item, translation);
-  if (marker !== null)
+  if (marker !== null) {
+    const { ink, color } = markStyle(item, marker);
     return {
-      html: `<span class="ft-hang" data-marker="${esc(marker)}" aria-hidden="true" style="min-width:${Math.max(0, hang).toFixed(2)}px"></span>${inline(text.trimStart())}`,
+      html: `<span class="ft-hang" data-marker="${esc(marker)}"${ink} aria-hidden="true" style="min-width:${Math.max(0, hang).toFixed(2)}px${color}"></span>${inline(text.trimStart())}`,
       text,
     };
+  }
   const label = hang >= 1 ? LABEL.exec(text) : null;
+  // The translation's own label is the PDF's mark (the same number, or a
+  // bullet for a bullet): drawn in the mark's colour and size.
+  const own = label?.[1]!.trim() ?? "",
+    printed = item.marker?.trim() ?? "";
+  const { ink, color } =
+    label &&
+    printed &&
+    (own === printed || (BULLET.test(own) && BULLET.test(printed)))
+      ? markStyle(item, own)
+      : { ink: "", color: "" };
   const html = label
-    ? `<span class="ft-hang" style="min-width:${hang.toFixed(2)}px">${inline(label[1]!)}</span>${inline(text.slice(label[1]!.length))}`
+    ? `<span class="ft-hang"${ink} style="min-width:${hang.toFixed(2)}px${color}">${inline(label[1]!)}</span>${inline(text.slice(label[1]!.length))}`
     : inline(text);
   return { html, text };
+}
+/** A glyph's ink above and below the baseline, per pixel of type, in a font (canvas metrics). */
+const inks = new Map<string, { up: number; down: number }>();
+let inkCanvas: CanvasRenderingContext2D | null = null;
+const REF = 100;
+function inkOf(font: string, glyph: string): { up: number; down: number } {
+  const key = `${font}|${glyph}`;
+  let got = inks.get(key);
+  if (got) return got;
+  inkCanvas ??= document.createElement("canvas").getContext("2d");
+  if (!inkCanvas) return { up: 0.5, down: 0 };
+  inkCanvas.font = font.replace("{}", `${REF}px`);
+  const m = inkCanvas.measureText(glyph);
+  got = {
+    up: m.actualBoundingBoxAscent / REF,
+    down: m.actualBoundingBoxDescent / REF,
+  };
+  if (got.up + got.down > 0) inks.set(key, got);
+  return got;
+}
+/** A computed style's font as a canvas font, its size left as `{}`. */
+const fontOf = (style: CSSStyleDeclaration) =>
+  `${style.fontStyle} ${style.fontWeight} {} ${style.fontFamily}`;
+/**
+ * Sizes and places each single-symbol mark of a group (spec 9.10
+ * translated-page-v6, `marker_ink`), hung from the layout's marker or the
+ * translation's own bullet: its type set so that its ink, as this page
+ * draws the glyph in the hang's face, is as tall as the original's (in
+ * page points, the flow's pixels), within 0.5 to 2.5 times the item's
+ * type; its ink centred on the middle of the item's letters, as a print
+ * centres a bullet on the line; its left edge at the original's. The hang
+ * has no line height of its own and is moved, not set: the line and the
+ * words keep their places. Written with the sizes (`applyFit`), the group
+ * in the document; each glyph and face measured once.
+ */
+function inkMarks(element: HTMLElement) {
+  for (const hang of element.querySelectorAll<HTMLElement>(
+    ".ft-hang[data-ink]",
+  )) {
+    const block = hang.closest<HTMLElement>(".ft-block");
+    const glyph = hang.dataset.marker ?? hang.textContent?.trim() ?? "",
+      height = Number(hang.dataset.ink),
+      size = parseFloat(block?.style.fontSize ?? "");
+    if (!block || !glyph || !(height > 0) || !(size > 0)) continue;
+    const style = getComputedStyle(block);
+    const face = `${style.fontStyle} ${style.fontWeight} {} ${getComputedStyle(hang).fontFamily}`;
+    const mark = inkOf(face, glyph),
+      body = inkOf(fontOf(style), "中");
+    const per = mark.up + mark.down;
+    if (!(per > 0)) continue;
+    const type = Math.min(2.5 * size, Math.max(0.5 * size, height / per));
+    // The mark's ink middle on the middle of the item's letters.
+    const top =
+      ((mark.up - mark.down) / 2) * type - ((body.up - body.down) / 2) * size;
+    hang.style.setProperty("--mark-size", `${type.toFixed(3)}px`);
+    hang.style.setProperty("--mark-top", `${top.toFixed(3)}px`);
+  }
 }
 /** Chinese closing marks, which never begin a line. */
 const CLOSING = /^[、。，．：；！？）」』】〕〉》”’％…]+/u;
@@ -644,6 +731,7 @@ export function applyFit(
     }
     return leading;
   });
+  inkMarks(element);
   const first = items[0]?.item.lines[0];
   const top = first ? middle(first) - leadings[0]! / 2 : group.box[1];
   element.style.top = `${top.toFixed(3)}px`;
