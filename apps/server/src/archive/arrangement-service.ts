@@ -78,11 +78,11 @@ Skeleton roles: ${ARCHIVE_SECTION_ROLES.join(", ")}.
 - title is the article title only. authors contains names only. Affiliations, author information, corresponding author, ORCID, notes, funding, acknowledgments, abbreviations, associated content, author contributions, conflicts of interest and supporting-information notices belong to end-matter.
 - The reference list is content: its heading and every entry go to references. Reference entries are never dropped.
 - headings: the title blocks that head a skeleton section or a top-level heading of end-matter such as ASSOCIATED CONTENT, AUTHOR INFORMATION, Acknowledgements, Conflicts of interest, Data availability (section-heading), and the original subheadings under them (subheading, level 2-6). Every block not listed there is content; figure, scheme and table titles are content.
-- drops: this article's own bibliographic lines (journal, volume, pages, DOI, cite-this lines) as bibliography; running heads as header; page numbers and running feet as footer; download, navigation or link labels near the title (Read Online, Metrics & More, Article Recommendations, Supporting Information) as interface; copyright and license lines as copyright; ornaments as decoration. A dropped block may sit inside any section range; the drop wins.
+- drops: this article's own bibliographic lines (journal, volume, pages, DOI, cite-this lines) as bibliography; running heads as header; page numbers and running feet as footer; download, navigation or link labels near the title (Read Online, Metrics & More, Article Recommendations, Supporting Information) as interface; copyright and license lines as copyright; ornaments and in-figure text (axis labels, tick numbers, plot titles, isolated panel letters) misparsed as standalone caption blocks or pre-split leading caption parts as decoration. A dropped block may sit inside any section range; the drop wins.
 - First-page received/accepted/published dates are article information and belong to end-matter; retain them.
-- captions: link each image or table block to its caption blocks, with kind figure, scheme or table. Multiple panels of the same figure may share the same caption.
+- captions: link each image or table block to its caption blocks, with kind figure, scheme or table; emit one entry per image or table block (never comma-separated IDs in object). Multiple panels of the same figure should share the exact same captions list (the main figure caption only, not per-panel axis or panel labels).
 - Some blocks arrive already split into parts named r5#1, r5#2, ...: treat each part as a block in headings, drops and captions; sections use block IDs.
-- splits: only when one block still holds text that must be dropped together with text that must be kept. cuts are Unicode code-point offsets into the block text; the parts are named r5#1, r5#2, ... Never split for any other reason.
+- splits: only when one block still holds text that must be dropped (such as glued copyright or in-figure axis/panel labels) together with text that must be kept. cuts are Unicode code-point offsets into the block text; the parts are named r5#1, r5#2, ... Never split for any other reason.
 Page hints come from the parser and can be wrong; they never decide a role. Image and table blocks carry their region on the page (0-1000 coordinates, x0, y0, x1, y1): a small image in a page corner or margin (logo, badge, license or open-access icon) is decoration; figures, schemes, structures and the graphical abstract are content.`;
 const LONG_ARRANGEMENT_SYSTEM =
   ARRANGEMENT_SYSTEM +
@@ -204,6 +204,11 @@ const invalid = (issues: readonly Issue[]) =>
   new ArchiveTextError("arrangement-invalid", issues.slice(0, 20));
 const COPYRIGHT_LINE =
   /^\s*(?:©|\(c\)\s*\d{4}|copyright\b|this (?:article|journal) is licensed)/iu;
+const CAPTION_START =
+  /^\s*(?:(?:Extended\s+Data|Supplementary)\s+)?(?:Fig(?:ure)?\.?|FIG\.?|Scheme|SCHEME|Table|TABLE)\s*S?\d+/u;
+const CAPTION_GLUED_LEADER =
+  /(?:[^\s]|\n)((?:(?:Extended\s+Data|Supplementary)\s+)?(?:Fig(?:ure)?\.?|FIG\.?|Scheme|SCHEME|Table|TABLE)\s*S?\d+(?:\.\d+)?\s*[.:|])/u;
+const CAPTION_PREFIX_MAX_CP = 200;
 const NO_SPLIT_TYPES = new Set(["header", "footer", "page-number"]);
 /** Where a copyright or license line glued to a block starts (ADR 0048 §2), or null. */
 export function copyrightCut(text: string): number | null {
@@ -214,6 +219,15 @@ export function copyrightCut(text: string): number | null {
   }
   const tail = /©\s*\d{4}[^\n]*$/u.exec(text);
   return tail && tail.index > 0 ? [...text.slice(0, tail.index)].length : null;
+}
+/** Where a figure/scheme/table caption leader starts after glued in-figure text, or null. */
+export function captionPrefixCut(text: string): number | null {
+  if (CAPTION_START.test(text)) return null;
+  const match = CAPTION_GLUED_LEADER.exec(text);
+  if (!match) return null;
+  const idx = match.index + (match[0].length - match[1]!.length);
+  const cut = [...text.slice(0, idx)].length;
+  return cut > 0 && cut <= CAPTION_PREFIX_MAX_CP ? cut : null;
 }
 /**
  * The page a leaf belongs to by the text layer: every one of its words (at least four
@@ -337,8 +351,15 @@ export class ArchiveArrangementService {
         continue;
       }
       if (chrome.has(b.root_block_id) || NO_SPLIT_TYPES.has(b.type)) continue;
-      const cut = copyrightCut(b.text);
-      if (cut !== null) fixedCuts.set(b.root_block_id, [cut]);
+      const cuts = [
+        ...new Set(
+          [
+            ...(b.type === "caption" ? [captionPrefixCut(b.text)] : []),
+            copyrightCut(b.text),
+          ].filter((c): c is number => c !== null),
+        ),
+      ].sort((x, y) => x - y);
+      if (cuts.length) fixedCuts.set(b.root_block_id, cuts);
     }
     const blockName = new Map(
       modelBlocks.map((b, i) => [b.root_block_id, `r${i + 1}`]),
@@ -696,36 +717,128 @@ export class ArchiveArrangementService {
       const dropped = new Set(
           next.filter((o) => o.kind === "drop").map((o) => o.leaf_id),
         ),
-        captioned = new Map<string, string>();
+        captioned = new Map<
+          string,
+          { kind: string; ids: readonly string[]; sig: string }
+        >(),
+        seenCaptionObjects = new Set<string>();
+      for (const o of next) {
+        if (o.kind !== "caption" || o.relation === "table-note") continue;
+        seenCaptionObjects.add(o.object_leaf_id);
+        const sig = textHash([o.object_kind, o.caption_leaf_ids]);
+        for (const id of o.caption_leaf_ids)
+          captioned.set(id, {
+            kind: o.object_kind,
+            ids: o.caption_leaf_ids,
+            sig,
+          });
+      }
+      type CaptionCandidate = {
+        readonly objectName: string;
+        readonly object: Part;
+        readonly kind: "figure" | "table" | "scheme";
+        captions: readonly {
+          readonly name: string;
+          readonly leaf_id: string;
+        }[];
+      };
+      const candidates: CaptionCandidate[] = [];
       for (const c of a.captions) {
-        const object = part.get(c.object);
-        const ids = (Array.isArray(c.captions) ? c.captions : []).flatMap(
-          (n) => {
-            const p = part.get(n);
-            const ok =
-              p &&
-              p.root.type === "caption" &&
-              (!captioned.has(p.leaf_id) ||
-                captioned.get(p.leaf_id) === textHash([c.kind, c.captions])) &&
-              !dropped.has(p.leaf_id);
-            if (!ok) captionFixes.push(`${c.object}<${n}`);
-            return ok ? [p.leaf_id] : [];
-          },
+        const rawObjects = String(c.object)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const objectNames = rawObjects.length
+          ? [...new Set(rawObjects)]
+          : [String(c.object)];
+        const seenCaps = new Set<string>();
+        const validCaps: { name: string; leaf_id: string }[] = [];
+        for (const n of Array.isArray(c.captions) ? c.captions : []) {
+          const p = part.get(n);
+          if (
+            p &&
+            p.root.type === "caption" &&
+            !dropped.has(p.leaf_id) &&
+            !seenCaps.has(p.leaf_id)
+          ) {
+            seenCaps.add(p.leaf_id);
+            validCaps.push({ name: n, leaf_id: p.leaf_id });
+          } else captionFixes.push(`${c.object}<${n}`);
+        }
+        if (!validCaps.length) continue;
+        for (const objName of objectNames) {
+          const object = part.get(objName);
+          if (
+            object &&
+            ["image", "table"].includes(object.root.type) &&
+            !dropped.has(object.leaf_id) &&
+            !seenCaptionObjects.has(object.leaf_id)
+          ) {
+            seenCaptionObjects.add(object.leaf_id);
+            candidates.push({
+              objectName: objName,
+              object,
+              kind: c.kind,
+              captions: validCaps,
+            });
+          } else captionFixes.push(`object ${objName}`);
+        }
+      }
+      // When panels of a figure mix per-panel sub-labels with a shared caption, keep
+      // the shared caption across all panels so they stay in one figure group.
+      const capCounts = new Map<string, number>();
+      for (const e of candidates)
+        for (const cap of e.captions) {
+          const k = `${e.kind}:${cap.leaf_id}`;
+          capCounts.set(k, (capCounts.get(k) ?? 0) + 1);
+        }
+      for (const e of candidates) {
+        const shared = e.captions.filter(
+          (cap) => (capCounts.get(`${e.kind}:${cap.leaf_id}`) ?? 0) >= 2,
         );
-        if (
-          object &&
-          ["image", "table"].includes(object.root.type) &&
-          !dropped.has(object.leaf_id) &&
-          ids.length
-        ) {
-          ids.forEach((x) => captioned.set(x, textHash([c.kind, c.captions])));
+        if (shared.length && shared.length < e.captions.length) {
+          for (const cap of e.captions)
+            if ((capCounts.get(`${e.kind}:${cap.leaf_id}`) ?? 0) < 2)
+              captionFixes.push(`${e.objectName}<${cap.name}`);
+          e.captions = shared;
+        }
+      }
+      for (const e of candidates) {
+        let kept = e.captions;
+        while (kept.length) {
+          const keptSet = new Set(kept.map((x) => x.leaf_id));
+          const nextKept = kept.filter((x) => {
+            const prior = captioned.get(x.leaf_id);
+            return (
+              !prior ||
+              (prior.kind === e.kind &&
+                prior.ids.every((id) => keptSet.has(id)))
+            );
+          });
+          if (nextKept.length === kept.length) break;
+          kept = nextKept;
+        }
+        const sig = textHash([e.kind, kept.map((x) => x.leaf_id)]);
+        const finalCaps = kept.filter(
+          (x) =>
+            !captioned.has(x.leaf_id) || captioned.get(x.leaf_id)!.sig === sig,
+        );
+        const finalSet = new Set(finalCaps.map((x) => x.leaf_id));
+        for (const cap of e.captions)
+          if (!finalSet.has(cap.leaf_id))
+            captionFixes.push(`${e.objectName}<${cap.name}`);
+        const ids = finalCaps.map((x) => x.leaf_id);
+        if (ids.length) {
+          const finalSig = textHash([e.kind, ids]);
+          for (const id of ids)
+            captioned.set(id, { kind: e.kind, ids, sig: finalSig });
           next.push({
             kind: "caption",
-            object_leaf_id: object.leaf_id,
+            object_leaf_id: e.object.leaf_id,
             caption_leaf_ids: ids,
-            object_kind: c.kind,
+            object_kind: e.kind,
           });
-        } else if (ids.length) captionFixes.push(`object ${c.object}`);
+        }
       }
       if (issues.length) throw invalid(issues);
       for (const p of parts) {

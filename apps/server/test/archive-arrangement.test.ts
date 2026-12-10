@@ -3,7 +3,10 @@ import {
   rawParseIdentity,
   type ArrangementOperation,
 } from "@sciretriever/contracts";
-import { ArchiveArrangementService } from "../src/archive/arrangement-service.js";
+import {
+  ArchiveArrangementService,
+  captionPrefixCut,
+} from "../src/archive/arrangement-service.js";
 import {
   acceptArrangement,
   arrangementLeafId,
@@ -937,4 +940,261 @@ it("keeps an arrangement made before the notation rule free of the rule and of t
     "pages",
     "raw",
   ]);
+});
+it("pre-splits glued in-figure labels before caption leaders without cutting ordinary references", async () => {
+  const cases: readonly [string, string, string][] = [
+    [
+      "Time (ps)Fig. 10. Evolution of initial products.",
+      "Time (ps)",
+      "Fig. 10. Evolution of initial products.",
+    ],
+    [
+      "C(100)  $2 \\times 1$ LDOS (arb. units)FIG. 11. Local density of states.",
+      "C(100)  $2 \\times 1$ LDOS (arb. units)",
+      "FIG. 11. Local density of states.",
+    ],
+    [
+      "C(111)  $1 \\times 1$: H\nLDOS (arb. units)\nFIG. 14. LDOS C(111)1×1:H.",
+      "C(111)  $1 \\times 1$: H\nLDOS (arb. units)\n",
+      "FIG. 14. LDOS C(111)1×1:H.",
+    ],
+    [
+      "ed.c. bias (V)Extended Data Fig. 9 | Theoretical simulation.",
+      "ed.c. bias (V)",
+      "Extended Data Fig. 9 | Theoretical simulation.",
+    ],
+  ];
+  for (const [text, prefix, body] of cases) {
+    const cut = captionPrefixCut(text);
+    expect(cut).toBe([...prefix].length);
+    expect([...text].slice(0, cut!).join("")).toBe(prefix);
+    expect([...text].slice(cut!).join("")).toBe(body);
+  }
+  for (const clean of [
+    "Fig. 1. Normal caption referencing Fig. 2.",
+    "Same as Fig. 3, except at 300 K.",
+    "Comparison of Fig. 1. and Fig. 2.",
+  ])
+    expect(captionPrefixCut(clean)).toBeNull();
+
+  const f = await archiveTextFixture([
+    { type: "image", text: "", image: true },
+    {
+      type: "caption",
+      text: "C(100)  $2 \\times 1$ LDOS (arb. units)FIG. 11. Local density of states.",
+    },
+  ]);
+  const runtime = fakeTextRuntime(async (request) => {
+    const blocks = requestJson(request).blocks as {
+      id: string;
+      text: string;
+    }[];
+    expect(blocks.map((b) => [b.id, b.text])).toEqual([
+      ["r1", ""],
+      ["r2#1", "C(100)  $2 \\times 1$ LDOS (arb. units)"],
+      ["r2#2", "FIG. 11. Local density of states."],
+    ]);
+    return modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        {
+          first: "r1",
+          last: "r2",
+          role: "results-discussion",
+          heading: null,
+        },
+      ],
+      drops: [{ block: "r2#1", reason: "decoration" }],
+      captions: [{ object: "r1", captions: ["r2#2"], kind: "figure" }],
+    });
+  });
+  try {
+    const result = await service(runtime, f).build(f.source);
+    expect(result.stop).toBeNull();
+    const snap = result.value!;
+    expect(snap.destinations.map((d) => d.destination.kind)).toEqual([
+      "assigned",
+      "dropped",
+      "assigned",
+    ]);
+    expect(snap.operations).toContainEqual({
+      kind: "caption",
+      object_leaf_id: snap.leaves[0]!.leaf_id,
+      caption_leaf_ids: [snap.leaves[2]!.leaf_id],
+      object_kind: "figure",
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+it("expands comma-separated multi-panel caption objects and keeps shared captions when panels also list per-panel labels", async () => {
+  // Nature multi-panel pattern: model emits comma-separated object IDs.
+  const nature = await archiveTextFixture([
+    { type: "image", text: "", image: true },
+    { type: "image", text: "", image: true },
+    { type: "image", text: "", image: true },
+    {
+      type: "caption",
+      text: "Fig. 1|Design of bevel-edge-guided growth of rBN layers.",
+    },
+  ]);
+  const natureRuntime = fakeTextRuntime(async () =>
+    modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        {
+          first: "r1",
+          last: "r4",
+          role: "results-discussion",
+          heading: null,
+        },
+      ],
+      captions: [{ object: "r1,r2,r3", captions: ["r4"], kind: "figure" }],
+    }),
+  );
+  try {
+    const built = await service(natureRuntime, nature).build(nature.source);
+    expect(built.stop).toBeNull();
+    const leaves = built.value!.leaves.map((l) => l.leaf_id);
+    expect(built.value!.operations.filter((o) => o.kind === "caption")).toEqual(
+      [
+        {
+          kind: "caption",
+          object_leaf_id: leaves[0],
+          caption_leaf_ids: [leaves[3]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[1],
+          caption_leaf_ids: [leaves[3]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[2],
+          caption_leaf_ids: [leaves[3]],
+          object_kind: "figure",
+        },
+      ],
+    );
+  } finally {
+    await natureRuntime.close();
+  }
+
+  // Combustion & Flame Fig. 9 pattern: each panel lists per-panel axis noise + shared caption.
+  const flame = await archiveTextFixture([
+    { type: "image", text: "", image: true },
+    { type: "caption", text: "0 10 20 30 40 50 60" },
+    { type: "image", text: "", image: true },
+    { type: "caption", text: "Time (ps)" },
+    { type: "caption", text: "Fig. 9. Evolution of intact CL-20 molecules." },
+  ]);
+  const flameRuntime = fakeTextRuntime(async () =>
+    modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        {
+          first: "r1",
+          last: "r5",
+          role: "results-discussion",
+          heading: null,
+        },
+      ],
+      captions: [
+        { object: "r1", captions: ["r2", "r5"], kind: "figure" },
+        { object: "r3", captions: ["r4", "r5"], kind: "figure" },
+      ],
+    }),
+  );
+  try {
+    const built = await service(flameRuntime, flame).build(flame.source);
+    expect(built.stop).toBeNull();
+    const leaves = built.value!.leaves.map((l) => l.leaf_id);
+    expect(built.value!.operations.filter((o) => o.kind === "caption")).toEqual(
+      [
+        {
+          kind: "caption",
+          object_leaf_id: leaves[0],
+          caption_leaf_ids: [leaves[4]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[2],
+          caption_leaf_ids: [leaves[4]],
+          object_kind: "figure",
+        },
+      ],
+    );
+  } finally {
+    await flameRuntime.close();
+  }
+
+  // PRB Fig. 8 / Fig. 9 pattern: two separate multi-panel figures overlapping on one sub-label
+  // stay separate and both panels of Fig. 9 retain FIG. 9.
+  const prb = await archiveTextFixture([
+    { type: "image", text: "", image: true },
+    { type: "image", text: "", image: true },
+    { type: "caption", text: "C(111) (b)" },
+    { type: "caption", text: "FIG. 8. Stable diamond (111) structures." },
+    { type: "caption", text: "C(111) (a)" },
+    { type: "image", text: "", image: true },
+    { type: "image", text: "", image: true },
+    { type: "caption", text: "FIG. 9. Top views of stable structures." },
+  ]);
+  const prbRuntime = fakeTextRuntime(async () =>
+    modelTool("submit_arrangement", {
+      ...wholeAnswer(),
+      sections: [
+        {
+          first: "r1",
+          last: "r8",
+          role: "results-discussion",
+          heading: null,
+        },
+      ],
+      captions: [
+        { object: "r1", captions: ["r3", "r4", "r5"], kind: "figure" },
+        { object: "r2", captions: ["r3", "r4", "r5"], kind: "figure" },
+        { object: "r6", captions: ["r5", "r8"], kind: "figure" },
+        { object: "r7", captions: ["r5", "r8"], kind: "figure" },
+      ],
+    }),
+  );
+  try {
+    const built = await service(prbRuntime, prb).build(prb.source);
+    expect(built.stop).toBeNull();
+    const leaves = built.value!.leaves.map((l) => l.leaf_id);
+    expect(built.value!.operations.filter((o) => o.kind === "caption")).toEqual(
+      [
+        {
+          kind: "caption",
+          object_leaf_id: leaves[0],
+          caption_leaf_ids: [leaves[2], leaves[3], leaves[4]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[1],
+          caption_leaf_ids: [leaves[2], leaves[3], leaves[4]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[5],
+          caption_leaf_ids: [leaves[7]],
+          object_kind: "figure",
+        },
+        {
+          kind: "caption",
+          object_leaf_id: leaves[6],
+          caption_leaf_ids: [leaves[7]],
+          object_kind: "figure",
+        },
+      ],
+    );
+  } finally {
+    await prbRuntime.close();
+  }
 });
