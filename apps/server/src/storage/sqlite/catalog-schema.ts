@@ -13,6 +13,7 @@ import {
 } from "./retrieval-engine.js";
 import {
   CatalogSchemaError,
+  invalidateSchemaCache,
   schemaTargetFile,
   schemaTargetPath,
 } from "./schema-path.js";
@@ -190,6 +191,7 @@ export async function initializeCatalogSchema(
       await directory.close();
     }
     await checkpoint?.("published");
+    invalidateSchemaCache(catalog);
     return {
       action: "initialized",
       to_version: SCHEMA_VERSION,

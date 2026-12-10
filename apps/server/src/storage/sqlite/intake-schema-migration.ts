@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createLogger } from "../../logging/index.js";
 import { acquireCatalogWriteLock } from "../write-admission.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   offlineTableCounts,
   verifyOfflineLayout,
@@ -328,6 +332,7 @@ export async function migrateIntakeSchema(path: string) {
           .get(legacy_batch_id)!.n,
       );
       db.exec("COMMIT");
+      invalidateSchemaCache(path);
       mark("output_check_and_commit");
       return {
         timings_ms,

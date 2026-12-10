@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createLogger } from "../../logging/index.js";
 import { acquireCatalogWriteLock } from "../write-admission.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   libraryStatePreviousManifest,
   LIBRARY_STATE_PREVIOUS_FINGERPRINT,
@@ -158,6 +162,7 @@ export async function migrateArchiveSchema(path: string) {
       const after = offlineTableCounts(db);
       if (JSON.stringify(before) !== JSON.stringify(after)) refuse();
       db.exec("COMMIT");
+      invalidateSchemaCache(path);
       return {
         from_version: 11,
         to_version: 12,

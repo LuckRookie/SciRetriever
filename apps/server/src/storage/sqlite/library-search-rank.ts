@@ -245,6 +245,7 @@ export function rankLibraryMembers(
   matches: Sql,
   ftsQuery: string,
   budget = LIBRARY_MEMBER_SCORE_BUDGET,
+  onMeta?: (row: Record<string, SQLOutputValue>) => void,
 ) {
   const terms = ftsQuery.split(" AND ");
   const tokenizer = new PhraseTokenizer();
@@ -278,6 +279,10 @@ export function rankLibraryMembers(
     const members = db.prepare(matches.sql);
     members.setReadBigInts(true);
     for (const row of members.iterate(...matches.args)) {
+      if (row.literature_id === null) {
+        onMeta?.(row);
+        continue;
+      }
       const literature_id = String(row.literature_id);
       if (total <= LIBRARY_COUNT_LIMIT) {
         if (seen.has(literature_id))

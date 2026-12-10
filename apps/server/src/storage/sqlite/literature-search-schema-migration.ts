@@ -18,7 +18,11 @@ import { readCatalogIdentity } from "./catalog-identity.js";
 import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
 import { libraryPagingReady } from "./library-paging-state.js";
 import { RetrievalStorageEngine } from "./retrieval-engine.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   SCHEMA_FINGERPRINT,
   SCHEMA_FINGERPRINT_V19,
@@ -172,6 +176,7 @@ export async function migrateLiteratureSearchSchema(path: string) {
       verifySchemaObjects(db, targetConfig.schema_manifest, refuse);
       if (!readCatalogIdentity(db, targetConfig)) refuse();
       db.exec("COMMIT");
+      invalidateSchemaCache(path);
       return {
         from_version: SCHEMA_VERSION,
         to_version: SCHEMA_VERSION,

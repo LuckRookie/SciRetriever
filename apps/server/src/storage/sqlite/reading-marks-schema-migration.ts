@@ -1,7 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { createLogger } from "../../logging/index.js";
 import { acquireCatalogWriteLock } from "../write-admission.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   verifyOfflineLayout,
   offlineTableCounts,
@@ -81,6 +85,7 @@ export async function migrateReadingMarksSchema(path: string) {
         refuse();
       if (db.prepare("PRAGMA foreign_key_check").all().length) refuse();
       db.exec("COMMIT");
+      invalidateSchemaCache(path);
       return {
         from_version: 13,
         to_version: SCHEMA_VERSION,

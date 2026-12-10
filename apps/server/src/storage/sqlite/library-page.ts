@@ -126,6 +126,19 @@ const MATERIAL_SQL: Record<(typeof LIBRARY_MATERIAL_STATES)[number], string> = {
   unavailable: `l.status='UNREVIEWED' AND ${HAS_EXHAUSTION_SQL}`,
   EXCLUDED: "l.status='EXCLUDED'",
 };
+/** Single-pass material category condition over `(status, exhausted)` rows. */
+const MATERIAL_SINGLE_PASS_SQL: Record<
+  (typeof LIBRARY_MATERIAL_STATES)[number],
+  string
+> = {
+  READY: "status='READY'",
+  ASSET_READY: "status='ASSET_READY'",
+  metadata: "status='UNREVIEWED' AND NOT exhausted",
+  ARCHIVING: "status='ARCHIVING'",
+  ARCHIVE_FAILED: "status='ARCHIVE_FAILED'",
+  unavailable: "status='UNREVIEWED' AND exhausted",
+  EXCLUDED: "status='EXCLUDED'",
+};
 const recentCutoffAt = (at: number) =>
   new Date(at - 30 * 86_400_000).toISOString();
 /** Earliest known observation, not publication date or the last metadata refresh. */
@@ -703,12 +716,12 @@ function textScope(
     source,
     timeSort,
     memberProjection,
-    matchesFromHits(hits: string, ordered: boolean): Sql {
+    matchesFromHits(rawHits: Sql, ordered: boolean): Sql {
       return {
         sql: `SELECT ${columns}, document.id AS doc
           ${ordered ? `,${worksetAt} AS workset_at` : ""}
-          FROM json_each(?) raw
-          CROSS JOIN ${FTS_OWNER} document ON document.id=CAST(raw.value AS INTEGER)
+          FROM ${rawHits.sql}
+          CROSS JOIN ${FTS_OWNER} document ON document.id=raw_hits.doc
           CROSS JOIN literatures l ON l.literature_id=document.c0
           CROSS ${filter.joins}
           ${query.recently_opened ? "CROSS JOIN reading_history member ON member.literature_id=l.literature_id" : ""}
@@ -717,7 +730,7 @@ function textScope(
           ${ordered || query.recently_opened ? `ORDER BY ${ordered ? "workset_at" : "member.last_opened_at"} DESC,l.literature_id` : ""}
           ${query.recently_opened ? "LIMIT 100" : ""}`,
         args: [
-          hits,
+          ...rawHits.args,
           ...filter.args,
           ...(query.recently_opened ? [cutoff] : []),
         ],
@@ -826,46 +839,86 @@ function chooseWorksetSide(
   };
 }
 
-function hitWindowIds(
-  db: DatabaseSync,
+function rawHitSubquery(
   ftsQuery: string,
-  cap: number,
+  limit: number,
   before?: string,
   previous?: LibraryHitWindow,
   legacyNewest?: string,
-) {
-  const limit = Math.min(cap, previous?.limit ?? cap);
-  const where = previous
+): Sql {
+  const bounds = previous
     ? {
-        sql: "AND rowid BETWEEN ? AND ?",
+        sql: `AND ${FTS_ROWID} BETWEEN ? AND ?`,
         args: [BigInt(previous.oldest_rowid), BigInt(previous.newest_rowid)],
       }
     : before !== undefined
-      ? { sql: "AND rowid<?", args: [BigInt(before)] }
+      ? { sql: `AND ${FTS_ROWID}<?`, args: [BigInt(before)] }
       : legacyNewest !== undefined
-        ? { sql: "AND rowid<=?", args: [BigInt(legacyNewest)] }
+        ? { sql: `AND ${FTS_ROWID}<=?`, args: [BigInt(legacyNewest)] }
         : { sql: "", args: [] };
-  const rows = db
-    .prepare(
-      `SELECT CAST(rowid AS TEXT) AS id FROM ${FTS}
-     WHERE ${FTS} MATCH ? ${where.sql} AND sr_query_continue()
-     ORDER BY rowid DESC LIMIT ?`,
-    )
-    .all(ftsQuery, ...where.args, limit + (previous ? 0 : 1));
-  const incomplete = rows.length > limit;
-  if (incomplete) rows.pop();
-  const window: LibraryHitWindow | undefined =
-    previous ??
-    (rows.length &&
+  return {
+    sql: `(SELECT ${FTS_ROWID} AS doc FROM ${FTS}
+      WHERE ${FTS} MATCH ? ${bounds.sql} AND sr_query_continue()
+      ORDER BY ${FTS_ROWID} DESC LIMIT ?) raw_hits`,
+    args: [ftsQuery, ...bounds.args, limit],
+  };
+}
+
+function buildHitWindowFromScan(
+  oldest: unknown,
+  newest: unknown,
+  incomplete: boolean,
+  limit: number,
+  before?: string,
+  legacyNewest?: string,
+): LibraryHitWindow | undefined {
+  if (
+    typeof oldest === "string" &&
+    typeof newest === "string" &&
     (incomplete || before !== undefined || legacyNewest !== undefined)
-      ? {
-          oldest_rowid: String(rows.at(-1)!.id),
-          newest_rowid: String(rows[0]!.id),
-          limit,
-          ...(incomplete ? { scan_incomplete: true as const } : {}),
-        }
-      : undefined);
-  return { ids: rows.map(({ id }) => id), window };
+  ) {
+    return {
+      oldest_rowid: oldest,
+      newest_rowid: newest,
+      limit,
+      ...(incomplete ? { scan_incomplete: true as const } : {}),
+    };
+  }
+  return undefined;
+}
+
+function hitWindowBounds(
+  db: DatabaseSync,
+  ftsQuery: string,
+  limit: number,
+  before?: string,
+  legacyNewest?: string,
+): LibraryHitWindow | undefined {
+  const raw = rawSearchWindow(
+    ftsQuery,
+    limit,
+    { sql: `FROM ${FTS}`, args: [] },
+    before,
+    undefined,
+    legacyNewest,
+  );
+  const meta = db
+    .prepare(
+      `WITH ${raw.sql}
+      SELECT CAST(oldest AS TEXT) AS oldest_rowid,
+        CAST(newest AS TEXT) AS newest_rowid,
+        incomplete
+      FROM scan`,
+    )
+    .get(...raw.args)!;
+  return buildHitWindowFromScan(
+    meta.oldest_rowid,
+    meta.newest_rowid,
+    Number(meta.incomplete) === 1,
+    limit,
+    before,
+    legacyNewest,
+  );
 }
 
 function orderedMemberScans(
@@ -985,6 +1038,7 @@ function readWorksetText(
   limits: WindowLimits,
   before?: LibraryWindowStart,
   after?: Position | null,
+  options: { readonly deferHitWindow?: boolean } = {},
 ) {
   const previous = after?.search_window;
   const plan =
@@ -997,18 +1051,70 @@ function readWorksetText(
         ? { side: "hits" as const }
         : chooseWorksetSide(db, scope, ftsQuery, limits);
   if (plan.side === "hits") {
-    const { ids, window } = hitWindowIds(
-      db,
-      ftsQuery,
+    const prevHits = previous && !("side" in previous) ? previous : undefined;
+    const beforeRowid = typeof before === "string" ? before : undefined;
+    const legacyNewest = after?.legacy_newest_rowid;
+    const limit = Math.min(
       limits.windowLimit,
-      typeof before === "string" ? before : undefined,
-      previous && !("side" in previous) ? previous : undefined,
-      after?.legacy_newest_rowid,
+      prevHits?.limit ?? limits.windowLimit,
     );
-    const hits = JSON.stringify(ids);
-    return {
-      matches: (ordered: boolean) => scope.matchesFromHits(hits, ordered),
+    if (options.deferHitWindow) {
+      const raw = rawSearchWindow(
+        ftsQuery,
+        limit,
+        { sql: `FROM ${FTS}`, args: [] },
+        beforeRowid,
+        prevHits,
+        legacyNewest,
+      );
+      const hitsFromCte = (ordered: boolean) =>
+        scope.matchesFromHits({ sql: "raw_hits", args: [] }, ordered);
+      return {
+        side: "hits" as const,
+        limit,
+        beforeRowid,
+        legacyNewest,
+        previous: prevHits,
+        raw,
+        matches: hitsFromCte,
+        matchesWithScanMeta: (): Sql => {
+          const inner = hitsFromCte(true);
+          return {
+            sql: `WITH ${raw.sql},
+              matched AS MATERIALIZED (${inner.sql})
+              SELECT 0 AS __meta, NULL AS literature_id, NULL AS doc, NULL AS workset_at,
+                CAST(oldest AS TEXT) AS oldest_rowid,
+                CAST(newest AS TEXT) AS newest_rowid,
+                incomplete
+              FROM scan
+              UNION ALL
+              SELECT 1, literature_id, doc, workset_at, NULL, NULL, NULL FROM matched
+              ORDER BY __meta ASC, workset_at DESC, literature_id ASC`,
+            args: [...raw.args, ...inner.args],
+          };
+        },
+        window: prevHits as LibrarySearchWindow | undefined,
+      };
+    }
+    const window =
+      prevHits ??
+      hitWindowBounds(db, ftsQuery, limit, beforeRowid, legacyNewest);
+    const rawSubquery = rawHitSubquery(
+      ftsQuery,
+      limit,
+      beforeRowid,
       window,
+      legacyNewest,
+    );
+    return {
+      side: "hits" as const,
+      limit,
+      beforeRowid,
+      legacyNewest,
+      previous: prevHits,
+      matches: (ordered: boolean) =>
+        scope.matchesFromHits(rawSubquery, ordered),
+      window: window as LibrarySearchWindow | undefined,
     };
   }
   const window =
@@ -1024,12 +1130,13 @@ function readWorksetText(
           previous && "side" in previous ? previous : undefined,
         );
   return {
+    side: "members" as const,
     matches: (ordered: boolean) =>
       scope.memberProjection!({
         ordered,
         ...(window ? { members: window.source } : {}),
       }),
-    window: window?.window,
+    window: window?.window as LibrarySearchWindow | undefined,
   };
 }
 
@@ -1053,8 +1160,19 @@ function textAggregation(
       cutoff,
       limits,
       windowStart,
+      undefined,
+      { deferHitWindow: true },
     );
     const matching = read.matches(false);
+    if (read.side === "hits" && read.raw) {
+      return {
+        filter,
+        matching: matching.sql,
+        args: [...read.raw.args, ...matching.args],
+        prefix: read.raw.sql + ",",
+        incomplete: "(SELECT incomplete FROM scan)",
+      };
+    }
     return {
       filter,
       matching: matching.sql,
@@ -1184,22 +1302,42 @@ export function libraryCounts(
   const matching =
     text?.matching ??
     `SELECT l.literature_id,${status} AS status ${from} ${where}`;
-  // A limited sample gives the fields below; past the limit each material
-  // category is counted again over all hits, each with its own limit.
-  const sample = bounded
-    ? `hits AS NOT MATERIALIZED (${matching}),
-       window AS MATERIALIZED (SELECT * FROM hits LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
-       matches AS MATERIALIZED (SELECT * FROM window LIMIT ${LIBRARY_COUNT_LIMIT}),
-       edge AS MATERIALIZED (SELECT count(*)>${LIBRARY_COUNT_LIMIT} AS truncated FROM window)`
-    : `matches AS MATERIALIZED (${matching})`;
-  const materials = bounded
-    ? LIBRARY_MATERIAL_STATES.map(
-        (state, i) =>
-          `, CASE WHEN e.truncated THEN (SELECT count(*) FROM (
-            SELECT 1 FROM hits l WHERE ${MATERIAL_SQL[state]} AND sr_query_continue()
-            LIMIT ${LIBRARY_COUNT_LIMIT + 1})) END AS material_${i}`,
-      ).join("")
-    : "";
+  // For text queries the hit window is already bounded (75k raw hits), so one
+  // materialized pass computes all 7 material categories when truncated.
+  // Non-text filtered queries keep per-category bounded probes over the stream.
+  const singlePassMaterials = bounded && text !== undefined;
+  const sample = singlePassMaterials
+    ? `hits AS MATERIALIZED (${matching}),
+       matches AS MATERIALIZED (SELECT * FROM hits LIMIT ${LIBRARY_COUNT_LIMIT}),
+       edge AS MATERIALIZED (SELECT count(*)>${LIBRARY_COUNT_LIMIT} AS truncated FROM (SELECT 1 FROM hits LIMIT ${LIBRARY_COUNT_LIMIT + 1})),
+       material_totals AS (
+         SELECT ${LIBRARY_MATERIAL_STATES.map(
+           (s, i) =>
+             `coalesce(sum(${MATERIAL_SINGLE_PASS_SQL[s]}),0) AS material_${i}`,
+         ).join(",")}
+         FROM (
+           SELECT l.status,
+             CASE WHEN l.status='UNREVIEWED' THEN ${HAS_EXHAUSTION_SQL} ELSE 0 END AS exhausted
+           FROM hits l
+           WHERE (SELECT truncated FROM edge) AND sr_query_continue()
+         )
+       )`
+    : bounded
+      ? `hits AS NOT MATERIALIZED (${matching}),
+         window AS MATERIALIZED (SELECT * FROM hits LIMIT ${LIBRARY_COUNT_LIMIT + 1}),
+         matches AS MATERIALIZED (SELECT * FROM window LIMIT ${LIBRARY_COUNT_LIMIT}),
+         edge AS MATERIALIZED (SELECT count(*)>${LIBRARY_COUNT_LIMIT} AS truncated FROM window)`
+      : `matches AS MATERIALIZED (${matching})`;
+  const materials = singlePassMaterials
+    ? LIBRARY_MATERIAL_STATES.map((_, i) => `, m.material_${i}`).join("")
+    : bounded
+      ? LIBRARY_MATERIAL_STATES.map(
+          (state, i) =>
+            `, CASE WHEN e.truncated THEN (SELECT count(*) FROM (
+              SELECT 1 FROM hits l WHERE ${MATERIAL_SQL[state]} AND sr_query_continue()
+              LIMIT ${LIBRARY_COUNT_LIMIT + 1})) END AS material_${i}`,
+        ).join("")
+      : "";
   const paper = fullTextCountsProjection(
     "SELECT literature_id FROM matches",
     undefined,
@@ -1223,7 +1361,8 @@ export function libraryCounts(
        ${bounded ? `, e.truncated AS truncated ${materials}` : ""}
        ${text ? `, ${text.incomplete} AS incomplete` : ""}
      FROM version_counts v CROSS JOIN paper_counts p
-       ${bounded ? "CROSS JOIN edge e" : ""}`,
+       ${bounded ? "CROSS JOIN edge e" : ""}
+       ${singlePassMaterials ? "CROSS JOIN material_totals m" : ""}`,
     )
     .get(...(text?.args ?? args), recentCutoff)!;
   const total = Number(row.versions);
@@ -1576,7 +1715,7 @@ function textLibraryPage(
 
   let total: LibrarySearchTotal;
   let window: LibrarySearchWindow | undefined;
-  let matches: Sql;
+  let matches: Sql | undefined;
   let ranking: Ranking | undefined;
   const restrictSort = (truncated?: true) => {
     const memberTime = window && "side" in window && sort === scope.timeSort;
@@ -1599,38 +1738,67 @@ function textLibraryPage(
         limits,
         windowStart,
         after,
+        { deferHitWindow: sort === "relevance" },
       )
     : undefined;
-  const rankMembers = () =>
-    rankLibraryMembers(
+  const rankMembers = () => {
+    if (workset?.side === "hits" && workset.matchesWithScanMeta) {
+      let scanMeta: Record<string, SQLOutputValue> | undefined;
+      const ranked = rankLibraryMembers(
+        db,
+        workset.matchesWithScanMeta(),
+        ftsQuery!,
+        cache?.memberScoreBudget,
+        (meta) => {
+          scanMeta = meta;
+        },
+      );
+      if (!window && scanMeta) {
+        window =
+          workset.previous ??
+          buildHitWindowFromScan(
+            scanMeta.oldest_rowid,
+            scanMeta.newest_rowid,
+            Number(scanMeta.incomplete) === 1,
+            workset.limit,
+            workset.beforeRowid,
+            workset.legacyNewest,
+          );
+      }
+      return ranked;
+    }
+    return rankLibraryMembers(
       db,
       workset!.matches(true),
       ftsQuery!,
       cache?.memberScoreBudget,
     );
+  };
   if (workset) {
     window = workset.window;
     restrictSort();
-    matches = workset.matches(false);
     if (sort === "relevance") {
       const initial = rankMembers();
       ranking = initial;
       total = after?.total ?? countFromSample(initial.total);
-    } else if (after?.total) total = after.total;
-    else {
-      const rows = db
-        .prepare(
-          `SELECT literature_id FROM (${matches.sql}) LIMIT ${LIBRARY_COUNT_LIMIT + 1}`,
-        )
-        .all(...matches.args);
-      const ids = rows.map(({ literature_id }) => literature_id);
-      if (ids.length !== new Set(ids).size)
-        throw new Error("duplicate library search rows");
-      total = countFromSample(ids.length);
-      matches = {
-        sql: "SELECT value AS literature_id FROM json_each(?)",
-        args: [JSON.stringify(ids)],
-      };
+    } else {
+      matches = workset.matches(false);
+      if (after?.total) total = after.total;
+      else {
+        const rows = db
+          .prepare(
+            `SELECT literature_id FROM (${matches.sql}) LIMIT ${LIBRARY_COUNT_LIMIT + 1}`,
+          )
+          .all(...matches.args);
+        const ids = rows.map(({ literature_id }) => literature_id);
+        if (ids.length !== new Set(ids).size)
+          throw new Error("duplicate library search rows");
+        total = countFromSample(ids.length);
+        matches = {
+          sql: "SELECT value AS literature_id FROM json_each(?)",
+          args: [JSON.stringify(ids)],
+        };
+      }
     }
   } else {
     const first = searchWindowRows(db, filter, request, limits.windowLimit);
@@ -1671,11 +1839,11 @@ function textLibraryPage(
       after,
       limit,
       {
-        from: `FROM (${matches.sql}) matched
+        from: `FROM (${matches!.sql}) matched
         CROSS JOIN literatures l ON l.literature_id=matched.literature_id
         CROSS JOIN literature_metadata m ON m.literature_id=l.literature_id`,
         where: "",
-        args: matches.args,
+        args: matches!.args,
         pagingReady: filter.pagingReady,
       },
       "NULL",

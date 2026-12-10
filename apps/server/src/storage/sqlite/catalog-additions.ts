@@ -12,6 +12,7 @@ import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
 import { CATALOG_ADDITIONS } from "./schema.js";
 import {
   CatalogSchemaError,
+  invalidateSchemaCache,
   schemaTargetFile,
   schemaTargetPath,
 } from "./schema-path.js";
@@ -183,6 +184,7 @@ export async function applyCatalogAddition(
           throw new CatalogSchemaError("catalog-addition-not-additive");
         db.exec("COMMIT");
         if (hasRebuilds) db.exec("PRAGMA foreign_keys=ON");
+        invalidateSchemaCache(path);
         return {
           name: addition.name,
           ddl_fingerprint: addition.ddl_fingerprint,

@@ -52,7 +52,11 @@ import {
   type TranslationLanguage,
   archiveContentVersion,
 } from "@sciretriever/contracts";
-import type { SqliteWorker } from "../storage/sqlite/worker.js";
+import {
+  SqliteWorkerError,
+  type SqliteWorker,
+} from "../storage/sqlite/worker.js";
+import { schemaCacheGeneration } from "../storage/sqlite/schema-path.js";
 import type { FileRangeChunks } from "../storage/files/reader.js";
 import { SqliteDocumentStorage } from "./storage.js";
 import {
@@ -61,6 +65,7 @@ import {
 } from "./verification-cache.js";
 
 const MAX_MATERIAL_BYTES = 256 * 1024 * 1024;
+const MAX_MATERIAL_LOCATION_CACHE_ENTRIES = 256;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export type { DocumentSelector } from "@sciretriever/contracts";
@@ -298,6 +303,24 @@ export class DocumentReadService {
   private readonly active = new Set<Promise<unknown>>();
   private stopped = false;
   private closing: Promise<void> | undefined;
+  private cachedSchema:
+    | {
+        readonly database: SqliteWorker;
+        readonly generation: number;
+        readonly version: number;
+      }
+    | undefined;
+  private readonly materialLocationCache = new Map<
+    string,
+    {
+      readonly database: SqliteWorker;
+      readonly assetVersion: number;
+      readonly located: {
+        readonly material: DocumentMaterialRef;
+        readonly path: string;
+      };
+    }
+  >();
   constructor(
     private readonly database: SqliteWorker,
     private readonly storage: SqliteDocumentStorage,
@@ -307,6 +330,41 @@ export class DocumentReadService {
     /** Stored reading layers (ADR 0069); null reads none. */
     private readonly layerStore: DocumentLayersStore | null = null,
   ) {}
+  private currentSchemaGeneration(): number {
+    const path =
+      typeof this.database.catalogPath === "string"
+        ? this.database.catalogPath
+        : undefined;
+    return schemaCacheGeneration(
+      path && path !== ":memory:" ? path : undefined,
+    );
+  }
+  private currentAssetVersion(): number {
+    return typeof this.database.assetMutationVersion === "number"
+      ? this.database.assetMutationVersion
+      : -1;
+  }
+  private async requireDocumentV3(): Promise<void> {
+    const generation = this.currentSchemaGeneration();
+    let version: number;
+    if (
+      this.cachedSchema &&
+      this.cachedSchema.database === this.database &&
+      this.cachedSchema.generation === generation
+    ) {
+      version = this.cachedSchema.version;
+    } else {
+      version = Number((await this.database.schema()).schema_version);
+      this.cachedSchema = {
+        database: this.database,
+        generation: this.currentSchemaGeneration(),
+        version,
+      };
+    }
+    if (![19].includes(version)) {
+      throw new DocumentReadError("document-v3-required");
+    }
+  }
   /** `describe.layers` (spec 10.7). */
   private async layersSummary(
     document: DocumentRef,
@@ -395,6 +453,8 @@ export class DocumentReadService {
   close(): Promise<void> {
     if (!this.closing) {
       this.stopped = true;
+      this.cachedSchema = undefined;
+      this.materialLocationCache.clear();
       this.closing = Promise.allSettled([...this.active]).then(() => undefined);
     }
     return this.closing;
@@ -472,12 +532,15 @@ export class DocumentReadService {
         );
       }
     }
-    if (![19].includes(Number((await this.database.schema()).schema_version)))
-      throw new DocumentReadError("document-v3-required");
+    await this.requireDocumentV3();
     let snapshot;
     try {
       snapshot = await this.database.documentVersion(id);
     } catch (error) {
+      if (error instanceof SqliteWorkerError) {
+        this.cachedSchema = undefined;
+        throw error;
+      }
       throw new DocumentReadError("document-integrity", { cause: error });
     }
     if (!snapshot) throw new DocumentReadError("document-missing");
@@ -1107,8 +1170,7 @@ export class DocumentReadService {
       const literature = r.literature_id;
       const asset = r.asset_id;
       check(signal);
-      if (![19].includes(Number((await this.database.schema()).schema_version)))
-        throw new DocumentReadError("document-v3-required");
+      await this.requireDocumentV3();
       const material = await this.database.documentMaterial(literature, asset);
       if (!material || material.material.asset_sha256 !== r.asset_sha256)
         throw new DocumentReadError("material-missing");
@@ -1849,6 +1911,19 @@ export class DocumentReadService {
       throw error;
     }
     check(signal);
+    const cacheKey = `${selected.literature_id}\0${selected.asset_id}\0${selected.asset_sha256}`;
+    const versionBefore = this.currentAssetVersion();
+    const cached =
+      versionBefore >= 0 ? this.materialLocationCache.get(cacheKey) : undefined;
+    if (
+      cached &&
+      cached.database === this.database &&
+      cached.assetVersion === versionBefore
+    ) {
+      this.materialLocationCache.delete(cacheKey);
+      this.materialLocationCache.set(cacheKey, cached);
+      return cached.located;
+    }
     const located = await this.database.documentMaterial(
       selected.literature_id,
       selected.asset_id,
@@ -1858,6 +1933,22 @@ export class DocumentReadService {
       throw new DocumentReadError("material-stale");
     if (located.material.byte_size > MAX_MATERIAL_BYTES)
       throw new DocumentReadError("document-unsupported");
+    const versionAfter = this.currentAssetVersion();
+    if (versionBefore >= 0 && versionAfter === versionBefore) {
+      if (this.materialLocationCache.has(cacheKey)) {
+        this.materialLocationCache.delete(cacheKey);
+      } else if (
+        this.materialLocationCache.size >= MAX_MATERIAL_LOCATION_CACHE_ENTRIES
+      ) {
+        const oldest = this.materialLocationCache.keys().next().value;
+        if (oldest !== undefined) this.materialLocationCache.delete(oldest);
+      }
+      this.materialLocationCache.set(cacheKey, {
+        database: this.database,
+        assetVersion: versionAfter,
+        located,
+      });
+    }
     return located;
   }
   withMaterialBytes<T>(

@@ -1600,6 +1600,7 @@ export class SqliteWorker {
   private failed = false;
 
   private initialized = false;
+  private assetVersion = 0;
   private readonly readOnly: boolean;
   private readonly snapshotReader: () => SqliteWorker;
   private readonly executionRuntime: ExecutionRuntimeOwner;
@@ -1766,6 +1767,14 @@ export class SqliteWorker {
       return value;
     });
   }
+  /** Absolute catalog path or `":memory:"`, used to scope in-process caches. */
+  get catalogPath(): string {
+    return this.path;
+  }
+  /** Incremented after writes that may change asset paths, hashes, or paper visibility. */
+  get assetMutationVersion(): number {
+    return this.assetVersion;
+  }
   private notifyLibraryCountChanged(): void {
     const callback = this.options.onLibraryCountChanged;
     if (!callback) return;
@@ -1920,7 +1929,32 @@ export class SqliteWorker {
         send,
       );
     }
-    return this.sendLocal<T>(command, signal);
+    const mayMutateMaterial =
+      !policy &&
+      (command.kind === "put_asset" ||
+        command.kind === "put_literature_asset" ||
+        command.kind === "attachments" ||
+        command.kind === "duplicates" ||
+        command.kind === "intake_withdrawal_write" ||
+        command.kind === "library_trash" ||
+        command.kind === "import_write" ||
+        command.kind === "import_admit_batch" ||
+        command.kind === "intake_write" ||
+        command.kind === "capture_write" ||
+        command.kind === "archive" ||
+        command.kind === "close");
+    const sent = this.sendLocal<T>(command, signal);
+    if (!mayMutateMaterial) return sent;
+    return sent.then(
+      (value) => {
+        this.assetVersion++;
+        return value;
+      },
+      (error) => {
+        this.assetVersion++;
+        throw error;
+      },
+    );
   }
 
   private timeRead<T>(
@@ -4829,6 +4863,7 @@ export class SqliteWorker {
   }
   private async closeWorker(): Promise<void> {
     this.closed = true;
+    this.assetVersion++;
     this.stopReads.abort();
     this.rejectAll();
     if (this.failed) {

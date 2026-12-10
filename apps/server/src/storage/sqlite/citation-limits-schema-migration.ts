@@ -1,7 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { createLogger } from "../../logging/index.js";
 import { acquireCatalogWriteLock } from "../write-admission.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   offlineTableCounts,
   verifyOfflineLayout,
@@ -123,6 +127,7 @@ export async function migrateCitationLimitsSchema(path: string) {
       if (db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok")
         refuse();
       db.exec("COMMIT;PRAGMA foreign_keys=ON");
+      invalidateSchemaCache(path);
       return {
         from_version: 18,
         to_version: 19,

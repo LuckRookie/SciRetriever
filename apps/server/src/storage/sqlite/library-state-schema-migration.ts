@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createLogger } from "../../logging/index.js";
 import { acquireCatalogWriteLock } from "../write-admission.js";
-import { schemaTargetFile, schemaTargetPath } from "./schema-path.js";
+import {
+  invalidateSchemaCache,
+  schemaTargetFile,
+  schemaTargetPath,
+} from "./schema-path.js";
 import {
   verifyOfflineLayout,
   offlineTableCounts,
@@ -93,6 +97,7 @@ export async function migrateLibraryStateSchema(path: string) {
       )
         refuse();
       db.exec("COMMIT");
+      invalidateSchemaCache(path);
       return {
         from_version: 12,
         to_version: SCHEMA_VERSION,

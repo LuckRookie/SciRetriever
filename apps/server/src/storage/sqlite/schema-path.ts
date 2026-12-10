@@ -44,3 +44,29 @@ export async function schemaTargetFile(path: string): Promise<Stats | null> {
     throw error;
   }
 }
+
+let allSchemaGeneration = 0;
+let anyPathSchemaGeneration = 0;
+const pathSchemaGenerations = new Map<string, number>();
+
+/** Monotonic generation counter for in-process schema caches. */
+export function schemaCacheGeneration(path?: string): number {
+  if (path && path !== ":memory:") {
+    return (
+      allSchemaGeneration + (pathSchemaGenerations.get(resolve(path)) ?? 0)
+    );
+  }
+  return allSchemaGeneration + anyPathSchemaGeneration;
+}
+
+/** Invalidate in-process schema caches after a migration, addition, or catalog switch. */
+export function invalidateSchemaCache(path?: string): void {
+  if (path && path !== ":memory:") {
+    const key = resolve(path);
+    anyPathSchemaGeneration++;
+    pathSchemaGenerations.set(key, (pathSchemaGenerations.get(key) ?? 0) + 1);
+    return;
+  }
+  allSchemaGeneration++;
+  anyPathSchemaGeneration++;
+}

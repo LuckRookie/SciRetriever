@@ -381,7 +381,7 @@ it("keeps a deleted paper deleted when discovery finds it again, and restores it
     ).toBe(0);
     expect(
       await f.app.trash.query({ operation: "count", request: {} }),
-    ).toEqual({ total_count: 1 });
+    ).toEqual({ total_count: 1, attachments_total: 0 });
     // The batch still records it, so a later restore shows it there.
     expect(
       Number(

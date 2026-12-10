@@ -170,13 +170,16 @@ it("selects either side by estimated cost while keeping small workset results ex
     return { page, counts, facets };
   };
   const hits = await read(20);
-  expect(
-    plan.mock.calls.some(([sql]) => sql.includes("FROM json_each(?) raw")),
-  ).toBe(true);
-  const members = await read(3);
+  expect(plan.mock.calls.some(([sql]) => sql.includes("FROM raw_hits"))).toBe(
+    true,
+  );
   expect(
     plan.mock.calls.some(([sql]) => sql.includes("FROM json_each(?) raw")),
   ).toBe(false);
+  const members = await read(3);
+  expect(plan.mock.calls.some(([sql]) => sql.includes("FROM raw_hits"))).toBe(
+    false,
+  );
   expect(members).toEqual(hits);
 });
 
