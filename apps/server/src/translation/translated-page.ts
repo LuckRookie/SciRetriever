@@ -50,6 +50,8 @@ import {
   extractPdfGeometry,
   redactAndVerifyPages,
   redactAndVerifyPdf,
+  type MarkerInkProbe,
+  type MeasuredMarkerInk,
   type RedactionPageReport,
 } from "./translated-page-mupdf.js";
 
@@ -118,6 +120,7 @@ function assembleLayoutPage(
   plan: PageLayoutPlan,
   report: RedactionPageReport | undefined,
   blocks: readonly TranslatedPageSourceBlock[],
+  measuredInks: readonly MeasuredMarkerInk[] | undefined,
 ): TranslatedPageLayoutPage {
   const pageNumber = plan.page_index + 1;
   const allTranslatedIds = blocks
@@ -148,13 +151,28 @@ function assembleLayoutPage(
     };
   }
 
+  let groups = plan.groups;
+  if (measuredInks?.length) {
+    const byPos = new Map<string, MeasuredMarkerInk["ink"]>();
+    for (const m of measuredInks) {
+      byPos.set(`${m.group_index}:${m.item_index}`, m.ink);
+    }
+    groups = plan.groups.map((g, gi) => ({
+      ...g,
+      items: g.items.map((it, ii) => {
+        const key = `${gi}:${ii}`;
+        return byPos.has(key) ? { ...it, marker_ink: byPos.get(key)! } : it;
+      }),
+    }));
+  }
+
   return {
     page: pageNumber,
     status: "ok",
     reason: null,
     size: plan.size,
     body_font_size: plan.body_font_size,
-    groups: plan.groups,
+    groups,
     unplaced: plan.unplaced,
   };
 }
@@ -191,6 +209,7 @@ export async function buildTranslatedPageWindow(options: {
 
   const plans: PageLayoutPlan[] = [];
   const rectsByPage = new Map<number, readonly TranslatedPageBox[]>();
+  const markerProbesByPage = new Map<number, readonly MarkerInkProbe[]>();
   const validIndices: number[] = [];
 
   for (const page of extracted.pages) {
@@ -198,6 +217,9 @@ export async function buildTranslatedPageWindow(options: {
     const plan = planPageLayout(page, blocks);
     plans.push(plan);
     rectsByPage.set(page.page_index, plan.redact_rects);
+    if (plan.marker_probes.length) {
+      markerProbesByPage.set(page.page_index, plan.marker_probes);
+    }
     validIndices.push(page.page_index);
   }
 
@@ -218,6 +240,7 @@ export async function buildTranslatedPageWindow(options: {
     validIndices,
     options.runtime,
     options.signal,
+    markerProbesByPage,
   );
 
   const reportByPage = new Map<number, RedactionPageReport>();
@@ -234,6 +257,7 @@ export async function buildTranslatedPageWindow(options: {
       plan,
       reportByPage.get(plan.page_index),
       options.blocksByPage.get(plan.page_index) ?? [],
+      verified.marker_inks[String(plan.page_index)],
     );
   });
 
@@ -271,12 +295,16 @@ export async function buildTranslatedPageArtifacts(options: {
 
   const plans: PageLayoutPlan[] = [];
   const rectsByPage = new Map<number, readonly TranslatedPageBox[]>();
+  const markerProbesByPage = new Map<number, readonly MarkerInkProbe[]>();
 
   for (const page of extracted.pages) {
     const blocks = options.blocksByPage.get(page.page_index) ?? [];
     const plan = planPageLayout(page, blocks);
     plans.push(plan);
     rectsByPage.set(page.page_index, plan.redact_rects);
+    if (plan.marker_probes.length) {
+      markerProbesByPage.set(page.page_index, plan.marker_probes);
+    }
   }
 
   const verified = await redactAndVerifyPdf(
@@ -285,6 +313,7 @@ export async function buildTranslatedPageArtifacts(options: {
     rectsByPage,
     options.runtime,
     options.signal,
+    markerProbesByPage,
   );
 
   const reportByPage = new Map<number, RedactionPageReport>();
@@ -295,6 +324,7 @@ export async function buildTranslatedPageArtifacts(options: {
       plan,
       reportByPage.get(plan.page_index),
       options.blocksByPage.get(plan.page_index) ?? [],
+      verified.marker_inks[String(plan.page_index)],
     ),
   );
 

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   TranslatedPageBox,
+  TranslatedPageMarkerInk,
   TranslatedPageStatus,
 } from "@sciretriever/contracts";
 import type { MupdfRuntime } from "../proofread/mupdf.js";
@@ -61,6 +62,23 @@ export interface RedactionPageReport {
   readonly post_outside: number;
   readonly residue: number;
   readonly lost: number;
+}
+
+export interface MarkerInkProbe {
+  readonly group_index: number;
+  readonly item_index: number;
+  /** PDF quad bounding box of the single-symbol bullet marker [x0, y0, x1, y1]. */
+  readonly box: TranslatedPageBox;
+  /** Vertical span [y0, y1] of the first line's body glyphs (excluding the marker). */
+  readonly body_y: readonly [number, number];
+  /** Upper x bound (midpoint before the first body glyph) so clip padding never enters body text. */
+  readonly max_x: number;
+}
+
+export interface MeasuredMarkerInk {
+  readonly group_index: number;
+  readonly item_index: number;
+  readonly ink: TranslatedPageMarkerInk | null;
 }
 
 type RawCharTuple = readonly [
@@ -478,6 +496,174 @@ buf.write(JSON.stringify({ page_count: totalPages, pages: pages }));
 buf.save(outPath);
 `;
 
+// Shared ES5 helper for MuPDF JS (`mutool run`) to render only the tiny clip
+// region of each single-symbol bullet marker at 8x on the original PDF page
+// and compute its ink bounding box in pt.
+const MEASURE_MARKER_INK_HELPER = `
+function round2Ink(v) { return Math.round(v * 100) / 100; }
+
+function estimateBorderBg(pix, w, h) {
+  var counts = {};
+  var sumR = {};
+  var sumG = {};
+  var sumB = {};
+  function sample(x, y) {
+    var r = pix.getSample(x, y, 0);
+    var g = pix.getSample(x, y, 1);
+    var b = pix.getSample(x, y, 2);
+    var key = (r >> 3) + "," + (g >> 3) + "," + (b >> 3);
+    counts[key] = (counts[key] || 0) + 1;
+    sumR[key] = (sumR[key] || 0) + r;
+    sumG[key] = (sumG[key] || 0) + g;
+    sumB[key] = (sumB[key] || 0) + b;
+  }
+  var x, y;
+  for (x = 0; x < w; x++) {
+    sample(x, 0);
+    if (h > 1) sample(x, h - 1);
+  }
+  for (y = 1; y < h - 1; y++) {
+    sample(0, y);
+    if (w > 1) sample(w - 1, y);
+  }
+  var bestKey = null;
+  var bestCount = -1;
+  for (var k in counts) {
+    if (counts[k] > bestCount) {
+      bestCount = counts[k];
+      bestKey = k;
+    }
+  }
+  if (!bestKey || bestCount <= 0) return [255, 255, 255];
+  return [
+    Math.round(sumR[bestKey] / bestCount),
+    Math.round(sumG[bestKey] / bestCount),
+    Math.round(sumB[bestKey] / bestCount)
+  ];
+}
+
+function measurePageMarkerInks(page, probes) {
+  if (!probes || !probes.length) return [];
+  var bounds = page.getBounds();
+  var dl = page.toDisplayList();
+  var scale = 8;
+  var pad = 0.5;
+  var threshold = 36;
+  var results = [];
+
+  for (var i = 0; i < probes.length; i++) {
+    var pr = probes[i];
+    var box = pr.box;
+    var clipX0 = Math.max(bounds[0], box[0] - pad);
+    var clipX1 = Math.min(bounds[2], pr.max_x, box[2] + pad);
+    var clipY0 = Math.max(bounds[1], box[1] - pad);
+    var clipY1 = Math.min(bounds[3], box[3] + pad);
+    var rx0 = Math.floor(clipX0 * scale);
+    var ry0 = Math.floor(clipY0 * scale);
+    var rx1 = Math.ceil(clipX1 * scale);
+    var ry1 = Math.ceil(clipY1 * scale);
+    if (rx1 <= rx0 || ry1 <= ry0) {
+      results.push({ group_index: pr.group_index, item_index: pr.item_index, ink: null });
+      continue;
+    }
+    var pix = new Pixmap(ColorSpace.DeviceRGB, [rx0, ry0, rx1, ry1], false);
+    pix.clear(255);
+    var dev = new DrawDevice(Matrix.identity, pix);
+    dl.run(dev, [scale, 0, 0, scale, 0, 0], [rx0, ry0, rx1, ry1]);
+    dev.close();
+
+    var w = pix.getWidth();
+    var h = pix.getHeight();
+    var bg = estimateBorderBg(pix, w, h);
+    var bgR = bg[0], bgG = bg[1], bgB = bg[2];
+
+    var rowMinX = [];
+    var rowMaxX = [];
+    var rowCnt = [];
+    var y, x;
+    for (y = 0; y < h; y++) {
+      var rMin = w, rMax = -1, cnt = 0;
+      for (x = 0; x < w; x++) {
+        var dr = Math.abs(pix.getSample(x, y, 0) - bgR);
+        var dg = Math.abs(pix.getSample(x, y, 1) - bgG);
+        var db = Math.abs(pix.getSample(x, y, 2) - bgB);
+        if (dr > threshold || dg > threshold || db > threshold) {
+          if (x < rMin) rMin = x;
+          if (x > rMax) rMax = x;
+          cnt++;
+        }
+      }
+      rowMinX.push(rMin);
+      rowMaxX.push(rMax);
+      rowCnt.push(cnt);
+    }
+
+    var bands = [];
+    var cur = null;
+    for (y = 0; y < h; y++) {
+      if (rowCnt[y] > 0) {
+        if (!cur) {
+          cur = { y0: y, y1: y };
+        } else if (y - cur.y1 <= scale) {
+          cur.y1 = y;
+        } else {
+          bands.push(cur);
+          cur = { y0: y, y1: y };
+        }
+      }
+    }
+    if (cur) bands.push(cur);
+
+    var ink = null;
+    if (bands.length > 0) {
+      var chosen = bands[0];
+      if (bands.length > 1) {
+        var complete = [];
+        for (var bi = 0; bi < bands.length; bi++) {
+          if (bands[bi].y0 > 0 && bands[bi].y1 < h - 1) complete.push(bands[bi]);
+        }
+        var pool = complete.length > 0 ? complete : bands;
+        var bodyY0Px = pr.body_y[0] * scale - ry0;
+        var bodyY1Px = pr.body_y[1] * scale - ry0;
+        var bodyMidPx = (bodyY0Px + bodyY1Px) / 2;
+        chosen = pool[0];
+        var bestScore = Infinity;
+        for (var pi = 0; pi < pool.length; pi++) {
+          var b = pool[pi];
+          var bMid = (b.y0 + b.y1) / 2;
+          var overlap = Math.max(0, Math.min(b.y1, bodyY1Px) - Math.max(b.y0, bodyY0Px));
+          var dist = Math.abs(bMid - bodyMidPx) - (overlap > 0 ? 1000 : 0);
+          if (dist < bestScore) {
+            bestScore = dist;
+            chosen = b;
+          }
+        }
+      }
+      var minX = w, maxX = -1;
+      for (y = chosen.y0; y <= chosen.y1; y++) {
+        if (rowCnt[y] > 0) {
+          if (rowMinX[y] < minX) minX = rowMinX[y];
+          if (rowMaxX[y] > maxX) maxX = rowMaxX[y];
+        }
+      }
+      if (maxX >= minX) {
+        ink = {
+          width: round2Ink((maxX - minX + 1) / scale),
+          height: round2Ink((chosen.y1 - chosen.y0 + 1) / scale)
+        };
+      }
+    }
+
+    if (dev.destroy) dev.destroy();
+    if (pix.destroy) pix.destroy();
+    results.push({ group_index: pr.group_index, item_index: pr.item_index, ink: ink });
+  }
+
+  if (dl.destroy) dl.destroy();
+  return results;
+}
+`;
+
 // MuPDF JavaScript executed by `mutool run` to verify every page's text-only
 // redactions and then emit a clean PDF where only verified pages are redacted.
 const REDACT_SCRIPT = `
@@ -488,6 +674,8 @@ var reportPath = scriptArgs[3];
 
 var plan = JSON.parse(read(planPath));
 var rectsByPage = plan.pages || {};
+var markerProbesByPage = plan.marker_probes || {};
+${MEASURE_MARKER_INK_HELPER}
 
 function countChars(page, rects) {
   var st = page.toStructuredText("preserve-whitespace");
@@ -526,10 +714,15 @@ var verifyDoc = Document.openDocument(pdfPath);
 var totalPages = verifyDoc.countPages();
 var reports = [];
 var verifiedPages = {};
+var markerInksByPage = {};
 
 for (var p = 0; p < totalPages; p++) {
   var page = verifyDoc.loadPage(p);
   var rects = rectsByPage[String(p)] || [];
+  var pageProbes = markerProbesByPage[String(p)] || [];
+  if (pageProbes.length) {
+    markerInksByPage[String(p)] = measurePageMarkerInks(page, pageProbes);
+  }
   var before = countChars(page, rects);
   if (before.total === 0) {
     reports.push({
@@ -604,7 +797,7 @@ for (var p2 = 0; p2 < totalPages; p2++) {
 outDoc.save(outPdfPath, "compress,garbage");
 
 var buf = new Buffer();
-buf.write(JSON.stringify({ page_count: totalPages, reports: reports }));
+buf.write(JSON.stringify({ page_count: totalPages, reports: reports, marker_inks: markerInksByPage }));
 buf.save(reportPath);
 `;
 
@@ -618,7 +811,9 @@ var reportPath = scriptArgs[3];
 
 var plan = JSON.parse(read(planPath));
 var rectsByPage = plan.pages || {};
+var markerProbesByPage = plan.marker_probes || {};
 var pageIndices = plan.page_indices || [];
+${MEASURE_MARKER_INK_HELPER}
 
 function countChars(page, rects) {
   var st = page.toStructuredText("preserve-whitespace");
@@ -657,6 +852,7 @@ var srcDoc = Document.openDocument(pdfPath);
 var srcPdf = srcDoc.asPDF();
 var totalPages = srcDoc.countPages();
 var reports = [];
+var markerInksByPage = {};
 
 for (var idx = 0; idx < pageIndices.length; idx++) {
   var p = pageIndices[idx];
@@ -667,6 +863,10 @@ for (var idx = 0; idx < pageIndices.length; idx++) {
   var dst = new PDFDocument();
   dst.graftPage(-1, srcPdf, p);
   var page = dst.loadPage(0);
+  var pageProbes = markerProbesByPage[String(p)] || [];
+  if (pageProbes.length) {
+    markerInksByPage[String(p)] = measurePageMarkerInks(page, pageProbes);
+  }
   var before = countChars(page, rects);
 
   if (before.total === 0) {
@@ -738,7 +938,7 @@ for (var idx = 0; idx < pageIndices.length; idx++) {
 }
 
 var buf = new Buffer();
-buf.write(JSON.stringify({ page_count: totalPages, reports: reports }));
+buf.write(JSON.stringify({ page_count: totalPages, reports: reports, marker_inks: markerInksByPage }));
 buf.save(reportPath);
 `;
 
@@ -927,9 +1127,11 @@ export async function redactAndVerifyPages(
   pageIndices: readonly number[],
   runtime: MupdfRuntime,
   signal?: AbortSignal,
+  markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>,
 ): Promise<{
   readonly page_count: number;
   readonly reports: readonly RedactionPageReport[];
+  readonly marker_inks: Readonly<Record<string, readonly MeasuredMarkerInk[]>>;
 }> {
   const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-redp-"));
   try {
@@ -940,11 +1142,21 @@ export async function redactAndVerifyPages(
     for (const [pageIndex, rects] of rectsByPage) {
       pagesObj[String(pageIndex)] = rects;
     }
+    const probesObj: Record<string, readonly MarkerInkProbe[]> = {};
+    if (markerProbesByPage) {
+      for (const [pageIndex, probes] of markerProbesByPage) {
+        if (probes.length) probesObj[String(pageIndex)] = probes;
+      }
+    }
     await Promise.all([
       writeFile(scriptPath, REDACT_PAGES_SCRIPT, "utf8"),
       writeFile(
         planPath,
-        JSON.stringify({ page_indices: pageIndices, pages: pagesObj }),
+        JSON.stringify({
+          page_indices: pageIndices,
+          pages: pagesObj,
+          marker_probes: probesObj,
+        }),
         "utf8",
       ),
     ]);
@@ -956,8 +1168,13 @@ export async function redactAndVerifyPages(
     const report = JSON.parse(await readFile(reportPath, "utf8")) as {
       page_count: number;
       reports: RedactionPageReport[];
+      marker_inks?: Record<string, MeasuredMarkerInk[]>;
     };
-    return report;
+    return {
+      page_count: report.page_count,
+      reports: report.reports,
+      marker_inks: report.marker_inks ?? {},
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -973,9 +1190,11 @@ export async function redactAndVerifyPdf(
   rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>,
   runtime: MupdfRuntime,
   signal?: AbortSignal,
+  markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>,
 ): Promise<{
   readonly page_count: number;
   readonly reports: readonly RedactionPageReport[];
+  readonly marker_inks: Readonly<Record<string, readonly MeasuredMarkerInk[]>>;
 }> {
   const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-red-"));
   try {
@@ -986,9 +1205,19 @@ export async function redactAndVerifyPdf(
     for (const [pageIndex, rects] of rectsByPage) {
       pagesObj[String(pageIndex)] = rects;
     }
+    const probesObj: Record<string, readonly MarkerInkProbe[]> = {};
+    if (markerProbesByPage) {
+      for (const [pageIndex, probes] of markerProbesByPage) {
+        if (probes.length) probesObj[String(pageIndex)] = probes;
+      }
+    }
     await Promise.all([
       writeFile(scriptPath, REDACT_SCRIPT, "utf8"),
-      writeFile(planPath, JSON.stringify({ pages: pagesObj }), "utf8"),
+      writeFile(
+        planPath,
+        JSON.stringify({ pages: pagesObj, marker_probes: probesObj }),
+        "utf8",
+      ),
     ]);
     await runMutool(
       runtime,
@@ -998,8 +1227,13 @@ export async function redactAndVerifyPdf(
     const report = JSON.parse(await readFile(reportPath, "utf8")) as {
       page_count: number;
       reports: RedactionPageReport[];
+      marker_inks?: Record<string, MeasuredMarkerInk[]>;
     };
-    return report;
+    return {
+      page_count: report.page_count,
+      reports: report.reports,
+      marker_inks: report.marker_inks ?? {},
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -14,6 +14,7 @@ import type {
   ExtractedPdfChar,
   ExtractedPdfLine,
   ExtractedPdfPage,
+  MarkerInkProbe,
 } from "./translated-page-mupdf.js";
 
 /** Initial matching and clearance constants from document spec 9.10. */
@@ -68,6 +69,7 @@ export interface PageLayoutPlan {
   readonly groups: readonly TranslatedPageGroup[];
   readonly unplaced: readonly string[];
   readonly redact_rects: readonly TranslatedPageBox[];
+  readonly marker_probes: readonly MarkerInkProbe[];
   readonly matched_leaves: number;
   readonly total_translated_leaves: number;
   readonly ownership_rejected: number;
@@ -1653,16 +1655,30 @@ function detectSingleLineHangX(vl: VisualLine, type: string): number {
   return firstX;
 }
 
+interface ExtractedHangingMarker {
+  readonly text: string;
+  readonly color: string | null;
+  /** Non-null only for single-symbol bullet markers (`HANGING_BULLET_RE`). */
+  readonly ink_probe: {
+    readonly box: TranslatedPageBox;
+    readonly body_y: readonly [number, number];
+    readonly max_x: number;
+  } | null;
+}
+
 /**
  * Extract a short (<= 6 char) hanging bullet or enumerator from the first line
- * strictly to the left of `hangX` with a horizontal gap before the body text.
+ * strictly to the left of `hangX` with a horizontal gap before the body text,
+ * along with its dominant glyph color (when differing from `itemColor`) and an
+ * ink-measurement probe for single-symbol bullet markers (`HANGING_BULLET_RE`).
  * First-line-indented body paragraphs (`firstX >= hangX`) always return null.
  */
 function extractHangingMarker(
   firstVl: VisualLine,
   firstX: number,
   hangX: number,
-): string | null {
+  itemColor: string,
+): ExtractedHangingMarker | null {
   if (hangX - firstX < 1.5) return null;
   const nonSpace = firstVl.chars
     .filter((ch) => ch.c.trim().length > 0)
@@ -1693,18 +1709,44 @@ function extractHangingMarker(
     .trim();
   if (!rawMarker || [...rawMarker].length > 6) return null;
 
-  if (HANGING_BULLET_RE.test(rawMarker) || HANGING_ENUM_RE.test(rawMarker)) {
-    return rawMarker;
+  const isBullet = HANGING_BULLET_RE.test(rawMarker);
+  const isMarker =
+    isBullet ||
+    HANGING_ENUM_RE.test(rawMarker) ||
+    // Superscript single-letter footnote marker (e.g. `a  Note...`) hanging left of hangX.
+    (/^[a-z]$/u.test(rawMarker) &&
+      leftChars.length === 1 &&
+      leftChars[0]!.size < firstVl.font_size * 0.85);
+  if (!isMarker) return null;
+
+  const rawMarkerColor = modeString(
+    leftChars.map((ch) => ch.color),
+    itemColor,
+  );
+
+  let inkProbe: ExtractedHangingMarker["ink_probe"] = null;
+  if (isBullet) {
+    const bodyChars = nonSpace.filter(
+      (ch) => ch.box[0] >= firstBodyChar.box[0] - 0.5,
+    );
+    const bodyY0 = bodyChars.length
+      ? round2(Math.min(...bodyChars.map((ch) => ch.box[1])))
+      : firstVl.tight[1];
+    const bodyY1 = bodyChars.length
+      ? round2(Math.max(...bodyChars.map((ch) => ch.box[3])))
+      : firstVl.tight[3];
+    inkProbe = {
+      box: unionBoxes(leftChars.map((ch) => ch.box)),
+      body_y: [bodyY0, bodyY1],
+      max_x: round2((markerRight + firstBodyChar.box[0]) / 2),
+    };
   }
-  // Superscript single-letter footnote marker (e.g. `a  Note...`) hanging left of hangX.
-  if (
-    /^[a-z]$/u.test(rawMarker) &&
-    leftChars.length === 1 &&
-    leftChars[0]!.size < firstVl.font_size * 0.85
-  ) {
-    return rawMarker;
-  }
-  return null;
+
+  return {
+    text: rawMarker,
+    color: rawMarkerColor !== itemColor ? rawMarkerColor : null,
+    ink_probe: inkProbe,
+  };
 }
 
 function foldWord(word: string): string {
@@ -2331,6 +2373,7 @@ export function planPageLayout(
       groups: [],
       unplaced: translatedLeaves.map((b) => b.leaf_id),
       redact_rects: [],
+      marker_probes: [],
       matched_leaves: 0,
       total_translated_leaves: translatedLeaves.length,
       ownership_rejected: 0,
@@ -3087,7 +3130,7 @@ export function planPageLayout(
     else align = "left";
 
     const colorRuns = extractColorRuns(vls, color);
-    const marker = extractHangingMarker(firstVl, firstX, hangX);
+    const extractedMarker = extractHangingMarker(firstVl, firstX, hangX, color);
 
     const item: TranslatedPageItem = {
       leaf_id: leaf.leaf_id,
@@ -3105,13 +3148,21 @@ export function planPageLayout(
       line_pitch: linePitch,
       trailing,
       continues,
-      marker,
+      marker: extractedMarker?.text ?? null,
+      marker_color: extractedMarker?.color ?? null,
+      marker_ink: null,
       ...(slicedTranslation !== undefined
         ? { translation: slicedTranslation }
         : {}),
     };
 
-    return { item, box, bc, colKey };
+    return {
+      item,
+      box,
+      bc,
+      colKey,
+      inkProbe: extractedMarker?.ink_probe ?? null,
+    };
   });
 
   // Partition placed items by (band, column) and merge adjacent vertically-stacked
@@ -3261,6 +3312,7 @@ export function planPageLayout(
     return [rb.gx0, rb.gy0, rb.gx1, gy1];
   });
 
+  const markerProbes: MarkerInkProbe[] = [];
   const groups: TranslatedPageGroup[] = draftGroups.map((g, gi) => {
     const box = finalBoxes[gi]!;
     const groupItemLines = g.entries.flatMap((e) => e.item.lines);
@@ -3271,6 +3323,17 @@ export function planPageLayout(
       keepAnchors,
       siblingBoxes,
     );
+    g.entries.forEach((e, ii) => {
+      if (e.inkProbe) {
+        markerProbes.push({
+          group_index: gi,
+          item_index: ii,
+          box: e.inkProbe.box,
+          body_y: e.inkProbe.body_y,
+          max_x: e.inkProbe.max_x,
+        });
+      }
+    });
     return {
       box,
       obstacles,
@@ -3285,6 +3348,7 @@ export function planPageLayout(
     groups,
     unplaced,
     redact_rects: redactRects,
+    marker_probes: markerProbes,
     matched_leaves: matchedItemsRaw.length,
     total_translated_leaves: translatedLeaves.length,
     ownership_rejected: ownershipRejected,

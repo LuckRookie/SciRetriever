@@ -392,7 +392,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v5" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v6" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
@@ -408,6 +408,11 @@ export interface TranslatedPageTrailing {
 export interface TranslatedPageColorRun {
   readonly text: string;
   readonly color: string;
+}
+
+export interface TranslatedPageMarkerInk {
+  readonly width: number;
+  readonly height: number;
 }
 
 export interface TranslatedPageItem {
@@ -433,6 +438,10 @@ export interface TranslatedPageItem {
   readonly translation?: string | null;
   /** Hanging list bullet or enumerator extracted from the PDF text layer left of hang_x (v5+; null when none). */
   readonly marker?: string | null;
+  /** Dominant color of the hanging marker glyphs when it differs from `color` (v6+; null when absent or same as `color`). */
+  readonly marker_color?: string | null;
+  /** Rendered ink bounding box in pt (rounded to 2 decimals) for single-symbol bullet markers (v6+; null for enumerators or when absent). */
+  readonly marker_ink?: TranslatedPageMarkerInk | null;
 }
 
 export interface TranslatedPageGroup {
@@ -549,6 +558,9 @@ export function parseTranslatedPageLayoutPage(
       const hasTranslation =
         isObj && Object.hasOwn(it as object, "translation");
       const hasMarker = isObj && Object.hasOwn(it as object, "marker");
+      const hasMarkerColor =
+        isObj && Object.hasOwn(it as object, "marker_color");
+      const hasMarkerInk = isObj && Object.hasOwn(it as object, "marker_ink");
       const expectedKeys = [
         "leaf_id",
         "lines",
@@ -567,6 +579,8 @@ export function parseTranslatedPageLayoutPage(
         ...(hasContinues ? ["continues"] : []),
         ...(hasTranslation ? ["translation"] : []),
         ...(hasMarker ? ["marker"] : []),
+        ...(hasMarkerColor ? ["marker_color"] : []),
+        ...(hasMarkerInk ? ["marker_ink"] : []),
       ];
       const ir = exactRecord(it, expectedKeys);
       if (
@@ -591,7 +605,11 @@ export function parseTranslatedPageLayoutPage(
           ir.marker !== null &&
           (typeof ir.marker !== "string" ||
             ir.marker.trim().length === 0 ||
-            [...ir.marker].length > 6))
+            [...ir.marker].length > 6)) ||
+        (hasMarkerColor &&
+          ir.marker_color !== null &&
+          (typeof ir.marker_color !== "string" ||
+            !COLOR_HEX.test(ir.marker_color)))
       )
         throw new ContractValidationError();
       const color_runs = hasColorRuns
@@ -603,6 +621,17 @@ export function parseTranslatedPageLayoutPage(
       const marker: string | null = hasMarker
         ? (ir.marker as string | null)
         : null;
+      const marker_color: string | null = hasMarkerColor
+        ? (ir.marker_color as string | null)
+        : null;
+      let marker_ink: TranslatedPageMarkerInk | null = null;
+      if (hasMarkerInk && ir.marker_ink !== null) {
+        const mi = exactRecord(ir.marker_ink, ["width", "height"]);
+        const width = finiteNum(mi.width);
+        const height = finiteNum(mi.height);
+        if (width < 0 || height < 0) throw new ContractValidationError();
+        marker_ink = Object.freeze({ width, height });
+      }
       let trailing: TranslatedPageTrailing | null = null;
       if (ir.trailing !== null) {
         const tr = exactRecord(ir.trailing, ["text", "right", "leader"]);
@@ -636,6 +665,8 @@ export function parseTranslatedPageLayoutPage(
         trailing,
         continues,
         marker,
+        marker_color,
+        marker_ink,
         ...(hasTranslation
           ? { translation: ir.translation as string | null }
           : {}),

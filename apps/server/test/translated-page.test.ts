@@ -2079,7 +2079,7 @@ doc.save(scriptArgs[0], "compress");
     expect(byId.get("leaf-pb2")!.continues).toBe("leaf-pb1");
     expect(byId.get("leaf-sep")!.continues).toBeNull();
 
-    // Old cached layout JSON lacking `continues`, `marker`, and `translation` parses with nulls.
+    // Old cached layout JSON lacking `continues`, `marker`, `marker_color`, `marker_ink`, and `translation` parses with nulls.
     const legacyJson = JSON.parse(JSON.stringify(p1)) as {
       groups: { items: Record<string, unknown>[] }[];
     };
@@ -2087,6 +2087,8 @@ doc.save(scriptArgs[0], "compress");
       for (const it of g.items) {
         delete it.continues;
         delete it.marker;
+        delete it.marker_color;
+        delete it.marker_ink;
         delete it.translation;
       }
     }
@@ -2095,6 +2097,8 @@ doc.save(scriptArgs[0], "compress");
       for (const it of g.items) {
         expect(it.continues).toBeNull();
         expect(it.marker).toBeNull();
+        expect(it.marker_color).toBeNull();
+        expect(it.marker_ink).toBeNull();
         expect(it.translation).toBeUndefined();
       }
     }
@@ -2197,7 +2201,7 @@ doc.save(scriptArgs[0], "compress");
     expect(p1.unplaced).toEqual([]);
     expect(result.reports[0]!.residue).toBe(0);
     expect(result.reports[0]!.lost).toBe(0);
-    expect(result.layout.rule_version).toBe("translated-page-v5");
+    expect(result.layout.rule_version).toBe("translated-page-v6");
 
     const byId = new Map(
       p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
@@ -2229,5 +2233,185 @@ doc.save(scriptArgs[0], "compress");
     expect(parsedById.get("leaf-num-hang")!.marker).toBe("1.");
     expect(parsedById.get("leaf-bracket-hang")!.marker).toBe("[3]");
     expect(parsedById.get("leaf-body-indent")!.marker).toBeNull();
+  });
+
+  it("measures marker_ink for single-symbol bullets within 0.3pt of known glyph ink size, keeps marker_color only when differing, and leaves enumerators and invisible glyphs null", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-marker-ink-");
+    const pdfPath = join(dir, "marker-ink.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-marker-ink.js");
+    // Build a Type3 font whose glyph code 0x01 maps to U+25A0 ("■") and draws
+    // an exact 600x600 design-unit filled square inside an 800-wide advance box.
+    // At 10 Tf (FontMatrix 0.001), its exact ink box is 6.00pt x 6.00pt.
+    // 1) Blue Type3 "■" (`#0066cc`) + black body -> marker_color="#0066cc", marker_ink ≈ 6.0 x 6.0 pt
+    // 2) Black Helvetica "•" + black body -> marker_color=null, marker_ink non-null & smaller than 6pt
+    // 3) Black multi-char enumerator "(A)" + black body -> marker_color=null, marker_ink=null
+    // 4) White invisible Type3 "■" on white background -> marker_ink=null (no ink pixels)
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var sqProc = doc.addStream("800 0 100 100 700 700 d1 100 100 600 600 re f", {});
+var toUnicode = doc.addStream([
+  "/CIDInit /ProcSet findresource begin",
+  "12 dict begin",
+  "begincmap",
+  "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+  "/CMapName /SquareCMap def",
+  "/CMapType 2 def",
+  "1 begincodespacerange <01> <01> endcodespacerange",
+  "1 beginbfchar <01> <25A0> endbfchar",
+  "endcmap",
+  "CMapName currentdict /CMap defineresource pop",
+  "end end"
+].join("\\n"), {});
+var sqFont = doc.addObject({
+  Type: "Font",
+  Subtype: "Type3",
+  FontBBox: [0, 0, 800, 800],
+  FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+  CharProcs: { sq: sqProc },
+  Encoding: { Type: "Encoding", Differences: [1, "sq"] },
+  FirstChar: 1,
+  LastChar: 1,
+  Widths: [800],
+  ToUnicode: toUnicode
+});
+var resources = doc.addObject({ Font: { F1: font, F2: sqFont } });
+var content = [
+  "BT",
+  "0 0.4 0.8 rg /F2 10 Tf 1 0 0 1 54 700 Tm <01> Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 72 700 Tm (Blue square bullet with exact six point ink dimensions) Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 54 676 Tm <95> Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 72 676 Tm (Same color bullet whose marker_color must remain null) Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 54 652 Tm ((A)) Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 76 652 Tm (Enumerated item spanning multiple characters in the hanging column) Tj",
+  "1 1 1 rg /F2 10 Tf 1 0 0 1 54 628 Tm <01> Tj",
+  "0 0 0 rg /F1 10 Tf 1 0 0 1 72 628 Tm (Invisible white bullet produces no ink pixels against white background) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-blue-square",
+            type: "list",
+            role: "body",
+            region: [80, 100, 620, 130],
+            source: "Blue square bullet with exact six point ink dimensions",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-black-bullet",
+            type: "list",
+            role: "body",
+            region: [80, 132, 620, 160],
+            source: "Same color bullet whose marker_color must remain null",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-enum-same",
+            type: "list",
+            role: "body",
+            region: [80, 162, 620, 195],
+            source:
+              "(A) Enumerated item spanning multiple characters in the hanging column",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-invisible-bullet",
+            type: "list",
+            role: "body",
+            region: [80, 196, 620, 225],
+            source:
+              "Invisible white bullet produces no ink pixels against white background",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("marker-ink-pdf"),
+      shaHex("marker-ink-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+    expect(result.layout.rule_version).toBe("translated-page-v6");
+
+    const byId = new Map(
+      p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+    );
+
+    const blueSquare = byId.get("leaf-blue-square")!;
+    expect(blueSquare.color).toBe("#000000");
+    expect(blueSquare.marker).toBe("■");
+    expect(blueSquare.marker_color).toBe("#0066cc");
+    expect(blueSquare.marker_ink).not.toBeNull();
+    expect(Math.abs(blueSquare.marker_ink!.width - 6.0)).toBeLessThanOrEqual(
+      0.3,
+    );
+    expect(Math.abs(blueSquare.marker_ink!.height - 6.0)).toBeLessThanOrEqual(
+      0.3,
+    );
+
+    const blackBullet = byId.get("leaf-black-bullet")!;
+    expect(blackBullet.color).toBe("#000000");
+    expect(blackBullet.marker).toBe("•");
+    expect(blackBullet.marker_color).toBeNull();
+    expect(blackBullet.marker_ink).not.toBeNull();
+    expect(blackBullet.marker_ink!.width).toBeGreaterThan(1.5);
+    expect(blackBullet.marker_ink!.height).toBeGreaterThan(1.5);
+    expect(blackBullet.marker_ink!.height).toBeLessThan(6.0);
+
+    const enumItem = byId.get("leaf-enum-same")!;
+    expect(enumItem.color).toBe("#000000");
+    expect(enumItem.marker).toBe("(A)");
+    expect(enumItem.marker_color).toBeNull();
+    expect(enumItem.marker_ink).toBeNull();
+
+    const invisibleBullet = byId.get("leaf-invisible-bullet")!;
+    expect(invisibleBullet.marker).toBe("■");
+    expect(invisibleBullet.marker_ink).toBeNull();
+
+    // Round-trip contract parsing preserves marker_color and marker_ink.
+    const parsed = parseTranslatedPageLayoutPage(
+      JSON.parse(JSON.stringify(p1)),
+    );
+    const parsedById = new Map(
+      parsed.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+    );
+    expect(parsedById.get("leaf-blue-square")!.marker_color).toBe("#0066cc");
+    expect(parsedById.get("leaf-blue-square")!.marker_ink).toEqual(
+      blueSquare.marker_ink,
+    );
+    expect(parsedById.get("leaf-black-bullet")!.marker_color).toBeNull();
+    expect(parsedById.get("leaf-black-bullet")!.marker_ink).toEqual(
+      blackBullet.marker_ink,
+    );
+    expect(parsedById.get("leaf-enum-same")!.marker_color).toBeNull();
+    expect(parsedById.get("leaf-enum-same")!.marker_ink).toBeNull();
+    expect(parsedById.get("leaf-invisible-bullet")!.marker_ink).toBeNull();
   });
 });
