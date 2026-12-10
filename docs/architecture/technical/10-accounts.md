@@ -2,7 +2,7 @@
 
 类型：技术正文
 负责：账号库、门户进程、登录与会话、请求转发、库进程启停、账号管理、Agent 钥匙与维护记录、两层配置、额度与总闸
-状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（已完成）；第 10 节是第三期（已完成）；第 11 节是第四期（后端已完成），11.6 是以后的目标。
+状态：现行。第 1–8 节是第一期（已部署）；第 9 节是第二期（已完成）；第 10 节是第三期（已完成）；第 11 节是第四期（已部署），11.6 是以后的目标；第 12 节是第五期。
 
 决定见 [ADR 0081](../decisions/0081-accounts-each-with-own-library.md)；分期与进度见[计划 29](../../plans/2026-12-08-accounts/README.md)。
 
@@ -451,7 +451,7 @@ browser_sessions = 2                  # 同时打开的浏览器会话
 ```
 
 - 每人的额度覆盖默认值，存在账号库里（11.3），不写进配置文件。
-- 默认额度与三项总并发，管理员也能在网页上改（ADR 0082 第 6 条）：写的是系统层 `[accounts]` 的这几项，走系统层配置发布；`data_root` 与 `model_weights` 仍只在配置文件里。
+- 默认额度与三项总并发，管理员也能在网页上改（ADR 0082 第 6 条）：写的是系统层 `[accounts]` 的这几项，走系统层配置发布；`model_weights` 仍只在配置文件里；`data_root` 见 12.3。
 - 本机同时解析与建档的篇数，总量沿用 `ARCHIVE_LANE_CONCURRENCY`（第一道、第二道各 4），由所有库共享，不另设配置项。
 
 ### 11.2 总闸
@@ -548,4 +548,48 @@ CREATE TABLE usage_entries(
 ### 11.6 以后（尚未排期）
 
 - 浏览器由门户统一托管一套 Profile 与会话。
-- 管理员页面：库的篇数、磁盘占用；网页上设置成员库的数据目录。
+- 管理员页面的库篇数、磁盘占用与数据根设置已移到第 12 节（第五期）。
+
+## 12. 管理员看库（第五期）
+
+管理员在“成员”里看到每个库有多大、用了多少，并能在网页上改新库放在哪里。只读库的规模，不读库的内容（第 6 节）。不改 catalog schema，也不改账号库的表。
+
+### 12.1 篇数与磁盘占用
+
+- **篇数**：库进程自己报，和文献库页显示的总数是同一个数，不另建计数或索引。
+  - 库进程就绪时、每次入库批次或回收站操作结束时，经 IPC `library-stats {literatures}` 告诉门户。
+- **磁盘占用**：门户在后台统计库目录（管理员的库是 `config.toml [paths]` 里的 catalog 与文件根）里文件的实际占用（按块计，硬链接只算一次，不跟符号链接）。
+  - 同一个库至少隔 6 小时才重新统计一次；同一时间只统计一个库；统计时让出事件循环，不阻塞请求。
+  - 管理员可以对一个库点“重新统计”，仍受“同一时间一个”的限制。
+- **记在哪里**：门户把这两项和各自的时间写进 `~/.sciretriever/accounts-library-stats.json`（0600，原子替换），以账号 id 为键：`{literatures, literatures_at, disk_bytes, disk_at}`。这是可以重算的缓存，丢了就重新统计；库没开过、还没报过篇数时为 null。
+- **数据根的剩余空间**：门户读数据根所在文件系统的总量与可用量（statfs），每次请求时读。
+
+### 12.2 历月用量
+
+- 从 `usage_monthly` 读，不另行汇总。
+- 最多读 12 个月，从本月往前；没有用量的月份照样列出，用量为 0。
+
+### 12.3 数据根
+
+- 管理员可以在网页上改 `[accounts] data_root`，写系统层配置，走系统层配置发布（10.4）。
+- 只影响以后新建的库：每个已有账号的库目录记在 `accounts.library_home`，不搬、不改。
+- 保存前检查：
+  - 绝对路径；
+  - 已存在的目录，或者它的上一级存在且可写（这时新建为 0700）；
+  - 本机磁盘白名单（第 2 节）；
+  - 当前用户可写。
+- 不通过时不保存，返回原因码：`accounts-data-root-not-absolute`、`accounts-data-root-not-writable`、`accounts-data-root-unsupported`。
+- 改了写审计。
+
+### 12.4 路由
+
+| 路由 | 谁能用 | 内容 |
+|---|---|---|
+| GET `/api/accounts` | 管理员 | 每个账号另带 `library_stats: {literatures, literatures_at, disk_bytes, disk_at, measuring}` |
+| GET `/api/accounts/<id>/usage-history` | 管理员 | `{months: [{month, agents, parsing}]}`，最近的在前，最多 12 个月 |
+| POST `/api/accounts/<id>/measure-disk` | 管理员 | 排队重新统计这个库的磁盘占用；已在统计或排队时照样返回成功 |
+| GET `/api/accounts/data-root` | 管理员 | `{path, total_bytes, free_bytes, supported}` |
+| POST `/api/accounts/data-root` | 管理员 | `{path}`，检查见 12.3 |
+
+- CSRF 同 4.3。
+- 这些路由不经库进程，库进程没开时也能用。
