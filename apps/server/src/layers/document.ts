@@ -1301,7 +1301,14 @@ export class DocumentLayersService {
     ): Promise<{ line: Line | null; split: boolean }> => {
       const reply = await ask({
         system,
-        user: translationSectionInput(plan, heading, asked, markdown, part),
+        user: translationSectionInput(
+          plan,
+          heading,
+          asked,
+          markdown,
+          part,
+          originalLine,
+        ),
         media_type: "application/json",
         schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
         version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
@@ -1398,7 +1405,13 @@ export class DocumentLayersService {
         return n ? [{ short: t.paragraph.short, statement: n.statement }] : [];
       });
       return written.length
-        ? sectionLineInput(plan, group, written, heading)
+        ? sectionLineInput(
+            plan,
+            group,
+            written,
+            heading,
+            originalLine.statement,
+          )
         : sectionLineTranslationInput(
             plan,
             heading,

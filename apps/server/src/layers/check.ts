@@ -477,13 +477,15 @@ export function sectionInput(
 /**
  * The input of a section-line call: the notes of a section asked in parts.
  * For the translation part (`heading` given) only the title, the heading's
- * translation and the notes: the context would be in the original language.
+ * translation, the original section line (when given) and the notes: the
+ * context would be in the original language.
  */
 export function sectionLineInput(
   plan: LayersPlan,
   group: LayersGroup,
   notes: readonly { readonly short: string; readonly statement: string }[],
   heading?: string | null,
+  originalLine?: string | null,
 ): string {
   return (
     [
@@ -493,6 +495,9 @@ export function sectionLineInput(
             `Title: ${plan.title ?? "(none)"}`,
             "",
             `This section: ${heading ?? "(no heading)"}`,
+            ...(originalLine
+              ? ["", "Original section line:", flat(originalLine)]
+              : []),
           ]),
       "",
       "Notes of its paragraphs:",
@@ -1083,15 +1088,23 @@ export function translationSectionInput(
   paragraphs: readonly TranslatedParagraph[],
   markdown: Uint8Array,
   part: { readonly index: number; readonly of: number } | null,
+  originalLine: string | null = null,
 ): string {
   return JSON.stringify({
     title: plan.title,
     section: heading,
+    ...(part === null && originalLine
+      ? { original_section_line: flat(originalLine) }
+      : {}),
     part,
     paragraphs: paragraphs.map((t) => ({
       id: t.paragraph.short,
       kind: t.point.kind,
       text: flat(t.translation),
+      original_note: {
+        statement: flat(t.point.statement),
+        reason: t.point.reason ? flat(t.point.reason) : null,
+      },
       evidence: t.evidence.map((index, k) => {
         const e = t.point.evidence[index]!;
         return {

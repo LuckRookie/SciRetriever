@@ -1872,7 +1872,7 @@ it("translates a section line even when the section has no paragraph with both a
     const store = new DocumentLayersStore(e.app.database, e.app.files);
     const saved = await store.load((await layersRow(e))!);
     expect(saved.translation?.prompt_version).toBe(
-      "reading-layers-translation-v10",
+      "reading-layers-translation-v11",
     );
     const document_version_id = (await main(e)).document_version_id!;
     const overview = await layers(e, {
@@ -2223,6 +2223,22 @@ it("translates data values with words, rejects altered-number values without mar
     });
     // Pure numeric value (Q3: "403 %") is not sent for translation.
     const docCall = e.calls.find((c) => c.kind === "translation-document")!;
+    // Translation section calls anchor each paragraph and section line to the original version.
+    const secCall = e.calls.find(
+      (c) => c.kind === "translation-section" && inSection(c, "Abstract"),
+    )!;
+    expect(secCall.input).toMatchObject({
+      original_section_line: "The Abstract section establishes stable spectra.",
+      paragraphs: [
+        {
+          id: "p1",
+          original_note: {
+            statement: expect.stringContaining("sample 1"),
+            reason: expect.stringContaining("sample 2"),
+          },
+        },
+      ],
+    });
     expect((docCall.input as Loose).write.data).toEqual([
       {
         id: "Q1",

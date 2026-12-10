@@ -377,7 +377,7 @@ it("reads keywords: absent in an earlier version 4 file, never repeated or overl
     target_language: "zh-Hans",
     translation_sha256: D,
     model: "fixture/model",
-    prompt_version: "reading-layers-translation-v10",
+    prompt_version: "reading-layers-translation-v11",
     digest: {
       summary: { text: null, key_terms: [] },
       ...(keywords === undefined ? {} : { keywords }),
@@ -430,7 +430,7 @@ it("parses translated data rows in both v10 object shape and legacy string-or-nu
     target_language: "zh-Hans",
     translation_sha256: D,
     model: "fixture/model",
-    prompt_version: "reading-layers-translation-v10",
+    prompt_version: "reading-layers-translation-v11",
     digest: {
       summary: { text: null, key_terms: [] },
       keywords: [],

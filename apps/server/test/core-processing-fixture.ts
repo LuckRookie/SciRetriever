@@ -52,11 +52,16 @@ export type LayersCall =
 export interface LayersTranslationSectionInput {
   readonly title: string | null;
   readonly section: string | null;
+  readonly original_section_line?: string;
   readonly part: { readonly index: number; readonly of: number } | null;
   readonly paragraphs: readonly {
     readonly id: string;
     readonly kind: string | null;
     readonly text: string;
+    readonly original_note: {
+      readonly statement: string;
+      readonly reason: string | null;
+    };
     readonly evidence: readonly {
       readonly id: string;
       readonly original: string;

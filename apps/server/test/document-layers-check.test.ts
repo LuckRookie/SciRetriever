@@ -19,6 +19,7 @@ import {
   sectionLineInput,
   sectionLineTranslationInput,
   translationDocumentInput,
+  translationSectionInput,
   valueNeedsTranslation,
   type LayersFigure,
   type LayersGroup,
@@ -1086,4 +1087,67 @@ it("resolves document primary language like spec 9.3 and includes it in section 
   expect(
     sectionLineInput(zhPlan, GROUP, [{ short: "p1", statement: "样品一。" }]),
   ).toContain("Document language: Chinese");
+});
+
+it("anchors translation section and line calls to original statement, reason and section line", () => {
+  const points = numberedPoints(notes, document(digest()));
+  const asked = [0, 1].map((i) => ({
+    paragraph: PS[i]!,
+    point: points[i]!,
+    translation: `译文：${PS[i]!.source}`,
+    evidence: [0],
+  }));
+  const markdown = Buffer.from(PARAGRAPHS.join("\n\n"));
+  const whole = JSON.parse(
+    translationSectionInput(
+      PLAN,
+      "译文：Results",
+      asked,
+      markdown,
+      null,
+      "The section measures four samples.",
+    ),
+  ) as {
+    original_section_line?: string;
+    paragraphs: {
+      id: string;
+      original_note: { statement: string; reason: string | null };
+    }[];
+  };
+  expect(whole.original_section_line).toBe(
+    "The section measures four samples.",
+  );
+  expect(whole.paragraphs.map((p) => p.original_note)).toEqual([
+    { statement: points[0]!.statement, reason: points[0]!.reason },
+    { statement: points[1]!.statement, reason: points[1]!.reason },
+  ]);
+  const split = JSON.parse(
+    translationSectionInput(
+      PLAN,
+      "译文：Results",
+      asked,
+      markdown,
+      { index: 1, of: 2 },
+      "The section measures four samples.",
+    ),
+  ) as Record<string, unknown>;
+  expect(split).not.toHaveProperty("original_section_line");
+
+  const splitLine = sectionLineInput(
+    PLAN,
+    GROUP,
+    [{ short: "p1", statement: "样品一出现峰。" }],
+    "译文：Results",
+    "The section measures four samples.",
+  );
+  expect(splitLine).toContain(
+    "Original section line:\nThe section measures four samples.",
+  );
+
+  const sectionPrompt = layersTranslationSectionSystem("zh-Hans");
+  expect(sectionPrompt).toContain("SAME point and the SAME reason");
+  expect(sectionPrompt).toContain("not as a word-by-word translation");
+  const linePrompt = layersTranslationSectionLineSystem("zh-Hans");
+  expect(linePrompt).toContain("SAME point as Original section line");
+  expect(linePrompt).toContain("never translating the original line");
 });
