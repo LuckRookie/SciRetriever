@@ -140,7 +140,8 @@ export default function Insights() {
   );
   const statesTotal = states.reduce((sum, state) => sum + state.count, 0);
   // Figures 1, 3 and 4 count the papers read, at most 1,000 in the scope's
-  // order; when that is not the whole scope their subtitles say which.
+  // order; when that is not the whole scope their subtitles say which, and
+  // figure 2's says it still counts the whole scope.
   const read = papers.data?.items.length ?? 0;
   const partial =
     !!papers.data && (papers.data.truncated || papers.data.total > read);
@@ -291,7 +292,13 @@ export default function Insights() {
                 <Figure
                   number={2}
                   title="材料状态"
-                  meta={`${statesTotal.toLocaleString()} 篇`}
+                  meta={
+                    partial && !selection
+                      ? `范围内全部 ${statesTotal.toLocaleString()} 篇`
+                      : partial
+                        ? readPhrase
+                        : `${statesTotal.toLocaleString()} 篇`
+                  }
                 >
                   {asTable ? (
                     <CountTable title="材料状态" rows={states} />
@@ -332,16 +339,10 @@ export default function Insights() {
                   </Figure>
                 ) : null}
               </div>
+              {/* The toolbar and the figure subtitles say the scope and
+                  what each figure counts; the note keeps only the rest. */}
               <PageNote>
-                基于当前范围已读取的 {papers.data.items.length.toLocaleString()}{" "}
-                篇
-                {papers.data.total > papers.data.items.length
-                  ? `（范围共 ${papers.data.total.toLocaleString()} 篇，单次最多读取 1,000 篇）`
-                  : ""}
-                {selection
-                  ? ""
-                  : "；图 2 与文献库的快速筛选同一口径，计入范围内全部文献"}
-                。未提供的字段单独计为“未提供”，不做推断
+                未提供的字段单独计为“未提供”，不做推断
                 {groups.venueMissing
                   ? `；${groups.venueMissing.toLocaleString()} 篇未提供期刊，未计入图 3`
                   : ""}

@@ -94,6 +94,8 @@ it("shows one figure per available distribution, switches all figures to tables 
     ).toMatch(/^\d+ 篇$/u);
     const note = (await page.locator(".ui-page-note").textContent()) ?? "";
     expect(note).toContain("不做推断");
+    // The toolbar and the subtitles say the scope; the note does not repeat it.
+    expect(note).not.toMatch(/已读取|范围共|图 2/u);
     if (!titles.includes("书目关键词"))
       expect(note).toContain("尚无书目关键词");
     const years = figures.filter({ hasText: "年份分布" });
@@ -253,8 +255,10 @@ it("names the whole scope's total and says which papers the capped figures count
     for (const title of ["期刊", "书目关键词"])
       if (metas[title] !== undefined)
         expect(metas[title]).toMatch(/^最近加入的 \d+ 篇 · 前 10$/u);
-    // Figure 2 counts the whole scope, as before.
-    expect(metas["材料状态"]).toMatch(/^[\d,]+ 篇$/u);
+    // Figure 2 counts the whole scope and says so; the note does not repeat it.
+    expect(metas["材料状态"]).toMatch(/^范围内全部 [\d,]+ 篇$/u);
+    const note = (await page.locator(".ui-page-note").textContent()) ?? "";
+    expect(note).not.toMatch(/已读取|范围共|图 2/u);
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();
