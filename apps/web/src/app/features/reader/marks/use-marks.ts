@@ -53,13 +53,15 @@ export function useMarks(
   literatureId: string,
   enabled: boolean,
   notify: (message: string) => void,
+  /** False: the list is read later (the reader's first screen is not drawn yet). */
+  load = true,
 ) {
   const api = useApi(),
     queries = useQueryClient();
   const key: QueryKey = useMemo(() => ["marks", literatureId], [literatureId]);
   const list = useQuery({
     queryKey: key,
-    enabled: enabled && !!literatureId,
+    enabled: enabled && load && !!literatureId,
     queryFn: async ({ signal }) => {
       const value = record(
         await archiveQuery(

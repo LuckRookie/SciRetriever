@@ -34,7 +34,10 @@ import { MarksPanel } from "./MarksPanel.js";
 import { MarginNotes } from "./MarginNotes.js";
 import { useMarks } from "./use-marks.js";
 import { useQueries } from "@tanstack/react-query";
-import { readDocument } from "../../../../reading/transport.js";
+import {
+  describeVersion,
+  readDocument,
+} from "../../../../reading/transport.js";
 import { useApi } from "../../../data/query.js";
 import { TranslationPopover } from "../translation/TranslationViews.js";
 import type { ReaderTranslation } from "../translation/use-translation.js";
@@ -88,10 +91,13 @@ export function useReaderMarks({
   onHiddenMark,
   attachmentPdfs = NO_ATTACHMENT_PDFS,
   leafPdf = null,
+  load = true,
 }: {
   detail: LiteratureDetail | undefined;
   mode: string;
   enabled: boolean;
+  /** False until the reader's first screen is drawn: the marks are read after it. */
+  load?: boolean;
   notify: (message: string) => void;
   /** Reader translation (ADR 0049): selections translate while the select tool is on. */
   translation?: ReaderTranslation;
@@ -114,7 +120,7 @@ export function useReaderMarks({
   const view: "pdf" | "doc" | null =
     mode === "pdf" ? "pdf" : mode === "doc" ? "doc" : null;
   const active = enabled && !!view;
-  const store = useMarks(id, enabled, notify);
+  const store = useMarks(id, enabled, notify, load);
   // Plan 21 block 10: each mark says on which level of text it was made —
   // the level of the document version its anchor names.
   const api = useApi();
@@ -131,11 +137,13 @@ export function useReaderMarks({
   const described = useQueries({
     queries: versions.map((version) => ({
       queryKey: ["document", "describe", version],
+      // The text level is the version's own: the reader's describe of
+      // this opening serves, in whatever language it asked.
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        readDocument(
-          { api, signal, root: document.body, refresh: () => {} },
-          "describe",
+        describeVersion(
+          { api, signal },
           { document_version_id: version },
+          "any",
         ),
       staleTime: Infinity,
       retry: false,

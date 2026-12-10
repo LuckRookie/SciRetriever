@@ -1,7 +1,7 @@
 import { PaperResults } from "./PaperResults.js";
 import { markdown } from "../../../reading/markdown.js";
 import {
-  parseDocumentReadResult,
+  type DocumentMaterialRef,
   type DocumentReadResultMap,
   type DocumentSliceText,
 } from "@sciretriever/contracts";
@@ -36,6 +36,8 @@ import {
   rememberReading,
 } from "../../../reading/state.js";
 import {
+  describeVersion,
+  openReading,
   readDocument,
   resolveReadingSources,
 } from "../../../reading/transport.js";
@@ -156,6 +158,7 @@ import {
   loadProgress,
   viewOf,
   type ReaderIssue,
+  type ReaderSources,
   type ReaderUpdate,
   type ViewUi,
 } from "./engines.js";
@@ -192,6 +195,8 @@ const KEY_TERMS = "sciretriever:reader:key-terms:v1";
 const PAIR_LEFT = "sciretriever:reader:pair-left:v1";
 /** How wide the text is beside a leaf (reading-experience 3.10), kept in this browser. */
 const LEAF_LEFT = "sciretriever:reader:leaf-left:v1";
+/** Each reader page made, so an opening of a paper in it is never an earlier one. */
+let readerPages = 0;
 export default function Reader() {
   const api = useApi(),
     shell = useShell(),
@@ -202,9 +207,18 @@ export default function Reader() {
     // “标出关键句”: kept per paper; what it marks comes with block 11.
     [keySentences, setKeySentences] = useState(false);
   const [editorWidth, setEditorWidth] = useState(560);
+  /**
+   * The paper whose first screen is drawn (or has nothing to wait for) and
+   * whose sources are found: reads no first page needs (parts, marks,
+   * outline, reading status, attachments, the translated page) wait for it,
+   * so they never queue before the page's own reads, nor before the full
+   * text's two reads that the PDF's links need first.
+   */
+  const [paintedPaper, setPaintedPaper] = useState<string | null>(null);
+  const painted = !!route.literature && paintedPaper === route.literature;
   const parts = useQuery({
     queryKey: ["document", "parts", route.literature],
-    enabled: !!route.literature,
+    enabled: !!route.literature && painted,
     queryFn: async ({ signal }) =>
       rows(
         await archiveQuery(
@@ -346,8 +360,56 @@ export default function Reader() {
   const detailCurrent =
     !!detail.data && !detail.isPlaceholderData && !detail.isFetching;
   const primaryPdf = detail.data?.primary_pdf?.asset ?? null;
-  // The PDF view is asked for: its bytes download alongside the text's reads.
+  // The PDF view is asked for: its bytes download as soon as the material is
+  // known, and the full text's reads wait for its first page (spec 6.3).
   const wantsPdf = useRef(false);
+  const sourcesKey = JSON.stringify([
+    id,
+    materialKey,
+    primaryPdf?.asset_id ?? null,
+    primaryPdf?.sha256 ?? null,
+  ]);
+  // The material found for the PDF view while its full text is still sought.
+  const [early, setEarly] = useState<{
+    key: string;
+    sources: ReaderSources;
+  } | null>(null);
+  // Papers whose first page is drawn; a read waiting for one goes on then,
+  // or after `longest` ms: a PDF slow to draw keeps its full text in reach.
+  const [firstPage] = useState(() => {
+    const drawn = new Set<string>(),
+      waiting = new Map<string, Set<() => void>>();
+    return {
+      open(paper: string) {
+        drawn.add(paper);
+        for (const go of waiting.get(paper) ?? []) go();
+        waiting.delete(paper);
+      },
+      wait(paper: string, signal: AbortSignal, longest: number) {
+        if (drawn.has(paper)) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => {
+          const list = waiting.get(paper) ?? new Set<() => void>();
+          waiting.set(paper, list);
+          const end = () => {
+            clearTimeout(timer);
+            list.delete(go);
+            signal.removeEventListener("abort", stop);
+          };
+          const go = () => {
+            end();
+            resolve();
+          };
+          const stop = () => {
+            end();
+            reject(signal.reason as Error);
+          };
+          const timer = setTimeout(go, longest);
+          list.add(go);
+          signal.addEventListener("abort", stop, { once: true });
+        });
+      },
+    };
+  });
   const sources = useQuery({
     // Both views of one material share the resolution: the fixed PDF and, when
     // there is one, the full-text version it was published from.
@@ -382,9 +444,31 @@ export default function Reader() {
         detail.data!,
         source.value,
         "doc",
-        wantsPdf.current,
+        {
+          prefetchPdf: wantsPdf.current,
+          language: translationLanguage.get(),
+          // The PDF opens on its material; the text is sought once its
+          // first page is drawn (or another view is asked for), at the
+          // latest a second after the material is known.
+          ...(wantsPdf.current
+            ? {
+                beforeText: (material: DocumentMaterialRef) => {
+                  if (!wantsPdf.current) return Promise.resolve();
+                  setEarly({
+                    key: sourcesKey,
+                    sources: { material, document: null, pending: true },
+                  });
+                  return firstPage.wait(id, signal, 1000);
+                },
+              }
+            : {}),
+        },
       ),
   });
+  /** What the engine opens on: the sources, or the PDF's material before them. */
+  const opened: ReaderSources | null =
+    sources.data ??
+    (early?.key === sourcesKey && !sources.error ? early.sources : null);
   // Reading-experience 9: whether this full text has a translation to read,
   // asked anew on opening (a version's translation is published after it).
   const documentRef = sources.data?.document ?? null;
@@ -394,6 +478,11 @@ export default function Reader() {
     translationLanguage.get,
     translationLanguage.get,
   );
+  // Reading-experience 5.1: one opening of the paper asks `describe` once.
+  const [readerPage] = useState(() => ++readerPages);
+  const openingName = `${readerPage}|${id}|${materialKey}|${revision}`;
+  useLayoutEffect(() => openReading(openingName), [openingName]);
+  const summaryRead = useRef("");
   const translationQuery = useQuery({
     queryKey: [
       "document",
@@ -412,11 +501,16 @@ export default function Reader() {
         document_version_id: documentRef!.document_version_id,
         ...(chosenLanguage ? { target_language: chosenLanguage } : {}),
       };
-      const reply = await api.query("document-describe", request, signal);
-      const described = parseDocumentReadResult(
-        "describe",
-        reply.result,
+      // The opening's answer the first time; asked anew after it (while a
+      // translation is being made, the state is read again and again).
+      const read = `${openingName}|${JSON.stringify(request)}`,
+        fresh = summaryRead.current === read;
+      summaryRead.current = read;
+      const described = await describeVersion(
+        { api, signal },
         request,
+        "asked",
+        fresh,
       );
       return {
         translation: described.translation ?? null,
@@ -673,8 +767,11 @@ export default function Reader() {
   // on the desk as a leaf, named in the address (`attachment=file:<id>`,
   // `leaf=beside`; reading-experience 3.10, 1.8.3).
   const collected = detail.data?.collected !== false;
-  const attachmentList = useAttachments(id, !!detail.data && collected);
   const leafAsked = route.parameters.get("attachment");
+  const attachmentList = useAttachments(
+    id,
+    !!detail.data && collected && (painted || !!leafAsked),
+  );
   const leafFile =
     leafAsked?.startsWith("file:") && collected
       ? (attachmentList.data?.files.find(
@@ -723,6 +820,7 @@ export default function Reader() {
     detail: detail.data,
     mode,
     enabled: api.kind === "workspace",
+    load: painted,
     notify,
     translation,
     onTranslate: () => setSideTab("translation"),
@@ -1364,9 +1462,11 @@ export default function Reader() {
     ],
   );
   useLayoutEffect(() => {
-    const material = sources.data;
+    const material = opened;
     if (!chosen || !detailReady || !body.current || !material || source.error)
       return;
+    // The material alone opens the PDF view only (spec 6.3).
+    if (material.pending && viewOf(mode) !== "pdf") return;
     engines.open(
       {
         key: materialKey,
@@ -1388,7 +1488,8 @@ export default function Reader() {
     materialKey,
     id,
     api,
-    sources.data,
+    opened,
+    mode,
     source.value,
     source.error,
     reading,
@@ -1758,6 +1859,24 @@ export default function Reader() {
     !lacking &&
     !bibliographyPage &&
     !(shown?.id === id && shown.kind === wanted && prepared);
+  const firstScreen =
+    detailReady &&
+    !preparing &&
+    (wanted === null ||
+      shown?.id === id ||
+      !!sources.error ||
+      !!lacking ||
+      bibliographyPage);
+  // The full text behind a PDF is sought once its first page is drawn, or
+  // at once when another view is asked for.
+  useEffect(() => {
+    if (id && (firstScreen || viewOf(mode) !== "pdf")) firstPage.open(id);
+  }, [firstPage, id, firstScreen, mode]);
+  // The other reads follow once it is found: the PDF's links need it first.
+  const sourcesFetching = sources.fetchStatus === "fetching";
+  useEffect(() => {
+    if (firstScreen && !sourcesFetching) setPaintedPaper(id);
+  }, [firstScreen, sourcesFetching, id]);
   // Shown only past 300 ms: what is ready sooner replaces the old picture directly.
   const preparingKey = preparing ? `${id}|${wanted}|${revision}` : null;
   const [late, setLate] = useState<string | null>(null);
@@ -2202,7 +2321,7 @@ export default function Reader() {
   const pdfAsked = useRef(""),
     pdfLanguage = useRef(chosenLanguage);
   useEffect(() => {
-    if (api.kind !== "workspace" || !translationKnown) return;
+    if (api.kind !== "workspace" || !translationKnown || !painted) return;
     // Beside the reading copy (ADR 0072) the left PDF shows the translated
     // pages only when the reading is 译; 原/译 keeps the original there.
     if (mode !== "pdf" && !showPair) return;
@@ -2239,6 +2358,7 @@ export default function Reader() {
     showPair,
     shownText,
     translationKnown,
+    painted,
     id,
     api.kind,
     fullText.mode,
@@ -2255,6 +2375,7 @@ export default function Reader() {
     if (
       api.kind !== "workspace" ||
       mode !== "pdf" ||
+      !painted ||
       translationSummary?.state !== "complete" ||
       !documentVersion
     )
@@ -2269,6 +2390,7 @@ export default function Reader() {
   }, [
     api.kind,
     mode,
+    painted,
     translationSummary?.state,
     documentVersion,
     chosenLanguage,
@@ -2356,14 +2478,17 @@ export default function Reader() {
         resources={resources}
         document={sources.data?.document ?? null}
         archivePrimaryElsewhere={archiveInText}
+        load={painted}
       />
       {detail.data.collected === false && api.kind === "workspace" ? (
         <p className="reader-information-note">加入文献库后可添加附件与笔记</p>
       ) : null}
       {sources.data?.document && !draftText ? (
+        // Read once the panel is shown, after the first screen.
         <StructurePanel
           id={id}
           document={sources.data.document.document_version_id}
+          load={painted && layoutPosition.information && !shell.readerFocus}
         />
       ) : null}
     </>
@@ -3991,6 +4116,7 @@ export default function Reader() {
               }
               outline={leafFinds ? leafPdf.outline : outline}
               pdf={leafFinds ? leafPdf.pdf : pdf}
+              load={painted}
               marks={marks.active ? marks.list : []}
               version={
                 leafFinds

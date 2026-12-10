@@ -160,6 +160,12 @@ function applyUi(set: UiSetters, patch: Partial<ViewUi>) {
 export interface ReaderSources {
   material: DocumentMaterialRef | null;
   document: DocumentReadingRef | null;
+  /**
+   * The full text the material was published as is still being found: the
+   * PDF view opens on the material alone (spec 6.3), the full text's view
+   * waits, and the sources that follow complete the engine.
+   */
+  pending?: boolean;
 }
 /** A newer resolution of the shown material, offered rather than swapped in (spec 5.2). */
 export interface ReaderUpdate {
@@ -272,6 +278,8 @@ interface ReaderEngine {
   /** Builds or switches the view while off screen, ready to show. */
   prepare(kind: ViewKind | null): void;
   activate(kind: ViewKind | null): void;
+  /** The full text found after the PDF opened (`ReaderSources.pending`). */
+  complete(request: EngineRequest): void;
   settled(): boolean;
   onSettled: (() => void) | null;
   /** Spec 4.4: back and forward through this paper's jumps; false when there is none. */
@@ -392,11 +400,17 @@ export function createReaderEngines(b: ReaderBindings) {
           request.material.material?.asset_sha256;
         // A new PDF replaces the view; a new text version is only offered.
         if (!same) return replace(request);
-        const changed =
-          engine.request.material.document?.document_version_id !==
-          request.material.document?.document_version_id;
-        engine.offered = changed ? request : null;
-        if (!changed) engine.request = { ...engine.request, ...request };
+        // The sources found after the PDF opened complete its engine; a
+        // material whose full text is still being found changes nothing.
+        if (engine.request.material.pending && !request.material.pending)
+          engine.complete(request);
+        else if (!request.material.pending) {
+          const changed =
+            engine.request.material.document?.document_version_id !==
+            request.material.document?.document_version_id;
+          engine.offered = changed ? request : null;
+          if (!changed) engine.request = { ...engine.request, ...request };
+        }
       }
       engines.delete(request.key);
       engines.set(request.key, engine);
@@ -464,7 +478,15 @@ function build(
   b: ReaderBindings,
   host: HTMLElement,
 ): ReaderEngine {
-  const { api, id, material, reading, catalog } = request;
+  const { api, id, reading, catalog } = request;
+  // Completed once the full text is found, when the PDF opened before it.
+  let material = request.material,
+    textFound: (document: DocumentReadingRef | null) => void = () => {};
+  const text = material.pending
+    ? new Promise<DocumentReadingRef | null>((found) => {
+        textFound = found;
+      })
+    : Promise.resolve(material.document);
   if (READER_PROBE) probeCountKey("engines", "material");
   const controller = new AbortController(),
     fixed = new URLSearchParams(request.key),
@@ -803,7 +825,7 @@ function build(
     const links = pdfLinkServices({
       api,
       ctx,
-      document: material.document ?? null,
+      document: () => text,
       literatureId: id,
       open: (paper) => b.openPaper(paper, "pdf", {}),
       added: (added, undone) => b.referenceAdded(added, undone),
@@ -1059,6 +1081,9 @@ function build(
     next.arrived = !back;
     void next.frame.follow?.(carried, !!back);
   };
+  /** The full text's view waits for the full text to be found. */
+  const waits = (kind: ViewKind | null) =>
+    kind === "doc" && !!material.pending && !views.has(kind);
   const engine: ReaderEngine = {
     request,
     offered: null,
@@ -1068,13 +1093,15 @@ function build(
     prepare(kind) {
       target = kind;
       if (visible) return engine.activate(kind);
-      if (!kind) return;
+      if (!kind || waits(kind)) return;
       const view = views.get(kind) ?? buildView(kind, true);
       if (view.settled) engine.onSettled?.();
     },
     activate(kind) {
       target = kind;
       if (!visible) return engine.prepare(kind);
+      // What shows stays until the full text is found.
+      if (waits(kind)) return;
       if (deferred && deferred.view.kind === kind) return;
       cancelDeferred();
       // Spec 6.2: the old view stays on screen while the new one prepares off
@@ -1106,13 +1133,25 @@ function build(
     back: () => travel(past, future),
     canBack: () => past.length > 0,
     forward: () => travel(future, past),
+    complete(next) {
+      material = next.material;
+      engine.request = { ...engine.request, ...next };
+      textFound(material.document);
+      if (target === "doc" && !views.has("doc")) {
+        if (visible) engine.activate("doc");
+        else engine.prepare("doc");
+      }
+    },
     show(kind) {
       cancelDeferred();
       visible = true;
       container.hidden = false;
       active = null;
       target = kind;
-      const next = kind ? (views.get(kind) ?? buildView(kind, false)) : null;
+      const next =
+        kind && !waits(kind)
+          ? (views.get(kind) ?? buildView(kind, false))
+          : null;
       active = next;
       if (next) enter(next);
       else clearPage();
@@ -1132,6 +1171,7 @@ function build(
       cancelDeferred();
       visible = false;
       controller.abort();
+      textFound(null);
       for (const done of [...fades.values()]) done();
       for (const view of views.values()) {
         view.surface?.destroy();

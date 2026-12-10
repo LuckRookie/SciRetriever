@@ -55,8 +55,11 @@ export function ReaderSpine({
   onOpenMark,
   beforeJump,
   outlinePanel,
+  load = true,
 }: {
   body: HTMLElement | null;
+  /** False until the reader's first screen is drawn: the sections' pages are read after it. */
+  load?: boolean;
   header: HTMLElement | null;
   view: "doc" | "pdf" | null;
   outline: readonly ReaderOutlineEntry[];
@@ -81,7 +84,7 @@ export function ReaderSpine({
    */
   const sectionPages = useQuery({
     queryKey: ["document", "spine-pages", version],
-    enabled: view === "pdf" && !!version,
+    enabled: load && view === "pdf" && !!version,
     staleTime: Infinity,
     retry: false,
     queryFn: async ({ signal }) => {

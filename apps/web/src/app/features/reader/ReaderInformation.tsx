@@ -267,8 +267,11 @@ export function ReaderInformation({
   resources,
   archivePrimaryElsewhere = false,
   layers = null,
+  load = true,
 }: {
   detail: LiteratureDetail;
+  /** False until the reader's first screen is drawn: its reads wait for it. */
+  load?: boolean;
   document: DocumentReadingRef | null;
   resources: readonly ReaderResourceEntry[];
   /**
@@ -296,6 +299,7 @@ export function ReaderInformation({
     queryFn: ({ signal }) => readReadingStatus(api, assetId!, signal),
     // A proofread text's account; a draft has none (technical 04 §8.10).
     enabled:
+      load &&
       !!assetId &&
       (detail.literature.status === "READY" ||
         detail.text_level === "proofread"),

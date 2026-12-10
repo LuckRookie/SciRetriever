@@ -14,10 +14,12 @@ import type {
   StructureFigure,
 } from "../../../reading/contract.js";
 import { entryNumber } from "../../../reading/pdf-targets.js";
-import { readDocument } from "../../../reading/transport.js";
+import {
+  readAnnotationText,
+  readDocument,
+} from "../../../reading/transport.js";
 import { keptRead } from "../../../reading/session-cache.js";
 import { ApiError, type ApiClient } from "../../data/api.js";
-import { archiveQuery } from "../../data/archive.js";
 import { emptyQuery, searchLibrary } from "../../data/library.js";
 import { record } from "../../data/wire.js";
 import { errorMessage } from "../../strings.js";
@@ -58,7 +60,8 @@ const area = (box: PageBox) => (box[2] - box[0]) * (box[3] - box[1]);
 export function pdfLinkServices(options: {
   readonly api: ApiClient;
   readonly ctx: ReadingContext;
-  readonly document: DocumentReadingRef | null;
+  /** The full text the PDF was published as, once it is known (none: null). */
+  readonly document: () => Promise<DocumentReadingRef | null>;
   /** The paper being read. */
   readonly literatureId: string;
   readonly open: (literatureId: string) => void;
@@ -80,7 +83,8 @@ export function pdfLinkServices(options: {
    */
   let annotated: string | null = null;
   const allSegments = keptRead(async (): Promise<readonly Segment[]> => {
-    if (!document) return [];
+    const version = (await document())?.document_version_id;
+    if (!version) return [];
     const out: Segment[] = [];
     let cursor: string | null = null;
     do {
@@ -88,7 +92,7 @@ export function pdfLinkServices(options: {
         ctx,
         "segments",
         {
-          document_version_id: document.document_version_id,
+          document_version_id: version,
           section_id: null,
           limit: 200,
           cursor,
@@ -112,40 +116,31 @@ export function pdfLinkServices(options: {
    */
   const readAnnotation = keptRead(
     async (): Promise<StructureAnnotation | null> => {
-      if (!document) return null;
-      let continuation: string | null = null,
-        // The one the segments named, so the two agree.
-        annotation: string | null = annotated,
-        text = "";
-      do {
-        const reply: unknown = await archiveQuery(
-          api,
-          "document-annotation",
-          {
-            document_version_id: document.document_version_id,
-            annotation_id: annotation,
-            field: "all",
-            max_bytes: 65536,
-            continuation,
-          },
-          ctx.signal,
-        ).catch((error: unknown) => {
-          if (noAnnotation(error)) return null;
+      const version = (await document())?.document_version_id;
+      if (!version) return null;
+      // The version's current one, the read the side panel shares; the one
+      // the segments named when they differ, so the two agree.
+      const read = async (id: string | null) => {
+        try {
+          return await readAnnotationText(ctx, version, id);
+        } catch (error) {
+          // A reply that is no usable annotation is an answer too.
+          if (
+            noAnnotation(error) ||
+            (!(error instanceof ApiError) &&
+              !(error instanceof DOMException) &&
+              !ctx.signal.aborted)
+          )
+            return null;
           throw error;
-        });
-        if (reply === null) return null;
-        const r = record(reply, "annotation");
-        if (typeof r.text !== "string" || typeof r.annotation_id !== "string")
-          return null;
-        if (annotation && annotation !== r.annotation_id) return null;
-        annotation = r.annotation_id;
-        text += r.text;
-        if (text.length > 16 * 1024 * 1024) return null;
-        continuation =
-          typeof r.continuation === "string" ? r.continuation : null;
-      } while (continuation);
+        }
+      };
+      let found = await read(null);
+      if (found && annotated && found.annotation_id !== annotated)
+        found = await read(annotated);
+      if (!found) return null;
       try {
-        return parseStructureAnnotation(JSON.parse(text));
+        return parseStructureAnnotation(JSON.parse(found.text));
       } catch {
         return null;
       }

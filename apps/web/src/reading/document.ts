@@ -30,6 +30,7 @@ import {
 import type { ReaderFrame, ReadingAnchor } from "./contract.js";
 import type { ReadingPosition } from "./state.js";
 import {
+  describeVersion,
   forgetDocumentRead,
   readDocument,
   readDocumentTranslation,
@@ -145,9 +146,9 @@ export async function renderDocument(
     cursor = page.next_cursor;
   } while (cursor);
   const askedLanguage = frame.translationLanguage ?? null;
-  const described: DocumentReadResultMap["describe"] = await readDocument(
+  // The reader's describe of this opening, in the language it reads.
+  const described: DocumentReadResultMap["describe"] = await describeVersion(
     ctx,
-    "describe",
     {
       document_version_id: docId,
       ...(askedLanguage ? { target_language: askedLanguage } : {}),

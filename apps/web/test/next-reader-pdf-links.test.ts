@@ -1206,6 +1206,11 @@ async function acsListAt(
   await page.setViewportSize({ width: 1440, height: 900 });
   await acsStructure(page, { ms: 300 });
   await before?.(page);
+  // The structure is read once the full text is found, which the reader
+  // seeks after the PDF's first page is drawn (spec 6.3).
+  const structureRead = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/v1/query/document-annotation",
+  );
   await page.goto(
     `${w.origin}/?literature=${w.env.parseRequest.literature_id}&reader=pdf`,
   );
@@ -1243,6 +1248,8 @@ async function acsListAt(
     .filter({ hasText: "Mastalerz" })
     .first()
     .waitFor();
+  await (await structureRead).finished();
+  await page.waitForTimeout(200);
   const menu = page.getByRole("menu");
   const items = () =>
     menu
@@ -1254,7 +1261,7 @@ async function acsListAt(
 it("gives a reference entry its own part only, on its words and on the link laid on its title, at 160% (spec 1.8.2)", async () => {
   const { w, page, menu, items } = await acsListAt(160);
   try {
-    // The page drawn, its entries are known: the first right-click is the entry's.
+    // The page drawn and its structure read: the first right-click is the entry's.
     const linked = page.locator(
       '.reading-pdf-page[data-pdf-page="3"] .pdf-link[data-link="external"]',
     );

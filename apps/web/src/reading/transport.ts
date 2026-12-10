@@ -101,18 +101,40 @@ export function forgetDocumentRead<K extends DocumentReadOperation>(
 }
 /**
  * `prefetchPdf`: the PDF view is wanted, so the parts of it PDF.js reads
- * first start downloading as soon as the material is known, alongside the
- * text version's reads (cold open); the engine's own reads join them.
+ * first start downloading as soon as the material is known (cold open);
+ * the engine's own reads join them.
+ *
+ * `beforeText`: called once the material is known while the full text it
+ * was published as is still to be found (`document-default`, `describe`).
+ * The PDF view opens on that material, and the text's reads wait until
+ * `beforeText` settles, so the PDF's first page waits on none of them and
+ * shares no connection with them (spec 6.3).
+ *
+ * `language`: the reader's (ADR 0072), so the version's `describe` is the
+ * one the reader asks for its translation too (one read, spec 5.1).
  */
 export async function resolveReadingSources(
   ctx: ReadingContext,
   detail: LiteratureDetail,
   source: FixedSource | null,
   mode: "pdf" | "doc",
-  prefetchPdf = false,
+  options: {
+    prefetchPdf?: boolean;
+    beforeText?: (material: DocumentMaterialRef) => Promise<void>;
+    language?: TranslationLanguage | null;
+  } = {},
 ) {
   const params = new URL(location.href).searchParams,
     id = detail.literature.literature_id;
+  const describe = (version: string) =>
+    describeVersion(
+      ctx,
+      {
+        document_version_id: version,
+        ...(options.language ? { target_language: options.language } : {}),
+      },
+      "any",
+    );
   let document: DocumentReadingRef | null = null,
     material: DocumentMaterialRef | null = null;
   if (source?.kind === "document" || params.has("document")) {
@@ -120,9 +142,7 @@ export async function resolveReadingSources(
       source?.kind === "document"
         ? source.document_version_id
         : params.get("document")!;
-    document = (
-      await readDocument(ctx, "describe", { document_version_id: version })
-    ).document;
+    document = (await describe(version)).document;
     material = document.source_material_ref;
     if (
       material.literature_id !== id ||
@@ -150,24 +170,22 @@ export async function resolveReadingSources(
       material = result.evidence.material;
       if (!expectedHash || material.asset_sha256 !== expectedHash)
         throw new Error("固定 PDF 与来源 hash 不匹配");
-      if (prefetchPdf && material.literature_id === id)
+      if (options.prefetchPdf && material.literature_id === id)
         prefetchPdfStart(ctx, material);
     }
   }
   if (material && material.literature_id !== id)
     throw new Error("固定材料不属于当前文献");
   if (mode === "doc" && material && !document) {
+    await options.beforeText?.(material);
+    ctx.signal.throwIfAborted();
     const current = await readDocument(ctx, "default", {
       literature_id: id,
       asset_id: material.asset_id,
       asset_sha256: material.asset_sha256,
     });
     if (current.default)
-      document = (
-        await readDocument(ctx, "describe", {
-          document_version_id: current.default.document_version_id,
-        })
-      ).document;
+      document = (await describe(current.default.document_version_id)).document;
   }
   if (material && document) {
     const original = document.source_material_ref;
@@ -181,6 +199,210 @@ export async function resolveReadingSources(
       throw new Error("固定文档与原始材料不匹配，未打开其他来源。");
   }
   return { material, document };
+}
+/**
+ * One read several readers wait for. Each brings its own signal: one that
+ * stops waiting leaves the read to the others, and the read stops only once
+ * none waits for it.
+ */
+interface SharedRead<T> {
+  readonly value: Promise<T>;
+  join(signal?: AbortSignal): Promise<T>;
+}
+function sharedRead<T>(start: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  let waiting = 0,
+    settled = false;
+  const value = start(controller.signal).finally(() => {
+    settled = true;
+  });
+  value.catch(() => undefined);
+  const read: SharedRead<T> = {
+    value,
+    join(signal) {
+      if (settled || !signal) return value;
+      if (signal.aborted) return Promise.reject(signal.reason as Error);
+      waiting++;
+      return new Promise<T>((resolve, reject) => {
+        const leave = () => {
+          waiting--;
+          signal.removeEventListener("abort", stop);
+        };
+        const stop = () => {
+          leave();
+          if (!waiting && !settled) controller.abort(signal.reason);
+          reject(signal.reason as Error);
+        };
+        signal.addEventListener("abort", stop, { once: true });
+        value.then(
+          (v) => {
+            leave();
+            resolve(v);
+          },
+          (error: unknown) => {
+            leave();
+            reject(error as Error);
+          },
+        );
+      });
+    },
+  };
+  return read;
+}
+/**
+ * Reading-experience 5.1: a version's `describe` is not kept past an
+ * opening of its paper, but within one it is asked once: the reads of the
+ * opening share the answer for the version and language they ask about. An
+ * opening is a paper shown in the reader, or read again there (`refresh`,
+ * another language); `openReading` names it, and a new name forgets the
+ * answers of the old one. A failed read is forgotten at once.
+ */
+let opening: string | null = null;
+const described = new Map<
+  string,
+  SharedRead<DocumentReadResultMap["describe"]>
+>();
+export function openReading(name: string) {
+  if (opening === name) return;
+  opening = name;
+  described.clear();
+  currentAnnotations.clear();
+}
+/**
+ * `language` "any": the reader needs the version's own facts (its material,
+ * its text level), which an answer in any language carries, so one asked
+ * in another language this opening serves. `fresh`: asked again (while a
+ * translation is being made), the answer kept for the reads after it.
+ */
+export function describeVersion(
+  ctx: Pick<ReadingContext, "api" | "signal">,
+  request: DocumentReadRequestMap["describe"],
+  language: "any" | "asked" = "asked",
+  fresh = false,
+): Promise<DocumentReadResultMap["describe"]> {
+  const version = request.document_version_id,
+    key = JSON.stringify([version, request.target_language ?? null]);
+  if (!fresh) {
+    const kept =
+      described.get(key) ??
+      (language === "any"
+        ? [...described].find(
+            ([k]) => (JSON.parse(k) as [string])[0] === version,
+          )?.[1]
+        : undefined);
+    if (kept) return kept.join(ctx.signal);
+  }
+  const read = sharedRead((signal) =>
+    ctx.api
+      .query(operations.describe, request, signal)
+      .then((reply) =>
+        parseDocumentReadResult("describe", reply.result, request),
+      ),
+  );
+  described.set(key, read);
+  // A failure (a read no one waits for any more too) answers nothing later.
+  read.value.catch(() => {
+    if (described.get(key) === read) described.delete(key);
+  });
+  return read.join(ctx.signal);
+}
+/**
+ * A version's structure annotation as the server sends it, page by page
+ * (`document-annotation`; a page is at most 64 KB, the server's limit).
+ * `annotationId` null asks for the version's current one, once an opening,
+ * for every reader of it (the PDF's links in each view, the reading copy's,
+ * the side panel's 结构); one named by its id never changes and is kept for
+ * the session. A failed read is not kept.
+ */
+export interface AnnotationText {
+  readonly annotation_id: string;
+  readonly text: string;
+}
+const currentAnnotations = new Map<string, SharedRead<AnnotationText>>();
+const namedAnnotations = new Map<
+  string,
+  { value: SharedRead<AnnotationText>; size: number }
+>();
+let namedAnnotationSize = 0;
+export function readAnnotationText(
+  ctx: Pick<ReadingContext, "api" | "signal">,
+  version: string,
+  annotationId: string | null,
+): Promise<AnnotationText> {
+  const key = JSON.stringify([version, annotationId]);
+  const kept = annotationId
+    ? namedAnnotations.get(key)?.value
+    : currentAnnotations.get(key);
+  if (kept) return kept.join(ctx.signal);
+  const read = sharedRead(async (signal): Promise<AnnotationText> => {
+    let continuation: string | null = null,
+      annotation = annotationId,
+      text = "";
+    do {
+      const reply = await ctx.api.query(
+        "document-annotation",
+        {
+          document_version_id: version,
+          annotation_id: annotation,
+          field: "all",
+          max_bytes: 65536,
+          continuation,
+        },
+        signal,
+      );
+      const r = reply.result as Record<string, unknown> | null;
+      if (
+        !r ||
+        typeof r !== "object" ||
+        typeof r.text !== "string" ||
+        typeof r.annotation_id !== "string"
+      )
+        throw new Error("章节注释返回的数据无效，请刷新后重试");
+      if (annotation && annotation !== r.annotation_id)
+        throw new Error("章节版本变化");
+      annotation = r.annotation_id;
+      text += r.text;
+      if (text.length > 16 * 1024 * 1024)
+        throw new Error("章节数据过大，请通过 CLI 分页读取");
+      continuation = typeof r.continuation === "string" ? r.continuation : null;
+    } while (continuation);
+    return { annotation_id: annotation!, text };
+  });
+  if (annotationId)
+    namedAnnotationSize = remember(
+      namedAnnotations,
+      key,
+      read,
+      0,
+      VERSION_READ_LIMIT,
+      namedAnnotationSize,
+    );
+  else currentAnnotations.set(key, read);
+  read.value.then(
+    (value) => {
+      // Kept under the id it names, sized now that it is known.
+      const named = JSON.stringify([version, value.annotation_id]),
+        entry = namedAnnotations.get(named);
+      if (entry && entry.value !== read) return;
+      namedAnnotationSize = remember(
+        namedAnnotations,
+        named,
+        read,
+        value.text.length * 2,
+        VERSION_READ_LIMIT,
+        namedAnnotationSize,
+      );
+    },
+    () => {
+      const entry = namedAnnotations.get(key);
+      if (entry?.value === read) {
+        namedAnnotations.delete(key);
+        namedAnnotationSize -= entry.size;
+      }
+      if (currentAnnotations.get(key) === read) currentAnnotations.delete(key);
+    },
+  );
+  return read.join(ctx.signal);
 }
 /** One whole picture of a fixed document version, checked against its header and hash. */
 export async function readResourceBytes(
