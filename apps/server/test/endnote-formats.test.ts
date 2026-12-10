@@ -93,7 +93,7 @@ const XML = `<?xml version="1.0" encoding="UTF-8"?>
 <urls><pdf-urls><url>internal-pdf://0987654321/Lin_2024.pdf</url></pdf-urls></urls>
 <language>eng</language></record>
 <record><ref-type name="Thesis">32</ref-type><titles><title>学位论文的 XML 记录</title></titles>
-<contributors><authors><author>钱八</author></authors></contributors><publisher>合成大学</publisher><dates><year>2019</year></dates></record>
+<contributors><authors><author>钱八,</author></authors></contributors><publisher>合成大学</publisher><dates><year>2019</year></dates></record>
 </records></xml>`;
 
 const decode = (format: string, text: string): ImportAdapterResult =>
@@ -241,6 +241,10 @@ describe("EndNote XML", () => {
       publication_year: 2019,
       publication_form: "thesis",
     });
+    // EndNote keeps CNKI's trailing comma after a Chinese name; it is dropped.
+    expect(thesis!.metadata.authors.map((a) => a.display_name)).toEqual([
+      "钱八",
+    ]);
   });
 
   it("is read by a bounded reader that refuses declarations and limits depth", () => {

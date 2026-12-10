@@ -156,7 +156,8 @@ function publicationDate(value: unknown): {
 }
 
 function author(value: string, organization = false): Author {
-  const normalized = text(value);
+  // A separator left at the end (EndNote keeps CNKI's “杨泽洲,”) is not part of the name.
+  const normalized = text(text(value)?.replace(/[,;，；]+$/u, ""));
   if (normalized === null) throw new TypeError("author is empty");
   if (organization)
     return {
