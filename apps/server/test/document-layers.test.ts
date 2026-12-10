@@ -23,6 +23,7 @@ import { runCli } from "../src/cli/main.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { executeQuery } from "../src/entry/query-operations.js";
 import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
+import { LiteratureMetadataService } from "../src/literature/metadata-service.js";
 import { archiveFixture } from "./archive-fixture.js";
 import {
   defaultLayersReply,
@@ -1196,7 +1197,11 @@ it("writes the translation part per section; a paragraph missing in the translat
     });
     expect(before.output.layers).toMatchObject({
       status: "done",
+      points: 9,
+      expected_points: 8,
       translated_points: 8,
+      missing_points: 0,
+      missing: 0,
     });
     expect(await step(e)).toMatchObject({ status: "done" });
     const beforeSha = (await layersRow(e))!.sha256;
@@ -1884,6 +1889,263 @@ it("translates a section line even when the section has no paragraph with both a
       translated: true,
       points: [],
     });
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("repairs a missing or copied-original translated note in one repair round", async () => {
+  const e = await fixture();
+  try {
+    let methodsCalls = 0;
+    e.answer((call) => {
+      if (call.kind !== "translation-section" || !inSection(call, "Methods"))
+        return;
+      methodsCalls++;
+      const base = defaultLayersTranslationReply(call) as {
+        section: { statement: string; label: string };
+        units: { id: string; statement: string }[];
+      };
+      if (methodsCalls === 1) {
+        // First pass echoes the original English statement for p5: treated as missing.
+        return {
+          ...base,
+          units: base.units.map((u) =>
+            u.id === "p5"
+              ? {
+                  ...u,
+                  statement:
+                    "The methods second sample 25 showed a stable synthetic spectrum near 425 nm in water.",
+                }
+              : u,
+          ),
+        };
+      }
+      return base;
+    });
+    await e.submit("layers-repair-once");
+    const translated = (await translateStep(e))!;
+    expect(translated).toMatchObject({ status: "done", reason: null });
+    expect(translated.output.layers).toMatchObject({
+      status: "done",
+      points: 9,
+      expected_points: 9,
+      translated_points: 9,
+      missing_points: 0,
+      missing: 0,
+      repair_rounds: 1,
+      repaired: 1,
+    });
+    // One normal Methods call plus one single-paragraph repair call for p5.
+    const methodsInputs = e.calls
+      .filter(
+        (c) => c.kind === "translation-section" && inSection(c, "Methods"),
+      )
+      .map((c) => (c.input as Loose).paragraphs.map((p: Loose) => p.id));
+    expect(methodsInputs).toEqual([["p4", "p5"], ["p5"]]);
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("reports layers-translation-incomplete after two repair rounds, publishes partial items, and resumes only what is missing", async () => {
+  const e = await fixture();
+  try {
+    e.answer((call) => {
+      if (call.kind === "translation-section" && inSection(call, "Methods")) {
+        const base = defaultLayersTranslationReply(call) as {
+          section: { statement: string; label: string };
+          units: { id: string; statement: string }[];
+        };
+        return {
+          ...base,
+          units: base.units.map((u) =>
+            u.id === "p5" ? { ...u, statement: "" } : u,
+          ),
+        };
+      }
+      if (call.kind === "translation-document") {
+        const base = defaultLayersTranslationReply(call) as {
+          summary: { text: string; key_terms: string[] };
+          limits: { id: string; text: string }[];
+          data: { id: string; name: string }[];
+        };
+        // Return the original English data name unchanged: counted as missing.
+        return {
+          ...base,
+          data: call.input.write.data.map((d) => ({ id: d.id, name: d.name })),
+        };
+      }
+      return undefined;
+    });
+    await e.submit("layers-incomplete-part");
+    // Missing layers translations never block document readiness.
+    expect((await e.app.archive.status(e.id)).status).toBe("READY");
+    const first = (await translateStep(e))!;
+    expect(first).toMatchObject({
+      status: "failed",
+      reason: "layers-translation-incomplete",
+    });
+    expect(first.output.layers).toMatchObject({
+      status: "incomplete",
+      points: 9,
+      expected_points: 9,
+      translated_points: 8,
+      missing_points: 1,
+      sections: 5,
+      translated_sections: 5,
+      missing_sections: 0,
+      digest: 3,
+      translated_digest: 2,
+      missing_digest: 1,
+      translated: 15,
+      missing: 2,
+      repair_rounds: 2,
+      repaired: 0,
+    });
+    // Already-written items stay published for reading and resume.
+    const store = new DocumentLayersStore(e.app.database, e.app.files);
+    const partial = await store.load((await layersRow(e))!);
+    expect(partial.translation).not.toBeNull();
+    expect(partial.translation!.points.filter((p) => p !== null)).toHaveLength(
+      8,
+    );
+    expect(partial.translation!.data).toEqual([null]);
+
+    // Resume fills only the two missing items (p5 and data Q1), reusing everything else.
+    const beforeResume = e.calls.length;
+    e.answer(() => undefined);
+    await e.submit("layers-resume-missing");
+    const second = (await translateStep(e))!;
+    expect(second).toMatchObject({ status: "done", reason: null });
+    expect(second.output.layers).toMatchObject({
+      status: "done",
+      translated_points: 9,
+      missing_points: 0,
+      translated_sections: 5,
+      missing_sections: 0,
+      translated_digest: 3,
+      missing_digest: 0,
+      translated: 17,
+      missing: 0,
+      repair_rounds: 0,
+      repaired: 0,
+    });
+    const resumeCalls = e.calls.slice(beforeResume);
+    expect(resumeCalls.map((c) => c.kind)).toEqual([
+      "translation-section",
+      "translation-document",
+    ]);
+    expect(
+      (resumeCalls[0]!.input as Loose).paragraphs.map((p: Loose) => p.id),
+    ).toEqual(["p5"]);
+    expect((resumeCalls[1]!.input as Loose).write).toMatchObject({
+      summary: "",
+      limits: [],
+      data: [{ id: "Q1", name: "Spectrum of the first sample" }],
+    });
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("passes the document primary language so an English abstract in a Chinese paper gets Chinese notes", async () => {
+  const zhParagraph = (topic: string, n: number) =>
+    Array.from(
+      { length: 8 },
+      (_, i) =>
+        `第${n + i}组${topic}实验在室温水相体系中测得稳定的合成吸收光谱，特征峰位于${400 + n + i}纳米附近，重复测量结果保持高度一致。`,
+    ).join("");
+  const zhPaper =
+    "# 摘要\n\n" +
+    zhParagraph("摘要", 1) +
+    "\n\n# 引言\n\n" +
+    zhParagraph("引言", 10) +
+    "\n\n" +
+    zhParagraph("引言对照", 20) +
+    "\n\n# 结果与讨论\n\n" +
+    zhParagraph("结果", 30) +
+    "\n\n" +
+    zhParagraph("讨论", 40) +
+    "\n\n# 结论\n\n" +
+    zhParagraph("结论", 50) +
+    "\n\n# ABSTRACT\n\n" +
+    sentences("english abstract", 60) +
+    "\n";
+  const e = await fixture({}, zhPaper);
+  try {
+    // Clear the synthetic fixture's default bibliographic language ("en") so
+    // the paper's Chinese text determines the primary language, like real Chinese PDFs.
+    const meta = new LiteratureMetadataService(e.app.database);
+    const snap = await meta.read(e.id);
+    await meta.edit({
+      literature_id: e.id,
+      expected_revision: snap.metadata_revision,
+      set: [{ field: "language", value: null }],
+      unlock: [],
+    });
+    e.answer((call) => {
+      if (call.kind === "section") {
+        const lang = /^Document language: (.+)$/mu.exec(call.input)?.[1];
+        const paragraphs = layersParagraphs(call.input);
+        const heading =
+          /^This section: (?:\[s\d+\] )?(.*)$/mu.exec(call.input)?.[1] ?? "";
+        if (lang === "Chinese") {
+          return {
+            section: {
+              statement: `${heading}一节确立了稳定的合成光谱特征。`,
+              label: "合成光谱特征",
+            },
+            units: paragraphs.map((p, idx) => ({
+              id: p.id,
+              kind: idx === 0 ? "context" : "result",
+              statement: `段落${p.id}测得稳定的合成光谱特征峰。`,
+              reason: `重复测量显示${p.id}的峰值位置保持稳定。`,
+              label: "合成光谱特征峰",
+              evidence: [p.text.slice(0, 60)],
+              key_terms: ["合成光谱"],
+              see: [],
+            })),
+          };
+        }
+      }
+      if (call.kind === "document") {
+        const base = defaultLayersReply(call) as Loose;
+        return {
+          ...base,
+          digest: {
+            summary: {
+              text: "本文在室温水相体系中研究了多组合成样品的光谱稳定性。",
+              units: ["p1"],
+              key_terms: ["光谱稳定性"],
+            },
+            limits: [{ text: "实验仅在水相介质中开展。", units: ["p1"] }],
+          },
+          data: [],
+        };
+      }
+      return undefined;
+    });
+    await e.submit("layers-zh-paper-en-abstract");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({ status: "done", reason: null });
+    const abstractCall = e.calls.find(
+      (c) => c.kind === "section" && inSection(c, "ABSTRACT"),
+    )!;
+    expect(abstractCall.input).toContain("Document language: Chinese");
+    const translated = (await translateStep(e))!;
+    expect(translated.output.translation).toMatchObject({
+      status: "same-language",
+    });
+    expect(translated.output.layers).toMatchObject({ status: "not-needed" });
+    const document_version_id = (await main(e)).document_version_id!;
+    const overview = await layers(e, { document_version_id, part: "overview" });
+    const enAbstractSection = overview.sections.find(
+      (s: Loose) => s.title === "ABSTRACT",
+    );
+    expect(enAbstractSection.statement).toMatch(/[\p{Script=Han}]/u);
+    expect(enAbstractSection.points).toHaveLength(1);
+    expect(enAbstractSection.points[0].statement).toMatch(/[\p{Script=Han}]/u);
   } finally {
     await e.close();
   }

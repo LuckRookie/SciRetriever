@@ -17,6 +17,7 @@ import {
   type DocumentLayersSummary,
   type DocumentRef,
   type DocumentTranslationFile,
+  type LayersDigest,
   type LayersNotApplicableReason,
   type LayersTranslatedLine,
   type LayersTranslatedPoint,
@@ -87,6 +88,7 @@ import {
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const sha = (bytes: Uint8Array | string) =>
   createHash("sha256").update(bytes).digest("hex");
+const LAYERS_TRANSLATION_REPAIR_MAX_ROUNDS = 2;
 
 type Structure = LayersStructure;
 export {
@@ -394,6 +396,41 @@ export function layersTranslationCurrent(
     layers.target_language === language
   );
 }
+/**
+ * Whether a layers file's stored translation part is complete against the
+ * current full-text translation (spec 10.5): matches its sha256 and language,
+ * and has zero missing items in the expected set (points whose unit has a
+ * stored translation, section lines, summary, limits and data quantities).
+ */
+export function layersTranslationComplete(
+  file: DocumentLayersFile,
+  stored: DocumentTranslationFile,
+  storedSha256: string,
+  language: TranslationLanguage,
+): boolean {
+  const part = file.translation;
+  if (
+    !part ||
+    part.target_language !== language ||
+    part.translation_sha256 !== storedSha256
+  )
+    return false;
+  const translatedUnits = new Set(
+    stored.units.filter((u) => u.translation !== null).map((u) => u.unit_id),
+  );
+  if (
+    file.points.some(
+      (p, i) => translatedUnits.has(p.unit_id) && part.points[i] === null,
+    )
+  )
+    return false;
+  if (file.sections.some((_, i) => part.sections[i] === null)) return false;
+  if (part.digest.summary.text === null) return false;
+  if (file.digest.limits.some((_, i) => part.digest.limits[i] === null))
+    return false;
+  if (file.data.some((_, i) => part.data[i] === null)) return false;
+  return true;
+}
 
 export interface LayersStepInput {
   readonly literature_id: string;
@@ -483,7 +520,10 @@ export class DocumentLayersService {
       readonly metadata: (
         literatureId: string,
         signal?: AbortSignal,
-      ) => Promise<{ readonly title: string | null }>;
+      ) => Promise<{
+        readonly title: string | null;
+        readonly language?: string | null;
+      }>;
     },
   ) {}
   get language() {
@@ -517,21 +557,41 @@ export class DocumentLayersService {
   ): Promise<string | null> {
     return this.options.store.originalSha256(key, signal);
   }
-  /** Whether `translate` has nothing to write into these layers (`layersTranslationCurrent`). */
+  /** Whether `translate` has nothing to write into these layers (spec 10.5). */
   async translationCurrent(
     key: Parameters<DocumentLayersStore["originalSha256"]>[0],
     signal?: AbortSignal,
   ): Promise<boolean> {
-    return layersTranslationCurrent(
-      await this.options.store.row(key, signal),
-      await this.options.translations.row(
-        key.document_version_id,
-        key.content_version,
-        this.language,
-        signal,
-      ),
+    const row = await this.options.store.row(key, signal);
+    const translationRow = await this.options.translations.row(
+      key.document_version_id,
+      key.content_version,
       this.language,
+      signal,
     );
+    if (!layersTranslationCurrent(row, translationRow, this.language))
+      return false;
+    if (
+      row?.status !== "complete" ||
+      !translationRow ||
+      translationRow.status === "same-language"
+    )
+      return true;
+    try {
+      const [file, stored] = await Promise.all([
+        this.options.store.load(row, signal),
+        this.options.translations.load(translationRow, signal),
+      ]);
+      return layersTranslationComplete(
+        file,
+        stored,
+        translationRow.sha256,
+        this.language,
+      );
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
   }
   async build(input: LayersStepInput, signal?: AbortSignal) {
     const { store } = this.options;
@@ -703,8 +763,6 @@ export class DocumentLayersService {
     );
     if (!translationRow || translationRow.status === "same-language")
       return notNeeded();
-    if (!input.force && layersTranslationCurrent(row, translationRow, language))
-      return result({ status: "done", target_language: language });
     let translationFile: DocumentTranslationFile;
     try {
       translationFile = await translations.load(translationRow, signal);
@@ -712,6 +770,23 @@ export class DocumentLayersService {
       signal?.throwIfAborted();
       return notNeeded();
     }
+    if (
+      !input.force &&
+      layersTranslationComplete(
+        file,
+        translationFile,
+        translationRow.sha256,
+        language,
+      )
+    )
+      return result({ status: "done", target_language: language });
+    const prior =
+      !input.force &&
+      file.translation &&
+      file.translation.target_language === language &&
+      file.translation.translation_sha256 === translationRow.sha256
+        ? file.translation
+        : null;
     const { plan, markdown } = await this.prepare(input, signal);
     const made = await this.translationPart(
       file,
@@ -720,6 +795,7 @@ export class DocumentLayersService {
       translationRow.sha256,
       markdown,
       usage,
+      prior,
       signal,
     );
     await store.publish({ ...file, translation: made.part }, signal);
@@ -793,7 +869,19 @@ export class DocumentLayersService {
       roles,
     );
     const metadata = await this.options.metadata(input.literature_id, signal);
-    const plan = layersPlan(units, structure, markdown, roles, metadata.title);
+    const bibliographicLanguage =
+      metadata.language !== undefined
+        ? metadata.language
+        : ((await database.getLiterature(input.literature_id))?.metadata
+            .language ?? null);
+    const plan = layersPlan(
+      units,
+      structure,
+      markdown,
+      roles,
+      metadata.title,
+      bibliographicLanguage,
+    );
     const base = {
       document_version_id: version.document_version_id,
       annotation_id: annotation.annotation_id,
@@ -863,7 +951,7 @@ export class DocumentLayersService {
     if (reply.kind !== "failed") calls.answered++;
     return reply;
   }
-  /** A section line from the notes of a section asked in parts: two attempts. */
+  /** A section line from the notes of a section asked in parts: up to `attempts` tries. */
   private async line(
     user: string,
     version: string,
@@ -871,8 +959,10 @@ export class DocumentLayersService {
     dropped: { sections: number; labels: number },
     calls: Calls,
     signal?: AbortSignal,
+    originalLine: string | null = null,
+    attempts = 2,
   ): Promise<Line | null> {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const reply = await this.call(
         {
           system: language
@@ -889,7 +979,7 @@ export class DocumentLayersService {
       );
       if (reply.kind !== "answer") continue;
       try {
-        return checkLineAnswer(reply.value, dropped);
+        return checkLineAnswer(reply.value, dropped, originalLine);
       } catch (error) {
         if (!(error instanceof LayersAnswerError)) throw error;
       }
@@ -1138,6 +1228,7 @@ export class DocumentLayersService {
     storedSha256: string,
     markdown: Uint8Array,
     usage: Usage,
+    prior: LayersTranslationPart | null,
     signal?: AbortSignal,
   ): Promise<{
     part: LayersTranslationPart | null;
@@ -1164,6 +1255,26 @@ export class DocumentLayersService {
     const notes = new Map<string, LayersTranslatedPoint>();
     const lines = new Map<string | null, LayersTranslatedLine>();
     const headings = new Map<string | null, string | null>();
+    if (prior) {
+      file.points.forEach((p, i) => {
+        const prev = prior.points[i];
+        if (prev && unitText.has(p.unit_id)) notes.set(p.unit_id, prev);
+      });
+      file.sections.forEach((s, i) => {
+        const prev = prior.sections[i];
+        if (prev) lines.set(s.section_id, prev);
+      });
+    }
+    let summaryObj: LayersTranslationPart["digest"]["summary"] = prior?.digest
+      .summary.text
+      ? prior.digest.summary
+      : { text: null, key_terms: [] };
+    const limitTexts: (string | null)[] = file.digest.limits.map(
+      (_, i) => prior?.digest.limits[i] ?? null,
+    );
+    const dataTexts: (string | null)[] = file.data.map(
+      (_, i) => prior?.data[i] ?? null,
+    );
     let unavailable = false;
     const ask = async (
       request: Parameters<DocumentLayersService["call"]>[0],
@@ -1178,11 +1289,13 @@ export class DocumentLayersService {
       }
     };
     const system = layersTranslationSectionSystem(language);
+    const documentSystem = layersTranslationDocumentSystem(language);
     const run = async (
       heading: string | null,
       asked: readonly TranslatedParagraph[],
       part: Part,
       retries: number,
+      originalLine: string | null,
     ): Promise<{ line: Line | null; split: boolean }> => {
       const reply = await ask({
         system,
@@ -1199,6 +1312,7 @@ export class DocumentLayersService {
             asked,
             part !== null,
             dropped,
+            originalLine,
           );
           for (const [unit, point] of checked.points) notes.set(unit, point);
           return { line: checked.line, split: false };
@@ -1208,106 +1322,136 @@ export class DocumentLayersService {
       } else if (reply?.kind === "truncated" && asked.length > 1) {
         await Promise.all(
           halves(asked).map((half, i) =>
-            run(heading, half, part ?? { index: i + 1, of: 2 }, 1),
+            run(
+              heading,
+              half,
+              part ?? { index: i + 1, of: 2 },
+              1,
+              originalLine,
+            ),
           ),
         );
         return { line: null, split: true };
       }
-      if (reply && retries > 0) return run(heading, asked, part, retries - 1);
+      if (reply && retries > 0)
+        return run(heading, asked, part, retries - 1, originalLine);
       dropped.points += asked.length;
       return { line: null, split: false };
     };
+    const translateLine = async (
+      user: string,
+      originalLine: string | null,
+      attempts = 2,
+    ) => {
+      if (unavailable) return null;
+      try {
+        return await this.line(
+          user,
+          READING_LAYERS_TRANSLATION_PROMPT_VERSION,
+          language,
+          dropped,
+          calls,
+          signal,
+          originalLine,
+          attempts,
+        );
+      } catch (error) {
+        if (!(error instanceof ModelUnavailable)) throw error;
+        unavailable = true;
+        return null;
+      }
+    };
+    const groupAsked = new Map<string | null, TranslatedParagraph[]>();
+    const allAsked: TranslatedParagraph[] = [];
+    for (const group of plan.groups) {
+      const heading = group.heading
+        ? (unitText.get(group.heading.segment_id) ?? group.heading.line)
+        : null;
+      headings.set(group.section_id, heading);
+      // A paragraph without a note, or missing in the stored translation, has none here.
+      const asked: TranslatedParagraph[] = group.paragraphs.flatMap((p) => {
+        const point = pointOf.get(p.unit_id),
+          translation = unitText.get(p.unit_id);
+        if (!point || !translation) return [];
+        return [
+          {
+            paragraph: p,
+            point,
+            translation,
+            evidence: point.evidence.flatMap((e, i) =>
+              e.kind === "sentence" ? [i] : [],
+            ),
+          },
+        ];
+      });
+      groupAsked.set(group.section_id, asked);
+      allAsked.push(...asked);
+    }
+    const lineInputFor = (group: LayersGroup) => {
+      const originalLine = sectionOf.get(group.section_id);
+      if (!originalLine) return null;
+      const heading = headings.get(group.section_id) ?? null;
+      const written = (groupAsked.get(group.section_id) ?? []).flatMap((t) => {
+        const n = notes.get(t.paragraph.unit_id);
+        return n ? [{ short: t.paragraph.short, statement: n.statement }] : [];
+      });
+      return written.length
+        ? sectionLineInput(plan, group, written, heading)
+        : sectionLineTranslationInput(
+            plan,
+            heading,
+            originalLine.statement,
+            group.paragraphs.flatMap((p) => {
+              const text = unitText.get(p.unit_id);
+              return text ? [{ short: p.short, text }] : [];
+            }),
+          );
+    };
     await Promise.all(
       plan.groups.map(async (group) => {
-        const heading = group.heading
-          ? (unitText.get(group.heading.segment_id) ?? group.heading.line)
-          : null;
-        headings.set(group.section_id, heading);
-        // A paragraph without a note, or missing in the stored translation, has none here.
-        const asked: TranslatedParagraph[] = group.paragraphs.flatMap((p) => {
-          const point = pointOf.get(p.unit_id),
-            translation = unitText.get(p.unit_id);
-          if (!point || !translation) return [];
-          return [
-            {
-              paragraph: p,
-              point,
-              translation,
-              evidence: point.evidence.flatMap((e, i) =>
-                e.kind === "sentence" ? [i] : [],
-              ),
-            },
-          ];
-        });
-        const translateLine = async (user: string) => {
-          if (unavailable) return null;
-          try {
-            return await this.line(
-              user,
-              READING_LAYERS_TRANSLATION_PROMPT_VERSION,
-              language,
-              dropped,
-              calls,
-              signal,
-            );
-          } catch (error) {
-            if (!(error instanceof ModelUnavailable)) throw error;
-            unavailable = true;
-            return null;
-          }
-        };
-        const originalLine = sectionOf.get(group.section_id);
-        const fallbackLineInput = () =>
-          originalLine
-            ? sectionLineTranslationInput(
-                plan,
-                heading,
-                originalLine.statement,
-                group.paragraphs.flatMap((p) => {
-                  const text = unitText.get(p.unit_id);
-                  return text ? [{ short: p.short, text }] : [];
-                }),
-              )
+        const heading = headings.get(group.section_id) ?? null;
+        const asked = groupAsked.get(group.section_id) ?? [];
+        const missingAsked = asked.filter(
+          (t) => !notes.has(t.paragraph.unit_id),
+        );
+        const originalLine = sectionOf.get(group.section_id) ?? null;
+        const needsLine = originalLine !== null && !lines.has(group.section_id);
+        if (!missingAsked.length) {
+          if (!needsLine) return;
+          const user = lineInputFor(group);
+          const line = user
+            ? await translateLine(user, originalLine.statement)
             : null;
-        if (!asked.length) {
-          const user = fallbackLineInput();
-          const line = user ? await translateLine(user) : null;
           if (line) lines.set(group.section_id, line);
           return;
         }
-        const parts = layersParts(asked, (t) => t.translation);
+        const parts = layersParts(missingAsked, (t) => t.translation);
         const split = parts.length > 1;
         const runs = await Promise.all(
           parts.map((p, i) =>
             run(
               heading,
               p,
-              split ? { index: i + 1, of: parts.length } : null,
+              split
+                ? { index: i + 1, of: parts.length }
+                : needsLine
+                  ? null
+                  : { index: 1, of: 1 },
               1,
+              originalLine?.statement ?? null,
             ),
           ),
         );
+        if (!needsLine) return;
         let line = !split && !runs[0]!.split ? runs[0]!.line : null;
         if (split || runs[0]!.split) {
-          const written = asked.flatMap((t) => {
-            const n = notes.get(t.paragraph.unit_id);
-            return n
-              ? [{ short: t.paragraph.short, statement: n.statement }]
-              : [];
-          });
-          const user = written.length
-            ? sectionLineInput(plan, group, written, heading)
-            : fallbackLineInput();
-          if (user) line = await translateLine(user);
+          const user = lineInputFor(group);
+          if (user) line = await translateLine(user, originalLine.statement);
         }
         if (line) lines.set(group.section_id, line);
       }),
     );
-    let document: ReturnType<typeof checkTranslationDocumentAnswer> | null =
-      null;
-    const user = translationDocumentInput(
-      plan,
-      file,
+    const sectionSummaries = () =>
       plan.groups.flatMap((g) => {
         const written = g.paragraphs.flatMap((p) => {
           const n = notes.get(p.unit_id);
@@ -1323,42 +1467,208 @@ export class DocumentLayersService {
               },
             ]
           : [];
-      }),
-    );
-    for (let attempt = 0; attempt < 2 && !document; attempt++) {
-      const reply = await ask({
-        system: layersTranslationDocumentSystem(language),
-        user,
-        media_type: "application/json",
-        schema: LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
-        version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
-        language,
       });
-      if (reply?.kind !== "answer") continue;
-      try {
-        document = checkTranslationDocumentAnswer(reply.value, file, dropped);
-      } catch (error) {
-        if (!(error instanceof LayersAnswerError)) throw error;
+    const emptyDigest: LayersDigest = {
+      summary: { text: "", units: [], key_terms: [] },
+      keywords: [],
+      limits: [],
+      advice: {
+        text: null,
+        not_given: null,
+        units: [],
+        key_terms: [],
+        places: [],
+      },
+    };
+    const askDocumentItem = async (
+      slice: {
+        readonly digest: LayersDigest;
+        readonly data: readonly DocumentLayersFile["data"][number][];
+      },
+      attempts: number,
+    ) => {
+      const user = translationDocumentInput(plan, slice, sectionSummaries());
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const reply = await ask({
+          system: documentSystem,
+          user,
+          media_type: "application/json",
+          schema: LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
+          version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
+          language,
+        });
+        if (reply?.kind !== "answer") continue;
+        try {
+          return checkTranslationDocumentAnswer(reply.value, slice, dropped);
+        } catch (error) {
+          if (!(error instanceof LayersAnswerError)) throw error;
+        }
       }
+      return null;
+    };
+    const repairMissingDigestItems = async (countRepaired: boolean) => {
+      let fixed = 0;
+      const tasks: Promise<void>[] = [];
+      if (summaryObj.text === null) {
+        tasks.push(
+          (async () => {
+            const out = await askDocumentItem(
+              {
+                digest: { ...emptyDigest, summary: file.digest.summary },
+                data: [],
+              },
+              1,
+            );
+            if (out?.digest.summary.text) {
+              summaryObj = out.digest.summary;
+              if (countRepaired) fixed++;
+            }
+          })(),
+        );
+      }
+      file.digest.limits.forEach((limit, i) => {
+        if (limitTexts[i] !== null) return;
+        tasks.push(
+          (async () => {
+            const out = await askDocumentItem(
+              { digest: { ...emptyDigest, limits: [limit] }, data: [] },
+              1,
+            );
+            if (out?.digest.limits[0]) {
+              limitTexts[i] = out.digest.limits[0];
+              if (countRepaired) fixed++;
+            }
+          })(),
+        );
+      });
+      file.data.forEach((row, i) => {
+        if (dataTexts[i] !== null) return;
+        tasks.push(
+          (async () => {
+            const out = await askDocumentItem(
+              { digest: emptyDigest, data: [row] },
+              1,
+            );
+            if (out?.data[0]) {
+              dataTexts[i] = out.data[0];
+              if (countRepaired) fixed++;
+            }
+          })(),
+        );
+      });
+      await Promise.all(tasks);
+      return fixed;
+    };
+    if (!prior) {
+      const document = await askDocumentItem(file, 2);
+      if (document) {
+        if (document.digest.summary.text) summaryObj = document.digest.summary;
+        document.digest.limits.forEach((t, i) => {
+          if (t !== null) limitTexts[i] = t;
+        });
+        document.data.forEach((t, i) => {
+          if (t !== null) dataTexts[i] = t;
+        });
+      }
+    } else if (
+      summaryObj.text === null ||
+      limitTexts.some((t) => t === null) ||
+      dataTexts.some((t) => t === null)
+    ) {
+      await repairMissingDigestItems(false);
     }
-    const digest: LayersTranslationPart["digest"] = document?.digest ?? {
-      summary: { text: null, key_terms: [] },
+    let repairRounds = 0,
+      repaired = 0;
+    for (
+      let round = 0;
+      round < LAYERS_TRANSLATION_REPAIR_MAX_ROUNDS && !unavailable;
+      round++
+    ) {
+      const missingPoints = allAsked.filter(
+        (t) => !notes.has(t.paragraph.unit_id),
+      );
+      const missingSections = plan.groups.filter(
+        (g) => sectionOf.has(g.section_id) && !lines.has(g.section_id),
+      );
+      const missingDigest =
+        summaryObj.text === null ||
+        limitTexts.some((t) => t === null) ||
+        dataTexts.some((t) => t === null);
+      if (!missingPoints.length && !missingSections.length && !missingDigest)
+        break;
+      repairRounds++;
+      await Promise.all([
+        ...missingPoints.map(async (t) => {
+          const heading = headings.get(t.paragraph.section_id) ?? null;
+          const reply = await ask({
+            system,
+            user: translationSectionInput(plan, heading, [t], markdown, {
+              index: 1,
+              of: 1,
+            }),
+            media_type: "application/json",
+            schema: LAYERS_TRANSLATION_SECTION_SCHEMA,
+            version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
+            language,
+          });
+          if (reply?.kind !== "answer") return;
+          try {
+            const checked = checkTranslationSectionAnswer(
+              reply.value,
+              [t],
+              true,
+              dropped,
+            );
+            const point = checked.points.get(t.paragraph.unit_id);
+            if (point) {
+              notes.set(t.paragraph.unit_id, point);
+              repaired++;
+            }
+          } catch (error) {
+            if (!(error instanceof LayersAnswerError)) throw error;
+          }
+        }),
+        ...missingSections.map(async (group) => {
+          const originalLine = sectionOf.get(group.section_id);
+          const user = lineInputFor(group);
+          if (!originalLine || !user) return;
+          const line = await translateLine(user, originalLine.statement, 1);
+          if (line) {
+            lines.set(group.section_id, line);
+            repaired++;
+          }
+        }),
+      ]);
+      if (missingDigest && !unavailable)
+        repaired += await repairMissingDigestItems(true);
+    }
+    const digest: LayersTranslationPart["digest"] = {
+      summary: summaryObj,
       keywords: file.digest.keywords.map(() => null),
-      limits: file.digest.limits.map(() => null),
+      limits: limitTexts,
       advice: {
         text: null,
         key_terms: [],
         places: file.digest.advice.places.map(() => null),
       },
     };
-    const data = document?.data ?? file.data.map(() => null);
+    const data = dataTexts;
     const points = file.points.map((p) => notes.get(p.unit_id) ?? null);
     const sections = file.sections.map((s) => lines.get(s.section_id) ?? null);
     // The advice is no longer translated (spec 10.5): not a digest text here.
     const digestTexts = [digest.summary.text, ...digest.limits, ...data];
+    const expectedPoints = file.points.filter((p) =>
+      unitText.has(p.unit_id),
+    ).length;
     const translatedPoints = points.filter((p) => p !== null).length,
+      missingPoints = expectedPoints - translatedPoints,
       translatedSections = sections.filter((s) => s !== null).length,
-      translatedDigest = digestTexts.filter((t) => t !== null).length;
+      missingSections = file.sections.length - translatedSections,
+      translatedDigest = digestTexts.filter((t) => t !== null).length,
+      missingDigest = digestTexts.length - translatedDigest,
+      translatedTotal =
+        translatedPoints + translatedSections + translatedDigest,
+      missingTotal = missingPoints + missingSections + missingDigest;
     const evidence = file.points.reduce(
       (n, p) => n + p.evidence.filter((e) => e.kind === "sentence").length,
       0,
@@ -1367,30 +1677,38 @@ export class DocumentLayersService {
       (n, p) => n + (p?.evidence.filter((e) => e !== null).length ?? 0),
       0,
     );
-    const done =
-      translatedPoints + translatedSections + translatedDigest > 0 &&
-      calls.model !== null;
+    const partModel = calls.model ?? prior?.model ?? null;
+    const hasAny = translatedTotal > 0 && partModel !== null;
+    const done = missingTotal === 0 && hasAny;
     const summary = {
       status: done ? "done" : "incomplete",
       target_language: language,
       translation_sha256: storedSha256,
       points: file.points.length,
+      expected_points: expectedPoints,
       translated_points: translatedPoints,
+      missing_points: missingPoints,
       sections: file.sections.length,
       translated_sections: translatedSections,
+      missing_sections: missingSections,
       digest: digestTexts.length,
       translated_digest: translatedDigest,
+      missing_digest: missingDigest,
+      translated: translatedTotal,
+      missing: missingTotal,
+      repair_rounds: repairRounds,
+      repaired,
       evidence,
       aligned,
       dropped,
     };
-    // A part where nothing was written is not made (spec 10.5).
-    if (!done) return { part: null, summary };
+    // Keep any already-written items published so resume fills only what is missing (spec 10.5).
+    if (!hasAny) return { part: null, summary };
     return {
       part: {
         target_language: language,
         translation_sha256: storedSha256,
-        model: calls.model!,
+        model: partModel,
         prompt_version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
         digest,
         sections,

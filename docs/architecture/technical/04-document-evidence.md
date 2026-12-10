@@ -1257,7 +1257,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 ### 10.2 内容
 
-依据 [ADR 0073](../decisions/0073-reading-layers-written-paragraph-by-paragraph.md)：阅读层按段写，正文每一段一条批语。按 [ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md)，依据是原文摘录（下面的 `evidence`、10.3、10.5）。阅读层文件的版本是 4，提示词版本是 `reading-layers-v5`、`reading-layers-section-v6`、`reading-layers-translation-v9`（v4 起：图注的批语写图显示出的结果，只列出画了什么的图注不写；依据不选主要是数据罗列的文字。v5 起：依据是逐字摘录，不再是句号。2026-11-29 起，即全篇的 v4、分节与译文的 v6：局限是机器读完全篇后的评判；不再写精读建议；作者没有列关键词时写关键词；数据的量写清是什么的量；节旨写这一节对论证的作用，不写收率、条件一类细节；译文版本里的数字、单位与图表名照这一段库里的译文写。译文的 v7：数据一行送给模型的是所测之物的名称，模型译名称，不写数值。2026-11-30 起，即全篇的 v5、译文的 v8：局限退回只写作者自己写出的，不再写关键词（机器只复述原文，不评判原文，阅读体验 3.2）。2026-12-10 起，译文的 v9：分节提示词去掉“无结果图注留空”条款，要求输入中每一段都写出非空译文批语，并单设译文节旨提示词，使原文有节旨而本节无待译批语段时仍译写节旨。见 10.2 的 `digest` 与 `data`）；版本 1 到 3 的文件按 10.6 算过时。界面上把要点叫“批语”，数据里的名字仍是 `points`。
+依据 [ADR 0073](../decisions/0073-reading-layers-written-paragraph-by-paragraph.md)：阅读层按段写，正文每一段一条批语。按 [ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md)，依据是原文摘录（下面的 `evidence`、10.3、10.5）。阅读层文件的版本是 4，提示词版本是 `reading-layers-v5`、`reading-layers-section-v7`、`reading-layers-translation-v9`（v4 起：图注的批语写图显示出的结果，只列出画了什么的图注不写；依据不选主要是数据罗列的文字。v5 起：依据是逐字摘录，不再是句号。2026-11-29 起，即全篇的 v4、分节与译文的 v6：局限是机器读完全篇后的评判；不再写精读建议；作者没有列关键词时写关键词；数据的量写清是什么的量；节旨写这一节对论证的作用，不写收率、条件一类细节；译文版本里的数字、单位与图表名照这一段库里的译文写。译文的 v7：数据一行送给模型的是所测之物的名称，模型译名称，不写数值。2026-11-30 起，即全篇的 v5、译文的 v8：局限退回只写作者自己写出的，不再写关键词（机器只复述原文，不评判原文，阅读体验 3.2）。2026-12-10 起，译文的 v9：分节提示词去掉“无结果图注留空”条款，要求输入中每一段都写出非空译文批语，并单设译文节旨提示词，使原文有节旨而本节无待译批语段时仍译写节旨；分节的 v7：把文献主语言传入分节与节旨调用，原文版本一律用文献主语言写。见 10.2 的 `digest` 与 `data`）；版本 1 到 3 的文件按 10.6 算过时。界面上把要点叫“批语”，数据里的名字仍是 `points`。
 
 一份阅读层是下面这些，别的都由它与全文算出，不另存。
 
@@ -1293,10 +1293,10 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 - 建档的步骤见 6.5。`layers` 只在主 PDF 上执行，排在 `render` 之后、`metadata` 之前；它只写原文语言的版本，译文语言的版本在 `translate` 一步里写（10.5，[ADR 0074](../decisions/0074-archive-steps-own-their-format-problems.md) 第 5 节）。
 - **输入**：这篇文献当前的校订稿内容版本与阅读层文件的版本。上次完成时都相同，这一步跳过。本决定之前记下的输入键另含译文语言与当前内容版本的译文文件；按当前的这两项算出相同时，它照样算相同，这一步跳过并改记新键。`from_step` 取 `layers` 时强制重做，并使 `translate` 重做 10.5 的部分（全文的译文照旧）。提示词版本和模型的变化不触发重做。
 - **模型**沿用翻译一步的选择，不新增配置键。提示词是固定的核心，带版本号，没有按资料类型的补丁（ADR 0061 第 5 节第 5 条）。写法的规则见 ADR 0073 第 2 节，写进分节的提示词。
-- **分节的调用**（`reading-layers-section-v6`），一节一次，各节并行：
-  - 送出：题名；摘要（文档结构里摘要一节的各段，作背景；没有时为空）；全文的目录，各章节标题前写 `sN`，这一节前加 `▶`；这一节的各段，每段一行 `[pN] 段落|列表项|图注`，其下是这一段的原文，不分句、不编号；这一节的图表，每件一行 `[fN] figure|scheme|table: 图注`。`pN`、`fN`、`sN` 在全篇里唯一。
+- **分节的调用**（`reading-layers-section-v7`），一节一次，各节并行：
+  - 送出：题名；文献主语言（按 9.3 同一顺序确定：书目语言字段优先，没有时看可译单元占多数的文字，能识别出具体语言时给出 `Document language:`）；摘要（文档结构里摘要一节的各段，作背景；没有时为空）；全文的目录，各章节标题前写 `sN`，这一节前加 `▶`；这一节的各段，每段一行 `[pN] 段落|列表项|图注`，其下是这一段的原文，不分句、不编号；这一节的图表，每件一行 `[fN] figure|scheme|table: 图注`。`pN`、`fN`、`sN` 在全篇里唯一。原文版本一律用文献主语言写，不因个别段落（如中文论文末尾的英文摘要）改用别的语言。
   - 回答：`{section: {statement, label}, units: [{id, kind, statement, reason, label, evidence, key_terms, see}]}`，每段恰好一项、按顺序；`evidence` 是 1 到 2 段从这一段原文里逐字摘出的文字，`see` 是 `fN` 的列表。没有批语的段 `statement` 为空字符串。
-  - 一节超过 40 段或 12,000 个码点时分成几份，每份段数大致相等，各份并行；这一节的节旨另用一次调用，只送这一节各段的批语（`reading-layers-section-v6` 的“节旨”写法）。
+  - 一节超过 40 段或 12,000 个码点时分成几份，每份段数大致相等，各份并行；这一节的节旨另用一次调用，只送这一节各段的批语与文献主语言（`reading-layers-section-v7` 的“节旨”写法）。
 - 分节调用与节旨调用的输入是纯文本；目录各标题按级别相对最高一级缩进。摘要取角色为 `abstract` 的段，没有时取标题为 Abstract、Summary、摘要、要旨、초록 的那一节的段。一份的输入首行之后写 `This is part i of n of this section: paragraphs pA to pB.`，这时回答的节旨留空。
 - 分节回答的核对：每处摘录只在它的段里找。先逐字找；找不到时两边去掉空白、TeX 记号（`$`、命令、花括号、`^`、`_`、`~`）与引用号（只含数字、逗号与连接号的 `$^{…}$`、`[…]`、`<sup>…</sup>`），破折号与引号写法统一，按 NFKC 规范化、不分大小写后再找，并记下每个字回到原文的位置；再找一遍时 TeX 的符号命令按它显示的字符算（`\circ` 为 °，`\alpha` 等希腊字母、`\times`、`\pm`、`\rightarrow`、`\cdot`、`\leq`、`\geq`、`\infty`、`\equiv`、`\approx` 为各自的符号，`\%` 为 %），KaTeX 显示的 `∘` 与 `∗` 算作 ° 与 `*`。服务端不引入 KaTeX，这张符号表代替公式渲染。仍找不到时，接受与原文只差一两个字符（规范化后的编辑距离不超过 2）、在段里唯一的一处；规范化后不足 12 个字符的摘录不这样放宽。找到的位置落在行内公式中间时扩到整个公式。找到不止一处的、超过 300 个码点的、空的、第 3 处起的丢掉，计入 `dropped.evidence`；余下的按位置排好，重叠或之间只有空白的合成一条，另加图注自己的图表一条。实现在服务端 `layers/locate.ts`。`see` 只认这一节的图表、不认图注自己的那件，重复的与第 4 件起丢掉。
 - **全篇的调用**（`reading-layers-v5`），在各节之后一次：
@@ -1331,7 +1331,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
 
 - **分节的调用**（`reading-layers-translation-v9`），一节一次，各节并行，在原文语言的各节与全篇调用之后：送出题名、这一节各段在库里的译文（不分句），以及每段原文版本的类别与它的依据原文。模型用译文语言为每段写 `statement`、`reason`、`label`、`key_terms`（输入里的每段都已在原文版确立批语，不留空），并从这一段的译文里逐字摘出与各条依据对应的文字；为这一节写节旨与题。写法规则与原文版本相同；数字、单位、公式与图表名（“表 3”“图 6”）照这一段库里的译文的写法写，不另换成 TeX 或别的写法。
 - **全篇的调用**：送出题名与各节、各段的译文版本批语，模型用译文语言写 `summary`、`limits` 各条的 `text`、`data` 各行的 `quantity`（按原文版本的行序）：`quantity` 是所测之物的名称（“C1 敏化 DSSC 的光电转换效率”），模型把名称译过去，不写数字、数值、公式或“未提供”一类占位。主干、关系、`value` 与出处沿用原文版本，不另给。
-- **核对**：批语、理由、题、重点词按 10.2 的规则；依据的摘录按 10.3 的规则在单元译文里定位，找到的换成单元译文里的 UTF-8 字节范围，否则这条依据的译文位置为空。某项没有得到译文时它的译文为空；全部为空时这一部分算没有做成，原因 `layers-translation-incomplete` 作为 `translate` 一步的问题进入需处理，不影响就绪，阅读层本身照常发布；重做时（6.8）再写这一部分。
+- **核对、补写与完成判定**：批语、理由、题、重点词按 10.2 的规则；依据的摘录按 10.3 的规则在单元译文里定位，找到的换成单元译文里的 UTF-8 字节范围，否则这条依据的译文位置为空。与原文对应项完全相同的回答按缺失算。应有集合是：原文版本有批语且库里有全文译文的段、有节旨的节、提要、各条局限与各数据行（上游全文缺译的段不计入这里的缺失，已由 `translation-incomplete` 报过）。第一轮后缺的项逐项补写，至多两轮（同 9.3 的补译）；已写的照常发布。零缺失才算 `done`；两轮后仍缺的记 `incomplete`，原因 `layers-translation-incomplete`（带已写与缺失的数目）作为 `translate` 一步的问题进入需处理，不影响就绪；下次重做（6.8）沿用同一译文文件下已写的条目，只补缺的。
 - 段与原文版本一一对应，类别取原文版本的。
 - 译文位置绑定译文文件的 sha256。译文重新发布之后，旧的位置不再使用，读取时按“没有确认”处理（10.7），再次建档时 `translate` 只重做这一部分。
 - 库里的译文缺译的段，它的译文版本批语为空。
@@ -1339,7 +1339,7 @@ HTTP 使用 `protocol_version: 1` 封套与现有维护认证；任务进度与�
   - 两次调用的输入都是 JSON。分节调用送 `{title, section, part, paragraphs: [{id, kind, text, evidence: [{id, original}]}]}`：`section` 是标题在库里的译文（缺译时用原文），只送原文版本有批语、库里有译文的段；依据按原文版本的依据编为 `e1`、`e2`…，回答的每段带 `evidence: [{id, quote}]`，按这些编号给译文里的逐字摘录，没有对应的给空字符串；摘录按 10.3 的规则定位，长度上限用译文文字的上限 1,200 个码点（译文可能比原文长），不合并。分份与对半拆开同原文版本，按译文的码点数分；拆开过的节，节旨用译文节旨调用从译文版本的批语写出，只附题名与这一节标题的译文；原文版本有节旨而本节没有可送段落（或分份后没有留下译文批语）时，同样经译文节旨调用传入原文节旨与本节已有的段译文写出该节译文节旨，不漏译。
   - 全篇调用送 `{title, sections: [{heading, line, notes: [{id, note}]}], write}`；`write` 是原文版本的提要、各条局限（`L1`…）、各行数据的 `quantity`（`Q1`…，送给模型时字段名为 `name`，回答也用 `name`，以免读作数量；文件里仍是 `data` 按下标的文字），回答按这些编号逐项写，以保持与原文版本按下标对齐。译文的量与这一行的 `value` 相同（比法同 10.3 的细节）、去掉 TeX 命令后没有字母或中日韩文字，或者带着 `value` 里有而原文的量里没有的数字时，记为 null。
   - 译文版本的重点词是它自己的（在它的批语里按 `key-term-match-v1` 找得到，至多 2 个），不与原文的重点词一一对应。题不合格丢掉时，读取用原文版本的题。
-  - 回执是 `translate` 一步的 `output.layers`：`{status: done|incomplete|not-needed, target_language, translation_sha256, points, translated_points, sections, translated_sections, digest, translated_digest, evidence, aligned, dropped}`，`dropped` 计 `points`、`sections`、`reasons`、`labels`、`key_terms`、`evidence`、`places`。译文部分已按当前的译文文件写成、这次没有重写时只有 `{status: done, target_language}`；没有可写的时为 `{status: not-needed, target_language: null}`。这一步的 `usage` 是全文与这一部分之和。
+  - 回执是 `translate` 一步的 `output.layers`：`{status: done|incomplete|not-needed, target_language, translation_sha256, points, expected_points, translated_points, missing_points, sections, translated_sections, missing_sections, digest, translated_digest, missing_digest, translated, missing, repair_rounds, repaired, evidence, aligned, dropped}`，`dropped` 计 `points`、`sections`、`reasons`、`labels`、`key_terms`、`evidence`、`places`。译文部分已按当前的译文文件完整写成、这次没有重写时只有 `{status: done, target_language}`；没有可写的时为 `{status: not-needed, target_language: null}`。这一步的 `usage` 是全文与这一部分之和。
 
 ### 10.6 全文改动之后
 

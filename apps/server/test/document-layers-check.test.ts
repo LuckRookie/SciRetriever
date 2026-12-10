@@ -6,6 +6,7 @@ import {
   authorKeyword,
   checkDocumentAnswer,
   documentInput,
+  documentMainLanguage,
   checkLineAnswer,
   checkSectionAnswer,
   checkTranslationDocumentAnswer,
@@ -15,6 +16,7 @@ import {
   layersPlan,
   numberedPoints,
   sectionInput,
+  sectionLineInput,
   sectionLineTranslationInput,
   translationDocumentInput,
   type LayersFigure,
@@ -26,6 +28,7 @@ import { locateQuote, locateQuotes } from "../src/layers/locate.js";
 import {
   LAYERS_DOCUMENT_SCHEMA,
   LAYERS_DOCUMENT_SYSTEM,
+  LAYERS_SECTION_LINE_SYSTEM,
   LAYERS_SECTION_SYSTEM,
   LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
   layersTranslationDocumentSystem,
@@ -855,4 +858,125 @@ it("requires a non-empty note for every paragraph in the translation section pro
   );
   expect(withoutParagraphs).toContain("Original section line:");
   expect(withoutParagraphs).not.toContain("Stored translations");
+});
+
+it("treats translated items identical to the original text as missing", () => {
+  const points = numberedPoints(notes, document(digest()));
+  const asked = [0, 1].map((i) => ({
+    paragraph: PS[i]!,
+    point: points[i]!,
+    translation: `译文：${PS[i]!.source}`,
+    evidence: [0],
+  }));
+  const dropped = {
+    points: 0,
+    sections: 0,
+    reasons: 0,
+    labels: 0,
+    key_terms: 0,
+    evidence: 0,
+    places: 0,
+  };
+  const sec = checkTranslationSectionAnswer(
+    {
+      section: {
+        statement: "The section  measures four samples.",
+        label: "four samples",
+      },
+      units: [
+        {
+          id: "p1",
+          statement: points[0]!.statement,
+          reason: "",
+          label: "Sample 1",
+          key_terms: [],
+          evidence: [{ id: "e1", quote: "" }],
+        },
+        {
+          id: "p2",
+          statement: "样品二出现峰。",
+          reason: "",
+          label: "样品二",
+          key_terms: [],
+          evidence: [{ id: "e1", quote: "" }],
+        },
+      ],
+    },
+    asked,
+    false,
+    dropped,
+    "The section measures four samples.",
+  );
+  expect(sec.points.has("u1")).toBe(false);
+  expect(sec.points.get("u2")?.statement).toBe("样品二出现峰。");
+  expect(sec.line).toBeNull();
+  expect(dropped).toMatchObject({ points: 1, sections: 1 });
+
+  const lineDropped = { sections: 0, labels: 0 };
+  expect(
+    checkLineAnswer(
+      { section: { statement: "Original line.", label: "Original" } },
+      lineDropped,
+      "Original line.",
+    ),
+  ).toBeNull();
+  expect(lineDropped.sections).toBe(1);
+
+  const origDoc = document(digest());
+  const docFile = {
+    digest: {
+      ...origDoc.digest,
+      limits: [{ text: "Only water was tested.", units: ["u1"] }],
+    },
+    data: [
+      {
+        quantity: "Peak of sample 1",
+        value: "401 nm",
+        source: { kind: "unit" as const, unit_id: "u1" },
+      },
+    ],
+  };
+  const docOut = checkTranslationDocumentAnswer(
+    {
+      summary: { text: origDoc.digest.summary.text, key_terms: [] },
+      limits: [{ id: "L1", text: "Only water was tested." }],
+      data: [{ id: "Q1", name: "Peak of sample 1" }],
+    },
+    docFile,
+    dropped,
+  );
+  expect(docOut.digest.summary.text).toBeNull();
+  expect(docOut.digest.limits).toEqual([null]);
+  expect(docOut.data).toEqual([null]);
+});
+
+it("resolves document primary language like spec 9.3 and includes it in section and line calls", () => {
+  expect(documentMainLanguage("zh-Hans", ["English text"])).toBe("Chinese");
+  expect(documentMainLanguage("中文", ["English text"])).toBe("Chinese");
+  expect(documentMainLanguage("en", ["中文文本"])).toBe("English");
+  expect(documentMainLanguage("de", ["English text"])).toBe("German");
+  expect(
+    documentMainLanguage(null, [
+      "含能材料热解机理与冲击波分解行为的分子动力学研究",
+      "Abstract: study",
+    ]),
+  ).toBe("Chinese");
+  expect(documentMainLanguage(null, ["これは日本語のテストです。"])).toBe(
+    "Japanese",
+  );
+  expect(documentMainLanguage(null, ["한국어 논문 본문입니다."])).toBe(
+    "Korean",
+  );
+  expect(documentMainLanguage(null, ["English body text."])).toBeNull();
+
+  expect(LAYERS_SECTION_SYSTEM).toContain("document's primary language");
+  expect(LAYERS_SECTION_LINE_SYSTEM).toContain("document's primary language");
+
+  const zhPlan: LayersPlan = { ...PLAN, language: "Chinese" };
+  expect(sectionInput(zhPlan, GROUP, PS, null)).toContain(
+    "Document language: Chinese",
+  );
+  expect(
+    sectionLineInput(zhPlan, GROUP, [{ short: "p1", statement: "样品一。" }]),
+  ).toContain("Document language: Chinese");
 });

@@ -41,12 +41,56 @@ import {
   type LayersSectionLine,
   type LayersTranslatedPoint,
 } from "@sciretriever/contracts";
-import { unitSpan, type documentUnits } from "../translation/document.js";
+import {
+  majorityWriting,
+  primaryLanguage,
+  unitSpan,
+  type documentUnits,
+} from "../translation/document.js";
 import { locateQuote, locateQuotes } from "./locate.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const codePoints = (s: string) => [...s].length;
 const flat = (s: string) => s.replace(/\s+/gu, " ").trim();
+const sameText = (a: string, b: string) => flat(a) === flat(b);
+
+const PRIMARY_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  en: "English",
+  zh: "Chinese",
+  ja: "Japanese",
+  ko: "Korean",
+  de: "German",
+  fr: "French",
+  es: "Spanish",
+  ru: "Russian",
+};
+const displayLanguage = new Intl.DisplayNames(["en"], { type: "language" });
+/**
+ * The document's primary language (spec 10.3), determined by the same rule
+ * as spec 9.3 `alreadyInLanguage`: bibliographic language first, then the
+ * majority writing system of the translatable units when it identifies a
+ * language (Chinese, Japanese or Korean).
+ */
+export function documentMainLanguage(
+  bibliographic: string | null,
+  texts: readonly string[],
+): string | null {
+  const code = primaryLanguage(bibliographic);
+  if (code) {
+    const known = PRIMARY_LANGUAGE_NAMES[code];
+    if (known) return known;
+    try {
+      return displayLanguage.of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
+  const found = majorityWriting(texts);
+  if (found === "chinese") return "Chinese";
+  if (found === "japanese") return "Japanese";
+  if (found === "hangul") return "Korean";
+  return null;
+}
 
 interface Segment {
   readonly segment_id: string;
@@ -113,6 +157,7 @@ export interface LayersGroup {
 }
 export interface LayersPlan {
   readonly title: string | null;
+  readonly language?: string | null;
   readonly abstract: string;
   readonly headings: ReadonlyMap<string, LayersHeading>;
   readonly paragraphs: ReadonlyMap<string, LayersParagraph>;
@@ -197,6 +242,7 @@ export function layersPlan(
   markdown: Uint8Array,
   roles: ReadonlyMap<string, string>,
   title: string | null,
+  bibliographicLanguage: string | null = null,
 ): LayersPlan {
   const segments = new Map(structure.segments.map((s) => [s.segment_id, s]));
   const sections = new Map(structure.sections.map((s) => [s.section_id, s]));
@@ -335,6 +381,10 @@ export function layersPlan(
   }
   return {
     title: title ? flat(title) : null,
+    language: documentMainLanguage(
+      bibliographicLanguage,
+      units.map((u) => u.source),
+    ),
     abstract,
     headings,
     paragraphs,
@@ -385,6 +435,7 @@ const figureLine = (f: LayersFigure) =>
 function context(plan: LayersPlan, group: LayersGroup) {
   return [
     `Title: ${plan.title ?? "(none)"}`,
+    ...(plan.language ? [`Document language: ${plan.language}`] : []),
     "",
     "Abstract, for context:",
     plan.abstract || "(none)",
@@ -571,10 +622,18 @@ function quotedEvidence(
     end_utf8: p.start_utf8 + utf8Offset(p.source, r.end),
   }));
 }
-function lineOf(v: unknown, dropped: { sections: number; labels: number }) {
+function lineOf(
+  v: unknown,
+  dropped: { sections: number; labels: number },
+  originalLine: string | null = null,
+) {
   const r = isRecord(v) ? v : {};
   const statement = trimmed(r.statement);
-  if (!statement || !layersStatementFits(statement)) {
+  if (
+    !statement ||
+    !layersStatementFits(statement) ||
+    (originalLine !== null && sameText(statement, originalLine))
+  ) {
     dropped.sections++;
     return null;
   }
@@ -744,10 +803,11 @@ export function checkSectionAnswer(
 export function checkLineAnswer(
   value: unknown,
   dropped: { sections: number; labels: number },
+  originalLine: string | null = null,
 ) {
   if (!isRecord(value) || !isRecord(value.section))
     throw new LayersAnswerError();
-  return lineOf(value.section, dropped);
+  return lineOf(value.section, dropped, originalLine);
 }
 
 /** The input of the whole-document call (spec 10.3): titles, lines and notes, never the full text. */
@@ -1066,6 +1126,7 @@ export function checkTranslationSectionAnswer(
   asked: readonly TranslatedParagraph[],
   part: boolean,
   dropped: PartDropped,
+  originalLine: string | null = null,
 ): {
   readonly points: ReadonlyMap<string, LayersTranslatedPoint>;
   readonly line: { statement: string; label: string | null } | null;
@@ -1078,7 +1139,12 @@ export function checkTranslationSectionAnswer(
   for (const t of asked) {
     const raw = found.get(t.paragraph);
     const statement = trimmed(raw?.statement);
-    if (!raw || !statement || !layersStatementFits(statement)) {
+    if (
+      !raw ||
+      !statement ||
+      !layersStatementFits(statement) ||
+      sameText(statement, t.point.statement)
+    ) {
       dropped.points++;
       continue;
     }
@@ -1112,7 +1178,7 @@ export function checkTranslationSectionAnswer(
     });
   }
   const section = isRecord(value) ? value.section : undefined;
-  return { points, line: part ? null : lineOf(section, dropped) };
+  return { points, line: part ? null : lineOf(section, dropped, originalLine) };
 }
 
 /** The JSON input of the translation part's whole-document call. */
@@ -1162,7 +1228,13 @@ export function checkTranslationDocumentAnswer(
   };
   const byId = (v: unknown, key: string) =>
     new Map(records(v).map((r) => [trimmed(r.id), r[key]]));
-  const summaryText = text(value.summary.text);
+  const summaryRawText = text(value.summary.text);
+  const summaryText =
+    summaryRawText &&
+    (!file.digest.summary.text ||
+      !sameText(summaryRawText, file.digest.summary.text))
+      ? summaryRawText
+      : null;
   const summaryTerms = summaryText
     ? keepTerms(summaryText, strings(value.summary.key_terms))
     : { kept: [], dropped: strings(value.summary.key_terms).length };
@@ -1174,7 +1246,10 @@ export function checkTranslationDocumentAnswer(
       summary: { text: summaryText, key_terms: summaryTerms.kept },
       // Machine keywords of a 2026-11-29 file are not read: no versions.
       keywords: file.digest.keywords.map(() => null),
-      limits: file.digest.limits.map((_, i) => text(limits.get(`L${i + 1}`))),
+      limits: file.digest.limits.map((l, i) => {
+        const t = text(limits.get(`L${i + 1}`));
+        return t && !sameText(t, l.text) ? t : null;
+      }),
       // The advice is no longer written; an earlier file's is not rewritten.
       advice: {
         text: null,
@@ -1192,15 +1267,19 @@ const numbersOf = (s: string): string[] => [
 ];
 /**
  * A translated quantity is a name (spec 10.5): dropped (null) when it is the
- * row's value, has no letters once TeX commands are left out (only digits,
- * symbols or TeX), or carries a number of the value that the original
- * quantity does not have.
+ * original quantity unchanged, the row's value, has no letters once TeX
+ * commands are left out (only digits, symbols or TeX), or carries a number of
+ * the value that the original quantity does not have.
  */
 function translatedQuantity(
   t: string | null,
   row: LayersDataRow,
 ): string | null {
-  if (t === null || layersKeywordKey(t) === layersKeywordKey(row.value))
+  if (
+    t === null ||
+    sameText(t, row.quantity) ||
+    layersKeywordKey(t) === layersKeywordKey(row.value)
+  )
     return null;
   if (!/\p{L}/u.test(t.replace(/\\[A-Za-z]+/gu, ""))) return null;
   const own = new Set(numbersOf(row.quantity));

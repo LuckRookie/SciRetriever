@@ -60,7 +60,7 @@ export const LAYERS_SECTION_SYSTEM = `You write the reading notes of one section
 
 Input. The document's title; its abstract, for context; its outline, each heading with its short id such as [s3] and "▶" marking this section; then this section's paragraphs in reading order. Each paragraph starts with a line with its short id and kind, such as "[p12] paragraph", "[p13] list item" or "[p14] caption of f2"; its text follows on the next line, as parsed from the PDF: formulas are TeX between $ signs. Last, the figures, schemes and tables of this section, each one line with its short id such as [f2], its kind and its caption.
 
-Language. Write every text in the language the paragraphs are written in, whatever language these instructions are in.
+Language. Write every text in the document's primary language (given in "Document language" when provided; otherwise the main language of the document's title, abstract and outline), whatever language these instructions or any individual paragraph are in.
 
 A reader zooms out of the document: the full text, then the evidence quotes, then each paragraph's note and reason, then its label. Read in order, the notes alone should let someone follow the document's argument.
 
@@ -83,7 +83,7 @@ export const LAYERS_SECTION_LINE_SYSTEM = `You write the line of one section of 
 
 Input. The document's title; for context, its abstract and its outline with "▶" marking this section, or only the section's heading; then the notes of this section's paragraphs, in reading order.
 
-Language. Write in the language the notes are written in.
+Language. Write in the document's primary language (given in "Document language" when provided; otherwise the language the notes are written in), whatever language these instructions or any individual section are in.
 
 ${SECTION_LINE}
 
