@@ -114,10 +114,18 @@ it("generates a valid 2000-paper scale library with product-readable material, t
   }
 }, 30_000);
 
+const SCALE_TEST_TIMEOUT_HOURS: Record<string, number> = {
+  "10k": 4,
+  "1m": 12,
+  "10m": 120,
+};
 const selectedScale = process.env.SCIRETRIEVER_SCALE_LIBRARY;
 it.runIf(selectedScale !== undefined)(
   "runs an explicitly selected scale library",
-  { timeout: (selectedScale === "1m" ? 12 : 4) * 60 * 60 * 1000 },
+  {
+    timeout:
+      (SCALE_TEST_TIMEOUT_HOURS[selectedScale ?? ""] ?? 4) * 60 * 60 * 1000,
+  },
   async () => {
     if (
       selectedScale !== "10k" &&
@@ -132,7 +140,10 @@ it.runIf(selectedScale !== undefined)(
       throw new Error("Invalid SCIRETRIEVER_SCALE_LIBRARY_SEED");
     const papers = SCALE_LIBRARY_SIZES[selectedScale];
     const name = `${selectedScale}-${seed}`;
-    const directory = resolve("sandbox/scale-libraries", name);
+    const sandbox = resolve(
+      process.env.SCIRETRIEVER_SCALE_LIBRARY_SANDBOX ?? "sandbox",
+    );
+    const directory = resolve(sandbox, "scale-libraries", name);
     const reportRun = process.env.SCIRETRIEVER_SCALE_LIBRARY_REPORT_RUN;
     if (
       reportRun !== undefined &&
@@ -140,7 +151,8 @@ it.runIf(selectedScale !== undefined)(
     )
       throw new Error("Invalid scale library report run name");
     const reports = resolve(
-      "sandbox/reports/2026-11-21-scale-library",
+      sandbox,
+      "reports/2026-11-21-scale-library",
       name,
       reportRun ?? "",
     );
@@ -158,7 +170,7 @@ it.runIf(selectedScale !== undefined)(
       throw new Error("Invalid scale library stage");
     await mkdir(reports, { recursive: true, mode: 0o700 });
     try {
-      await mkdir(resolve("sandbox/scale-libraries"), {
+      await mkdir(resolve(sandbox, "scale-libraries"), {
         recursive: true,
         mode: 0o700,
       });

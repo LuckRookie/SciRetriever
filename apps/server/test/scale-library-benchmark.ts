@@ -671,13 +671,22 @@ export async function measureScaleLibrary(
         ...before,
         directory_bytes: await directoryBytes(library.artifacts),
       });
+      const verifyTimeout =
+        (library.papers === 10_000_000 ? 6 * 60 : 30) * minute;
       const verification = await cli(
         library,
         ["maintenance", "verify-catalog"],
-        30 * minute,
+        verifyTimeout,
       );
       await write("verify-catalog", verification);
-      const timeout = (library.papers === 1_000_000 ? 9 : 4) * 60 * minute;
+      const timeout =
+        (library.papers === 10_000_000
+          ? 96
+          : library.papers === 1_000_000
+            ? 9
+            : 4) *
+        60 *
+        minute;
       const probe = process.env.SCIRETRIEVER_SCALE_LIBRARY_INDEX_PROBE;
       const rebuild = await cli(
         library,
@@ -708,7 +717,7 @@ export async function measureScaleLibrary(
       const final = await cli(
         library,
         ["maintenance", "verify-catalog"],
-        30 * minute,
+        verifyTimeout,
       );
       await write("verify-catalog-final", final);
       if ((final.response.value as { hashes?: string }).hashes !== "verified")
