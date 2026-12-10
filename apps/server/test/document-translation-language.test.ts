@@ -264,8 +264,8 @@ it("reads the language asked for, translates a paper into another on request, th
     const job = (await e.app.processingTasks!.read(queued.job.job_id)) as Loose;
     expect(job.failures).toEqual([]);
     expect(JSON.stringify(job)).toContain('"outcome":"translated"');
-    // One request for translate-ja and two batches for align-ja (original + translation > 6000 code points).
-    expect(e.modelCalls - calls).toBe(3);
+    // 1 glossary + 1 translate-ja + 2 align-ja batches.
+    expect(e.modelCalls - calls).toBe(4);
     const state = await e.app.archive.status(e.id);
     expect(state.status).toBe("READY");
     // The Japanese translation keeps its own record; the default's is untouched.
@@ -278,7 +278,7 @@ it("reads the language asked for, translates a paper into another on request, th
       target_language: "ja",
       translation: { status: "complete", missing: 0 },
     });
-    expect(receipt.calls).toBe(1);
+    expect(receipt.calls).toBe(2);
     expect(steps.find((s) => s.step === "translate")!.output).toMatchObject({
       target_language: "zh-Hans",
     });
@@ -348,7 +348,7 @@ it("reads the language asked for, translates a paper into another on request, th
       state: "complete",
       reused_count: 1,
     });
-    expect(e.modelCalls - calls).toBe(3);
+    expect(e.modelCalls - calls).toBe(4);
   } finally {
     await e.close();
   }

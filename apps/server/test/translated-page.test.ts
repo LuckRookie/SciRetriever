@@ -1981,7 +1981,7 @@ doc.save(scriptArgs[0], "compress");
           translation:
             "染料敏化太阳能电池因成本低、制备简便、环境友好和光电转换效率高而受到广泛关注。",
           model: "test",
-          prompt_version: "document-translation-v2",
+          prompt_version: "document-translation-v3",
         },
         // Source 2: leaf-pb1 and leaf-pb2 were translated as SEPARATE units (no shared unit_id)
         {
@@ -1990,7 +1990,7 @@ doc.save(scriptArgs[0], "compress");
           source_sha256: shaHex("pb1"),
           translation: "电子激发态通常可以通过分子配合物中的两条竞争通道弛豫",
           model: "test",
-          prompt_version: "document-translation-v2",
+          prompt_version: "document-translation-v3",
         },
         {
           unit_id: "leaf-pb2",
@@ -1998,7 +1998,7 @@ doc.save(scriptArgs[0], "compress");
           source_sha256: shaHex("pb2"),
           translation: "即非辐射振动弛豫以及在过渡金属中观察到的直接辐射发光。",
           model: "test",
-          prompt_version: "document-translation-v2",
+          prompt_version: "document-translation-v3",
         },
         {
           unit_id: "leaf-sep",
@@ -2006,7 +2006,7 @@ doc.save(scriptArgs[0], "compress");
           source_sha256: shaHex("sep"),
           translation: "这一独立段落开启了一个新主题。",
           model: "test",
-          prompt_version: "document-translation-v2",
+          prompt_version: "document-translation-v3",
         },
       ],
     };

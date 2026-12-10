@@ -106,8 +106,9 @@ it("translates every unit, reads the original, the translation and both, and nev
       missing: 0,
       reused: 0,
     });
-    expect(receipt.calls).toBe(1);
-    expect(receipt.input_tokens).toBe(100);
+    // 1 glossary extraction + 1 translation batch.
+    expect(receipt.calls).toBe(2);
+    expect(receipt.input_tokens).toBe(200);
     const part = await main(e),
       read = await whole(e, part.document_version_id!);
     const total = (receipt.output.translation as { units: number }).units;
@@ -289,8 +290,9 @@ it("counts a unit whose formula came back changed as not translated", async () =
       repair_rounds: 2,
       repaired_units: 0,
     });
-    expect(receipt.calls).toBe(3);
-    expect(receipt.input_tokens).toBe(300);
+    // 1 glossary extraction + 1 round-1 batch + 2 single-unit repair rounds.
+    expect(receipt.calls).toBe(4);
+    expect(receipt.input_tokens).toBe(400);
     // Asked once in round 1 + twice in repair rounds, alone in both repair rounds.
     const asked = e.requests.flat().filter((t) => t.includes("$E_{1}=h\\nu$"));
     expect(asked).toHaveLength(3);
@@ -321,7 +323,8 @@ it("halves a batch whose answer was cut off until every unit is translated", asy
     expect(receipt).toMatchObject({ status: "done", reason: null });
     // Six units: 6 cut off, 3 and 3 cut off, then 2 + 1 and 2 + 1.
     expect(e.requests.map((r) => r.length)).toEqual([6, 3, 2, 1, 3, 2, 1]);
-    expect(receipt.calls).toBe(7);
+    // 1 glossary extraction + 7 halved batch calls.
+    expect(receipt.calls).toBe(8);
     expect(receipt.output.translation).toMatchObject({
       status: "complete",
       missing: 0,
@@ -329,7 +332,7 @@ it("halves a batch whose answer was cut off until every unit is translated", asy
     });
     // Truncated calls report no usage: the step's token count is unknown.
     expect(receipt.output.usage).toMatchObject({
-      calls: 7,
+      calls: 8,
       usage_complete: false,
     });
   } finally {
@@ -664,7 +667,7 @@ it("never cuts inside inline $...$ or display $$...$$ formulas when splitting ac
             source_sha256: hash,
             translation: realSentence,
             model: "fixture/model",
-            prompt_version: "document-translation-v2",
+            prompt_version: "document-translation-v3",
           },
         ],
       },
@@ -824,12 +827,12 @@ it("repairs 3 omitted units after round 1 without resending accepted units and c
       repair_rounds: 1,
       repaired_units: 3,
     });
-    // 1 initial batch + 3 single-unit repair calls, all counted in the same step usage.
-    expect(receipt.calls).toBe(4);
-    expect(receipt.input_tokens).toBe(400);
+    // 1 glossary extraction + 1 initial batch + 3 single-unit repair calls.
+    expect(receipt.calls).toBe(5);
+    expect(receipt.input_tokens).toBe(500);
     expect(receipt.output.usage).toMatchObject({
-      calls: 4,
-      input_tokens: 400,
+      calls: 5,
+      input_tokens: 500,
       usage_complete: true,
     });
     // Repair round sent ONLY the 3 omitted units (1 per request), never any accepted unit.
@@ -888,10 +891,10 @@ it("sends only still-missing units across up to 2 repair rounds and fails partia
       repair_rounds: 2,
       repaired_units: 2,
     });
-    // 1 initial batch + 3 in repair round 1 + 2 in repair round 2 = 6 calls.
+    // 1 glossary + 1 initial batch + 3 in repair round 1 + 2 in repair round 2 = 7 calls.
     expect(callIndex).toBe(6);
-    expect(receipt.calls).toBe(6);
-    expect(receipt.input_tokens).toBe(600);
+    expect(receipt.calls).toBe(7);
+    expect(receipt.input_tokens).toBe(700);
     // Accepted units from round 1 were asked once; round-1-repaired unit asked twice;
     // round-2-repaired & always-bad formula unit asked 3 times.
     expect(seenCounts.get("Abstract")).toBe(1);
@@ -914,6 +917,231 @@ it("sends only still-missing units across up to 2 repair rounds and fails partia
     expect(read.units.units.filter((u) => u.translation === null)).toHaveLength(
       1,
     );
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("extracts one per-document glossary using reading layers, injects only batch-relevant terms, stores it, and counts misses without rejecting", async () => {
+  const e = await fixture();
+  try {
+    const filler = (label: string) =>
+      Array.from(
+        { length: 45 },
+        (_, i) =>
+          `The ${label} observation ${i + 1} records a repeatable synthetic measurement in vacuum.`,
+      ).join(" ");
+    e.setText(
+      [
+        "# Abstract",
+        "We study structural evolution in two stages under shock loading.",
+        "# Introduction",
+        `Early ferroelectric domain growth is stable. ${filler("first")}`,
+        "# Results",
+        `Late pore collapse dominates fracture. ${filler("second")}`,
+        "# References",
+        "[1] Example synthetic reference.",
+      ].join("\n\n") + "\n",
+    );
+    const glossaryInputs: Record<string, unknown>[] = [];
+    e.setGlossary((input) => {
+      glossaryInputs.push(input as unknown as Record<string, unknown>);
+      return {
+        terms: [
+          { source: "ferroelectric domain", translation: "铁电畴" },
+          { source: "pore collapse", translation: "孔隙坍塌" },
+          { source: "quantum chromodynamics", translation: "量子色动力学" },
+        ],
+      };
+    });
+    const batchCalls: {
+      text: string;
+      glossary: readonly { source: string; translation: string }[] | undefined;
+    }[] = [];
+    e.setTranslation((input) => {
+      batchCalls.push({
+        text: input.units.map((u) => u.text).join("\n"),
+        glossary: input.glossary,
+      });
+      return {
+        translations: input.units.map((u) => ({
+          id: u.id,
+          // Introduction obeys "铁电畴"; intentionally omit "孔隙坍塌" on Results to verify diagnostic count.
+          translation: u.text.includes("ferroelectric domain")
+            ? `译文：铁电畴 ${u.text}`
+            : `译文：${u.text}`,
+        })),
+      };
+    });
+    await e.submit("translate-glossary-layers");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({ status: "done", reason: null });
+    expect(glossaryInputs).toHaveLength(1);
+    expect(glossaryInputs[0]).toMatchObject({
+      abstract: expect.stringContaining("structural evolution"),
+      headings: expect.arrayContaining(["Introduction", "Results"]),
+      key_terms: expect.any(Array),
+    });
+    expect(receipt.output.translation).toMatchObject({
+      status: "complete",
+      missing: 0,
+      glossary: {
+        terms: 2,
+        used_layers: true,
+        failed: false,
+        missed_units: 1,
+      },
+    });
+    expect(receipt.output.stats).toMatchObject({
+      glossary_terms: 2,
+      glossary_used_layers: true,
+      glossary_failed: false,
+      glossary_missed_units: 1,
+    });
+    // Per-batch injection: each batch only receives the terms appearing in its own units.
+    expect(batchCalls.length).toBeGreaterThanOrEqual(2);
+    const introBatch = batchCalls.find((b) =>
+      b.text.includes("ferroelectric domain"),
+    );
+    const resultsBatch = batchCalls.find((b) =>
+      b.text.includes("pore collapse"),
+    );
+    expect(introBatch?.glossary).toEqual([
+      { source: "ferroelectric domain", translation: "铁电畴" },
+    ]);
+    expect(resultsBatch?.glossary).toEqual([
+      { source: "pore collapse", translation: "孔隙坍塌" },
+    ]);
+    // Stored DocumentTranslationFile holds the 2 verified glossary pairs (hallucinated term dropped).
+    const stored = await e.app.database.archive<{
+      artifact_reference: string;
+      sha256: string;
+      byte_size: number;
+      media_type: string;
+    } | null>("translation-latest", {
+      literature_id: e.id,
+      target_language: "zh-Hans",
+    });
+    expect(stored).not.toBeNull();
+    const bytes = await e.app.files.withVerified(
+      stored!.artifact_reference,
+      {
+        sha256: stored!.sha256,
+        byte_size: stored!.byte_size,
+        media_type: stored!.media_type,
+      },
+      async (chunks) => {
+        const all: Uint8Array[] = [];
+        for await (const c of chunks) all.push(c);
+        return Buffer.concat(all);
+      },
+    );
+    const file = JSON.parse(bytes.toString("utf8")) as {
+      glossary?: { source: string; translation: string }[];
+    };
+    expect(file.glossary).toEqual([
+      { source: "ferroelectric domain", translation: "铁电畴" },
+      { source: "pore collapse", translation: "孔隙坍塌" },
+    ]);
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("proceeds without glossary when extraction fails and reuses stored glossary on incremental edits until forced", async () => {
+  const e = await fixture();
+  try {
+    // 1. Glossary extraction failure: step still finishes complete without glossary.
+    e.setGlossary(() => ({ broken: true }));
+    const seenWhenFailed: (
+      | readonly { source: string; translation: string }[]
+      | undefined
+    )[] = [];
+    e.setTranslation((input) => {
+      seenWhenFailed.push(input.glossary);
+      return reply(input.units);
+    });
+    await e.submit("translate-glossary-failed");
+    const failedReceipt = (await step(e))!;
+    expect(failedReceipt).toMatchObject({ status: "done", reason: null });
+    expect(failedReceipt.output.translation).toMatchObject({
+      status: "complete",
+      missing: 0,
+      glossary: {
+        terms: 0,
+        used_layers: false,
+        failed: true,
+        missed_units: 0,
+      },
+    });
+    expect(seenWhenFailed.every((g) => g === undefined)).toBe(true);
+
+    // 2. Force translate extracts a glossary and stores it.
+    let glossaryCalls = 0;
+    e.setGlossary(() => {
+      glossaryCalls++;
+      return {
+        terms: [
+          { source: "synthetic spectroscopy", translation: "合成光谱学" },
+          { source: "synthetic study", translation: "合成研究" },
+        ],
+      };
+    });
+    const seenAfterForce: (
+      | readonly { source: string; translation: string }[]
+      | undefined
+    )[] = [];
+    e.setTranslation((input) => {
+      seenAfterForce.push(input.glossary);
+      return reply(input.units);
+    });
+    await e.submit("translate-glossary-force", undefined, "translate");
+    expect(glossaryCalls).toBe(1);
+    expect((await step(e))!.output.translation).toMatchObject({
+      status: "complete",
+      glossary: { terms: 2, failed: false },
+    });
+
+    // 3. Edit one paragraph and re-archive: incremental translation reuses stored glossary without re-extracting.
+    const before = await main(e);
+    const current = (await new SqliteArchiveTextStorage(
+      e.app.database,
+      e.app.files,
+    ).load(before.proofread_id!))!;
+    const editor = await e.app.proofreading!.editor({
+      asset_id: before.asset_id,
+    });
+    await e.app.archiveArrangement.save(
+      {
+        schema_version: 2,
+        literature_id: e.id,
+        asset_id: before.asset_id,
+        proofread_id: before.proofread_id,
+        expected_arrangement_id: current.version.arrangement_id,
+        expected_manual_revision: 0,
+        markdown: editor.text.replace(
+          "A complete synthetic study.",
+          "A revised synthetic study.",
+        ),
+        actor: "fixture-user",
+      },
+      "fixture-user",
+    );
+    seenAfterForce.length = 0;
+    await e.submit("translate-glossary-incremental");
+    expect(glossaryCalls).toBe(1);
+    expect(seenAfterForce).toEqual([
+      [{ source: "synthetic study", translation: "合成研究" }],
+    ]);
+    expect((await step(e))!.output.translation).toMatchObject({
+      status: "complete",
+      requested: 1,
+      glossary: { terms: 2, used_layers: false, failed: false },
+    });
+
+    // 4. from_step: translate forces re-extraction of the glossary.
+    await e.submit("translate-glossary-force-again", undefined, "translate");
+    expect(glossaryCalls).toBe(2);
   } finally {
     await e.close();
   }

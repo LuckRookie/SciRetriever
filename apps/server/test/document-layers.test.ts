@@ -193,8 +193,8 @@ it("writes a note per paragraph, a line per section and the digest once; reads o
       ].map((k) => e.count(k as LayersCall["kind"])),
     ).toEqual([5, 0, 1, 5, 1]);
     expect(receipt.calls).toBe(6);
-    // The full text in one batch, then the six calls of the translation part.
-    expect(translated_receipt.calls).toBe(1 + 6);
+    // The glossary, the full text in one batch, then the six calls of the translation part.
+    expect(translated_receipt.calls).toBe(1 + 1 + 6);
     // A section call: title, abstract, outline with this section marked, its paragraphs as their text.
     const methods = e.calls.find(
       (c) => c.kind === "section" && inSection(c, "Methods"),

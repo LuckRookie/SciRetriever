@@ -21,12 +21,18 @@ import {
 } from "../src/agents/protocol.js";
 import { TranslationCache } from "../src/translation/cache.js";
 import {
+  countGlossaryMissedUnits,
+  documentGlossarySystem,
   documentTranslationSystem,
+  documentUnitKey,
+  filterGlossaryForTexts,
+  glossaryDigest,
   mathSpans,
   normalizeUnitText,
   TRANSLATION_PROMPT_VERSION,
   TranslationService,
   normalizeTranslationText,
+  verifyGlossary,
 } from "../src/translation/service.js";
 
 const dirs: string[] = [];
@@ -337,7 +343,7 @@ const unit = (ids: string[], translation: string | null) => ({
   source_sha256: "0".repeat(64),
   translation,
   model: translation === null ? null : "p/a",
-  prompt_version: translation === null ? null : "document-translation-v2",
+  prompt_version: translation === null ? null : "document-translation-v3",
 });
 const storedFile = (units: ReturnType<typeof unit>[]) =>
   ({
@@ -673,6 +679,208 @@ it("scans adjacent inline, display, and stray-dollar formulas without swallowing
     expect(calls).toBe(1);
     expect(out.translations.get("u75")?.translation).toBe(translated);
     expect(mathSpans(translated)).toEqual(mathSpans(realSentence));
+  } finally {
+    await cache.close();
+  }
+});
+
+it("verifies glossary terms against full text, filters per batch, counts missed units, and keys cache by glossary digest", async () => {
+  expect(documentTranslationSystem("zh-Hans")).toContain("glossary");
+  expect(documentGlossarySystem("zh-Hans")).toContain("20 to 40");
+
+  const fullText =
+    "Rhombohedral boron nitride domains collapse at the pore boundary. Ion transport occurs.";
+  const verified = verifyGlossary(
+    [
+      { source: "boron nitride", translation: "氮化硼" },
+      { source: "domain", translation: "畴" },
+      { source: "Domain", translation: "晶畴" }, // duplicate (case-insensitive)
+      { source: "pore", translation: "孔隙" },
+      { source: "ion", translation: "离子" },
+      { source: "superconductor", translation: "超导体" }, // absent from fullText
+      { source: "x", translation: "变量" }, // single ASCII letter
+      { source: "   ", translation: "空" },
+    ],
+    fullText,
+  );
+  expect(verified).toEqual([
+    { source: "boron nitride", translation: "氮化硼" },
+    { source: "domain", translation: "畴" },
+    { source: "pore", translation: "孔隙" },
+    { source: "ion", translation: "离子" },
+  ]);
+
+  // Per-batch filtering: only terms appearing in that batch; word-bounded so "ion"
+  // does not match inside "reaction", while "domain" matches plural "domains".
+  expect(
+    filterGlossaryForTexts(verified, [
+      "Rhombohedral domains appear after reaction.",
+    ]),
+  ).toEqual([{ source: "domain", translation: "畴" }]);
+  expect(filterGlossaryForTexts(verified, ["No matching terms here."])).toEqual(
+    [],
+  );
+
+  // Diagnostic miss count counts units where source appeared but listed translation did not.
+  expect(
+    countGlossaryMissedUnits(
+      [
+        { source: "The domain grew.", translation: "该畴长大。" },
+        { source: "The domains merged.", translation: "晶畴合并了。" }, // missed "畴"? Wait: "晶畴" contains "畴", use "区域"
+        { source: "Pore collapse happened.", translation: "孔洞坍塌发生。" },
+        { source: "Pore size", translation: null },
+      ],
+      verified,
+    ),
+  ).toBe(1);
+  expect(
+    countGlossaryMissedUnits(
+      [
+        { source: "The domain grew.", translation: "该区域长大。" },
+        { source: "The pore shrank.", translation: "该孔隙收缩。" },
+      ],
+      verified,
+    ),
+  ).toBe(1);
+
+  // Cache key changes with glossary digest.
+  const g1 = [{ source: "domain", translation: "畴" }];
+  const g2 = [{ source: "domain", translation: "晶畴" }];
+  expect(glossaryDigest([])).toBeNull();
+  expect(glossaryDigest(g1)).not.toBe(glossaryDigest(g2));
+  expect(documentUnitKey("domain", "zh-Hans")).not.toBe(
+    documentUnitKey("domain", "zh-Hans", glossaryDigest(g1)),
+  );
+  expect(documentUnitKey("domain", "zh-Hans", glossaryDigest(g1))).not.toBe(
+    documentUnitKey("domain", "zh-Hans", glossaryDigest(g2)),
+  );
+
+  // TranslationService.translateUnits uses glossary digest in cache and injects only matching terms.
+  const dir = await mkdtemp(join(tmpdir(), "translation-glossary-"));
+  dirs.push(dir);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  const sentBodies: Record<string, unknown>[] = [];
+  let failNextGlossary = false;
+  const rt = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider: "fixture",
+      model: "p/a",
+      capabilities: ["structured_text"],
+      reasoning: "medium",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: 10_000,
+      adapter: {
+        provider: "fixture",
+        model: "p/a",
+        execute: async (call) => {
+          const sys =
+            "text" in call.messages[0]!.parts[0]!
+              ? call.messages[0]!.parts[0]!.text
+              : "";
+          const user = JSON.parse(
+            "text" in call.messages[1]!.parts[0]!
+              ? call.messages[1]!.parts[0]!.text
+              : "{}",
+          ) as Record<string, unknown>;
+          if (sys.startsWith("You extract a bilingual terminology glossary")) {
+            if (failNextGlossary) throw new AgentFailure("agent-remote");
+            return {
+              kind: "structured",
+              value: { terms: [{ source: "domain", translation: "畴" }] },
+              provenance: {
+                provider: "fixture",
+                model: "p/a",
+                usage: { input_tokens: 30, output_tokens: 15 },
+              },
+            };
+          }
+          sentBodies.push(user);
+          const units = user.units as { id: string; text: string }[];
+          const gl =
+            (user.glossary as
+              | { source: string; translation: string }[]
+              | undefined) ?? [];
+          return {
+            kind: "structured",
+            value: {
+              translations: units.map((u) => ({
+                id: u.id,
+                translation: `${gl[0]?.translation ?? "无"}:${u.text}`,
+              })),
+            },
+            provenance: {
+              provider: "fixture",
+              model: "p/a",
+              usage: { input_tokens: 20, output_tokens: 10 },
+            },
+          };
+        },
+      },
+    },
+  ]);
+  try {
+    const svc = new TranslationService({
+      models: ["p/a"],
+      defaultModel: "p/a",
+      runtime: () => rt,
+      cache,
+    });
+    // Glossary failure returns failed:true and empty glossary without throwing.
+    failNextGlossary = true;
+    const failed = await svc.extractGlossary(
+      { title: "T", abstract: null, headings: [], keywords: [] },
+      "zh-Hans",
+      "The domain grows.",
+    );
+    expect(failed.failed).toBe(true);
+    expect(failed.glossary).toEqual([]);
+    expect(failed.usage).toEqual({
+      calls: 1,
+      input_tokens: null,
+      output_tokens: null,
+    });
+
+    // Same unit with g1 -> miss (call 1), then hit (0 calls); with g2 -> miss (call 2).
+    const r1 = await svc.translateUnits(
+      {
+        title: null,
+        sections: [],
+        glossary: [...g1, { source: "pore", translation: "孔隙" }],
+        units: [{ id: "u1", text: "The domain grows." }],
+      },
+      "zh-Hans",
+    );
+    expect(r1.usage.calls).toBe(1);
+    expect(sentBodies[0]!.glossary).toEqual(g1);
+    expect(r1.translations.get("u1")?.translation).toBe("畴:The domain grows.");
+
+    const r1Cached = await svc.translateUnits(
+      {
+        title: null,
+        sections: [],
+        glossary: [...g1, { source: "pore", translation: "孔隙" }],
+        units: [{ id: "u1", text: "The domain grows." }],
+      },
+      "zh-Hans",
+    );
+    expect(r1Cached.usage.calls).toBe(0);
+
+    const r2 = await svc.translateUnits(
+      {
+        title: null,
+        sections: [],
+        glossary: [...g2, { source: "pore", translation: "孔隙" }],
+        units: [{ id: "u1", text: "The domain grows." }],
+      },
+      "zh-Hans",
+    );
+    expect(r2.usage.calls).toBe(1);
+    expect(sentBodies[1]!.glossary).toEqual(g2);
+    expect(r2.translations.get("u1")?.translation).toBe(
+      "晶畴:The domain grows.",
+    );
   } finally {
     await cache.close();
   }

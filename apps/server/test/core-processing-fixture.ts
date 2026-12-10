@@ -326,6 +326,7 @@ export async function coreProcessingFixture(
   let translationReply: (input: {
     readonly title: string | null;
     readonly sections: readonly string[];
+    readonly glossary?: readonly { source: string; translation: string }[];
     readonly units: readonly { id: string; text: string }[];
   }) => unknown = (input) => ({
     translations: input.units.map((u) => ({
@@ -333,6 +334,15 @@ export async function coreProcessingFixture(
       translation: `译文：${u.text}`,
     })),
   });
+  /** Per-document glossary extraction (spec 9.3): returns verified bilingual terms. */
+  let glossaryReply: (input: {
+    readonly title: string | null;
+    readonly abstract: string | null;
+    readonly headings: readonly string[];
+    readonly keywords: readonly string[];
+    readonly key_terms?: readonly string[];
+    readonly quantities?: readonly string[];
+  }) => unknown = () => ({ terms: [] });
   /** Archive alignment (ADR 0076): pair numbered chunks in order for every unit. */
   let alignmentReply: (input: {
     readonly units: readonly {
@@ -544,18 +554,22 @@ export async function coreProcessingFixture(
         ? layers.kind.startsWith("translation-")
           ? layersTranslationReply(layers)
           : layersReply(layers)
-        : systemText.startsWith("You translate the paragraphs")
-          ? translationReply(
-              JSON.parse(userText) as Parameters<typeof translationReply>[0],
+        : systemText.startsWith("You extract a bilingual terminology glossary")
+          ? glossaryReply(
+              JSON.parse(userText) as Parameters<typeof glossaryReply>[0],
             )
-          : systemText.startsWith("You align a scientific paper's paragraphs")
-            ? alignmentReply(
-                JSON.parse(userText) as Parameters<typeof alignmentReply>[0],
+          : systemText.startsWith("You translate the paragraphs")
+            ? translationReply(
+                JSON.parse(userText) as Parameters<typeof translationReply>[0],
               )
-            : await modelReply(
-                JSON.parse(userText) as ModelInput,
-                request.signal,
-              );
+            : systemText.startsWith("You align a scientific paper's paragraphs")
+              ? alignmentReply(
+                  JSON.parse(userText) as Parameters<typeof alignmentReply>[0],
+                )
+              : await modelReply(
+                  JSON.parse(userText) as ModelInput,
+                  request.signal,
+                );
       return {
         status: 200,
         headers: [],
@@ -632,6 +646,9 @@ export async function coreProcessingFixture(
       },
       setTranslation: (reply: typeof translationReply) => {
         translationReply = reply;
+      },
+      setGlossary: (reply: typeof glossaryReply) => {
+        glossaryReply = reply;
       },
       setAlignment: (reply: typeof alignmentReply) => {
         alignmentReply = reply;

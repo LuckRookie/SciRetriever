@@ -14,6 +14,7 @@ import {
   type DocumentAlignmentState,
   type DocumentRef,
   type DocumentTranslationFile,
+  type DocumentTranslationGlossaryEntry,
   type DocumentTranslationState,
   type DocumentTranslationUnit,
   type TranslationLanguage,
@@ -31,10 +32,13 @@ import type { FileStore } from "../storage/files/store.js";
 import type { DocumentTranslationRow } from "../storage/sqlite/document-translation-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import { SqliteAnnotationStorage } from "../storage/structure-annotations.js";
+import { DocumentLayersStore } from "../layers/document.js";
 import {
   TranslationError,
+  countGlossaryMissedUnits,
   mathSpans,
   scanMathSpans,
+  type DocumentGlossaryInput,
   type TranslationService,
   type UnitTranslationUsage,
 } from "./service.js";
@@ -616,7 +620,8 @@ export class DocumentTranslationService {
       readonly database: SqliteWorker;
       readonly files: FileStore;
       readonly store: DocumentTranslationStore;
-      readonly translation: Pick<TranslationService, "translateUnits">;
+      readonly translation: Pick<TranslationService, "translateUnits"> &
+        Partial<Pick<TranslationService, "extractGlossary">>;
       /**
        * Writes the reading layers' translation part in the library language
        * after the full text. Absent, as in focused tests, the step translates
@@ -806,6 +811,12 @@ export class DocumentTranslationService {
         repaired: number;
         usage: UnitTranslationUsage;
         sha256: string | null;
+        glossary: {
+          terms: number;
+          used_layers: boolean;
+          failed: boolean;
+          missed_units: number;
+        };
       },
     ) => {
       const translated = out.filter((u) => u.translation !== null).length;
@@ -825,6 +836,7 @@ export class DocumentTranslationService {
           truncated: extra.truncated,
           repair_rounds: extra.repair_rounds,
           repaired: extra.repaired,
+          glossary: extra.glossary,
           sha256: extra.sha256,
         },
         usage: {
@@ -847,10 +859,32 @@ export class DocumentTranslationService {
           repair_rounds: extra.repair_rounds,
           repaired_units: extra.repaired,
           same_language: status === "same-language",
+          glossary_terms: extra.glossary.terms,
+          glossary_used_layers: extra.glossary.used_layers,
+          glossary_failed: extra.glossary.failed,
+          glossary_missed_units: extra.glossary.missed_units,
         },
       };
     };
     const none = { calls: 0, input_tokens: 0, output_tokens: 0 };
+    const noGlossary = {
+      terms: 0,
+      used_layers: false,
+      failed: false,
+      missed_units: 0,
+    };
+    const sourceByUnit = new Map(units.map((u) => [u.unit_id, u.source]));
+    const countMisses = (
+      out: readonly DocumentTranslationUnit[],
+      glossary: readonly DocumentTranslationGlossaryEntry[] | undefined,
+    ) =>
+      countGlossaryMissedUnits(
+        out.map((u) => ({
+          source: sourceByUnit.get(u.unit_id) ?? "",
+          translation: u.translation,
+        })),
+        glossary,
+      );
     // A complete (or same-language) translation of this content version is
     // kept untouched: the step runs again when only the reading layers
     // changed (spec 9.3), and only `from_step: translate` translates again.
@@ -882,6 +916,15 @@ export class DocumentTranslationService {
             repaired: 0,
             usage: none,
             sha256: stored.sha256,
+            glossary: {
+              terms: kept.glossary?.length ?? 0,
+              used_layers: false,
+              failed: false,
+              missed_units:
+                kept.status === "same-language"
+                  ? 0
+                  : countMisses(kept.units, kept.glossary),
+            },
           });
       }
     }
@@ -913,15 +956,20 @@ export class DocumentTranslationService {
         repaired: 0,
         usage: none,
         sha256: row.sha256,
+        glossary: noGlossary,
       });
     }
-    // Reuse: the latest translation in this language, matched by source text.
+    // Reuse: the latest translation in this language, matched by source text,
+    // and its per-document glossary so incremental/repair runs keep the same terms.
     const reuse = new Map<string, DocumentTranslationUnit>();
+    let priorGlossary: readonly DocumentTranslationGlossaryEntry[] | undefined;
     if (!input.force) {
       const latest = await store.latest(input.literature_id, language, signal);
       if (latest) {
         try {
-          for (const unit of (await store.load(latest, signal)).units)
+          const loaded = await store.load(latest, signal);
+          if (loaded.glossary !== undefined) priorGlossary = loaded.glossary;
+          for (const unit of loaded.units)
             if (unit.translation !== null) reuse.set(unit.source_sha256, unit);
         } catch {
           // An unreadable earlier file is not reused; its units are asked again.
@@ -940,6 +988,152 @@ export class DocumentTranslationService {
     }
     const reused = done.size;
     const wanted = units.filter((u) => !done.has(u.unit_id));
+    let calls = 0,
+      inputTokens: number | null = 0,
+      outputTokens: number | null = 0,
+      unavailable: unknown = null;
+    let glossary: readonly DocumentTranslationGlossaryEntry[] | undefined =
+      priorGlossary;
+    let glossaryUsedLayers = false;
+    let glossaryFailed = false;
+    // Extract one per-document glossary before batching when needed (spec 9.3).
+    if (
+      wanted.length > 0 &&
+      glossary === undefined &&
+      this.options.translation.extractGlossary
+    ) {
+      const leafRole = (r: (typeof text.bundle.leaves)[number]) =>
+        roles.get(r.leaf.leaf_id) ??
+        (r.destination.kind === "assigned" ? r.destination.target.role : "");
+      const titleLeaf =
+        text.bundle.leaves.find(
+          (r) => r.destination.kind === "assigned" && leafRole(r) === "title",
+        )?.corrected_text ?? null;
+      const abstractParts = text.bundle.leaves
+        .filter(
+          (r) =>
+            r.destination.kind === "assigned" &&
+            r.destination.presentation.kind === "content" &&
+            leafRole(r) === "abstract" &&
+            r.corrected_text.trim(),
+        )
+        .map((r) => r.corrected_text.trim());
+      const abstractText = abstractParts.length
+        ? [...abstractParts.join("\n\n")].slice(0, 4000).join("")
+        : null;
+      const headingSet = new Set<string>();
+      for (const s of fixed.structure.sections as readonly {
+        title: string | null;
+      }[]) {
+        const t = s.title?.trim();
+        if (t && t !== (metadata.title ?? titleLeaf)?.trim()) headingSet.add(t);
+      }
+      for (const r of text.bundle.leaves) {
+        if (
+          r.destination.kind === "assigned" &&
+          r.destination.presentation.kind !== "content" &&
+          leafRole(r) !== "title" &&
+          r.corrected_text.trim()
+        )
+          headingSet.add(r.corrected_text.trim());
+      }
+      const keywordSet = new Set<string>();
+      for (const r of text.bundle.leaves) {
+        if (
+          r.destination.kind === "assigned" &&
+          r.destination.presentation.kind === "content" &&
+          leafRole(r) === "keywords"
+        ) {
+          const cleaned = r.corrected_text
+            .replace(/^\s*(?:keywords?|key\s+words?|关键词)\s*[:：]?\s*/iu, "")
+            .trim();
+          for (const part of cleaned.split(/[;；,，\n]/u)) {
+            const kw = part.trim();
+            if (kw) keywordSet.add(kw);
+          }
+        }
+      }
+      const keyTermSet = new Set<string>();
+      const quantitySet = new Set<string>();
+      try {
+        const layersStore = new DocumentLayersStore(database, files);
+        const layersRow = await layersStore.row(
+          {
+            literature_id: input.literature_id,
+            asset_id: input.asset_id,
+            document_version_id: version.document_version_id,
+            content_version,
+          },
+          signal,
+        );
+        if (
+          layersRow?.status === "complete" &&
+          (await layersStore.current(layersRow, signal))
+        ) {
+          const layersFile = await layersStore.load(layersRow, signal);
+          glossaryUsedLayers = true;
+          for (const kt of layersFile.digest.summary.key_terms)
+            if (kt.trim()) keyTermSet.add(kt.trim());
+          for (const p of layersFile.points)
+            for (const kt of p.key_terms)
+              if (kt.trim()) keyTermSet.add(kt.trim());
+          for (const d of layersFile.data)
+            if (d.quantity.trim()) quantitySet.add(d.quantity.trim());
+        }
+      } catch {
+        // Missing or unreadable reading layers: extract glossary from title/abstract/headings/keywords only.
+        signal?.throwIfAborted();
+        glossaryUsedLayers = false;
+      }
+      const glossaryInput: DocumentGlossaryInput = {
+        title: metadata.title ?? titleLeaf,
+        abstract: abstractText,
+        headings: [...headingSet].slice(0, 80),
+        keywords: [...keywordSet].slice(0, 40),
+        ...(keyTermSet.size
+          ? { key_terms: [...keyTermSet].slice(0, 120) }
+          : {}),
+        ...(quantitySet.size
+          ? { quantities: [...quantitySet].slice(0, 40) }
+          : {}),
+      };
+      const fullText = [
+        metadata.title ?? "",
+        ...units.map((u) => u.source),
+      ].join("\n");
+      try {
+        const extracted = await this.options.translation.extractGlossary(
+          glossaryInput,
+          language,
+          fullText,
+          { force: input.force, ...(signal ? { signal } : {}) },
+        );
+        calls += extracted.usage.calls;
+        inputTokens =
+          inputTokens === null || extracted.usage.input_tokens === null
+            ? null
+            : inputTokens + extracted.usage.input_tokens;
+        outputTokens =
+          outputTokens === null || extracted.usage.output_tokens === null
+            ? null
+            : outputTokens + extracted.usage.output_tokens;
+        if (extracted.failed) glossaryFailed = true;
+        else glossary = extracted.glossary;
+      } catch (error) {
+        if (
+          error instanceof TranslationError &&
+          error.code === "translation-model-unavailable"
+        )
+          unavailable = error;
+        else if (
+          (error instanceof TranslationError &&
+            error.code === "translation-cancelled") ||
+          signal?.aborted
+        )
+          throw error;
+        else glossaryFailed = true;
+      }
+    }
     const limits = this.options.limits ?? {
       code_points: TRANSLATION_BATCH_MAX_CODE_POINTS,
       units: TRANSLATION_BATCH_MAX_UNITS,
@@ -969,10 +1163,6 @@ export class DocumentTranslationService {
         }[]
       ).map((s) => [s.section_id, s.title]),
     );
-    let calls = 0,
-      inputTokens: number | null = 0,
-      outputTokens: number | null = 0,
-      unavailable: unknown = null;
     const truncatedIds = new Set<string>();
     const runBatches = async (
       roundBatches: readonly SourceUnit[][],
@@ -997,6 +1187,7 @@ export class DocumentTranslationService {
               {
                 title: metadata.title,
                 sections,
+                ...(glossary?.length ? { glossary } : {}),
                 units: batch.map((u) => ({ id: u.unit_id, text: u.source })),
               },
               language,
@@ -1098,7 +1289,15 @@ export class DocumentTranslationService {
     // Finished units are published even when others are missing (spec 9.3).
     const row =
       translated > 0 || out.length === 0
-        ? await store.publish({ ...base, status, units: out }, signal)
+        ? await store.publish(
+            {
+              ...base,
+              status,
+              ...(glossary !== undefined ? { glossary } : {}),
+              units: out,
+            },
+            signal,
+          )
         : null;
     const output = summary(status, out, {
       reused,
@@ -1113,6 +1312,12 @@ export class DocumentTranslationService {
         output_tokens: outputTokens,
       },
       sha256: row?.sha256 ?? null,
+      glossary: {
+        terms: glossary?.length ?? 0,
+        used_layers: glossaryUsedLayers,
+        failed: glossaryFailed,
+        missed_units: countMisses(out, glossary),
+      },
     });
     if (unavailable !== null)
       throw new TranslationStepError("translation-unavailable", output, {

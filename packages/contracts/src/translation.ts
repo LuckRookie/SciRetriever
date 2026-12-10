@@ -184,7 +184,14 @@ export function parseFullTextPageRequest(value: unknown): FullTextPageRequest {
  * per literature, primary PDF, proofread content version and language; the
  * catalog registers its identity and counts only.
  */
-export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v2";
+export const DOCUMENT_TRANSLATION_PROMPT_VERSION = "document-translation-v3";
+/** Maximum verified entries stored in a document translation's per-paper glossary (spec 9.3). */
+export const TRANSLATION_GLOSSARY_MAX_ENTRIES = 60;
+/** One verified source-to-target terminology pair for a translated document. */
+export interface DocumentTranslationGlossaryEntry {
+  readonly source: string;
+  readonly translation: string;
+}
 /**
  * How each translation language writes the label of a figure, a table and a
  * scheme before its number (“图 8”, “表 3”), one space between. The document
@@ -240,6 +247,8 @@ export interface DocumentTranslationFile {
   readonly content_version: string;
   readonly target_language: TranslationLanguage;
   readonly status: DocumentTranslationStatus;
+  /** Per-document bilingual glossary extracted once and reused on incremental/repair runs (spec 9.3). */
+  readonly glossary?: readonly DocumentTranslationGlossaryEntry[];
   readonly units: readonly DocumentTranslationUnit[];
 }
 export interface DocumentTranslationSummary {
@@ -271,6 +280,9 @@ const nullableText = (value: unknown, max: number) => {
 export function parseDocumentTranslationFile(
   value: unknown,
 ): DocumentTranslationFile {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ContractValidationError();
+  const hasGlossary = Object.hasOwn(value, "glossary");
   const r = exactRecord(value, [
     "schema_version",
     "literature_id",
@@ -280,6 +292,7 @@ export function parseDocumentTranslationFile(
     "content_version",
     "target_language",
     "status",
+    ...(hasGlossary ? ["glossary"] : []),
     "units",
   ]);
   if (
@@ -296,6 +309,29 @@ export function parseDocumentTranslationFile(
     r.units.length > 100_000
   )
     throw new ContractValidationError();
+  let glossary: readonly DocumentTranslationGlossaryEntry[] | undefined;
+  if (hasGlossary) {
+    if (
+      !Array.isArray(r.glossary) ||
+      r.glossary.length > TRANSLATION_GLOSSARY_MAX_ENTRIES
+    )
+      throw new ContractValidationError();
+    glossary = Object.freeze(
+      r.glossary.map((item): DocumentTranslationGlossaryEntry => {
+        const g = exactRecord(item, ["source", "translation"]);
+        if (
+          typeof g.source !== "string" ||
+          !g.source.trim() ||
+          g.source.length > 200 ||
+          typeof g.translation !== "string" ||
+          !g.translation.trim() ||
+          g.translation.length > 200
+        )
+          throw new ContractValidationError();
+        return Object.freeze({ source: g.source, translation: g.translation });
+      }),
+    );
+  }
   const seen = new Set<string>();
   const units = r.units.map((item): DocumentTranslationUnit => {
     const u = exactRecord(item, [
@@ -353,6 +389,7 @@ export function parseDocumentTranslationFile(
     content_version: r.content_version as string,
     target_language: r.target_language,
     status: r.status as DocumentTranslationStatus,
+    ...(glossary !== undefined ? { glossary } : {}),
     units: Object.freeze(units),
   });
 }
