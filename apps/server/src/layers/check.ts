@@ -447,6 +447,40 @@ export function sectionLineInput(
     ].join("\n") + "\n"
   );
 }
+/**
+ * The input of a translated section-line call when a section has an original
+ * line but no translated paragraph notes (spec 10.5): the title, heading,
+ * original section line, and any stored paragraph translations (capped to one
+ * part's budget) for terminology.
+ */
+export function sectionLineTranslationInput(
+  plan: LayersPlan,
+  heading: string | null,
+  originalLine: string,
+  paragraphs: readonly { readonly short: string; readonly text: string }[] = [],
+): string {
+  const lines = [
+    `Title: ${plan.title ?? "(none)"}`,
+    "",
+    `This section: ${heading ?? "(no heading)"}`,
+    "",
+    "Original section line:",
+    flat(originalLine),
+  ];
+  const kept: string[] = [];
+  let budget = 0;
+  for (const p of paragraphs) {
+    const text = flat(p.text);
+    if (!text) continue;
+    const len = codePoints(text);
+    if (kept.length && budget + len > LAYERS_PART_CODE_POINTS) break;
+    kept.push(`[${p.short}] ${text}`);
+    budget += len;
+  }
+  if (kept.length)
+    lines.push("", "Stored translations of its paragraphs:", ...kept);
+  return lines.join("\n") + "\n";
+}
 
 export class LayersAnswerError extends Error {
   constructor() {

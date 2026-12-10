@@ -37,7 +37,10 @@ export interface ModelInput {
 }
 /** A call of the reading layers (ADR 0073) as the fake model sees it. */
 export type LayersCall =
-  | { readonly kind: "section" | "line" | "document"; readonly input: string }
+  | {
+      readonly kind: "section" | "line" | "document" | "translation-line";
+      readonly input: string;
+    }
   | {
       readonly kind: "translation-section";
       readonly input: LayersTranslationSectionInput;
@@ -226,6 +229,15 @@ export function defaultLayersTranslationReply(call: LayersCall): unknown {
       }),
     };
   }
+  if (call.kind === "translation-line") {
+    const heading = /^This section: (.*)$/mu.exec(call.input)?.[1] ?? "";
+    return {
+      section: {
+        statement: `译文：${heading}一节确立了稳定的光谱。`,
+        label: "稳定的光谱",
+      },
+    };
+  }
   if (call.kind === "translation-document") {
     const { write } = call.input;
     return {
@@ -255,6 +267,8 @@ export function layersCallOf(system: string, user: string): LayersCall | null {
       kind: "translation-section",
       input: JSON.parse(user) as LayersTranslationSectionInput,
     };
+  if (/^You rewrite in .+ the line of one section/u.test(system))
+    return { kind: "translation-line", input: user };
   if (/^You rewrite in .+ the digest of a whole document/u.test(system))
     return {
       kind: "translation-document",

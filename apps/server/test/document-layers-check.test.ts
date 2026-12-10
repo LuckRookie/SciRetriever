@@ -15,6 +15,7 @@ import {
   layersPlan,
   numberedPoints,
   sectionInput,
+  sectionLineTranslationInput,
   translationDocumentInput,
   type LayersFigure,
   type LayersGroup,
@@ -25,8 +26,11 @@ import { locateQuote, locateQuotes } from "../src/layers/locate.js";
 import {
   LAYERS_DOCUMENT_SCHEMA,
   LAYERS_DOCUMENT_SYSTEM,
+  LAYERS_SECTION_SYSTEM,
   LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
   layersTranslationDocumentSystem,
+  layersTranslationSectionLineSystem,
+  layersTranslationSectionSystem,
 } from "../src/layers/prompt.js";
 
 // Spec 10.3, ADR 0073 §7 and ADR 0074 §4: each check of the paragraph-by-paragraph layers, on a synthetic input.
@@ -820,4 +824,35 @@ it("leaves a table note out of the paragraphs: not sent, no note, not counted", 
     "Synthetic",
   );
   expect(plain.units.has("s3")).toBe(true);
+});
+
+it("requires a non-empty note for every paragraph in the translation section prompt and formats fallback section-line input", () => {
+  expect(LAYERS_SECTION_SYSTEM).toContain("keeps an empty entry");
+  const sectionPrompt = layersTranslationSectionSystem("zh-Hans");
+  expect(sectionPrompt).not.toContain("keeps an empty entry");
+  expect(sectionPrompt).toContain(
+    "Every paragraph in the input already has a note in the original version and must receive a non-empty",
+  );
+  const linePrompt = layersTranslationSectionLineSystem("zh-Hans");
+  expect(linePrompt).toContain("Write in Simplified Chinese");
+  const withParagraphs = sectionLineTranslationInput(
+    PLAN,
+    "译文：Results",
+    "The section measures four samples.",
+    [{ short: "p1", text: "第一个样品在水中 401 nm 处有峰。" }],
+  );
+  expect(withParagraphs).toContain("This section: 译文：Results");
+  expect(withParagraphs).toContain(
+    "Original section line:\nThe section measures four samples.",
+  );
+  expect(withParagraphs).toContain(
+    "Stored translations of its paragraphs:\n[p1] 第一个样品在水中 401 nm 处有峰。",
+  );
+  const withoutParagraphs = sectionLineTranslationInput(
+    PLAN,
+    "译文：Results",
+    "The section measures four samples.",
+  );
+  expect(withoutParagraphs).toContain("Original section line:");
+  expect(withoutParagraphs).not.toContain("Stored translations");
 });

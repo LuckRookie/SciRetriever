@@ -1608,7 +1608,11 @@ function track(e: Awaited<ReturnType<typeof fixture>>) {
   return order;
 }
 const ORIGINAL = ["section", "line", "document"];
-const PART = ["translation-section", "translation-document"];
+const PART = [
+  "translation-section",
+  "translation-line",
+  "translation-document",
+];
 
 // ADR 0074 section 5: translation last, then the layers' translation part.
 it("translates last: the full text after the original layers, then the layers' translation part", async () => {
@@ -1803,6 +1807,82 @@ it("resumes a complete document without asking any model, also under the input k
           content_version: now.content_version!,
         }),
       ),
+    });
+  } finally {
+    await e.close();
+  }
+}, 0);
+
+it("translates a section line even when the section has no paragraph with both an original note and a translation", async () => {
+  const e = await fixture();
+  try {
+    // Methods gets an original section line while its paragraphs keep no notes
+    // (like a setup or figure-only section), leaving asked.length === 0 during translate.
+    e.answer((call) => {
+      if (call.kind !== "section" || !inSection(call, "Methods")) return;
+      const base = defaultLayersReply(call) as {
+        section: { statement: string; label: string };
+        units: Record<string, unknown>[];
+      };
+      return {
+        ...base,
+        units: base.units.map((u) => ({
+          ...u,
+          statement: "",
+          reason: "",
+          label: "",
+          evidence: [],
+          key_terms: [],
+          see: [],
+        })),
+      };
+    });
+    await e.submit("layers-noteless-section-line");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({ status: "done", reason: null });
+    expect(receipt.output.layers).toMatchObject({
+      status: "complete",
+      points: 7,
+      sections: 5,
+    });
+    const translated = (await translateStep(e))!;
+    expect(translated).toMatchObject({ status: "done", reason: null });
+    expect(translated.output.layers).toMatchObject({
+      status: "done",
+      points: 7,
+      translated_points: 7,
+      sections: 5,
+      translated_sections: 5,
+      dropped: { sections: 0 },
+    });
+    // Four normal section calls plus one standalone translation-line call for Methods.
+    expect(e.count("translation-section")).toBe(4);
+    expect(e.count("translation-line")).toBe(1);
+    const lineCall = e.calls.find((c) => c.kind === "translation-line")!;
+    expect(lineCall.input).toContain("This section: 译文：Methods");
+    expect(lineCall.input).toContain(
+      "Original section line:\nThe Methods section establishes stable spectra.",
+    );
+    expect(lineCall.input).toContain("Stored translations of its paragraphs:");
+    const store = new DocumentLayersStore(e.app.database, e.app.files);
+    const saved = await store.load((await layersRow(e))!);
+    expect(saved.translation?.prompt_version).toBe(
+      "reading-layers-translation-v9",
+    );
+    const document_version_id = (await main(e)).document_version_id!;
+    const overview = await layers(e, {
+      document_version_id,
+      part: "overview",
+      text: "translation",
+    });
+    expect(overview.untranslated).toBe(0);
+    const methods = overview.sections.find((s: Loose) => s.title === "Methods");
+    expect(methods).toMatchObject({
+      title: "Methods",
+      statement: "译文：译文：Methods一节确立了稳定的光谱。",
+      label: "稳定的光谱",
+      translated: true,
+      points: [],
     });
   } finally {
     await e.close();

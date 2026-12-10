@@ -57,6 +57,7 @@ import {
   numberedPoints,
   sectionInput,
   sectionLineInput,
+  sectionLineTranslationInput,
   translationDocumentInput,
   translationSectionInput,
   type CheckedDocument,
@@ -79,6 +80,7 @@ import {
   LAYERS_TRANSLATION_DOCUMENT_SCHEMA,
   LAYERS_TRANSLATION_SECTION_SCHEMA,
   layersTranslationDocumentSystem,
+  layersTranslationSectionLineSystem,
   layersTranslationSectionSystem,
 } from "./prompt.js";
 
@@ -873,7 +875,9 @@ export class DocumentLayersService {
     for (let attempt = 0; attempt < 2; attempt++) {
       const reply = await this.call(
         {
-          system: LAYERS_SECTION_LINE_SYSTEM,
+          system: language
+            ? layersTranslationSectionLineSystem(language)
+            : LAYERS_SECTION_LINE_SYSTEM,
           user,
           media_type: "text/plain",
           schema: LAYERS_SECTION_LINE_SCHEMA,
@@ -1156,6 +1160,7 @@ export class DocumentLayersService {
         .map((u) => [u.unit_id, u.translation!]),
     );
     const pointOf = new Map(file.points.map((p) => [p.unit_id, p]));
+    const sectionOf = new Map(file.sections.map((s) => [s.section_id, s]));
     const notes = new Map<string, LayersTranslatedPoint>();
     const lines = new Map<string | null, LayersTranslatedLine>();
     const headings = new Map<string | null, string | null>();
@@ -1234,7 +1239,42 @@ export class DocumentLayersService {
             },
           ];
         });
-        if (!asked.length) return;
+        const translateLine = async (user: string) => {
+          if (unavailable) return null;
+          try {
+            return await this.line(
+              user,
+              READING_LAYERS_TRANSLATION_PROMPT_VERSION,
+              language,
+              dropped,
+              calls,
+              signal,
+            );
+          } catch (error) {
+            if (!(error instanceof ModelUnavailable)) throw error;
+            unavailable = true;
+            return null;
+          }
+        };
+        const originalLine = sectionOf.get(group.section_id);
+        const fallbackLineInput = () =>
+          originalLine
+            ? sectionLineTranslationInput(
+                plan,
+                heading,
+                originalLine.statement,
+                group.paragraphs.flatMap((p) => {
+                  const text = unitText.get(p.unit_id);
+                  return text ? [{ short: p.short, text }] : [];
+                }),
+              )
+            : null;
+        if (!asked.length) {
+          const user = fallbackLineInput();
+          const line = user ? await translateLine(user) : null;
+          if (line) lines.set(group.section_id, line);
+          return;
+        }
         const parts = layersParts(asked, (t) => t.translation);
         const split = parts.length > 1;
         const runs = await Promise.all(
@@ -1255,20 +1295,10 @@ export class DocumentLayersService {
               ? [{ short: t.paragraph.short, statement: n.statement }]
               : [];
           });
-          if (written.length && !unavailable)
-            try {
-              line = await this.line(
-                sectionLineInput(plan, group, written, heading),
-                READING_LAYERS_TRANSLATION_PROMPT_VERSION,
-                language,
-                dropped,
-                calls,
-                signal,
-              );
-            } catch (error) {
-              if (!(error instanceof ModelUnavailable)) throw error;
-              unavailable = true;
-            }
+          const user = written.length
+            ? sectionLineInput(plan, group, written, heading)
+            : fallbackLineInput();
+          if (user) line = await translateLine(user);
         }
         if (line) lines.set(group.section_id, line);
       }),
