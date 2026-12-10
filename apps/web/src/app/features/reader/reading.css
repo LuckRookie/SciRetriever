@@ -365,17 +365,82 @@
     max-width: 100%;
     margin: 1.5em 0;
   }
-  /* Display math: centred, unboxed, scrolls sideways only when it must. */
-  .react-reader .katex-display {
-    overflow-x: auto;
-    overflow-y: hidden;
-    max-width: 100%;
-    margin: 1.25em 0;
-    padding-block: 0.15em;
-  }
   .react-reader .katex-display > .katex {
     font-size: 1.1em;
   }
+}
+
+/* Display math: centred, unboxed, scrolls sideways only when it must.
+   Outside the layers because KaTeX's own stylesheet is unlayered and wins
+   over any layered rule; each selector here is one class more specific
+   than KaTeX's.
+   The formula is a flex item centred by auto margins, which fall to 0 when
+   it is wider than the column: it then starts at the left edge and every
+   part can be scrolled to (centring by text-align pushed the left part out
+   of reach). The block padding leaves room for parts drawn above or below
+   the formula's line (an arrow, a fraction, an index), which the sideways
+   scroll would otherwise cut; the margin is less by as much. */
+:is(.react-reader, .reader-evidence-preview) .katex-display {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  margin: 0.75em 0;
+  padding-block: 0.4em;
+}
+:is(.react-reader, .reader-evidence-preview) .katex-display > .katex {
+  flex: none;
+  margin-inline: auto;
+}
+/* An equation number takes its own room at the right, at least 1em from
+   the formula, instead of lying over it (KaTeX places it absolutely). The
+   row is as wide as the column: an empty part on the left and the number's
+   part share the room beside the formula equally, so the formula stays
+   centred and the number sits at the right edge; when the number needs
+   more than its half, the formula moves left. A formula too wide for the
+   column scrolls with its number after it, so the two never meet. */
+:is(.react-reader, .reader-evidence-preview)
+  .katex-display
+  > .katex:has(> .katex-html > .katex-tag) {
+  flex: 1 0 auto;
+  margin-inline: 0;
+}
+:is(.react-reader, .reader-evidence-preview)
+  .katex-display
+  > .katex
+  > .katex-html:has(> .katex-tag) {
+  display: flex;
+  align-items: baseline;
+}
+:is(.react-reader, .reader-evidence-preview)
+  .katex-display
+  > .katex
+  > .katex-html:has(> .katex-tag)::before {
+  content: "";
+  flex: 1 0 0;
+}
+:is(.react-reader, .reader-evidence-preview)
+  .katex-display
+  > .katex
+  > .katex-html
+  > .katex-tag {
+  position: static;
+  flex: 1 0 0;
+  text-align: right;
+}
+/* The 1em before the number is part of its least width, not padding: the
+   two parts beside the formula then share the room equally. */
+:is(.react-reader, .reader-evidence-preview)
+  .katex-display
+  > .katex
+  > .katex-html
+  > .katex-tag::before {
+  content: "";
+  display: inline-block;
+  width: 1em;
+}
+
+@layer pages {
   .react-reader .reading-article pre {
     white-space: pre-wrap;
     font-size: 0.85em;
@@ -1224,10 +1289,6 @@
   }
   .reader-evidence-preview .reader-prose {
     font: var(--text-secondary) / 1.7 var(--serif);
-  }
-  .reader-evidence-preview .katex-display {
-    overflow-x: auto;
-    overflow-y: hidden;
   }
 }
 
