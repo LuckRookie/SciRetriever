@@ -125,6 +125,8 @@ QueryApplication 的状态为 ready、not-initialized、unavailable。缺库不�
 
 网页登录记住当前浏览器：会话自最后一次使用起 30 天（滑动）有效，Cookie 保持 `HttpOnly; SameSite=Strict; Path=/` 并随最近使用刷新 `Max-Age`。服务端将当前登录密钥的加盐 `scrypt` 指纹与各会话的随机公开编号、令牌 SHA-256 摘要、actor、浏览器与系统简写（不保存完整 User-Agent 与 IP）、登录时间及最近使用时间持久化到 `<home>/.sciretriever/web-sessions.json`（权限 `0600`，临时文件 + 原子 rename；最近使用时间最多每小时写盘一次，有效会话上限 64 个）。服务启动读入时校验密钥指纹，换固定密码或删掉密钥文件重新生成密钥时全部作废并清盘（重启本身不换密钥），已过期条目丢弃；文件损坏或不可读时记日志并视作无会话，不阻断启动。
 
+从别处打开页面（Owner 2026-12-10：“放宽吧”）：从别的网站、扩展或应用里的链接打开工作台页面时，只要是浏览器打开页面的请求（GET 或 HEAD，`Sec-Fetch-Mode: navigate`，`Sec-Fetch-Dest: document`，不带 `Authorization`），就照常返回页面外壳与静态资源，不按跨站拒绝；URL 里的视图与文献参数保留，由页面加载后按同源规则读取。没有登录时页面显示登录，登录后回到这条链接。其余请求不变：所有 API、登录、退出、事件流、WebSocket 与写路由仍要求同源 Origin（及原有的初始化头、客户端与 CSRF 令牌），跨站一律拒绝；Host 检查不放宽，不信任转发头，不宽开 CORS。多账号服务由门户按同样规则处理页面请求。
+
 网页登录与已登录浏览器管理路由（仅接受网页登录；携带 `Authorization` 访问 `/api/auth/sessions*` 不核对密钥，直接返回 403 `bearer-not-allowed`）：
 
 | 路由                            | 方法与输入                                                                                 | 结果                                                                                                             |
