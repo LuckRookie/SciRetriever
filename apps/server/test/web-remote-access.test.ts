@@ -501,6 +501,141 @@ describe("one authenticated Web service", () => {
     }
   });
 
+  it("allows cross-site top-level browser page navigations while keeping API, auth, write, host, and bearer checks strict", async () => {
+    const server = await fixture();
+    const crossSiteNav = {
+      "Sec-Fetch-Site": "cross-site",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+    };
+    try {
+      // Unauthenticated cross-site page navigation redirects to /auth?next=... and /auth returns 200 shell.
+      const unauthRoot = await request(server.origin, "/?view=lib", {
+        headers: crossSiteNav,
+      });
+      expect(unauthRoot.status).toBe(303);
+      expect(unauthRoot.headers.location).toBe("/auth?next=%2F%3Fview%3Dlib");
+      const unauthLogin = await request(
+        server.origin,
+        unauthRoot.headers.location!,
+        { headers: crossSiteNav },
+      );
+      expect(unauthLogin.status).toBe(200);
+      expect(unauthLogin.text).toBe("login form");
+      const headLogin = await request(server.origin, "/auth", {
+        method: "HEAD",
+        headers: crossSiteNav,
+      });
+      expect(headLogin.status).toBe(200);
+      expect(headLogin.text).toBe("");
+
+      // Authenticated cross-site GET/HEAD page navigation returns 200 and HTML page shell.
+      const logged = await login(server.origin);
+      const authCookie = cookies(logged);
+      const page = await request(server.origin, "/?view=lib", {
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(page.status).toBe(200);
+      expect(page.text).toBe("private workspace");
+      const pageHead = await request(server.origin, "/?view=lib", {
+        method: "HEAD",
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(pageHead.status).toBe(200);
+      expect(pageHead.text).toBe("");
+
+      // Static assets referenced by the shell load under normal same-origin rules.
+      const shellCookie = `${authCookie}; ${cookies(page)}`;
+      expect(
+        (
+          await request(server.origin, "/auth.js", {
+            headers: { "Sec-Fetch-Site": "same-origin" },
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await request(server.origin, "/live.js", {
+            headers: {
+              Cookie: shellCookie,
+              "Sec-Fetch-Site": "same-origin",
+            },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Same cross-site navigate headers with POST are still rejected.
+      const crossPost = await request(server.origin, "/", {
+        method: "POST",
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(crossPost.status).toBe(403);
+      expect(JSON.parse(crossPost.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Cross-site API GET (Sec-Fetch-Dest: empty or even navigate/document) is rejected.
+      for (const [path, headers] of [
+        [
+          "/api/view",
+          {
+            Cookie: shellCookie,
+            "Sec-Fetch-Site": "cross-site",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+          },
+        ],
+        ["/api/view", { Cookie: shellCookie, ...crossSiteNav }],
+        ["/auth/status", crossSiteNav],
+      ] as const) {
+        const res = await request(server.origin, path, { headers });
+        expect(res.status, path).toBe(403);
+        expect(JSON.parse(res.text), path).toEqual({
+          code: "origin-not-allowed",
+        });
+      }
+
+      // Foreign Origin on API request is still rejected with 403.
+      const evilOrigin = await request(server.origin, "/api/view", {
+        headers: {
+          Cookie: shellCookie,
+          Origin: "http://evil.example",
+        },
+      });
+      expect(evilOrigin.status).toBe(403);
+      expect(JSON.parse(evilOrigin.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Invalid Host on cross-site page navigation is still rejected with 403.
+      const badHost = await request(server.origin, "/", {
+        headers: {
+          Host: "evil.example",
+          Cookie: authCookie,
+          ...crossSiteNav,
+        },
+      });
+      expect(badHost.status).toBe(403);
+      expect(JSON.parse(badHost.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Cross-site page navigation carrying Authorization is not allowed.
+      const withAuth = await request(server.origin, "/", {
+        headers: {
+          Authorization: `Bearer ${PASSWORD}`,
+          ...crossSiteNav,
+        },
+      });
+      expect(withAuth.status).toBe(403);
+      expect(JSON.parse(withAuth.text)).toMatchObject({
+        code: "bearer-not-allowed",
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("revokes a login's tabs and open Browser stream on logout without revoking another login", async () => {
     const server = await fixture();
     try {

@@ -28,6 +28,8 @@ import {
   type PortalClientVerification,
   type PortalHttpServer,
 } from "../src/workbench/portal-http.js";
+import { startWorkbenchHttp } from "../src/workbench/http.js";
+import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { resolveWebKeyFile } from "../src/workbench/web-key.js";
 
 const AUTH_ASSETS = new Map([
@@ -786,6 +788,193 @@ describe("Portal account store, auth, and streaming proxy (ADR 0081)", () => {
       wss.close();
       await portal.close();
       await upstream.close();
+      store.close();
+    }
+  });
+
+  it("allows cross-site top-level browser page navigations through portal and library worker while keeping API, auth, write, host, and bearer checks strict", async () => {
+    const home = await makeTempHome();
+    const store = await AccountStore.open(home, {
+      initialKey: INITIAL_KEY,
+      keySource: "configured-password",
+    });
+    const admin = store.findAdminAccount()!;
+    const socketPath = join(home, "admin.sock");
+    const session = new ProductionWorkbenchSession(null, undefined);
+    const workerAssets = new Map([
+      [
+        "/",
+        {
+          contentType: "text/html; charset=utf-8",
+          body: "<html>portal workbench shell</html>",
+        },
+      ],
+      [
+        "/live.js",
+        {
+          contentType: "text/javascript; charset=utf-8",
+          body: "// worker asset",
+        },
+      ],
+    ]);
+    const worker = await startWorkbenchHttp({
+      session,
+      assets: workerAssets,
+      portal: {
+        accountId: admin.account_id,
+        role: "admin",
+        socketPath,
+        externalHost: "127.0.0.1",
+        externalPort: 4174,
+      },
+    });
+    const portal: PortalHttpServer = await startPortalHttp({
+      host: "127.0.0.1",
+      port: 0,
+      home,
+      store,
+      adminKey: INITIAL_KEY,
+      authAssets: AUTH_ASSETS,
+      resolveLibrarySocket: async () => socketPath,
+      verifyClient: async () => ({ ok: true }),
+      onSessionRevoked: () => {},
+    });
+    const crossSiteNav = {
+      "Sec-Fetch-Site": "cross-site",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+    };
+
+    try {
+      // Unauthenticated cross-site page navigation redirects to /auth?next=..., and /auth returns 200 shell.
+      const unauthRoot = await rawHttp(portal.origin, "/?view=lib", {
+        headers: crossSiteNav,
+      });
+      expect(unauthRoot.status).toBe(303);
+      expect(unauthRoot.headers.location).toBe("/auth?next=%2F%3Fview%3Dlib");
+      const unauthLogin = await rawHttp(
+        portal.origin,
+        unauthRoot.headers.location!,
+        { headers: crossSiteNav },
+      );
+      expect(unauthLogin.status).toBe(200);
+      expect(unauthLogin.text).toBe("<main>login</main>");
+      const headLogin = await rawHttp(portal.origin, "/auth", {
+        method: "HEAD",
+        headers: crossSiteNav,
+      });
+      expect(headLogin.status).toBe(200);
+      expect(headLogin.text).toBe("");
+
+      // Authenticated cross-site GET/HEAD page navigation is forwarded to the library worker and returns 200 HTML shell.
+      const logged = await login(portal.origin, "admin", INITIAL_KEY);
+      expect(logged.status).toBe(200);
+      const authCookie = cookieHeader(logged);
+      const page = await rawHttp(portal.origin, "/?view=lib", {
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(page.status).toBe(200);
+      expect(page.text).toBe("<html>portal workbench shell</html>");
+      const pageHead = await rawHttp(portal.origin, "/?view=lib", {
+        method: "HEAD",
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(pageHead.status).toBe(200);
+      expect(pageHead.text).toBe("");
+
+      // Static assets referenced by the shell load under same-origin rules.
+      const shellCookie = `${authCookie}; ${cookieHeader(page)}`;
+      expect(
+        (
+          await rawHttp(portal.origin, "/auth.js", {
+            headers: { "Sec-Fetch-Site": "same-origin" },
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await rawHttp(portal.origin, "/live.js", {
+            headers: {
+              Cookie: shellCookie,
+              "Sec-Fetch-Site": "same-origin",
+            },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Same cross-site navigate headers with POST are rejected with 403 origin-not-allowed.
+      const crossPost = await rawHttp(portal.origin, "/", {
+        method: "POST",
+        headers: { Cookie: authCookie, ...crossSiteNav },
+      });
+      expect(crossPost.status).toBe(403);
+      expect(JSON.parse(crossPost.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Cross-site API/auth GET (Sec-Fetch-Dest: empty or navigate/document) is rejected with 403 origin-not-allowed.
+      for (const [path, headers] of [
+        [
+          "/api/view",
+          {
+            Cookie: shellCookie,
+            "Sec-Fetch-Site": "cross-site",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+          },
+        ],
+        ["/api/view", { Cookie: shellCookie, ...crossSiteNav }],
+        ["/api/account", { Cookie: authCookie, ...crossSiteNav }],
+        ["/auth/status", crossSiteNav],
+      ] as const) {
+        const res = await rawHttp(portal.origin, path, { headers });
+        expect(res.status, path).toBe(403);
+        expect(JSON.parse(res.text), path).toEqual({
+          code: "origin-not-allowed",
+        });
+      }
+
+      // Foreign Origin on API request is rejected with 403 origin-not-allowed.
+      const evilOrigin = await rawHttp(portal.origin, "/api/account", {
+        headers: {
+          Cookie: authCookie,
+          Origin: "http://evil.example",
+        },
+      });
+      expect(evilOrigin.status).toBe(403);
+      expect(JSON.parse(evilOrigin.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Invalid Host on cross-site page navigation is rejected with 403 origin-not-allowed.
+      const badHost = await rawHttp(portal.origin, "/", {
+        headers: {
+          Host: "evil.example",
+          Cookie: authCookie,
+          ...crossSiteNav,
+        },
+      });
+      expect(badHost.status).toBe(403);
+      expect(JSON.parse(badHost.text)).toEqual({
+        code: "origin-not-allowed",
+      });
+
+      // Cross-site page navigation carrying Authorization is rejected with 403 bearer-not-allowed.
+      const withAuth = await rawHttp(portal.origin, "/", {
+        headers: {
+          Authorization: `Bearer ${INITIAL_KEY}`,
+          ...crossSiteNav,
+        },
+      });
+      expect(withAuth.status).toBe(403);
+      expect(JSON.parse(withAuth.text)).toEqual({
+        protocol_version: 1,
+        code: "bearer-not-allowed",
+      });
+    } finally {
+      await portal.close();
+      await worker.close();
+      await session.close();
       store.close();
     }
   });

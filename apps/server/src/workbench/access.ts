@@ -323,6 +323,56 @@ export function parseSameOriginAddress(
   return address;
 }
 
+/**
+ * Browser top-level document navigation to a page shell (ADR 0035 2026-12-10).
+ * Never relaxes Host, explicit Origin, or Bearer checks.
+ */
+export function isCrossSitePageNavigation(
+  request: IncomingMessage,
+  pathname: string,
+  allowedPaths: readonly string[] = ["/", "/auth"],
+): boolean {
+  return (
+    (request.method === "GET" || request.method === "HEAD") &&
+    request.headers.authorization === undefined &&
+    request.headers["sec-fetch-mode"] === "navigate" &&
+    request.headers["sec-fetch-dest"] === "document" &&
+    allowedPaths.includes(pathname)
+  );
+}
+
+/**
+ * Validates Host, request URL origin, explicit Origin header, and Fetch
+ * Metadata, allowing cross-site browser page navigations only for page shells.
+ */
+export function parseBrowserRequestAddress(
+  request: IncomingMessage,
+  allowedCrossSitePagePaths: readonly string[] = ["/", "/auth"],
+): { origin: string; host: string; url: URL } | null {
+  const address = parseHostAddress(request);
+  if (!address) return null;
+  let url: URL;
+  try {
+    url = new URL(request.url ?? "/", address.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== address.origin) return null;
+  if (
+    request.headers.origin !== undefined &&
+    request.headers.origin !== address.origin
+  )
+    return null;
+  if (
+    ["cross-site", "same-site"].includes(
+      String(request.headers["sec-fetch-site"]),
+    ) &&
+    !isCrossSitePageNavigation(request, url.pathname, allowedCrossSitePagePaths)
+  )
+    return null;
+  return { ...address, url };
+}
+
 export const PORTAL_IDENTITY_HEADERS = [
   "x-sciretriever-account",
   "x-sciretriever-role",
@@ -970,16 +1020,12 @@ export class WorkbenchAccess {
     response: ServerResponse,
     assets: ReadonlyMap<string, WorkbenchStaticAsset>,
   ): Promise<WorkbenchAccessGrant | null> {
-    const address = this.address(request);
+    const address = parseBrowserRequestAddress(request);
     if (this.closed || !address) {
       json(response, 403, { code: "origin-not-allowed" });
       return null;
     }
-    const url = new URL(request.url ?? "/", address.origin);
-    if (url.origin !== address.origin) {
-      json(response, 403, { code: "origin-not-allowed" });
-      return null;
-    }
+    const { url } = address;
     const session = this.sessionToken(request);
     const id = session?.id ?? null;
     if (
@@ -1013,11 +1059,14 @@ export class WorkbenchAccess {
       } else json(response, 404, { code: "ui-unavailable" });
       return null;
     }
-    if (url.pathname === "/auth" && request.method === "GET") {
+    if (
+      url.pathname === "/auth" &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
       const asset = assets.get("/auth");
       if (asset) {
         response.writeHead(200, { "Content-Type": asset.contentType });
-        response.end(asset.body);
+        response.end(request.method === "HEAD" ? undefined : asset.body);
       } else json(response, 404, { code: "ui-unavailable" });
       return null;
     }
@@ -1119,7 +1168,10 @@ export class WorkbenchAccess {
       return null;
     }
     if (session === null) {
-      if (request.method === "GET" && url.pathname === "/")
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        url.pathname === "/"
+      )
         redirect(
           response,
           `/auth?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,

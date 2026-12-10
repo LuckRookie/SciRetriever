@@ -32,6 +32,7 @@ import {
   computeListenUrls,
   derivePasswordHash,
   formatAuthCookie,
+  parseBrowserRequestAddress,
   parseHostAddress,
   parseSameOriginAddress,
   parseSessionCookieValue,
@@ -497,7 +498,11 @@ export async function startPortalHttp(
       // and, for a member's broken own services, offers the reset (spec 10).
       const path = new URL(request.url ?? "/", "http://portal.invalid")
         .pathname;
-      if (request.method === "GET" && path === "/" && identity?.sessionId) {
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        path === "/" &&
+        identity?.sessionId
+      ) {
         redirect(response, `/auth?next=%2F&library=${resolved.code}`);
         return;
       }
@@ -620,8 +625,8 @@ export async function startPortalHttp(
       return;
     }
 
-    // 3. Same-origin check for browser/session traffic.
-    const address = parseSameOriginAddress(request);
+    // 3. Same-origin check for browser/session traffic (allows cross-site page navigations to / and /auth).
+    const address = parseBrowserRequestAddress(request);
     if (!address) {
       json(response, 403, { code: "origin-not-allowed" });
       return;
@@ -691,12 +696,15 @@ export async function startPortalHttp(
       }
       return;
     }
-    if (url.pathname === "/auth" && request.method === "GET") {
+    if (
+      url.pathname === "/auth" &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
       const asset = options.authAssets.get("/auth");
       if (asset) {
         setPortalSecurityHeaders(response);
         response.writeHead(200, { "Content-Type": asset.contentType });
-        response.end(asset.body);
+        response.end(request.method === "HEAD" ? undefined : asset.body);
       } else {
         json(response, 404, { code: "ui-unavailable" });
       }
@@ -796,7 +804,10 @@ export async function startPortalHttp(
 
     // 7. Unauthenticated requests (spec §5.1).
     if (!auth) {
-      if (request.method === "GET" && url.pathname === "/") {
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        url.pathname === "/"
+      ) {
         redirect(
           response,
           `/auth?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
@@ -822,7 +833,10 @@ export async function startPortalHttp(
       if (!allowed) {
         // The workbench page itself goes to the sign-in page's change step;
         // API calls get the code the workbench reacts to.
-        if (request.method === "GET" && url.pathname === "/") {
+        if (
+          (request.method === "GET" || request.method === "HEAD") &&
+          url.pathname === "/"
+        ) {
           redirect(
             response,
             `/auth?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,

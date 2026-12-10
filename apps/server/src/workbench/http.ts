@@ -143,6 +143,7 @@ import {
   decodePortalHeaderValue,
   formatWebClientSummary,
   isLoopbackPeer,
+  parseBrowserRequestAddress,
   parseHostAddress,
   parseSameOriginAddress,
   summarizeUserAgent,
@@ -1491,7 +1492,7 @@ export async function startWorkbenchHttp(
         json(response, 401, { code: "login-required" });
         return;
       }
-      const address = sameOriginAddress(request);
+      const address = parseBrowserRequestAddress(request, ["/"]);
       if (!address) {
         json(response, 403, { code: "origin-not-allowed" });
         return;
@@ -1546,9 +1547,12 @@ export async function startWorkbenchHttp(
       const pathname = url.pathname.startsWith("/api/v1/")
         ? `/api/${url.pathname.slice("/api/v1/".length)}`
         : url.pathname;
+      const isPageMethod =
+        pathname === "/" &&
+        (request.method === "GET" || request.method === "HEAD");
       if (
         url.origin !== origin ||
-        !["GET", "POST"].includes(request.method ?? "")
+        (!["GET", "POST"].includes(request.method ?? "") && !isPageMethod)
       ) {
         json(response, 405, { code: "method-not-allowed" });
         return;
@@ -1559,7 +1563,7 @@ export async function startWorkbenchHttp(
       const authenticated = cookies.some((part) =>
         equal(part, `${cookieName}=${cookie}`),
       );
-      if (request.method === "GET" && pathname === "/") {
+      if (isPageMethod) {
         if (!validUiLocation(url) && !acceptsHtml(request.headers.accept)) {
           json(response, 400, { code: "invalid-ui-location" });
           return;
@@ -1574,7 +1578,7 @@ export async function startWorkbenchHttp(
           return;
         }
         response.writeHead(200, { "Content-Type": asset.contentType });
-        response.end(asset.body);
+        response.end(request.method === "HEAD" ? undefined : asset.body);
         return;
       }
       if (!authenticated) {
