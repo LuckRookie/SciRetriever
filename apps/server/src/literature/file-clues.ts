@@ -55,17 +55,19 @@ export interface FileClues {
   readonly prominent_titles: readonly string[];
   readonly identifiers: readonly Identifier[];
 }
-interface Line {
+export interface FirstPageLine {
   text: string;
   font_size: number;
   bbox: number[];
   block: number;
+  wmode?: number;
+  dir?: readonly [number, number];
 }
 interface PdfClueOutput {
   info: FileClues["info"];
   xmp: string;
   pages: { page_index: number; text: string }[];
-  first_page_lines: Line[];
+  first_page_lines: FirstPageLine[];
   bounds: number[];
 }
 function parseToolOutput(value: unknown): PdfClueOutput {
@@ -114,14 +116,30 @@ function parseToolOutput(value: unknown): PdfClueOutput {
       };
     }),
     first_page_lines: r.first_page_lines.map((value) => {
-      const l = importObject(value, ["text", "font_size", "bbox", "block"]);
+      const l = importObject(
+        value,
+        ["text", "font_size", "bbox", "block"],
+        ["wmode", "dir"],
+      );
       if (typeof l.font_size !== "number" || !Number.isFinite(l.font_size))
         throw new Error("intake-clues-reader-output");
+      let dir: readonly [number, number] | undefined;
+      if (l.dir !== undefined) {
+        if (
+          !Array.isArray(l.dir) ||
+          l.dir.length !== 2 ||
+          l.dir.some((v) => typeof v !== "number" || !Number.isFinite(v))
+        )
+          throw new Error("intake-clues-reader-output");
+        dir = [l.dir[0] as number, l.dir[1] as number];
+      }
       return {
         text: string(l.text, 1000),
         font_size: l.font_size,
         bbox: box(l.bbox),
         block: importInteger(l.block),
+        ...(l.wmode === undefined ? {} : { wmode: importInteger(l.wmode, 1) }),
+        ...(dir === undefined ? {} : { dir }),
       };
     }),
   };
@@ -157,14 +175,14 @@ function differences(page){var names={};
 // so a pass without inserted spaces tells them apart by origin.
 function restoreFirstPage(page){var names=differences(page),A=[],B=[];
   page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace,inhibit-spaces').walk({onChar:function(c,o){A.push([c.charCodeAt(0),o[0],o[1]]);}});
-  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace').walk({beginTextBlock:function(){B.push(1);},beginLine:function(bbox){B.push([2,bbox]);},onChar:function(c,o,font,size,q,argb,flags){B.push([c,o[0],o[1],flags&128,font.getName(),size]);},endLine:function(){B.push(3);}});
+  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace').walk({beginTextBlock:function(){B.push(1);},beginLine:function(bbox,wmode,dir){B.push([2,bbox,wmode?1:0,dir&&dir.length===2?[dir[0],dir[1]]:undefined]);},onChar:function(c,o,font,size,q,argb,flags){B.push([c,o[0],o[1],flags&128,font.getName(),size]);},endLine:function(){B.push(3);}});
   restorePasses+=2;
   function same(a,b){return a&&b&&typeof b==='object'&&b.length===6&&a[0]===b[0].charCodeAt(0)&&Math.abs(a[1]-b[1])<0.01&&Math.abs(a[2]-b[2])<0.01;}
   var text='',out=[],line=null,block=0,ai=0,restored=0;
   for(var j=0;j<B.length;j++){var b=B[j];
     if(b===1){block++;continue;}
     if(b===3){if(text.length<40000)text+='\n';if(line&&out.length<2000)out.push(line);line=null;continue;}
-    if(b.length===2){line={text:'',font_size:0,bbox:b[1],block:block};continue;}
+    if(b.length===4){line={text:'',font_size:0,bbox:b[1],block:block,wmode:b[2],dir:b[3]};continue;}
     var c=b[0];
     if(c===' '&&(!same(A[ai],b)||same(A[ai],B[j+1])))c=' ';
     else{if(!same(A[ai],b)){for(var k=1;k<=5&&ai+k<A.length;k++)if(same(A[ai+k],b)){ai+=k;break;}}ai++;
@@ -177,7 +195,7 @@ for(var n=0;n<Math.min(2,doc.countPages());n++){
   if(n===1&&count(pages[0].text)>=200)break;
   var page=doc.loadPage(n),text='',line=null,block=0,unknown=0;
   if(n===0)bounds=page.getBounds();
-  page.toStructuredText().walk({beginTextBlock:function(){block++;},beginLine:function(bbox){line={text:'',font_size:0,bbox:bbox,block:block};},onChar:function(c,origin,font,size){
+  page.toStructuredText().walk({beginTextBlock:function(){block++;},beginLine:function(bbox,wmode,dir){line={text:'',font_size:0,bbox:bbox,block:block,wmode:wmode?1:0,dir:dir&&dir.length===2?[dir[0],dir[1]]:undefined};},onChar:function(c,origin,font,size){
     if(c==='\uFFFD')unknown++;
     if(text.length<40000)text+=c;
     if(n===0&&line&&line.text.length<1000){line.text+=c;line.font_size=Math.max(line.font_size,size);}
@@ -254,30 +272,79 @@ function xmpFields(source: string): FileClues["xmp"] {
     dois: [...values("prism:doi"), ...values("pdfx:doi")],
   };
 }
-function prominentTitles(lines: readonly Line[], bounds: readonly number[]) {
-  const blocks: Line[] = [];
+// Allow up to 8% relative font-size difference across adjacent title lines
+// (absorbs sub-point font rounding and mixed symbol/Greek glyph sizes such as
+// 14.71pt vs 13.72pt = 6.75%, while keeping 11pt/10pt = 9.1% and typical
+// title-to-author/body drops >= 20% separate).
+const TITLE_FONT_SIZE_TOLERANCE_RATIO = 0.08;
+// tan(15deg) ~= 0.268: permits slight scan/OCR skew while rejecting 45deg/90deg
+// rotated watermarks and upside-down lines.
+const MAX_HORIZONTAL_SLOPE = 0.27;
+
+function isHorizontalLine(line: FirstPageLine): boolean {
+  if (line.wmode === 1) return false;
+  if (line.dir) {
+    const [dx, dy] = line.dir;
+    if (dx !== 0 || dy !== 0)
+      return dx > 0 && Math.abs(dy) <= dx * MAX_HORIZONTAL_SLOPE;
+  }
+  const width = line.bbox[2]! - line.bbox[0]!;
+  const height = line.bbox[3]! - line.bbox[1]!;
+  return !(height > width * 1.5 && height > line.font_size * 2);
+}
+
+export function prominentTitles(
+  lines: readonly FirstPageLine[],
+  bounds: readonly number[],
+) {
+  const blocks: (FirstPageLine & { last_y0: number })[] = [];
   for (const line of lines) {
     if (
       !Number.isFinite(line.font_size) ||
       line.font_size <= 0 ||
       line.bbox.length !== 4 ||
       !line.bbox.every(Number.isFinite) ||
-      line.bbox[1]! >= (bounds[1]! + bounds[3]!) / 2
+      line.bbox[1]! >= (bounds[1]! + bounds[3]!) / 2 ||
+      !isHorizontalLine(line)
     )
       continue;
     const old = blocks.at(-1),
       text = clueText(line.text);
     if (!text) continue;
-    if (
-      old &&
-      old.block === line.block &&
-      Math.abs(old.font_size - line.font_size) < 1e-6 &&
+    const maxFontSize = old ? Math.max(old.font_size, line.font_size) : 0;
+    const similarFont =
+      old !== undefined &&
+      Math.abs(old.font_size - line.font_size) <=
+        maxFontSize * TITLE_FONT_SIZE_TOLERANCE_RATIO;
+    const verticallyClose =
+      old !== undefined &&
       line.bbox[1]! >= old.bbox[1]! &&
-      line.bbox[1]! - old.bbox[3]! <= line.font_size
-    ) {
+      line.bbox[1]! - old.bbox[3]! <= line.font_size;
+    const horizontallyAligned =
+      old !== undefined &&
+      (Math.min(old.bbox[2]!, line.bbox[2]!) >
+        Math.max(old.bbox[0]!, line.bbox[0]!) ||
+        Math.abs(
+          (old.bbox[0]! + old.bbox[2]!) / 2 -
+            (line.bbox[0]! + line.bbox[2]!) / 2,
+        ) <= maxFontSize ||
+        (Math.abs(line.bbox[1]! - old.last_y0) <= maxFontSize * 0.5 &&
+          line.bbox[0]! >= old.bbox[2]! - maxFontSize * 0.5 &&
+          line.bbox[0]! - old.bbox[2]! <= maxFontSize * 1.2));
+    if (old && similarFont && verticallyClose && horizontallyAligned) {
       old.text += ` ${text}`;
+      old.font_size = maxFontSize;
+      old.bbox[0] = Math.min(old.bbox[0]!, line.bbox[0]!);
+      old.bbox[2] = Math.max(old.bbox[2]!, line.bbox[2]!);
       old.bbox[3] = Math.max(old.bbox[3]!, line.bbox[3]!);
-    } else blocks.push({ ...line, text, bbox: [...line.bbox] });
+      old.last_y0 = line.bbox[1]!;
+    } else
+      blocks.push({
+        ...line,
+        text,
+        bbox: [...line.bbox],
+        last_y0: line.bbox[1]!,
+      });
   }
   return blocks
     .filter((b) => {
@@ -311,14 +378,14 @@ function differences(page){var names={};
   collect(page.getObject().get('Resources'),0);return names;}
 function restorePage(page){var names=differences(page),A=[],B=[];
   page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace,inhibit-spaces').walk({onChar:function(c,o){A.push([c.charCodeAt(0),o[0],o[1]]);}});
-  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace').walk({beginTextBlock:function(){B.push(1);},beginLine:function(bbox){B.push([2,bbox]);},onChar:function(c,o,font,size,q,argb,flags){B.push([c,o[0],o[1],flags&128,font.getName(),size]);},endLine:function(){B.push(3);}});
+  page.toStructuredText('use-cid-for-unknown-unicode,preserve-whitespace').walk({beginTextBlock:function(){B.push(1);},beginLine:function(bbox,wmode,dir){B.push([2,bbox,wmode?1:0,dir&&dir.length===2?[dir[0],dir[1]]:undefined]);},onChar:function(c,o,font,size,q,argb,flags){B.push([c,o[0],o[1],flags&128,font.getName(),size]);},endLine:function(){B.push(3);}});
   restorePasses+=2;
   function same(a,b){return a&&b&&typeof b==='object'&&b.length===6&&a[0]===b[0].charCodeAt(0)&&Math.abs(a[1]-b[1])<0.01&&Math.abs(a[2]-b[2])<0.01;}
   var text='',out=[],line=null,block=0,ai=0,restored=0;
   for(var j=0;j<B.length;j++){var b=B[j];
     if(b===1){block++;continue;}
     if(b===3){if(text.length<40000)text+='\n';if(line&&out.length<2000)out.push(line);line=null;continue;}
-    if(b.length===2){line={text:'',font_size:0,bbox:b[1],block:block};continue;}
+    if(b.length===4){line={text:'',font_size:0,bbox:b[1],block:block,wmode:b[2],dir:b[3]};continue;}
     var c=b[0];
     if(c===' '&&(!same(A[ai],b)||same(A[ai],B[j+1])))c=' ';
     else{if(!same(A[ai],b)){for(var k=1;k<=5&&ai+k<A.length;k++)if(same(A[ai+k],b)){ai+=k;break;}}ai++;

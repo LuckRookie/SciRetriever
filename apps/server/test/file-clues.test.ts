@@ -8,6 +8,7 @@ import {
   cluesUnreadReason,
   FILE_CLUE_SCRIPT,
   FileClueReader,
+  prominentTitles,
 } from "../src/literature/file-clues.js";
 import {
   resolveMupdfRuntime,
@@ -478,5 +479,160 @@ it("drops placeholder PDF Info/XMP titles while still extracting identifiers emb
   expect(wordWithDoi.info.title).toBeNull();
   expect(wordWithDoi.identifiers).toEqual([
     { namespace: "doi", value: "10.5555/word.doi" },
+  ]);
+});
+
+/** Builds a minimal single-page PDF with explicit text matrices so tests can place rotated/vertical lines. */
+function matrixPdf(
+  items: readonly {
+    text: string;
+    size: number;
+    tm: readonly [number, number, number, number, number, number];
+  }[],
+): Uint8Array {
+  const escaped = (s: string) => s.replace(/[\\()]/gu, (c) => `\\${c}`);
+  const content = items
+    .map(
+      ({ text, size, tm }) =>
+        `BT /F1 ${size} Tf ${tm.join(" ")} Tm (${escaped(text)}) Tj ET`,
+    )
+    .join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>",
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const [i, obj] of objects.entries()) {
+    offsets.push(Buffer.byteLength(body));
+    body += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets
+    .map((v) => `${String(v).padStart(10, "0")} 00000 n `)
+    .join(
+      "\n",
+    )}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body);
+}
+
+it("merges adjacent multi-line titles across blocks with slight font-size differences, keeps body separate, and drops vertical watermarks", async () => {
+  const bounds = [0, 0, 612, 792];
+  // Cross-block two-line centered title with 0.1 pt font-size difference merges into one candidate,
+  // while an immediately following smaller-font body line stays separate and two-column lines stay separate.
+  expect(
+    prominentTitles(
+      [
+        {
+          text: "arXiv:2107.14449v3 [cs.CV] 27 Jan 2023",
+          font_size: 24,
+          bbox: [10, 40, 36, 360],
+          block: 1,
+          wmode: 0,
+          dir: [0, -1],
+        },
+        {
+          text: "Vertical CJK Stamp Without Horizontal Dir",
+          font_size: 24,
+          bbox: [560, 40, 586, 340],
+          block: 2,
+          wmode: 1,
+          dir: [0, 1],
+        },
+        {
+          text: "Fallback Vertical Watermark Without Dir",
+          font_size: 22,
+          bbox: [12, 50, 34, 340],
+          block: 3,
+        },
+        {
+          text: "FEAT: Free energy Estimators",
+          font_size: 17.2,
+          bbox: [194, 101, 418, 117],
+          block: 4,
+          wmode: 0,
+          dir: [1, 0],
+        },
+        {
+          text: "with Adaptive Transport",
+          font_size: 17.1,
+          bbox: [215, 121, 397, 137],
+          block: 5,
+          wmode: 0,
+          dir: [1, 0],
+        },
+        {
+          text: "Body paragraph directly under the title",
+          font_size: 11,
+          bbox: [143, 145, 470, 157],
+          block: 6,
+          wmode: 0,
+          dir: [1, 0],
+        },
+        {
+          text: "Left column header",
+          font_size: 12,
+          bbox: [53, 180, 165, 192],
+          block: 7,
+          wmode: 0,
+          dir: [1, 0],
+        },
+        {
+          text: "Right column header",
+          font_size: 12,
+          bbox: [355, 180, 475, 192],
+          block: 8,
+          wmode: 0,
+          dir: [1, 0],
+        },
+      ],
+      bounds,
+    ),
+  ).toEqual([
+    "FEAT: Free energy Estimators with Adaptive Transport",
+    "Left column header",
+    "Right column header",
+  ]);
+
+  // End-to-end MuPDF extraction: a 90-degree rotated arXiv watermark larger than the title
+  // and a 45-degree diagonal watermark are excluded, while a 2-line title with 0.1 pt diff merges
+  // and keeps the smaller body line separate.
+  const pdf = matrixPdf([
+    {
+      text: "arXiv:2107.14449v3 [cs.CV] 27 Jan 2023",
+      size: 24,
+      tm: [0, 1, -1, 0, 32, 420],
+    },
+    {
+      text: "PREPRINT DRAFT WATERMARK",
+      size: 22,
+      tm: [0.707, 0.707, -0.707, 0.707, 150, 500],
+    },
+    {
+      text: "Synth-by-Reg: Contrastive learning for",
+      size: 17.2,
+      tm: [1, 0, 0, 1, 140, 700],
+    },
+    {
+      text: "synthesis-based registration of paired images",
+      size: 17.1,
+      tm: [1, 0, 0, 1, 128, 678],
+    },
+    {
+      text: "This opening body line is much smaller than the title",
+      size: 10,
+      tm: [1, 0, 0, 1, 128, 660],
+    },
+  ]);
+  const clues = await read(pdf);
+  expect(clues.identifiers).toEqual([
+    { namespace: "arxiv", value: "2107.14449" },
+  ]);
+  expect(clues.prominent_titles).toEqual([
+    "Synth-by-Reg: Contrastive learning for synthesis-based registration of paired images",
+    "This opening body line is much smaller than the title",
   ]);
 });
