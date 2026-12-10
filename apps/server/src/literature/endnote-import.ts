@@ -12,8 +12,9 @@ import {
  * bibliography fields (literature materials 6.4.14). The fields are the ones
  * bibliography-import.ts already turns into metadata; author and keyword
  * lists travel as JSON (`__authors`, `__keywords`) so their own splitting
- * rules apply. Written from the published format descriptions; no real
- * export file has been checked.
+ * rules apply. Written from the published format descriptions and checked
+ * against real CNKI exports (test/fixtures/cnki/); no file from the EndNote or
+ * NoteExpress programs themselves has been checked.
  */
 export interface EndnoteRecord {
   readonly fields: Readonly<Record<string, string>>;
@@ -140,6 +141,17 @@ function taggedRecords(
   return out;
 }
 
+/**
+ * `%P` read once per record. CNKI writes conference papers with two: the page
+ * count first (`%P 4`), the page range after (`%P 2827-2830`). When there are
+ * several, a range wins, else the last.
+ */
+function pagesOf(values: Values): string | null {
+  const all = (values.get("P") ?? []).map(clean).filter(Boolean);
+  if (all.length < 2) return all[0] ?? null;
+  return all.find((v) => /\d\s*[-–—~]\s*\d/u.test(v)) ?? all.at(-1)!;
+}
+
 export function parseEndnoteTagged(source: string): (EndnoteRecord | null)[] {
   return taggedRecords(
     source,
@@ -160,7 +172,7 @@ export function parseEndnoteTagged(source: string): (EndnoteRecord | null)[] {
           date: firstOf(v, "8"),
           volume: firstOf(v, "V"),
           issue: firstOf(v, "N"),
-          pages: firstOf(v, "P"),
+          pages: pagesOf(v),
           publisher: firstOf(v, "I"),
           doi: firstOf(v, "R"),
           serials: v.get("@") ?? [],

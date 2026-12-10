@@ -30,7 +30,7 @@
 
 **放导出文件（可以同时放 PDF）**
 
-1. 支持 BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（`.enw`、`.xml`）与 NoteExpress（`.net`）的导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本（`.txt`）；一次一个导出文件，不超过 7 MiB。放置区下方会写出识别到的格式，识别不了时自己选一个。不是 UTF-8 的文件按 GB18030 读，并在格式旁注明。导出文件里的附件路径只用来配对同时放入的 PDF，不读路径所指的文件。EndNote 与 NoteExpress 的格式是按公开的格式说明做的，还没有用真实的导出文件核对过。
+1. 支持 BibTeX、BibLaTeX、RIS、CSL JSON、EndNote（`.enw`、`.xml`）与 NoteExpress（`.net`）的导出文件，以及知网、万方、维普导出的 EndNote 与 NoteExpress 文本（`.txt`）；一次一个导出文件，不超过 7 MiB。放置区下方会写出识别到的格式，识别不了时自己选一个。不是 UTF-8 的文件按 GB18030 读，并在格式旁注明。导出文件里的附件路径只用来配对同时放入的 PDF，不读路径所指的文件。知网导出的 EndNote 与 NoteExpress 文本已用真实文件核对过；EndNote、NoteExpress 程序自己导出的文件还没有。
 2. 同一次拖入的 PDF 会按导出文件里写的路径和条目配对。从 Zotero、EndNote 等导出时，如果想连 PDF 一起带上，把导出文件和存 PDF 的文件夹一起拖进来。
 3. 点“继续”建批次。识别完自动入库。
 
