@@ -756,6 +756,7 @@ describe("Document and Evidence boundary parsers", () => {
     "source-order-leaves-v5",
     "source-order-leaves-v6",
     "source-order-leaves-v7",
+    "source-order-leaves-v8",
   ])(
     "accepts the published %s builder without changing its identity",
     (builder_version) => {

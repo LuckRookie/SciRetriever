@@ -28,28 +28,35 @@ export const LONG_DOCUMENT_BUILDER = "source-order-leaves-v5";
  */
 export const TABLE_NOTE_DOCUMENT_BUILDER = "source-order-leaves-v6";
 /**
+ * Historical section-hierarchy builder (frozen for byte-exact reconstruction of stored v7 documents).
+ * New renders that trigger section-hierarchy rules select v8 instead.
+ */
+export const SECTION_HIERARCHY_DOCUMENT_BUILDER = "source-order-leaves-v7";
+/**
  * Section-hierarchy refinements over v4/v5/v6 (ordinary, long, and table-note documents):
- * 1. Chapter-prefixed numbered body headings (e.g. 6.1, 6.2) normalize to level 2, and
- *    formula-initial numbered headings (e.g. `6.2.1.2. $Si(111)$`) match numbering;
+ * 1. Chapter-prefixed numbered body headings (e.g. 6.1, 6.2) normalize to level 2 even when
+ *    unnumbered front sections (such as Contents or Abstract) precede them (relaxing v7's
+ *    all-non-abstract-top-numbered gate), and formula-initial numbered headings (e.g.
+ *    `6.2.1.2. $Si(111)$`) match numbering;
  * 2. Leaving first-page `article_info` for a body heading closes the `article_info` section
  *    down to level 2 even if the heading is level >= 3;
  * 3. A body-role float (image/table/caption) following a non-body section (such as
  *    `end-matter` / `references`) opens a new level-2 section.
  * Used only when one of these rules changes the rendered output; otherwise v4/v5/v6 stays.
  */
-export const SECTION_HIERARCHY_DOCUMENT_BUILDER = "source-order-leaves-v7";
+export const SECTION_HIERARCHY_V8_DOCUMENT_BUILDER = "source-order-leaves-v8";
 export const hasTableNotes = (bundle: ArchiveTextBundleV2) =>
   !!bundle.arrangement?.operations.some(
     (o) => o.kind === "caption" && o.relation === "table-note",
   );
-export const needsSectionHierarchyV7 = (
+export const needsSectionHierarchyV8 = (
   bundle: ArchiveTextBundleV2,
 ): boolean => {
   if (!bundle.arrangement) return false;
-  const legacyLevels = headingLevels(bundle, false);
-  const v7Levels = headingLevels(bundle, true);
-  if (legacyLevels.size !== v7Levels.size) return true;
-  for (const [id, level] of v7Levels)
+  const legacyLevels = headingLevels(bundle, "legacy");
+  const v8Levels = headingLevels(bundle, "v8");
+  if (legacyLevels.size !== v8Levels.size) return true;
+  for (const [id, level] of v8Levels)
     if (legacyLevels.get(id) !== level) return true;
   const rows = new Map(bundle.leaves.map((r) => [r.leaf.leaf_id, r]));
   const planned = arrangeSourceLayout(bundle, hasTableNotes(bundle));
@@ -61,7 +68,7 @@ export const needsSectionHierarchyV7 = (
     const d = first.destination;
     if (d.kind !== "assigned") continue;
     const info = planned.article_info.has(first.leaf.leaf_id);
-    const heading = v7Levels.has(first.leaf.leaf_id) && !info;
+    const heading = v8Levels.has(first.leaf.leaf_id) && !info;
     const float = [
       "footnote",
       "image",
@@ -70,7 +77,7 @@ export const needsSectionHierarchyV7 = (
       "equation",
     ].includes(first.leaf.type);
     if (heading) {
-      if (infoRun && !info && v7Levels.get(first.leaf.leaf_id)! > 2)
+      if (infoRun && !info && v8Levels.get(first.leaf.leaf_id)! > 2)
         return true;
       hasStack = true;
       activeRole = d.target.role;
@@ -81,11 +88,11 @@ export const needsSectionHierarchyV7 = (
         activeRole !== null &&
         !BODY_ROLES.has(activeRole) &&
         BODY_ROLES.has(d.target.role);
-      const v7NewRole =
+      const v8NewRole =
         activeRole !== d.target.role &&
         !node.out_of_flow &&
         (!float || bodyAfterNonBody);
-      if (hasStack && info === infoRun && !legacyNewRole && v7NewRole)
+      if (hasStack && info === infoRun && !legacyNewRole && v8NewRole)
         return true;
       if (!hasStack || info !== infoRun || legacyNewRole) {
         hasStack = true;
@@ -99,12 +106,12 @@ export const needsSectionHierarchyV7 = (
 export const arrangedBuilderFor = (
   bundle: ArchiveTextBundleV2,
 ):
-  | typeof SECTION_HIERARCHY_DOCUMENT_BUILDER
+  | typeof SECTION_HIERARCHY_V8_DOCUMENT_BUILDER
   | typeof TABLE_NOTE_DOCUMENT_BUILDER
   | typeof LONG_DOCUMENT_BUILDER
   | typeof ARRANGED_DOCUMENT_BUILDER =>
-  needsSectionHierarchyV7(bundle)
-    ? SECTION_HIERARCHY_DOCUMENT_BUILDER
+  needsSectionHierarchyV8(bundle)
+    ? SECTION_HIERARCHY_V8_DOCUMENT_BUILDER
     : hasTableNotes(bundle)
       ? TABLE_NOTE_DOCUMENT_BUILDER
       : longDocumentInfo(bundle.arrangement?.classification)
@@ -113,6 +120,7 @@ export const arrangedBuilderFor = (
 export const SOURCE_ORDER_DOCUMENT_BUILDER_V3 = "source-order-leaves-v3";
 export const LEGACY_ARRANGED_DOCUMENT_BUILDER = "arranged-leaves-v2";
 export const isArrangedBuilder = (value: string) =>
+  value === SECTION_HIERARCHY_V8_DOCUMENT_BUILDER ||
   value === SECTION_HIERARCHY_DOCUMENT_BUILDER ||
   value === TABLE_NOTE_DOCUMENT_BUILDER ||
   value === ARRANGED_DOCUMENT_BUILDER ||
@@ -135,9 +143,11 @@ export function renderArrangement(
   // Historical builders never accept the unreviewed values, even on long parts.
   const long = !!longDocumentInfo(value.arrangement?.classification);
   const v7 = builder === SECTION_HIERARCHY_DOCUMENT_BUILDER;
+  const v8 = builder === SECTION_HIERARCHY_V8_DOCUMENT_BUILDER;
+  const sectionRules = v7 || v8;
   if (
     builder !== LONG_DOCUMENT_BUILDER &&
-    !((builder === TABLE_NOTE_DOCUMENT_BUILDER || v7) && long) &&
+    !((builder === TABLE_NOTE_DOCUMENT_BUILDER || sectionRules) && long) &&
     value.leaves.some((row) => DRAFT_BASES.some((basis) => basis === row.basis))
   )
     throw Error("render-builder-basis-unsupported");
@@ -147,9 +157,9 @@ export function renderArrangement(
   const bundle = parseArchiveTextBundleV2(value);
   if (!bundle.arrangement) throw Error("arrangement-required");
   const rows = new Map(bundle.leaves.map((r) => [r.leaf.leaf_id, r])),
-    tableNotes = builder === TABLE_NOTE_DOCUMENT_BUILDER || v7,
+    tableNotes = builder === TABLE_NOTE_DOCUMENT_BUILDER || sectionRules,
     planned = arrangeSourceLayout(bundle, tableNotes),
-    levels = headingLevels(bundle, v7);
+    levels = headingLevels(bundle, v8 ? "v8" : v7 ? "v7" : "legacy");
   type Section = {
     -readonly [K in keyof DocumentStructureV2["sections"][number]]: DocumentStructureV2["sections"][number][K];
   };
@@ -202,7 +212,7 @@ export function renderArrangement(
         first.leaf.type,
       );
     const bodyAfterNonBody =
-      v7 &&
+      sectionRules &&
       activeRole !== null &&
       !BODY_ROLES.has(activeRole) &&
       BODY_ROLES.has(d.target.role);
@@ -211,7 +221,7 @@ export function renderArrangement(
       !node.out_of_flow &&
       (!float || bodyAfterNonBody);
     if (heading) {
-      if (v7 && infoRun && !info) {
+      if (sectionRules && infoRun && !info) {
         while (stack.length && stack.at(-1)!.level >= 2)
           stack.pop()!.end_utf8 = offset;
       }
@@ -325,7 +335,7 @@ export function renderArrangement(
   const markdown = Buffer.from(text),
     documentStructure = (
       builder === LONG_DOCUMENT_BUILDER ||
-        ((builder === TABLE_NOTE_DOCUMENT_BUILDER || v7) && long)
+        ((builder === TABLE_NOTE_DOCUMENT_BUILDER || sectionRules) && long)
         ? parseLongDocumentStructure
         : parseDocumentStructureV2
     )(
@@ -492,7 +502,8 @@ export function renderLeafPayload(
       (builder === ARRANGED_DOCUMENT_BUILDER ||
         builder === LONG_DOCUMENT_BUILDER ||
         builder === TABLE_NOTE_DOCUMENT_BUILDER ||
-        builder === SECTION_HIERARCHY_DOCUMENT_BUILDER) &&
+        builder === SECTION_HIERARCHY_DOCUMENT_BUILDER ||
+        builder === SECTION_HIERARCHY_V8_DOCUMENT_BUILDER) &&
       leaf.type === "equation" &&
       text.trim()
     )

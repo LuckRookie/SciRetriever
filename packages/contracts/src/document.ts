@@ -57,7 +57,8 @@ export interface ProofreadDocumentRepresentationInput {
     | "source-order-leaves-v4"
     | "source-order-leaves-v5"
     | "source-order-leaves-v6"
-    | "source-order-leaves-v7";
+    | "source-order-leaves-v7"
+    | "source-order-leaves-v8";
   readonly locator_scheme: "utf8-segment-v1";
   readonly markdown: ArtifactRef;
   readonly structure: ArtifactRef;
@@ -285,7 +286,8 @@ export function parseDocumentRepresentationInput(
       r.builder_version === "source-order-leaves-v4" ||
       r.builder_version === "source-order-leaves-v5" ||
       r.builder_version === "source-order-leaves-v6" ||
-      r.builder_version === "source-order-leaves-v7"
+      r.builder_version === "source-order-leaves-v7" ||
+      r.builder_version === "source-order-leaves-v8"
         ? r.builder_version
         : fail(),
     locator_scheme: "utf8-segment-v1",
