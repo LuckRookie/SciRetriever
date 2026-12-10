@@ -188,6 +188,85 @@ describe("Crossref REST metadata adapter", () => {
       }).searchTopicProvider("crossref", topicSearchQuery("broken"), 1),
     ).resolves.toMatchObject({ outcome: "FAILED", raw_item_count: 0 });
   });
+
+  it("bounds Crossref topic-search rows by min(pageSize, remaining) and paginates when limit exceeds pageSize", async () => {
+    const smallCalls: string[] = [];
+    const smallAdapter = new CrossrefRestAdapter({
+      origin: "https://api.crossref.test",
+      observationId: (() => {
+        let i = 0;
+        return () => `00000000-0000-4000-8004-${String(++i).padStart(12, "0")}`;
+      })(),
+      provenanceId: () => "00000000-0000-4000-8005-000000000001",
+      clock: () => "2026-09-11T00:00:00Z",
+      transport: {
+        async request(url) {
+          smallCalls.push(url);
+          const rows = Number(new URL(url).searchParams.get("rows"));
+          return {
+            status: "ok",
+            "message-type": "work-list",
+            message: {
+              items: Array.from({ length: rows }, (_, idx) =>
+                record(`10.1000/s-${idx + 1}`, `Small ${idx + 1}`),
+              ),
+              "next-cursor": "cursor-next",
+            },
+          };
+        },
+      },
+    });
+    const smallResult = await new MetadataService({
+      topic_search_ports: [smallAdapter],
+    }).searchTopicProvider("crossref", topicSearchQuery("catalysis"), 5);
+    expect(smallResult.outcome).toBe("SCAN_LIMIT_REACHED");
+    expect(smallResult.raw_item_count).toBe(5);
+    expect(smallCalls).toHaveLength(1);
+    expect(new URL(smallCalls[0]!).searchParams.get("rows")).toBe("5");
+
+    const pagedCalls: string[] = [];
+    const pagedAdapter = new CrossrefRestAdapter({
+      origin: "https://api.crossref.test",
+      pageSize: 2,
+      observationId: (() => {
+        let i = 0;
+        return () => `00000000-0000-4000-8006-${String(++i).padStart(12, "0")}`;
+      })(),
+      provenanceId: () => "00000000-0000-4000-8007-000000000001",
+      clock: () => "2026-09-11T00:00:00Z",
+      transport: {
+        async request(url) {
+          pagedCalls.push(url);
+          const pageIndex = pagedCalls.length;
+          const rows = Number(new URL(url).searchParams.get("rows"));
+          return {
+            status: "ok",
+            "message-type": "work-list",
+            message: {
+              items: Array.from({ length: rows }, (_, idx) =>
+                record(
+                  `10.1000/p${pageIndex}-${idx + 1}`,
+                  `Page ${pageIndex} Item ${idx + 1}`,
+                ),
+              ),
+              "next-cursor": `cursor-${pageIndex + 1}`,
+            },
+          };
+        },
+      },
+    });
+    const pagedResult = await new MetadataService({
+      topic_search_ports: [pagedAdapter],
+    }).searchTopicProvider("crossref", topicSearchQuery("catalysis"), 5);
+    expect(pagedResult.outcome).toBe("SCAN_LIMIT_REACHED");
+    expect(pagedResult.raw_item_count).toBe(5);
+    expect(
+      pagedCalls.map((url) => new URL(url).searchParams.get("rows")),
+    ).toEqual(["2", "2", "1"]);
+    expect(
+      pagedCalls.map((url) => new URL(url).searchParams.get("cursor")),
+    ).toEqual(["*", "cursor-2", "cursor-3"]);
+  });
 });
 
 it.each([

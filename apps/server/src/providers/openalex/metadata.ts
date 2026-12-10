@@ -341,8 +341,16 @@ export class OpenAlexRestAdapter
     this.provenanceId = options.provenanceId ?? randomUUID;
     this.clock = options.clock ?? (() => new Date().toISOString());
   }
-  open_topic_search(query: TopicSearchQuery): RawItemSession {
-    return this.session(false, query.query);
+  open_topic_search(
+    query: TopicSearchQuery,
+    scan_limit?: number,
+  ): RawItemSession {
+    if (
+      scan_limit !== undefined &&
+      (!Number.isSafeInteger(scan_limit) || scan_limit < 1)
+    )
+      throw new TypeError("OpenAlex scan limit must be a positive integer");
+    return this.session(false, query.query, scan_limit);
   }
   open_lookup(key: ProviderLiteratureKey): RawItemSession {
     return this.session(true, openAlexLookupId(key));
@@ -514,10 +522,15 @@ export class OpenAlexRestAdapter
       },
     };
   }
-  private session(lookup: boolean, value: string): RawItemSession {
+  private session(
+    lookup: boolean,
+    value: string,
+    scanLimit?: number,
+  ): RawItemSession {
     let next: string | null = null;
     let items: readonly unknown[] = [];
     let index = 0;
+    let delivered = 0;
     let exhausted = false;
     let fetched = false;
     const parametersHash = sha256(canonicalJsonBytes({ lookup, value }));
@@ -525,12 +538,19 @@ export class OpenAlexRestAdapter
       pull_raw_item: async () => {
         if (index < items.length) {
           const raw_item = items[index++]!;
+          delivered += 1;
           return {
             raw_item,
             source_exhausted_after: exhausted && index === items.length,
           };
         }
         if (exhausted) return null;
+        let requestedSize = this.pageSize;
+        if (!lookup && scanLimit !== undefined) {
+          const remaining = scanLimit - delivered;
+          if (remaining <= 0) return null;
+          requestedSize = Math.min(this.pageSize, remaining);
+        }
         const url = next?.startsWith("cursor:")
           ? new URL(`${this.origin.toString().replace(/\/$/u, "")}/works`)
           : next
@@ -540,7 +560,7 @@ export class OpenAlexRestAdapter
               );
         if (!lookup) {
           url.searchParams.set("search", value);
-          url.searchParams.set("per_page", String(this.pageSize));
+          url.searchParams.set("per_page", String(requestedSize));
           url.searchParams.set(
             "cursor",
             next?.startsWith("cursor:") ? next.slice("cursor:".length) : "*",
@@ -566,6 +586,7 @@ export class OpenAlexRestAdapter
         next = result.next;
         exhausted = next === null;
         const raw_item = items[index++]!;
+        delivered += 1;
         return {
           raw_item,
           source_exhausted_after: exhausted && index === items.length,

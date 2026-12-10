@@ -63,6 +63,7 @@ export interface TopicSearchPort {
   readonly provider_name: string;
   open_topic_search(
     query: TopicSearchQuery,
+    scan_limit?: number,
   ): RawItemSession | Promise<RawItemSession>;
 }
 export interface MetadataLookupPort {

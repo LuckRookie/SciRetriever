@@ -380,7 +380,7 @@ export class MetadataService {
       scanItems(
         providerName(provider),
         scan_limit,
-        () => port.open_topic_search(query),
+        () => port.open_topic_search(query, scan_limit),
         signal,
       ),
       onItem,

@@ -256,3 +256,97 @@ it("keeps concepts out of author keywords and filters level/score before taking 
     Array.from({ length: 8 }, (_, i) => `field ${11 - i}`),
   );
 });
+
+it("bounds OpenAlex topic-search per_page by min(pageSize, remaining) without altering cited-by paging", async () => {
+  const smallCalls: string[] = [];
+  const smallAdapter = new OpenAlexRestAdapter({
+    origin: "https://api.openalex.test",
+    observationId: (() => {
+      let i = 0;
+      return () => `00000000-0000-4000-8b00-${String(++i).padStart(12, "0")}`;
+    })(),
+    provenanceId: () => "00000000-0000-4000-8c00-000000000001",
+    clock: () => "2026-09-11T00:00:00Z",
+    transport: {
+      async request(url) {
+        smallCalls.push(url);
+        const perPage = Number(new URL(url).searchParams.get("per_page"));
+        return {
+          results: Array.from({ length: perPage }, (_, idx) =>
+            work(`WS${idx + 1}`, `Small ${idx + 1}`),
+          ),
+          meta: { next_cursor: "next" },
+        };
+      },
+    },
+  });
+  const smallResult = await new MetadataService({
+    topic_search_ports: [smallAdapter],
+  }).searchTopicProvider("openalex", topicSearchQuery("catalysis"), 5);
+  expect(smallResult.outcome).toBe("SCAN_LIMIT_REACHED");
+  expect(smallResult.raw_item_count).toBe(5);
+  expect(smallCalls).toHaveLength(1);
+  expect(new URL(smallCalls[0]!).searchParams.get("per_page")).toBe("5");
+
+  const pagedCalls: string[] = [];
+  const pagedAdapter = new OpenAlexRestAdapter({
+    origin: "https://api.openalex.test",
+    pageSize: 2,
+    observationId: (() => {
+      let i = 0;
+      return () => `00000000-0000-4000-8f00-${String(++i).padStart(12, "0")}`;
+    })(),
+    provenanceId: () => "00000000-0000-4000-9000-000000000001",
+    clock: () => "2026-09-11T00:00:00Z",
+    transport: {
+      async request(url) {
+        pagedCalls.push(url);
+        const pageIndex = pagedCalls.length;
+        const perPage = Number(new URL(url).searchParams.get("per_page"));
+        return {
+          results: Array.from({ length: perPage }, (_, idx) =>
+            work(`WP${pageIndex}_${idx + 1}`, `Page ${pageIndex} ${idx + 1}`),
+          ),
+          meta: { next_cursor: `cursor-${pageIndex + 1}` },
+        };
+      },
+    },
+  });
+  const pagedResult = await new MetadataService({
+    topic_search_ports: [pagedAdapter],
+  }).searchTopicProvider("openalex", topicSearchQuery("catalysis"), 5);
+  expect(pagedResult.outcome).toBe("SCAN_LIMIT_REACHED");
+  expect(pagedResult.raw_item_count).toBe(5);
+  expect(
+    pagedCalls.map((url) => new URL(url).searchParams.get("per_page")),
+  ).toEqual(["2", "2", "1"]);
+  expect(
+    pagedCalls.map((url) => new URL(url).searchParams.get("cursor")),
+  ).toEqual(["*", "cursor-2", "cursor-3"]);
+
+  // Cited-by pagination keeps full pageSize regardless of scan_limit.
+  const citeCalls: string[] = [];
+  const citeAdapter = new OpenAlexRestAdapter({
+    origin: "https://api.openalex.test",
+    pageSize: 2,
+    observationId: () => "00000000-0000-4000-9100-000000000001",
+    provenanceId: () => "00000000-0000-4000-9200-000000000001",
+    clock: () => "2026-09-11T00:00:00Z",
+    transport: {
+      async request(url) {
+        citeCalls.push(url);
+        return { results: [work("W2", "Citing")], meta: { next_cursor: null } };
+      },
+    },
+  });
+  const citeResult = await new MetadataService({
+    reference_query_ports: [citeAdapter],
+  }).queryReferencesProvider(
+    { direction: "cited-by", providers: [] },
+    "openalex",
+    [{ record_id: "https://openalex.org/W1", identifiers: [] }],
+    1,
+  );
+  expect(citeResult.raw_item_count).toBe(1);
+  expect(new URL(citeCalls[0]!).searchParams.get("per_page")).toBe("2");
+});

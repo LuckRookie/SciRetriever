@@ -112,7 +112,15 @@ export class CrossrefRestAdapter
     this.clock = options.clock ?? (() => new Date().toISOString());
   }
 
-  open_topic_search(query: TopicSearchQuery): RawItemSession {
+  open_topic_search(
+    query: TopicSearchQuery,
+    scan_limit?: number,
+  ): RawItemSession {
+    if (
+      scan_limit !== undefined &&
+      (!Number.isSafeInteger(scan_limit) || scan_limit < 1)
+    )
+      throw new TypeError("Crossref scan limit must be a positive integer");
     const parameters = {
       query: query.query,
       year_from: query.year_from,
@@ -122,25 +130,31 @@ export class CrossrefRestAdapter
     let cursor: string | null = "*";
     let items: readonly unknown[] = [];
     let index = 0;
+    let delivered = 0;
     let exhausted = false;
     let fetched = false;
     return {
       pull_raw_item: async () => {
         if (index < items.length) {
           const raw_item = items[index++]!;
+          delivered += 1;
           return {
             raw_item,
             source_exhausted_after: exhausted && index === items.length,
           };
         }
         if (exhausted) return null;
+        const remaining =
+          scan_limit === undefined ? this.size : scan_limit - delivered;
+        if (remaining <= 0) return null;
+        const rows = Math.min(this.size, remaining);
         const url = this.url("/works");
         url.searchParams.set("query.bibliographic", query.query);
         // Cursor pagination does not imply relevance ordering. Keep the topic
         // query ranked before applying the caller's bounded raw scan limit.
         url.searchParams.set("sort", "score");
         url.searchParams.set("order", "desc");
-        url.searchParams.set("rows", String(this.size));
+        url.searchParams.set("rows", String(rows));
         url.searchParams.set("cursor", cursor!);
         const filter = this.yearFilter(query);
         if (filter !== null) url.searchParams.set("filter", filter);
@@ -161,6 +175,7 @@ export class CrossrefRestAdapter
         cursor = page.nextCursor;
         exhausted = cursor === null;
         const raw_item = items[index++]!;
+        delivered += 1;
         return {
           raw_item,
           source_exhausted_after: exhausted && index === items.length,
