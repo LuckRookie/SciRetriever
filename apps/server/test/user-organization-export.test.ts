@@ -666,15 +666,33 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
     await client.connect(new SdkTransportAdapter(transport));
     remotes.push({ client, transport });
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const name of ["folders_query", "filters_query"])
-      expect(names).toContain(name);
-    for (const [name, args] of [
-      ["folders_query", command()],
-      ["filters_query", filterCommand],
-    ] as const) {
-      const result = await client.callTool({ name, arguments: args });
-      expect(result.isError).not.toBe(true);
-    }
+    expect(names).toContain("folders_query");
+    expect(names).toContain("more_tools");
+    expect(names).toContain("call_tool");
+    expect(names).not.toContain("filters_query");
+    // filters_query is an on-demand organize tool over HTTP (ADR 0078).
+    const organize = await client.callTool({
+      name: "more_tools",
+      arguments: { topic: "organize" },
+    });
+    expect(organize.isError).not.toBe(true);
+    expect(
+      (
+        organize.structuredContent as {
+          result: { tools: { name: string }[] };
+        }
+      ).result.tools.map((t) => t.name),
+    ).toContain("filters_query");
+    const foldersResult = await client.callTool({
+      name: "folders_query",
+      arguments: command(),
+    });
+    expect(foldersResult.isError).not.toBe(true);
+    const filtersResult = await client.callTool({
+      name: "call_tool",
+      arguments: { name: "filters_query", arguments: filterCommand },
+    });
+    expect(filtersResult.isError).not.toBe(true);
     const direct = await fetch(web.origin + "/api/v1/query/folders-export", {
       method: "POST",
       headers: {
@@ -727,7 +745,13 @@ it("returns identical Web, CLI and actual stdio/HTTP MCP exports and preserves W
         ),
       ).toEqual(expected);
       for (const client of [local, remotes[0]!.client]) {
-        const response = await client.callTool({ name, arguments: args });
+        const response =
+          client === remotes[0]!.client && name === "filters_query"
+            ? await client.callTool({
+                name: "call_tool",
+                arguments: { name, arguments: args },
+              })
+            : await client.callTool({ name, arguments: args });
         expect(response.isError).not.toBe(true);
         expect(
           withoutTime(

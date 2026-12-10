@@ -213,6 +213,7 @@ describe("application composition", () => {
         connection_mode: "remote",
         model_identity: "mineru-fixture",
         remote_upload_authorized: true,
+        shared: false,
       });
     } finally {
       await application.close();

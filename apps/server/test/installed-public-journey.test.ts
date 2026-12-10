@@ -286,7 +286,7 @@ async function installedBrowserJourney(
     // longer than the default one-second poll to replace 正在打开….
     await expect
       .poll(() => ui.getByRole("main").textContent(), { timeout: 20_000 })
-      .toContain("没有正在使用的会话");
+      .toContain("尚无使用中的会话");
     for (const path of [
       "/reader/pdf.worker.mjs",
       "/reader/katex.css",

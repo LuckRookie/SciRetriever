@@ -7,10 +7,7 @@ import { fileURLToPath } from "node:url";
 import { readlink, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import {
-  workbenchLogin,
-  workbenchTestAccess,
-} from "./workbench-auth-fixture.js";
+import { portalLogin, workbenchTestAccess } from "./workbench-auth-fixture.js";
 
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -50,9 +47,13 @@ it("builds a Python-free portable runtime and executes its bundled Node CLI", as
       node_version: string;
     };
     expect(manifest.node_version).toBe(process.version);
+    // dist/agent-access/connection.py is the downloadable agent script served to
+    // callers (f27706e7 / 15a6ce4f), not runtime Python; all other .py files stay forbidden.
     expect(
-      manifest.files.some((file) =>
-        /(?:^|\/)python(?:\d|$)|\.py[co]?$/u.test(file.path),
+      manifest.files.some(
+        (file) =>
+          !file.path.endsWith("/dist/agent-access/connection.py") &&
+          /(?:^|\/)python(?:\d|$)|\.py[co]?$/u.test(file.path),
       ),
     ).toBe(false);
     expect(
@@ -268,7 +269,8 @@ it("builds a Python-free portable runtime and executes its bundled Node CLI", as
       const origin = new URL(
         ready[0]!.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
       ).origin;
-      const auth = await workbenchLogin(origin),
+      // `sciretriever web` starts the supervised portal server (ca01ee6d), so login uses portalLogin.
+      const auth = await portalLogin(origin),
         root = await fetch(origin, { headers: { Cookie: auth } });
       const cookie = `${auth}; ${root.headers
         .getSetCookie()

@@ -1020,3 +1020,82 @@ it("short-circuits step-2 lookup on the first verified provider, skips failed pr
   ).rejects.toThrow();
   expect(seenSignal).toBe(controller.signal);
 });
+
+it("does not write duplicates or reject preview() once admission has moved the batch past previewable states", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sciretriever-preview-race-"));
+  const app = await createApplication(root, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  try {
+    const batch = await app.importSessions.create(
+      { format: "file", source: null, scope: "Synthetic" },
+      { kind: "local", origin: "cli" },
+    );
+    await app.importSessions.receiveFileItem(
+      batch.batch_id,
+      "race.pdf",
+      null,
+      bytes(
+        recognitionPdf({
+          info: { title: "Preview Race Paper" },
+          pages: [[{ text: "Preview race synthetic body" }]],
+        }),
+      ),
+    );
+    // Wait until recognition finishes with autoAdmit disabled so the batch stays in collecting.
+    await vi.waitFor(
+      async () =>
+        expect(
+          (
+            await app.importSessions.preview(batch.batch_id, {
+              autoAdmit: false,
+            })
+          ).recognition.state,
+        ).toBe("done"),
+      { timeout: 20000, interval: 30 },
+    );
+    // Deterministically advance the batch while preview() is mid-flight right before
+    // its duplicates write, reproducing the race with run-through admission.
+    const findReal = app.importSessions.possibleDuplicates.find.bind(
+      app.importSessions.possibleDuplicates,
+    );
+    const findSpy = vi
+      .spyOn(app.importSessions.possibleDuplicates, "find")
+      .mockImplementationOnce(async (...args) => {
+        const result = await findReal(...args);
+        await app.importSessions.confirm(batch.batch_id);
+        return result;
+      });
+    const writeSpy = vi.spyOn(app.importSessions.fileItems, "write");
+    try {
+      const raced = await app.importSessions.preview(batch.batch_id, {
+        autoAdmit: false,
+      });
+      expect(raced.batch.state).toBe("finished");
+      expect(raced.recognition.state).toBe("done");
+      expect(
+        writeSpy.mock.calls.filter(
+          ([action]) =>
+            action.kind === "duplicates" && action.batch_id === batch.batch_id,
+        ),
+      ).toHaveLength(1); // only confirm()'s own admission write, none from preview()
+    } finally {
+      findSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
+    // Calling preview() again after the batch finished performs zero writes and returns current state.
+    const postWriteSpy = vi.spyOn(app.importSessions.fileItems, "write");
+    try {
+      const after = await app.importSessions.preview(batch.batch_id);
+      expect(after.batch.state).toBe("finished");
+      expect(after.recognition.state).toBe("done");
+      expect(postWriteSpy).not.toHaveBeenCalled();
+    } finally {
+      postWriteSpy.mockRestore();
+    }
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 40000);

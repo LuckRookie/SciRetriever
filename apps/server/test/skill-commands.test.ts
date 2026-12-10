@@ -459,20 +459,46 @@ it("executes every import.md skill command against a synthetic production HTTP l
     const unified = await shell(
       `python3 "$SKILL_DIR/scripts/import_files.py" --folder "导入测试夹" "${bundleDir}"`,
     );
-    expect(unified).toContain("批次编号：");
-    expect(unified).toContain("未配对的文件 1 个，未交的文件 1 个");
-    expect(unified).toContain("orphan.pdf");
+    // Spec 6.4.19 (a7614492): import_files.py splits one run into batches —
+    // orphan.pdf goes to its own file batch (with path_folders) while export.bib
+    // takes only the PDFs it references, so neither batch reports unpaired files.
+    expect(unified).toContain("--- 批次 1/2（1 个 PDF）---");
+    expect(unified).toContain(
+      "--- 批次 2/2（导出文件 export.bib 与 1 个 PDF）---",
+    );
+    const unifiedBatchIds = [
+      ...unified.matchAll(/批次编号：([0-9a-f-]+)/gu),
+    ].map((m) => m[1]!);
+    expect(unifiedBatchIds).toHaveLength(2);
+    expect(unified).toContain("未配对的文件 0 个，未交的文件 1 个");
     expect(unified).toContain("absent.pdf");
     expect(unified).toContain("readme.txt");
     expect(unified.includes(bundleDir)).toBe(false);
+    const batch1Items = await env.app.importSessions.items(unifiedBatchIds[0]!);
+    expect(batch1Items.items.map((item) => item.file_name)).toContain(
+      "orphan.pdf",
+    );
     const listedFolders = (await env.app.folders.query({
       operation: "list",
       request: {},
-    })) as { items: { folder_id: string; own_count: number }[] };
+    })) as {
+      items: {
+        folder_id: string;
+        name: string;
+        parent_id: string | null;
+        own_count: number;
+      }[];
+    };
     expect(
       listedFolders.items.find((f) => f.folder_id === createdFolder.folder_id)
         ?.own_count,
     ).toBe(2);
+    expect(
+      listedFolders.items.find(
+        (f) =>
+          f.parent_id === createdFolder.folder_id && f.name === "import-bundle",
+      )?.own_count,
+    ).toBe(1);
 
     // MCP over Streamable HTTP + connection.py mcp --args-file.
     const argsFile = join(WORK_DIR, "mcp-args.json");

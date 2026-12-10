@@ -2120,9 +2120,8 @@ export class ImportSessionService extends ImportSessionReadService {
   preview(id: string, options?: { readonly autoAdmit?: boolean }) {
     const autoAdmit = options?.autoAdmit !== false;
     return this.tracked(async () => {
-      let s = await this.stored(id);
-      if (s.state === "running" || s.state === "finished") {
-        const batch = await this.project(s);
+      const previewMovedOn = async (current: StoredImportSession) => {
+        const batch = await this.project(current);
         const all = await this.fileItems.read<StoredIntakeItem[]>({
           kind: "all",
           batch_id: id,
@@ -2131,12 +2130,12 @@ export class ImportSessionService extends ImportSessionReadService {
         const lookup = all.filter((i) => i.origin === "data" && i.work?.lookup);
         const rec = this.progress(id, files, lookup);
         const summary =
-          s.state === "running" && !s.metadata_complete
+          current.state === "running" && !current.metadata_complete
             ? withCluesUnread(
-                { ...blank(s.path_folders), ...s.summary },
-                s.path_folders,
+                { ...blank(current.path_folders), ...current.summary },
+                current.path_folders,
               )
-            : await this.summary(s);
+            : await this.summary(current);
         return {
           batch,
           estimated: true as const,
@@ -2148,29 +2147,56 @@ export class ImportSessionService extends ImportSessionReadService {
             current: null,
           },
         };
-      }
+      };
+      let s = await this.stored(id);
+      if (s.state === "running" || s.state === "finished")
+        return previewMovedOn(s);
       if (
         this.stopping.has(id) ||
         !["collecting", "awaiting-confirmation"].includes(s.state)
       )
         throw new ImportSessionError("intake-batch-state");
-      const prepared = await this.prepare(s),
-        summary = prepared.summary,
+      let prepared: Awaited<ReturnType<ImportSessionService["prepare"]>>;
+      try {
+        prepared = await this.prepare(s);
+      } catch (error) {
+        if (
+          error instanceof ImportSessionError &&
+          error.code === "intake-batch-state"
+        ) {
+          const latest = await this.stored(id);
+          if (latest.state === "running" || latest.state === "finished")
+            return previewMovedOn(latest);
+        }
+        throw error;
+      }
+      const summary = prepared.summary,
         hasContent =
           prepared.parts.length > 0 || prepared.fileItems.items.length > 0;
       if (this.stopping.has(id))
         throw new ImportSessionError("intake-batch-state");
+      s = await this.stored(id);
+      if (s.state === "running" || s.state === "finished")
+        return previewMovedOn(s);
       if (hasContent && !s.recognition_started) {
-        await this.writes.run(() =>
-          this.write({
+        s = await this.writes.run(async () => {
+          const latest = await this.stored(id);
+          if (
+            latest.recognition_started ||
+            !["collecting", "awaiting-confirmation"].includes(latest.state)
+          )
+            return latest;
+          await this.write({
             op: "recognition-started",
             batch_id: id,
             started: true,
             now: new Date(this.now()).toISOString(),
-          }),
-        );
-        s = await this.stored(id);
+          });
+          return this.stored(id);
+        });
       }
+      if (s.state === "running" || s.state === "finished")
+        return previewMovedOn(s);
       if (
         this.stopping.has(id) ||
         !["collecting", "awaiting-confirmation"].includes(s.state)
@@ -2256,7 +2282,14 @@ export class ImportSessionService extends ImportSessionReadService {
                 ? decision.literature_id
                 : null;
             if ((namedResult.recognition.literature_id ?? null) !== existing) {
-              const updated = await this.writes.run(async () => {
+              const outcome = await this.writes.run(async () => {
+                const latest = await this.stored(id);
+                if (
+                  !["collecting", "awaiting-confirmation"].includes(
+                    latest.state,
+                  )
+                )
+                  return { moved: latest as StoredImportSession };
                 // Only the match changes; a decision made meanwhile is kept.
                 const current = await this.fileItems.read<StoredIntakeItem>({
                   kind: "one",
@@ -2269,28 +2302,38 @@ export class ImportSessionService extends ImportSessionReadService {
                   result.recognition.state !== "recognized" ||
                   hash(result.metadata) !== hash(namedResult.metadata)
                 )
-                  return current;
-                return this.fileItems.write<StoredIntakeItem>({
-                  kind: "update",
-                  batch_id: id,
-                  item_id: current.item_id,
-                  work: {
-                    ...current.work!,
-                    result: {
-                      ...result,
-                      recognition: {
-                        ...result.recognition,
-                        literature_id:
-                          existing === null
-                            ? null
-                            : parseLiteratureId(existing),
+                  return { updated: current };
+                return {
+                  updated: await this.fileItems.write<StoredIntakeItem>({
+                    kind: "update",
+                    batch_id: id,
+                    item_id: current.item_id,
+                    work: {
+                      ...current.work!,
+                      result: {
+                        ...result,
+                        recognition: {
+                          ...result.recognition,
+                          literature_id:
+                            existing === null
+                              ? null
+                              : parseLiteratureId(existing),
+                        },
                       },
                     },
-                  },
-                  now: new Date(this.now()).toISOString(),
-                });
+                    now: new Date(this.now()).toISOString(),
+                  }),
+                };
               });
-              prepared.lookup.set(updated.item_id, updated);
+              if ("moved" in outcome) {
+                if (
+                  outcome.moved.state === "running" ||
+                  outcome.moved.state === "finished"
+                )
+                  return previewMovedOn(outcome.moved);
+                throw new ImportSessionError("intake-batch-state");
+              }
+              prepared.lookup.set(outcome.updated.item_id, outcome.updated);
             }
           }
           if (decision.disposition === "conflict") {
@@ -2316,15 +2359,29 @@ export class ImportSessionService extends ImportSessionReadService {
               sequence === IMPORT_LIMITS.parts
                 ? record.external_id
                 : intakeId(["intake-item", id, sequence, item.record_index]);
-            await this.writes.run(() =>
-              this.fileItems.write({
+            const moved = await this.writes.run(async () => {
+              const latest = await this.stored(id);
+              // Do not mutate intake_items once admission has moved the batch
+              // past previewable states (avoids both intake-batch-state errors
+              // in preview() and intake-data-changed failures in running admission).
+              if (
+                !["collecting", "awaiting-confirmation"].includes(latest.state)
+              )
+                return latest;
+              await this.fileItems.write({
                 kind: "duplicates",
                 batch_id: id,
                 item_id: itemId,
                 candidates,
                 now: new Date(this.now()).toISOString(),
-              }),
-            );
+              });
+              return null;
+            });
+            if (moved) {
+              if (moved.state === "running" || moved.state === "finished")
+                return previewMovedOn(moved);
+              throw new ImportSessionError("intake-batch-state");
+            }
             if (candidates.length) {
               (summary.records as { possible_duplicates: number })
                 .possible_duplicates++;
@@ -2404,10 +2461,22 @@ export class ImportSessionService extends ImportSessionReadService {
       );
       if (this.stopping.has(id))
         throw new ImportSessionError("intake-batch-state");
-      const batch =
-        autoAdmit && hasContent && recognition.state === "done"
-          ? await this.confirmInBackground(id)
-          : await this.project(s);
+      let batch: IntakeBatch;
+      if (autoAdmit && hasContent && recognition.state === "done") {
+        try {
+          batch = await this.confirmInBackground(id);
+        } catch (error) {
+          if (
+            error instanceof ImportSessionError &&
+            ["intake-batch-state", "intake-data-changed"].includes(error.code)
+          ) {
+            const latest = await this.stored(id);
+            if (latest.state === "running" || latest.state === "finished")
+              return previewMovedOn(latest);
+          }
+          throw error;
+        }
+      } else batch = await this.project(s);
       return {
         batch,
         estimated: true as const,
