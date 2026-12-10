@@ -648,3 +648,170 @@ it("drops an invalid compound tag with a count while keeping valid tags, and pre
     await e.close();
   }
 }, 30_000);
+
+it("skips invalid consolidation set-parent while applying later valid ops, passes has_children, and advances past own writes", async () => {
+  let root = "",
+    child = "",
+    grandchildCandidate = "",
+    siblingChild = "",
+    siblingParent = "";
+  let seenTags: {
+    tag_id: string;
+    parent_id: string | null;
+    has_children: boolean;
+  }[] = [];
+  let calls = 0;
+  const model: TagModel = {
+    identity: "f".repeat(64),
+    async run(task, input) {
+      expect(task).toBe("consolidate");
+      calls++;
+      seenTags = (
+        input as {
+          tags: {
+            tag_id: string;
+            parent_id: string | null;
+            has_children: boolean;
+          }[];
+        }
+      ).tags;
+      return {
+        value: {
+          operations: [
+            // Invalid 3-level hierarchy: child already has parent `root`.
+            {
+              mutation: {
+                op: "set-parent",
+                tag_id: grandchildCandidate,
+                parent_id: child,
+              },
+              reason: "Attempt 3-level parent",
+            },
+            // Valid 2-level hierarchy: must still apply even though op 1 was skipped.
+            {
+              mutation: {
+                op: "set-parent",
+                tag_id: siblingChild,
+                parent_id: siblingParent,
+              },
+              reason: "Valid 2-level parent",
+            },
+          ],
+        },
+        usage,
+      };
+    },
+  };
+  const e = await tagFixture(model);
+  try {
+    root = await e.create("Materials synthesis");
+    child = await e.create("Diamond growth");
+    const v1 = (await e.tags.state()).version;
+    await e.tags.change({
+      mutation: { op: "set-parent", tag_id: child, parent_id: root },
+      expected_version: v1,
+      reason: "Initial 2-level link",
+    });
+    grandchildCandidate = await e.create("Diamond CVD");
+    siblingParent = await e.create("Surface bonding");
+    siblingChild = await e.create("Dangling bonds");
+
+    const result = await e.tags.consolidate();
+    expect(calls).toBe(1);
+    // Input must accurately mark has_children for root/child/leaf tags.
+    expect(seenTags.find((t) => t.tag_id === root)?.has_children).toBe(true);
+    expect(seenTags.find((t) => t.tag_id === child)?.has_children).toBe(false);
+    expect(
+      seenTags.find((t) => t.tag_id === grandchildCandidate)?.has_children,
+    ).toBe(false);
+    // Invalid op recorded in skipped; later valid op applied.
+    expect(result.skipped_count).toBe(1);
+    expect(result.skipped).toEqual([
+      {
+        op: "set-parent",
+        tag_id: grandchildCandidate,
+        code: "tag-hierarchy-invalid",
+        reason: "Attempt 3-level parent",
+      },
+    ]);
+    expect(result.changed_count).toBe(1);
+    expect((await e.tags.get(grandchildCandidate))!.tag.parent_id).toBeNull();
+    expect((await e.tags.get(siblingChild))!.tag.parent_id).toBe(siblingParent);
+    // consolidated_version advances past consolidation's own written version.
+    const state = await e.tags.state();
+    expect(state.consolidated_version).toBe(state.version);
+    expect(result.through_version).toBe(state.version);
+
+    // Calling consolidate again does NOT re-read consolidation's own writes.
+    const second = await e.tags.consolidate();
+    expect(calls).toBe(1);
+    expect(second.changed_count).toBe(0);
+    expect(second.skipped_count).toBe(0);
+    expect(second.usage.calls).toBe(0);
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("ignores prior consolidation-actor changes without calling the model and still throws unexpected errors", async () => {
+  let calls = 0;
+  let throwUnexpected = false;
+  let tagA = "",
+    tagB = "";
+  const model: TagModel = {
+    identity: "1".repeat(64),
+    async run(task) {
+      expect(task).toBe("consolidate");
+      calls++;
+      if (throwUnexpected) throw new Error("unexpected-transport-failure");
+      return {
+        value: {
+          operations: [
+            {
+              mutation: { op: "set-parent", tag_id: tagA, parent_id: tagB },
+              reason: "Link tags",
+            },
+          ],
+        },
+        usage,
+      };
+    },
+  };
+  const e = await tagFixture(model);
+  try {
+    tagA = await e.create("Alpha topic");
+    tagB = await e.create("Beta topic");
+    // Advance consolidated_version to current, then record a consolidation-actor change directly
+    // (simulating a leftover consolidation write behind a stuck watermark).
+    const before = (await e.tags.state()).version;
+    await e.app.database.tags("consolidated", { version: before });
+    await e.tags.change(
+      {
+        mutation: { op: "set-category", tag_id: tagA, category: "chemistry" },
+        expected_version: before,
+        reason: "Prior consolidation write",
+      },
+      "consolidation",
+    );
+    const afterWrite = await e.tags.state();
+    expect(afterWrite.version).toBe(before + 1);
+    expect(afterWrite.consolidated_version).toBe(before);
+
+    // consolidate() sees only consolidation-actor changes: advances watermark with 0 model calls.
+    const res = await e.tags.consolidate();
+    expect(calls).toBe(0);
+    expect(res.changed_count).toBe(0);
+    expect((await e.tags.state()).consolidated_version).toBe(
+      afterWrite.version,
+    );
+
+    // Unexpected errors are NOT swallowed into skipped.
+    await e.create("Gamma topic");
+    throwUnexpected = true;
+    await expect(e.tags.consolidate()).rejects.toThrow(
+      "unexpected-transport-failure",
+    );
+  } finally {
+    await e.close();
+  }
+}, 30_000);

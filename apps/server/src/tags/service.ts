@@ -43,6 +43,21 @@ export interface TagPage {
   readonly total: number;
   readonly next_offset: number | null;
 }
+/** Validation errors caused by an invalid model consolidation proposal; skip the operation and continue. */
+const CONSOLIDATION_SKIPPABLE_ERRORS = new Set([
+  "tag-hierarchy-invalid",
+  "tag-unavailable",
+  "tag-name-conflict",
+  "tag-alias-limit",
+  "tag-compound-name-invalid",
+  "tags-invalid",
+]);
+export interface ConsolidationSkippedOperation {
+  readonly op: string;
+  readonly tag_id: string | null;
+  readonly code: string;
+  readonly reason: string;
+}
 function vocabularyTag({ uses, ...tag }: TagListItem): Tag {
   void uses;
   return tag;
@@ -583,32 +598,51 @@ export class TagService {
   async consolidate(signal?: AbortSignal) {
     const through = (await this.state(signal)).version;
     const changes: VocabularyChange[] = [];
+    const skipped: ConsolidationSkippedOperation[] = [];
+    const ownVersions = new Set<number>();
     const usage: TagUsageTotal = {
       calls: 0,
       input_tokens: 0,
       output_tokens: 0,
     };
-    let changedCount = 0;
+    let changedCount = 0,
+      skippedCount = 0;
     try {
       while ((await this.state(signal)).consolidated_version < through) {
         if (signal?.aborted) throw new TagError("tag-cancelled");
         const page = await this.consolidatePage(through, signal);
+        if (!page.advanced) break;
         changedCount += page.changes.length;
+        skippedCount += page.skipped.length;
+        for (const change of page.changes) ownVersions.add(change.version);
         changes.push(
           ...page.changes.slice(0, Math.max(0, 50 - changes.length)),
         );
+        skipped.push(
+          ...page.skipped.slice(0, Math.max(0, 50 - skipped.length)),
+        );
         addTagUsage(usage, page.usage);
       }
+      let consolidated = (await this.state(signal)).consolidated_version;
+      let next = consolidated;
+      while (ownVersions.has(next + 1)) next++;
+      if (next > consolidated) {
+        await this.database.tags("consolidated", { version: next }, signal);
+        consolidated = next;
+      }
+      return {
+        changes,
+        changed_count: changedCount,
+        changes_truncated: changedCount > changes.length,
+        skipped,
+        skipped_count: skippedCount,
+        skipped_truncated: skippedCount > skipped.length,
+        through_version: Math.max(through, consolidated),
+        usage,
+      };
     } catch (error) {
       throw attachTagFailureOutput(error, usage);
     }
-    return {
-      changes,
-      changed_count: changedCount,
-      changes_truncated: changedCount > changes.length,
-      through_version: through,
-      usage,
-    };
   }
   private async consolidatePage(through: number, signal?: AbortSignal) {
     const state = await this.state(signal),
@@ -617,12 +651,27 @@ export class TagService {
       ).filter((c) => c.version <= through);
     if (!changes.length)
       return {
-        changes: [],
+        changes: [] as VocabularyChange[],
+        skipped: [] as ConsolidationSkippedOperation[],
         usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
+        advanced: false,
       };
+    const pageEnd = changes.at(-1)!.version;
+    const externalChanges = changes.filter((c) => c.actor !== "consolidation");
+    if (!externalChanges.length) {
+      await this.database.tags("consolidated", { version: pageEnd }, signal);
+      return {
+        changes: [] as VocabularyChange[],
+        skipped: [] as ConsolidationSkippedOperation[],
+        usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
+        advanced: true,
+      };
+    }
     const model = this.requireModel();
     const ids = [
-        ...new Set(changes.flatMap((c) => c.inverse.map((i) => i.tag_id))),
+        ...new Set(
+          externalChanges.flatMap((c) => c.inverse.map((i) => i.tag_id)),
+        ),
       ],
       tags: Tag[] = [];
     for (const id of ids) {
@@ -643,14 +692,28 @@ export class TagService {
       }
     }
     const unique = [...new Map(tags.map((t) => [t.tag_id, t])).values()];
+    const knownParents = new Set(
+      unique.map((t) => t.parent_id).filter((id): id is string => id !== null),
+    );
+    const consolidateTags = await Promise.all(
+      unique.map(async (t) => ({
+        ...t,
+        has_children:
+          t.parent_id !== null
+            ? false
+            : knownParents.has(t.tag_id) ||
+              (await this.list({ parent_id: t.tag_id, limit: 1 }, signal))
+                .total > 0,
+      })),
+    );
     const pageUsage: TagUsageTotal = {
       calls: 0,
       input_tokens: 0,
       output_tokens: 0,
     };
     try {
-      const reply = unique.length
-        ? await model.run("consolidate", { tags: unique }, signal)
+      const reply = consolidateTags.length
+        ? await model.run("consolidate", { tags: consolidateTags }, signal)
         : {
             value: { operations: [] },
             usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
@@ -660,29 +723,56 @@ export class TagService {
       if (!Array.isArray(value.operations) || value.operations.length > 200)
         throw new TagError("tag-output-limit");
       const results: VocabularyChange[] = [];
+      const skipped: ConsolidationSkippedOperation[] = [];
       for (const candidate of value.operations) {
         const item = tagRecord(candidate, ["mutation", "reason"]),
-          mutation = parseVocabularyMutation(item.mutation);
-        if (
-          !["merge", "set-parent", "set-category", "edit-definition"].includes(
-            mutation.op,
-          ) ||
-          !("tag_id" in mutation) ||
-          !unique.some((t) => t.tag_id === mutation.tag_id)
-        )
-          throw new TagError("tags-invalid");
-        const current = await this.state(signal);
-        results.push(
-          await this.change(
-            {
-              mutation,
-              reason: tagText(item.reason),
-              expected_version: current.version,
-            },
-            "consolidation",
-            signal,
-          ),
-        );
+          mutation = parseVocabularyMutation(item.mutation),
+          reason = tagText(item.reason);
+        const tagId = "tag_id" in mutation ? mutation.tag_id : null;
+        try {
+          if (
+            ![
+              "merge",
+              "set-parent",
+              "set-category",
+              "edit-definition",
+            ].includes(mutation.op) ||
+            tagId === null ||
+            !unique.some((t) => t.tag_id === tagId) ||
+            (mutation.op === "merge" &&
+              !unique.some((t) => t.tag_id === mutation.into)) ||
+            (mutation.op === "set-parent" &&
+              mutation.parent_id !== null &&
+              !unique.some((t) => t.tag_id === mutation.parent_id))
+          )
+            throw new TagError("tags-invalid");
+          const current = await this.state(signal);
+          results.push(
+            await this.change(
+              {
+                mutation,
+                reason,
+                expected_version: current.version,
+              },
+              "consolidation",
+              signal,
+            ),
+          );
+        } catch (error) {
+          if (
+            error instanceof TagError &&
+            CONSOLIDATION_SKIPPABLE_ERRORS.has(error.code)
+          ) {
+            skipped.push({
+              op: mutation.op,
+              tag_id: tagId,
+              code: error.code,
+              reason,
+            });
+            continue;
+          }
+          throw error;
+        }
       }
       for (const change of results)
         if (
@@ -698,12 +788,11 @@ export class TagService {
           );
           if ("usage" in checked) addTagUsage(pageUsage, checked.usage);
         }
-      await this.database.tags(
-        "consolidated",
-        { version: changes.at(-1)!.version },
-        signal,
-      );
-      return { changes: results, usage: pageUsage };
+      let advanceTo = pageEnd;
+      for (const change of results)
+        if (change.version === advanceTo + 1) advanceTo = change.version;
+      await this.database.tags("consolidated", { version: advanceTo }, signal);
+      return { changes: results, skipped, usage: pageUsage, advanced: true };
     } catch (error) {
       throw attachTagFailureOutput(error, pageUsage);
     }
