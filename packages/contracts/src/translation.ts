@@ -392,7 +392,7 @@ export function parseDocumentTranslateRequest(
  * Translated-page clean PDF and layout geometry (ADR 0083, document spec 9.10).
  * Replaces white-box overlay with glyph-removed clean PDF + structured flow groups.
  */
-export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v4" as const;
+export const TRANSLATED_PAGE_RULE_VERSION = "translated-page-v5" as const;
 export const TRANSLATED_PAGE_CACHE_LIMIT = 50;
 
 export type TranslatedPageStatus = "ok" | "no-text-layer" | "verify-failed";
@@ -431,6 +431,8 @@ export interface TranslatedPageItem {
   readonly continues?: string | null;
   /** Sliced translation for this part when a single leaf splits into multiple separated clusters on the page; absent/null when the full leaf translation applies. */
   readonly translation?: string | null;
+  /** Hanging list bullet or enumerator extracted from the PDF text layer left of hang_x (v5+; null when none). */
+  readonly marker?: string | null;
 }
 
 export interface TranslatedPageGroup {
@@ -546,6 +548,7 @@ export function parseTranslatedPageLayoutPage(
       const hasContinues = isObj && Object.hasOwn(it as object, "continues");
       const hasTranslation =
         isObj && Object.hasOwn(it as object, "translation");
+      const hasMarker = isObj && Object.hasOwn(it as object, "marker");
       const expectedKeys = [
         "leaf_id",
         "lines",
@@ -563,6 +566,7 @@ export function parseTranslatedPageLayoutPage(
         "trailing",
         ...(hasContinues ? ["continues"] : []),
         ...(hasTranslation ? ["translation"] : []),
+        ...(hasMarker ? ["marker"] : []),
       ];
       const ir = exactRecord(it, expectedKeys);
       if (
@@ -582,7 +586,12 @@ export function parseTranslatedPageLayoutPage(
         (hasTranslation &&
           ir.translation !== null &&
           (typeof ir.translation !== "string" ||
-            ir.translation.length > 65_536))
+            ir.translation.length > 65_536)) ||
+        (hasMarker &&
+          ir.marker !== null &&
+          (typeof ir.marker !== "string" ||
+            ir.marker.trim().length === 0 ||
+            [...ir.marker].length > 6))
       )
         throw new ContractValidationError();
       const color_runs = hasColorRuns
@@ -590,6 +599,9 @@ export function parseTranslatedPageLayoutPage(
         : Object.freeze([]);
       const continues: string | null = hasContinues
         ? (ir.continues as string | null)
+        : null;
+      const marker: string | null = hasMarker
+        ? (ir.marker as string | null)
         : null;
       let trailing: TranslatedPageTrailing | null = null;
       if (ir.trailing !== null) {
@@ -623,6 +635,7 @@ export function parseTranslatedPageLayoutPage(
         line_pitch: finiteNum(ir.line_pitch),
         trailing,
         continues,
+        marker,
         ...(hasTranslation
           ? { translation: ir.translation as string | null }
           : {}),

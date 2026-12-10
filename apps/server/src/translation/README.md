@@ -8,7 +8,7 @@
 - `document.ts`：建档的 `translate` 一步（`DocumentTranslationService`）与译文/对齐的登记和文件（`DocumentTranslationStore`）。这一步先译全文，再交给 `layers/` 的 `DocumentLayersService.translate` 写阅读层的译文部分。
 - `alignment.ts`：建档的 `align` 一步（`DocumentAlignmentService`），把已存全文译文与校订稿 Markdown 按小块对齐，产出每对原文与译文的 UTF-8 字节范围。
 - `fulltext.ts`、`source.ts`：PDF 视图的对照翻译，读库里的译文与块级对齐，不请求模型。
-- `translated-page-mupdf.ts`、`translated-page-layout.ts`、`translated-page.ts`：译文页的净底 PDF 与排版数据（`translated-page-v4`）。经内置 MuPDF（复用 `proofread/mupdf.ts`）按页窗口（默认本页及其后 3 页一次提取与编校）提取文字层与横线/图片，只合横排的字、按宽空白拆分绕排表格/跨栏行，按通栏内容纵向分段后各段找栏间空白，复用 `proofread/page-review.ts` 的规范化将已译叶块对上连续视觉行并延伸纳入段末短行，以 0.25pt 间隙收窄删除框并校验删除框归属（含非本叶块词时跳过该叶块进 `unplaced`）后只删文字并核对残留与误删；产出每页流式分组（含组内绕排避让区 `obstacles`）、行距、对齐、字重、衬线（`serif`）、主色与异色片段（`color_runs`），按页对（`page-<n>.json` + `page-<n>.pdf`）缓存至 `~/.sciretriever/cache/translated-page/<key>/`（LRU 上限 50 篇，同页并发只生成一次），经 `workbench/http.ts` 提供 `GET /api/translation/fulltext/layout`（支持 `pages=a-b`）与 `GET /api/translation/fulltext/clean-pdf`（支持 `page=n`）。
+- `translated-page-mupdf.ts`、`translated-page-layout.ts`、`translated-page.ts`：译文页的净底 PDF 与排版数据（`translated-page-v5`）。经内置 MuPDF（复用 `proofread/mupdf.ts`）按页窗口（默认本页及其后 3 页一次提取与编校）提取文字层与横线/图片，只合横排的字、按宽空白拆分绕排表格/跨栏行，按通栏内容纵向分段后各段找栏间空白，复用 `proofread/page-review.ts` 的规范化将已译叶块对上连续视觉行并延伸纳入段末短行，以 0.25pt 间隙收窄删除框并校验删除框归属（含非本叶块词时跳过该叶块进 `unplaced`）后只删文字并核对残留与误删；产出每页流式分组（含组内绕排避让区 `obstacles`）、行距、对齐、字重、衬线（`serif`）、主色与异色片段（`color_runs`）、悬挂列表符号/编号（`marker`）及同页续接（`continues`），按页对（`page-<n>.json` + `page-<n>.pdf`）缓存至 `~/.sciretriever/cache/translated-page/<key>/`（LRU 上限 50 篇，同页并发只生成一次），经 `workbench/http.ts` 提供 `GET /api/translation/fulltext/layout`（支持 `pages=a-b`）与 `GET /api/translation/fulltext/clean-pdf`（支持 `page=n`）。
 
 ## 划词翻译
 

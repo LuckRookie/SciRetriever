@@ -1616,14 +1616,21 @@ function buildLineRedactRects(
   return subRects.length ? subRects : single ? [single] : [];
 }
 
+const HANGING_BULLET_RE = /^[•·▪▫◦‣○■□●◆◇▸▹❖\-–—*]$/u;
+const HANGING_ENUM_RE =
+  /^(?:\d{1,3}(?:\.\d{1,2})*[.)]?|[A-Za-z][.)]|[ivxlcdmIVXLCDM]{1,4}[.)]|\([A-Za-z0-9]{1,4}\)|\[[A-Za-z0-9]{1,4}\]|[†‡§¶*]{1,2})$/u;
+const SINGLE_LINE_MARKER_PREFIX_RE =
+  /^([•·▪▫◦‣○■□●◆◇▸▹❖\-–—*]|\([A-Za-z0-9]{1,4}\)|\[[A-Za-z0-9]{1,4}\]|\d{1,3}(?:\.\d{1,2})*[.)]|[A-Za-z][.)]|[ivxlcdmIVXLCDM]{1,4}[.)]|[A-Z]\.\d+(?:\.\d+)*)\s+/u;
+
 function detectSingleLineHangX(vl: VisualLine, type: string): number {
   const firstX = vl.tight[0];
   const trimText = vl.text.trim();
-  const bulletMatch =
-    /^([•·▪▫◦\-–—*]|\([a-z0-9]{1,3}\)|[a-z0-9]{1,3}[.)]|[A-Z](?:\.\d+)*)\s+/u.exec(
-      trimText,
-    );
-  if (type !== "list" && !bulletMatch) return firstX;
+  const bulletMatch = SINGLE_LINE_MARKER_PREFIX_RE.exec(trimText);
+  const leadingSymbol =
+    !bulletMatch && trimText.length >= 2 && HANGING_BULLET_RE.test(trimText[0]!)
+      ? trimText[0]!
+      : null;
+  if (type !== "list" && !bulletMatch && !leadingSymbol) return firstX;
   const markerLen = bulletMatch ? [...bulletMatch[1]!].length : 1;
   const sorted = [...vl.chars].sort((a, b) => a.box[0] - b.box[0]);
   let nonSpaceSeen = 0;
@@ -1631,7 +1638,10 @@ function detectSingleLineHangX(vl: VisualLine, type: string): number {
   let prevX1 = firstX;
   for (const ch of sorted) {
     if (ch.c.trim().length > 0) {
-      if (pastMarker || (nonSpaceSeen >= markerLen && ch.box[0] - prevX1 > 2)) {
+      if (
+        pastMarker ||
+        (nonSpaceSeen >= markerLen && ch.box[0] - prevX1 > 1.5)
+      ) {
         return round2(ch.box[0]);
       }
       nonSpaceSeen++;
@@ -1641,6 +1651,60 @@ function detectSingleLineHangX(vl: VisualLine, type: string): number {
     }
   }
   return firstX;
+}
+
+/**
+ * Extract a short (<= 6 char) hanging bullet or enumerator from the first line
+ * strictly to the left of `hangX` with a horizontal gap before the body text.
+ * First-line-indented body paragraphs (`firstX >= hangX`) always return null.
+ */
+function extractHangingMarker(
+  firstVl: VisualLine,
+  firstX: number,
+  hangX: number,
+): string | null {
+  if (hangX - firstX < 1.5) return null;
+  const nonSpace = firstVl.chars
+    .filter((ch) => ch.c.trim().length > 0)
+    .sort((a, b) => a.box[0] - b.box[0]);
+  if (nonSpace.length < 2) return null;
+
+  const leftChars: ExtractedPdfChar[] = [];
+  let firstBodyChar: ExtractedPdfChar | null = null;
+  for (const ch of nonSpace) {
+    if (ch.box[2] <= hangX - 0.5) {
+      leftChars.push(ch);
+    } else if (!firstBodyChar) {
+      firstBodyChar = ch;
+      break;
+    }
+  }
+  if (!leftChars.length || !firstBodyChar) return null;
+
+  // Require every marker glyph to sit left of hangX and leave a clear gap
+  // before the body text (not a word split across hangX).
+  const markerRight = Math.max(...leftChars.map((ch) => ch.box[2]));
+  const minGap = Math.max(1.5, firstVl.font_size * 0.15);
+  if (firstBodyChar.box[0] - markerRight < minGap) return null;
+
+  const rawMarker = leftChars
+    .map((ch) => ch.c)
+    .join("")
+    .trim();
+  if (!rawMarker || [...rawMarker].length > 6) return null;
+
+  if (HANGING_BULLET_RE.test(rawMarker) || HANGING_ENUM_RE.test(rawMarker)) {
+    return rawMarker;
+  }
+  // Superscript single-letter footnote marker (e.g. `a  Note...`) hanging left of hangX.
+  if (
+    /^[a-z]$/u.test(rawMarker) &&
+    leftChars.length === 1 &&
+    leftChars[0]!.size < firstVl.font_size * 0.85
+  ) {
+    return rawMarker;
+  }
+  return null;
 }
 
 function foldWord(word: string): string {
@@ -3023,6 +3087,7 @@ export function planPageLayout(
     else align = "left";
 
     const colorRuns = extractColorRuns(vls, color);
+    const marker = extractHangingMarker(firstVl, firstX, hangX);
 
     const item: TranslatedPageItem = {
       leaf_id: leaf.leaf_id,
@@ -3040,6 +3105,7 @@ export function planPageLayout(
       line_pitch: linePitch,
       trailing,
       continues,
+      marker,
       ...(slicedTranslation !== undefined
         ? { translation: slicedTranslation }
         : {}),

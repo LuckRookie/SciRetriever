@@ -2079,13 +2079,14 @@ doc.save(scriptArgs[0], "compress");
     expect(byId.get("leaf-pb2")!.continues).toBe("leaf-pb1");
     expect(byId.get("leaf-sep")!.continues).toBeNull();
 
-    // Old cached layout JSON lacking `continues` and `translation` parses with continues=null.
+    // Old cached layout JSON lacking `continues`, `marker`, and `translation` parses with nulls.
     const legacyJson = JSON.parse(JSON.stringify(p1)) as {
       groups: { items: Record<string, unknown>[] }[];
     };
     for (const g of legacyJson.groups) {
       for (const it of g.items) {
         delete it.continues;
+        delete it.marker;
         delete it.translation;
       }
     }
@@ -2093,8 +2094,140 @@ doc.save(scriptArgs[0], "compress");
     for (const g of parsedLegacy.groups) {
       for (const it of g.items) {
         expect(it.continues).toBeNull();
+        expect(it.marker).toBeNull();
         expect(it.translation).toBeUndefined();
       }
     }
+  });
+
+  it("extracts hanging bullet and numbered markers from PDF even when omitted in parsed text, and ignores first-line-indented body paragraphs", async () => {
+    const runtime = await resolveMupdfRuntime();
+    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+
+    const dir = await makeTempDir("sciretriever-tpage-marker-");
+    const pdfPath = join(dir, "markers.pdf");
+    const cleanPdfPath = join(dir, "clean.pdf");
+    const scriptPath = join(dir, "mk-markers.js");
+    // 1) Bullet list item whose parsed source omits the bullet (`•` = WinAnsi \225)
+    // 2) Multi-line numbered list item `1.` with hanging indent
+    // 3) Single-line bracketed/parenthesized item `[3]`
+    // 4) First-line-indented body paragraph (`first_x > hang_x`) — must have marker=null
+    const script = `
+var doc = new PDFDocument();
+var font = doc.addSimpleFont(new Font("Helvetica"));
+var resources = doc.addObject({ Font: { F1: font } });
+var content = [
+  "BT /F1 10 Tf",
+  "1 0 0 1 54 700 Tm <95> Tj",
+  "1 0 0 1 68 700 Tm (Streamlined synthesis of anabasine under mild visible light) Tj",
+  "1 0 0 1 54 676 Tm (1.) Tj",
+  "1 0 0 1 68 676 Tm (First enumerated requirement describing the catalytic cycle in) Tj",
+  "1 0 0 1 68 664 Tm (detail across multiple solvent systems.) Tj",
+  "1 0 0 1 54 644 Tm ([3]) Tj",
+  "1 0 0 1 74 644 Tm (Reference-style bracketed note with hanging indent.) Tj",
+  "1 0 0 1 72 612 Tm (This ordinary body paragraph starts with a first-line indent so) Tj",
+  "1 0 0 1 54 600 Tm (continuation lines sit further left than the opening line.) Tj",
+  "ET"
+].join("\\n");
+var page = doc.addPage([0, 0, 612, 792], 0, resources, content);
+doc.insertPage(-1, page);
+doc.save(scriptArgs[0], "compress");
+`;
+    await writeFile(scriptPath, script, "utf8");
+    await runMutool(runtime, ["run", scriptPath, pdfPath]);
+
+    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
+      [
+        0,
+        [
+          {
+            leaf_id: "leaf-bullet-missing",
+            type: "list",
+            role: "body",
+            region: [80, 100, 620, 135],
+            // Parsed text omitted the leading bullet!
+            source:
+              "Streamlined synthesis of anabasine under mild visible light",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-num-hang",
+            type: "list",
+            role: "body",
+            region: [80, 138, 620, 175],
+            source:
+              "1. First enumerated requirement describing the catalytic cycle in detail across multiple solvent systems.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-bracket-hang",
+            type: "footnote",
+            role: "body",
+            region: [80, 178, 620, 205],
+            source: "[3] Reference-style bracketed note with hanging indent.",
+            translated: true,
+          },
+          {
+            leaf_id: "leaf-body-indent",
+            type: "text",
+            role: "body",
+            region: [80, 215, 620, 260],
+            source:
+              "This ordinary body paragraph starts with a first-line indent so continuation lines sit further left than the opening line.",
+            translated: true,
+          },
+        ],
+      ],
+    ]);
+
+    const key = computeTranslatedPageKey(
+      shaHex("marker-pdf"),
+      shaHex("marker-tr"),
+    );
+    const result = await buildTranslatedPageArtifacts({
+      key,
+      pdfPath,
+      outPdfPath: cleanPdfPath,
+      blocksByPage,
+      runtime,
+    });
+
+    const p1 = result.layout.pages[0]!;
+    expect(p1.status).toBe("ok");
+    expect(p1.unplaced).toEqual([]);
+    expect(result.reports[0]!.residue).toBe(0);
+    expect(result.reports[0]!.lost).toBe(0);
+    expect(result.layout.rule_version).toBe("translated-page-v5");
+
+    const byId = new Map(
+      p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+    );
+    const bulletItem = byId.get("leaf-bullet-missing")!;
+    expect(bulletItem.first_x).toBeLessThan(bulletItem.hang_x);
+    expect(bulletItem.marker).toBe("•");
+
+    const numItem = byId.get("leaf-num-hang")!;
+    expect(numItem.first_x).toBeLessThan(numItem.hang_x);
+    expect(numItem.marker).toBe("1.");
+
+    const bracketItem = byId.get("leaf-bracket-hang")!;
+    expect(bracketItem.first_x).toBeLessThan(bracketItem.hang_x);
+    expect(bracketItem.marker).toBe("[3]");
+
+    const bodyItem = byId.get("leaf-body-indent")!;
+    expect(bodyItem.first_x).toBeGreaterThan(bodyItem.hang_x);
+    expect(bodyItem.marker).toBeNull();
+
+    // Round-trip contract parsing preserves marker.
+    const parsed = parseTranslatedPageLayoutPage(
+      JSON.parse(JSON.stringify(p1)),
+    );
+    const parsedById = new Map(
+      parsed.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+    );
+    expect(parsedById.get("leaf-bullet-missing")!.marker).toBe("•");
+    expect(parsedById.get("leaf-num-hang")!.marker).toBe("1.");
+    expect(parsedById.get("leaf-bracket-hang")!.marker).toBe("[3]");
+    expect(parsedById.get("leaf-body-indent")!.marker).toBeNull();
   });
 });
