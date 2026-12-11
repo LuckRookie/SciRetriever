@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { ARTICLE_KINDS } from "@sciretriever/contracts";
-import type { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
+import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
+import type { ModelRequest } from "../src/agents/model-protocol.js";
 import { coreProcessingFixture } from "./core-processing-fixture.js";
 import { SqliteAnnotationStorage } from "../src/storage/structure-annotations.js";
 import { SqliteDocumentStorage } from "../src/document/storage.js";
@@ -112,9 +114,10 @@ it("uses DSH over corrected front matter, keeps authority bibliography, applies 
         expected_revision: after.metadata_revision,
       }),
     ).rejects.toMatchObject({
-      output: { usage: { calls: 1, input_tokens: 100, output_tokens: 50 } },
+      code: "invalid-contract",
+      output: { usage: { calls: 2, input_tokens: 200, output_tokens: 100 } },
     });
-    expect(e.modelCalls - calls).toBe(2);
+    expect(e.modelCalls - calls).toBe(3);
   } finally {
     await e.close();
   }
@@ -470,68 +473,362 @@ it("lets proofread archive metadata replace analysis/original-text title while k
   }
 }, 40000);
 
-it("prompts all documents to classify article_kind from content with archive-metadata-dsh-v3 and keeps long-document guidance consistent", async () => {
+it("prompts all documents to classify article_kind from content with archive-metadata-dsh-v4 and keeps long-document guidance consistent", async () => {
   const captured: {
     system: string;
     payload: { method: string };
     inputSha: string;
+    toolChoice: string | undefined;
   }[] = [];
-  const fakeRuntime = {
-    readiness: () => ({ configured: true, missing: [] }),
-    async execute(req: {
-      messages: readonly {
-        role: string;
-        parts: readonly { text?: string }[];
-      }[];
-      input_sha256: string;
-    }) {
-      captured.push({
-        system: req.messages[0]!.parts[0]!.text!,
-        payload: JSON.parse(req.messages[1]!.parts[0]!.text!) as {
-          method: string;
+  const runtime = new DshAgentRuntime([
+    {
+      role: "analysis",
+      provider: "fixture",
+      model: "fixture",
+      capabilities: ["structured_text", "tool_decision"],
+      reasoning: "default",
+      stream: false,
+      context_window_tokens: 100000,
+      max_output_tokens: 10000,
+      adapter: {
+        provider: "fixture",
+        model: "fixture",
+        execute: async () => {
+          throw new Error("unexpected single execute");
         },
-        inputSha: req.input_sha256,
-      });
-      return {
-        kind: "structured" as const,
-        value: { proposals: [] },
-        provenance: {
-          provider: "fixture",
-          model: "fixture",
-          usage: { input_tokens: 10, output_tokens: 5 },
+        executeModel: async (req, _opts, _signal, lifecycle) => {
+          lifecycle?.onDispatched();
+          const sys = req.messages.find((m) => m.role === "system")!;
+          const usr = req.messages.find((m) => m.role === "user")!;
+          captured.push({
+            system: (sys.parts[0] as { text: string }).text,
+            payload: JSON.parse((usr.parts[0] as { text: string }).text) as {
+              method: string;
+            },
+            inputSha: req.input_sha256,
+            toolChoice: req.tool_choice,
+          });
+          return {
+            message: {
+              role: "assistant",
+              parts: [],
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  name: "submit_result",
+                  arguments: { proposals: [] },
+                },
+              ],
+            },
+            stop_reason: "tool_calls",
+            provenance: {
+              provider: "fixture",
+              model: "fixture",
+              usage: { input_tokens: 10, output_tokens: 5 },
+            },
+          };
         },
-      };
+      },
     },
-  } as unknown as DshAgentRuntime;
-  const proposer = dshMetadataProposer(fakeRuntime)!;
+  ]);
+  try {
+    const proposer = dshMetadataProposer(runtime)!;
+    const fragments: MetadataFragment[] = [
+      {
+        fragment_id: "f1",
+        page: 1,
+        role: "abstract",
+        text: "We measure catalytic turnover across five temperatures.",
+      },
+    ];
+
+    await proposer.propose(fragments);
+    await proposer.propose(fragments, undefined, { long_document: true });
+
+    expect(captured).toHaveLength(2);
+    const [normal, longDoc] = captured;
+    expect(normal!.payload.method).toBe("archive-metadata-dsh-v4");
+    expect(normal!.payload.method).toBe(ARCHIVE_METADATA_METHOD);
+    expect(longDoc!.payload.method).toBe("archive-metadata-dsh-v4");
+    expect(normal!.toolChoice).toBe("required");
+    for (const kind of ARTICLE_KINDS) {
+      expect(normal!.system).toContain(kind);
+    }
+    expect(normal!.system).toContain("content classification");
+    expect(normal!.system).toContain("Do not guess missing factual");
+    expect(normal!.system).toContain(
+      "Only include an author's orcid or an affiliation's ror when printed verbatim",
+    );
+    expect(normal!.system).toContain(
+      "When uncertain, classify a paper reporting original results as research-article.",
+    );
+    // Long-document prompt appends only the page-window note, reusing the same article_kind rule.
+    expect(longDoc!.system).toBe(
+      `${normal!.system} These are only the first 20 and last 5 pages of a long document, not the whole paper.`,
+    );
+    expect(longDoc!.inputSha).not.toBe(normal!.inputSha);
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("returns per-item tool rejection in the same session for a bad ORCID and allows exactly one correction", async () => {
   const fragments: MetadataFragment[] = [
     {
       fragment_id: "f1",
       page: 1,
-      role: "abstract",
-      text: "We measure catalytic turnover across five temperatures.",
+      role: "front-matter",
+      text: "Jane Doe, ACS Central Science, catalytic turnover study (UNIQUE-SOURCE-FRAGMENT-MARKER).",
     },
   ];
+  const badOrcidProposal = {
+    proposals: [
+      {
+        field: "authors",
+        value: [
+          {
+            kind: "person",
+            display_name: "Jane Doe",
+            given_name: "Jane",
+            family_name: "Doe",
+            orcid: "0000-0005-0123-0646",
+            affiliations: [],
+          },
+        ],
+        fragment_ids: ["f1"],
+      },
+      {
+        field: "article_kind",
+        value: "research-article",
+        fragment_ids: ["f1"],
+      },
+    ],
+  };
+  const fixedProposal = {
+    proposals: [
+      {
+        field: "authors",
+        value: [
+          {
+            kind: "person",
+            display_name: "Jane Doe",
+            given_name: "Jane",
+            family_name: "Doe",
+            orcid: null,
+            affiliations: [],
+          },
+        ],
+        fragment_ids: ["f1"],
+      },
+      {
+        field: "article_kind",
+        value: "research-article",
+        fragment_ids: ["f1"],
+      },
+    ],
+  };
 
-  await proposer.propose(fragments);
-  await proposer.propose(fragments, undefined, { long_document: true });
+  const makeRuntime = (replies: Record<string, unknown>[]) => {
+    const requests: ModelRequest[] = [];
+    let turn = 0;
+    const runtime = new DshAgentRuntime([
+      {
+        role: "analysis",
+        provider: "fixture",
+        model: "fixture-model",
+        capabilities: ["structured_text", "tool_decision"],
+        reasoning: "default",
+        stream: false,
+        context_window_tokens: 100000,
+        max_output_tokens: 10000,
+        adapter: {
+          provider: "fixture",
+          model: "fixture-model",
+          execute: async () => {
+            throw new Error("unexpected single execute");
+          },
+          executeModel: async (req, _opts, _signal, lifecycle) => {
+            lifecycle?.onDispatched();
+            requests.push(req);
+            const args = replies[Math.min(turn++, replies.length - 1)]!;
+            return {
+              message: {
+                role: "assistant",
+                parts: [],
+                tool_calls: [
+                  {
+                    id: `call-${turn}`,
+                    name: "submit_result",
+                    arguments: args,
+                  },
+                ],
+              },
+              stop_reason: "tool_calls",
+              provenance: {
+                provider: "fixture",
+                model: "fixture-model",
+                usage: { input_tokens: 120, output_tokens: 40 },
+              },
+            };
+          },
+        },
+      },
+    ]);
+    return { runtime, requests };
+  };
 
-  expect(captured).toHaveLength(2);
-  const [normal, longDoc] = captured;
-  expect(normal!.payload.method).toBe("archive-metadata-dsh-v3");
-  expect(normal!.payload.method).toBe(ARCHIVE_METADATA_METHOD);
-  expect(longDoc!.payload.method).toBe("archive-metadata-dsh-v3");
-  for (const kind of ARTICLE_KINDS) {
-    expect(normal!.system).toContain(kind);
+  // 1. Valid on first attempt -> 1 call.
+  {
+    const { runtime, requests } = makeRuntime([fixedProposal]);
+    try {
+      const result = await dshMetadataProposer(runtime)!.propose(fragments);
+      expect(requests).toHaveLength(1);
+      expect(result.usage).toEqual({
+        calls: 1,
+        input_tokens: 120,
+        output_tokens: 40,
+      });
+      expect(result.value).toEqual(fixedProposal);
+    } finally {
+      await runtime.close();
+    }
   }
-  expect(normal!.system).toContain("content classification");
-  expect(normal!.system).toContain("Do not guess missing factual");
-  expect(normal!.system).toContain(
-    "When uncertain, classify a paper reporting original results as research-article.",
-  );
-  // Long-document prompt appends only the page-window note, reusing the same article_kind rule.
-  expect(longDoc!.system).toBe(
-    `${normal!.system} These are only the first 20 and last 5 pages of a long document, not the whole paper.`,
-  );
-  expect(longDoc!.inputSha).not.toBe(normal!.inputSha);
+
+  // 2. Bad ORCID on turn 1, fixed on turn 2 -> succeeds in exactly 2 calls in the same session.
+  {
+    const { runtime, requests } = makeRuntime([
+      badOrcidProposal,
+      fixedProposal,
+    ]);
+    try {
+      const result = await dshMetadataProposer(runtime)!.propose(fragments);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.cache_key).toBe(requests[0]!.cache_key);
+      const toolMsg = requests[1]!.messages.find((m) => m.role === "tool");
+      expect(toolMsg).toBeDefined();
+      expect(toolMsg!.status).toBe("rejected");
+      const receiptText = toolMsg!.parts
+        .filter((p) => "text" in p)
+        .map((p) => p.text)
+        .join("");
+      expect(receiptText).not.toContain("UNIQUE-SOURCE-FRAGMENT-MARKER");
+      expect(JSON.parse(receiptText)).toMatchObject({
+        accepted: false,
+        issues: [
+          {
+            field: "authors",
+            path: "authors[0].orcid",
+            code: "orcid-checksum",
+          },
+        ],
+      });
+      expect(result.usage).toEqual({
+        calls: 2,
+        input_tokens: 240,
+        output_tokens: 80,
+      });
+      expect(result.value).toEqual(fixedProposal);
+    } finally {
+      await runtime.close();
+    }
+  }
+
+  // 3. Invalid on both turn 1 and turn 2 -> stops after 2 calls with original invalid-contract code.
+  {
+    const { runtime, requests } = makeRuntime([
+      badOrcidProposal,
+      badOrcidProposal,
+      fixedProposal,
+    ]);
+    try {
+      await expect(
+        dshMetadataProposer(runtime)!.propose(fragments),
+      ).rejects.toMatchObject({
+        code: "invalid-contract",
+        output: {
+          usage: { calls: 2, input_tokens: 240, output_tokens: 80 },
+          model: { provider: "fixture", model: "fixture-model" },
+        },
+      });
+      expect(requests).toHaveLength(2);
+    } finally {
+      await runtime.close();
+    }
+  }
 });
+
+it("recovers end-to-end in ArchiveMetadataService when a bad ORCID is corrected on the retry turn", async () => {
+  const e = await coreProcessingFixture({ analysisModel: true });
+  try {
+    e.setText(
+      "# Abstract\n\nA corrected synthetic abstract.\n\n# Introduction\n\nSynthetic body.\n\n# References\n\n[1] Example doi:10.1234/example\n",
+    );
+    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
+    const proof = await e.app.proofreading!.build({
+      asset_id: e.asset.asset_id,
+    });
+    const current = await e.app.database.documentDefault(
+      e.rawParseRequest.literature_id,
+      e.asset.asset_id,
+      e.asset.sha256,
+    );
+    const published = await e.app.proofreadDocuments.publish({
+      literature_id: e.rawParseRequest.literature_id,
+      asset_id: e.asset.asset_id,
+      proofread_id: proof.version.proofread_id,
+      expected_default_revision: current?.revision ?? null,
+    });
+    const doc = published.document;
+    const annotation = await e.app.structureAnnotations!.build({
+      document_version_id: doc.document_version_id,
+      max_prefix_characters: 128,
+    });
+    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
+    const fragment = (await store.byId(
+      annotation.annotation_id,
+    ))!.segment_roles.find((s) => s.role === "abstract")!.segment_id;
+
+    let attempt = 0;
+    e.setModel(() => {
+      attempt++;
+      return {
+        proposals: [
+          {
+            field: "authors",
+            value: [
+              {
+                kind: "person",
+                display_name: "Jane Doe",
+                given_name: "Jane",
+                family_name: "Doe",
+                orcid: attempt === 1 ? "0000-0005-0123-0646" : null,
+                affiliations: [],
+              },
+            ],
+            fragment_ids: [fragment],
+          },
+          {
+            field: "article_kind",
+            value: "research-article",
+            fragment_ids: [fragment],
+          },
+        ],
+      };
+    });
+    const before = await e.app.metadataFields.read(
+      e.rawParseRequest.literature_id,
+    );
+    const callsBefore = e.modelCalls;
+    const result = await e.app.archiveMetadata.build({
+      literature_id: e.rawParseRequest.literature_id,
+      document_version_id: doc.document_version_id,
+      annotation_id: annotation.annotation_id,
+      expected_revision: before.metadata_revision,
+    });
+    expect(result.status).toBe("completed");
+    expect(result.usage.calls).toBe(2);
+    expect(e.modelCalls - callsBefore).toBe(2);
+  } finally {
+    await e.close();
+  }
+}, 40000);

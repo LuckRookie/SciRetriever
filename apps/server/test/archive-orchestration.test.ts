@@ -333,7 +333,7 @@ it("keeps running references, tags, translate and align when a preprint misses p
     let articleKind: "research-article" | "correction-or-editorial" =
       "research-article";
     e.setModel((input) => {
-      if (input.method === "archive-metadata-dsh-v3") {
+      if (input.method === "archive-metadata-dsh-v4") {
         const fragments = input.fragments as { fragment_id: string }[];
         const id = fragments[0]!.fragment_id;
         return {

@@ -16,6 +16,7 @@ import {
   metadataObservationCandidates,
 } from "./metadata-rules.js";
 import {
+  diagnoseMetadataProposalErrors,
   validateMetadataProposals,
   type MetadataFragment,
 } from "./metadata-proposals.js";
@@ -154,14 +155,30 @@ export class ArchiveMetadataService {
           Buffer.byteLength(JSON.stringify(cited), "utf8") > 1024 * 1024
         )
           throw new Error("metadata-input-limit");
-        const response = await proposer.propose(
-          cited,
-          signal,
-          long ? { long_document: true } : undefined,
-        );
+        let validated: ReturnType<typeof validateMetadataProposals> | undefined;
+        const response = await proposer.propose(cited, signal, {
+          ...(long ? { long_document: true } : {}),
+          validate: (value) => {
+            try {
+              validated = validateMetadataProposals(value, document, cited);
+              return { ok: true as const };
+            } catch (error) {
+              const err =
+                error instanceof Error
+                  ? error
+                  : new Error("metadata-proposal-invalid", { cause: error });
+              return {
+                ok: false as const,
+                error: err,
+                issues: diagnoseMetadataProposalErrors(value, cited, err),
+              };
+            }
+          },
+        });
         try {
           return {
-            ...validateMetadataProposals(response.value, document, cited),
+            ...(validated ??
+              validateMetadataProposals(response.value, document, cited)),
             usage: response.usage,
             model: response.model,
           };

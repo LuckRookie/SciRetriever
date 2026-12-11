@@ -114,7 +114,7 @@ it("publishes a long part as READY, scopes kept and dropped metadata to the end 
       "DROP_HEADER Synthetic running head.\n\n# Abstract\n\nFixture Author studies spectroscopy.\n\n# Introduction\n\nA complete synthetic study.\n\n# References\n\n[1] Example synthetic reference.\n",
     );
     e.setModel((input) => {
-      if (input.method === "archive-metadata-dsh-v3")
+      if (input.method === "archive-metadata-dsh-v4")
         fragments = input.fragments as typeof fragments;
       return archiveModel(input);
     });

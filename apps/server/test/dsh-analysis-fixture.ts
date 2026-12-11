@@ -18,7 +18,10 @@ export function dshAnalysisAdapter(adapter: AgentAdapter): AgentAdapter {
         throw new Error("Missing synthetic task input");
       const initial = JSON.parse(first.text) as Record<string, unknown>;
       const history = request.messages.filter((m) => m.role === "tool");
-      if (history.some((m) => m.name === "submit_result"))
+      if (
+        history.some((m) => m.name === "submit_result") &&
+        initial.method !== "archive-metadata-dsh-v4"
+      )
         return {
           message: {
             role: "assistant",
@@ -254,6 +257,29 @@ export async function dshChatReply(
     } as ModelRequest,
     { reasoning: "default", stream: false },
   );
+  const toolCalls = result.message.tool_calls;
+  if (!toolCalls?.length) {
+    return {
+      model: "model",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: result.message.parts
+              .filter((p) => "text" in p)
+              .map((p) => p.text)
+              .join(""),
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: result.provenance.usage.input_tokens,
+        completion_tokens: result.provenance.usage.output_tokens,
+      },
+    };
+  }
   return {
     model: "model",
     choices: [
@@ -263,7 +289,7 @@ export async function dshChatReply(
         message: {
           role: "assistant",
           content: null,
-          tool_calls: result.message.tool_calls!.map((t) => ({
+          tool_calls: toolCalls.map((t) => ({
             id: t.id,
             type: "function",
             function: { name: t.name, arguments: JSON.stringify(t.arguments) },
