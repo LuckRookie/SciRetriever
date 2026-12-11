@@ -344,7 +344,8 @@ export function taskHttpAdapters(
           ...tasks,
           list: readTasks.list,
           read: readTasks.read,
-          sourceStatistics: readTasks.sourceStatistics,
+          sourceStatistics: (value: unknown, signal?: AbortSignal) =>
+            readTasks.sourceStatistics(value, signal, repository),
         }
       : tasks,
     jobs: {

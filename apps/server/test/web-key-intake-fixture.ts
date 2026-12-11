@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   CATALOG_BASE_SCHEMA,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+  JOB_SOURCE_STATISTICS_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
   WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
@@ -50,6 +51,7 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     db.exec("DROP TABLE IF EXISTS literature_notes");
     db.exec("DROP TABLE IF EXISTS literature_links");
     db.exec("DROP TABLE IF EXISTS literature_attachments");
+    db.exec("DROP TABLE IF EXISTS job_source_statistics");
     db.exec("DROP INDEX IF EXISTS intake_batches_state_order");
     db.exec("DROP INDEX IF EXISTS import_record_results_pending_decision");
     restoreTable(db, "import_files", baseTable("import_files"), [
@@ -93,11 +95,12 @@ export function withoutWebKeyIntake(db: DatabaseSync) {
     ])
       restoreTable(db, table, baseTable(table));
     db.prepare(
-      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?)",
+      "DELETE FROM catalog_schema_additions WHERE name IN (?,?,?,?)",
     ).run(
       WEB_KEY_INTAKE_ADDITION.name,
       INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
       LITERATURE_ATTACHMENTS_ADDITION.name,
+      JOB_SOURCE_STATISTICS_ADDITION.name,
     );
     db.exec("COMMIT");
   } catch (error) {

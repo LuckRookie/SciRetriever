@@ -2503,6 +2503,9 @@ export class SqliteWorker {
     };
     return read ? send() : this.admission!.run(send, signal);
   }
+  get canWriteReview(): boolean {
+    return !this.readOnly && this.admission !== undefined;
+  }
   async review<T = unknown>(
     action: import("./review-engine.js").ReviewStorageAction,
     args: unknown,
@@ -2515,6 +2518,8 @@ export class SqliteWorker {
       "session-revision",
       "task-run",
       "source-records-page",
+      "source-statistics-snapshot",
+      "job-source-statistics-compute",
       "usage-history",
       "processor-runs",
       "literature-results",

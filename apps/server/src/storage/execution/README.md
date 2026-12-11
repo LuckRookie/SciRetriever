@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [repository.ts](repository.ts)：执行记录仓库；列表进度由当前目标处置聚合，不保存第二份进度事实，不按 attempt 重复计数。
+- [job-source-statistics.ts](job-source-statistics.ts)：按任务归约与合并来源统计（`job_source_statistics` 汇总表与全量回放语义一致）。
 - [runtime-owner.ts](runtime-owner.ts)：运行时所有权。
 
 ## 放置边界

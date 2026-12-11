@@ -9,6 +9,16 @@ const {
     import.meta.url,
   ).href
 );
+const jobSourceStats: typeof import("../execution/job-source-statistics.js") =
+  await import(
+    new URL(
+      import.meta.url.endsWith(".ts")
+        ? "../execution/job-source-statistics.ts"
+        : "../execution/job-source-statistics.js",
+      import.meta.url,
+    ).href
+  );
+import { performance } from "node:perf_hooks";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   PROCESSOR_METHOD_REVISION,
@@ -32,6 +42,9 @@ export type ReviewStorageAction =
   | "session-revision"
   | "task-run"
   | "source-records-page"
+  | "source-statistics-snapshot"
+  | "job-source-statistics-compute"
+  | "job-source-statistics-put"
   | "usage-history"
   | "processor-request-put"
   | "processor-runs"
@@ -94,6 +107,133 @@ function taskSteps(
     return { ...row, receipt };
   });
 }
+const TERMINAL_JOB_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+const COMPUTE_BATCH_YIELD_MS = 1000;
+
+export interface JobSourceStatisticsRowInput {
+  readonly job_id: string;
+  readonly job_created_at: string;
+  readonly last_event_rowid: number;
+  readonly max_event_created_at: string | null;
+  readonly has_source_events: boolean;
+  readonly finalized: boolean;
+  readonly summary: import("../execution/job-source-statistics.js").JobSourceStatisticsSummary;
+}
+
+function hasJobSourceStatisticsTable(db: DatabaseSync): boolean {
+  return (
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_source_statistics'",
+      )
+      .get() !== undefined
+  );
+}
+
+function laterIso(left: string | null, right: string | null): string | null {
+  if (left === null) return right;
+  if (right === null) return left;
+  return Date.parse(right) > Date.parse(left) ? right : left;
+}
+
+function computeOneJobSourceStatistics(
+  db: DatabaseSync,
+  jobId: string,
+  snapshot: number,
+  through: string | null,
+  applyThrough: boolean,
+): JobSourceStatisticsRowInput | null {
+  const job = db
+    .prepare("SELECT created_at,status FROM execution_jobs WHERE job_id=?")
+    .get(jobId) as { created_at: string; status: string } | undefined;
+  if (!job) return null;
+  const tail = db
+    .prepare(
+      "SELECT rowid,created_at FROM execution_events WHERE job_id=? AND rowid<=? ORDER BY sequence DESC LIMIT 1",
+    )
+    .get(jobId, snapshot) as
+    | { rowid: number | bigint; created_at: string }
+    | undefined;
+  const lastEventRowid = tail ? Number(tail.rowid) : 0;
+  const filterSql = jobSourceStats.SOURCE_STATISTICS_EVENT_FILTER_SQL("e");
+  const rows = (
+    applyThrough && through !== null
+      ? db
+          .prepare(
+            `SELECT e.rowid,e.job_id,e.kind,e.payload_json,e.created_at FROM execution_events e WHERE e.job_id=? AND e.rowid<=? AND ${filterSql} AND julianday(e.created_at)<=julianday(?) ORDER BY e.sequence`,
+          )
+          .all(jobId, snapshot, through)
+      : db
+          .prepare(
+            `SELECT e.rowid,e.job_id,e.kind,e.payload_json,e.created_at FROM execution_events e WHERE e.job_id=? AND e.rowid<=? AND ${filterSql} ORDER BY e.sequence`,
+          )
+          .all(jobId, snapshot)
+  ) as {
+    rowid: number | bigint;
+    job_id: string;
+    kind: string;
+    payload_json: string;
+    created_at: string;
+  }[];
+  let maxEventCreatedAt: string | null = null;
+  const parsedRows: import("../execution/job-source-statistics.js").JobSourceEventRow[] =
+    [];
+  for (const row of rows) {
+    maxEventCreatedAt = laterIso(maxEventCreatedAt, String(row.created_at));
+    parsedRows.push({
+      rowid: Number(row.rowid),
+      job_id: String(row.job_id),
+      kind: String(row.kind),
+      payload: JSON.parse(String(row.payload_json)),
+    });
+  }
+  const hasSourceEvents = parsedRows.length > 0;
+  return {
+    job_id: jobId,
+    job_created_at: String(job.created_at),
+    last_event_rowid: lastEventRowid,
+    max_event_created_at: hasSourceEvents ? maxEventCreatedAt : null,
+    has_source_events: hasSourceEvents,
+    finalized: TERMINAL_JOB_STATUSES.has(String(job.status)),
+    summary: jobSourceStats.summarizeJobSourceEvents(parsedRows),
+  };
+}
+
+function upsertJobSourceStatisticsRow(
+  db: DatabaseSync,
+  entry: JobSourceStatisticsRowInput,
+): void {
+  if (
+    !db.prepare("SELECT 1 FROM execution_jobs WHERE job_id=?").get(entry.job_id)
+  )
+    return;
+  db.prepare(
+    `INSERT INTO job_source_statistics(job_id,job_created_at,last_event_rowid,max_event_created_at,has_source_events,finalized,summary_json)
+     VALUES(?,?,?,?,?,?,?)
+     ON CONFLICT(job_id) DO UPDATE SET
+       job_created_at=excluded.job_created_at,
+       last_event_rowid=excluded.last_event_rowid,
+       max_event_created_at=excluded.max_event_created_at,
+       has_source_events=excluded.has_source_events,
+       finalized=MAX(job_source_statistics.finalized,excluded.finalized),
+       summary_json=excluded.summary_json
+     WHERE excluded.last_event_rowid>=job_source_statistics.last_event_rowid`,
+  ).run(
+    entry.job_id,
+    entry.job_created_at,
+    entry.last_event_rowid,
+    entry.max_event_created_at,
+    entry.has_source_events ? 1 : 0,
+    entry.finalized ? 1 : 0,
+    JSON.stringify(entry.summary),
+  );
+}
+
 export function runReviewStorage(
   db: DatabaseSync,
   action: ReviewStorageAction,
@@ -142,6 +282,269 @@ export function runReviewStorage(
       })),
       next_after: rows.length > limit ? page.at(-1)!.source_cursor : null,
     };
+  }
+  if (action === "source-statistics-snapshot") {
+    const through = text(r.through, 64),
+      from = r.from === null ? null : text(r.from, 64),
+      snapshot = Number(
+        db
+          .prepare("SELECT coalesce(max(rowid),0) AS n FROM execution_events")
+          .get()!.n,
+      );
+    const hasTable = hasJobSourceStatisticsTable(db);
+    const fromJd =
+      from === null
+        ? null
+        : Number(db.prepare("SELECT julianday(?) AS jd").get(from)!.jd);
+    const throughJd = Number(
+      db.prepare("SELECT julianday(?) AS jd").get(through)!.jd,
+    );
+    const rows = (
+      hasTable
+        ? db
+            .prepare(
+              `SELECT
+                 j.job_id,
+                 j.status AS job_status,
+                 j.created_at AS job_created_at,
+                 julianday(j.created_at) AS job_created_jd,
+                 s.last_event_rowid,
+                 s.max_event_created_at,
+                 CASE WHEN s.max_event_created_at IS NULL THEN NULL ELSE julianday(s.max_event_created_at) END AS max_event_jd,
+                 s.has_source_events,
+                 s.finalized,
+                 s.summary_json,
+                 (SELECT e.rowid FROM execution_events e WHERE e.job_id=j.job_id AND e.rowid<=? ORDER BY e.sequence DESC LIMIT 1) AS max_job_rowid
+               FROM execution_jobs j
+               LEFT JOIN job_source_statistics s ON s.job_id=j.job_id
+               WHERE julianday(j.created_at)<=?
+               ORDER BY julianday(j.created_at), j.job_id`,
+            )
+            .all(snapshot, throughJd)
+        : db
+            .prepare(
+              `SELECT
+                 j.job_id,
+                 j.status AS job_status,
+                 j.created_at AS job_created_at,
+                 julianday(j.created_at) AS job_created_jd,
+                 NULL AS last_event_rowid,
+                 NULL AS max_event_created_at,
+                 NULL AS max_event_jd,
+                 NULL AS has_source_events,
+                 NULL AS finalized,
+                 NULL AS summary_json,
+                 (SELECT e.rowid FROM execution_events e WHERE e.job_id=j.job_id AND e.rowid<=? ORDER BY e.sequence DESC LIMIT 1) AS max_job_rowid
+               FROM execution_jobs j
+               WHERE julianday(j.created_at)<=?
+               ORDER BY julianday(j.created_at), j.job_id`,
+            )
+            .all(snapshot, throughJd)
+    ) as {
+      job_id: string;
+      job_status: string;
+      job_created_at: string;
+      job_created_jd: number;
+      last_event_rowid: number | bigint | null;
+      max_event_created_at: string | null;
+      max_event_jd: number | null;
+      has_source_events: number | bigint | null;
+      finalized: number | bigint | null;
+      summary_json: string | null;
+      max_job_rowid: number | bigint | null;
+    }[];
+
+    const inRangeCached: {
+      job_id: string;
+      summary: import("../execution/job-source-statistics.js").JobSourceStatisticsSummary;
+    }[] = [];
+    const inRangeStale: { job_id: string; past_through: boolean }[] = [];
+    const recordedSinceStale: { job_id: string; past_through: boolean }[] = [];
+    const toFinalize: JobSourceStatisticsRowInput[] = [];
+    let recordedSinceCached: { job_id: string; job_created_at: string } | null =
+      null;
+    let recordedSinceCachedJd: number | null = null;
+
+    for (const row of rows) {
+      const inRange = fromJd === null || Number(row.job_created_jd) >= fromJd;
+      const maxJobRowid =
+        row.max_job_rowid === null ? 0 : Number(row.max_job_rowid);
+      const cached = row.summary_json !== null && row.last_event_rowid !== null;
+      const upToDate = cached && maxJobRowid <= Number(row.last_event_rowid);
+      const pastThrough =
+        row.max_event_jd !== null && Number(row.max_event_jd) > throughJd;
+
+      if (upToDate && !pastThrough) {
+        const hasSource = Number(row.has_source_events) === 1;
+        const needsFinalize =
+          Number(row.finalized) === 0 &&
+          TERMINAL_JOB_STATUSES.has(String(row.job_status));
+        const parsedSummary =
+          (inRange && hasSource) || needsFinalize
+            ? (JSON.parse(
+                String(row.summary_json),
+              ) as import("../execution/job-source-statistics.js").JobSourceStatisticsSummary)
+            : null;
+        if (hasSource && recordedSinceCached === null) {
+          recordedSinceCached = {
+            job_id: String(row.job_id),
+            job_created_at: String(row.job_created_at),
+          };
+          recordedSinceCachedJd = Number(row.job_created_jd);
+        }
+        if (inRange && hasSource && parsedSummary) {
+          inRangeCached.push({
+            job_id: String(row.job_id),
+            summary: parsedSummary,
+          });
+        }
+        if (needsFinalize && parsedSummary) {
+          toFinalize.push({
+            job_id: String(row.job_id),
+            job_created_at: String(row.job_created_at),
+            last_event_rowid: Number(row.last_event_rowid),
+            max_event_created_at:
+              row.max_event_created_at === null
+                ? null
+                : String(row.max_event_created_at),
+            has_source_events: hasSource,
+            finalized: true,
+            summary: parsedSummary,
+          });
+        }
+        continue;
+      }
+
+      if (inRange) {
+        inRangeStale.push({
+          job_id: String(row.job_id),
+          past_through: pastThrough,
+        });
+      } else if (
+        recordedSinceCachedJd === null ||
+        Number(row.job_created_jd) < recordedSinceCachedJd
+      ) {
+        recordedSinceStale.push({
+          job_id: String(row.job_id),
+          past_through: pastThrough,
+        });
+      }
+    }
+
+    return {
+      snapshot,
+      has_table: hasTable,
+      recorded_since_cached: recordedSinceCached,
+      in_range_cached: inRangeCached,
+      in_range_stale: inRangeStale,
+      recorded_since_stale: recordedSinceStale,
+      to_finalize: toFinalize,
+    };
+  }
+  if (action === "job-source-statistics-compute") {
+    const snapshot = integer(r.snapshot, 0, Number.MAX_SAFE_INTEGER),
+      through = text(r.through, 64),
+      throughJd = Number(
+        db.prepare("SELECT julianday(?) AS jd").get(through)!.jd,
+      );
+    if (!Array.isArray(r.job_ids) || r.job_ids.length > 64)
+      throw new Error("review-invalid");
+    const results: {
+      job_id: string;
+      job_created_at: string;
+      has_source_events: boolean;
+      summary: import("../execution/job-source-statistics.js").JobSourceStatisticsSummary;
+      persist: JobSourceStatisticsRowInput | null;
+    }[] = [];
+    const batchStart = performance.now();
+    let processedCount = 0;
+    for (const rawId of r.job_ids) {
+      if (
+        processedCount > 0 &&
+        performance.now() - batchStart >= COMPUTE_BATCH_YIELD_MS
+      )
+        break;
+      const jobId = text(rawId);
+      processedCount++;
+      const full = computeOneJobSourceStatistics(
+        db,
+        jobId,
+        snapshot,
+        through,
+        false,
+      );
+      if (!full) continue;
+      const maxJd =
+        full.max_event_created_at === null
+          ? null
+          : Number(
+              db
+                .prepare("SELECT julianday(?) AS jd")
+                .get(full.max_event_created_at)!.jd,
+            );
+      if (maxJd !== null && maxJd > throughJd) {
+        const sliced = computeOneJobSourceStatistics(
+          db,
+          jobId,
+          snapshot,
+          through,
+          true,
+        );
+        results.push({
+          job_id: full.job_id,
+          job_created_at: full.job_created_at,
+          has_source_events: sliced?.has_source_events ?? false,
+          summary:
+            sliced?.summary ??
+            jobSourceStats.EMPTY_JOB_SOURCE_STATISTICS_SUMMARY,
+          persist: full,
+        });
+      } else {
+        results.push({
+          job_id: full.job_id,
+          job_created_at: full.job_created_at,
+          has_source_events: full.has_source_events,
+          summary: full.summary,
+          persist: full,
+        });
+      }
+    }
+    return { entries: results, processed_count: processedCount };
+  }
+  if (action === "job-source-statistics-put") {
+    if (!hasJobSourceStatisticsTable(db)) return { written: 0 };
+    if (!Array.isArray(r.entries) || r.entries.length > 64)
+      throw new Error("review-invalid");
+    const entries = r.entries.map((raw): JobSourceStatisticsRowInput => {
+      const item = input(raw);
+      return {
+        job_id: text(item.job_id),
+        job_created_at: text(item.job_created_at, 64),
+        last_event_rowid: integer(
+          item.last_event_rowid,
+          0,
+          Number.MAX_SAFE_INTEGER,
+        ),
+        max_event_created_at:
+          item.max_event_created_at === null
+            ? null
+            : text(item.max_event_created_at, 64),
+        has_source_events: Boolean(item.has_source_events),
+        finalized: Boolean(item.finalized),
+        summary: input(
+          item.summary,
+        ) as unknown as import("../execution/job-source-statistics.js").JobSourceStatisticsSummary,
+      };
+    });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const entry of entries) upsertJobSourceStatisticsRow(db, entry);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return { written: entries.length };
   }
   if (action === "session-start") {
     const context = input(r.context),

@@ -20,7 +20,10 @@ import {
   prepareMetadataTask,
   runMetadataTask as runMetadataTaskInternal,
 } from "../src/entry/metadata-task.js";
-import { sourceStatistics } from "../src/application/source-statistics.js";
+import {
+  sourceStatistics,
+  sourceStatisticsReplay,
+} from "../src/application/source-statistics.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { networkRequestDispatched } from "../src/network/request-activity.js";
 import {
@@ -406,10 +409,15 @@ it("excludes unrecorded history, applies job-created time windows and reads beyo
     }
     const clock = () => new Date("2026-10-28T01:00:00.000Z");
     const pages = vi.spyOn(app.jobs!, "sourceRecordPage");
-    const all = parseSourceStatistics(
-      await sourceStatistics(app.jobs!, { range: "all" }, undefined, clock),
+    const allReplay = parseSourceStatistics(
+      await sourceStatisticsReplay(
+        app.jobs!,
+        { range: "all" },
+        undefined,
+        clock,
+      ),
     );
-    // Exercise the real aggregation's continuation too, not only manual paging.
+    // Exercise the replay aggregation's continuation too, not only manual paging.
     expect(pages).toHaveBeenCalledTimes(2);
     const [allFirst, allSecond] = await Promise.all(
       pages.mock.results.map((result) => result.value),
@@ -424,12 +432,31 @@ it("excludes unrecorded history, applies job-created time windows and reads beyo
     expect(allSecond.snapshot).toBe(allFirst.snapshot);
     expect(allSecond.next_after).toBeNull();
     pages.mockRestore();
+
+    const computeSpy = vi.spyOn(app.jobs!, "computeJobSourceStatistics");
+    const all = parseSourceStatistics(
+      await sourceStatistics(app.jobs!, { range: "all" }, undefined, clock),
+    );
+    expect(all).toEqual(allReplay);
+    expect(computeSpy).toHaveBeenCalledTimes(1);
+    computeSpy.mockClear();
+
     const recent = await sourceStatistics(
       app.jobs!,
       { range: "last-30-days" },
       undefined,
       clock,
     );
+    expect(computeSpy).not.toHaveBeenCalled();
+    expect(recent).toEqual(
+      await sourceStatisticsReplay(
+        app.jobs!,
+        { range: "last-30-days" },
+        undefined,
+        clock,
+      ),
+    );
+    computeSpy.mockRestore();
     expect(all.metadata.lookup_documents).toBe(410);
     expect(recent.metadata.lookup_documents).toBe(205);
     expect(all.recorded_since).toBe("2026-08-01T00:00:00.000Z");

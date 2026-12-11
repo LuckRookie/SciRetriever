@@ -1,6 +1,8 @@
 import { activityContext, withActivity } from "../../logging/activity.js";
 import { randomUUID } from "node:crypto";
 import { canonicalJsonBytes, sha256 } from "@sciretriever/contracts";
+import type { JobSourceStatisticsSummary } from "./job-source-statistics.js";
+import type { JobSourceStatisticsRowInput } from "../sqlite/review-engine.js";
 import {
   SqliteWorker,
   type ExecutionAttempt,
@@ -73,6 +75,10 @@ export class ExecutionRepository {
     private readonly database: SqliteWorker,
     private readonly restart?: ExecutionRuntimeAdmission,
   ) {}
+
+  get canWriteReview(): boolean {
+    return this.database.canWriteReview;
+  }
 
   withRuntime<T>(operation: () => Promise<T>): Promise<T> {
     return this.restart
@@ -323,6 +329,48 @@ export class ExecutionRepository {
       events: readonly ExecutionEvent[];
       next_after: number | null;
     }>("source-records-page", request);
+  }
+
+  sourceStatisticsSnapshot(request: { from: string | null; through: string }) {
+    return this.database.review<{
+      snapshot: number;
+      has_table: boolean;
+      recorded_since_cached: { job_id: string; job_created_at: string } | null;
+      in_range_cached: readonly {
+        job_id: string;
+        summary: JobSourceStatisticsSummary;
+      }[];
+      in_range_stale: readonly { job_id: string; past_through: boolean }[];
+      recorded_since_stale: readonly {
+        job_id: string;
+        past_through: boolean;
+      }[];
+      to_finalize: readonly JobSourceStatisticsRowInput[];
+    }>("source-statistics-snapshot", request);
+  }
+
+  computeJobSourceStatistics(request: {
+    snapshot: number;
+    through: string;
+    job_ids: readonly string[];
+  }) {
+    return this.database.review<{
+      entries: readonly {
+        job_id: string;
+        job_created_at: string;
+        has_source_events: boolean;
+        summary: JobSourceStatisticsSummary;
+        persist: JobSourceStatisticsRowInput | null;
+      }[];
+      processed_count: number;
+    }>("job-source-statistics-compute", request);
+  }
+
+  putJobSourceStatistics(entries: readonly JobSourceStatisticsRowInput[]) {
+    return this.database.review<{ written: number }>(
+      "job-source-statistics-put",
+      { entries },
+    );
   }
 
   getEvent(jobId: string, eventId: string): Promise<ExecutionEvent | null> {

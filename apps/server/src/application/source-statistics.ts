@@ -1,9 +1,36 @@
 import {
   parseSourceStatisticsRequest,
+  type SourceStatistics,
   type SourceStatisticsRequest,
 } from "@sciretriever/contracts";
+import { LITERATURE_PROVIDERS } from "../providers/registry.js";
+import {
+  combineJobSourceStatistics,
+  type JobSourceStatisticsSummary,
+} from "../storage/execution/job-source-statistics.js";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
+import type { JobSourceStatisticsRowInput } from "../storage/sqlite/review-engine.js";
 import { SourceResultAggregation } from "./source-results.js";
+
+const BACKFILL_BATCH_SIZE = 16;
+const RECORDED_SINCE_BATCH_SIZE = 4;
+
+interface RecordedSinceCandidate {
+  readonly job_id: string;
+  readonly job_created_at: string;
+}
+
+function earlierRecordedSince(
+  current: RecordedSinceCandidate | null,
+  candidate: RecordedSinceCandidate,
+): RecordedSinceCandidate {
+  if (!current) return candidate;
+  const currentTime = Date.parse(current.job_created_at);
+  const candidateTime = Date.parse(candidate.job_created_at);
+  if (candidateTime !== currentTime)
+    return candidateTime < currentTime ? candidate : current;
+  return candidate.job_id < current.job_id ? candidate : current;
+}
 
 async function readRecords(
   repository: ExecutionRepository,
@@ -40,12 +67,14 @@ async function readRecords(
     after = page.next_after;
   }
 }
-export async function sourceStatistics(
+
+/** Legacy full-event replay kept for equivalence verification against `job_source_statistics`. */
+export async function sourceStatisticsReplay(
   repository: ExecutionRepository,
   value: unknown,
   signal?: AbortSignal,
   clock: () => Date = () => new Date(),
-) {
+): Promise<SourceStatistics> {
   const request = parseSourceStatisticsRequest(value),
     through = clock().toISOString(),
     { totals, recordedSince } = await readRecords(
@@ -55,4 +84,106 @@ export async function sourceStatistics(
       signal,
     );
   return totals.statistics(request, through, recordedSince);
+}
+
+export async function sourceStatistics(
+  repository: ExecutionRepository,
+  value: unknown,
+  signal?: AbortSignal,
+  clock: () => Date = () => new Date(),
+  writer?: ExecutionRepository,
+): Promise<SourceStatistics> {
+  const request = parseSourceStatisticsRequest(value);
+  const through = clock().toISOString();
+  const from =
+    request.range === "all"
+      ? null
+      : new Date(Date.parse(through) - 30 * 86400000).toISOString();
+
+  signal?.throwIfAborted();
+  const snapshot = await repository.sourceStatisticsSnapshot({ from, through });
+  const persistTarget = writer ?? repository;
+  const canPersist = snapshot.has_table && persistTarget.canWriteReview;
+
+  const summaries: JobSourceStatisticsSummary[] = snapshot.in_range_cached.map(
+    (item) => item.summary,
+  );
+  let recordedSince: RecordedSinceCandidate | null =
+    snapshot.recorded_since_cached;
+
+  const persistBatch = async (rows: readonly JobSourceStatisticsRowInput[]) => {
+    if (!canPersist || !rows.length) return;
+    await persistTarget.putJobSourceStatistics(rows);
+  };
+
+  for (
+    let offset = 0;
+    offset < snapshot.to_finalize.length;
+    offset += BACKFILL_BATCH_SIZE
+  ) {
+    signal?.throwIfAborted();
+    await persistBatch(
+      snapshot.to_finalize.slice(offset, offset + BACKFILL_BATCH_SIZE),
+    );
+  }
+
+  for (let offset = 0; offset < snapshot.in_range_stale.length; ) {
+    signal?.throwIfAborted();
+    const jobIds = snapshot.in_range_stale
+      .slice(offset, offset + BACKFILL_BATCH_SIZE)
+      .map((item) => item.job_id);
+    const computed = await repository.computeJobSourceStatistics({
+      snapshot: snapshot.snapshot,
+      through,
+      job_ids: jobIds,
+    });
+    const toPersist: JobSourceStatisticsRowInput[] = [];
+    for (const entry of computed.entries) {
+      if (entry.has_source_events) {
+        summaries.push(entry.summary);
+        recordedSince = earlierRecordedSince(recordedSince, {
+          job_id: entry.job_id,
+          job_created_at: entry.job_created_at,
+        });
+      }
+      if (entry.persist) toPersist.push(entry.persist);
+    }
+    await persistBatch(toPersist);
+    offset += Math.max(1, computed.processed_count);
+  }
+
+  for (let offset = 0; offset < snapshot.recorded_since_stale.length; ) {
+    signal?.throwIfAborted();
+    const jobIds = snapshot.recorded_since_stale
+      .slice(offset, offset + RECORDED_SINCE_BATCH_SIZE)
+      .map((item) => item.job_id);
+    const computed = await repository.computeJobSourceStatistics({
+      snapshot: snapshot.snapshot,
+      through,
+      job_ids: jobIds,
+    });
+    const toPersist: JobSourceStatisticsRowInput[] = [];
+    let foundEarlier = false;
+    for (const entry of computed.entries) {
+      if (entry.persist) toPersist.push(entry.persist);
+      if (entry.has_source_events) {
+        recordedSince = earlierRecordedSince(recordedSince, {
+          job_id: entry.job_id,
+          job_created_at: entry.job_created_at,
+        });
+        foundEarlier = true;
+      }
+    }
+    await persistBatch(toPersist);
+    if (foundEarlier) break;
+    offset += Math.max(1, computed.processed_count);
+  }
+
+  return combineJobSourceStatistics(
+    summaries,
+    request,
+    through,
+    recordedSince?.job_created_at ?? null,
+    (source) => LITERATURE_PROVIDERS[source]?.metadata ?? [],
+  );
 }

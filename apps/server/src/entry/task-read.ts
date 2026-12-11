@@ -86,8 +86,11 @@ export function createTaskReader(repository: ExecutionRepository) {
     };
   };
   return {
-    sourceStatistics: (value: unknown, signal?: AbortSignal) =>
-      sourceStatistics(repository, value, signal),
+    sourceStatistics: (
+      value: unknown,
+      signal?: AbortSignal,
+      writer?: ExecutionRepository,
+    ) => sourceStatistics(repository, value, signal, undefined, writer),
     list: async (
       limit = 100,
       cursor?: string,

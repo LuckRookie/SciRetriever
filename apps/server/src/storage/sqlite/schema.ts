@@ -1525,6 +1525,23 @@ export const LITERATURE_ATTACHMENTS_ADDITION = defineCatalogAddition(
   ],
 );
 
+export const JOB_SOURCE_STATISTICS_TABLE_SQL =
+  "CREATE TABLE job_source_statistics(job_id TEXT NOT NULL PRIMARY KEY,job_created_at TEXT NOT NULL CHECK(length(trim(job_created_at))>0),last_event_rowid INTEGER NOT NULL CHECK(typeof(last_event_rowid)='integer' AND last_event_rowid>=0),max_event_created_at TEXT CHECK(max_event_created_at IS NULL OR length(trim(max_event_created_at))>0),has_source_events INTEGER NOT NULL CHECK(has_source_events IN (0,1)),finalized INTEGER NOT NULL CHECK(finalized IN (0,1)),summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),FOREIGN KEY(job_id) REFERENCES execution_jobs(job_id) ON DELETE CASCADE) STRICT";
+const JOB_SOURCE_STATISTICS_INDEX_SQL = [
+  "CREATE INDEX job_source_statistics_created ON job_source_statistics(job_created_at,job_id)",
+  "CREATE INDEX job_source_statistics_recorded ON job_source_statistics(has_source_events,job_created_at,job_id) WHERE has_source_events=1",
+] as const;
+/**
+ * Per-job materialized source statistics (task coordination spec 10.1):
+ * additive table with two indexes, no table rebuilds, no triggers, no startup
+ * or write-path scanning; computed in the long read lane and persisted lazily.
+ */
+export const JOB_SOURCE_STATISTICS_ADDITION = defineCatalogAddition(
+  "job-source-statistics",
+  [JOB_SOURCE_STATISTICS_TABLE_SQL, ...JOB_SOURCE_STATISTICS_INDEX_SQL],
+  [],
+);
+
 export const CATALOG_ADDITIONS = [
   LIBRARY_SCALE_ADDITION,
   ARCHIVE_ISSUES_ADDITION,
@@ -1536,6 +1553,7 @@ export const CATALOG_ADDITIONS = [
   WEB_KEY_INTAKE_ADDITION,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
+  JOB_SOURCE_STATISTICS_ADDITION,
 ] as const;
 export const SCHEMA_MANIFEST = manifestWithAdditions(
   CATALOG_BASE_SCHEMA,

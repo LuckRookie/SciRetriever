@@ -11,6 +11,7 @@ import {
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+  JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
@@ -184,6 +185,23 @@ it("upgrades an archived catalog without the layers table by the plain document-
           path,
           "--addition",
           LITERATURE_ATTACHMENTS_ADDITION.name,
+        ],
+        { home: e.home, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toMatchObject({ code: 0 });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: JOB_SOURCE_STATISTICS_ADDITION.name,
+    });
+    expect(
+      await runCli(
+        [
+          "storage",
+          "schema-apply",
+          "--catalog",
+          path,
+          "--addition",
+          JOB_SOURCE_STATISTICS_ADDITION.name,
         ],
         { home: e.home, stdout: () => {}, stderr: () => {} },
       ),

@@ -35,6 +35,7 @@ import {
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
   INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
+  JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
   LITERATURE_ATTACHMENTS_ADDITION,
@@ -495,6 +496,26 @@ it("installs the unresolved-issue index on the existing layout while old readers
         code: 0,
         value: { name: LITERATURE_ATTACHMENTS_ADDITION.name },
       });
+      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+        reason: "catalog-addition-required",
+        addition: JOB_SOURCE_STATISTICS_ADDITION.name,
+      });
+      expect(
+        await runCli(
+          [
+            "storage",
+            "schema-apply",
+            "--catalog",
+            path,
+            "--addition",
+            JOB_SOURCE_STATISTICS_ADDITION.name,
+          ],
+          { home, stdout: () => {}, stderr: () => {} },
+        ),
+      ).toMatchObject({
+        code: 0,
+        value: { name: JOB_SOURCE_STATISTICS_ADDITION.name },
+      });
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
         status: "ready",
         schema_fingerprint: SCHEMA_FINGERPRINT,
@@ -508,6 +529,7 @@ it("installs the unresolved-issue index on the existing layout while old readers
           { name: DOCUMENT_LAYERS_ADDITION.name },
           { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
           { name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name },
+          { name: JOB_SOURCE_STATISTICS_ADDITION.name },
           { name: LIBRARY_SCALE_ADDITION.name },
           {
             name: LIBRARY_TRASH_ADDITION.name,
@@ -569,6 +591,7 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         { name: DOCUMENT_LAYERS_ADDITION.name },
         { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
         { name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name },
+        { name: JOB_SOURCE_STATISTICS_ADDITION.name },
         { name: LIBRARY_SCALE_ADDITION.name },
         { name: LIBRARY_TRASH_ADDITION.name },
         // ADR 0080 / commit 758c4254: literature-attachments catalog addition.
