@@ -1,4 +1,6 @@
 import { ApiError } from "./api.js";
+import { readFile, type BatchFile } from "./imports.js";
+import type { JsonRecord } from "./wire.js";
 import { errorMessage } from "../strings.js";
 
 /** Files sent at once, as the import scripts send them. */
@@ -12,13 +14,79 @@ const sleep = (ms: number) =>
 /**
  * A failure that may pass by itself: the connection (fetch rejected, or an
  * answer that is not the service's JSON, such as a proxy's error page), the
- * service answering 5xx or 429, or intake being unavailable for the moment.
- * Any other refusal is the service's answer about this file.
+ * service answering 5xx or 429, intake being unavailable for the moment, or
+ * the paper's record changed by its other records being taken in meanwhile
+ * (`intake-source-stale`). Any other refusal is the service's answer about
+ * this file.
  */
 export function transient(error: unknown): boolean {
   if (error instanceof ApiError)
-    return error.kind === "retryable" || error.code === "intake-unavailable";
+    return (
+      error.kind === "retryable" ||
+      error.code === "intake-unavailable" ||
+      error.code === "intake-source-stale"
+    );
   return error instanceof TypeError || error instanceof SyntaxError;
+}
+
+/** What can be asked of the service about one owed file. */
+export interface FileRoutes {
+  /** Sends the file's bytes. */
+  bytes: () => Promise<JsonRecord>;
+  /** Reports the file's sha256. */
+  hash: () => Promise<JsonRecord>;
+  /** The file's entry among those still owed; null once it is settled. */
+  owed: () => Promise<BatchFile | null>;
+}
+/**
+ * One attempt at a file, keeping what earlier attempts learned. While other
+ * files of the same paper are sent, its primary PDF can arrive and the file
+ * then only needs its hash: `intake-file-hash-required` turns it to `/hash`
+ * once, and a hash the service still wants the bytes for sends them. The
+ * service closes such a refused upload early, so the browser may see a lost
+ * connection instead: the next attempt first reads the file's entry again and
+ * stops if it is settled, else sends what the entry now asks for.
+ */
+export function fileSender(
+  action: BatchFile["action"],
+  routes: FileRoutes,
+): () => Promise<void> {
+  let mode = action,
+    recheck = false,
+    switched = false;
+  const bytes = async (): Promise<void> => {
+    try {
+      await routes.bytes();
+    } catch (error) {
+      if (error instanceof TypeError) recheck = true;
+      else if (
+        error instanceof ApiError &&
+        error.code === "intake-file-hash-required" &&
+        !switched
+      ) {
+        switched = true;
+        mode = "hash";
+        return hash();
+      }
+      throw error;
+    }
+  };
+  const hash = async (): Promise<void> => {
+    const file = readFile((await routes.hash()).file);
+    if (file.status === "pending" && file.action === "upload") {
+      mode = "upload";
+      return bytes();
+    }
+  };
+  return async () => {
+    if (recheck) {
+      const entry = await routes.owed();
+      recheck = false;
+      if (!entry) return;
+      mode = entry.action;
+    }
+    return mode === "hash" ? hash() : bytes();
+  };
 }
 /** Failures that end the whole run: the login or this page's connection is gone. */
 const stops = (error: unknown) =>

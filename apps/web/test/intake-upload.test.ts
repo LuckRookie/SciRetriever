@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { ApiError } from "../src/app/data/api.js";
 import {
   failedLine,
+  fileSender,
   RETRY_WAITS,
   sendEach,
   UPLOAD_SLOTS,
@@ -119,4 +120,126 @@ it("ends the run on a lost login once the files being sent settle", async () => 
   ).rejects.toMatchObject({ code: "login-required" });
   // The three sent beside it finish; nothing new starts.
   expect([...sent].sort()).toEqual(["f1.pdf", "f2.pdf", "f3.pdf"]);
+});
+
+/** A file's routes as the service answers them, with the calls recorded. */
+function routes(answers: {
+  bytes?: (() => unknown)[];
+  hash?: (() => unknown)[];
+  owed?: (() => unknown)[];
+}) {
+  const calls: string[] = [];
+  const answer = (name: "bytes" | "hash" | "owed") => async () => {
+    calls.push(name);
+    const next = answers[name]?.shift();
+    if (!next) throw new Error(`unexpected ${name}`);
+    return next() as never;
+  };
+  return {
+    calls,
+    routes: {
+      bytes: answer("bytes"),
+      hash: answer("hash"),
+      owed: answer("owed"),
+    },
+  };
+}
+const settled = (status: string, action = "upload") => ({
+  file: { file_id: "f", file_name: "f.pdf", status, action },
+});
+const hashRequired = () => {
+  throw new ApiError(
+    "intake-file-hash-required",
+    "intake-file-hash-required",
+    "business",
+  );
+};
+const lost = () => {
+  throw new TypeError("Failed to fetch");
+};
+const noWait = async () => undefined;
+
+it("sends the hash once when the paper's PDF arrived meanwhile, and counts the file received", async () => {
+  const { calls, routes: r } = routes({
+    bytes: [hashRequired],
+    hash: [() => settled("existing", "hash")],
+  });
+  const waits: number[] = [];
+  const failed = await sendEach(
+    ["f.pdf"],
+    fileSender("upload", r),
+    {},
+    async (ms) => void waits.push(ms),
+  );
+  expect(failed).toEqual([]);
+  expect(calls).toEqual(["bytes", "hash"]);
+  expect(waits).toEqual([]);
+});
+
+it("sends the bytes once more when the hash differs from the paper's PDF", async () => {
+  const { calls, routes: r } = routes({
+    bytes: [hashRequired, () => settled("attached")],
+    hash: [() => settled("pending", "upload")],
+  });
+  expect(await sendEach(["f.pdf"], fileSender("upload", r))).toEqual([]);
+  expect(calls).toEqual(["bytes", "hash", "bytes"]);
+});
+
+it("after a lost connection on the bytes reads the file again: settled, it is received and not sent again", async () => {
+  const { calls, routes: r } = routes({ bytes: [lost], owed: [() => null] });
+  const ended: boolean[] = [];
+  const failed = await sendEach(
+    ["f.pdf"],
+    fileSender("upload", r),
+    { ended: (_, received) => ended.push(received) },
+    noWait,
+  );
+  expect(failed).toEqual([]);
+  expect(ended).toEqual([true]);
+  expect(calls).toEqual(["bytes", "owed"]);
+});
+
+it("after a lost connection sends what the file's entry now asks for", async () => {
+  const { calls, routes: r } = routes({
+    bytes: [lost],
+    hash: [() => settled("existing", "hash")],
+    owed: [() => ({ file_id: "f", file_name: "f.pdf", action: "hash" })],
+  });
+  expect(
+    await sendEach(["f.pdf"], fileSender("upload", r), {}, noWait),
+  ).toEqual([]);
+  expect(calls).toEqual(["bytes", "owed", "hash"]);
+  // Still owed as an upload: the bytes go again.
+  const again = routes({
+    bytes: [lost, () => settled("uploaded")],
+    owed: [() => ({ file_id: "f", file_name: "f.pdf", action: "upload" })],
+  });
+  expect(
+    await sendEach(["f.pdf"], fileSender("upload", again.routes), {}, noWait),
+  ).toEqual([]);
+  expect(again.calls).toEqual(["bytes", "owed", "bytes"]);
+});
+
+it("retries a file whose paper's record changed meanwhile (intake-source-stale) with the same waits", async () => {
+  const stale = () => {
+    throw new ApiError(
+      "intake-source-stale",
+      "intake-source-stale",
+      "business",
+    );
+  };
+  const { calls, routes: r } = routes({
+    bytes: [stale, stale, () => settled("uploaded")],
+  });
+  const waits: number[] = [];
+  expect(
+    await sendEach(
+      ["f.pdf"],
+      fileSender("upload", r),
+      {},
+      async (ms) => void waits.push(ms),
+    ),
+  ).toEqual([]);
+  expect(calls).toEqual(["bytes", "bytes", "bytes"]);
+  expect(waits).toEqual([1000, 2000]);
 });

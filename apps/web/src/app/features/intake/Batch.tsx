@@ -52,7 +52,12 @@ import {
   renameIntakeBatch,
 } from "../../data/intake-batches.js";
 import { lookupItems, lookupParts } from "../../data/intake-lookup.js";
-import { failedLine, retrying, sendEach } from "../../data/intake-upload.js";
+import {
+  failedLine,
+  fileSender,
+  retrying,
+  sendEach,
+} from "../../data/intake-upload.js";
 import { emptyQuery } from "../../data/library.js";
 import { openBatch } from "../library/Folders.js";
 import { AcquireDialog } from "../library/AcquireDialog.js";
@@ -234,7 +239,6 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
     const tried = new Set<string>(),
       unmatched = new Map<string, BatchFile>(),
       sending = new Map<string, string>(),
-      hashes = new Map<string, Promise<string>>(),
       failed: { error: unknown }[] = [];
     let done = 0;
     const report = (patch: Partial<Upload>) =>
@@ -248,18 +252,26 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
         ...patch,
       }));
     report({ done, running: true, error: null });
-    // One attempt for one file; the hash is read once, a retry sends it again.
-    const send = async ([wanted, file]: readonly [BatchFile, File]) => {
+    // Each attempt at one file; the hash is read once, a retry sends it again.
+    const sender = (wanted: BatchFile, file: File) => {
       const path = `${route(id, "files")}/${encodeURIComponent(wanted.file_id)}`;
-      if (wanted.action !== "hash") return api.send(`${path}/bytes`, file);
-      let hash = hashes.get(wanted.file_id);
-      if (!hash) hashes.set(wanted.file_id, (hash = sha256(file)));
-      return api.call(`${path}/hash`, { sha256: await hash });
+      let hash: Promise<string> | null = null;
+      return fileSender(wanted.action, {
+        bytes: () => api.send(`${path}/bytes`, file),
+        hash: async () =>
+          api.call(`${path}/hash`, { sha256: await (hash ??= sha256(file)) }),
+        owed: async () =>
+          (await filesOf(api, id, true)).find(
+            (entry) => entry.file_id === wanted.file_id,
+          ) ?? null,
+      });
     };
+    type Owed = readonly [BatchFile, File, () => Promise<void>];
+    const send = ([, , attempt]: Owed) => attempt();
     try {
       for (;;) {
         let progressed = false;
-        const owed: (readonly [BatchFile, File])[] = [];
+        const owed: Owed[] = [];
         for (const wanted of await retrying(() => filesOf(api, id, true))) {
           if (tried.has(wanted.file_id)) continue;
           tried.add(wanted.file_id);
@@ -269,7 +281,7 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
             report({ unmatched: [...unmatched.values()] });
             continue;
           }
-          owed.push([wanted, file]);
+          owed.push([wanted, file, sender(wanted, file)]);
         }
         const refused = await sendEach(owed, send, {
           started: ([wanted]) => {
