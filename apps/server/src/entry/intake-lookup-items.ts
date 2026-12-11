@@ -22,7 +22,11 @@ import type {
 } from "../literature/intake-recognition.js";
 import { createLogger } from "../logging/index.js";
 import { intakeDigest } from "./intake-digest.js";
-import type { IntakeFileItems } from "./intake-file-items.js";
+import {
+  INTAKE_RECOGNITION_MAX_CONCURRENCY,
+  runBoundedRecognition,
+  type IntakeFileItems,
+} from "./intake-file-items.js";
 
 /** Lines not admitted without a decision; they are reported as excluded. */
 export const LOOKUP_NOT_ADMITTED = new Set([
@@ -374,47 +378,53 @@ export class IntakeLookupItems {
     let completed = false;
     const promise = new Promise<void>((resolve) => setImmediate(resolve))
       .then(async () => {
-        for (const item of pending) {
-          if (stop.signal.aborted) break;
-          const work = item.work!,
-            seed = work.record!.metadata,
-            fallback = lookupGiven(work),
-            identifier = seed.identifiers[0];
-          let result: RecognitionResult;
-          try {
-            const known = identifier ? await this.library(s, work) : null;
-            result = known
-              ? libraryMatch(known.literature_id, known.metadata)
-              : await raceAbort(
-                  this.recognition.recognizeNamed(
-                    identifier ? { identifier } : { title: seed.title! },
-                    fallback,
+        await runBoundedRecognition(
+          pending,
+          INTAKE_RECOGNITION_MAX_CONCURRENCY,
+          stop,
+          async (item) => {
+            if (stop.signal.aborted) return;
+            const work = item.work!,
+              seed = work.record!.metadata,
+              fallback = lookupGiven(work),
+              identifier = seed.identifiers[0];
+            let result: RecognitionResult;
+            try {
+              const known = identifier ? await this.library(s, work) : null;
+              result = known
+                ? libraryMatch(known.literature_id, known.metadata)
+                : await raceAbort(
+                    this.recognition.recognizeNamed(
+                      identifier ? { identifier } : { title: seed.title! },
+                      fallback,
+                      stop.signal,
+                    ),
                     stop.signal,
-                  ),
-                  stop.signal,
-                );
-          } catch {
-            if (stop.signal.aborted) break;
-            result = this.recognition.unrecognized(fallback);
-          }
-          if (stop.signal.aborted) break;
-          await this.writes.run(async () => {
-            const current = await this.items.read<StoredIntakeItem>({
-              kind: "one",
-              batch_id: s.batch_id,
-              item_id: item.item_id,
+                  );
+            } catch {
+              if (stop.signal.aborted) return;
+              result = this.recognition.unrecognized(fallback);
+            }
+            if (stop.signal.aborted) return;
+            await this.writes.run(async () => {
+              if (stop.signal.aborted) return;
+              const current = await this.items.read<StoredIntakeItem>({
+                kind: "one",
+                batch_id: s.batch_id,
+                item_id: item.item_id,
+              });
+              if (!recognitionPending(current)) return;
+              await this.items.write({
+                kind: "update",
+                batch_id: s.batch_id,
+                item_id: item.item_id,
+                work: { ...current.work!, result },
+                needs_decision: false,
+                now: new Date(this.now()).toISOString(),
+              });
             });
-            if (!recognitionPending(current)) return;
-            await this.items.write({
-              kind: "update",
-              batch_id: s.batch_id,
-              item_id: item.item_id,
-              work: { ...current.work!, result },
-              needs_decision: false,
-              now: new Date(this.now()).toISOString(),
-            });
-          });
-        }
+          },
+        );
         if (!stop.signal.aborted) completed = true;
       })
       .finally(() => {

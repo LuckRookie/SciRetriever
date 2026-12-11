@@ -294,14 +294,17 @@ it("cancels a 6-PDF path_folders batch promptly mid-recognition even when a meta
     expect(batch.finished_at).not.toBeNull();
     expect(cancelToCancelledMs).toBeLessThan(2_000);
     expect(totalToCancelledMs).toBeLessThan(2_000);
+    const callsAtCancel = slowCalls;
+    expect(callsAtCancel).toBeGreaterThanOrEqual(1);
+    expect(callsAtCancel).toBeLessThanOrEqual(4);
 
     // A later preview must not restart recognition on the cancelled batch.
     const latePreview = await f.post(`batches/${batchId}/preview`, {});
     expect(latePreview.status).toBe(409);
     expect(latePreview.body.code).toBe("intake-batch-state");
 
-    // No further queries were dispatched and zero path_folders remain.
-    expect(slowCalls).toBe(1);
+    // No further queries were dispatched after cancel and zero path_folders remain.
+    expect(slowCalls).toBe(callsAtCancel);
     expect(await f.listFolders()).toHaveLength(0);
   } finally {
     await f.close();

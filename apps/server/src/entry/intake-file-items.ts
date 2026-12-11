@@ -155,6 +155,49 @@ async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   }
 }
 
+/** Maximum number of intake items recognized concurrently in one batch (spec 6.4.6). */
+export const INTAKE_RECOGNITION_MAX_CONCURRENCY = 4;
+
+/**
+ * Run `worker` over `items` with at most `limit` concurrent executions.
+ * Stops starting new items once `stop.signal` aborts; if a worker throws a
+ * batch-fatal error while not aborted, aborts sibling workers, waits for all
+ * in-flight workers to settle, and rethrows the first fatal error.
+ */
+export async function runBoundedRecognition<T>(
+  items: readonly T[],
+  limit: number,
+  stop: AbortController,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (!items.length || stop.signal.aborted) return;
+  let next = 0;
+  let fatal: unknown;
+  let failed = false;
+  const run = async () => {
+    for (;;) {
+      if (stop.signal.aborted) return;
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await worker(items[index]!, index);
+      } catch (error) {
+        if (!stop.signal.aborted) {
+          if (!failed) {
+            failed = true;
+            fatal = error;
+          }
+          stop.abort(error);
+        }
+        return;
+      }
+    }
+  };
+  const count = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: count }, () => run()));
+  if (failed) throw fatal;
+}
+
 export class IntakeFileItems {
   private readonly logger = createLogger("intake-file-items");
   readonly transfers: BrowserTransferCollector;
@@ -523,80 +566,89 @@ export class IntakeFileItems {
         step: IntakeRecognitionStep;
       }
     >();
-    const first = pending[0]!;
-    if (first.file_name)
-      active.set(first.item_id, {
-        order: 0,
-        file_name: first.file_name,
-        step: 1,
-      });
+    const initialCount = Math.min(
+      INTAKE_RECOGNITION_MAX_CONCURRENCY,
+      pending.length,
+    );
+    for (let index = 0; index < initialCount; index++) {
+      const item = pending[index]!;
+      if (item.file_name)
+        active.set(item.item_id, {
+          order: index,
+          file_name: item.file_name,
+          step: 1,
+        });
+    }
     let completed = false;
     const promise = new Promise<void>((resolve) => setImmediate(resolve))
       .then(async () => {
-        for (let index = 0; index < pending.length; index++) {
-          const item = pending[index]!;
-          if (stop.signal.aborted) break;
-          if (item.file_name)
-            active.set(item.item_id, {
-              order: index,
-              file_name: item.file_name,
-              step: 1,
-            });
-          const candidate = item.candidate_transfer_id
-            ? await this.transfers.recover(item.candidate_transfer_id)
-            : null;
-          if (!candidate) throw new ImportSessionError("intake-file-missing");
-          const clues =
-            item.work?.clues ??
-            (await raceAbort(
-              this.transfers.withCandidate(candidate, (file) =>
-                this.clues.read(file, item.file_name!, stop.signal),
-              ),
-              stop.signal,
-            ));
-          const input = fileRecognitionClues(clues);
-          let result;
-          try {
-            result = await raceAbort(
-              this.recognition.recognize(
-                input,
-                stop.signal,
-                false,
-                this.library
-                  ? (id) => this.library!(s, id, input.fallback)
-                  : undefined,
-                (step) => {
-                  const entry = active.get(item.item_id);
-                  if (entry) entry.step = step;
-                },
-              ),
-              stop.signal,
-            );
-          } catch (error) {
-            if (stop.signal.aborted) break;
-            result = this.recognition.fallback(input);
-            void error;
-          }
-          if (stop.signal.aborted) break;
-          await this.writes.run(() =>
-            this.write({
-              kind: "update",
-              batch_id: s.batch_id,
-              item_id: item.item_id,
-              work: { ...item.work!, clues, result },
-              needs_decision: false,
-              now: new Date(this.now()).toISOString(),
-            }),
-          );
-          active.delete(item.item_id);
-          const next = pending[index + 1];
-          if (next?.file_name && !stop.signal.aborted)
-            active.set(next.item_id, {
-              order: index + 1,
-              file_name: next.file_name,
-              step: 1,
-            });
-        }
+        await runBoundedRecognition(
+          pending,
+          INTAKE_RECOGNITION_MAX_CONCURRENCY,
+          stop,
+          async (item, index) => {
+            if (stop.signal.aborted) return;
+            if (item.file_name && !active.has(item.item_id))
+              active.set(item.item_id, {
+                order: index,
+                file_name: item.file_name,
+                step: 1,
+              });
+            try {
+              const candidate = item.candidate_transfer_id
+                ? await this.transfers.recover(item.candidate_transfer_id)
+                : null;
+              if (!candidate)
+                throw new ImportSessionError("intake-file-missing");
+              if (stop.signal.aborted) return;
+              const clues =
+                item.work?.clues ??
+                (await raceAbort(
+                  this.transfers.withCandidate(candidate, (file) =>
+                    this.clues.read(file, item.file_name!, stop.signal),
+                  ),
+                  stop.signal,
+                ));
+              const input = fileRecognitionClues(clues);
+              let result;
+              try {
+                result = await raceAbort(
+                  this.recognition.recognize(
+                    input,
+                    stop.signal,
+                    false,
+                    this.library
+                      ? (id) => this.library!(s, id, input.fallback)
+                      : undefined,
+                    (step) => {
+                      const entry = active.get(item.item_id);
+                      if (entry) entry.step = step;
+                    },
+                  ),
+                  stop.signal,
+                );
+              } catch (error) {
+                if (stop.signal.aborted) return;
+                result = this.recognition.fallback(input);
+                void error;
+              }
+              if (stop.signal.aborted) return;
+              await this.writes.run(async () => {
+                if (stop.signal.aborted) return;
+                await this.write({
+                  kind: "update",
+                  batch_id: s.batch_id,
+                  item_id: item.item_id,
+                  work: { ...item.work!, clues, result },
+                  needs_decision: false,
+                  now: new Date(this.now()).toISOString(),
+                });
+              });
+            } finally {
+              active.delete(item.item_id);
+            }
+          },
+        );
         if (!stop.signal.aborted) completed = true;
       })
       .finally(async () => {

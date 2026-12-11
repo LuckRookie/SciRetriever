@@ -1943,7 +1943,6 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
   const step3Gate = gate();
   const secondStep1Gate = gate();
   const cancelStep1Gate = gate();
-  let clueReads = 0;
 
   class ControlledClueReader extends FileClueReader {
     override async read(
@@ -1951,8 +1950,7 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
       fileName: string,
       signal?: AbortSignal,
     ): Promise<FileClues> {
-      clueReads++;
-      if (clueReads === 1) {
+      if (fileName === "First-Upload.pdf") {
         step1Gate.enter();
         await Promise.race([
           step1Gate.wait,
@@ -1962,7 +1960,7 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
             }),
           ),
         ]);
-      } else if (clueReads === 2) {
+      } else if (fileName === "Second-Upload.pdf") {
         secondStep1Gate.enter();
         await Promise.race([
           secondStep1Gate.wait,
@@ -1972,7 +1970,7 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
             }),
           ),
         ]);
-      } else if (clueReads === 3) {
+      } else if (fileName === "Cancel-Target.pdf") {
         cancelStep1Gate.enter();
         await Promise.race([
           cancelStep1Gate.wait,
@@ -1998,16 +1996,14 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
         xmp: { title: null, identifier: null, dois: [] },
         pages: [{ page_index: 0, text: `Title for ${stem} 2026` }],
         prominent_titles: [`Title for ${stem}`],
-        identifiers: [{ namespace: "doi", value: "10.5555/progress-step" }],
+        identifiers: [{ namespace: "doi", value: `10.5555/${stem}` }],
       };
     }
   }
 
-  let lookupCount = 0;
   const recognition = new IntakeRecognitionService({
-    async lookup(_ids, signal) {
-      lookupCount++;
-      if (lookupCount === 1) {
+    async lookup(ids, signal) {
+      if (ids.some((i) => i.value === "10.5555/First-Upload")) {
         step2Gate.enter();
         await Promise.race([
           step2Gate.wait,
@@ -2095,10 +2091,14 @@ it("reports recognition.current (earliest file and step 1-3) while running and n
       step: 3,
     });
 
-    // Release step 3 -> file 1 finishes, file 2 starts at step 1.
+    // Release step 3 -> file 1 finishes; file 2 (still paused at step 1) becomes earliest current.
     step3Gate.release();
     await secondStep1Gate.ready;
-    const p4 = await f.post(`batches/${id}/preview`);
+    let p4 = await f.post(`batches/${id}/preview`);
+    for (let i = 0; i < 40 && p4.result.recognition.recognized < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      p4 = await f.post(`batches/${id}/preview`);
+    }
     expect(p4.result.recognition).toMatchObject({
       state: "running",
       recognized: 1,
