@@ -365,6 +365,37 @@ export function clueArxiv(value: string): readonly Identifier[] {
     ),
   );
 }
+const FILENAME_ARXIV_NEW_RE = /^\d{4}\.\d{4,5}(?:v\d+)?$/iu;
+/** Archive names of pre-2007 arXiv identifiers; other prefixes (img, scan, report) are not arXiv. */
+const OLD_ARXIV_ARCHIVES =
+  "acc-phys|adap-org|alg-geom|ao-sci|astro-ph|atom-ph|bayes-an|chao-dyn|chem-ph|cmp-lg|comp-gas|cond-mat|cs|dg-ga|funct-an|gr-qc|hep-ex|hep-lat|hep-ph|hep-th|math|math-ph|mtrl-th|nlin|nucl-ex|nucl-th|patt-sol|physics|plasm-ph|q-alg|q-bio|quant-ph|solv-int|supr-con";
+const FILENAME_ARXIV_OLD_RE = new RegExp(
+  `^((?:${OLD_ARXIV_ARCHIVES})(?:\\.[a-z]{2})?)\\/?(\\d{7}(?:v\\d+)?)$`,
+  "iu",
+);
+/**
+ * Bare arXiv identifier matching strictly for a filename stem (after extension
+ * removal). Matches new-style (`2612.15312`, `2612.15312v1`) and old-style
+ * download stems (`hep-th9901001`, `hep-th/9901001`, `math.DG0401234v2`).
+ * Never used on body text or PDF metadata to avoid false positives.
+ */
+export function clueFilenameArxiv(stem: string): readonly Identifier[] {
+  const source = decoded(stem).normalize("NFKC").trim();
+  if (!source) return [];
+  if (FILENAME_ARXIV_NEW_RE.test(source))
+    return [
+      parseIdentifier({ namespace: "arxiv", value: source.toLowerCase() }),
+    ];
+  const old = FILENAME_ARXIV_OLD_RE.exec(source);
+  if (old)
+    return [
+      parseIdentifier({
+        namespace: "arxiv",
+        value: `${old[1]!.toLowerCase()}/${old[2]!.toLowerCase()}`,
+      }),
+    ];
+  return [];
+}
 export function uniqueIdentifiers(values: readonly Identifier[]): Identifier[] {
   return [
     ...new Map(values.map((v) => [`${v.namespace}:${v.value}`, v])).values(),

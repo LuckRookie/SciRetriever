@@ -17,6 +17,7 @@ import type { ScopedFileReader } from "../storage/files/reader.js";
 import {
   clueArxiv,
   clueDois,
+  clueFilenameArxiv,
   clueText,
   isAuthorLine,
   isNonTitleLine,
@@ -775,6 +776,7 @@ export class FileClueReader {
         nameIds = uniqueIdentifiers([
           ...clueDois(base.file_name),
           ...clueArxiv(base.file_name),
+          ...clueFilenameArxiv(base.file_name),
         ]),
         pageIds = selectPageIdentifiers(
           output.pages,

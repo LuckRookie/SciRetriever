@@ -1373,3 +1373,81 @@ it("verifies a step-2 own DOI when page-1 text matches the title within >=0.95 s
   );
   expect(rejected.recognition.state).toBe("unrecognized");
 });
+
+it("verifies a bare arXiv filename clue against first-page title and rejects it when titles mismatch", async () => {
+  const arxivObs = (title: string) =>
+    parseMetadataObservation({
+      observation_id: randomUUID(),
+      metadata: {
+        ...EMPTY_METADATA,
+        title,
+        publication_year: 2026,
+        identifiers: [{ namespace: "arxiv", value: "2612.15312" }],
+      },
+      provenance: {
+        provenance_id: randomUUID(),
+        source_kind: "metadata-provider",
+        source_name: "arxiv",
+        source_record_id: "2612.15312",
+        observed_at: "2026-12-11T00:00:00Z",
+        input_sha256: "b".repeat(64),
+        parameters_sha256: null,
+      },
+      source_type: null,
+      source_type_mapping_version: null,
+      version_role: "preprint",
+      version_links: [],
+      asset_hints: [],
+      declared_keywords: [],
+      reference_texts: [],
+      reference_count: null,
+      cited_by_count: null,
+    });
+  const clues = fileRecognitionClues({
+    file_name: "2612.15312v1",
+    status: "read",
+    reason: null,
+    unread: null,
+    info: { title: null, subject: null, keywords: null },
+    xmp: { title: null, identifier: null, dois: [] },
+    pages: [
+      {
+        page_index: 0,
+        text: "Thermodynamic Stability of Synthetic Tetrazine Salts Jane Doe 2026",
+      },
+    ],
+    prominent_titles: ["Thermodynamic Stability of Synthetic Tetrazine Salts"],
+    identifiers: [{ namespace: "arxiv", value: "2612.15312" }],
+  });
+
+  const matchingService = new IntakeRecognitionService({
+    lookup: async () => [
+      arxivObs("Thermodynamic Stability of Synthetic Tetrazine Salts"),
+    ],
+    search: async () => [],
+  });
+  const accepted = await matchingService.recognize(
+    clues,
+    new AbortController().signal,
+  );
+  expect(accepted.recognition).toMatchObject({ state: "recognized", step: 2 });
+  expect(accepted.metadata.identifiers).toEqual([
+    { namespace: "arxiv", value: "2612.15312" },
+  ]);
+
+  const mismatchService = new IntakeRecognitionService({
+    lookup: async () => [
+      arxivObs("Completely Different Paper Whose ArXiv Number Was Misnamed"),
+    ],
+    search: async () => [],
+  });
+  const rejected = await mismatchService.recognize(
+    clues,
+    new AbortController().signal,
+  );
+  expect(rejected.recognition).toMatchObject({
+    state: "unrecognized",
+    step: 4,
+  });
+  expect(rejected.metadata.identifiers).toEqual([]);
+});

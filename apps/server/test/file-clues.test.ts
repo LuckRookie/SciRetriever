@@ -16,7 +16,9 @@ import {
   mupdfBundleCandidates,
 } from "../src/proofread/mupdf.js";
 import {
+  clueArxiv,
   clueDois,
+  clueFilenameArxiv,
   isNonTitleLine,
   normalizeRecognitionTitle,
 } from "../src/literature/import-clues.js";
@@ -894,4 +896,60 @@ it("keeps all lines of a multi-line book title that starts in the upper half and
       bounds,
     ),
   ).toEqual(["Advances and Challenges in Organic Electronics"]);
+});
+
+it("treats bare arXiv filenames as arXiv clues while ignoring decorated filenames and bare numbers in body or metadata", async () => {
+  expect(clueFilenameArxiv("2612.15312v1")).toEqual([
+    { namespace: "arxiv", value: "2612.15312" },
+  ]);
+  expect(clueFilenameArxiv("2612.15312")).toEqual([
+    { namespace: "arxiv", value: "2612.15312" },
+  ]);
+  expect(clueFilenameArxiv("hep-th9901001")).toEqual([
+    { namespace: "arxiv", value: "hep-th/9901001" },
+  ]);
+  expect(clueFilenameArxiv("hep-th9901001v2")).toEqual([
+    { namespace: "arxiv", value: "hep-th/9901001" },
+  ]);
+  expect(clueFilenameArxiv("math.DG0401234v2")).toEqual([
+    { namespace: "arxiv", value: "math.dg/0401234" },
+  ]);
+  expect(clueFilenameArxiv("report-2612.15312")).toEqual([]);
+  expect(clueFilenameArxiv("1234.5678 notes")).toEqual([]);
+  expect(clueFilenameArxiv("report-1234567")).toEqual([]);
+  expect(clueFilenameArxiv("img0001234")).toEqual([]);
+  expect(clueFilenameArxiv("scan0000123v2")).toEqual([]);
+  expect(clueArxiv("2612.15312v1")).toEqual([]);
+  expect(clueArxiv("2612.15312")).toEqual([]);
+
+  const plainPdf = recognitionPdf({
+    pages: [[{ text: "A Fresh Preprint Without Sidebar Stamp", size: 22 }]],
+  });
+  expect((await read(plainPdf, "2612.15312v1.pdf")).identifiers).toEqual([
+    { namespace: "arxiv", value: "2612.15312" },
+  ]);
+  expect((await read(plainPdf, "2612.15312.pdf")).identifiers).toEqual([
+    { namespace: "arxiv", value: "2612.15312" },
+  ]);
+  expect((await read(plainPdf, "hep-th9901001v2.pdf")).identifiers).toEqual([
+    { namespace: "arxiv", value: "hep-th/9901001" },
+  ]);
+  expect((await read(plainPdf, "report-2612.15312.pdf")).identifiers).toEqual(
+    [],
+  );
+  expect((await read(plainPdf, "1234.5678 notes.pdf")).identifiers).toEqual([]);
+
+  // Bare new-style numbers in body text or PDF metadata must still be ignored.
+  const bodyBare = await read(
+    recognitionPdf({
+      info: {
+        title: "2612.15312v1",
+        subject: "2612.15312",
+        keywords: "2612.15312v1",
+      },
+      pages: [[{ text: "Reference number 2612.15312v1 in body text" }]],
+    }),
+    "OrdinaryPaper.pdf",
+  );
+  expect(bodyBare.identifiers).toEqual([]);
 });
