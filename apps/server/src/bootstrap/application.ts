@@ -557,6 +557,10 @@ export interface QueryApplicationOptions {
   readonly artifact_root?: string;
   /** Pre-loaded system configuration (used by member libraries whose config lives in system_home). */
   readonly configuration?: OrdinaryConfiguration;
+  /** Optional writable execution repository for persisting lazy job_source_statistics summaries. */
+  readonly sourceStatisticsWriter?: ExecutionRepository;
+  /** Optional structured logger for read-side cache persistence diagnostics. */
+  readonly logger?: Logger;
 }
 export class QueryApplicationError extends Error {
   readonly code: "query-not-initialized" | "query-unavailable";
@@ -3345,7 +3349,11 @@ export async function createQueryApplication(
       ),
       metadataFields: new LiteratureMetadataService(database),
       query: literature,
-      tasks: createTaskReader(new ExecutionRepository(database)),
+      tasks: createTaskReader(
+        new ExecutionRepository(database),
+        options.sourceStatisticsWriter,
+        options.logger,
+      ),
       taskRead: (jobId) =>
         readProcessingTask(new ExecutionRepository(database), jobId),
       articleIdentityRead: async (id) => {

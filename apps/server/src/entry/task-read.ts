@@ -10,6 +10,7 @@ import {
   MAX_ACQUISITION_ATTEMPTS,
   type AcquisitionAttempt,
 } from "@sciretriever/contracts";
+import type { Logger } from "../logging/index.js";
 import type { ExecutionRepository } from "../storage/execution/repository.js";
 import type { ExecutionJobStatus } from "../storage/sqlite/worker.js";
 import {
@@ -21,7 +22,11 @@ import { ContractValidationError } from "@sciretriever/contracts";
 import { operationRecord as inputRecord } from "./query-operations.js";
 import { presentAcquisitionAttempt } from "../providers/shared/source-problem.js";
 /** Read-only task projections; no recovery or runtime lock is started. */
-export function createTaskReader(repository: ExecutionRepository) {
+export function createTaskReader(
+  repository: ExecutionRepository,
+  defaultWriter?: ExecutionRepository,
+  logger?: Logger,
+) {
   const read = async (id: string) => {
     const [
       { task, acquisition, technical, citation_cooldowns },
@@ -90,7 +95,15 @@ export function createTaskReader(repository: ExecutionRepository) {
       value: unknown,
       signal?: AbortSignal,
       writer?: ExecutionRepository,
-    ) => sourceStatistics(repository, value, signal, undefined, writer),
+    ) =>
+      sourceStatistics(
+        repository,
+        value,
+        signal,
+        undefined,
+        writer ?? defaultWriter,
+        logger,
+      ),
     list: async (
       limit = 100,
       cursor?: string,

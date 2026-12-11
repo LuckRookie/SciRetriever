@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import {
   parseMetadataSourceProgress,
+  parseSourceStatistics,
   sourceProblemForCode,
 } from "@sciretriever/contracts";
 import {
@@ -16,6 +17,9 @@ import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
+import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
+import { startWebSupervisor } from "../src/cli/web-supervisor.js";
+import { createLogger } from "../src/logging/index.js";
 import { applyCatalogAddition } from "../src/storage/sqlite/catalog-additions.js";
 import {
   catalogObjects,
@@ -47,6 +51,12 @@ import {
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
+import {
+  WORKBENCH_TEST_PASSWORD,
+  portalLogin,
+  workbenchLogin,
+  workbenchTestAccess,
+} from "./workbench-auth-fixture.js";
 
 function initializeCatalogBeforeJobSourceStatistics(path: string): void {
   const previousAdditions = CATALOG_ADDITIONS.filter(
@@ -785,4 +795,341 @@ describe("job-source-statistics catalog addition and materialized reads", () => 
       await rm(home, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("persists summaries via POST /api/v1/query/source-statistics in both single-user and portal modes, and logs persist failures", async () => {
+    const seedTwoTerminalJobs = async (home: string, catalogPath: string) => {
+      const seedApp = await createApplication(home, {
+        indexRefreshIntervalMs: null,
+      });
+      const now = Date.now();
+      const oldAt = new Date(now - 60 * 86400_000).toISOString();
+      const recentAt = new Date(now - 2 * 86400_000).toISOString();
+      try {
+        await seedApp.jobs!.withRuntime(async () => {
+          for (const [key, at, source] of [
+            ["web-old", oldAt, "crossref"],
+            ["web-recent", recentAt, "openalex"],
+          ] as const) {
+            const job = await seedApp.jobs!.createJob({
+              target_kind: "literature",
+              selector: { kind: key },
+              policy_version: "v1",
+              policy: {},
+              idempotency_key: key,
+              created_at: at,
+            });
+            const base = {
+              schema_version: 1,
+              record_id: `r-${key}`,
+              source,
+              purpose: "lookup",
+              role: "primary",
+              unit_id: `u-${key}`,
+              at,
+            };
+            for (const progress of [
+              { ...base, phase: "started" },
+              { ...base, phase: "requested" },
+              { ...base, phase: "returned", count: 1 },
+              { ...base, phase: "finished", result: "hit", problem: null },
+            ]) {
+              await seedApp.jobs!.appendMetadataEvent({
+                event_id: randomUUID(),
+                job_id: job.job_id,
+                sequence: -1,
+                kind: "metadata-source",
+                payload: {
+                  target_id: "t1",
+                  progress: parseMetadataSourceProgress(progress),
+                },
+                created_at: at,
+              });
+            }
+            await seedApp.jobs!.updateJob(job.job_id, "completed", at);
+          }
+        });
+      } finally {
+        await seedApp.close();
+      }
+      const check = new DatabaseSync(catalogPath, { readOnly: true });
+      try {
+        expect(
+          check
+            .prepare("SELECT count(*) AS n FROM job_source_statistics")
+            .get(),
+        ).toEqual({ n: 0 });
+      } finally {
+        check.close();
+      }
+      return { oldAt };
+    };
+
+    const attachWorkbenchClient = async (
+      origin: string,
+      authCookie: string,
+    ) => {
+      const root = await fetch(origin, { headers: { Cookie: authCookie } });
+      expect(root.status).toBe(200);
+      const wbCookie = root.headers
+        .getSetCookie()
+        .map((s) => s.split(";")[0]!)
+        .join("; ");
+      const cookie = [authCookie, wbCookie].filter(Boolean).join("; ");
+      const init = await fetch(`${origin}/api/clients`, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Cookie: cookie,
+          "X-Workbench-Init": "1",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      });
+      expect(init.status).toBe(201);
+      const grant = (await init.json()) as { client_id: string; csrf: string };
+      return async (range: "last-30-days" | "all") => {
+        const res = await fetch(
+          `${origin}/api/v1/query/source-statistics?client_id=${grant.client_id}`,
+          {
+            method: "POST",
+            headers: {
+              Origin: origin,
+              Cookie: cookie,
+              "Content-Type": "application/json",
+              "X-Workbench-Csrf": grant.csrf,
+            },
+            body: JSON.stringify({ protocol_version: 1, request: { range } }),
+          },
+        );
+        expect(res.status).toBe(200);
+        return parseSourceStatistics(
+          ((await res.json()) as { result: unknown }).result,
+        );
+      };
+    };
+
+    const readRows = (catalogPath: string) => {
+      const db = new DatabaseSync(catalogPath, { readOnly: true });
+      try {
+        return db
+          .prepare(
+            "SELECT job_id,has_source_events,finalized FROM job_source_statistics ORDER BY job_created_at",
+          )
+          .all() as {
+          job_id: string;
+          has_source_events: number;
+          finalized: number;
+        }[];
+      } finally {
+        db.close();
+      }
+    };
+
+    // A. Single-user Web workbench: 1st POST persists finalized rows; 2nd POST does 0 computes & 0 puts.
+    const singleHome = await mkdtemp(join(tmpdir(), "sciretriever-jss-web-"));
+    const singleCatalog = join(singleHome, ".sciretriever", "catalog.sqlite");
+    try {
+      await mkdir(join(singleHome, ".sciretriever"), { mode: 0o700 });
+      await writeFile(
+        join(singleHome, ".sciretriever", "config.toml"),
+        [
+          "[paths]",
+          `catalog_path = ${JSON.stringify(singleCatalog)}`,
+          `artifact_root = ${JSON.stringify(join(singleHome, ".sciretriever", "artifacts"))}`,
+          "",
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      const { oldAt } = await seedTwoTerminalJobs(singleHome, singleCatalog);
+
+      const computeSpy = vi.spyOn(
+        ExecutionRepository.prototype,
+        "computeJobSourceStatistics",
+      );
+      const putSpy = vi.spyOn(
+        ExecutionRepository.prototype,
+        "putJobSourceStatistics",
+      );
+      const wb = await startProductionWorkbench({
+        home: singleHome,
+        port: 0,
+        access: workbenchTestAccess,
+        assets: new Map([
+          ["/", { contentType: "text/html", body: Buffer.from("ok") }],
+        ]),
+        applicationOptions: { indexRefreshIntervalMs: null },
+      });
+      try {
+        const cookie = await workbenchLogin(wb.origin, WORKBENCH_TEST_PASSWORD);
+        const queryStats = await attachWorkbenchClient(wb.origin, cookie);
+
+        const first = await queryStats("all");
+        expect(first.metadata.lookup_documents).toBe(2);
+        expect(first.recorded_since).toBe(oldAt);
+        expect(readRows(singleCatalog)).toHaveLength(2);
+        expect(readRows(singleCatalog).every((r) => r.finalized === 1)).toBe(
+          true,
+        );
+        expect(computeSpy).toHaveBeenCalledTimes(1);
+        expect(putSpy).toHaveBeenCalledTimes(1);
+
+        computeSpy.mockClear();
+        putSpy.mockClear();
+        const second = await queryStats("all");
+        expect(second.metadata.lookup_documents).toBe(2);
+        expect(computeSpy).not.toHaveBeenCalled();
+        expect(putSpy).not.toHaveBeenCalled();
+      } finally {
+        computeSpy.mockRestore();
+        putSpy.mockRestore();
+        await wb.close();
+      }
+    } finally {
+      await chmod(singleHome, 0o700).catch(() => undefined);
+      await rm(singleHome, { recursive: true, force: true });
+    }
+
+    // B. Portal mode (startWebSupervisor + real worker process): POST persists rows into admin catalog.
+    const portalHome = await mkdtemp(
+      join(tmpdir(), "sciretriever-jss-portal-"),
+    );
+    const portalData = await mkdtemp(join(tmpdir(), "sciretriever-jss-data-"));
+    const portalCatalog = join(portalHome, ".sciretriever", "catalog.sqlite");
+    try {
+      await mkdir(join(portalHome, ".sciretriever"), { mode: 0o700 });
+      await writeFile(
+        join(portalHome, ".sciretriever", "config.toml"),
+        [
+          "[paths]",
+          `catalog_path = ${JSON.stringify(portalCatalog)}`,
+          `artifact_root = ${JSON.stringify(join(portalHome, ".sciretriever", "artifacts"))}`,
+          "[accounts]",
+          `data_root = ${JSON.stringify(portalData)}`,
+          "",
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      const { oldAt } = await seedTwoTerminalJobs(portalHome, portalCatalog);
+
+      const server = await startWebSupervisor({
+        home: portalHome,
+        port: 0,
+        access: workbenchTestAccess,
+        workerEntry: resolve("apps/server/dist/cli/web-worker.js"),
+      });
+      try {
+        const origin = new URL(
+          server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
+        ).origin;
+        const authCookie = await portalLogin(
+          origin,
+          "admin",
+          WORKBENCH_TEST_PASSWORD,
+        );
+        const queryStats = await attachWorkbenchClient(origin, authCookie);
+
+        const first30 = await queryStats("last-30-days");
+        expect(first30.metadata.lookup_documents).toBe(1);
+        expect(first30.recorded_since).toBe(oldAt);
+        // Both recent job (in range) and old job (for recorded_since) are persisted finalized=1.
+        const rowsAfterFirst = readRows(portalCatalog);
+        expect(rowsAfterFirst).toHaveLength(2);
+        expect(rowsAfterFirst.every((r) => r.finalized === 1)).toBe(true);
+
+        const secondAll = await queryStats("all");
+        expect(secondAll.metadata.lookup_documents).toBe(2);
+        expect(secondAll.recorded_since).toBe(oldAt);
+      } finally {
+        await server.close();
+      }
+    } finally {
+      await chmod(portalHome, 0o700).catch(() => undefined);
+      await rm(portalHome, { recursive: true, force: true });
+      await rm(portalData, { recursive: true, force: true });
+    }
+
+    // C. Persist failure & non-writable explicit writer emit visible warnings (never silently swallowed).
+    const diagHome = await mkdtemp(join(tmpdir(), "sciretriever-jss-diag-"));
+    const diagCatalog = join(diagHome, "catalog.sqlite");
+    const diagApp = await createApplication(diagHome, {
+      indexRefreshIntervalMs: null,
+    });
+    try {
+      await diagApp.jobs!.withRuntime(async () => {
+        const job = await diagApp.jobs!.createJob({
+          target_kind: "literature",
+          selector: { kind: "diag" },
+          policy_version: "v1",
+          policy: {},
+          idempotency_key: "diag-job",
+          created_at: "2026-10-20T00:00:00.000Z",
+        });
+        await diagApp.jobs!.updateJob(
+          job.job_id,
+          "completed",
+          "2026-10-20T00:01:00.000Z",
+        );
+      });
+
+      const lines: string[] = [];
+      const logger = createLogger("test", (line) => lines.push(line));
+      const roWorker = new SqliteWorker(diagCatalog, undefined, {
+        readOnly: true,
+      });
+      try {
+        const roRepo = new ExecutionRepository(roWorker);
+        // 1. Explicit non-writable writer logs source-statistics-persist-unavailable.
+        await sourceStatistics(
+          roRepo,
+          { range: "all" },
+          undefined,
+          () => new Date("2026-10-28T00:00:00.000Z"),
+          roRepo,
+          logger,
+        );
+        expect(
+          lines.some(
+            (l) =>
+              l.includes("source-statistics-persist-unavailable") &&
+              l.includes("code=writer-not-writable"),
+          ),
+        ).toBe(true);
+
+        // 2. Write failure logs source-statistics-persist-failed with code and still returns stats.
+        lines.length = 0;
+        const failingPut = vi
+          .spyOn(diagApp.jobs!, "putJobSourceStatistics")
+          .mockRejectedValueOnce(
+            Object.assign(new Error("locked"), {
+              code: "write-admission-timeout",
+            }),
+          );
+        try {
+          const stats = await sourceStatistics(
+            roRepo,
+            { range: "all" },
+            undefined,
+            () => new Date("2026-10-28T00:00:00.000Z"),
+            diagApp.jobs!,
+            logger,
+          );
+          expect(stats.metadata.lookup_documents).toBe(0);
+          expect(
+            lines.some(
+              (l) =>
+                l.includes("source-statistics-persist-failed") &&
+                l.includes("code=write-admission-timeout"),
+            ),
+          ).toBe(true);
+        } finally {
+          failingPut.mockRestore();
+        }
+      } finally {
+        await roWorker.close();
+      }
+    } finally {
+      await diagApp.close();
+      await rm(diagHome, { recursive: true, force: true });
+    }
+  }, 45000);
 });

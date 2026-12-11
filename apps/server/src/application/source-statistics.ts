@@ -3,6 +3,7 @@ import {
   type SourceStatistics,
   type SourceStatisticsRequest,
 } from "@sciretriever/contracts";
+import type { Logger } from "../logging/index.js";
 import { LITERATURE_PROVIDERS } from "../providers/registry.js";
 import {
   combineJobSourceStatistics,
@@ -86,12 +87,26 @@ export async function sourceStatisticsReplay(
   return totals.statistics(request, through, recordedSince);
 }
 
+function errorCode(error: unknown): string {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    error.code.length > 0
+  )
+    return error.code;
+  if (error instanceof Error && error.name) return error.name;
+  return "persist-failed";
+}
+
 export async function sourceStatistics(
   repository: ExecutionRepository,
   value: unknown,
   signal?: AbortSignal,
   clock: () => Date = () => new Date(),
   writer?: ExecutionRepository,
+  logger?: Logger,
 ): Promise<SourceStatistics> {
   const request = parseSourceStatisticsRequest(value);
   const through = clock().toISOString();
@@ -104,6 +119,24 @@ export async function sourceStatistics(
   const snapshot = await repository.sourceStatisticsSnapshot({ from, through });
   const persistTarget = writer ?? repository;
   const canPersist = snapshot.has_table && persistTarget.canWriteReview;
+  if (
+    writer &&
+    snapshot.has_table &&
+    !writer.canWriteReview &&
+    (snapshot.to_finalize.length > 0 ||
+      snapshot.in_range_stale.length > 0 ||
+      snapshot.recorded_since_stale.length > 0)
+  ) {
+    const fields = {
+      operation: "source-statistics",
+      code: "writer-not-writable",
+    };
+    if (logger) logger.warn("source-statistics-persist-unavailable", fields);
+    else
+      process.stderr.write(
+        "WARN component=source-statistics source-statistics-persist-unavailable operation=source-statistics code=writer-not-writable\n",
+      );
+  }
 
   const summaries: JobSourceStatisticsSummary[] = snapshot.in_range_cached.map(
     (item) => item.summary,
@@ -113,7 +146,21 @@ export async function sourceStatistics(
 
   const persistBatch = async (rows: readonly JobSourceStatisticsRowInput[]) => {
     if (!canPersist || !rows.length) return;
-    await persistTarget.putJobSourceStatistics(rows);
+    try {
+      await persistTarget.putJobSourceStatistics(rows);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const code = errorCode(error);
+      if (logger)
+        logger.warn("source-statistics-persist-failed", {
+          operation: "source-statistics",
+          code,
+        });
+      else
+        process.stderr.write(
+          `WARN component=source-statistics source-statistics-persist-failed operation=source-statistics code=${code}\n`,
+        );
+    }
   };
 
   for (

@@ -154,6 +154,8 @@ export class McpHttpService {
       artifact_root:
         this.app.configuration.paths.artifact_root ??
         join(this.app.home, "artifacts"),
+      ...(this.app.jobs ? { sourceStatisticsWriter: this.app.jobs } : {}),
+      logger: this.logger,
     });
     return this.ownQuery;
   }

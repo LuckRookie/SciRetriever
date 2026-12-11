@@ -666,6 +666,8 @@ async function startProductionWorkbenchOwned(
       catalog_path: catalogPath,
       artifact_root: artifactRoot,
       configuration: app.configuration,
+      ...(app.jobs ? { sourceStatisticsWriter: app.jobs } : {}),
+      logger: app.logger,
     });
     if (query.readiness.status !== "ready")
       throw new Error("workbench query unavailable");
@@ -1012,7 +1014,10 @@ export async function startSyntheticWorkbench(options: {
       });
     }
     await session.refresh();
-    query = await createQueryApplication(options.home);
+    query = await createQueryApplication(options.home, {
+      ...(application.jobs ? { sourceStatisticsWriter: application.jobs } : {}),
+      logger: application.logger,
+    });
     sharedView = await SharedViewService.create({
       home: options.home,
       validator: createSharedShowValidator(application),
