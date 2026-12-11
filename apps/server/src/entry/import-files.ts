@@ -521,6 +521,35 @@ export class ImportFileChannel {
             return await attachFromCompletedCandidate(candidate);
           }
         }
+        if (
+          acceptError instanceof CandidatePublicationError &&
+          !acceptError.bytes_published &&
+          !active.aborted
+        ) {
+          const latest = await this.database.currentFacts(file.literature_id);
+          if (!latest)
+            throw new ImportSessionError("intake-literature-missing");
+          if (latest.primary_asset) {
+            if (latest.primary_asset.sha256 === candidate.sha256)
+              return await settle(
+                file,
+                candidate.sha256,
+                latest.primary_asset,
+                false,
+                { status: "existing", reason: null },
+              );
+            return await attachFromCompletedCandidate(candidate);
+          }
+          if (
+            latest.metadata_snapshot.revision !==
+              baseline.metadata_snapshot.revision ||
+            latest.metadata_snapshot.sha256 !==
+              baseline.metadata_snapshot.sha256
+          )
+            throw new ImportSessionError("intake-source-stale", {
+              cause: acceptError,
+            });
+        }
         throw acceptError;
       }
     } catch (error) {

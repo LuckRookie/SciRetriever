@@ -31,6 +31,9 @@ class Library:
         self.secret = secrets.token_urlsafe(32)
         self.files, self.calls, self.errors, self.uploads = {}, [], {}, {}
         self.phase = "files"
+        self.recognition_state = None
+        self.finished = False
+        self.finish_calls = 0
         self.on_request = None
         library = self
 
@@ -52,7 +55,15 @@ class Library:
                     status, code, headers = queue.pop(0)
                     if status == 0:
                         # The server accepted the write, but its reply was lost.
-                        library.settle(self.path, data)
+                        if self.path == BASE + "/finish":
+                            library.finish_calls += 1
+                            library.finished = True
+                        else:
+                            library.settle(self.path, data)
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.connection.close()
+                    elif status == -1:
+                        # Connection dropped before the server accepted the write.
                         self.connection.shutdown(socket.SHUT_RDWR)
                         self.connection.close()
                     else:
@@ -60,10 +71,28 @@ class Library:
                     return
                 if self.path == BASE + "/status":
                     pending = any(f["status"] == "pending" for f in library.files.values())
-                    result = {"batch": {
-                        "state": "running" if pending or library.phase == "metadata" else "finished",
-                        "progress": {"phase": library.phase},
-                    }}
+                    if library.recognition_state == "running":
+                        result = {"batch": {
+                            "state": "collecting",
+                            "recognition": {"state": "running"},
+                        }}
+                    elif library.finished or (not pending and library.phase != "metadata"):
+                        result = {"batch": {
+                            "state": "finished",
+                            "progress": {"phase": None},
+                        }}
+                    else:
+                        result = {"batch": {
+                            "state": "running",
+                            "progress": {"phase": library.phase},
+                        }}
+                elif self.path == BASE + "/finish":
+                    if library.phase == "metadata":
+                        self.send_json(409, {"code": "intake-metadata-pending"})
+                        return
+                    library.finish_calls += 1
+                    library.finished = True
+                    result = {"batch": {"state": "finished", "progress": {"phase": None}}}
                 elif self.path == BASE + "/files":
                     request = json.loads(data)["request"]
                     cursor = request.get("cursor") or ""
@@ -176,9 +205,11 @@ class UploadTests(unittest.TestCase):
         self.file("only.pdf")
         self.library.add("a", "only.pdf", external_id="only.pdf", size_bytes=None)
         self.assertIn("file-name-needs-size", self.run_upload()[1])
+        self.library.finished = False
         self.library.files["a"]["size_bytes"] = 1
         self.assertIn("size-mismatch", self.run_upload()[1])
         self.assertFalse(self.library.uploads)
+        self.library.finished = False
         self.library.files["a"]["size_bytes"] = len(PDF)
         self.assertEqual(self.run_upload()[0], 0)
 
@@ -247,11 +278,11 @@ class UploadTests(unittest.TestCase):
             self.library.add(key, key + ".pdf")
             self.file("files/" + key + ".pdf")
         self.library.errors[self.library.route("a")] = [(0, "", {})]
-        output = self.run_upload()[1]
-        self.assertIn("connection-interrupted", output)
+        result, output = self.run_upload()
+        self.assertEqual(result, 0, output)
         self.assertIn("待交：0", output)
-        self.assertEqual(self.run_upload()[0], 0)
         self.assertEqual(self.library.uploads, {"a": [PDF], "b": [PDF]})
+        self.assertEqual(self.library.sleeps, [1.0])
 
     def test_rerun_after_keyboard_interrupt_uses_pending_list(self):
         for key in ("a", "b"):
@@ -398,6 +429,204 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(result, 0, output)
         self.assertEqual(seen_types, ["application/octet-stream"])
         self.assertEqual(self.library.uploads["att"], [payload])
+
+    def test_transient_failures_retry_with_backoff_and_succeed(self):
+        for key in ("a", "b", "c"):
+            self.library.add(key, key + ".pdf")
+            self.file("files/" + key + ".pdf")
+        self.library.errors[self.library.route("a")] = [(-1, "", {}), (-1, "", {})]
+        self.library.errors[self.library.route("b")] = [(503, "intake-unavailable", {})]
+        self.library.errors[self.library.route("c")] = [(502, "bad-gateway", {}), (500, "internal", {})]
+        output = io.StringIO()
+        result = upload.run(
+            self.library.client,
+            BATCH,
+            [self.folder],
+            output=output,
+            sleep=self.library.sleeps.append,
+            workers=1,
+        )
+        self.assertEqual(result, 0, output.getvalue())
+        self.assertEqual(self.library.uploads, {"a": [PDF], "b": [PDF], "c": [PDF]})
+        self.assertEqual(self.library.sleeps, [1.0, 2.0, 1.0, 1.0, 2.0])
+        self.assertEqual(self.library.finish_calls, 0)
+
+    def test_transient_retries_exhausted_marks_undelivered_and_finishes_batch(self):
+        for key in ("a", "b", "c"):
+            self.library.add(key, key + ".pdf")
+            self.file("files/" + key + ".pdf")
+        self.library.errors[self.library.route("a")] = [(-1, "", {})] * 4
+        self.library.errors[self.library.route("b")] = [(503, "intake-unavailable", {})] * 4
+        output = io.StringIO()
+        result = upload.run(
+            self.library.client,
+            BATCH,
+            [self.folder],
+            output=output,
+            sleep=self.library.sleeps.append,
+            workers=1,
+        )
+        text = output.getvalue()
+        self.assertEqual(result, 1, text)
+        self.assertEqual(self.library.uploads, {"c": [PDF]})
+        self.assertEqual(self.library.sleeps, [1.0, 2.0, 4.0, 1.0, 2.0, 4.0])
+        self.assertEqual(self.library.finish_calls, 1)
+        self.assertTrue(self.library.finished)
+        self.assertIn("批次状态：finished", text)
+        self.assertIn("未交（按原因）：connection-interrupted 1，intake-unavailable 1", text)
+        self.assertIn("补交 PDF", text)
+
+    def test_business_4xx_errors_do_not_retry_and_batch_finishes(self):
+        for key in ("a", "b", "c"):
+            self.library.add(key, key + ".pdf")
+            self.file("files/" + key + ".pdf")
+        self.library.errors[self.library.route("a")] = [(422, "intake-pdf-invalid", {})]
+        self.library.errors[self.library.route("b")] = [(409, "intake-file-conflict", {})]
+        self.library.errors[self.library.route("c")] = [(403, "intake-key-required", {})]
+        result, text = self.run_upload()
+        self.assertEqual(result, 1, text)
+        self.assertFalse(self.library.sleeps)
+        for key in ("a", "b", "c"):
+            self.assertEqual(sum(p == self.library.route(key) for p, _ in self.library.calls), 1)
+        self.assertEqual(self.library.finish_calls, 1)
+        self.assertIn("未交（按原因）：intake-file-conflict 1，intake-key-required 1，intake-pdf-invalid 1", text)
+
+    def test_hash_required_race_switches_to_hash_and_settles(self):
+        # Simulates another concurrent upload publishing the primary PDF after /files returned action=upload.
+        self.library.add("a", "a.pdf", action="upload")
+        self.library.add("b", "b.pdf", action="upload")
+        self.file("files/a.pdf")
+        self.file("files/b.pdf")
+        self.library.errors[BASE + "/files/a/bytes"] = [(409, "intake-file-hash-required", {})]
+        self.library.errors[BASE + "/files/b/bytes"] = [(409, "intake-file-hash-required", {})]
+        original_settle = self.library.settle
+
+        def settle_after_race(path, data):
+            if path == BASE + "/files/a/hash":
+                item = self.library.files["a"]
+                self.library.uploads.setdefault("a", []).append(data)
+                item["status"] = "existing"
+                return dict(item)
+            if path == BASE + "/files/b/hash":
+                item = self.library.files["b"]
+                self.library.uploads.setdefault("b", []).append(data)
+                item["action"] = "upload"
+                item["status"] = "pending"
+                item["reason"] = "differs-from-primary"
+                return dict(item)
+            if path == BASE + "/files/b/bytes":
+                item = self.library.files["b"]
+                self.library.uploads.setdefault("b", []).append(data)
+                item["status"] = "attached"
+                item["reason"] = None
+                return dict(item)
+            return original_settle(path, data)
+
+        self.library.settle = settle_after_race
+        result, text = self.run_upload()
+        self.assertEqual(result, 0, text)
+        self.assertIn("existing\ta.pdf", text)
+        self.assertIn("attached\tb.pdf", text)
+        self.assertFalse(self.library.sleeps)
+        self.assertEqual(json.loads(self.library.uploads["a"][0])["request"],
+                         {"sha256": hashlib.sha256(PDF).hexdigest()})
+        self.assertEqual(self.library.uploads["b"][1], PDF)
+
+    def test_disconnect_after_action_flipped_to_hash_recovers_via_hash(self):
+        # Simulates 0.04ms 409 closing the socket while the client streams PDF bytes (BrokenPipe -> connection-interrupted).
+        self.library.add("a", "a.pdf", action="upload")
+        self.file("files/a.pdf")
+        self.library.errors[BASE + "/files/a/bytes"] = [(-1, "", {})]
+
+        def flip_action_on_bytes(path):
+            if path == BASE + "/files/a/bytes" and self.library.files["a"]["action"] == "upload":
+                self.library.files["a"]["action"] = "hash"
+
+        self.library.on_request = flip_action_on_bytes
+        result, text = self.run_upload()
+        self.assertEqual(result, 0, text)
+        self.assertIn("existing\ta.pdf", text)
+        self.assertEqual(self.library.sleeps, [1.0])
+        self.assertEqual(json.loads(self.library.uploads["a"][0])["request"],
+                         {"sha256": hashlib.sha256(PDF).hexdigest()})
+
+    def test_source_stale_retries_and_succeeds(self):
+        self.library.add("a", "a.pdf", action="upload")
+        self.file("files/a.pdf")
+        self.library.errors[self.library.route("a")] = [(409, "intake-source-stale", {})]
+        result, text = self.run_upload()
+        self.assertEqual(result, 0, text)
+        self.assertEqual(self.library.sleeps, [1.0])
+        self.assertEqual(self.library.uploads["a"], [PDF])
+
+    def test_finish_waits_for_recognition_and_metadata_pending_before_closing(self):
+        self.library.recognition_state = "running"
+        self.library.phase = "metadata"
+        self.library.add("missing", "absent.pdf")
+        self.library.errors[BASE + "/finish"] = [(409, "intake-metadata-pending", {})]
+
+        def advance(path):
+            if path != BASE + "/status":
+                return
+            if self.library.recognition_state == "running":
+                self.library.recognition_state = None
+            elif (
+                self.library.phase == "metadata"
+                and sum(p == BASE + "/status" for p, _ in self.library.calls) >= 3
+            ):
+                self.library.phase = "files"
+
+        self.library.on_request = advance
+        result, text = self.run_upload()
+        self.assertEqual(result, 1, text)
+        self.assertTrue(self.library.finished)
+        self.assertEqual(self.library.finish_calls, 1)
+        self.assertIn("批次状态：finished", text)
+        self.assertIn("未交（按原因）：file-not-found 1", text)
+        self.assertIn("补交 PDF", text)
+
+    def test_create_batch_does_not_retry_on_disconnect(self):
+        create_path = "/api/v1/intake/batches"
+        self.library.errors[create_path] = [(-1, "", {})]
+        with self.assertRaises(upload.RequestFailure) as ctx:
+            self.library.client.call(create_path, {"format": "file", "source": None, "scope": "test"})
+        self.assertEqual(ctx.exception.code, "connection-interrupted")
+        self.assertFalse(self.library.sleeps)
+        self.assertEqual(sum(p == create_path for p, _ in self.library.calls), 1)
+
+    def test_status_retries_on_disconnect(self):
+        self.library.add("a", "a.pdf")
+        self.file("files/a.pdf")
+        self.library.errors[BASE + "/status"] = [(-1, "", {}), (-1, "", {})]
+        result, text = self.run_upload()
+        self.assertEqual(result, 0, text)
+        self.assertEqual(self.library.uploads, {"a": [PDF]})
+        self.assertEqual(self.library.sleeps, [1.0, 2.0])
+        self.assertGreaterEqual(sum(p == BASE + "/status" for p, _ in self.library.calls), 3)
+
+    def test_finish_disconnect_checks_status_and_does_not_reinvoke_when_finished(self):
+        # 1) Server completes /finish then drops connection -> client reads /status, sees finished, does not call /finish again.
+        self.library.add("missing", "absent.pdf")
+        self.library.errors[BASE + "/finish"] = [(0, "", {})]
+        result, text = self.run_upload()
+        self.assertEqual(result, 1, text)
+        self.assertTrue(self.library.finished)
+        self.assertEqual(self.library.finish_calls, 1)
+        self.assertEqual(sum(p == BASE + "/finish" for p, _ in self.library.calls), 1)
+        self.assertEqual(self.library.sleeps, [1.0])
+        self.assertIn("批次状态：finished", text)
+
+        # 2) Server drops connection before applying /finish -> client reads /status (still running) and calls /finish once more.
+        self.library.finished = False
+        self.library.finish_calls = 0
+        self.library.calls.clear()
+        self.library.sleeps.clear()
+        self.library.errors[BASE + "/finish"] = [(-1, "", {})]
+        batch = upload.finish_batch(self.library.client, BATCH, sleep=self.library.sleeps.append)
+        self.assertEqual(batch["state"], "finished")
+        self.assertEqual(self.library.finish_calls, 1)
+        self.assertEqual(sum(p == BASE + "/finish" for p, _ in self.library.calls), 2)
+        self.assertEqual(self.library.sleeps, [1.0])
 
 
 if __name__ == "__main__":

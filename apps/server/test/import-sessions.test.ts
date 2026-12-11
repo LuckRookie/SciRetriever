@@ -1027,6 +1027,135 @@ it("binds PDF publication to the metadata at upload start and serializes conflic
   }
 }, 30000);
 
+it("maps prepareReceipt metadata races to intake-source-stale instead of intake-unavailable and enforces hash-required when a concurrent upload publishes the primary PDF", async () => {
+  const f = await fixture();
+  try {
+    // 1) Metadata edited right before prepareReceipt (after acceptPdfFile) must return
+    //    intake-source-stale (409), not 503 intake-unavailable.
+    const s = await f.create("upload-prepare-race");
+    await f.app.importSessions.putData(
+      s.batch_id,
+      0,
+      data([pdfRecord("upload-prepare-race")]),
+    );
+    await f.app.importSessions.confirm(s.batch_id);
+    const file = (await f.app.importSessions.missingFiles(s.batch_id))
+      .items[0]!;
+    const origPrepare = f.app.database.prepareReceipt.bind(f.app.database);
+    let injected = false;
+    f.app.database.prepareReceipt = async (intent) => {
+      if (!injected && intent.literature_id === file.literature_id) {
+        injected = true;
+        const metadata = await f.app.metadataFields.read(file.literature_id);
+        await f.app.metadataFields.edit({
+          literature_id: file.literature_id,
+          expected_revision: metadata.metadata_revision,
+          set: [{ field: "title", value: "Updated during PDF validation" }],
+          unlock: [],
+        });
+      }
+      return origPrepare(intent);
+    };
+    try {
+      await expect(
+        f.app.importSessions.upload(
+          s.batch_id,
+          file.file_id,
+          chunks(workbenchPdf()),
+        ),
+      ).rejects.toMatchObject({ code: "intake-source-stale" });
+    } finally {
+      f.app.database.prepareReceipt = origPrepare;
+    }
+    expect(injected).toBe(true);
+    expect(f.sql("SELECT * FROM assets")).toEqual([]);
+    // Retrying with the refreshed metadata snapshot succeeds.
+    expect(
+      (
+        await f.app.importSessions.upload(
+          s.batch_id,
+          file.file_id,
+          chunks(workbenchPdf()),
+        )
+      ).status,
+    ).toBe("uploaded");
+
+    // 2) Two pending primary-pdf files pointing to the same literature start as action=upload;
+    //    once the first publishes the primary PDF, the second dynamically flips to action=hash,
+    //    rejects raw /bytes with intake-file-hash-required, and settles as attached via /hash -> /bytes.
+    const dup = await f.create("dup-race");
+    const rec1: ImportRecord = {
+      ...record("dup-race-a", "dup-race"),
+      files: [
+        {
+          external_id: "file-dup-1",
+          file_name: "paper-1.pdf",
+          media_type: "application/pdf",
+          preferred: true,
+          size_bytes: null,
+          sha256: null,
+        },
+      ],
+    };
+    const rec2: ImportRecord = {
+      ...record("dup-race-b", "dup-race"),
+      files: [
+        {
+          external_id: "file-dup-2",
+          file_name: "paper-2.pdf",
+          media_type: "application/pdf",
+          preferred: true,
+          size_bytes: null,
+          sha256: null,
+        },
+      ],
+    };
+    await f.app.importSessions.putData(dup.batch_id, 0, data([rec1, rec2]));
+    await f.app.importSessions.confirm(dup.batch_id);
+    const pending = (await f.app.importSessions.missingFiles(dup.batch_id))
+      .items;
+    expect(pending).toHaveLength(2);
+    expect(pending.map((p) => p.action)).toEqual(["upload", "upload"]);
+    const pdfA = workbenchPdf("10.5555/dup-race-pdf-a");
+    const pdfB = workbenchPdf("10.5555/dup-race-pdf-b");
+    expect(
+      (
+        await f.app.importSessions.upload(
+          dup.batch_id,
+          pending[0]!.file_id,
+          chunks(pdfA),
+        )
+      ).status,
+    ).toBe("uploaded");
+    await expect(
+      f.app.importSessions.upload(
+        dup.batch_id,
+        pending[1]!.file_id,
+        chunks(pdfB),
+      ),
+    ).rejects.toMatchObject({ code: "intake-file-hash-required" });
+    const shaB = createHash("sha256").update(pdfB).digest("hex");
+    expect(
+      await f.app.importSessions.reportHash(
+        dup.batch_id,
+        pending[1]!.file_id,
+        shaB,
+      ),
+    ).toMatchObject({ status: "pending", action: "upload" });
+    expect(
+      (
+        await f.app.importSessions.upload(
+          dup.batch_id,
+          pending[1]!.file_id,
+          chunks(pdfB),
+        )
+      ).status,
+    ).toBe("attached");
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
 it("isolates local libraries by device, rejects concurrent libraries and reports unsupported content without stranding metadata", async () => {
   const f = await fixture();
   try {

@@ -824,7 +824,11 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     state = load_state(config_dir)
     batch, already_previewed = None, False
     if state and state.get("library") == library and isinstance(state.get("batch_id"), str):
-        current = client.call("/api/v1/intake/batches/" + state["batch_id"] + "/status", {})["batch"]
+        current = client.call(
+            "/api/v1/intake/batches/" + state["batch_id"] + "/status",
+            {},
+            retry_disconnect=True,
+        )["batch"]
         if current["state"] in ("collecting", "awaiting-confirmation"):
             batch = state["batch_id"]
             already_previewed = ((current.get("recognition") or {}).get("state") in ("running", "done"))
@@ -864,7 +868,11 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         sent = counters.Counter()
         cursor = None
         while True:
-            page = client.call(base + "/items", {"cursor": cursor, "limit": 200})
+            page = client.call(
+                base + "/items",
+                {"cursor": cursor, "limit": 200},
+                retry_disconnect=True,
+            )
             sent.update(i.get("file_name") for i in page["items"] if i.get("origin") == "file")
             cursor = page.get("next_cursor")
             if not cursor:
@@ -929,6 +937,8 @@ def files(
     *,
     linked_base=None,
     workers=upload.DEFAULT_WORKERS,
+    sleep=time.sleep,
+    clock=time.monotonic,
 ):
     state = load_state(config_dir)
     if not state or not isinstance(state.get("batch_id"), str) or not state.get("library"):
@@ -947,22 +957,26 @@ def files(
             state["batch_id"],
             [],
             output=output,
+            sleep=sleep,
+            clock=clock,
             locate=finder,
             failures=failures,
             workers=workers,
+            finish=True,
         )
     finally:
         finder.close()
-    if failures:
-        reasons = counters.Counter(reason for _, reason in failures.values())
-        print("未交（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(reasons.items())), file=output)
-        if reasons.get("linked-base-unknown"):
-            print(LINKED_BASE_HINT, file=output)
+    if any(reason == "linked-base-unknown" for _, reason in failures.values()):
+        print(LINKED_BASE_HINT, file=output)
     # Annotations are imported by the library as each PDF settles.
     if result == 130:
         return result
     try:
-        report = client.call("/api/v1/intake/batches/" + state["batch_id"] + "/report", {"limit": 1})
+        report = client.call(
+            "/api/v1/intake/batches/" + state["batch_id"] + "/report",
+            {"limit": 1},
+            retry_disconnect=True,
+        )
         line = annotation_line(report.get("summary"), False)
         if line:
             print(line, file=output)

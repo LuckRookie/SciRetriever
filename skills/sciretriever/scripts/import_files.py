@@ -458,7 +458,11 @@ def resolve_folders(client, specs):
         return []
     if len(specs) > MAX_FOLDERS:
         raise InputProblem(f"目标文件夹超过上限（最多 {MAX_FOLDERS} 个）。未建批次。")
-    folder_items = client.call("/api/v1/intake/folders", {}).get("items") or []
+    folder_items = client.call(
+        "/api/v1/intake/folders",
+        {},
+        retry_disconnect=True,
+    ).get("items") or []
     by_id = {}
     by_name = {}
     full_paths = _folder_full_paths(folder_items)
@@ -579,6 +583,7 @@ def fetch_items(client, batch):
         page = client.call(
             "/api/v1/intake/batches/" + batch + "/items",
             {"cursor": cursor, "limit": 200},
+            retry_disconnect=True,
         )
         out.extend(page.get("items") or [])
         cursor = page.get("next_cursor")
@@ -594,6 +599,7 @@ def fetch_report(client, batch):
         page = client.call(
             "/api/v1/intake/batches/" + batch + "/report",
             {"cursor": cursor, "limit": 200},
+            retry_disconnect=True,
         )
         last_batch = page.get("batch") or last_batch
         last_summary = page.get("summary") or last_summary
@@ -609,6 +615,7 @@ def fetch_files(client, batch, *, pending=False):
         page = client.call(
             "/api/v1/intake/batches/" + batch + "/files",
             {"cursor": cursor, "limit": 200, "pending": pending},
+            retry_disconnect=True,
         )
         out.extend(page.get("items") or [])
         cursor = page.get("next_cursor")
@@ -804,6 +811,8 @@ def _print_batch_report(
                 or ("file-missing" if f.get("status") == "pending" else f.get("status"))
             )
             print(f"  {name}（{reason}）", file=output)
+        if any(f.get("status") == "pending" for f in unresolved_files):
+            print(upload.SUPPLEMENT_PDF_HINT, file=output)
 
     if upload_item_failures:
         summary_text = "，".join(f"{k} {v}" for k, v in sorted(upload_item_failures.items()))
@@ -969,7 +978,11 @@ def _restore_saved_batches(client, config_dir, given, planned_batches):
 
     for key, saved_id in saved_entries:
         try:
-            candidate = client.call("/api/v1/intake/batches/" + saved_id + "/status", {})["batch"]
+            candidate = client.call(
+                "/api/v1/intake/batches/" + saved_id + "/status",
+                {},
+                retry_disconnect=True,
+            )["batch"]
         except upload.RequestFailure as error:
             if error.code != "intake-batch-missing":
                 raise
@@ -1187,7 +1200,11 @@ def run(
                 if progress.get("phase") == "files":
                     entry["done_waiting"] = True
                     continue
-                current = client.call(base + "/status", {})["batch"]
+                current = client.call(
+                    base + "/status",
+                    {},
+                    retry_disconnect=True,
+                )["batch"]
                 entry["current"] = current
                 batch_state = current.get("state")
                 if batch_state == "running":
@@ -1254,8 +1271,10 @@ def run(
                 [],
                 output=upload_log,
                 sleep=sleep,
+                clock=clock,
                 locate=lambda item: upload.find(item, indexed),
                 failures=entry["pending_failures"],
+                finish=False,
             )
             if upload_code == 130:
                 print("已中断；以相同路径重跑会继续未完成的批次。", file=output)
@@ -1266,23 +1285,15 @@ def run(
                     print(text, file=output)
                 return 2
 
-            current = client.call(base + "/status", {})["batch"]
+            current = upload.finish_batch(
+                client,
+                batch_id,
+                sleep=sleep,
+                clock=clock,
+                wait=max(0, deadline - clock()),
+            )
             entry["current"] = current
             batch_state = current.get("state")
-            while batch_state == "running":
-                try:
-                    current = client.call(base + "/finish", {})["batch"]
-                    entry["current"] = current
-                    batch_state = current.get("state")
-                    break
-                except upload.RequestFailure as error:
-                    if error.code == "intake-metadata-pending" and clock() < deadline:
-                        sleep(2)
-                        current = client.call(base + "/status", {})["batch"]
-                        entry["current"] = current
-                        batch_state = current.get("state")
-                        continue
-                    raise
 
     # Step 4: read reports and print per-batch summaries, then run-level notes/skips.
     multi = len(runs) > 1

@@ -7,6 +7,7 @@ accepted on the command line. Re-running reads the library's current pending
 list; interrupted files restart from byte zero, accepted files are skipped.
 """
 import argparse
+import collections as counters
 import concurrent.futures
 import hashlib
 import http.client
@@ -36,8 +37,13 @@ _SPEC_LOADER.exec_module(connection)
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_RETRIES = 3
 MAX_RETRY_WAIT = 300
+DEFAULT_FINISH_WAIT = 600
 DEFAULT_WORKERS = 4
 MAX_WORKERS = 8
+SUPPLEMENT_PDF_HINT = (
+    "批次已结束；未交的文件日后可在网页文献详情页上传，"
+    "或经 POST /api/v1/intake/literatures/<文献ID>/pdf 为单篇文献补交 PDF。"
+)
 
 
 class RequestFailure(Exception):
@@ -101,7 +107,16 @@ class Client:
         self.scp_runner = scp_runner
         self._auth_lock = threading.Lock()
 
-    def post(self, path, body, content_type="application/json", length=None, extra=None):
+    def post(
+        self,
+        path,
+        body,
+        content_type="application/json",
+        length=None,
+        extra=None,
+        *,
+        retry_disconnect=False,
+    ):
         waited = 0
         ssh_refreshed = False
         attempt = 0
@@ -158,7 +173,12 @@ class Client:
                             self.config, code, ssh_attempted=ssh_refreshed
                         ),
                     ) from None
-                if status in (408, 429) and attempt < MAX_RETRIES:
+                transient_http = (
+                    status in (408, 429)
+                    or 500 <= status <= 599
+                    or code == "intake-unavailable"
+                )
+                if transient_http and attempt < MAX_RETRIES:
                     delay = retry_delay(retry_after, attempt)
                     if delay > MAX_RETRY_WAIT - waited:
                         # Defer rather than retry earlier than the server permits.
@@ -169,15 +189,24 @@ class Client:
                     continue
                 raise RequestFailure(code, status) from None
             except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException):
-                # An ambiguous disconnect may follow an accepted write. A new run
-                # reads the pending list instead of blindly retrying that write.
+                if retry_disconnect and attempt < MAX_RETRIES:
+                    delay = retry_delay(None, attempt)
+                    if delay <= MAX_RETRY_WAIT - waited:
+                        self.sleep(delay)
+                        waited += delay
+                        attempt += 1
+                        continue
                 raise RequestFailure("connection-interrupted") from None
             except (ValueError, TypeError):
                 raise RequestFailure("response-invalid") from None
         raise RequestFailure("retry-exhausted")
 
-    def call(self, path, request):
-        return self.post(path, json.dumps({"protocol_version": 1, "request": request}).encode())
+    def call(self, path, request, *, retry_disconnect=False):
+        return self.post(
+            path,
+            json.dumps({"protocol_version": 1, "request": request}).encode(),
+            retry_disconnect=retry_disconnect,
+        )
 
 
 def index(folders):
@@ -234,6 +263,85 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def _content_type(item, name):
+    return (
+        "application/octet-stream"
+        if item.get("use") == "attachment" and not name.lower().endswith(".pdf")
+        else "application/pdf"
+    )
+
+
+def _lookup_pending_file(client, base, file_id):
+    """Return the latest pending item for file_id, or None if already settled."""
+    cursor = None
+    while True:
+        page = client.call(
+            base + "/files",
+            {"cursor": cursor, "limit": 200, "pending": True},
+            retry_disconnect=True,
+        )
+        for entry in page["items"]:
+            entry_id = entry["file_id"]
+            if entry_id == file_id:
+                return entry
+            if entry_id > file_id:
+                return None
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return None
+
+
+def finish_batch(
+    client,
+    batch,
+    *,
+    sleep=time.sleep,
+    clock=time.monotonic,
+    wait=DEFAULT_FINISH_WAIT,
+):
+    """Wait until recognition/metadata admission allows closing, then call /finish."""
+    base = "/api/v1/intake/batches/" + batch
+    deadline = None if wait is None else clock() + max(0, wait)
+    current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
+    disconnect_attempts = 0
+    while True:
+        batch_state = current.get("state")
+        if batch_state == "collecting":
+            if (current.get("recognition") or {}).get("state") == "running" and (
+                deadline is None or clock() < deadline
+            ):
+                sleep(2)
+                current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
+                continue
+            return current
+        if batch_state != "running":
+            return current
+        progress = current.get("progress") or {}
+        if progress.get("phase") == "metadata" and (deadline is None or clock() < deadline):
+            sleep(2)
+            current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
+            continue
+        try:
+            return client.call(base + "/finish", {})["batch"]
+        except RequestFailure as error:
+            if error.code == "intake-metadata-pending" and (
+                deadline is None or clock() < deadline
+            ):
+                sleep(2)
+                current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
+                continue
+            if (
+                error.code == "connection-interrupted"
+                and disconnect_attempts < MAX_RETRIES
+                and (deadline is None or clock() < deadline)
+            ):
+                sleep(retry_delay(None, disconnect_attempts))
+                disconnect_attempts += 1
+                current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
+                continue
+            raise
+
+
 def run(
     client,
     batch,
@@ -241,15 +349,20 @@ def run(
     *,
     output=sys.stdout,
     sleep=time.sleep,
+    clock=time.monotonic,
     locate=None,
     failures=None,
     workers=DEFAULT_WORKERS,
+    finish=True,
+    wait=DEFAULT_FINISH_WAIT,
 ):
     """locate(item) -> (path, reason) replaces the folder search; failures, when
     given, collects {file_id: (file_name, reason)} for the caller.
 
     Uploads run with bounded concurrency (default 4) to overlap local file lookup,
     HTTP transfer, and server-side PDF validation while bounding write-lock load.
+    When finish is True (default), calls /finish once all pending files have been
+    attempted (including retries).
     """
     workers = max(1, min(MAX_WORKERS, int(workers)))
     base = "/api/v1/intake/batches/" + batch
@@ -261,6 +374,17 @@ def run(
     pending = None
     state_lock = threading.Lock()
     stop_event = threading.Event()
+
+    def post_bytes(path, route, content_type):
+        with open(path, "rb") as stream:
+            result = client.post(
+                route + "/bytes",
+                stream,
+                content_type,
+                os.fstat(stream.fileno()).st_size,
+                retry_disconnect=False,
+            )
+        return result["file"]
 
     def process_one(item, batch_state):
         nonlocal successful, pending
@@ -274,42 +398,54 @@ def run(
             path, reason = locate(item)
             if reason is None:
                 route = base + "/files/" + urllib.parse.quote(key, safe="")
-                digest = sha256(path) if (item.get("expected_sha256") or item["action"] == "hash") else None
+                action = item["action"]
+                digest = sha256(path) if (item.get("expected_sha256") or action == "hash") else None
                 if item.get("expected_sha256") and digest != item["expected_sha256"]:
                     raise RequestFailure("sha256-mismatch")
-                if item["action"] == "hash":
-                    result = client.call(route + "/hash", {"sha256": digest})
-                    settled = result["file"]
-                    if settled["status"] == "pending" and settled.get("action") == "upload":
-                        content_type = (
-                            "application/octet-stream"
-                            if item.get("use") == "attachment" and not name.lower().endswith(".pdf")
-                            else "application/pdf"
-                        )
-                        with open(path, "rb") as stream:
-                            result = client.post(
-                                route + "/bytes",
-                                stream,
-                                content_type,
-                                os.fstat(stream.fileno()).st_size,
+                retry_attempt = 0
+                switched_to_hash = False
+                while True:
+                    try:
+                        if action == "hash":
+                            if digest is None:
+                                digest = sha256(path)
+                            result = client.call(
+                                route + "/hash",
+                                {"sha256": digest},
+                                retry_disconnect=True,
                             )
-                        settled = result["file"]
-                elif item["action"] == "upload":
-                    content_type = (
-                        "application/octet-stream"
-                        if item.get("use") == "attachment" and not name.lower().endswith(".pdf")
-                        else "application/pdf"
-                    )
-                    with open(path, "rb") as stream:
-                        result = client.post(
-                            route + "/bytes",
-                            stream,
-                            content_type,
-                            os.fstat(stream.fileno()).st_size,
-                        )
-                    settled = result["file"]
-                else:
-                    raise RequestFailure("file-action-invalid")
+                            settled = result["file"]
+                            if settled["status"] == "pending" and settled.get("action") == "upload":
+                                settled = post_bytes(path, route, _content_type(item, name))
+                        elif action == "upload":
+                            settled = post_bytes(path, route, _content_type(item, name))
+                        else:
+                            raise RequestFailure("file-action-invalid")
+                        break
+                    except RequestFailure as error:
+                        if (
+                            error.code == "intake-file-hash-required"
+                            and action == "upload"
+                            and not switched_to_hash
+                        ):
+                            action = "hash"
+                            switched_to_hash = True
+                            continue
+                        if error.code == "intake-source-stale" and retry_attempt < MAX_RETRIES:
+                            sleep(retry_delay(None, retry_attempt))
+                            retry_attempt += 1
+                            continue
+                        if error.code == "connection-interrupted" and retry_attempt < MAX_RETRIES:
+                            sleep(retry_delay(None, retry_attempt))
+                            retry_attempt += 1
+                            refreshed = _lookup_pending_file(client, base, key)
+                            if refreshed is None:
+                                # Server accepted the write before disconnecting; do not re-upload.
+                                settled = {"status": "uploaded"}
+                                break
+                            action = refreshed.get("action", action)
+                            continue
+                        raise
                 if settled["status"] in ("uploaded", "existing", "attached"):
                     with state_lock:
                         successful += 1
@@ -339,7 +475,7 @@ def run(
             indexed = index(folders)
             locate = lambda item: find(item, indexed)  # noqa: E731
         while True:
-            current = client.call(base + "/status", {})["batch"]
+            current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
             state = current["state"]
             metadata_running = state == "running" and (current.get("progress") or {}).get("phase") == "metadata"
             if state == "collecting" and (current.get("recognition") or {}).get("state") == "running":
@@ -351,7 +487,11 @@ def run(
                 raise RequestFailure("intake-batch-" + state)
             cursor, pending, fresh = None, 0, False
             while True:
-                page = client.call(base + "/files", {"cursor": cursor, "limit": 200, "pending": True})
+                page = client.call(
+                    base + "/files",
+                    {"cursor": cursor, "limit": 200, "pending": True},
+                    retry_disconnect=True,
+                )
                 batch_items = []
                 for item in page["items"]:
                     pending += 1
@@ -392,7 +532,7 @@ def run(
                 cursor = page.get("next_cursor")
                 if not cursor:
                     break
-            current = client.call(base + "/status", {})["batch"]
+            current = client.call(base + "/status", {}, retry_disconnect=True)["batch"]
             state = current["state"]
             progress = current.get("progress")
             if state == "running" and progress and progress.get("phase") == "metadata":
@@ -404,6 +544,9 @@ def run(
                 # write whose reply was lost is no longer pending, either.
                 continue
             break
+        if finish and state == "running":
+            current = finish_batch(client, batch, sleep=sleep, clock=clock, wait=wait)
+            state = current["state"]
     except ConnectionLost as error:
         stopped = error.code
         pending = None
@@ -422,9 +565,13 @@ def run(
         print("已中断；重跑时将重新读取服务端缺失清单。", file=output)
     print(f"本次成功 {successful} 个；批次状态：{state}；待交：{pending if pending is not None else '未知'}。", file=output)
     if failures:
-        print("失败或跳过的文件（修正后可重跑）：", file=output)
+        print("失败或跳过的文件（未交）：", file=output)
         for key, (name, reason) in failures.items():
             print(f"  {name}\t{key}\t{reason}", file=output)
+        reasons = counters.Counter(reason for _, reason in failures.values())
+        print("未交（按原因）：" + "，".join(f"{k} {v}" for k, v in sorted(reasons.items())), file=output)
+        if state == "finished":
+            print(SUPPLEMENT_PDF_HINT, file=output)
     if stopped:
         return 130 if stopped == "interrupted" else 2
     return 1 if failures else 0
