@@ -52,6 +52,7 @@ import {
   renameIntakeBatch,
 } from "../../data/intake-batches.js";
 import { lookupItems, lookupParts } from "../../data/intake-lookup.js";
+import { failedLine, retrying, sendEach } from "../../data/intake-upload.js";
 import { emptyQuery } from "../../data/library.js";
 import { openBatch } from "../library/Folders.js";
 import { AcquireDialog } from "../library/AcquireDialog.js";
@@ -210,16 +211,19 @@ async function ruledItems(
 
 interface Upload {
   done: number;
-  current: string | null;
+  /** The files being sent now, by name. */
+  current: string[];
   unmatched: BatchFile[];
   error: string | null;
   running: boolean;
 }
 /**
  * Works through the service's list of files still owed: uploads the ones
- * without a PDF in the library, reports only the hash for the rest. The list
- * is read again until bibliography intake is complete, so a reload continues
- * where it stopped and nothing already received is sent twice.
+ * without a PDF in the library, reports only the hash for the rest, a few at
+ * a time. The list is read again until bibliography intake is complete, so a
+ * reload continues where it stopped and nothing already received is sent
+ * twice. A file still refused after its retries is left for this run and
+ * counted in the error; the others go on.
  */
 function useUploader(api: ApiClient, id: string, onChange: () => void) {
   const [upload, setUpload] = useState<Upload | null>(null);
@@ -228,12 +232,15 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
     if (running.current) return;
     running.current = true;
     const tried = new Set<string>(),
-      unmatched = new Map<string, BatchFile>();
+      unmatched = new Map<string, BatchFile>(),
+      sending = new Map<string, string>(),
+      hashes = new Map<string, Promise<string>>(),
+      failed: { error: unknown }[] = [];
     let done = 0;
     const report = (patch: Partial<Upload>) =>
       setUpload((current) => ({
         done,
-        current: null,
+        current: [],
         unmatched: [...unmatched.values()],
         error: null,
         running: true,
@@ -241,10 +248,19 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
         ...patch,
       }));
     report({ done, running: true, error: null });
+    // One attempt for one file; the hash is read once, a retry sends it again.
+    const send = async ([wanted, file]: readonly [BatchFile, File]) => {
+      const path = `${route(id, "files")}/${encodeURIComponent(wanted.file_id)}`;
+      if (wanted.action !== "hash") return api.send(`${path}/bytes`, file);
+      let hash = hashes.get(wanted.file_id);
+      if (!hash) hashes.set(wanted.file_id, (hash = sha256(file)));
+      return api.call(`${path}/hash`, { sha256: await hash });
+    };
     try {
       for (;;) {
         let progressed = false;
-        for (const wanted of await filesOf(api, id, true)) {
+        const owed: (readonly [BatchFile, File])[] = [];
+        for (const wanted of await retrying(() => filesOf(api, id, true))) {
           if (tried.has(wanted.file_id)) continue;
           tried.add(wanted.file_id);
           const file = matchFile(folder, wanted);
@@ -253,26 +269,38 @@ function useUploader(api: ApiClient, id: string, onChange: () => void) {
             report({ unmatched: [...unmatched.values()] });
             continue;
           }
-          report({ current: wanted.file_name });
-          const path = `${route(id, "files")}/${encodeURIComponent(wanted.file_id)}`;
-          if (wanted.action === "hash")
-            await api.call(`${path}/hash`, { sha256: await sha256(file) });
-          else await api.send(`${path}/bytes`, file);
-          done += 1;
-          progressed = true;
-          report({ done, current: null });
-          onChange();
+          owed.push([wanted, file]);
         }
+        const refused = await sendEach(owed, send, {
+          started: ([wanted]) => {
+            sending.set(wanted.file_id, wanted.file_name);
+            report({ current: [...sending.values()] });
+          },
+          ended: ([wanted], received) => {
+            sending.delete(wanted.file_id);
+            if (received) {
+              done += 1;
+              progressed = true;
+              onChange();
+            }
+            report({ done, current: [...sending.values()] });
+          },
+        });
+        failed.push(...refused);
         const batch = readBatch(
-          (await api.call(route(id, "status"), {})).batch,
+          (await retrying(() => api.call(route(id, "status"), {}))).batch,
         );
         if (!isActive(batch)) break;
         if (batch.progress?.phase !== "metadata" && !progressed) break;
         if (!progressed) await new Promise((r) => setTimeout(r, 2000));
       }
-      report({ running: false, current: null });
+      report({ running: false, current: [], error: failedLine(failed) });
     } catch (error) {
-      report({ running: false, current: null, error: errorMessage(error) });
+      report({
+        running: false,
+        current: [],
+        error: errorMessage(error) + (failedLine(failed) ?? ""),
+      });
     } finally {
       running.current = false;
       onChange();
@@ -1031,8 +1059,8 @@ export function BatchPage({ id }: { id: string }) {
               {upload ? (
                 <p role="status">
                   {upload.running
-                    ? upload.current
-                      ? `正在上传 ${upload.current}（已完成 ${upload.done.toLocaleString()} 个）`
+                    ? upload.current.length
+                      ? `正在上传 ${upload.current.length === 1 ? upload.current[0] : `${upload.current.length.toLocaleString()} 个文件`}（已完成 ${upload.done.toLocaleString()} 个）`
                       : `已完成 ${upload.done.toLocaleString()} 个文件，正在读取清单…`
                     : `本次已上传 ${upload.done.toLocaleString()} 个文件。`}
                 </p>
