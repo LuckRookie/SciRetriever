@@ -37,6 +37,7 @@ import {
   userObservationSemanticSha256,
   type MetadataProjectionDecision,
 } from "./metadata-rules.js";
+import { buildPossibleDuplicateExactTitleQueries } from "./possible-duplicate-query.js";
 
 export type LiteratureIdentityDecision =
   | {
@@ -271,6 +272,14 @@ async function identityReadRequest(
   stable: IdentityReadRequest["stable_identifier_keys"],
   fallbackDigest: Promise<string> | null,
 ): Promise<IdentityReadRequest> {
+  const fallbackHash = fallbackDigest ? await fallbackDigest : null;
+  const exactTitleQueries =
+    fallbackHash !== null &&
+    observation.metadata.title !== null &&
+    observation.metadata.publication_year !== null &&
+    observation.metadata.publication_form !== null
+      ? buildPossibleDuplicateExactTitleQueries(observation.metadata.title)
+      : [];
   return Object.freeze({
     observation_id: observation.observation_id,
     provider_record_key:
@@ -282,7 +291,18 @@ async function identityReadRequest(
           })
         : null,
     stable_identifier_keys: stable,
-    fallback_identity_sha256: fallbackDigest ? await fallbackDigest : null,
+    fallback_identity_sha256: fallbackHash,
+    ...(exactTitleQueries.length > 0
+      ? {
+          fallback_title_match: Object.freeze({
+            queries: exactTitleQueries.map((q) =>
+              Object.freeze({ fts_query: q.ftsQuery, fts_exact: q.ftsExact }),
+            ),
+            publication_year: observation.metadata.publication_year!,
+            publication_form: observation.metadata.publication_form!,
+          }),
+        }
+      : {}),
     user_observation_semantic_sha256:
       observation.provenance.source_kind === "user"
         ? await userObservationSemanticSha256(observation)
@@ -370,14 +390,16 @@ export class LiteratureIdentityService {
       targetLiteratureId === undefined
         ? undefined
         : parseLiteratureId(targetLiteratureId);
-    const { stable, fallback } = this.database.withMetadataValidation(() => {
-      const stable = stableIdentifierIndex(observation.metadata);
-      const fallback = stable.length
-        ? null
-        : fallbackIdentityKey(observation.metadata);
-      return { stable, fallback };
-    });
+    const { stable, fallback, ownFallback } =
+      this.database.withMetadataValidation(() => {
+        const stable = stableIdentifierIndex(observation.metadata);
+        const ownFallback = fallbackIdentityKey(observation.metadata);
+        const fallback = stable.length ? null : ownFallback;
+        return { stable, fallback, ownFallback };
+      });
     const fallbackPromise = digest(fallback);
+    const ownFallbackPromise =
+      ownFallback === fallback ? fallbackPromise : digest(ownFallback);
     const request: IdentityReadRequest = {
       ...(await identityReadRequest(observation, stable, fallbackPromise)),
       ...(target ? { target_literature_id: target } : {}),
@@ -386,7 +408,7 @@ export class LiteratureIdentityService {
       observation,
       request,
       stable,
-      fallback: request.fallback_identity_sha256,
+      fallback: ownFallbackPromise ? await ownFallbackPromise : null,
       digest,
     };
   }
@@ -621,9 +643,7 @@ export class LiteratureIdentityService {
     const metadataHash =
       metadataSha256 ?? (await sha256(canonicalJsonBytes(metadata)));
     const fallback = this.database.withMetadataValidation(() =>
-      stableIdentifierKeys(metadata).length
-        ? null
-        : digest(fallbackIdentityKey(metadata)),
+      digest(fallbackIdentityKey(metadata)),
     );
     return Object.freeze({
       literature,

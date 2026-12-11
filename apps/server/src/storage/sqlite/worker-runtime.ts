@@ -1,4 +1,15 @@
 const {
+  POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT,
+  POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
+}: typeof import("../../literature/possible-duplicate-query.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "../../literature/possible-duplicate-query.ts"
+      : "../../literature/possible-duplicate-query.js",
+    import.meta.url,
+  ).href
+);
+const {
   beginCatalogWrite,
   commitCatalogWrite,
   prepared,
@@ -2477,6 +2488,52 @@ function identityReadBody(r: Dynamic): Dynamic {
       )
       .all(r.fallback_identity_sha256))
       seeds.add(row.literature_id);
+    if (
+      r.fallback_title_match !== undefined &&
+      r.fallback_title_match !== null
+    ) {
+      const m = r.fallback_title_match;
+      if (
+        !m ||
+        !Array.isArray(m.queries) ||
+        m.queries.length > 4 ||
+        typeof m.publication_year !== "number" ||
+        !Number.isSafeInteger(m.publication_year) ||
+        typeof m.publication_form !== "string"
+      )
+        fail();
+      const scanLimit =
+        m.scan_limit === undefined
+          ? POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT
+          : m.scan_limit;
+      if (
+        typeof scanLimit !== "number" ||
+        !Number.isSafeInteger(scanLimit) ||
+        scanLimit < 1 ||
+        scanLimit > POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT
+      )
+        fail();
+      const stmt = db.prepare(
+        `SELECT m.literature_id FROM (SELECT rowid AS fts_rowid FROM literature_search_fts WHERE literature_search_fts MATCH ? LIMIT ?) h JOIN literature_search_fts_content c ON c.id=h.fts_rowid JOIN literature_metadata m ON m.literature_id=c.c0 WHERE m.publication_year=? AND m.publication_form=? AND NOT EXISTS(SELECT 1 FROM literature_fallback_identity_indexes idx WHERE idx.literature_id=m.literature_id) ORDER BY (c.c1=?) DESC, length(c.c1), m.literature_id LIMIT ?`,
+      );
+      for (const q of m.queries) {
+        if (
+          !q ||
+          typeof q.fts_query !== "string" ||
+          typeof q.fts_exact !== "string"
+        )
+          fail();
+        for (const row of stmt.all(
+          q.fts_query,
+          scanLimit,
+          m.publication_year,
+          m.publication_form,
+          q.fts_exact,
+          POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
+        ))
+          seeds.add(row.literature_id);
+      }
+    }
   }
   if (r.user_observation_semantic_sha256 !== null) {
     if (typeof r.user_observation_semantic_sha256 !== "string") fail();

@@ -142,12 +142,31 @@ describe("Literature identity rules", () => {
       decision: "matched",
       reason: "fallback",
     });
+    // Incoming record without stable identifiers matches an existing DOI-bearing
+    // literature via strict fallback key (ADR 0079 §2).
     expect(
       resolveLiteratureIdentity(
         metadata({ identifiers: [{ namespace: "openalex", value: "W1" }] }),
         [first],
       ),
-    ).toMatchObject({ decision: "created", reason: "no-fallback-match" });
+    ).toMatchObject({
+      decision: "matched",
+      literature: first,
+      reason: "fallback",
+    });
+    // Incoming record WITH a different stable identifier still creates a new
+    // literature rather than merging via strict fallback key.
+    expect(
+      resolveLiteratureIdentity(
+        metadata({
+          identifiers: [{ namespace: "doi", value: "10.1000/other" }],
+        }),
+        [first],
+      ),
+    ).toMatchObject({
+      decision: "created",
+      reason: "no-stable-identifier-match",
+    });
   });
 
   it("requires every provider record and stable identifier claim to match the seed closure", () => {

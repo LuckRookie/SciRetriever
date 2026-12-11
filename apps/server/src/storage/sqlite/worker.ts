@@ -91,7 +91,6 @@ import { SnapshotError } from "../../analysis/snapshots.js";
 import {
   fallbackIdentityKey,
   fallbackIdentitySha256,
-  stableIdentifierKeys,
 } from "../../literature/identity-rules.js";
 import { libraryWorksetTimeSort } from "../../literature/library-workset-order.js";
 import type {
@@ -269,6 +268,15 @@ export interface IdentityReadRequest {
   } | null;
   readonly stable_identifier_keys: readonly (readonly [string, string])[];
   readonly fallback_identity_sha256: string | null;
+  readonly fallback_title_match?: {
+    readonly queries: readonly {
+      readonly fts_query: string;
+      readonly fts_exact: string;
+    }[];
+    readonly publication_year: number;
+    readonly publication_form: string;
+    readonly scan_limit?: number;
+  } | null;
   readonly user_observation_semantic_sha256: string | null;
   readonly version_link_keys: readonly {
     readonly source_name: string;
@@ -4452,10 +4460,7 @@ export class SqliteWorker {
   async putLiterature(literature: Literature): Promise<boolean> {
     const parsed = parseLiterature(literature);
     const metadataSha256 = await sha256(canonicalJsonBytes(parsed.metadata));
-    const fallbackKey =
-      stableIdentifierKeys(parsed.metadata).length === 0
-        ? fallbackIdentityKey(parsed.metadata)
-        : null;
+    const fallbackKey = fallbackIdentityKey(parsed.metadata);
     const fallbackDigest = fallbackKey
       ? await fallbackIdentitySha256(fallbackKey)
       : null;

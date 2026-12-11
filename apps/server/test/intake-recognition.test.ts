@@ -1099,3 +1099,277 @@ it("does not write duplicates or reject preview() once admission has moved the b
     await rm(root, { recursive: true, force: true });
   }
 }, 40000);
+
+it("skips non-title lines in step-3 search and blocks sample-02 misidentification via institutional author and OpenAlex-only checks", async () => {
+  const searched: string[] = [];
+  const openAlexVolRecord = parseMetadataObservation({
+    observation_id: randomUUID(),
+    metadata: {
+      ...EMPTY_METADATA,
+      title: "Vol. 29, No. 2",
+      publication_year: 1984,
+      authors: [
+        {
+          kind: "person",
+          display_name: "American Geological Institute",
+          given_name: null,
+          family_name: "Institute",
+          orcid: null,
+          affiliations: [],
+        },
+      ],
+      identifiers: [
+        { namespace: "openalex", value: "https://openalex.org/W4235000000" },
+      ],
+    },
+    provenance: {
+      provenance_id: randomUUID(),
+      source_kind: "metadata-provider",
+      source_name: "openalex",
+      source_record_id: "https://openalex.org/W4235000000",
+      observed_at: "2026-12-11T00:00:00Z",
+      input_sha256: "a".repeat(64),
+      parameters_sha256: null,
+    },
+    source_type: null,
+    source_type_mapping_version: null,
+    version_role: null,
+    version_links: [],
+    declared_keywords: [],
+    reference_texts: [],
+    reference_count: null,
+    cited_by_count: null,
+    asset_hints: [],
+  });
+
+  const service = new IntakeRecognitionService({
+    lookup: async () => [],
+    search: async (query) => {
+      searched.push(query);
+      return [openAlexVolRecord];
+    },
+  });
+
+  // Item 1: non-title lines are never searched.
+  const nonTitleRes = await service.recognize(
+    {
+      identifiers: [],
+      titles: [
+        "Vol.29,No.2",
+        "CHINESEJOURNAL OF HIGH PRESSURE PHYSICS",
+        "COMPUTER SOFTWARE REVIEWS",
+        "ALL RIGHTS RESERVED",
+        "1. INTRODUCTION",
+      ],
+      text: "Vol.29,No.2 © 2015 Institute of Fluid Physics",
+      corroboration: "Vol.29,No.2 © 2015 Institute of Fluid Physics",
+      fallback: "sample-02",
+    },
+    new AbortController().signal,
+  );
+  expect(searched).toEqual([]);
+  expect(nonTitleRes.recognition.state).toBe("unrecognized");
+
+  // Item 2: institutional author ("American Geological Institute") must not match
+  // "© 2015 Institute of Fluid Physics" by its last word "Institute", even with a DOI.
+  const instWithDoi = parseMetadataObservation({
+    ...openAlexVolRecord,
+    observation_id: randomUUID(),
+    metadata: {
+      ...openAlexVolRecord.metadata,
+      title: "High Pressure Mineralogy Survey",
+      identifiers: [{ namespace: "doi", value: "10.5555/inst-check" }],
+    },
+  });
+  const instOrgWithDoi = parseMetadataObservation({
+    ...instWithDoi,
+    observation_id: randomUUID(),
+    metadata: {
+      ...instWithDoi.metadata,
+      authors: [
+        {
+          kind: "organization",
+          display_name: "American Geological Institute",
+          given_name: null,
+          family_name: null,
+          orcid: null,
+          affiliations: [],
+        },
+      ],
+    },
+  });
+  for (const obs of [instWithDoi, instOrgWithDoi]) {
+    const instSvc = new IntakeRecognitionService({
+      lookup: async () => [],
+      search: async () => [obs],
+    });
+    const blocked = await instSvc.recognize(
+      {
+        identifiers: [],
+        titles: ["High Pressure Mineralogy Survey"],
+        text: "High Pressure Mineralogy Survey © 2015 Institute of Fluid Physics",
+        corroboration:
+          "High Pressure Mineralogy Survey © 2015 Institute of Fluid Physics",
+        fallback: "High Pressure Mineralogy Survey",
+      },
+      new AbortController().signal,
+    );
+    expect(blocked.recognition.state).toBe("candidates");
+
+    const fullMatch = await instSvc.recognize(
+      {
+        identifiers: [],
+        titles: ["High Pressure Mineralogy Survey"],
+        text: "High Pressure Mineralogy Survey by American Geological Institute",
+        corroboration:
+          "High Pressure Mineralogy Survey by American Geological Institute",
+        fallback: "High Pressure Mineralogy Survey",
+      },
+      new AbortController().signal,
+    );
+    expect(fullMatch.recognition).toMatchObject({
+      state: "recognized",
+      step: 3,
+    });
+  }
+
+  // Item 3: OpenAlex-only record (no DOI/arXiv/PMID/PMCID) does not count as
+  // having a stable identifier: never auto-adopted alone, and never conflicts
+  // with a verified Crossref DOI record for the same work.
+  const openAlexOnly = parseMetadataObservation({
+    ...openAlexVolRecord,
+    observation_id: randomUUID(),
+    metadata: {
+      ...EMPTY_METADATA,
+      title:
+        "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations",
+      publication_year: 1998,
+      authors: [
+        {
+          kind: "person",
+          display_name: "Brad Lee Holian",
+          given_name: "Brad Lee",
+          family_name: "Holian",
+          orcid: null,
+          affiliations: [],
+        },
+      ],
+      identifiers: [
+        { namespace: "openalex", value: "https://openalex.org/W2999999999" },
+      ],
+    },
+  });
+  const onlyOaSvc = new IntakeRecognitionService({
+    lookup: async () => [],
+    search: async () => [openAlexOnly],
+  });
+  const oaAlone = await onlyOaSvc.recognize(
+    {
+      identifiers: [],
+      titles: [
+        "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations",
+      ],
+      text: "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations Holian 1998",
+      corroboration: "Holian 1998",
+      fallback: "Plasticity",
+    },
+    new AbortController().signal,
+  );
+  expect(oaAlone.recognition.state).toBe("candidates");
+
+  const oaNamed = await onlyOaSvc.recognizeNamed(
+    {
+      title:
+        "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations",
+    },
+    EMPTY_METADATA,
+    new AbortController().signal,
+  );
+  expect(oaNamed.recognition.state).toBe("candidates");
+
+  const crossrefDoi = parseMetadataObservation({
+    ...openAlexOnly,
+    observation_id: randomUUID(),
+    provenance: {
+      ...openAlexOnly.provenance,
+      provenance_id: randomUUID(),
+      source_name: "crossref",
+      source_record_id: "10.1126/science.280.5372.2085",
+    },
+    metadata: {
+      ...openAlexOnly.metadata,
+      identifiers: [
+        { namespace: "doi", value: "10.1126/science.280.5372.2085" },
+      ],
+    },
+  });
+  const mixedSvc = new IntakeRecognitionService({
+    lookup: async () => [],
+    search: async () => [crossrefDoi, openAlexOnly],
+  });
+  const mixedRes = await mixedSvc.recognize(
+    {
+      identifiers: [],
+      titles: [
+        "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations",
+      ],
+      text: "Plasticity Induced by Shock Waves in Nonequilibrium Molecular-Dynamics Simulations Holian 1998",
+      corroboration: "Holian 1998",
+      fallback: "Plasticity",
+    },
+    new AbortController().signal,
+  );
+  expect(mixedRes.recognition).toMatchObject({ state: "recognized", step: 3 });
+  expect(mixedRes.metadata.identifiers).toEqual([
+    { namespace: "doi", value: "10.1126/science.280.5372.2085" },
+  ]);
+});
+
+it("verifies a step-2 own DOI when page-1 text matches the title within >=0.95 similarity (e.g. COMPUTER SOFTWARE REVIEWS Reaxys)", async () => {
+  const reviewObs = observation(
+    "crossref",
+    "Computer Software Review: Reaxys",
+    "10.1021/ci900437n",
+  );
+  const service = new IntakeRecognitionService({
+    lookup: async () => [reviewObs],
+    search: async () => [],
+  });
+  const result = await service.recognize(
+    {
+      identifiers: [{ namespace: "doi", value: "10.1021/ci900437n" }],
+      titles: [
+        "Reaxys. . Elsevier Properties SA, 360 Park Avenue South, New York, NY 10010-1710.",
+      ],
+      text: "COMPUTER SOFTWARE REVIEWS Reaxys. . Elsevier Properties SA, 360 Park Avenue South, New York, NY 10010-1710. Chemical knowledge is hard to extract...",
+      corroboration: "J. Chem. Inf. Model. 2009, 49, 2897-2898",
+      fallback: "Reaxys",
+    },
+    new AbortController().signal,
+  );
+  expect(result.recognition).toMatchObject({ state: "recognized", step: 2 });
+  expect(result.metadata.title).toBe("Computer Software Review: Reaxys");
+
+  // Unrelated cited DOI title must still be rejected at step 2.
+  const unrelatedSvc = new IntakeRecognitionService({
+    lookup: async () => [
+      observation(
+        "crossref",
+        "Quantum Teleportation Between Distant Matter Qubits",
+        "10.1126/science.1167209",
+      ),
+    ],
+    search: async () => [],
+  });
+  const rejected = await unrelatedSvc.recognize(
+    {
+      identifiers: [{ namespace: "doi", value: "10.1126/science.1167209" }],
+      titles: ["Femtosecond XANES Study of an Iron(II) Complex"],
+      text: "Femtosecond XANES Study of an Iron(II) Complex 10.1126/science.1167209",
+      corroboration: "2009",
+      fallback: "Femtosecond XANES Study of an Iron(II) Complex",
+    },
+    new AbortController().signal,
+  );
+  expect(rejected.recognition.state).toBe("unrecognized");
+});

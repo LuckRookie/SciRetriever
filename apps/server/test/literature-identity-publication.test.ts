@@ -11,6 +11,11 @@ import {
   type LiteratureMetadata,
 } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
+import {
+  fallbackIdentityKey,
+  fallbackIdentitySha256,
+} from "../src/literature/identity-rules.js";
+import { buildPossibleDuplicateExactTitleQueries } from "../src/literature/possible-duplicate-query.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
 import { id, lit, setup } from "./content-fixture.js";
 
@@ -407,6 +412,172 @@ it("projects provider metadata independently of stored PDF material", async () =
     expect(
       (await env.app.observations.get(incoming.observation_id))!.literature_id,
     ).toBe(lit);
+  } finally {
+    await env.close();
+  }
+});
+
+it("matches an identifier-less observation against a DOI-bearing literature via strict fallback key, including pre-existing unindexed DOI rows", async () => {
+  const env = await emptyApplication();
+  try {
+    const title =
+      "Thermal decomposition of energetic tetrazine salts under confinement";
+    const withDoi = observation(31, {
+      provider: "crossref",
+      record: "doi-1",
+      metadata: metadata(title, [
+        { namespace: "doi", value: "10.5555/fallback-hole" },
+      ]),
+    });
+    const created = await env.app.identity.observe(withDoi);
+    expect(created).toMatchObject({ disposition: "accepted", created: true });
+    if (created.disposition !== "accepted")
+      throw new Error("unexpected result");
+
+    // 1. Newly written DOI literature is indexed in literature_fallback_identity_indexes.
+    const withoutDoi = observation(32, {
+      kind: "user",
+      metadata: metadata(title.toUpperCase(), [], {
+        venue: "Journal of Energetic Materials",
+      }),
+    });
+    await expect(env.app.identity.preview(withoutDoi)).resolves.toEqual({
+      disposition: "matched",
+      literature_id: created.literature_id,
+      reason: null,
+    });
+    const matched = await env.app.identity.observe(withoutDoi);
+    expect(matched).toEqual({
+      disposition: "accepted",
+      literature_id: created.literature_id,
+      meta_literature_id: created.meta_literature_id,
+      outcome: "enriched",
+      created: false,
+    });
+    const updated = await env.app.database.getLiterature(created.literature_id);
+    expect(updated?.metadata.identifiers).toEqual([
+      { namespace: "doi", value: "10.5555/fallback-hole" },
+    ]);
+    expect(updated?.metadata.venue).toBe("Journal of Energetic Materials");
+
+    // 2. Simulate a pre-existing catalog row with a DOI that had no row in
+    // literature_fallback_identity_indexes (written before this fix).
+    const raw = new DatabaseSync(join(env.home, "catalog.sqlite"));
+    try {
+      raw
+        .prepare(
+          "DELETE FROM literature_fallback_identity_indexes WHERE literature_id=?",
+        )
+        .run(created.literature_id);
+    } finally {
+      raw.close();
+    }
+    const legacyIncoming = observation(33, {
+      kind: "user",
+      metadata: metadata(title, [], { publisher: "Synthetic Press" }),
+    });
+    await expect(env.app.identity.preview(legacyIncoming)).resolves.toEqual({
+      disposition: "matched",
+      literature_id: created.literature_id,
+      reason: null,
+    });
+    await expect(env.app.identity.observe(legacyIncoming)).resolves.toEqual({
+      disposition: "accepted",
+      literature_id: created.literature_id,
+      meta_literature_id: created.meta_literature_id,
+      outcome: "enriched",
+      created: false,
+    });
+  } finally {
+    await env.close();
+  }
+});
+
+it("bounds fallback_title_match on FTS hits before outer year/form filtering", async () => {
+  const env = await emptyApplication();
+  try {
+    // Insert 12 earlier FTS rows matching "synthesis" with a different year
+    // (2020) so an inner FTS LIMIT 5 stops before reaching the 13th row even
+    // though none of the first 5 pass the outer publication_year=2026 filter.
+    for (let i = 1; i <= 12; i++) {
+      await env.app.database.putLiterature(
+        parseLiterature({
+          literature_id: id(800 + i),
+          meta_literature_id: id(900 + i),
+          version_role: "published",
+          status: "UNREVIEWED",
+          metadata: metadata(
+            `Synthesis of energetic compound variant ${i}`,
+            [{ namespace: "doi", value: `10.5555/synth-other-${i}` }],
+            { publication_year: 2020 },
+          ),
+        }),
+      );
+    }
+    const targetId = id(899);
+    const targetMeta = metadata(
+      "Synthesis",
+      [{ namespace: "doi", value: "10.5555/synth-target" }],
+      { publication_year: 2026 },
+    );
+    await env.app.database.putLiterature(
+      parseLiterature({
+        literature_id: targetId,
+        meta_literature_id: id(999),
+        version_role: "published",
+        status: "UNREVIEWED",
+        metadata: targetMeta,
+      }),
+    );
+    const raw = new DatabaseSync(join(env.home, "catalog.sqlite"));
+    try {
+      raw
+        .prepare(
+          "DELETE FROM literature_fallback_identity_indexes WHERE literature_id=?",
+        )
+        .run(targetId);
+    } finally {
+      raw.close();
+    }
+
+    const fallbackHash = await fallbackIdentitySha256(
+      fallbackIdentityKey(targetMeta)!,
+    );
+    const queries = buildPossibleDuplicateExactTitleQueries("Synthesis").map(
+      (q) => ({ fts_query: q.ftsQuery, fts_exact: q.ftsExact }),
+    );
+    const capped = await env.app.database.readIdentity({
+      observation_id: id(950),
+      provider_record_key: null,
+      stable_identifier_keys: [],
+      fallback_identity_sha256: fallbackHash,
+      fallback_title_match: {
+        queries,
+        publication_year: 2026,
+        publication_form: "journal-article",
+        scan_limit: 5,
+      },
+      user_observation_semantic_sha256: null,
+      version_link_keys: [],
+    });
+    expect(capped.literatures).toEqual([]);
+
+    const defaultBounded = await env.app.database.readIdentity({
+      observation_id: id(951),
+      provider_record_key: null,
+      stable_identifier_keys: [],
+      fallback_identity_sha256: fallbackHash,
+      fallback_title_match: {
+        queries,
+        publication_year: 2026,
+        publication_form: "journal-article",
+      },
+      user_observation_semantic_sha256: null,
+      version_link_keys: [],
+    });
+    expect(defaultBounded.literatures.map((l) => l.literature_id)).toEqual([
+      targetId,
+    ]);
   } finally {
     await env.close();
   }

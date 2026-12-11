@@ -9,12 +9,17 @@ import {
   FILE_CLUE_SCRIPT,
   FileClueReader,
   prominentTitles,
+  selectPageIdentifiers,
 } from "../src/literature/file-clues.js";
 import {
   resolveMupdfRuntime,
   mupdfBundleCandidates,
 } from "../src/proofread/mupdf.js";
-import { normalizeRecognitionTitle } from "../src/literature/import-clues.js";
+import {
+  clueDois,
+  isNonTitleLine,
+  normalizeRecognitionTitle,
+} from "../src/literature/import-clues.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 
 const bundled = resolveMupdfRuntime(mupdfBundleCandidates(undefined));
@@ -635,4 +640,258 @@ it("merges adjacent multi-line titles across blocks with slight font-size differ
     "Synth-by-Reg: Contrastive learning for synthesis-based registration of paired images",
     "This opening body line is much smaller than the title",
   ]);
+});
+
+it("drops non-title lines (volume/issue, journal, rubric, copyright, section heading) while keeping real titles", () => {
+  const bounds = [0, 0, 595, 842];
+  expect(
+    prominentTitles(
+      [
+        {
+          text: "Vol.29,No.2",
+          font_size: 12,
+          bbox: [460, 48, 530, 62],
+          block: 1,
+        },
+        {
+          text: "CHINESEJOURNAL OF HIGH PRESSURE PHYSICS",
+          font_size: 12,
+          bbox: [180, 60, 420, 74],
+          block: 2,
+        },
+        {
+          text: "COMPUTER SOFTWARE REVIEWS",
+          font_size: 12.5,
+          bbox: [198, 64, 410, 76],
+          block: 3,
+        },
+        {
+          text: "ALL RIGHTS RESERVED",
+          font_size: 12,
+          bbox: [254, 348, 397, 362],
+          block: 4,
+        },
+        {
+          text: "1. INTRODUCTION",
+          font_size: 11,
+          bbox: [132, 304, 240, 316],
+          block: 5,
+        },
+        {
+          text: "含能材料的从头算分子动力学模拟",
+          font_size: 19.7,
+          bbox: [141, 116, 454, 140],
+          block: 6,
+        },
+      ],
+      bounds,
+    ),
+  ).toEqual(["含能材料的从头算分子动力学模拟"]);
+  expect(isNonTitleLine("Introduction")).toBe(true);
+  expect(isNonTitleLine("J. Chem. Inf. Model. 2009, 49, 2897–2898")).toBe(true);
+  expect(
+    isNonTitleLine("Pyrolysis of NO2 and N-NO2 Bonds in Energetic Materials"),
+  ).toBe(false);
+});
+
+it("restores PUA hyphens in DOIs, rejoins line-broken DOIs only when syntactically valid, and preserves hyphens under glyph restoration", async () => {
+  expect(
+    clueDois(
+      "ＤＯＩ：１０．３９６９／ｊ．ｉｓｓｎ．１０００\uE011３８６ｘ．２０１９．１１．０２４",
+    ),
+  ).toEqual([
+    { namespace: "doi", value: "10.3969/j.issn.1000-386x.2019.11.024" },
+  ]);
+  expect(clueDois("DOI 10.1007/s00775\n-005-0059-4")).toEqual([
+    { namespace: "doi", value: "10.1007/s00775-005-0059-4" },
+  ]);
+  expect(clueDois("DOI 10.1007/s00775-\n005-0059-4")).toEqual([
+    { namespace: "doi", value: "10.1007/s00775-005-0059-4" },
+  ]);
+  expect(clueDois("10.1016/j.jcp.\n2020.109876")).toEqual([
+    { namespace: "doi", value: "10.1016/j.jcp.2020.109876" },
+  ]);
+  // Do not corrupt a complete DOI followed by ordinary prose on the next line.
+  expect(clueDois("DOI: 10.5555/HOME.\nPublished on Web 12/04/2009")).toEqual([
+    { namespace: "doi", value: "10.5555/home" },
+  ]);
+  // Hyphens must survive MuPDF restoreFirstPage when unnamed glyphs trigger restoration.
+  const restored = await read(
+    glyphNamePdf([
+      { text: "Self-hydroxylation of taurine dioxygenase", size: 17, y: 720 },
+      { text: "DOI 10.1007/s00775-005-0059-4", size: 9, y: 760 },
+    ]),
+  );
+  expect(restored.identifiers).toEqual([
+    { namespace: "doi", value: "10.1007/s00775-005-0059-4" },
+  ]);
+});
+
+it("separates title lines from author lines, drops related-articles clues, and distinguishes an own DOI by position", () => {
+  const bounds = [0, 0, 595, 842];
+  const apsCover = [
+    {
+      text: "高温高压下金刚石大单晶研究进展",
+      font_size: 10.46,
+      bbox: [36, 146.4, 192.9, 156.8],
+      block: 1,
+    },
+    {
+      text: "尤悦   李尚升   宿太超   胡美华   胡强   王君卓   高广进   郭明明   聂媛",
+      font_size: 10.46,
+      bbox: [36, 162.5, 349.8, 172.9],
+      block: 1,
+    },
+    {
+      text: "Research progress of large diamond single crystals under high pressure and high temperature",
+      font_size: 11.0,
+      bbox: [36, 183.4, 461.6, 196.0],
+      block: 2,
+    },
+    {
+      text: "引用信息 Citation: Acta Physica Sinica, 69, 238101 (2020)    DOI: 10.7498/aps.69.20200692",
+      font_size: 10.46,
+      bbox: [36, 237.1, 420.0, 249.1],
+      block: 4,
+    },
+    {
+      text: "您可能感兴趣的其他文章",
+      font_size: 10.0,
+      bbox: [36, 321.2, 146.0, 332.7],
+      block: 7,
+    },
+    {
+      text: "Ib型金刚石大单晶的限形生长",
+      font_size: 10.0,
+      bbox: [36, 364.2, 164.3, 375.7],
+      block: 9,
+    },
+    {
+      text: "物理学报. 2018, 67(16): 168101   https://doi.org/10.7498/aps.67.20180356",
+      font_size: 10.0,
+      bbox: [36, 397.9, 332.3, 409.4],
+      block: 11,
+    },
+  ];
+  expect(prominentTitles(apsCover, bounds)).toEqual([
+    "Research progress of large diamond single crystals under high pressure and high temperature",
+    "高温高压下金刚石大单晶研究进展",
+  ]);
+  expect(
+    selectPageIdentifiers(
+      [{ page_index: 0, text: apsCover.map((l) => l.text).join("\n") }],
+      apsCover,
+      bounds,
+    ),
+  ).toEqual([{ namespace: "doi", value: "10.7498/aps.69.20200692" }]);
+
+  // English title + same-size author line must stay separated.
+  expect(
+    prominentTitles(
+      [
+        {
+          text: "ON THE ABSENCE OF BROAD Mg ii EMISSION LINE VARIABILITY IN NGC 3516 DURING 1996",
+          font_size: 9.96,
+          bbox: [86.1, 88.1, 523.6, 101.4],
+          block: 3,
+        },
+        {
+          text: "M. R. Goad,1 A. P. Koratkar,1 D. J. Axon,2 K. T. Korista,3 and P. T. O’Brien4",
+          font_size: 9.96,
+          bbox: [133.5, 103.6, 476.3, 116.6],
+          block: 4,
+        },
+      ],
+      [0, 0, 612, 792],
+    ),
+  ).toEqual([
+    "ON THE ABSENCE OF BROAD Mg ii EMISSION LINE VARIABILITY IN NGC 3516 DURING 1996",
+  ]);
+
+  // Outside a related-articles list, a single header DOI is preferred over a body citation DOI,
+  // while two DOIs in the header still return [] (ambiguous).
+  const headerAndBody = [
+    {
+      text: "DOI: 10.5555/own-header",
+      font_size: 9,
+      bbox: [40, 36, 200, 46],
+      block: 1,
+    },
+    {
+      text: "As shown in our previous work (https://doi.org/10.5555/cited-in-body).",
+      font_size: 10,
+      bbox: [40, 520, 480, 532],
+      block: 2,
+    },
+  ];
+  expect(
+    selectPageIdentifiers(
+      [{ page_index: 0, text: headerAndBody.map((l) => l.text).join("\n") }],
+      headerAndBody,
+      bounds,
+    ),
+  ).toEqual([{ namespace: "doi", value: "10.5555/own-header" }]);
+
+  const twoHeaderDois = [
+    {
+      text: "DOI: 10.5555/first-header",
+      font_size: 9,
+      bbox: [40, 36, 200, 46],
+      block: 1,
+    },
+    {
+      text: "DOI: 10.5555/second-header",
+      font_size: 9,
+      bbox: [300, 36, 480, 46],
+      block: 2,
+    },
+  ];
+  expect(
+    selectPageIdentifiers(
+      [{ page_index: 0, text: twoHeaderDois.map((l) => l.text).join("\n") }],
+      twoHeaderDois,
+      bounds,
+    ),
+  ).toEqual([]);
+});
+
+it("keeps all lines of a multi-line book title that starts in the upper half and continues past midpoint", () => {
+  const bounds = [0, 0, 481.89, 691.65];
+  expect(
+    prominentTitles(
+      [
+        {
+          text: "Advances and ",
+          font_size: 50,
+          bbox: [68.3, 262.0, 368.6, 326.7],
+          block: 1,
+        },
+        {
+          text: "Challenges ",
+          font_size: 50,
+          bbox: [68.2, 315.0, 306.9, 379.7],
+          block: 1,
+        },
+        {
+          text: "in Organic ",
+          font_size: 50,
+          bbox: [69.3, 368.0, 293.8, 432.7],
+          block: 2,
+        },
+        {
+          text: "Electronics",
+          font_size: 50,
+          bbox: [68.7, 421.0, 301.4, 485.7],
+          block: 2,
+        },
+        {
+          text: "Printed Edition of the Special Issue Published in Materials",
+          font_size: 10,
+          bbox: [166.9, 543.8, 444.4, 554.9],
+          block: 3,
+        },
+      ],
+      bounds,
+    ),
+  ).toEqual(["Advances and Challenges in Organic Electronics"]);
 });

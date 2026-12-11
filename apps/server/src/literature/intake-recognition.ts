@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   EMPTY_METADATA,
   parseLiteratureId,
+  type Author,
   type Identifier,
   type IntakeRecognition,
   type LiteratureMetadata,
@@ -9,7 +10,10 @@ import {
 } from "@sciretriever/contracts";
 import type { MetadataRegistry } from "../metadata/registry.js";
 import type { FileClues } from "./file-clues.js";
+import { STABLE_IDENTIFIER_NAMESPACES } from "./identity-rules.js";
 import {
+  isAuthorLine,
+  isNonTitleLine,
   isPlaceholderTitle,
   normalizeRecognitionTitle as normalized,
   PLACEHOLDER_TITLE_PREFIXES,
@@ -153,6 +157,8 @@ export function usableFileTitles(clues: FileClues): readonly string[] {
   const firstPageText = clues.pages[0]?.text ?? "";
   const prominent = clues.prominent_titles.filter(
     (title) =>
+      !isAuthorLine(title) &&
+      !isNonTitleLine(title) &&
       !isJunkTemporaryTitle(title, {
         fileName: clues.file_name,
         firstPageText,
@@ -162,6 +168,8 @@ export function usableFileTitles(clues: FileClues): readonly string[] {
   const metadataTitles = [clues.xmp.title, clues.info.title].filter(
     (title): title is string =>
       !!title &&
+      !isAuthorLine(title) &&
+      !isNonTitleLine(title) &&
       !isJunkTemporaryTitle(title, {
         fileName: clues.file_name,
         firstPageText,
@@ -214,14 +222,88 @@ function sameTitle(a: string, b: string) {
     recognitionSimilarity(a, b) >= 0.95
   );
 }
+function fuzzyTitleInNormalizedText(
+  normTitle: string,
+  normText: string,
+): boolean {
+  if (!normTitle || !normText) return false;
+  if (normText.includes(normTitle)) return true;
+  const titleChars = [...normTitle];
+  // Below 20 code points, even one edit drops similarity below 0.95.
+  if (titleChars.length < 20) return false;
+  const titleTokens = normTitle.split(" ").filter(Boolean);
+  const textTokens = normText.split(" ").filter(Boolean);
+  if (!titleTokens.length || !textTokens.length) return false;
+  const minWindow = Math.max(1, titleTokens.length - 2);
+  const maxWindow = titleTokens.length + 2;
+  const anchorTokens = titleTokens.filter((t) => [...t].length >= 3);
+  for (let start = 0; start < textTokens.length; start++) {
+    let joined = "";
+    let charLen = 0;
+    for (
+      let end = start;
+      end < Math.min(textTokens.length, start + maxWindow);
+      end++
+    ) {
+      const tok = textTokens[end]!;
+      joined = joined ? `${joined} ${tok}` : tok;
+      charLen += (end > start ? 1 : 0) + [...tok].length;
+      if (end - start + 1 < minWindow) continue;
+      const maxLen = Math.max(charLen, titleChars.length);
+      if (Math.abs(charLen - titleChars.length) * 20 > maxLen) continue;
+      if (
+        anchorTokens.length >= 2 &&
+        !anchorTokens.some((a) => joined.includes(a))
+      )
+        continue;
+      if (recognitionSimilarity(joined, normTitle) >= 0.95) return true;
+    }
+  }
+  return false;
+}
 /** 6.4.6 step 2: the title can be found in the file's clues. */
 function titleInClues(title: string | null, clues: RecognitionClues): boolean {
+  const normTitle = title ? normalized(title) : "";
+  if (!title || !normTitle) return false;
   return (
-    !!title &&
-    !!normalized(title) &&
-    (normalized(clues.text).includes(normalized(title)) ||
-      clues.titles.some((t) => sameTitle(t, title)))
+    fuzzyTitleInNormalizedText(normTitle, normalized(clues.text)) ||
+    clues.titles.some((t) => sameTitle(t, title))
   );
+}
+const GENERIC_NON_AUTHOR_RE =
+  /^(?:anonymous|unknown|editorial(?:\s+board)?|editors?|staff|the\s+authors?)$/iu;
+const INSTITUTIONAL_AUTHOR_WORD_RE =
+  /(?:\b(?:institute|institution|university|society|association|academy|foundation|committee|commission|council|consortium|collaboration|laboratory|laboratories|department|ministry|agency|bureau|corporation|organization|organisation|federation|geological\s+survey|national\s+library|working\s+group|task\s+force|editorial\s+board|research\s+cent(?:er|re)|university\s+press|publishing\s+group)\b|(?:研究所|研究院|大学|学院|学会|协会|委员会|实验室|中心|出版社|编辑部|课题组|工作组))/iu;
+
+function isInstitutionalAuthor(author: Author): boolean {
+  if (author.kind === "organization") return true;
+  const name = author.display_name.trim();
+  return !!name && INSTITUTIONAL_AUTHOR_WORD_RE.test(name);
+}
+
+/**
+ * 6.4.6 step 3 author corroboration: personal authors match by surname;
+ * institutional authors never take their last word as a surname and match only
+ * when the full normalized institution name appears in the evidence.
+ */
+function authorInEvidence(author: Author, evidence: string): boolean {
+  const padded = ` ${evidence} `;
+  if (isInstitutionalAuthor(author)) {
+    const full = normalized(author.display_name);
+    if (!full || GENERIC_NON_AUTHOR_RE.test(full)) return false;
+    const tokens = full.split(" ").filter(Boolean);
+    const cjkCount = full.match(/[\u4e00-\u9fff]/gu)?.length ?? 0;
+    if (tokens.length < 2 && cjkCount < 4) return false;
+    return padded.includes(` ${full} `);
+  }
+  const family =
+    author.family_name ??
+    author.display_name
+      .split(/[,\s]+/u)
+      .filter(Boolean)
+      .at(-1);
+  const normFamily = family ? normalized(family) : "";
+  return !!normFamily && padded.includes(` ${normFamily} `);
 }
 /** Crossref `component` records (supplements) are not works and never participate. */
 function isNonWorkObservation(observation: MetadataObservation): boolean {
@@ -242,10 +324,23 @@ function observationHasIdentifier(
     observation.version_links.some((link) => link.identifiers.some(matches))
   );
 }
+function stableIdentifiers(
+  metadata: LiteratureMetadata,
+): readonly Identifier[] {
+  return metadata.identifiers.filter((i) =>
+    STABLE_IDENTIFIER_NAMESPACES.has(i.namespace),
+  );
+}
+function hasStableIdentifier(metadata: LiteratureMetadata): boolean {
+  return stableIdentifiers(metadata).length > 0;
+}
 function identity(metadata: LiteratureMetadata) {
+  const stable = stableIdentifiers(metadata);
   const id =
-    metadata.identifiers.find((i) => i.namespace === "doi") ??
-    metadata.identifiers.find((i) => i.namespace === "arxiv");
+    stable.find((i) => i.namespace === "doi") ??
+    stable.find((i) => i.namespace === "arxiv") ??
+    stable.find((i) => i.namespace === "pmid") ??
+    stable.find((i) => i.namespace === "pmcid");
   return id
     ? `${id.namespace}:${id.value}`
     : JSON.stringify(
@@ -452,7 +547,7 @@ export class IntakeRecognitionService {
       if (candidates.some((c) => c.candidate_id === candidate.candidate_id))
         continue;
       candidates.push(candidate);
-      if (sameTitle(named.title, m.title) && m.identifiers.length)
+      if (sameTitle(named.title, m.title) && hasStableIdentifier(m))
         matching.push(candidate);
     }
     if (
@@ -566,7 +661,9 @@ export class IntakeRecognitionService {
     }
     const candidates: RecognizedCandidate[] = [],
       accepted: RecognizedCandidate[] = [];
-    const searchTitles = dedupeTitles(clues.titles);
+    const searchTitles = dedupeTitles(clues.titles).filter(
+      (title) => !isAuthorLine(title) && !isNonTitleLine(title),
+    );
     if (searchTitles.length) onStep?.(3);
     for (const title of searchTitles) {
       check();
@@ -582,7 +679,7 @@ export class IntakeRecognitionService {
         const m = observation.metadata;
         if (!m.title) continue;
         const similarity = Math.max(
-          ...clues.titles.map((t) => recognitionSimilarity(t, m.title!)),
+          ...searchTitles.map((t) => recognitionSimilarity(t, m.title!)),
         );
         if (similarity < 0.85) continue;
         const candidate_id = candidateId(observation);
@@ -590,15 +687,7 @@ export class IntakeRecognitionService {
         if (!candidates.some((c) => c.candidate_id === candidate_id))
           candidates.push(candidate);
         const evidence = normalized(clues.corroboration);
-        const author = m.authors.some((a) => {
-          const family =
-            a.family_name ??
-            a.display_name
-              .split(/[,\s]+/u)
-              .filter(Boolean)
-              .at(-1);
-          return family && ` ${evidence} `.includes(` ${normalized(family)} `);
-        });
+        const author = m.authors.some((a) => authorInEvidence(a, evidence));
         const year =
           m.publication_year !== null &&
           new RegExp(`(?:^|\\D)${m.publication_year}(?:\\D|$)`, "u").test(
@@ -607,7 +696,7 @@ export class IntakeRecognitionService {
         if (
           similarity >= 0.95 &&
           (author || year) &&
-          m.identifiers.length &&
+          hasStableIdentifier(m) &&
           !accepted.some((c) => c.candidate_id === candidate_id)
         )
           accepted.push(candidate);

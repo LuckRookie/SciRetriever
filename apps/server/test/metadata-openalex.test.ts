@@ -575,3 +575,50 @@ it("translates arXiv identifiers (new, old, and versioned) into DataCite DOI loo
     { namespace: "doi", value: "10.1007/978-3-030-87592-3_5" },
   ]);
 });
+
+it("sanitizes OpenAlex search metacharacters like '*' before querying /works?search=", async () => {
+  const calls: string[] = [];
+  const adapter = new OpenAlexRestAdapter({
+    origin: "https://api.openalex.test",
+    pageSize: 5,
+    transport: {
+      async request(url) {
+        calls.push(url);
+        return {
+          results: [work("W9", "氢终端金刚石薄膜生长及其表面结构")],
+          meta: { next_cursor: null },
+        };
+      },
+    },
+  });
+  const service = new MetadataService({ topic_search_ports: [adapter] });
+
+  const starred = await service.searchTopicProvider(
+    "openalex",
+    topicSearchQuery("氢终端金刚石薄膜生长及其表面结构*"),
+    5,
+  );
+  expect(starred.outcome).toBe("EXHAUSTED");
+  expect(new URL(calls[0]!).searchParams.get("search")).toBe(
+    "氢终端金刚石薄膜生长及其表面结构",
+  );
+
+  calls.length = 0;
+  await service.searchTopicProvider(
+    "openalex",
+    topicSearchQuery("Spin Crossover Dynamics in an Iron( [Review]? ~2^3 | *"),
+    5,
+  );
+  expect(new URL(calls[0]!).searchParams.get("search")).toBe(
+    "Spin Crossover Dynamics in an Iron Review 2 3",
+  );
+
+  calls.length = 0;
+  const emptyAfterSanitize = await service.searchTopicProvider(
+    "openalex",
+    topicSearchQuery("*** ???"),
+    5,
+  );
+  expect(emptyAfterSanitize.observations).toEqual([]);
+  expect(calls).toEqual([]);
+});

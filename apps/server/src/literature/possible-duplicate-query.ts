@@ -1,21 +1,45 @@
-const { ftsQueryPhrases }: typeof import("./unicode-casefold.js") =
+const {
+  ftsIndexText,
+  ftsQueryPhrases,
+}: typeof import("./unicode-casefold.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./unicode-casefold.ts"
+      : "./unicode-casefold.js",
+    import.meta.url,
+  ).href
+);
+const { decodeHtmlEntities }: typeof import("./zotero-html-markdown.js") =
   await import(
     new URL(
       import.meta.url.endsWith(".ts")
-        ? "./unicode-casefold.ts"
-        : "./unicode-casefold.js",
+        ? "./zotero-html-markdown.ts"
+        : "./zotero-html-markdown.js",
       import.meta.url,
     ).href
   );
 
 /** Maximum FTS5 BM25 candidates fetched for one incoming title. */
 export const POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT = 50;
+/** Maximum FTS5 hits scanned by exact-title queries before outer filtering/sorting. */
+export const POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT = 2000;
 /** Maximum recently changed / unindexed rows inspected for index-lag fallback. */
 export const POSSIBLE_DUPLICATE_UNINDEXED_LIMIT = 200;
 /** Maximum distinct recently-changed literature IDs added from retrieval_changes lag. */
 export const POSSIBLE_DUPLICATE_LAG_LIMIT = 50;
 /** Maximum OR clauses emitted in one FTS5 title candidate query. */
 export const POSSIBLE_DUPLICATE_MAX_QUERY_TERMS = 24;
+
+export interface PossibleDuplicateExactTitleQuery {
+  readonly ftsQuery: string;
+  readonly ftsExact: string;
+}
+
+function stripTitleMarkup(title: string): string {
+  return decodeHtmlEntities(title)
+    .replace(/<\/?[a-zA-Z][^>]*>/gu, " ")
+    .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/gu, "");
+}
 
 const CJK_CHAR =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -180,9 +204,10 @@ function quoteFtsTerm(term: string): string {
  * token to escape all FTS5 syntax characters.
  */
 export function buildPossibleDuplicateTitleQuery(title: string): string | null {
-  const phrases: (readonly string[])[] = [...ftsQueryPhrases(title)];
-  const nfkc = title.normalize("NFKC");
-  if (nfkc !== title.normalize("NFC")) {
+  const cleaned = stripTitleMarkup(title);
+  const phrases: (readonly string[])[] = [...ftsQueryPhrases(cleaned)];
+  const nfkc = cleaned.normalize("NFKC");
+  if (nfkc !== cleaned.normalize("NFC")) {
     const seen = new Set(phrases.map((p) => p.join(" ")));
     for (const phrase of ftsQueryPhrases(nfkc)) {
       const key = phrase.join(" ");
@@ -269,4 +294,59 @@ export function buildPossibleDuplicateTitleQuery(title: string): string | null {
   }
 
   return `title : (${clauses.join(" OR ")})`;
+}
+
+function buildExactTitleQueryFor(
+  text: string,
+): PossibleDuplicateExactTitleQuery | null {
+  const phrases = ftsQueryPhrases(text);
+  if (!phrases.length) return null;
+  const ftsExact = ftsIndexText(text);
+  if (!ftsExact) return null;
+  let chosen = [...phrases];
+  if (chosen.length > POSSIBLE_DUPLICATE_MAX_QUERY_TERMS) {
+    chosen = chosen
+      .map((phrase, index) => ({
+        phrase,
+        index,
+        length: phrase.reduce((sum, part) => sum + [...part].length, 0),
+      }))
+      .sort((a, b) => b.length - a.length || a.index - b.index)
+      .slice(0, POSSIBLE_DUPLICATE_MAX_QUERY_TERMS)
+      .sort((a, b) => a.index - b.index)
+      .map((entry) => entry.phrase);
+  }
+  const clauses = chosen.map((phrase) =>
+    phrase.length > 1
+      ? `(${quoteFtsTerm(phrase.join(" "))} OR ${quoteFtsTerm(phrase.join(""))})`
+      : quoteFtsTerm(phrase[0]!),
+  );
+  return {
+    ftsQuery: `title : (${clauses.join(" AND ")})`,
+    ftsExact,
+  };
+}
+
+/**
+ * Build exact-title FTS5 AND queries against `literature_search_fts.title`.
+ * Paired with `ORDER BY (title = ftsExact) DESC, length(title), literature_id`,
+ * this retrieves short or common exact-match titles that BM25 OR queries can
+ * bury below rank 50 when matching rows have long abstracts or full text.
+ */
+export function buildPossibleDuplicateExactTitleQueries(
+  title: string,
+): readonly PossibleDuplicateExactTitleQuery[] {
+  const cleaned = stripTitleMarkup(title);
+  const queries: PossibleDuplicateExactTitleQuery[] = [];
+  const seen = new Set<string>();
+  const add = (text: string) => {
+    const query = buildExactTitleQueryFor(text);
+    if (!query || seen.has(query.ftsExact)) return;
+    seen.add(query.ftsExact);
+    queries.push(query);
+  };
+  add(cleaned);
+  const nfkc = cleaned.normalize("NFKC");
+  if (nfkc !== cleaned.normalize("NFC")) add(nfkc);
+  return queries;
 }

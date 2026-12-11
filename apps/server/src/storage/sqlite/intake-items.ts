@@ -10,7 +10,9 @@ const {
   ).href
 );
 const {
+  buildPossibleDuplicateExactTitleQueries,
   buildPossibleDuplicateTitleQuery,
+  POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT,
   POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
   POSSIBLE_DUPLICATE_LAG_LIMIT,
   POSSIBLE_DUPLICATE_UNINDEXED_LIMIT,
@@ -315,10 +317,14 @@ export function readPossibleDuplicateRevision(db: DatabaseSync): number {
 
 /**
  * Bounded candidate projection for possible-duplicate checks (no full-table scan):
- * 1. Top BM25 title matches from `literature_search_fts` (capped at 50);
- * 2. Recently changed literatures after `retrieval_change_state.processed_position`
+ * 1. Exact-title FTS5 AND matches from `literature_search_fts` bounded to at most
+ *    `exactScanLimit` (default 2000) inner FTS hits before outer live-row filter
+ *    and exact-match/length ordering (capped at 50 per variant) so short/common
+ *    titles are not buried by BM25 across abstract/content_body;
+ * 2. Top BM25 title OR matches from `literature_search_fts` (capped at 50);
+ * 3. Recently changed literatures after `retrieval_change_state.processed_position`
  *    (bounded tail of `retrieval_changes`, capped at 50 distinct IDs);
- * 3. Recent `literature_intake` rows (and `intake_at IS NULL` rows) still absent
+ * 4. Recent `literature_intake` rows (and `intake_at IS NULL` rows) still absent
  *    from `literature_search_fts_content` (bounded inner scan of 200 each).
  * Finally hydrates only those candidate IDs from `literature_metadata` + authors,
  * excluding withdrawn and trashed literatures.
@@ -326,6 +332,7 @@ export function readPossibleDuplicateRevision(db: DatabaseSync): number {
 export function queryPossibleDuplicateCandidates(
   db: DatabaseSync,
   title: string,
+  exactScanLimit = POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT,
 ): {
   readonly revision: number;
   readonly candidates: readonly {
@@ -340,6 +347,22 @@ export function queryPossibleDuplicateCandidates(
 } {
   const revision = readPossibleDuplicateRevision(db);
   const candidateIds = new Set<string>();
+
+  const exactQueries = buildPossibleDuplicateExactTitleQueries(title);
+  if (exactQueries.length > 0) {
+    const exactStmt = db.prepare(
+      `SELECT c.c0 AS literature_id FROM (SELECT rowid AS fts_rowid FROM literature_search_fts WHERE literature_search_fts MATCH ? LIMIT ?) h JOIN literature_search_fts_content c ON c.id=h.fts_rowid WHERE ${LIVE_LITERATURE_SQL("c.c0")} ORDER BY (c.c1=?) DESC, length(c.c1), c.c0 LIMIT ?`,
+    );
+    for (const exact of exactQueries) {
+      const exactRows = exactStmt.all(
+        exact.ftsQuery,
+        exactScanLimit,
+        exact.ftsExact,
+        POSSIBLE_DUPLICATE_FTS_CANDIDATE_LIMIT,
+      );
+      for (const row of exactRows) candidateIds.add(String(row.literature_id));
+    }
+  }
 
   const ftsQuery = buildPossibleDuplicateTitleQuery(title);
   if (ftsQuery !== null) {

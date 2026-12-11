@@ -294,10 +294,8 @@ export function resolveLiteratureIdentity(
       literature: null,
       reason: "incomplete-fallback-key",
     };
-  const fallbackMatches = existing.filter(
-    (literature) =>
-      stableIdentifierKeys(literature.metadata).length === 0 &&
-      sameFallbackKey(fallbackIdentityKey(literature.metadata), fallback),
+  const fallbackMatches = existing.filter((literature) =>
+    sameFallbackKey(fallbackIdentityKey(literature.metadata), fallback),
   );
   if (fallbackMatches.length > 1)
     return {

@@ -24,9 +24,12 @@ import type { SqliteWorker } from "../storage/sqlite/worker.js";
 import {
   fallbackIdentityKey,
   fallbackIdentitySha256,
-  stableIdentifierKeys,
 } from "./identity-rules.js";
 import { normalizeRecognitionTitle } from "./import-clues.js";
+import {
+  isExplicitNonDuplicateTitles,
+  normalizeAuthorFamily,
+} from "./possible-duplicates.js";
 import {
   projectMetadata,
   sameOriginalTextObservation,
@@ -82,8 +85,7 @@ function firstAuthorFamily(row: DuplicateScanPaperRow): string | null {
       : row.author_display_name!.includes(",")
         ? row.author_display_name!.split(",")[0]!
         : row.author_display_name!.trim().split(/\s+/u).at(-1)!);
-  const normalized = raw.normalize("NFKC").toLowerCase().trim();
-  return normalized.length ? normalized : null;
+  return normalizeAuthorFamily(raw);
 }
 
 /**
@@ -461,6 +463,7 @@ export function* createDuplicatePairsScanner(
       const maxLen = Math.max(pA.normLen, pB.normLen);
       if (Math.abs(pA.normLen - pB.normLen) > Math.floor(maxLen * 0.1 + 1e-12))
         return;
+      if (isExplicitNonDuplicateTitles(pA.norm, pB.norm)) return;
     }
     const lo = idxA < idxB ? idxA : idxB;
     const hi = idxA < idxB ? idxB : idxA;
@@ -832,9 +835,7 @@ export class DuplicatesService extends DuplicatesReader {
         field_states: keptSnapshot.field_states,
       });
       if (projected.outcome !== "rejected" && projected.metadata) {
-        const key = stableIdentifierKeys(projected.metadata).length
-          ? null
-          : fallbackIdentityKey(projected.metadata);
+        const key = fallbackIdentityKey(projected.metadata);
         metadataUpdate = {
           expected_revision: keptSnapshot.metadata_revision,
           expected_sha256: keptSnapshot.metadata_sha256,

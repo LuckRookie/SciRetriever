@@ -3,6 +3,7 @@ import {
   parseIdentifier,
   type Identifier,
 } from "@sciretriever/contracts";
+import { decodeHtmlEntities } from "./zotero-html-markdown.js";
 
 export const clueText = (value: string) =>
   value
@@ -95,10 +96,179 @@ export function isPlaceholderTitle(raw: string | null | undefined): boolean {
     return true;
   return PLACEHOLDER_TITLES.has(stripped);
 }
-export function normalizeRecognitionTitle(value: string): string {
-  return value
+
+/**
+ * First-page headings that introduce a list of other / recommended articles
+ * (e.g. Acta Physica Sinica "您可能感兴趣的其他文章 / Articles you may be interested in",
+ * Computer Science "相似文章推荐 / Similar articles recommended"). Titles and DOIs
+ * in that list belong to other papers and are never clues for this PDF.
+ */
+const RELATED_ARTICLES_HEADING_RE =
+  /^(?:您可能感兴趣的(?:其他)?文章|相关文章(?:推荐)?|相似文章(?:推荐)?|延伸阅读|推荐阅读|相关推荐|articles?\s+you\s+may\s+be\s+interested\s+in|similar\s+articles?(?:\s+recommended)?|related\s+(?:articles?|papers?|content|reading)|you\s+may\s+also\s+like|recommended\s+articles?|more\s+articles?\s+like\s+this)(?:$|[\s:：(（\-–—])/iu;
+
+export function isRelatedArticlesHeading(raw: string): boolean {
+  const normalized = clueText(raw);
+  if (!normalized) return false;
+  return RELATED_ARTICLES_HEADING_RE.test(normalized);
+}
+
+const CJK_TITLE_WORDS_RE =
+  /的|研究|进展|方法|模型|分析|系统|设计|应用|基于|机理|性能|结构|制备|合成|模拟|理论|实验|影响|特性|生长|控制|算法|网络|材料|问题|综述/u;
+
+/**
+ * Returns true when a first-page line looks like a list of author names
+ * (Chinese author lists, affiliation-marked names, initialed name lists, or
+ * wide-spaced pinyin/English author rosters) rather than a paper title.
+ * Must be called with raw line text before whitespace collapse when available.
+ */
+export function isAuthorLine(raw: string): boolean {
+  const normalized = clueText(raw);
+  if (!normalized || normalized.length > 260) return false;
+  // Titles with a subtitle colon are not author lists.
+  if (/[:：]/u.test(normalized)) return false;
+
+  // 1. Chinese author lists (e.g. "尤悦 李尚升 宿太超 ...", "马孟宇1)2) 蔚翠1)2)† ...",
+  //    "喻 昕 胡 悦 马 崇 伍灵贞 汪炎林", "郑朝阳,赵纪军").
+  if (
+    /[\u4e00-\u9fff]/u.test(normalized) &&
+    !CJK_TITLE_WORDS_RE.test(normalized)
+  ) {
+    const tokens = normalized
+      .replace(/[*†‡§#]+/gu, " ")
+      .replace(/[()（）[\]]/gu, " ")
+      .split(/[\s,，、;；]+/u)
+      .filter(Boolean);
+    const hasAffil =
+      /(?:[\u4e00-\u9fff]\s*(?:\d+\)?|[a-f](?:,[a-f])*|[*†‡]))/u.test(
+        normalized,
+      ) || /^\d+(?:,\d+)*,?\s*[\u4e00-\u9fff]/u.test(normalized);
+    const strippedTokens = tokens.filter(
+      (t) => !/^(?:\d+(?:[,，-]\d+)*|[a-f](?:,[a-f])*)$/u.test(t),
+    );
+    const cjkNameTokens = strippedTokens.filter((t) =>
+      /^[\u4e00-\u9fff]{1,4}(?:\d+|[a-f])?$/u.test(t),
+    );
+    const multiCharCjk = strippedTokens.filter((t) =>
+      /^[\u4e00-\u9fff]{2,4}(?:\d+|[a-f])?$/u.test(t),
+    );
+    const hasDelimiter =
+      /[,，、;；]/u.test(normalized) || /\s{2,}/u.test(raw.trim());
+    if (
+      strippedTokens.length >= 2 &&
+      cjkNameTokens.length === strippedTokens.length &&
+      (multiCharCjk.length >= 3 ||
+        (multiCharCjk.length >= 2 && (hasAffil || hasDelimiter)) ||
+        (strippedTokens.length >= 4 && multiCharCjk.length >= 1))
+    )
+      return true;
+  }
+
+  // 2. Affiliation-marked Latin author list (e.g. "M. R. Goad,1 A. P. Koratkar,1 ...",
+  //    "Olivier Clerc1,*, Rania Abdelghani2, ...", "Ding Peng a, Lin Liu a, ...").
+  const affilNameMatches = normalized.match(
+    /\b[A-Z][a-zA-Z'’-]{1,20}(?:,\s*\d+(?:,\d+)*|\d+(?:,\d+)*,?[*†‡]?|\s+[a-d](?:,[a-d])*(?:,\*)?|\*)/gu,
+  );
+  if (
+    affilNameMatches &&
+    affilNameMatches.length >= 2 &&
+    !/\b(?:of|for|in|on|with|using|via|towards|from|by)\b/iu.test(normalized)
+  )
+    return true;
+
+  // 3. Multiple initialed personal names (e.g. "M. R. Goad, A. P. Koratkar and P. T. O'Brien",
+  //    "Brad Lee Holian* and Peter S. Lomdahl", "Kevin D. Koehntop Æ Sudha ...").
+  const initialNameMatches = normalized.match(
+    /\b(?:[A-Z]\.\s+){1,2}[A-Z][a-zA-Z'’-]{2,}\b/gu,
+  );
+  if (
+    initialNameMatches &&
+    initialNameMatches.length >= 2 &&
+    !/\b(?:vol|no|pp|eq|fig|table|et\s+al|journal|proc|phys|chem|rev)\b/iu.test(
+      normalized,
+    )
+  )
+    return true;
+  if (
+    /^[A-Z][a-zA-Z'’-]+(?:\s+[A-Z]\.?|\s+[A-Z][a-zA-Z'’-]+){1,3}[*†‡]?\s+and\s+[A-Z][a-zA-Z'’-]+(?:\s+[A-Z]\.?|\s+[A-Z][a-zA-Z'’-]+){1,3}[*†‡]?$/u.test(
+      normalized,
+    )
+  )
+    return true;
+
+  // 4. Wide-spaced pinyin/English author roster (3+ segments separated by 3+ spaces,
+  //    e.g. "You Yue      Li Shang-Sheng      Su Tai-Chao ...").
+  const wideParts = raw
     .normalize("NFKC")
-    .replace(/<[^>]*>/gu, " ")
+    .trim()
+    .split(/\s{3,}/u)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (
+    wideParts.length >= 3 &&
+    wideParts.every((p) =>
+      /^[A-Z][a-z]+(?:-[A-Z][a-z]+)?(?:\s+[A-Z][a-z]+(?:-[A-Z][a-z]+)?){1,2}$/u.test(
+        p,
+      ),
+    )
+  )
+    return true;
+
+  // 5. Dense sequence of hyphenated Chinese pinyin author names even after space collapse
+  //    (e.g. "Sun Shi-Yang Chi Zhong-Bo Xu Ping-Ping An Ze-Yu").
+  const pinyinNameMatches = normalized.match(
+    /\b[A-Z][a-z]{1,8}\s+[A-Z][a-z]{1,8}-[A-Z][a-z]{1,8}\b/gu,
+  );
+  if (pinyinNameMatches && pinyinNameMatches.length >= 3) return true;
+
+  return false;
+}
+
+const RUBRIC_OR_ARTICLE_TYPE_RE =
+  /^(?:(?:computer\s+software|software|book|literature|product)\s+reviews?|(?:original|research|review|regular|feature|invited|full|short|brief|rapid|technical|mini)\s*[-]?\s*(?:article|paper|research|report|communication|note|review|letter|contribution)s?|letters?\s+to\s+the\s+editor|news\s+(?:and|&)\s+views|special\s+issue|editorial|commentary|perspective|correspondence|erratum|corrigendum|retraction|addendum|highlight|symposium|综述|研究论文|研究简报|学术论文|快报|评述|特邀综述)$/iu;
+
+const SECTION_HEADING_RE =
+  /^(?:(?:\d+(?:\.\d+)*|[IVX]+|[A-Z])[\s.)、]+)?(?:introduction|abstract|summary|keywords?|key\s+words?|background|methods?|materials?\s+and\s+methods?|methodology|experimental(?:\s+section)?|results?(?:\s+and\s+discussion)?|discussion|conclusions?|concluding\s+remarks?|acknowledg(?:e)?ments?|references?(?:\s+and\s+notes?)?|bibliography|appendix|supporting\s+information|supplementary\s+(?:material|information)|data\s+availability|conflict\s+of\s+interest|author\s+contributions?|funding|nomenclature|引言|前言|绪论|摘要|关键词|实验部分|结果与讨论|结论|致谢|参考文献|附录)$/iu;
+
+const COPYRIGHT_OR_NOTICE_RE =
+  /(?:^|\b)(?:all\s+rights?\s+reserved\b|copyright\b|printed\s+in\s+u\.?s\.?a\.?\b|版权所有)|^(?:©|\(c\)\s*\d{4}|downloaded\s+(?:via|from)\b|published\s+(?:by|on\s+web)\b|printed\s+in\b|received\b.{0,80}\baccepted\b|this\s+is\s+an\s+open\s+access\s+article\b|licensed\s+under\b)/iu;
+
+const VOLUME_ISSUE_OR_CITATION_RE =
+  /(?:(?:^|[\s,;(（])(?:vol(?:ume)?[\s.\uE000-\uF8FF]+\d+|no[.\uE000-\uF8FF]\s*\d+|issue\s+\d+|第\s*\d+\s*卷|第\s*\d+\s*期)(?:$|[\s,;.)）:\-–—]|no[.\uE000-\uF8FF]\s*\d)|,\s*\d{4}\s*[,;]\s*\d+\s*(?:\(\d+\))?\s*[,:]\s*(?:[A-Z]?\d+\s*[-–—]\s*[A-Z]?\d+|\d{4,})|,\s*\d+\s*:\s*[A-Z]?\d+\s*[-–—]\s*[A-Z]?\d+\s*,\s*\d{4}\b|\b\d{4}\s*,\s*\d+\s*,\s*\d+\s*[-–—]\s*\d+|\[[JMCD]\]\.\s*[\p{L}\s]+,\s*\d{4}\b|^(?:引用信息|引用本文|citation\s*:|文章编号\s*[:：]|中图分类号\s*[:：]?|关键词\s*[:：]|key\s*words?\s*[:：]|issn\b|isbn\b|doi\s*[:：]))/iu;
+
+const JOURNAL_NAME_RE =
+  /^(?:(?:the\s+)?(?:[a-z]+\s+){0,2}[a-z]*journal\s+(?:of|on|in|for)\b.{0,90}|(?:the\s+)?(?:[a-z]+\s+){1,3}journal|web\s+of\s+conferences|acta\s+[a-z.-]{2,}(?:\s+[a-z.-]{2,}){0,3}|(?:[\u4e00-\u9fff]\s*){2,14}(?:学\s*报|杂\s*志))$/iu;
+
+const DATE_OR_URL_ONLY_RE =
+  /^(?:https?:\/\/\S+|www\.\S+|(?:\d\s*){4}\s*年\s*(?:\d\s*){1,2}\s*月(?:\s*(?:\d\s*){1,2}\s*日)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*[\s,]+\d{4})$/iu;
+
+/**
+ * Returns true when a first-page line is clearly not a paper title (volume/issue,
+ * journal masthead or citation header, column/rubric header, copyright/download
+ * notice, section heading, related-articles header, or pure date/URL).
+ * Excluded from prominent title candidates and step-3 title search queries.
+ */
+export function isNonTitleLine(raw: string): boolean {
+  const normalized = clueText(raw);
+  if (!normalized) return true;
+  if (isPlaceholderTitle(normalized)) return true;
+  if (isRelatedArticlesHeading(normalized)) return true;
+  const trimmed = normalized.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
+  if (!trimmed) return true;
+  if (DATE_OR_URL_ONLY_RE.test(normalized)) return true;
+  if (COPYRIGHT_OR_NOTICE_RE.test(normalized)) return true;
+  if (RUBRIC_OR_ARTICLE_TYPE_RE.test(trimmed)) return true;
+  if (SECTION_HEADING_RE.test(trimmed)) return true;
+  // Numbered subsection headings (e.g. "1.1. Results from the 1996 ...").
+  if (/^\d+\.\d+(?:\.\d+)*\.?\s+\S/u.test(normalized)) return true;
+  if (VOLUME_ISSUE_OR_CITATION_RE.test(normalized)) return true;
+  if (JOURNAL_NAME_RE.test(trimmed)) return true;
+  return false;
+}
+
+export function normalizeRecognitionTitle(value: string): string {
+  return decodeHtmlEntities(value)
+    .normalize("NFKC")
+    .replace(/<\/?[a-zA-Z][^>]*>/gu, " ")
     .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/gu, "")
     .toLowerCase()
     .replace(/[\p{P}\p{S}]/gu, " ")
@@ -112,8 +282,70 @@ function decoded(value: string) {
     return value;
   }
 }
+
+const STRICT_DOI_VALUE_RE = /^10\.\d{4,9}\/[A-Za-z0-9._;()/:<>+-]+$/u;
+
+function repairDoiText(value: string): string {
+  // Normalize NFKC per line while preserving line breaks so split DOIs can be joined.
+  let source = decoded(value).normalize("NFKC").replace(/\r\n?/gu, "\n");
+  // Restore Private Use Area glyphs (e.g. U+E011 in Chinese typesetting fonts) and
+  // Unicode hyphen/minus variants that appear inside a DOI token back to ASCII `-`.
+  source = source.replace(/(?<!\d)10\.\d{4,9}\/[^\s"'<>]+/giu, (token) =>
+    token.replace(
+      /(?<=[A-Za-z0-9._;()/:<>+-])[\uE000-\uF8FF\u2010-\u2015\u2212](?=[A-Za-z0-9._;()/:<>+-]|$)/gu,
+      "-",
+    ),
+  );
+  // Join DOIs broken across a line break only when the rejoined candidate is a
+  // syntactically valid DOI as a whole.
+  const isValidRejoinedDoi = (candidate: string): boolean => {
+    const cleaned = candidate
+      .replace(/[.,;:)\]}]+$/u, "")
+      .replace(/\/(?:full|abstract|pdf|epdf|html)$/iu, "")
+      .replace(/\.pdf$/iu, "");
+    if (!STRICT_DOI_VALUE_RE.test(cleaned)) return false;
+    try {
+      parseIdentifier({ namespace: "doi", value: cleaned });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    const before = source;
+    // Split right after "10." before the registrant digits.
+    source = source.replace(
+      /(?<!\d)(10\.)[ \t]*\n[ \t]*(\d{4,9}\/[^\s"'<>]+)/giu,
+      (all, left: string, right: string) =>
+        isValidRejoinedDoi(`${left}${right}`) ? `${left}${right}` : all,
+    );
+    // Split after trailing "/", "-", "_", "(", ":", "<" or trailing "." followed by a digit-bearing continuation,
+    // or where the next line starts with a continuation delimiter ("-", ".", "_", "/", ">").
+    source = source.replace(
+      /(?<!\d)(10\.\d{4,9}\/[^\s"'<>]*)[ \t]*\n[ \t]*([^\s"'<>]+)/giu,
+      (all, left: string, right: string) => {
+        const leftBreak = /[-/_(:<]$/u.test(left);
+        const leftDotDigit = /\.$/u.test(left) && /\d/u.test(right);
+        const rightContinuation = /^[-._/>][A-Za-z0-9]/u.test(right);
+        if (!leftBreak && !leftDotDigit && !rightContinuation) return all;
+        const joined = `${left}${right}`;
+        return isValidRejoinedDoi(joined) ? joined : all;
+      },
+    );
+    if (source === before) break;
+  }
+  // Restore PUA/Unicode hyphens again in case a rejoined right-hand segment had one.
+  source = source.replace(/(?<!\d)10\.\d{4,9}\/[^\s"'<>]+/giu, (token) =>
+    token.replace(
+      /(?<=[A-Za-z0-9._;()/:<>+-])[\uE000-\uF8FF\u2010-\u2015\u2212](?=[A-Za-z0-9._;()/:<>+-]|$)/gu,
+      "-",
+    ),
+  );
+  return source;
+}
+
 export function clueDois(value: string): readonly Identifier[] {
-  return extractDois(value);
+  return extractDois(repairDoiText(value));
 }
 export function clueArxiv(value: string): readonly Identifier[] {
   const source = decoded(value).normalize("NFKC"),

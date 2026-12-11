@@ -355,6 +355,31 @@ type RawReference = {
   readonly task: ReferenceTask;
 };
 
+/**
+ * Strips OpenAlex search-syntax metacharacters (wildcards, fuzzy/boost/pipe/
+ * bracket operators, and unbalanced quotes or parentheses) that make OpenAlex
+ * `/works?search=...` return HTTP 400.
+ */
+export function sanitizeOpenAlexSearchQuery(query: string): string {
+  let sanitized = query.replace(/[*?~^\\|{}[\]<>∗＊]/gu, " ");
+  if ((sanitized.match(/"/gu)?.length ?? 0) % 2 !== 0)
+    sanitized = sanitized.replace(/"/gu, " ");
+  let depth = 0;
+  let balanced = true;
+  for (const ch of sanitized) {
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth < 0) {
+        balanced = false;
+        break;
+      }
+    }
+  }
+  if (!balanced || depth !== 0) sanitized = sanitized.replace(/[()]/gu, " ");
+  return sanitized.replace(/\s+/gu, " ").trim();
+}
+
 export class OpenAlexRestAdapter
   implements TopicSearchPort, MetadataLookupPort, ReferenceQueryPort
 {
@@ -388,7 +413,11 @@ export class OpenAlexRestAdapter
       (!Number.isSafeInteger(scan_limit) || scan_limit < 1)
     )
       throw new TypeError("OpenAlex scan limit must be a positive integer");
-    return this.session(false, query.query, scan_limit);
+    return this.session(
+      false,
+      sanitizeOpenAlexSearchQuery(query.query),
+      scan_limit,
+    );
   }
   open_lookup(key: ProviderLiteratureKey): RawItemSession {
     return this.session(true, openAlexLookupId(key));
@@ -569,7 +598,7 @@ export class OpenAlexRestAdapter
     let items: readonly unknown[] = [];
     let index = 0;
     let delivered = 0;
-    let exhausted = false;
+    let exhausted = !lookup && !value;
     let fetched = false;
     const parametersHash = sha256(canonicalJsonBytes({ lookup, value }));
     return {

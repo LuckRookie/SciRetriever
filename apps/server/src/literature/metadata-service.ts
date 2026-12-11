@@ -21,7 +21,6 @@ import type {
 import {
   fallbackIdentityKey,
   fallbackIdentitySha256,
-  stableIdentifierKeys,
 } from "./identity-rules.js";
 import { adjudicateMetadataFields } from "./metadata-fields.js";
 import { userObservationSemanticSha256 } from "./metadata-rules.js";
@@ -130,9 +129,7 @@ export class LiteratureMetadataService {
   ): Promise<void> {
     if (signal?.aborted) throw new MetadataFieldError("metadata-cancelled");
     const metadata = resolved.metadata;
-    const key = stableIdentifierKeys(metadata).length
-      ? null
-      : fallbackIdentityKey(metadata);
+    const key = fallbackIdentityKey(metadata);
     // The existing identity publication owns metadata, its indexes and observation links in one CAS transaction.
     await this.database.run(
       {

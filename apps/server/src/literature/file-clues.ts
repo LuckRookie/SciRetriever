@@ -18,7 +18,10 @@ import {
   clueArxiv,
   clueDois,
   clueText,
+  isAuthorLine,
+  isNonTitleLine,
   isPlaceholderTitle,
+  isRelatedArticlesHeading,
   uniqueIdentifiers,
 } from "./import-clues.js";
 
@@ -187,7 +190,7 @@ function restoreFirstPage(page){var names=differences(page),A=[],B=[];
     if(c===' '&&(!same(A[ai],b)||same(A[ai],B[j+1])))c=' ';
     else{if(!same(A[ai],b)){for(var k=1;k<=5&&ai+k<A.length;k++)if(same(A[ai+k],b)){ai+=k;break;}}ai++;
       if(b[3]){var map=names[b[4]],r=map?glyphChar(map[c.charCodeAt(0)]):null;if(r){c=r;restored++;}else c='\uFFFD';}
-      else if(/^[\u0009\u00A0\u1680\u180E\u2000-\u200A\u202F\u205F\u3000]$/.test(c))c=' ';}
+      else{var u=c.charCodeAt(0);if(u===9||u===160||u===5760||u===6158||(u>=8192&&u<=8202)||u===8239||u===8287||u===12288)c=' ';}}
     if(text.length<40000)text+=c;
     if(line&&line.text.length<1000){line.text+=c;line.font_size=Math.max(line.font_size,b[5]);}}
   return {text:text,lines:out,restored:restored};}
@@ -293,24 +296,95 @@ function isHorizontalLine(line: FirstPageLine): boolean {
   return !(height > width * 1.5 && height > line.font_size * 2);
 }
 
+function hasValidBounds(bounds: readonly number[]): boolean {
+  return (
+    bounds.length === 4 &&
+    bounds.every(Number.isFinite) &&
+    bounds[2]! > bounds[0]! &&
+    bounds[3]! > bounds[1]!
+  );
+}
+
+/**
+ * Excludes lines belonging to a first-page "Related Articles" / "相关文章"
+ * recommendation list so neither their titles nor their DOIs become clues for
+ * this paper.
+ */
+export function stripRelatedArticlesLines(
+  lines: readonly FirstPageLine[],
+  bounds: readonly number[],
+): readonly FirstPageLine[] {
+  const validBounds = hasValidBounds(bounds);
+  const pageLeft = validBounds ? bounds[0]! : 0;
+  const pageWidth = validBounds ? bounds[2]! - bounds[0]! : 0;
+  let heading: FirstPageLine | undefined;
+  for (const line of lines) {
+    if (
+      line.bbox.length !== 4 ||
+      !line.bbox.every(Number.isFinite) ||
+      !isRelatedArticlesHeading(line.text)
+    )
+      continue;
+    if (!heading || line.bbox[1]! < heading.bbox[1]!) heading = line;
+  }
+  if (!heading) return lines;
+  const cutoffY = heading.bbox[1]! - 1;
+  const sidebar =
+    validBounds &&
+    pageWidth > 0 &&
+    heading.bbox[0]! >= pageLeft + pageWidth * 0.45;
+  const sidebarLeft = heading.bbox[0]! - 15;
+  return lines.filter((line) => {
+    if (line.bbox.length !== 4 || !line.bbox.every(Number.isFinite))
+      return true;
+    if (line.bbox[1]! < cutoffY) return true;
+    if (sidebar && line.bbox[0]! < sidebarLeft) return true;
+    return false;
+  });
+}
+
+function isPredominantlyCjk(text: string): boolean {
+  const cjk = text.match(/[\u4e00-\u9fff]/gu)?.length ?? 0;
+  const letters = text.match(/\p{L}/gu)?.length ?? 0;
+  return cjk >= 3 && letters > 0 && cjk / letters >= 0.5;
+}
+
+function isPureLatinPhrase(text: string): boolean {
+  if (/[\u4e00-\u9fff]/u.test(text)) return false;
+  const words = text.match(/[A-Za-z]{2,}/gu)?.length ?? 0;
+  return words >= 3;
+}
+
+function bilingualScriptBreak(prevText: string, nextText: string): boolean {
+  return (
+    (isPredominantlyCjk(prevText) && isPureLatinPhrase(nextText)) ||
+    (isPureLatinPhrase(prevText) && isPredominantlyCjk(nextText))
+  );
+}
+
 export function prominentTitles(
   lines: readonly FirstPageLine[],
   bounds: readonly number[],
 ) {
-  const blocks: (FirstPageLine & { last_y0: number })[] = [];
-  for (const line of lines) {
+  const filteredLines = stripRelatedArticlesLines(lines, bounds);
+  const midY = (bounds[1]! + bounds[3]!) / 2;
+  const blocks: (FirstPageLine & {
+    last_y0: number;
+    is_author: boolean;
+  })[] = [];
+  for (const line of filteredLines) {
     if (
       !Number.isFinite(line.font_size) ||
       line.font_size <= 0 ||
       line.bbox.length !== 4 ||
       !line.bbox.every(Number.isFinite) ||
-      line.bbox[1]! >= (bounds[1]! + bounds[3]!) / 2 ||
       !isHorizontalLine(line)
     )
       continue;
     const old = blocks.at(-1),
       text = clueText(line.text);
     if (!text) continue;
+    const authorLine = isAuthorLine(line.text);
     const maxFontSize = old ? Math.max(old.font_size, line.font_size) : 0;
     const similarFont =
       old !== undefined &&
@@ -331,29 +405,102 @@ export function prominentTitles(
         (Math.abs(line.bbox[1]! - old.last_y0) <= maxFontSize * 0.5 &&
           line.bbox[0]! >= old.bbox[2]! - maxFontSize * 0.5 &&
           line.bbox[0]! - old.bbox[2]! <= maxFontSize * 1.2));
-    if (old && similarFont && verticallyClose && horizontallyAligned) {
+    if (
+      old &&
+      !old.is_author &&
+      !authorLine &&
+      !bilingualScriptBreak(old.text, text) &&
+      similarFont &&
+      verticallyClose &&
+      horizontallyAligned
+    ) {
       old.text += ` ${text}`;
       old.font_size = maxFontSize;
       old.bbox[0] = Math.min(old.bbox[0]!, line.bbox[0]!);
       old.bbox[2] = Math.max(old.bbox[2]!, line.bbox[2]!);
       old.bbox[3] = Math.max(old.bbox[3]!, line.bbox[3]!);
       old.last_y0 = line.bbox[1]!;
-    } else
+    } else if (line.bbox[1]! < midY) {
       blocks.push({
         ...line,
         text,
         bbox: [...line.bbox],
         last_y0: line.bbox[1]!,
+        is_author: authorLine,
       });
+    }
   }
   return blocks
     .filter((b) => {
+      if (b.is_author || isAuthorLine(b.text) || isNonTitleLine(b.text))
+        return false;
       const n = [...b.text].length;
       return n >= 10 && n <= 300;
     })
     .sort((a, b) => b.font_size - a.font_size || a.bbox[1]! - b.bbox[1]!)
     .slice(0, 3)
     .map((b) => b.text);
+}
+
+const REFERENCE_LINE_PREFIX_RE = /^\s*(?:\[\d+\]|\(\d+\)|\d+\.)\s/u;
+const OWN_DOI_LABEL_RE =
+  /(?:^|[\s;；,，])(?:doi\s*[:：]|\bdoi\s+10\.|https?:\/\/(?:dx\.)?doi\.org\/|引用信息|citation\s*:|在线阅读|view\s+online\s*:)/iu;
+
+/**
+ * Extracts first-page (and optional short-first-page second-page) identifiers.
+ * Excludes related-articles lists, preserves line breaks for wrapped DOI joining,
+ * and keeps the "multiple distinct identifiers -> take none" rule except when
+ * a single own DOI can be distinguished by header/footer or title-area DOI cues.
+ */
+export function selectPageIdentifiers(
+  rawPages: readonly { readonly page_index: number; readonly text: string }[],
+  firstPageLines: readonly FirstPageLine[],
+  bounds: readonly number[],
+): readonly Identifier[] {
+  const keptFirstPageLines = stripRelatedArticlesLines(firstPageLines, bounds);
+  const pageTexts = rawPages.map((p) => {
+    const raw =
+      p.page_index === 0 && firstPageLines.length > 0
+        ? keptFirstPageLines.map((l) => l.text).join("\n")
+        : p.text;
+    return [...raw].slice(0, 20000).join("");
+  });
+  const allIds = uniqueIdentifiers(
+    pageTexts.flatMap((t) => [...clueDois(t), ...clueArxiv(t)]),
+  );
+  if (allIds.length <= 1) return allIds;
+  if (!keptFirstPageLines.length || !hasValidBounds(bounds)) return [];
+  const pageTop = bounds[1]!;
+  const pageHeight = bounds[3]! - bounds[1]!;
+  const headerBottom = pageTop + pageHeight * 0.14;
+  const footerTop = pageTop + pageHeight * 0.86;
+  const upperMetaBottom = pageTop + pageHeight * 0.55;
+  const ownDois: Identifier[] = [];
+  for (let i = 0; i < keptFirstPageLines.length; i++) {
+    const line = keptFirstPageLines[i]!;
+    if (line.bbox.length !== 4 || !line.bbox.every(Number.isFinite)) continue;
+    const text = clueText(line.text);
+    if (!text || REFERENCE_LINE_PREFIX_RE.test(text)) continue;
+    const inHeaderOrFooter =
+      line.bbox[1]! <= headerBottom || line.bbox[3]! >= footerTop;
+    const inUpperMeta = line.bbox[1]! <= upperMetaBottom;
+    const labeledDoi = OWN_DOI_LABEL_RE.test(text);
+    const qualifies =
+      (inHeaderOrFooter && text.length <= 160) ||
+      (inUpperMeta && labeledDoi && text.length <= 220);
+    if (!qualifies) continue;
+    const next = keptFirstPageLines[i + 1];
+    const nextClose =
+      next &&
+      next.bbox.length === 4 &&
+      next.bbox.every(Number.isFinite) &&
+      next.bbox[1]! >= line.bbox[1]! &&
+      next.bbox[1]! - line.bbox[3]! <= Math.max(line.font_size, 8) * 1.5;
+    const sample = nextClose ? `${line.text}\n${next.text}` : line.text;
+    ownDois.push(...clueDois(sample));
+  }
+  const uniqueOwn = uniqueIdentifiers(ownDois);
+  return uniqueOwn.length === 1 ? uniqueOwn : [];
 }
 export const ORIGINAL_TEXT_MAX_PAGES = 3;
 export const ORIGINAL_TEXT_MAX_CODE_POINTS = 12_000;
@@ -390,7 +537,7 @@ function restorePage(page){var names=differences(page),A=[],B=[];
     if(c===' '&&(!same(A[ai],b)||same(A[ai],B[j+1])))c=' ';
     else{if(!same(A[ai],b)){for(var k=1;k<=5&&ai+k<A.length;k++)if(same(A[ai+k],b)){ai+=k;break;}}ai++;
       if(b[3]){var map=names[b[4]],r=map?glyphChar(map[c.charCodeAt(0)]):null;if(r){c=r;restored++;}else c='\uFFFD';}
-      else if(/^[\u0009\u00A0\u1680\u180E\u2000-\u200A\u202F\u205F\u3000]$/.test(c))c=' ';}
+      else{var u=c.charCodeAt(0);if(u===9||u===160||u===5760||u===6158||(u>=8192&&u<=8202)||u===8239||u===8287||u===12288)c=' ';}}
     if(text.length<40000)text+=c;
     if(line&&line.text.length<1000){line.text+=c;line.font_size=Math.max(line.font_size,b[5]);}}
   return {text:text,lines:out,restored:restored};}`;
@@ -629,8 +776,10 @@ export class FileClueReader {
           ...clueDois(base.file_name),
           ...clueArxiv(base.file_name),
         ]),
-        pageIds = uniqueIdentifiers(
-          pages.flatMap((p) => [...clueDois(p.text), ...clueArxiv(p.text)]),
+        pageIds = selectPageIdentifiers(
+          output.pages,
+          output.first_page_lines,
+          output.bounds,
         );
       const read = pages.some((p) => p.text);
       return {
@@ -648,9 +797,7 @@ export class FileClueReader {
           ? metadataIds
           : nameIds.length
             ? nameIds
-            : pageIds.length === 1
-              ? pageIds
-              : [],
+            : pageIds,
       };
     } catch (error) {
       if (stop.aborted) return aborted();

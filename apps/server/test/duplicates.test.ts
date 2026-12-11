@@ -316,6 +316,62 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       "00000000-0000-4000-8000-000000000011",
       "00000000-0000-4000-8000-000000000012",
     ]);
+
+    // Shared 6.4.8 refinements: HTML entities, surname U+2010 vs ASCII '-',
+    // Part I vs Part II exclusion, and asymmetric Correction/Erratum exclusion.
+    const refinedRows: DuplicateScanPaperRow[] = [
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000101",
+        title:
+          "&lt;i&gt;In situ&lt;/i&gt; spectroscopy of energetic tetrazole salts",
+        first_author: "Maria García\u2010López",
+        publication_year: 2024,
+        has_stable_id: true,
+      }),
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000102",
+        title: "<i>In situ</i> spectroscopy of energetic tetrazole salts",
+        first_author: "Maria García-López",
+        publication_year: 2024,
+        has_stable_id: false,
+      }),
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000103",
+        title: "Molecular Rearrangements in Energetic Heterocycles: Part I",
+        first_author: "Jane Doe",
+        publication_year: 2023,
+        has_stable_id: true,
+      }),
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000104",
+        title: "Molecular Rearrangements in Energetic Heterocycles: Part II",
+        first_author: "Jane Doe",
+        publication_year: 2023,
+        has_stable_id: false,
+      }),
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000105",
+        title:
+          "Palladium nanoparticles supported on graphene as catalysts for dehydrogenative coupling of hydrosilanes",
+        first_author: "Wei Li",
+        publication_year: 2022,
+        has_stable_id: true,
+      }),
+      scanRow({
+        literature_id: "00000000-0000-4000-8000-000000000106",
+        title:
+          "Correction: Palladium nanoparticles supported on graphene as catalysts for dehydrogenative coupling of hydrosilanes",
+        first_author: "Wei Li",
+        publication_year: 2022,
+        has_stable_id: false,
+      }),
+    ];
+    const refined = findDuplicatePairs(refinedRows, "scan-job-refined");
+    expect(refined).toHaveLength(1);
+    expect(refined[0]!.literature_ids).toEqual([
+      "00000000-0000-4000-8000-000000000101",
+      "00000000-0000-4000-8000-000000000102",
+    ]);
     expect(jobA[2]!.similarity).toBeGreaterThanOrEqual(0.9);
 
     // pair_id is scan-scoped (differs across job IDs).
@@ -1118,7 +1174,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         }),
         paperRecord("same-b", {
           title: "Same PDF Bytes Mark Transfer Test Paper",
-          authors: [{ name: "Marie Curie" }],
+          authors: [{ name: "M. Curie" }],
           publication_year: 2024,
           doi: null,
         }),
@@ -1130,7 +1186,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         }),
         paperRecord("diff-b", {
           title: "Different PDF Bytes Mark Stay Test Paper",
-          authors: [{ name: "Max Planck" }],
+          authors: [{ name: "M. Planck" }],
           publication_year: 2024,
           doi: null,
         }),
@@ -1310,7 +1366,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         }),
         paperRecord("http-b", {
           title: "HTTP And MCP Duplicate Scan Integration Paper",
-          authors: [{ name: "Alan Turing" }],
+          authors: [{ name: "A. Turing" }],
           publication_year: 2024,
           doi: null,
         }),

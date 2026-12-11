@@ -14,10 +14,12 @@ import {
 import {
   buildPossibleDuplicateTitleQuery,
   findPossibleDuplicates,
+  POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT,
   PossibleDuplicateService,
   type PossibleDuplicateCandidateQueryResult,
   type PossibleDuplicatePaper,
 } from "../src/literature/possible-duplicates.js";
+import { queryPossibleDuplicateCandidates } from "../src/storage/sqlite/intake-items.js";
 import { SQLITE_READ_LANES } from "../src/storage/sqlite/read-lanes.js";
 import {
   SCHEMA_FINGERPRINT_V16,
@@ -699,6 +701,313 @@ it("matches full-catalog duplicate results across similar, dissimilar, CJK, spec
     expect(second?.possible_duplicates[0]?.title).toBe(
       records[0]!.metadata.title,
     );
+  } finally {
+    await app.close();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("decodes HTML entities in titles, unifies hyphen/punctuation variants in surnames, and excludes Part siblings and asymmetric notice prefixes", () => {
+  // 1. HTML entities (&lt;i&gt;, &lt;sub&gt;, &amp;, &#39;) decode before tag stripping.
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title:
+          "&lt;i&gt;In situ&lt;/i&gt; synthesis &amp; stability of H&lt;sub&gt;2&lt;/sub&gt;O&#39;s dimer",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2024,
+      }),
+      [
+        paper(10, {
+          title:
+            "<i>In situ</i> synthesis & stability of H<sub>2</sub>O's dimer",
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2024,
+        }),
+      ],
+    ),
+  ).toMatchObject([{ literature_id: id(10), similarity: 1 }]);
+
+  // Mathematical inequalities with &lt; / &gt; do not swallow inner words.
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: "Phase transitions at T &lt; 300 K and p &gt; 1 GPa",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2024,
+      }),
+      [
+        paper(11, {
+          title: "Phase transitions at T < 300 K and p > 1 GPa",
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2024,
+        }),
+      ],
+    ),
+  ).toMatchObject([{ literature_id: id(11), similarity: 1 }]);
+
+  // 2. First-author surnames unify U+2010 hyphen, en-dash, ASCII hyphen, apostrophe, and spaces.
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: "Nitration kinetics of energetic azoles in sulfuric acid",
+        authors: [author("Maria García\u2010López", "García\u2010López")],
+        publication_year: 2023,
+      }),
+      [
+        paper(12, {
+          title: "Nitration kinetics of energetic azoles in sulfuric acid",
+          authors: [author("Maria García-López", "García-López")],
+          publication_year: 2023,
+        }),
+        paper(13, {
+          title: "Nitration kinetics of energetic azoles in sulfuric acid",
+          authors: [author("Maria García López", "García López")],
+          publication_year: 2023,
+        }),
+      ],
+    ).map((p) => p.literature_id),
+  ).toEqual([id(12), id(13)]);
+
+  // 3. Part I vs Part II (Roman & Arabic, and Chinese 第1部分 vs 第2部分) are NOT duplicates.
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: "Molecular Rearrangements in Energetic Heterocycles: Part II",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2023,
+      }),
+      [
+        paper(14, {
+          title: "Molecular Rearrangements in Energetic Heterocycles: Part I",
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+        paper(15, {
+          title: "Molecular Rearrangements in Energetic Heterocycles: Part 1",
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+      ],
+    ),
+  ).toEqual([]);
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: "高能含氮杂环化合物的热分解机理研究：第2部分",
+        authors: [author("张伟", "张伟")],
+        publication_year: 2023,
+      }),
+      [
+        paper(16, {
+          title: "高能含氮杂环化合物的热分解机理研究：第1部分",
+          authors: [author("张伟", "张伟")],
+          publication_year: 2023,
+        }),
+      ],
+    ),
+  ).toEqual([]);
+  // Same ordinal in Roman vs Arabic ("Part II" vs "Part 2") IS still matched.
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: "Molecular Rearrangements in Energetic Heterocycles: Part II",
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2023,
+      }),
+      [
+        paper(17, {
+          title: "Molecular Rearrangements in Energetic Heterocycles: Part 2",
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+      ],
+    ),
+  ).toHaveLength(1);
+
+  // 4. Asymmetric Correction / Erratum / Corrigendum / Addendum / Retraction prefixes
+  // are NOT duplicates in either direction, while two copies of the notice still match.
+  const originalTitle =
+    "Palladium nanoparticles supported on graphene as catalysts for the dehydrogenative coupling of hydrosilanes and amines";
+  for (const prefix of [
+    "Correction: ",
+    "Correction to: ",
+    "Author Correction: ",
+    "Erratum: ",
+    "Corrigendum to ",
+    "Addendum: ",
+    "Retraction Note: ",
+  ]) {
+    expect(
+      findPossibleDuplicates(
+        metadata({
+          title: `${prefix}${originalTitle}`,
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+        [
+          paper(18, {
+            title: originalTitle,
+            authors: [author("Jane Doe", "Doe")],
+            publication_year: 2023,
+          }),
+        ],
+      ),
+    ).toEqual([]);
+    expect(
+      findPossibleDuplicates(
+        metadata({
+          title: originalTitle,
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+        [
+          paper(19, {
+            title: `${prefix}${originalTitle}`,
+            authors: [author("Jane Doe", "Doe")],
+            publication_year: 2023,
+          }),
+        ],
+      ),
+    ).toEqual([]);
+  }
+  expect(
+    findPossibleDuplicates(
+      metadata({
+        title: `Correction: ${originalTitle}`,
+        authors: [author("Jane Doe", "Doe")],
+        publication_year: 2023,
+      }),
+      [
+        paper(20, {
+          title: `Correction to: ${originalTitle}`,
+          authors: [author("Jane Doe", "Doe")],
+          publication_year: 2023,
+        }),
+      ],
+    ),
+  ).toHaveLength(1);
+});
+
+it("retrieves exact-title candidates even when BM25 OR ranks them past top 50 due to long full text", async () => {
+  const home = await mkdtemp(
+    join(tmpdir(), "sciretriever-possible-dup-exact-"),
+  );
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [], topic_search_ports: [] },
+  });
+  try {
+    const targetId = id(999);
+    const shortTitle = "Hydrogen peroxide";
+    await app.database.putLiterature(
+      parseLiterature({
+        literature_id: targetId,
+        meta_literature_id: id(1999),
+        version_role: "published",
+        status: "UNREVIEWED",
+        metadata: {
+          ...EMPTY_METADATA,
+          title: shortTitle,
+          authors: [author("Alice Chen", "Chen")],
+          publication_year: 2021,
+          publication_form: "journal-article",
+          identifiers: [{ namespace: "doi", value: "10.5555/exact-target" }],
+        },
+      }),
+    );
+    // Insert 70 distracting papers with short titles containing the same words
+    // and give the exact-title target a huge content_body so BM25 OR buries it
+    // well below rank 50.
+    for (let i = 1; i <= 70; i++) {
+      await app.database.putLiterature(
+        parseLiterature({
+          literature_id: id(i),
+          meta_literature_id: id(1000 + i),
+          version_role: "published",
+          status: "UNREVIEWED",
+          metadata: {
+            ...EMPTY_METADATA,
+            title: `Hydrogen peroxide catalyst variant ${i}`,
+            authors: [author(`Other Author ${i}`, `Author${i}`)],
+            publication_year: 2021,
+          },
+        }),
+      );
+    }
+    const raw = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      raw
+        .prepare(
+          "UPDATE literature_search_fts SET content_body=? WHERE literature_id=?",
+        )
+        .run("filler ".repeat(4000), targetId);
+      // Verify the old BM25 OR top-50 query actually misses the target.
+      const orQuery = buildPossibleDuplicateTitleQuery(shortTitle)!;
+      const orTop50 = raw
+        .prepare(
+          "SELECT literature_id FROM literature_search_fts WHERE literature_search_fts MATCH ? ORDER BY bm25(literature_search_fts), literature_id LIMIT 50",
+        )
+        .all(orQuery)
+        .map((r) => String(r.literature_id));
+      expect(orTop50).not.toContain(targetId);
+    } finally {
+      raw.close();
+    }
+
+    const result = (await app.importSessions.fileItems.read({
+      kind: "possible-duplicate-candidates",
+      title: shortTitle,
+    })) as PossibleDuplicateCandidateQueryResult;
+    expect(result.candidates.map((c) => c.literature_id)).toContain(targetId);
+
+    // Bounded FTS scan cap: when the exact-title target sits after a small
+    // injected scan limit (and is also buried past BM25 top 50), the exact
+    // subquery stops at the cap and still returns bounded candidates cleanly.
+    const lateTargetId = id(998);
+    await app.database.putLiterature(
+      parseLiterature({
+        literature_id: lateTargetId,
+        meta_literature_id: id(1998),
+        version_role: "published",
+        status: "UNREVIEWED",
+        metadata: {
+          ...EMPTY_METADATA,
+          title: shortTitle,
+          authors: [author("Late Author", "Author")],
+          publication_year: 2021,
+          publication_form: "journal-article",
+        },
+      }),
+    );
+    const rawBound = new DatabaseSync(join(home, "catalog.sqlite"));
+    try {
+      rawBound
+        .prepare(
+          "UPDATE literature_search_fts SET content_body=? WHERE literature_id=?",
+        )
+        .run("filler ".repeat(4000), lateTargetId);
+      // Mark retrieval_changes as processed so the lag fallback does not mask
+      // the exact-title FTS scan cap.
+      rawBound.exec(
+        "UPDATE retrieval_change_state SET processed_position=coalesce((SELECT max(position) FROM retrieval_changes),0) WHERE singleton=1",
+      );
+      const capped = queryPossibleDuplicateCandidates(rawBound, shortTitle, 5);
+      expect(capped.candidates.length).toBeGreaterThan(0);
+      expect(capped.candidates.map((c) => c.literature_id)).not.toContain(
+        lateTargetId,
+      );
+      const uncapped = queryPossibleDuplicateCandidates(
+        rawBound,
+        shortTitle,
+        POSSIBLE_DUPLICATE_EXACT_FTS_SCAN_LIMIT,
+      );
+      expect(uncapped.candidates.map((c) => c.literature_id)).toContain(
+        lateTargetId,
+      );
+    } finally {
+      rawBound.close();
+    }
   } finally {
     await app.close();
     await rm(home, { recursive: true, force: true });
