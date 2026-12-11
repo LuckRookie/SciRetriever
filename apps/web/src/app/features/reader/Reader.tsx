@@ -4419,6 +4419,8 @@ function visibleRange(
   if (!host) return null;
   const area = host.getBoundingClientRect();
   const onScreen = (el: HTMLElement) => {
+    // Not a reading layer's text kept out of sight while another shows.
+    if (!el.checkVisibility()) return false;
     const box = el.getBoundingClientRect();
     return box.height > 0 && box.bottom > area.top && box.top < area.bottom;
   };

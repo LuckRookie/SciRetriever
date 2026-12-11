@@ -62,11 +62,6 @@ export const LAYERS_TEXT = ORDER.flatMap(([heading, bodies]) => [
   ...bodies.map((b) => PARAGRAPHS[b]),
   ...(heading === HEADINGS[1] ? [LAYERS_TABLE, LAYERS_TABLE_NOTE] : []),
 ]).join("\n\n");
-/** The text blocks the translation is read for, in text order: the paragraphs and the table's note. */
-const TEXTS: readonly string[] = ORDER.flatMap(([heading, bodies]) => [
-  ...bodies.map((b) => PARAGRAPHS[b]),
-  ...(heading === HEADINGS[1] ? [LAYERS_TABLE_NOTE] : []),
-]);
 /** The body paragraphs in text order. */
 export const LAYERS_PARAGRAPHS: readonly string[] = ORDER.flatMap(
   ([, bodies]) => bodies.map((b) => PARAGRAPHS[b]),
@@ -318,6 +313,79 @@ export const LAYERS_POINTS: readonly FixturePoint[] = [
     ],
   },
 ];
+/** A note of a paper built by `paper`: its paragraph and section by their text. */
+interface PaperPoint extends Omit<FixturePoint, "unit" | "section"> {
+  paragraph: string;
+  section: string;
+}
+/**
+ * The paper `copies` times over, for a long paper (the reader's layers over
+ * a hundred notes): each later copy's headings are numbered on and each of
+ * its paragraphs ends in one more sentence that names the copy, so every
+ * paragraph and heading is its own; the table, the summary, the limits, the
+ * data and the advice are the first copy's.
+ */
+function paper(copies: number) {
+  const heading = (h: Heading, c: number) =>
+    c === 0
+      ? h
+      : h.replace(/^(\d+)\./u, (_, n: string) => `${c * 3 + Number(n)}.`);
+  const text = (b: Body, c: number) =>
+    c === 0
+      ? PARAGRAPHS[b]
+      : `${PARAGRAPHS[b]} The same holds in series ${c + 1}.`;
+  const zh: Record<string, string> = { ...ZH };
+  const sections: Record<string, (typeof LAYERS_SECTIONS)[Heading]> = {};
+  const order: [string, string[]][] = [];
+  /** The text blocks the translation is read for, in text order: the paragraphs and the table's note. */
+  const texts: string[] = [];
+  const points: PaperPoint[] = [];
+  for (let c = 0; c < copies; c++) {
+    for (const [h, bodies] of ORDER) {
+      const name = heading(h, c);
+      if (c) zh[name] = heading(ZH[h]! as Heading, c);
+      sections[name] = LAYERS_SECTIONS[h];
+      const list = bodies.map((b) => text(b, c));
+      order.push([name, list]);
+      for (const [i, b] of bodies.entries())
+        if (c) zh[list[i]!] = `${ZH[PARAGRAPHS[b]]}第 ${c + 1} 组同样如此。`;
+      texts.push(...list);
+      if (c === 0 && h === HEADINGS[1]) texts.push(LAYERS_TABLE_NOTE);
+    }
+    const offset = c * LAYERS_POINTS.length;
+    for (const { unit, section, relations, ...p } of LAYERS_POINTS)
+      points.push({
+        ...p,
+        paragraph: text(unit, c),
+        section: heading(section, c),
+        ...(relations
+          ? {
+              relations: relations.map((r) => ({
+                word: r.word,
+                points: r.points.map((n) => n + offset),
+              })),
+            }
+          : {}),
+      });
+  }
+  const full = order
+    .flatMap(([name, list], i) => [
+      `# ${name}`,
+      ...list,
+      ...(i === 1 ? [LAYERS_TABLE, LAYERS_TABLE_NOTE] : []),
+    ])
+    .join("\n\n");
+  return {
+    text: full,
+    headings: order.map(([name]) => name),
+    texts,
+    zh,
+    sections,
+    points,
+  };
+}
+/** A long paper's text: the paper `copies` times over (see `paper`). */
+export const longLayersText = (copies: number) => paper(copies).text;
 const SUMMARY = {
   text: "Six triazole salts with one anion are compared by thermal analysis and impact tests. Stability follows the hydrogen-bond network rather than density, and the computed enthalpies overestimate the heat released.",
   zh: "用热分析与撞击试验比较了阴离子相同的六种三唑盐。稳定性取决于氢键网络而不是密度，计算焓高估了实际放热。",
@@ -419,6 +487,8 @@ export interface LayersOptions {
   translated?: boolean;
   /** Whose keywords the overview gives; without it, the read has no `keywords` field. */
   keywords?: keyof typeof LAYERS_KEYWORDS | "none";
+  /** The paper this many times over, as `longLayersText` gives its text. */
+  copies?: number;
 }
 export async function storedLayers(page: Page, options: LayersOptions = {}) {
   const fake = {
@@ -426,6 +496,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
     reason: options.reason ?? null,
     translated: options.translated ?? true,
     keywords: options.keywords,
+    doc: paper(options.copies ?? 1),
     /** The `text` of every `document-layers` request. */
     asked: [] as string[],
   };
@@ -502,7 +573,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
         };
       value.result.layers = {
         state: fake.state,
-        points: fake.state === "complete" ? LAYERS_POINTS.length : 0,
+        points: fake.state === "complete" ? fake.doc.points.length : 0,
         target_language:
           fake.translated && fake.state === "complete" ? "zh-Hans" : null,
         reason: fake.state === "not-applicable" ? fake.reason : null,
@@ -564,7 +635,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
       // Asked before the text is read: the units follow the paper's order.
       for (let i = 0; i < 200 && !seen.segments.size; i++)
         await new Promise((done) => setTimeout(done, 50));
-      const paragraphs = TEXTS;
+      const paragraphs = fake.doc.texts;
       let heading = 0,
         text = 0;
       const list = [...seen.segments.values()]
@@ -573,7 +644,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
         .map((s) => {
           const source =
             s.kind === "heading"
-              ? HEADINGS[heading++]
+              ? fake.doc.headings[heading++]
               : s.kind === "text"
                 ? paragraphs[text++]
                 : undefined;
@@ -581,7 +652,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
             unit_id: s.segment_id,
             segment_ids: [s.segment_id],
             translation:
-              fake.translated && source ? (ZH[source] ?? null) : null,
+              fake.translated && source ? (fake.doc.zh[source] ?? null) : null,
           };
         });
       await route.fulfill({
@@ -683,8 +754,12 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
       const mode = request.text;
       const both = mode === "bilingual",
         tr = mode === "translation";
-      const where = (text: string) => {
-        const index = f.full.indexOf(text);
+      /** Where words are in the text, at or after the words `within` (their paragraph). */
+      const where = (text: string, within?: string) => {
+        const index = f.full.indexOf(
+          text,
+          within === undefined ? 0 : f.full.indexOf(within),
+        );
         if (index < 0) throw new Error(`not in the text: ${text.slice(0, 40)}`);
         const start = utf8(f.full.slice(0, index));
         return { start, end: start + utf8(text) };
@@ -707,8 +782,11 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
       /** The fields a translated reading adds to an item. */
       const inReading = <T>(translation: T) =>
         tr ? { translated: true } : both ? { translation } : {};
-      const sentence = (e: { text: string; zh: string; n?: number }) => {
-        const at = where(e.text);
+      const sentence = (
+        e: { text: string; zh: string; n?: number },
+        within?: string,
+      ) => {
+        const at = where(e.text, within);
         const s = segmentAt(at.start);
         return {
           kind: "sentence",
@@ -722,9 +800,9 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
         };
       };
       /** A section's line (节旨) as the reading gives it. */
-      const line = (heading: Heading) => {
+      const line = (heading: string) => {
         const section = sectionOf(heading);
-        const l = LAYERS_SECTIONS[heading];
+        const l = fake.doc.sections[heading]!;
         return {
           section_id: section?.section_id ?? null,
           title: section?.title ?? null,
@@ -733,11 +811,11 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
           ...inReading({ statement: l.zh, label: l.labelZh }),
         };
       };
-      const head = (p: FixturePoint, i: number) => {
+      const head = (p: PaperPoint, i: number) => {
         const section = sectionOf(p.section);
         return {
           number: i + 1,
-          ...unit(PARAGRAPHS[p.unit]),
+          ...unit(p.paragraph),
           statement: tr ? p.zh : p.statement,
           reason: tr ? p.reasonZh : p.reason,
           key_terms: terms(p.terms, tr),
@@ -751,8 +829,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
             targets: r.points.map((number) => ({
               kind: "point",
               number,
-              paragraph: unit(PARAGRAPHS[LAYERS_POINTS[number - 1]!.unit])
-                .paragraph,
+              paragraph: unit(fake.doc.points[number - 1]!.paragraph).paragraph,
             })),
           })),
           ...inReading({
@@ -782,9 +859,9 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
       };
       if (request.part === "overview") {
         // Every section in order, its line and all its notes.
-        const sections = HEADINGS.map((heading) => ({
+        const sections = fake.doc.headings.map((heading) => ({
           ...line(heading),
-          points: LAYERS_POINTS.flatMap((p, i) =>
+          points: fake.doc.points.flatMap((p, i) =>
             p.section === heading ? [head(p, i)] : [],
           ),
         }));
@@ -803,13 +880,16 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
                   key_terms: terms(SUMMARY.terms, true),
                 }),
               },
-              primary: LAYERS_POINTS.flatMap((p, i) => {
+              primary: fake.doc.points.flatMap((p, i) => {
                 if (!p.primary) return [];
                 // The basis is the first evidence (technical 04 §10.2).
                 return [
                   {
                     ...head(p, i),
-                    basis: { ...sentence(p.evidence[0]!), fallback: false },
+                    basis: {
+                      ...sentence(p.evidence[0]!, p.paragraph),
+                      fallback: false,
+                    },
                   },
                 ];
               }),
@@ -879,10 +959,10 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
       }
       const limit = request.limit ?? 20;
       const from = request.cursor ? Number(request.cursor) : 0;
-      const points = LAYERS_POINTS.map((p, i) => ({
+      const points = fake.doc.points.map((p, i) => ({
         ...head(p, i),
         evidence: p.evidence.map((e) => ({
-          ...sentence(e),
+          ...sentence(e, p.paragraph),
           ...(tr
             ? { text: e.zh, translated: true, aligned: true }
             : both
@@ -898,7 +978,7 @@ export async function storedLayers(page: Page, options: LayersOptions = {}) {
             points: points.slice(from, from + limit),
             sections: [
               ...new Set(
-                LAYERS_POINTS.slice(from, from + limit).map((p) => p.section),
+                fake.doc.points.slice(from, from + limit).map((p) => p.section),
               ),
             ].map(line),
             evidence: [],

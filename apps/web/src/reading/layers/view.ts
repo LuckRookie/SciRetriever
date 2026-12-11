@@ -153,11 +153,18 @@ export function attachLayers(
   sheet.dataset.annotated = "true";
   sheet.dataset.keyTerms = String(options.keyTerms);
 
-  /** Whether the sheet has a margin for notes (a wide desk). */
+  /**
+   * Whether the sheet has a margin for notes (a wide desk). Read once and
+   * kept until the sheet or its margin changes size (the observer below) or
+   * a change of layer begins: asked in the middle of setting a layer, the
+   * computed style would make the browser style the whole sheet again.
+   */
+  let hasMargin: boolean | null = null;
   const margin = () =>
-    (parseFloat(
-      getComputedStyle(sheet).getPropertyValue("--sheet-note-width"),
-    ) || 0) > 0;
+    (hasMargin ??=
+      (parseFloat(
+        getComputedStyle(sheet).getPropertyValue("--sheet-note-width"),
+      ) || 0) > 0);
   const top = () => sheet.getBoundingClientRect().top;
   /** The line a place is put on: a third of the way down the desk. */
   const third = () => {
@@ -211,7 +218,68 @@ export function attachLayers(
     const p = model.byNumber.get(number);
     return p ? relationsHTML(model, p, port, mode) : "";
   };
+  /**
+   * What stays set while another layer shows (reading-experience 3.3.1:
+   * changing layers is not setting the page anew). The full text keeps its
+   * wrapped sentences and its laid-out lines out of sight; the leaf keeps
+   * the last of 概览 or 脉络 it was set for. The margin holds one layer's
+   * notes at a time; the others' are kept aside. Each is set anew when the
+   * text was painted again meanwhile, or is read another way, or the
+   * margin came or went; a leaf with paragraphs opened in it is not kept
+   * (coming back, nothing is open, as before).
+   */
+  interface Kept {
+    mode: DocumentTextMode;
+    margin: boolean;
+    side: DocumentFragment | null;
+  }
+  let fullKept: Kept | null = null,
+    leafKept: (Kept & { layer: ReadingLayer }) | null = null,
+    /** The text was painted again since each was kept. */
+    fullStale = false,
+    leafStale = false;
+  const sideAside = () => {
+    const aside = document.createDocumentFragment();
+    for (const node of side.querySelectorAll(".rl-lit"))
+      node.classList.remove("rl-lit");
+    aside.append(...side.childNodes);
+    return aside;
+  };
+  /** The layer the sheet leaves: what it set is kept aside (see `Kept`). */
+  const keep = (from: ReadingLayer | null) => {
+    if (from === "full") {
+      fullKept = { mode, margin: margin(), side: sideAside() };
+      fullStale = false;
+    } else if (from === "overview" || from === "outline") {
+      if (column.querySelector(".rl-para")) {
+        leafKept = null;
+        column.replaceChildren();
+        side.replaceChildren();
+      } else {
+        leafKept = { layer: from, mode, margin: margin(), side: sideAside() };
+        leafStale = false;
+      }
+    }
+  };
+  const usable = (k: Kept | null, stale: boolean): k is Kept =>
+    !!k && !stale && k.mode === mode && k.margin === margin();
+  const restoreFull = (): boolean => {
+    const was = fullKept;
+    fullKept = null;
+    if (!usable(was, fullStale)) return false;
+    side.replaceChildren(was.side ?? "");
+    port.repainted();
+    return true;
+  };
+  const restoreLeaf = (): boolean => {
+    const was = leafKept;
+    leafKept = null;
+    if (!usable(was, leafStale) || was.layer !== layer) return false;
+    side.replaceChildren(was.side ?? "");
+    return true;
+  };
   const renderFull = (notify = true) => {
+    fullKept = null;
     ({ placed, blocks: noteBlocks } = wrapNotes(model, port, mode, unitStart));
     if (margin())
       side.innerHTML =
@@ -233,32 +301,45 @@ export function attachLayers(
     }
     if (notify) port.repainted();
   };
+  /**
+   * Each leaf as written for a reading and a margin: written once, set again
+   * from it; written anew after the text was painted again.
+   */
+  const written = new Map<string, { column: string; side: string }>();
   const renderLeaf = () => {
     // Marks take the original only (reading-experience 9).
     column.dataset.textMode = mode;
-    const made =
-      layer === "outline"
-        ? outlineLeaf(
-            model,
-            port,
-            mode,
-            margin(),
-            outlineItems(model, port, mode, unitStart),
-          )
-        : overviewLeaf(model, port, mode, options.offsetOf, margin());
+    const key = `${layer} ${mode} ${margin()}`;
+    let made = written.get(key);
+    if (!made) {
+      made =
+        layer === "outline"
+          ? outlineLeaf(
+              model,
+              port,
+              mode,
+              margin(),
+              outlineItems(model, port, mode, unitStart),
+            )
+          : overviewLeaf(model, port, mode, options.offsetOf, margin());
+      written.set(key, made);
+    }
     column.innerHTML = made.column;
     side.innerHTML = margin() ? made.side : "";
     fillImages(leaf);
     fillImages(side);
   };
   let map: LayersMap | null = null;
+  /** The layer the sheet was last set for. */
+  let shownLayer: ReadingLayer | null = null;
   const render = () => {
+    if (shownLayer !== layer) keep(shownLayer);
+    shownLayer = layer;
     sheet.dataset.layer = layer;
     leaf.hidden = layer === "full" || layer === "map";
     mapHost.hidden = layer !== "map";
     port.away(layer !== "full");
     if (layer === "map") {
-      clearNotes(port.article);
       side.innerHTML = "";
       strokes.innerHTML = "";
       port.body.scrollTop = 0;
@@ -274,14 +355,13 @@ export function attachLayers(
       map.show(mode);
       return;
     }
-    if (layer === "full") renderFull();
-    else {
-      clearNotes(port.article);
-      renderLeaf();
-    }
+    if (layer === "full") {
+      if (!restoreFull()) renderFull();
+    } else if (!restoreLeaf()) renderLeaf();
+    // The counts go in before anything is measured: one layout for both.
+    paintCounts(false);
     place();
     reportPosition();
-    paintCounts();
     // The marks find their places on the copies now shown.
     if (leafShowing()) port.repainted();
   };
@@ -322,13 +402,17 @@ export function attachLayers(
         if (!first.has(key)) first.set(key, a);
       }
     }
-    strokes.innerHTML = margin() ? st : "";
+    // Everything is measured first and set after: a size read between two
+    // settings would lay the whole sheet out again each time.
     const shown = layer === "full" ? port.article : column;
     const columnBox = shown.getBoundingClientRect();
-    rule.style.top = `${Math.round(columnBox.top - top0)}px`;
-    rule.style.height = `${Math.round(columnBox.height)}px`;
     const rules = side.querySelector<HTMLElement>(".rl-rules");
-    if (rules) rules.style.top = `${Math.round(columnBox.top - top0 + 4)}px`;
+    const rulesTop = Math.round(columnBox.top - top0 + 4);
+    const rulesBottom = rules
+      ? rules.getBoundingClientRect().bottom +
+        rulesTop -
+        (parseFloat(getComputedStyle(rules).top) || 0)
+      : null;
     const notes = [...side.querySelectorAll<HTMLElement>(".rl-pi")]
       .map((n) => {
         const key = n.dataset.point ?? "";
@@ -341,21 +425,24 @@ export function attachLayers(
             : column.querySelector(`.rl-gang[data-point="${key}"]`);
           y = at ? at.getBoundingClientRect().top - top0 + 8 : 0;
         }
-        return { n, y: y + 2 };
+        return { n, y: y + 2, h: n.offsetHeight };
       })
       .sort((a, b) => a.y - b.y);
-    let floor = rules
-      ? rules.getBoundingClientRect().bottom - top0 + 28
-      : -Infinity;
+    strokes.innerHTML = margin() ? st : "";
+    rule.style.top = `${Math.round(columnBox.top - top0)}px`;
+    rule.style.height = `${Math.round(columnBox.height)}px`;
+    if (rules) rules.style.top = `${rulesTop}px`;
+    let floor = rulesBottom !== null ? rulesBottom - top0 + 28 : -Infinity;
     for (const o of notes) {
       const y = Math.max(o.y, floor);
       o.n.style.top = `${Math.round(y)}px`;
-      floor = y + o.n.offsetHeight + GAP;
+      floor = y + o.h + GAP;
     }
     // The margin may run below the text: the sheet is as long as both.
     side.style.minHeight = "";
-    const need = Math.round(floor - GAP);
-    sheet.style.setProperty("--rl-side-end", `${Math.max(0, need)}px`);
+    const need = `${Math.max(0, Math.round(floor - GAP))}px`;
+    if (sheet.style.getPropertyValue("--rl-side-end") !== need)
+      sheet.style.setProperty("--rl-side-end", need);
   }
 
   /** A note, its sentences, its strokes and its numbers answer the pointer together. */
@@ -1130,6 +1217,22 @@ export function attachLayers(
     return true;
   };
 
+  /**
+   * Set while a change still running is ended because another was asked
+   * for: the layer it was going to is not the one asked for now, so it is
+   * not reported. Reporting it would send the address back to that layer,
+   * which asks for it again and ends this change in turn (a loop when
+   * layers are chosen faster than a change runs).
+   */
+  let superseded = false;
+  const endChange = () => {
+    superseded = true;
+    try {
+      change?.finish();
+    } finally {
+      superseded = false;
+    }
+  };
   function setLayer(
     next: ReadingLayer,
     target?: {
@@ -1139,7 +1242,10 @@ export function attachLayers(
     },
   ): void {
     if (destroyed) return;
-    change?.finish();
+    endChange();
+    // Read before anything on the sheet changes (see `margin`).
+    hasMargin = null;
+    void margin();
     const point = target?.point === undefined ? reading() : target.point;
     // From 概览 or 脉络 with a paragraph open, 全文 opens at that paragraph.
     const start =
@@ -1181,7 +1287,7 @@ export function attachLayers(
           // change ran, the sheet's size changing did not set it again.
           place();
           if (ended && point != null) light(String(point));
-          options.onLayer(layer);
+          if (!superseded) options.onLayer(layer);
         },
       });
       return;
@@ -1237,7 +1343,8 @@ export function attachLayers(
     const head = heads.get(p ? p.section_id : sectionBefore(block));
     return head ? `sec:${head}` : null;
   };
-  const paintCounts = () => {
+  /** `andPlace`: the margin is set again after; false when the caller places it. */
+  const paintCounts = (andPlace = true) => {
     for (const n of side.querySelectorAll(".rl-pi-n, .rl-pi-sec")) n.remove();
     for (const n of column.querySelectorAll(".rl-pi-n-in")) n.remove();
     if (!leafShowing()) return;
@@ -1336,7 +1443,7 @@ export function attachLayers(
           `<aside class="rl-pi rl-rel rl-pi-sec" data-beside="${escape(key)}">${line(t)}</aside>`,
         );
     }
-    place();
+    if (andPlace) place();
   };
   /** A count pressed: its paragraphs open in place, under the note or the heading. */
   const openCounted = (button: HTMLElement) => {
@@ -1688,6 +1795,7 @@ export function attachLayers(
   };
   port.body.addEventListener("scroll", reportPosition, { passive: true });
   const resized = new ResizeObserver(() => {
+    hasMargin = null;
     if (change) return;
     // A margin that came or went (the desk's width) sets the notes again.
     const had = !!side.firstChild || layer === "map";
@@ -1712,6 +1820,10 @@ export function attachLayers(
     layer: () => layer,
     setLayer,
     painted() {
+      hasMargin = null;
+      if (layer !== "full") fullStale = true;
+      if (!leafShowing()) leafStale = true;
+      written.clear();
       if (destroyed || layer !== "full" || change) return;
       renderFull(false);
       place();
@@ -1728,6 +1840,8 @@ export function attachLayers(
       if (!change) {
         const at = READING_LAYERS.indexOf(layer) + toward;
         if (at < 0 || at >= READING_LAYERS.length) return true;
+        hasMargin = null;
+        void margin();
         const point = reading();
         change = changeLayer({
           sheet,
@@ -1754,7 +1868,7 @@ export function attachLayers(
             // change ran, the sheet's size changing did not set it again.
             place();
             if (ended && point != null) light(String(point));
-            options.onLayer(layer);
+            if (!superseded) options.onLayer(layer);
           },
         });
       }
@@ -1801,7 +1915,7 @@ export function attachLayers(
     find,
     destroy() {
       destroyed = true;
-      change?.finish();
+      endChange();
       clearTimeout(rest);
       resized.disconnect();
       cancelAnimationFrame(positionFrame);

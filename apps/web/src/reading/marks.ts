@@ -1196,9 +1196,11 @@ export function createDocumentMarkSurface(
   const missed = new Set<string>();
   const registry =
     typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights : null;
+  // What shows: not what is hidden, nor kept out of sight with its lines
+  // (a reading layer's text while another shows, content-visibility).
   const sections = () =>
     [...body.querySelectorAll<HTMLElement>(HOLDER)].filter(
-      (el) => el.getClientRects().length > 0,
+      (el) => el.checkVisibility() && el.getClientRects().length > 0,
     );
   const indexed = new WeakMap<
     HTMLElement,

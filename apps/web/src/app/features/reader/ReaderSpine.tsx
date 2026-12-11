@@ -193,9 +193,20 @@ export function ReaderSpine({
         let from: number | null = null,
           to = 0,
           last = 0;
+        // A reading layer's text kept out of sight while another shows
+        // (content-visibility) has boxes, but does not show.
+        const shown = new Map<Element, boolean>();
+        const showing = (block: HTMLElement) => {
+          const article = block.closest("article") ?? block;
+          let on = shown.get(article);
+          if (on === undefined)
+            shown.set(article, (on = block.checkVisibility()));
+          return on;
+        };
         for (const block of blocks) {
           const end = Number(block.dataset.byteEnd);
           if (end > last) last = end;
+          if (!showing(block)) continue;
           const r = block.getBoundingClientRect();
           if (r.bottom <= low || r.top >= high || !r.height) continue;
           from ??= Number(block.dataset.byteStart);

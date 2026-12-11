@@ -150,7 +150,11 @@ export function changeLayer(q: LayerChangeRequest): LayerChange {
   const y0 = body.scrollTop;
   const shown = () =>
     [...sheet.querySelectorAll<HTMLElement>(`:scope > :is(${SHOWN})`)].filter(
-      (n) => !n.hidden && n.getClientRects().length,
+      // Not what is kept out of sight with its lines (content-visibility).
+      (n) =>
+        !n.hidden &&
+        n.checkVisibility() &&
+        getComputedStyle(n).contentVisibility !== "hidden",
     );
   const pieces = () => {
     const out = new Map<string, HTMLElement>();
@@ -178,13 +182,21 @@ export function changeLayer(q: LayerChangeRequest): LayerChange {
     const box = root.getBoundingClientRect();
     const copy = root.cloneNode(false) as HTMLElement;
     copy.removeAttribute("id");
-    const kids = [...root.children].filter((child) => {
+    // The leaf holds its column: the column's own pieces are what is copied.
+    const inner = root.querySelector<HTMLElement>(":scope > .rl-col");
+    const host = inner
+      ? copy.appendChild(inner.cloneNode(false) as HTMLElement)
+      : copy;
+    // Only what is in the window: the copy is moved with the scroll the
+    // change makes, so nothing beyond it comes into sight (and a copy is
+    // styled and laid out anew: the less copied, the sooner the change).
+    const kids = [...(inner ?? root).children].filter((child) => {
       const r = child.getBoundingClientRect();
       return (
-        r.height > 0 && r.bottom > area.top - 600 && r.top < area.bottom + 600
+        r.height > 0 && r.bottom > area.top - 24 && r.top < area.bottom + 24
       );
     });
-    for (const child of kids) copy.append(child.cloneNode(true));
+    for (const child of kids) host.append(child.cloneNode(true));
     const firstTop = kids[0]?.getBoundingClientRect().top ?? box.top;
     // The strokes are placed from the sheet, through a container without a box.
     if (root.classList.contains("rl-strokes")) {
@@ -205,11 +217,11 @@ export function changeLayer(q: LayerChangeRequest): LayerChange {
     });
     // What stands in the margin keeps its own tops; they were measured from the sheet.
     old.append(copy);
-    if (flow && kids[0] && copy.firstElementChild) {
+    if (flow && kids[0] && host.firstElementChild) {
       // Margins collapse differently in the copy: put its first child where the original is.
       sheet.append(old);
       const delta =
-        firstTop - copy.firstElementChild.getBoundingClientRect().top;
+        firstTop - host.firstElementChild.getBoundingClientRect().top;
       copy.style.top = `${parseFloat(copy.style.top) + delta}px`;
     }
   }

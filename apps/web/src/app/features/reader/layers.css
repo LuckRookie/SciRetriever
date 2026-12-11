@@ -1,3 +1,13 @@
+/*
+ * Where the margin's notes end (set by the view on the sheet). Not inherited:
+ * setting it on the sheet then restyles the sheet alone, not every element
+ * of the text in it.
+ */
+@property --rl-side-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @layer pages {
   /*
    * The annotated copy (reading-experience 3, ADR 0070). What the author
@@ -20,7 +30,6 @@
       [data-layer="map"]
     )
     > :is(
-      .reading-article,
       .reading-continuation,
       .reading-colophon,
       #reader-load-more,
@@ -28,11 +37,27 @@
     ) {
     display: none;
   }
+  /* The full text and the last of 概览 or 脉络 keep their laid-out lines
+     while another layer shows (content-visibility, as a hidden view does):
+     coming back to one is not laying it out anew. Out of sight they take
+     no room, neither paint nor take part in hit testing, focus or the
+     accessibility tree. */
+  .react-reader
+    .reader-view[data-annotated]:is(
+      [data-layer="overview"],
+      [data-layer="outline"],
+      [data-layer="map"]
+    )
+    > .reading-article,
+  .rl-leaf[hidden] {
+    display: block;
+    content-visibility: hidden;
+    padding-top: 0;
+  }
   .rl-leaf {
     width: var(--sheet-column);
     padding-top: var(--space-6);
   }
-  .rl-leaf[hidden],
   .rl-map[hidden] {
     display: none;
   }

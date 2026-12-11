@@ -219,7 +219,8 @@ export function useReaderInput() {
         ...body.querySelectorAll<HTMLElement>(
           ".reader-engine:not([hidden]) .reader-view:not([hidden]) :is(h1, h2, h3, h4, h5, h6)",
         ),
-      ];
+        // Not a reading layer's text kept out of sight while another shows.
+      ].filter((h) => h.checkVisibility());
       const tops = headings.map((h) => h.getBoundingClientRect().top);
       let index = -1;
       if (step > 0) index = tops.findIndex((top) => top > line + 1);
