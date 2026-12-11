@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withActivity } from "../logging/activity.js";
 import {
   LAYERS_FILE_SCHEMA_VERSION,
   LAYERS_MIN_CODE_POINTS,
@@ -594,7 +595,13 @@ export class DocumentLayersService {
       return false;
     }
   }
-  async build(input: LayersStepInput, signal?: AbortSignal) {
+  build(input: LayersStepInput, signal?: AbortSignal) {
+    return withActivity(
+      { operation: "layers", literature_id: input.literature_id },
+      () => this.buildOriginal(input, signal),
+    );
+  }
+  private async buildOriginal(input: LayersStepInput, signal?: AbortSignal) {
     const { store } = this.options;
     const { plan, key, structure, result, usage } = await this.prepare(
       input,
@@ -721,7 +728,13 @@ export class DocumentLayersService {
    * translation file is kept unless `force`. A part where nothing could be
    * written is `layers-translation-incomplete`; the layers stay published.
    */
-  async translate(input: LayersStepInput, signal?: AbortSignal) {
+  translate(input: LayersStepInput, signal?: AbortSignal) {
+    return withActivity(
+      { operation: "translate", literature_id: input.literature_id },
+      () => this.buildTranslation(input, signal),
+    );
+  }
+  private async buildTranslation(input: LayersStepInput, signal?: AbortSignal) {
     const { store, translations } = this.options;
     const language = translations.language;
     const usage: Usage = { calls: 0, input_tokens: 0, output_tokens: 0 };

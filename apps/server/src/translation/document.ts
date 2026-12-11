@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withActivity } from "../logging/activity.js";
 import {
   DOCUMENT_TRANSLATION_PROMPT_VERSION,
   TRANSLATION_BATCH_MAX_CODE_POINTS,
@@ -675,7 +676,13 @@ export class DocumentTranslationService {
    * 9.6.1) has no layers part. A full text left partial still gets its part
    * from the units translated; the full text's problem is the step's.
    */
-  async build(input: TranslateStepInput, signal?: AbortSignal) {
+  build(input: TranslateStepInput, signal?: AbortSignal) {
+    return withActivity(
+      { operation: "translate", literature_id: input.literature_id },
+      () => this.buildTracked(input, signal),
+    );
+  }
+  private async buildTracked(input: TranslateStepInput, signal?: AbortSignal) {
     const layers = this.options.layers,
       language = input.target_language ?? this.options.store.language;
     if (!layers || language !== this.options.store.language)

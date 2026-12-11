@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withActivity } from "../logging/activity.js";
 import {
   DOCUMENT_TRANSLATION_PROMPT_VERSION,
   TRANSLATION_FIGURE_WORDS,
@@ -833,26 +834,30 @@ export class TranslationService {
     const { model, runtime } = this.ready(request.model);
     let translation: unknown;
     try {
-      const result = await runtime.execute(
-        {
-          role: "translation",
-          messages: [
+      const result = await withActivity(
+        { operation: "translation-selection" },
+        () =>
+          runtime.execute(
             {
-              role: "system",
-              parts: [
+              role: "translation",
+              messages: [
                 {
-                  media_type: "text/plain",
-                  text: translationSystem(request.target_language),
+                  role: "system",
+                  parts: [
+                    {
+                      media_type: "text/plain",
+                      text: translationSystem(request.target_language),
+                    },
+                  ],
                 },
+                { role: "user", parts: [{ media_type: "text/plain", text }] },
               ],
+              required_capabilities: ["structured_text"],
+              response_schema: schema,
+              input_sha256: key,
             },
-            { role: "user", parts: [{ media_type: "text/plain", text }] },
-          ],
-          required_capabilities: ["structured_text"],
-          response_schema: schema,
-          input_sha256: key,
-        },
-        signal,
+            signal,
+          ),
       );
       translation =
         result.kind === "structured" ? result.value.translation : undefined;

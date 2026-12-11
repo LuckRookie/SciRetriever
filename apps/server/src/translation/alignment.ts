@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withActivity } from "../logging/activity.js";
 import {
   ALIGN_CHUNK_RULE,
   DOCUMENT_ALIGNMENT_PROMPT_VERSION,
@@ -484,7 +485,14 @@ export class DocumentAlignmentService {
     );
   }
 
-  async build(input: AlignStepInput, signal?: AbortSignal) {
+  build(input: AlignStepInput, signal?: AbortSignal) {
+    return withActivity(
+      { operation: "align", literature_id: input.literature_id },
+      () => this.buildTracked(input, signal),
+    );
+  }
+
+  private async buildTracked(input: AlignStepInput, signal?: AbortSignal) {
     const { database, files, store } = this.options;
     const language = input.target_language ?? store.language;
     const docStorage = new SqliteDocumentStorage(database, files);

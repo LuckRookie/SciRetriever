@@ -1724,6 +1724,35 @@ async function createApplicationOwned(
         : undefined;
     agentTraces = new AgentTraceService(database, reportAgentsUsage);
     await agentTraces.initialize();
+    const trackedTranslationSteps = new Set(["layers", "translate", "align"]);
+    // Archive steps (`layers`, `translate`, `align`) reuse AgentTraceService for
+    // timing, usage, and structured failure events without persisting body text or
+    // headers; interactive reader selection stays out of the catalog (ADR 0049 §4).
+    const translationTraceRecorder: AgentTraceRecorder = {
+      start: async (info) => {
+        const step = info.subject.kind;
+        if (!step || !trackedTranslationSteps.has(step)) {
+          return (
+            (await translationUsageRecorder?.start(info)) ?? {
+              event: () => undefined,
+              usage: () => undefined,
+              flush: () => Promise.resolve(),
+              finish: () => Promise.resolve(),
+            }
+          );
+        }
+        const sink = await agentTraces!.start(info);
+        return {
+          event: (kind, value) => {
+            if (kind === "model-response" || kind === "model-failed")
+              sink.event(kind, value);
+          },
+          usage: (calls, input, output) => sink.usage(calls, input, output),
+          flush: () => sink.flush(),
+          finish: (status) => sink.finish(status),
+        };
+      },
+    };
     const primaryAgentModels = isIsolatedLibrary
       ? configuredAgentModels(configuration).filter(
           (entry) => entry.role !== "browser",
@@ -1835,7 +1864,7 @@ async function createApplicationOwned(
           } catch {
             // A model without its startup credential stays unavailable.
           }
-          runtime = new DshAgentRuntime(bindings, translationUsageRecorder);
+          runtime = new DshAgentRuntime(bindings, translationTraceRecorder);
           translationRuntimes.set(runtimeRef, runtime);
         }
         return runtime;

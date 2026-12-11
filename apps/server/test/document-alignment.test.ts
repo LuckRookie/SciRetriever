@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import {
   alignChunks,
   type ArchiveStepReceipt,
   type DocumentAlignmentPair,
 } from "@sciretriever/contracts";
+import { AgentFailure } from "../src/agents/protocol.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { executeQuery } from "../src/entry/query-operations.js";
@@ -757,6 +760,119 @@ it("repairs omitted alignment units in follow-up rounds without resending aligne
         },
       },
     });
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("records align model-response and model-failed events without body text and writes task_model_usage", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => ({
+        id: u.id,
+        translation: `我们在水中测量了金纳米颗粒的光吸收光谱。${u.text}`,
+      })),
+    }));
+    let failedOnce = false;
+    e.setAlignment((input) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 502,
+          remote_error_type: "server_error",
+          remote_error_code: "bad_gateway",
+          retry_after_ms: 5_000,
+        });
+      }
+      return { units: input.units.map(pairAll) };
+    });
+    const detail = await e.submit("align-trace-job");
+    const jobId = detail.job.job_id;
+    const db = new DatabaseSync(join(e.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const sessions = db
+        .prepare(
+          "SELECT session_id,role,job_id,literature_id,subject_json,status,calls,input_tokens,output_tokens FROM agent_sessions WHERE literature_id=? AND json_extract(subject_json,'$.kind')='align'",
+        )
+        .all(e.id) as Record<string, unknown>[];
+      expect(sessions.length).toBeGreaterThanOrEqual(2);
+      expect(sessions.every((s) => s.role === "translation")).toBe(true);
+      expect(sessions.every((s) => s.job_id === jobId)).toBe(true);
+      expect(sessions.some((s) => s.status === "completed")).toBe(true);
+      expect(sessions.some((s) => s.status === "failed")).toBe(true);
+
+      const events = db
+        .prepare(
+          "SELECT e.kind,e.payload_json FROM agent_session_events e JOIN agent_sessions s USING(session_id) WHERE s.literature_id=? AND json_extract(s.subject_json,'$.kind')='align'",
+        )
+        .all(e.id) as { kind: string; payload_json: string }[];
+      const kinds = new Set(events.map((ev) => ev.kind));
+      expect(kinds.has("model-response")).toBe(true);
+      expect(kinds.has("model-failed")).toBe(true);
+      expect(kinds.has("input")).toBe(false);
+      expect(kinds.has("submission")).toBe(false);
+      expect(events.map((ev) => ev.payload_json).join("\n")).not.toContain(
+        "gold nanoparticles",
+      );
+
+      const failedPayload = JSON.parse(
+        events.find((ev) => ev.kind === "model-failed")!.payload_json,
+      ) as Record<string, unknown>;
+      expect(failedPayload).toMatchObject({
+        code: "agent-remote",
+        retryable: true,
+        http_status: 502,
+        remote_error_type: "server_error",
+        remote_error_code: "bad_gateway",
+        retry_after_ms: 5_000,
+        elapsed_ms: expect.any(Number),
+      });
+
+      const usage = db
+        .prepare(
+          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? AND role='translation'",
+        )
+        .get(jobId, e.id) as Record<string, number>;
+      expect(usage.calls).toBeGreaterThanOrEqual(sessions.length);
+      expect(usage.input_tokens).toBeGreaterThan(0);
+      expect(usage.output_tokens).toBeGreaterThan(0);
+
+      // Unified per-(literature, step) summary query covers both lane 1 and lane 2 steps.
+      const rows = db
+        .prepare(
+          `SELECT
+             s.literature_id,
+             COALESCE(json_extract(s.subject_json, '$.kind'), s.role) AS step,
+             COUNT(*) AS model_calls,
+             SUM(CASE WHEN e.kind = 'model-response' THEN 1 ELSE 0 END) AS ok_calls,
+             SUM(CASE WHEN e.kind = 'model-failed' THEN 1 ELSE 0 END) AS failed_calls,
+             SUM(CASE WHEN e.kind = 'model-response' THEN json_extract(e.payload_json, '$.elapsed_ms') ELSE 0 END) AS ok_ms,
+             SUM(CASE WHEN e.kind = 'model-failed' THEN json_extract(e.payload_json, '$.elapsed_ms') ELSE 0 END) AS failed_ms
+           FROM agent_sessions s
+           JOIN agent_session_events e ON e.session_id = s.session_id
+           WHERE s.literature_id = ? AND e.kind IN ('model-response', 'model-failed')
+           GROUP BY s.literature_id, step`,
+        )
+        .all(e.id) as {
+        step: string;
+        model_calls: number;
+        ok_calls: number;
+        failed_calls: number;
+      }[];
+      const byStep = new Map(rows.map((r) => [r.step, r]));
+      expect(byStep.get("align")).toMatchObject({
+        ok_calls: expect.any(Number),
+        failed_calls: 1,
+      });
+      expect(byStep.get("align")!.ok_calls).toBeGreaterThanOrEqual(1);
+      expect(byStep.has("translate")).toBe(true);
+    } finally {
+      db.close();
+    }
   } finally {
     await e.close();
   }

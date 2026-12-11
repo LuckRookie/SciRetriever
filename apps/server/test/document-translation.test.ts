@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import type { ArchiveStepReceipt } from "@sciretriever/contracts";
+import { AgentFailure } from "../src/agents/protocol.js";
+import { withActivity } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
 import { executeQuery } from "../src/entry/query-operations.js";
@@ -1187,6 +1191,119 @@ it("passes formula_feedback into document repair rounds so a mismatched formula 
     await e.close();
   }
 }, 0);
+
+it("records translate model-response and model-failed events without body text, writes task_model_usage, and keeps interactive translation out of agent_sessions", async () => {
+  const e = await fixture();
+  try {
+    let failedOnce = false;
+    e.setTranslation((input) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 429,
+          remote_error_type: "rate_limit_error",
+          remote_error_code: "rate_limit_exceeded",
+          retry_after_ms: 8_000,
+        });
+      }
+      return reply(input.units);
+    });
+    const detail = await e.submit("translate-trace-job");
+    const jobId = detail.job.job_id;
+    const db = new DatabaseSync(join(e.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const beforeInteractive = Number(
+        (
+          db.prepare("SELECT count(*) AS n FROM agent_sessions").get() as {
+            n: number;
+          }
+        ).n,
+      );
+      await withActivity({ job_id: jobId, literature_id: e.id }, () =>
+        e.app.translation
+          .translate({
+            text: "Interactive reader selection must never enter catalog traces.",
+            target_language: "zh-Hans",
+            model: null,
+            force: false,
+          })
+          .catch(() => undefined),
+      );
+      const afterInteractive = Number(
+        (
+          db.prepare("SELECT count(*) AS n FROM agent_sessions").get() as {
+            n: number;
+          }
+        ).n,
+      );
+      expect(afterInteractive).toBe(beforeInteractive);
+
+      const sessions = db
+        .prepare(
+          "SELECT session_id,role,job_id,literature_id,subject_json,status,calls,input_tokens,output_tokens FROM agent_sessions WHERE literature_id=? AND json_extract(subject_json,'$.kind')='translate'",
+        )
+        .all(e.id) as Record<string, unknown>[];
+      expect(sessions.length).toBeGreaterThanOrEqual(2);
+      expect(sessions.every((s) => s.role === "translation")).toBe(true);
+      expect(sessions.every((s) => s.job_id === jobId)).toBe(true);
+      expect(sessions.some((s) => s.status === "completed")).toBe(true);
+      expect(sessions.some((s) => s.status === "failed")).toBe(true);
+
+      const events = db
+        .prepare(
+          "SELECT e.kind,e.payload_json FROM agent_session_events e JOIN agent_sessions s USING(session_id) WHERE s.literature_id=? AND json_extract(s.subject_json,'$.kind')='translate'",
+        )
+        .all(e.id) as { kind: string; payload_json: string }[];
+      const kinds = new Set(events.map((ev) => ev.kind));
+      expect(kinds.has("model-response")).toBe(true);
+      expect(kinds.has("model-failed")).toBe(true);
+      expect(kinds.has("input")).toBe(false);
+      expect(kinds.has("submission")).toBe(false);
+      const allPayloads = events.map((ev) => ev.payload_json).join("\n");
+      expect(allPayloads).not.toContain(
+        "Fixture Author studies synthetic spectroscopy",
+      );
+      expect(allPayloads).not.toContain("Interactive reader selection");
+
+      const failedPayload = JSON.parse(
+        events.find((ev) => ev.kind === "model-failed")!.payload_json,
+      ) as Record<string, unknown>;
+      expect(failedPayload).toMatchObject({
+        code: "agent-remote",
+        retryable: true,
+        http_status: 429,
+        remote_error_type: "rate_limit_error",
+        remote_error_code: "rate_limit_exceeded",
+        retry_after_ms: 8_000,
+        elapsed_ms: expect.any(Number),
+      });
+
+      const okPayload = JSON.parse(
+        events.find((ev) => ev.kind === "model-response")!.payload_json,
+      ) as Record<string, unknown>;
+      expect(okPayload).toMatchObject({
+        elapsed_ms: expect.any(Number),
+        input_tokens: 100,
+        output_tokens: 50,
+      });
+
+      const usage = db
+        .prepare(
+          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? AND role='translation'",
+        )
+        .get(jobId, e.id) as Record<string, number>;
+      expect(usage.calls).toBeGreaterThanOrEqual(sessions.length);
+      expect(usage.input_tokens).toBeGreaterThan(0);
+      expect(usage.output_tokens).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
 
 /** Two accepted PDF pages; the parser and page inspections remain synthetic ports. */
 function twoPagePdf() {

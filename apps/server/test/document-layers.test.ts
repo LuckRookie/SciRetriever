@@ -8,6 +8,7 @@ import {
   parseDocumentLayersRequest,
   parseDocumentLayersResult,
 } from "@sciretriever/contracts";
+import { AgentFailure } from "../src/agents/protocol.js";
 import { DocumentLayersStore } from "../src/layers/document.js";
 import {
   archiveLayersKeyBeforeTranslateLast,
@@ -2458,3 +2459,88 @@ it("passes matching glossary terms to translation layers, translates section tit
     await e.close();
   }
 }, 0);
+
+it("records layers model-response and model-failed events without body text and writes task_model_usage", async () => {
+  const e = await fixture();
+  try {
+    let failedOnce = false;
+    e.answer((call) => {
+      if (!failedOnce && call.kind === "section") {
+        failedOnce = true;
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 503,
+          remote_error_type: "server_error",
+          remote_error_code: "service_unavailable",
+          retry_after_ms: 12_000,
+        });
+      }
+      return undefined;
+    });
+    const detail = await e.submit("layers-trace-job");
+    const jobId = detail.job.job_id;
+    const db = new DatabaseSync(join(e.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const sessions = db
+        .prepare(
+          "SELECT session_id,role,job_id,literature_id,subject_json,status,calls,input_tokens,output_tokens FROM agent_sessions WHERE literature_id=? AND json_extract(subject_json,'$.kind')='layers'",
+        )
+        .all(e.id) as Record<string, unknown>[];
+      expect(sessions.length).toBeGreaterThanOrEqual(2);
+      expect(sessions.every((s) => s.role === "translation")).toBe(true);
+      expect(sessions.every((s) => s.job_id === jobId)).toBe(true);
+      expect(sessions.some((s) => s.status === "completed")).toBe(true);
+      expect(sessions.some((s) => s.status === "failed")).toBe(true);
+
+      const events = db
+        .prepare(
+          "SELECT e.kind,e.payload_json FROM agent_session_events e JOIN agent_sessions s USING(session_id) WHERE s.literature_id=? AND json_extract(s.subject_json,'$.kind')='layers'",
+        )
+        .all(e.id) as { kind: string; payload_json: string }[];
+      const kinds = new Set(events.map((ev) => ev.kind));
+      expect(kinds.has("model-response")).toBe(true);
+      expect(kinds.has("model-failed")).toBe(true);
+      expect(kinds.has("input")).toBe(false);
+      expect(kinds.has("submission")).toBe(false);
+      expect(events.map((ev) => ev.payload_json).join("\n")).not.toContain(
+        "stable synthetic spectrum",
+      );
+
+      const failedPayload = JSON.parse(
+        events.find((ev) => ev.kind === "model-failed")!.payload_json,
+      ) as Record<string, unknown>;
+      expect(failedPayload).toMatchObject({
+        code: "agent-remote",
+        retryable: true,
+        http_status: 503,
+        remote_error_type: "server_error",
+        remote_error_code: "service_unavailable",
+        retry_after_ms: 12_000,
+        elapsed_ms: expect.any(Number),
+      });
+
+      const okPayload = JSON.parse(
+        events.find((ev) => ev.kind === "model-response")!.payload_json,
+      ) as Record<string, unknown>;
+      expect(okPayload).toMatchObject({
+        elapsed_ms: expect.any(Number),
+        input_tokens: 100,
+        output_tokens: 50,
+      });
+
+      const usage = db
+        .prepare(
+          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? AND role='translation'",
+        )
+        .get(jobId, e.id) as Record<string, number>;
+      expect(usage.calls).toBeGreaterThanOrEqual(sessions.length);
+      expect(usage.input_tokens).toBeGreaterThan(0);
+      expect(usage.output_tokens).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
