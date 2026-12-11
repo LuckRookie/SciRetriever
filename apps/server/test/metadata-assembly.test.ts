@@ -473,4 +473,200 @@ describe("metadata provider assembly", () => {
     // The assembly function only receives value objects; it cannot create files in the home.
     expect(home).toContain("sciretriever-metadata-assembly-");
   });
+
+  it("enforces Crossref polite pool (concurrency 3, 10 req/s) only with valid mailto, keeping anonymous and invalid mailto in public pool (concurrency 1)", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "sciretriever-crossref-pool-"),
+    );
+    const keyPath = join(directory, "key.pem");
+    const certificatePath = join(directory, "cert.pem");
+    await promisify(execFile)("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-subj",
+      "/CN=api.crossref.org",
+      "-addext",
+      "subjectAltName=DNS:api.crossref.org",
+      "-days",
+      "1",
+      "-keyout",
+      keyPath,
+      "-out",
+      certificatePath,
+    ]);
+    const certificate = await readFile(certificatePath);
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let responseDelayMs = 120;
+    const seenMailto: (string | null)[] = [];
+    const server = createHttpsServer(
+      { key: await readFile(keyPath), cert: certificate },
+      async (request, response) => {
+        inFlight++;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        const parsed = new URL(request.url!, "https://api.crossref.org");
+        seenMailto.push(parsed.searchParams.get("mailto"));
+        await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
+        inFlight--;
+        const doi = parsed.pathname.replace(/^\/works\//u, "");
+        response.setHeader("content-type", "application/json");
+        response.end(
+          JSON.stringify({
+            status: "ok",
+            "message-type": "work",
+            message: {
+              DOI: doi,
+              title: [`Work ${doi}`],
+              type: "journal-article",
+            },
+          }),
+        );
+      },
+    );
+    const budget = new NetworkBudgetCoordinator();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("fixture unavailable");
+      const netOptions: MetadataAssemblyOptions = {
+        resolver: () => ["93.184.216.34"],
+        connection: {
+          connect: () =>
+            createConnection({ host: "127.0.0.1", port: address.port }),
+          tlsConnect: (options) => tlsConnect({ ...options, ca: certificate }),
+        },
+      };
+      const lookupDoi = (
+        registry: ReturnType<typeof assembleMetadataRegistry>,
+        doi: string,
+      ) =>
+        registry.service.lookupProvider({
+          provider_name: "crossref",
+          key: {
+            record_id: null,
+            identifiers: [{ namespace: "doi", value: doi }],
+          },
+          scan_limit: 1,
+        });
+
+      const acquireSpy = vi.spyOn(budget, "acquire");
+
+      // 1. Anonymous configuration: public pool, max 1 in-flight, no mailto.
+      const anonRegistry = assembleMetadataRegistry(
+        parseConfiguration('[sources.metadata.crossref]\nmode="anonymous"\n'),
+        emptyCredentials(),
+        budget,
+        netOptions,
+      );
+      peakInFlight = 0;
+      seenMailto.length = 0;
+      responseDelayMs = 150;
+      await Promise.all([
+        lookupDoi(anonRegistry, "10.5555/anon-1"),
+        lookupDoi(anonRegistry, "10.5555/anon-2"),
+        lookupDoi(anonRegistry, "10.5555/anon-3"),
+      ]);
+      expect(peakInFlight).toBe(1);
+      expect(seenMailto).toEqual([null, null, null]);
+      expect(acquireSpy).toHaveBeenCalledWith(
+        "crossref/api/rest",
+        "api.crossref.org",
+        expect.objectContaining({
+          maxConcurrency: 1,
+          minimumIntervalMs: 200,
+          windows: [{ requests: 5, durationMs: 1000 }],
+        }),
+        expect.any(Object),
+      );
+
+      // 2. Polite configuration with valid mailto on the SAME budget coordinator:
+      // separate polite pool, up to 3 in-flight concurrently, 10 req/s.
+      acquireSpy.mockClear();
+      const politeRegistry = assembleMetadataRegistry(
+        parseConfiguration(
+          '[sources.metadata.crossref]\nmode="polite"\nmailto="owner@example.test"\n',
+        ),
+        emptyCredentials(),
+        budget,
+        netOptions,
+      );
+      peakInFlight = 0;
+      seenMailto.length = 0;
+      responseDelayMs = 350;
+      await Promise.all([
+        lookupDoi(politeRegistry, "10.5555/polite-1"),
+        lookupDoi(politeRegistry, "10.5555/polite-2"),
+        lookupDoi(politeRegistry, "10.5555/polite-3"),
+        lookupDoi(politeRegistry, "10.5555/polite-4"),
+        lookupDoi(politeRegistry, "10.5555/polite-5"),
+      ]);
+      expect(peakInFlight).toBe(3);
+      expect(seenMailto).toEqual(Array(5).fill("owner@example.test"));
+      expect(acquireSpy).toHaveBeenCalledWith(
+        "crossref/api/rest-polite",
+        "api.crossref.org",
+        expect.objectContaining({
+          maxConcurrency: 3,
+          minimumIntervalMs: 100,
+          windows: [{ requests: 10, durationMs: 1000 }],
+        }),
+        expect.any(Object),
+      );
+
+      // 3. Invalid mailto: refused by configuration parser, and even if passed
+      // directly into assembly it must fall back to the public pool (concurrency 1).
+      expect(() =>
+        parseConfiguration(
+          '[sources.metadata.crossref]\nmode="polite"\nmailto="not-an-email"\n',
+        ),
+      ).toThrow();
+      acquireSpy.mockClear();
+      const baseConfig = parseConfiguration("");
+      const badMailtoConfig = {
+        ...baseConfig,
+        sources: {
+          ...baseConfig.sources,
+          metadata: {
+            ...baseConfig.sources.metadata,
+            crossref: { mode: "polite", mailto: "not-an-email" },
+          },
+        },
+      };
+      const badMailtoRegistry = assembleMetadataRegistry(
+        badMailtoConfig,
+        emptyCredentials(),
+        budget,
+        netOptions,
+      );
+      peakInFlight = 0;
+      seenMailto.length = 0;
+      responseDelayMs = 150;
+      await Promise.all([
+        lookupDoi(badMailtoRegistry, "10.5555/bad-1"),
+        lookupDoi(badMailtoRegistry, "10.5555/bad-2"),
+      ]);
+      expect(peakInFlight).toBe(1);
+      expect(seenMailto).toEqual([null, null]);
+      expect(acquireSpy).toHaveBeenCalledWith(
+        "crossref/api/rest",
+        "api.crossref.org",
+        expect.objectContaining({
+          maxConcurrency: 1,
+          minimumIntervalMs: 200,
+        }),
+        expect.any(Object),
+      );
+    } finally {
+      budget.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

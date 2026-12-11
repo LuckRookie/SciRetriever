@@ -215,12 +215,7 @@ Crossref 只传播成员登记的 link 与 license metadata：有 link 不证明
 
 ## 10. 当前实现边界
 
-当前 `CrossrefAdapter` 实现领域搜索与 DOI exact lookup，按普通配置选择 public 或 polite
-scope/policy，并在 polite 模式使用已校验的 contact identity。它解析 query/filter/cursor、嵌套
-作者/日期/标识符、来源 reference text 与结构化 cited identifier，以及受控 `link`/`resource`/
-license 资产线索；生产 registry 注入共享 `HttpClient` 与 Access Coordinator。当前不把 Crossref
-计数变成引用边，也不提供独立 PDF downloader：Acquisition 只消费已经保存的中性 hint 并重新
-执行网络与 PDF 验证。实现证据为离线 fake/fixture；本轮没有访问 Crossref 或任何返回的 PDF。
+当前 [CrossrefRestAdapter](../../../apps/server/src/providers/crossref/metadata.ts) 实现领域搜索与 DOI exact lookup，按普通配置选择 public 或 polite 池的 quota 组与限额（public 池 `crossref/api/rest`：并发 1、5 req/s、最小间隔 200 ms；polite 池 `crossref/api/rest-polite`：并发 3、10 req/s、最小间隔 100 ms），仅在 `mode = "polite"` 且 `mailto` 通过邮箱校验时进入 polite 池并在请求中携带 `mailto`，匿名或 `mailto` 无效时一律落回 public 池。它解析 query/filter/cursor、嵌套作者/日期/标识符、来源 reference text 与结构化 cited identifier，以及受控 `link`/`resource`/license 资产线索；生产 registry 注入共享 `NetworkBudgetCoordinator` 与受控 HTTP 传输，按 `Retry-After` 执行 429/403 退避，当前不按响应头 `x-concurrency-limit` 动态下调并发。当前不把 Crossref 计数变成引用边，也不提供独立 PDF downloader：Acquisition 只消费已经保存的中性 hint 并重新执行网络与 PDF 验证。实现证据为离线 fake/fixture；本轮没有访问 Crossref 或任何返回的 PDF。
 
 ## 11. TypeScript 查询排序
 

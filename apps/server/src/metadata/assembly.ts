@@ -14,7 +14,12 @@ import { createAgentTransport } from "../network/http.js";
 import type { Resolver } from "../network/policy.js";
 import { ArxivRestAdapter } from "../providers/arxiv/metadata.js";
 import { CoreRestAdapter } from "../providers/core/metadata.js";
+import {
+  services as crossrefServices,
+  validCrossrefMailto,
+} from "../providers/crossref/definition.js";
 import { CrossrefRestAdapter } from "../providers/crossref/metadata.js";
+import type { ServiceDefinition } from "../providers/contracts.js";
 import { DataCiteRestAdapter } from "../providers/datacite/metadata.js";
 import { ElsevierRestAdapter } from "../providers/elsevier/metadata.js";
 import { EuropePmcRestAdapter } from "../providers/europe-pmc/metadata.js";
@@ -230,8 +235,17 @@ function providerTransport(
   coordinator: NetworkBudgetCoordinator,
   options: MetadataAssemblyOptions,
   network: OrdinaryConfiguration["network"],
+  initialService?: ServiceDefinition,
 ): MetadataTransport {
   const expectedOrigin = new URL(baseUrl).origin;
+  const host = new URL(baseUrl).hostname;
+  const maxHostConcurrency = Math.max(
+    2,
+    ...Object.values(PROVIDER_SERVICES)
+      .filter((s) => new URL(s.endpoint).hostname === host)
+      .map((s) => s.policy.maxConcurrency),
+  );
+  const service = initialService ?? metadataService(provider, baseUrl);
   const injected = options.transportFactory?.(provider, expectedOrigin);
   const raw = injected
     ? null
@@ -257,14 +271,17 @@ function providerTransport(
           ],
         },
         coordinator,
-        scope: metadataService(provider, baseUrl).quotaGroup,
+        scope: service.quotaGroup,
         resolveAccess: (url) => {
-          const service = metadataService(provider, url);
-          return { scope: service.quotaGroup, limits: service.policy };
+          const resolved = metadataService(provider, url);
+          return {
+            scope: resolved.quotaGroup,
+            limits: { ...resolved.policy, maxHostConcurrency },
+          };
         },
         limits: {
-          ...metadataService(provider, baseUrl).policy,
-          maxHostConcurrency: 2,
+          ...service.policy,
+          maxHostConcurrency,
           maxResponseBytes: 4_194_304,
           maxRedirects: 0,
           maxRetries: options.maxRetries ?? 1,
@@ -359,7 +376,11 @@ export function assembleMetadataRegistry(
     if (includeReference && typeof adapter.open_reference_query === "function")
       references.push(adapter as ReferenceQueryPort);
   };
-  const transport = (provider: ProviderName, base: string) =>
+  const transport = (
+    provider: ProviderName,
+    base: string,
+    initialService?: ServiceDefinition,
+  ) =>
     providerTransport(
       provider,
       base,
@@ -367,17 +388,27 @@ export function assembleMetadataRegistry(
       coordinator,
       options,
       configuration.network,
+      initialService,
     );
 
   const crossref = configuration.sources.metadata.crossref as {
     readonly mode?: string;
     readonly mailto?: string | null;
   } | null;
+  const crossrefMailto =
+    crossref?.mode === "polite" ? validCrossrefMailto(crossref.mailto) : null;
+  const crossrefService = crossrefMailto
+    ? crossrefServices["crossref-rest-polite"]
+    : metadataService("crossref");
   add(
     new CrossrefRestAdapter({
-      transport: transport("crossref", metadataService("crossref").endpoint),
-      origin: metadataService("crossref").endpoint,
-      mailto: crossref?.mode === "polite" ? (crossref.mailto ?? null) : null,
+      transport: transport(
+        "crossref",
+        crossrefService.endpoint,
+        crossrefService,
+      ),
+      origin: crossrefService.endpoint,
+      mailto: crossrefMailto,
     }),
   );
   add(

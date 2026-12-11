@@ -15,7 +15,7 @@ import {
   JsonMetadataAdapter,
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
-import { services } from "./definition.js";
+import { services, validCrossrefMailto } from "./definition.js";
 import { parseCrossrefRecord } from "./record.js";
 interface CrossrefPage {
   readonly items: readonly unknown[];
@@ -101,11 +101,9 @@ export class CrossrefRestAdapter
     )
       throw new TypeError("Crossref origin must be an HTTPS origin");
     this.size = pageSize(options.pageSize);
-    this.mailto = options.mailto?.trim() || null;
-    if (
-      this.mailto !== null &&
-      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(this.mailto)
-    )
+    const rawMailto = options.mailto?.trim() || null;
+    this.mailto = rawMailto === null ? null : validCrossrefMailto(rawMailto);
+    if (rawMailto !== null && this.mailto === null)
       throw new TypeError("Crossref mailto is invalid");
     this.observationId = options.observationId ?? randomUUID;
     this.provenanceId = options.provenanceId ?? randomUUID;

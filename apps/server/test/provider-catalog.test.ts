@@ -93,6 +93,32 @@ describe("provider catalog production consumers", () => {
       publicWebService("https://journals.plos.org/article/file").policy
         .minimumIntervalMs,
     ).toBe(30_000);
+    // Crossref selects separate public and polite pools based on valid mailto.
+    const crossrefPublic = metadataService(
+      "crossref",
+      "https://api.crossref.org/works/10.5555/a",
+    );
+    const crossrefPolite = metadataService(
+      "crossref",
+      "https://api.crossref.org/works/10.5555/a?mailto=owner@example.test",
+    );
+    const crossrefInvalidMailto = metadataService(
+      "crossref",
+      "https://api.crossref.org/works/10.5555/a?mailto=not-an-email",
+    );
+    expect(crossrefPublic.quotaGroup).toBe("crossref/api/rest");
+    expect(crossrefPublic.policy).toMatchObject({
+      maxConcurrency: 1,
+      minimumIntervalMs: 200,
+      windows: [{ requests: 5, durationMs: 1000 }],
+    });
+    expect(crossrefPolite.quotaGroup).toBe("crossref/api/rest-polite");
+    expect(crossrefPolite.policy).toMatchObject({
+      maxConcurrency: 3,
+      minimumIntervalMs: 100,
+      windows: [{ requests: 10, durationMs: 1000 }],
+    });
+    expect(crossrefInvalidMailto.quotaGroup).toBe("crossref/api/rest");
     for (const service of Object.values(PROVIDER_SERVICES)) {
       expect(service.coverage).not.toBe("");
       expect(service.policyBasis).not.toBe("");
