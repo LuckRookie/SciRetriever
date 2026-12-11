@@ -23,6 +23,8 @@ import {
 import { TranslationCache } from "../src/translation/cache.js";
 import {
   DOCUMENT_TRANSLATION_GLOSSARY_PROMPT_VERSION,
+  TRANSLATION_FORMULA_DIAGNOSTIC_MAX_CHARS,
+  TRANSLATION_FORMULA_DIAGNOSTIC_MAX_SPANS,
   canonicalMathSpan,
   countGlossaryMissedUnits,
   documentGlossarySystem,
@@ -30,6 +32,7 @@ import {
   documentUnitKey,
   filterGlossaryForTexts,
   formulaMismatch,
+  formulaMismatchDiagnostic,
   glossaryDigest,
   mathSpans,
   mathSpansMatch,
@@ -1214,6 +1217,181 @@ it("waits jittered backoff or Retry-After before retrying translateUnits on retr
   } finally {
     vi.useRealTimers();
     randomSpy.mockRestore();
+    await runtime.close();
+    await cache.close();
+  }
+});
+
+it("classifies translateUnits rejections by reason and bounds formula mismatch diagnostics", async () => {
+  // 1. Direct checks on formulaMismatchDiagnostic: count_only and span/char caps.
+  const repeatedSource = "Measured $E_1$ and $T_c$.";
+  const repeatedTr = "测得 $E_1$、$T_c$ 以及 $E_1$。";
+  const repeatedDiag = formulaMismatchDiagnostic(
+    "u-repeat",
+    repeatedSource,
+    repeatedTr,
+    formulaMismatch(repeatedSource, repeatedTr)!,
+  );
+  expect(repeatedDiag).toEqual({
+    unit_id: "u-repeat",
+    missing: [],
+    unexpected: ["$E_1$"],
+    count_only: true,
+  });
+
+  const droppedSource = "Measured $E_1$ and $T_c$.";
+  const droppedTr = "测得 $E_1$。";
+  const droppedDiag = formulaMismatchDiagnostic(
+    "u-drop",
+    droppedSource,
+    droppedTr,
+    formulaMismatch(droppedSource, droppedTr)!,
+  );
+  expect(droppedDiag).toEqual({
+    unit_id: "u-drop",
+    missing: ["$T_c$"],
+    unexpected: [],
+    count_only: false,
+  });
+
+  // Cap at 10 spans per side and 120 code points per span.
+  const longSpan = `$${"a".repeat(150)}$`;
+  const manyFormulas = [
+    longSpan,
+    ...Array.from({ length: 12 }, (_, i) => `$f_{${i}}$`),
+  ];
+  const capSource = `Body text ${manyFormulas.join(" ")} end.`;
+  const capTr = "没有公式的译文。";
+  const capDiag = formulaMismatchDiagnostic(
+    "u-cap",
+    capSource,
+    capTr,
+    formulaMismatch(capSource, capTr)!,
+  );
+  expect(capDiag.count_only).toBe(false);
+  expect(capDiag.missing).toHaveLength(
+    TRANSLATION_FORMULA_DIAGNOSTIC_MAX_SPANS,
+  );
+  expect(capDiag.unexpected).toEqual([]);
+  for (const span of capDiag.missing) {
+    expect([...span].length).toBeLessThanOrEqual(
+      TRANSLATION_FORMULA_DIAGNOSTIC_MAX_CHARS,
+    );
+  }
+  expect(capDiag.missing.some((s) => [...s].length === 120)).toBe(true);
+  expect(JSON.stringify(capDiag)).not.toContain("Body text");
+  expect(JSON.stringify(capDiag)).not.toContain("没有公式");
+
+  // 2. translateUnits records per-unit rejection reasons across all branches.
+  const dir = await mkdtemp(join(tmpdir(), "translation-rejections-"));
+  dirs.push(dir);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  let mode: "mixed" | "truncated" | "remote" = "mixed";
+  const runtime = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider: "fixture",
+      model: "p/a",
+      capabilities: ["structured_text"],
+      reasoning: "medium",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: 10_000,
+      adapter: {
+        provider: "fixture",
+        model: "p/a",
+        execute: async (call): Promise<AgentResult> => {
+          if (mode === "truncated") throw new AgentFailure("agent-truncated");
+          if (mode === "remote")
+            throw new AgentFailure("agent-remote", false, { http_status: 400 });
+          const part = call.messages[1]!.parts[0]!;
+          const body = JSON.parse("text" in part ? part.text : "{}") as {
+            units: { id: string; text: string }[];
+          };
+          return {
+            kind: "structured",
+            value: {
+              translations: body.units.flatMap((u) => {
+                if (u.text.includes("$a$")) {
+                  return [{ id: u.id, translation: "译文：$a$ 与 $a$" }];
+                }
+                if (u.text.includes("EMPTY")) {
+                  return [{ id: u.id, translation: "   " }];
+                }
+                if (u.text.includes("OMIT")) {
+                  return [];
+                }
+                return [{ id: u.id, translation: `译文：${u.text}` }];
+              }),
+            },
+            provenance: {
+              provider: "fixture",
+              model: "p/a",
+              usage: { input_tokens: 20, output_tokens: 10 },
+            },
+          };
+        },
+      },
+    },
+  ]);
+  const service = new TranslationService({
+    models: ["p/a"],
+    defaultModel: "p/a",
+    runtime: () => runtime,
+    cache,
+  });
+  try {
+    const mixed = await service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [
+          { id: "ok", text: "Normal sentence." },
+          { id: "fm", text: "Formula $a$." },
+          { id: "em", text: "EMPTY sentence." },
+          { id: "om", text: "OMIT sentence." },
+        ],
+      },
+      "zh-Hans",
+      { force: true, retry: false },
+    );
+    expect(mixed.translations.has("ok")).toBe(true);
+    expect(mixed.rejections.has("ok")).toBe(false);
+    expect(mixed.rejections.get("fm")).toBe("formula_mismatch");
+    expect(mixed.rejections.get("em")).toBe("empty_answer");
+    expect(mixed.rejections.get("om")).toBe("unmatched_unit");
+    expect(mixed.formulaDiagnostics.get("fm")).toEqual({
+      unit_id: "fm",
+      missing: [],
+      unexpected: ["$a$"],
+      count_only: true,
+    });
+    expect(mixed.formulaDiagnostics.size).toBe(1);
+
+    mode = "truncated";
+    const trunc = await service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "tr", text: "Too long." }],
+      },
+      "zh-Hans",
+      { force: true, retry: false },
+    );
+    expect(trunc.rejections.get("tr")).toBe("truncated");
+
+    mode = "remote";
+    const err = await service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "oth", text: "Failing call." }],
+      },
+      "zh-Hans",
+      { force: true, retry: false },
+    );
+    expect(err.rejections.get("oth")).toBe("other");
+  } finally {
     await runtime.close();
     await cache.close();
   }

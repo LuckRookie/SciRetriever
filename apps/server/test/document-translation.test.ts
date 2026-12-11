@@ -365,7 +365,17 @@ it("leaves a unit missing when it is cut off even alone, without asking it again
       missing: 1,
       truncated: 1,
     });
-    expect(receipt.output.stats).toMatchObject({ truncated_units: 1 });
+    expect(receipt.output.stats).toMatchObject({
+      truncated_units: 1,
+      rejections: {
+        formula_mismatch: 0,
+        truncated: 1,
+        unmatched_unit: 0,
+        empty_answer: 0,
+        other: 0,
+      },
+      formula_mismatches: [],
+    });
     // Alone, it was asked exactly once.
     expect(
       e.requests.filter(
@@ -1418,6 +1428,148 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
     await e.close();
   }
 }, 30_000);
+
+it("records per-reason rejection counts and bounded formula mismatch diagnostics (count_only vs dropped) in step stats and archive_issues.detail_json", async () => {
+  const e = await fixture();
+  try {
+    e.setText(
+      [
+        "# Abstract",
+        "Reaction pathway involves $E_{1}=h\\nu$ and $k_{B}T$ under vacuum.",
+        "# Introduction",
+        "Critical temperature reaches $T_{c}=300\\,\\mathrm{K}$ at $P=1\\,\\mathrm{atm}$.",
+        "# Methods",
+        "Sample preparation takes two hours.",
+        "# Results",
+        "Diffraction peaks remain sharp.",
+        "# Conclusion",
+        "Synthetic summary holds cleanly.",
+        "# References",
+        "[1] Example synthetic reference.",
+      ].join("\n\n") + "\n",
+    );
+    e.setTranslation((input) => ({
+      translations: input.units.flatMap((u) => {
+        // Repeats an existing source formula an extra time -> count_only: true.
+        if (u.text.includes("$E_{1}=h\\nu$")) {
+          return [
+            {
+              id: u.id,
+              translation:
+                "译文：反应路径涉及 $E_{1}=h\\nu$、$k_{B}T$ 以及重复的 $E_{1}=h\\nu$。",
+            },
+          ];
+        }
+        // Drops one source formula -> count_only: false with missing TeX.
+        if (u.text.includes("$T_{c}=300\\,\\mathrm{K}$")) {
+          return [
+            {
+              id: u.id,
+              translation: "译文：在 $P=1\\,\\mathrm{atm}$ 下测得临界温度。",
+            },
+          ];
+        }
+        // Empty answer -> empty_answer.
+        if (u.text.includes("Sample preparation")) {
+          return [{ id: u.id, translation: "   " }];
+        }
+        // Omitted from response -> unmatched_unit.
+        if (u.text.includes("Diffraction peaks")) {
+          return [];
+        }
+        return [{ id: u.id, translation: `译文：${u.text}` }];
+      }),
+    }));
+    await e.submit("translate-rejection-diagnostics");
+    const receipt = (await step(e))!;
+    expect(receipt).toMatchObject({
+      status: "failed",
+      reason: "translation-incomplete",
+    });
+
+    const expectedRejections = {
+      formula_mismatch: 2,
+      truncated: 0,
+      unmatched_unit: 1,
+      empty_answer: 1,
+      other: 0,
+    };
+    expect(receipt.output.stats).toMatchObject({
+      rejections: expectedRejections,
+    });
+    expect(receipt.output.translation).toMatchObject({
+      status: "partial",
+      missing: 4,
+      rejections: expectedRejections,
+    });
+
+    const mismatches = (
+      receipt.output.stats as {
+        formula_mismatches: {
+          unit_id: string;
+          missing: string[];
+          unexpected: string[];
+          count_only: boolean;
+        }[];
+      }
+    ).formula_mismatches;
+    expect(mismatches).toHaveLength(2);
+    expect(mismatches).toEqual([
+      {
+        unit_id: expect.any(String),
+        missing: [],
+        unexpected: ["$E_{1}=h\\nu$"],
+        count_only: true,
+      },
+      {
+        unit_id: expect.any(String),
+        missing: ["$T_{c}=300\\,\\mathrm{K}$"],
+        unexpected: [],
+        count_only: false,
+      },
+    ]);
+    expect(
+      (receipt.output.translation as { formula_mismatches: unknown })
+        .formula_mismatches,
+    ).toEqual(mismatches);
+
+    // Check archive_issues.detail_json directly in SQLite and verify no prose leaks.
+    const db = new DatabaseSync(join(e.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const issueRow = db
+        .prepare(
+          "SELECT reason, detail_json FROM archive_issues WHERE literature_id=? AND step='translate'",
+        )
+        .get(e.id) as { reason: string; detail_json: string } | undefined;
+      expect(issueRow).toBeDefined();
+      expect(issueRow!.reason).toBe("translation-incomplete");
+      const detail = JSON.parse(issueRow!.detail_json) as {
+        stats: {
+          rejections: typeof expectedRejections;
+          formula_mismatches: typeof mismatches;
+        };
+        translation: {
+          rejections: typeof expectedRejections;
+          formula_mismatches: typeof mismatches;
+        };
+      };
+      expect(detail.stats.rejections).toEqual(expectedRejections);
+      expect(detail.stats.formula_mismatches).toEqual(mismatches);
+      expect(detail.translation.rejections).toEqual(expectedRejections);
+      expect(detail.translation.formula_mismatches).toEqual(mismatches);
+      expect(issueRow!.detail_json).not.toContain("Reaction pathway");
+      expect(issueRow!.detail_json).not.toContain("反应路径");
+      expect(issueRow!.detail_json).not.toContain("Critical temperature");
+      expect(issueRow!.detail_json).not.toContain("临界温度");
+    } finally {
+      db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 0);
 
 /** Two accepted PDF pages; the parser and page inspections remain synthetic ports. */
 function twoPagePdf() {

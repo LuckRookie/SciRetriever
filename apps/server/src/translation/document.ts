@@ -38,11 +38,16 @@ import { DocumentLayersStore } from "../layers/document.js";
 import {
   TranslationError,
   countGlossaryMissedUnits,
+  formulaMismatch,
+  formulaMismatchDiagnostic,
   mathSpansMatch,
   scanMathSpans,
   waitForTranslationRetry,
   type DocumentGlossaryInput,
   type FormulaMismatch,
+  type FormulaMismatchDiagnostic,
+  type TranslationRejectionCounts,
+  type TranslationRejectionReason,
   type TranslationService,
   type UnitTranslationUsage,
 } from "./service.js";
@@ -819,6 +824,8 @@ export class DocumentTranslationService {
         truncated: number;
         repair_rounds: number;
         repaired: number;
+        rejections: TranslationRejectionCounts;
+        formula_mismatches: readonly FormulaMismatchDiagnostic[];
         usage: UnitTranslationUsage;
         sha256: string | null;
         glossary: {
@@ -846,6 +853,8 @@ export class DocumentTranslationService {
           truncated: extra.truncated,
           repair_rounds: extra.repair_rounds,
           repaired: extra.repaired,
+          rejections: extra.rejections,
+          formula_mismatches: extra.formula_mismatches,
           glossary: extra.glossary,
           sha256: extra.sha256,
         },
@@ -868,6 +877,8 @@ export class DocumentTranslationService {
           truncated_units: extra.truncated,
           repair_rounds: extra.repair_rounds,
           repaired_units: extra.repaired,
+          rejections: extra.rejections,
+          formula_mismatches: extra.formula_mismatches,
           same_language: status === "same-language",
           glossary_terms: extra.glossary.terms,
           glossary_used_layers: extra.glossary.used_layers,
@@ -877,6 +888,13 @@ export class DocumentTranslationService {
       };
     };
     const none = { calls: 0, input_tokens: 0, output_tokens: 0 };
+    const noRejections: TranslationRejectionCounts = {
+      formula_mismatch: 0,
+      truncated: 0,
+      unmatched_unit: 0,
+      empty_answer: 0,
+      other: 0,
+    };
     const noGlossary = {
       terms: 0,
       used_layers: false,
@@ -924,6 +942,8 @@ export class DocumentTranslationService {
             truncated: 0,
             repair_rounds: 0,
             repaired: 0,
+            rejections: noRejections,
+            formula_mismatches: [],
             usage: none,
             sha256: stored.sha256,
             glossary: {
@@ -964,6 +984,8 @@ export class DocumentTranslationService {
         truncated: 0,
         repair_rounds: 0,
         repaired: 0,
+        rejections: noRejections,
+        formula_mismatches: [],
         usage: none,
         sha256: row.sha256,
         glossary: noGlossary,
@@ -1175,6 +1197,8 @@ export class DocumentTranslationService {
     );
     const truncatedIds = new Set<string>();
     const formulaFeedback = new Map<string, FormulaMismatch>();
+    const rejectionReasons = new Map<string, TranslationRejectionReason>();
+    const formulaDiagnostics = new Map<string, FormulaMismatchDiagnostic>();
     const pendingBackoff = new Map<string, number>();
     const runBatches = async (
       roundBatches: readonly SourceUnit[][],
@@ -1242,6 +1266,16 @@ export class DocumentTranslationService {
             for (const [id, mismatch] of result.mismatches)
               formulaFeedback.set(id, mismatch);
           }
+          if (result.rejections) {
+            for (const [id, reason] of result.rejections) {
+              rejectionReasons.set(id, reason);
+              if (reason !== "formula_mismatch") formulaDiagnostics.delete(id);
+            }
+          }
+          if (result.formulaDiagnostics) {
+            for (const [id, diag] of result.formulaDiagnostics)
+              formulaDiagnostics.set(id, diag);
+          }
           if (result.remoteFailures?.size) {
             for (const [id, backoff] of result.remoteFailures)
               pendingBackoff.set(
@@ -1263,6 +1297,8 @@ export class DocumentTranslationService {
             if (hit && mathSpansMatch(u.source, hit.translation)) {
               formulaFeedback.delete(u.unit_id);
               pendingBackoff.delete(u.unit_id);
+              rejectionReasons.delete(u.unit_id);
+              formulaDiagnostics.delete(u.unit_id);
               done.set(u.unit_id, {
                 unit_id: u.unit_id,
                 segment_ids: u.segment_ids,
@@ -1271,6 +1307,24 @@ export class DocumentTranslationService {
                 model: hit.model,
                 prompt_version: DOCUMENT_TRANSLATION_PROMPT_VERSION,
               });
+            } else if (hit) {
+              const mismatch = formulaMismatch(u.source, hit.translation);
+              if (mismatch) {
+                formulaFeedback.set(u.unit_id, mismatch);
+                rejectionReasons.set(u.unit_id, "formula_mismatch");
+                formulaDiagnostics.set(
+                  u.unit_id,
+                  formulaMismatchDiagnostic(
+                    u.unit_id,
+                    u.source,
+                    hit.translation,
+                    mismatch,
+                  ),
+                );
+              } else {
+                rejectionReasons.set(u.unit_id, "other");
+                formulaDiagnostics.delete(u.unit_id);
+              }
             }
           }
         }
@@ -1338,6 +1392,23 @@ export class DocumentTranslationService {
             signal,
           )
         : null;
+    const rejectionCounts = {
+      formula_mismatch: 0,
+      truncated: 0,
+      unmatched_unit: 0,
+      empty_answer: 0,
+      other: 0,
+    };
+    const formulaMismatches: FormulaMismatchDiagnostic[] = [];
+    for (const u of units) {
+      if (done.has(u.unit_id)) continue;
+      const reason = rejectionReasons.get(u.unit_id) ?? "other";
+      rejectionCounts[reason]++;
+      if (reason === "formula_mismatch") {
+        const diag = formulaDiagnostics.get(u.unit_id);
+        if (diag) formulaMismatches.push(diag);
+      }
+    }
     const output = summary(status, out, {
       reused,
       requested: wanted.length,
@@ -1345,6 +1416,8 @@ export class DocumentTranslationService {
       truncated: truncatedIds.size,
       repair_rounds: repairRounds,
       repaired,
+      rejections: rejectionCounts,
+      formula_mismatches: formulaMismatches,
       usage: {
         calls,
         input_tokens: inputTokens,

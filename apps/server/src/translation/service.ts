@@ -175,6 +175,60 @@ export interface FormulaMismatch {
   readonly missing: readonly string[];
   readonly unexpected: readonly string[];
 }
+export type TranslationRejectionReason =
+  | "formula_mismatch"
+  | "truncated"
+  | "unmatched_unit"
+  | "empty_answer"
+  | "other";
+export interface TranslationRejectionCounts {
+  readonly formula_mismatch: number;
+  readonly truncated: number;
+  readonly unmatched_unit: number;
+  readonly empty_answer: number;
+  readonly other: number;
+}
+export interface FormulaMismatchDiagnostic {
+  readonly unit_id: string;
+  readonly missing: readonly string[];
+  readonly unexpected: readonly string[];
+  readonly count_only: boolean;
+}
+export const TRANSLATION_FORMULA_DIAGNOSTIC_MAX_SPANS = 10;
+export const TRANSLATION_FORMULA_DIAGNOSTIC_MAX_CHARS = 120;
+function clipFormulaSpan(span: string): string {
+  const chars = [...span];
+  return chars.length <= TRANSLATION_FORMULA_DIAGNOSTIC_MAX_CHARS
+    ? span
+    : chars.slice(0, TRANSLATION_FORMULA_DIAGNOSTIC_MAX_CHARS).join("");
+}
+/**
+ * Build a bounded diagnostic record for a formula-rejected unit (spec 9.3):
+ * only `unit_id`, at most 10 missing/unexpected original TeX spans (each at
+ * most 120 code points), and `count_only` (whether both sides have the same
+ * deduplicated canonical formula set). Never records other body or translated text.
+ */
+export function formulaMismatchDiagnostic(
+  unit_id: string,
+  source: string,
+  translation: string,
+  mismatch: FormulaMismatch,
+): FormulaMismatchDiagnostic {
+  const srcSet = new Set(mathSpans(source).map(canonicalMathSpan));
+  const trSet = new Set(mathSpans(translation).map(canonicalMathSpan));
+  const count_only =
+    srcSet.size === trSet.size && [...srcSet].every((span) => trSet.has(span));
+  return {
+    unit_id,
+    missing: mismatch.missing
+      .slice(0, TRANSLATION_FORMULA_DIAGNOSTIC_MAX_SPANS)
+      .map(clipFormulaSpan),
+    unexpected: mismatch.unexpected
+      .slice(0, TRANSLATION_FORMULA_DIAGNOSTIC_MAX_SPANS)
+      .map(clipFormulaSpan),
+    count_only,
+  };
+}
 /**
  * Compare source and translated math multisets under `canonicalMathSpan`.
  * Returns null when every formula matches, or the original missing/unexpected
@@ -631,6 +685,10 @@ export class TranslationService {
     truncated: string[];
     /** Per-unit formula mismatch from the last rejected attempt, for repair feedback. */
     mismatches: Map<string, FormulaMismatch>;
+    /** Per-unit rejection reason from the last rejected attempt of each unaccepted unit. */
+    rejections: Map<string, TranslationRejectionReason>;
+    /** Bounded formula-mismatch diagnostics for units whose last rejection was `formula_mismatch`. */
+    formulaDiagnostics: Map<string, FormulaMismatchDiagnostic>;
     /** Units whose call ended with a retryable remote failure (for repair-round backoff). */
     remoteFailures?: Map<string, RemoteRetryBackoff>;
   }> {
@@ -641,6 +699,8 @@ export class TranslationService {
       keys = new Map<string, string>(),
       sources = new Map<string, string>(),
       mismatches = new Map<string, FormulaMismatch>(),
+      rejections = new Map<string, TranslationRejectionReason>(),
+      formulaDiagnostics = new Map<string, FormulaMismatchDiagnostic>(),
       remoteFailures = new Map<string, RemoteRetryBackoff>(),
       digest = glossaryDigest(batch.glossary);
     let calls = 0,
@@ -667,6 +727,8 @@ export class TranslationService {
         usage: usage(),
         truncated: [],
         mismatches,
+        rejections,
+        formulaDiagnostics,
         remoteFailures,
       };
     const { model, runtime } = this.ready(null);
@@ -755,7 +817,10 @@ export class TranslationService {
           );
         if (error instanceof AgentFailure && error.code === "agent-truncated") {
           if (group.length === 1) {
-            truncated.push(group[0]!.id);
+            const id = group[0]!.id;
+            truncated.push(id);
+            rejections.set(id, "truncated");
+            formulaDiagnostics.delete(id);
             return;
           }
           const half = Math.ceil(group.length / 2);
@@ -780,38 +845,67 @@ export class TranslationService {
             }
           }
           await ask(group, false, groupFeedback);
-        } else if (retryable) {
-          for (const w of group) remoteFailures.set(w.id, retryable);
+        } else {
+          for (const w of group) {
+            if (retryable) remoteFailures.set(w.id, retryable);
+            rejections.set(w.id, "other");
+            formulaDiagnostics.delete(w.id);
+          }
         }
         return;
       }
-      const seen = new Set<string>();
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const r = row as { id?: unknown; translation?: unknown };
-        const id = typeof r.id === "string" ? short.get(r.id) : undefined;
-        if (
-          !id ||
-          seen.has(id) ||
-          typeof r.translation !== "string" ||
-          !r.translation.trim()
-        )
-          continue;
-        seen.add(id);
-        const translation = r.translation.trim();
-        // A formula changed, added or lost means the unit is not translated.
-        const mismatch = formulaMismatch(sources.get(id)!, translation);
-        if (mismatch) {
-          mismatches.set(id, mismatch);
-          continue;
+      if (!Array.isArray(rows)) {
+        for (const w of group) {
+          if (!translations.has(w.id)) {
+            rejections.set(w.id, "other");
+            formulaDiagnostics.delete(w.id);
+          }
         }
-        mismatches.delete(id);
-        remoteFailures.delete(id);
-        translations.set(id, { translation, model });
-        await this.options.cache.put(keys.get(id)!, {
-          translation,
-          target_language: language,
-          model,
-        });
+      } else {
+        const seen = new Set<string>();
+        const emptyIds = new Set<string>();
+        for (const row of rows) {
+          const r = row as { id?: unknown; translation?: unknown };
+          const id = typeof r.id === "string" ? short.get(r.id) : undefined;
+          if (!id || seen.has(id)) continue;
+          if (typeof r.translation !== "string" || !r.translation.trim()) {
+            emptyIds.add(id);
+            continue;
+          }
+          seen.add(id);
+          emptyIds.delete(id);
+          const translation = r.translation.trim();
+          // A formula changed, added or lost means the unit is not translated.
+          const src = sources.get(id)!;
+          const mismatch = formulaMismatch(src, translation);
+          if (mismatch) {
+            mismatches.set(id, mismatch);
+            rejections.set(id, "formula_mismatch");
+            formulaDiagnostics.set(
+              id,
+              formulaMismatchDiagnostic(id, src, translation, mismatch),
+            );
+            continue;
+          }
+          mismatches.delete(id);
+          formulaDiagnostics.delete(id);
+          rejections.delete(id);
+          remoteFailures.delete(id);
+          translations.set(id, { translation, model });
+          await this.options.cache.put(keys.get(id)!, {
+            translation,
+            target_language: language,
+            model,
+          });
+        }
+        for (const w of group) {
+          if (translations.has(w.id) || seen.has(w.id)) continue;
+          rejections.set(
+            w.id,
+            emptyIds.has(w.id) ? "empty_answer" : "unmatched_unit",
+          );
+          formulaDiagnostics.delete(w.id);
+        }
       }
       const missing = group.filter((w) => !translations.has(w.id));
       if (missing.length && retry) await ask(missing, false, mismatches);
@@ -822,6 +916,8 @@ export class TranslationService {
       usage: usage(),
       truncated,
       mismatches,
+      rejections,
+      formulaDiagnostics,
       remoteFailures,
     };
   }
