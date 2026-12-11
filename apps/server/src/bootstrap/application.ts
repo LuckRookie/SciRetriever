@@ -601,6 +601,8 @@ export interface ApplicationOptions {
   readonly importSessions?: ImportSessionOptions;
   /** Poll timing seam; null gives isolated tests explicit ownership of index phases. */
   readonly indexRefreshIntervalMs?: number | null;
+  /** Skip automatic background index refresh startup for explicit one-shot maintenance commands. */
+  readonly autoStartIndexRefresh?: boolean;
   readonly networkBudget?: NetworkBudgetCoordinator;
   /** Portal-coordinated resource gate in multi-account portal mode (spec 10-accounts.md §11.2). */
   readonly portalGate?: PortalResourceGate;
@@ -975,6 +977,13 @@ async function createApplicationOwned(
   const stateStop = new AbortController();
   const catalogPath =
     configuration.paths.catalog_path ?? join(home, "catalog.sqlite");
+  const readLane = options.readLane ?? new SqliteReadLane();
+  const taskDetailCacheDirectory = join(
+    home,
+    ".sciretriever",
+    "cache",
+    "task-detail",
+  );
   const networkBudget = options.networkBudget ?? new NetworkBudgetCoordinator();
   // In portal mode, system-layer Agents and Parsing are gated by the portal's
   // `model` / `parsing` pools while account-layer services keep process-local
@@ -1064,6 +1073,7 @@ async function createApplicationOwned(
         () => writes.close(),
         () => files?.close(),
         () => database?.close(),
+        () => (options.readLane ? undefined : readLane.close()),
       ];
       for (const release of releases) {
         try {
@@ -1079,13 +1089,8 @@ async function createApplicationOwned(
   };
   try {
     database = new SqliteWorker(catalogPath, writes, {
-      ...(options.readLane ? { readLane: options.readLane } : {}),
-      taskDetailCacheDirectory: join(
-        home,
-        ".sciretriever",
-        "cache",
-        "task-detail",
-      ),
+      readLane,
+      taskDetailCacheDirectory,
       maxTags: configuration.tags.max_per_literature,
       archiveProfile: configuration.parsing.archive_profile,
       ...(options.onLibraryCountChanged
@@ -2105,8 +2110,11 @@ async function createApplicationOwned(
         processorRead,
       );
     // Full-generation validation can occupy a worker synchronously. Keep its
-    // generation/repair state on one dedicated worker, sharing business admission.
+    // generation/repair state on one dedicated worker, sharing business admission
+    // and the long-read lane so long reads stay off the short/writer worker.
     indexDatabase = new SqliteWorker(catalogPath, writes, {
+      readLane,
+      taskDetailCacheDirectory,
       maxTags: configuration.tags.max_per_literature,
       archiveProfile: configuration.parsing.archive_profile,
     });
@@ -2166,6 +2174,12 @@ async function createApplicationOwned(
       indexDatabase,
       configuration.translation.target_language,
     );
+    // Keep short retrieval status/revision probes off indexDatabase so they never
+    // queue behind synchronous full-generation validation, repair, or publication.
+    const indexReadStorage = new RetrievalStorageClient(
+      database,
+      configuration.translation.target_language,
+    );
     retrievalIndex = new RetrievalIndexService(
       indexStorage,
       documentRead,
@@ -2176,18 +2190,18 @@ async function createApplicationOwned(
     indexRefresh = new IndexRefreshService(
       catalogPath,
       retrievalIndex,
-      () => indexStorage.revision(),
+      () => indexReadStorage.revision(),
       options.indexRefreshIntervalMs === null
         ? undefined
         : {
-            inspect: () => indexStorage.state(),
+            inspect: () => indexReadStorage.state(),
             interval_ms: options.indexRefreshIntervalMs ?? 5000,
           },
-      () => indexStorage.active(),
-      () => indexStorage.ruleStatus(),
+      () => indexReadStorage.active(),
+      () => indexReadStorage.ruleStatus(),
       () => importSessions?.isMetadataImportActive() === true,
     );
-    await indexRefresh.start();
+    if (options.autoStartIndexRefresh !== false) await indexRefresh.start();
     // One process-wide acquisition port, built here and shared by every caller: the
     // CLI, the durable job runtime and any future frontend must not assemble their own
     // isolated acquisition loop. The completion orchestration is constructed later,

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,11 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { parseLibrarySearchRequest } from "@sciretriever/contracts";
+import { createApplication } from "../src/bootstrap/application.js";
+import { runCli } from "../src/cli/main.js";
 import { createLogger } from "../src/logging/index.js";
 import { finishIntake, startIntake } from "../src/literature/intake.js";
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
 import { CatalogWriteAdmission } from "../src/storage/write-admission.js";
 import { initializeCurrentCatalog } from "../src/storage/sqlite/catalog-layout.js";
+import { RetrievalStorageClient } from "../src/storage/sqlite/retrieval-client.js";
 import {
   replayTaskDetail,
   TaskDetailCache,
@@ -97,12 +101,19 @@ function trackWorkers() {
     .spyOn(Worker.prototype, "postMessage")
     .mockImplementation(function (
       this: Worker,
-      message: { readonly command: { readonly kind: string } },
+      message: {
+        readonly command: {
+          readonly kind: string;
+          readonly operation?: string;
+        };
+      },
       ...args: Parameters<Worker["postMessage"]> extends [unknown, ...infer R]
         ? R
         : never
     ) {
       seen.set(message.command.kind, this);
+      if (message.command.operation)
+        seen.set(`${message.command.kind}.${message.command.operation}`, this);
       Reflect.apply(realPost, this, [message, ...args]);
     });
   return { seen, spy };
@@ -454,5 +465,97 @@ it("runs concurrent long reads in parallel so a fast long read finishes before a
   } finally {
     spy.mockRestore();
     await f.close();
+  }
+});
+
+it("routes retrieval.verifyCatalog to the long-read worker while retrieval.revision stays on the short worker", async () => {
+  const f = await fixture();
+  const { seen, spy } = trackWorkers();
+  try {
+    const client = new RetrievalStorageClient(f.worker);
+    expect((await client.verifyCatalog()).integrity).toBe("ok");
+    const verifyWorker = seen.get("retrieval.verifyCatalog");
+    expect(verifyWorker).toBeDefined();
+    expect(f.lane.spawnedWorkers).toBe(1);
+    expect(await client.revision()).toBe(0);
+    const revisionWorker = seen.get("retrieval.revision");
+    expect(revisionWorker).toBeDefined();
+    expect(revisionWorker).not.toBe(verifyWorker);
+    expect(f.lines).toEqual([]);
+  } finally {
+    spy.mockRestore();
+    await f.close();
+  }
+});
+
+it("wires a default read lane to createApplication and keeps indexRefresh short reads off indexDatabase", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-app-read-lane-"));
+  const { seen, spy } = trackWorkers();
+  let app: Awaited<ReturnType<typeof createApplication>> | undefined;
+  try {
+    app = await createApplication(home, {
+      metadata: {},
+      browserHost: () => null,
+      indexRefreshIntervalMs: 5_000,
+    });
+    await app.database.getLiterature("00000000-0000-4000-8000-000000000001");
+    expect((await app.maintenance!.verifyCatalog()).integrity).toBe("ok");
+    await app.indexRefreshStatus!();
+    const databaseWorker = seen.get("get_literature");
+    const verifyWorker = seen.get("retrieval.verifyCatalog");
+    expect(databaseWorker).toBeDefined();
+    expect(verifyWorker).toBeDefined();
+    expect(verifyWorker).not.toBe(databaseWorker);
+    expect(seen.get("retrieval.state")).toBe(databaseWorker);
+    expect(seen.get("retrieval.active")).toBe(databaseWorker);
+    expect(seen.get("retrieval.ruleStatus")).toBe(databaseWorker);
+    // Schedule an explicit refresh so IndexRefreshService reads revision() via database.
+    await app.maintenance!.scheduleIndexRefresh();
+    expect(seen.get("retrieval.revision")).toBe(databaseWorker);
+    await app.maintenance!.rebuildIndex();
+    const beginWorker = seen.get("retrieval.beginGeneration");
+    expect(beginWorker).toBeDefined();
+    expect(beginWorker).not.toBe(databaseWorker);
+    expect(verifyWorker).not.toBe(beginWorker);
+  } finally {
+    await app?.close();
+    spy.mockRestore();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("does not auto-start background index refresh during CLI maintenance verify-catalog", async () => {
+  const home = await mkdtemp(join(tmpdir(), "sciretriever-cli-verify-"));
+  const catalog = join(home, "catalog.sqlite");
+  const db = new DatabaseSync(catalog);
+  try {
+    initializeCurrentCatalog(db);
+    db.exec("BEGIN");
+    db.prepare("INSERT INTO meta_literatures VALUES(?,?)").run(
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    db.prepare("INSERT INTO literatures VALUES(?,?,'published')").run(
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    db.prepare(
+      "INSERT INTO literature_metadata(literature_id,metadata_revision,metadata_sha256,title) VALUES(?,1,?,'Synthetic')",
+    ).run("00000000-0000-4000-8000-000000000001", "a".repeat(64));
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+  try {
+    const result = await runCli(["maintenance", "verify-catalog"], { home });
+    expect(result.code).toBe(0);
+    expect(result.value).toMatchObject({
+      integrity: "ok",
+      foreign_keys: "ok",
+      active_generation: null,
+    });
+    expect(existsSync(`${catalog}.index-refresh.json`)).toBe(false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
 });

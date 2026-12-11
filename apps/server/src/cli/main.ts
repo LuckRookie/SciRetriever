@@ -40,6 +40,7 @@ import * as applicationBootstrap from "../bootstrap/application.js";
 import {
   QueryApplicationError,
   type Application,
+  type ApplicationOptions,
   type QueryApplication,
 } from "../bootstrap/application.js";
 import { ConfigurationBoundaryError } from "../configuration/index.js";
@@ -530,20 +531,30 @@ function query(
   });
 }
 
-async function openCliApplication(options: CliOptions): Promise<Application> {
+async function openCliApplication(
+  options: CliOptions,
+  applicationOptions?: Pick<
+    ApplicationOptions,
+    "autoStartIndexRefresh" | "indexRefreshIntervalMs"
+  >,
+): Promise<Application> {
   if (options.accountTarget) {
     const ctx = await loadAccountLibraryContext(
       options.accountTarget.systemHome,
       options.accountTarget.libraryHome,
     );
     return applicationBootstrap.createApplication(ctx.libraryHome, {
+      ...applicationOptions,
       systemHome: ctx.systemHome,
       configurationOwner: ctx.owner,
       configurationSnapshot: ctx.snapshot,
       startupCredentials: ctx.credentials,
     });
   }
-  return applicationBootstrap.createApplication(configurationHome(options));
+  return applicationBootstrap.createApplication(
+    configurationHome(options),
+    applicationOptions,
+  );
 }
 
 async function openCliQueryApplication(
@@ -572,8 +583,12 @@ async function openCliQueryApplication(
 async function withApplication<T>(
   options: CliOptions,
   action: (application: Application) => Promise<T>,
+  applicationOptions?: Pick<
+    ApplicationOptions,
+    "autoStartIndexRefresh" | "indexRefreshIntervalMs"
+  >,
 ): Promise<T> {
-  const application = await openCliApplication(options);
+  const application = await openCliApplication(options, applicationOptions);
   const work = () =>
     runAndClose(
       () => action(application),
@@ -1739,20 +1754,26 @@ async function execute(
     ].includes(command ?? "")
   ) {
     if (args.length !== 2) invalidInput();
-    const value = await withApplication(options, async (app) => {
-      if (!app.maintenance)
-        throw new Error("maintenance runtime is unavailable");
-      if (command === "refresh-index") {
-        if (!app.maintenance.refreshIndex)
+    const value = await withApplication(
+      options,
+      async (app) => {
+        if (!app.maintenance)
           throw new Error("maintenance runtime is unavailable");
-        return app.maintenance.refreshIndex(options.signal);
-      }
-      return command === "verify-index"
-        ? app.maintenance.verifyIndex(options.signal)
-        : command === "verify-catalog"
-          ? app.maintenance.verifyCatalog(options.signal)
-          : app.maintenance.rebuildIndex(options.signal);
-    });
+        if (command === "refresh-index") {
+          if (!app.maintenance.refreshIndex)
+            throw new Error("maintenance runtime is unavailable");
+          return app.maintenance.refreshIndex(options.signal);
+        }
+        return command === "verify-index"
+          ? app.maintenance.verifyIndex(options.signal)
+          : command === "verify-catalog"
+            ? app.maintenance.verifyCatalog(options.signal)
+            : app.maintenance.rebuildIndex(options.signal);
+      },
+      command === "refresh-index"
+        ? undefined
+        : { autoStartIndexRefresh: false, indexRefreshIntervalMs: null },
+    );
     const result = output(value, options);
     return command === "refresh-index" &&
       value &&
