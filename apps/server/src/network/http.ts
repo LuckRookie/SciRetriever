@@ -15,6 +15,7 @@ import {
   createBudgetUsage,
   isQuotaRejection,
   NetworkBudgetCoordinator,
+  NetworkBudgetError,
   type BudgetLimits,
   type BudgetPermit,
   type BudgetUsage,
@@ -37,6 +38,7 @@ export type NetworkHttpFailureReason =
   | "response-incomplete"
   | "request-failed"
   | "budget"
+  | "budget-backoff"
   | "redirect-limit";
 
 export class NetworkHttpError extends Error {
@@ -254,6 +256,16 @@ export async function requestOnce(
     )
       throw error;
     if (error instanceof NetworkHttpError) throw error;
+    if (
+      error instanceof NetworkBudgetError &&
+      error.reason === "budget-backoff"
+    )
+      throw new NetworkHttpError("budget-backoff", {
+        cause: error,
+        ...(error.retry_after_ms === undefined
+          ? {}
+          : { retryAfterMs: error.retry_after_ms }),
+      });
     invalid("budget", error);
   }
   const socket = connection.socket;
@@ -796,7 +808,7 @@ export async function requestFollowingRedirects(
     if (error instanceof NetworkHttpError && observedRetryAfterMs !== undefined)
       throw new NetworkHttpError(error.reason, {
         cause: error,
-        retryAfterMs: observedRetryAfterMs,
+        retryAfterMs: Math.max(observedRetryAfterMs, error.retry_after_ms ?? 0),
       });
     throw error;
   }

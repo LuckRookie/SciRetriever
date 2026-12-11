@@ -995,4 +995,43 @@ describe("Worker acquire points for lane1, lane2, and browser pools", () => {
       coordinator.close();
     }
   });
+
+  it("propagates budget-backoff and retry_after_ms across portal network IPC without waiting for timeout", async () => {
+    const coordinator = new PortalResourceCoordinator();
+    const conn = connectWorkerClient(coordinator, "w-alice", "alice");
+    const limits = {
+      maxConcurrency: 1,
+      maxHostConcurrency: 1,
+      maxResponseBytes: 4096,
+      maxRedirects: 0,
+      maxRetries: 0,
+      maxRetryAfterMs: 120_000,
+      retryAfterScope: "group" as const,
+    };
+    try {
+      conn.client.networkBudget.applyRetryAfter(
+        "semantic-scholar/api/graph",
+        "api.semanticscholar.org",
+        60,
+        limits,
+      );
+      const started = Date.now();
+      await expect(
+        conn.client.networkBudget.acquire(
+          "semantic-scholar/api/graph",
+          "api.semanticscholar.org",
+          limits,
+          { timeoutMs: 30_000 },
+        ),
+      ).rejects.toMatchObject({
+        code: "network-budget",
+        reason: "budget-backoff",
+        retry_after_ms: expect.any(Number),
+      });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      conn.disconnect();
+      coordinator.close();
+    }
+  });
 });

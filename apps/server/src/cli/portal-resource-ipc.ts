@@ -420,7 +420,22 @@ export class IpcPortalResourceClient
       if (!pending) return true;
       this.pendingNetwork.delete(requestId);
       pending.cleanup();
-      pending.reject(new NetworkBudgetError());
+      const reason = typeof message.reason === "string" ? message.reason : "";
+      if (reason === "budget-backoff" || reason.startsWith("budget-backoff:")) {
+        const parsed = reason.startsWith("budget-backoff:")
+          ? Number(reason.slice("budget-backoff:".length))
+          : undefined;
+        pending.reject(
+          new NetworkBudgetError(
+            "budget-backoff",
+            parsed !== undefined && Number.isSafeInteger(parsed) && parsed >= 0
+              ? { retryAfterMs: parsed }
+              : {},
+          ),
+        );
+      } else {
+        pending.reject(new NetworkBudgetError());
+      }
       return true;
     }
 

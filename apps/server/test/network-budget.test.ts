@@ -509,4 +509,221 @@ describe("network budget coordination", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("fails fast with budget-backoff when scope or host backoff exceeds timeoutMs", async () => {
+    const clock = new ManualClock();
+    const coordinator = new NetworkBudgetCoordinator(clock);
+    const groupPolicy = {
+      ...limits,
+      maxRetryAfterMs: 120_000,
+      retryAfterScope: "group" as const,
+    };
+    coordinator.applyRetryAfter("provider-a", "a.test", 60, groupPolicy);
+
+    await expect(
+      coordinator.acquire("provider-a", "other-host.test", groupPolicy, {
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({
+      name: "NetworkBudgetError",
+      code: "network-budget",
+      reason: "budget-backoff",
+      retry_after_ms: 60_000,
+    });
+    expect(clock.pendingTimers()).toBe(0);
+
+    // Independent scope is unaffected.
+    const independent = await coordinator.acquire(
+      "provider-b",
+      "b.test",
+      groupPolicy,
+      { timeoutMs: 1_000 },
+    );
+    independent.release();
+
+    // Host-scoped backoff rejects only the blocked host past its deadline.
+    const hostPolicy = {
+      ...limits,
+      maxRetryAfterMs: 120_000,
+      retryAfterScope: "host" as const,
+    };
+    coordinator.applyRetryAfter("shared", "blocked.test", 45, hostPolicy);
+    await expect(
+      coordinator.acquire("shared", "blocked.test", hostPolicy, {
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "network-budget",
+      reason: "budget-backoff",
+      retry_after_ms: 45_000,
+    });
+    const siblingHost = await coordinator.acquire(
+      "shared",
+      "healthy.test",
+      hostPolicy,
+      { timeoutMs: 1_000 },
+    );
+    siblingHost.release();
+    coordinator.close();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it("queues and succeeds when backoff unblocks within timeoutMs", async () => {
+    const clock = new ManualClock();
+    const coordinator = new NetworkBudgetCoordinator(clock);
+    const policy = {
+      ...limits,
+      maxRetryAfterMs: 120_000,
+      retryAfterScope: "group" as const,
+    };
+    coordinator.applyRetryAfter("provider-a", "a.test", 10, policy);
+
+    let granted = false;
+    const waiting = coordinator
+      .acquire("provider-a", "a.test", policy, { timeoutMs: 30_000 })
+      .then((permit) => {
+        granted = true;
+        return permit;
+      });
+    clock.advance(9_999);
+    await Promise.resolve();
+    expect(granted).toBe(false);
+    clock.advance(1);
+    const permit = await waiting;
+    expect(granted).toBe(true);
+    permit.release();
+    coordinator.close();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it("immediately rejects already-queued waiters when applyRetryAfter pushes unblock past their deadline", async () => {
+    const clock = new ManualClock();
+    const coordinator = new NetworkBudgetCoordinator(clock);
+    const policy = {
+      ...limits,
+      maxRetryAfterMs: 120_000,
+      retryAfterScope: "group" as const,
+    };
+    const first = await coordinator.acquire("provider-a", "a.test", policy, {
+      timeoutMs: 30_000,
+    });
+    const shortWaiter = coordinator.acquire("provider-a", "a.test", policy, {
+      timeoutMs: 30_000,
+    });
+    const longWaiter = coordinator.acquire("provider-a", "a.test", policy, {
+      timeoutMs: 90_000,
+    });
+
+    clock.advance(500);
+    coordinator.applyRetryAfter("provider-a", "a.test", 60, policy);
+
+    await expect(shortWaiter).rejects.toMatchObject({
+      code: "network-budget",
+      reason: "budget-backoff",
+      retry_after_ms: 60_000,
+    });
+
+    first.release();
+    clock.advance(60_000);
+    const permit = await longWaiter;
+    permit.release();
+    coordinator.close();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it("maps 429 and 5xx backoff exceeding timeoutMs to NetworkHttpError(budget-backoff) immediately", async () => {
+    let status = 429;
+    let requests = 0;
+    const server = createHttpServer((_request, response) => {
+      requests += 1;
+      response.writeHead(status, { "Content-Length": 0 });
+      response.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const port = (server.address() as AddressInfo).port;
+    const policy = {
+      allowed_schemes: ["http"] as const,
+      allowed_classes: ["loopback"] as const,
+      allowed_addresses: ["127.0.0.1"] as const,
+      allowed_ports: [{ scheme: "http" as const, port }],
+    };
+    const coordinator = new NetworkBudgetCoordinator();
+    try {
+      const rateLimits = {
+        ...limits,
+        maxRetries: 0,
+        maxRedirects: 0,
+        maxRetryAfterMs: 120_000,
+        retryAfterScope: "group" as const,
+        rateLimitBackoffMs: 60_000,
+        serverErrorBackoffMs: 45_000,
+      };
+      const first = await requestFollowingRedirects(
+        `http://provider429.example:${port}/paper/1`,
+        () => ["127.0.0.1"],
+        policy,
+        {
+          timeoutMs: 10_000,
+          budget: { coordinator, scope: "rate-429", limits: rateLimits },
+        },
+      );
+      expect(first.status).toBe(429);
+
+      const started429 = Date.now();
+      await expect(
+        requestFollowingRedirects(
+          `http://provider429.example:${port}/paper/2`,
+          () => ["127.0.0.1"],
+          policy,
+          {
+            timeoutMs: 10_000,
+            budget: { coordinator, scope: "rate-429", limits: rateLimits },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "network-http",
+        reason: "budget-backoff",
+        retry_after_ms: expect.any(Number),
+      });
+      expect(Date.now() - started429).toBeLessThan(1_000);
+      expect(requests).toBe(1);
+
+      // 5xx backoff exceeding timeoutMs also fails fast.
+      status = 503;
+      const first5xx = await requestFollowingRedirects(
+        `http://provider5xx.example:${port}/paper/1`,
+        () => ["127.0.0.1"],
+        policy,
+        {
+          timeoutMs: 10_000,
+          budget: { coordinator, scope: "rate-5xx", limits: rateLimits },
+        },
+      );
+      expect(first5xx.status).toBe(503);
+      const started5xx = Date.now();
+      await expect(
+        requestFollowingRedirects(
+          `http://provider5xx.example:${port}/paper/2`,
+          () => ["127.0.0.1"],
+          policy,
+          {
+            timeoutMs: 10_000,
+            budget: { coordinator, scope: "rate-5xx", limits: rateLimits },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "network-http",
+        reason: "budget-backoff",
+        retry_after_ms: expect.any(Number),
+      });
+      expect(Date.now() - started5xx).toBeLessThan(1_000);
+      expect(requests).toBe(2);
+    } finally {
+      coordinator.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

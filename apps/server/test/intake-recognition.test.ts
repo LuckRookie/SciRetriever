@@ -1,3 +1,5 @@
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +22,14 @@ import {
 } from "../src/literature/intake-recognition.js";
 import { buildMetadataRegistry } from "../src/metadata/registry.js";
 import { metadataRequestSignal } from "../src/metadata/service.js";
+import { NetworkBudgetCoordinator } from "../src/network/budget.js";
+import { createAgentTransport } from "../src/network/http.js";
+import { ArxivRestAdapter } from "../src/providers/arxiv/metadata.js";
+import { SemanticScholarRestAdapter } from "../src/providers/semantic-scholar/metadata.js";
+import {
+  METADATA_HTTP_TIMEOUT_MS,
+  requestMetadataResponse,
+} from "../src/providers/shared/metadata-transport.js";
 import { recognitionPdf } from "./intake-recognition-fixture.js";
 import { runCli } from "../src/cli/main.js";
 
@@ -1450,4 +1460,188 @@ it("verifies a bare arXiv filename clue against first-page title and rejects it 
     step: 4,
   });
   expect(rejected.metadata.identifiers).toEqual([]);
+});
+
+it("immediately falls back remaining batch items to the next provider after a 429 triggers long backoff", async () => {
+  const papers = [
+    { id: "2612.14894", title: "Batch Paper One On Fast Backoff" },
+    { id: "2612.13968", title: "Batch Paper Two On Fast Backoff" },
+    { id: "2612.15154", title: "Batch Paper Three On Fast Backoff" },
+    { id: "2612.15071", title: "Batch Paper Four On Fast Backoff" },
+  ] as const;
+  let primaryRequests = 0;
+  let fallbackRequests = 0;
+  const server = createHttpServer((request, response) => {
+    const reqUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname.startsWith("/graph/v1/")) {
+      primaryRequests += 1;
+      response.writeHead(429, { "Content-Length": 0 });
+      response.end();
+      return;
+    }
+    if (reqUrl.pathname === "/api/query") {
+      fallbackRequests += 1;
+      const id = reqUrl.searchParams.get("id_list") ?? "";
+      const match = papers.find((p) => p.id === id);
+      const xml = match
+        ? `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/${match.id}v1</id>
+    <published>2026-12-01T00:00:00Z</published>
+    <title>${match.title}</title>
+    <author><name>Ada Lovelace</name></author>
+  </entry>
+</feed>`
+        : `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>`;
+      response.writeHead(200, {
+        "Content-Type": "application/atom+xml",
+        "Content-Length": Buffer.byteLength(xml),
+      });
+      response.end(xml);
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const port = (server.address() as AddressInfo).port;
+  const coordinator = new NetworkBudgetCoordinator();
+  const policy = {
+    allowed_schemes: ["http"] as const,
+    allowed_classes: ["loopback"] as const,
+    allowed_addresses: ["127.0.0.1"] as const,
+    allowed_ports: [{ scheme: "http" as const, port }],
+  };
+  try {
+    const primaryTransport = createAgentTransport({
+      resolver: () => ["127.0.0.1"],
+      policy,
+      coordinator,
+      scope: "semantic-scholar/api/graph",
+      limits: {
+        retryAfterScope: "group",
+        maxConcurrency: 1,
+        maxHostConcurrency: 2,
+        minimumIntervalMs: 1_000,
+        rateLimitBackoffMs: 60_000,
+        serverErrorBackoffMs: 30_000,
+        maxResponseBytes: 4_194_304,
+        maxRedirects: 0,
+        maxRetries: 1,
+      },
+    });
+    const fallbackTransport = createAgentTransport({
+      resolver: () => ["127.0.0.1"],
+      policy,
+      coordinator,
+      scope: "arxiv/api/query",
+      limits: {
+        retryAfterScope: "group",
+        maxConcurrency: 1,
+        maxHostConcurrency: 2,
+        minimumIntervalMs: 10,
+        rateLimitBackoffMs: 60_000,
+        serverErrorBackoffMs: 30_000,
+        maxResponseBytes: 4_194_304,
+        maxRedirects: 0,
+        maxRetries: 1,
+      },
+    });
+    const toLocal = (url: string) => {
+      const parsed = new URL(url);
+      return `http://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
+    };
+    const s2 = new SemanticScholarRestAdapter({
+      origin: "https://api.semanticscholar.org/graph/v1",
+      transport: {
+        request: (url, opts) =>
+          requestMetadataResponse(
+            primaryTransport,
+            {
+              endpoint: toLocal(url),
+              method: "GET",
+              timeout_ms: METADATA_HTTP_TIMEOUT_MS,
+              headers: [["accept", "application/json"]],
+              body: new Uint8Array(),
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            },
+            "json",
+          ),
+      },
+    });
+    const arxiv = new ArxivRestAdapter({
+      origin: "https://export.arxiv.org/api/query",
+      transport: {
+        request: (url, opts) =>
+          requestMetadataResponse(
+            fallbackTransport,
+            {
+              endpoint: toLocal(url),
+              method: "GET",
+              timeout_ms: METADATA_HTTP_TIMEOUT_MS,
+              headers: [["accept", "application/atom+xml"]],
+              body: new Uint8Array(),
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            },
+            "atom",
+          ),
+      },
+    });
+    const registry = {
+      ...buildMetadataRegistry({
+        topic_search_ports: [s2, arxiv],
+        lookup_ports: [s2, arxiv],
+        reference_query_ports: [s2],
+        readiness: {},
+        endpoints: {
+          "semantic-scholar": `http://127.0.0.1:${port}/graph/v1`,
+          arxiv: `http://127.0.0.1:${port}/api/query`,
+        },
+        capabilities: {
+          "semantic-scholar": ["topic-search", "lookup", "reference-query"],
+          arxiv: ["topic-search", "lookup"],
+        },
+      }),
+      lookup_selection: ["semantic-scholar", "arxiv"],
+      topic_selection: ["semantic-scholar", "arxiv"],
+      reference_selection: ["semantic-scholar"],
+    };
+    const service = new IntakeRecognitionService(
+      metadataRecognitionSources(registry),
+    );
+    const started = Date.now();
+    const results = await Promise.all(
+      papers.map((paper) =>
+        service.recognize(
+          {
+            identifiers: [{ namespace: "arxiv", value: paper.id }],
+            titles: [paper.title],
+            text: `${paper.title} arXiv:${paper.id} Ada Lovelace 2026`,
+            corroboration: `${paper.title} Ada Lovelace 2026`,
+            fallback: paper.title,
+          },
+          new AbortController().signal,
+        ),
+      ),
+    );
+    const elapsedMs = Date.now() - started;
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(primaryRequests).toBe(1);
+    expect(fallbackRequests).toBe(papers.length);
+    for (let i = 0; i < papers.length; i++) {
+      expect(results[i]!.recognition).toMatchObject({
+        state: "recognized",
+        step: 2,
+      });
+      expect(results[i]!.metadata.title).toBe(papers[i]!.title);
+      expect(results[i]!.observation?.provenance.source_name).toBe("arxiv");
+    }
+  } finally {
+    coordinator.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

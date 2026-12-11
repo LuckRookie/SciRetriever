@@ -49,7 +49,7 @@ export function metadataTransportFailure(
         : error instanceof NetworkPolicyError
           ? "policy"
           : error instanceof NetworkBudgetError
-            ? "budget"
+            ? error.reason
             : "transport";
   const reasons: Readonly<Record<string, string>> = {
     timeout: "The metadata provider request timed out.",
@@ -66,9 +66,13 @@ export function metadataTransportFailure(
     policy: "The metadata provider destination was rejected by Network policy.",
     budget:
       "The metadata provider request could not obtain its Network budget.",
+    "budget-backoff":
+      "The metadata provider is temporarily in backoff beyond the request deadline.",
   };
   const retryAfter =
-    error instanceof NetworkHttpError ? error.retry_after_ms : undefined;
+    error instanceof NetworkHttpError || error instanceof NetworkBudgetError
+      ? error.retry_after_ms
+      : undefined;
   return new MetadataProviderFailure(
     {
       code: `metadata-network-${category}`,

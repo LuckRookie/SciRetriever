@@ -12,6 +12,7 @@ import {
 } from "../configuration/index.js";
 import {
   NetworkBudgetCoordinator,
+  NetworkBudgetError,
   type BudgetClock,
   type BudgetLimits,
   type BudgetPermit,
@@ -304,11 +305,20 @@ export class PortalResourceCoordinator {
           this.trackSet(this.ownerNetworkLeases, input.ownerKey, leaseId);
           return leaseId;
         },
-        () => {
+        (error: unknown) => {
           this.pendingNetworkWaits.delete(key);
           this.untrackSet(this.ownerNetworkWaits, input.ownerKey, key);
           pending.settled = true;
-          throw controller.signal.aborted ? "cancelled" : "network-budget";
+          if (controller.signal.aborted) throw "cancelled";
+          if (
+            error instanceof NetworkBudgetError &&
+            error.reason === "budget-backoff"
+          ) {
+            throw error.retry_after_ms !== undefined
+              ? `budget-backoff:${error.retry_after_ms}`
+              : "budget-backoff";
+          }
+          throw "network-budget";
         },
       );
   }

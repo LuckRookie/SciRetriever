@@ -21,6 +21,15 @@ describe("metadata transport failure semantics", () => {
       reason:
         "The metadata provider exceeded the allowed redirect limit. Retry-After is 2000 ms.",
     });
+    const backoff = metadataTransportFailure(
+      new NetworkHttpError("budget-backoff", { retryAfterMs: 60_000 }),
+    );
+    expect(backoff.failure).toMatchObject({
+      code: "metadata-network-budget-backoff",
+      reason:
+        "The metadata provider is temporarily in backoff beyond the request deadline. Retry-After is 60000 ms.",
+      retryable: true,
+    });
   });
   it.each([
     [429, "rate-limited", true],

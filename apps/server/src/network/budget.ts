@@ -1,8 +1,20 @@
+export type NetworkBudgetFailureReason = "budget" | "budget-backoff";
+
 export class NetworkBudgetError extends Error {
   readonly code = "network-budget" as const;
-  constructor() {
-    super("network budget operation failed");
+  readonly retry_after_ms?: number;
+  constructor(
+    readonly reason: NetworkBudgetFailureReason = "budget",
+    options: { readonly retryAfterMs?: number } = {},
+  ) {
+    super(
+      reason === "budget-backoff"
+        ? "network budget is blocked by active backoff past caller deadline"
+        : "network budget operation failed",
+    );
     this.name = "NetworkBudgetError";
+    if (options.retryAfterMs !== undefined)
+      this.retry_after_ms = options.retryAfterMs;
   }
 }
 
@@ -79,6 +91,7 @@ interface Waiter {
   readonly limits: BudgetLimits;
   readonly usage: BudgetUsage;
   readonly accountId?: string;
+  readonly deadline?: number;
   readonly resolve: (permit: BudgetPermit) => void;
   readonly reject: (error: NetworkBudgetError) => void;
   signal?: AbortSignal;
@@ -309,6 +322,21 @@ export class NetworkBudgetCoordinator {
       Math.min(this.hostLimits.get(host) ?? hostLimit, hostLimit),
     );
     this.states.set(scope, state);
+    if (options.signal?.aborted)
+      return Promise.reject(new NetworkBudgetError());
+    const now = this.clock.now();
+    const deadline =
+      options.timeoutMs !== undefined ? now + options.timeoutMs : undefined;
+    if (deadline !== undefined) {
+      const blockedUntil = this.backoffUntil(state, host);
+      if (blockedUntil > deadline) {
+        return Promise.reject(
+          new NetworkBudgetError("budget-backoff", {
+            retryAfterMs: Math.max(1, Math.ceil(blockedUntil - now)),
+          }),
+        );
+      }
+    }
     return new Promise<BudgetPermit>((resolve, reject) => {
       const waiter: Waiter = {
         scope,
@@ -317,6 +345,7 @@ export class NetworkBudgetCoordinator {
         ...(options.accountId !== undefined
           ? { accountId: options.accountId }
           : {}),
+        ...(deadline !== undefined ? { deadline } : {}),
         resolve,
         reject,
         usage: options.usage ?? createBudgetUsage(checked),
@@ -325,11 +354,6 @@ export class NetworkBudgetCoordinator {
       };
       if (options.signal !== undefined) waiter.signal = options.signal;
       waiter.abort = () => this.cancelWaiter(state, waiter);
-      if (waiter.signal?.aborted) {
-        waiter.active = false;
-        reject(new NetworkBudgetError());
-        return;
-      }
       waiter.signal?.addEventListener("abort", waiter.abort, { once: true });
       if (options.timeoutMs !== undefined)
         waiter.timeout = this.clock.setTimeout(
@@ -402,13 +426,16 @@ export class NetworkBudgetCoordinator {
     return true;
   }
 
+  private backoffUntil(state: State, host: string): number {
+    return Math.max(state.blockedUntil, state.hostBlockedUntil.get(host) ?? 0);
+  }
+
   private readyAt(state: State, host: string): number {
     const now = this.clock.now();
     const retention = Math.max(0, ...state.windows.keys());
     state.starts = state.starts.filter((at) => at > now - retention);
     let at = Math.max(
-      state.blockedUntil,
-      state.hostBlockedUntil.get(host) ?? 0,
+      this.backoffUntil(state, host),
       state.lastStart + state.minimumIntervalMs,
     );
     for (const [duration, requests] of state.windows) {
@@ -441,6 +468,20 @@ export class NetworkBudgetCoordinator {
     if (state.wake !== undefined) {
       this.clock.clearTimeout(state.wake);
       delete state.wake;
+    }
+    const now = this.clock.now();
+    for (const waiter of [...state.queue]) {
+      if (!waiter.active || waiter.deadline === undefined) continue;
+      const blockedUntil = this.backoffUntil(state, waiter.host);
+      if (blockedUntil > waiter.deadline) {
+        this.cancelWaiter(
+          state,
+          waiter,
+          new NetworkBudgetError("budget-backoff", {
+            retryAfterMs: Math.max(1, Math.ceil(blockedUntil - now)),
+          }),
+        );
+      }
     }
     let nextWake = Infinity;
     const useAccountRoundRobin = state.queue.some(
@@ -519,14 +560,18 @@ export class NetworkBudgetCoordinator {
       );
   }
 
-  private cancelWaiter(state: State, waiter: Waiter): void {
+  private cancelWaiter(
+    state: State,
+    waiter: Waiter,
+    error: NetworkBudgetError = new NetworkBudgetError(),
+  ): void {
     if (!waiter.active) return;
     waiter.active = false;
     const index = state.queue.indexOf(waiter);
     if (index >= 0) state.queue.splice(index, 1);
     if (waiter.timeout !== undefined) this.clock.clearTimeout(waiter.timeout);
     waiter.signal?.removeEventListener("abort", waiter.abort!);
-    waiter.reject(new NetworkBudgetError());
+    waiter.reject(error);
     if (!state.queue.length && state.wake !== undefined) {
       this.clock.clearTimeout(state.wake);
       delete state.wake;
