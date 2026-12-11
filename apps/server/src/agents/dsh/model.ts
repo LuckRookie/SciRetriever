@@ -20,7 +20,7 @@ import type {
 } from "../model-protocol.js";
 import type { SessionAttachments } from "./attachments.js";
 import { createLogger } from "../../logging/index.js";
-import { harnessUsage, promptCacheKey } from "../common.js";
+import { harnessUsage, modelFailureRecord, promptCacheKey } from "../common.js";
 
 const logger = createLogger("agents.dsh");
 
@@ -235,16 +235,25 @@ export class ControlledModelAdapter extends LlmAdapter {
         signal.throwIfAborted();
         const release = await lifecycle?.beforeAttempt?.(signal);
         let limited: AgentFailure;
+        let attemptDispatchedAt: number | undefined;
         try {
           result = await this.options.modelCall(request, signal, {
             onDispatched: () => {
               lifecycle?.onDispatched();
-              dispatchedAt = Date.now();
+              attemptDispatchedAt = Date.now();
+              dispatchedAt = attemptDispatchedAt;
               logger.info("model_request_dispatched", identity);
             },
           });
           break;
         } catch (error) {
+          const elapsed =
+            attemptDispatchedAt === undefined
+              ? 0
+              : Math.max(0, Date.now() - attemptDispatchedAt);
+          if (!signal.aborted) {
+            lifecycle?.onFailed?.(modelFailureRecord(error, elapsed));
+          }
           if (
             !(error instanceof AgentFailure) ||
             error.code !== "agent-quota" ||
@@ -260,7 +269,13 @@ export class ControlledModelAdapter extends LlmAdapter {
         await lifecycle.onRateLimited(limited.retry_after_ms, signal);
       }
       tokens = result.provenance.usage;
-      lifecycle?.onUsage?.(tokens);
+      lifecycle?.onUsage?.({
+        ...tokens,
+        elapsed_ms:
+          dispatchedAt === undefined
+            ? 0
+            : Math.max(0, Date.now() - dispatchedAt),
+      });
       signal.throwIfAborted();
       const batchIds = new Set<string>();
       for (const call of result.message.tool_calls ?? []) {

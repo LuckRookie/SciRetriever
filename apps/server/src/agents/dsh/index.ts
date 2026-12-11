@@ -258,6 +258,10 @@ class CapabilitySession implements AgentCapabilitySession {
                 binding.error instanceof AgentFailure
                   ? binding.error.code
                   : "agent-execution",
+              ...(binding.error instanceof AgentFailure &&
+              binding.error.retry_after_ms !== undefined
+                ? { retry_after_ms: binding.error.retry_after_ms }
+                : {}),
             }
           : {}),
       };

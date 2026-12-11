@@ -1,4 +1,7 @@
 import { expect, it } from "vitest";
+import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
+import { AgentFailure } from "../src/agents/protocol.js";
+import { withActivity } from "../src/logging/activity.js";
 import { processorFixture } from "./processor-fixture.js";
 import {
   AgentTraceService,
@@ -134,3 +137,189 @@ it(
     }
   },
 );
+
+it("records structured model-failed and model-response events queryable by literature and step", async () => {
+  const e = await processorFixture();
+  const traces = new AgentTraceService(e.app.database);
+  await traces.initialize();
+  let attempt = 0;
+  const runtime = new DshAgentRuntime(
+    [
+      {
+        role: "proofreading",
+        provider: "fixture",
+        model: "fake-model",
+        capabilities: ["structured_text", "image_input", "tool_decision"],
+        reasoning: "default",
+        stream: true,
+        context_window_tokens: 32_000,
+        max_output_tokens: 4096,
+        adapter: {
+          provider: "fixture",
+          model: "fake-model",
+          execute: async (_call, _opts, _signal, lifecycle) => {
+            lifecycle?.onDispatched();
+            throw new AgentFailure("agent-remote", true, {
+              http_status: 503,
+              remote_error_type: "server_error",
+              remote_error_code: "service_unavailable",
+              retry_after_ms: 15_000,
+            });
+          },
+          executeModel: async (_req, _opts, _signal, lifecycle) => {
+            attempt++;
+            lifecycle?.onDispatched();
+            await new Promise((r) => setTimeout(r, 15));
+            if (attempt === 1) {
+              throw new AgentFailure("agent-remote", true, {
+                http_status: 200,
+                remote_error_type: "server_error",
+                remote_error_code: "server_error",
+                retry_after_ms: 20_000,
+              });
+            }
+            return {
+              message: {
+                role: "assistant",
+                parts: [{ media_type: "text/plain", text: "done" }],
+              },
+              stop_reason: "complete",
+              provenance: {
+                provider: "fixture",
+                model: "fake-model",
+                usage: { input_tokens: 120, output_tokens: 40 },
+              },
+            };
+          },
+        },
+      },
+    ],
+    traces,
+  );
+  const literatureId = e.parseRequest.literature_id;
+  try {
+    await withActivity(
+      {
+        actor: "test:trace",
+        literature_id: literatureId,
+        operation: "proofread",
+      },
+      async () => {
+        const failedSession = await runtime.createSession({
+          id: "archive-proofread-fail-1",
+          role: "proofreading",
+          trace: { kind: "proofread", page: 0 },
+          input_sha256: "a".repeat(64),
+          system: "proofread",
+          tools: [],
+        });
+        const r1 = await failedSession.run(
+          { parts: [{ media_type: "text/plain", text: "page 0" }] },
+          {
+            admitRequest: () => ({ onDispatched() {} }),
+            executeTool: async () => ({ status: "error", parts: [] }),
+          },
+        );
+        expect(r1).toMatchObject({
+          status: "failed",
+          error_code: "agent-remote",
+          retryable: true,
+          retry_after_ms: 20_000,
+        });
+        await failedSession.close();
+
+        const okSession = await runtime.createSession({
+          id: "archive-proofread-ok-1",
+          role: "proofreading",
+          trace: { kind: "proofread", page: 0 },
+          input_sha256: "a".repeat(64),
+          system: "proofread",
+          tools: [],
+        });
+        const r2 = await okSession.run(
+          { parts: [{ media_type: "text/plain", text: "page 0 retry" }] },
+          {
+            admitRequest: () => ({ onDispatched() {} }),
+            executeTool: async () => ({ status: "error", parts: [] }),
+          },
+        );
+        expect(r2.status).toBe("completed");
+        await okSession.close();
+
+        await expect(
+          runtime.execute({
+            role: "proofreading",
+            messages: [
+              {
+                role: "user",
+                parts: [{ media_type: "text/plain", text: "single call" }],
+              },
+            ],
+            required_capabilities: ["structured_text"],
+            input_sha256: "b".repeat(64),
+          }),
+        ).rejects.toMatchObject({
+          code: "agent-remote",
+          http_status: 503,
+          remote_error_code: "service_unavailable",
+        });
+      },
+    );
+
+    const history = await e.app.database.review<{
+      events: { kind: string; value: Record<string, unknown> }[];
+    }>("session-read", { session_id: "archive-proofread-fail-1" });
+    const failedEvent = history.events.find((ev) => ev.kind === "model-failed");
+    expect(failedEvent).toBeDefined();
+    expect(failedEvent!.value).toMatchObject({
+      purpose: "inference",
+      code: "agent-remote",
+      retryable: true,
+      http_status: 200,
+      remote_error_type: "server_error",
+      remote_error_code: "server_error",
+      retry_after_ms: 20_000,
+      elapsed_ms: expect.any(Number),
+    });
+    expect(failedEvent!.value.elapsed_ms).toBeGreaterThanOrEqual(10);
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const { join } = await import("node:path");
+    const db = new DatabaseSync(join(e.home, "catalog.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const row = db
+        .prepare(
+          `SELECT
+             s.literature_id,
+             COALESCE(json_extract(s.subject_json, '$.kind'), s.role) AS step,
+             COUNT(*) AS model_calls,
+             SUM(CASE WHEN e.kind = 'model-response' THEN 1 ELSE 0 END) AS ok_calls,
+             SUM(CASE WHEN e.kind = 'model-failed' THEN 1 ELSE 0 END) AS failed_calls,
+             SUM(CASE WHEN e.kind = 'model-response' THEN json_extract(e.payload_json, '$.elapsed_ms') ELSE 0 END) AS ok_ms,
+             SUM(CASE WHEN e.kind = 'model-failed' THEN json_extract(e.payload_json, '$.elapsed_ms') ELSE 0 END) AS failed_ms
+           FROM agent_sessions s
+           JOIN agent_session_events e ON e.session_id = s.session_id
+           WHERE s.literature_id = ? AND e.kind IN ('model-response', 'model-failed')
+           GROUP BY s.literature_id, step`,
+        )
+        .get(literatureId) as Record<string, unknown>;
+      expect(row).toMatchObject({
+        literature_id: literatureId,
+        step: "proofread",
+        model_calls: 3,
+        ok_calls: 1,
+        failed_calls: 2,
+      });
+      expect(Number(row.ok_ms)).toBeGreaterThanOrEqual(10);
+      expect(Number(row.failed_ms)).toBeGreaterThanOrEqual(10);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await runtime.close();
+    await traces.close();
+    await e.close();
+  }
+});

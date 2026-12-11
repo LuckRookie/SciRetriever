@@ -33,6 +33,23 @@ export function tracedSession(
         onUsage: (usage) => {
           hooks.onUsage?.(usage);
           trace.usage(0, usage.input_tokens, usage.output_tokens);
+          if (usage.elapsed_ms !== undefined) {
+            trace.event("model-response", {
+              request_id: request.request_id,
+              purpose: request.purpose,
+              elapsed_ms: usage.elapsed_ms,
+              input_tokens: usage.input_tokens,
+              output_tokens: usage.output_tokens,
+            });
+          }
+        },
+        onFailed: (failure) => {
+          hooks.onFailed?.(failure);
+          trace.event("model-failed", {
+            request_id: request.request_id,
+            purpose: request.purpose,
+            ...failure,
+          });
         },
       };
     },
@@ -85,6 +102,7 @@ export function tracedSession(
         return result;
       } catch (error) {
         status = options.signal?.aborted ? "cancelled" : "failed";
+        await trace.flush();
         throw error;
       }
     },

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { activityContext } from "../../logging/activity.js";
 import type { AgentTraceRecorder, AgentTraceSubject } from "../trace.js";
 import { tracedSession } from "../traced-session.js";
-import { promptCacheKey } from "../common.js";
+import { modelFailureRecord, promptCacheKey } from "../common.js";
 import {
   createDshCapabilityRuntime,
   type DshExecutionRuntime,
@@ -165,6 +165,7 @@ export class DshAgentRuntime {
       context: activityContext(),
       subject: { kind: activityContext().operation ?? call.role },
     });
+    let dispatchedAt: number | undefined;
     try {
       if (this.stop.signal.aborted || signal?.aborted)
         throw new AgentFailure("agent-cancelled");
@@ -195,6 +196,7 @@ export class DshAgentRuntime {
                 signal,
                 {
                   onDispatched: () => {
+                    dispatchedAt = Date.now();
                     lifecycle?.onDispatched();
                     trace?.usage(1, 0, 0);
                   },
@@ -202,11 +204,18 @@ export class DshAgentRuntime {
               ),
           }),
       );
+      const elapsedMs =
+        dispatchedAt === undefined ? 0 : Math.max(0, Date.now() - dispatchedAt);
       trace?.usage(
         0,
         result.provenance.usage.input_tokens,
         result.provenance.usage.output_tokens,
       );
+      trace?.event("model-response", {
+        elapsed_ms: elapsedMs,
+        input_tokens: result.provenance.usage.input_tokens,
+        output_tokens: result.provenance.usage.output_tokens,
+      });
       trace?.event(
         "submission",
         result.kind === "structured"
@@ -216,9 +225,15 @@ export class DshAgentRuntime {
       await trace?.finish("completed");
       return result;
     } catch (error) {
-      await trace?.finish(
-        signal?.aborted || this.stop.signal.aborted ? "cancelled" : "failed",
-      );
+      const cancelled = signal?.aborted || this.stop.signal.aborted;
+      if (!cancelled) {
+        const elapsedMs =
+          dispatchedAt === undefined
+            ? 0
+            : Math.max(0, Date.now() - dispatchedAt);
+        trace?.event("model-failed", modelFailureRecord(error, elapsedMs));
+      }
+      await trace?.finish(cancelled ? "cancelled" : "failed");
       throw error;
     }
   }

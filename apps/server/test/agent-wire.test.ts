@@ -5,8 +5,13 @@ import {
 } from "../src/agents/openai.js";
 import { AnthropicMessagesAdapter } from "../src/agents/anthropic.js";
 import { validateAgentCall, type AgentCall } from "../src/agents/protocol.js";
-import { requestBody, type AdapterConfig } from "../src/agents/common.js";
+import {
+  modelFailureRecord,
+  requestBody,
+  type AdapterConfig,
+} from "../src/agents/common.js";
 import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
+import { NetworkConnectionError } from "../src/network/connection.js";
 
 const schema = {
   type: "object",
@@ -462,4 +467,231 @@ it("omits optional output limits for fixed-input OpenAI analysis", () => {
     16384,
   );
   expect(() => validateAgentCall({ ...unlimited, role: "browser" })).toThrow();
+});
+
+it("classifies HTTP errors, connection drops, response.failed, and SSE errors with structured fields only", async () => {
+  const http502 = make("responses", {
+    provider: "responses",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:9/v1",
+    credential: null,
+    transport: async () => ({
+      status: 502,
+      retry_after_ms: 12_000,
+      headers: [["x-secret-header", "DO_NOT_RECORD"]],
+      body: Buffer.from(
+        JSON.stringify({
+          error: {
+            type: "server_error",
+            code: "bad_gateway",
+            message: "PRIVATE_UPSTREAM_BODY",
+          },
+        }),
+      ),
+    }),
+  });
+  const err502 = await http502
+    .execute(call, { reasoning: "default", stream: false })
+    .catch((e: unknown) => e);
+  expect(err502).toMatchObject({
+    code: "agent-remote",
+    retryable: true,
+    http_status: 502,
+    remote_error_type: "server_error",
+    remote_error_code: "bad_gateway",
+    retry_after_ms: 12_000,
+  });
+  const record502 = modelFailureRecord(err502, 2345);
+  expect(record502).toEqual({
+    code: "agent-remote",
+    retryable: true,
+    http_status: 502,
+    remote_error_type: "server_error",
+    remote_error_code: "bad_gateway",
+    retry_after_ms: 12_000,
+    elapsed_ms: 2345,
+  });
+  expect(JSON.stringify(record502)).not.toMatch(
+    /PRIVATE_UPSTREAM_BODY|DO_NOT_RECORD/u,
+  );
+
+  // HTTP 400 is non-retryable and retains http_status + remote error type/code.
+  const http400 = make("chat", {
+    provider: "chat",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:9/v1",
+    credential: null,
+    transport: async () => ({
+      status: 400,
+      headers: [],
+      body: Buffer.from(
+        JSON.stringify({
+          error: { type: "invalid_request_error", code: "invalid_param" },
+        }),
+      ),
+    }),
+  });
+  await expect(
+    http400.execute(call, { reasoning: "default", stream: false }),
+  ).rejects.toMatchObject({
+    code: "agent-request",
+    retryable: false,
+    http_status: 400,
+    remote_error_type: "invalid_request_error",
+    remote_error_code: "invalid_param",
+  });
+
+  // TCP connection failure becomes retryable agent-network without http_status.
+  const connDrop = make("responses", {
+    provider: "responses",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:9/v1",
+    credential: null,
+    transport: async () => {
+      throw new NetworkConnectionError();
+    },
+  });
+  const connErr = await connDrop
+    .execute(call, { reasoning: "default", stream: true })
+    .catch((e: unknown) => e);
+  expect(connErr).toMatchObject({
+    code: "agent-network",
+    retryable: true,
+    http_status: undefined,
+  });
+
+  // OpenAI Responses SSE response.failed is retryable and captures error code.
+  const sseFailed = make("responses", {
+    provider: "responses",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:9/v1",
+    credential: null,
+    transport: async () => ({
+      status: 200,
+      headers: [],
+      body: Buffer.from(
+        `data: ${JSON.stringify({
+          type: "response.failed",
+          response: {
+            status: "failed",
+            error: { code: "server_error", message: "SECRET_FAILED_BODY" },
+          },
+        })}\n\n`,
+      ),
+    }),
+  });
+  const errFailed = await sseFailed
+    .execute(call, { reasoning: "default", stream: true })
+    .catch((e: unknown) => e);
+  expect(errFailed).toMatchObject({
+    code: "agent-remote",
+    retryable: true,
+    http_status: 200,
+    remote_error_code: "server_error",
+  });
+  expect(JSON.stringify(modelFailureRecord(errFailed, 100))).not.toContain(
+    "SECRET_FAILED_BODY",
+  );
+
+  // OpenAI Responses SSE error differentiates retryable server/rate-limit vs non-retryable client errors.
+  for (const [payload, expectedRetryable, expectedCode] of [
+    [{ type: "error", code: "server_error" }, true, "server_error"],
+    [
+      {
+        type: "error",
+        error: { type: "rate_limit_error", code: "rate_limit_exceeded" },
+      },
+      true,
+      "rate_limit_exceeded",
+    ],
+    [
+      { type: "error", code: "invalid_request_error" },
+      false,
+      "invalid_request_error",
+    ],
+    [
+      { type: "error", code: "insufficient_quota" },
+      false,
+      "insufficient_quota",
+    ],
+    [{ type: "error" }, false, undefined],
+  ] as const) {
+    const adapter = make("responses", {
+      provider: "responses",
+      model: "fixture",
+      endpoint: "http://127.0.0.1:9/v1",
+      credential: null,
+      transport: async () => ({
+        status: 200,
+        headers: [],
+        body: Buffer.from(`data: ${JSON.stringify(payload)}\n\n`),
+      }),
+    });
+    await expect(
+      adapter.execute(call, { reasoning: "default", stream: true }),
+    ).rejects.toMatchObject({
+      code: "agent-remote",
+      retryable: expectedRetryable,
+      http_status: 200,
+      remote_error_code: expectedCode,
+    });
+  }
+
+  // OpenAI Chat SSE error chunk carries structured error fields and retryability.
+  const chatSseErr = make("chat", {
+    provider: "chat",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:9/v1",
+    credential: null,
+    transport: async () => ({
+      status: 200,
+      headers: [],
+      body: Buffer.from(
+        `data: ${JSON.stringify({
+          error: { type: "server_error", code: "upstream_timeout" },
+        })}\n\ndata: [DONE]\n\n`,
+      ),
+    }),
+  });
+  await expect(
+    chatSseErr.execute(call, { reasoning: "default", stream: true }),
+  ).rejects.toMatchObject({
+    code: "agent-remote",
+    retryable: true,
+    http_status: 200,
+    remote_error_type: "server_error",
+    remote_error_code: "upstream_timeout",
+  });
+
+  // Anthropic SSE error distinguishes overloaded_error (retryable) vs invalid_request_error (non-retryable).
+  for (const [errorType, expectedRetryable] of [
+    ["overloaded_error", true],
+    ["rate_limit_error", true],
+    ["invalid_request_error", false],
+  ] as const) {
+    const adapter = make("anthropic", {
+      provider: "anthropic",
+      model: "fixture",
+      endpoint: "http://127.0.0.1:9/v1",
+      credential: null,
+      transport: async () => ({
+        status: 200,
+        headers: [],
+        body: Buffer.from(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: { type: errorType, message: "PRIVATE_ANTHROPIC_MSG" },
+          })}\n\n`,
+        ),
+      }),
+    });
+    await expect(
+      adapter.execute(call, { reasoning: "default", stream: true }),
+    ).rejects.toMatchObject({
+      code: "agent-remote",
+      retryable: expectedRetryable,
+      http_status: 200,
+      remote_error_type: errorType,
+    });
+  }
 });

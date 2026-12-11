@@ -56,7 +56,13 @@ import {
   stopFor,
   sumArchiveUsage,
   archiveUsageFailure,
+  remoteRetryDelayMs,
+  waitForRemoteRetry,
 } from "../archive/text-session.js";
+export interface PageProofreadRetryTiming {
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly random?: () => number;
+}
 export interface PageProofreadResult {
   readonly complete: boolean;
   readonly pages: readonly PageProofreadRecord[];
@@ -178,6 +184,7 @@ export class ArchivePageProofreadService {
     private readonly pdf: PdfPages,
     private readonly cache: ProofreadCache,
     private readonly maxConcurrentPages = 3,
+    private readonly retryTiming?: PageProofreadRetryTiming,
   ) {}
   async build(
     source: ArchiveTextSource,
@@ -655,6 +662,22 @@ export class ArchivePageProofreadService {
         );
         usages.push(session.usage);
         stop = submitted.value ? null : session.stop;
+        if (
+          !submitted.value &&
+          attempt === 0 &&
+          !signal?.aborted &&
+          session.retry?.retryable_remote
+        ) {
+          const delayMs = remoteRetryDelayMs(
+            session.retry.retry_after_ms,
+            this.retryTiming?.random,
+          );
+          try {
+            await waitForRemoteRetry(delayMs, signal, this.retryTiming?.sleep);
+          } catch {
+            if (signal?.aborted) break;
+          }
+        }
       }
       const usage = usages.length
         ? sumArchiveUsage(usages)

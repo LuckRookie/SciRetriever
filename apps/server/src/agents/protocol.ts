@@ -88,21 +88,34 @@ export interface AgentToolCall {
 }
 export type AgentResult = AgentStructuredResult | AgentToolCall;
 
+export interface AgentFailureDetails {
+  readonly retry_after_ms?: number;
+  readonly http_status?: number;
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+}
+
 export class AgentFailure extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly retry_after_ms: number | undefined;
+  readonly http_status: number | undefined;
+  readonly remote_error_type: string | undefined;
+  readonly remote_error_code: string | undefined;
   constructor(
     code: string,
     retryable = false,
-    options?: ErrorOptions & { readonly retry_after_ms?: number },
+    options?: ErrorOptions & AgentFailureDetails,
   ) {
     super("agent operation failed", options);
     this.name = "AgentFailure";
     this.code = code;
     this.retryable = retryable;
     this.retry_after_ms = options?.retry_after_ms;
+    this.http_status = options?.http_status;
+    this.remote_error_type = options?.remote_error_type;
+    this.remote_error_code = options?.remote_error_code;
   }
-  readonly retry_after_ms: number | undefined;
 }
 
 export interface AgentTransportResponse {

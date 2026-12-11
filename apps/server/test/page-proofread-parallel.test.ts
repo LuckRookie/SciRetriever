@@ -3,6 +3,11 @@ import { expect, it } from "vitest";
 import type { ArchiveStepReceipt } from "@sciretriever/contracts";
 import { parseConfiguration } from "../src/configuration/index.js";
 import { AgentFailure } from "../src/agents/protocol.js";
+import {
+  REMOTE_RETRY_MAX_DELAY_MS,
+  REMOTE_RETRY_MAX_RETRY_AFTER_MS,
+  REMOTE_RETRY_MIN_DELAY_MS,
+} from "../src/archive/text-session.js";
 import { ArchivePageProofreadService } from "../src/proofread/page-service.js";
 import {
   archiveTextFixture,
@@ -388,6 +393,126 @@ it("records each individual downgrade when two pages are throttled concurrently"
     ]);
   } finally {
     release();
+    await runtime.close();
+  }
+});
+
+it("waits jittered backoff before retrying a retryable remote failure without pausing sibling pages", async () => {
+  const f = await fixture(3);
+  const attempts = new Map<number, number>();
+  const completed: number[] = [];
+  const sleeps: number[] = [];
+  let releaseSleep!: () => void;
+  const sleepGate = new Promise<void>((resolve) => {
+    releaseSleep = resolve;
+  });
+  let sleepEntered!: () => void;
+  const sleepStarted = new Promise<void>((resolve) => {
+    sleepEntered = resolve;
+  });
+  const runtime = fakeTextRuntime(async (request) => {
+    const p = initialPage(request).page_index;
+    const count = (attempts.get(p) ?? 0) + 1;
+    attempts.set(p, count);
+    if (p === 0 && count === 1) {
+      throw new AgentFailure("agent-remote", true, {
+        http_status: 503,
+        remote_error_code: "server_error",
+      });
+    }
+    return decision();
+  });
+  try {
+    const result = await new ArchivePageProofreadService(
+      runtime,
+      fakePages(f.pages),
+      memoryTextCache().cache,
+      3,
+      {
+        random: () => 0.5,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          sleepEntered();
+          await sleepGate;
+        },
+      },
+    ).build(
+      f.source,
+      arranged(f.source),
+      f.pages,
+      undefined,
+      [],
+      async (page) => {
+        completed.push(page.page_index);
+        // Sibling pages 1 and 2 must complete while page 0 is waiting to retry.
+        if (completed.includes(1) && completed.includes(2)) {
+          await sleepStarted;
+          releaseSleep();
+        }
+      },
+    );
+    expect(result.complete).toBe(true);
+    expect(sleeps).toEqual([
+      Math.round(
+        REMOTE_RETRY_MIN_DELAY_MS +
+          0.5 * (REMOTE_RETRY_MAX_DELAY_MS - REMOTE_RETRY_MIN_DELAY_MS),
+      ),
+    ]);
+    expect(completed.slice(0, 2).sort()).toEqual([1, 2]);
+    expect(completed[2]).toBe(0);
+    expect(attempts.get(0)).toBe(2);
+    expect(attempts.get(1)).toBe(1);
+    expect(attempts.get(2)).toBe(1);
+  } finally {
+    releaseSleep();
+    await runtime.close();
+  }
+});
+
+it("honors Retry-After up to its cap, skips backoff on non-retryable errors, and leaves success path untouched", async () => {
+  const f = await fixture(4);
+  const attempts = new Map<number, number>();
+  const sleeps: number[] = [];
+  const runtime = fakeTextRuntime(async (request) => {
+    const p = initialPage(request).page_index;
+    const count = (attempts.get(p) ?? 0) + 1;
+    attempts.set(p, count);
+    if (p === 0 && count === 1) {
+      throw new AgentFailure("agent-remote", true, {
+        http_status: 503,
+        retry_after_ms: 12_000,
+      });
+    }
+    if (p === 1 && count === 1) {
+      throw new AgentFailure("agent-remote", true, {
+        http_status: 503,
+        retry_after_ms: 180_000,
+      });
+    }
+    if (p === 2 && count === 1) {
+      throw new AgentFailure("agent-remote", false, {
+        http_status: 200,
+        remote_error_code: "invalid_request_error",
+      });
+    }
+    return decision();
+  });
+  try {
+    const result = await new ArchivePageProofreadService(
+      runtime,
+      fakePages(f.pages),
+      memoryTextCache().cache,
+      1,
+      {
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    ).build(f.source, arranged(f.source), f.pages);
+    expect(result.complete).toBe(true);
+    expect(sleeps).toEqual([12_000, REMOTE_RETRY_MAX_RETRY_AFTER_MS]);
+    expect(attempts.get(3)).toBe(1);
+  } finally {
     await runtime.close();
   }
 });

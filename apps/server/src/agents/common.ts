@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { NetworkConnectionError } from "../network/connection.js";
 import { isProxyUnavailable } from "../network/egress.js";
+import { NetworkHttpError } from "../network/http.js";
+import type { AgentModelFailureRecord } from "./capability.js";
 import {
   AgentFailure,
   type AgentCall,
@@ -326,6 +329,115 @@ export function modelRequestBody(
   };
 }
 
+/** Bounded identifier-like error token; never retains free-form response bodies. */
+function remoteErrorToken(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value))
+    return String(value);
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9._:/-]{1,128}$/u.test(trimmed) ? trimmed : undefined;
+}
+
+/** Extract only bounded type/code identifiers from a remote error payload or SSE event. */
+export function extractRemoteError(payload: unknown): {
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+} {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    return {};
+  const record = payload as Record<string, unknown>;
+  const nestedResponse =
+    record.response &&
+    typeof record.response === "object" &&
+    !Array.isArray(record.response)
+      ? (record.response as Record<string, unknown>)
+      : undefined;
+  const nestedError =
+    record.error &&
+    typeof record.error === "object" &&
+    !Array.isArray(record.error)
+      ? (record.error as Record<string, unknown>)
+      : nestedResponse?.error &&
+          typeof nestedResponse.error === "object" &&
+          !Array.isArray(nestedResponse.error)
+        ? (nestedResponse.error as Record<string, unknown>)
+        : undefined;
+  const topType =
+    record.type === "error" || record.type === "response.failed"
+      ? undefined
+      : remoteErrorToken(record.type);
+  const remoteType = remoteErrorToken(nestedError?.type) ?? topType;
+  const remoteCode =
+    remoteErrorToken(nestedError?.code) ?? remoteErrorToken(record.code);
+  return {
+    ...(remoteType === undefined ? {} : { remote_error_type: remoteType }),
+    ...(remoteCode === undefined ? {} : { remote_error_code: remoteCode }),
+  };
+}
+
+const NON_RETRYABLE_REMOTE_TOKENS = new Set([
+  "insufficient_quota",
+  "billing_hard_limit_reached",
+  "invalid_request_error",
+  "invalid_request",
+  "authentication_error",
+  "permission_error",
+  "not_found_error",
+  "context_length_exceeded",
+  "content_policy_violation",
+  "model_not_found",
+  "invalid_api_key",
+]);
+
+const RETRYABLE_REMOTE_TOKEN_RE =
+  /^(?:5\d{2}|429|server_error|internal_error|internal_server_error|api_error|service_unavailable|unavailable|overloaded|overloaded_error|bad_gateway|gateway_timeout|upstream_error|upstream_timeout|timeout|request_timeout|connection_error|temporarily_unavailable|model_overloaded|capacity_exceeded|engine_overloaded|rate_limit_exceeded|rate_limit_error|rate_limited|too_many_requests|throttled)$|(?:^|[_-])(?:server_error|internal_error|api_error|overloaded|unavailable|bad_gateway|gateway_timeout|upstream|timeout|rate_limit|too_many_requests|throttl)/u;
+
+/** Classify whether an SSE error's structured code/type indicates transient server or rate-limit failure. */
+export function isRetryableRemoteError(remote: {
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+}): boolean {
+  const tokens = [remote.remote_error_code, remote.remote_error_type]
+    .filter((value): value is string => value !== undefined)
+    .map((value) => value.toLowerCase());
+  if (!tokens.length) return false;
+  if (tokens.some((token) => NON_RETRYABLE_REMOTE_TOKENS.has(token)))
+    return false;
+  return tokens.some((token) => RETRYABLE_REMOTE_TOKEN_RE.test(token));
+}
+
+/** Structured diagnostic record persisted in `agent_session_events` on model failure; never includes bodies or headers. */
+export function modelFailureRecord(
+  error: unknown,
+  elapsedMs: number,
+): AgentModelFailureRecord {
+  const failure = error instanceof AgentFailure ? error : undefined;
+  return {
+    code: failure?.code ?? "agent-execution",
+    retryable: failure?.retryable ?? false,
+    http_status: failure?.http_status ?? null,
+    remote_error_type: failure?.remote_error_type ?? null,
+    remote_error_code: failure?.remote_error_code ?? null,
+    retry_after_ms: failure?.retry_after_ms ?? null,
+    elapsed_ms: Math.max(0, Math.round(elapsedMs)),
+  };
+}
+
+function responseRemoteError(response: AgentTransportResponse): {
+  readonly remote_error_type?: string;
+  readonly remote_error_code?: string;
+} {
+  if (!response.body.byteLength) return {};
+  try {
+    const parsed = parseStrictJsonObject(
+      new TextDecoder("utf-8", { fatal: true }).decode(response.body),
+    );
+    return extractRemoteError(parsed);
+  } catch {
+    return {};
+  }
+}
+
 export async function post(
   config: AdapterConfig,
   call: Pick<AgentCall, "role" | "cache_key">,
@@ -382,22 +494,42 @@ export async function post(
     .catch((error: unknown) => {
       if (isProxyUnavailable(error))
         throw new AgentFailure("proxy-unavailable", true, { cause: error });
+      if (error instanceof NetworkConnectionError)
+        throw new AgentFailure("agent-network", true, { cause: error });
+      if (error instanceof NetworkHttpError)
+        throw new AgentFailure(
+          error.reason === "timeout" ? "agent-timeout" : "agent-network",
+          ["timeout", "request-failed", "response-incomplete"].includes(
+            error.reason,
+          ),
+          {
+            cause: error,
+            ...(error.retry_after_ms === undefined
+              ? {}
+              : { retry_after_ms: error.retry_after_ms }),
+          },
+        );
       throw error;
     });
   if (response.body.byteLength > (config.maxResponseBytes ?? 4_194_304))
     throw new AgentFailure("agent-response-limit");
   if (response.status < 200 || response.status > 299) {
+    const remote = responseRemoteError(response);
+    const details = {
+      http_status: response.status,
+      ...(response.retry_after_ms === undefined
+        ? {}
+        : { retry_after_ms: response.retry_after_ms }),
+      ...remote,
+    };
     if (response.status === 401 || response.status === 403)
-      throw new AgentFailure("agent-auth");
+      throw new AgentFailure("agent-auth", false, details);
     if (response.status === 429)
-      throw new AgentFailure("agent-quota", true, {
-        ...(response.retry_after_ms === undefined
-          ? {}
-          : { retry_after_ms: response.retry_after_ms }),
-      });
+      throw new AgentFailure("agent-quota", true, details);
     throw new AgentFailure(
       response.status >= 500 ? "agent-remote" : "agent-request",
       response.status >= 500,
+      details,
     );
   }
   return response;

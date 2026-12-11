@@ -15,6 +15,8 @@ import {
   type ReasoningEffort,
 } from "./protocol.js";
 import {
+  extractRemoteError,
+  isRetryableRemoteError,
   post,
   parseJson,
   modelRequestBody,
@@ -76,11 +78,16 @@ function record(value: unknown): Record<string, unknown> {
 function completedResponse(
   value: Record<string, unknown>,
   model: string,
+  httpStatus?: number,
 ): Record<string, unknown> {
   if (value.object !== undefined && value.object !== "response")
     throw new AgentFailure("agent-protocol");
   if (value.status === "incomplete") throw new AgentFailure("agent-truncated");
-  if (value.status === "failed") throw new AgentFailure("agent-remote", true);
+  if (value.status === "failed")
+    throw new AgentFailure("agent-remote", true, {
+      ...(httpStatus === undefined ? {} : { http_status: httpStatus }),
+      ...extractRemoteError(value),
+    });
   if (value.status !== undefined && value.status !== "completed")
     throw new AgentFailure("agent-protocol");
   if (value.model !== model) throw new AgentFailure("agent-model-mismatch");
@@ -206,7 +213,7 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
     );
     if (!options.stream) {
       const value = parseJson(response);
-      const parsed = completedResponse(value, this.model);
+      const parsed = completedResponse(value, this.model, response.status);
       const output = responseOutput(parsed, call, legacy);
       return modelResponse(
         this.provider,
@@ -251,13 +258,21 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
       ) {
         if (terminalSeen) throw new AgentFailure("agent-protocol");
         if (event.type === "response.failed")
-          throw new AgentFailure("agent-remote", true);
+          throw new AgentFailure("agent-remote", true, {
+            http_status: response.status,
+            ...extractRemoteError(event),
+          });
         if (event.type === "response.incomplete")
           throw new AgentFailure("agent-truncated");
         terminal = record(event.response);
         terminalSeen = true;
-      } else if (event.type === "error") throw new AgentFailure("agent-remote");
-      else if (
+      } else if (event.type === "error") {
+        const remote = extractRemoteError(event);
+        throw new AgentFailure("agent-remote", isRetryableRemoteError(remote), {
+          http_status: response.status,
+          ...remote,
+        });
+      } else if (
         typeof event.type !== "string" ||
         (event.type !== "keepalive" && !event.type.startsWith("response."))
       )
@@ -298,7 +313,7 @@ export class OpenAIResponsesAdapter implements AgentAdapter {
           },
         ],
       };
-    const parsed = completedResponse(terminal, this.model);
+    const parsed = completedResponse(terminal, this.model, response.status);
     const outputValue = responseOutput(parsed, call, legacy);
     return modelResponse(
       this.provider,
@@ -452,6 +467,20 @@ export class OpenAIChatAdapter implements AgentAdapter {
         { id?: string; name: string; arguments: string; count: number }
       >();
       for (const chunk of sseEvents(response)) {
+        if (
+          chunk.type === "error" ||
+          (chunk.error !== undefined && chunk.error !== null)
+        ) {
+          const remote = extractRemoteError(chunk);
+          throw new AgentFailure(
+            "agent-remote",
+            isRetryableRemoteError(remote),
+            {
+              http_status: response.status,
+              ...remote,
+            },
+          );
+        }
         if (
           chunk.object !== undefined &&
           chunk.object !== "chat.completion.chunk"

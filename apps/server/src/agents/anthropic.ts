@@ -15,6 +15,8 @@ import {
   type ReasoningEffort,
 } from "./protocol.js";
 import {
+  extractRemoteError,
+  isRetryableRemoteError,
   post,
   parseJson,
   modelRequestBody,
@@ -326,9 +328,17 @@ export class AnthropicMessagesAdapter implements AgentAdapter {
           if (!started || !messageDeltaSeen || active)
             throw new AgentFailure("agent-protocol");
           stopped = true;
-        } else if (type === "error")
-          throw new AgentFailure("agent-remote", true);
-        else if (type !== "ping") throw new AgentFailure("agent-protocol");
+        } else if (type === "error") {
+          const remote = extractRemoteError(event);
+          throw new AgentFailure(
+            "agent-remote",
+            isRetryableRemoteError(remote),
+            {
+              http_status: response.status,
+              ...remote,
+            },
+          );
+        } else if (type !== "ping") throw new AgentFailure("agent-protocol");
       }
       if (
         !started ||

@@ -21,6 +21,16 @@ export interface AgentCapabilityRequest {
   readonly purpose: "inference" | "compaction";
 }
 
+export interface AgentModelFailureRecord {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly http_status: number | null;
+  readonly remote_error_type: string | null;
+  readonly remote_error_code: string | null;
+  readonly retry_after_ms: number | null;
+  readonly elapsed_ms: number;
+}
+
 export interface AgentCapabilityRequestLifecycle extends AgentCallLifecycle {
   /** Caller-owned concurrency admission, acquired again for a rate-limit retry. */
   readonly beforeAttempt?: (signal: AbortSignal) => Promise<() => void>;
@@ -34,7 +44,9 @@ export interface AgentCapabilityRequestLifecycle extends AgentCallLifecycle {
   readonly onUsage?: (usage: {
     readonly input_tokens: number;
     readonly output_tokens: number;
+    readonly elapsed_ms?: number;
   }) => void;
+  readonly onFailed?: (failure: AgentModelFailureRecord) => void;
 }
 
 export interface AgentCapabilityAdmission {
@@ -74,6 +86,7 @@ export interface AgentCapabilityResult {
   readonly tool_results: readonly ModelToolMessage[];
   readonly error_code?: string;
   readonly retryable?: boolean;
+  readonly retry_after_ms?: number;
 }
 
 export interface AgentCapabilitySessionOptions {

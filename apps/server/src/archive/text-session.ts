@@ -19,6 +19,80 @@ import type {
 } from "../agents/capability.js";
 import { ArchiveTextError, textHash } from "./text-source.js";
 export const ARCHIVE_TEXT_STOP_POLICY = "validation3-progress8-v1";
+/**
+ * Jittered wait before the single retry of a retryable remote failure (ADR 0047 §4).
+ * Observed upstream failure bursts lasted 4–14 s; waiting 15–30 s clears transient
+ * clusters and spreads concurrent retries without pausing sibling pages.
+ */
+export const REMOTE_RETRY_MIN_DELAY_MS = 15_000;
+export const REMOTE_RETRY_MAX_DELAY_MS = 30_000;
+/** Upper bound for a server-supplied Retry-After before that single retry. */
+export const REMOTE_RETRY_MAX_RETRY_AFTER_MS = 60_000;
+
+const RETRYABLE_REMOTE_CODES = new Set([
+  "agent-remote",
+  "agent-quota",
+  "agent-network",
+  "agent-timeout",
+  "proxy-unavailable",
+]);
+
+export function isRetryableRemoteFailure(
+  code: string | undefined,
+  retryable: boolean | undefined,
+): boolean {
+  return (
+    retryable === true && code !== undefined && RETRYABLE_REMOTE_CODES.has(code)
+  );
+}
+
+export function remoteRetryDelayMs(
+  retryAfterMs: number | undefined,
+  random: () => number = Math.random,
+): number {
+  if (
+    retryAfterMs !== undefined &&
+    Number.isFinite(retryAfterMs) &&
+    retryAfterMs >= 0
+  ) {
+    return Math.min(Math.round(retryAfterMs), REMOTE_RETRY_MAX_RETRY_AFTER_MS);
+  }
+  const unit = Math.min(1, Math.max(0, random()));
+  return Math.round(
+    REMOTE_RETRY_MIN_DELAY_MS +
+      unit * (REMOTE_RETRY_MAX_DELAY_MS - REMOTE_RETRY_MIN_DELAY_MS),
+  );
+}
+
+export async function waitForRemoteRetry(
+  delayMs: number,
+  signal?: AbortSignal,
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
+): Promise<void> {
+  if (signal?.aborted) throw signal.reason;
+  if (sleep) {
+    await sleep(delayMs, signal);
+    return;
+  }
+  if (delayMs <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(finish, delayMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
 /** A tool reply is a short acknowledgement or rejection, never source text. */
 export const TEXT_TOOL_MAX_BYTES = 16 * 1024;
 export function archiveTextModelIdentity(
@@ -324,10 +398,15 @@ export function toolRecord(
     ]);
   return value as Record<string, unknown>;
 }
+export interface ArchiveTextRetryHint {
+  readonly retryable_remote: boolean;
+  readonly retry_after_ms?: number;
+}
 export interface ArchiveTextSessionResult<T> {
   readonly value: T | null;
   readonly usage: ArchiveModelUsage;
   readonly stop: ArchiveTextStop | null;
+  readonly retry?: ArchiveTextRetryHint;
 }
 export const TEXT_CONTEXT_COMPACTION_BYTES = 384 * 1024;
 /** Text-equivalent context bytes of one image: estimated tokens at about 4 bytes each. */
@@ -370,6 +449,7 @@ export async function runArchiveTextSession<T>(
     inTokens = 0,
     outTokens = 0;
   let stop: ArchiveTextStop | null = null;
+  let retryHint: ArchiveTextRetryHint | undefined;
   const ready = runtime.readiness("proofreading");
   if (!ready.configured || ready.missing.length)
     return {
@@ -472,6 +552,10 @@ export async function runArchiveTextSession<T>(
     session = await runtime.createSession({
       id: `archive-${input.step}-${randomUUID()}`,
       role: "proofreading",
+      trace: {
+        kind: input.step,
+        ...(input.page_index === null ? {} : { page: input.page_index }),
+      },
       input_sha256: input.input_sha256,
       system:
         input.system +
@@ -587,6 +671,14 @@ export async function runArchiveTextSession<T>(
         break;
       }
       if (!yielded || result.status !== "completed") {
+        if (isRetryableRemoteFailure(result.error_code, result.retryable)) {
+          retryHint = {
+            retryable_remote: true,
+            ...(result.retry_after_ms === undefined
+              ? {}
+              : { retry_after_ms: result.retry_after_ms }),
+          };
+        }
         stop = stopFor(
           new AgentFailure(result.error_code ?? "agent-result-missing"),
           input.step,
@@ -613,6 +705,18 @@ export async function runArchiveTextSession<T>(
     input.progress.finish();
     if (!input.accepted()) stop ??= input.progress.state.stop;
   } catch (error) {
+    if (
+      !signal?.aborted &&
+      error instanceof AgentFailure &&
+      isRetryableRemoteFailure(error.code, error.retryable)
+    ) {
+      retryHint = {
+        retryable_remote: true,
+        ...(error.retry_after_ms === undefined
+          ? {}
+          : { retry_after_ms: error.retry_after_ms }),
+      };
+    }
     stop =
       input.progress.state.stop ??
       stopFor(error, input.step, input.page_index, signal?.aborted);
@@ -629,5 +733,10 @@ export async function runArchiveTextSession<T>(
     elapsed_ms: Math.round(performance.now() - started),
     ...(input.rateLimits?.length ? { rate_limits: input.rateLimits } : {}),
   });
-  return { value: stop ? null : input.accepted(), usage, stop };
+  return {
+    value: stop ? null : input.accepted(),
+    usage,
+    stop,
+    ...(retryHint ? { retry: retryHint } : {}),
+  };
 }
