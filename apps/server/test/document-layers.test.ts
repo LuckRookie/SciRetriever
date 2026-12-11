@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   canonicalJsonBytes,
   parseArtifactRef,
@@ -2471,7 +2471,7 @@ it("records layers model-response and model-failed events without body text and 
           http_status: 503,
           remote_error_type: "server_error",
           remote_error_code: "service_unavailable",
-          retry_after_ms: 12_000,
+          retry_after_ms: 200,
         });
       }
       return undefined;
@@ -2516,7 +2516,7 @@ it("records layers model-response and model-failed events without body text and 
         http_status: 503,
         remote_error_type: "server_error",
         remote_error_code: "service_unavailable",
-        retry_after_ms: 12_000,
+        retry_after_ms: 200,
         elapsed_ms: expect.any(Number),
       });
 
@@ -2539,6 +2539,111 @@ it("records layers model-response and model-failed events without body text and 
       expect(usage.output_tokens).toBeGreaterThan(0);
     } finally {
       db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("waits jittered backoff or Retry-After before retrying layers on retryable remote failures without pausing sibling sections or non-retryable retries", async () => {
+  const e = await fixture();
+  try {
+    await e.submit("layers-backoff-setup");
+    const part = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    const sectionCounts = new Map<string, number>();
+    e.answer((call) => {
+      if (call.kind !== "section" || typeof call.input !== "string")
+        return undefined;
+      const key = call.input.includes("▶ [s1]")
+        ? "s1"
+        : call.input.includes("▶ [s2]")
+          ? "s2"
+          : call.input.includes("▶ [s3]")
+            ? "s3"
+            : "other";
+      const count = (sectionCounts.get(key) ?? 0) + 1;
+      sectionCounts.set(key, count);
+      if (key === "s1" && count === 1) {
+        throw new AgentFailure("agent-remote", true, { http_status: 503 });
+      }
+      if (key === "s2" && count === 1) {
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 429,
+          retry_after_ms: 42_000,
+        });
+      }
+      if (key === "s3" && count === 1) {
+        throw new AgentFailure("agent-remote", false, { http_status: 400 });
+      }
+      return undefined;
+    });
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const waitDelays: number[] = [];
+    const fakeSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === "number" && delay >= 15_000) waitDelays.push(delay);
+      return fakeSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
+    const flushUntil = async (done: () => boolean, timeoutMs = 10_000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!done() && performance.now() < deadline) {
+        await new Promise<void>((r) => realSetTimeout(r, 10));
+      }
+    };
+    let building: Promise<unknown> | null = null;
+    try {
+      building = e.app.archiveLayers.build({
+        literature_id: e.id,
+        asset_id: part.asset_id,
+        document_version_id: part.document_version_id!,
+        annotation_id: part.structure_annotation_id!,
+        force: true,
+      });
+      building.catch(() => undefined);
+      // Non-retryable s3 retries immediately while s1 & s2 wait their backoff.
+      await flushUntil(
+        () =>
+          sectionCounts.get("s1") === 1 &&
+          sectionCounts.get("s2") === 1 &&
+          sectionCounts.get("s3") === 2 &&
+          waitDelays.includes(22_500) &&
+          waitDelays.includes(42_000),
+      );
+      expect(waitDelays.slice().sort((a, b) => a - b)).toEqual([
+        22_500, 42_000,
+      ]);
+      expect(sectionCounts.get("s1")).toBe(1);
+      expect(sectionCounts.get("s2")).toBe(1);
+      expect(sectionCounts.get("s3")).toBe(2);
+      await vi.advanceTimersByTimeAsync(22_499);
+      expect(sectionCounts.get("s1")).toBe(1);
+      expect(sectionCounts.get("s2")).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushUntil(() => sectionCounts.get("s1") === 2);
+      expect(sectionCounts.get("s1")).toBe(2);
+      expect(sectionCounts.get("s2")).toBe(1);
+      await vi.advanceTimersByTimeAsync(19_499);
+      expect(sectionCounts.get("s2")).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = (await building) as Awaited<
+        ReturnType<typeof e.app.archiveLayers.build>
+      >;
+      building = null;
+      expect(sectionCounts.get("s2")).toBe(2);
+      expect(out.layers).toMatchObject({ status: "complete" });
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+      randomSpy.mockRestore();
+      if (building) await building.catch(() => undefined);
     }
   } finally {
     await e.close();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   alignChunks,
   type ArchiveStepReceipt,
@@ -783,7 +783,7 @@ it("records align model-response and model-failed events without body text and w
           http_status: 502,
           remote_error_type: "server_error",
           remote_error_code: "bad_gateway",
-          retry_after_ms: 5_000,
+          retry_after_ms: 200,
         });
       }
       return { units: input.units.map(pairAll) };
@@ -828,7 +828,7 @@ it("records align model-response and model-failed events without body text and w
         http_status: 502,
         remote_error_type: "server_error",
         remote_error_code: "bad_gateway",
-        retry_after_ms: 5_000,
+        retry_after_ms: 200,
         elapsed_ms: expect.any(Number),
       });
 
@@ -872,6 +872,127 @@ it("records align model-response and model-failed events without body text and w
       expect(byStep.has("translate")).toBe(true);
     } finally {
       db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("waits jittered backoff or Retry-After before alignment repair rounds on retryable remote failures, and skips waiting on non-retryable failures", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    e.setText(SAMPLE_TEXT);
+    e.setTranslation((input) => ({
+      translations: input.units.map((u) => ({
+        id: u.id,
+        translation: `我们在水中测量了金纳米颗粒的光吸收光谱。${u.text}`,
+      })),
+    }));
+    e.setAlignment((input) => ({ units: input.units.map(pairAll) }));
+    await e.submit("align-backoff-setup");
+    const part = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    const baseInput = {
+      literature_id: e.id,
+      asset_id: part.asset_id,
+      document_version_id: part.document_version_id!,
+      annotation_id: part.structure_annotation_id!,
+      force: true,
+    };
+
+    // 1. Retryable remote failure (no Retry-After -> 22_500 ms), then Retry-After (35_000 ms) on first repair unit.
+    let callNum = 0;
+    let repairRetryAfterTarget: string | null = null;
+    let targetRepairCalls = 0;
+    e.setAlignment((input) => {
+      callNum++;
+      if (callNum === 1) {
+        throw new AgentFailure("agent-remote", true, { http_status: 503 });
+      }
+      if (callNum === 2) {
+        repairRetryAfterTarget = input.units[0]!.original;
+        targetRepairCalls = 1;
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 429,
+          retry_after_ms: 35_000,
+        });
+      }
+      if (
+        repairRetryAfterTarget !== null &&
+        input.units.some((u) => u.original === repairRetryAfterTarget)
+      ) {
+        targetRepairCalls++;
+      }
+      return { units: input.units.map(pairAll) };
+    });
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const waitDelays: number[] = [];
+    const fakeSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === "number" && delay >= 15_000) waitDelays.push(delay);
+      return fakeSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
+    const flushUntil = async (done: () => boolean, timeoutMs = 10_000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!done() && performance.now() < deadline) {
+        await new Promise<void>((r) => realSetTimeout(r, 10));
+      }
+    };
+    let building: Promise<unknown> | null = null;
+    try {
+      building = e.app.archiveAlignment.build(baseInput);
+      building.catch(() => undefined);
+      await flushUntil(() => callNum === 1 && waitDelays.includes(22_500));
+      expect(callNum).toBe(1);
+      await vi.advanceTimersByTimeAsync(22_499);
+      expect(callNum).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushUntil(
+        () => targetRepairCalls === 1 && waitDelays.includes(35_000),
+      );
+      expect(targetRepairCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(34_999);
+      expect(targetRepairCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = (await building) as Awaited<
+        ReturnType<typeof e.app.archiveAlignment.build>
+      >;
+      building = null;
+      expect(targetRepairCalls).toBe(2);
+      expect(out.alignment).toMatchObject({
+        status: "complete",
+        repair_rounds: 2,
+      });
+
+      // 2. Non-retryable failure enters repair round immediately with 0 ms wait.
+      const delaysBefore = waitDelays.length;
+      callNum = 0;
+      e.setAlignment((input) => {
+        callNum++;
+        if (callNum === 1) {
+          throw new AgentFailure("agent-remote", false, { http_status: 400 });
+        }
+        return { units: input.units.map(pairAll) };
+      });
+      const out2 = await e.app.archiveAlignment.build(baseInput);
+      expect(waitDelays.length).toBe(delaysBefore);
+      expect(out2.alignment).toMatchObject({
+        status: "complete",
+        repair_rounds: 1,
+      });
+      expect(callNum).toBeGreaterThan(1);
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+      randomSpy.mockRestore();
+      if (building) await building.catch(() => undefined);
     }
   } finally {
     await e.close();

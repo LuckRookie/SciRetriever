@@ -1060,3 +1060,161 @@ it("keeps abbreviations unexpanded, unifies proper-noun spelling in glossary, an
     { source: "void collapse", translation: "空洞塌缩" },
   ]);
 });
+
+it("waits jittered backoff or Retry-After before retrying translateUnits on retryable remote failures, and skips waiting on non-retryable failures", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "translation-backoff-"));
+  dirs.push(dir);
+  let plan: (attempt: number) => AgentFailure | null = () => null;
+  let attempts = 0;
+  const runtime = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider: "fixture",
+      model: "p/a",
+      capabilities: ["structured_text"],
+      reasoning: "medium",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: 10_000,
+      adapter: {
+        provider: "fixture",
+        model: "p/a",
+        execute: async (call): Promise<AgentResult> => {
+          attempts++;
+          const failure = plan(attempts);
+          if (failure) throw failure;
+          const part = call.messages[1]!.parts[0]!;
+          const body = JSON.parse("text" in part ? part.text : "{}") as {
+            units: { id: string; text: string }[];
+          };
+          return {
+            kind: "structured",
+            value: {
+              translations: body.units.map((u) => ({
+                id: u.id,
+                translation: `译:${u.text}`,
+              })),
+            },
+            provenance: {
+              provider: "fixture",
+              model: "p/a",
+              usage: { input_tokens: 10, output_tokens: 5 },
+            },
+          };
+        },
+      },
+    },
+  ]);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  const service = new TranslationService({
+    models: ["p/a"],
+    defaultModel: "p/a",
+    runtime: () => runtime,
+    cache,
+  });
+  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const flushUntil = async (done: () => boolean) => {
+    for (let i = 0; i < 500 && !done(); i++)
+      await new Promise<void>((r) => setImmediate(r));
+  };
+  try {
+    // 1. Retryable remote failure without Retry-After waits 22_500 ms (15-30 s jitter at 0.5).
+    attempts = 0;
+    plan = (n) =>
+      n === 1
+        ? new AgentFailure("agent-remote", true, { http_status: 503 })
+        : null;
+    const p1 = service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "u1", text: "Alpha wave." }],
+      },
+      "zh-Hans",
+      { force: true, retry: true },
+    );
+    await flushUntil(() => attempts === 1 && vi.getTimerCount() > 0);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(22_499);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const r1 = await p1;
+    expect(attempts).toBe(2);
+    expect(r1.translations.get("u1")?.translation).toBe("译:Alpha wave.");
+
+    // 2. Retry-After is honored and capped at 60_000 ms.
+    attempts = 0;
+    plan = (n) =>
+      n === 1
+        ? new AgentFailure("agent-remote", true, {
+            http_status: 429,
+            retry_after_ms: 45_000,
+          })
+        : null;
+    const p2 = service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "u2", text: "Beta wave." }],
+      },
+      "zh-Hans",
+      { force: true, retry: true },
+    );
+    await flushUntil(() => attempts === 1 && vi.getTimerCount() > 0);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await p2;
+    expect(attempts).toBe(2);
+
+    attempts = 0;
+    plan = (n) =>
+      n === 1
+        ? new AgentFailure("agent-remote", true, {
+            http_status: 429,
+            retry_after_ms: 120_000,
+          })
+        : null;
+    const p3 = service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "u3", text: "Gamma wave." }],
+      },
+      "zh-Hans",
+      { force: true, retry: true },
+    );
+    await flushUntil(() => attempts === 1 && vi.getTimerCount() > 0);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await p3;
+    expect(attempts).toBe(2);
+
+    // 3. Non-retryable failure resends immediately without waiting.
+    attempts = 0;
+    plan = (n) =>
+      n === 1
+        ? new AgentFailure("agent-remote", false, { http_status: 400 })
+        : null;
+    const r4 = await service.translateUnits(
+      {
+        title: null,
+        sections: [],
+        units: [{ id: "u4", text: "Delta wave." }],
+      },
+      "zh-Hans",
+      { force: true, retry: true },
+    );
+    expect(attempts).toBe(2);
+    expect(r4.translations.get("u4")?.translation).toBe("译:Delta wave.");
+  } finally {
+    vi.useRealTimers();
+    randomSpy.mockRestore();
+    await runtime.close();
+    await cache.close();
+  }
+});

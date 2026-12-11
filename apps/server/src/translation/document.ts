@@ -20,6 +20,7 @@ import {
   type DocumentTranslationUnit,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
+import { remoteRetryDelayMs } from "../archive/text-session.js";
 import { arrangeSourceLayout } from "../archive/source-layout.js";
 import {
   LEGACY_ARRANGED_DOCUMENT_BUILDER,
@@ -39,6 +40,7 @@ import {
   countGlossaryMissedUnits,
   mathSpansMatch,
   scanMathSpans,
+  waitForTranslationRetry,
   type DocumentGlossaryInput,
   type FormulaMismatch,
   type TranslationService,
@@ -1173,6 +1175,7 @@ export class DocumentTranslationService {
     );
     const truncatedIds = new Set<string>();
     const formulaFeedback = new Map<string, FormulaMismatch>();
+    const pendingBackoff = new Map<string, number>();
     const runBatches = async (
       roundBatches: readonly SourceUnit[][],
       isRepair: boolean,
@@ -1182,6 +1185,14 @@ export class DocumentTranslationService {
       const work = async () => {
         while (next < roundBatches.length && unavailable === null) {
           const batch = roundBatches[next++]!;
+          let waitUntil = 0;
+          for (const u of batch) {
+            const until = pendingBackoff.get(u.unit_id) ?? 0;
+            if (until > waitUntil) waitUntil = until;
+            pendingBackoff.delete(u.unit_id);
+          }
+          const remaining = waitUntil - Date.now();
+          if (remaining > 0) await waitForTranslationRetry(remaining, signal);
           const sections = [
             ...new Set(
               batch.flatMap((u) => {
@@ -1231,6 +1242,13 @@ export class DocumentTranslationService {
             for (const [id, mismatch] of result.mismatches)
               formulaFeedback.set(id, mismatch);
           }
+          if (result.remoteFailures?.size) {
+            for (const [id, backoff] of result.remoteFailures)
+              pendingBackoff.set(
+                id,
+                Date.now() + remoteRetryDelayMs(backoff.retry_after_ms),
+              );
+          }
           inputTokens =
             inputTokens === null || result.usage.input_tokens === null
               ? null
@@ -1244,6 +1262,7 @@ export class DocumentTranslationService {
             // The service checked formulas against the normalized text; recheck the stored source.
             if (hit && mathSpansMatch(u.source, hit.translation)) {
               formulaFeedback.delete(u.unit_id);
+              pendingBackoff.delete(u.unit_id);
               done.set(u.unit_id, {
                 unit_id: u.unit_id,
                 segment_ids: u.segment_ids,
@@ -1282,7 +1301,13 @@ export class DocumentTranslationService {
       if (!missing.length) break;
       repairRounds++;
       const before = done.size;
-      const repairBatches = missing.map((u) => [u]);
+      const repairBatches = missing
+        .map((u) => [u])
+        .sort(
+          (a, b) =>
+            (pendingBackoff.get(a[0]!.unit_id) ?? 0) -
+            (pendingBackoff.get(b[0]!.unit_id) ?? 0),
+        );
       totalBatches += repairBatches.length;
       await runBatches(repairBatches, true);
       repaired += done.size - before;

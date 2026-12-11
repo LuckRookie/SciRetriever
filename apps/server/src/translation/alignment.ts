@@ -17,6 +17,7 @@ import {
   type DocumentTranslationFile,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
+import { remoteRetryDelayMs } from "../archive/text-session.js";
 import {
   LEGACY_ARRANGED_DOCUMENT_BUILDER,
   isArrangedBuilder,
@@ -34,6 +35,7 @@ import {
 } from "./document.js";
 import {
   TranslationError,
+  waitForTranslationRetry,
   type TranslationService,
   type UnitTranslationUsage,
 } from "./service.js";
@@ -820,6 +822,7 @@ export class DocumentAlignmentService {
     let modelUsed: string | null = null;
     let unavailable: unknown = null;
     const truncatedIds = new Set<string>();
+    const pendingBackoff = new Map<string, number>();
 
     const addUsage = (usage: UnitTranslationUsage) => {
       calls += usage.calls;
@@ -837,6 +840,14 @@ export class DocumentAlignmentService {
       group: readonly PreparedAlignUnit[],
     ): Promise<void> => {
       if (!group.length || unavailable !== null) return;
+      let waitUntil = 0;
+      for (const u of group) {
+        const until = pendingBackoff.get(u.unit_id) ?? 0;
+        if (until > waitUntil) waitUntil = until;
+        pendingBackoff.delete(u.unit_id);
+      }
+      const remaining = waitUntil - Date.now();
+      if (remaining > 0) await waitForTranslationRetry(remaining, signal);
       const short = new Map(group.map((u, i) => [`u${i + 1}`, u]));
       const body = {
         units: group.map((u, i) => ({
@@ -890,6 +901,12 @@ export class DocumentAlignmentService {
         return;
       }
       if (result.kind !== "answer") {
+        if (result.kind === "failed" && result.retryable_remote) {
+          const until =
+            Date.now() +
+            remoteRetryDelayMs(result.retryable_remote.retry_after_ms);
+          for (const u of group) pendingBackoff.set(u.unit_id, until);
+        }
         return;
       }
       const rawUnits =
@@ -916,6 +933,7 @@ export class DocumentAlignmentService {
           unit.leaves,
         );
         if (resolved.pairs.length > 0) {
+          pendingBackoff.delete(unit.unit_id);
           done.set(unit.unit_id, resolved.pairs);
         }
       }
@@ -955,7 +973,13 @@ export class DocumentAlignmentService {
       if (!missing.length) break;
       repairRounds++;
       const before = done.size;
-      const repairBatches = missing.map((u) => [u]);
+      const repairBatches = missing
+        .map((u) => [u])
+        .sort(
+          (a, b) =>
+            (pendingBackoff.get(a[0]!.unit_id) ?? 0) -
+            (pendingBackoff.get(b[0]!.unit_id) ?? 0),
+        );
       totalBatches += repairBatches.length;
       await runBatches(repairBatches);
       repairedCount += done.size - before;

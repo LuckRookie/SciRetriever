@@ -26,6 +26,7 @@ import {
   type LayersTranslationPart,
   type TranslationLanguage,
 } from "@sciretriever/contracts";
+import { remoteRetryDelayMs } from "../archive/text-session.js";
 import {
   LEGACY_ARRANGED_DOCUMENT_BUILDER,
   isArrangedBuilder,
@@ -43,6 +44,8 @@ import {
 } from "../translation/document.js";
 import {
   TranslationError,
+  waitForTranslationRetry,
+  type RemoteRetryBackoff,
   type TranslationService,
   type UnitTranslationUsage,
 } from "../translation/service.js";
@@ -975,6 +978,7 @@ export class DocumentLayersService {
     signal?: AbortSignal,
     originalLine: string | null = null,
     attempts = 2,
+    onRetryableFailure?: (backoff: RemoteRetryBackoff) => void,
   ): Promise<Line | null> {
     for (let attempt = 0; attempt < attempts; attempt++) {
       const reply = await this.call(
@@ -991,7 +995,14 @@ export class DocumentLayersService {
         calls,
         signal,
       );
-      if (reply.kind !== "answer") continue;
+      if (reply.kind !== "answer") {
+        if (reply.kind === "failed" && reply.retryable_remote) {
+          if (attempt + 1 < attempts)
+            await waitForTranslationRetry(reply.retryable_remote, signal);
+          else onRetryableFailure?.(reply.retryable_remote);
+        }
+        continue;
+      }
       try {
         return checkLineAnswer(reply.value, dropped, originalLine);
       } catch (error) {
@@ -1072,7 +1083,9 @@ export class DocumentLayersService {
         split: true,
       };
     }
-    if (retries > 0)
+    if (retries > 0) {
+      if (reply.kind === "failed" && reply.retryable_remote)
+        await waitForTranslationRetry(reply.retryable_remote, signal);
       return this.sectionRun(
         plan,
         group,
@@ -1083,6 +1096,7 @@ export class DocumentLayersService {
         calls,
         signal,
       );
+    }
     dropped.unanswered += paragraphs.length;
     return {
       notes: [],
@@ -1215,7 +1229,15 @@ export class DocumentLayersService {
         calls,
         signal,
       );
-      if (reply.kind !== "answer") continue;
+      if (reply.kind !== "answer") {
+        if (
+          attempt + 1 < 2 &&
+          reply.kind === "failed" &&
+          reply.retryable_remote
+        )
+          await waitForTranslationRetry(reply.retryable_remote, signal);
+        continue;
+      }
       try {
         return outcome(
           checkDocumentAnswer(reply.value, plan, numbers, see, dropped),
@@ -1304,6 +1326,14 @@ export class DocumentLayersService {
         return null;
       }
     };
+    const pointBackoff = new Map<string, number>();
+    const sectionBackoff = new Map<string | null, number>();
+    const digestBackoff = new Map<string, number>();
+    const waitUntilReady = async (until: number | undefined) => {
+      if (!until) return;
+      const remaining = until - Date.now();
+      if (remaining > 0) await waitForTranslationRetry(remaining, signal);
+    };
     const system = layersTranslationSectionSystem(language);
     const documentSystem = layersTranslationDocumentSystem(language);
     const run = async (
@@ -1357,8 +1387,17 @@ export class DocumentLayersService {
         );
         return { line: null, split: true };
       }
-      if (reply && retries > 0)
+      if (reply && retries > 0) {
+        if (reply.kind === "failed" && reply.retryable_remote)
+          await waitForTranslationRetry(reply.retryable_remote, signal);
         return run(heading, asked, part, retries - 1, originalLine);
+      }
+      if (reply?.kind === "failed" && reply.retryable_remote) {
+        const until =
+          Date.now() +
+          remoteRetryDelayMs(reply.retryable_remote.retry_after_ms);
+        for (const t of asked) pointBackoff.set(t.paragraph.unit_id, until);
+      }
       dropped.points += asked.length;
       return { line: null, split: false };
     };
@@ -1366,6 +1405,7 @@ export class DocumentLayersService {
       user: string,
       originalLine: string | null,
       attempts = 2,
+      onRetryableFailure?: (backoff: RemoteRetryBackoff) => void,
     ) => {
       if (unavailable) return null;
       try {
@@ -1378,6 +1418,7 @@ export class DocumentLayersService {
           signal,
           originalLine,
           attempts,
+          onRetryableFailure,
         );
       } catch (error) {
         if (!(error instanceof ModelUnavailable)) throw error;
@@ -1456,7 +1497,12 @@ export class DocumentLayersService {
           if (!needsLine) return;
           const user = lineInputFor(group);
           const line = user
-            ? await translateLine(user, originalLine.statement)
+            ? await translateLine(user, originalLine.statement, 2, (b) => {
+                sectionBackoff.set(
+                  group.section_id,
+                  Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+                );
+              })
             : null;
           if (line) lines.set(group.section_id, line);
           return;
@@ -1482,7 +1528,13 @@ export class DocumentLayersService {
         let line = !split && !runs[0]!.split ? runs[0]!.line : null;
         if (split || runs[0]!.split) {
           const user = lineInputFor(group);
-          if (user) line = await translateLine(user, originalLine.statement);
+          if (user)
+            line = await translateLine(user, originalLine.statement, 2, (b) => {
+              sectionBackoff.set(
+                group.section_id,
+                Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+              );
+            });
         }
         if (line) lines.set(group.section_id, line);
       }),
@@ -1522,6 +1574,7 @@ export class DocumentLayersService {
         readonly data: readonly DocumentLayersFile["data"][number][];
       },
       attempts: number,
+      onRetryableFailure?: (backoff: RemoteRetryBackoff) => void,
     ) => {
       const user = translationDocumentInput(
         plan,
@@ -1538,7 +1591,14 @@ export class DocumentLayersService {
           version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
           language,
         });
-        if (reply?.kind !== "answer") continue;
+        if (reply?.kind !== "answer") {
+          if (reply?.kind === "failed" && reply.retryable_remote) {
+            if (attempt + 1 < attempts)
+              await waitForTranslationRetry(reply.retryable_remote, signal);
+            else onRetryableFailure?.(reply.retryable_remote);
+          }
+          continue;
+        }
         try {
           return checkTranslationDocumentAnswer(reply.value, slice, dropped);
         } catch (error) {
@@ -1550,15 +1610,30 @@ export class DocumentLayersService {
     const repairMissingDigestItems = async (countRepaired: boolean) => {
       let fixed = 0;
       const tasks: Promise<void>[] = [];
+      const wholeUntil = digestBackoff.get("all");
+      digestBackoff.delete("all");
+      const itemDelay = (key: string) => {
+        const specific = digestBackoff.get(key);
+        digestBackoff.delete(key);
+        return Math.max(specific ?? 0, wholeUntil ?? 0);
+      };
       if (summaryObj.text === null) {
+        const until = itemDelay("summary");
         tasks.push(
           (async () => {
+            await waitUntilReady(until);
             const out = await askDocumentItem(
               {
                 digest: { ...emptyDigest, summary: file.digest.summary },
                 data: [],
               },
               1,
+              (b) => {
+                digestBackoff.set(
+                  "summary",
+                  Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+                );
+              },
             );
             if (out?.digest.summary.text) {
               summaryObj = out.digest.summary;
@@ -1569,11 +1644,20 @@ export class DocumentLayersService {
       }
       file.digest.limits.forEach((limit, i) => {
         if (limitTexts[i] !== null) return;
+        const key = `limit:${i}`;
+        const until = itemDelay(key);
         tasks.push(
           (async () => {
+            await waitUntilReady(until);
             const out = await askDocumentItem(
               { digest: { ...emptyDigest, limits: [limit] }, data: [] },
               1,
+              (b) => {
+                digestBackoff.set(
+                  key,
+                  Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+                );
+              },
             );
             if (out?.digest.limits[0]) {
               limitTexts[i] = out.digest.limits[0];
@@ -1584,11 +1668,20 @@ export class DocumentLayersService {
       });
       file.data.forEach((row, i) => {
         if (dataRows[i]!.quantity !== null) return;
+        const key = `data:${i}`;
+        const until = itemDelay(key);
         tasks.push(
           (async () => {
+            await waitUntilReady(until);
             const out = await askDocumentItem(
               { digest: emptyDigest, data: [row] },
               1,
+              (b) => {
+                digestBackoff.set(
+                  key,
+                  Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+                );
+              },
             );
             const item = out?.data[0];
             if (item) {
@@ -1608,7 +1701,12 @@ export class DocumentLayersService {
       return fixed;
     };
     if (!prior) {
-      const document = await askDocumentItem(file, 2);
+      const document = await askDocumentItem(file, 2, (b) => {
+        digestBackoff.set(
+          "all",
+          Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+        );
+      });
       if (document) {
         if (document.digest.summary.text) summaryObj = document.digest.summary;
         document.digest.limits.forEach((t, i) => {
@@ -1651,6 +1749,9 @@ export class DocumentLayersService {
       repairRounds++;
       await Promise.all([
         ...missingPoints.map(async (t) => {
+          const until = pointBackoff.get(t.paragraph.unit_id);
+          pointBackoff.delete(t.paragraph.unit_id);
+          await waitUntilReady(until);
           const heading = headings.get(t.paragraph.section_id) ?? null;
           const reply = await ask({
             system,
@@ -1671,7 +1772,16 @@ export class DocumentLayersService {
             version: READING_LAYERS_TRANSLATION_PROMPT_VERSION,
             language,
           });
-          if (reply?.kind !== "answer") return;
+          if (reply?.kind !== "answer") {
+            if (reply?.kind === "failed" && reply.retryable_remote) {
+              pointBackoff.set(
+                t.paragraph.unit_id,
+                Date.now() +
+                  remoteRetryDelayMs(reply.retryable_remote.retry_after_ms),
+              );
+            }
+            return;
+          }
           try {
             const checked = checkTranslationSectionAnswer(
               reply.value,
@@ -1692,7 +1802,20 @@ export class DocumentLayersService {
           const originalLine = sectionOf.get(group.section_id);
           const user = lineInputFor(group);
           if (!originalLine || !user) return;
-          const line = await translateLine(user, originalLine.statement, 1);
+          const until = sectionBackoff.get(group.section_id);
+          sectionBackoff.delete(group.section_id);
+          await waitUntilReady(until);
+          const line = await translateLine(
+            user,
+            originalLine.statement,
+            1,
+            (b) => {
+              sectionBackoff.set(
+                group.section_id,
+                Date.now() + remoteRetryDelayMs(b.retry_after_ms),
+              );
+            },
+          );
           if (line) {
             lines.set(group.section_id, line);
             repaired++;

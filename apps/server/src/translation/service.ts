@@ -13,6 +13,11 @@ import {
   type TranslationResult,
 } from "@sciretriever/contracts";
 import type { DshAgentRuntime } from "../agents/dsh/runtime.js";
+import {
+  isRetryableRemoteFailure,
+  remoteRetryDelayMs,
+  waitForRemoteRetry,
+} from "../archive/text-session.js";
 import { AgentFailure } from "../agents/protocol.js";
 import { createLogger } from "../logging/index.js";
 import type { TranslationCache } from "./cache.js";
@@ -361,6 +366,44 @@ export interface UnitTranslationUsage {
   readonly input_tokens: number | null;
   readonly output_tokens: number | null;
 }
+/** Retryable remote/network/timeout metadata for backoff before a resend (ADR 0047 §4). */
+export interface RemoteRetryBackoff {
+  readonly retry_after_ms?: number;
+}
+export function remoteRetryOf(error: unknown): RemoteRetryBackoff | undefined {
+  if (
+    error instanceof AgentFailure &&
+    isRetryableRemoteFailure(error.code, error.retryable)
+  ) {
+    return error.retry_after_ms === undefined
+      ? {}
+      : { retry_after_ms: error.retry_after_ms };
+  }
+  return undefined;
+}
+export async function waitForTranslationRetry(
+  backoff: RemoteRetryBackoff | number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const delayMs =
+    typeof backoff === "number"
+      ? backoff
+      : remoteRetryDelayMs(backoff.retry_after_ms);
+  if (delayMs <= 0) {
+    if (signal?.aborted)
+      throw new TranslationError("translation-cancelled", {
+        cause: signal.reason,
+      });
+    return;
+  }
+  try {
+    await waitForRemoteRetry(delayMs, signal);
+  } catch (error) {
+    if (signal?.aborted)
+      throw new TranslationError("translation-cancelled", { cause: error });
+    throw error;
+  }
+}
 /** Unicode NFKC, runs of whitespace to one space, trimmed (ADR 0049 §4). */
 export function normalizeTranslationText(text: string): string {
   return text.normalize("NFKC").replace(/\s+/gu, " ").trim();
@@ -588,6 +631,8 @@ export class TranslationService {
     truncated: string[];
     /** Per-unit formula mismatch from the last rejected attempt, for repair feedback. */
     mismatches: Map<string, FormulaMismatch>;
+    /** Units whose call ended with a retryable remote failure (for repair-round backoff). */
+    remoteFailures?: Map<string, RemoteRetryBackoff>;
   }> {
     const translations = new Map<
         string,
@@ -596,6 +641,7 @@ export class TranslationService {
       keys = new Map<string, string>(),
       sources = new Map<string, string>(),
       mismatches = new Map<string, FormulaMismatch>(),
+      remoteFailures = new Map<string, RemoteRetryBackoff>(),
       digest = glossaryDigest(batch.glossary);
     let calls = 0,
       input: number | null = 0,
@@ -616,7 +662,13 @@ export class TranslationService {
       else if (text) wanted.push({ id: unit.id, text });
     }
     if (!wanted.length)
-      return { translations, usage: usage(), truncated: [], mismatches };
+      return {
+        translations,
+        usage: usage(),
+        truncated: [],
+        mismatches,
+        remoteFailures,
+      };
     const { model, runtime } = this.ready(null);
     const truncated: string[] = [];
     /**
@@ -711,7 +763,26 @@ export class TranslationService {
           await ask(group.slice(half), retry, groupFeedback);
           return;
         }
-        if (retry) await ask(group, false, groupFeedback);
+        const retryable = remoteRetryOf(error);
+        if (retry) {
+          if (retryable) {
+            try {
+              await waitForTranslationRetry(retryable, options.signal);
+            } catch (waitError) {
+              if (options.signal?.aborted)
+                throw Object.assign(
+                  new TranslationError("translation-cancelled", {
+                    cause: waitError,
+                  }),
+                  { usage: usage() },
+                );
+              throw waitError;
+            }
+          }
+          await ask(group, false, groupFeedback);
+        } else if (retryable) {
+          for (const w of group) remoteFailures.set(w.id, retryable);
+        }
         return;
       }
       const seen = new Set<string>();
@@ -734,6 +805,7 @@ export class TranslationService {
           continue;
         }
         mismatches.delete(id);
+        remoteFailures.delete(id);
         translations.set(id, { translation, model });
         await this.options.cache.put(keys.get(id)!, {
           translation,
@@ -745,7 +817,13 @@ export class TranslationService {
       if (missing.length && retry) await ask(missing, false, mismatches);
     };
     await ask(wanted, options.retry ?? true, options.feedback);
-    return { translations, usage: usage(), truncated, mismatches };
+    return {
+      translations,
+      usage: usage(),
+      truncated,
+      mismatches,
+      remoteFailures,
+    };
   }
   /**
    * One structured request with the archive translation's model choice (the
@@ -775,6 +853,7 @@ export class TranslationService {
         readonly kind: "truncated" | "failed";
         readonly model: string;
         readonly usage: UnitTranslationUsage;
+        readonly retryable_remote?: RemoteRetryBackoff;
       }
   > {
     const { model, runtime } = this.ready(null);
@@ -810,13 +889,16 @@ export class TranslationService {
       if (signal?.aborted)
         throw new TranslationError("translation-cancelled", { cause: error });
       const usage = { calls: 1, input_tokens: null, output_tokens: null };
+      const kind =
+        error instanceof AgentFailure && error.code === "agent-truncated"
+          ? "truncated"
+          : "failed";
+      const retryable = kind === "failed" ? remoteRetryOf(error) : undefined;
       return {
-        kind:
-          error instanceof AgentFailure && error.code === "agent-truncated"
-            ? "truncated"
-            : "failed",
+        kind,
         model,
         usage,
+        ...(retryable ? { retryable_remote: retryable } : {}),
       };
     }
   }

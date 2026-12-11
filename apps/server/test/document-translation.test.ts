@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ArchiveStepReceipt } from "@sciretriever/contracts";
 import { AgentFailure } from "../src/agents/protocol.js";
 import { withActivity } from "../src/logging/activity.js";
@@ -1203,7 +1203,7 @@ it("records translate model-response and model-failed events without body text, 
           http_status: 429,
           remote_error_type: "rate_limit_error",
           remote_error_code: "rate_limit_exceeded",
-          retry_after_ms: 8_000,
+          retry_after_ms: 200,
         });
       }
       return reply(input.units);
@@ -1276,7 +1276,7 @@ it("records translate model-response and model-failed events without body text, 
         http_status: 429,
         remote_error_type: "rate_limit_error",
         remote_error_code: "rate_limit_exceeded",
-        retry_after_ms: 8_000,
+        retry_after_ms: 200,
         elapsed_ms: expect.any(Number),
       });
 
@@ -1299,6 +1299,120 @@ it("records translate model-response and model-failed events without body text, 
       expect(usage.output_tokens).toBeGreaterThan(0);
     } finally {
       db.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 30_000);
+
+it("waits jittered backoff or Retry-After before translation repair rounds on retryable remote failures, and skips waiting on non-retryable failures", async () => {
+  const e = await fixture();
+  try {
+    await e.submit("translate-backoff-setup");
+    const part = (await e.app.archive.status(e.id)).parts.find(
+      (p) => p.part === "main",
+    )!;
+    const baseInput = {
+      literature_id: e.id,
+      asset_id: part.asset_id,
+      document_version_id: part.document_version_id!,
+      annotation_id: part.structure_annotation_id!,
+      force: true,
+    };
+
+    // 1. Retryable remote failure (no Retry-After -> 22_500 ms), then Retry-After (40_000 ms) on first repair unit.
+    let callNum = 0;
+    let repairRetryAfterTarget: string | null = null;
+    let targetRepairCalls = 0;
+    e.setTranslation((input) => {
+      callNum++;
+      if (callNum === 1) {
+        throw new AgentFailure("agent-remote", true, { http_status: 503 });
+      }
+      if (callNum === 2) {
+        repairRetryAfterTarget = input.units[0]!.text;
+        targetRepairCalls = 1;
+        throw new AgentFailure("agent-remote", true, {
+          http_status: 429,
+          retry_after_ms: 40_000,
+        });
+      }
+      if (
+        repairRetryAfterTarget !== null &&
+        input.units.some((u) => u.text === repairRetryAfterTarget)
+      ) {
+        targetRepairCalls++;
+      }
+      return reply(input.units);
+    });
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const waitDelays: number[] = [];
+    const fakeSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === "number" && delay >= 15_000) waitDelays.push(delay);
+      return fakeSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
+    const flushUntil = async (done: () => boolean, timeoutMs = 10_000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!done() && performance.now() < deadline) {
+        await new Promise<void>((r) => realSetTimeout(r, 10));
+      }
+    };
+    let building: Promise<unknown> | null = null;
+    try {
+      building = e.app.archiveTranslation.build(baseInput);
+      building.catch(() => undefined);
+      await flushUntil(() => callNum === 1 && waitDelays.includes(22_500));
+      expect(callNum).toBe(1);
+      await vi.advanceTimersByTimeAsync(22_499);
+      expect(callNum).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      // Repair round 1 runs all units; call 2 fails with 40_000 ms Retry-After while sibling units finish.
+      await flushUntil(
+        () => targetRepairCalls === 1 && waitDelays.includes(40_000),
+      );
+      expect(targetRepairCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(39_999);
+      expect(targetRepairCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = (await building) as Awaited<
+        ReturnType<typeof e.app.archiveTranslation.build>
+      >;
+      building = null;
+      expect(targetRepairCalls).toBe(2);
+      expect(out.translation).toMatchObject({
+        status: "complete",
+        repair_rounds: 2,
+      });
+
+      // 2. Non-retryable failure enters repair round immediately with 0 ms wait.
+      const delaysBefore = waitDelays.length;
+      callNum = 0;
+      e.setTranslation((input) => {
+        callNum++;
+        if (callNum === 1) {
+          throw new AgentFailure("agent-remote", false, { http_status: 400 });
+        }
+        return reply(input.units);
+      });
+      const out2 = await e.app.archiveTranslation.build(baseInput);
+      expect(waitDelays.length).toBe(delaysBefore);
+      expect(out2.translation).toMatchObject({
+        status: "complete",
+        repair_rounds: 1,
+      });
+      expect(callNum).toBeGreaterThan(1);
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+      randomSpy.mockRestore();
+      if (building) await building.catch(() => undefined);
     }
   } finally {
     await e.close();
