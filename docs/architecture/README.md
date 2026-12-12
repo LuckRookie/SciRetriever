@@ -11,13 +11,13 @@
 3. [principles](principles.md)、[design](design.md)：稳定不变量与目标模块/数据所有权。
 4. [九模块技术导航](technical.md)：与 design 一一对应的 9 篇正文，分别给出内部结构、字段、接口、运行和存储设计。
 5. [工作流](knowledge-service-workflows.md)、[统一产品接口：共享合同、结构解析与版本兼容](technical/01-product-interface.md#6-共享合同结构解析与版本兼容)：独立使用与组合时序、尚待冻结的字段和技术选择。
-6. [TS基线](typescript-baseline.md)：当前源码位置与技术责任；迁移前差异只作[历史参考](../archive/2026-10-24-docs-consolidation/docs/architecture/evolution-map.md)，进度归[计划](../plans/README.md)。
+6. [TS基线](typescript-baseline.md)：当前源码位置与技术责任；迁移前差异只作历史参考（本地留存：`docs/archive/2026-10-24-docs-consolidation/docs/architecture/evolution-map.md`），进度归[计划](../plans/README.md)。
 
 目标、当前事实与Proposed细节分别标明。PDF获取重要但不统领其他模块；已有材料可独立加工；查询缺口不进入维护调度。模块化单体不等于所有操作都必须经过一条流水线。
 
 ## 历史和未决
 
-[2026-09-28整理前快照](../archive/2026-09-28-pre-knowledge-docs/README.md)用于历史比较。仍有效的技术细节已恢复并修订在正式 technical 文档中，快照不代替当前技术正文。ADR本身留在本目录，保留决定背景与修订链，不因语言迁移批量撤销。
+2026-09-28整理前快照（本地留存：`docs/archive/2026-09-28-pre-knowledge-docs/README.md`）用于历史比较。仍有效的技术细节已恢复并修订在正式 technical 文档中，快照不代替当前技术正文。ADR本身留在本目录，保留决定背景与修订链，不因语言迁移批量撤销。
 
 `sciretriever-service-architecture.archify.json` 是此前架构图源，尚未按最新读写边界重新验证；不把它作为本轮目标图或代码事实。当前流程以design/工作流为准，图源本轮保留未改动。
 

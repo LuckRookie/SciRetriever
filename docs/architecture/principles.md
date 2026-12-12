@@ -123,7 +123,7 @@ Provider secret 只存在于当前用户的固定 `~/.sciretriever/credentials.t
 
 ## 12. 导出实现不是产品边界
 
-任何当前导出实现都不定义产品边界。ADR 0005 的 `DocumentPackage` 2.0 目标合同已经由 [ADR 0008](../archive/decisions/0008-summarized-markdown-literature-content.md) 撤销；当前产品不实现、读取或迁移该格式。未来若出现完整离线快照需求，必须先确认消费方和公开合同，再以新 ADR 重新版本化设计，不能恢复过时合同。
+任何当前导出实现都不定义产品边界。ADR 0005 的 `DocumentPackage` 2.0 目标合同已经由 ADR 0008（本地留存：`docs/archive/decisions/0008-summarized-markdown-literature-content.md`） 撤销；当前产品不实现、读取或迁移该格式。未来若出现完整离线快照需求，必须先确认消费方和公开合同，再以新 ADR 重新版本化设计，不能恢复过时合同。
 
 任何下游集成都必须使用文档化的稳定标识符、hash、provenance 和领域中立表示，不得直接依赖内部数据库表。
 

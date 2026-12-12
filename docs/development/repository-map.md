@@ -22,7 +22,7 @@
 | [scripts/](../../scripts/README.md)                               | 可复用的构建与打包工具                                                                    |
 | [release/](../../release/README.md)                               | 构建工具使用的发布运行清单                                                                |
 | [example/](../../example/README.md)                               | 可共享的配置示例                                                                          |
-| [migration/](../../migration/README.md)                           | 迁移兼容清单、固定 oracle 与历史证据；部分清单仍由测试消费                                |
+| migration/（本地留存，不提交）                                    | Python 迁移的历史清单与证据，仅本地保留                                                   |
 | [.github/](../../.github/workflows/README.md)                     | GitHub CI 工作流；本目录不放 README，否则 GitHub 会把它显示成仓库首页                     |
 
 ## 要做什么，去哪里
@@ -36,7 +36,7 @@
 | 修改统一数据格式、身份或存储                    | [contracts/](../../packages/contracts/README.md)、[literature/](../../apps/server/src/literature/README.md)、[storage/](../../apps/server/src/storage/README.md)                            |
 | 做真实测试、保存日志和整理结果                  | 本机 `sandbox/`；约定见[测试目录说明](../../tests/README.md#本地真实测试)                                                                                                                   |
 | 给 bug 补可重复回归                             | 对应应用或包的 `test/`；共享合成输入放 [tests/fixtures/](../../tests/fixtures/README.md)                                                                                                    |
-| 讨论设计、执行计划或维护长期说明                | [proposals/](../proposals/README.md)、[plans/](../plans/README.md)、[notes/](../notes/README.md)；接受的长期决定归 [ADR](../architecture/decisions/README.md)                               |
+| 讨论设计、执行计划或维护长期说明                | proposals/（本地留存：`docs/proposals/README.md`）、[plans/](../plans/README.md)、[notes/](../notes/README.md)；接受的长期决定归 [ADR](../architecture/decisions/README.md)                 |
 
 根目录的 [AGENTS.md](../../AGENTS.md) 是项目约束入口，[HARNESS.md](../../HARNESS.md) 是工程与验收规则；[package.json](../../package.json) 定义开发命令，`pnpm-workspace.yaml` 与 `tsconfig*.json` 定义 workspace 和编译范围。
 

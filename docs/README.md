@@ -17,11 +17,11 @@ SciRetriever 是通用的文献知识库，服务人和 Agent 两类对象，定
 | 规格        | 系统应该是什么样               | 后端：[design](architecture/design.md)、[technical](architecture/technical.md)；前端：[Web 设计](architecture/web/README.md) | 原地修改，只写现在；不写“某日补充”段落                                               |
 | 指南        | 现在能怎么用                   | [README](../README.md)、[用户指南](guides/README.md)                                                                         | 只写已经实现、可以复现的行为                                                         |
 | 计划        | 怎么从现状做到目标             | [活动计划](plans/README.md)                                                                                                  | 只写任务、门槛、证据与恢复；规格改动写成“改某文档某节”，不在计划里写规格；完成后归档 |
-| 提案        | 尚未决定的方案                 | [活动提案](proposals/README.md)                                                                                              | 决定后结论进入 ADR 或规格，提案归档                                                  |
+| 提案        | 尚未决定的方案                 | 活动提案（本地留存：`docs/proposals/README.md`）                                                                             | 决定后结论进入 ADR 或规格，提案归档                                                  |
 | 外部事实    | 供应商、依赖、许可等外部资料   | [notes](notes/README.md)                                                                                                     | 注明日期与来源                                                                       |
 | 开发        | 工程入口与验证                 | [开发文档](development/README.md)、[HARNESS](../HARNESS.md)                                                                  | 写现行命令                                                                           |
 | 代码导航    | 代码在哪、模块职责             | 各目录 `README.md`；`src/` 内自包含                                                                                          | 不链接源码树外                                                                       |
-| 历史        | 过去怎样讨论、实现             | [历史归档](archive/README.md)、Git 历史                                                                                      | 不作为现行依据                                                                       |
+| 历史        | 过去怎样讨论、实现             | 历史归档（本地留存：`docs/archive/README.md`）、Git 历史                                                                     | 不作为现行依据                                                                       |
 
 本机测试材料与报告放在 Git 忽略的 `sandbox/`，共享合成材料放在 `tests/`，见[测试目录说明](../tests/README.md)。
 
@@ -61,7 +61,7 @@ SciRetriever 是通用的文献知识库，服务人和 Agent 两类对象，定
 | 业务指南操作与技术接口合同                   | [各能力指南](guides/README.md)（使用步骤）、[对应技术篇](architecture/technical.md)（字段/不变量）                                                                                                                                                                                                       | agent-interface 只导航到专门能力                       |
 | 文档类型和更新流程                           | [文档导航](README.md)                                                                                                                                                                                                                                                                                    | documentation-map、HARNESS、typescript-baseline        |
 | 总设计师的指定方式、职责与工作方法           | [总设计师](development/chief-designer.md)                                                                                                                                                                                                                                                                |
-| 计划编写/恢复规范与历史验收台账              | [计划导航](plans/README.md)（计划结构）、[具体归档计划](archive/README.md)（历史证据）                                                                                                                                                                                                                   | archive 索引；验证政策归 HARNESS                       |
+| 计划编写/恢复规范与历史验收台账              | [计划导航](plans/README.md)（计划结构）、具体归档计划（本地留存：`docs/archive/README.md`）（历史证据）                                                                                                                                                                                                  | archive 索引；验证政策归 HARNESS                       |
 | technical 中早期形式化接口                   | [各模块技术篇](architecture/technical.md)的“目标接口（尚未实现）”小节                                                                                                                                                                                                                                    | 当前实现以源码为准，不据此撤销目标合同                 |
 | Browser binary/Profile 完整生命周期          | [Browser 技术篇](architecture/technical/08-browser-control.md#6-目标接口尚未实现)                                                                                                                                                                                                                        | technical/01 只链接；notes/cloakbrowser 只保留外部事实 |
 
@@ -75,7 +75,7 @@ SciRetriever 是通用的文献知识库，服务人和 Agent 两类对象，定
 6. **开头三行。** 现行文档开头写明：类型、负责的主题、状态。负责主题沿用归属表的写法，其余用短语说明，不逐字重复标题（目录 README 和 Provider Notes 除外）；ADR 只写决策问题，不加编号前缀。状态用“现行”等明确表述，只有具体信息才加说明，不使用“现行（范围与未决项见正文）”或“现行目录说明”。
 7. **区分目标与现状。** 规格写应当实现什么，指南写已经实现什么；不用当前实现否定已接受设计，也不把未实现的能力写成已发布。
 
-按以上规则完成的一次全仓库整理见[计划 15 归档](archive/2026-10-23-docs-consolidation/README.md)；`node scripts/check-docs.mjs` 检查头部、链接与锚点。
+按以上规则完成的一次全仓库整理见计划 15 归档（本地留存：`docs/archive/2026-10-23-docs-consolidation/README.md`）；`node scripts/check-docs.mjs` 检查头部、链接与锚点。
 
 ## 子目录导航
 
@@ -83,7 +83,7 @@ SciRetriever 是通用的文献知识库，服务人和 Agent 两类对象，定
 - [guides/](guides/README.md)：用户指南。
 - [assets/](assets/README.md)：文档配图，取自合成的样例库。
 - [plans/](plans/README.md)：活动计划。
-- [proposals/](proposals/README.md)：活动提案。
+- proposals/（本地留存：`docs/proposals/README.md`）：活动提案。
 - [notes/](notes/README.md)：外部事实。
 - [development/](development/README.md)：开发与验证。
-- [archive/](archive/README.md)：历史归档。
+- archive/（本地留存：`docs/archive/README.md`）：历史归档。

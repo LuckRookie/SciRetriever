@@ -15,7 +15,7 @@ pnpm build
 
 开发循环与最终验收的命令、并发和范围统一见 [HARNESS §5.4](../../HARNESS.md#54-typescript-开发验证)。构建元数据进入 ignored `dist/`，测试按行为命名，不按阶段或任务编号命名。
 
-Web前端按[ADR 0036](../architecture/decisions/0036-react-web-frontend.md)采用React、React Aria、Motion、TanStack及自有CSS；Quick同时覆盖 `.ts` / `.tsx` 与测试strict类型。`pnpm --filter @sciretriever/web dev` 启动Vite热更新，`SCIRETRIEVER_WEB_API_ORIGIN` 指向已经正常启动并认证的loopback工作台。开发代理仍走同一登录与client grant；测试不增加免认证模式。生产资源、阅读worker和字体离线随包交付；精确版本、补丁及许可见[前端依赖说明](../notes/web-frontend-dependencies.md)。默认入口和旧代码清理的实施记录见[归档计划](../archive/2026-10-19-web-experience/README.md)。
+Web前端按[ADR 0036](../architecture/decisions/0036-react-web-frontend.md)采用React、React Aria、Motion、TanStack及自有CSS；Quick同时覆盖 `.ts` / `.tsx` 与测试strict类型。`pnpm --filter @sciretriever/web dev` 启动Vite热更新，`SCIRETRIEVER_WEB_API_ORIGIN` 指向已经正常启动并认证的loopback工作台。开发代理仍走同一登录与client grant；测试不增加免认证模式。生产资源、阅读worker和字体离线随包交付；精确版本、补丁及许可见[前端依赖说明](../notes/web-frontend-dependencies.md)。默认入口和旧代码清理的实施记录见归档计划（本地留存：`docs/archive/2026-10-19-web-experience/README.md`）。
 
 本机真实/一次性测试使用 Git 忽略的 `sandbox/`；场景、运行材料和报告的约定见[测试目录说明](../../tests/README.md)。
 `vitest.config.mjs` 在默认排除项之外排除 `sandbox/**`，`pnpm test/full` 及根目录直接调用 Vitest 均不收集其中的用例；
@@ -53,7 +53,7 @@ contracts package 使用 Web 标准 `TextEncoder`、`TextDecoder`、Web Crypto �
 RPC、不连接真实 Provider、不读取用户 home、Catalog、Profile 或凭据。v1 fixture 位于
 `tests/fixtures/compat-v1/`，只包含固定的 synthetic 数据，用于检查 Model、canonical bytes 和 hash。
 
-历史运行时与迁移验收只作[历史材料](../archive/2026-09-28-typescript-knowledge-architecture-migration/README.md)查阅，不定义当前环境或当前 Full 的结果。
+历史运行时与迁移验收只作历史材料（本地留存：`docs/archive/2026-09-28-typescript-knowledge-architecture-migration/README.md`）查阅，不定义当前环境或当前 Full 的结果。
 
 ## 恢复入口
 
@@ -81,7 +81,7 @@ Core/MinerU secret 使用分离的 namespace；Model/Core 的 `CredentialGrant` 
 
 PDF 文件验证及 catalog 写入准入需要 `prlimit`、`flock`（Linux 的 util-linux）与随程序到位的 MuPDF；不再需要 `pdfinfo` 与 `pdftotext`（poppler-utils）。目标 Cloak/实时
 工作台测试通过 `SCIRETRIEVER_CLOAK_BUNDLE` 显式选择已校验 bundle；无该变量时其目标 runtime 用例报告
-skipped，不得据此声称目标 Cloak 已验收。参见[运行依赖证据](../../migration/evidence/baseline/runtime-dependencies.md)。
+skipped，不得据此声称目标 Cloak 已验收。参见运行依赖证据（本地留存：`migration/evidence/baseline/runtime-dependencies.md`）。
 
 Parsing、MinerU 和 Analysis 均由 TypeScript 生产实现；`parsing-artifact-rules.test.ts`、`mineru-parser.test.ts`、`analysis-service.test.ts` 只使用 synthetic input 与 fake transport，验证资源闭包、取消、协议和两阶段输出，不启动 Python。
 

@@ -19,7 +19,7 @@
 - [总设计师](chief-designer.md)：这个角色怎样指定、负责哪些文档、怎样工作；只对 Owner 指定的会话生效。
 - [整体架构](../architecture/README.md)：修改领域边界、数据所有权、持久化或依赖方向前的设计真相源。
 
-[迁移映射](../archive/2026-10-24-docs-consolidation/docs/architecture/evolution-map.md)保留实施前的改造依据；[已完成计划](../archive/2026-09-28-typescript-knowledge-architecture-migration/README.md)保留验收证据。当前版本兼容见[安装指南](../guides/installation.md)，后续工作以[活动计划索引](../plans/README.md)为准。旧Python技术主体已归档，不再作为活动API。
+迁移映射（本地留存：`docs/archive/2026-10-24-docs-consolidation/docs/architecture/evolution-map.md`）保留实施前的改造依据；已完成计划（本地留存：`docs/archive/2026-09-28-typescript-knowledge-architecture-migration/README.md`）保留验收证据。当前版本兼容见[安装指南](../guides/installation.md)，后续工作以[活动计划索引](../plans/README.md)为准。旧Python技术主体已归档，不再作为活动API。
 
 ## 验证
 

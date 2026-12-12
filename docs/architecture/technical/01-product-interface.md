@@ -1376,7 +1376,7 @@ Model 不能导入或暴露：
 
 ### 6.5 不建立 DocumentPackage 占位
 
-[ADR 0008](../../archive/decisions/0008-summarized-markdown-literature-content.md) 已撤销 ADR 0005 的 `DocumentPackage` 2.0 目标合同。当前 contracts 不保留 DocumentPackage 占位，不公开该名称，也不建立对应 API、数据库表、文件命名空间、状态或 CLI。未来出现明确完整快照需求时，先确认消费方和公开合同，再新增 ADR 与 Model；不能让空占位暗示过时合同仍会实现。
+ADR 0008（本地留存：`docs/archive/decisions/0008-summarized-markdown-literature-content.md`） 已撤销 ADR 0005 的 `DocumentPackage` 2.0 目标合同。当前 contracts 不保留 DocumentPackage 占位，不公开该名称，也不建立对应 API、数据库表、文件命名空间、状态或 CLI。未来出现明确完整快照需求时，先确认消费方和公开合同，再新增 ADR 与 Model；不能让空占位暗示过时合同仍会实现。
 
 ### 6.6 验收
 

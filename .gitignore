@@ -19,10 +19,6 @@ logs
 !/apps/web/entry/index.html
 !/apps/web/entry/auth.html
 !/apps/web/entry/sample.html
-!/docs/proposals/2026-10-08-agent-workbench/prototype.html
-!/docs/proposals/2026-10-08-agent-workbench/opus-variant.html
-!/docs/proposals/2026-10-08-agent-workbench/comparison.html
-!/docs/proposals/2026-10-08-agent-workbench/blue-workbench.html
 page_1.json
 *.ipynb
 *.txt
@@ -44,206 +40,22 @@ work/*
 # Local historical archives (kept on disk, never committed)
 archive/
 
-# Document the tracked routing proposal without exposing local archive snapshots.
-!/docs/archive/
-/docs/archive/*
-!/docs/archive/2026-10-11-metadata-governance-and-pdf-routing/
-/docs/archive/2026-10-11-metadata-governance-and-pdf-routing/*
-!/docs/archive/2026-10-11-metadata-governance-and-pdf-routing/README.md
-
-# Reviewed Agent backend selection history; keep other local archives private.
-!/docs/archive/2026-10-13-agent-runtime-options/
-/docs/archive/2026-10-13-agent-runtime-options/*
-!/docs/archive/2026-10-13-agent-runtime-options/README.md
-!/docs/archive/2026-10-13-agent-runtime-options/proposal.md
-
-# Completed plans and accepted proposals archived on 2026-10-13.
-!/docs/archive/2026-10-08-agent-workbench/
-/docs/archive/2026-10-08-agent-workbench/*
-!/docs/archive/2026-10-08-agent-workbench/README.md
-!/docs/archive/2026-10-08-agent-workbench/blue-workbench-design.md
-!/docs/archive/2026-10-08-agent-workbench/blue-workbench.html
-!/docs/archive/2026-10-08-agent-workbench/comparison.html
-!/docs/archive/2026-10-08-agent-workbench/comparison.md
-!/docs/archive/2026-10-08-agent-workbench/opus-variant.html
-!/docs/archive/2026-10-08-agent-workbench/proposal.md
-!/docs/archive/2026-10-08-agent-workbench/prototype.html
-!/docs/archive/2026-10-12-knowledge-processing-simplification/
-/docs/archive/2026-10-12-knowledge-processing-simplification/*
-!/docs/archive/2026-10-12-knowledge-processing-simplification/README.md
-!/docs/archive/2026-10-12-mineru-parsing/
-/docs/archive/2026-10-12-mineru-parsing/*
-!/docs/archive/2026-10-12-mineru-parsing/01-adapter.md
-!/docs/archive/2026-10-12-mineru-parsing/02-acceptance.md
-!/docs/archive/2026-10-12-mineru-parsing/README.md
-!/docs/archive/2026-10-13-browser-throughput/
-/docs/archive/2026-10-13-browser-throughput/*
-!/docs/archive/2026-10-13-browser-throughput/README.md
-!/docs/archive/2026-10-13-dsh-agent-backend/
-/docs/archive/2026-10-13-dsh-agent-backend/*
-!/docs/archive/2026-10-13-dsh-agent-backend/01-runtime-and-model-transport.md
-!/docs/archive/2026-10-13-dsh-agent-backend/02-browser-session-and-tools.md
-!/docs/archive/2026-10-13-dsh-agent-backend/03-production-handoff-and-control.md
-!/docs/archive/2026-10-13-dsh-agent-backend/04-verification-and-retirement.md
-!/docs/archive/2026-10-13-dsh-agent-backend/README.md
-!/docs/archive/2026-10-13-dsh-agent-backend/proposal.md
-!/docs/archive/2026-10-13-web-workbench/
-/docs/archive/2026-10-13-web-workbench/*
-!/docs/archive/2026-10-13-web-workbench/01-service.md
-!/docs/archive/2026-10-13-web-workbench/02-workflows.md
-!/docs/archive/2026-10-13-web-workbench/03-verification.md
-!/docs/archive/2026-10-13-web-workbench/README.md
-
-# Completed knowledge-processing plan and accepted scoped proposal.
-!/docs/archive/2026-10-18-knowledge-processing-platform/
-/docs/archive/2026-10-18-knowledge-processing-platform/*
-!/docs/archive/2026-10-18-knowledge-processing-platform/README.md
-!/docs/archive/2026-10-18-knowledge-processing-platform/01-processor-and-result.md
-!/docs/archive/2026-10-18-knowledge-processing-platform/02-batch-store-query.md
-!/docs/archive/2026-10-18-knowledge-processing-platform/03-new-processors-and-acceptance.md
-!/docs/archive/2026-10-18-knowledge-processing-platform/proposal.md
-
-# Completed implementation plans archived on 2026-10-20; exact files only.
-!/docs/archive/2026-10-15-interface-capability-parity/
-/docs/archive/2026-10-15-interface-capability-parity/*
-!/docs/archive/2026-10-15-interface-capability-parity/README.md
-!/docs/archive/2026-10-15-interface-capability-parity/capability-matrix.md
-!/docs/archive/2026-10-15-library-web-adaptation/
-/docs/archive/2026-10-15-library-web-adaptation/*
-!/docs/archive/2026-10-15-library-web-adaptation/README.md
-!/docs/archive/2026-10-16-dsh-agents-foundation/
-/docs/archive/2026-10-16-dsh-agents-foundation/*
-!/docs/archive/2026-10-16-dsh-agents-foundation/01-foundation.md
-!/docs/archive/2026-10-16-dsh-agents-foundation/README.md
-!/docs/archive/2026-10-18-web-capability-and-reading/
-/docs/archive/2026-10-18-web-capability-and-reading/*
-!/docs/archive/2026-10-18-web-capability-and-reading/01-retrieval-and-source-navigation.md
-!/docs/archive/2026-10-18-web-capability-and-reading/02-processor-execution.md
-!/docs/archive/2026-10-18-web-capability-and-reading/03-results-and-reuse.md
-!/docs/archive/2026-10-18-web-capability-and-reading/04-reading-workspace.md
-!/docs/archive/2026-10-18-web-capability-and-reading/05-integrated-acceptance.md
-!/docs/archive/2026-10-18-web-capability-and-reading/README.md
-!/docs/archive/2026-10-19-dsh-analysis-sessions/
-/docs/archive/2026-10-19-dsh-analysis-sessions/*
-!/docs/archive/2026-10-19-dsh-analysis-sessions/README.md
-!/docs/archive/2026-10-19-web-experience/
-/docs/archive/2026-10-19-web-experience/*
-!/docs/archive/2026-10-19-web-experience/01-usability.md
-!/docs/archive/2026-10-19-web-experience/02-architecture-and-scaffold.md
-!/docs/archive/2026-10-19-web-experience/03-design-audit-and-language.md
-!/docs/archive/2026-10-19-web-experience/04-component-library.md
-!/docs/archive/2026-10-19-web-experience/05-app-shell-and-data.md
-!/docs/archive/2026-10-19-web-experience/06-library.md
-!/docs/archive/2026-10-19-web-experience/07-reader.md
-!/docs/archive/2026-10-19-web-experience/08-use-and-processing.md
-!/docs/archive/2026-10-19-web-experience/09-run-settings-auth.md
-!/docs/archive/2026-10-19-web-experience/10-motion-polish.md
-!/docs/archive/2026-10-19-web-experience/11-cutover-and-cleanup.md
-!/docs/archive/2026-10-19-web-experience/12-parsing-and-citation.md
-!/docs/archive/2026-10-19-web-experience/README.md
-!/docs/archive/2026-10-19-web-experience/parity.md
-!/docs/archive/2026-10-19-web-followup-fixes/
-/docs/archive/2026-10-19-web-followup-fixes/*
-!/docs/archive/2026-10-19-web-followup-fixes/README.md
-!/docs/archive/2026-10-19-web-large-library-fixes/
-/docs/archive/2026-10-19-web-large-library-fixes/*
-!/docs/archive/2026-10-19-web-large-library-fixes/README.md
-!/docs/archive/2026-10-19-web-remote-access/
-/docs/archive/2026-10-19-web-remote-access/*
-!/docs/archive/2026-10-19-web-remote-access/README.md
-
-# Superseded ADRs archived on 2026-10-20; exact files only.
-!/docs/archive/decisions/
-/docs/archive/decisions/*
-!/docs/archive/decisions/README.md
-!/docs/archive/decisions/0005-document-package-2-breaking-contract.md
-!/docs/archive/decisions/0006-llm-produced-literature-content.md
-!/docs/archive/decisions/0009-provider-scoped-global-access-scheduling.md
-!/docs/archive/decisions/0020-reusable-model-profiles-and-task-bindings.md
-!/docs/archive/decisions/0008-summarized-markdown-literature-content.md
-!/docs/archive/decisions/0010-parser-neutral-markdown-current-result.md
-!/docs/archive/decisions/0024-typescript-browser-workbench-migration.md
-# Accepted literature-archive proposal archived on 2026-10-20.
-!/docs/archive/2026-10-20-literature-archive-proposal/
-/docs/archive/2026-10-20-literature-archive-proposal/*
-!/docs/archive/2026-10-20-literature-archive-proposal/README.md
-!/docs/archive/2026-10-20-literature-archive-proposal/proposal.md
-
-# Literature-archive plan archived on 2026-10-23; exact files only.
-!/docs/archive/2026-10-20-literature-archive/
-/docs/archive/2026-10-20-literature-archive/*
-!/docs/archive/2026-10-20-literature-archive/01-decisions-and-docs.md
-!/docs/archive/2026-10-20-literature-archive/02-validation.md
-!/docs/archive/2026-10-20-literature-archive/03-dual-parsing.md
-!/docs/archive/2026-10-20-literature-archive/04-proofreading.md
-!/docs/archive/2026-10-20-literature-archive/05-proofread-document-and-evidence.md
-!/docs/archive/2026-10-20-literature-archive/06-structure-and-references.md
-!/docs/archive/2026-10-20-literature-archive/07-metadata.md
-!/docs/archive/2026-10-20-literature-archive/08-tags.md
-!/docs/archive/2026-10-20-literature-archive/09-archive-orchestration.md
-!/docs/archive/2026-10-20-literature-archive/10-operators.md
-!/docs/archive/2026-10-20-literature-archive/11-web.md
-!/docs/archive/2026-10-20-literature-archive/12-retirement-rebuild-delivery.md
-!/docs/archive/2026-10-20-literature-archive/13-web-review-and-audit.md
-!/docs/archive/2026-10-20-literature-archive/README.md
-!/docs/archive/2026-10-20-literature-archive/retirement-coverage.md
-!/docs/archive/2026-10-20-literature-archive/test-convergence.md
-
-# Web prototype-era design records archived on 2026-10-23; prototype.html stays local only.
-!/docs/archive/2026-10-15-web-prototype/
-/docs/archive/2026-10-15-web-prototype/*
-!/docs/archive/2026-10-15-web-prototype/README.md
-!/docs/archive/2026-10-15-web-prototype/experience-proposal.md
-
 # Active archive feature modules are source, not historical snapshots.
 !/apps/server/src/archive/
 !/apps/server/src/archive/**
 !/apps/web/src/app/features/archive/
 !/apps/web/src/app/features/archive/**
 
-# Reviewed Plan 15 retired documents and proposal archive; exact files only.
-!/docs/archive/2026-10-17-knowledge-processing-full-design/
-/docs/archive/2026-10-17-knowledge-processing-full-design/*
-!/docs/archive/2026-10-17-knowledge-processing-full-design/README.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/operator-design.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/proposal.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/
-/docs/archive/2026-10-17-knowledge-processing-full-design/plan/*
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/01-decisions-and-contracts.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/02-document-units.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/03-assets-and-runtime.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/04-scope-methods-recipes.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/05-updates-and-revisions.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/06-read-and-machine-interfaces.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/07-web.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/08-document-review-agent.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/09-acceptance.md
-!/docs/archive/2026-10-17-knowledge-processing-full-design/plan/README.md
-!/docs/archive/2026-10-24-docs-consolidation/
-/docs/archive/2026-10-24-docs-consolidation/*
-!/docs/archive/2026-10-24-docs-consolidation/README.md
-!/docs/archive/2026-10-24-docs-consolidation/docs/
-/docs/archive/2026-10-24-docs-consolidation/docs/*
-!/docs/archive/2026-10-24-docs-consolidation/docs/architecture/
-/docs/archive/2026-10-24-docs-consolidation/docs/architecture/*
-!/docs/archive/2026-10-24-docs-consolidation/docs/architecture/evolution-map.md
+# Developer-only material, kept on disk and never committed (Owner 2026-12-13):
+# local historical archives, accepted proposals, migration evidence, run
+# output, and tool or editor state. Shared project skills stay committed.
+/docs/archive/
+/docs/proposals/
+/migration/
+/output/
+/.impeccable/
+/.claude/*
+!/.claude/skills/
 
-# Web design overhaul (plan 14) and docs consolidation (plan 15), archived on 2026-10-24; exact files only.
-!/docs/archive/2026-10-23-web-design-overhaul/
-/docs/archive/2026-10-23-web-design-overhaul/*
-!/docs/archive/2026-10-23-web-design-overhaul/README.md
-!/docs/archive/2026-10-23-web-design-overhaul/01-commit-baseline.md
-!/docs/archive/2026-10-23-web-design-overhaul/02-design-samples.md
-!/docs/archive/2026-10-23-web-design-overhaul/03-foundation.md
-!/docs/archive/2026-10-23-web-design-overhaul/04-structure.md
-!/docs/archive/2026-10-23-web-design-overhaul/05-pages.md
-!/docs/archive/2026-10-23-web-design-overhaul/06-backend-followups.md
-!/docs/archive/2026-10-23-web-design-overhaul/07-acceptance.md
-!/docs/archive/2026-10-23-docs-consolidation/
-/docs/archive/2026-10-23-docs-consolidation/*
-!/docs/archive/2026-10-23-docs-consolidation/README.md
-
-# Accepted reading-marks proposal archived on 2026-10-29; exact files only.
-!/docs/archive/2026-10-29-reading-annotations/
-/docs/archive/2026-10-29-reading-annotations/*
-!/docs/archive/2026-10-29-reading-annotations/README.md
+# Test fixtures that are text exports by design.
+!/apps/server/test/fixtures/cnki/*.txt

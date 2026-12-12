@@ -265,7 +265,7 @@ producer: { method_id, method_version: string | null,
 
 共享模型入口仍负责协议、配置、用量和失败；DSH 拥有持续会话循环，各业务 owner 拥有工具范围、输入与结果验收。
 
-按 [ADR 0031](../decisions/0031-dsh-backed-agent-capabilities.md)，`agents/dsh/` 以公开 Cordis/DSH 服务组合进程内会话、模型—工具循环、投影和压缩。业务模块通过 `capability.ts` 定义的中性会话接口提供目标、受控工具和每次请求的准入生命周期。单次模型任务与持续会话均进入原生 DSH LlmRuntime。Analysis、综合、身份核验、名称治理和配置 probe 保持原 AgentCall/AgentResult 合同，Browser 使用同一底座的 createSession；所有消费者也可通过中性会话接口提供受控工具。默认保留全部图片，Browser 显式指定最新截图策略；文本任务不默认要求视觉能力。依赖及取舍见[接入提案](../../archive/2026-10-13-dsh-agent-backend/proposal.md)、[实施计划](../../archive/2026-10-13-dsh-agent-backend/README.md)与 [DSH 兼容说明](../../notes/deepseek-harness.md)。
+按 [ADR 0031](../decisions/0031-dsh-backed-agent-capabilities.md)，`agents/dsh/` 以公开 Cordis/DSH 服务组合进程内会话、模型—工具循环、投影和压缩。业务模块通过 `capability.ts` 定义的中性会话接口提供目标、受控工具和每次请求的准入生命周期。单次模型任务与持续会话均进入原生 DSH LlmRuntime。Analysis、综合、身份核验、名称治理和配置 probe 保持原 AgentCall/AgentResult 合同，Browser 使用同一底座的 createSession；所有消费者也可通过中性会话接口提供受控工具。默认保留全部图片，Browser 显式指定最新截图策略；文本任务不默认要求视觉能力。依赖及取舍见接入提案（本地留存：`docs/archive/2026-10-13-dsh-agent-backend/proposal.md`）、实施计划（本地留存：`docs/archive/2026-10-13-dsh-agent-backend/README.md`）与 [DSH 兼容说明](../../notes/deepseek-harness.md)。
 
 外部科研 Agent 通过 [统一产品接口：公开操作、协议与资源交付](01-product-interface.md#2-公开操作协议与资源交付)消费知识，人类指导由[统一产品接口：人类工作台与知识阅读](01-product-interface.md#4-人类工作台与知识阅读)绑定当前文章并在安全决策点交给 controller；均不转化为 Agents 的持久 memory、控制权或事实写入能力。离线运行验证与真实模型/站点效果分别记录，不能以 DSH 循环成功代替 PDF 交付验收。
 
@@ -565,7 +565,7 @@ credential scope，Model 持有 reasoning/image/stream，模块 capability/limit
 模型 transport 按配置端点限定地址类、端口与精确 URL，使用共享 NetworkBudget。HTTP loopback 只允许
 127.0.0.1/::1 或解析到这两个地址的 localhost，且不得携带或保有该 provider 的凭据；HTTPS 继续使用
 public admission 与 exact-origin grant。关闭 DshAgentRuntime 取消进行中的网络请求。实际三种协议及
-Analysis 组合验证见[模型 loopback 证据](../../../migration/evidence/runtime/model-loopback.md)。
+Analysis 组合验证见模型 loopback 证据（本地留存：`migration/evidence/runtime/model-loopback.md`）。
 
 单次模型入口保持无状态。三种协议的 JSON/SSE 经过有界完整 body 读取后重建中性结果，再交给 DSH 事件接口；不是逐 token 网络转发。stream 失败不改模式重发，普通推理和压缩均不隐式重试。模型不获得 Browser 或事实写入权限。Metadata/Acquisition adapter 只转换供应商协议并发布
 observation；Literature、Analysis 和 Entry 分别拥有 identity/current facts、内容分析和用户协议。
@@ -580,7 +580,7 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
 
 `ok/empty` 是可发布结果，失败进入现有 Jobs；coverage 独立说明 complete/partial/none、实际读取片段与缺口。empty 仅用于完整处理且零记录，检索未命中不等于处理完整。结果集合保存精确成员引用与缺口，运行进度和已发布清单分离，更新发布新清单。
 
-单篇/长文总结统一通过 summary@2 发布；综合使用固定快照与 map/reduce，保留字段来源及上游覆盖。新结果内容使用不可变文件，catalog 记录精确依赖和可重建记录/全文投影；长期证据保护独立于外部回执。具体落地与离线证据由关联[实施计划](../../archive/2026-10-18-knowledge-processing-platform/README.md)记录。
+单篇/长文总结统一通过 summary@2 发布；综合使用固定快照与 map/reduce，保留字段来源及上游覆盖。新结果内容使用不可变文件，catalog 记录精确依赖和可重建记录/全文投影；长期证据保护独立于外部回执。具体落地与离线证据由关联实施计划（本地留存：`docs/archive/2026-10-18-knowledge-processing-platform/README.md`）记录。
 
 ### 6.1 已实现的执行与持久化
 
@@ -641,7 +641,7 @@ ProcessorResult 保存稳定 ID、比较身份、内容、字段证据、覆盖�
 
 ## 8. 知识加工平台与研究任务（尚未实现）
 
-本节是 [ADR 0044](../decisions/0044-knowledge-processing-platform.md) 的规格，文本输入按 [ADR 0060](../decisions/0060-two-level-full-text.md) 第 4 节。本节各条都尚未实现；当前行为见第 2、3、6、7 节。实施与验收见[计划 16](../../proposals/2026-11-16-knowledge-processing/00-plan-16.md)。
+本节是 [ADR 0044](../decisions/0044-knowledge-processing-platform.md) 的规格，文本输入按 [ADR 0060](../decisions/0060-two-level-full-text.md) 第 4 节。本节各条都尚未实现；当前行为见第 2、3、6、7 节。实施与验收见计划 16（本地留存：`docs/proposals/2026-11-16-knowledge-processing/00-plan-16.md`）。
 
 本节实现后取代的现行合同（ADR 0044 与 ADR 0060 的“部分取代”逐句列出对应的旧条款）：
 

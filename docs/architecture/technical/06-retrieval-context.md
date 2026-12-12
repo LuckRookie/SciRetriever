@@ -643,10 +643,10 @@ Artifact read Port 由 Literature 消费并由 Storage 实现。当前公开读�
 Discovery 条件校验结果/cause 的具体 Literature 归属，不能用 MetaLiterature 的所有版本扩大命中。
 `library.detail()` 在同一 catalog snapshot 中组装完整 LiteratureDetail，并按不可变引用验证 structured
 content 的 canonical JSON、hash 与生成谱系；ParserResult 也重算规范 manifest hash。证据见
-[文献详情](../../../migration/evidence/runtime/literature-detail.md)。`Application.literatureArtifacts.withArtifact()`
+文献详情（本地留存：`migration/evidence/runtime/literature-detail.md`）。`Application.literatureArtifacts.withArtifact()`
 提供有作用域、大小预算和取消的只读字节流；Entry `exportArtifact()` 使用同一 verified reader 原子导出，默认
-拒绝已存在目标。具体边界见[artifact 读取与导出](../../../migration/evidence/runtime/literature-artifact.md)。
-搜索不物化全部匹配：带文本时至多读一个原始命中窗口或成员窗口，不带文本的大范围只按有索引的排序用游标翻页（[2.1.2](#212-搜索请求与页面)）；搜索证据见[状态与搜索](../../../migration/evidence/runtime/literature-query.md)。
+拒绝已存在目标。具体边界见artifact 读取与导出（本地留存：`migration/evidence/runtime/literature-artifact.md`）。
+搜索不物化全部匹配：带文本时至多读一个原始命中窗口或成员窗口，不带文本的大范围只按有索引的排序用游标翻页（[2.1.2](#212-搜索请求与页面)）；搜索证据见状态与搜索（本地留存：`migration/evidence/runtime/literature-query.md`）。
 
 ### 2.4 规模与目标耗时
 

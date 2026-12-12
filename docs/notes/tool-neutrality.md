@@ -8,7 +8,7 @@
 - 最后同步：2026-09-06
 - 适用范围：SciRetriever 全部代码、文档和规划材料
 
-本声明规定项目立场，不声明某项能力已经实现。当前公开入口和已组装能力以项目 [README](../../README.md)、Bootstrap 生产对象图、源码和直接测试为准，历史方向材料见[文献库实施归档](../archive/2026-07-literature-library/README.md)。
+本声明规定项目立场，不声明某项能力已经实现。当前公开入口和已组装能力以项目 [README](../../README.md)、Bootstrap 生产对象图、源码和直接测试为准，历史方向材料见文献库实施归档（本地留存：`docs/archive/2026-07-literature-library/README.md`）。
 
 ## 1. 核心立场
 
