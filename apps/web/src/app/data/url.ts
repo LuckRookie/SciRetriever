@@ -37,6 +37,9 @@ const readerLayers: readonly ReaderLayer[] = ["map", "overview", "outline"];
 const eventName = "sciretriever:react-navigation";
 export const sourceParameterKeys = [
   "agentSession",
+  // The Agent 会话 page narrowed to one task's paper (page specs “Agent 会话”).
+  "agentTask",
+  "agentLiterature",
   "focusLiterature",
   "rerun",
   "rerunHash",

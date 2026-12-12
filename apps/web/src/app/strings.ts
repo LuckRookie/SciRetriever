@@ -674,24 +674,54 @@ export function processorName(id: string): string {
   );
 }
 
-export function agentRoleName(role: string) {
-  return (
-    (
-      {
-        analysis: "分析与总结",
-        summary: "文献总结",
-        "archive-metadata": "书目补全",
-        "archive-structure": "章节角色",
-        "archive-tags": "文献标签",
-        proofreading: "原文校订",
-        "value-checking": "用值核对",
-        tagging: "文献标签",
-        "tag-consolidation": "词表整理",
-        "tag-backfill": "标签回溯",
-        browser: "浏览器",
-      } as Record<string, string>
-    )[role] ?? "Agent 处理"
-  );
+/**
+ * A session's step, named by what it was for (page specs “Agent 会话”):
+ * the subject's kind first (the operation or the archive step that called
+ * the model), then the model role; never “Agent 处理”.
+ */
+const AGENT_STEP_NAMES: Readonly<Record<string, string>> = {
+  "archive-parse": "解析",
+  arrange: "整理",
+  "archive-arrange": "整理",
+  proofread: "校订",
+  "archive-proofread": "校订",
+  proofreading: "校订",
+  "archive-render": "全文发布",
+  metadata: "书目",
+  "archive-metadata": "书目",
+  "read-bibliography-from-text": "识别书目",
+  "archive-references": "引用关系",
+  tags: "文献标签",
+  "archive-tags": "文献标签",
+  tagging: "文献标签",
+  "archive-consolidate": "词表整理",
+  "tag-consolidation": "词表整理",
+  layers: "分层",
+  "archive-layers": "分层",
+  translate: "翻译",
+  "archive-translate": "翻译",
+  align: "译文对应",
+  "archive-align": "译文对应",
+  "translation-selection": "划词翻译",
+  "build-archive": "解析全文",
+  "run-processor": "运行算子",
+  analysis: "分析与总结",
+  summary: "文献总结",
+  "archive-structure": "章节角色",
+  "value-checking": "用值核对",
+  "tag-backfill": "标签回溯",
+  browser: "浏览器",
+};
+export function agentStepName(kind: unknown, role?: unknown): string {
+  const named = (value: unknown) =>
+    typeof value === "string"
+      ? (AGENT_STEP_NAMES[value] ??
+        // Translation and alignment into another language: `translate-ja`.
+        AGENT_STEP_NAMES[
+          value.replace(/^((?:archive-)?(?:translate|align))-.+$/u, "$1")
+        ])
+      : undefined;
+  return named(kind) ?? named(role) ?? "模型调用";
 }
 export function agentEventName(kind: string) {
   return (

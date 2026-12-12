@@ -170,12 +170,18 @@ it(
         exact: true,
       });
       await run.waitFor();
-      await run.getByText("新计算完成", { exact: true }).waitFor();
+      await run.getByText("完成", { exact: true }).first().waitFor();
       expect(await run.innerText()).toContain("网页登录 · ");
       expect(await run.innerText()).not.toContain("web-session:");
-      expect(await run.innerText()).toContain("输入 100 / 输出 50 token");
+      // Model usage is one task-level line, without calls (design core rule 8).
+      expect(await run.innerText()).not.toContain("token");
+      await w.page
+        .getByRole("region", { name: "任务详情", exact: true })
+        .locator(".task-usage")
+        .getByText("模型用量 输入 100 · 输出 50 token", { exact: true })
+        .waitFor();
       await run
-        .getByRole("button", { name: "打开文献", exact: true })
+        .getByRole("button", { name: "打开阅读", exact: true })
         .waitFor();
       await screenshot("task-run");
       await w.page.goto(`${w.origin}/?view=ext&results=all`);

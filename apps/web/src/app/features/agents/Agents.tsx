@@ -9,6 +9,7 @@ import {
   Disclosure,
   EmptyState,
   ErrorNotice,
+  Icon,
   MasterDetail,
   MasterItem,
   PageNote,
@@ -23,9 +24,11 @@ import { readAgentConversation } from "../../data/agent-conversation.js";
 import { TaskPage } from "../tasks/TaskPage.js";
 import { useApi } from "../../data/query.js";
 import { navigate, useUrlState } from "../../data/url.js";
-import { record } from "../../data/wire.js";
+import { record, type JsonRecord } from "../../data/wire.js";
+import { paperTitle, readLiterature } from "../../data/library.js";
+import { parseTaskDetail, taskPaperId, taskTitle } from "../../data/tasks.js";
 import {
-  agentRoleName,
+  agentStepName,
   agentEventName,
   errorMessage,
   statusLabels,
@@ -42,11 +45,16 @@ export default function Agents() {
   const api = useApi(),
     route = useUrlState(),
     session = route.parameters.get("agentSession"),
+    // From a task's “Agent 过程”: that task's one paper (page specs “Agent 会话”).
+    task = route.parameters.get("agentTask"),
+    paper = route.parameters.get("agentLiterature"),
+    narrowed = !!(task || paper),
     // A linked session may have ended; list everything so it stays visible.
     filter =
-      route.parameters.get("agentStatus") ?? (session ? "all" : "running");
+      route.parameters.get("agentStatus") ??
+      (session || narrowed ? "all" : "running");
   const list = useInfiniteQuery({
-    queryKey: ["agent-sessions", "list", filter],
+    queryKey: ["agent-sessions", "list", filter, task, paper],
     initialPageParam: undefined as number | undefined,
     queryFn: ({ pageParam, signal }) =>
       archiveQuery(
@@ -55,8 +63,11 @@ export default function Agents() {
         {
           operation: "list",
           request: {
-            limit: 30,
+            // One paper's calls are listed whole, to be grouped by step.
+            limit: narrowed ? 200 : 30,
             ...(filter !== "all" ? { status: filter } : {}),
+            ...(task ? { job_id: task } : {}),
+            ...(paper ? { literature_id: paper } : {}),
             ...(pageParam !== undefined ? { before: pageParam } : {}),
           },
         },
@@ -66,8 +77,11 @@ export default function Agents() {
       typeof p.next_before === "number" ? p.next_before : undefined,
   });
   const sessions = list.data?.pages.flatMap((p) => rows(p)) ?? [];
+  const open = (s: JsonRecord) =>
+    navigate({ agentSession: String(s.session_id), agentStatus: filter });
   return (
     <TaskPage tab="agent" className="agent-monitor">
+      {narrowed ? <FilterLine task={task} paper={paper} /> : null}
       <MasterDetail
         label="Agent 会话"
         toolbar={
@@ -88,46 +102,38 @@ export default function Agents() {
             {list.error ? (
               <ErrorNotice message={errorMessage(list.error)} />
             ) : null}
-            {sessions.map((s) => (
-              <MasterItem
-                key={String(s.session_id)}
-                selected={session === s.session_id}
-                onPress={() =>
-                  navigate({
-                    agentSession: String(s.session_id),
-                    agentStatus: filter,
-                  })
-                }
-                title={`${agentRoleName(
-                  String(record(s.subject, "subject").kind ?? s.role),
-                )} · ${String(s.title || "文献处理中")}`}
-                meta={
-                  <>
-                    {statusLabels[String(s.status)] ?? "处理中"} · 已用{" "}
-                    {Math.max(
-                      0,
-                      Math.floor(
-                        ((s.finished_at
-                          ? Date.parse(String(s.finished_at))
-                          : now) -
-                          Date.parse(String(s.started_at))) /
-                          1000,
-                      ),
-                    )}{" "}
-                    秒 ·{" "}
-                    {(
-                      Number(s.input_tokens) + Number(s.output_tokens)
-                    ).toLocaleString()}{" "}
-                    token
-                    <br />
-                    <LocalTime value={s.started_at} />
-                  </>
-                }
-              />
-            ))}
+            {narrowed
+              ? byStep(sessions).map(([name, items]) => (
+                  <StepGroup
+                    key={name}
+                    name={name}
+                    items={items}
+                    selected={session}
+                    now={now}
+                    onOpen={open}
+                  />
+                ))
+              : sessions.map((s) => (
+                  <MasterItem
+                    key={String(s.session_id)}
+                    selected={session === s.session_id}
+                    onPress={() => open(s)}
+                    title={`${agentStepName(
+                      record(s.subject, "subject").kind,
+                      s.role,
+                    )} · ${String(s.title || "文献处理中")}`}
+                    meta={<SessionMeta session={s} now={now} />}
+                  />
+                ))}
             {list.data && !sessions.length ? (
               <EmptyState
-                title={filter === "running" ? "尚无运行中的会话" : "尚无会话"}
+                title={
+                  narrowed
+                    ? "无符合筛选的会话"
+                    : filter === "running"
+                      ? "尚无运行中的会话"
+                      : "尚无会话"
+                }
                 description="发起需调用模型的处理后，会话将显示在此处。"
               />
             ) : null}
@@ -158,6 +164,155 @@ export default function Agents() {
       />
       <PageNote>结束后的过程记录保留 7 天。</PageNote>
     </TaskPage>
+  );
+}
+/** “任务名 · 文献题名” and the way back to every session. */
+function FilterLine({
+  task,
+  paper,
+}: {
+  task: string | null;
+  paper: string | null;
+}) {
+  const api = useApi();
+  const detail = useQuery({
+    queryKey: ["tasks", "detail", task],
+    queryFn: async ({ signal }) =>
+      parseTaskDetail(
+        await api.read(`/api/tasks/${encodeURIComponent(task!)}`, signal),
+      ),
+    enabled: !!task && api.kind === "workspace",
+    retry: false,
+  });
+  const literature = useQuery({
+    queryKey: ["literature", paper],
+    queryFn: ({ signal }) => readLiterature(api, paper!, signal),
+    enabled: !!paper,
+    staleTime: 60_000,
+  });
+  const title = literature.data ? paperTitle(literature.data) : null,
+    job = detail.data?.job;
+  // A one-paper task is already named after its paper.
+  const text = job
+    ? paper && taskPaperId(job) === paper
+      ? taskTitle(job, title)
+      : [taskTitle(job, null), title].filter(Boolean).join(" · ")
+    : (title ?? "正在读取…");
+  return (
+    <div className="agent-filter">
+      <span>{text}</span>
+      <Button
+        variant="text"
+        size="compact"
+        onPress={() =>
+          navigate({
+            agentTask: null,
+            agentLiterature: null,
+            agentSession: null,
+            agentStatus: null,
+          })
+        }
+      >
+        清除筛选
+      </Button>
+    </div>
+  );
+}
+/** State, time used and tokens of one session. */
+function SessionMeta({
+  session: s,
+  now,
+}: {
+  session: JsonRecord;
+  now: number;
+}) {
+  return (
+    <>
+      {statusLabels[String(s.status)] ?? "处理中"} · 已用{" "}
+      {Math.max(
+        0,
+        Math.floor(
+          ((s.finished_at ? Date.parse(String(s.finished_at)) : now) -
+            Date.parse(String(s.started_at))) /
+            1000,
+        ),
+      )}{" "}
+      秒 · {(Number(s.input_tokens) + Number(s.output_tokens)).toLocaleString()}{" "}
+      token
+      <br />
+      <LocalTime value={s.started_at} />
+    </>
+  );
+}
+/** The paper's sessions by step, in the order the steps first ran. */
+function byStep(sessions: readonly JsonRecord[]): [string, JsonRecord[]][] {
+  const groups = new Map<string, JsonRecord[]>();
+  for (const s of [...sessions].reverse()) {
+    const name = agentStepName(record(s.subject, "subject").kind, s.role);
+    groups.set(name, [...(groups.get(name) ?? []), s]);
+  }
+  return [...groups.entries()];
+}
+/**
+ * One step's calls: a single call is one item; several (a page each for
+ * 校订) fold under the step's name and count.
+ */
+function StepGroup({
+  name,
+  items,
+  selected,
+  now,
+  onOpen,
+}: {
+  name: string;
+  items: readonly JsonRecord[];
+  selected: string | null;
+  now: number;
+  onOpen: (s: JsonRecord) => void;
+}) {
+  const [open, setOpen] = useState(() =>
+    items.some((s) => s.session_id === selected),
+  );
+  if (items.length === 1)
+    return (
+      <MasterItem
+        selected={selected === items[0]!.session_id}
+        onPress={() => onOpen(items[0]!)}
+        title={name}
+        meta={<SessionMeta session={items[0]!} now={now} />}
+      />
+    );
+  return (
+    <section className="agent-step-group" aria-label={name}>
+      <button
+        type="button"
+        className="agent-step-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="chevron" />
+        <span>{name}</span>
+        <span className="agent-step-count">{items.length} 次</span>
+      </button>
+      {open
+        ? items.map((s, index) => {
+            const page = record(s.subject, "subject").page;
+            return (
+              <MasterItem
+                key={String(s.session_id)}
+                selected={selected === s.session_id}
+                onPress={() => onOpen(s)}
+                title={
+                  typeof page === "number"
+                    ? `第 ${page + 1} 页`
+                    : `第 ${index + 1} 次`
+                }
+                meta={<SessionMeta session={s} now={now} />}
+              />
+            );
+          })
+        : null}
+    </section>
   );
 }
 function SessionDetail({ id }: { id: string }) {
@@ -210,8 +365,7 @@ function SessionDetail({ id }: { id: string }) {
   return (
     <section className="agent-session-detail" aria-label="Agent 过程记录">
       <h2>
-        {agentRoleName(String(subject.kind ?? s.role))} ·{" "}
-        {String(s.title || "处理过程")}
+        {agentStepName(subject.kind, s.role)} · {String(s.title || "处理过程")}
       </h2>
       <p>
         {statusLabels[String(s.status)]} · {Number(s.calls)} 次调用 · 输入{" "}

@@ -295,7 +295,7 @@ it("lists each state's word, names tasks after their paper or count, draws progr
     await row(3).locator(".task-open").click();
     await expect
       .poll(() => page.getByRole("region", { name: "任务详情" }).textContent())
-      .toContain("已处理 3 / 10 项 · 全文 5");
+      .toContain("已处理 3 / 10 篇 · 全文 5");
   } finally {
     await w.close();
   }

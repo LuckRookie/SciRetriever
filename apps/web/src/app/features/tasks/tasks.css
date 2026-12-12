@@ -28,39 +28,12 @@
     color: var(--fg2);
     font-size: var(--text-caption);
   }
-  .archive-run-steps {
-    display: grid;
-    gap: var(--space-2);
-    margin: var(--space-3) 0;
-    padding-left: var(--space-5);
-    font-variant-numeric: tabular-nums;
-  }
-  .archive-run-steps li[data-status="pending"] {
-    color: var(--fg3);
-  }
-  .archive-run-steps li[data-status="failed"] > strong {
-    color: var(--t-red);
-  }
-  .archive-stop {
-    margin: var(--space-1) 0 0;
-    padding-left: var(--space-3);
-    border-left: 2px solid var(--line2);
-  }
   .mapped-paper {
     padding-block: var(--space-4);
     border-bottom: 1px solid var(--line);
   }
   .mapped-paper strong {
     overflow-wrap: anywhere;
-  }
-  .task-events {
-    padding-left: var(--space-5);
-    display: grid;
-    gap: var(--space-4);
-  }
-  .task-events time {
-    font-size: var(--text-secondary);
-    color: var(--fg2);
   }
   /* The header and tabs sit where the other tabs have them; inside, the
      browser tab keeps its sections apart as the page did on its own. */
@@ -209,22 +182,6 @@
   }
   .task-panel-header h2 {
     margin: 0;
-  }
-  .task-sessions h3 {
-    margin: 0 0 var(--space-2);
-  }
-  .task-sessions ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: grid;
-    gap: var(--space-1);
-  }
-  .task-sessions li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
   }
   @media (max-width: 720px) {
     .tasks-page {
@@ -480,22 +437,76 @@
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
   }
-  .task-run-reason {
-    margin: 0;
-    color: var(--fg2);
+  /* The task's model usage: one quiet line under the summary block (design core rule 8). */
+  .task-usage {
+    margin: calc(-1 * var(--space-2)) 0 0;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
   }
-  /* One target per row, separated by a hairline rather than boxed. */
-  .task-run-item {
-    display: grid;
+  .task-summary-actions {
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
-    padding: var(--space-3) 0;
-    border-bottom: 1px solid var(--line);
   }
-  .task-run-item > h4 {
+  .task-panel-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  /* A paper of a parse or processing task: the title opens its steps; the
+     result and time beneath, as in a PDF task's rows. */
+  .task-run-toggle,
+  .task-run-title {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-1);
     margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
     font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    color: var(--fg);
+    text-align: left;
+    overflow-wrap: anywhere;
   }
-  .task-run-item > p {
-    margin: 0;
+  .task-run-toggle {
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+  }
+  .task-run-toggle > svg {
+    flex: none;
+    align-self: center;
+    color: var(--fg3);
+    transform: rotate(-90deg);
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .task-run-toggle[aria-expanded="true"] > svg {
+    transform: none;
+  }
+  .task-run-toggle:hover > span {
+    text-decoration: underline;
+    text-decoration-color: var(--line3);
+    text-underline-offset: 3px;
+  }
+  .task-run-steps {
+    font-variant-numeric: tabular-nums;
+  }
+  .task-run-steps > span[data-status="pending"] {
+    color: var(--fg3);
+  }
+  .task-run-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-1);
+    margin: 0 calc(-1 * var(--space-2));
+  }
+  .task-run-actions:empty {
+    display: none;
+  }
+  .task-run-mapped {
+    grid-column: 1 / -1;
   }
 }

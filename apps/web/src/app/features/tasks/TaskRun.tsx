@@ -1,34 +1,34 @@
+import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Button, ErrorNotice, Skeleton } from "../../components/index.js";
+import { Button, ErrorNotice, Icon, Skeleton } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
+import { pacedInterval } from "../../data/polling.js";
 import { useApi } from "../../data/query.js";
-import { record } from "../../data/wire.js";
+import { record, type JsonRecord } from "../../data/wire.js";
 import { navigate } from "../../data/url.js";
+import { useShell } from "../../shell/context.js";
 import {
   archiveReason,
   archiveStrings,
   errorMessage,
   processorName,
-  statusLabels,
   processorMapStatus,
   skipReasons,
 } from "../../strings.js";
 import { targetStatusLabel } from "../../data/tasks.js";
+import { duration } from "./TaskSummary.js";
+
+const ENDED = ["completed", "cancelled", "failed", "interrupted", "paused"];
+const count = new Intl.NumberFormat("zh-CN");
 
 /**
- * Who started the run and what it cost, then each target's own progress.
- * `targets={false}` keeps only the first line, for tasks whose per-paper
- * results are already listed by the summary.
+ * The task's run as the server reads it: who started it, the task-level
+ * model usage and each target's steps. One query, shared by the summary's
+ * usage line and the per-paper list; read again while the task runs.
  */
-export function TaskRun({
-  id,
-  targets = true,
-}: {
-  id: string;
-  targets?: boolean;
-}) {
+export function useTaskRun(id: string) {
   const api = useApi();
-  const query = useInfiniteQuery({
+  return useInfiniteQuery({
     queryKey: ["tasks", "run", id],
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
@@ -42,207 +42,79 @@ export function TaskRun({
     },
     getNextPageParam: (p) =>
       typeof p?.next_offset === "number" ? p.next_offset : undefined,
+    refetchInterval: (query) => {
+      const first = query.state.data?.pages[0];
+      const status = first ? record(first.job, "job").status : null;
+      return pacedInterval(
+        query,
+        status && !ENDED.includes(String(status)) ? 3000 : false,
+      );
+    },
   });
+}
+
+/** “模型用量 输入 a · 输出 b token”, the task's total; null when no model was called (design core rule 8). */
+function usageLine(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const usage = value as JsonRecord,
+    input = Number(usage.input_tokens),
+    output = Number(usage.output_tokens);
+  if (!(Number(usage.calls) > 0 || input > 0 || output > 0)) return null;
+  return `模型用量 输入 ${count.format(input || 0)} · 输出 ${count.format(output || 0)} token`;
+}
+
+/** The task-level usage line under the summary block (page specs “解析全文与加工任务的逐篇结果”). */
+export function TaskUsage({ id }: { id: string }) {
+  const run = useTaskRun(id);
+  const line = usageLine(run.data?.pages[0]?.usage);
+  return line ? <p className="task-usage">{line}</p> : null;
+}
+
+/**
+ * Who started the run, then one row per paper: its result, its time and,
+ * opened, each step's time (page specs “解析全文与加工任务的逐篇结果”).
+ * `targets={false}` keeps only the first line, for tasks whose per-paper
+ * results the summary already lists; there the line carries the usage.
+ */
+export function TaskRun({
+  id,
+  targets = true,
+}: {
+  id: string;
+  targets?: boolean;
+}) {
+  const query = useTaskRun(id);
   if (query.isPending) return <Skeleton label="正在读取运行过程" />;
   if (query.error) return <ErrorNotice message={errorMessage(query.error)} />;
   const first = query.data?.pages[0];
   if (!first) return <p>未找到该次运行。</p>;
   const job = record(first.job, "job"),
-    usage = record(first.usage, "usage");
-  const calls = Number(usage.calls);
+    usage = targets ? null : usageLine(first.usage);
+  const ended = ENDED.includes(String(job.status));
+  const items = query.data!.pages.flatMap((p) => (p ? rows(p) : []));
   return (
     <section aria-label="逐篇运行过程" className="task-run">
       <p className="task-run-facts">
         由「{String(job.actor_label ?? job.actor ?? "历史记录未保存身份")}」发起
-        {calls
-          ? ` · 模型调用 ${calls.toLocaleString()} 次，输入 ${Number(usage.input_tokens).toLocaleString()} / 输出 ${Number(usage.output_tokens).toLocaleString()} token`
-          : " · 未调用模型"}
+        {usage ? ` · ${usage}` : ""}
       </p>
-      {targets &&
-        query
-          .data!.pages.flatMap((p) => (p ? rows(p) : []))
-          .map((item) => {
-            const literatures = rows(item, "literatures"),
-              steps = rows(item, "steps"),
-              sessions = rows(item, "sessions"),
-              u = record(item.usage, "usage"),
-              result = item.result ? record(item.result, "result") : null;
-            const failure = item.failure,
-              code =
-                typeof failure === "string"
-                  ? failure
-                  : failure && typeof failure === "object" && "code" in failure
-                    ? String(failure.code)
-                    : "processing-failed";
-            return (
-              <article key={String(item.target_id)} className="task-run-item">
-                <h4>
-                  {literatures[0]?.title
-                    ? String(literatures[0].title)
-                    : item.processor
-                      ? processorName(String(item.processor))
-                      : "文献处理"}
-                </h4>
-                <p>
-                  {result?.reused
-                    ? "复用已有结果"
-                    : result
-                      ? "新计算完成"
-                      : (targetStatusLabel(item.status) ?? "处理中")}
-                  {Number(item.literature_count) > 1
-                    ? ` · ${item.literature_count} 篇文献`
-                    : ""}
-                </p>
-                {typeof item.skipped_because === "string" ? (
-                  <p className="task-run-reason">
-                    {skipReasons[item.skipped_because] ??
-                      archiveReason(item.skipped_because)}
-                  </p>
-                ) : null}
-                {item.synthesis ? (
-                  <MappedPapers id={id} target={String(item.target_id)} />
-                ) : null}
-                {item.aggregate_usage ? (
-                  <p className="ui-description">
-                    汇总阶段：输入{" "}
-                    {Number(
-                      record(item.aggregate_usage, "aggregate").input_tokens,
-                    ).toLocaleString()}{" "}
-                    / 输出{" "}
-                    {Number(
-                      record(item.aggregate_usage, "aggregate").output_tokens,
-                    ).toLocaleString()}{" "}
-                    token
-                  </p>
-                ) : null}
-                {/* Archive steps are the paper's current ones; a skipped item made none. */}
-                {item.archive && item.status !== "skipped" ? (
-                  <ArchiveSteps value={record(item.archive, "archive steps")} />
-                ) : steps.length ? (
-                  <ol className="task-step-list">
-                    {steps.map((s) => (
-                      <li key={`${s.asset_id}:${s.step}`}>
-                        <strong>
-                          {archiveStrings.steps[
-                            String(s.step) as keyof typeof archiveStrings.steps
-                          ] ?? "处理"}
-                        </strong>{" "}
-                        ·{" "}
-                        {s.status === "done"
-                          ? "完成"
-                          : s.status === "running"
-                            ? "进行中"
-                            : s.status === "pending"
-                              ? "等待"
-                              : s.status === "unavailable"
-                                ? "暂不可用"
-                                : "失败"}
-                        {s.reason ? (
-                          <p>{errorMessage(new Error(String(s.reason)))}</p>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ol>
-                ) : null}
-                {!item.synthesis && Number(u.calls) > 0 ? (
-                  <p className="ui-description">
-                    {Number(u.calls)} 次调用 · 输入{" "}
-                    {Number(u.input_tokens).toLocaleString()} / 输出{" "}
-                    {Number(u.output_tokens).toLocaleString()} token
-                  </p>
-                ) : null}
-                {sessions.slice(0, 1).map((s) => {
-                  const subject = record(s.subject, "subject");
-                  return typeof subject.page === "number" ? (
-                    <p key={String(s.session_id)}>
-                      校订：第 {subject.page + 1} 页
-                      {typeof subject.page_count === "number"
-                        ? ` / 共 ${subject.page_count} 页`
-                        : ""}
-                    </p>
-                  ) : null;
-                })}
-                {failure ? (
-                  <div>
-                    <p>{errorMessage(new Error(code))}</p>
-                    <Button
-                      onPress={() =>
-                        navigate({
-                          view: /config|unconfigured/.test(code)
-                            ? "set"
-                            : "archive",
-                          literature: null,
-                        })
-                      }
-                    >
-                      {/config|unconfigured/.test(code)
-                        ? "前往设置"
-                        : "查看需处理的问题"}
-                    </Button>
-                  </div>
-                ) : null}
-                <div className="task-actions">
-                  {literatures.map((l) => (
-                    <Button
-                      key={String(l.literature_id)}
-                      onPress={() =>
-                        navigate(
-                          {
-                            view: "lib",
-                            literature: String(l.literature_id),
-                            reader: "doc",
-                            task: id,
-                          },
-                          { clearSource: true },
-                        )
-                      }
-                    >
-                      {literatures.length === 1
-                        ? "打开文献"
-                        : String(l.title ?? "打开来源文献")}
-                    </Button>
-                  ))}
-                  {result ? (
-                    <Button
-                      onPress={() =>
-                        navigate(
-                          {
-                            view: "ext",
-                            results: "all",
-                            result: String(result.result_id),
-                            resultHash: String(result.content_sha256),
-                            literature: null,
-                          },
-                          { clearSource: true },
-                        )
-                      }
-                    >
-                      打开结果
-                    </Button>
-                  ) : null}
-                  {sessions.map((s) => (
-                    <Button
-                      key={String(s.session_id)}
-                      onPress={() =>
-                        navigate(
-                          {
-                            view: "agent",
-                            agentSession: String(s.session_id),
-                            agentStatus: "all",
-                            literature: null,
-                          },
-                          { clearSource: true },
-                        )
-                      }
-                    >
-                      查看 Agent 过程 ·{" "}
-                      {statusLabels[String(s.status)] ?? "处理中"}
-                    </Button>
-                  ))}
-                </div>
-              </article>
-            );
-          })}
+      {targets && items.length ? (
+        <section className="task-papers" aria-label="逐篇结果">
+          <h3>逐篇结果</h3>
+          <ul>
+            {items.map((item) => (
+              <RunRow
+                key={String(item.target_id)}
+                id={id}
+                item={item}
+                ended={ended}
+                // One paper is shown opened.
+                opened={items.length === 1 && !query.hasNextPage}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {targets && query.hasNextPage ? (
         <Button
           isPending={query.isFetchingNextPage}
@@ -253,6 +125,317 @@ export function TaskRun({
       ) : null}
     </section>
   );
+}
+
+const CONFIG_FAILURE = /config|unconfigured/;
+function failureCode(failure: unknown): string {
+  return typeof failure === "string"
+    ? failure
+    : failure && typeof failure === "object" && "code" in failure
+      ? String(failure.code)
+      : "processing-failed";
+}
+
+/** One paper: title, result, time and what can be done; opened, its steps. */
+function RunRow({
+  id,
+  item,
+  ended,
+  opened,
+}: {
+  id: string;
+  item: JsonRecord;
+  ended: boolean;
+  opened: boolean;
+}) {
+  const shell = useShell();
+  const [open, setOpen] = useState(opened);
+  const literatures = rows(item, "literatures"),
+    sessions = rows(item, "sessions"),
+    result = item.result ? record(item.result, "result") : null;
+  const paper = literatures[0] ? String(literatures[0].literature_id) : null;
+  const title = literatures[0]?.title
+    ? String(literatures[0].title)
+    : item.processor
+      ? processorName(String(item.processor))
+      : "文献处理";
+  const parts = stepLines(item, ended);
+  const ran = rows(item, "steps");
+  const elapsed = ran.reduce((sum, s) => sum + (Number(s.elapsed_ms) || 0), 0);
+  const failed = !!item.failure,
+    code = failureCode(item.failure);
+  const reused =
+    !failed &&
+    item.status === "completed" &&
+    (result?.reused === true ||
+      (parts.length > 0 &&
+        parts.every((p) => p.steps.every((s) => s.text === "复用"))));
+  const outcome = failed ? (
+    <span className="problem-label">{archiveReason(code)}</span>
+  ) : typeof item.skipped_because === "string" ? (
+    (skipReasons[item.skipped_because] ?? archiveReason(item.skipped_because))
+  ) : reused ? (
+    "复用已有结果"
+  ) : item.status === "completed" || result ? (
+    "完成"
+  ) : (
+    (targetStatusLabel(item.status) ?? "处理中")
+  );
+  const expandable = parts.length > 0;
+  return (
+    <li className="task-paper task-run-row" data-missed={failed || undefined}>
+      {expandable ? (
+        <button
+          type="button"
+          className="task-run-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="chevron" />
+          <span>{title}</span>
+        </button>
+      ) : (
+        <span className="task-run-title">{title}</span>
+      )}
+      <span className="task-paper-outcome">
+        {outcome}
+        {Number(item.literature_count) > 1
+          ? ` · ${item.literature_count} 篇文献`
+          : ""}
+      </span>
+      <span className="task-paper-time">
+        {elapsed > 0 ? duration(elapsed) : ""}
+      </span>
+      {open
+        ? parts.map((part, index) => (
+            <p
+              key={part.asset}
+              className="task-paper-path task-run-steps"
+              aria-label={
+                parts.length > 1 ? `材料 ${index + 1} 的步骤` : "各步用时"
+              }
+            >
+              {parts.length > 1 ? `材料 ${index + 1}：` : ""}
+              {part.steps.map((s, i) => (
+                <span key={s.step} data-status={s.status}>
+                  {i ? " · " : ""}
+                  {s.name}
+                  {s.text ? " " : ""}
+                  {s.failed ? (
+                    <span className="problem-label">{s.text}</span>
+                  ) : (
+                    s.text
+                  )}
+                </span>
+              ))}
+            </p>
+          ))
+        : null}
+      {item.synthesis ? (
+        <MappedPapers id={id} target={String(item.target_id)} />
+      ) : null}
+      <div className="task-run-actions">
+        {literatures.slice(0, 1).map((l) => (
+          <Button
+            key={String(l.literature_id)}
+            variant="text"
+            size="compact"
+            onPress={() =>
+              shell.openPaper(String(l.literature_id), "doc", { task: id })
+            }
+          >
+            打开阅读
+          </Button>
+        ))}
+        {result ? (
+          <Button
+            variant="text"
+            size="compact"
+            onPress={() =>
+              navigate(
+                {
+                  view: "ext",
+                  results: "all",
+                  result: String(result.result_id),
+                  resultHash: String(result.content_sha256),
+                  literature: null,
+                },
+                { clearSource: true },
+              )
+            }
+          >
+            打开结果
+          </Button>
+        ) : null}
+        {failed ? (
+          <Button
+            variant="text"
+            size="compact"
+            onPress={() =>
+              navigate(
+                CONFIG_FAILURE.test(code)
+                  ? { view: "set", setting: "models", literature: null }
+                  : { view: "archive", literature: null },
+              )
+            }
+          >
+            {CONFIG_FAILURE.test(code) ? "前往模型设置" : "查看需处理的问题"}
+          </Button>
+        ) : null}
+        {/* The sessions are kept 7 days after they end; without one, no link. */}
+        {paper && sessions.length ? (
+          <Button
+            variant="text"
+            size="compact"
+            onPress={() =>
+              navigate(
+                {
+                  view: "agent",
+                  agentTask: id,
+                  agentLiterature: paper,
+                  agentStatus: "all",
+                  agentSession: null,
+                  literature: null,
+                },
+                { clearSource: true },
+              )
+            }
+          >
+            Agent 过程
+          </Button>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/** The archive's steps in the order they run; the last three only when this task ran them. */
+const STEP_ORDER = [
+  "parse",
+  "arrange",
+  "proofread",
+  "render",
+  "metadata",
+  "references",
+  "tags",
+  "layers",
+  "translate",
+  "align",
+];
+const ON_REQUEST = new Set(["layers", "translate", "align"]);
+/** Steps that call a model; the rest are named without a time (page specs). */
+const MODEL_STEPS = new Set([
+  "arrange",
+  "proofread",
+  "metadata",
+  "tags",
+  "layers",
+  "translate",
+  "align",
+]);
+/** `translate-ja` is a translation like any other. */
+const canonical = (step: unknown) =>
+  String(step).replace(/^(translate|align)-.+$/u, "$1");
+const SEVERITY = ["failed", "running", "pending", "unavailable", "done"];
+interface StepView {
+  readonly step: string;
+  readonly name: string;
+  readonly text: string;
+  readonly status: string;
+  readonly failed: boolean;
+}
+/**
+ * Each material's steps for this task: what ran here (task steps, with the
+ * time this task spent), else whether an earlier result was reused, and
+ * why a step stopped. No call counts or tokens (design core rule 8).
+ */
+function stepLines(
+  item: JsonRecord,
+  ended: boolean,
+): { asset: string; steps: StepView[] }[] {
+  const ran = rows(item, "steps"),
+    current =
+      item.archive && item.status !== "skipped"
+        ? rows(record(item.archive, "archive steps"), "steps")
+        : [];
+  const assets = [
+    ...new Set([...ran, ...current].map((s) => String(s.asset_id))),
+  ];
+  return assets.map((asset) => {
+    const mine = ran.filter((s) => String(s.asset_id) === asset),
+      saved = current.filter((s) => String(s.asset_id) === asset);
+    const order = item.archive
+      ? STEP_ORDER
+      : [...new Set(mine.map((s) => canonical(s.step)))];
+    const steps: StepView[] = [];
+    for (const step of order) {
+      const runs = mine.filter((s) => canonical(s.step) === step),
+        last = saved.find((s) => canonical(s.step) === step);
+      if (ON_REQUEST.has(step) && !runs.length) continue;
+      const status =
+        SEVERITY.find((value) => runs.some((s) => s.status === value)) ?? null;
+      const elapsed = runs.reduce(
+        (sum, s) => sum + (Number(s.elapsed_ms) || 0),
+        0,
+      );
+      const pages = last?.pages ? record(last.pages, "pages") : null;
+      const stop = last?.stop ? record(last.stop, "stop") : null;
+      let name: string =
+        archiveStrings.steps[step as keyof typeof archiveStrings.steps] ??
+        "处理";
+      if (step === "proofread" && pages && Number(pages.required) > 0)
+        name = `校订（${count.format(Number(pages.required))} 页）`;
+      let text = "",
+        failed = false;
+      if (status === "failed") {
+        failed = true;
+        const reason = runs.find((s) => s.reason)?.reason ?? last?.reason;
+        text = stop
+          ? `已停止：${archiveReason(String(stop.code))}${typeof stop.page_index === "number" ? `（第 ${stop.page_index + 1} 页）` : ""}`
+          : reason
+            ? archiveReason(String(reason))
+            : "已停止";
+      } else if (status === "unavailable")
+        text = last?.reason ? archiveReason(String(last.reason)) : "暂不可用";
+      else if (status === "running")
+        text =
+          pages && Number(pages.required) > 0
+            ? `进行中 ${Number(pages.accepted)} / ${Number(pages.required)} 页`
+            : "进行中";
+      else if (status === "pending") text = ended ? "未运行" : "等待";
+      else if (status === "done")
+        text =
+          elapsed <= 0
+            ? "复用"
+            : MODEL_STEPS.has(step)
+              ? duration(elapsed)
+              : "";
+      // Not run by this task: an earlier result is reused, or it never ran.
+      else if (
+        last?.status === "done" ||
+        (step === "parse" && (saved.length > 0 || mine.length > 0))
+      )
+        text = "复用";
+      else text = ended ? "未运行" : "等待";
+      if (
+        step === "proofread" &&
+        pages &&
+        Number(pages.unreviewed) > 0 &&
+        !failed
+      ) {
+        name = "校订";
+        text = `长文档，未逐页校对（${count.format(Number(pages.unreviewed))} 页）`;
+      }
+      steps.push({
+        step,
+        name,
+        text,
+        status: status ?? (text === "复用" ? "done" : "pending"),
+        failed,
+      });
+    }
+    return { asset, steps };
+  });
 }
 
 function MappedPapers({ id, target }: { id: string; target: string }) {
@@ -280,24 +463,18 @@ function MappedPapers({ id, target }: { id: string; target: string }) {
         : undefined,
   });
   return (
-    <section aria-label="综合逐篇进度">
+    <section aria-label="综合逐篇进度" className="task-run-mapped">
       <h3>逐篇读取</h3>
       {query.isPending ? <Skeleton rows={2} /> : null}
       {query.error ? <ErrorNotice message={errorMessage(query.error)} /> : null}
       {query.data?.pages
         .flatMap((p) => (p ? rows(p, "mapped_members") : []))
         .map((p) => {
-          const usage = record(p.usage, "usage"),
-            result = p.result ? record(p.result, "result") : null;
+          const result = p.result ? record(p.result, "result") : null;
           return (
             <article key={String(p.literature_id)} className="mapped-paper">
               <strong>{String(p.title ?? "未命名文献")}</strong>
-              <p>
-                {processorMapStatus(String(p.status))} · 本任务此篇{" "}
-                {Number(usage.calls)} 次调用 · 输入{" "}
-                {Number(usage.input_tokens).toLocaleString()} / 输出{" "}
-                {Number(usage.output_tokens).toLocaleString()} token
-              </p>
+              <p>{processorMapStatus(String(p.status))}</p>
               <div className="form-actions">
                 <Button
                   onPress={() =>
@@ -345,120 +522,5 @@ function MappedPapers({ id, target }: { id: string; target: string }) {
         </Button>
       ) : null}
     </section>
-  );
-}
-
-const ARCHIVE_ORDER = [
-  // Parsing is the first step; a part with a parse already reuses it (Owner 2026-10-30).
-  "parse",
-  "arrange",
-  "proofread",
-  "render",
-  "metadata",
-  "references",
-  "tags",
-];
-const stepStatus: Readonly<Record<string, string>> = {
-  done: "完成",
-  running: "进行中",
-  pending: "等待",
-  unavailable: "暂不可用",
-  failed: "已停止",
-};
-/** Flow X steps for one paper: page progress, actual usage and why a step stopped. */
-function ArchiveSteps({ value }: { value: Record<string, unknown> }) {
-  const all = rows(value, "steps"),
-    assets = [...new Set(all.map((s) => String(s.asset_id)))];
-  return (
-    <>
-      {assets.map((asset, index) => (
-        <ol
-          key={asset}
-          className="task-step-list archive-run-steps"
-          aria-label={
-            assets.length > 1
-              ? `材料 ${index + 1} 解析全文的步骤`
-              : "解析全文的步骤"
-          }
-        >
-          {ARCHIVE_ORDER.map((step) => {
-            const s = all.find((r) => r.asset_id === asset && r.step === step);
-            const pages = s?.pages ? record(s.pages, "pages") : null,
-              usage = s?.usage ? record(s.usage, "usage") : null,
-              stop = s?.stop ? record(s.stop, "stop") : null;
-            return (
-              <li key={step} data-status={String(s?.status ?? "pending")}>
-                <strong>
-                  {
-                    archiveStrings.steps[
-                      step as keyof typeof archiveStrings.steps
-                    ]
-                  }
-                </strong>{" "}
-                ·{" "}
-                {step === "parse" && !s && all.some((r) => r.asset_id === asset)
-                  ? "复用已有解析"
-                  : (stepStatus[String(s?.status ?? "pending")] ?? "已停止")}
-                {pages && Number(pages.unreviewed) > 0 ? (
-                  <span>
-                    {" "}
-                    · 长文档，未逐页校对（{Number(pages.unreviewed)} 页）
-                    {Number(pages.accepted)
-                      ? `，${Number(pages.accepted)} 页已校对`
-                      : ""}
-                  </span>
-                ) : pages && Number(pages.required) > 0 ? (
-                  <span>
-                    {" "}
-                    · {Number(pages.accepted)} / {Number(pages.required)} 页
-                    {Number(pages.failed)
-                      ? `，${Number(pages.failed)} 页已停止`
-                      : ""}
-                  </span>
-                ) : null}
-                {usage && Number(usage.calls) > 0 ? (
-                  <span className="ui-description">
-                    {" "}
-                    · {Number(usage.calls)} 次调用 · 输入{" "}
-                    {usage.input_tokens == null
-                      ? "未报告"
-                      : Number(usage.input_tokens).toLocaleString()}{" "}
-                    / 输出{" "}
-                    {usage.output_tokens == null
-                      ? "未报告"
-                      : Number(usage.output_tokens).toLocaleString()}{" "}
-                    token
-                  </span>
-                ) : null}
-                {stop ? <StopReason stop={stop} /> : null}
-                {!stop && s?.status === "failed" && s.reason ? (
-                  <p>{archiveReason(String(s.reason))}</p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ol>
-      ))}
-    </>
-  );
-}
-function StopReason({ stop }: { stop: Record<string, unknown> }) {
-  const validation = stop.validation
-      ? record(stop.validation, "validation")
-      : null,
-    progress = stop.progress ? record(stop.progress, "progress") : null;
-  return (
-    <p className="archive-stop">
-      停止原因：{archiveReason(String(stop.code))}
-      {typeof stop.page_index === "number"
-        ? `（第 ${stop.page_index + 1} 页）`
-        : ""}
-      {validation
-        ? `。同一错误连续出现 ${Number(validation.consecutive)} 次，达到 ${Number(validation.threshold)} 次时停止。`
-        : progress
-          ? `。连续 ${Number(progress.consecutive_calls)} 次调用无进展，达到 ${Number(progress.threshold)} 次时停止。`
-          : "。"}
-      {stop.retryable ? "可继续解析全文。" : ""}
-    </p>
   );
 }

@@ -13,13 +13,17 @@ import {
 import { paperTitleParts, readLiterature } from "../../data/library.js";
 import { publishedCount } from "../../data/progress-tasks.js";
 import { useApi } from "../../data/query.js";
+import { navigate } from "../../data/url.js";
+import { record, type JsonRecord } from "../../data/wire.js";
 import {
+  taskLiteratureId,
   taskNotStarted,
   taskScope,
   type TaskDetail,
 } from "../../data/tasks.js";
 import { useShell } from "../../shell/context.js";
-import { localTime, shortTime } from "../../strings.js";
+import { localTime, problemPhrase, shortTime } from "../../strings.js";
+import { TaskUsage } from "./TaskRun.js";
 import { problemText } from "../sources/problem.js";
 import { CitationScope, TaskScope } from "./TaskScope.js";
 import { CitationSources } from "./CitationSources.js";
@@ -134,6 +138,12 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
   // out when they are the count (page specs “任务”, as in the task row).
   const published =
     total > 1 ? publishedCount(task.progress, done + failed + skipped) : null;
+  // Papers when every item is one; otherwise items.
+  const unit =
+    total > 0 && task.targets.every((t) => taskLiteratureId(task.job, t))
+      ? "篇"
+      : "项";
+  const ended = endedReasons(task);
   return (
     <section className="task-summary" aria-label="本次任务">
       <p className="task-summary-time">
@@ -165,16 +175,19 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           <p className="task-summary-headline">
             {idle
               ? total > 1
-                ? `共 ${count.format(total)} 项，尚未开始`
+                ? `共 ${count.format(total)} ${unit}，尚未开始`
                 : "尚未开始"
               : running && total <= 1
                 ? "正在处理"
                 : running
-                  ? `已处理 ${count.format(done + failed + skipped)} / ${count.format(total)} 项`
+                  ? `已处理 ${count.format(done + failed + skipped)} / ${count.format(total)} ${unit}`
                   : [
-                      `完成 ${count.format(done)} 项`,
-                      failed ? `失败 ${count.format(failed)} 项` : null,
-                      skipped ? `未处理 ${count.format(skipped)} 项` : null,
+                      done || !(failed || skipped)
+                        ? `${count.format(done)} ${unit}完成`
+                        : null,
+                      ...ended.groups.map(
+                        ([phrase, n]) => `${count.format(n)} ${unit}${phrase}`,
+                      ),
                     ]
                       .filter(Boolean)
                       .join("，")}
@@ -183,6 +196,23 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
               : null}
           </p>
         )}
+        {!pdf && !running && ended.action ? (
+          <div className="task-summary-actions">
+            <Button
+              variant="text"
+              size="compact"
+              onPress={() =>
+                navigate(
+                  ended.action === "models"
+                    ? { view: "set", setting: "models", literature: null }
+                    : { view: "archive", literature: null },
+                )
+              }
+            >
+              {ended.action === "models" ? "前往模型设置" : "查看需处理的问题"}
+            </Button>
+          </div>
+        ) : null}
         {running && total > 1 ? (
           <span className="task-summary-progress" aria-hidden="true">
             <i
@@ -191,6 +221,9 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
           </span>
         ) : null}
       </div>
+      {task.acquisition_traces?.length ? null : (
+        <TaskUsage id={String(task.job.job_id)} />
+      )}
       <CitationSources
         sources={task.citation_source_cooldowns}
         truncated={task.citation_source_cooldowns_truncated}
@@ -213,6 +246,73 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
       ) : null}
     </section>
   );
+}
+
+const CONFIG_CODES = [
+  "knowledge-unconfigured",
+  "agent-role-unconfigured",
+  "agent-unconfigured",
+  "agent-configuration",
+];
+/** A failure's stable code, wherever the event keeps it. */
+function failureCode(value: JsonRecord): string | null {
+  const failure = value.failure;
+  if (typeof failure === "string") return failure;
+  if (failure && typeof failure === "object" && "code" in failure)
+    return String(failure.code);
+  return typeof value.code === "string" ? value.code : null;
+}
+/**
+ * Why the failed and unhandled items ended, grouped by a short phrase
+ * (“1 篇书目缺少必填项”), and the one thing a person can do about them
+ * (page specs “解析全文与加工任务的逐篇结果”).
+ */
+function endedReasons(task: TaskDetail): {
+  groups: [string, number][];
+  action: "models" | "issues" | null;
+} {
+  const groups = new Map<string, number>();
+  const add = (phrase: string) =>
+    groups.set(phrase, (groups.get(phrase) ?? 0) + 1);
+  let action: "models" | "issues" | null = null;
+  const archive = (() => {
+    try {
+      const selector = record(task.job.selector, "selector");
+      const operations = record(selector.request ?? {}, "request").operations;
+      return (
+        Array.isArray(operations) &&
+        operations.some(
+          (o) => (o as JsonRecord | null)?.operation === "build-archive",
+        )
+      );
+    } catch {
+      return false;
+    }
+  })();
+  for (const target of task.targets.filter((t) => t.stage === "failed")) {
+    const value = [...task.failures]
+      .reverse()
+      .find((f) => f.target_id === target.target_id);
+    const code = value ? failureCode(value) : null;
+    add((code && problemPhrase(code)) ?? "失败");
+    if (
+      value &&
+      CONFIG_CODES.some((c) => JSON.stringify(value).includes(`"${c}"`))
+    )
+      action = "models";
+    else if (archive && action === null) action = "issues";
+  }
+  for (const target of task.targets.filter((t) => t.stage === "skipped")) {
+    const receipt = task.results.find((r) => r.target_id === target.target_id),
+      outcome =
+        receipt?.result &&
+        typeof receipt.result === "object" &&
+        "outcome" in receipt.result
+          ? String(receipt.result.outcome)
+          : null;
+    add((outcome && problemPhrase(outcome)) ?? "未处理");
+  }
+  return { groups: [...groups.entries()], action };
 }
 
 function PdfSummary({

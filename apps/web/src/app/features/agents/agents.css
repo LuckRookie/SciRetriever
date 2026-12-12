@@ -96,4 +96,53 @@
       padding: var(--space-4);
     }
   }
+  /* From a task's “Agent 过程”: which paper the list is narrowed to. */
+  .agent-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    font: 500 var(--text-literature) / var(--lh-literature) var(--serif);
+    overflow-wrap: anywhere;
+  }
+  /* One step's calls fold under its name and count. */
+  .agent-step-group {
+    display: grid;
+    gap: 2px;
+  }
+  .agent-step-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: var(--control-height);
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+  .agent-step-toggle:hover {
+    background: var(--hover);
+  }
+  .agent-step-toggle > svg {
+    color: var(--fg3);
+    transform: rotate(-90deg);
+  }
+  .agent-step-toggle[aria-expanded="true"] > svg {
+    transform: none;
+  }
+  .agent-step-count {
+    color: var(--fg3);
+    font-weight: 400;
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .agent-step-group > .ui-master-item {
+    margin-left: var(--space-4);
+  }
 }

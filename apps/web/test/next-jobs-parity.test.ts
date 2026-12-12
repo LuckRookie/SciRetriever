@@ -156,14 +156,26 @@ describe("durable task workbench", () => {
         await form
           .getByRole("button", { name: "查看任务", exact: true })
           .click();
-        // The attempt budget is a technical detail, folded away at the end.
-        await drawer
-          .getByRole("button", { name: "技术详情", exact: true })
-          .last()
+        // The attempt budget is not shown; “复制诊断信息” copies it (design
+        // core rule 8, Owner 2026-12-12).
+        await drawer.getByText("未启动", { exact: true }).first().waitFor();
+        await page
+          .context()
+          .grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: server.origin,
+          });
+        await drawer.getByRole("button", { name: "更多", exact: true }).click();
+        await page
+          .getByRole("menuitem", { name: "复制诊断信息", exact: true })
           .click();
         await expect
-          .poll(() => drawer.innerText(), { timeout: 20_000 })
-          .toContain("尝试 0 / 12");
+          .poll(async () => {
+            const copied = JSON.parse(
+              await page.evaluate(() => navigator.clipboard.readText()),
+            );
+            return [copied.budget?.attempts, copied.budget?.max_attempts];
+          })
+          .toEqual([0, 12]);
       };
       const control = (name: string) =>
         drawer
@@ -240,7 +252,7 @@ describe("durable task workbench", () => {
         .locator(`.task-table [data-task-id="${completedId}"] .task-open`)
         .click();
       await drawer
-        .getByRole("button", { name: "打开文献", exact: true })
+        .getByRole("button", { name: "打开阅读", exact: true })
         .click();
       await page
         .getByRole("navigation", { name: "阅读标签", exact: true })
@@ -519,7 +531,7 @@ describe("durable task workbench", () => {
         .toBe("failed");
       await expect
         .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toContain("完成 1 项，失败 1 项");
+        .toMatch(/1 篇完成，1 篇/u);
       await drawer
         .getByRole("button", { name: "失败 1 项", exact: true })
         .waitFor();
@@ -528,7 +540,7 @@ describe("durable task workbench", () => {
       await page.reload();
       await expect
         .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toContain("完成 1 项，失败 1 项");
+        .toMatch(/1 篇完成，1 篇/u);
       await control("重试").click();
       // Background work started here can outlast the 1 s poll default under Full load.
       await expect
@@ -539,17 +551,27 @@ describe("durable task workbench", () => {
         .toBe("completed");
       await expect
         .poll(() => drawer.innerText(), { timeout: 20_000 })
-        .toContain("完成 2 项");
+        .toContain("2 篇完成");
       const result = await env.app.processingTasks!.read(jobId);
       expect(result.results).toHaveLength(2);
       expect(result.results[0]).toEqual(firstResult);
       expect(env.parseCalls).toBe(3);
-      await drawer
-        .getByRole("button", { name: "技术活动记录", exact: true })
+      // The event log is copied with the diagnostics, never shown (design
+      // core rule 8, Owner 2026-12-12).
+      expect(await drawer.innerText()).not.toContain("技术活动记录");
+      await page
+        .context()
+        .grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: server.origin,
+        });
+      await drawer.getByRole("button", { name: "更多", exact: true }).click();
+      await page
+        .getByRole("menuitem", { name: "复制诊断信息", exact: true })
         .click();
-      expect(await drawer.locator(".task-events").innerText()).toContain(
-        "processing-result",
-      );
+      await page.getByText("已复制诊断信息", { exact: true }).waitFor();
+      expect(
+        await page.evaluate(() => navigator.clipboard.readText()),
+      ).toContain("processing-result");
       const resumedId = await submit("web-pause-resume", 1);
       // 未启动 has nothing to pause; once asked to start it is 排队中.
       expect(await control("暂停").count()).toBe(0);

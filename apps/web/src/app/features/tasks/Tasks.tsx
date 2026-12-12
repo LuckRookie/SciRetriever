@@ -17,11 +17,12 @@ import {
   Icon,
   IconButton,
   LocalTime,
+  Menu,
   SearchField,
   Skeleton,
-  TechDetails,
   progressTone,
 } from "../../components/index.js";
+import { copyText } from "../../../browser-platform.js";
 import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { publishedCount } from "../../data/progress-tasks.js";
@@ -33,12 +34,7 @@ import { useShell } from "../../shell/context.js";
 import { TaskPage } from "./TaskPage.js";
 import { SourceResults } from "./SourceResults.js";
 import { TaskSummary } from "./TaskSummary.js";
-import {
-  agentRoleName,
-  errorMessage,
-  skipReasons,
-  statusLabels,
-} from "../../strings.js";
+import { errorMessage, skipReasons } from "../../strings.js";
 import { jobRecord, record, type JsonRecord } from "../../data/wire.js";
 import {
   acquisitionTask,
@@ -459,11 +455,45 @@ function BatchRow({
   );
 }
 /**
+ * What a bug report needs and the panel does not show (design core rule 8):
+ * the task's number, retry policy and attempt budget, its raw results,
+ * failures and event log, as JSON, from the detail already read.
+ */
+function diagnostics(
+  id: string,
+  queries: ReturnType<typeof useQueryClient>,
+): string {
+  const task = queries.getQueryData<TaskDetail>(["tasks", "detail", id]);
+  return JSON.stringify(
+    {
+      task_id: id,
+      ...(task
+        ? {
+            status: task.job.status,
+            policy: task.policy,
+            budget: task.budget,
+            runtime_failure: task.runtime_failure,
+            results: task.results,
+            partial_results: task.partial_results,
+            skipped: task.skipped,
+            failures: task.failures,
+            events: task.events,
+            events_truncated: task.events_truncated,
+          }
+        : {}),
+    },
+    null,
+    2,
+  );
+}
+/**
  * Non-modal detail panel: the task list stays usable, so another row can be
  * opened directly. Escape or the close button dismisses it.
  */
 function TaskPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
+  const queries = useQueryClient(),
+    shell = useShell();
   useEffect(() => {
     panel.current?.focus();
     const key = (event: KeyboardEvent) => {
@@ -483,9 +513,27 @@ function TaskPanel({ id, onClose }: { id: string; onClose: () => void }) {
     >
       <header className="task-panel-header">
         <h2>任务详情</h2>
-        <IconButton aria-label="关闭任务详情" onPress={onClose}>
-          <Icon name="close" />
-        </IconButton>
+        <span className="task-panel-tools">
+          <Menu
+            label="更多"
+            iconOnly
+            items={[
+              {
+                id: "diagnostics",
+                label: "复制诊断信息",
+                onAction: () => {
+                  void copyText(diagnostics(id, queries)).then(
+                    () => shell.notify("已复制诊断信息"),
+                    (error: unknown) => shell.notify(errorMessage(error)),
+                  );
+                },
+              },
+            ]}
+          />
+          <IconButton aria-label="关闭任务详情" onPress={onClose}>
+            <Icon name="close" />
+          </IconButton>
+        </span>
       </header>
       <TaskDetails id={id} />
     </aside>
@@ -544,55 +592,6 @@ function ProgressBar({
     </span>
   );
 }
-function TaskSessions({ id }: { id: string }) {
-  const api = useApi();
-  const sessions = useQuery({
-    queryKey: ["agent-sessions", "by-task", id],
-    queryFn: async ({ signal }) =>
-      rows(
-        record(
-          await archiveQuery(
-            api,
-            "agent-sessions",
-            { operation: "list", request: { job_id: id, limit: 30 } },
-            signal,
-          ),
-          "sessions",
-        ),
-      ),
-    refetchInterval: (query) => pacedInterval(query, 5000),
-  });
-  if (!sessions.data?.length) return null;
-  return (
-    <section className="task-sessions" aria-label="Agent 会话">
-      <h3>Agent 会话</h3>
-      <ul>
-        {sessions.data.map((s) => (
-          <li key={String(s.session_id)}>
-            <Button
-              variant="text"
-              size="compact"
-              onPress={() =>
-                navigate({
-                  view: "agent",
-                  agentSession: String(s.session_id),
-                  agentStatus: "all",
-                  task: null,
-                })
-              }
-            >
-              {`${agentRoleName(String(record(s.subject, "subject").kind ?? s.role))} · ${String(s.title || "文献处理中")}`}
-            </Button>
-            <span className="task-time">
-              {statusLabels[String(s.status)] ?? "处理中"} ·{" "}
-              <LocalTime value={s.started_at} />
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
 function detailsText(value: JsonRecord, task: TaskDetail): string {
   // A skipped item's own event has no reason; the operation's receipt does.
   const receipt = task.results.find((r) => r.target_id === value.target_id),
@@ -604,10 +603,14 @@ function detailsText(value: JsonRecord, task: TaskDetail): string {
         ? String(receipt.result.outcome)
         : null;
   if (outcome && skipReasons[outcome]) return skipReasons[outcome];
+  // A failed attempt keeps its stable failure as `{code, …}`.
+  const failure = value.failure;
+  if (failure && typeof failure === "object" && "code" in failure)
+    return errorMessage(new Error(String(failure.code)));
   for (const name of ["reason", "message", "detail", "code", "kind", "status"])
     if (typeof value[name] === "string")
       return errorMessage(new Error(String(value[name])));
-  return "详细信息已保留，可展开查看。";
+  return "未记录原因。";
 }
 /** What a refused control means, in words (31.6). */
 const TASK_CONFLICTS: Readonly<Record<string, string>> = {
@@ -787,7 +790,7 @@ export function TaskDetails({ id }: { id: string }) {
           </ul>
         </Card>
       ) : null}
-      <TaskSessions id={id} />
+      <TaskRun id={id} targets={!task.acquisition_traces?.length} />
       {processor &&
       collection &&
       typeof collection.collection_id === "string" ? (
@@ -820,7 +823,6 @@ export function TaskDetails({ id }: { id: string }) {
             : "暂未取得结果集合。可刷新任务核对，已保存的逐项结果仍可读取。"}
         </p>
       ) : null}
-      <TaskRun id={id} targets={!task.acquisition_traces?.length} />
       {task.partial_results.length ? (
         <Disclosure
           title={`此前尝试的部分结果 ${task.partial_results.length} 项`}
@@ -870,9 +872,6 @@ export function TaskDetails({ id }: { id: string }) {
                     </Button>
                   </>
                 ) : null}
-                <TechDetails>
-                  <pre>{JSON.stringify(value, null, 2)}</pre>
-                </TechDetails>
               </div>
             ))}
           </Disclosure>
@@ -881,33 +880,6 @@ export function TaskDetails({ id }: { id: string }) {
       {!task.targets.length && !task.results.length ? (
         <EmptyState title="任务尚未形成逐项结果" />
       ) : null}
-      <Disclosure
-        title={`技术活动记录${task.events_truncated ? "（较早记录已省略）" : ""}`}
-      >
-        <ol className="task-events">
-          {task.events.map((event, index) => (
-            <li key={index}>
-              <LocalTime value={event.created_at ?? event.timestamp} />
-              <p>{String(event.kind ?? event.type)}</p>
-              <TechDetails>
-                <pre>{JSON.stringify(event.payload ?? event, null, 2)}</pre>
-              </TechDetails>
-            </li>
-          ))}
-        </ol>
-      </Disclosure>
-      <TechDetails copyText={id}>
-        <p>任务编号：{id}</p>
-        {!processor && task.budget && task.policy ? (
-          <p>
-            重试上限 {String(task.policy.max_retries ?? "—")} · 尝试{" "}
-            {String(task.budget.attempts)} / {String(task.budget.max_attempts)}{" "}
-            · 模型调用 {String(task.budget.model_calls)} /{" "}
-            {String(task.budget.max_model_calls)}
-          </p>
-        ) : null}
-        <pre>{JSON.stringify(task.results, null, 2)}</pre>
-      </TechDetails>
     </div>
   );
 }
@@ -965,7 +937,7 @@ function ResultLink({
                 <li key={i}>
                   {String(p.profile)}：
                   {p.status === "failed"
-                    ? String(p.failure_code)
+                    ? errorMessage(new Error(String(p.failure_code)))
                     : p.status === "reused"
                       ? "已复用"
                       : "已保存"}

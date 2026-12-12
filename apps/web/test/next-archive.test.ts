@@ -70,8 +70,10 @@ it("offers archiving for an unparsed paper, and archiving parses it first", asyn
     const detail = p.locator(".task-detail");
     // Parsing is the first step the task shows.
     await expect
-      .poll(() => detail.innerText(), { timeout: 20_000 })
-      .toContain("解析 · 完成");
+      .poll(() => detail.getByLabel("各步用时").innerText(), {
+        timeout: 20_000,
+      })
+      .toMatch(/^解析 · 整理/u);
     expect(w.env.parseCalls).toBe(parses + 1);
     expect((await w.env.app.archive.status(missingId)).status).toBe("READY");
     expect(w.errors).toEqual([]);

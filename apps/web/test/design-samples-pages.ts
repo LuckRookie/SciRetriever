@@ -1057,9 +1057,9 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     route: (ids) => `/?view=task&task=${ids.archiveTask}`,
     interaction: "滚到解析全文的步骤",
     prepare: async (p) => {
-      await p.locator(".archive-run-steps").scrollIntoViewIfNeeded();
+      await p.locator(".task-run-steps").first().scrollIntoViewIfNeeded();
     },
-    ready: ".archive-run-steps",
+    ready: ".task-run-steps",
   },
   {
     id: "task-detail-pdf",
