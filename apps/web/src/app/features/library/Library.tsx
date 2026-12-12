@@ -41,7 +41,6 @@ import {
   type LibrarySort,
   type LibraryQuery,
   type TextLevel,
-  type LiteratureDetail,
   type LiteratureId,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
@@ -182,8 +181,12 @@ import {
   useFolders,
   usePaperFolders,
 } from "./Folders.js";
-import { paperDiagnostics } from "./diagnostics.js";
-import { copyText } from "../../../browser-platform.js";
+import {
+  ROW_ACTIONS,
+  rowMenuItems,
+  type RowActionName,
+  type RowActionPage,
+} from "./row-actions.js";
 import { manageFolder } from "../../data/folders.js";
 import {
   browserFilters,
@@ -1158,11 +1161,6 @@ export default function Library() {
       }),
     [known],
   );
-  // The row's own actions reach the folder through a ref: the callback stays
-  // the same between renders, so the rows are not drawn again for it.
-  const removeFromFolderRef = useRef<(ids: readonly string[]) => void>(
-    () => {},
-  );
   /** The selection's own menu, rebuilt each render and read when it opens. */
   const selectionItemsRef = useRef<(on: string) => MenuOption[]>(() => []);
   const deletion = useDeletion();
@@ -1237,73 +1235,71 @@ export default function Library() {
       void queries.invalidateQueries({ queryKey: ["tasks"] });
     },
   });
-  const deleteRef = useRef(deletion.request);
-  deleteRef.current = deletion.request;
   const removal = useLibraryRemoval((ids) =>
     setCollectedNow(
       (current) => new Set([...current].filter((id) => !ids.includes(id))),
     ),
   );
-  const uncollectRef = useRef(removal.request);
-  uncollectRef.current = removal.request;
-  const collectRef = useRef(collect);
-  collectRef.current = collect;
+  const removeFromFolder = async (
+    ids: readonly string[] = [...shell.selected],
+  ) => {
+    if (!folder) return;
+    try {
+      const result = await manageFolder(api, {
+        operation: "remove",
+        request: { folder_id: folder.id, literature_ids: ids },
+      });
+      shell.setSelected(new Set());
+      shell.notify(
+        `已从「${folderLabel}」移出 ${"changed" in result ? result.changed : 0} 篇`,
+      );
+      void queries.invalidateQueries({ queryKey: ["folders"] });
+      void queries.invalidateQueries({ queryKey: ["library"] });
+    } catch (error) {
+      shell.notify(errorMessage(error));
+    }
+  };
+  // Dragging a selected row carries the whole selection to a folder.
+  const selectedRef = useRef(shell.selected);
+  selectedRef.current = shell.selected;
+  // What one paper's actions use, read when one runs: the callback stays the
+  // same between renders, so the rows are not drawn again for it.
+  const rowActionPage: RowActionPage = {
+    api,
+    queries,
+    known,
+    shell,
+    collect,
+    removeFromFolder: (ids) => void removeFromFolder(ids),
+    remove: deletion.request,
+    uncollect: removal.request,
+    move: setAdding,
+    recognize: setRecognizing,
+    acquire: setAcquire,
+    operate: setOperation,
+    runOperator: setRunner,
+    cite: (ids) => expandCitations(seedsOf(ids)),
+  };
+  const rowPage = useRef(rowActionPage);
+  rowPage.current = rowActionPage;
   const onRowAction = useCallback(
     (id: string, title: string, kind: RowAction) => {
-      if (kind === "open") shell.openPaper(id, undefined, undefined, title);
-      else if (kind === "restore") restoreRef.current([id]);
-      else if (kind === "remove-folder") removeFromFolderRef.current([id]);
-      else if (kind === "recognize") setRecognizing([id]);
-      else if (kind === "collect")
-        void collectRef
-          .current([id])
-          .catch((error: unknown) => shell.notify(errorMessage(error)));
-      else if (kind === "uncollect")
-        uncollectRef.current({ ids: [id], label: `《${title}》` });
-      else if (kind === "delete" || kind === "delete-key") {
-        // The Delete key on a row of the selection takes the whole selection.
-        const chosen = selectedRef.current;
-        if (kind === "delete-key" && chosen.has(id) && chosen.size > 1)
-          deleteRef.current({
-            ids: [...chosen],
-            label: `已选的 ${chosen.size.toLocaleString()} 篇文献`,
-          });
-        else deleteRef.current({ ids: [id], label: `《${title}》` });
-      } else if (kind === "cite") expandCitations(seedsOf([id]));
-      else if (kind === "run")
-        setRunner({
-          scope: { kind: "literatures", ids: [id] },
-          label: `《${title}》`,
+      const chosen = selectedRef.current;
+      if (kind === "restore") restoreRef.current([id]);
+      // The Delete key on a row of the selection takes the whole selection.
+      else if (kind === "delete-key" && chosen.has(id) && chosen.size > 1)
+        rowPage.current.remove({
+          ids: [...chosen],
+          label: `已选的 ${chosen.size.toLocaleString()} 篇文献`,
         });
-      else if (kind === "folder") setAdding([id]);
-      else if (kind === "acquire")
-        setAcquire({ kind: "literatures", ids: [id], label: `《${title}》` });
-      else if (kind === "diagnostics") {
-        // The paper's record as the preview read it, else read now; the
-        // row's own fields when it cannot be read (rule 8: what is at hand).
-        const row = known.get(id);
-        const cached = queries.getQueryData<LiteratureDetail>([
-          "literature",
+      else
+        ROW_ACTIONS[kind === "delete-key" ? "delete" : kind].act(
+          rowPage.current,
           id,
-        ]);
-        const detail = cached
-          ? Promise.resolve(cached)
-          : queries
-              .fetchQuery({
-                queryKey: ["literature", id],
-                queryFn: ({ signal }) => readLiterature(api, id, signal),
-              })
-              .catch(() => row);
-        void detail
-          .then((paper) => {
-            if (!paper) throw new Error("文献已不在列表中");
-            return copyText(paperDiagnostics(paper));
-          })
-          .then(() => shell.notify("已复制诊断信息"))
-          .catch((error: unknown) => shell.notify(errorMessage(error)));
-      } else setOperation({ ids: [id], kind, label: `《${title}》` });
+          title,
+        );
     },
-    [api, expandCitations, known, queries, seedsOf, shell],
+    [],
   );
   const mutable = api.kind === "workspace";
   /** Right-click or the keyboard's menu key on a row opens its menu there. */
@@ -1334,29 +1330,6 @@ export default function Library() {
     },
     [known, onRowAction, folder, folderLabel, trash],
   );
-  const removeFromFolder = async (
-    ids: readonly string[] = [...shell.selected],
-  ) => {
-    if (!folder) return;
-    try {
-      const result = await manageFolder(api, {
-        operation: "remove",
-        request: { folder_id: folder.id, literature_ids: ids },
-      });
-      shell.setSelected(new Set());
-      shell.notify(
-        `已从「${folderLabel}」移出 ${"changed" in result ? result.changed : 0} 篇`,
-      );
-      void queries.invalidateQueries({ queryKey: ["folders"] });
-      void queries.invalidateQueries({ queryKey: ["library"] });
-    } catch (error) {
-      shell.notify(errorMessage(error));
-    }
-  };
-  removeFromFolderRef.current = (ids) => void removeFromFolder(ids);
-  // Dragging a selected row carries the whole selection to a folder.
-  const selectedRef = useRef(shell.selected);
-  selectedRef.current = shell.selected;
   const notifyRef = useRef(shell.notify);
   notifyRef.current = shell.notify;
   const candidateRef = useRef<(id: string) => boolean>(() => false);
@@ -3042,144 +3015,6 @@ export default function Library() {
 }
 /** How many papers one “打开阅读” opens as tabs at most. */
 const OPEN_TOGETHER_LIMIT = 20;
-/**
- * A paper's menu (page specs “文献库”), in two groups. Above the hairline,
- * what one does with any paper: 打开阅读, 移动到文件夹, 移出 the folder being
- * shown, 导出, 删除 (to 最近删除, from where it comes back). Below it, what makes or uses its material: 获取 PDF, 解析全文,
- * 扩展引用, 运行算子; last, on its own, 复制诊断信息. What a paper never needs is left out — 获取 PDF once it
- * has one, 解析全文 once it has its full text; what it cannot do yet stays,
- * disabled, saying why (rule 12).
- */
-function rowMenuItems(
-  item: LiteratureSearchItem,
-  act: (kind: RowAction) => void,
-  folder: string | null,
-): MenuOption[] {
-  const status = item.literature.status;
-  const unless = (reason: string | null) =>
-    reason ? { disabled: true, description: reason } : {};
-  const material: MenuOption[] = [
-    // Only a paper marked 书目不全 needs it; it reads the paper's own PDF.
-    ...(item.needs_metadata
-      ? [
-          {
-            id: "recognize",
-            label: "识别书目…",
-            ...unless(
-              status === "UNREVIEWED" ? "尚无 PDF，无法识别书目" : null,
-            ),
-            onAction: () => act("recognize"),
-          },
-        ]
-      : []),
-    ...(status === "UNREVIEWED"
-      ? [
-          {
-            id: "acquire",
-            label: "获取 PDF",
-            ...unless(
-              item.needs_manual_pdf
-                ? "自动途径均已试过，没找到 PDF；可将 PDF 拖到该行上传"
-                : null,
-            ),
-            onAction: () => act("acquire"),
-          },
-        ]
-      : []),
-    ...(status === "READY" || status === "EXCLUDED"
-      ? []
-      : [
-          {
-            id: "archive",
-            label: "解析全文",
-            ...unless(
-              status === "UNREVIEWED"
-                ? "尚无 PDF，无法解析全文"
-                : status === "ARCHIVING"
-                  ? "正在解析全文"
-                  : null,
-            ),
-            onAction: () => act("archive"),
-          },
-        ]),
-    {
-      id: "cite",
-      label: "扩展引用…",
-      onAction: () => act("cite"),
-    },
-    {
-      id: "run",
-      label: "运行算子…",
-      ...unless(status === "READY" ? null : "尚无全文，无法运行算子"),
-      onAction: () => act("run"),
-    },
-  ];
-  // A candidate is one press from the library; a paper of the library can
-  // leave it again (ADR 0067 sections 4 and 5).
-  const candidate = item.collected === false;
-  return [
-    {
-      id: "open",
-      label: "打开阅读",
-      onAction: () => act("open"),
-    },
-    ...(candidate
-      ? [
-          {
-            id: "collect",
-            label: "加入文献库",
-            onAction: () => act("collect"),
-          },
-        ]
-      : [
-          // Folders hold papers of the library only (ADR 0067 section 5).
-          {
-            id: "folder",
-            label: "移动…",
-            onAction: () => act("folder"),
-          },
-        ]),
-    ...(folder
-      ? [
-          {
-            id: "remove-folder",
-            label: `移出「${folder}」`,
-            onAction: () => act("remove-folder"),
-          },
-        ]
-      : []),
-    {
-      id: "export",
-      label: "导出…",
-      onAction: () => act("export"),
-    },
-    ...(candidate
-      ? []
-      : [
-          {
-            id: "uncollect",
-            label: "移出文献库…",
-            onAction: () => act("uncollect"),
-          },
-        ]),
-    {
-      id: "delete",
-      label: "删除",
-      shortcut: "Del",
-      onAction: () => act("delete"),
-    },
-    ...material.map((option, index) =>
-      index === 0 ? { ...option, divider: true } : option,
-    ),
-    // Its own group, last: for reporting a problem (design core rule 8).
-    {
-      id: "diagnostics",
-      label: "复制诊断信息",
-      divider: true,
-      onAction: () => act("diagnostics"),
-    },
-  ];
-}
 /** A deleted paper's menu: it is read or restored, nothing else (page specs “最近删除”). */
 function trashMenuItems(act: (kind: RowAction) => void): MenuOption[] {
   return [
@@ -3836,22 +3671,7 @@ type CheckPointerDown = (
   index: number,
   event: ReactPointerEvent<HTMLElement>,
 ) => void;
-type RowAction =
-  | "open"
-  | "restore"
-  | "collect"
-  | "uncollect"
-  | "folder"
-  | "remove-folder"
-  | "export"
-  | "delete"
-  | "delete-key"
-  | "recognize"
-  | "acquire"
-  | "archive"
-  | "cite"
-  | "run"
-  | "diagnostics";
+type RowAction = RowActionName | "restore" | "delete-key";
 type RowMenu = (id: string, x: number, y: number, keyboard: boolean) => void;
 /** Rows list three authors at most, the way a reference list does. */
 function rowAuthors(item: LiteratureSearchItem) {

@@ -118,7 +118,7 @@
     "apps/web/src/app/features/insights/Insights.tsx": 656,
     "apps/web/src/app/features/intake/Batch.tsx": 1348,
     "apps/web/src/app/features/library/Folders.tsx": 893,
-    "apps/web/src/app/features/library/Library.tsx": 4969,
+    "apps/web/src/app/features/library/Library.tsx": 4789,
     "apps/web/src/app/features/maintenance/Maintenance.tsx": 998,
     "apps/web/src/app/features/processing/Results.tsx": 1240,
     "apps/web/src/app/features/processing/RunOperator.tsx": 1009,
@@ -439,7 +439,7 @@
     "apps/web/src/app/features/intake/Dropzone.tsx#Dropzone": 245,
     "apps/web/src/app/features/library/AcquireDialog.tsx#AcquireDialog": 246,
     "apps/web/src/app/features/library/Folders.tsx#LibraryFolders": 551,
-    "apps/web/src/app/features/library/Library.tsx#Library": 2675,
+    "apps/web/src/app/features/library/Library.tsx#Library": 2645,
     "apps/web/src/app/features/library/Library.tsx#LibraryList": 357,
     "apps/web/src/app/features/library/Library.tsx#LibraryRow": 417,
     "apps/web/src/app/features/library/Library.tsx#Filters": 330,
@@ -1300,11 +1300,7 @@
       "openTrash"
     ],
     "apps/web/src/app/features/library/Trash.tsx": [
-      "DeletionRequest",
       "deletedPlace"
-    ],
-    "apps/web/src/app/features/library/Uncollect.tsx": [
-      "LibraryRemovalRequest"
     ],
     "apps/web/src/app/features/library/conditions.ts": [
       "QueryCondition"

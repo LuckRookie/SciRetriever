@@ -1,0 +1,212 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type {
+  LiteratureDetail,
+  LiteratureSearchItem,
+} from "@sciretriever/contracts";
+import { copyText } from "../../../browser-platform.js";
+import type { MenuOption } from "../../components/index.js";
+import type { ApiClient } from "../../data/api.js";
+import { readLiterature } from "../../data/library.js";
+import type { ShellState } from "../../shell/context.js";
+import { errorMessage } from "../../strings.js";
+import type { OperatorScope } from "../processing/RunOperator.js";
+import type { AcquireScope } from "./AcquireDialog.js";
+import { paperDiagnostics } from "./diagnostics.js";
+import type { DeletionRequest } from "./Trash.js";
+import type { LibraryRemovalRequest } from "./Uncollect.js";
+
+/** What the library lends one paper's actions, as of its last render. */
+export interface RowActionPage {
+  api: ApiClient;
+  queries: QueryClient;
+  /** The rows seen in this session. */
+  known: ReadonlyMap<string, LiteratureSearchItem>;
+  shell: Pick<ShellState, "openPaper" | "notify">;
+  collect: (ids: readonly string[]) => Promise<unknown>;
+  removeFromFolder: (ids: readonly string[]) => void;
+  remove: (target: DeletionRequest) => void;
+  uncollect: (target: LibraryRemovalRequest) => void;
+  move: (ids: string[]) => void;
+  recognize: (ids: string[]) => void;
+  acquire: (scope: AcquireScope) => void;
+  operate: (operation: { ids: string[]; kind: string; label: string }) => void;
+  runOperator: (runner: { scope: OperatorScope; label: string }) => void;
+  cite: (ids: string[]) => void;
+}
+type Row = { item: LiteratureSearchItem; folder: string | null };
+interface RowActionDefinition {
+  /** Where the group changes, a hairline above the item. */
+  group: "paper" | "material" | "report";
+  label: string | ((row: Row) => string);
+  shortcut?: string;
+  /** Left out of the menu when false. */
+  shown?: (row: Row) => boolean;
+  /** Why it cannot act yet: it stays, disabled, saying so (rule 12). */
+  blocked?: (item: LiteratureSearchItem) => string | null;
+  act: (page: RowActionPage, id: string, title: string) => void;
+}
+// A candidate is one press from the library; a paper of the library can
+// leave it again, and only it goes in folders (ADR 0067 sections 4 and 5).
+const candidate = ({ item }: Row) => item.collected === false;
+const status = (item: LiteratureSearchItem) => item.literature.status;
+/**
+ * A paper's own actions, in its menu's order (page specs “文献库”). First
+ * what one does with any paper; below the hairline what makes or uses its
+ * material; last, on its own, what reports a problem. What a paper never
+ * needs is left out — 获取 PDF once it has one, 解析全文 once it has its
+ * full text.
+ */
+export const ROW_ACTIONS = {
+  open: {
+    group: "paper",
+    label: "打开阅读",
+    act: (page, id, title) =>
+      page.shell.openPaper(id, undefined, undefined, title),
+  },
+  collect: {
+    group: "paper",
+    label: "加入文献库",
+    shown: candidate,
+    act: (page, id) =>
+      void page
+        .collect([id])
+        .catch((error: unknown) => page.shell.notify(errorMessage(error))),
+  },
+  folder: {
+    group: "paper",
+    label: "移动…",
+    shown: (row) => !candidate(row),
+    act: (page, id) => page.move([id]),
+  },
+  "remove-folder": {
+    group: "paper",
+    label: ({ folder }) => `移出「${folder ?? ""}」`,
+    shown: ({ folder }) => folder !== null,
+    act: (page, id) => page.removeFromFolder([id]),
+  },
+  export: {
+    group: "paper",
+    label: "导出…",
+    act: (page, id, title) =>
+      page.operate({ ids: [id], kind: "export", label: `《${title}》` }),
+  },
+  uncollect: {
+    group: "paper",
+    label: "移出文献库…",
+    shown: (row) => !candidate(row),
+    act: (page, id, title) =>
+      page.uncollect({ ids: [id], label: `《${title}》` }),
+  },
+  delete: {
+    group: "paper",
+    label: "删除",
+    shortcut: "Del",
+    act: (page, id, title) => page.remove({ ids: [id], label: `《${title}》` }),
+  },
+  // Only a paper marked 书目不全 needs it; it reads the paper's own PDF.
+  recognize: {
+    group: "material",
+    label: "识别书目…",
+    shown: ({ item }) => !!item.needs_metadata,
+    blocked: (item) =>
+      status(item) === "UNREVIEWED" ? "尚无 PDF，无法识别书目" : null,
+    act: (page, id) => page.recognize([id]),
+  },
+  acquire: {
+    group: "material",
+    label: "获取 PDF",
+    shown: ({ item }) => status(item) === "UNREVIEWED",
+    blocked: (item) =>
+      item.needs_manual_pdf
+        ? "自动途径均已试过，没找到 PDF；可将 PDF 拖到该行上传"
+        : null,
+    act: (page, id, title) =>
+      page.acquire({ kind: "literatures", ids: [id], label: `《${title}》` }),
+  },
+  archive: {
+    group: "material",
+    label: "解析全文",
+    shown: ({ item }) =>
+      status(item) !== "READY" && status(item) !== "EXCLUDED",
+    blocked: (item) =>
+      status(item) === "UNREVIEWED"
+        ? "尚无 PDF，无法解析全文"
+        : status(item) === "ARCHIVING"
+          ? "正在解析全文"
+          : null,
+    act: (page, id, title) =>
+      page.operate({ ids: [id], kind: "archive", label: `《${title}》` }),
+  },
+  cite: {
+    group: "material",
+    label: "扩展引用…",
+    act: (page, id) => page.cite([id]),
+  },
+  run: {
+    group: "material",
+    label: "运行算子…",
+    blocked: (item) =>
+      status(item) === "READY" ? null : "尚无全文，无法运行算子",
+    act: (page, id, title) =>
+      page.runOperator({
+        scope: { kind: "literatures", ids: [id] },
+        label: `《${title}》`,
+      }),
+  },
+  // For reporting a problem (design core rule 8): the paper's record as the
+  // preview read it, else read now; the row's own fields when it cannot be
+  // read (what is at hand).
+  diagnostics: {
+    group: "report",
+    label: "复制诊断信息",
+    act: ({ api, queries, known, shell }, id) => {
+      const row = known.get(id);
+      const cached = queries.getQueryData<LiteratureDetail>(["literature", id]);
+      const detail = cached
+        ? Promise.resolve(cached)
+        : queries
+            .fetchQuery({
+              queryKey: ["literature", id],
+              queryFn: ({ signal }) => readLiterature(api, id, signal),
+            })
+            .catch(() => row);
+      void detail
+        .then((paper) => {
+          if (!paper) throw new Error("文献已不在列表中");
+          return copyText(paperDiagnostics(paper));
+        })
+        .then(() => shell.notify("已复制诊断信息"))
+        .catch((error: unknown) => shell.notify(errorMessage(error)));
+    },
+  },
+} satisfies Record<string, RowActionDefinition>;
+export type RowActionName = keyof typeof ROW_ACTIONS;
+const NAMES = Object.keys(ROW_ACTIONS) as RowActionName[];
+
+/** The paper's menu: the row's own button and a right-click on it show it. */
+export function rowMenuItems(
+  item: LiteratureSearchItem,
+  act: (kind: RowActionName) => void,
+  /** The folder being shown, when there is one: the paper can leave it. */
+  folder: string | null,
+): MenuOption[] {
+  const row = { item, folder },
+    items: MenuOption[] = [];
+  let group: RowActionDefinition["group"] | null = null;
+  for (const id of NAMES) {
+    const action: RowActionDefinition = ROW_ACTIONS[id];
+    if (action.shown && !action.shown(row)) continue;
+    const reason = action.blocked?.(item);
+    items.push({
+      id,
+      label:
+        typeof action.label === "string" ? action.label : action.label(row),
+      ...(action.shortcut ? { shortcut: action.shortcut } : {}),
+      ...(reason ? { disabled: true, description: reason } : {}),
+      ...(group && group !== action.group ? { divider: true } : {}),
+      onAction: () => act(id),
+    });
+    group = action.group;
+  }
+  return items;
+}

@@ -16,6 +16,7 @@ import {
 import { expect, it } from "vitest";
 import type { Page } from "playwright";
 import { nextWorkspace, selectAllLoaded } from "./next-workspace-fixture.js";
+import { FIXTURE_LITERATURE } from "../../server/src/workbench/synthetic-fixture.js";
 import { missingId } from "./processor-workspace-fixture.js";
 import { draftPdf, formDraft } from "./draft-fixture.js";
 async function select(page: Page, label: string, option: string) {
@@ -581,3 +582,79 @@ it("shows the filter menu with the import entry and the import report (plan 25 b
     await w.close();
   }
 }, 120000);
+it("lists the same single-paper actions in a row's own menu and its right-click menu, and copies the row's diagnostics when the paper cannot be read", async () => {
+  const w = await nextWorkspace();
+  try {
+    const page = w.page;
+    const row = (title: string) =>
+      page.getByRole("article", { name: title, exact: true });
+    // Each item's label, and whether it is disabled or opens a group.
+    const listed = async () => {
+      const menu = page.getByRole("menu");
+      await menu.waitFor();
+      const items = await menu
+        .getByRole("menuitem")
+        .evaluateAll((nodes) =>
+          nodes.map(
+            (node) =>
+              `${node.getAttribute("data-divider") ? "— " : ""}${(node.querySelector('[slot="label"]')?.textContent ?? "").trim()}${node.getAttribute("aria-disabled") === "true" ? "（停用）" : ""}`,
+          ),
+        );
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "detached" });
+      return items;
+    };
+    for (const title of [
+      FIXTURE_LITERATURE.metadata.title!,
+      "Unparsed source",
+    ]) {
+      await row(title).hover();
+      await row(title)
+        .getByRole("button", { name: "文献操作", exact: true })
+        .click();
+      const own = await listed();
+      await row(title).locator(".paper-citation").click({ button: "right" });
+      expect(await listed()).toEqual(own);
+      expect(own[0]).toBe("打开阅读");
+      expect(own.at(-1)).toBe("— 复制诊断信息");
+    }
+    // The Delete key on a row of the selection takes the whole selection.
+    for (const title of [
+      FIXTURE_LITERATURE.metadata.title!,
+      "Unparsed source",
+    ]) {
+      await row(title).focus();
+      await page.keyboard.press("Space");
+    }
+    await page.keyboard.press("Delete");
+    const confirm = page.getByRole("dialog", { name: "删除文献", exact: true });
+    expect(await confirm.textContent()).toContain("已选的 2 篇文献");
+    await page.keyboard.press("Escape");
+    await confirm.waitFor({ state: "detached" });
+    // The paper's record cannot be read: what the row holds is copied, so
+    // no text version (design core rule 8: what is at hand).
+    await page.route("**/api/v1/query/read?*", (route) =>
+      route.fulfill({ status: 500, body: "{}" }),
+    );
+    await page.reload();
+    const ready = FIXTURE_LITERATURE.metadata.title!;
+    await row(ready).waitFor();
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: w.origin,
+      });
+    await row(ready).locator(".paper-citation").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "复制诊断信息" }).click();
+    await page.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain(
+      `literature_id: ${FIXTURE_LITERATURE.literature_id}`,
+    );
+    expect(copied).toMatch(/^metadata_sha256: [0-9a-f]{64}$/mu);
+    expect(copied).not.toContain("document_version_id");
+    expect(w.errors).toEqual([]);
+  } finally {
+    await w.close();
+  }
+}, 60000);
