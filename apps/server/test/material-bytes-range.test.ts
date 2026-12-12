@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseAsset, sha256 } from "@sciretriever/contracts";
+import { parseArtifactRef, parseAsset, sha256 } from "@sciretriever/contracts";
 import { expect, it, vi } from "vitest";
 import {
   createApplication,
@@ -26,11 +26,13 @@ import {
   startQueryOnlyHttp,
   startWorkbenchHttp,
 } from "../src/workbench/http.js";
+import { sendMaterialBytes } from "../src/workbench/material-bytes.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
+import { runConditionalBytesMatrix } from "./conditional-bytes-matrix-fixture.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
@@ -613,6 +615,48 @@ it("interrupts a whole response on modification and rejects a same-size digest m
     await expect(corrupt.arrayBuffer()).rejects.toThrow();
   } finally {
     spy.mockRestore();
+    await http.close();
+    await f.close();
+  }
+});
+
+it("satisfies the shared conditional-GET and Range request matrix (weak ETag, suffix, empty file, multi-range, out-of-bounds, HEAD, 304, 416)", async () => {
+  const f = await fixture();
+  const http = await startQueryOnlyHttp({ application: f.query });
+  try {
+    await runConditionalBytesMatrix({
+      url: http.origin + f.primary.url,
+      bytes: f.primary.bytes,
+      sha256: f.primary.asset.sha256,
+      serveEmpty: async (request, response, emptySha) => {
+        const controller = new AbortController();
+        await sendMaterialBytes(
+          request,
+          response,
+          {
+            withMaterialFile: async (_sel, consume) =>
+              consume(
+                {
+                  literature_id: f.primary.request.literature_id,
+                  asset_id: f.primary.request.asset_id,
+                  asset_sha256: emptySha,
+                  media_type: "application/pdf",
+                  byte_size: 0,
+                  artifact: parseArtifactRef({
+                    sha256: emptySha,
+                    byte_size: 0,
+                    media_type: "application/pdf",
+                  }),
+                },
+                async function* () {},
+              ),
+          },
+          { ...f.primary.request, asset_sha256: emptySha },
+          controller.signal,
+        );
+      },
+    });
+  } finally {
     await http.close();
     await f.close();
   }

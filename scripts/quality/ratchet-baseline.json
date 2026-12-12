@@ -154,7 +154,7 @@
     "packages/contracts/src/processors.ts": 808,
     "packages/contracts/src/proofread.ts": 619,
     "packages/contracts/src/reading-layers-read.ts": 959,
-    "packages/contracts/src/reading-layers.ts": 969,
+    "packages/contracts/src/reading-layers.ts": 962,
     "packages/contracts/src/shared-view.ts": 939,
     "packages/contracts/src/source-configuration.ts": 987,
     "packages/contracts/src/source-results.ts": 934,
@@ -528,7 +528,7 @@
     "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
     "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
   },
-  "repeatedLines": 3195,
+  "repeatedLines": 2987,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",

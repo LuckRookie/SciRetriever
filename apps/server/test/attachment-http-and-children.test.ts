@@ -18,9 +18,11 @@ import { machineBusinessRoutes } from "../src/bootstrap/machine-routes.js";
 import { runCli } from "../src/cli/main.js";
 import { executeMaintenance } from "../src/entry/maintenance-operations.js";
 import { createMcpServer } from "../src/mcp/server.js";
+import { sendAttachmentBytes } from "../src/workbench/attachment-bytes.js";
 import { startWorkbenchHttp } from "../src/workbench/http.js";
 import { ProductionWorkbenchSession } from "../src/workbench/production-session.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
+import { runConditionalBytesMatrix } from "./conditional-bytes-matrix-fixture.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   workbenchLogin,
@@ -309,6 +311,50 @@ describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI"
         /^attachment; filename="diagram\.svg"/,
       );
       expect(svgRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+      // Shared conditional-GET & Range matrix against attachment-bytes (PDF + non-PDF + empty file).
+      await runConditionalBytesMatrix({
+        url: `${web.origin}/api/v1/query/attachment-bytes/${pdfAtt.attachment_id}/${pdfAtt.sha256}`,
+        bytes: pdfBytes,
+        sha256: pdfAtt.sha256,
+        headers: {
+          Cookie: cookies,
+          "X-Sciretriever-Client-Id": client_id,
+        },
+        serveEmpty: async (request, response, emptySha) => {
+          const controller = new AbortController();
+          await sendAttachmentBytes(
+            request,
+            response,
+            {
+              withAttachmentFile: async (_id, _sha, consume) =>
+                consume(
+                  {
+                    attachment_id: pdfAtt.attachment_id,
+                    literature_id: paper1.literature_id,
+                    asset_id: randomUUID(),
+                    label: "empty.pdf",
+                    media_type: "application/pdf",
+                    asset_media_type: "application/pdf",
+                    sha256: emptySha,
+                    byte_size: 0,
+                    relative_path: "attachments/empty.pdf",
+                  },
+                  async function* () {},
+                ),
+            },
+            { attachment_id: pdfAtt.attachment_id, asset_sha256: emptySha },
+            controller.signal,
+          );
+        },
+        nonPdf: {
+          url: `${web.origin}/api/v1/query/attachment-bytes/${svgAtt.attachment_id}/${svgAtt.sha256}`,
+          bytes: svgBytes,
+          sha256: svgAtt.sha256,
+          contentType: "application/octet-stream",
+          contentDispositionPattern: /^attachment; filename="diagram\.svg"/,
+        },
+      });
 
       // HTTP notes maintenance + 409 note-revision-conflict details.
       const postJson = async (path: string, request: unknown) => {
