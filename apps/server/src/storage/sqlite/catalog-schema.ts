@@ -26,11 +26,13 @@ import {
 import {
   readCatalogIdentity,
   readCatalogLayout,
-  CatalogLayoutError,
   type CatalogAdditionStatus,
 } from "./catalog-identity.js";
 import type { CatalogExtraColumn, CatalogObjectType } from "./catalog-ddl.js";
-import { applyCatalogAddition } from "./catalog-additions.js";
+import {
+  applyCatalogAddition,
+  rethrowCatalogLayoutAsSchemaError,
+} from "./catalog-additions.js";
 import { throwCatalogCorruption } from "./errors.js";
 export { CatalogSchemaError } from "./schema-path.js";
 
@@ -65,12 +67,7 @@ export async function catalogNeedsInitialization(
     return !readCatalogIdentity(db, CURRENT_CATALOG_CONFIG);
   } catch (error) {
     throwCatalogCorruption(error);
-    if (error instanceof CatalogLayoutError)
-      throw new CatalogSchemaError(
-        error.reason,
-        { cause: error },
-        error.addition,
-      );
+    rethrowCatalogLayoutAsSchemaError(error);
     throw new CatalogSchemaError("catalog-layout-not-current", {
       cause: error,
     });
@@ -120,12 +117,7 @@ export async function inspectCatalogSchema(
   } catch (error) {
     throwCatalogCorruption(error);
     if (error instanceof CatalogSchemaError) throw error;
-    if (error instanceof CatalogLayoutError)
-      throw new CatalogSchemaError(
-        error.reason,
-        { cause: error },
-        error.addition,
-      );
+    rethrowCatalogLayoutAsSchemaError(error);
     throw new CatalogSchemaError("catalog-integrity-refused", { cause: error });
   } finally {
     db.close();

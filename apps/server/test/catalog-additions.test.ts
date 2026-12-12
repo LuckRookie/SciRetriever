@@ -22,7 +22,10 @@ import {
   catalogConfigFor,
   initializeCurrentCatalog,
 } from "../src/storage/sqlite/catalog-layout.js";
-import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  CatalogSchemaError,
+  inspectCatalogSchema,
+} from "../src/storage/sqlite/catalog-schema.js";
 import {
   beginCatalogWrite,
   commitCatalogWrite,
@@ -477,9 +480,25 @@ it("refuses out-of-order, unknown, and duplicate schema-apply CLI calls without 
       addition: "archive-unresolved-issues",
     });
 
-    // Out-of-order apply is refused and does not advance the next required addition.
+    // Out-of-order apply is refused with a structured CatalogSchemaError and
+    // does not advance the next required addition.
     const outOfOrder = await runSchemaApplyCli(home, path, "library-trash");
-    expect(outOfOrder.code).not.toBe(0);
+    expect(outOfOrder.code).toBe(3);
+    expect(JSON.parse(outOfOrder.stderr)).toEqual({
+      code: "catalog-addition-required",
+      reason: "catalog-addition-required",
+      addition: "archive-unresolved-issues",
+    });
+    const directError = await applyCatalogAddition(
+      path,
+      LIBRARY_TRASH_ADDITION,
+    ).catch((error: unknown) => error);
+    expect(directError).toBeInstanceOf(CatalogSchemaError);
+    expect(directError).toMatchObject({
+      code: "catalog-addition-required",
+      reason: "catalog-addition-required",
+      addition: "archive-unresolved-issues",
+    });
     await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
       reason: "catalog-addition-required",
       addition: "archive-unresolved-issues",

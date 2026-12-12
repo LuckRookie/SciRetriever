@@ -7,7 +7,7 @@ import {
   registerCatalogAddition,
   type CatalogAddition,
 } from "./catalog-ddl.js";
-import { readCatalogLayout } from "./catalog-identity.js";
+import { CatalogLayoutError, readCatalogLayout } from "./catalog-identity.js";
 import { catalogConfigFor, CURRENT_CATALOG_CONFIG } from "./catalog-layout.js";
 import { CATALOG_ADDITIONS } from "./schema.js";
 import {
@@ -93,6 +93,17 @@ function rebuildTable(db: DatabaseSync, table: string, sql: string) {
   for (const object of dependents) db.exec(object.sql);
   if (count() !== before)
     throw new CatalogSchemaError("catalog-addition-not-additive");
+}
+
+/** Convert an internal `CatalogLayoutError` at a storage schema boundary. */
+export function rethrowCatalogLayoutAsSchemaError(error: unknown): void {
+  if (error instanceof CatalogLayoutError) {
+    throw new CatalogSchemaError(
+      error.reason,
+      { cause: error },
+      error.addition,
+    );
+  }
 }
 
 /** Applies a built-in addition from the applying release under business admission. */
@@ -190,6 +201,9 @@ export async function applyCatalogAddition(
           ddl_fingerprint: addition.ddl_fingerprint,
           applied_at: appliedAt,
         };
+      } catch (error) {
+        rethrowCatalogLayoutAsSchemaError(error);
+        throw error;
       } finally {
         try {
           if (db.isTransaction) db.exec("ROLLBACK");
