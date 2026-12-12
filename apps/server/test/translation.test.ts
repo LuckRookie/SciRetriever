@@ -907,6 +907,29 @@ it("accepts unbalanced parser parens and LaTeX spacing in formulas on 01396779 V
   expect(canonicalMathSpan("$(2\\times 1)$")).toBe("$(2\\times 1)$");
   expect(canonicalMathSpan("$0.5\\,\\mathrm{eV}$")).toBe("$0.5\\mathrm{eV}$");
   expect(canonicalMathSpan("$[0, 1)$")).toBe("$[0,1)$");
+  expect(canonicalMathSpan("$(a, b]$")).toBe("$(a,b]$");
+  // Balanced `[...]` does not block stripping a trailing parser-swallowed `)` (0bd3da72).
+  expect(canonicalMathSpan("$[2^{\\mathrm{calc}}]^{-})$")).toBe(
+    canonicalMathSpan("$[2^{\\mathrm{calc}}]^{-}$"),
+  );
+  expect(canonicalMathSpan("$[2^{\\mathrm{calc}}]^{-})$")).toBe(
+    "$[2^{\\mathrm{calc}}]^{-}$",
+  );
+  expect(
+    mathSpansMatch(
+      "The cluster ($[2^{\\mathrm{calc}}]^{-})$ is stable.",
+      "该团簇（$[2^{\\mathrm{calc}}]^{-}$）保持稳定。",
+    ),
+  ).toBe(true);
+  expect(canonicalMathSpan("$\\left[2^{\\mathrm{calc}}\\right]^{-})$")).toBe(
+    "$\\left[2^{\\mathrm{calc}}\\right]^{-}$",
+  );
+  expect(canonicalMathSpan("$\\left[0, 1\\right)$")).toBe(
+    "$\\left[0,1\\right)$",
+  );
+  expect(canonicalMathSpan("$([2^{\\mathrm{calc}}]^{-}$")).toBe(
+    "$[2^{\\mathrm{calc}}]^{-}$",
+  );
 
   // Natural Chinese translation moves the stray `(` outside `$` and writes `$0.5\mathrm{eV}$`.
   const naturalTranslation =

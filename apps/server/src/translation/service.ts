@@ -134,9 +134,11 @@ export function mathSpans(text: string): string[] {
 }
 /**
  * Canonical form of a math span for translation validation only:
- * - strips parser-swallowed unbalanced leading `(` (when no `]`) or trailing `)`
- *   (when no `[`) from inline `$...$` spans (e.g. `$(22\% s$` -> `$22\% s$`),
- *   keeping balanced parens like `$(2\times 1)$` and half-open intervals intact;
+ * - strips parser-swallowed unbalanced leading `(` (when no unmatched `]`) or
+ *   trailing `)` (when no unmatched `[`) from inline `$...$` spans (e.g.
+ *   `$(22\% s$` -> `$22\% s$`, `$[2^{\mathrm{calc}}]^{-})$` ->
+ *   `$[2^{\mathrm{calc}}]^{-}$`), keeping balanced parens like `$(2\times 1)$`
+ *   and half-open intervals like `$[0, 1)$` or `$(a, b]$` intact;
  * - normalizes purely visual LaTeX horizontal spacing (`\,`, `\;`, `\:`, `\!`,
  *   `\ `) and non-semantic whitespace inside math mode (e.g. `$0.5\,\mathrm{eV}$`
  *   matches `$0.5\mathrm{eV}$`), while keeping command/identifier separators.
@@ -146,7 +148,9 @@ export function canonicalMathSpan(span: string): string {
   let inner = display ? span.slice(2, -2) : span.slice(1, -1);
   if (!display) {
     let open = 0,
-      close = 0;
+      close = 0,
+      unmatchedOpenBracket = 0,
+      unmatchedCloseBracket = 0;
     for (let i = 0; i < inner.length; i++) {
       if (inner[i] === "\\") {
         i++;
@@ -154,12 +158,21 @@ export function canonicalMathSpan(span: string): string {
       }
       if (inner[i] === "(") open++;
       else if (inner[i] === ")") close++;
+      else if (inner[i] === "[") unmatchedOpenBracket++;
+      else if (inner[i] === "]") {
+        if (unmatchedOpenBracket > 0) unmatchedOpenBracket--;
+        else unmatchedCloseBracket++;
+      }
     }
-    while (inner.startsWith("(") && open > close && !inner.includes("]")) {
+    while (
+      inner.startsWith("(") &&
+      open > close &&
+      unmatchedCloseBracket === 0
+    ) {
       inner = inner.slice(1);
       open--;
     }
-    while (inner.endsWith(")") && close > open && !inner.includes("[")) {
+    while (inner.endsWith(")") && close > open && unmatchedOpenBracket === 0) {
       inner = inner.slice(0, -1);
       close--;
     }
