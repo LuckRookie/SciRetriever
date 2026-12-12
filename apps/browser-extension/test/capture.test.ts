@@ -18,6 +18,10 @@ import {
   withIdentifier,
 } from "../src/capture.js";
 import type { WebPageData } from "../src/page.js";
+import {
+  parseIntakeFileName,
+  parseWebPageData,
+} from "../../../packages/contracts/src/intake-page.js";
 
 /** A publisher's page as the extension hands it over: original tags only. */
 const tag = (key: string, content: string) => ({
@@ -80,6 +84,63 @@ it("reads addresses, typed identifiers and page fields", () => {
     ["Root", 0],
     ["Child", 1],
   ]);
+});
+
+it("names the PDF within the library's file-name rules, cut at whole characters (E02)", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+  // 85 three-byte characters were 259 bytes and the whole save was refused.
+  const long = pdfName(`https://journal.test/${"文".repeat(85)}.pdf`, []);
+  expect(bytes(long)).toBeLessThanOrEqual(255);
+  expect(long).toBe(`${"文".repeat(83)}.pdf`);
+  expect(parseIntakeFileName(long)).toBe(long);
+  // Percent-encoded, with a four-byte character at the cut: never split.
+  const emoji = pdfName(
+    `https://journal.test/${encodeURIComponent("😀".repeat(70))}`,
+    [],
+  );
+  expect(emoji).toBe(`${"😀".repeat(62)}.pdf`);
+  expect(parseIntakeFileName(emoji)).toBe(emoji);
+  // Format and control characters are dropped; nothing left, the identifier.
+  const hidden = pdfName(`https://journal.test/a%E2%80%8Bb%C2%ADc%07.pdf`, []);
+  expect(hidden).toBe("abc.pdf");
+  expect(parseIntakeFileName(hidden)).toBe(hidden);
+  expect(
+    pdfName("https://journal.test/%E2%80%8B", [
+      { namespace: "doi", value: "10.5555/abc" },
+    ]),
+  ).toBe("10.5555_abc.pdf");
+  expect(pdfName("https://journal.test/%E0%A4%A", [])).toBe("paper.pdf");
+  expect(pdfName("https://journal.test/paper.PDF", [])).toBe("paper.pdf");
+});
+
+it("keeps a page with a typed identifier within the library's page limit, the identifier kept (E03)", () => {
+  const near: WebPageData = {
+    url: "https://journal.test/p",
+    title: null,
+    meta: [tag("example", ""), tag("other", "kept")],
+    json_ld: ['{"@type":"WebPage"}'],
+    is_pdf: false,
+  };
+  near.meta[0] = tag(
+    "example",
+    "x".repeat(512 * 1024 - JSON.stringify(near).length - 2),
+  );
+  expect(() => parseWebPageData(near)).not.toThrow();
+  const typed = withIdentifier(near, {
+    namespace: "doi",
+    value: "10.5555/one",
+  });
+  expect(() => parseWebPageData(typed)).not.toThrow();
+  expect(typed.meta[0]).toEqual(tag("citation_doi", "10.5555/one"));
+  // JSON-LD goes first, then the page's own tags from the end.
+  expect(typed.json_ld).toEqual([]);
+  expect(typed.meta.map((m) => m.key)).toEqual(["citation_doi", "example"]);
+  // A page with room keeps everything.
+  const small = withIdentifier(titled("https://blog.test/a", "A"), {
+    namespace: "doi",
+    value: "10.5555/two",
+  });
+  expect(small.meta).toHaveLength(3);
 });
 
 /**

@@ -358,6 +358,7 @@ it("saves page provenance, uses the existing metadata task, merges concurrent re
       }),
     ).toMatchObject({
       found: true,
+      collected: true,
       matched_by: "identity",
       literature_id: a.literature_id,
       library_title: "Captured page title",
@@ -908,14 +909,22 @@ it("treats suspected duplicates as existing in page capture, collects candidates
     const preview = await f.call(f.key, "pages/preview", {
       metadata: similarMetadata,
     });
+    // A candidate is found but not in the library (ADR 0067 §2, E01).
     expect(preview).toMatchObject({
       found: true,
+      collected: false,
       matched_by: "similarity",
       literature_id: expectedWinner,
       library_title: baseTitle,
       has_pdf: false,
     });
     expect(preview).not.toHaveProperty("possible_duplicates");
+    // Not found is not collected either.
+    expect(
+      await f.call(f.key, "pages/preview", {
+        metadata: { title: "An unrelated synthetic page about catalysts" },
+      }),
+    ).toMatchObject({ found: false, collected: false });
 
     const saved = await f.call(f.key, "pages/save", {
       request_id: randomUUID(),
@@ -951,6 +960,15 @@ it("treats suspected duplicates as existing in page capture, collects candidates
 
     const detail = await f.app.library.detail(expectedWinner);
     expect(detail.collected).toBe(true);
+    // Saved, the candidate is the library's: the preview says so.
+    expect(
+      await f.call(f.key, "pages/preview", { metadata: similarMetadata }),
+    ).toMatchObject({
+      found: true,
+      collected: true,
+      literature_id: expectedWinner,
+      has_pdf: true,
+    });
     expect(detail.primary_pdf).not.toBeNull();
     expect(
       detail.metadata_observations.some(

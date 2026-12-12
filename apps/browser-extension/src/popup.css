@@ -10,6 +10,8 @@
   --done: #2b593f;
   --pending-bg: #fdecc8;
   --pending: #76541f;
+  --problem-bg: #fbe1dc;
+  --problem: #9a3a32;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -25,6 +27,8 @@
     --done: #a9d8b6;
     --pending-bg: #3d3220;
     --pending: #f0cf8e;
+    --problem-bg: #43261f;
+    --problem: #f0b2a6;
     color-scheme: dark;
   }
 }
@@ -146,6 +150,15 @@ select:focus-visible {
 .badge[data-tone="pending"] {
   background: var(--pending-bg);
   color: var(--pending);
+}
+/* A candidate (ADR 0067 §7): in the catalog, not yet in the library. */
+.badge[data-tone="candidate"] {
+  background: var(--sunken);
+  color: var(--fg2);
+}
+.badge[data-tone="problem"] {
+  background: var(--problem-bg);
+  color: var(--problem);
 }
 footer {
   display: flex;

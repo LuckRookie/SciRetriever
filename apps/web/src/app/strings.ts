@@ -242,6 +242,11 @@ export const intakeStrings = {
   /** Where the Web key is kept (ADR 0077); the page never shows the key. */
   webKeyWhere:
     "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
+  /**
+   * On a service with accounts each person makes their own key (technical
+   * 10, 9.4); the key file is the administrator's alone (ADR 0081 §4).
+   */
+  agentKeyWhere: "钥匙在“设置 → Agent 接入”中新建。",
   /** 找文献 → 文件: a Zotero export is dropped here too (page specs “找文献 · 文件”). */
   zoteroExport:
     "从 Zotero 导出的 BibTeX、RIS（须勾选导出文件）及附件文件夹也可拖入此处；分类层级与批注无法随之导入，如需导入，请让 Agent 从 Zotero 导入。",

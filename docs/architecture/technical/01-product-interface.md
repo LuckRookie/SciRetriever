@@ -278,9 +278,9 @@ GET `/agent/connection.py`：skill 里的连接程序 `skills/sciretriever/scrip
 
 扩展收藏当前网页只用三个请求；弹窗打开时另用 `/folders` 取文件夹树，供使用者选择放进哪个文件夹。`/folders` 只读，接受 Web 密钥与网页登录，按文件夹服务的 `list` 返回全部文件夹。单篇收藏只接受凭 Web 密钥的请求：所有扩展每天共用一个开放批次，重放幂等以 `web-key` 为单位。网页登录调用 `/pages/preview`、`/pages/save` 返回 403 `intake-key-required`；网页上的单篇补充走补 PDF 的路由。
 
-1. `/pages/preview`：返回已在库或不在库、按什么当作已在库、读出的书目、是否已有 PDF 与页面上的 PDF 地址。它不建批次，不写库。
+1. `/pages/preview`：返回库里有没有这一篇、它在文献库还是只是候选、按什么认定、读出的书目、是否已有 PDF 与页面上的 PDF 地址。它不建批次，不写库。
 2. `/pages/save`：追加一条并立即入库。服务端自动归入当天共用的开放批次（`opener = "web-key"`、`initiated_by = "web-key"`），客户端不必先建批次。标识相同或疑似重复时不新增一篇，当作库里最相似的那一篇，不请人选择；规则见[文献与材料 6.1“网页收藏”](03-literature-materials.md#网页收藏)与 [6.4.8](03-literature-materials.md#648-入库时的疑似重复)。
-3. 交文件：用返回的 `file.file_id` 调 `/batches/:batch_id/files/:file_id/bytes` 或 `/hash`。
+3. 交文件：用返回的 `file.file_id` 调 `/batches/:batch_id/files/:file_id/bytes` 或 `/hash`。当前页就是 PDF 时，`/pages/save` 必须带 `file`，回执里的 `literature_id` 为空；文件交齐、认出之后，用同一请求再调一次 `/pages/save` 得到最终回执。文件自身认不出是哪一篇时，按页面给出的标识（地址里的、页面标签里的，以及使用者手填、扩展以 `citation_doi`/`citation_arxiv_id` 标签交来的）认。
 
 ```text
 WebPageData                         # 规则见文献与材料 6.4.5
@@ -291,7 +291,8 @@ WebPageData                         # 规则见文献与材料 6.4.5
   is_pdf: bool                      # 当前页就是 PDF
 
 IntakePagePreview
-  found: bool                       # 已在库，含按相似当作已在库
+  found: bool                       # 库里有这一篇（文献库或候选），含按相似认定
+  collected: bool                   # found 且在文献库；候选为 false，收藏会把它收进文献库（ADR 0067 第 3 节）
   matched_by: "identity" | "similarity" | None   # 已在库时：按标识（含严格后备键）或按相似（疑似重复）
   literature_id: LiteratureId | None
   library_title: str | None         # 已在库时为库里那一篇的当前标题

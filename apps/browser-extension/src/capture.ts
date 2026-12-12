@@ -45,27 +45,39 @@ export function manualIdentifier(text: string): Identifier | null {
     )?.[1];
   return arxiv ? { namespace: "arxiv", value: arxiv } : null;
 }
+/** The library's limit on a page, in canonical JSON bytes (`WEB_PAGE_LIMITS.bytes`). */
+export const PAGE_BYTES = 512 * 1024;
+/** The page's size as the library measures it: JSON of NFC text, in UTF-8. */
+export const pageBytes = (page: WebPageData) =>
+  new TextEncoder().encode(
+    JSON.stringify(page, (_key, value: unknown) =>
+      typeof value === "string" ? value.normalize("NFC") : value,
+    ),
+  ).byteLength;
 /**
  * The page with the identifier the user typed, as the tag a publisher would
  * have put there (`citation_doi`, `citation_arxiv_id`); the library reads it
- * like any other.
+ * like any other. The page stays within the library's limit: JSON-LD goes
+ * first, from the last block, then the page's own `meta` from the end, as
+ * `readPage` trims; the typed identifier is kept.
  */
 export function withIdentifier(
   page: WebPageData,
   identifier: Identifier,
 ): WebPageData {
-  return {
-    ...page,
-    meta: [
-      {
-        attribute: "name",
-        key:
-          identifier.namespace === "doi" ? "citation_doi" : "citation_arxiv_id",
-        content: identifier.value,
-      },
-      ...page.meta.slice(0, 499),
-    ],
+  const typed = {
+    attribute: "name" as const,
+    key: identifier.namespace === "doi" ? "citation_doi" : "citation_arxiv_id",
+    content: identifier.value,
   };
+  const out: WebPageData = {
+    ...page,
+    meta: [typed, ...page.meta.slice(0, 499)],
+    json_ld: [...page.json_ld],
+  };
+  while (pageBytes(out) > PAGE_BYTES && out.json_ld.length) out.json_ld.pop();
+  while (pageBytes(out) > PAGE_BYTES && out.meta.length > 1) out.meta.pop();
+  return out;
 }
 
 /**
@@ -80,7 +92,14 @@ export type MatchedBy = "identity" | "similarity";
  * or by similarity, either way that paper. Nothing is written.
  */
 export interface Lookup {
+  /** In the catalog: the library's paper or a candidate (ADR 0067 §2). */
   found: boolean;
+  /**
+   * Found and in the library; false for a candidate, which collecting takes
+   * into the library (ADR 0067 §3). A library that does not say it is
+   * taken for collected, as before.
+   */
+  collected?: boolean;
   matched_by: MatchedBy | null;
   literature_id: string | null;
   library_title: string | null;
@@ -106,10 +125,17 @@ export interface Folder {
   parent_id: string | null;
   name: string;
 }
+/** Every way the library settles a file (`IntakeFileStatus.status`). */
+export type FileOutcome =
+  | "pending"
+  | "uploaded"
+  | "existing"
+  | "attached"
+  | "conflict";
 export interface FileStatus {
   file_id: string;
   action: "upload" | "hash";
-  status: "pending" | "uploaded" | "existing" | "conflict";
+  status: FileOutcome;
   reason: string | null;
 }
 /** The receipt of `/api/v1/intake/pages/save`; a PDF goes on through its batch. */
@@ -117,7 +143,7 @@ export interface CaptureResult {
   item_id: string;
   batch_id: string;
   literature_id: string | null;
-  disposition: "created" | "enriched" | "matched" | null;
+  disposition: "created" | "enriched" | "matched" | "restored" | null;
   /** Already in the library (enriched or matched): how it was found. */
   matched_by: MatchedBy | null;
   /** Already in the library: that paper's title. */
@@ -140,6 +166,9 @@ const MESSAGES: Record<string, string> = {
   "intake-pdf-invalid": "下载到的文件不是可读的 PDF。",
   "intake-disk-space": "文献库所在磁盘空间不足。",
   "intake-request-too-large": "页面上的书目信息过长，未保存。",
+  "intake-file-hash-mismatch": "上传的 PDF 与下载的不一致，请重试。",
+  "intake-file-size-mismatch": "上传的 PDF 与下载的不一致，请重试。",
+  "intake-upload-cancelled": "PDF 上传中断，请重试。",
 };
 
 /**
@@ -277,7 +306,15 @@ export async function sha256(bytes: ArrayBuffer): Promise<string> {
     .join("");
 }
 
-/** A last path segment usable as the upload's file name. */
+/** The library's limit on a file name, in UTF-8 bytes (`parseIntakeFileName`). */
+const NAME_BYTES = 255;
+const utf8 = (text: string) => new TextEncoder().encode(text).byteLength;
+/**
+ * The address's last path segment as the upload's file name, within the
+ * library's rules: no path separators, control or format characters, at
+ * most 255 UTF-8 bytes with `.pdf`, cut at whole characters. A name with
+ * nothing left is the identifier, or `paper.pdf`.
+ */
 export function pdfName(url: string, identifiers: Identifier[]): string {
   let name = "";
   try {
@@ -285,7 +322,19 @@ export function pdfName(url: string, identifiers: Identifier[]): string {
   } catch {
     name = "";
   }
-  name = name.replace(/[\\/]/gu, "_").slice(0, 200);
-  if (!name) name = (identifiers[0]?.value ?? "paper").replace(/[\\/:]/gu, "_");
-  return /\.pdf$/iu.test(name) ? name : `${name}.pdf`;
+  const clean = (text: string) =>
+    text
+      .normalize("NFC")
+      .replace(/[\\/:]/gu, "_")
+      .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+      .trim();
+  let stem = clean(name).replace(/\.pdf$/iu, "");
+  if (!stem || stem === "." || stem === "..")
+    stem = clean(identifiers[0]?.value ?? "") || "paper";
+  let out = "";
+  for (const character of stem) {
+    if (utf8(out + character) + utf8(".pdf") > NAME_BYTES) break;
+    out += character;
+  }
+  return `${out.trim() || "paper"}.pdf`;
 }

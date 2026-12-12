@@ -695,6 +695,63 @@ it("checks a PDF page's declared hash and size before recognition and leaves no 
     await f.close();
   }
 }, 40000);
+it("recognizes a PDF page by the DOI typed for it when the file has none, and the same save then returns the final receipt (E06)", async () => {
+  const asked: string[][] = [];
+  const f = await fixture(
+    new IntakeRecognitionService({
+      lookup: async (ids) => {
+        asked.push(ids.map((id) => `${id.namespace}:${id.value}`));
+        return [candidate("crossref", "10.5555/typed")];
+      },
+      search: async () => [],
+    }),
+  );
+  try {
+    // A scan: no title, no identifier in the file; the address has none either.
+    const request = {
+      request_id: randomUUID(),
+      page: {
+        url: "https://synthetic.invalid/download/scan.pdf",
+        title: null,
+        meta: [
+          { attribute: "name", key: "citation_doi", content: "10.5555/typed" },
+        ],
+        json_ld: [],
+        is_pdf: true,
+      },
+      file: {
+        file_name: "scan.pdf",
+        source_url: "https://synthetic.invalid/download/scan.pdf",
+      },
+    };
+    const saved = await f.post("pages/save", request);
+    expect(saved).toMatchObject({
+      status: 200,
+      result: { literature_id: null, file: { status: "pending" } },
+    });
+    const uploaded = await f.upload(
+      `batches/${saved.result.batch_id}/files/${saved.result.file.file_id}/bytes`,
+      recognitionPdf({ pages: [[]] }),
+    );
+    expect(uploaded).toMatchObject({
+      status: 200,
+      result: { file: { status: "uploaded" } },
+    });
+    expect(asked).toEqual([["doi:10.5555/typed"]]);
+    const final = await f.post("pages/save", request);
+    expect(final).toMatchObject({
+      status: 200,
+      result: { disposition: "created" },
+    });
+    expect(final.result.literature_id).toEqual(expect.any(String));
+    expect(
+      (await f.app.library.detail(final.result.literature_id)).literature
+        .metadata.identifiers,
+    ).toContainEqual({ namespace: "doi", value: "10.5555/typed" });
+  } finally {
+    await f.close();
+  }
+}, 40000);
 it("discards a PDF page upload aborted while recognition is pending, before any literature is admitted", async () => {
   let entered = false;
   const f = await fixture(

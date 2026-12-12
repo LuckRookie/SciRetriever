@@ -85,6 +85,8 @@ async function popup(options: {
   permission?: boolean;
   library?: (path: string, body: unknown) => unknown;
   pdf?: (route: Route) => Promise<void>;
+  /** The page the popup reads; the publisher's article page by default. */
+  current?: WebPageData;
 }): Promise<{ tab: Page; seen: Seen[] }> {
   const context = await browser.newContext();
   // A publisher's sign-in cookie: it goes with the PDF, never to the library.
@@ -135,7 +137,7 @@ async function popup(options: {
           ? { address: ORIGIN, key: "web-key-1" }
           : options.stored,
       permission: options.permission ?? true,
-      current: page,
+      current: options.current ?? page,
     },
   );
   await tab.route(`${ORIGIN}/**`, async (route) => {
@@ -215,7 +217,6 @@ const library =
       };
     return {};
   };
-const today = () => new Date().toLocaleDateString("en-CA");
 
 /** What the popup keeps in the extension's local storage. */
 const memory = (tab: Page) =>
@@ -234,7 +235,7 @@ const refuse = (status: 401 | 429) => ({
 /** Fills in the address and the Web key, and presses “连接”. */
 async function fillIn(tab: Page, address: string, key: string) {
   await tab.getByLabel("文献库地址").fill(address);
-  await tab.getByLabel("Web 密钥").fill(key);
+  await tab.getByLabel("密钥", { exact: true }).fill(key);
   await tab.getByRole("button", { name: "连接", exact: true }).click();
 }
 
@@ -246,13 +247,15 @@ it("asks for the address and the Web key when not connected, and needs the brows
     expect(await tab.getByLabel("文献库地址").inputValue()).toBe(
       "http://localhost:4174",
     );
-    expect(await tab.getByLabel("Web 密钥").getAttribute("type")).toBe(
-      "password",
-    );
-    // One secondary line under the key: where it is kept (ADR 0077).
+    expect(
+      await tab.getByLabel("密钥", { exact: true }).getAttribute("type"),
+    ).toBe("password");
+    // One secondary line under the key: where it comes from. On a service
+    // with accounts each person makes their own (technical 10 §9.4); only a
+    // single library points at the key file (ADR 0077).
     const where = tab.locator("#key + p.note");
     expect(await where.textContent()).toBe(
-      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
+      "用账号登录文献库的，在网页“设置 → Agent 接入”中新建钥匙；只用密码登录的，密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
     );
     expect(await tab.locator("main").textContent()).not.toContain("api_key");
     const output = process.env.SCIRETRIEVER_EXTENSION_SHOTS;
@@ -356,6 +359,7 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
     library: library(
       lookup({
         found: true,
+        collected: true,
         matched_by: "identity",
         literature_id: "00000000-0000-4000-8000-0000000000a1",
         library_title: "Argyrodite electrolyte one (library)",
@@ -392,6 +396,7 @@ it("takes a paper already in the library, or one similar to it, for that paper: 
     library: library(
       lookup({
         found: true,
+        collected: true,
         matched_by: "similarity",
         literature_id: "00000000-0000-4000-8000-0000000000a1",
         library_title: "In library",
@@ -482,7 +487,9 @@ it("collects the page with its PDF into the day's batch and uploads the PDF, the
   try {
     await tab.getByLabel("文件夹").selectOption({ label: "　硫化物" });
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText(`已收藏到「网页收藏 ${today()}」。`).waitFor();
+    await tab
+      .getByText("已收藏到当天的「网页收藏」，并放入文件夹「硫化物」。")
+      .waitFor();
     await tab.getByText("PDF 已上传。").waitFor();
     await tab.getByText("已收藏", { exact: true }).waitFor();
     const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
@@ -517,7 +524,7 @@ it("keeps the bibliography when the PDF cannot be had, and says why", async () =
   });
   try {
     await tab.getByRole("button", { name: "收藏", exact: true }).click();
-    await tab.getByText(`已收藏到「网页收藏 ${today()}」。`).waitFor();
+    await tab.getByText("已收藏到当天的「网页收藏」。").waitFor();
     await tab.getByText("PDF 未收藏：网站返回 403。").waitFor();
     const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
     expect((save.body as { request: { file: unknown } }).request.file).toBe(
@@ -558,6 +565,306 @@ it("has the page's item only: no Zotero import (ADR 0063 §6, 2026-12-04)", asyn
     );
     expect(order.slice(0, 2)).toEqual(["app", "footer"]);
     expect(await tab.getByText(/Zotero/u).count()).toBe(0);
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("shows a candidate as 候选 and collects it into the library without a folder or a PDF (ADR 0067 §3, E01)", async () => {
+  const { tab, seen } = await popup({
+    library: library(
+      lookup({
+        found: true,
+        collected: false,
+        matched_by: "identity",
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        library_title: "Argyrodite electrolyte one (candidate)",
+        has_pdf: true,
+      }),
+      {
+        disposition: "matched",
+        matched_by: "identity",
+        library_title: "Argyrodite electrolyte one (candidate)",
+        file: null,
+      },
+    ),
+  });
+  try {
+    await tab.getByText("候选 · 已有 PDF", { exact: true }).waitFor();
+    expect(await tab.getByText(/已在库/u).count()).toBe(0);
+    // Nothing chosen, “收藏” still takes the candidate into the library.
+    const collect = tab.getByRole("button", { name: "收藏", exact: true });
+    expect(await collect.isDisabled()).toBe(false);
+    expect(await tab.getByLabel("连同 PDF").count()).toBe(0);
+    await collect.click();
+    await tab.getByText("已收藏", { exact: true }).waitFor();
+    await tab.getByText("已收藏到当天的「网页收藏」。").waitFor();
+    await tab.getByText("仅收藏书目。").waitFor();
+    const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
+    expect(save.body).toMatchObject({
+      request: { folder_ids: [], file: null },
+    });
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+/** The page is the PDF itself: the browser's viewer, with its address. */
+const pdfPage: WebPageData = {
+  url: PDF,
+  title: "abc.pdf",
+  meta: [],
+  json_ld: [],
+  is_pdf: true,
+};
+const pdfLookup = (patch: Record<string, unknown> = {}) =>
+  lookup({
+    metadata: { ...metadata, title: "abc.pdf", identifiers: [] },
+    ...patch,
+  });
+const refusal = (status: number, code: string) => ({
+  status,
+  contentType: "application/json",
+  body: JSON.stringify({ protocol_version: 1, code, message: "refused" }),
+});
+/**
+ * The library for a PDF page: the first receipt is pending, the upload
+ * answers through `upload`, and the same request again gives `final`.
+ */
+const pdfLibrary =
+  (
+    preview: unknown,
+    upload: () => unknown,
+    final: Record<string, unknown> = {},
+  ) =>
+  (path: string) => {
+    if (path === "/api/v1/intake/pages/save") {
+      const first = pdfSaves++ === 0;
+      return {
+        item_id: "item-1",
+        batch_id: "00000000-0000-4000-8000-0000000000b1",
+        literature_id: first ? null : "00000000-0000-4000-8000-0000000000a9",
+        disposition: first ? null : "created",
+        matched_by: null,
+        library_title: null,
+        metadata: first
+          ? { status: "pending", job_id: null, code: null }
+          : { status: "completed", job_id: null, code: null },
+        missing_folder_ids: [],
+        file: {
+          file_id: "00000000-0000-4000-8000-0000000000c1",
+          action: "upload",
+          status: "pending",
+          reason: null,
+        },
+        ...(first ? {} : final),
+      };
+    }
+    if (path.endsWith("/bytes")) return upload();
+    return library(preview)(path);
+  };
+let pdfSaves = 0;
+
+it("saves a PDF page only with its PDF: no “连同 PDF”, and a failed download is not sent but said, with 重试 (E04)", async () => {
+  pdfSaves = 0;
+  let fail = true;
+  const { tab, seen } = await popup({
+    current: pdfPage,
+    library: pdfLibrary(pdfLookup(), () => ({
+      file: {
+        file_id: "00000000-0000-4000-8000-0000000000c1",
+        action: "upload",
+        status: "uploaded",
+        reason: null,
+      },
+    })),
+    pdf: (route) =>
+      fail
+        ? route.fulfill({ status: 403, body: "Forbidden" })
+        : route.fulfill({
+            status: 200,
+            contentType: "application/pdf",
+            body: Buffer.from("%PDF-1.7\nsynthetic\n"),
+          }),
+  });
+  try {
+    const collect = tab.getByRole("button", {
+      name: "收藏此 PDF",
+      exact: true,
+    });
+    await collect.waitFor();
+    expect(await tab.getByLabel("连同 PDF").count()).toBe(0);
+    expect(await tab.getByText("页面上未找到 PDF，仅收藏书目。").count()).toBe(
+      0,
+    );
+    await collect.click();
+    await tab.getByText("未收藏", { exact: true }).waitFor();
+    await tab.getByText("PDF 未能下载：网站返回 403。").waitFor();
+    expect(await tab.getByText(/已收藏/u).count()).toBe(0);
+    expect(seen.some((r) => r.path === "/api/v1/intake/pages/save")).toBe(
+      false,
+    );
+    // 重试 downloads again; this time the PDF is saved.
+    fail = false;
+    await tab.getByRole("button", { name: "重试", exact: true }).click();
+    await tab.getByText("已收藏", { exact: true }).waitFor();
+    await tab.getByText("PDF 已上传。").waitFor();
+    const saves = seen.filter((r) => r.path === "/api/v1/intake/pages/save");
+    // The receipt is asked again with the very same request once uploaded.
+    expect(saves).toHaveLength(2);
+    expect(saves[1]!.body).toEqual(saves[0]!.body);
+    expect(
+      (saves[0]!.body as { request: { file: unknown } }).request.file,
+    ).toMatchObject({ source_url: PDF });
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("files a PDF page's paper already in the library only with the PDF, and waits for a folder when there is nothing else to add (E04)", async () => {
+  pdfSaves = 0;
+  const { tab, seen } = await popup({
+    current: pdfPage,
+    library: pdfLibrary(
+      pdfLookup({
+        found: true,
+        collected: true,
+        matched_by: "similarity",
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        library_title: "In library",
+        has_pdf: true,
+      }),
+      () => ({
+        file: {
+          file_id: "00000000-0000-4000-8000-0000000000c1",
+          action: "upload",
+          status: "existing",
+          reason: null,
+        },
+      }),
+      {
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        disposition: "matched",
+        matched_by: "similarity",
+        library_title: "In library",
+      },
+    ),
+  });
+  try {
+    await tab.getByText("已在库 · 已有 PDF").waitFor();
+    const collect = tab.getByRole("button", {
+      name: "收藏此 PDF",
+      exact: true,
+    });
+    expect(await collect.isDisabled()).toBe(true);
+    await tab.getByLabel("文件夹").selectOption({ label: "电解质" });
+    await collect.click();
+    await tab.getByText("已将《In library》放入文件夹「电解质」。").waitFor();
+    await tab.getByText("文献库已有相同的 PDF。").waitFor();
+    await tab.getByText("已在库", { exact: true }).waitFor();
+    const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
+    expect(
+      (save.body as { request: { file: unknown } }).request.file,
+    ).not.toBeNull();
+  } finally {
+    await tab.context().close();
+  }
+}, 60000);
+
+it("says 未收藏 when the library refuses a PDF page's upload, and the attachment when it keeps another PDF (E05)", async () => {
+  pdfSaves = 0;
+  const refused = await popup({
+    current: pdfPage,
+    library: pdfLibrary(pdfLookup(), () => refusal(422, "intake-pdf-invalid")),
+  });
+  try {
+    const tab = refused.tab;
+    await tab.getByRole("button", { name: "收藏此 PDF", exact: true }).click();
+    await tab.getByText("未收藏", { exact: true }).waitFor();
+    await tab.getByText("PDF 未收藏：下载到的文件不是可读的 PDF。").waitFor();
+    expect(await tab.getByText(/已收藏/u).count()).toBe(0);
+    await tab.getByRole("button", { name: "重试", exact: true }).waitFor();
+  } finally {
+    await refused.tab.context().close();
+  }
+  pdfSaves = 0;
+  const attached = await popup({
+    current: pdfPage,
+    library: pdfLibrary(
+      pdfLookup(),
+      () => ({
+        file: {
+          file_id: "00000000-0000-4000-8000-0000000000c1",
+          action: "upload",
+          status: "attached",
+          reason: null,
+        },
+      }),
+      {
+        literature_id: "00000000-0000-4000-8000-0000000000a1",
+        disposition: "matched",
+        matched_by: "identity",
+        library_title: "Preprint in library",
+      },
+    ),
+  });
+  try {
+    const tab = attached.tab;
+    await tab.getByRole("button", { name: "收藏此 PDF", exact: true }).click();
+    await tab
+      .getByText("文献库已有另一份 PDF，这份已存为附件。", { exact: true })
+      .waitFor();
+    await tab.getByRole("heading", { name: "Preprint in library" }).waitFor();
+    expect(await tab.locator("main").textContent()).not.toContain("undefined");
+  } finally {
+    await attached.tab.context().close();
+  }
+}, 60000);
+
+it("sends the DOI typed for a PDF page with its save (E06)", async () => {
+  pdfSaves = 0;
+  const bare: WebPageData = { ...pdfPage, title: null };
+  const { tab, seen } = await popup({
+    current: bare,
+    library: (path, body) => {
+      if (path === "/api/v1/intake/pages/preview") {
+        const typed = (
+          body as { request: { page: WebPageData } }
+        ).request.page.meta.find((m) => m.key === "citation_doi");
+        return pdfLookup({
+          metadata: {
+            ...metadata,
+            title: null,
+            authors: [],
+            publication_year: null,
+            identifiers: typed
+              ? [{ namespace: "doi", value: typed.content }]
+              : [],
+          },
+        });
+      }
+      return pdfLibrary(pdfLookup(), () => ({
+        file: {
+          file_id: "00000000-0000-4000-8000-0000000000c1",
+          action: "upload",
+          status: "uploaded",
+          reason: null,
+        },
+      }))(path);
+    },
+  });
+  try {
+    await tab.getByLabel("DOI 或 arXiv 号").fill("10.5555/Typed");
+    await tab.getByRole("button", { name: "继续", exact: true }).click();
+    await tab.getByText("DOI 10.5555/typed").waitFor();
+    await tab.getByRole("button", { name: "收藏此 PDF", exact: true }).click();
+    await tab.getByText("PDF 已上传。").waitFor();
+    const save = seen.find((r) => r.path === "/api/v1/intake/pages/save")!;
+    expect(
+      (save.body as { request: { page: WebPageData } }).request.page.meta,
+    ).toEqual([
+      { attribute: "name", key: "citation_doi", content: "10.5555/typed" },
+    ]);
   } finally {
     await tab.context().close();
   }

@@ -24,8 +24,13 @@ export function readPage(): WebPageData {
     BLOCKS = 5,
     BLOCK_BYTES = 64 * 1024,
     TOTAL_BYTES = 512 * 1024;
+  // As the library measures it, and as `withIdentifier` does: NFC text.
   const bytes = (value: unknown) =>
-    new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    new TextEncoder().encode(
+      JSON.stringify(value, (_key, item: unknown) =>
+        typeof item === "string" ? item.normalize("NFC") : item,
+      ),
+    ).byteLength;
   const meta: WebPageData["meta"] = [];
   for (const element of document.querySelectorAll(
     "meta[name], meta[property]",

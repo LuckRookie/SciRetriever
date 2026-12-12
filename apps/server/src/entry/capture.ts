@@ -4,6 +4,7 @@ import {
   parseMetadataObservation,
   parseIntakeBatchId,
   IntakeItemEmptyError,
+  type Identifier,
   type LiteratureMetadata,
   type ImportFileStatus,
   type WebPageData,
@@ -46,6 +47,21 @@ export interface CaptureOptions {
     page: WebPageData,
     signal: AbortSignal,
   ) => Promise<CaptureCompletion>;
+}
+/** A PDF page's identifiers for recognition: the address's, then the page's other kinds. */
+function pdfPageIdentifiers(
+  url: string,
+  page: readonly Identifier[],
+): Identifier[] {
+  const address = [...clueDois(url), ...clueArxiv(url)];
+  return [
+    ...address,
+    ...page.filter(
+      (identifier) =>
+        (identifier.namespace === "doi" || identifier.namespace === "arxiv") &&
+        !address.some((own) => own.namespace === identifier.namespace),
+    ),
+  ];
 }
 export class CaptureService {
   private readonly stop = new AbortController();
@@ -186,6 +202,15 @@ export class CaptureService {
       asset_hints: [],
     });
   }
+  /**
+   * Whether a found paper is in the library or only a candidate (ADR 0067
+   * §2): the extension offers to collect a candidate, which a save does.
+   */
+  private async collected(literatureId: string): Promise<boolean> {
+    const snapshot = await this.database.literatureDetailSnapshot(literatureId);
+    const detail = snapshot?.detail as { collected?: unknown } | undefined;
+    return detail?.collected === true;
+  }
   lookup(value: unknown): Promise<IntakePagePreview> {
     return this.tracked(async () => {
       const { page } = parseIntakePagePreview(value),
@@ -195,67 +220,26 @@ export class CaptureService {
         id(["preview", metadata]),
         "1970-01-01T00:00:00Z",
       );
-      if (page.is_pdf) {
-        const candidates = await this.duplicates.find(obs, false);
-        if (candidates.length) {
-          const best = candidates[0]!;
-          const facts = await this.database.currentFacts(best.literature_id);
-          if (facts !== null)
-            return {
-              found: true,
-              matched_by: "similarity",
-              literature_id: facts.literature.literature_id,
-              library_title: facts.literature.metadata.title,
-              metadata,
-              has_pdf: !!facts.primary_asset,
-              pdf_url,
-            };
-        }
+      const held = async (
+        literatureId: string,
+        matchedBy: IntakePageMatchedBy,
+      ): Promise<IntakePagePreview | null> => {
+        const facts = await this.database.currentFacts(literatureId);
+        if (facts === null) return null;
         return {
-          found: false,
-          matched_by: null,
-          literature_id: null,
-          library_title: null,
+          found: true,
+          collected: await this.collected(facts.literature.literature_id),
+          matched_by: matchedBy,
+          literature_id: facts.literature.literature_id,
+          library_title: facts.literature.metadata.title,
           metadata,
-          has_pdf: false,
+          has_pdf: !!facts.primary_asset,
           pdf_url,
         };
-      }
-      const decision = await this.identity.preview(obs);
-      if (decision.disposition === "conflict")
-        throw new CaptureError("intake-identity-conflict");
-      if (decision.literature_id) {
-        const facts = await this.database.currentFacts(decision.literature_id);
-        if (facts !== null)
-          return {
-            found: true,
-            matched_by: "identity",
-            literature_id: facts.literature.literature_id,
-            library_title: facts.literature.metadata.title,
-            metadata,
-            has_pdf: !!facts.primary_asset,
-            pdf_url,
-          };
-      }
-      const candidates = await this.duplicates.find(obs, false, {
-        assessment: decision,
-      });
-      if (candidates.length) {
-        const best = candidates[0]!;
-        const facts = await this.database.currentFacts(best.literature_id);
-        if (facts !== null)
-          return {
-            found: true,
-            matched_by: "similarity",
-            literature_id: facts.literature.literature_id,
-            library_title: facts.literature.metadata.title,
-            metadata,
-            has_pdf: !!facts.primary_asset,
-            pdf_url,
-          };
-      }
-      return {
+      };
+      const absent: IntakePagePreview = {
         found: false,
+        collected: false,
         matched_by: null,
         literature_id: null,
         library_title: null,
@@ -263,6 +247,29 @@ export class CaptureService {
         has_pdf: false,
         pdf_url,
       };
+      if (page.is_pdf) {
+        const candidates = await this.duplicates.find(obs, false);
+        return (
+          (candidates.length
+            ? await held(candidates[0]!.literature_id, "similarity")
+            : null) ?? absent
+        );
+      }
+      const decision = await this.identity.preview(obs);
+      if (decision.disposition === "conflict")
+        throw new CaptureError("intake-identity-conflict");
+      const identical = decision.literature_id
+        ? await held(decision.literature_id, "identity")
+        : null;
+      if (identical) return identical;
+      const candidates = await this.duplicates.find(obs, false, {
+        assessment: decision,
+      });
+      return (
+        (candidates.length
+          ? await held(candidates[0]!.literature_id, "similarity")
+          : null) ?? absent
+      );
     });
   }
   save(value: unknown) {
@@ -406,10 +413,14 @@ export class CaptureService {
                 json_ld: [],
                 is_pdf: true,
               },
-              url_identifiers: [
-                ...clueDois(r.page.url),
-                ...clueArxiv(r.page.url),
-              ],
+              // The address's identifiers, and one the page or the user gave
+              // (the extension adds a typed DOI as `citation_doi`) where the
+              // address has none of that kind: the file's own clues still
+              // come first in recognition, so a scan keeps the typed DOI.
+              url_identifiers: pdfPageIdentifiers(
+                r.page.url,
+                r.metadata.identifiers,
+              ),
               excluded: r.excluded,
               folder_ids: r.folder_ids,
               source_url: r.file.source_url,
@@ -721,8 +732,18 @@ export class CaptureService {
       );
     }
     const recognized = await intake.fileItems.recognizeItem(staged, signal);
+    // The file did not establish the paper (a scan, say): the identifiers
+    // the page gave (its address, its tags, one the user typed) stand for
+    // it, as a page's do when it is not a PDF. A recognized file keeps its own.
+    const pageIds = staged.work?.url_identifiers ?? [];
+    const metadata: LiteratureMetadata =
+      recognized.recognition.state !== "recognized" &&
+      !recognized.metadata.identifiers.length &&
+      pageIds.length
+        ? { ...recognized.metadata, identifiers: [...pageIds] }
+        : recognized.metadata;
     const prefetchedDuplicates = await this.duplicates.prefetch(
-      recognized.metadata,
+      metadata,
       false,
     );
     const { owner, accepted, file, matchedBy, libraryTitle } =
@@ -735,7 +756,7 @@ export class CaptureService {
         } | null>({ kind: "hash", sha256: candidate.sha256 });
         signal.throwIfAborted();
         const observation = this.observation(
-          recognized.metadata,
+          metadata,
           item.item_id,
           original.value.created_at,
         );

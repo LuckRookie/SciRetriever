@@ -11,7 +11,7 @@ import {
   sha256,
   withIdentifier,
   type CaptureResult,
-  type FileStatus,
+  type FileOutcome,
   type Folder,
   type Lookup,
 } from "./capture.js";
@@ -52,17 +52,22 @@ const refused = (error: unknown) =>
 function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attributes: Record<string, string | boolean> = {},
-  ...children: (Node | string | null)[]
+  ...children: (Node | string | null | undefined)[]
 ): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes))
     if (value === true) element.setAttribute(name, "");
     else if (value !== false) element.setAttribute(name, value);
-  for (const child of children) if (child !== null) element.append(child);
+  for (const child of children)
+    if (child !== null && child !== undefined) element.append(child);
   return element;
 }
-function show(...children: (Node | string | null)[]) {
-  app.replaceChildren(...children.filter((child) => child !== null));
+function show(...children: (Node | string | null | undefined)[]) {
+  app.replaceChildren(
+    ...children.filter(
+      (child): child is Node | string => child !== null && child !== undefined,
+    ),
+  );
 }
 const message = (text: string) => (error: unknown) =>
   error instanceof CaptureError ? error.message : text;
@@ -90,6 +95,10 @@ function button(
   element.addEventListener("click", () => void onClick());
   return element;
 }
+
+/** Where the key comes from, on a service with accounts and on a single library. */
+const KEY_WHERE =
+  "用账号登录文献库的，在网页“设置 → Agent 接入”中新建钥匙；只用密码登录的，密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。";
 
 /**
  * Not connected: the library's address and the Web key. The key is tried
@@ -121,7 +130,7 @@ async function connect(note: string | null = null) {
         return;
       }
       if (!key.value) {
-        status.textContent = "请填写 Web 密钥。";
+        status.textContent = "请填写密钥。";
         key.focus();
         return;
       }
@@ -156,13 +165,11 @@ async function connect(note: string | null = null) {
     h("h1", {}, "连接文献库"),
     h("label", { for: "address" }, "文献库地址"),
     address,
-    h("label", { for: "key" }, "Web 密钥"),
+    h("label", { for: "key" }, "密钥"),
     key,
-    h(
-      "p",
-      { class: "note" },
-      "密钥保存在运行文献库的计算机上的 ~/.sciretriever/web-key，也可向 Agent 询问。",
-    ),
+    // Technical 10 §9.4: on a service with accounts each person makes their
+    // own key; the key file on the server is the administrator's alone.
+    h("p", { class: "note" }, KEY_WHERE),
     h("div", { class: "actions" }, submit),
     status,
   );
@@ -310,8 +317,10 @@ function askIdentifier(connection: Connection, page: WebPageData) {
   input.focus();
 }
 
-const badge = (text: string, tone: "done" | "pending") =>
-  h("span", { class: "badge", "data-tone": tone }, text);
+const badge = (
+  text: string,
+  tone: "done" | "pending" | "candidate" | "problem",
+) => h("span", { class: "badge", "data-tone": tone }, text);
 const authorsLine = (metadata: Lookup["metadata"]) => {
   const names = metadata.authors
     .slice(0, 3)
@@ -337,6 +346,17 @@ function folderSelect(folders: Folder[]) {
       ),
     ),
   );
+}
+
+/**
+ * What “收藏” sends. A page that is itself a PDF is saved as that PDF: the
+ * library refuses it without the file (product interface 2.4.2), so the
+ * PDF is not optional there and a failed download is not saved.
+ */
+interface Collect {
+  folder_ids: string[];
+  folderName: string | null;
+  withPdf: boolean;
 }
 
 async function lookup(connection: Connection, page: WebPageData) {
@@ -370,25 +390,32 @@ async function lookup(connection: Connection, page: WebPageData) {
     type: "checkbox",
     checked: true,
   });
+  const pdfPage = page.is_pdf;
+  // A PDF the library would gain: the page has one, and the paper has none.
+  const newPdf = !!found.pdf_url && !(found.found && found.has_pdf);
+  const sendsPdf = () => pdfPage || (newPdf && withPdf.checked);
+  const pdfChoice =
+    newPdf && !pdfPage
+      ? h("label", { class: "check" }, withPdf, "连同 PDF")
+      : null;
+  const collect = button(
+    pdfPage ? "收藏此 PDF" : "收藏",
+    () =>
+      save(client, page, found, {
+        folder_ids: folder.value ? [folder.value] : [],
+        folderName: folderName(),
+        withPdf: sendsPdf(),
+      }),
+    "primary",
+  );
+  // ADR 0067 §2: found may be the library's paper or a candidate.
+  const inLibrary = found.found && found.collected !== false;
   if (found.found) {
     // ADR 0079 §3: the same paper, or the most similar one, is taken for
-    // the library's; collecting files it, and adds the PDF it lacks.
-    const canPdf = !found.has_pdf && !!found.pdf_url;
-    const collect = button(
-      "收藏",
-      () =>
-        save(
-          client,
-          page,
-          found,
-          folder.value ? [folder.value] : [],
-          folderName(),
-          canPdf && withPdf.checked,
-        ),
-      "primary",
-    );
+    // the library's; collecting files it, adds the PDF it lacks, and takes
+    // a candidate into the library (ADR 0067 §3).
     const idle = () => {
-      const nothing = !folder.value && !(canPdf && withPdf.checked);
+      const nothing = inLibrary && !folder.value && !(newPdf && sendsPdf());
       collect.disabled = nothing;
       if (nothing) collect.title = "已在库；选择文件夹后可将其放入";
       else collect.removeAttribute("title");
@@ -396,32 +423,22 @@ async function lookup(connection: Connection, page: WebPageData) {
     folder.addEventListener("change", idle);
     withPdf.addEventListener("change", idle);
     idle();
+    const pdfState = found.has_pdf ? "已有 PDF" : "尚无 PDF";
     show(
-      badge(found.has_pdf ? "已在库 · 已有 PDF" : "已在库 · 尚无 PDF", "done"),
+      inLibrary
+        ? badge(`已在库 · ${pdfState}`, "done")
+        : badge(`候选 · ${pdfState}`, "candidate"),
       h("h1", {}, found.library_title ?? found.metadata.title ?? "（无标题）"),
       found.matched_by === "similarity"
         ? h("p", { class: "note" }, "按书目相似度匹配到文献库中的文献")
         : null,
       h("label", { for: "folder" }, "文件夹"),
       folder,
-      canPdf ? h("label", { class: "check" }, withPdf, "连同 PDF") : null,
+      pdfChoice,
       h("div", { class: "actions" }, collect),
     );
     return;
   }
-  const collect = button(
-    "收藏",
-    () =>
-      save(
-        client,
-        page,
-        found,
-        folder.value ? [folder.value] : [],
-        folderName(),
-        !!found.pdf_url && withPdf.checked,
-      ),
-    "primary",
-  );
   show(
     h("h1", {}, found.metadata.title ?? page.title ?? "（页面无标题）"),
     found.metadata.authors.length || found.metadata.publication_year
@@ -430,9 +447,10 @@ async function lookup(connection: Connection, page: WebPageData) {
     h("ul", { class: "identifiers" }, ...ids),
     h("label", { for: "folder" }, "文件夹"),
     folder,
-    found.pdf_url
-      ? h("label", { class: "check" }, withPdf, "连同 PDF")
-      : h("p", { class: "note" }, "页面上未找到 PDF，仅收藏书目。"),
+    pdfPage
+      ? null
+      : (pdfChoice ??
+          h("p", { class: "note" }, "页面上未找到 PDF，仅收藏书目。")),
     h("div", { class: "actions" }, collect),
   );
 }
@@ -460,21 +478,35 @@ async function downloadPdf(
   }
 }
 
-const FILE_RESULTS: Record<FileStatus["status"], string> = {
+/** Every way the library settles the PDF (`IntakeFileStatus.status`). */
+const FILE_RESULTS: Record<FileOutcome, string> = {
   uploaded: "PDF 已上传。",
   existing: "文献库已有相同的 PDF。",
+  attached: "文献库已有另一份 PDF，这份已存为附件。",
   conflict: "文献库已有另一份 PDF，未替换。",
   pending: "PDF 尚未上传，可重试。",
 };
+/** A reason as one sentence: the library's messages end with “。” already. */
+const sentence = (text: string) => `${text.replace(/[。.]$/u, "")}。`;
+
+/** Nothing was collected: what went wrong, and 重试. */
+function notCollected(title: string | null, reason: string, retry: () => void) {
+  show(
+    badge("未收藏", "problem"),
+    h("h1", {}, title ?? "未收藏"),
+    h("p", {}, sentence(reason)),
+    h("div", { class: "actions" }, button("重试", retry, "primary")),
+  );
+}
 
 async function save(
   client: LibraryClient,
   page: WebPageData,
   preview: Lookup,
-  folder_ids: string[],
-  folderName: string | null,
-  withPdf: boolean,
+  choice: Collect,
 ) {
+  const { folder_ids, folderName, withPdf } = choice;
+  const retry = () => void save(client, page, preview, choice);
   const title = preview.metadata.title ?? page.title;
   const status = h("p", { class: "note", role: "status" }, "正在收藏…");
   show(h("h1", {}, title ?? "收藏"), status);
@@ -492,22 +524,30 @@ async function save(
       };
     else pdfFailure = downloaded.failure;
   }
+  // A PDF page without its file is refused by the library: not sent.
+  if (page.is_pdf && !pdf)
+    return notCollected(
+      title,
+      `PDF 未能下载：${pdfFailure ?? "页面上未找到 PDF"}`,
+      retry,
+    );
+  const request = {
+    request_id: crypto.randomUUID(),
+    page,
+    folder_ids,
+    file: pdf
+      ? {
+          file_name: pdfName(pdf.source_url, preview.metadata.identifiers),
+          size_bytes: pdf.bytes.byteLength,
+          sha256: pdf.sha256,
+          source_url: pdf.source_url,
+        }
+      : null,
+  };
   let result: CaptureResult;
   try {
     status.textContent = "正在收藏…";
-    result = await client.save({
-      request_id: crypto.randomUUID(),
-      page,
-      folder_ids,
-      file: pdf
-        ? {
-            file_name: pdfName(pdf.source_url, preview.metadata.identifiers),
-            size_bytes: pdf.bytes.byteLength,
-            sha256: pdf.sha256,
-            source_url: pdf.source_url,
-          }
-        : null,
-    });
+    result = await client.save(request);
   } catch (error) {
     if (refused(error)) return keyExpired();
     status.textContent = message("收藏失败，请重试。")(error);
@@ -517,36 +557,64 @@ async function save(
   if (pdf && file?.status === "pending") {
     try {
       status.textContent = "正在上传 PDF…";
-      file =
-        file.action === "hash"
-          ? await client.hash(result, pdf.sha256)
-          : await client.bytes(
-              result,
-              new Blob([pdf.bytes], { type: "application/pdf" }),
-            );
+      if (file.action === "hash") file = await client.hash(result, pdf.sha256);
+      // A different PDF than the library's is asked for in full (ADR 0080).
+      if (file.status === "pending" && file.action === "upload")
+        file = await client.bytes(
+          result,
+          new Blob([pdf.bytes], { type: "application/pdf" }),
+        );
     } catch (error) {
       if (refused(error)) return keyExpired();
       pdfFailure = message("PDF 上传失败，请重试。")(error);
     }
   }
-  // The library forms one batch of collected pages per day.
-  const day = new Date().toLocaleDateString("en-CA");
-  const known = result.disposition !== "created" && result.disposition !== null;
-  const named = `《${result.library_title ?? preview.library_title ?? title ?? "无标题"}》`;
+  if (page.is_pdf) {
+    // The PDF is the item: nothing is in the library until it is accepted.
+    if (pdfFailure || !file || file.status === "pending")
+      return notCollected(
+        title,
+        `PDF 未收藏：${pdfFailure ?? FILE_RESULTS.pending}`,
+        retry,
+      );
+    // The first receipt came before recognition; the same request now
+    // returns what the library made of it.
+    try {
+      result = await client.save(request);
+    } catch (error) {
+      if (refused(error)) return keyExpired();
+    }
+  }
+  // Already in the library before this: the paper the preview showed, not
+  // a candidate. A new paper or a collected candidate is newly collected.
+  const known =
+    result.disposition !== null &&
+    result.disposition !== "created" &&
+    preview.found &&
+    preview.collected !== false &&
+    result.literature_id === preview.literature_id;
+  const existing =
+    result.disposition !== null && result.disposition !== "created";
+  const shown = (existing ? result.library_title : null) ?? title;
+  const named = `《${shown ?? "无标题"}》`;
   const filed = folderName && !result.missing_folder_ids.length;
+  const added =
+    file && (file.status === "uploaded" || file.status === "attached");
   show(
     badge(known ? "已在库" : "已收藏", "done"),
-    h("h1", {}, (known ? result.library_title : null) ?? title ?? "已收藏"),
+    h("h1", {}, shown ?? "已收藏"),
     h(
       "p",
       {},
-      !known
-        ? `已收藏到「网页收藏 ${day}」。`
-        : filed
+      known
+        ? filed
           ? `已将${named}放入文件夹「${folderName}」。`
-          : file && !pdfFailure
+          : added && !pdfFailure
             ? `已为${named}添加 PDF。`
-            : `文献库已有${named}。`,
+            : `文献库已有${named}。`
+        : // The library forms one batch of collected pages per day, named
+          // by its own date.
+          `已收藏到当天的「网页收藏」${filed ? `，并放入文件夹「${folderName}」` : ""}。`,
     ),
     result.missing_folder_ids.length
       ? h("p", { class: "note" }, "所选文件夹已不存在，未放入。")
@@ -555,9 +623,9 @@ async function save(
       "p",
       { class: "note" },
       pdfFailure
-        ? `PDF 未收藏：${pdfFailure}。`
+        ? `PDF 未收藏：${sentence(pdfFailure)}`
         : file
-          ? FILE_RESULTS[file.status]
+          ? (FILE_RESULTS[file.status] ?? "")
           : withPdf
             ? ""
             : "仅收藏书目。",

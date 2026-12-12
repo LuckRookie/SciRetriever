@@ -98,7 +98,13 @@ export interface IntakePendingPageFile
   readonly literature_id: null;
 }
 export interface IntakePagePreview {
+  /** The paper is in the catalog: the library's or a candidate (ADR 0067 §2). */
   readonly found: boolean;
+  /**
+   * Found and in the library; false for a candidate, which a save collects
+   * (ADR 0067 §3) and for a page not found.
+   */
+  readonly collected: boolean;
   readonly matched_by: IntakePageMatchedBy | null;
   readonly literature_id: string | null;
   readonly library_title: string | null;
