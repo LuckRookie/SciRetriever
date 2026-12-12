@@ -90,11 +90,11 @@ const sources = {
   ),
 };
 
-async function fixture() {
+async function fixture(recognition = new IntakeRecognitionService(sources)) {
   const home = await mkdtemp(join(tmpdir(), "sciretriever-lookup-"));
   const app = await createApplication(home, {
     indexRefreshIntervalMs: null,
-    importSessions: { recognition: new IntakeRecognitionService(sources) },
+    importSessions: { recognition },
     metadata: { lookup_ports: [], topic_search_ports: [] },
   });
   // Only the fake recognition sources above answer; no source port exists.
@@ -576,3 +576,31 @@ it("adds named papers synchronously over CLI and stdio MCP and lists the lines n
     await rm(cliHome, { recursive: true, force: true });
   }
 }, 60000);
+
+it("cancels lookup recognition promptly when recognizeNamed ignores AbortSignal", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  let entered!: () => void;
+  let rejectLate!: (error: Error) => void;
+  const ready = new Promise<void>((r) => (entered = r));
+  const recognition = new IntakeRecognitionService(sources);
+  recognition.recognizeNamed = () => {
+    entered();
+    return new Promise((_, reject) => (rejectLate = reject));
+  };
+  const f = await fixture(recognition);
+  try {
+    const id = await f.batch("10.5555/slow-lookup\n");
+    await f.app.importSessions.preview(id);
+    await ready;
+    expect((await f.app.importSessions.cancel(id)).state).toBe("cancelled");
+    rejectLate(new Error("late lookup reject"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
+    expect((await f.app.library.search({ query: {} })).items).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    await f.close();
+  }
+}, 20_000);

@@ -16,9 +16,10 @@ import type {
   IntakeItemWork,
   StoredIntakeItem,
 } from "../storage/sqlite/intake-items.js";
-import type {
-  IntakeRecognitionService,
-  RecognitionResult,
+import {
+  raceAbort,
+  type IntakeRecognitionService,
+  type RecognitionResult,
 } from "../literature/intake-recognition.js";
 import { createLogger } from "../logging/index.js";
 import { intakeDigest } from "./intake-digest.js";
@@ -175,32 +176,6 @@ function recognitionPending(item: StoredIntakeItem) {
  * (literature materials 6.4.12). It shares the item store, the recognition
  * service and the progress and cancellation semantics of file items.
  */
-async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void work.catch(() => undefined);
-    signal.throwIfAborted();
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(signal.reason);
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      }),
-    ]);
-  } catch (error) {
-    if (signal.aborted) {
-      void work.catch(() => undefined);
-      signal.throwIfAborted();
-    }
-    throw error;
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
-}
-
 export class IntakeLookupItems {
   private readonly logger = createLogger("intake-lookup-items");
   private readonly recognizing = new Map<

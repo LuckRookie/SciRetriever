@@ -409,7 +409,7 @@ function withCandidates(
         },
       };
 }
-async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function raceAbort<T>(work: Promise<T>, signal: AbortSignal) {
   if (signal.aborted) {
     void work.catch(() => undefined);
     signal.throwIfAborted();

@@ -30,6 +30,7 @@ import {
 import {
   fileRecognitionClues,
   IntakeRecognitionService,
+  raceAbort,
   type RecognitionLibrary,
 } from "../literature/intake-recognition.js";
 import type {
@@ -128,31 +129,6 @@ export function pairIntakeFile(
       sizes.get(names[0]!.item_id) === reference.size_bytes)
     ? names[0]!
     : null;
-}
-async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void work.catch(() => undefined);
-    signal.throwIfAborted();
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(signal.reason);
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      }),
-    ]);
-  } catch (error) {
-    if (signal.aborted) {
-      void work.catch(() => undefined);
-      signal.throwIfAborted();
-    }
-    throw error;
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
 }
 
 /** Maximum number of intake items recognized concurrently in one batch (spec 6.4.6). */

@@ -1645,3 +1645,91 @@ it("immediately falls back remaining batch items to the next provider after a 42
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+const cancelObs = observation("crossref", "Cancel case", "10.5555/c");
+const cancelDoi = { namespace: "doi" as const, value: "10.5555/c" };
+const cancelMeta = { ...EMPTY_METADATA, title: "Cancel case" };
+const defer = <T>() => {
+  let resolve!: (v: T) => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((a, b) => ((resolve = a), (reject = b)));
+  return { promise, resolve, reject };
+};
+
+it.each([
+  ["pre", "abort", false, false],
+  ["sync-abort", "abort", false, false],
+  ["same-resolve", "abort", true, false],
+  ["same-reject", "abort", true, false],
+  ["late-reject", "abort", true, true],
+  ["iter-abort", "abort", true, true],
+  ["normal", "recognized", true, true],
+  ["error", "unrecognized", true, true],
+] as const)("cancellation rule: %s", async (kind, outcome, listener, byId) => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  const ctrl = new AbortController();
+  const reason = new Error("aborted");
+  const addSpy = vi.spyOn(ctrl.signal, "addEventListener");
+  const rmSpy = vi.spyOn(ctrl.signal, "removeEventListener");
+  const d = defer<readonly MetadataObservation[]>();
+  const late: Array<() => void> = [];
+  const fail = async () => Promise.reject(new Error("fail"));
+  const search = vi.fn(async () => []);
+  let returned = false;
+  const iter = () => {
+    const n = defer<IteratorResult<readonly MetadataObservation[]>>();
+    const r = defer<IteratorResult<readonly MetadataObservation[]>>();
+    late.push(() => (n.reject(new Error("n")), r.reject(new Error("r"))));
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: () => n.promise,
+        return: () => ((returned = true), r.promise),
+      }),
+    };
+  };
+  const svc = new IntakeRecognitionService({
+    lookup:
+      kind === "normal"
+        ? async () => [cancelObs]
+        : kind === "error"
+          ? fail
+          : kind === "late-reject"
+            ? () => d.promise
+            : async () => [],
+    search:
+      kind === "sync-abort"
+        ? () => (ctrl.abort(reason), d.promise)
+        : kind === "same-resolve" || kind === "same-reject"
+          ? () => d.promise
+          : search,
+    ...(kind === "iter-abort" ? { lookupBatches: iter } : {}),
+  });
+  try {
+    if (kind === "pre") ctrl.abort(reason);
+    const key = byId ? { identifier: cancelDoi } : { title: "Cancel case" };
+    const work = svc.recognizeNamed(key, cancelMeta, ctrl.signal);
+    if (kind === "same-resolve") d.resolve([cancelObs]);
+    if (kind === "same-reject") d.reject(new Error("boom"));
+    if (kind === "sync-abort" || kind === "late-reject")
+      late.push(() => d.reject(new Error("late")));
+    if (kind !== "pre" && kind !== "sync-abort" && outcome === "abort")
+      ctrl.abort(reason);
+    if (outcome === "abort") await expect(work).rejects.toBe(reason);
+    else expect((await work).recognition.state).toBe(outcome);
+    if (kind === "pre") expect(search).not.toHaveBeenCalled();
+    if (kind === "iter-abort") expect(returned).toBe(true);
+    for (const fire of late) fire();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
+    const fns = (s: typeof addSpy | typeof rmSpy) =>
+      s.mock.calls.filter(([t]) => t === "abort").map(([, fn]) => fn);
+    const added = fns(addSpy);
+    if (listener) expect(added.length).toBeGreaterThan(0);
+    expect(fns(rmSpy)).toEqual(expect.arrayContaining(added));
+    expect(fns(rmSpy).length).toBe(added.length);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
