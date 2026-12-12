@@ -1068,18 +1068,17 @@ it("opens the side panel closed by default, docked from a 1440 px window and flo
       await info.getByRole("heading", { name: "关联", exact: true }).count(),
     ).toBe(0);
     expect(await info.innerText()).not.toContain("库内被引");
-    expect(await info.locator(".reader-info-archive").innerText()).toContain(
-      "其他版本",
-    );
-    for (const button of [
-      "复制引用",
-      "导出书目",
-      "编辑书目",
-      "编辑标签",
-      "技术详情",
-    ])
+    // Other versions only when there are some (spec 1.4 item 5).
+    expect(
+      await info.locator(".reader-info-archive").innerText(),
+    ).not.toContain("其他版本");
+    for (const button of ["复制引用", "导出书目", "编辑书目", "编辑标签"])
       await info.getByRole("button", { name: button, exact: true }).waitFor();
-    expect(await info.innerText()).toContain("原始 PDF 已保存");
+    // No technical details (design core rule 8, Owner 2026-12-12).
+    expect(
+      await info.getByRole("button", { name: "技术详情", exact: true }).count(),
+    ).toBe(0);
+    expect(await info.innerText()).toMatch(/原始 PDF( · \d+ 页)?\n/u);
     // 翻译: selections only; the full text's own translation is read in
     // its readings, so there is no “翻译当前所在的节” (reading-experience 9).
     await readerPanel(w.page, "翻译");

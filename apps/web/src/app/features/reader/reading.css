@@ -325,6 +325,17 @@
     font-size: var(--text-secondary);
     color: var(--fg2);
   }
+  /* The figures after the headings (spec 1.6): a group under a quiet head. */
+  .reader-outline-figures {
+    margin-top: var(--space-4);
+  }
+  .reader-outline-figures h3 {
+    margin: 0 0 var(--space-1);
+    padding: 0 var(--space-2);
+    font-size: var(--text-secondary);
+    font-weight: 600;
+    color: var(--fg2);
+  }
   /* The column is measured in em, so it widens with the reading size. The
      full text's column is the sheet's (--sheet-column, “排版 → 行宽”, under
      spec 1.1 below); other pages keep 36em (720px at 20px). */
@@ -778,6 +789,10 @@
   .reader-information section:first-child {
     padding-top: 0;
   }
+  /* The last group ends the panel: no rule under it. */
+  .reader-information section:last-child {
+    border-bottom: 0;
+  }
   .reader-information section > p {
     margin: 0 0 var(--space-1);
   }
@@ -860,6 +875,14 @@
   .reader-count {
     color: var(--fg2);
     font-variant-numeric: tabular-nums;
+  }
+  /* “关联”: the original's reference list, one entry per item (spec 3.7). */
+  .reader-original-references ol {
+    display: grid;
+    gap: var(--space-2);
+    margin: 0;
+    padding-left: var(--space-5);
+    overflow-wrap: anywhere;
   }
   .reader-steps {
     display: grid;

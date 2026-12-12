@@ -150,7 +150,7 @@ export function StepActions({ id }: { id: string }) {
           setOpen(true);
         }}
       >
-        单步处理
+        重新处理…
       </Button>
       <Dialog
         title="单步处理文献"

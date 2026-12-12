@@ -3,6 +3,13 @@ import type { ReaderOutlineEntry } from "../../../reading/contract.js";
 import { Icon } from "../../components/index.js";
 import { sectionRoleNames } from "../../strings.js";
 
+/** A figure the outline lists after the headings (reading-experience 1.6). */
+export interface ReaderOutlineFigure {
+  /** “图表标签 · 第 p 页”. */
+  readonly label: string;
+  /** Shows its page in the PDF. */
+  readonly activate: () => void;
+}
 /** A long outline opens on its first two levels; deeper ones fold under their parent. */
 const FOLD_AFTER = 20;
 
@@ -13,11 +20,14 @@ const FOLD_AFTER = 20;
  */
 export function ReaderOutline({
   entries,
+  figures = [],
   position,
   empty,
   onDismiss,
 }: {
   entries: readonly ReaderOutlineEntry[];
+  /** After the headings, “图表 · n”: a proofread text's figures (spec 1.6). */
+  figures?: readonly ReaderOutlineFigure[];
   /** UTF-8 offset of the first visible block, or null before the text paints. */
   position: number | null;
   empty: ReactNode;
@@ -168,6 +178,27 @@ export function ReaderOutline({
               );
             })
           : empty}
+        {figures.length ? (
+          <section className="reader-outline-figures" aria-label="图表">
+            <h3>图表 · {figures.length.toLocaleString()}</h3>
+            {figures.map((figure, index) => (
+              <div key={index} className="reader-outline-row">
+                <span className="reader-outline-toggle" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="reader-outline-entry"
+                  title={figure.label}
+                  onClick={() => {
+                    figure.activate();
+                    if (floating()) onDismiss();
+                  }}
+                >
+                  {figure.label}
+                </button>
+              </div>
+            ))}
+          </section>
+        ) : null}
       </div>
     </nav>
   );

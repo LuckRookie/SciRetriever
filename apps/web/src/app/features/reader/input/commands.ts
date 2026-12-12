@@ -419,6 +419,12 @@ export const COMMANDS = {
       { keys: ["ContextMenu"], shift: "any", scope: "text", label: "菜单键" },
     ],
   },
+  // Spec 1.3, design core rule 8: identifiers and raw causes for a report.
+  diagnostics: {
+    group: "other",
+    labels: ["复制诊断信息"],
+    keys: [],
+  },
   shortcuts: {
     group: "other",
     labels: ["键盘快捷键"],

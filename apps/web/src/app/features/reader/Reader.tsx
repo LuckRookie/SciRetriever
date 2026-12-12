@@ -26,7 +26,6 @@ import type {
   PdfControls,
   ReaderFrame,
   ReaderOutlineEntry,
-  ReaderResourceEntry,
   ReadingContext,
 } from "../../../reading/contract.js";
 import { readFixedSource } from "../../../reading/source.js";
@@ -54,7 +53,6 @@ import {
   Tabs,
   Skeleton,
   SplitPane,
-  TechDetails,
   RichTitle,
   useToast,
   type MenuOption,
@@ -80,11 +78,13 @@ import {
   errorMessage,
   fullTextStrings,
   layerStrings,
+  layersAbsence,
   shortTime,
   translationUnavailable,
 } from "../../strings.js";
 import { ProofreadEditor } from "./ProofreadEditor.js";
-import { StructurePanel } from "../archive/StructurePanel.js";
+import { figureLabel, useStructureAnnotation } from "./structure.js";
+import { copyText } from "../../../browser-platform.js";
 import { useReaderMarks } from "./marks/ReaderMarks.js";
 import {
   onReveal,
@@ -172,6 +172,7 @@ import { readingFont } from "./input/reading-font.js";
 import { useReadingScale } from "./input/use-reading-scale.js";
 import { useReaderInput } from "./input/use-reader-input.js";
 import {
+  COMMANDS,
   commandItem,
   commandKeys,
   commandLabel,
@@ -292,9 +293,6 @@ export default function Reader() {
     documentVersionId: string;
   } | null>(null);
   const doubtAnchor = useRef<Element | null>(null);
-  const [resources, setResources] = useState<readonly ReaderResourceEntry[]>(
-    [],
-  );
   const [sideTab, setSideTab] = useState<
     "info" | "attachments" | "marks" | "relations" | "translation"
   >("info");
@@ -745,7 +743,6 @@ export default function Reader() {
     setDocumentLink(null);
     setDoubt(null);
     setZoomImage(null);
-    setResources([]);
   }, [id, mode, sourceKey]);
   const position = useMemo(
     () =>
@@ -1084,7 +1081,6 @@ export default function Reader() {
         empty: none,
         textLevel: none,
         ready: none,
-        resources: none,
         shown: none,
         prepared: none,
         header: setBesideHeader,
@@ -1146,7 +1142,6 @@ export default function Reader() {
         empty: setEmpty,
         textLevel: setTextLevel,
         ready: setReady,
-        resources: setResources,
         shown: setShown,
         prepared: setPrepared,
         header: setHeaderHost,
@@ -2536,6 +2531,58 @@ export default function Reader() {
     (source.value.literature_id !== id ||
       source.value.metadata_sha256 !== detail.data.metadata_sha256 ||
       source.value.metadata_revision !== detail.data.metadata_revision);
+  // Spec 1.6: a proofread text's figures, listed after the headings of the
+  // outline; read once the outline is open.
+  const proofreadDocument =
+    textLevel === "draft" ||
+    (textLevel === null && detail.data?.text_level === "draft")
+      ? null
+      : (sources.data?.document?.document_version_id ?? null);
+  const structure = useStructureAnnotation(
+    proofreadDocument,
+    painted && layoutPosition.outline,
+  );
+  // “复制诊断信息” (spec 1.3, design core rule 8): the identifiers and
+  // fingerprints, and the raw causes of what failed, for a problem report.
+  const copyDiagnostics = () => {
+    const document = sources.data?.document ?? null;
+    const errors = [
+      detail.error ? errorMessage(detail.error) : null,
+      sources.error ? errorMessage(sources.error) : null,
+      issue ? [issue.message, issue.detail].filter(Boolean).join("\n") : null,
+    ].filter((value): value is string => !!value);
+    const text = JSON.stringify(
+      {
+        literature_id: id,
+        metadata_revision: detail.data?.metadata_revision ?? null,
+        metadata_sha256: detail.data?.metadata_sha256 ?? null,
+        document_version_id: document?.document_version_id ?? null,
+        representation_sha256: document?.representation_sha256 ?? null,
+        ...(errors.length ? { errors } : {}),
+      },
+      null,
+      2,
+    );
+    void copyText(text)
+      .then(() => shell.notify("已复制诊断信息"))
+      .catch(() => shell.notify("浏览器未允许复制，请稍后重试。"));
+  };
+  // Each figure shows its page in the PDF: followed in place when the PDF
+  // is the view, else the PDF view opens on that page.
+  const figures = structure.data?.figures ?? [];
+  const outlineFigures = figures.map((figure) => {
+    const page = figure.page + 1;
+    return {
+      label: `${figureLabel(figure, figures)} · 第 ${page} 页`,
+      activate: () => {
+        const current = frame.current;
+        if (mode === "pdf" && current?.follow) {
+          current.beforeJump?.();
+          void current.follow({ kind: "pdf", page, ratio: 0, label: "" }, true);
+        } else navigate({ reader: "pdf", page: String(page) });
+      },
+    };
+  });
   if (source.error || invalidMetadata)
     return (
       <ErrorNotice
@@ -2553,10 +2600,10 @@ export default function Reader() {
             void detail.refetch();
           }}
         />
-        <TechDetails copyText={errorMessage(detail.error)}>
-          <p>文献标识：{id}</p>
-          <p>{errorMessage(detail.error)}</p>
-        </TechDetails>
+        {/* Without the paper there is no “更多”: its item stands here. */}
+        <Button variant="text" size="compact" onPress={copyDiagnostics}>
+          {COMMANDS.diagnostics.labels[0]}
+        </Button>
       </section>
     );
   if (!detail.data) return <Skeleton label="正在读取文献" rows={6} />;
@@ -2570,8 +2617,21 @@ export default function Reader() {
     <>
       <ReaderInformation
         detail={detail.data}
-        resources={resources}
-        document={sources.data?.document ?? null}
+        pdfPages={
+          shown?.id === id && shown.kind === "pdf" ? (pdf?.total ?? null) : null
+        }
+        layers={
+          // Spec 1.4, 3.9: once the text's description has answered.
+          detail.data.text_level === "proofread" && !translationQuery.data
+            ? null
+            : {
+                reason: layersAbsence(
+                  translationQuery.data?.layers ?? null,
+                  detail.data.text_level ?? null,
+                  !!detail.data.long_document,
+                ),
+              }
+        }
         archivePrimaryElsewhere={archiveInText}
         load={painted}
       />
@@ -2579,14 +2639,6 @@ export default function Reader() {
       api.kind === "workspace" &&
       !readOnly ? (
         <p className="reader-information-note">加入文献库后可添加附件与笔记</p>
-      ) : null}
-      {sources.data?.document && !draftText ? (
-        // Read once the panel is shown, after the first screen.
-        <StructurePanel
-          id={id}
-          document={sources.data.document.document_version_id}
-          load={painted && layoutPosition.information && !shell.readerFocus}
-        />
       ) : null}
     </>
   );
@@ -3120,6 +3172,7 @@ export default function Reader() {
       run: () => tabs.close("all"),
     },
     { id: "context-menu", run: () => input.openByKeyboard(tabs) },
+    { id: "diagnostics", run: copyDiagnostics },
     { id: "shortcuts", run: () => input.openShortcuts() },
   ];
   const commands = commandTable(commandList);
@@ -3536,7 +3589,8 @@ export default function Reader() {
         onAction: () => changeMode("results"),
       },
     ]),
-    ...item("shortcuts", { divider: true }),
+    ...item("diagnostics", { divider: true }),
+    ...item("shortcuts"),
   ];
   input.bind({
     table,
@@ -3824,7 +3878,12 @@ export default function Reader() {
         />
       ) : tabShown === "relations" ? (
         <AnimatedPanel preset="panelContent">
-          <ReaderRelations detail={detail.data} />
+          <ReaderRelations
+            detail={detail.data}
+            document={
+              draftText ? null : (documentRef?.document_version_id ?? null)
+            }
+          />
         </AnimatedPanel>
       ) : tabShown === "translation" ? (
         <>
@@ -4057,11 +4116,6 @@ export default function Reader() {
                 {...(issue.retry ? { onRetry: issue.retry } : {})}
               />
             )}
-            {issue?.detail && mode !== "know" && mode !== "results" ? (
-              <TechDetails copyText={issue.detail}>
-                <p>{issue.detail}</p>
-              </TechDetails>
-            ) : null}
             {showPair ? (
               <>
                 <div
@@ -4251,6 +4305,13 @@ export default function Reader() {
                         : noteAlone
                           ? noteOutline
                           : outline
+                    }
+                    figures={
+                      leafFinds ||
+                      noteAlone ||
+                      (mode !== "doc" && mode !== "pdf")
+                        ? []
+                        : outlineFigures
                     }
                     position={readingOffset}
                     onDismiss={() =>

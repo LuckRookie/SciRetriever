@@ -15,7 +15,6 @@ import type {
   PdfControls,
   ReaderFrame,
   ReaderOutlineEntry,
-  ReaderResourceEntry,
   ReadingAnchor,
   ReadingContext,
 } from "../../../reading/contract.js";
@@ -56,7 +55,7 @@ export interface ReaderIssue {
   retry?: () => void | Promise<void>;
   /** What still shows; the notice's default when absent. */
   retained?: string;
-  /** The internal cause, for the notice's technical details. */
+  /** The internal cause, copied with “复制诊断信息” (design core rule 8). */
   detail?: string;
 }
 /** What a view shows in the reader's own controls; kept while the view is hidden. */
@@ -77,7 +76,6 @@ export interface ViewUi {
   /** The level of the full text shown (reading-experience 3.4); null until read. */
   textLevel: TextLevel | null;
   ready: boolean;
-  resources: readonly ReaderResourceEntry[];
   /** Which paper and view this is; null when nothing shows. */
   shown: { id: string; kind: ViewKind } | null;
   /** Its first screen is drawn: preparing is over (spec 6.3). */
@@ -146,7 +144,6 @@ export const emptyUi = (): ViewUi => ({
   empty: null,
   textLevel: null,
   ready: false,
-  resources: [],
   shown: null,
   prepared: false,
   header: null,
@@ -713,9 +710,6 @@ function build(
       },
       animateNavigation: () =>
         document.documentElement.dataset.reducedMotion !== "true",
-      onResources: (resources) => {
-        if (!controller.signal.aborted) update(view, { resources });
-      },
       onImage: (src, alt) => {
         if (shows(view)) b.image(src, alt);
       },

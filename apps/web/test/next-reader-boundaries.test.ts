@@ -551,7 +551,7 @@ it("discards a late automatic text continuation after the reader closes", async 
   }
 }, 60000);
 
-it("renders metadata provenance as human fields and preserves a keyboard- and pointer-resized information panel", async () => {
+it("keeps metadata provenance out of the information tab and preserves a keyboard- and pointer-resized information panel", async () => {
   const w = await nextWorkspace({ ready: "body" });
   try {
     await w.page.route(
@@ -618,27 +618,17 @@ it("renders metadata provenance as human fields and preserves a keyboard- and po
     expect(await side.evaluate((element) => element.clientWidth)).toBe(
       before + 96,
     );
-    await w.page
-      .locator(".reader-information")
-      .getByRole("button", { name: "技术详情", exact: true })
-      .click();
-    await w.page
-      .getByRole("heading", { name: "Synthetic Crossref", exact: true })
-      .waitFor();
-    expect(await w.page.locator(".reader-source pre").count()).toBe(0);
-    await w.page
-      .getByRole("button", { name: "此来源的摘要", exact: true })
-      .click();
-    expect(await w.page.locator(".reader-source").innerText()).toContain(
-      "An original metadata abstract.",
-    );
-    await w.page.setViewportSize({ width: 390, height: 844 });
-    await w.page.locator(".reader-source").scrollIntoViewIfNeeded();
+    // The bibliographic sources are written field by field in “编辑书目”
+    // only; the information tab has no technical details (spec 1.4,
+    // Owner 2026-12-12).
+    const information = w.page.locator(".reader-information");
     expect(
-      await w.page
-        .getByRole("heading", { name: "Synthetic Crossref", exact: true })
-        .isVisible(),
-    ).toBe(true);
+      await information
+        .getByRole("button", { name: "技术详情", exact: true })
+        .count(),
+    ).toBe(0);
+    expect(await information.innerText()).not.toContain("Synthetic Crossref");
+    await w.page.setViewportSize({ width: 390, height: 844 });
     expect(await resize.isVisible()).toBe(false);
     await w.page.setViewportSize({ width: 1440, height: 1000 });
     await w.page.reload();

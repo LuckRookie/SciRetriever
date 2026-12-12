@@ -15,7 +15,6 @@ import {
   PUBLICATION_FORM_LABELS,
   parseLiteratureSearchItem,
   parseReferenceDetail,
-  type DocumentReadingRef,
   type LiteratureDetail,
   type TextLevel,
 } from "@sciretriever/contracts";
@@ -37,19 +36,18 @@ import {
   paperTitleParts,
 } from "../../data/library.js";
 import { navigate } from "../../data/url.js";
-import { titleParts } from "../../../reading/title.js";
 import { useShell } from "../../shell/context.js";
 import { record } from "../../data/wire.js";
 import {
   errorMessage,
   layerStrings,
   statusLabels,
-  shortTime,
+  textAccount,
 } from "../../strings.js";
-import type { ReaderResourceEntry } from "../../../reading/contract.js";
 import { copyText } from "../../../browser-platform.js";
 import { EvidencePreview } from "./SummaryView.js";
 import { readReadingStatus } from "../../data/reading-status.js";
+import { useStructureAnnotation } from "./structure.js";
 
 function Relations({
   id,
@@ -171,12 +169,69 @@ function Relations({
   );
 }
 /**
+ * The original's reference list (reading-experience 3.7 item 3), from the
+ * proofread text's structure annotation: folded under its count.
+ */
+function OriginalReferences({ document }: { document: string }) {
+  const annotation = useStructureAnnotation(document, true);
+  if (annotation.error)
+    return (
+      <ErrorNotice
+        message={errorMessage(annotation.error)}
+        onRetry={() => {
+          void annotation.refetch();
+        }}
+      />
+    );
+  const references = annotation.data?.references ?? [];
+  if (!references.length) return null;
+  return (
+    <section className="reader-original-references" aria-label="原文参考文献">
+      <Disclosure
+        title={`原文参考文献 · ${references.length.toLocaleString()}`}
+      >
+        <ol>
+          {references.map((r) => (
+            <li key={r.reference_index}>
+              {r.text}
+              {r.doi ? (
+                <Button
+                  variant="text"
+                  size="compact"
+                  onPress={() =>
+                    navigate({
+                      view: "lib",
+                      literature: null,
+                      query: JSON.stringify({
+                        identifiers: [{ namespace: "doi", value: r.doi }],
+                      }),
+                    })
+                  }
+                >
+                  在文献库中查找
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      </Disclosure>
+    </section>
+  );
+}
+/**
  * “关联” (reading-experience 1.4, 3.7): always there, since citations between
  * papers need no processing. Of the overview, the rows 被引用 and 引用; the
  * rest (一致, 矛盾, the topic pages, by key point) waits for processing.
- * The counts are the information panel's 参考文献 and 库内被引.
+ * Below it, the original's reference list when there is a proofread text
+ * (`document`, its version; null for none or a draft).
  */
-export function ReaderRelations({ detail }: { detail: LiteratureDetail }) {
+export function ReaderRelations({
+  detail,
+  document = null,
+}: {
+  detail: LiteratureDetail;
+  document?: string | null;
+}) {
   const [open, setOpen] = useState<"references" | "cited-by" | null>(null);
   const id = detail.literature.literature_id;
   const rows = [
@@ -195,49 +250,54 @@ export function ReaderRelations({ detail }: { detail: LiteratureDetail }) {
   ];
   // Plan 25 block 30: no citation data at all is said in one sentence, not
   // as a table of dashes and noughts.
-  if (!detail.reference_count && !detail.cited_by_count)
-    return (
+  const overview =
+    !detail.reference_count && !detail.cited_by_count ? (
       <section className="reader-relations-overview" aria-label="库内概况">
         <h3>库内概况</h3>
         <p className="reader-relations-empty">尚无本文献的引用数据。</p>
       </section>
+    ) : (
+      <section className="reader-relations-overview" aria-label="库内概况">
+        <h3>库内概况</h3>
+        <table className="reader-relations-table">
+          <thead>
+            <tr>
+              <td />
+              <th scope="col">总数</th>
+              <th scope="col">库内数</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key}>
+                <th scope="row">
+                  <Button
+                    variant="text"
+                    size="compact"
+                    aria-expanded={open === row.key}
+                    onPress={() =>
+                      setOpen((value) => (value === row.key ? null : row.key))
+                    }
+                  >
+                    {row.label}
+                  </Button>
+                </th>
+                <td>{row.total === null ? "—" : row.total.toLocaleString()}</td>
+                <td>
+                  {row.library === null ? "—" : row.library.toLocaleString()}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {open ? <Relations key={open} id={id} direction={open} /> : null}
+      </section>
     );
   return (
-    <section className="reader-relations-overview" aria-label="库内概况">
-      <h3>库内概况</h3>
-      <table className="reader-relations-table">
-        <thead>
-          <tr>
-            <td />
-            <th scope="col">总数</th>
-            <th scope="col">库内数</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.key}>
-              <th scope="row">
-                <Button
-                  variant="text"
-                  size="compact"
-                  aria-expanded={open === row.key}
-                  onPress={() =>
-                    setOpen((value) => (value === row.key ? null : row.key))
-                  }
-                >
-                  {row.label}
-                </Button>
-              </th>
-              <td>{row.total === null ? "—" : row.total.toLocaleString()}</td>
-              <td>
-                {row.library === null ? "—" : row.library.toLocaleString()}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {open ? <Relations key={open} id={id} direction={open} /> : null}
-    </section>
+    <>
+      {overview}
+      {document ? <OriginalReferences document={document} /> : null}
+    </>
   );
 }
 /** One archive fact: done, in progress, needs attention, or not yet. */
@@ -261,10 +321,62 @@ function Step({
     </li>
   );
 }
+/** A text's account of where its words came from (technical 04 §8.10). */
+function useReadingStatus(assetId: string | null, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ["document", "reading-status", assetId],
+    queryFn: ({ signal }) => readReadingStatus(api, assetId!, signal),
+    enabled: enabled && !!assetId,
+    retry: false,
+  });
+}
+/**
+ * One text in 材料 (reading-experience 1.4 item 5): its level in one
+ * sentence — for a proofread text the paragraphs the Agent and people
+ * changed, never the parsed block count — and, on a line of its own, the
+ * pages whose words were recognised because the PDF has none of its own.
+ */
+function TextAccount({
+  part,
+  assetId,
+  level,
+  long,
+  imageOnlyPages,
+  load,
+}: {
+  /** “补充材料 n”; null for the main text. */
+  part: string | null;
+  assetId: string | null;
+  level: TextLevel | null;
+  long: { pages: number } | null;
+  /** A draft's pages without their own text (its draft facts). */
+  imageOnlyPages: number | null;
+  load: boolean;
+}) {
+  const status = useReadingStatus(
+    assetId,
+    load && (level === "proofread" || !!long),
+  ).data;
+  const { sentence, scanned } = textAccount({
+    level,
+    long,
+    status: status ?? null,
+    imageOnlyPages,
+  });
+  return (
+    <>
+      <p className="reader-text-account">
+        {part ? `${part}：` : ""}
+        {sentence}
+      </p>
+      {scanned ? <p className="ui-description">{scanned}</p> : null}
+    </>
+  );
+}
 export function ReaderInformation({
   detail,
-  document,
-  resources,
+  pdfPages = null,
   archivePrimaryElsewhere = false,
   layers = null,
   load = true,
@@ -272,8 +384,8 @@ export function ReaderInformation({
   detail: LiteratureDetail;
   /** False until the reader's first screen is drawn: its reads wait for it. */
   load?: boolean;
-  document: DocumentReadingRef | null;
-  resources: readonly ReaderResourceEntry[];
+  /** The original PDF's pages as the PDF view counted them, when it has. */
+  pdfPages?: number | null;
   /**
    * Spec 1.4, 3.9: the “概览与脉络” row, once the text's description says
    * whether it has them; `reason` says why not.
@@ -287,7 +399,7 @@ export function ReaderInformation({
     folders = useFolders(),
     [expanded, setExpanded] = useState(false),
     [editing, setEditing] = useState<"metadata" | "tags" | null>(null),
-    [relation, setRelation] = useState<"versions" | "resources" | null>(null),
+    [versionsOpen, setVersionsOpen] = useState(false),
     [operation, setOperation] = useState<
       "archive" | "export" | "identity" | null
     >(null);
@@ -295,18 +407,14 @@ export function ReaderInformation({
   const readOnly = !!detail.deleted_at;
   const assetId = detail.primary_pdf?.asset.asset_id ?? null,
     maintenance = api.workspace.capabilities.maintenance && !readOnly;
-  // Where the reading text came from; absent before a corrected text exists.
-  const reading = useQuery({
-    queryKey: ["document", "reading-status", assetId],
-    queryFn: ({ signal }) => readReadingStatus(api, assetId!, signal),
-    // A proofread text's account; a draft has none (technical 04 §8.10).
-    enabled:
-      load &&
-      !!assetId &&
-      (detail.literature.status === "READY" ||
-        detail.text_level === "proofread"),
-    retry: false,
-  });
+  const status = detail.literature.status,
+    long = status === "READY" ? (detail.long_document ?? null) : null;
+  // The proofread text's account also counts the PDF's pages.
+  const reading = useReadingStatus(
+    assetId,
+    load && (detail.text_level === "proofread" || !!long),
+  );
+  const pages = reading.data?.total_pages ?? long?.pages ?? (pdfPages || null);
   const id = detail.literature.literature_id,
     m = detail.literature.metadata,
     doi = m.identifiers.find((value) => value.namespace === "doi")?.value,
@@ -314,22 +422,22 @@ export function ReaderInformation({
       (value) => value.namespace !== "doi",
     );
   // Archiving parses first when needed (Owner 2026-10-30): one next step.
-  const next = detail.literature.status === "ASSET_READY" ? "archive" : null,
+  const next = status === "ASSET_READY" ? "archive" : null,
     unparsed = next && detail.missing_step === "raw-parse";
-  // The parts with a default text: the main text, then each supplement.
+  // The supplements with a default text, each a line of its own.
   const supplements = detail.additional_assets.filter(
-    (part) => part.default_text !== undefined,
+    (part) => !!part.default_text,
   );
-  const levels: [string, TextLevel][] = [
-    ...(detail.text_level
-      ? [["全文", detail.text_level] as [string, TextLevel]]
-      : []),
-    ...supplements.flatMap((part, index): [string, TextLevel][] =>
-      part.default_text
-        ? [[`补充材料 ${index + 1}`, part.default_text.text_level]]
-        : [],
-    ),
-  ];
+  const hasText = !!detail.text_level || !!long;
+  const statusLine =
+    status === "ARCHIVING"
+      ? statusLabels.ARCHIVING!
+      : status === "ARCHIVE_FAILED"
+        ? "全文解析失败，可重新解析"
+        : null;
+  const anyDraft =
+    detail.text_level === "draft" ||
+    supplements.some((part) => part.default_text?.text_level === "draft");
   const identity = detail.primary_pdf
     ? (detail.primary_pdf.article_identity_status ?? "unverified")
     : null;
@@ -458,27 +566,6 @@ export function ReaderInformation({
           ] as [string, ReactNode],
         ]
       : []),
-  ];
-  // Citations between papers are in the “关联” tab (spec 1.4); the
-  // paper's other versions and its figure resources are part of 材料.
-  const relations: {
-    key: "versions" | "resources";
-    label: string;
-    count: number;
-    unit: string;
-  }[] = [
-    {
-      key: "versions",
-      label: "其他版本",
-      count: detail.other_versions.length,
-      unit: "个",
-    },
-    {
-      key: "resources",
-      label: "图表资源",
-      count: resources.length,
-      unit: "项",
-    },
   ];
   return (
     <>
@@ -612,9 +699,16 @@ export function ReaderInformation({
       ) : null}
       <section className="reader-info-archive">
         <h3>材料</h3>
+        {/* Reading-experience 1.4 item 5: is there a PDF, is it this paper,
+            was its text checked against it. Citations between papers are in
+            “关联” only. */}
         <ul className="reader-steps">
           <Step state={detail.primary_pdf ? "done" : "todo"}>
-            {detail.primary_pdf ? "原始 PDF 已保存" : "尚无原始 PDF"}
+            {detail.primary_pdf
+              ? pages
+                ? `原始 PDF · ${pages.toLocaleString()} 页`
+                : "原始 PDF"
+              : "尚无原始 PDF"}
           </Step>
           {identity ? (
             <Step
@@ -669,36 +763,51 @@ export function ReaderInformation({
           ) : null}
           <Step
             state={
-              detail.literature.status === "READY"
+              status === "READY"
                 ? "done"
-                : detail.literature.status === "ARCHIVE_FAILED"
+                : status === "ARCHIVE_FAILED"
                   ? "warning"
-                  : detail.literature.status === "ARCHIVING"
+                  : status === "ARCHIVING"
                     ? "pending"
                     : "todo"
             }
           >
-            {(
-              {
-                READY: statusLabels.READY!,
-                ARCHIVING: statusLabels.ARCHIVING!,
-                ARCHIVE_FAILED: "全文解析失败，可重新解析",
-              } as Record<string, string>
-            )[detail.literature.status] ??
-              (next && !unparsed ? "已解析 PDF，尚无全文" : "尚无全文")}
-            {detail.literature.status === "READY" && detail.long_document ? (
-              <p className="ui-description">
-                长文档（{detail.long_document.pages} 页）·
-                未逐页校对，文字可能含解析错误；以 PDF 为准
+            {hasText ? (
+              <TextAccount
+                part={null}
+                assetId={assetId}
+                level={detail.text_level ?? null}
+                long={long}
+                imageOnlyPages={
+                  detail.primary_pdf?.default_text?.draft_facts
+                    ?.image_only_pages ?? null
+                }
+                load={load}
+              />
+            ) : (
+              <p className="reader-text-account">
+                {statusLine ??
+                  (next && !unparsed ? "已解析 PDF，尚无全文" : "尚无全文")}
               </p>
+            )}
+            {hasText && statusLine ? (
+              <p className="ui-description">{statusLine}</p>
             ) : null}
-            {/* Reading-experience 1.4, 3.4: each part's default text, by level. */}
-            {levels.map(([part, level]) => (
-              <p key={part} className="ui-description reader-text-level">
-                {part}：{level === "draft" ? "未校对" : "已校对"}
-              </p>
+            {supplements.map((part, index) => (
+              <TextAccount
+                key={part.asset.asset_id}
+                part={`补充材料 ${index + 1}`}
+                assetId={part.asset.asset_id}
+                level={part.default_text!.text_level}
+                long={null}
+                imageOnlyPages={
+                  part.default_text!.draft_facts?.image_only_pages ?? null
+                }
+                load={load}
+              />
             ))}
-            {levels.some(([, level]) => level === "draft") ? (
+            {/* Reading-experience 3.4: a draft takes no edits. */}
+            {anyDraft ? (
               <p className="ui-description">
                 未校对的全文不接受改字，解析全文并校对后再修改
               </p>
@@ -710,90 +819,40 @@ export function ReaderInformation({
             </Step>
           ) : null}
         </ul>
-        <ul className="reader-relation-list">
-          {relations
-            .filter((r) => r.key !== "resources" || r.count > 0)
-            .map((r) => (
-              <li key={r.key}>
-                {r.count > 0 ? (
-                  <Button
-                    variant="text"
-                    size="compact"
-                    aria-label={`${r.label} ${r.count.toLocaleString()} ${r.unit}`}
-                    aria-expanded={relation === r.key}
-                    onPress={() =>
-                      setRelation((value) => (value === r.key ? null : r.key))
-                    }
-                  >
-                    <span>{r.label}</span>
-                    <span className="reader-count">
-                      {r.count.toLocaleString()} {r.unit}
-                    </span>
-                  </Button>
-                ) : (
-                  <span className="reader-relation-empty">
-                    <span>{r.label}</span>
-                    <span className="reader-count">无</span>
-                  </span>
-                )}
-              </li>
-            ))}
-        </ul>
-        {relation === "versions" ? (
-          <div className="reader-relations">
-            {detail.other_versions.map((version) => (
-              <div key={version.literature.literature_id}>
+        {detail.other_versions.length ? (
+          <>
+            <ul className="reader-relation-list">
+              <li>
                 <Button
                   variant="text"
-                  onPress={() =>
-                    shell.openPaper(version.literature.literature_id)
-                  }
+                  size="compact"
+                  aria-expanded={versionsOpen}
+                  onPress={() => setVersionsOpen((value) => !value)}
                 >
-                  <RichTitle parts={paperTitleParts(version)} />
+                  <span>其他版本</span>
+                  <span className="reader-count">
+                    {detail.other_versions.length.toLocaleString()} 个
+                  </span>
                 </Button>
+              </li>
+            </ul>
+            {versionsOpen ? (
+              <div className="reader-relations">
+                {detail.other_versions.map((version) => (
+                  <div key={version.literature.literature_id}>
+                    <Button
+                      variant="text"
+                      onPress={() =>
+                        shell.openPaper(version.literature.literature_id)
+                      }
+                    >
+                      <RichTitle parts={paperTitleParts(version)} />
+                    </Button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : null}
-        {relation === "resources" ? (
-          <div className="reader-resources">
-            {resources.map((resource) => (
-              <Button
-                key={resource.reference}
-                variant="text"
-                onPress={resource.open}
-              >
-                {resource.reference}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        {reading.data ? (
-          <dl className="reader-fields">
-            <div>
-              <dt>文字来源</dt>
-              <dd>
-                解析 {reading.data.blocks.parser} 块，Agent 矫正{" "}
-                {reading.data.blocks.agent} 块，人工{" "}
-                {reading.data.blocks.manual} 块
-              </dd>
-            </div>
-            <div>
-              <dt>PDF 自带的文字</dt>
-              <dd>
-                {reading.data.text_layer_pages} / {reading.data.total_pages}{" "}
-                页有自带的文字
-              </dd>
-            </div>
-            <div>
-              <dt>人工修改</dt>
-              <dd>
-                {reading.data.last_manual_edit
-                  ? `${reading.data.last_manual_edit.actor_label}，${shortTime(reading.data.last_manual_edit.at)}`
-                  : "尚无"}
-              </dd>
-            </div>
-          </dl>
+            ) : null}
+          </>
         ) : null}
         {next && maintenance ? (
           <div className="reader-next-step">
@@ -829,54 +888,6 @@ export function ReaderInformation({
           />
         ) : null}
       </section>
-      <TechDetails
-        copyText={JSON.stringify(
-          {
-            literature_id: id,
-            metadata_revision: detail.metadata_revision,
-            metadata_sha256: detail.metadata_sha256,
-            document,
-          },
-          null,
-          2,
-        )}
-      >
-        <dl>
-          <dt>文献标识</dt>
-          <dd>{id}</dd>
-          <dt>书目修订</dt>
-          <dd>{detail.metadata_revision}</dd>
-          <dt>书目指纹</dt>
-          <dd>{detail.metadata_sha256}</dd>
-          {document && (
-            <>
-              <dt>文档版本</dt>
-              <dd>{document.document_version_id}</dd>
-              <dt>表示指纹</dt>
-              <dd>{document.representation_sha256}</dd>
-            </>
-          )}
-        </dl>
-        <h4>书目来源</h4>
-        {detail.metadata_observations.map((observation) => (
-          <section className="reader-source" key={observation.observation_id}>
-            <h4>{observation.provenance.source_name}</h4>
-            <p>
-              <RichTitle parts={titleParts(observation.metadata.title)} />
-            </p>
-            <p>
-              {observation.metadata.venue} ·{" "}
-              {observation.metadata.publication_year}
-            </p>
-            <p>采集于 {shortTime(observation.provenance.observed_at)}</p>
-            {observation.metadata.abstract && (
-              <Disclosure title="此来源的摘要">
-                <p>{observation.metadata.abstract}</p>
-              </Disclosure>
-            )}
-          </section>
-        ))}
-      </TechDetails>
     </>
   );
 }

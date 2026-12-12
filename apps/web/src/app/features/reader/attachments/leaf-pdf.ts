@@ -94,7 +94,6 @@ export function useLeafPdf({
         empty: none,
         textLevel: none,
         ready: setReady,
-        resources: none,
         shown: none,
         prepared: none,
         header: setHeader,

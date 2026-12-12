@@ -184,11 +184,11 @@ it(
         calls = w.env.modelCalls;
       const before = await w.env.app.archive.status(id);
       await w.page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
-      // “单步处理” is in the information tab of the side panel, which starts
+      // “重新处理…” is in the information tab of the side panel, which starts
       // closed (reading-experience 1.3).
       await readerPanel(w.page, "信息");
       await w.page
-        .getByRole("button", { name: "单步处理", exact: true })
+        .getByRole("button", { name: "重新处理…", exact: true })
         .click();
       const dialog = w.page.getByRole("dialog", {
         name: "单步处理文献",

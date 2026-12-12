@@ -1,5 +1,6 @@
 import {
   TRANSLATION_LANGUAGES,
+  type DocumentLayersSummary,
   type DocumentTranslationState,
   type TextLevel,
   type ProcessorCheckStatus,
@@ -358,6 +359,75 @@ export const layerStrings = {
   material: "概览与脉络",
   present: "有",
 } as const;
+/**
+ * One text's line in the information panel's 材料 (reading-experience 1.4
+ * item 5): its level in one sentence — for a proofread text the paragraphs
+ * the Agent and people changed, never the parsed block count — and the
+ * pages whose words were recognised, when there are any. `status` is the
+ * proofread text's reading status once read.
+ */
+export function textAccount(text: {
+  level: TextLevel | null;
+  long: { pages: number } | null;
+  status: {
+    blocks: { agent: number; manual: number };
+    total_pages: number;
+    text_layer_pages: number;
+    last_manual_edit: { actor_label: string; at: string } | null;
+  } | null;
+  /** A draft's pages without their own text (its draft facts). */
+  imageOnlyPages: number | null;
+}): { sentence: string; scanned: string | null } {
+  const { level, long, status } = text;
+  let sentence: string;
+  if (long)
+    sentence = `长文档（${long.pages.toLocaleString()} 页）· 未逐页校对`;
+  else if (level === "draft") sentence = "全文未校对";
+  else {
+    sentence = "已逐页对照 PDF 校对";
+    if (status) {
+      const { agent, manual } = status.blocks,
+        last = status.last_manual_edit;
+      sentence += `，Agent 改了 ${agent.toLocaleString()} 处，`;
+      sentence += manual
+        ? `人工改了 ${manual.toLocaleString()} 处${last ? `，最近一次：${last.actor_label} · ${shortTime(last.at)}` : ""}`
+        : "无人工修改";
+    }
+  }
+  const pages =
+    level === "draft" && !long
+      ? (text.imageOnlyPages ?? 0)
+      : status
+        ? status.total_pages - status.text_layer_pages
+        : 0;
+  return {
+    sentence,
+    scanned:
+      pages > 0
+        ? `其中 ${pages.toLocaleString()} 页没有自带文字，文字由识别得到`
+        : null,
+  };
+}
+/**
+ * Why the information panel's “概览与脉络” row says there are none
+ * (reading-experience 3.8, 3.9); null when the text has them. `level` is
+ * the full text's, null without one; `long`, a long document's.
+ */
+export function layersAbsence(
+  summary: DocumentLayersSummary | null,
+  level: TextLevel | null,
+  long = false,
+): string | null {
+  if (long) return "长文档暂不提供概览与脉络";
+  if (level !== "proofread") return "概览与脉络在解析全文时产生";
+  if (summary?.state === "complete") return null;
+  if (summary?.state === "stale") return "全文改过，概览与脉络还没有更新";
+  if (summary?.state === "not-applicable")
+    return summary.reason === "too-short"
+      ? "这篇太短，不提供概览与脉络"
+      : "长文档暂不提供概览与脉络";
+  return "这篇解析全文时还没有产生概览与脉络；再解析一次全文即可补上";
+}
 /**
  * Why “译文” and “对照” cannot be chosen (reading-experience 9): no
  * translation yet — before the full text is parsed, or for a proofread text
