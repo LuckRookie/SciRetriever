@@ -240,6 +240,7 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "删除",
       "扩展引用…",
       "运行算子…",
+      "复制诊断信息",
     ]);
     // While its menu is open the row keeps its tools shown, the pointer
     // gone to the menu (marked on the tools, not found by `:has()`).
@@ -273,6 +274,7 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "解析全文（停用）",
       "扩展引用…",
       "运行算子…（停用）",
+      "复制诊断信息",
     ]);
     const menu = page.getByRole("menu");
     expect(await menu.innerText()).toContain("尚无 PDF，无法解析全文");
@@ -292,6 +294,7 @@ it("lists only what a paper can use in its menu, by what it has, and the same on
       "解析全文（停用）",
       "扩展引用…",
       "运行算子…（停用）",
+      "复制诊断信息",
     ]);
     await page.getByRole("menuitem", { name: "导出…", exact: true }).click();
     const dialog = page.getByRole("dialog");

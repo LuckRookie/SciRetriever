@@ -1119,10 +1119,6 @@
     cursor: col-resize !important;
     user-select: none !important;
   }
-  /* “技术详情” is the last thing in the column, set apart from the paper. */
-  .library-preview > .ui-disclosure {
-    margin-top: var(--space-4);
-  }
   @media (min-width: 1101px) {
     /* Room for the preview, so it covers none of the rows. */
     .library-page[data-preview] {

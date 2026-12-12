@@ -41,6 +41,7 @@ import {
   type LibrarySort,
   type LibraryQuery,
   type TextLevel,
+  type LiteratureDetail,
   type LiteratureId,
   type LiteratureSearchItem,
 } from "@sciretriever/contracts";
@@ -65,7 +66,6 @@ import {
   Select,
   Switch,
   TextField,
-  TechDetails,
   RichTitle,
 } from "../../components/index.js";
 import type { MenuOption } from "../../components/index.js";
@@ -177,9 +177,13 @@ import {
   LITERATURE_DRAG,
   folderPaths,
   openBatch,
+  openFolder,
   scopeQuery,
   useFolders,
+  usePaperFolders,
 } from "./Folders.js";
+import { paperDiagnostics } from "./diagnostics.js";
+import { copyText } from "../../../browser-platform.js";
 import { manageFolder } from "../../data/folders.js";
 import {
   browserFilters,
@@ -1274,9 +1278,32 @@ export default function Library() {
       else if (kind === "folder") setAdding([id]);
       else if (kind === "acquire")
         setAcquire({ kind: "literatures", ids: [id], label: `《${title}》` });
-      else setOperation({ ids: [id], kind, label: `《${title}》` });
+      else if (kind === "diagnostics") {
+        // The paper's record as the preview read it, else read now; the
+        // row's own fields when it cannot be read (rule 8: what is at hand).
+        const row = known.get(id);
+        const cached = queries.getQueryData<LiteratureDetail>([
+          "literature",
+          id,
+        ]);
+        const detail = cached
+          ? Promise.resolve(cached)
+          : queries
+              .fetchQuery({
+                queryKey: ["literature", id],
+                queryFn: ({ signal }) => readLiterature(api, id, signal),
+              })
+              .catch(() => row);
+        void detail
+          .then((paper) => {
+            if (!paper) throw new Error("文献已不在列表中");
+            return copyText(paperDiagnostics(paper));
+          })
+          .then(() => shell.notify("已复制诊断信息"))
+          .catch((error: unknown) => shell.notify(errorMessage(error)));
+      } else setOperation({ ids: [id], kind, label: `《${title}》` });
     },
-    [expandCitations, seedsOf, shell],
+    [api, expandCitations, known, queries, seedsOf, shell],
   );
   const mutable = api.kind === "workspace";
   /** Right-click or the keyboard's menu key on a row opens its menu there. */
@@ -3019,7 +3046,7 @@ const OPEN_TOGETHER_LIMIT = 20;
  * A paper's menu (page specs “文献库”), in two groups. Above the hairline,
  * what one does with any paper: 打开阅读, 移动到文件夹, 移出 the folder being
  * shown, 导出, 删除 (to 最近删除, from where it comes back). Below it, what makes or uses its material: 获取 PDF, 解析全文,
- * 扩展引用, 运行算子. What a paper never needs is left out — 获取 PDF once it
+ * 扩展引用, 运行算子; last, on its own, 复制诊断信息. What a paper never needs is left out — 获取 PDF once it
  * has one, 解析全文 once it has its full text; what it cannot do yet stays,
  * disabled, saying why (rule 12).
  */
@@ -3144,6 +3171,13 @@ function rowMenuItems(
     ...material.map((option, index) =>
       index === 0 ? { ...option, divider: true } : option,
     ),
+    // Its own group, last: for reporting a problem (design core rule 8).
+    {
+      id: "diagnostics",
+      label: "复制诊断信息",
+      divider: true,
+      onAction: () => act("diagnostics"),
+    },
   ];
 }
 /** A deleted paper's menu: it is read or restored, nothing else (page specs “最近删除”). */
@@ -3291,13 +3325,42 @@ function LibraryPreview({
                 ) : null}
               </>
             }
+            folders={<FoldersLine ids={item.folder_ids} disabled={waiting} />}
           />
-          <TechDetails>
-            <pre>{JSON.stringify(item.literature, null, 2)}</pre>
-          </TechDetails>
         </>
       ) : null}
     </aside>
+  );
+}
+/**
+ * “文件夹” (page specs “右栏”): the path of each folder the paper is in, a
+ * press opening that folder in the library; no line when it is in none.
+ */
+function FoldersLine({
+  ids,
+  disabled,
+}: {
+  ids: readonly string[] | undefined;
+  /** The preview is still reading another paper. */
+  disabled: boolean;
+}) {
+  const paths = usePaperFolders(ids);
+  if (!paths.length) return null;
+  return (
+    <p className="bibliography-folders" role="group" aria-label="文件夹">
+      <span>文件夹</span>
+      {paths.map((path) => (
+        <Button
+          key={path.id}
+          variant="text"
+          size="compact"
+          isDisabled={disabled}
+          onPress={() => openFolder(path.id)}
+        >
+          {path.label}
+        </Button>
+      ))}
+    </p>
   );
 }
 /**
@@ -3787,7 +3850,8 @@ type RowAction =
   | "acquire"
   | "archive"
   | "cite"
-  | "run";
+  | "run"
+  | "diagnostics";
 type RowMenu = (id: string, x: number, y: number, keyboard: boolean) => void;
 /** Rows list three authors at most, the way a reference list does. */
 function rowAuthors(item: LiteratureSearchItem) {

@@ -89,6 +89,16 @@ export function folderPaths(items: readonly FolderNode[]) {
   visit(null, "");
   return paths;
 }
+/**
+ * The folders a paper is in, as "Parent / Child" paths in tree order; ids the
+ * tree no longer holds are left out. Empty while the tree is read.
+ */
+export function usePaperFolders(ids: readonly string[] | undefined) {
+  const folders = useFolders();
+  if (!ids?.length || !folders.data) return [];
+  const member = new Set(ids);
+  return folderPaths(folders.data.items).filter((path) => member.has(path.id));
+}
 /** Folder scope replaces the filters: a folder shows its own papers. */
 export function scopeQuery(
   scope: Pick<LibraryQuery, "folder" | "recently_opened" | "deleted">,

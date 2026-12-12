@@ -6,7 +6,6 @@ import {
 import { RichTitle, literatureTone } from "../../components/index.js";
 import { paperAuthors, paperTitleParts } from "../../data/library.js";
 import { statusLabels } from "../../strings.js";
-import { BibliographyTags } from "./TagEvidence.js";
 import "./bibliography.css";
 
 const CJK = /[㐀-鿿豈-﫿]/u;
@@ -71,8 +70,9 @@ export function paperKind(item: LiteratureSearchItem): string {
 /**
  * A paper's bibliography as one block: what kind and when, the title, its
  * authors, where it appeared, what the library holds of it with the caller's
- * actions, then the abstract, keywords and tags. The library's preview shows
- * it; the reader's bibliography page shows the same (plan 25 block 30).
+ * actions, then the abstract, keywords, tags and the caller's folders line.
+ * The library's preview shows it; the reader's bibliography page shows the
+ * same (plan 25 block 30).
  */
 export function BibliographyContent({
   item,
@@ -82,6 +82,7 @@ export function BibliographyContent({
   holdings = true,
   attachments,
   place,
+  folders,
 }: {
   item: LiteratureSearchItem;
   /** Where the paper stands, before the actions: in 最近删除, when and from where. */
@@ -96,6 +97,8 @@ export function BibliographyContent({
   kind?: boolean;
   /** Tags and what the library holds; the reader's page says that its own way. */
   holdings?: boolean;
+  /** The folders the paper is in, last (page specs “右栏”); the library's. */
+  folders?: ReactNode;
 }) {
   const m = item.literature.metadata;
   const doi = m.identifiers.find((id) => id.namespace === "doi")?.value;
@@ -159,9 +162,22 @@ export function BibliographyContent({
           {terms.join(" · ")}
         </p>
       ) : null}
+      {/* Names only, the primary one weighted (page specs “右栏”): who put
+          a tag there and why are read in the reader's “编辑标签”. */}
       {holdings && item.tags?.length ? (
-        <BibliographyTags key={item.literature.literature_id} item={item} />
+        <p className="bibliography-tags" role="group" aria-label="标签">
+          <span>标签</span>
+          {item.tags.map((tag) => (
+            <span
+              key={tag.tag_id}
+              className={tag.rank === 1 ? "paper-tag primary" : "paper-tag"}
+            >
+              {tag.name}
+            </span>
+          ))}
+        </p>
       ) : null}
+      {folders}
     </div>
   );
 }

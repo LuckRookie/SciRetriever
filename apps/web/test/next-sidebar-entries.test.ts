@@ -367,6 +367,7 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       "解析全文",
       "扩展引用…",
       "运行算子…",
+      "复制诊断信息",
     ]);
     await closeMenu(page);
     // “批量操作” ends the same way.

@@ -10,8 +10,7 @@
     margin: 0;
   }
   .bibliography-kind,
-  .bibliography-authors,
-  .bibliography-tag-origin {
+  .bibliography-authors {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
@@ -24,30 +23,6 @@
     display: block;
     color: var(--fg3);
     overflow-wrap: anywhere;
-  }
-  .bibliography-tag-reasons {
-    display: grid;
-    gap: var(--space-3);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--text-caption);
-  }
-  .bibliography-tag-reasons li {
-    display: grid;
-    gap: var(--space-1);
-  }
-  .bibliography-tag-reasons p {
-    margin: 0;
-  }
-  .bibliography-tag-reasons b {
-    margin-inline-end: var(--space-2);
-  }
-  .bibliography-tag-reasons blockquote {
-    margin: 0;
-    padding-inline-start: var(--space-3);
-    border-inline-start: 2px solid var(--line);
-    color: var(--fg2);
   }
   .bibliography-material {
     color: var(--fg2);
@@ -98,10 +73,23 @@
     gap: 4px 6px;
     font-size: var(--text-caption);
   }
-  .bibliography-tags > span:first-child {
+  .bibliography-tags > span:first-child,
+  .bibliography-folders > span:first-child {
     margin-inline-end: var(--space-1);
     color: var(--fg2);
     font-weight: 600;
+  }
+  /* “文件夹”: each path a text button in the pen's colour, like the DOI
+     link, that opens the folder (design core rule 10). */
+  .bibliography-folders {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-1);
+    font-size: var(--text-caption);
+  }
+  .bibliography-folders > .ui-button {
+    color: var(--blue);
   }
   .bibliography-material {
     display: flex;

@@ -3,10 +3,12 @@
      page's own paper at the bottom right, about 340 px, as tall as its
      items. Each item is two lines — what and its buttons, then one line of
      state — set in the interface's small type; ink only, the pen marks what
-     waits for you. Movement is transform and opacity only. */
+     waits for you. Movement is transform and opacity only. An open side
+     panel keeps its height: the area stands to its left, its width given
+     by the page as --progress-clear (Owner 2026-12-12). */
   .progress-area {
     position: fixed;
-    right: var(--space-4);
+    right: calc(var(--progress-clear, 0px) + var(--space-4));
     bottom: var(--space-4);
     z-index: 90;
     width: min(340px, calc(100vw - 32px));
