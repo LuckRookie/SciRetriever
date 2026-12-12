@@ -28,7 +28,7 @@ import { unsavedPapers } from "../../../shell/paper-tabs.js";
 import { errorMessage, shortTime } from "../../../strings.js";
 import { AUTHORS } from "./AttachmentsTab.js";
 import { useSheetGeometry, type LeafPlacement } from "./Leaf.js";
-import { NoteDraft, type NoteSaveState } from "./note-draft.js";
+import { keptDraft, NoteDraft, type NoteSaveState } from "./note-draft.js";
 import { NoteEditor } from "./NoteEditor.js";
 import { splitNote } from "./note-blocks.js";
 import type { ReaderOutlineEntry } from "../../../../reading/contract.js";
@@ -64,6 +64,7 @@ export function NoteSheet({
   onClose,
   onSwitch,
   onCreated,
+  onLost,
   notify,
   fontSize,
   columnEm,
@@ -87,7 +88,13 @@ export function NoteSheet({
   onClose: () => void;
   /** Another note (its id), or a blank sheet (null). */
   onSwitch: (noteId: string | null) => void;
+  /** A blank sheet's first save, while the sheet is on the desk. */
   onCreated: (note: LiteratureNote) => void;
+  /**
+   * Left, and the writing could not be saved after all (page specs “离开时”):
+   * the note's id, or null for a blank sheet never made a note.
+   */
+  onLost: (noteId: string | null) => void;
   notify: (message: string) => void;
   fontSize: number;
   columnEm: number;
@@ -104,8 +111,10 @@ export function NoteSheet({
     onScroller?.(scroller.current);
     return () => onScroller?.(null);
   }, [onScroller]);
-  const created = useRef(onCreated);
+  const created = useRef(onCreated),
+    lost = useRef(onLost);
   created.current = onCreated;
+  lost.current = onLost;
   const refreshList = () =>
     void queries.invalidateQueries({ queryKey: attachmentsKey(literatureId) });
   const make = (base: LiteratureNote | null) =>
@@ -117,23 +126,26 @@ export function NoteSheet({
         read: (id) => readNote(api, id),
       },
       base,
-      (note) => created.current(note),
+      { paper: literatureId },
     );
-  // The note is read once, when the sheet comes; a blank sheet reads nothing.
+  // The paper's draft of this note when the page still has one (writing
+  // left unsaved comes back with it); else the note is read once, when the
+  // sheet comes, and a blank sheet reads nothing.
+  const [draft, setDraft] = useState<NoteDraft | null>(
+    () => keptDraft(literatureId, noteId) ?? (noteId ? null : make(null)),
+  );
   const read = useQuery({
     queryKey: ["note", noteId],
     queryFn: ({ signal }) => readNote(api, noteId!, signal),
-    enabled: !!noteId,
+    enabled: !!noteId && !draft,
     staleTime: 0,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const [draft, setDraft] = useState<NoteDraft | null>(() =>
-    noteId ? null : make(null),
-  );
   useEffect(() => {
-    if (!draft && read.data) setDraft(make(read.data));
+    if (!draft && read.data)
+      setDraft(keptDraft(literatureId, noteId) ?? make(read.data));
     // The draft is made once, from the first read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [read.data, draft]);
@@ -141,17 +153,27 @@ export function NoteSheet({
     draft?.subscribe ?? noSubscribe,
     draft?.snapshot ?? noSnapshot,
   );
-  // Leaving the note (another note, the leaf closed, another paper):
-  // what is unsaved is saved once more.
+  // Leaving the note (another note, the leaf closed, another paper): what
+  // is unsaved is saved at once and tried again after the sheet has gone;
+  // if it still cannot be saved, the writer is told. A note made after the
+  // sheet went is only listed on its paper.
   useEffect(() => {
     if (!draft) return;
+    const detach = draft.attach({ created: (note) => created.current(note) });
     const hidden = () => {
       if (document.visibilityState === "hidden") void draft.flush();
     };
     document.addEventListener("visibilitychange", hidden);
     return () => {
       document.removeEventListener("visibilitychange", hidden);
-      void draft.close().then(refreshList);
+      detach();
+      void draft.leave({
+        saved: refreshList,
+        lost: () => {
+          refreshList();
+          lost.current(draft.base?.note_id ?? null);
+        },
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
@@ -216,12 +238,13 @@ export function NoteSheet({
   useEffect(() => {
     if (!unsaved) return;
     unsavedPapers.add(literatureId);
-    const unregister = registerNavigationGuard(
-      () =>
-        new Promise((resolve) => {
-          decision.current = resolve;
-          setAsking(true);
-        }),
+    const unregister = registerNavigationGuard(() =>
+      draft?.unsaved()
+        ? new Promise((resolve) => {
+            decision.current = resolve;
+            setAsking(true);
+          })
+        : Promise.resolve(true),
     );
     const unload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -233,8 +256,11 @@ export function NoteSheet({
       unregister();
       window.removeEventListener("beforeunload", unload);
     };
-  }, [unsaved, literatureId]);
+  }, [unsaved, literatureId, draft]);
+  // “放弃修改” lets the writing go: nothing waiting is tried again, and
+  // nothing is written on leaving.
   const decide = (allow: boolean) => {
+    if (allow) draft?.abandon();
     setAsking(false);
     decision.current?.(allow);
     decision.current = null;
@@ -292,13 +318,14 @@ export function NoteSheet({
         {
           label: "另存为新笔记",
           run: () =>
-            void (async () => {
-              const made = await draft!.saveAsNew();
-              await draft!.discard();
-              notify("已另存为新笔记");
-              refreshList();
-              onSwitch(made.note_id);
-            })().catch((error: unknown) => notify(errorMessage(error))),
+            void draft!.saveAsNew().then(
+              (made) => {
+                notify("已另存为新笔记");
+                refreshList();
+                onSwitch(made.note_id);
+              },
+              (error: unknown) => notify(errorMessage(error)),
+            ),
         },
         {
           label: "放弃我的修改",

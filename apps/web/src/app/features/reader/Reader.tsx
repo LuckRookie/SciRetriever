@@ -798,12 +798,15 @@ export default function Reader() {
           (note) => note.note_id === leafNoteId && !note.removed_at,
         ) ?? null)
       : null;
-  /** Notes just made here, not yet in the list read before them. */
+  /**
+   * Notes just made here, not yet in the list read before them, each under
+   * its paper (`paper|note`): one paper's note never stands on another's desk.
+   */
   const madeNotes = useRef(new Set<string>());
   const leafNote =
     (leafNoteId === "new" && !readOnly) ||
     !!leafNoteSummary ||
-    (!!leafNoteId && madeNotes.current.has(leafNoteId));
+    (!!leafNoteId && madeNotes.current.has(`${id}|${leafNoteId}`));
   const leafKindNow: LeafKind | "note" | null = leafFile
     ? leafKind(leafFile)
     : leafNote
@@ -2157,24 +2160,51 @@ export default function Reader() {
     // Once per paper, when its list is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listRead, id]);
-  /** A blank sheet's first save: the address names the note it became. */
+  /**
+   * The sheet on the desk, under its paper and note (`paper|note`): another
+   * paper is always another sheet. A blank sheet keeps its sheet when its
+   * first save names the note it became.
+   */
   const noteSessions = useRef(new Map<string, string>()),
     noteCount = useRef(0);
-  if (leafNoteId === "new" && !noteSessions.current.has("new"))
-    noteSessions.current.set("new", `new-${++noteCount.current}`);
+  if (leafNoteId === "new" && !noteSessions.current.has(`${id}|new`))
+    noteSessions.current.set(`${id}|new`, `${id}|new-${++noteCount.current}`);
   const noteSession = leafNoteId
-    ? (noteSessions.current.get(leafNoteId) ?? leafNoteId)
+    ? (noteSessions.current.get(`${id}|${leafNoteId}`) ?? `${id}|${leafNoteId}`)
     : "";
-  const noteCreated = (note: { note_id: string }) => {
-    madeNotes.current.add(note.note_id);
-    const session = noteSessions.current.get("new");
-    if (session) noteSessions.current.set(note.note_id, session);
-    noteSessions.current.delete("new");
+  /**
+   * A blank sheet of `paper` became a note while on the desk: the address
+   * names it, only while it still names that paper's blank sheet.
+   */
+  const noteCreated = (paper: string, note: { note_id: string }) => {
+    madeNotes.current.add(`${paper}|${note.note_id}`);
+    const session = noteSessions.current.get(`${paper}|new`);
+    if (session) noteSessions.current.set(`${paper}|${note.note_id}`, session);
+    noteSessions.current.delete(`${paper}|new`);
+    const now = new URL(location.href).searchParams;
+    if (now.get("literature") !== paper || now.get("attachment") !== "note:new")
+      return;
+    // The same sheet, named: not a navigation, so no guard is asked.
     navigate(
       { attachment: `note:${note.note_id}` },
       { replace: true, force: true },
     );
   };
+  /**
+   * Left, and the note's writing could not be saved (page specs “离开时”):
+   * said, with the way back to the draft, which the page keeps.
+   */
+  const noteLost = (paper: string, noteId: string | null) =>
+    toast({
+      message: "笔记的修改未能保存",
+      action: {
+        label: "回到笔记",
+        onPress: () =>
+          readerActions.current.openPaper(paper, undefined, {
+            attachment: `note:${noteId ?? "new"}`,
+          }),
+      },
+    });
   const [noteOutline, setNoteOutline] = useState<ReaderOutlineEntry[]>([]);
   /** Which page the 记 ball goes back to from the pair (1.9). */
   const noteBack = useRef<"first" | "second">("first");
@@ -4095,10 +4125,11 @@ export default function Reader() {
                 placement={leafPlacement}
                 onClose={closeLeaf}
                 onSwitch={(note) => {
-                  if (note) madeNotes.current.add(note);
+                  if (note) madeNotes.current.add(`${id}|${note}`);
                   navigate({ attachment: `note:${note ?? "new"}` });
                 }}
-                onCreated={noteCreated}
+                onCreated={(note) => noteCreated(id, note)}
+                onLost={(note) => noteLost(id, note)}
                 notify={notify}
                 fontSize={fontSize}
                 columnEm={columnEm}
