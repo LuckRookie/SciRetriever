@@ -1,9 +1,10 @@
 {
-  "algorithm": 2,
+  "algorithm": 3,
   "limits": {
     "file": 600,
     "function": 150,
-    "window": 12
+    "window": 12,
+    "testFile": 1500
   },
   "fileLines": {
     "apps/browser-extension/src/popup.ts": 672,
@@ -44,7 +45,7 @@
     "apps/server/src/entry/database-completion.ts": 1392,
     "apps/server/src/entry/discovery.ts": 1755,
     "apps/server/src/entry/import-sessions.ts": 5630,
-    "apps/server/src/entry/intake-file-items.ts": 836,
+    "apps/server/src/entry/intake-file-items.ts": 812,
     "apps/server/src/entry/pdf-acquisition.ts": 1379,
     "apps/server/src/entry/query-operations.ts": 811,
     "apps/server/src/entry/suzuki-citation-recovery.ts": 1038,
@@ -105,7 +106,7 @@
     "apps/server/src/translation/translated-page.ts": 1278,
     "apps/server/src/workbench/access.ts": 1209,
     "apps/server/src/workbench/account-store.ts": 2115,
-    "apps/server/src/workbench/http.ts": 4691,
+    "apps/server/src/workbench/http.ts": 4659,
     "apps/server/src/workbench/portal-http.ts": 2174,
     "apps/server/src/workbench/production-session.ts": 876,
     "apps/server/src/workbench/session.ts": 1799,
@@ -406,10 +407,10 @@
     "apps/server/src/workbench/account-store.ts#AccountStore.open": 195,
     "apps/server/src/workbench/data-root-fs.ts#validateAndPrepareDataRoot": 167,
     "apps/server/src/workbench/http.ts#validUiLocation": 175,
-    "apps/server/src/workbench/http.ts#startWorkbenchHttp": 2166,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp": 2114,
     "apps/server/src/workbench/http.ts#startWorkbenchHttp.createServer()": 169,
-    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle": 1734,
-    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle.withActivity()": 1579,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle": 1682,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle.withActivity()": 1527,
     "apps/server/src/workbench/http.ts#createQueryHttpHandler": 1224,
     "apps/server/src/workbench/http.ts#createQueryHttpHandler.handle": 1014,
     "apps/server/src/workbench/http.ts#createQueryHttpHandler.handle~2": 184,
@@ -528,7 +529,31 @@
     "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
     "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
   },
-  "repeatedLines": 2987,
+  "repeatedLines": 2873,
+  "testFileLines": {
+    "apps/server/test/application-assembly.test.ts": 2306,
+    "apps/server/test/browser-article-flow.test.ts": 3890,
+    "apps/server/test/browser-cdp-owner.test.ts": 2430,
+    "apps/server/test/discovery-intake-segments.test.ts": 1535,
+    "apps/server/test/document-layers.test.ts": 2554,
+    "apps/server/test/document-read.test.ts": 1789,
+    "apps/server/test/document-translation.test.ts": 1533,
+    "apps/server/test/duplicates.test.ts": 1806,
+    "apps/server/test/extraction-delivery.test.ts": 1907,
+    "apps/server/test/import-sessions.test.ts": 1815,
+    "apps/server/test/installed-public-journey.test.ts": 1575,
+    "apps/server/test/intake-file-items-http.test.ts": 2260,
+    "apps/server/test/intake-recognition.test.ts": 1735,
+    "apps/server/test/intake-withdrawal.test.ts": 1832,
+    "apps/server/test/portal-quotas.test.ts": 1673,
+    "apps/server/test/portal-share-and-choose.test.ts": 1548,
+    "apps/server/test/retrieval-context.test.ts": 1720,
+    "apps/server/test/scale-acceptance.mjs": 2875,
+    "apps/server/test/translated-page.test.ts": 2224,
+    "apps/web/test/next-reader-translation-cover.test.ts": 1629,
+    "apps/web/test/reader-smoothness.test.ts": 1768
+  },
+  "testRepeatedLines": 4152,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",
@@ -1560,6 +1585,82 @@
     ],
     "apps/web/src/reading/transport.ts": [
       "AnnotationText"
+    ],
+    "apps/server/test/content-fixture.ts": [
+      "artifact"
+    ],
+    "apps/server/test/core-processing-fixture.ts": [
+      "LayersTranslationDocumentInput",
+      "LayersTranslationSectionInput",
+      "layersCallOf",
+      "layersNotes",
+      "sentencesOf"
+    ],
+    "apps/server/test/parser-application-fixture.ts": [
+      "ApplicationOptions"
+    ],
+    "apps/server/test/parser-fixture-types.ts": [
+      "ParserPublication",
+      "StagedParserOutput"
+    ],
+    "apps/server/test/scale-acceptance.mjs": [
+      "catalog",
+      "client",
+      "fixture",
+      "folder",
+      "measure",
+      "prepareTaskCheckpoint",
+      "root",
+      "spawn",
+      "stats",
+      "stop",
+      "taskCheckpointFile",
+      "taskCheckpointStamp"
+    ],
+    "apps/server/test/scale-fixture.ts": [
+      "ScaleOutcome",
+      "ScalePaper",
+      "ScalePauseInterval"
+    ],
+    "apps/server/test/scale-library-fixture.ts": [
+      "ScaleLibraryOptions"
+    ],
+    "apps/server/test/scale-library-materials.ts": [
+      "scaleLibraryPdf"
+    ],
+    "apps/server/test/scale-wal.mjs": [
+      "walReadLocks"
+    ],
+    "apps/server/test/screencast-loopback-fixture.ts": [
+      "SCREENCAST_TEST_PAGE"
+    ],
+    "apps/server/test/zotero-fixture.ts": [
+      "ANNOTATIONS",
+      "BOOK"
+    ],
+    "apps/web/test/component-harness.tsx": [
+      "default"
+    ],
+    "apps/web/test/design-audit-fixture.ts": [
+      "DesignControlAudit"
+    ],
+    "apps/web/test/design-samples-fixture.ts": [
+      "DESIGN_SAMPLE_GAPS",
+      "longReadingText",
+      "seedDesignSamples"
+    ],
+    "apps/web/test/design-samples-pages.ts": [
+      "DesignSamplePage"
+    ],
+    "apps/web/test/draft-fixture.ts": [
+      "DRAFT_TEXT"
+    ],
+    "apps/web/test/portal-fixture.ts": [
+      "Portal"
+    ],
+    "apps/web/test/stored-layers.ts": [
+      "LAYERS_TABLE",
+      "LayersOptions"
     ]
   }
 }

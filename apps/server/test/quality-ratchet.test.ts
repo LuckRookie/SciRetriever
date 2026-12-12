@@ -6,6 +6,8 @@ interface Measured {
   fileLines: Record<string, number>;
   functions: Record<string, number>;
   repeatedLines: number;
+  testFileLines: Record<string, number>;
+  testRepeatedLines: number;
   unusedExports: Record<string, string[]>;
 }
 interface Core {
@@ -135,4 +137,26 @@ test("an export no other module imports is new only once", () => {
   expect(core.compare(measured, measure(added)).worse).toEqual([
     "apps/a/src/lib.ts: export no other module imports: more",
   ]);
+});
+
+test("tests: files over 1,500 lines only shrink, repeats do not grow, helpers are used", () => {
+  const at = { "apps/a/test/x.test.ts": pad(1500) };
+  expect(measure(at).testFileLines).toEqual({});
+  expect(worse(at, { "apps/a/test/x.test.ts": pad(1501) }).worse).toEqual([
+    "apps/a/test/x.test.ts: 1501 lines (new over 1500)",
+  ]);
+  // No function limit in tests: a long describe body is not an item.
+  expect(
+    measure({ "apps/a/test/f.test.ts": fn("cases", 400) }).functions,
+  ).toEqual({});
+  const twice = body(14, "t");
+  expect(
+    worse(
+      { "apps/a/test/a.test.ts": twice },
+      { "apps/a/test/a.test.ts": twice, "apps/a/test/b.test.ts": twice },
+    ).worse,
+  ).toEqual(["repeated test lines 0 → 14"]);
+  expect(
+    worse({}, { "apps/a/test/h.ts": "export const unused = 1;\n" }).worse,
+  ).toEqual(["apps/a/test/h.ts: export no other module imports: unused"]);
 });

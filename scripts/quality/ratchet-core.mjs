@@ -3,13 +3,23 @@
 import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
 
-export const ALGORITHM = 2;
-export const LIMITS = Object.freeze({ file: 600, function: 150, window: 12 });
+export const ALGORITHM = 3;
+export const LIMITS = Object.freeze({
+  file: 600,
+  function: 150,
+  window: 12,
+  testFile: 1500,
+});
 
 export const isCode = (file) =>
   /\.(ts|tsx|mts|mjs)$/.test(file) && !file.endsWith(".d.ts");
 export const isSource = (file) =>
   /^(apps\/[^/]+|packages\/[^/]+)\/src\//.test(file) && isCode(file);
+// Tests have their own looser file limit and no function limit (a describe
+// body is one long function); helpers beside them must still be used.
+export const isTest = (file) =>
+  /^(apps\/[^/]+|packages\/[^/]+)\/test\//.test(file) && isCode(file);
+const isTestHelper = (file) => isTest(file) && !/\.test\.[cm]?tsx?$/.test(file);
 
 const lineCount = (text) =>
   text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
@@ -299,14 +309,29 @@ export function measure(files, options) {
     Object.assign(functions, longFunctions(file, text));
   }
   const repeated = repeatedLines(sourceTexts);
+  const tests = [...files.keys()].filter(isTest).sort();
+  const testFileLines = {};
+  const testTexts = new Map();
+  for (const file of tests) {
+    const text = files.get(file);
+    testTexts.set(file, text);
+    const lines = lineCount(text);
+    if (lines > LIMITS.testFile) testFileLines[file] = lines;
+  }
+  const testRepeated = repeatedLines(testTexts);
   return {
     algorithm: ALGORITHM,
     limits: LIMITS,
     fileLines,
     functions,
     repeatedLines: repeated.total,
-    repeatedBlocks: repeated.blocks,
-    unusedExports: unusedExports(files, { ...options, sources }),
+    repeatedBlocks: [...repeated.blocks, ...testRepeated.blocks],
+    testFileLines,
+    testRepeatedLines: testRepeated.total,
+    unusedExports: unusedExports(files, {
+      ...options,
+      sources: [...sources, ...tests.filter(isTestHelper)],
+    }),
   };
 }
 
@@ -353,12 +378,24 @@ export function compare(baseline, current) {
   };
   sized("lines", baseline.fileLines, current.fileLines, LIMITS.file);
   sized("lines", baseline.functions, current.functions, LIMITS.function);
+  sized(
+    "lines",
+    baseline.testFileLines,
+    current.testFileLines,
+    LIMITS.testFile,
+  );
   if (current.repeatedLines > baseline.repeatedLines)
     worse.push(
       `repeated source lines ${baseline.repeatedLines} → ${current.repeatedLines}`,
     );
   else if (current.repeatedLines < baseline.repeatedLines)
     better.push("repeated lines");
+  if (current.testRepeatedLines > baseline.testRepeatedLines)
+    worse.push(
+      `repeated test lines ${baseline.testRepeatedLines} → ${current.testRepeatedLines}`,
+    );
+  else if (current.testRepeatedLines < baseline.testRepeatedLines)
+    better.push("repeated test lines");
   for (const [file, names] of Object.entries(current.unusedExports)) {
     const before = new Set(baseline.unusedExports[file] ?? []);
     const added = names.filter((name) => !before.has(name));
