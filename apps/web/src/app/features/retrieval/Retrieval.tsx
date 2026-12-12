@@ -2,7 +2,6 @@ import {
   parseDocumentReadRequest,
   parseDocumentReadResult,
   parseKnowledgeContextBundle,
-  parseKnowledgeContextRequest,
   type KnowledgeContextItem,
   type KnowledgeContextRequest,
 } from "@sciretriever/contracts";
@@ -52,6 +51,7 @@ import {
   useIndexStatus,
   type AnswerIndex,
 } from "./IndexLine.js";
+import { retrievalRequest, type RetrievalDraft } from "./request.js";
 import "./retrieval.css";
 // Saved operator results are searched here too; the list lives with the results.
 const ResultList = lazy(() =>
@@ -61,13 +61,7 @@ const ResultList = lazy(() =>
 );
 
 interface State {
-  draft: {
-    query: string;
-    scope: string;
-    kinds: string;
-    count: string;
-    bytes: string;
-  };
+  draft: RetrievalDraft;
   items: readonly KnowledgeContextItem[];
   current: KnowledgeContextRequest | null;
   next: string | null;
@@ -153,7 +147,11 @@ function TextRetrieval({ header }: { header: ReactNode }) {
   const [state, setState] = useState(() => sessions.get(api) ?? initial()),
     [busy, setBusy] = useState(false),
     [slow, setSlow] = useState(false),
-    [error, setError] = useState<string | null>(null);
+    // A failed search, and whether it was “继续查找”: 重试 asks for the
+    // same page again rather than starting over.
+    [error, setError] = useState<{ message: string; append: boolean } | null>(
+      null,
+    );
   const active = useRef<AbortController | null>(null),
     serial = useRef(0);
   const index = useIndexStatus(state.answerIndex),
@@ -190,39 +188,17 @@ function TextRetrieval({ header }: { header: ReactNode }) {
       if (version === serial.current) setSlow(true);
     }, 3000);
     try {
-      const ids =
-        state.draft.scope === "selection"
-          ? [...shell.selected]
-          : state.draft.scope === "query"
-            ? await scopeIds(api, route.query, route.sort, controller.signal)
-            : [];
-      const request =
-        append && state.current && state.next
-          ? parseKnowledgeContextRequest({
-              ...state.current,
-              continuation: state.next,
-            })
-          : parseKnowledgeContextRequest({
-              schema_version: 3,
-              query: state.draft.query,
-              scope:
-                state.draft.scope === "library"
-                  ? { kind: "library" }
-                  : { kind: "literatures", literature_ids: ids },
-              kinds:
-                state.draft.kinds === "source"
-                  ? ["metadata", "document"]
-                  : state.draft.kinds === "knowledge"
-                    ? ["knowledge"]
-                    : ["metadata", "document", "knowledge"],
-              versions: { kind: "default" },
-              budget: {
-                max_items: Number(state.draft.count),
-                max_bytes: Number(state.draft.bytes),
-                token_limit: null,
-              },
-              continuation: null,
-            });
+      const request = await retrievalRequest(
+        append,
+        state,
+        state.draft,
+        async () =>
+          state.draft.scope === "selection"
+            ? [...shell.selected]
+            : state.draft.scope === "query"
+              ? await scopeIds(api, route.query, route.sort, controller.signal)
+              : [],
+      );
       const bundle = await queries.fetchQuery({
         queryKey: ["retrieval", request],
         queryFn: async ({ signal }) => {
@@ -265,7 +241,7 @@ function TextRetrieval({ header }: { header: ReactNode }) {
       });
     } catch (error) {
       if (version === serial.current && !controller.signal.aborted)
-        setError(errorMessage(error));
+        setError({ message: errorMessage(error), append });
     } finally {
       clearTimeout(slowTimer);
       if (version === serial.current && !controller.signal.aborted) {
@@ -420,9 +396,9 @@ function TextRetrieval({ header }: { header: ReactNode }) {
         </p>
         {error && (
           <ErrorNotice
-            message={`检索未完成：${error}`}
+            message={`检索未完成：${error.message}`}
             retained="保留上一次结果与已选择的上下文。"
-            onRetry={() => run()}
+            onRetry={() => run(error.append)}
           />
         )}
         <div className="retrieval-results" role="region" aria-label="检索结果">

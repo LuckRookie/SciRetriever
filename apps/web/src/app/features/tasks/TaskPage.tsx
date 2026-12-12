@@ -1,7 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, IconButton, PageHeader, Tabs } from "../../components/index.js";
-import { accountUsage, QUOTA_LABELS, useAccount } from "../../data/accounts.js";
+import {
+  accountUsage,
+  openQuotaWarnings,
+  QUOTA_LABELS,
+  quotaWarningKey,
+  useAccount,
+} from "../../data/accounts.js";
 import { preferences } from "../../data/preferences.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
@@ -50,7 +56,8 @@ export const taskTabs: readonly string[] = TASK_TABS.map((tab) => tab.id);
 /**
  * 本月某类额度已用 80% (page specs “任务与 Agent 会话”; technical 10, 11.5):
  * one line a kind at the top of the task page, until closed; closed, it
- * stays closed for the month on this browser (the key names the month).
+ * stays closed for the month for this account on this browser, and 已用完
+ * still shows after 已用 80% was closed (see `quotaWarningKey`).
  */
 function QuotaWarnings() {
   const api = useApi();
@@ -62,15 +69,14 @@ function QuotaWarnings() {
     refetchInterval: (query) => pacedInterval(query, 30_000),
   });
   const [, redraw] = useState(0);
-  const key = (category: string) =>
-    `quota-warning-closed:${usage.data?.month ?? ""}:${category}`;
-  const rows = (usage.data?.categories ?? []).filter(
-    (row) =>
-      row.warning &&
-      !usage.data?.own[row.category] &&
-      preferences.read(key(row.category)) !== "1",
+  const owner = account?.id ?? "";
+  const rows = openQuotaWarnings(
+    usage.data,
+    owner,
+    (key) => preferences.read(key) === "1",
   );
-  if (!rows.length) return null;
+  if (!rows.length || !usage.data) return null;
+  const month = usage.data.month;
   return (
     <div className="task-quota-warnings">
       {rows.map((row) => (
@@ -92,7 +98,7 @@ function QuotaWarnings() {
             aria-label="关闭这条提示"
             icon={<Icon name="close" />}
             onPress={() => {
-              preferences.write(key(row.category), "1");
+              preferences.write(quotaWarningKey(owner, month, row), "1");
               redraw((n) => n + 1);
             }}
           />

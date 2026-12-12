@@ -518,17 +518,23 @@ describe("paper tabs (spec 1.8.3)", () => {
   it("keeps the open tabs in session storage and reads back only what is valid (T14)", () => {
     const store = new Map<string, string>();
     const storage = {
+      get length() {
+        return store.size;
+      },
+      key: (index: number) => [...store.keys()][index] ?? null,
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
     } as unknown as Storage;
-    saveTabs(abc, storage);
-    expect(loadTabs(storage)).toEqual(abc);
+    saveTabs(abc, "library", storage);
+    expect(loadTabs("library", storage)).toEqual(abc);
     store.set(
-      "sciretriever:reader:tabs:v1",
+      "sciretriever:reader:tabs:v2:library",
       '[{"id":1},{"id":"x","title":"X"}]',
     );
-    expect(loadTabs(storage)).toEqual([
+    expect(loadTabs("library", storage)).toEqual([
       { id: "x", title: "X", mode: undefined, source: {} },
     ]);
   });
+
 });

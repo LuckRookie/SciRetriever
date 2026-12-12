@@ -293,6 +293,32 @@ function readUsage(value: unknown): AccountUsage | null {
     },
   };
 }
+/**
+ * Where a closed 用量提醒 is remembered (technical 10, 11.5): per account,
+ * month, kind and line, so another account on this browser still sees its
+ * own, and closing 已用 80% leaves 已用完 to show when it comes.
+ */
+export function quotaWarningKey(
+  account: string,
+  month: string,
+  row: Pick<CategoryUsage, "category" | "exhausted">,
+): string {
+  return `quota-warning-closed:${account}:${month}:${row.category}:${row.exhausted ? "100" : "80"}`;
+}
+/** The 用量提醒 to show: kinds counted here at 80% or more, not closed by this account. */
+export function openQuotaWarnings(
+  usage: AccountUsage | null | undefined,
+  account: string,
+  closed: (key: string) => boolean,
+): CategoryUsage[] {
+  if (!usage) return [];
+  return usage.categories.filter(
+    (row) =>
+      row.warning &&
+      !usage.own[row.category] &&
+      !closed(quotaWarningKey(account, usage.month, row)),
+  );
+}
 export async function accountUsage(
   api: ApiClient,
   signal?: AbortSignal,

@@ -285,50 +285,62 @@ function Login() {
   const [username, setUsername] = useState(""),
     [password, setPassword] = useState(""),
     [pending, setPending] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    // The status could not be read: which form to show is not known yet.
+    [unknown, setUnknown] = useState(false),
+    [checking, setChecking] = useState(false);
   const input = useRef<HTMLInputElement>(null),
     busy = useRef(false),
-    controller = useRef(new AbortController());
+    controller = useRef(new AbortController()),
+    check = useRef(() => {});
   const enter = () =>
     location.replace(loginDestination(location.search, location.origin));
   useEffect(() => {
     const unbindTheme = bindTheme(readTheme());
     const stop = controller.current;
-    void loginStatus(stop.signal)
-      .then(async (value) => {
-        if (stop.signal.aborted) return;
-        if (value.authenticated && !value.mustChangePassword) {
-          // A service with accounts sends a page whose library does not
-          // open here with `library=<code>`; the portal says why.
-          const asked = new URLSearchParams(location.search).get("library");
-          const problem = value.accounts
-            ? await libraryProblem(stop.signal).catch(() => null)
-            : null;
+    check.current = () => {
+      setChecking(true);
+      void loginStatus(stop.signal)
+        .then(async (value) => {
           if (stop.signal.aborted) return;
-          if (value.accounts && (asked || problem?.failed))
+          setUnknown(false);
+          if (value.authenticated && !value.mustChangePassword) {
+            // A service with accounts sends a page whose library does not
+            // open here with `library=<code>`; the portal says why.
+            const asked = new URLSearchParams(location.search).get("library");
+            const problem = value.accounts
+              ? await libraryProblem(stop.signal).catch(() => null)
+              : null;
+            if (stop.signal.aborted) return;
+            if (value.accounts && (asked || problem?.failed))
+              setStatus({
+                accounts: true,
+                change: false,
+                library: {
+                  code: problem?.code ?? asked,
+                  reason: problem?.reason ?? null,
+                },
+              });
+            else
+              location.replace(
+                loginDestination(location.search, location.origin),
+              );
+          } else
             setStatus({
-              accounts: true,
-              change: false,
-              library: {
-                code: problem?.code ?? asked,
-                reason: problem?.reason ?? null,
-              },
+              accounts: value.accounts,
+              change: value.authenticated && value.mustChangePassword,
             });
-          else
-            location.replace(
-              loginDestination(location.search, location.origin),
-            );
-        } else
-          setStatus({
-            accounts: value.accounts,
-            change: value.authenticated && value.mustChangePassword,
-          });
-      })
-      .catch(() => {
-        // Explicit sign-in presents connection errors without hiding the
-        // form; until the status is known, the single-library form shows.
-        if (!stop.signal.aborted) setStatus({ accounts: false, change: false });
-      });
+        })
+        .catch(() => {
+          // Neither form is right until the status is known: a password
+          // alone fails behind the account portal (page specs “登录”).
+          if (!stop.signal.aborted) setUnknown(true);
+        })
+        .finally(() => {
+          if (!stop.signal.aborted) setChecking(false);
+        });
+    };
+    check.current();
     return () => {
       unbindTheme();
       stop.abort();
@@ -348,6 +360,20 @@ function Login() {
           <NewPassword onDone={enter} />
         ) : status?.library ? (
           <LibraryUnavailable problem={status.library} onEnter={enter} />
+        ) : unknown && !status ? (
+          <>
+            <h1>打开文献库</h1>
+            <p className="auth-error" role="alert">
+              暂时无法确认登录方式。
+            </p>
+            <Button
+              variant="primary"
+              isPending={checking}
+              onPress={() => check.current()}
+            >
+              {checking ? "正在确认…" : "重试"}
+            </Button>
+          </>
         ) : (
           <>
             <h1>打开文献库</h1>
@@ -360,7 +386,13 @@ function Login() {
               aria-busy={status === null}
               onSubmit={(event) => {
                 event.preventDefault();
-                if (busy.current || !password || (accounts && !username))
+                // Until the status is known, which credentials to send is not.
+                if (
+                  busy.current ||
+                  !status ||
+                  !password ||
+                  (accounts && !username)
+                )
                   return;
                 busy.current = true;
                 setPending(true);
@@ -439,6 +471,7 @@ function Login() {
                 type="submit"
                 variant="primary"
                 isPending={pending}
+                isDisabled={!status}
               >
                 {pending ? "正在登录…" : "进入文献库"}
               </Button>

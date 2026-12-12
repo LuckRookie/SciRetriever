@@ -166,3 +166,72 @@ it.each(["no-preference", "reduce"] as const)(
   },
   60000,
 );
+
+it("waits for a known login status before showing a form, and retries it, so a portal never gets the single-library form (review F11)", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "sciretriever-react-auth-"));
+  const session = new ProductionWorkbenchSession(null, undefined);
+  const browser = await chromium.launch({
+    ...(process.env.SCIRETRIEVER_BROWSER_EXECUTABLE
+      ? { executablePath: process.env.SCIRETRIEVER_BROWSER_EXECUTABLE }
+      : {}),
+    headless: true,
+  });
+  let server: Awaited<ReturnType<typeof startWorkbenchHttp>> | undefined;
+  try {
+    await promisify(execFile)(process.execPath, [
+      "--input-type=module",
+      "-e",
+      "import { buildAuthAssets } from './scripts/build-react-assets.mjs'; await buildAuthAssets(process.argv[1]);",
+      directory,
+    ]);
+    const assets = new Map(await nextAssets());
+    for (const [path, asset] of await loadAuthAssets(
+      pathToFileURL(`${directory}/`),
+    ))
+      assets.set(path, asset);
+    server = await startWorkbenchHttp({
+      session,
+      assets,
+      access: workbenchTestAccess,
+    });
+    const page = await browser.newPage();
+    const errors: string[] = [],
+      logins: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/auth/login")
+        logins.push(request.method());
+    });
+    // The first status read fails; the next says this is an account portal.
+    let reads = 0;
+    await page.route("**/auth/status", (route) =>
+      ++reads === 1
+        ? route.fulfill({ status: 503, body: "{}" })
+        : route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              required: true,
+              accounts: true,
+              authenticated: false,
+            }),
+          }),
+    );
+    await page.goto(`${server.origin}/auth`);
+    await page.getByText("暂时无法确认登录方式。").waitFor();
+    expect(await page.getByLabel("密码或 API key").count()).toBe(0);
+    expect(await page.getByLabel("密码", { exact: true }).count()).toBe(0);
+    await page.getByRole("button", { name: "重试" }).click();
+    await page.getByLabel("用户名", { exact: true }).waitFor();
+    await page.getByLabel("密码", { exact: true }).waitFor();
+    expect(await page.getByText("暂时无法确认登录方式。").count()).toBe(0);
+    expect(reads).toBe(2);
+    expect(logins).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await server?.close();
+    await session.close();
+    await browser.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60000);

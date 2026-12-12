@@ -102,6 +102,7 @@ import {
 import { useIntakeBatch } from "../../data/intake-batches.js";
 import { AcquireDialog, type AcquireScope } from "./AcquireDialog.js";
 import { ScopeTerms } from "./ScopeTerms.js";
+import { previewSubject, searchSections } from "./shown.js";
 import { useShell } from "../../shell/context.js";
 import { useProgressOf } from "../../data/progress.js";
 import {
@@ -649,23 +650,18 @@ export default function Library() {
     enabled: sectioned && api.workspace.readiness === "ready",
   });
   const libraryRows = sectioned ? libraryHits.data?.items : undefined;
-  const items = useMemo(() => {
-    if (!sectioned) return hits;
-    const own = libraryRows ?? [];
-    const shown = new Set(own.map((item) => item.literature.literature_id));
-    return [
-      ...own,
-      ...hits.filter(
-        (item) =>
-          // A candidate added to the library on this page stays in its place.
-          (item.collected === false ||
-            collectedNow.has(item.literature.literature_id)) &&
-          !shown.has(item.literature.literature_id),
-      ),
-    ];
-  }, [sectioned, hits, libraryRows, collectedNow]);
+  // The library's section could not be read: said there, never “无符合条件”.
+  const libraryFailed = sectioned && libraryHits.isError && !libraryHits.data;
+  const sections = useMemo(
+    () =>
+      sectioned
+        ? searchSections(hits, libraryRows, libraryFailed, collectedNow)
+        : null,
+    [sectioned, hits, libraryRows, libraryFailed, collectedNow],
+  );
+  const items = sections?.items ?? hits;
   /** Where the candidates begin among the rows; the library's hits come before. */
-  const candidatesFrom = sectioned ? (libraryRows?.length ?? 0) : null;
+  const candidatesFrom = sections?.candidatesFrom ?? null;
   // The current row: the one chosen here, else the one left for the reader;
   // beside the right column, else the first. Never a paper that is not
   // among the rows.
@@ -726,6 +722,10 @@ export default function Library() {
   const sortRefused =
     next.error instanceof ApiError &&
     next.error.code === LIBRARY_SORT_SCOPE_LIMIT;
+  // A read of the list that failed, said above it (the refused sort and a
+  // lost window have their own ways back).
+  const listFailed =
+    next.isError && !sortRefused && !isWindowInvalid(next.error);
   const allowedSort = viewSort(route.query);
   /**
    * A working set's own order, newest first (ADR 0065 §6.4): folders,
@@ -2428,15 +2428,18 @@ export default function Library() {
         <div className="library-controls-rest">{controlsRest}</div>
       )}
       <LayoutGroup className="library-results-region">
-        {next.isError &&
-          !attachmentsShown &&
-          !sortRefused &&
-          !isWindowInvalid(next.error) && (
-            <ErrorNotice
-              message={errorMessage(next.error)}
-              onRetry={() => void next.refetch()}
-            />
-          )}
+        {listFailed && !attachmentsShown && (
+          <ErrorNotice
+            message={errorMessage(next.error)}
+            onRetry={() => void next.refetch()}
+          />
+        )}
+        {libraryFailed && !listFailed ? (
+          <ErrorNotice
+            message={`文献库里的结果未能读取：${errorMessage(libraryHits.error)}`}
+            onRetry={() => void libraryHits.refetch()}
+          />
+        ) : null}
         {trash && shownKind === "attachments" ? (
           <RemovedAttachments />
         ) : (
@@ -2453,17 +2456,20 @@ export default function Library() {
             candidatesFrom={candidatesFrom}
             candidatesOnly={route.query.collection_scope === "candidates"}
             libraryHead={
-              sectioned && libraryHits.data && libraryHits.data.items.length ? (
+              sectioned && candidatesFrom ? (
                 <>
                   <b>文献库里</b>
-                  <span className="paper-section-count">
-                    {libraryCount(
-                      libraryHits.data.total,
-                      libraryHits.data.truncated,
-                      "篇",
-                    )}
-                  </span>
-                  {libraryHits.data.total > libraryHits.data.items.length ? (
+                  {libraryHits.data ? (
+                    <span className="paper-section-count">
+                      {libraryCount(
+                        libraryHits.data.total,
+                        libraryHits.data.truncated,
+                        "篇",
+                      )}
+                    </span>
+                  ) : null}
+                  {libraryHits.data &&
+                  libraryHits.data.total > libraryHits.data.items.length ? (
                     <Button
                       variant="text"
                       size="compact"
@@ -2481,14 +2487,18 @@ export default function Library() {
               sectioned ? (
                 <>
                   <b>候选</b>
-                  <span className="paper-section-count">
-                    {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
-                    {libraryCount(
-                      Math.max(0, total - (libraryHits.data?.total ?? 0)),
-                      { truncated, incomplete: lowerBound },
-                      "篇",
-                    )}
-                  </span>
+                  {/* Counted against the library's own hits; not said while
+                      those could not be read. */}
+                  {libraryFailed ? null : (
+                    <span className="paper-section-count">
+                      {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
+                      {libraryCount(
+                        Math.max(0, total - (libraryHits.data?.total ?? 0)),
+                        { truncated, incomplete: lowerBound },
+                        "篇",
+                      )}
+                    </span>
+                  )}
                   <span className="paper-section-note">
                     发现任务找到、尚未加入文献库的文献
                   </span>
@@ -2497,7 +2507,9 @@ export default function Library() {
             }
             selectAll={selectAll(false)}
             empty={
-              sortRefused ? (
+              // A read that failed says so above the list; nothing here
+              // claims that nothing matched.
+              listFailed || libraryFailed ? null : sortRefused ? (
                 // The same words as the menu, and the one sort that works.
                 <div className="library-sort-limit" role="status">
                   <p>{SORT_LIMIT_REASON}</p>
@@ -2607,7 +2619,8 @@ export default function Library() {
             scrollKey={scrollKey}
             positions={positions}
             measurements={measurements}
-            pending={next.isPending}
+            // Nothing is said to be empty until both sections are read.
+            pending={next.isPending || (sectioned && libraryHits.isPending)}
             fetching={next.isFetching}
             failed={next.isError}
             placeholder={next.isPlaceholderData}
@@ -3196,8 +3209,13 @@ function LibraryPreview({
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [docked]);
-  const item = preview.data;
+  // What shows, its title and the id each action sends are one record; while
+  // the asked paper is read, the one shown before stays but does nothing.
+  const subject = previewSubject(preview.data, id);
+  const item = subject?.item;
   const title = item ? paperTitle(item) : "";
+  const shownId = subject?.id ?? id;
+  const waiting = !subject?.current || preview.isPlaceholderData;
   return (
     <aside
       ref={panel}
@@ -3234,27 +3252,39 @@ function LibraryPreview({
         <>
           <BibliographyContent
             item={item}
-            attachments={<AttachmentsLine item={item} title={title} />}
+            attachments={
+              <AttachmentsLine item={item} title={title} disabled={waiting} />
+            }
             {...(deleted ? { place: <DeletedLine detail={item} /> } : {})}
             actions={
               <>
                 {/* Not the page's primary: the selection bar and the
                     dialogs have theirs (design core, one primary a page). */}
-                <Button onPress={() => onOpen(id, title)}>打开阅读</Button>
+                <Button
+                  isDisabled={waiting}
+                  onPress={() => onOpen(shownId, title)}
+                >
+                  打开阅读
+                </Button>
                 {deleted ? (
                   mutable ? (
-                    <Button isPending={restoring} onPress={() => onRestore(id)}>
+                    <Button
+                      isDisabled={waiting}
+                      isPending={restoring}
+                      onPress={() => onRestore(shownId)}
+                    >
                       恢复
                     </Button>
                   ) : null
                 ) : mutable && item.literature.status === "UNREVIEWED" ? (
                   <Button
+                    isDisabled={waiting}
                     disabledReason={
                       item.needs_manual_pdf
                         ? "自动途径都已试过，没找到 PDF"
                         : undefined
                     }
-                    onPress={() => onAcquire(id, title)}
+                    onPress={() => onAcquire(shownId, title)}
                   >
                     获取 PDF
                   </Button>
@@ -3278,9 +3308,12 @@ function LibraryPreview({
 function AttachmentsLine({
   item,
   title,
+  disabled,
 }: {
   item: LiteratureSearchItem;
   title: string;
+  /** The preview is still reading another paper. */
+  disabled: boolean;
 }) {
   const shell = useShell();
   const id = item.literature.literature_id;
@@ -3294,6 +3327,7 @@ function AttachmentsLine({
       <Button
         variant="text"
         size="compact"
+        isDisabled={disabled}
         onPress={() => openAttachmentsTab(shell.openPaper, { id, title })}
       >
         {text}

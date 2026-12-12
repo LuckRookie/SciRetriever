@@ -106,6 +106,7 @@ import {
   recordClose,
   reopenTabs,
   saveTabs,
+  tabsOwner,
   tabsToClose,
   unsavedPapers,
   usedOrder,
@@ -332,7 +333,9 @@ function Workspace({ api }: { api: ApiClient }) {
     [selected, setSelected] = useState<ReadonlySet<string>>(new Set()),
     [reading] = useState(createReadingState),
     // Spec 1.8.3: after a reload the open tabs come back from session storage.
-    [tabs, setTabs] = useState<PaperTab[]>(loadTabs),
+    // Kept per account, so another account signing in here sees none of them.
+    [tabsKey] = useState(() => tabsOwner(api.actor, api.accounts)),
+    [tabs, setTabs] = useState<PaperTab[]>(() => loadTabs(tabsKey)),
     [closed, setClosed] = useState<ClosedTabs[]>([]),
     [tabMenu, setTabMenu] = useState<ContextMenuRequest | null>(null),
     // The sidebar docked beside the page, as the person left it (page specs
@@ -907,7 +910,7 @@ function Workspace({ api }: { api: ApiClient }) {
       window.removeEventListener("pointermove", move);
     };
   }, [readerPage, readerFocus]);
-  useEffect(() => saveTabs(tabs), [tabs]);
+  useEffect(() => saveTabs(tabs, tabsKey), [tabs, tabsKey]);
   // The order tabs were used in, for the one that follows a close (spec 1.8.3).
   const used = useRef<string[]>([]);
   useEffect(() => {

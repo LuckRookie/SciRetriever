@@ -111,18 +111,62 @@ export function cycleTab(
 /** Papers whose proofread text has unsaved edits: a batch close leaves them open. */
 export const unsavedPapers = new Set<string>();
 
-const SESSION_KEY = "sciretriever:reader:tabs:v1";
-/** Spec 1.8.3 “刷新之后”: the open tabs and their order, for this browser tab only. */
-export function saveTabs(tabs: readonly PaperTab[], storage = sessionStore()) {
+/** Before tabs were kept per account: read by no one, removed on sight. */
+const LEGACY_KEY = "sciretriever:reader:tabs:v1";
+const SESSION_PREFIX = "sciretriever:reader:tabs:v2:";
+/**
+ * Whose tabs these are: the account behind a shared service (its actor is
+ * `account:<id>/web-session:<session>`), the one library otherwise; null
+ * when the page does not know who is signed in, and then nothing is kept.
+ * The session part is left out, so signing in again after the session ran
+ * out brings the same person's tabs back.
+ */
+export function tabsOwner(actor: string, accounts: boolean): string | null {
+  const account = /^account:([^/]+)\//u.exec(actor)?.[1];
+  if (account) return `account:${account}`;
+  return !accounts && actor ? "library" : null;
+}
+/**
+ * Spec 1.8.3 “刷新之后”: the open tabs and their order, for this browser tab
+ * and this account only (another account signing in here sees none of them).
+ */
+export function saveTabs(
+  tabs: readonly PaperTab[],
+  owner: string | null,
+  storage = sessionStore(),
+) {
+  if (!owner) return;
   try {
-    storage?.setItem(SESSION_KEY, JSON.stringify(tabs));
+    storage?.setItem(SESSION_PREFIX + owner, JSON.stringify(tabs));
   } catch {
     /* Session storage is optional. */
   }
 }
-export function loadTabs(storage = sessionStore()): PaperTab[] {
+/**
+ * The owner's tabs; every other account's kept tabs in this browser tab are
+ * removed. Unknown owner: none, and nothing is touched.
+ */
+export function loadTabs(
+  owner: string | null,
+  storage = sessionStore(),
+): PaperTab[] {
+  if (!owner) return [];
   try {
-    const value: unknown = JSON.parse(storage?.getItem(SESSION_KEY) ?? "[]");
+    if (storage) {
+      const others: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (
+          key === LEGACY_KEY ||
+          (key?.startsWith(SESSION_PREFIX) && key !== SESSION_PREFIX + owner)
+        )
+          others.push(key);
+      }
+      for (const key of others) storage.removeItem(key);
+    }
+    const value: unknown = JSON.parse(
+      storage?.getItem(SESSION_PREFIX + owner) ?? "[]",
+    );
     if (!Array.isArray(value)) return [];
     return value.flatMap((item: unknown) => {
       if (!item || typeof item !== "object") return [];
