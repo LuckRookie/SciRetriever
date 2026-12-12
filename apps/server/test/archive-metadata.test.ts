@@ -12,36 +12,164 @@ import {
   dshMetadataProposer,
 } from "../src/literature/metadata-agent.js";
 import type { MetadataFragment } from "../src/literature/metadata-proposals.js";
+import { recognitionPdf } from "./intake-recognition-fixture.js";
+
+type CoreFixture = Awaited<ReturnType<typeof coreProcessingFixture>>;
+
+async function publishAndAnnotate(
+  e: CoreFixture,
+  text: string,
+  target: {
+    readonly literature_id: string;
+    readonly asset_id: string;
+    readonly asset_sha256: string;
+  } = {
+    literature_id: e.rawParseRequest.literature_id,
+    asset_id: e.asset.asset_id,
+    asset_sha256: e.asset.sha256,
+  },
+) {
+  e.setText(text);
+  await e.app.documentProcessing.parseDocuments({
+    literature_id: target.literature_id,
+    asset_id: target.asset_id,
+    asset_sha256: target.asset_sha256,
+    profiles: e.rawParseRequest.profiles,
+    force: false,
+  });
+  const proof = await e.app.proofreading!.build({ asset_id: target.asset_id });
+  const current = await e.app.database.documentDefault(
+    target.literature_id,
+    target.asset_id,
+    target.asset_sha256,
+  );
+  const published = await e.app.proofreadDocuments.publish({
+    literature_id: target.literature_id,
+    asset_id: target.asset_id,
+    proofread_id: proof.version.proofread_id,
+    expected_default_revision: current?.revision ?? null,
+  });
+  expect(published.default_updated).toBe(true);
+  const doc = published.document;
+  const annotation = await e.app.structureAnnotations!.build({
+    document_version_id: doc.document_version_id,
+    max_prefix_characters: 128,
+  });
+  const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
+  return { doc, annotation, store };
+}
+
+async function admitBlankScannedPdf(
+  e: CoreFixture,
+  scope: string,
+  fileName: string,
+) {
+  const batch = await e.app.importSessions.create(
+    { format: "file", source: null, scope },
+    { kind: "local", origin: "cli" },
+  );
+  const pdfBytes = recognitionPdf({ pages: [[]] });
+  await e.app.importSessions.receiveFileItem(
+    batch.batch_id,
+    fileName,
+    null,
+    (async function* () {
+      yield pdfBytes;
+    })(),
+  );
+  let ready = false;
+  for (let i = 0; i < 100; i++) {
+    const p = await e.app.importSessions.preview(batch.batch_id);
+    if (p.recognition.state === "done") {
+      ready = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  expect(ready).toBe(true);
+  await e.app.importSessions.confirm(batch.batch_id);
+  const marked = await e.app.library.search({
+    query: { needs_metadata: true },
+  });
+  expect(marked.items).toHaveLength(1);
+  const literatureId = marked.items[0]!.literature.literature_id;
+  const detail = await e.app.library.detail(literatureId);
+  return { literatureId, asset: detail.primary_pdf!.asset };
+}
+
+function createProposalRuntime(
+  replies: readonly Record<string, unknown>[],
+  options: {
+    readonly model?: string;
+    readonly usage?: {
+      readonly input_tokens: number;
+      readonly output_tokens: number;
+    };
+  } = {},
+) {
+  const model = options.model ?? "fixture-model";
+  const usage = options.usage ?? { input_tokens: 120, output_tokens: 40 };
+  const requests: ModelRequest[] = [];
+  let turn = 0;
+  const runtime = new DshAgentRuntime([
+    {
+      role: "analysis",
+      provider: "fixture",
+      model,
+      capabilities: ["structured_text", "tool_decision"],
+      reasoning: "default",
+      stream: false,
+      context_window_tokens: 100000,
+      max_output_tokens: 10000,
+      adapter: {
+        provider: "fixture",
+        model,
+        execute: async () => {
+          throw new Error("unexpected single execute");
+        },
+        executeModel: async (req, _opts, _signal, lifecycle) => {
+          lifecycle?.onDispatched();
+          requests.push(req);
+          const args = replies[Math.min(turn++, replies.length - 1)]!;
+          return {
+            message: {
+              role: "assistant",
+              parts: [],
+              tool_calls: [
+                {
+                  id: `call-${turn}`,
+                  name: "submit_result",
+                  arguments: args,
+                },
+              ],
+            },
+            stop_reason: "tool_calls",
+            provenance: { provider: "fixture", model, usage },
+          };
+        },
+      },
+    },
+  ]);
+  return { runtime, requests };
+}
+
+function toolFeedbackOf(request: ModelRequest) {
+  const toolMsg = request.messages.find((m) => m.role === "tool")!;
+  return JSON.parse((toolMsg.parts[0] as { text: string }).text) as {
+    accepted: boolean;
+    issues: { field: string | null; path: string; code: string }[];
+  };
+}
+
 it("uses DSH over corrected front matter, keeps authority bibliography, applies abstract evidence and reports usage", async () => {
   const e = await coreProcessingFixture({ analysisModel: true });
   try {
-    e.setText(
-      "# Abstract\n\nA corrected synthetic abstract.\n\n# Introduction\n\nSynthetic body.\n\n# References\n\n[1] Example doi:10.1234/example\n",
-    );
-    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
-    const proof = await e.app.proofreading!.build({
-      asset_id: e.asset.asset_id,
-    });
     // Parsing now forms a default draft. Publish the valid corrected version
     // against that current revision instead of deliberately losing its CAS.
-    const current = await e.app.database.documentDefault(
-      e.rawParseRequest.literature_id,
-      e.asset.asset_id,
-      e.asset.sha256,
+    const { doc, annotation, store } = await publishAndAnnotate(
+      e,
+      "# Abstract\n\nA corrected synthetic abstract.\n\n# Introduction\n\nSynthetic body.\n\n# References\n\n[1] Example doi:10.1234/example\n",
     );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: e.rawParseRequest.literature_id,
-      asset_id: e.asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: current?.revision ?? null,
-    });
-    expect(published.default_updated).toBe(true);
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
-    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
     const fragment = (await store.byId(
       annotation.annotation_id,
     ))!.segment_roles.find((s) => s.role === "abstract")!.segment_id;
@@ -139,28 +267,10 @@ it("uses DSH over corrected front matter, keeps authority bibliography, applies 
 it("detects required metadata omissions without inventing values", async () => {
   const e = await coreProcessingFixture({ analysisModel: false });
   try {
-    e.setText("# Abstract\n\nSynthetic text.\n\n# References\n\n[1] Example\n");
-    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
-    const proof = await e.app.proofreading!.build({
-      asset_id: e.asset.asset_id,
-    });
-    const current = await e.app.database.documentDefault(
-      e.rawParseRequest.literature_id,
-      e.asset.asset_id,
-      e.asset.sha256,
+    const { doc, annotation } = await publishAndAnnotate(
+      e,
+      "# Abstract\n\nSynthetic text.\n\n# References\n\n[1] Example\n",
     );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: e.rawParseRequest.literature_id,
-      asset_id: e.asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: current?.revision ?? null,
-    });
-    expect(published.default_updated).toBe(true);
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
     const before = await e.app.metadataFields.read(
       e.rawParseRequest.literature_id,
     );
@@ -209,70 +319,20 @@ it("clears needs_metadata when the archive metadata step accepts a title from pr
   const e = await coreProcessingFixture({ analysisModel: true });
   try {
     // Admit an unrecognized PDF-only paper marked needs_metadata (placeholder title).
-    const batch = await e.app.importSessions.create(
-      { format: "file", source: null, scope: "Scanned" },
-      { kind: "local", origin: "cli" },
-    );
-    const { recognitionPdf } = await import("./intake-recognition-fixture.js");
-    const pdfBytes = recognitionPdf({ pages: [[]] });
-    async function* stream(data: Uint8Array) {
-      yield data;
-    }
-    await e.app.importSessions.receiveFileItem(
-      batch.batch_id,
+    const { literatureId, asset } = await admitBlankScannedPdf(
+      e,
+      "Scanned",
       "scan-placeholder.pdf",
-      null,
-      stream(pdfBytes),
     );
-    let ready = false;
-    for (let i = 0; i < 100; i++) {
-      const p = await e.app.importSessions.preview(batch.batch_id);
-      if (p.recognition.state === "done") {
-        ready = true;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 30));
-    }
-    expect(ready).toBe(true);
-    await e.app.importSessions.confirm(batch.batch_id);
-    const marked = await e.app.library.search({
-      query: { needs_metadata: true },
-    });
-    expect(marked.items).toHaveLength(1);
-    const literatureId = marked.items[0]!.literature.literature_id;
-    const detail = await e.app.library.detail(literatureId);
-    const asset = detail.primary_pdf!.asset;
-
-    e.setText(
+    const { doc, annotation, store } = await publishAndAnnotate(
+      e,
       "# Full Text Extracted Title\n\n# Abstract\n\nA corrected synthetic abstract.\n",
+      {
+        literature_id: literatureId,
+        asset_id: asset.asset_id,
+        asset_sha256: asset.sha256,
+      },
     );
-    await e.app.documentProcessing.parseDocuments({
-      literature_id: literatureId,
-      asset_id: asset.asset_id,
-      asset_sha256: asset.sha256,
-      profiles: e.rawParseRequest.profiles,
-      force: false,
-    });
-    const proof = await e.app.proofreading!.build({
-      asset_id: asset.asset_id,
-    });
-    const currentDefault = await e.app.database.documentDefault(
-      literatureId,
-      asset.asset_id,
-      asset.sha256,
-    );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: literatureId,
-      asset_id: asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: currentDefault?.revision ?? null,
-    });
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
-    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
     const storedAnn = (await store.byId(annotation.annotation_id))!;
     const titleSeg = storedAnn.segment_roles[0]!.segment_id;
 
@@ -329,38 +389,11 @@ it("clears needs_metadata when the archive metadata step accepts a title from pr
 it("lets proofread archive metadata replace analysis/original-text title while keeping manual locks", async () => {
   const e = await coreProcessingFixture({ analysisModel: true });
   try {
-    const batch = await e.app.importSessions.create(
-      { format: "file", source: null, scope: "OriginalTextProofread" },
-      { kind: "local", origin: "cli" },
-    );
-    const { recognitionPdf } = await import("./intake-recognition-fixture.js");
-    const pdfBytes = recognitionPdf({ pages: [[]] });
-    async function* stream(data: Uint8Array) {
-      yield data;
-    }
-    await e.app.importSessions.receiveFileItem(
-      batch.batch_id,
+    const { literatureId, asset } = await admitBlankScannedPdf(
+      e,
+      "OriginalTextProofread",
       "original-text-paper.pdf",
-      null,
-      stream(pdfBytes),
     );
-    let ready = false;
-    for (let i = 0; i < 100; i++) {
-      const p = await e.app.importSessions.preview(batch.batch_id);
-      if (p.recognition.state === "done") {
-        ready = true;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 30));
-    }
-    expect(ready).toBe(true);
-    await e.app.importSessions.confirm(batch.batch_id);
-    const marked = await e.app.library.search({
-      query: { needs_metadata: true },
-    });
-    const literatureId = marked.items[0]!.literature.literature_id;
-    const detail = await e.app.library.detail(literatureId);
-    const asset = detail.primary_pdf!.asset;
 
     // Seed an analysis/original-text observation on this paper (authority source, lowest precedence).
     const { randomUUID } = await import("node:crypto");
@@ -417,34 +450,15 @@ it("lets proofread archive metadata replace analysis/original-text title while k
       unlock: [],
     });
 
-    e.setText(
+    const { doc, annotation, store } = await publishAndAnnotate(
+      e,
       "# Proofread Corrected Title\n\n# Abstract\n\nA corrected synthetic abstract.\n",
+      {
+        literature_id: literatureId,
+        asset_id: asset.asset_id,
+        asset_sha256: asset.sha256,
+      },
     );
-    await e.app.documentProcessing.parseDocuments({
-      literature_id: literatureId,
-      asset_id: asset.asset_id,
-      asset_sha256: asset.sha256,
-      profiles: e.rawParseRequest.profiles,
-      force: false,
-    });
-    const proof = await e.app.proofreading!.build({ asset_id: asset.asset_id });
-    const currentDefault = await e.app.database.documentDefault(
-      literatureId,
-      asset.asset_id,
-      asset.sha256,
-    );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: literatureId,
-      asset_id: asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: currentDefault?.revision ?? null,
-    });
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
-    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
     const titleSeg = (await store.byId(annotation.annotation_id))!
       .segment_roles[0]!.segment_id;
 
@@ -647,54 +661,8 @@ it("returns per-item tool rejection in the same session for a bad ORCID and allo
     ],
   };
 
-  const makeRuntime = (replies: Record<string, unknown>[]) => {
-    const requests: ModelRequest[] = [];
-    let turn = 0;
-    const runtime = new DshAgentRuntime([
-      {
-        role: "analysis",
-        provider: "fixture",
-        model: "fixture-model",
-        capabilities: ["structured_text", "tool_decision"],
-        reasoning: "default",
-        stream: false,
-        context_window_tokens: 100000,
-        max_output_tokens: 10000,
-        adapter: {
-          provider: "fixture",
-          model: "fixture-model",
-          execute: async () => {
-            throw new Error("unexpected single execute");
-          },
-          executeModel: async (req, _opts, _signal, lifecycle) => {
-            lifecycle?.onDispatched();
-            requests.push(req);
-            const args = replies[Math.min(turn++, replies.length - 1)]!;
-            return {
-              message: {
-                role: "assistant",
-                parts: [],
-                tool_calls: [
-                  {
-                    id: `call-${turn}`,
-                    name: "submit_result",
-                    arguments: args,
-                  },
-                ],
-              },
-              stop_reason: "tool_calls",
-              provenance: {
-                provider: "fixture",
-                model: "fixture-model",
-                usage: { input_tokens: 120, output_tokens: 40 },
-              },
-            };
-          },
-        },
-      },
-    ]);
-    return { runtime, requests };
-  };
+  const makeRuntime = (replies: Record<string, unknown>[]) =>
+    createProposalRuntime(replies);
 
   // 1. Valid on first attempt -> 1 call.
   {
@@ -779,30 +747,10 @@ it("returns per-item tool rejection in the same session for a bad ORCID and allo
 it("recovers end-to-end in ArchiveMetadataService when a bad ORCID is corrected on the retry turn", async () => {
   const e = await coreProcessingFixture({ analysisModel: true });
   try {
-    e.setText(
+    const { doc, annotation, store } = await publishAndAnnotate(
+      e,
       "# Abstract\n\nA corrected synthetic abstract.\n\n# Introduction\n\nSynthetic body.\n\n# References\n\n[1] Example doi:10.1234/example\n",
     );
-    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
-    const proof = await e.app.proofreading!.build({
-      asset_id: e.asset.asset_id,
-    });
-    const current = await e.app.database.documentDefault(
-      e.rawParseRequest.literature_id,
-      e.asset.asset_id,
-      e.asset.sha256,
-    );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: e.rawParseRequest.literature_id,
-      asset_id: e.asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: current?.revision ?? null,
-    });
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
-    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
     const fragment = (await store.byId(
       annotation.annotation_id,
     ))!.segment_roles.find((s) => s.role === "abstract")!.segment_id;
@@ -867,30 +815,10 @@ it("rejects missing required fields once for correction and fails with metadata-
         article_kind: null,
       },
     });
-    e.setText(
+    const { doc, annotation, store } = await publishAndAnnotate(
+      e,
       "# Abstract\n\nA preprint manuscript submitted to a journal.\n\n# Introduction\n\nSynthetic body.\n\n# References\n\n[1] Example doi:10.1234/example\n",
     );
-    await e.app.documentProcessing.parseDocuments(e.rawParseRequest);
-    const proof = await e.app.proofreading!.build({
-      asset_id: e.asset.asset_id,
-    });
-    const currentDefault = await e.app.database.documentDefault(
-      e.rawParseRequest.literature_id,
-      e.asset.asset_id,
-      e.asset.sha256,
-    );
-    const published = await e.app.proofreadDocuments.publish({
-      literature_id: e.rawParseRequest.literature_id,
-      asset_id: e.asset.asset_id,
-      proofread_id: proof.version.proofread_id,
-      expected_default_revision: currentDefault?.revision ?? null,
-    });
-    const doc = published.document;
-    const annotation = await e.app.structureAnnotations!.build({
-      document_version_id: doc.document_version_id,
-      max_prefix_characters: 128,
-    });
-    const store = new SqliteAnnotationStorage(e.app.database, e.app.files);
     const fragment = (await store.byId(
       annotation.annotation_id,
     ))!.segment_roles.find((s) => s.role === "abstract")!.segment_id;
@@ -931,173 +859,93 @@ it("rejects missing required fields once for correction and fails with metadata-
       },
     ];
 
-    const makeRuntime = (replies: readonly Record<string, unknown>[]) => {
-      const requests: ModelRequest[] = [];
-      let index = 0;
-      const runtime = new DshAgentRuntime([
+    const runWithReplies = async (
+      replies: readonly Record<string, unknown>[],
+    ) => {
+      const { runtime, requests } = createProposalRuntime(replies, {
+        usage: { input_tokens: 100, output_tokens: 30 },
+      });
+      try {
+        const service = new ArchiveMetadataService(
+          e.app.database,
+          e.app.metadataFields,
+          new SqliteDocumentStorage(e.app.database, e.app.files),
+          store,
+          dshMetadataProposer(runtime),
+        );
+        const before = await e.app.metadataFields.read(
+          e.rawParseRequest.literature_id,
+        );
+        const result = await service.build({
+          literature_id: e.rawParseRequest.literature_id,
+          document_version_id: doc.document_version_id,
+          annotation_id: annotation.annotation_id,
+          expected_revision: before.metadata_revision,
+        });
+        const after = await e.app.metadataFields.read(
+          e.rawParseRequest.literature_id,
+        );
+        return { result, requests, after };
+      } finally {
+        await runtime.close();
+      }
+    };
+
+    const missingFormFeedback = {
+      accepted: false,
+      issues: [
         {
-          role: "analysis",
-          provider: "fixture",
-          model: "fixture-model",
-          capabilities: ["structured_text", "tool_decision"],
-          reasoning: "default",
-          stream: false,
-          context_window_tokens: 100000,
-          max_output_tokens: 10000,
-          adapter: {
-            provider: "fixture",
-            model: "fixture-model",
-            execute: async () => {
-              throw new Error("unexpected single execute");
-            },
-            executeModel: async (req, _opts, _signal, lifecycle) => {
-              lifecycle?.onDispatched();
-              requests.push(req);
-              const payload = replies[Math.min(index++, replies.length - 1)]!;
-              return {
-                message: {
-                  role: "assistant",
-                  parts: [],
-                  tool_calls: [
-                    {
-                      id: randomUUID(),
-                      name: "submit_result",
-                      arguments: payload,
-                    },
-                  ],
-                },
-                stop_reason: "tool_calls",
-                provenance: {
-                  provider: "fixture",
-                  model: "fixture-model",
-                  usage: { input_tokens: 100, output_tokens: 30 },
-                },
-              };
-            },
-          },
+          field: "publication_form",
+          path: "publication_form",
+          code: "missing-required",
         },
-      ]);
-      return { runtime, requests };
+      ],
     };
 
     // 1. Both attempts omit publication_form -> rejected once with missing-required issue,
     //    then stops after 2 calls, publishes valid fields, and fails with metadata-missing:publication_form.
-    {
-      const { runtime, requests } = makeRuntime([
-        { proposals: baseProposals },
-        { proposals: baseProposals },
-        { proposals: completeProposals },
-      ]);
-      try {
-        const service = new ArchiveMetadataService(
-          e.app.database,
-          e.app.metadataFields,
-          new SqliteDocumentStorage(e.app.database, e.app.files),
-          store,
-          dshMetadataProposer(runtime),
-        );
-        const before = await e.app.metadataFields.read(
-          e.rawParseRequest.literature_id,
-        );
-        const result = await service.build({
-          literature_id: e.rawParseRequest.literature_id,
-          document_version_id: doc.document_version_id,
-          annotation_id: annotation.annotation_id,
-          expected_revision: before.metadata_revision,
-        });
-        expect(result.status).toBe("failed");
-        expect(result.missing).toEqual(["metadata-missing:publication_form"]);
-        expect(result.usage).toEqual({
-          calls: 2,
-          input_tokens: 200,
-          output_tokens: 60,
-        });
-        expect(requests).toHaveLength(2);
-        const toolMsg = requests[1]!.messages.find((m) => m.role === "tool")!;
-        const feedback = JSON.parse(
-          (toolMsg.parts[0] as { text: string }).text,
-        ) as {
-          accepted: boolean;
-          issues: { field: string | null; path: string; code: string }[];
-        };
-        expect(feedback).toMatchObject({
-          accepted: false,
-          issues: [
-            {
-              field: "publication_form",
-              path: "publication_form",
-              code: "missing-required",
-            },
-          ],
-        });
-        const after = await e.app.metadataFields.read(
-          e.rawParseRequest.literature_id,
-        );
-        expect(after.literature.metadata.article_kind).toBe("research-article");
-        expect(after.literature.metadata.publication_form).toBeNull();
-      } finally {
-        await runtime.close();
-      }
-    }
+    const failedRun = await runWithReplies([
+      { proposals: baseProposals },
+      { proposals: baseProposals },
+      { proposals: completeProposals },
+    ]);
+    expect(failedRun.result.status).toBe("failed");
+    expect(failedRun.result.missing).toEqual([
+      "metadata-missing:publication_form",
+    ]);
+    expect(failedRun.result.usage).toEqual({
+      calls: 2,
+      input_tokens: 200,
+      output_tokens: 60,
+    });
+    expect(failedRun.requests).toHaveLength(2);
+    expect(toolFeedbackOf(failedRun.requests[1]!)).toMatchObject(
+      missingFormFeedback,
+    );
+    expect(failedRun.after.literature.metadata.article_kind).toBe(
+      "research-article",
+    );
+    expect(failedRun.after.literature.metadata.publication_form).toBeNull();
 
     // 2. First attempt omits publication_form, second attempt supplies it -> completes in 2 calls.
-    {
-      const { runtime, requests } = makeRuntime([
-        { proposals: baseProposals },
-        { proposals: completeProposals },
-      ]);
-      try {
-        const service = new ArchiveMetadataService(
-          e.app.database,
-          e.app.metadataFields,
-          new SqliteDocumentStorage(e.app.database, e.app.files),
-          store,
-          dshMetadataProposer(runtime),
-        );
-        const before = await e.app.metadataFields.read(
-          e.rawParseRequest.literature_id,
-        );
-        const result = await service.build({
-          literature_id: e.rawParseRequest.literature_id,
-          document_version_id: doc.document_version_id,
-          annotation_id: annotation.annotation_id,
-          expected_revision: before.metadata_revision,
-        });
-        expect(result.status).toBe("completed");
-        expect(result.missing).toEqual([]);
-        expect(result.usage).toEqual({
-          calls: 2,
-          input_tokens: 200,
-          output_tokens: 60,
-        });
-        expect(requests).toHaveLength(2);
-        const toolMsg = requests[1]!.messages.find((m) => m.role === "tool")!;
-        const feedback = JSON.parse(
-          (toolMsg.parts[0] as { text: string }).text,
-        ) as {
-          accepted: boolean;
-          issues: { field: string | null; path: string; code: string }[];
-        };
-        expect(feedback).toMatchObject({
-          accepted: false,
-          issues: [
-            {
-              field: "publication_form",
-              path: "publication_form",
-              code: "missing-required",
-            },
-          ],
-        });
-        const after = await e.app.metadataFields.read(
-          e.rawParseRequest.literature_id,
-        );
-        expect(after.literature.metadata.publication_form).toBe(
-          "journal-article",
-        );
-      } finally {
-        await runtime.close();
-      }
-    }
+    const recoveredRun = await runWithReplies([
+      { proposals: baseProposals },
+      { proposals: completeProposals },
+    ]);
+    expect(recoveredRun.result.status).toBe("completed");
+    expect(recoveredRun.result.missing).toEqual([]);
+    expect(recoveredRun.result.usage).toEqual({
+      calls: 2,
+      input_tokens: 200,
+      output_tokens: 60,
+    });
+    expect(recoveredRun.requests).toHaveLength(2);
+    expect(toolFeedbackOf(recoveredRun.requests[1]!)).toMatchObject(
+      missingFormFeedback,
+    );
+    expect(recoveredRun.after.literature.metadata.publication_form).toBe(
+      "journal-article",
+    );
   } finally {
     await e.close();
   }

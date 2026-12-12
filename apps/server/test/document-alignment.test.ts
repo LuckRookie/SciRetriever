@@ -18,7 +18,12 @@ import {
   unitLeafSpans,
   type LeafByteSpan,
 } from "../src/translation/alignment.js";
-import { archiveFixture } from "./archive-fixture.js";
+import {
+  archiveFixture,
+  mainBuildTarget,
+  readAgentStepTrace,
+  withBackoffFakeTimers,
+} from "./archive-fixture.js";
 
 // Spec 9.9 (ADR 0076): chunk-level alignment archive step, reads and on-request translation.
 // Fake models only.
@@ -796,34 +801,20 @@ it("records align model-response and model-failed events without body text and w
       readOnly: true,
     });
     try {
-      const sessions = db
-        .prepare(
-          "SELECT session_id,role,job_id,literature_id,subject_json,status,calls,input_tokens,output_tokens FROM agent_sessions WHERE literature_id=? AND json_extract(subject_json,'$.kind')='align'",
-        )
-        .all(e.id) as Record<string, unknown>[];
+      const { sessions, kinds, allPayloads, failedPayload, usage } =
+        readAgentStepTrace(db, e.id, jobId, "align");
       expect(sessions.length).toBeGreaterThanOrEqual(2);
       expect(sessions.every((s) => s.role === "translation")).toBe(true);
       expect(sessions.every((s) => s.job_id === jobId)).toBe(true);
       expect(sessions.some((s) => s.status === "completed")).toBe(true);
       expect(sessions.some((s) => s.status === "failed")).toBe(true);
 
-      const events = db
-        .prepare(
-          "SELECT e.kind,e.payload_json FROM agent_session_events e JOIN agent_sessions s USING(session_id) WHERE s.literature_id=? AND json_extract(s.subject_json,'$.kind')='align'",
-        )
-        .all(e.id) as { kind: string; payload_json: string }[];
-      const kinds = new Set(events.map((ev) => ev.kind));
       expect(kinds.has("model-response")).toBe(true);
       expect(kinds.has("model-failed")).toBe(true);
       expect(kinds.has("input")).toBe(false);
       expect(kinds.has("submission")).toBe(false);
-      expect(events.map((ev) => ev.payload_json).join("\n")).not.toContain(
-        "gold nanoparticles",
-      );
+      expect(allPayloads).not.toContain("gold nanoparticles");
 
-      const failedPayload = JSON.parse(
-        events.find((ev) => ev.kind === "model-failed")!.payload_json,
-      ) as Record<string, unknown>;
       expect(failedPayload).toMatchObject({
         code: "agent-remote",
         retryable: true,
@@ -834,11 +825,6 @@ it("records align model-response and model-failed events without body text and w
         elapsed_ms: expect.any(Number),
       });
 
-      const usage = db
-        .prepare(
-          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? AND role='translation'",
-        )
-        .get(jobId, e.id) as Record<string, number>;
       expect(usage.calls).toBeGreaterThanOrEqual(sessions.length);
       expect(usage.input_tokens).toBeGreaterThan(0);
       expect(usage.output_tokens).toBeGreaterThan(0);
@@ -892,16 +878,7 @@ it("waits jittered backoff or Retry-After before alignment repair rounds on retr
     }));
     e.setAlignment((input) => ({ units: input.units.map(pairAll) }));
     await e.submit("align-backoff-setup");
-    const part = (await e.app.archive.status(e.id)).parts.find(
-      (p) => p.part === "main",
-    )!;
-    const baseInput = {
-      literature_id: e.id,
-      asset_id: part.asset_id,
-      document_version_id: part.document_version_id!,
-      annotation_id: part.structure_annotation_id!,
-      force: true,
-    };
+    const baseInput = await mainBuildTarget(e);
 
     // 1. Retryable remote failure (no Retry-After -> 22_500 ms), then Retry-After (35_000 ms) on first repair unit.
     let callNum = 0;
@@ -928,29 +905,8 @@ it("waits jittered backoff or Retry-After before alignment repair rounds on retr
       }
       return { units: input.units.map(pairAll) };
     });
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
-    const realSetTimeout = globalThis.setTimeout;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const waitDelays: number[] = [];
-    const fakeSetTimeout = globalThis.setTimeout;
-    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: (...args: unknown[]) => void,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      if (typeof delay === "number" && delay >= 15_000) waitDelays.push(delay);
-      return fakeSetTimeout(fn, delay, ...args);
-    }) as typeof setTimeout);
-    const flushUntil = async (done: () => boolean, timeoutMs = 10_000) => {
-      const deadline = performance.now() + timeoutMs;
-      while (!done() && performance.now() < deadline) {
-        await new Promise<void>((r) => realSetTimeout(r, 10));
-      }
-    };
-    let building: Promise<unknown> | null = null;
-    try {
-      building = e.app.archiveAlignment.build(baseInput);
-      building.catch(() => undefined);
+    await withBackoffFakeTimers(async ({ waitDelays, flushUntil, track }) => {
+      const building = track(e.app.archiveAlignment.build(baseInput));
       await flushUntil(() => callNum === 1 && waitDelays.includes(22_500));
       expect(callNum).toBe(1);
       await vi.advanceTimersByTimeAsync(22_499);
@@ -963,10 +919,7 @@ it("waits jittered backoff or Retry-After before alignment repair rounds on retr
       await vi.advanceTimersByTimeAsync(34_999);
       expect(targetRepairCalls).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
-      const out = (await building) as Awaited<
-        ReturnType<typeof e.app.archiveAlignment.build>
-      >;
-      building = null;
+      const out = await building;
       expect(targetRepairCalls).toBe(2);
       expect(out.alignment).toMatchObject({
         status: "complete",
@@ -990,12 +943,7 @@ it("waits jittered backoff or Retry-After before alignment repair rounds on retr
         repair_rounds: 1,
       });
       expect(callNum).toBeGreaterThan(1);
-    } finally {
-      timeoutSpy.mockRestore();
-      vi.useRealTimers();
-      randomSpy.mockRestore();
-      if (building) await building.catch(() => undefined);
-    }
+    });
   } finally {
     await e.close();
   }

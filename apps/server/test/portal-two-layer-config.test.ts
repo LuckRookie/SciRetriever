@@ -60,6 +60,86 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+function buildTwoLayerSystemConfig(sharedModel: boolean) {
+  return parseConfiguration(`
+[parsing]
+connection_mode = "remote"
+base_url = "https://sys-mineru.example/api"
+model_identity = "sys-mineru"
+remote_upload_authorized = true
+shared = true
+
+[providers.sys]
+api = "openai-responses"
+base_url = "https://sys-llm.example/v1"
+
+[models."sys/m"]
+reasoning = "default"
+image = false
+stream = true
+${sharedModel ? "shared = true\n" : ""}
+[models."sys/vlm"]
+reasoning = "default"
+image = true
+stream = true
+
+[analyze]
+model = "sys/m"
+max_input_bytes = 200000
+
+[proofread]
+model = "sys/m"
+max_concurrent_pages = 4
+
+[tags]
+model = "sys/m"
+consolidation_model = "sys/m"
+backfill_model = "sys/m"
+max_per_literature = 8
+
+[browser]
+enabled = true
+profile = "default"
+model = "sys/vlm"
+`);
+}
+
+async function setupAdminAliceAndBob(origin: string) {
+  const adminCookie = await portalLogin(
+    origin,
+    "admin",
+    WORKBENCH_TEST_PASSWORD,
+  );
+  const admin = await attachClient(origin, adminCookie);
+  const aliceId = await createMember(admin.call, "alice", "alice-init-123");
+  const bobId = await createMember(admin.call, "bob", "bob-init-123");
+  const aliceCookie = await loginAndChangeInitialPassword(
+    origin,
+    "alice",
+    "alice-init-123",
+    "alice-real-123",
+  );
+  const bobCookie = await loginAndChangeInitialPassword(
+    origin,
+    "bob",
+    "bob-init-123",
+    "bob-real-123",
+  );
+  return { admin, aliceId, bobId, aliceCookie, bobCookie };
+}
+
+async function expectProbeStatus(
+  call: PortalClient["call"],
+  owner: string,
+  target: string | null,
+  image: boolean,
+  status: number,
+) {
+  const res = await call("/api/configuration/probe", { owner, target, image });
+  expect(res.status).toBe(status);
+  return res;
+}
+
 async function startPortal(
   systemConfigToml: string,
   options: Partial<Parameters<typeof startWebSupervisor>[0]> = {},
@@ -123,48 +203,7 @@ async function waitFor<T>(
 
 describe("Accounts Phase 3: Two-layer configuration (parsing & Agents)", () => {
   it("synthesizes account-only [parsing], account-only Agents (without falling back to system models), and rejects invalid account layers", async () => {
-    const systemConfig = parseConfiguration(`
-[parsing]
-connection_mode = "remote"
-base_url = "https://sys-mineru.example/api"
-model_identity = "sys-mineru"
-remote_upload_authorized = true
-shared = true
-
-[providers.sys]
-api = "openai-responses"
-base_url = "https://sys-llm.example/v1"
-
-[models."sys/m"]
-reasoning = "default"
-image = false
-stream = true
-shared = true
-
-[models."sys/vlm"]
-reasoning = "default"
-image = true
-stream = true
-
-[analyze]
-model = "sys/m"
-max_input_bytes = 200000
-
-[proofread]
-model = "sys/m"
-max_concurrent_pages = 4
-
-[tags]
-model = "sys/m"
-consolidation_model = "sys/m"
-backfill_model = "sys/m"
-max_per_literature = 8
-
-[browser]
-enabled = true
-profile = "default"
-model = "sys/vlm"
-`);
+    const systemConfig = buildTwoLayerSystemConfig(true);
     const systemCredentials = parseCredentialText(`
 [mineru]
 bearer_token = "sys-mineru-token"
@@ -256,47 +295,7 @@ origin = "https://sys-llm.example"
       `[providers.x]\napi_key = "x-secret"\norigin = "https://x.example"\n`,
       { mode: 0o600 },
     );
-    const unsharedSystemConfig = parseConfiguration(`
-[parsing]
-connection_mode = "remote"
-base_url = "https://sys-mineru.example/api"
-model_identity = "sys-mineru"
-remote_upload_authorized = true
-shared = true
-
-[providers.sys]
-api = "openai-responses"
-base_url = "https://sys-llm.example/v1"
-
-[models."sys/m"]
-reasoning = "default"
-image = false
-stream = true
-
-[models."sys/vlm"]
-reasoning = "default"
-image = true
-stream = true
-
-[analyze]
-model = "sys/m"
-max_input_bytes = 200000
-
-[proofread]
-model = "sys/m"
-max_concurrent_pages = 4
-
-[tags]
-model = "sys/m"
-consolidation_model = "sys/m"
-backfill_model = "sys/m"
-max_per_literature = 8
-
-[browser]
-enabled = true
-profile = "default"
-model = "sys/vlm"
-`);
+    const unsharedSystemConfig = buildTwoLayerSystemConfig(false);
     const res2 = await synthesizeTwoLayerConfiguration({
       systemConfiguration: unsharedSystemConfig,
       systemRevision: sysRev,
@@ -428,28 +427,8 @@ model = "sys/vlm"
 
   it("refuses worker startup on invalid account config, exposes failure reason in /api/accounts and /api/account without affecting other libraries", async () => {
     const { dataRoot, origin } = await startPortal("");
-    const adminCookie = await portalLogin(
-      origin,
-      "admin",
-      WORKBENCH_TEST_PASSWORD,
-    );
-    const admin = await attachClient(origin, adminCookie);
-
-    const aliceId = await createMember(admin.call, "alice", "alice-init-123");
-    await createMember(admin.call, "bob", "bob-init-123");
-
-    const aliceCookie = await loginAndChangeInitialPassword(
-      origin,
-      "alice",
-      "alice-init-123",
-      "alice-real-123",
-    );
-    const bobCookie = await loginAndChangeInitialPassword(
-      origin,
-      "bob",
-      "bob-init-123",
-      "bob-real-123",
-    );
+    const { admin, aliceId, aliceCookie, bobCookie } =
+      await setupAdminAliceAndBob(origin);
 
     // Put a disallowed [network] section into Alice's account config.toml.
     const aliceConfigPath = join(
@@ -569,30 +548,10 @@ max_input_bytes = 250000
       .update(await readFile(configPath))
       .digest("hex");
 
-    const adminCookie = await portalLogin(
-      origin,
-      "admin",
-      WORKBENCH_TEST_PASSWORD,
-    );
-    const admin = await attachClient(origin, adminCookie);
+    const { aliceId, bobId, aliceCookie, bobCookie } =
+      await setupAdminAliceAndBob(origin);
     const adminId = server.accountId;
     const adminPidBefore = server.ready.pid;
-
-    const aliceId = await createMember(admin.call, "alice", "alice-init-123");
-    const bobId = await createMember(admin.call, "bob", "bob-init-123");
-
-    const aliceCookie = await loginAndChangeInitialPassword(
-      origin,
-      "alice",
-      "alice-init-123",
-      "alice-real-123",
-    );
-    const bobCookie = await loginAndChangeInitialPassword(
-      origin,
-      "bob",
-      "bob-init-123",
-      "bob-real-123",
-    );
     const alice = await attachClient(origin, aliceCookie);
     const bob = await attachClient(origin, bobCookie);
 
@@ -654,24 +613,8 @@ max_input_bytes = 250000
         })
       ).status,
     ).toBe(403);
-    expect(
-      (
-        await alice.call("/api/configuration/probe", {
-          owner: "parse",
-          target: null,
-          image: false,
-        })
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await alice.call("/api/configuration/probe", {
-          owner: "provider",
-          target: "sys",
-          image: false,
-        })
-      ).status,
-    ).toBe(403);
+    await expectProbeStatus(alice.call, "parse", null, false, 403);
+    await expectProbeStatus(alice.call, "provider", "sys", false, 403);
     expect(
       (
         await alice.call("/api/configuration/credential", {
@@ -798,24 +741,8 @@ max_input_bytes = 250000
     expect(ownProbeBody.result.outcome).toBe("blocked");
     expect(ownProbeBody.result.reason).toBe("model-image-unsupported");
 
-    expect(
-      (
-        await alice.call("/api/configuration/probe", {
-          owner: "browser-model",
-          target: null,
-          image: true,
-        })
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await alice.call("/api/configuration/probe", {
-          owner: "parse",
-          target: null,
-          image: false,
-        })
-      ).status,
-    ).toBe(403);
+    await expectProbeStatus(alice.call, "browser-model", null, true, 403);
+    await expectProbeStatus(alice.call, "parse", null, false, 403);
 
     // 6. Alice applies configuration -> ONLY Alice's library worker restarts (gen 2);
     //    Admin's and Bob's worker PIDs stay identical!

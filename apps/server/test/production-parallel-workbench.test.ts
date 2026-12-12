@@ -69,6 +69,58 @@ function page(articleId: string, frame: number): BrowserPageHandle {
   };
 }
 
+function emptyCandidateSource() {
+  return { hasCandidate: () => false, next: async () => null };
+}
+
+async function openWorkbenchHttpClient(workbench: ProductionWorkbenchSession) {
+  const http = await startWorkbenchHttp({
+    access: workbenchTestAccess,
+    session: workbench,
+    assets: new Map([["/", { contentType: "text/html", body: "offline" }]]),
+  });
+  const authCookie = await workbenchLogin(http.origin);
+  const landing = await fetch(http.origin, {
+    headers: { Cookie: authCookie },
+  });
+  const cookie = `${authCookie}; ${landing.headers.get("set-cookie")!.split(";")[0]!}`;
+  const create = await fetch(`${http.origin}/api/clients`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      Origin: http.origin,
+      "Content-Type": "application/json",
+      "X-Workbench-Init": "1",
+    },
+    body: "{}",
+  });
+  const client = (await create.json()) as {
+    client_id: string;
+    csrf: string;
+    view: unknown;
+  };
+  const post = async (path: string, body: unknown) => {
+    const response = await fetch(
+      `${http.origin}${path}?client_id=${client.client_id}`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: http.origin,
+          "Content-Type": "application/json",
+          "X-Workbench-Csrf": client.csrf,
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    return {
+      status: response.status,
+      value: (await response.json()) as { view?: unknown; code?: string },
+    };
+  };
+  return { http, cookie, client, post };
+}
+
 it("routes HTTP selection, takeover, guidance, frames and cancellation to one article while another delivers", async () => {
   const enteredA = gate<void>();
   const enteredB = gate<void>();
@@ -125,54 +177,12 @@ it("routes HTTP selection, takeover, guidance, frames and cancellation to one ar
   });
   const a = await flow.open!(request(articleA, "article-session-a"));
   const b = await flow.open!(request(articleB, "article-session-b"));
-  const http = await startWorkbenchHttp({
-    access: workbenchTestAccess,
-    session: workbench,
-    assets: new Map([["/", { contentType: "text/html", body: "offline" }]]),
-  });
+  const { http, cookie, client, post } =
+    await openWorkbenchHttpClient(workbench);
   try {
-    const authCookie = await workbenchLogin(http.origin);
-    const landing = await fetch(http.origin, {
-      headers: { Cookie: authCookie },
-    });
-    const cookie = `${authCookie}; ${landing.headers.get("set-cookie")!.split(";")[0]!}`;
-    const create = await fetch(`${http.origin}/api/clients`, {
-      method: "POST",
-      headers: {
-        Cookie: cookie,
-        Origin: http.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Init": "1",
-      },
-      body: "{}",
-    });
-    const client = (await create.json()) as {
-      client_id: string;
-      csrf: string;
-      view: unknown;
-    };
     const initial = parseWorkbenchView(client.view);
     expect(initial.sessions).toHaveLength(2);
     expect(initial.observation).toBeNull();
-    const post = async (path: string, body: unknown) => {
-      const response = await fetch(
-        `${http.origin}${path}?client_id=${client.client_id}`,
-        {
-          method: "POST",
-          headers: {
-            Cookie: cookie,
-            Origin: http.origin,
-            "Content-Type": "application/json",
-            "X-Workbench-Csrf": client.csrf,
-          },
-          body: JSON.stringify(body),
-        },
-      );
-      return {
-        status: response.status,
-        value: (await response.json()) as { view?: unknown; code?: string },
-      };
-    };
     const selectedA = await post("/api/sessions/select", {
       session_id: a.session_id,
     });
@@ -527,10 +537,7 @@ it("selects and cancels an initial queued article through HTTP without opening i
     session_id: "queued-http",
     collaboration: workbench,
     observations: new BrowserObservationStore(),
-    candidateSource: () => ({
-      hasCandidate: () => false,
-      next: async () => null,
-    }),
+    candidateSource: emptyCandidateSource,
     decide: async () => ({ kind: "stop" }),
     pages: {
       openPage: vi.fn(async (delivery) => {
@@ -547,52 +554,12 @@ it("selects and cancels an initial queued article through HTTP without opening i
   });
   const b = await flow.open!(request(articleB, "queued-session-b"));
   b.transferStarted("queued-http-transfer-b");
-  const http = await startWorkbenchHttp({
-    access: workbenchTestAccess,
-    session: workbench,
-    assets: new Map([["/", { contentType: "text/html", body: "offline" }]]),
-  });
+  const { http, post } = await openWorkbenchHttpClient(workbench);
   try {
-    const authCookie = await workbenchLogin(http.origin);
-    const landing = await fetch(http.origin, {
-      headers: { Cookie: authCookie },
-    });
-    const cookie = `${authCookie}; ${landing.headers.get("set-cookie")!.split(";")[0]!}`;
-    const create = await fetch(`${http.origin}/api/clients`, {
-      method: "POST",
-      headers: {
-        Cookie: cookie,
-        Origin: http.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Init": "1",
-      },
-      body: "{}",
-    });
-    const client = (await create.json()) as {
-      client_id: string;
-      csrf: string;
-      view: unknown;
-    };
-    const post = async (path: string, body: unknown) => {
-      const response = await fetch(
-        `${http.origin}${path}?client_id=${client.client_id}`,
-        {
-          method: "POST",
-          headers: {
-            Cookie: cookie,
-            Origin: http.origin,
-            "Content-Type": "application/json",
-            "X-Workbench-Csrf": client.csrf,
-          },
-          body: JSON.stringify(body),
-        },
-      );
-      return { response, body: (await response.json()) as { view?: unknown } };
-    };
     const selected = await post("/api/sessions/select", {
       session_id: incoming.session_identity!.session_id,
     });
-    const queued = parseWorkbenchView(selected.body.view);
+    const queued = parseWorkbenchView(selected.value.view);
     expect(queued).toMatchObject({
       session_id: incoming.session_identity!.session_id,
       article_id: articleA,
@@ -614,15 +581,14 @@ it("selects and cancels an initial queued article through HTTP without opening i
       control_epoch: 0,
     };
     expect(
-      (await post("/api/control", { ...binding, kind: "takeover" })).response
-        .status,
+      (await post("/api/control", { ...binding, kind: "takeover" })).status,
     ).toBe(409);
     const cancelled = await post("/api/control", {
       ...binding,
       kind: "cancel",
     });
-    expect(cancelled.response.status).toBe(200);
-    expect(parseWorkbenchView(cancelled.body.view)).toMatchObject({
+    expect(cancelled.status).toBe(200);
+    expect(parseWorkbenchView(cancelled.value.view)).toMatchObject({
       state: "cancelled",
       session_phase: "closed",
       session_outcome: { kind: "cancelled" },
@@ -828,21 +794,9 @@ it("projects executed Agent points and original stop text from the owning produc
         close: () => owned.close(),
       }),
     },
-    candidateSource: () => ({
-      hasCandidate: () => false,
-      next: async () => null,
-    }),
-    decide: async (
-      observation,
-      _frame,
-      _signal,
-      _guidance,
-      _target,
-      _history,
-      _feedback,
-      lifecycle,
-    ) => {
-      lifecycle!.onDispatched();
+    candidateSource: emptyCandidateSource,
+    decide: async (observation, ...rest) => {
+      rest[6]!.onDispatched();
       return calls++ === 0
         ? {
             kind: "click-point",

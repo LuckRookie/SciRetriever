@@ -11,13 +11,19 @@ import { withActivity } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
 import { runCli } from "../src/cli/main.js";
 import { executeQuery } from "../src/entry/query-operations.js";
-import { SqliteArchiveTextStorage } from "../src/storage/archive-text.js";
 import { alreadyInLanguage } from "../src/translation/document.js";
 import {
   FullTextTranslation,
   splitTranslation,
 } from "../src/translation/fulltext.js";
-import { archiveFixture } from "./archive-fixture.js";
+import {
+  archiveFixture,
+  mainBuildTarget,
+  readAgentStepTrace,
+  saveEditedProofreadMarkdown,
+  syntheticTextPagesPdf,
+  withBackoffFakeTimers,
+} from "./archive-fixture.js";
 
 // Spec 9.8: the translate step and its reads, with the fake model only.
 const TEXT =
@@ -399,28 +405,8 @@ it("reads stale after the text changes, then translates only the changed unit", 
   try {
     await e.submit("translate-before-edit");
     const before = await main(e);
-    const current = (await new SqliteArchiveTextStorage(
-      e.app.database,
-      e.app.files,
-    ).load(before.proofread_id!))!;
-    const text = await e.app.proofreading!.editor({
-      asset_id: before.asset_id,
-    });
-    await e.app.archiveArrangement.save(
-      {
-        schema_version: 2,
-        literature_id: e.id,
-        asset_id: before.asset_id,
-        proofread_id: before.proofread_id,
-        expected_arrangement_id: current.version.arrangement_id,
-        expected_manual_revision: 0,
-        markdown: text.text.replace(
-          "A complete synthetic study.",
-          "A checked synthetic study.",
-        ),
-        actor: "fixture-user",
-      },
-      "fixture-user",
+    await saveEditedProofreadMarkdown(e, before, (text) =>
+      text.replace("A complete synthetic study.", "A checked synthetic study."),
     );
     const edited = await main(e);
     expect(edited.document_version_id).not.toBe(before.document_version_id);
@@ -1121,28 +1107,8 @@ it("proceeds without glossary when extraction fails and reuses stored glossary o
 
     // 3. Edit one paragraph and re-archive: incremental translation reuses stored glossary without re-extracting.
     const before = await main(e);
-    const current = (await new SqliteArchiveTextStorage(
-      e.app.database,
-      e.app.files,
-    ).load(before.proofread_id!))!;
-    const editor = await e.app.proofreading!.editor({
-      asset_id: before.asset_id,
-    });
-    await e.app.archiveArrangement.save(
-      {
-        schema_version: 2,
-        literature_id: e.id,
-        asset_id: before.asset_id,
-        proofread_id: before.proofread_id,
-        expected_arrangement_id: current.version.arrangement_id,
-        expected_manual_revision: 0,
-        markdown: editor.text.replace(
-          "A complete synthetic study.",
-          "A revised synthetic study.",
-        ),
-        actor: "fixture-user",
-      },
-      "fixture-user",
+    await saveEditedProofreadMarkdown(e, before, (text) =>
+      text.replace("A complete synthetic study.", "A revised synthetic study."),
     );
     seenAfterForce.length = 0;
     await e.submit("translate-glossary-incremental");
@@ -1253,36 +1219,23 @@ it("records translate model-response and model-failed events without body text, 
       );
       expect(afterInteractive).toBe(beforeInteractive);
 
-      const sessions = db
-        .prepare(
-          "SELECT session_id,role,job_id,literature_id,subject_json,status,calls,input_tokens,output_tokens FROM agent_sessions WHERE literature_id=? AND json_extract(subject_json,'$.kind')='translate'",
-        )
-        .all(e.id) as Record<string, unknown>[];
+      const { sessions, kinds, allPayloads, failedPayload, okPayload, usage } =
+        readAgentStepTrace(db, e.id, jobId, "translate");
       expect(sessions.length).toBeGreaterThanOrEqual(2);
       expect(sessions.every((s) => s.role === "translation")).toBe(true);
       expect(sessions.every((s) => s.job_id === jobId)).toBe(true);
       expect(sessions.some((s) => s.status === "completed")).toBe(true);
       expect(sessions.some((s) => s.status === "failed")).toBe(true);
 
-      const events = db
-        .prepare(
-          "SELECT e.kind,e.payload_json FROM agent_session_events e JOIN agent_sessions s USING(session_id) WHERE s.literature_id=? AND json_extract(s.subject_json,'$.kind')='translate'",
-        )
-        .all(e.id) as { kind: string; payload_json: string }[];
-      const kinds = new Set(events.map((ev) => ev.kind));
       expect(kinds.has("model-response")).toBe(true);
       expect(kinds.has("model-failed")).toBe(true);
       expect(kinds.has("input")).toBe(false);
       expect(kinds.has("submission")).toBe(false);
-      const allPayloads = events.map((ev) => ev.payload_json).join("\n");
       expect(allPayloads).not.toContain(
         "Fixture Author studies synthetic spectroscopy",
       );
       expect(allPayloads).not.toContain("Interactive reader selection");
 
-      const failedPayload = JSON.parse(
-        events.find((ev) => ev.kind === "model-failed")!.payload_json,
-      ) as Record<string, unknown>;
       expect(failedPayload).toMatchObject({
         code: "agent-remote",
         retryable: true,
@@ -1293,20 +1246,12 @@ it("records translate model-response and model-failed events without body text, 
         elapsed_ms: expect.any(Number),
       });
 
-      const okPayload = JSON.parse(
-        events.find((ev) => ev.kind === "model-response")!.payload_json,
-      ) as Record<string, unknown>;
       expect(okPayload).toMatchObject({
         elapsed_ms: expect.any(Number),
         input_tokens: 100,
         output_tokens: 50,
       });
 
-      const usage = db
-        .prepare(
-          "SELECT calls,input_tokens,output_tokens FROM task_model_usage WHERE job_id=? AND literature_id=? AND role='translation'",
-        )
-        .get(jobId, e.id) as Record<string, number>;
       expect(usage.calls).toBeGreaterThanOrEqual(sessions.length);
       expect(usage.input_tokens).toBeGreaterThan(0);
       expect(usage.output_tokens).toBeGreaterThan(0);
@@ -1322,16 +1267,7 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
   const e = await fixture();
   try {
     await e.submit("translate-backoff-setup");
-    const part = (await e.app.archive.status(e.id)).parts.find(
-      (p) => p.part === "main",
-    )!;
-    const baseInput = {
-      literature_id: e.id,
-      asset_id: part.asset_id,
-      document_version_id: part.document_version_id!,
-      annotation_id: part.structure_annotation_id!,
-      force: true,
-    };
+    const baseInput = await mainBuildTarget(e);
 
     // 1. Retryable remote failure (no Retry-After -> 22_500 ms), then Retry-After (40_000 ms) on first repair unit.
     let callNum = 0;
@@ -1358,29 +1294,8 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
       }
       return reply(input.units);
     });
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
-    const realSetTimeout = globalThis.setTimeout;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const waitDelays: number[] = [];
-    const fakeSetTimeout = globalThis.setTimeout;
-    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: (...args: unknown[]) => void,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      if (typeof delay === "number" && delay >= 15_000) waitDelays.push(delay);
-      return fakeSetTimeout(fn, delay, ...args);
-    }) as typeof setTimeout);
-    const flushUntil = async (done: () => boolean, timeoutMs = 10_000) => {
-      const deadline = performance.now() + timeoutMs;
-      while (!done() && performance.now() < deadline) {
-        await new Promise<void>((r) => realSetTimeout(r, 10));
-      }
-    };
-    let building: Promise<unknown> | null = null;
-    try {
-      building = e.app.archiveTranslation.build(baseInput);
-      building.catch(() => undefined);
+    await withBackoffFakeTimers(async ({ waitDelays, flushUntil, track }) => {
+      const building = track(e.app.archiveTranslation.build(baseInput));
       await flushUntil(() => callNum === 1 && waitDelays.includes(22_500));
       expect(callNum).toBe(1);
       await vi.advanceTimersByTimeAsync(22_499);
@@ -1394,10 +1309,7 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
       await vi.advanceTimersByTimeAsync(39_999);
       expect(targetRepairCalls).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
-      const out = (await building) as Awaited<
-        ReturnType<typeof e.app.archiveTranslation.build>
-      >;
-      building = null;
+      const out = await building;
       expect(targetRepairCalls).toBe(2);
       expect("translation" in out).toBe(true);
       if (!("translation" in out))
@@ -1427,12 +1339,7 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
         repair_rounds: 1,
       });
       expect(callNum).toBeGreaterThan(1);
-    } finally {
-      timeoutSpy.mockRestore();
-      vi.useRealTimers();
-      randomSpy.mockRestore();
-      if (building) await building.catch(() => undefined);
-    }
+    });
   } finally {
     await e.close();
   }
@@ -1619,36 +1526,8 @@ it("accepts count-only formula differences while recording distinct missing/unex
 
 /** Two accepted PDF pages; the parser and page inspections remain synthetic ports. */
 function twoPagePdf() {
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
-    "",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>",
-    "",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-  for (const [index, text] of [
-    [3, "The synthetic study of spectra continues"],
-    [5, "into the second page, and it ends here."],
-  ] as const) {
-    const stream = `BT /F1 12 Tf 40 740 Td (${text}) Tj ET`;
-    objects[index] =
-      `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`;
-  }
-  let body = "%PDF-1.4\n";
-  const offsets = objects.map((object, i) => {
-    const offset = Buffer.byteLength(body);
-    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = Buffer.byteLength(body);
-  return Buffer.from(
-    body +
-      `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
-      offsets
-        .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
-        .join("") +
-      `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
-  );
+  return syntheticTextPagesPdf([
+    "The synthetic study of spectra continues",
+    "into the second page, and it ends here.",
+  ]);
 }

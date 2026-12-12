@@ -2,11 +2,7 @@ import {
   workbenchTestAccess,
   loginWorkbenchPage,
 } from "./workbench-auth-fixture.js";
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,24 +15,25 @@ import {
 } from "../../web/test/reader-controls.js";
 import { readingAssets } from "../../web/test/reading-assets-fixture.js";
 import { chromium, type Browser } from "playwright";
-import {
-  parseLiterature,
-  parseMetadataObservation,
-  parseWorkbenchView,
-} from "@sciretriever/contracts";
+import { parseLiterature, parseWorkbenchView } from "@sciretriever/contracts";
 import {
   createApplication,
   createQueryApplication,
 } from "../src/bootstrap/application.js";
 import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { resolveDestination } from "../src/network/policy.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
 import {
   FIXTURE_LITERATURE,
   startWorkbenchFixture,
 } from "../src/workbench/synthetic-fixture.js";
+import {
+  browserActionCompletionBody,
+  createGate,
+  createLoopbackBrowserNetwork,
+  decodeBrowserModelObservation,
+  seedLandingPageLiterature,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
 const SECOND_LITERATURE = parseLiterature({
   ...FIXTURE_LITERATURE,
@@ -51,56 +48,30 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
     );
     const home = await mkdtemp(join(tmpdir(), "sciretriever-collaboration-"));
-    const configHome = join(home, ".sciretriever");
-    await mkdir(configHome, { mode: 0o700 });
-    await writeFile(
-      join(configHome, "config.toml"),
-      `[paths]\ncatalog_path=${JSON.stringify(join(home, "catalog.sqlite"))}\nartifact_root=${JSON.stringify(join(home, "artifacts"))}\n` +
-        '[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:9/v1"\n[models."fixture/browser-model"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser-model"\nprofile = "synthetic"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n',
-      { mode: 0o600 },
-    );
+    await writeOfflineBrowserConfig(home, {
+      modelBaseUrl: "http://127.0.0.1:9/v1",
+      modelName: "browser-model",
+      profile: "synthetic",
+      includePaths: true,
+    });
     const fixture = await startWorkbenchFixture();
     const port = Number(new URL(fixture.origin).port);
-    const resolver = () => ["127.0.0.1"];
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port }],
-    };
-    const budget = new NetworkBudgetCoordinator();
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: budget,
-      limits: {
-        maxConcurrency: 4,
-        maxHostConcurrency: 4,
-        maxResponseBytes: 16 * 1024 * 1024,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
+    const network = createLoopbackBrowserNetwork({
+      port,
+      maxConcurrency: 4,
+      maxHostConcurrency: 4,
+      maxResponseBytes: 16 * 1024 * 1024,
     });
     let workbench:
       | Awaited<ReturnType<typeof startProductionWorkbench>>
       | undefined;
     let uiBrowser: Browser | undefined;
     let seed: Awaited<ReturnType<typeof createApplication>> | undefined;
-    let finishModel!: () => void;
-    const modelGate = new Promise<void>((resolve) => {
-      finishModel = resolve;
-    });
-    let finishSecondModel!: () => void;
-    const secondModelGate = new Promise<void>((resolve) => {
-      finishSecondModel = resolve;
-    });
-    let finishThirdModel!: () => void;
-    const thirdModelGate = new Promise<void>((resolve) => {
-      finishThirdModel = resolve;
-    });
+    const modelGate = createGate();
+    const secondModelGate = createGate();
+    const thirdModelGate = createGate();
     let modelCalls = 0;
     try {
-      const connection = await proxy.start();
       seed = await createApplication(home, {
         browserHost: () => null,
       });
@@ -108,41 +79,13 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         FIXTURE_LITERATURE,
         SECOND_LITERATURE,
       ].entries()) {
-        await seed.database.putLiterature(literature);
-        await seed.observations.publish({
-          ...parseMetadataObservation({
-            source_type: null,
-            source_type_mapping_version: null,
-            observation_id: `00000000-0000-0000-0000-00000000020${index * 2 + 1}`,
-            provenance: {
-              provenance_id: `00000000-0000-0000-0000-00000000020${index * 2 + 2}`,
-              source_kind: "metadata-provider",
-              source_name: "fixture",
-              source_record_id: "fixture-article",
-              observed_at: "2026-09-10T00:00:00Z",
-              input_sha256: "a".repeat(64),
-              parameters_sha256: null,
-            },
-            metadata: literature.metadata,
-            version_role: "published",
-            version_links: [],
-            asset_hints: [
-              {
-                url: `${fixture.origin}/article`,
-                kind: "landing-page",
-                media_type: null,
-                asset_role: null,
-                version_role: "published",
-                access_status: "open",
-                license: null,
-              },
-            ],
-            reference_texts: [],
-            declared_keywords: [],
-            reference_count: 0,
-            cited_by_count: 0,
-          }),
-          literature_id: literature.literature_id,
+        await seedLandingPageLiterature(seed, {
+          literature,
+          observationId: `00000000-0000-0000-0000-00000000020${index * 2 + 1}`,
+          provenanceId: `00000000-0000-0000-0000-00000000020${index * 2 + 2}`,
+          sourceRecordId: "fixture-article",
+          landingUrl: `${fixture.origin}/article`,
+          observedAt: "2026-09-10T00:00:00Z",
         });
       }
       await seed.close();
@@ -157,40 +100,20 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         configurationProbeSeams: { browser_site_factory: async () => null },
         applicationOptions: {
           browserRuntime: runtime,
-          browserProxy: connection,
-          browserAdmitNavigation: async (url) =>
-            (await resolveDestination(url, resolver, policy)).url.url,
-          acquisitionAssembly: {
-            doiLandingSource: {
-              source_name: "doi-landing",
-              ready: true,
-              discover: async () => [],
-            },
-          },
+          ...(await network.startApplicationNetworkOptions()),
           agentTransportFactory:
             () =>
             async ({ body }) => {
               modelCalls += 1;
-              const wire = JSON.parse(new TextDecoder().decode(body)) as {
-                messages: Array<{
-                  content: Array<{ type: string; text?: string }>;
-                }>;
-              };
-              const text = latestBrowserObservationMessage(wire).content.find(
-                (part) => part.type === "text",
-              )?.text;
-              const observation = JSON.parse(text ?? "{}") as {
-                observation_revision?: number;
-                elements?: Array<{ element_id: string; name: string }>;
-              };
+              const observation = decodeBrowserModelObservation(body);
               // Both calls intentionally ignore AbortSignal. Their stale returns
               // must never dispatch after a human takes control.
               await (modelCalls === 1
-                ? modelGate
+                ? modelGate.promise
                 : modelCalls === 2
-                  ? secondModelGate
-                  : thirdModelGate);
-              const download = observation.elements?.find(
+                  ? secondModelGate.promise
+                  : thirdModelGate.promise);
+              const download = observation.elements.find(
                 (item) => item.name === "Download PDF",
               );
               const action = download
@@ -204,26 +127,8 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
                 status: 200,
                 headers: [],
                 body: new TextEncoder().encode(
-                  JSON.stringify({
+                  browserActionCompletionBody(action, {
                     model: "browser-model",
-                    choices: [
-                      {
-                        finish_reason: "tool_calls",
-                        message: {
-                          tool_calls: [
-                            {
-                              id: browserModelToolCallId(),
-                              type: "function",
-                              function: {
-                                name: "browser_action",
-                                arguments: JSON.stringify({ action }),
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                    usage: { prompt_tokens: 1, completion_tokens: 1 },
                   }),
                 ),
               };
@@ -369,7 +274,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         c1,
       );
       expect(takeover.status).toBe(200);
-      finishModel();
+      modelGate.release();
       await vi.waitFor(() =>
         expect(workbench!.session.view().guidance?.[0]?.state).toBe("expired"),
       );
@@ -392,7 +297,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         c1,
       );
       expect(returned.status).toBe(200);
-      finishSecondModel();
+      secondModelGate.release();
       const watched = parseWorkbenchView(workbench.session.view());
       expect(watched.control.controller_id).toBe(c1.id);
       expect(
@@ -543,7 +448,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           )
         ).status,
       ).toBe(200);
-      finishThirdModel();
+      thirdModelGate.release();
       expect(
         (
           await post(
@@ -649,14 +554,13 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       }
       workbench = undefined;
     } finally {
-      finishModel();
-      finishSecondModel();
-      finishThirdModel();
+      modelGate.release();
+      secondModelGate.release();
+      thirdModelGate.release();
       await uiBrowser?.close();
       await workbench?.close();
       await seed?.close();
-      await proxy.close();
-      budget.close();
+      await network.close();
       await fixture.close();
       await rm(home, { recursive: true, force: true });
     }

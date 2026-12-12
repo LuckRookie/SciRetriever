@@ -1,33 +1,29 @@
-import {
-  latestBrowserObservationMessage,
-  browserModelToolCallId,
-} from "./browser-model-fixture.js";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import {
-  parseLiterature,
-  parseMetadataObservation,
-  type WorkbenchObservation,
-} from "@sciretriever/contracts";
+import { parseLiterature } from "@sciretriever/contracts";
 import { createApplication } from "../src/bootstrap/application.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { resolveBrowserDestination } from "../src/network/policy.js";
 import {
   FIXTURE_LITERATURE,
   workbenchPdf,
 } from "../src/workbench/synthetic-fixture.js";
+import {
+  browserActionCompletionBody,
+  closeLoopback,
+  createLoopbackBrowserNetwork,
+  listenLoopback,
+  readBrowserModelRequest,
+  seedLandingPageLiterature,
+  writeOfflineBrowserConfig,
+} from "./browser-production-fixture.js";
 
 it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
   "observes a PDF link appearing after 5.1 seconds on verified Cloak and dispatches without adding another pacing interval",
@@ -52,17 +48,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       request: IncomingMessage,
       response: ServerResponse,
     ) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request)
-        chunks.push(Buffer.from(chunk as Uint8Array));
-      const wire = JSON.parse(Buffer.concat(chunks).toString()) as {
-        messages: { content: { type: string; text?: string }[] }[];
-      };
-      const observation = JSON.parse(
-        latestBrowserObservationMessage(wire).content.find(
-          (part) => part.type === "text",
-        )!.text!,
-      ) as WorkbenchObservation;
+      const { observation } = await readBrowserModelRequest(request);
       const call = {
         at: performance.now(),
         end: 0,
@@ -79,29 +65,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
           }
         : { kind: "stop", reason: "budget" };
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          model: "browser",
-          choices: [
-            {
-              finish_reason: "tool_calls",
-              message: {
-                tool_calls: [
-                  {
-                    id: browserModelToolCallId(),
-                    type: "function",
-                    function: {
-                      name: "browser_action",
-                      arguments: JSON.stringify({ action }),
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-          usage: { prompt_tokens: 1, completion_tokens: 1 },
-        }),
-      );
+      response.end(browserActionCompletionBody(action));
       call.end = performance.now();
     };
     const server = createServer((request, response) => {
@@ -148,93 +112,29 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         response.end();
       }
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const port = (server.address() as AddressInfo).port;
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port }],
-    };
-    const resolver = () => ["127.0.0.1"];
-    const budget = new NetworkBudgetCoordinator();
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: budget,
-      limits: {
-        maxConcurrency: 8,
-        maxHostConcurrency: 8,
-        maxResponseBytes: Number.MAX_SAFE_INTEGER,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
-    });
+    const port = await listenLoopback(server);
+    const network = createLoopbackBrowserNetwork({ port });
     let app: Awaited<ReturnType<typeof createApplication>> | undefined;
     let pending: Promise<unknown> | undefined;
     try {
       const home = join(directory, "home");
-      await mkdir(join(home, ".sciretriever"), {
-        recursive: true,
-        mode: 0o700,
+      await writeOfflineBrowserConfig(home, {
+        modelBaseUrl: `http://127.0.0.1:${port}/v1`,
+        profile: "delayed-pdf-fixture",
       });
-      await writeFile(
-        join(home, ".sciretriever", "config.toml"),
-        `[providers.fixture]\napi = "openai-chat-completions"\nbase_url = "http://127.0.0.1:${port}/v1"\n[models."fixture/browser"]\nimage = true\nstream = false\n[browser]\nenabled = true\nmodel = "fixture/browser"\nprofile = "delayed-pdf-fixture"\n[sources.acquisition]\nmode = "custom"\nproviders = []\n`,
-        { mode: 0o600 },
-      );
       const runtime = await verifyInstalledCloakRuntime(
         process.env.SCIRETRIEVER_CLOAK_BUNDLE!,
       );
       app = await createApplication(home, {
         browserRuntime: runtime,
-        browserProxy: await proxy.start(),
-        browserAdmitNavigation: async (url) =>
-          (await resolveBrowserDestination(url, resolver, policy)).url.url,
-        acquisitionAssembly: {
-          doiLandingSource: {
-            source_name: "doi-landing",
-            ready: true,
-            discover: async () => [],
-          },
-        },
+        ...(await network.startApplicationNetworkOptions()),
       });
-      await app.database.putLiterature(literature);
-      await app.observations.publish({
-        ...parseMetadataObservation({
-          source_type: null,
-          source_type_mapping_version: null,
-          observation_id: "00000000-0000-0000-0000-000000007101",
-          provenance: {
-            provenance_id: "00000000-0000-0000-0000-000000007102",
-            source_kind: "metadata-provider",
-            source_name: "fixture",
-            source_record_id: "delayed-pdf",
-            observed_at: "2026-10-05T00:00:00Z",
-            input_sha256: "a".repeat(64),
-            parameters_sha256: null,
-          },
-          metadata: literature.metadata,
-          version_role: "published",
-          version_links: [],
-          asset_hints: [
-            {
-              url: `http://pacing-publisher.test:${port}/article`,
-              kind: "landing-page",
-              media_type: null,
-              asset_role: null,
-              version_role: "published",
-              access_status: "open",
-              license: null,
-            },
-          ],
-          reference_texts: [],
-          declared_keywords: [],
-          reference_count: 0,
-          cited_by_count: 0,
-        }),
-        literature_id: literature.literature_id,
+      await seedLandingPageLiterature(app, {
+        literature,
+        observationId: "00000000-0000-0000-0000-000000007101",
+        provenanceId: "00000000-0000-0000-0000-000000007102",
+        sourceRecordId: "delayed-pdf",
+        landingUrl: `http://pacing-publisher.test:${port}/article`,
       });
       pending = app.databaseCompletion!.run({
         selector: {
@@ -289,10 +189,8 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
     } finally {
       await app?.close();
       await pending?.catch(() => undefined);
-      await proxy.close();
-      budget.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await network.close();
+      await closeLoopback(server);
       await rm(directory, { recursive: true, force: true });
     }
   },

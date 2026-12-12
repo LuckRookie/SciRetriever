@@ -1,22 +1,20 @@
-import { createServer, type Server } from "node:http";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  parseRawParseProfile,
-  type RawParseProfile,
-} from "@sciretriever/contracts";
-import {
-  startWebSupervisor,
-  type WebSupervisor,
-} from "../src/cli/web-supervisor.js";
+import { startWebSupervisor } from "../src/cli/web-supervisor.js";
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
-import { rawParseArchive } from "./raw-parse-fixture.js";
 import {
   attachPortalClient as attachClient,
+  createPortalCleanup,
+  createPortalMemberAccount,
+  ingestPortalPaperWithPdf,
   loginAndChangeInitialPassword as loginMember,
+  startFakePortalMinerU,
+  writePortalAccountAgentsService,
+  writePortalSystemConfig,
   type PortalClient,
 } from "./portal-client-fixture.js";
 import {
@@ -25,19 +23,10 @@ import {
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
 
-const servers: { server: WebSupervisor; dirs: string[] }[] = [];
-const httpServers: Server[] = [];
+const cleanup = createPortalCleanup();
 
 afterEach(async () => {
-  for (const item of servers.splice(0)) {
-    await item.server.close();
-    for (const dir of item.dirs) {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
-  for (const srv of httpServers.splice(0)) {
-    await new Promise<void>((done) => srv.close(() => done()));
-  }
+  await cleanup.closeAll();
 });
 
 async function startFakeBibliographyModelServer(options: {
@@ -99,7 +88,7 @@ async function startFakeBibliographyModelServer(options: {
     );
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  httpServers.push(server);
+  cleanup.trackServer(server);
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("fake model server failed to bind");
@@ -107,95 +96,6 @@ async function startFakeBibliographyModelServer(options: {
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     getStats: () => ({ totalCalls, completedCalls }),
-  };
-}
-
-async function startFakeMinerU() {
-  let totalParses = 0;
-  const tasks = new Map<string, { profile: RawParseProfile }>();
-
-  const server = createServer(async (request, response) => {
-    response.setHeader("content-type", "application/json");
-    if (request.url === "/health") {
-      response.end(
-        JSON.stringify({
-          status: "healthy",
-          version: "3.4.4",
-          protocol_version: 2,
-          queued_tasks: 0,
-          processing_tasks: 0,
-          completed_tasks: totalParses,
-          failed_tasks: 0,
-          max_concurrent_requests: 4,
-          processing_window_size: 64,
-          task_retention_seconds: 86400,
-          task_cleanup_interval_seconds: 300,
-        }),
-      );
-      return;
-    }
-    if (request.method === "POST" && request.url === "/tasks") {
-      const parts: Uint8Array[] = [];
-      for await (const p of request) parts.push(p as Uint8Array);
-      const fields = Buffer.concat(parts).toString("latin1");
-      let profile: RawParseProfile;
-      try {
-        profile = parseRawParseProfile(
-          /name="backend"\r\n\r\n([^\r]+)/u.exec(fields)?.[1],
-        );
-      } catch {
-        response.writeHead(400);
-        response.end("{}");
-        return;
-      }
-      totalParses++;
-      const id = `quota-parse-${totalParses}`;
-      tasks.set(id, { profile });
-      response.writeHead(202);
-      response.end(
-        JSON.stringify({
-          task_id: id,
-          status: "pending",
-          backend: profile,
-          file_names: ["synthetic"],
-          queued_ahead: 0,
-        }),
-      );
-      return;
-    }
-    const match = /^\/tasks\/(quota-parse-\d+)(\/result)?$/u.exec(
-      request.url ?? "",
-    );
-    const task = match && tasks.get(match[1]!);
-    if (!task) {
-      response.writeHead(404);
-      response.end("{}");
-      return;
-    }
-    if (!match![2]) {
-      response.end(
-        JSON.stringify({
-          task_id: match![1],
-          backend: task.profile,
-          status: "completed",
-          error: null,
-        }),
-      );
-      return;
-    }
-    const zip = rawParseArchive(task.profile);
-    response.writeHead(200, { "content-type": "application/zip" });
-    response.end(Buffer.from(zip));
-  });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  httpServers.push(server);
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("fake mineru server failed to bind");
-  }
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    getStats: () => ({ totalParses }),
   };
 }
 
@@ -240,49 +140,30 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       completionTokens: 50,
       delayMs: 30,
     });
-    const systemMineru = await startFakeMinerU();
+    const systemMineru = await startFakePortalMinerU({
+      taskPrefix: "quota-parse",
+    });
+    cleanup.trackServer(systemMineru.server);
 
     const home = await mkdtemp(join(tmpdir(), "sciretriever-quota-home-"));
     const dataRoot = await mkdtemp(join(tmpdir(), "sciretriever-quota-data-"));
-    await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
-    await writeFile(
-      join(home, ".sciretriever", "config.toml"),
-      [
-        "[paths]",
-        `catalog_path = ${JSON.stringify(join(home, ".sciretriever", "catalog.sqlite"))}`,
-        `artifact_root = ${JSON.stringify(join(home, ".sciretriever", "artifacts"))}`,
-        "",
-        "[accounts]",
-        `data_root = ${JSON.stringify(dataRoot)}`,
+    await writePortalSystemConfig(home, {
+      dataRoot,
+      mineruBaseUrl: systemMineru.baseUrl,
+      mineruModelIdentity: "mineru-test-v1",
+      llmBaseUrl: systemLlm.baseUrl,
+      accountsLines: [
         "default_agents_quota = 200",
         "default_parsing_quota = 1",
         "model_concurrency = 4",
         "parsing_concurrency = 2",
-        "",
+      ],
+      extraSections: [
         "[accounts.model_weights]",
         '"sysllm/shared-model" = 2.0',
         "",
-        "[parsing]",
-        'connection_mode = "loopback"',
-        `base_url = ${JSON.stringify(systemMineru.baseUrl)}`,
-        'model_identity = "mineru-test-v1"',
-        'archive_profile = "pipeline"',
-        "shared = true",
-        "",
-        "[providers.sysllm]",
-        'api = "openai-chat-completions"',
-        `base_url = ${JSON.stringify(systemLlm.baseUrl)}`,
-        "",
-        '[models."sysllm/shared-model"]',
-        "stream = false",
-        "shared = true",
-        "",
-        "[analyze]",
-        'model = "sysllm/shared-model"',
-        "",
-      ].join("\n"),
-      { mode: 0o600 },
-    );
+      ],
+    });
 
     // Controllable portal wall clock starting in 2026-11.
     let currentTime = new Date(2026, 10, 15, 12, 0, 0);
@@ -296,7 +177,7 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
       readMountInfo: async () =>
         "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
     });
-    servers.push({ server: sup, dirs: [home, dataRoot] });
+    cleanup.trackSupervisor(sup, [home, dataRoot]);
 
     const origin = `http://127.0.0.1:${sup.ready.port}`;
     const adminAuth = await portalLogin(
@@ -306,56 +187,24 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
     );
     const admin = await attachClient(origin, adminAuth);
 
-    const createMember = async (
-      username: string,
-      displayName: string,
-      initialPassword: string,
-    ) => {
-      const res = await admin.call("/api/accounts", {
-        username,
-        display_name: displayName,
-        role: "member",
-        initial_password: initialPassword,
-      });
-      expect(res.status).toBe(201);
-      return ((await res.json()) as { account: { id: string } }).account.id;
-    };
-
-    const aliceId = await createMember("alice", "Alice", "init-alice-1234");
-    const carolId = await createMember("carol", "Carol", "init-carol-1234");
+    const aliceId = await createPortalMemberAccount(admin, {
+      username: "alice",
+      displayName: "Alice",
+      initialPassword: "init-alice-1234",
+    });
+    const carolId = await createPortalMemberAccount(admin, {
+      username: "carol",
+      displayName: "Carol",
+      initialPassword: "init-carol-1234",
+    });
 
     // Pre-configure Carol with her own HTTPS Agents service -> services.agents === "account".
-    const carolDotDir = join(dataRoot, carolId, ".sciretriever");
-    await writeFile(
-      join(carolDotDir, "config.toml"),
-      [
-        "[providers.carolllm]",
-        'api = "openai-chat-completions"',
-        'base_url = "https://carol-llm.example/v1"',
-        "",
-        '[models."carolllm/own-model"]',
-        "image = true",
-        "stream = false",
-        "",
-        "[defaults]",
-        'model = "carolllm/own-model"',
-        "",
-        "[analyze]",
-        'model = "carolllm/own-model"',
-        "",
-      ].join("\n"),
-      { mode: 0o600 },
-    );
-    await writeFile(
-      join(carolDotDir, "credentials.toml"),
-      [
-        "[providers.carolllm]",
-        'api_key = "carol-own-key"',
-        'origin = "https://carol-llm.example"',
-        "",
-      ].join("\n"),
-      { mode: 0o600 },
-    );
+    await writePortalAccountAgentsService(dataRoot, carolId, {
+      providerName: "carolllm",
+      modelName: "own-model",
+      origin: "https://carol-llm.example",
+      apiKey: "carol-own-key",
+    });
 
     const aliceAuth = await loginMember(
       origin,
@@ -394,58 +243,12 @@ describe("Portal quota, ledger, pause & auto-resume integration (spec §11.3, §
     expect(carol.grant.client_id).toBeTruthy();
 
     // Helper: ingest a synthetic paper + PDF into Alice's library.
-    const ingestPaper = async (doi: string, title: string) => {
-      const imp = await alice.call("/api/import", {
-        format: "csl-json",
-        content: JSON.stringify([
-          {
-            id: doi,
-            type: "article-journal",
-            title,
-            DOI: doi,
-            issued: { "date-parts": [[2026]] },
-          },
-        ]),
+    const ingestPaper = (doi: string, title: string) =>
+      ingestPortalPaperWithPdf(origin, alice, {
+        doi,
+        title,
+        pdfBytes: workbenchPdf(doi, "published", true),
       });
-      expect(imp.status).toBe(200);
-      const searchRes = await alice.call(
-        "/api/v1/query/search",
-        {
-          protocol_version: 1,
-          request: { query: { collection_scope: "all", text: title } },
-        },
-        { "X-Sciretriever-Protocol-Version": "1" },
-      );
-      expect(searchRes.status).toBe(200);
-      const searchBody = (await searchRes.json()) as {
-        page: { items: { literature: { literature_id: string } }[] };
-      };
-      const litId = searchBody.page.items[0]!.literature.literature_id;
-      const upload = await fetch(
-        `${origin}/api/maintenance/ingest-pdf?client_id=${alice.grant.client_id}`,
-        {
-          method: "POST",
-          headers: {
-            Origin: origin,
-            Cookie: alice.cookie,
-            "Content-Type": "application/pdf",
-            "X-Workbench-Csrf": alice.grant.csrf,
-            "X-Sciretriever-Protocol-Version": "1",
-            "X-Literature-Id": litId,
-          },
-          body: Buffer.from(workbenchPdf(doi, "published", true)),
-        },
-      );
-      expect(upload.status).toBe(200);
-      const uploadBody = (await upload.json()) as {
-        receipt: { asset_id: string; sha256: string };
-      };
-      return {
-        litId,
-        assetId: uploadBody.receipt.asset_id,
-        sha256: uploadBody.receipt.sha256,
-      };
-    };
 
     const p1 = await ingestPaper("10.5555/quota-p1", "Quota Agents Paper One");
     const p2 = await ingestPaper("10.5555/quota-p2", "Quota Agents Paper Two");

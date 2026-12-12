@@ -4,6 +4,12 @@ import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
 import {
+  PDF_PAGE_1_SPANS as spans,
+  regionOf,
+  serveFulltextPage,
+  setupTitleAndVersionLayout,
+} from "./reader-translated-fixture.js";
+import {
   layoutItem,
   layoutPage,
   letterPoints,
@@ -19,7 +25,6 @@ import {
  * the original page.
  */
 const SHOTS = process.env.SCIRETRIEVER_TRANSLATED_MARKS_SHOTS;
-const spans = '.reading-pdf-page[data-pdf-page="1"] .textLayer span';
 /** Selects `word` (and `length` letters) in the first span starting with `start`. */
 const select = (page: Page, start: string, word: string, length: number) =>
   page.evaluate(
@@ -38,29 +43,6 @@ const select = (page: Page, start: string, word: string, length: number) =>
       span.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     },
     { spans, start, word, length },
-  );
-/** The box of the spans starting with each of `starts`, in 0–1000 page coordinates. */
-const regionOf = (page: Page, starts: string[]) =>
-  page.evaluate(
-    ({ spans, starts }) => {
-      const sheet = document
-        .querySelector('.reading-pdf-page[data-pdf-page="1"]')!
-        .getBoundingClientRect();
-      const boxes = [...document.querySelectorAll<HTMLElement>(spans)]
-        .filter((s) => starts.some((w) => (s.textContent ?? "").startsWith(w)))
-        .map((s) => s.getBoundingClientRect());
-      const x = (v: number) =>
-        Math.round(((v - sheet.left) / sheet.width) * 1000);
-      const y = (v: number) =>
-        Math.round(((v - sheet.top) / sheet.height) * 1000);
-      return [
-        x(Math.min(...boxes.map((b) => b.left))) - 2,
-        y(Math.min(...boxes.map((b) => b.top))) - 2,
-        x(Math.max(...boxes.map((b) => b.right))) + 2,
-        y(Math.max(...boxes.map((b) => b.bottom))) + 2,
-      ];
-    },
-    { spans, starts },
   );
 
 it("draws marks on the translated page as colour bars beside their block, with their notes and the way back to the original (reading-experience 3.5)", async () => {
@@ -91,75 +73,30 @@ it("draws marks on the translated page as colour bars beside their block, with t
     const top = await regionOf(page, ["Synthetic", "DOI"]),
       below = await regionOf(page, ["Version"]);
     // The layout (ADR 0083): each block on its own lines of the page.
-    const title = letterPoints(await regionOf(page, ["Synthetic"])),
-      doi = letterPoints(await regionOf(page, ["DOI"])),
-      version = letterPoints(below);
-    await translatedLayout(page, {
-      pages: [
-        layoutPage(1, [
-          {
-            box: [title[0], title[1], 560, doi[3] + 4],
-            items: [
-              layoutItem("top", [title, doi], {
-                right_x: 560,
-                font_size: 14,
-                line_pitch: 24,
-              }),
-            ],
-          },
-          {
-            box: [version[0], version[1], 560, version[3] + 12],
-            items: [
-              layoutItem("below", [version], { right_x: 560, font_size: 14 }),
-            ],
-          },
-        ]),
-      ],
+    await setupTitleAndVersionLayout(page, below);
+    const block = (
+      leaf: string,
+      region: number[],
+      source: string,
+      translation: string,
+    ) => ({
+      leaf_id: leaf,
+      type: "text",
+      role: "body",
+      region,
+      placement: "region",
+      source,
+      translation,
     });
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext/page",
-      async (route) => {
-        const request = route.request().postDataJSON() as {
-          literature_id: string;
-          page_index: number;
-        };
-        const block = (
-          leaf: string,
-          region: number[],
-          source: string,
-          translation: string,
-        ) => ({
-          leaf_id: leaf,
-          type: "text",
-          role: "body",
-          region,
-          placement: "region",
-          source,
-          translation,
-        });
-        await route.fulfill({
-          json: {
-            page: {
-              literature_id: request.literature_id,
-              page_index: request.page_index,
-              target_language: "zh-Hans",
-              model: null,
-              saved: true,
-              state: "complete",
-              blocks: [
-                block(
-                  "top",
-                  top,
-                  "Synthetic literature workbench DOI: 10.5555/sciretriever.fixture",
-                  "合成文献工作台　DOI：10.5555/sciretriever.fixture",
-                ),
-                block("below", below, "Version: published", "版本：已出版"),
-              ],
-            },
-          },
-        });
-      },
-    );
+    await serveFulltextPage(page, [
+      block(
+        "top",
+        top,
+        "Synthetic literature workbench DOI: 10.5555/sciretriever.fixture",
+        "合成文献工作台　DOI：10.5555/sciretriever.fixture",
+      ),
+      block("below", below, "Version: published", "版本：已出版"),
+    ]);
     await readerLanguage(page, "bilingual");
     const twin = page.locator(".ft-twin[data-state='ready']").first();
     await twin.waitFor();
@@ -249,39 +186,18 @@ it("sets a caption the parser boxed over its table on its own lines from the lay
       id = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
     await storedTranslation(page, { state: "complete" });
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext/page",
-      async (route) => {
-        const request = route.request().postDataJSON() as {
-          literature_id: string;
-          page_index: number;
-        };
-        await route.fulfill({
-          json: {
-            page: {
-              literature_id: request.literature_id,
-              page_index: request.page_index,
-              target_language: "zh-Hans",
-              model: null,
-              saved: true,
-              state: "complete",
-              blocks: [
-                {
-                  leaf_id: "caption",
-                  type: "caption",
-                  role: "results",
-                  // The parser's box: the whole table under the caption.
-                  region: [60, 60, 900, 600],
-                  placement: "text-layer",
-                  source: "Synthetic $\\mathrm{literature}$ workbench",
-                  translation: "合成文献工作台",
-                },
-              ],
-            },
-          },
-        });
+    await serveFulltextPage(page, [
+      {
+        leaf_id: "caption",
+        type: "caption",
+        role: "results",
+        // The parser's box: the whole table under the caption.
+        region: [60, 60, 900, 600],
+        placement: "text-layer",
+        source: "Synthetic $\\mathrm{literature}$ workbench",
+        translation: "合成文献工作台",
       },
-    );
+    ]);
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(".reading-pdf-page .textLayer span").first().waitFor();
     const title = letterPoints(await regionOf(page, ["Synthetic"]));

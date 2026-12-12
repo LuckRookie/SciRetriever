@@ -21,36 +21,23 @@ import { startProductionWorkbench } from "../src/bootstrap/workbench.js";
 import { startWebSupervisor } from "../src/cli/web-supervisor.js";
 import { createLogger } from "../src/logging/index.js";
 import { applyCatalogAddition } from "../src/storage/sqlite/catalog-additions.js";
-import {
-  catalogObjects,
-  manifestWithAdditions,
-  registerCatalogAddition,
-} from "../src/storage/sqlite/catalog-ddl.js";
-import {
-  CatalogLayoutError,
-  readCatalogLayout,
-} from "../src/storage/sqlite/catalog-identity.js";
+import { catalogObjects } from "../src/storage/sqlite/catalog-ddl.js";
+import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
 import {
   CURRENT_CATALOG_CONFIG,
   initializeCurrentCatalog,
 } from "../src/storage/sqlite/catalog-layout.js";
 import {
-  EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
-  EXECUTION_RUNTIME_SCHEMA_VERSION,
-  EXECUTION_SCHEMA_FINGERPRINT,
-  EXECUTION_SCHEMA_VERSION,
-} from "../src/storage/sqlite/execution-schema.js";
-import {
-  CATALOG_ADDITIONS,
-  CATALOG_BASE_SCHEMA,
   JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_STATE_INPUT_TABLES,
-  SCHEMA_FINGERPRINT,
-  SCHEMA_VERSION,
 } from "../src/storage/sqlite/schema.js";
 import { ExecutionRepository } from "../src/storage/execution/repository.js";
 import { SqliteWorker } from "../src/storage/sqlite/worker.js";
 import { FIXTURE_LITERATURE } from "../src/workbench/synthetic-fixture.js";
+import {
+  expectCatalogAdditionRequired,
+  initializeCatalogWithoutAddition,
+} from "./catalog-schema-apply-fixture.js";
 import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
@@ -58,68 +45,20 @@ import {
   workbenchTestAccess,
 } from "./workbench-auth-fixture.js";
 
-function initializeCatalogBeforeJobSourceStatistics(path: string): void {
-  const previousAdditions = CATALOG_ADDITIONS.filter(
-    (entry) => entry.name !== JOB_SOURCE_STATISTICS_ADDITION.name,
-  );
-  const db = new DatabaseSync(path);
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    const manifest = manifestWithAdditions(
-      CATALOG_BASE_SCHEMA,
-      previousAdditions,
-    );
-    for (const sql of manifest) db.exec(sql);
-    const createdAt = new Date().toISOString();
-    db.prepare(
-      "INSERT INTO schema_identity(singleton,product,schema_version,schema_fingerprint,created_at) VALUES(1,'sciretriever',?,?,?)",
-    ).run(SCHEMA_VERSION, SCHEMA_FINGERPRINT, createdAt);
-    db.prepare(
-      "INSERT INTO execution_schema_identity(singleton,version,fingerprint) VALUES(1,?,?)",
-    ).run(EXECUTION_SCHEMA_VERSION, EXECUTION_SCHEMA_FINGERPRINT);
-    db.prepare(
-      "INSERT INTO execution_runtime_schema_identity(singleton,version,fingerprint) VALUES(1,?,?)",
-    ).run(
-      EXECUTION_RUNTIME_SCHEMA_VERSION,
-      EXECUTION_RUNTIME_SCHEMA_FINGERPRINT,
-    );
-    db.exec(
-      "INSERT INTO retrieval_source_revision(singleton,revision) VALUES(1,0); INSERT INTO retrieval_change_state(singleton,processed_position,library_search_rule) VALUES(1,0,'cjk-char-v1'); INSERT INTO vocabulary_state(singleton,version,consolidated_version) VALUES(1,0,0)",
-    );
-    for (const addition of previousAdditions)
-      registerCatalogAddition(db, addition, createdAt, true);
-    db.exec("COMMIT");
-  } finally {
-    db.close();
-  }
-}
-
 describe("job-source-statistics catalog addition and materialized reads", () => {
   it("applies cleanly as an add-only addition with 1 table, 2 indexes, no rebuilds, and refuses re-apply", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sciretriever-jss-schema-"));
     const catalogPath = join(dir, "catalog.sqlite");
     try {
-      initializeCatalogBeforeJobSourceStatistics(catalogPath);
+      initializeCatalogWithoutAddition(
+        catalogPath,
+        JOB_SOURCE_STATISTICS_ADDITION.name,
+      );
 
-      const beforeDb = new DatabaseSync(catalogPath);
-      const beforeObjects = catalogObjects(beforeDb);
-      try {
-        expect(() =>
-          readCatalogLayout(beforeDb, CURRENT_CATALOG_CONFIG),
-        ).toThrow(CatalogLayoutError);
-        try {
-          readCatalogLayout(beforeDb, CURRENT_CATALOG_CONFIG);
-        } catch (error) {
-          expect((error as CatalogLayoutError).reason).toBe(
-            "catalog-addition-required",
-          );
-          expect((error as CatalogLayoutError).addition).toBe(
-            "job-source-statistics",
-          );
-        }
-      } finally {
-        beforeDb.close();
-      }
+      const beforeObjects = expectCatalogAdditionRequired(
+        catalogPath,
+        "job-source-statistics",
+      );
 
       expect(JOB_SOURCE_STATISTICS_ADDITION.rebuilds).toEqual([]);
       expect(JOB_SOURCE_STATISTICS_ADDITION.backfill_steps).toEqual([]);
@@ -516,10 +455,7 @@ describe("job-source-statistics catalog addition and materialized reads", () => 
         { job_id: runningJob.job_id, has_source_events: 1, finalized: 0 },
       ]);
 
-      // Subsequent reads do NOT recompute or write when no new events arrived.
-      computeAllSpy.mockClear();
-      putAllSpy.mockClear();
-      for (const range of ["all", "last-30-days"] as const) {
+      const readAndMatchReplay = async (range: "all" | "last-30-days") => {
         const expected = await sourceStatisticsReplay(
           app.jobs!,
           { range },
@@ -533,6 +469,14 @@ describe("job-source-statistics catalog addition and materialized reads", () => 
           clock,
         );
         expect(actual).toEqual(expected);
+        return actual;
+      };
+
+      // Subsequent reads do NOT recompute or write when no new events arrived.
+      computeAllSpy.mockClear();
+      putAllSpy.mockClear();
+      for (const range of ["all", "last-30-days"] as const) {
+        const actual = await readAndMatchReplay(range);
         expect(actual.recorded_since).toBe("2026-08-05T00:00:00.000Z");
       }
       expect(computeAllSpy).not.toHaveBeenCalled();
@@ -663,19 +607,7 @@ describe("job-source-statistics catalog addition and materialized reads", () => 
         }),
       );
       for (const range of ["all", "last-30-days"] as const) {
-        const expected = await sourceStatisticsReplay(
-          app.jobs!,
-          { range },
-          undefined,
-          clock,
-        );
-        const actual = await sourceStatistics(
-          app.jobs!,
-          { range },
-          undefined,
-          clock,
-        );
-        expect(actual).toEqual(expected);
+        const actual = await readAndMatchReplay(range);
         expect(actual.pdf.documents).toBe(2);
         expect(actual.pdf.obtained).toBe(1);
         expect(actual.pdf.not_obtained).toBe(1);

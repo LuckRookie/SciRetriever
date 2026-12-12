@@ -5,6 +5,11 @@ import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
 import { observeMarkWrites } from "./reader-mark-writes.js";
 import {
+  PDF_PAGE_1_SPANS as spans,
+  regionOf,
+  serveFulltextPage,
+} from "./reader-translated-fixture.js";
+import {
   layoutItem,
   layoutPage,
   letterPoints,
@@ -32,6 +37,16 @@ const CHUNKS: readonly (readonly [string, string])[] = [
   ["and their decomposition", "其分解"],
   ["was recorded twice", "被记录了两次"],
 ];
+const createMarkWithKey = async (page: Page, key: string) => {
+  const made = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/v1/maintenance/marks") &&
+      (r.request().postData() ?? "").includes('"operation":"create"'),
+  );
+  await page.keyboard.press(key);
+  await made;
+};
+
 const bytes = (s: string) => Buffer.byteLength(s);
 /** A chunk's UTF-8 range in `text` from `offset` bytes on. */
 const span = (text: string, word: string, offset = 0) => {
@@ -234,13 +249,7 @@ it("pairs the reading copy's translation with its original, marks the original f
     expect(await bar.getByRole("button", { name: "复制为引用" }).count()).toBe(
       0,
     );
-    const made = page.waitForResponse(
-      (r) =>
-        r.url().includes("/api/v1/maintenance/marks") &&
-        (r.request().postData() ?? "").includes('"operation":"create"'),
-    );
-    await page.keyboard.press("3");
-    await made;
+    await createMarkWithKey(page, "3");
     const mark = sent.find((s) => s.operation === "create")!.request as {
       quote: string;
       document: { start_utf8: number; end_utf8: number };
@@ -355,31 +364,6 @@ it("pairs the reading copy's translation with its original, marks the original f
   }
 }, 240_000);
 
-const spans = '.reading-pdf-page[data-pdf-page="1"] .textLayer span';
-/** The box of the spans starting with each of `starts`, in 0–1000 page coordinates. */
-const regionOf = (page: Page, starts: string[]) =>
-  page.evaluate(
-    ({ spans, starts }) => {
-      const sheet = document
-        .querySelector('.reading-pdf-page[data-pdf-page="1"]')!
-        .getBoundingClientRect();
-      const boxes = [...document.querySelectorAll<HTMLElement>(spans)]
-        .filter((s) => starts.some((w) => (s.textContent ?? "").startsWith(w)))
-        .map((s) => s.getBoundingClientRect());
-      const x = (v: number) =>
-        Math.round(((v - sheet.left) / sheet.width) * 1000);
-      const y = (v: number) =>
-        Math.round(((v - sheet.top) / sheet.height) * 1000);
-      return [
-        x(Math.min(...boxes.map((b) => b.left))) - 2,
-        y(Math.min(...boxes.map((b) => b.top))) - 2,
-        x(Math.max(...boxes.map((b) => b.right))) + 2,
-        y(Math.max(...boxes.map((b) => b.bottom))) + 2,
-      ];
-    },
-    { spans, starts },
-  );
-
 it("pairs the PDF's translated page with the original page, marks the original from it and draws marks under its words (ADR 0076, reading-experience 3.5)", async () => {
   const w = await nextWorkspace({ ready: "body", translation: false });
   const marks = observeMarkWrites(w.page);
@@ -419,69 +403,50 @@ it("pairs the PDF's translated page with the original page, marks the original f
         ]),
       ],
     });
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext/page",
-      async (route) => {
-        const request = route.request().postDataJSON() as {
-          literature_id: string;
-          page_index: number;
-        };
-        await route.fulfill({
-          json: {
-            page: {
-              literature_id: request.literature_id,
-              page_index: request.page_index,
-              target_language: "zh-Hans",
-              model: null,
-              saved: true,
-              state: "complete",
-              blocks: [
-                {
-                  leaf_id: "title",
-                  type: "text",
-                  role: "body",
-                  region: top,
-                  placement: "region",
-                  source: SOURCE,
-                  translation: TRANSLATION,
-                  unit_id: "u-title",
-                  translation_start: 0,
-                  translation_end: bytes(TRANSLATION),
-                  source_start: 100,
-                  source_end: 100 + bytes(SOURCE),
-                },
-                {
-                  leaf_id: "version",
-                  type: "text",
-                  role: "body",
-                  region: below,
-                  placement: "region",
-                  source: "Version: published",
-                  translation: "版本：已出版",
-                  unit_id: "u-version",
-                  translation_start: 0,
-                  translation_end: bytes("版本：已出版"),
-                  source_start: 200,
-                  source_end: 218,
-                },
-              ],
-              alignments: {
-                "u-title": [
-                  {
-                    source: [span(SOURCE, "Synthetic", 100)],
-                    translation: [span(TRANSLATION, "合成")],
-                  },
-                  {
-                    source: [span(SOURCE, "literature workbench", 100)],
-                    translation: [span(TRANSLATION, "文献工作台")],
-                  },
-                ],
-              },
-            },
+    await serveFulltextPage(page, () => ({
+      blocks: [
+        {
+          leaf_id: "title",
+          type: "text",
+          role: "body",
+          region: top,
+          placement: "region",
+          source: SOURCE,
+          translation: TRANSLATION,
+          unit_id: "u-title",
+          translation_start: 0,
+          translation_end: bytes(TRANSLATION),
+          source_start: 100,
+          source_end: 100 + bytes(SOURCE),
+        },
+        {
+          leaf_id: "version",
+          type: "text",
+          role: "body",
+          region: below,
+          placement: "region",
+          source: "Version: published",
+          translation: "版本：已出版",
+          unit_id: "u-version",
+          translation_start: 0,
+          translation_end: bytes("版本：已出版"),
+          source_start: 200,
+          source_end: 218,
+        },
+      ],
+      alignments: {
+        "u-title": [
+          {
+            source: [span(SOURCE, "Synthetic", 100)],
+            translation: [span(TRANSLATION, "合成")],
           },
-        });
+          {
+            source: [span(SOURCE, "literature workbench", 100)],
+            translation: [span(TRANSLATION, "文献工作台")],
+          },
+        ],
       },
-    );
+    }));
     await readerLanguage(page, "bilingual");
     const twin = ".reading-pdf-page[data-pdf-page='1'] > .ft-twin";
     await page
@@ -534,13 +499,7 @@ it("pairs the PDF's translated page with the original page, marks the original f
     expect(await bar.getByRole("button", { name: "复制为引用" }).count()).toBe(
       0,
     );
-    const made = page.waitForResponse(
-      (r) =>
-        r.url().includes("/api/v1/maintenance/marks") &&
-        (r.request().postData() ?? "").includes('"operation":"create"'),
-    );
-    await page.keyboard.press("3");
-    await made;
+    await createMarkWithKey(page, "3");
     const mark = sent.find((s) => s.operation === "create")!.request as {
       quote: string;
       pdf: { page: number; rects: [number, number, number, number][] };

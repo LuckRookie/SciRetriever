@@ -4,12 +4,13 @@ import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage } from "./reader-controls.js";
 import {
-  layoutItem,
-  layoutPage,
-  letterPoints,
-  storedTranslation,
-  translatedLayout,
-} from "./stored-translation.js";
+  PDF_PAGE_1_SPANS as spans,
+  installClipboardCapture,
+  regionOf,
+  serveFulltextPage,
+  setupTitleAndVersionLayout,
+} from "./reader-translated-fixture.js";
+import { storedTranslation } from "./stored-translation.js";
 
 /**
  * Reading-experience 3.5 “译文页上的选字与菜单”: the translated PDF page
@@ -19,30 +20,6 @@ import {
  * there.
  */
 const SHOTS = process.env.SCIRETRIEVER_TRANSLATED_SELECT_SHOTS;
-const spans = '.reading-pdf-page[data-pdf-page="1"] .textLayer span';
-/** The box of the spans starting with each of `starts`, in 0–1000 page coordinates. */
-const regionOf = (page: Page, starts: string[]) =>
-  page.evaluate(
-    ({ spans, starts }) => {
-      const sheet = document
-        .querySelector('.reading-pdf-page[data-pdf-page="1"]')!
-        .getBoundingClientRect();
-      const boxes = [...document.querySelectorAll<HTMLElement>(spans)]
-        .filter((s) => starts.some((w) => (s.textContent ?? "").startsWith(w)))
-        .map((s) => s.getBoundingClientRect());
-      const x = (v: number) =>
-        Math.round(((v - sheet.left) / sheet.width) * 1000);
-      const y = (v: number) =>
-        Math.round(((v - sheet.top) / sheet.height) * 1000);
-      return [
-        x(Math.min(...boxes.map((b) => b.left))) - 2,
-        y(Math.min(...boxes.map((b) => b.top))) - 2,
-        x(Math.max(...boxes.map((b) => b.right))) + 2,
-        y(Math.max(...boxes.map((b) => b.bottom))) + 2,
-      ];
-    },
-    { spans, starts },
-  );
 const menuItems = (page: Page) =>
   page
     .locator(".ui-context-menu")
@@ -52,8 +29,6 @@ const menuItems = (page: Page) =>
         (item.querySelector('[slot="label"]')?.textContent ?? "").trim(),
       ),
     );
-const copied = (page: Page) =>
-  page.evaluate(() => (window as unknown as { copied: string[] }).copied);
 
 it("lets the translated page be selected and copied, with the reading copy's block menu, and keeps marks off it (reading-experience 3.5)", async () => {
   const w = await nextWorkspace({ ready: "body", translation: false });
@@ -62,105 +37,50 @@ it("lets the translated page be selected and copied, with the reading copy's blo
       id = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
     // What is copied, read back without the system clipboard.
-    await page.addInitScript(() => {
-      const list: string[] = [];
-      (window as unknown as { copied: string[] }).copied = list;
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          writeText: (text: string) => {
-            list.push(text);
-            return Promise.resolve();
-          },
-        },
-      });
-    });
+    const copied = await installClipboardCapture(page);
     await storedTranslation(page, { state: "complete" });
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(spans).first().waitFor();
     const top = await regionOf(page, ["Synthetic", "DOI"]);
     // The layout (ADR 0083): each block on its own lines of the page.
-    const title = letterPoints(await regionOf(page, ["Synthetic"])),
-      doi = letterPoints(await regionOf(page, ["DOI"])),
-      version = letterPoints(await regionOf(page, ["Version"]));
-    await translatedLayout(page, {
-      pages: [
-        layoutPage(1, [
-          {
-            box: [title[0], title[1], 560, doi[3] + 4],
-            items: [
-              layoutItem("top", [title, doi], {
-                right_x: 560,
-                font_size: 14,
-                line_pitch: 24,
-              }),
-            ],
-          },
-          {
-            box: [version[0], version[1], 560, version[3] + 12],
-            items: [
-              layoutItem("below", [version], { right_x: 560, font_size: 14 }),
-            ],
-          },
-        ]),
-      ],
+    await setupTitleAndVersionLayout(page);
+    const block = (
+      leaf: string,
+      region: number[] | null,
+      placement: "region" | "text-layer",
+      source: string,
+      translation: string,
+    ) => ({
+      leaf_id: leaf,
+      type: "text",
+      role: "body",
+      region,
+      placement,
+      source,
+      translation,
     });
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext/page",
-      async (route) => {
-        const request = route.request().postDataJSON() as {
-          literature_id: string;
-          page_index: number;
-        };
-        const block = (
-          leaf: string,
-          region: number[] | null,
-          placement: "region" | "text-layer",
-          source: string,
-          translation: string,
-        ) => ({
-          leaf_id: leaf,
-          type: "text",
-          role: "body",
-          region,
-          placement,
-          source,
-          translation,
-        });
-        await route.fulfill({
-          json: {
-            page: {
-              literature_id: request.literature_id,
-              page_index: request.page_index,
-              target_language: "zh-Hans",
-              model: null,
-              saved: true,
-              state: "complete",
-              blocks:
-                request.page_index === 0
-                  ? [
-                      block(
-                        "top",
-                        top,
-                        "region",
-                        "Synthetic literature workbench DOI: 10.5555/sciretriever.fixture",
-                        "合成文献工作台　编号：10.5555/sciretriever.fixture",
-                      ),
-                      // No region: placed by the layout (its lines), its original likewise.
-                      block(
-                        "below",
-                        null,
-                        "text-layer",
-                        "Version: published",
-                        "版本：已出版",
-                      ),
-                    ]
-                  : [],
-            },
-          },
-        });
-      },
-    );
+    await serveFulltextPage(page, (request) => ({
+      blocks:
+        request.page_index === 0
+          ? [
+              block(
+                "top",
+                top,
+                "region",
+                "Synthetic literature workbench DOI: 10.5555/sciretriever.fixture",
+                "合成文献工作台　编号：10.5555/sciretriever.fixture",
+              ),
+              // No region: placed by the layout (its lines), its original likewise.
+              block(
+                "below",
+                null,
+                "text-layer",
+                "Version: published",
+                "版本：已出版",
+              ),
+            ]
+          : [],
+    }));
     await readerLanguage(page, "bilingual");
     const twin = page.locator(".ft-twin[data-state='ready']").first();
     await twin.waitFor();
@@ -242,9 +162,7 @@ it("lets the translated page be selected and copied, with the reading copy's blo
       .locator(".ui-context-menu")
       .getByRole("menuitem", { name: "复制本段", exact: true })
       .click();
-    await expect
-      .poll(async () => (await copied(page)).at(-1))
-      .toBe("版本：已出版");
+    await expect.poll(async () => (await copied()).at(-1)).toBe("版本：已出版");
     await page.mouse.click(second0.x + 6, second0.y + second0.height / 2, {
       button: "right",
     });
@@ -253,9 +171,9 @@ it("lets the translated page be selected and copied, with the reading copy's blo
       .getByRole("menuitem", { name: "复制本段为引用" })
       .click();
     await expect
-      .poll(async () => (await copied(page)).at(-1) ?? "")
+      .poll(async () => (await copied()).at(-1) ?? "")
       .toContain("Version: published");
-    const quotation = (await copied(page)).at(-1)!;
+    const quotation = (await copied()).at(-1)!;
     expect(quotation).not.toContain("已出版");
     expect(quotation).toMatch(/p\. ?1|第 ?1 ?页/u);
 

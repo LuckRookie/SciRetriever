@@ -47,6 +47,44 @@ const dirs: string[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true });
 });
+
+async function createSingleModelTranslationService(
+  prefix: string,
+  execute: (call: AgentCall) => Promise<AgentResult>,
+  options: {
+    readonly provider?: string;
+    readonly model?: string;
+    readonly reasoning?: "default" | "medium";
+    readonly maxOutputTokens?: number;
+  } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  dirs.push(dir);
+  const provider = options.provider ?? "fixture";
+  const model = options.model ?? "p/a";
+  const runtime = new DshAgentRuntime([
+    {
+      role: "translation",
+      provider,
+      model,
+      capabilities: ["structured_text"],
+      reasoning: options.reasoning ?? "medium",
+      stream: false,
+      context_window_tokens: 100_000,
+      max_output_tokens: options.maxOutputTokens ?? 10_000,
+      adapter: { provider, model, execute },
+    },
+  ]);
+  const cache = new TranslationCache(join(dir, "translations.sqlite"));
+  const service = new TranslationService({
+    models: ["p/a"],
+    defaultModel: "p/a",
+    runtime: () => runtime,
+    cache,
+  });
+  return { dir, cache, runtime, service };
+}
+
 async function setup(limit?: number, failure?: AgentFailure) {
   const dir = await mkdtemp(join(tmpdir(), "translation-"));
   dirs.push(dir);
@@ -635,47 +673,25 @@ it("scans adjacent inline, display, and stray-dollar formulas without swallowing
 
   // TranslationService.translateUnits accepts the translated real sentence whether the
   // model drops or keeps the stray `$`, without rejecting formulas.
-  const dir = await mkdtemp(join(tmpdir(), "translation-math-"));
-  dirs.push(dir);
-  const cache = new TranslationCache(join(dir, "translations.sqlite"));
   const translated =
     "此外，由于吸附原子数等于剩余原子数，表面呈非金属性，即畸变的 $p^3$ 表面态被填满，而主要呈 $p_{\\mathrm{z}}$ 特征的非键 $sp^2$ 表面态为空。";
   let calls = 0;
-  const rt = new DshAgentRuntime([
-    {
-      role: "translation",
-      provider: "fixture",
-      model: "p/a",
-      capabilities: ["structured_text"],
-      reasoning: "medium",
-      stream: false,
-      context_window_tokens: 100_000,
-      max_output_tokens: 10_000,
-      adapter: {
-        provider: "fixture",
-        model: "p/a",
-        execute: async () => {
-          calls++;
-          return {
-            kind: "structured",
-            value: { translations: [{ id: "u1", translation: translated }] },
-            provenance: {
-              provider: "fixture",
-              model: "p/a",
-              usage: { input_tokens: 20, output_tokens: 20 },
-            },
-          };
+  const { cache, service: svc } = await createSingleModelTranslationService(
+    "translation-math-",
+    async () => {
+      calls++;
+      return {
+        kind: "structured",
+        value: { translations: [{ id: "u1", translation: translated }] },
+        provenance: {
+          provider: "fixture",
+          model: "p/a",
+          usage: { input_tokens: 20, output_tokens: 20 },
         },
-      },
+      };
     },
-  ]);
+  );
   try {
-    const svc = new TranslationService({
-      models: ["p/a"],
-      defaultModel: "p/a",
-      runtime: () => rt,
-      cache,
-    });
     const out = await svc.translateUnits(
       {
         title: null,
@@ -764,77 +780,55 @@ it("verifies glossary terms against full text, filters per batch, counts missed 
   );
 
   // TranslationService.translateUnits uses glossary digest in cache and injects only matching terms.
-  const dir = await mkdtemp(join(tmpdir(), "translation-glossary-"));
-  dirs.push(dir);
-  const cache = new TranslationCache(join(dir, "translations.sqlite"));
   const sentBodies: Record<string, unknown>[] = [];
   let failNextGlossary = false;
-  const rt = new DshAgentRuntime([
-    {
-      role: "translation",
-      provider: "fixture",
-      model: "p/a",
-      capabilities: ["structured_text"],
-      reasoning: "medium",
-      stream: false,
-      context_window_tokens: 100_000,
-      max_output_tokens: 10_000,
-      adapter: {
-        provider: "fixture",
-        model: "p/a",
-        execute: async (call) => {
-          const sys =
-            "text" in call.messages[0]!.parts[0]!
-              ? call.messages[0]!.parts[0]!.text
-              : "";
-          const user = JSON.parse(
-            "text" in call.messages[1]!.parts[0]!
-              ? call.messages[1]!.parts[0]!.text
-              : "{}",
-          ) as Record<string, unknown>;
-          if (sys.startsWith("You extract a bilingual terminology glossary")) {
-            if (failNextGlossary) throw new AgentFailure("agent-remote");
-            return {
-              kind: "structured",
-              value: { terms: [{ source: "domain", translation: "畴" }] },
-              provenance: {
-                provider: "fixture",
-                model: "p/a",
-                usage: { input_tokens: 30, output_tokens: 15 },
-              },
-            };
-          }
-          sentBodies.push(user);
-          const units = user.units as { id: string; text: string }[];
-          const gl =
-            (user.glossary as
-              | { source: string; translation: string }[]
-              | undefined) ?? [];
-          return {
-            kind: "structured",
-            value: {
-              translations: units.map((u) => ({
-                id: u.id,
-                translation: `${gl[0]?.translation ?? "无"}:${u.text}`,
-              })),
-            },
-            provenance: {
-              provider: "fixture",
-              model: "p/a",
-              usage: { input_tokens: 20, output_tokens: 10 },
-            },
-          };
+  const { cache, service: svc } = await createSingleModelTranslationService(
+    "translation-glossary-",
+    async (call) => {
+      const sys =
+        "text" in call.messages[0]!.parts[0]!
+          ? call.messages[0]!.parts[0]!.text
+          : "";
+      const user = JSON.parse(
+        "text" in call.messages[1]!.parts[0]!
+          ? call.messages[1]!.parts[0]!.text
+          : "{}",
+      ) as Record<string, unknown>;
+      if (sys.startsWith("You extract a bilingual terminology glossary")) {
+        if (failNextGlossary) throw new AgentFailure("agent-remote");
+        return {
+          kind: "structured",
+          value: { terms: [{ source: "domain", translation: "畴" }] },
+          provenance: {
+            provider: "fixture",
+            model: "p/a",
+            usage: { input_tokens: 30, output_tokens: 15 },
+          },
+        };
+      }
+      sentBodies.push(user);
+      const units = user.units as { id: string; text: string }[];
+      const gl =
+        (user.glossary as
+          | { source: string; translation: string }[]
+          | undefined) ?? [];
+      return {
+        kind: "structured",
+        value: {
+          translations: units.map((u) => ({
+            id: u.id,
+            translation: `${gl[0]?.translation ?? "无"}:${u.text}`,
+          })),
         },
-      },
+        provenance: {
+          provider: "fixture",
+          model: "p/a",
+          usage: { input_tokens: 20, output_tokens: 10 },
+        },
+      };
     },
-  ]);
+  );
   try {
-    const svc = new TranslationService({
-      models: ["p/a"],
-      defaultModel: "p/a",
-      runtime: () => rt,
-      cache,
-    });
     // Glossary failure returns failed:true and empty glossary without throwing.
     failNextGlossary = true;
     const failed = await svc.extractGlossary(
@@ -952,69 +946,44 @@ it("accepts unbalanced parser parens and LaTeX spacing in formulas on 01396779 V
 
   // translateUnits accepts naturalTranslation immediately, and when a model genuinely alters
   // `$sp^{3.59}$` on attempt 1 it passes `formula_feedback` on retry and recovers.
-  const dir = await mkdtemp(join(tmpdir(), "translation-prb-"));
-  dirs.push(dir);
-  const cache = new TranslationCache(join(dir, "translations.sqlite"));
   const sentUnits: {
     text: string;
     formula_feedback?: { missing: string[]; unexpected: string[] };
   }[][] = [];
   let attempt = 0;
-  const rt = new DshAgentRuntime([
-    {
-      role: "translation",
-      provider: "p",
-      model: "a",
-      capabilities: ["structured_text"],
-      reasoning: "default",
-      stream: false,
-      context_window_tokens: 100_000,
-      max_output_tokens: 4096,
-      adapter: {
-        provider: "p",
-        model: "a",
-        async execute(call: AgentCall): Promise<AgentResult> {
-          attempt++;
-          const userPart = call.messages.find((m) => m.role === "user")!
-            .parts[0]!;
-          const body = JSON.parse(
-            "text" in userPart ? userPart.text : "{}",
-          ) as {
-            units: {
-              id: string;
-              text: string;
-              formula_feedback?: { missing: string[]; unexpected: string[] };
-            }[];
-          };
-          sentUnits.push(body.units);
-          return {
-            kind: "structured",
-            value: {
-              translations: [
-                {
-                  id: body.units[0]!.id,
-                  translation:
-                    attempt === 1 ? wrongExponent : naturalTranslation,
-                },
-              ],
+  const { cache, service: svc } = await createSingleModelTranslationService(
+    "translation-prb-",
+    async (call) => {
+      attempt++;
+      const userPart = call.messages.find((m) => m.role === "user")!.parts[0]!;
+      const body = JSON.parse("text" in userPart ? userPart.text : "{}") as {
+        units: {
+          id: string;
+          text: string;
+          formula_feedback?: { missing: string[]; unexpected: string[] };
+        }[];
+      };
+      sentUnits.push(body.units);
+      return {
+        kind: "structured",
+        value: {
+          translations: [
+            {
+              id: body.units[0]!.id,
+              translation: attempt === 1 ? wrongExponent : naturalTranslation,
             },
-            provenance: {
-              provider: "p",
-              model: "a",
-              usage: { input_tokens: 50, output_tokens: 50 },
-            },
-          };
+          ],
         },
-      },
+        provenance: {
+          provider: "p",
+          model: "a",
+          usage: { input_tokens: 50, output_tokens: 50 },
+        },
+      };
     },
-  ]);
+    { provider: "p", model: "a", reasoning: "default", maxOutputTokens: 4096 },
+  );
   try {
-    const svc = new TranslationService({
-      models: ["p/a"],
-      defaultModel: "p/a",
-      runtime: () => rt,
-      cache,
-    });
     const out = await svc.translateUnits(
       {
         title: "Stability of diamond surfaces",
@@ -1088,56 +1057,34 @@ it("keeps abbreviations unexpanded, unifies proper-noun spelling in glossary, an
 });
 
 it("waits jittered backoff or Retry-After before retrying translateUnits on retryable remote failures, and skips waiting on non-retryable failures", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "translation-backoff-"));
-  dirs.push(dir);
   let plan: (attempt: number) => AgentFailure | null = () => null;
   let attempts = 0;
-  const runtime = new DshAgentRuntime([
-    {
-      role: "translation",
-      provider: "fixture",
-      model: "p/a",
-      capabilities: ["structured_text"],
-      reasoning: "medium",
-      stream: false,
-      context_window_tokens: 100_000,
-      max_output_tokens: 10_000,
-      adapter: {
-        provider: "fixture",
-        model: "p/a",
-        execute: async (call): Promise<AgentResult> => {
-          attempts++;
-          const failure = plan(attempts);
-          if (failure) throw failure;
-          const part = call.messages[1]!.parts[0]!;
-          const body = JSON.parse("text" in part ? part.text : "{}") as {
-            units: { id: string; text: string }[];
-          };
-          return {
-            kind: "structured",
-            value: {
-              translations: body.units.map((u) => ({
-                id: u.id,
-                translation: `译:${u.text}`,
-              })),
-            },
-            provenance: {
-              provider: "fixture",
-              model: "p/a",
-              usage: { input_tokens: 10, output_tokens: 5 },
-            },
-          };
+  const { cache, runtime, service } = await createSingleModelTranslationService(
+    "translation-backoff-",
+    async (call) => {
+      attempts++;
+      const failure = plan(attempts);
+      if (failure) throw failure;
+      const part = call.messages[1]!.parts[0]!;
+      const body = JSON.parse("text" in part ? part.text : "{}") as {
+        units: { id: string; text: string }[];
+      };
+      return {
+        kind: "structured",
+        value: {
+          translations: body.units.map((u) => ({
+            id: u.id,
+            translation: `译:${u.text}`,
+          })),
         },
-      },
+        provenance: {
+          provider: "fixture",
+          model: "p/a",
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      };
     },
-  ]);
-  const cache = new TranslationCache(join(dir, "translations.sqlite"));
-  const service = new TranslationService({
-    models: ["p/a"],
-    defaultModel: "p/a",
-    runtime: () => runtime,
-    cache,
-  });
+  );
   const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const flushUntil = async (done: () => boolean) => {
@@ -1336,69 +1283,47 @@ it("accepts occurrence-count differences under canonical formula sets, rejects m
   expect(JSON.stringify(capDiag)).not.toContain("没有公式");
 
   // 2. translateUnits accepts count-only differences and records per-unit rejection reasons across all branches.
-  const dir = await mkdtemp(join(tmpdir(), "translation-rejections-"));
-  dirs.push(dir);
-  const cache = new TranslationCache(join(dir, "translations.sqlite"));
   let mode: "mixed" | "truncated" | "remote" = "mixed";
-  const runtime = new DshAgentRuntime([
-    {
-      role: "translation",
-      provider: "fixture",
-      model: "p/a",
-      capabilities: ["structured_text"],
-      reasoning: "medium",
-      stream: false,
-      context_window_tokens: 100_000,
-      max_output_tokens: 10_000,
-      adapter: {
-        provider: "fixture",
-        model: "p/a",
-        execute: async (call): Promise<AgentResult> => {
-          if (mode === "truncated") throw new AgentFailure("agent-truncated");
-          if (mode === "remote")
-            throw new AgentFailure("agent-remote", false, { http_status: 400 });
-          const part = call.messages[1]!.parts[0]!;
-          const body = JSON.parse("text" in part ? part.text : "{}") as {
-            units: { id: string; text: string }[];
-          };
-          return {
-            kind: "structured",
-            value: {
-              translations: body.units.flatMap((u) => {
-                if (u.text.includes("$a$")) {
-                  return [{ id: u.id, translation: "译文：$a$ 与 $a$" }];
-                }
-                if (u.text.includes("$m$")) {
-                  return [{ id: u.id, translation: "译文：$m$" }];
-                }
-                if (u.text.includes("$p$")) {
-                  return [{ id: u.id, translation: "译文：$p$ 与 $q$" }];
-                }
-                if (u.text.includes("EMPTY")) {
-                  return [{ id: u.id, translation: "   " }];
-                }
-                if (u.text.includes("OMIT")) {
-                  return [];
-                }
-                return [{ id: u.id, translation: `译文：${u.text}` }];
-              }),
-            },
-            provenance: {
-              provider: "fixture",
-              model: "p/a",
-              usage: { input_tokens: 20, output_tokens: 10 },
-            },
-          };
+  const { cache, runtime, service } = await createSingleModelTranslationService(
+    "translation-rejections-",
+    async (call) => {
+      if (mode === "truncated") throw new AgentFailure("agent-truncated");
+      if (mode === "remote")
+        throw new AgentFailure("agent-remote", false, { http_status: 400 });
+      const part = call.messages[1]!.parts[0]!;
+      const body = JSON.parse("text" in part ? part.text : "{}") as {
+        units: { id: string; text: string }[];
+      };
+      return {
+        kind: "structured",
+        value: {
+          translations: body.units.flatMap((u) => {
+            if (u.text.includes("$a$")) {
+              return [{ id: u.id, translation: "译文：$a$ 与 $a$" }];
+            }
+            if (u.text.includes("$m$")) {
+              return [{ id: u.id, translation: "译文：$m$" }];
+            }
+            if (u.text.includes("$p$")) {
+              return [{ id: u.id, translation: "译文：$p$ 与 $q$" }];
+            }
+            if (u.text.includes("EMPTY")) {
+              return [{ id: u.id, translation: "   " }];
+            }
+            if (u.text.includes("OMIT")) {
+              return [];
+            }
+            return [{ id: u.id, translation: `译文：${u.text}` }];
+          }),
         },
-      },
+        provenance: {
+          provider: "fixture",
+          model: "p/a",
+          usage: { input_tokens: 20, output_tokens: 10 },
+        },
+      };
     },
-  ]);
-  const service = new TranslationService({
-    models: ["p/a"],
-    defaultModel: "p/a",
-    runtime: () => runtime,
-    cache,
-  });
+  );
   try {
     const mixed = await service.translateUnits(
       {

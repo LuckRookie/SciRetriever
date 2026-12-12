@@ -348,19 +348,25 @@ export async function writeOfflineBrowserConfig(
     readonly profile: string;
     readonly modelName?: string;
     readonly includePaths?: boolean;
+    readonly maxConcurrency?: number;
   },
 ): Promise<void> {
   const modelName = options.modelName ?? "browser";
   const prefix = options.includePaths
     ? `[paths]\ncatalog_path=${JSON.stringify(join(home, "catalog.sqlite"))}\nartifact_root=${JSON.stringify(join(home, "artifacts"))}\n`
     : "";
-  await mkdir(join(home, ".sciretriever"), { mode: 0o700 });
+  const execution =
+    options.maxConcurrency === undefined
+      ? ""
+      : `[execution]\nmax_concurrency = ${options.maxConcurrency}\n`;
+  await mkdir(join(home, ".sciretriever"), { recursive: true, mode: 0o700 });
   await writeFile(
     join(home, ".sciretriever", "config.toml"),
     prefix +
       `[providers.fixture]\napi = "openai-chat-completions"\nbase_url = ${JSON.stringify(options.modelBaseUrl)}\n` +
       `[models."fixture/${modelName}"]\nimage = true\nstream = false\n` +
       `[browser]\nenabled = true\nmodel = "fixture/${modelName}"\nprofile = ${JSON.stringify(options.profile)}\n` +
+      execution +
       `[sources.acquisition]\nmode = "custom"\nproviders = []\n`,
     { mode: 0o600 },
   );
@@ -414,6 +420,25 @@ export async function seedLandingPageLiterature(
     }),
     literature_id: input.literature.literature_id,
   });
+}
+
+/** Decode an OpenAI-format browser model request body into its latest observation. */
+export function decodeBrowserModelObservation(
+  body: Uint8Array,
+): WorkbenchObservation {
+  const wire = JSON.parse(new TextDecoder().decode(body)) as {
+    readonly messages: readonly {
+      readonly content: readonly {
+        readonly type: string;
+        readonly text?: string;
+      }[];
+    }[];
+  };
+  const text = latestBrowserObservationMessage(wire).content.find(
+    (part) => part.type === "text",
+  )?.text;
+  if (!text) throw new Error("observation unavailable");
+  return JSON.parse(text) as WorkbenchObservation;
 }
 
 /** Read an incoming loopback OpenAI-format browser model request and decode its latest observation. */

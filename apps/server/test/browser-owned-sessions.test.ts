@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import {
@@ -14,6 +13,7 @@ import { sha256, type CandidateCapture } from "@sciretriever/contracts";
 import {
   BrowserHost,
   BrowserHostRuntimeError,
+  type BrowserHostOptions,
   type BrowserPageHandle,
 } from "../src/browser/host.js";
 import type { BrowserArticleSessionIdentity } from "../src/browser/article-session.js";
@@ -24,6 +24,11 @@ import type { BrowserPageSnapshot } from "../src/browser/observation.js";
 import { BrowserDownloadResources } from "../src/browser/resources.js";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
 import { chromium, type Page } from "playwright";
+import {
+  closeLoopback,
+  hashByteChunks,
+  listenLoopback,
+} from "./browser-production-fixture.js";
 
 const executable =
   process.env.SCIRETRIEVER_BROWSER_EXECUTABLE ?? chromium.executablePath();
@@ -48,12 +53,8 @@ async function fixture(
     join(tmpdir(), "sciretriever-owned-sessions-"),
   );
   const server = createServer(handler);
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new Error("synthetic server unavailable");
-  const origin = "http://127.0.0.1:" + address.port;
+  const port = await listenLoopback(server);
+  const origin = `http://127.0.0.1:${port}`;
   const runtime = bundle
     ? await verifyInstalledCloakRuntime(bundle)
     : undefined;
@@ -66,11 +67,52 @@ async function fixture(
       ? { runtime }
       : { executablePath: executable, headless: true },
     close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeLoopback(server);
       await rm(join(directory, "profile"), { recursive: true, force: true });
       if (!bundle) await rm(directory, { recursive: true, force: true });
     },
+  };
+}
+
+function createOwnedHost(
+  f: Awaited<ReturnType<typeof fixture>>,
+  overrides: Partial<BrowserHostOptions> = {},
+): BrowserHost {
+  return new BrowserHost({
+    profile: join(f.directory, "profile"),
+    ...f.launch,
+    admitNavigation: (url) => url,
+    ...overrides,
+  });
+}
+
+async function createIdentityPair() {
+  const [a, b] = await Promise.all([identity("a"), identity("b")]);
+  return {
+    a,
+    b,
+    identities: new Map([
+      [a.session_id, a],
+      [b.session_id, b],
+    ]),
+  };
+}
+
+function createHashedTransfers(
+  identities: ReadonlyMap<string, BrowserArticleSessionIdentity>,
+  resources: BrowserDownloadResources,
+  captured: { session: string; hash: string }[],
+  onFailed: (sessionId: string, code: string) => void,
+): NonNullable<BrowserHostOptions["transfers"]> {
+  return {
+    resources: () => resources,
+    captureContext: (page, generation, url, session) =>
+      capture(identities, page, generation, url, session),
+    receive: async (input) => {
+      const { sha256: hash } = await hashByteChunks(input.chunks);
+      captured.push({ session: input.capture.session_id, hash });
+    },
+    failed: (_id, owner, code) => onFailed(owner.session_id, code ?? "unknown"),
   };
 }
 function html(response: ServerResponse, name: string): void {
@@ -92,22 +134,19 @@ async function click(page: BrowserPageHandle, name: string): Promise<void> {
 async function readySnapshot(
   page: BrowserPageHandle,
 ): Promise<BrowserPageSnapshot> {
-  let snapshot: BrowserPageSnapshot | undefined;
+  const attempt = async (): Promise<BrowserPageSnapshot | null> => {
+    try {
+      return await page.snapshot();
+    } catch (error) {
+      if (error instanceof BrowserPageTransitionError) return null;
+      throw error;
+    }
+  };
+  let settled: BrowserPageSnapshot | null = null;
   await expect
-    .poll(
-      async () => {
-        try {
-          snapshot = await page.snapshot();
-          return true;
-        } catch (error) {
-          if (error instanceof BrowserPageTransitionError) return false;
-          throw error;
-        }
-      },
-      { timeout: 20_000 },
-    )
+    .poll(async () => (settled = await attempt()) !== null, { timeout: 20_000 })
     .toBe(true);
-  return snapshot!;
+  return settled!;
 }
 function capture(
   identities: ReadonlyMap<string, BrowserArticleSessionIdentity>,
@@ -302,11 +341,7 @@ it.runIf(available)(
           : "<title>B foreground</title>",
       );
     });
-    const host = new BrowserHost({
-      profile: join(f.directory, "profile"),
-      ...f.launch,
-      admitNavigation: (url) => url,
-    });
+    const host = createOwnedHost(f);
     try {
       await host.start();
       const a = await host.openPage(
@@ -544,11 +579,7 @@ it.runIf(available)(
       }
       html(response, request.url === "/article/a" ? "A" : "B");
     });
-    const host = new BrowserHost({
-      profile: join(f.directory, "profile"),
-      ...f.launch,
-      admitNavigation: (url) => url,
-    });
+    const host = createOwnedHost(f);
     try {
       await host.start();
       const a = await host.openPage(
@@ -593,11 +624,7 @@ it.runIf(available)(
   "reports shared protocol disconnection for every owned article",
   async () => {
     const f = await fixture((_request, response) => html(response, "owned"));
-    const host = new BrowserHost({
-      profile: join(f.directory, "profile"),
-      ...f.launch,
-      admitNavigation: (url) => url,
-    });
+    const host = createOwnedHost(f);
     try {
       await host.start();
       const a = await host.openPage(
@@ -646,36 +673,24 @@ it.runIf(available)(
         response.end(bytes);
       } else html(response, request.url === "/article/a" ? "A" : "B");
     });
-    const aIdentity = await identity("a");
-    const bIdentity = await identity("b");
-    const identities = new Map([
-      [aIdentity.session_id, aIdentity],
-      [bIdentity.session_id, bIdentity],
-    ]);
+    const {
+      a: aIdentity,
+      b: bIdentity,
+      identities,
+    } = await createIdentityPair();
     const resources = new BrowserDownloadResources({
       available_bytes: async () => 10 * 1024 ** 3,
     });
-    const host = new BrowserHost({
-      profile: join(f.directory, "profile"),
-      ...f.launch,
-      admitNavigation: (requested) => requested,
+    const host = createOwnedHost(f, {
       onRuntimeLost: () => {
         runtimeLosses++;
       },
-      transfers: {
-        resources: () => resources,
-        captureContext: (page, generation, url, session) =>
-          capture(identities, page, generation, url, session),
-        receive: async (input) => {
-          const hash = createHash("sha256");
-          for await (const chunk of input.chunks) hash.update(chunk);
-          captured.push({
-            session: input.capture.session_id,
-            hash: hash.digest("hex"),
-          });
-        },
-        failed: (_transfer, _capture, code) => failures.push(code ?? "unknown"),
-      },
+      transfers: createHashedTransfers(
+        identities,
+        resources,
+        captured,
+        (_session, code) => failures.push(code),
+      ),
     });
     let localCode: string | undefined;
     try {
@@ -855,35 +870,21 @@ it.runIf(available)(
         );
       } else html(response, "B");
     });
-    const aIdentity = await identity("a");
-    const bIdentity = await identity("b");
-    const identities = new Map([
-      [aIdentity.session_id, aIdentity],
-      [bIdentity.session_id, bIdentity],
-    ]);
+    const {
+      a: aIdentity,
+      b: bIdentity,
+      identities,
+    } = await createIdentityPair();
     const resources = new BrowserDownloadResources({
       available_bytes: async () => 10 * 1024 ** 3,
     });
-    const host = new BrowserHost({
-      profile: join(f.directory, "profile"),
-      ...f.launch,
-      admitNavigation: (url) => url,
-      transfers: {
-        resources: () => resources,
-        captureContext: (page, generation, url, session) =>
-          capture(identities, page, generation, url, session),
-        receive: async (input) => {
-          const hash = createHash("sha256");
-          for await (const chunk of input.chunks) hash.update(chunk);
-          captured.push({
-            session: input.capture.session_id,
-            hash: hash.digest("hex"),
-          });
-        },
-        failed: (_id, owner, code) => {
-          failures.push({ session: owner.session_id, code: code ?? "unknown" });
-        },
-      },
+    const host = createOwnedHost(f, {
+      transfers: createHashedTransfers(
+        identities,
+        resources,
+        captured,
+        (session, code) => failures.push({ session, code }),
+      ),
     });
     let restoreProtocol: (() => void) | undefined;
     let stopAttempts = 0;

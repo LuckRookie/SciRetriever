@@ -44,6 +44,10 @@ import type {
   PortalUsageReport,
 } from "../src/application/portal-gate.js";
 import {
+  attachPortalClient as attachClient,
+  loginAndChangeInitialPassword as loginAndChangePassword,
+} from "./portal-client-fixture.js";
+import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
   workbenchTestAccess,
@@ -63,84 +67,76 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-async function attachClient(origin: string, authCookie: string) {
-  const root = await fetch(origin, { headers: { Cookie: authCookie } });
-  expect(root.status).toBe(200);
-  const wbCookie = root.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0]!)
-    .join("; ");
-  const cookie = `${authCookie}; ${wbCookie}`;
-  const init = await fetch(`${origin}/api/clients`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: "{}",
-  });
-  expect(init.status).toBe(201);
-  const grant = (await init.json()) as { client_id: string; csrf: string };
-  return {
-    cookie,
-    grant,
-    call: (path: string, body?: unknown) => {
-      const sep = path.includes("?") ? "&" : "?";
-      return fetch(`${origin}${path}${sep}client_id=${grant.client_id}`, {
-        method: body === undefined ? "GET" : "POST",
-        headers: {
-          Origin: origin,
-          Cookie: cookie,
-          ...(body === undefined
-            ? {}
-            : {
-                "Content-Type": "application/json",
-                "X-Workbench-Csrf": grant.csrf,
-              }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-    },
-  };
+async function seedTwoLayerHomes(options: {
+  readonly prefix: string;
+  readonly systemConfigText: string;
+  readonly systemCredentialsText: string;
+  readonly accountConfigText?: string;
+  readonly accountCredentialsText?: string;
+}) {
+  const sysHome = await makeTempDir(`${options.prefix}-sys-`);
+  const accHome = await makeTempDir(`${options.prefix}-acc-`);
+  await mkdir(join(sysHome, ".sciretriever"), { recursive: true, mode: 0o700 });
+  await mkdir(join(accHome, ".sciretriever"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(sysHome, ".sciretriever", "config.toml"),
+    options.systemConfigText,
+    { mode: 0o600 },
+  );
+  await writeFile(
+    join(sysHome, ".sciretriever", "credentials.toml"),
+    options.systemCredentialsText,
+    { mode: 0o600 },
+  );
+  if (options.accountConfigText !== undefined) {
+    await writeFile(
+      join(accHome, ".sciretriever", "config.toml"),
+      options.accountConfigText,
+      { mode: 0o600 },
+    );
+  }
+  if (options.accountCredentialsText !== undefined) {
+    await writeFile(
+      join(accHome, ".sciretriever", "credentials.toml"),
+      options.accountCredentialsText,
+      { mode: 0o600 },
+    );
+  }
+  return { sysHome, accHome };
 }
 
-async function loginAndChangePassword(
-  origin: string,
-  username: string,
-  tempPassword: string,
-  newPassword: string,
-): Promise<string> {
-  const loginRes = await fetch(`${origin}/auth/login`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      "Content-Type": "application/json",
-      "X-Workbench-Init": "1",
-    },
-    body: JSON.stringify({ username, password: tempPassword }),
+async function startSupervisorWithAlice(
+  home: string,
+  options: Partial<Parameters<typeof startWebSupervisor>[0]> = {},
+) {
+  const server: WebSupervisor = await startWebSupervisor({
+    home,
+    port: 0,
+    access: workbenchTestAccess,
+    workerEntry: resolve("apps/server/dist/cli/web-worker.js"),
+    readMountInfo: async () => "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    ...options,
   });
-  expect(loginRes.status).toBe(200);
-  const cookie = loginRes.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0]!)
-    .join("; ");
-  const pwRes = await fetch(`${origin}/api/account/password`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "Content-Type": "application/json",
-      "X-Workbench-Init": "1",
-    },
-    body: JSON.stringify({
-      current_password: tempPassword,
-      new_password: newPassword,
-    }),
+  cleanups.push(() => server.close());
+  const origin = new URL(
+    server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
+  ).origin;
+  const adminCookie = await portalLogin(
+    origin,
+    "admin",
+    WORKBENCH_TEST_PASSWORD,
+  );
+  const admin = await attachClient(origin, adminCookie);
+  const createAlice = await admin.call("/api/accounts", {
+    username: "alice",
+    display_name: "Alice",
+    role: "member",
+    initial_password: "alice-temp-password-1",
   });
-  expect(pwRes.status).toBe(200);
-  return cookie;
+  expect(createAlice.status).toBe(201);
+  const aliceId = ((await createAlice.json()) as { account: { id: string } })
+    .account.id;
+  return { server, origin, admin, aliceId };
 }
 
 async function waitFor<T>(
@@ -296,38 +292,9 @@ describe("ADR 0082: Admin shares services, members choose (share-and-choose)", (
       pid?: number;
     }[] = [];
 
-    const server: WebSupervisor = await startWebSupervisor({
-      home,
-      port: 0,
-      access: workbenchTestAccess,
-      workerEntry: resolve("apps/server/dist/cli/web-worker.js"),
-      readMountInfo: async () =>
-        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    const { origin, admin, aliceId } = await startSupervisorWithAlice(home, {
       onDiagnostic: (d) => diagnostics.push(d),
     });
-    cleanups.push(() => server.close());
-
-    const origin = new URL(
-      server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
-    ).origin;
-
-    // Login as admin and create member Alice.
-    const adminCookie = await portalLogin(
-      origin,
-      "admin",
-      WORKBENCH_TEST_PASSWORD,
-    );
-    const admin = await attachClient(origin, adminCookie);
-
-    const createAlice = await admin.call("/api/accounts", {
-      username: "alice",
-      display_name: "Alice",
-      role: "member",
-      initial_password: "alice-temp-password-1",
-    });
-    expect(createAlice.status).toBe(201);
-    const aliceId = ((await createAlice.json()) as { account: { id: string } })
-      .account.id;
 
     // 1. Admin read view includes all 3 models with `shared` flag.
     const adminRead = (await (
@@ -795,17 +762,6 @@ describe("ADR 0082: Admin shares services, members choose (share-and-choose)", (
   }, 60_000);
 
   it("in mixed-use runtime (analyze=shared:sys/a, tags=own/tagger), only shared calls use portalGate and report unified usage, while own calls bypass quota even when exhausted", async () => {
-    const sysHome = await makeTempDir("sr-mix-sys-");
-    const accHome = await makeTempDir("sr-mix-acc-");
-    await mkdir(join(sysHome, ".sciretriever"), {
-      recursive: true,
-      mode: 0o700,
-    });
-    await mkdir(join(accHome, ".sciretriever"), {
-      recursive: true,
-      mode: 0o700,
-    });
-
     const systemConfigText = `
 [providers.sys]
 api = "openai-chat-completions"
@@ -823,21 +779,11 @@ model = "sys/a"
 api_key = "sys-secret-key"
 origin = "https://sys-llm.example"
 `;
-    await writeFile(
-      join(sysHome, ".sciretriever", "config.toml"),
+    const { sysHome, accHome } = await seedTwoLayerHomes({
+      prefix: "sr-mix",
       systemConfigText,
-      { mode: 0o600 },
-    );
-    await writeFile(
-      join(sysHome, ".sciretriever", "credentials.toml"),
       systemCredentialsText,
-      { mode: 0o600 },
-    );
-    const systemConfig = parseConfiguration(systemConfigText);
-    const systemCredentials = parseCredentialText(systemCredentialsText);
-    await writeFile(
-      join(accHome, ".sciretriever", "config.toml"),
-      [
+      accountConfigText: [
         "[providers.own]",
         'api = "openai-chat-completions"',
         'base_url = "https://own-llm.example/v1"',
@@ -853,18 +799,15 @@ origin = "https://sys-llm.example"
         'backfill_model = "own/tagger"',
         "",
       ].join("\n"),
-      { mode: 0o600 },
-    );
-    await writeFile(
-      join(accHome, ".sciretriever", "credentials.toml"),
-      [
+      accountCredentialsText: [
         "[providers.own]",
         'api_key = "own-secret-key"',
         'origin = "https://own-llm.example"',
         "",
       ].join("\n"),
-      { mode: 0o600 },
-    );
+    });
+    const systemConfig = parseConfiguration(systemConfigText);
+    const systemCredentials = parseCredentialText(systemCredentialsText);
 
     const synth = await synthesizeTwoLayerConfiguration({
       systemConfiguration: systemConfig,
@@ -1026,18 +969,9 @@ origin = "https://sys-llm.example"
   }, 30_000);
 
   it("uses member's own [defaults].model for every work without an explicit per-work selection", async () => {
-    const sysHome = await makeTempDir("sr-def-own-sys-");
-    const accHome = await makeTempDir("sr-def-own-acc-");
-    await mkdir(join(sysHome, ".sciretriever"), {
-      recursive: true,
-      mode: 0o700,
-    });
-    await mkdir(join(accHome, ".sciretriever"), {
-      recursive: true,
-      mode: 0o700,
-    });
-
-    const systemConfigText = `
+    const { sysHome, accHome } = await seedTwoLayerHomes({
+      prefix: "sr-def-own",
+      systemConfigText: `
 [providers.sys]
 api = "openai-chat-completions"
 base_url = "https://sys-llm.example/v1"
@@ -1057,27 +991,14 @@ model = "sys/admin-default"
 
 [tags]
 model = "sys/admin-tags"
-`;
-    const systemCredentialsText = `
+`,
+      systemCredentialsText: `
 [providers.sys]
 api_key = "sys-secret-key"
 origin = "https://sys-llm.example"
-`;
-    await writeFile(
-      join(sysHome, ".sciretriever", "config.toml"),
-      systemConfigText,
-      { mode: 0o600 },
-    );
-    await writeFile(
-      join(sysHome, ".sciretriever", "credentials.toml"),
-      systemCredentialsText,
-      { mode: 0o600 },
-    );
-    await writeFile(
-      join(accHome, ".sciretriever", "credentials.toml"),
-      `[providers.own]\napi_key = "own-secret"\norigin = "https://own-llm.example"\n`,
-      { mode: 0o600 },
-    );
+`,
+      accountCredentialsText: `[providers.own]\napi_key = "own-secret"\norigin = "https://own-llm.example"\n`,
+    });
 
     const owner = new LayeredConfigurationOwner(sysHome, accHome);
     const before = await owner.readPublicSnapshot();
@@ -1389,34 +1310,7 @@ model = "sys/text"
       { mode: 0o600 },
     );
 
-    const server: WebSupervisor = await startWebSupervisor({
-      home,
-      port: 0,
-      access: workbenchTestAccess,
-      workerEntry: resolve("apps/server/dist/cli/web-worker.js"),
-      readMountInfo: async () =>
-        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
-    });
-    cleanups.push(() => server.close());
-
-    const origin = new URL(
-      server.ready.urls.find((u) => u.startsWith("http://127.0.0.1:"))!,
-    ).origin;
-
-    const adminCookie = await portalLogin(
-      origin,
-      "admin",
-      WORKBENCH_TEST_PASSWORD,
-    );
-    const admin = await attachClient(origin, adminCookie);
-
-    const createAlice = await admin.call("/api/accounts", {
-      username: "alice",
-      display_name: "Alice",
-      role: "member",
-      initial_password: "alice-temp-password-1",
-    });
-    expect(createAlice.status).toBe(201);
+    const { origin, admin } = await startSupervisorWithAlice(home);
 
     const aliceCookie = await loginAndChangePassword(
       origin,

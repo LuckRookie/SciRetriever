@@ -87,6 +87,55 @@ function cooperativeDriver(
   });
 }
 
+function testDriver(
+  overrides: Partial<BrowserArticleFlowOptions> &
+    Pick<BrowserArticleFlowOptions, "page" | "decide">,
+) {
+  return new BrowserArticleFlowDriver({
+    identity: FLOW_IDENTITY,
+    max_actions: 8,
+    max_model_calls: 8,
+    deadline_ms: 60_000,
+    started_at: Date.now(),
+    signal: new AbortController().signal,
+    article_id: ARTICLE_ID,
+    session_id: SESSION_ID,
+    observations: new BrowserObservationStore(),
+    awaitCandidate: async () => null,
+    action_cooldown_ms: 0,
+    ...overrides,
+  });
+}
+
+function challengePage(onApply?: (input: unknown) => void): FlowPageHandle {
+  let snapshots = 0;
+  return {
+    snapshot: async () => ({
+      url: "https://fixture.example.test/challenge",
+      title: "Just a moment...",
+      text: "Please verify you are human",
+      viewport: { width: 1024, height: 768, device_scale_factor: 1 },
+      screenshot: new Uint8Array([snapshots++]),
+      elements: [],
+      loading: false,
+      partial: false,
+      document_generation: snapshots,
+    }),
+    apply: async (input) => {
+      onApply?.(input);
+    },
+  };
+}
+
+function staticFakePageSource() {
+  return {
+    openPage: async () => ({
+      page: fakePage({}).page,
+      close: async () => undefined,
+    }),
+  };
+}
+
 const snapshot = (revision: number) => ({
   url: "https://fixture.example.test/article",
   title: "Fixture article",
@@ -425,26 +474,9 @@ describe("browser article flow (offline end-to-end)", () => {
   });
 
   it("suppresses repeated clicks but continues observing an unchanged challenge", async () => {
-    let snapshots = 0;
     const applied: unknown[] = [];
-    const page: FlowPageHandle = {
-      snapshot: async () => ({
-        url: "https://fixture.example.test/challenge",
-        title: "Just a moment...",
-        text: "Please verify you are human",
-        viewport: { width: 1024, height: 768, device_scale_factor: 1 },
-        screenshot: new Uint8Array([snapshots++]),
-        elements: [],
-        loading: false,
-        partial: false,
-        document_generation: snapshots,
-      }),
-      apply: async (input) => {
-        applied.push(input);
-      },
-    };
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const page = challengePage((input) => applied.push(input));
+    const driver = testDriver({
       page,
       decide: async (observation) => ({
         kind: "click-point",
@@ -453,16 +485,6 @@ describe("browser article flow (offline end-to-end)", () => {
         revision: observation.observation_revision,
         viewport_version: observation.viewport_revision,
       }),
-      max_actions: 8,
-      max_model_calls: 8,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     await expect(driver.run()).resolves.toEqual({
       actions: 1,
@@ -495,9 +517,10 @@ describe("browser article flow (offline end-to-end)", () => {
           });
       },
     };
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
+      max_actions: 4,
+      max_model_calls: 4,
       decide: async (observation) => {
         decisions += 1;
         return decisions === 1
@@ -510,16 +533,6 @@ describe("browser article flow (offline end-to-end)", () => {
             }
           : { kind: "stop", reason: "user" };
       },
-      max_actions: 4,
-      max_model_calls: 4,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
 
     await expect(driver.run()).resolves.toEqual({
@@ -543,20 +556,11 @@ describe("browser article flow (offline end-to-end)", () => {
       },
       apply: async () => undefined,
     };
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
-      decide: async () => ({ kind: "stop", reason: "user" }),
       max_actions: 4,
       max_model_calls: 2,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
+      decide: async () => ({ kind: "stop", reason: "user" }),
     });
 
     await expect(driver.run()).resolves.toEqual({
@@ -593,8 +597,7 @@ describe("browser article flow (offline end-to-end)", () => {
     };
     const frames: number[] = [];
     const decisions: string[] = [];
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
       decide: async (observation, frame) => {
         frames.push(frame?.byteLength ?? 0);
@@ -615,16 +618,6 @@ describe("browser article flow (offline end-to-end)", () => {
           };
         return { kind: "stop", reason: "user" };
       },
-      max_actions: 8,
-      max_model_calls: 8,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     const result = await driver.run();
     expect(result).toEqual({ actions: 3, stopped_reason: "stopped" });
@@ -666,25 +659,16 @@ describe("browser article flow (offline end-to-end)", () => {
       },
     };
     let decisions = 0;
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
+      max_actions: 4,
+      max_model_calls: 2,
       decide: async () => {
         decisions += 1;
         return decisions === 1
           ? { kind: "click-element", element_id: "pdf", revision: 1 }
           : { kind: "stop", reason: "user" };
       },
-      max_actions: 4,
-      max_model_calls: 2,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
 
     await expect(driver.run()).resolves.toEqual({
@@ -709,8 +693,7 @@ describe("browser article flow (offline end-to-end)", () => {
       },
     };
     let calls = 0;
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
       decide: async () => {
         events.push("decide");
@@ -719,16 +702,6 @@ describe("browser article flow (offline end-to-end)", () => {
           ? { kind: "go-back", revision: 1 }
           : { kind: "stop", reason: "user" };
       },
-      max_actions: 8,
-      max_model_calls: 8,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     await expect(driver.run()).resolves.toMatchObject({
       actions: 2,
@@ -746,8 +719,7 @@ describe("browser article flow (offline end-to-end)", () => {
     const { page, applied, snapshots } = fakePage({});
     const decisions = ["click-point", "stop"];
     let calls = 0;
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
       decide: async () => {
         const kind = decisions[calls] ?? "stop";
@@ -762,16 +734,6 @@ describe("browser article flow (offline end-to-end)", () => {
               viewport_version: 1,
             };
       },
-      max_actions: 8,
-      max_model_calls: 8,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     const result = await driver.run();
     expect(result.stopped_reason).toBe("budget");
@@ -885,9 +847,10 @@ describe("browser article flow (offline end-to-end)", () => {
 
   it("turns the model-call budget into a bounded stop", async () => {
     const { page } = fakePage({});
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
+      max_actions: 99,
+      max_model_calls: 2,
       decide: async (observation) => ({
         kind: "click-point",
         x: 1,
@@ -895,16 +858,6 @@ describe("browser article flow (offline end-to-end)", () => {
         revision: observation.observation_revision,
         viewport_version: observation.viewport_revision,
       }),
-      max_actions: 99,
-      max_model_calls: 2,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     const result = await driver.run();
     expect(result.stopped_reason).toBe("budget");
@@ -914,21 +867,10 @@ describe("browser article flow (offline end-to-end)", () => {
 
   it("refuses an unparsable decision instead of applying it to the page", async () => {
     const { page, applied } = fakePage({});
-    const driver = new BrowserArticleFlowDriver({
-      identity: FLOW_IDENTITY,
+    const driver = testDriver({
       page,
       // Not one of the six closed actions: it must never reach the page.
       decide: async () => ({ kind: "run-script", script: "alert(1)" }),
-      max_actions: 8,
-      max_model_calls: 8,
-      deadline_ms: 60_000,
-      started_at: Date.now(),
-      signal: new AbortController().signal,
-      article_id: ARTICLE_ID,
-      session_id: SESSION_ID,
-      observations: new BrowserObservationStore(),
-      awaitCandidate: async () => null,
-      action_cooldown_ms: 0,
     });
     const result = await driver.run();
     expect(result.stopped_reason).toBe("invalid-action");
@@ -1115,21 +1057,7 @@ describe("browser article flow port (offline)", () => {
   });
 
   it("reports a challenge budget instead of normal exhaustion", async () => {
-    let snapshots = 0;
-    const page: FlowPageHandle = {
-      snapshot: async () => ({
-        url: "https://fixture.example.test/challenge",
-        title: "Just a moment...",
-        text: "Please verify you are human",
-        viewport: { width: 1024, height: 768, device_scale_factor: 1 },
-        screenshot: new Uint8Array([snapshots++]),
-        elements: [],
-        loading: false,
-        partial: false,
-        document_generation: snapshots,
-      }),
-      apply: async () => undefined,
-    };
+    const page = challengePage();
     const flow = createBrowserArticleFlow({
       pages: {
         openPage: async () => ({ page, close: async () => undefined }),
@@ -1342,14 +1270,8 @@ describe("browser flow acceptance (offline)", () => {
       expect(assessed.accepted).toBe(true);
 
       // The real flow port delivers that exact candidate.
-      const pages = {
-        openPage: async () => ({
-          page: fakePage({}).page,
-          close: async () => undefined,
-        }),
-      };
       const flow = createBrowserArticleFlow({
-        pages: pages as never,
+        pages: staticFakePageSource() as never,
         decide: async () => ({ kind: "stop", reason: "budget" }),
         session_id: SESSION_ID,
         awaitCandidate: async () => ({
@@ -1422,14 +1344,8 @@ describe("browser flow acceptance (offline)", () => {
       const candidate = await collector.complete(transferId);
 
       const abandoned: string[] = [];
-      const pages = {
-        openPage: async () => ({
-          page: fakePage({}).page,
-          close: async () => undefined,
-        }),
-      };
       const flow = createBrowserArticleFlow({
-        pages: pages as never,
+        pages: staticFakePageSource() as never,
         decide: async () => ({ kind: "stop", reason: "budget" }),
         session_id: SESSION_ID,
         awaitCandidate: async () => ({
@@ -3315,12 +3231,7 @@ describe("Browser collaboration initialization lifetime", () => {
       const flow = createBrowserArticleFlow({
         session_id: SESSION_ID,
         decide: async () => ({ kind: "stop", reason: "user" }),
-        pages: {
-          openPage: async () => ({
-            page: fakePage({}).page,
-            close: async () => undefined,
-          }),
-        },
+        pages: staticFakePageSource(),
         collaboration: {
           registered: () => ({ close: registeredClose }),
           open: async () => {
@@ -3396,12 +3307,7 @@ describe("capture priority during collaborative initialization", () => {
           onSession: (value) => {
             execution = value;
           },
-          pages: {
-            openPage: async () => ({
-              page: fakePage({}).page,
-              close: async () => undefined,
-            }),
-          },
+          pages: staticFakePageSource(),
           candidateSource: () => ({
             hasCandidate: () => captured,
             next: async () => (captured ? candidate : null),
@@ -3489,12 +3395,7 @@ describe("capture priority during collaborative initialization", () => {
         onSession: (value) => {
           execution = value;
         },
-        pages: {
-          openPage: async () => ({
-            page: fakePage({}).page,
-            close: async () => undefined,
-          }),
-        },
+        pages: staticFakePageSource(),
         candidateSource: () => ({
           hasCandidate: () => false,
           next: async () => null,

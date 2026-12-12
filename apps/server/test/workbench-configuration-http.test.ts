@@ -51,6 +51,33 @@ function exchange(
   });
 }
 
+async function attachConfigurationClient(origin: string) {
+  const auth = await workbenchLogin(origin);
+  const root = await exchange(origin, "/", "GET", { Cookie: auth });
+  const cookie = `${auth}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
+  const init = await exchange(
+    origin,
+    "/api/clients",
+    "POST",
+    {
+      Cookie: cookie,
+      Origin: origin,
+      "Content-Type": "application/json",
+      "X-Workbench-Init": "1",
+    },
+    "{}",
+  );
+  const grant = JSON.parse(init.text) as { client_id: string; csrf: string };
+  const query = `?client_id=${grant.client_id}`;
+  const commandHeaders = {
+    Cookie: cookie,
+    Origin: origin,
+    "Content-Type": "application/json",
+    "X-Workbench-Csrf": grant.csrf,
+  };
+  return { cookie, grant, query, commandHeaders };
+}
+
 function fixtureSession(): WorkbenchSession {
   return new WorkbenchSession(
     "configuration-fixture",
@@ -107,31 +134,8 @@ describe("workbench configuration HTTP boundary", () => {
     );
     const status = vi.spyOn(server.application, "configurationStatus");
     try {
-      const auth = await workbenchLogin(server.origin);
-      const root = await exchange(server.origin, "/", "GET", { Cookie: auth });
-      const cookie = `${auth}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
-      const init = await exchange(
-        server.origin,
-        "/api/clients",
-        "POST",
-        {
-          Cookie: cookie,
-          Origin: server.origin,
-          "Content-Type": "application/json",
-          "X-Workbench-Init": "1",
-        },
-        "{}",
-      );
-      const grant = JSON.parse(init.text) as {
-        client_id: string;
-        csrf: string;
-      };
-      const headers = {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Csrf": grant.csrf,
-      };
+      const { grant, commandHeaders: headers } =
+        await attachConfigurationClient(server.origin);
       const request = (path: string, method: "GET" | "POST", body?: unknown) =>
         exchange(
           server.origin,
@@ -296,34 +300,9 @@ describe("workbench configuration HTTP boundary", () => {
       ]),
     });
     try {
-      const authCookie = await workbenchLogin(server.origin);
-      const root = await exchange(server.origin, "/", "GET", {
-        Cookie: authCookie,
-      });
-      const cookie = `${authCookie}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
-      const init = await exchange(
+      const { cookie, query, commandHeaders } = await attachConfigurationClient(
         server.origin,
-        "/api/clients",
-        "POST",
-        {
-          Cookie: cookie,
-          Origin: server.origin,
-          "Content-Type": "application/json",
-          "X-Workbench-Init": "1",
-        },
-        "{}",
       );
-      const grant = JSON.parse(init.text) as {
-        client_id: string;
-        csrf: string;
-      };
-      const query = `?client_id=${grant.client_id}`;
-      const commandHeaders = {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Csrf": grant.csrf,
-      };
       const read = await exchange(
         server.origin,
         `/api/configuration/read${query}`,
@@ -558,34 +537,9 @@ describe("workbench configuration HTTP boundary", () => {
         ]),
       });
 
-      const authCookie = await workbenchLogin(server.origin);
-      const root = await exchange(server.origin, "/", "GET", {
-        Cookie: authCookie,
-      });
-      const cookie = `${authCookie}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
-      const init = await exchange(
+      const { query, commandHeaders } = await attachConfigurationClient(
         server.origin,
-        "/api/clients",
-        "POST",
-        {
-          Cookie: cookie,
-          Origin: server.origin,
-          "Content-Type": "application/json",
-          "X-Workbench-Init": "1",
-        },
-        "{}",
       );
-      const grant = JSON.parse(init.text) as {
-        client_id: string;
-        csrf: string;
-      };
-      const query = `?client_id=${grant.client_id}`;
-      const commandHeaders = {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Csrf": grant.csrf,
-      };
       const credential = await exchange(
         server.origin,
         `/api/configuration/credential${query}`,
@@ -702,34 +656,9 @@ describe("workbench configuration HTTP boundary", () => {
           ["/", { contentType: "text/html", body: "<html></html>" }],
         ]),
       });
-      const authCookie = await workbenchLogin(server.origin);
-      const root = await exchange(server.origin, "/", "GET", {
-        Cookie: authCookie,
-      });
-      const cookie = `${authCookie}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
-      const init = await exchange(
+      const { cookie, query, commandHeaders } = await attachConfigurationClient(
         server.origin,
-        "/api/clients",
-        "POST",
-        {
-          Cookie: cookie,
-          Origin: server.origin,
-          "Content-Type": "application/json",
-          "X-Workbench-Init": "1",
-        },
-        "{}",
       );
-      const grant = JSON.parse(init.text) as {
-        client_id: string;
-        csrf: string;
-      };
-      const query = `?client_id=${grant.client_id}`;
-      const commandHeaders = {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Csrf": grant.csrf,
-      };
       const initial = await exchange(
         server.origin,
         `/api/configuration/read${query}`,
@@ -824,28 +753,9 @@ it("publishes network and write-only proxy authentication, then requires CSRF fo
     },
   });
   try {
-    const auth = await workbenchLogin(server.origin);
-    const root = await exchange(server.origin, "/", "GET", { Cookie: auth });
-    const cookie = `${auth}; ${(root.headers["set-cookie"] as string[])[0]!.split(";")[0]!}`;
-    const init = await exchange(
+    const { grant, commandHeaders: headers } = await attachConfigurationClient(
       server.origin,
-      "/api/clients",
-      "POST",
-      {
-        Cookie: cookie,
-        Origin: server.origin,
-        "Content-Type": "application/json",
-        "X-Workbench-Init": "1",
-      },
-      "{}",
     );
-    const grant = JSON.parse(init.text) as { client_id: string; csrf: string };
-    const headers = {
-      Cookie: cookie,
-      Origin: server.origin,
-      "Content-Type": "application/json",
-      "X-Workbench-Csrf": grant.csrf,
-    };
     const endpoint = (name: string) =>
       `/api/configuration/${name}?client_id=${grant.client_id}`;
     const baseline = await owner.read();

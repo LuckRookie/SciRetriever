@@ -1,8 +1,5 @@
 import { ProxyUnavailableError } from "../src/network/egress.js";
-import { BrowserNetworkProxy } from "../src/network/browser-proxy.js";
-import { NetworkBudgetCoordinator } from "../src/network/budget.js";
-import { resolveDestination } from "../src/network/policy.js";
-import { createServer, type Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -37,6 +34,10 @@ import { BrowserObservationStore } from "../src/browser/observation.js";
 import { WorkbenchSession } from "../src/workbench/session.js";
 import { sha256 } from "@sciretriever/contracts";
 import { verifyInstalledCloakRuntime } from "../src/configuration/cloak-runtime.js";
+import {
+  createLoopbackBrowserNetwork,
+  listenLoopback,
+} from "./browser-production-fixture.js";
 
 const bundle = process.env.SCIRETRIEVER_CLOAK_BUNDLE;
 async function fixtureLaunch() {
@@ -74,6 +75,56 @@ async function profile(): Promise<string> {
   const value = await mkdtemp(join(tmpdir(), "sciretriever-browser-profile-"));
   created.push(value);
   return value;
+}
+
+async function startTrackedServer(
+  handler: RequestListener,
+): Promise<{ readonly port: number; readonly origin: string }> {
+  const server = createServer(handler);
+  const port = await listenLoopback(server);
+  servers.push(server);
+  return { port, origin: `http://127.0.0.1:${port}` };
+}
+
+async function createLocalHost(
+  origin: string,
+  admitNavigation: (url: string) => string | Promise<string> = (url) => {
+    if (new URL(url).origin !== origin) throw new Error("offline");
+    return url;
+  },
+): Promise<BrowserHost> {
+  return new BrowserHost({
+    profile: await profile(),
+    executablePath: cachedBrowser,
+    headless: true,
+    admitNavigation,
+  });
+}
+
+async function createProxiedHost(
+  port: number,
+  admitNavigation?: (
+    url: string,
+    defaultAdmit: (target: string) => Promise<string>,
+  ) => Promise<string>,
+) {
+  const network = createLoopbackBrowserNetwork({
+    port,
+    maxConcurrency: 4,
+    maxHostConcurrency: 4,
+    maxResponseBytes: 1_000_000,
+  });
+  const options = await network.startApplicationNetworkOptions();
+  const host = new BrowserHost({
+    profile: await profile(),
+    executablePath: cachedBrowser,
+    headless: true,
+    proxy: options.browserProxy,
+    admitNavigation: admitNavigation
+      ? (url) => admitNavigation(url, options.browserAdmitNavigation)
+      : options.browserAdmitNavigation,
+  });
+  return { host, network };
 }
 
 async function fixture(requests?: string[]): Promise<string> {
@@ -744,50 +795,16 @@ describe("persistent browser profile host", () => {
     30_000,
   );
   it("uses the admitted proxy for real snapshots and rejects stale element or control inputs", async () => {
-    const server = createServer((_request, response) => {
+    const { port } = await startTrackedServer((_request, response) => {
       response.writeHead(200, { "content-type": "text/html" });
       response.end(
         '<title>Runtime fixture</title><main><input aria-label="Search"><button>Apply</button><output>idle</output><a href="/article">Reload</a><input type="file"></main><script>document.querySelector("button").onclick=()=>document.querySelector("output").textContent="clicked"</script>',
       );
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    servers.push(server);
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("fixture");
-    const resolver = () => ["127.0.0.1"];
-    const policy = {
-      allowed_schemes: ["http"] as const,
-      allowed_classes: ["loopback"] as const,
-      allowed_addresses: ["127.0.0.1"],
-      allowed_ports: [{ scheme: "http" as const, port: address.port }],
-    };
-    const proxy = new BrowserNetworkProxy({
-      resolver,
-      policy,
-      coordinator: new NetworkBudgetCoordinator(),
-      limits: {
-        maxConcurrency: 4,
-        maxHostConcurrency: 4,
-        maxResponseBytes: 1000000,
-        maxRedirects: 0,
-        maxRetries: 0,
-      },
-    });
-    const connection = await proxy.start();
-    const host = new BrowserHost({
-      profile: await profile(),
-      executablePath: cachedBrowser,
-      headless: true,
-      proxy: connection,
-      admitNavigation: async (url) =>
-        (await resolveDestination(url, resolver, policy)).url.url,
-    });
+    const { host, network } = await createProxiedHost(port);
     try {
       await host.start();
-      const page = await host.openPage(
-        `http://fixture.test:${address.port}/article`,
-      );
+      const page = await host.openPage(`http://fixture.test:${port}/article`);
       let initial: Awaited<ReturnType<typeof page.snapshot>> | undefined;
       await expect
         .poll(async () => {
@@ -857,7 +874,7 @@ describe("persistent browser profile host", () => {
       ).rejects.toBeDefined();
     } finally {
       await host.close();
-      await proxy.close();
+      await network.close();
     }
   }, 30000);
 
@@ -867,7 +884,7 @@ describe("persistent browser profile host", () => {
       const requests: string[] = [];
       const admitted: string[] = [];
       let releaseGate: (() => void) | undefined;
-      const server = createServer((request, response) => {
+      const { origin } = await startTrackedServer((request, response) => {
         requests.push(request.url ?? "");
         if (request.url === "/gate") {
           releaseGate = () => response.end("ready");
@@ -880,20 +897,9 @@ describe("persistent browser profile host", () => {
             : "<title>active article</title>",
         );
       });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      servers.push(server);
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("fixture");
-      const origin = `http://127.0.0.1:${address.port}`;
-      const host = new BrowserHost({
-        profile: await profile(),
-        executablePath: cachedBrowser,
-        headless: true,
-        admitNavigation: (url) => {
-          admitted.push(url);
-          return url;
-        },
+      const host = await createLocalHost(origin, (url) => {
+        admitted.push(url);
+        return url;
       });
       try {
         await host.start();
@@ -917,7 +923,7 @@ describe("persistent browser profile host", () => {
     "ignores a blocked third-party iframe but fails a blocked article navigation",
     async () => {
       const requests: string[] = [];
-      const server = createServer((request, response) => {
+      const { port } = await startTrackedServer((request, response) => {
         requests.push(request.url ?? "");
         response.writeHead(200, { "content-type": "text/html" });
         response.end(
@@ -926,45 +932,17 @@ describe("persistent browser profile host", () => {
             '<script>document.querySelector("button").onclick=()=>{location.href="http://blocked.test/document"}</script>',
         );
       });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      servers.push(server);
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("fixture");
-      const resolver = () => ["127.0.0.1"];
-      const policy = {
-        allowed_schemes: ["http"] as const,
-        allowed_classes: ["loopback"] as const,
-        allowed_addresses: ["127.0.0.1"],
-        allowed_ports: [{ scheme: "http" as const, port: address.port }],
-      };
-      const proxy = new BrowserNetworkProxy({
-        resolver,
-        policy,
-        coordinator: new NetworkBudgetCoordinator(),
-        limits: {
-          maxConcurrency: 4,
-          maxHostConcurrency: 4,
-          maxResponseBytes: 1_000_000,
-          maxRedirects: 0,
-          maxRetries: 0,
-        },
-      });
-      const connection = await proxy.start();
-      const host = new BrowserHost({
-        profile: await profile(),
-        executablePath: cachedBrowser,
-        headless: true,
-        proxy: connection,
-        admitNavigation: async (url) => {
+      const { host, network } = await createProxiedHost(
+        port,
+        async (url, defaultAdmit) => {
           if (new URL(url).hostname !== "fixture.test")
             throw new Error("outside article origin");
-          return (await resolveDestination(url, resolver, policy)).url.url;
+          return defaultAdmit(url);
         },
-      });
+      );
       try {
         await host.start();
-        const articleUrl = `http://fixture.test:${address.port}/article`;
+        const articleUrl = `http://fixture.test:${port}/article`;
         const page = await host.openPage(articleUrl);
         await new Promise((resolve) => setTimeout(resolve, 100));
         const first = await page.snapshot();
@@ -1023,7 +1001,7 @@ describe("persistent browser profile host", () => {
         });
       } finally {
         await host.close();
-        await proxy.close();
+        await network.close();
       }
     },
     30_000,
@@ -1034,7 +1012,7 @@ describe("persistent browser profile host", () => {
 it.runIf(browserAvailable)(
   "returns from a popup without history to its article opener",
   async () => {
-    const server = createServer((req, res) => {
+    const { origin } = await startTrackedServer((req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(
         req.url === "/popup"
@@ -1042,21 +1020,7 @@ it.runIf(browserAvailable)(
           : '<title>Article</title><a target="_blank" href="/popup">License</a>',
       );
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    servers.push(server);
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("fixture");
-    const origin = `http://127.0.0.1:${address.port}`;
-    const host = new BrowserHost({
-      profile: await profile(),
-      executablePath: cachedBrowser,
-      headless: true,
-      admitNavigation: (url) => {
-        if (new URL(url).origin !== origin) throw new Error("offline");
-        return url;
-      },
-    });
+    const host = await createLocalHost(origin);
     try {
       await host.start();
       const root = await host.openPage(origin + "/article");
@@ -1097,7 +1061,7 @@ it.runIf(browserAvailable)(
   async () => {
     let receivedType = "";
     let receivedBody = "";
-    const server = createServer((req, res) => {
+    const { origin } = await startTrackedServer((req, res) => {
       if (req.url === "/verify") {
         receivedType = req.headers["content-type"] ?? "";
         req.setEncoding("utf8");
@@ -1114,21 +1078,7 @@ it.runIf(browserAvailable)(
         `<title>Generic verification form</title><button onclick="const data=new FormData();data.append('proof','synthetic-browser-proof');fetch('/verify',{method:'POST',body:data}).then(r=>r.text()).then(t=>document.body.innerText=t)">Verify</button><input type="file">`,
       );
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    servers.push(server);
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("fixture");
-    const origin = `http://127.0.0.1:${address.port}`;
-    const host = new BrowserHost({
-      profile: await profile(),
-      executablePath: cachedBrowser,
-      headless: true,
-      admitNavigation: (url) => {
-        if (new URL(url).origin !== origin) throw new Error("offline");
-        return url;
-      },
-    });
+    const host = await createLocalHost(origin);
     try {
       await host.start();
       const page = await host.openPage(origin + "/article");

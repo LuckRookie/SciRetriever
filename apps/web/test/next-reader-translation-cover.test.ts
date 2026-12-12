@@ -4,10 +4,15 @@ import { expect, it } from "vitest";
 import { nextWorkspace } from "./next-workspace-fixture.js";
 import { readerLanguage, readerType } from "./reader-controls.js";
 import {
+  PDF_PAGE_1_SHEET as SHEET,
+  PDF_PAGE_1_SPANS as SPANS,
+  pointsOf,
+  serveFulltextPage as serveBlocks,
+} from "./reader-translated-fixture.js";
+import {
   LAYOUT_KEY,
   layoutItem,
   layoutPage,
-  letterPoints,
   onePagePdf,
   pagesPdf,
   storedTranslation,
@@ -85,57 +90,7 @@ function listPdf(): Buffer {
 }
 
 type Box = [number, number, number, number];
-const SHEET = '.reading-pdf-page[data-pdf-page="1"]';
-const SPANS = `${SHEET} .textLayer span`;
 const TWIN = `${SHEET} > .ft-twin`;
-/** The union, in page points, of the original page's spans starting with one of `starts`. */
-const pointsOf = async (page: Page, starts: string[]): Promise<Box> =>
-  letterPoints(
-    await page.evaluate(
-      ({ SPANS, SHEET, starts }) => {
-        const sheet = document.querySelector(SHEET)!.getBoundingClientRect();
-        const boxes = [...document.querySelectorAll<HTMLElement>(SPANS)]
-          .filter((s) => !s.querySelector("span"))
-          .filter((s) =>
-            starts.some((w) => (s.textContent ?? "").startsWith(w)),
-          )
-          .map((s) => s.getBoundingClientRect());
-        const x = (v: number) => ((v - sheet.left) / sheet.width) * 1000,
-          y = (v: number) => ((v - sheet.top) / sheet.height) * 1000;
-        return [
-          x(Math.min(...boxes.map((b) => b.left))),
-          y(Math.min(...boxes.map((b) => b.top))),
-          x(Math.max(...boxes.map((b) => b.right))),
-          y(Math.max(...boxes.map((b) => b.bottom))),
-        ];
-      },
-      { SPANS, SHEET, starts },
-    ),
-  );
-/** The translated page's blocks, as the service would give them. */
-const serveBlocks = (page: Page, blocks: unknown[]) =>
-  page.route(
-    (url) => url.pathname === "/api/translation/fulltext/page",
-    async (route) => {
-      const request = route.request().postDataJSON() as {
-        literature_id: string;
-        page_index: number;
-      };
-      await route.fulfill({
-        json: {
-          page: {
-            literature_id: request.literature_id,
-            page_index: request.page_index,
-            target_language: "zh-Hans",
-            model: null,
-            saved: true,
-            state: "complete",
-            blocks,
-          },
-        },
-      });
-    },
-  );
 const block = (leaf: string, source: string, translation: string) => ({
   leaf_id: leaf,
   type: "text",
@@ -729,19 +684,29 @@ function placesPdf(): Buffer {
   ]);
 }
 
-it("starts each item at its original's first line, pushes the next one down only after a longer one, sets a sans-serif original in Hei, and leaves words inside a figure unmarked (spec 9.10)", async () => {
+async function openPlacesWorkspace() {
   const w = await nextWorkspace({
     ready: "body",
     translation: false,
     core: { sourcePdf: placesPdf() },
   });
   try {
-    const page = w.page,
-      id = w.env.parseRequest.literature_id;
+    const page = w.page;
+    const id = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
     await storedTranslation(page, { state: "complete" });
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(SPANS).first().waitFor();
+    return { w, page, id };
+  } catch (error) {
+    await w.close();
+    throw error;
+  }
+}
+
+it("starts each item at its original's first line, pushes the next one down only after a longer one, sets a sans-serif original in Hei, and leaves words inside a figure unmarked (spec 9.10)", async () => {
+  const { w, page } = await openPlacesWorkspace();
+  try {
     const methods = [
       await pointsOf(page, ["Experimental"]),
       await pointsOf(page, ["with the"]),
@@ -896,18 +861,8 @@ it("starts each item at its original's first line, pushes the next one down only
 }, 180000);
 
 it("sets a page's type as large as it has room for with every item at its original's place, goes round a table beside the text, and keeps a formula from making its line taller (spec 9.10)", async () => {
-  const w = await nextWorkspace({
-    ready: "body",
-    translation: false,
-    core: { sourcePdf: placesPdf() },
-  });
+  const { w, page } = await openPlacesWorkspace();
   try {
-    const page = w.page,
-      id = w.env.parseRequest.literature_id;
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await storedTranslation(page, { state: "complete" });
-    await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
-    await page.locator(SPANS).first().waitFor();
     const text = "图中数据按样品的编号排列，每一组都在同样的条件下测量并记录。";
     await serveBlocks(page, [
       // Twenty-eight letters: one line of 228 points, two at a larger size.
@@ -1222,41 +1177,51 @@ it("sets a page's type as large as it has room for with every item at its origin
   }
 }, 180000);
 
-it("reads the translated pages page by page: the pages drawn with the next ones, each its own clean page, a page not ready said so on a blank page (spec 9.10 “按页生成”)", async () => {
-  const PAGES = 8;
+async function openNumberedPagesWorkspace(
+  pages: number,
+  options: {
+    storedState: "complete" | "partial";
+    blockTranslation: string;
+    delay?: number;
+  },
+) {
   const w = await nextWorkspace({
     ready: "body",
     translation: false,
     core: {
       sourcePdf: pagesPdf(
-        Array.from({ length: PAGES }, (_, i) => [
+        Array.from({ length: pages }, (_, i) => [
           `BT 72 700 Td /F1 10 Tf (Page ${i + 1} opens with this sentence.) Tj ET`,
           `BT 72 600 Td /F1 10 Tf (Kept line ${i + 1}.) Tj ET`,
         ]),
       ),
-      pageCount: PAGES,
+      pageCount: pages,
     },
   });
   try {
-    const page = w.page,
-      id = w.env.parseRequest.literature_id;
+    const page = w.page;
+    const id = w.env.parseRequest.literature_id;
     await page.setViewportSize({ width: 1440, height: 900 });
-    await storedTranslation(page, { state: "complete" });
-    await serveBlocks(page, [block("p", "Page opens", "本页以这句话开头。")]);
-    // Every page has a block to translate.
+    const stored = await storedTranslation(page, {
+      state: options.storedState,
+    });
+    await serveBlocks(page, [
+      block("p", "Page opens", options.blockTranslation),
+    ]);
     await page.route(
       (url) => url.pathname === "/api/translation/fulltext",
       (route) =>
         route.fulfill({
           json: {
             summary: {
-              literature_id: new URL(route.request().url()).searchParams.get(
-                "literature_id",
-              ),
+              literature_id:
+                new URL(route.request().url()).searchParams.get(
+                  "literature_id",
+                ) ?? id,
               target_language: "zh-Hans",
-              page_count: PAGES,
+              page_count: pages,
               state: "complete",
-              pages: Array.from({ length: PAGES }, (_, i) => ({
+              pages: Array.from({ length: pages }, (_, i) => ({
                 page_index: i,
                 blocks: 1,
                 saved: true,
@@ -1266,7 +1231,7 @@ it("reads the translated pages page by page: the pages drawn with the next ones,
         }),
     );
     const asked = await translatedLayout(page, {
-      pages: Array.from({ length: PAGES }, (_, i) =>
+      pages: Array.from({ length: pages }, (_, i) =>
         layoutPage(i + 1, [
           {
             box: [72, 88, 540, 110],
@@ -1276,8 +1241,23 @@ it("reads the translated pages page by page: the pages drawn with the next ones,
       ),
       clean: (n) =>
         onePagePdf([`BT 72 600 Td /F1 10 Tf (Kept line ${n}.) Tj ET`]),
-      delay: 1500,
+      ...(options.delay !== undefined ? { delay: options.delay } : {}),
     });
+    return { w, page, id, stored, asked };
+  } catch (error) {
+    await w.close();
+    throw error;
+  }
+}
+
+it("reads the translated pages page by page: the pages drawn with the next ones, each its own clean page, a page not ready said so on a blank page (spec 9.10 “按页生成”)", async () => {
+  const PAGES = 8;
+  const { w, page, id, asked } = await openNumberedPagesWorkspace(PAGES, {
+    storedState: "complete",
+    blockTranslation: "本页以这句话开头。",
+    delay: 1500,
+  });
+  try {
     await page.goto(`${w.origin}/?literature=${id}&reader=pdf`);
     await page.locator(SPANS).first().waitFor();
     await readerLanguage(page, "bilingual");
@@ -1331,58 +1311,14 @@ it("reads the translated page in view ahead while the reading page is idle, for 
   const PAGES = 6;
   // Letters outside the interface's: their face slices are not loaded yet.
   const RARE = "鳕鲽鲟鳜";
-  const w = await nextWorkspace({
-    ready: "body",
-    translation: false,
-    core: {
-      sourcePdf: pagesPdf(
-        Array.from({ length: PAGES }, (_, i) => [
-          `BT 72 700 Td /F1 10 Tf (Page ${i + 1} opens with this sentence.) Tj ET`,
-          `BT 72 600 Td /F1 10 Tf (Kept line ${i + 1}.) Tj ET`,
-        ]),
-      ),
-      pageCount: PAGES,
+  const { w, page, id, stored, asked } = await openNumberedPagesWorkspace(
+    PAGES,
+    {
+      storedState: "partial",
+      blockTranslation: `本页以这句话开头：${RARE}。`,
     },
-  });
+  );
   try {
-    const page = w.page,
-      id = w.env.parseRequest.literature_id;
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const stored = await storedTranslation(page, { state: "partial" });
-    await serveBlocks(page, [
-      block("p", "Page opens", `本页以这句话开头：${RARE}。`),
-    ]);
-    await page.route(
-      (url) => url.pathname === "/api/translation/fulltext",
-      (route) =>
-        route.fulfill({
-          json: {
-            summary: {
-              literature_id: id,
-              target_language: "zh-Hans",
-              page_count: PAGES,
-              state: "complete",
-              pages: Array.from({ length: PAGES }, (_, i) => ({
-                page_index: i,
-                blocks: 1,
-                saved: true,
-              })),
-            },
-          },
-        }),
-    );
-    const asked = await translatedLayout(page, {
-      pages: Array.from({ length: PAGES }, (_, i) =>
-        layoutPage(i + 1, [
-          {
-            box: [72, 88, 540, 110],
-            items: [layoutItem("p", [[72, 90, 300, 102]], { right_x: 540 })],
-          },
-        ]),
-      ),
-      clean: (n) =>
-        onePagePdf([`BT 72 600 Td /F1 10 Tf (Kept line ${n}.) Tj ET`]),
-    });
     const range = (u: URL) => u.searchParams.get("pages") ?? "";
     const cleanPages = () =>
       asked.clean.map((u) => Number(u.searchParams.get("page")));
