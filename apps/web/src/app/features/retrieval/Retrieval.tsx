@@ -65,6 +65,12 @@ interface State {
   items: readonly KnowledgeContextItem[];
   current: KnowledgeContextRequest | null;
   next: string | null;
+  /**
+   * The server's relevance window when it capped this search's hits
+   * (`relevance_limit`); kept across pages, since a later page of saved
+   * results no longer reads the capped hits and does not repeat it.
+   */
+  relevanceLimit: number | null;
   basket: ReadonlyMap<string, KnowledgeContextItem>;
   status: string;
   /** Index the last answer was read from; the index line reads it. */
@@ -86,6 +92,7 @@ const initial = (): State => ({
   items: [],
   current: null,
   next: null,
+  relevanceLimit: null,
   basket: new Map(),
   status: "",
   answerIndex: null,
@@ -222,6 +229,8 @@ function TextRetrieval({ header }: { header: ReactNode }) {
           ...value,
           current: request,
           next: bundle.continuation,
+          relevanceLimit:
+            bundle.relevance_limit ?? (append ? value.relevanceLimit : null),
           items,
           generation: append ? value.generation : value.generation + 1,
           answerIndex: answer,
@@ -426,11 +435,18 @@ function TextRetrieval({ header }: { header: ReactNode }) {
               />
             )}
         </div>
-        {state.next && (
+        {state.next ? (
           <Button isPending={busy} onPress={() => void run(true)}>
             继续查找
           </Button>
-        )}
+        ) : state.relevanceLimit && state.items.length ? (
+          // Page specs “全文检索”: the last page of a capped search says the
+          // rest lie beyond the relevance window, not that none are left.
+          <p className="retrieval-relevance-end" role="status">
+            相关度排序只显示前 {state.relevanceLimit.toLocaleString()}{" "}
+            条；添加条件或更换检索词可查看其余结果
+          </p>
+        ) : null}
         <TechDetails>
           <pre>
             {JSON.stringify(

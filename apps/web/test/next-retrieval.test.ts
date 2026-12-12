@@ -334,6 +334,65 @@ it("searches source and knowledge in all three modes, paginates, and explains Ch
   }
 }, 60000);
 
+// Page specs “全文检索”: a search capped by relevance ends on the bibliography
+// search's sentence instead of reading as exhausted. The server's 1,000-hit
+// window is stood in for by marking a real answer as capped.
+it("ends a search capped by relevance with the sentence that says so, in place of 继续查找", async () => {
+  const w = await workspace();
+  const end = "相关度排序只显示前 1,000 条；添加条件或更换检索词可查看其余结果";
+  try {
+    let pages = 0;
+    await w.page.route("**/api/v1/query/knowledge-context?*", async (route) => {
+      const response = await route.fetch(),
+        body = (await response.json()) as {
+          result: Record<string, unknown>;
+        };
+      // The first page is capped and has more; the last carries no limit of
+      // its own (later pages need not repeat it) and has no next page.
+      const rest = { ...body.result };
+      delete rest.relevance_limit;
+      const result: Record<string, unknown> =
+        ++pages === 1
+          ? { ...rest, relevance_limit: 1000 }
+          : {
+              ...rest,
+              truncated: false,
+              continuation: null,
+              coverage: (rest.gaps as unknown[]).length
+                ? "partial"
+                : "complete",
+            };
+      // The answer counts its own bytes; count them again once changed.
+      const usage = { ...(result.usage as Record<string, unknown>) };
+      result.usage = usage;
+      let counted: unknown;
+      do {
+        counted = usage.bytes;
+        usage.bytes = new TextEncoder().encode(JSON.stringify(result)).length;
+      } while (usage.bytes !== counted);
+      body.result = result;
+      // Not the original headers: the body's length has changed.
+      await route.fulfill({ status: response.status(), json: body });
+    });
+    await choose(w.page, "每页结果", "5 条");
+    await search(w.page, "nanocrystal", "source");
+    const more = w.page.getByRole("button", { name: "继续查找", exact: true });
+    expect(await more.isVisible()).toBe(true);
+    expect(await w.page.getByText(end, { exact: true }).count()).toBe(0);
+    await more.click();
+    await expect
+      .poll(() => w.page.getByText(end, { exact: true }).isVisible())
+      .toBe(true);
+    expect(await more.count()).toBe(0);
+    // A new search starts without the earlier search's limit.
+    await search(w.page, "nanocrystal", "source");
+    expect(await w.page.getByText(end, { exact: true }).count()).toBe(0);
+    expect(await more.count()).toBe(0);
+  } finally {
+    await w.page.unrouteAll({ behavior: "ignoreErrors" });
+    await w.close();
+  }
+}, 60000);
 it("groups hits by paper with their place in it, folds after three, opens the context column with the first chosen hit, and says one thing when nothing matches", async () => {
   const w = await workspace();
   try {

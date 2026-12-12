@@ -78,6 +78,14 @@
     font-size: var(--text-caption);
     color: var(--fg2);
   }
+  /* The end of a search capped by relevance; the library's own line. */
+  .retrieval-relevance-end {
+    margin: 0;
+    padding: var(--space-4) var(--space-2);
+    color: var(--fg3);
+    font-size: var(--text-secondary);
+    text-align: center;
+  }
   .retrieval-group {
     padding: var(--space-4) 0 var(--space-2);
     border-bottom: 1px solid var(--line);
