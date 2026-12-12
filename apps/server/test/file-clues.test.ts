@@ -953,3 +953,43 @@ it("treats bare arXiv filenames as arXiv clues while ignoring decorated filename
   );
   expect(bodyBare.identifiers).toEqual([]);
 });
+
+it("skips identifier-only lines during title merging while still merging multi-line titles", async () => {
+  const title = "Tetrazole salts in a leaf folder";
+  const pdf = recognitionPdf({
+    pages: [
+      [
+        { text: title, size: 14, y: 740 },
+        { text: "DOI: 10.5555/leaf-a", size: 14, y: 722 },
+      ],
+    ],
+  });
+  expect(await read(pdf)).toMatchObject({
+    prominent_titles: [title],
+    identifiers: [{ namespace: "doi", value: "10.5555/leaf-a" }],
+  });
+  const row = (text: string, y: number) => ({
+    text,
+    font_size: 14,
+    bbox: [40, y, 400, y + 14],
+    block: y,
+  });
+  const pair = (a: string, b: string) =>
+    prominentTitles([row(a, 40), row(b, 58)], [0, 0, 612, 792]);
+  for (const id of [
+    "DOI: 10.5555/leaf-a",
+    "doi:10.5555/leaf-a",
+    "10.5555/leaf-a",
+    "https://doi.org/10.5555/leaf-a",
+    "arXiv:2401.12345v1",
+    "ISSN 1234-567X",
+    "ISBN 978-0-12-345678-9",
+    "https://example.org/paper/123",
+  ]) {
+    expect(pair(id, title)).toEqual([title]);
+    expect(pair(title, id)).toEqual([title]);
+  }
+  expect(pair("Tetrazole salts in a", "nitrogen-rich leaf folder")).toEqual([
+    "Tetrazole salts in a nitrogen-rich leaf folder",
+  ]);
+});

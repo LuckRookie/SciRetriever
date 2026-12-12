@@ -238,23 +238,38 @@ const VOLUME_ISSUE_OR_CITATION_RE =
 const JOURNAL_NAME_RE =
   /^(?:(?:the\s+)?(?:[a-z]+\s+){0,2}[a-z]*journal\s+(?:of|on|in|for)\b.{0,90}|(?:the\s+)?(?:[a-z]+\s+){1,3}journal|web\s+of\s+conferences|acta\s+[a-z.-]{2,}(?:\s+[a-z.-]{2,}){0,3}|(?:[\u4e00-\u9fff]\s*){2,14}(?:学\s*报|杂\s*志))$/iu;
 
-const DATE_OR_URL_ONLY_RE =
-  /^(?:https?:\/\/\S+|www\.\S+|(?:\d\s*){4}\s*年\s*(?:\d\s*){1,2}\s*月(?:\s*(?:\d\s*){1,2}\s*日)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*[\s,]+\d{4})$/iu;
+const DATE_ONLY_RE =
+  /^(?:(?:\d\s*){4}\s*年\s*(?:\d\s*){1,2}\s*月(?:\s*(?:\d\s*){1,2}\s*日)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*[\s,]+\d{4})$/iu;
+const URL_OR_SERIAL_RE =
+  /^(?:https?:\/\/\S+|www\.\S+|(?:[ep]-?)?(?:issn|isbn)(?:-?(?:10|13))?[\s:]+\d[\d\-–—\s]{6,}[\dXx])$/iu;
+function isIdentifierLine(text: string): boolean {
+  if (URL_OR_SERIAL_RE.test(text)) return true;
+  const v = text.replace(/^(?:doi|arxiv)[\s:]+/iu, "").replace(/[.,;]+$/u, "");
+  for (const namespace of ["doi", "arxiv"] as const)
+    try {
+      return Boolean(parseIdentifier({ namespace, value: v }));
+    } catch {
+      /* not this namespace */
+    }
+  return false;
+}
 
 /**
  * Returns true when a first-page line is clearly not a paper title (volume/issue,
  * journal masthead or citation header, column/rubric header, copyright/download
- * notice, section heading, related-articles header, or pure date/URL).
+ * notice, section heading, related-articles header, or pure date/URL/identifier).
  * Excluded from prominent title candidates and step-3 title search queries.
  */
-export function isNonTitleLine(raw: string): boolean {
+export function isNonTitleLine(raw: string, scope: "all" | "id" = "all") {
   const normalized = clueText(raw);
-  if (!normalized) return true;
+  if (!normalized) return scope === "all";
+  if (isIdentifierLine(normalized)) return true;
+  if (scope === "id") return false;
   if (isPlaceholderTitle(normalized)) return true;
   if (isRelatedArticlesHeading(normalized)) return true;
   const trimmed = normalized.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
   if (!trimmed) return true;
-  if (DATE_OR_URL_ONLY_RE.test(normalized)) return true;
+  if (DATE_ONLY_RE.test(normalized)) return true;
   if (COPYRIGHT_OR_NOTICE_RE.test(normalized)) return true;
   if (RUBRIC_OR_ARTICLE_TYPE_RE.test(trimmed)) return true;
   if (SECTION_HEADING_RE.test(trimmed)) return true;

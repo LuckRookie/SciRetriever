@@ -384,7 +384,7 @@ export function prominentTitles(
       continue;
     const old = blocks.at(-1),
       text = clueText(line.text);
-    if (!text) continue;
+    if (!text || isNonTitleLine(text, "id")) continue;
     const authorLine = isAuthorLine(line.text);
     const maxFontSize = old ? Math.max(old.font_size, line.font_size) : 0;
     const similarFont =
