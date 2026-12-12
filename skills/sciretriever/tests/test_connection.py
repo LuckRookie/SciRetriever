@@ -56,9 +56,16 @@ def _build_skill_zip(extra_entries: list[tuple[str, bytes, int | None]] | None =
 
 
 class _SyntheticAuthServer:
-    def __init__(self, expected_key: str, *, skill_zip: bytes | None = None):
+    def __init__(
+        self,
+        expected_key: str,
+        *,
+        skill_zip: bytes | None = None,
+        mcp_handler=None,
+    ):
         self.expected_key = expected_key
         self.skill_zip = skill_zip if skill_zip is not None else _build_skill_zip()
+        self.mcp_handler = mcp_handler
         self.calls: list[tuple[str, str, str | None]] = []
         parent = self
 
@@ -96,6 +103,14 @@ class _SyntheticAuthServer:
                         return
                     if msg.get("method") == "notifications/initialized":
                         self._send(200, {})
+                        return
+                    if parent.mcp_handler is not None:
+                        status_code, content_type, body_bytes = parent.mcp_handler(msg)
+                        self.send_response(status_code)
+                        self.send_header("Content-Type", content_type)
+                        self.send_header("Content-Length", str(len(body_bytes)))
+                        self.end_headers()
+                        self.wfile.write(body_bytes)
                         return
                     self._send(
                         200,
@@ -926,6 +941,198 @@ class ConnectionTests(unittest.TestCase):
             self.assertNotIn(wrong_key, err.getvalue())
             self.assertIn("Agent 钥匙", err.getvalue())
             self.assertIn("--key-stdin", err.getvalue())
+        finally:
+            srv.close()
+
+    def test_s03_mcp_tool_is_error_and_jsonrpc_error_exit_nonzero_with_stderr(self):
+        secret = "s03-" + "k" * 39
+        key_file = self.config_dir / "web-key"
+        key_file.write_text(secret, encoding="utf-8")
+        key_file.chmod(0o600)
+
+        # 1) HTTP 200 with MCP tool business failure (isError: true + structured failure) -> exit 1 + stderr.
+        def tool_failure_handler(msg):
+            structured = {
+                "protocol_version": 1,
+                "result": {
+                    "failure": {
+                        "code": "literature-not-found",
+                        "message": "No such literature",
+                    }
+                },
+            }
+            payload = {
+                "jsonrpc": "2.0",
+                "id": msg.get("id"),
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": json.dumps(structured)}],
+                    "structuredContent": structured,
+                },
+            }
+            return 200, "application/json", json.dumps(payload).encode("utf-8")
+
+        srv = _SyntheticAuthServer(secret, mcp_handler=tool_failure_handler)
+        try:
+            self._write_config(srv.address, key_file)
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "read_paper", "--args", "{}"],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("literature-not-found", err.getvalue())
+            self.assertTrue(json.loads(out.getvalue())["result"]["isError"])
+        finally:
+            srv.close()
+
+        # 2) HTTP 200 with JSON-RPC error -> exit 1 + stderr.
+        def rpc_error_handler(msg):
+            payload = {
+                "jsonrpc": "2.0",
+                "id": msg.get("id"),
+                "error": {"code": -32602, "message": "Invalid params"},
+            }
+            return 200, "application/json", json.dumps(payload).encode("utf-8")
+
+        srv = _SyntheticAuthServer(secret, mcp_handler=rpc_error_handler)
+        try:
+            self._write_config(srv.address, key_file)
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "bad_tool", "--args", "{}"],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("-32602", err.getvalue())
+            self.assertIn("Invalid params", err.getvalue())
+        finally:
+            srv.close()
+
+        # 3) HTTP 200 SSE stream with tool failure -> exit 1 + stderr; SSE success -> exit 0 + empty stderr.
+        def sse_handler(msg):
+            is_err = msg.get("params", {}).get("name") == "fail_sse"
+            body_obj = {
+                "jsonrpc": "2.0",
+                "id": msg.get("id"),
+                "result": (
+                    {
+                        "isError": True,
+                        "structuredContent": {
+                            "protocol_version": 1,
+                            "result": {"failure": {"code": "quota-exhausted"}},
+                        },
+                    }
+                    if is_err
+                    else {"content": [{"type": "text", "text": "{}"}], "structuredContent": {"protocol_version": 1, "result": {"ok": True}}}
+                ),
+            }
+            sse = f"event: message\ndata: {json.dumps(body_obj)}\n\n".encode("utf-8")
+            return 200, "text/event-stream; charset=utf-8", sse
+
+        srv = _SyntheticAuthServer(secret, mcp_handler=sse_handler)
+        try:
+            self._write_config(srv.address, key_file)
+            out_fail, err_fail = io.StringIO(), io.StringIO()
+            rc_fail = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "fail_sse", "--args", "{}"],
+                output=out_fail,
+                err_output=err_fail,
+            )
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("quota-exhausted", err_fail.getvalue())
+
+            out_ok, err_ok = io.StringIO(), io.StringIO()
+            rc_ok = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "ok_sse", "--args", "{}"],
+                output=out_ok,
+                err_output=err_ok,
+            )
+            self.assertEqual(rc_ok, 0)
+            self.assertEqual(err_ok.getvalue(), "")
+        finally:
+            srv.close()
+
+        # 4) HTTP 200 malformed non-JSON body -> exit 1 + stderr.
+        srv = _SyntheticAuthServer(
+            secret, mcp_handler=lambda _msg: (200, "application/json", b"not-json")
+        )
+        try:
+            self._write_config(srv.address, key_file)
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "tools/list"],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("JSON", err.getvalue())
+        finally:
+            srv.close()
+
+    def test_s04_mcp_accepts_full_escaped_4mib_server_response_and_rejects_oversized(self):
+        secret = "s04-" + "r" * 39
+        key_file = self.config_dir / "web-key"
+        key_file.write_text(secret, encoding="utf-8")
+        key_file.chmod(0o600)
+
+        # Build a server-allowed response right under 4 MiB structuredContent full of quotes,
+        # whose full JSON-RPC envelope (structuredContent + escaped content[0].text) is ~12 MiB (> old 8 MiB).
+        structured = {
+            "protocol_version": 1,
+            "result": {"text": '"' * 2_000_000},
+        }
+        inner_text = json.dumps(structured, separators=(",", ":"))
+        self.assertLessEqual(len(inner_text.encode("utf-8")), conn.MAX_SERVER_MCP_PAYLOAD)
+
+        def large_valid_handler(msg):
+            envelope = {
+                "jsonrpc": "2.0",
+                "id": msg.get("id"),
+                "result": {
+                    "content": [{"type": "text", "text": inner_text}],
+                    "structuredContent": structured,
+                },
+            }
+            wire = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+            # Confirm this exceeds the old 8 MiB limit while staying inside MAX_MCP_RESPONSE.
+            assert len(wire) > conn.MAX_RESPONSE
+            assert len(wire) <= conn.MAX_MCP_RESPONSE
+            return 200, "application/json", wire
+
+        srv = _SyntheticAuthServer(secret, mcp_handler=large_valid_handler)
+        try:
+            self._write_config(srv.address, key_file)
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "export_notes", "--args", "{}"],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertEqual(err.getvalue(), "")
+            parsed = json.loads(out.getvalue())
+            self.assertEqual(len(parsed["result"]["structuredContent"]["result"]["text"]), 2_000_000)
+        finally:
+            srv.close()
+
+        # Oversized response above MAX_MCP_RESPONSE is still bounded and rejected with response-too-large.
+        oversized = b"{" + b"a" * (conn.MAX_MCP_RESPONSE + 1024) + b"}"
+        srv = _SyntheticAuthServer(
+            secret, mcp_handler=lambda _msg: (200, "application/json", oversized)
+        )
+        try:
+            self._write_config(srv.address, key_file)
+            out, err = io.StringIO(), io.StringIO()
+            rc = conn.main(
+                ["--config-dir", str(self.config_dir), "mcp", "export_notes", "--args", "{}"],
+                output=out,
+                err_output=err,
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("response-too-large", err.getvalue())
         finally:
             srv.close()
 

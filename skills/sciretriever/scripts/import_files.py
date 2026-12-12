@@ -538,20 +538,51 @@ def load_state(directory):
         return None
 
 
-def save_state(directory, batches, paths):
-    """Persist batch IDs for the current run (only logical keys, batch IDs, and paths)."""
+def _normalize_uploaded_files(value):
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("source_key"), str)
+            and isinstance(item.get("name"), str)
+            and isinstance(item.get("sha256"), str)
+            and item["sha256"]
+        ):
+            out.append(
+                {
+                    "source_key": item["source_key"],
+                    "name": item["name"],
+                    "sha256": item["sha256"].lower(),
+                }
+            )
+    return out
+
+
+def save_state(directory, batches, paths, folder_ids=None):
+    """Persist batch IDs, target folders, and uploaded file digests for resume."""
     path = Path(directory) / STATE_FILE
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
-    entries = [
-        {"key": item["key"], "batch_id": item["batch_id"]}
-        for item in batches
-        if isinstance(item.get("batch_id"), str)
-    ]
+    entries = []
+    for item in batches:
+        if not isinstance(item.get("batch_id"), str):
+            continue
+        record = {"key": item["key"], "batch_id": item["batch_id"]}
+        uploaded = item.get("uploaded_files")
+        if isinstance(uploaded, list):
+            record["uploaded_files"] = uploaded
+        entries.append(record)
+    payload = {
+        "batches": entries,
+        "paths": paths,
+        "folder_ids": list(folder_ids or []),
+    }
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)
-        json.dump({"batches": entries, "paths": paths}, stream, ensure_ascii=False)
+        json.dump(payload, stream, ensure_ascii=False)
 
 
 def clear_state(directory, expected_ids=None):
@@ -948,7 +979,11 @@ def plan_batches(pdfs, exports, others):
     }
 
 
-def _restore_saved_batches(client, config_dir, given, planned_batches):
+def _file_source_key(item):
+    return item["relative"] if item.get("relative") else str(Path(item["path"]).resolve())
+
+
+def _restore_saved_batches(client, config_dir, given, planned_batches, folder_ids):
     """Restore resumable batch IDs from local state (supporting both new multi-batch and legacy single-batch formats)."""
     state = load_state(config_dir)
     if not state or state.get("paths") != given:
@@ -963,20 +998,36 @@ def _restore_saved_batches(client, config_dir, given, planned_batches):
                 and isinstance(entry.get("key"), str)
                 and isinstance(entry.get("batch_id"), str)
             ):
-                saved_entries.append((entry["key"], entry["batch_id"]))
+                saved_entries.append(
+                    (
+                        entry["key"],
+                        entry["batch_id"],
+                        _normalize_uploaded_files(entry.get("uploaded_files")),
+                    )
+                )
     elif isinstance(state.get("batch_id"), str):
         legacy = True
-        saved_entries.append((None, state["batch_id"]))
+        saved_entries.append((None, state["batch_id"], None))
 
     if not saved_entries:
         return {}
 
+    has_saved_folders = isinstance(state.get("folder_ids"), list)
+    saved_folders = (
+        [f for f in state["folder_ids"] if isinstance(f, str)]
+        if has_saved_folders
+        else None
+    )
+    want_folders = list(folder_ids or [])
+
     restored = {}
+    active_mismatched = []
+    had_mismatch = False
     planned_keys = [b["key"] for b in planned_batches]
     planned_key_set = set(planned_keys)
-    all_saved_ids = [bid for _, bid in saved_entries]
+    all_saved_ids = [bid for _, bid, _ in saved_entries]
 
-    for key, saved_id in saved_entries:
+    for key, saved_id, uploaded_files in saved_entries:
         try:
             candidate = client.call(
                 "/api/v1/intake/batches/" + saved_id + "/status",
@@ -988,6 +1039,19 @@ def _restore_saved_batches(client, config_dir, given, planned_batches):
                 raise
             continue
         if candidate.get("state") not in ("collecting", "running", "finished"):
+            continue
+        candidate_folders = saved_folders
+        if candidate_folders is None:
+            raw_cand_folders = candidate.get("folder_ids")
+            candidate_folders = (
+                [f for f in raw_cand_folders if isinstance(f, str)]
+                if isinstance(raw_cand_folders, list)
+                else []
+            )
+        if candidate_folders != want_folders:
+            had_mismatch = True
+            if candidate.get("state") in ("collecting", "running"):
+                active_mismatched.append(saved_id)
             continue
         already_previewed = candidate.get("state") != "collecting" or (
             (candidate.get("recognition") or {}).get("state") in ("running", "done")
@@ -1016,10 +1080,19 @@ def _restore_saved_batches(client, config_dir, given, planned_batches):
                 "batch_id": saved_id,
                 "current": candidate,
                 "already_previewed": already_previewed,
+                "uploaded_files": uploaded_files,
             }
 
-    if not restored:
-        clear_state(config_dir, all_saved_ids)
+    if active_mismatched:
+        ids_text = "、".join(active_mismatched)
+        raise InputProblem(
+            f"上次未结束的批次（{ids_text}）的目标文件夹与本次 --folder 不同，不会续用旧批次。"
+            "请使用原 --folder 继续完成旧批次，或在网页上取消旧批次后再导入到新文件夹。"
+        )
+
+    if not restored or had_mismatch:
+        if not restored:
+            clear_state(config_dir, all_saved_ids)
     return restored
 
 
@@ -1056,24 +1129,27 @@ def run(
         _print_skipped_and_notes(plan, output)
         return 2
 
+    try:
+        folder_ids = resolve_folders(client, list(folders or []))
+    except InputProblem as error:
+        print(str(error), file=output)
+        return 2
+
+    if any(spec["path_folders"] for spec in planned_batches) and len(folder_ids) > 1:
+        print(
+            "按文件夹层级建文件夹时，--folder 至多只能指定一个目标父文件夹。未建批次。",
+            file=output,
+        )
+        return 2
+
     given = [str(Path(p).expanduser().resolve()) for p in paths]
-    restored = _restore_saved_batches(client, config_dir, given, planned_batches)
-
-    need_create = any(spec["key"] not in restored for spec in planned_batches)
-    folder_ids = []
-    if need_create:
-        try:
-            folder_ids = resolve_folders(client, list(folders or []))
-        except InputProblem as error:
-            print(str(error), file=output)
-            return 2
-
-        if any(spec["path_folders"] for spec in planned_batches) and len(folder_ids) > 1:
-            print(
-                "按文件夹层级建文件夹时，--folder 至多只能指定一个目标父文件夹。未建批次。",
-                file=output,
-            )
-            return 2
+    try:
+        restored = _restore_saved_batches(
+            client, config_dir, given, planned_batches, folder_ids
+        )
+    except InputProblem as error:
+        print(str(error), file=output)
+        return 1
 
     # Build runtime state for each batch; create missing ones and persist state immediately.
     runs = []
@@ -1087,6 +1163,11 @@ def run(
                 "current": info["current"] if info else None,
                 "already_previewed": info["already_previewed"] if info else False,
                 "preview_called": info["already_previewed"] if info else False,
+                "uploaded_files": (
+                    list(info["uploaded_files"])
+                    if info and info["uploaded_files"] is not None
+                    else (None if info else [])
+                ),
                 "upload_item_failures": counters.Counter(),
                 "pending_failures": {},
                 "done_waiting": False,
@@ -1115,7 +1196,7 @@ def run(
             current = client.call("/api/v1/intake/batches", create_req)["batch"]
             entry["batch_id"] = current["batch_id"]
             entry["current"] = current
-            save_state(config_dir, runs, given)
+            save_state(config_dir, runs, given, folder_ids)
 
     # Step 1: submit data segment and file items for every batch still collecting (before preview).
     for entry in runs:
@@ -1128,16 +1209,74 @@ def run(
         if spec["export"] is not None:
             _post_data_segment(client, batch_id, 0, spec["export"]["text"])
         if spec["pdfs"]:
-            sent = counters.Counter(
-                i.get("file_name")
-                for i in fetch_items(client, batch_id)
-                if i.get("origin") == "file"
+            server_file_items = [
+                i for i in fetch_items(client, batch_id) if i.get("origin") == "file"
+            ]
+            server_names = counters.Counter(i.get("file_name") for i in server_file_items)
+            server_sha256s = counters.Counter(
+                i["sha256"].lower()
+                for i in server_file_items
+                if isinstance(i.get("sha256"), str) and i["sha256"]
             )
+            server_rel_sha256s = counters.Counter(
+                (i["relative_path"], i["sha256"].lower())
+                for i in server_file_items
+                if isinstance(i.get("relative_path"), str)
+                and i["relative_path"]
+                and isinstance(i.get("sha256"), str)
+                and i["sha256"]
+            )
+            has_server_digests = bool(server_sha256s)
+            has_local_tracking = entry["uploaded_files"] is not None
+            local_uploaded = (
+                {(r["source_key"], r["sha256"]) for r in entry["uploaded_files"]}
+                if has_local_tracking
+                else set()
+            )
+            if entry["uploaded_files"] is None:
+                entry["uploaded_files"] = []
+            planned_name_counts = counters.Counter(item["name"] for item in spec["pdfs"])
+
             for item in spec["pdfs"]:
                 name = item["name"]
-                if sent[name]:
-                    sent[name] -= 1
+                source_key = _file_source_key(item)
+                try:
+                    digest = upload.sha256(item["path"])
+                except OSError:
+                    entry["upload_item_failures"]["local-file-unreadable"] += 1
                     continue
+                rel = item.get("relative") or ""
+                if rel and server_rel_sha256s[(rel, digest)]:
+                    server_rel_sha256s[(rel, digest)] -= 1
+                    if server_sha256s[digest]:
+                        server_sha256s[digest] -= 1
+                    if server_names[name]:
+                        server_names[name] -= 1
+                    continue
+                if has_local_tracking and (source_key, digest) in local_uploaded:
+                    if has_server_digests:
+                        if server_sha256s[digest]:
+                            server_sha256s[digest] -= 1
+                            if server_names[name]:
+                                server_names[name] -= 1
+                            continue
+                    elif server_names[name]:
+                        server_names[name] -= 1
+                        continue
+                elif has_server_digests and server_sha256s[digest]:
+                    server_sha256s[digest] -= 1
+                    if server_names[name]:
+                        server_names[name] -= 1
+                    continue
+                elif (
+                    not has_local_tracking
+                    and not has_server_digests
+                    and planned_name_counts[name] == 1
+                    and server_names[name]
+                ):
+                    server_names[name] -= 1
+                    continue
+
                 extra = {"X-Sciretriever-File-Name": urllib.parse.quote(name, safe="")}
                 if item["relative"]:
                     extra["X-Sciretriever-Relative-Path"] = urllib.parse.quote(
@@ -1158,6 +1297,12 @@ def run(
                     entry["upload_item_failures"][error.code] += 1
                 except OSError:
                     entry["upload_item_failures"]["local-file-unreadable"] += 1
+                else:
+                    entry["uploaded_files"].append(
+                        {"source_key": source_key, "name": name, "sha256": digest}
+                    )
+                    local_uploaded.add((source_key, digest))
+                    save_state(config_dir, runs, given, folder_ids)
 
     # Step 2: trigger preview and wait for all batches to finish recognition & metadata admission.
     deadline = clock() + wait

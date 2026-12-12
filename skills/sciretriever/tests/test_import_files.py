@@ -853,7 +853,7 @@ class ImportFilesTests(unittest.TestCase):
             imp.run(client, self.library.config, [str(ris1), str(ris2)], output=io.StringIO())
 
         saved = json.loads(state_path.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(saved), ["batches", "paths"])
+        self.assertEqual(sorted(saved), ["batches", "folder_ids", "paths"])
         self.assertEqual(len(saved["batches"]), 2)
         self.assertNotIn(self.library.secret, json.dumps(saved))
 
@@ -879,6 +879,152 @@ class ImportFilesTests(unittest.TestCase):
         self.assertIsNone(imp.valid_relative_path("../a.pdf", "a.pdf"))
         self.assertIsNone(imp.valid_relative_path("dir/other.pdf", "a.pdf"))
         self.assertIsNone(imp.valid_relative_path("a/" * 600 + "a.pdf", "a.pdf"))
+
+    def test_s01_resume_same_name_different_content_does_not_skip_missing_file(self):
+        folder = self.root / "same_name_dir"
+        (folder / "a").mkdir(parents=True)
+        (folder / "b").mkdir(parents=True)
+        pdf_a = PDF + b"content-A"
+        pdf_b = PDF + b"content-B"
+        (folder / "a" / "paper.pdf").write_bytes(pdf_a)
+        (folder / "b" / "paper.pdf").write_bytes(pdf_b)
+
+        # Run 1: a/paper.pdf fails with a non-disconnect RequestFailure, b/paper.pdf succeeds,
+        # then process is interrupted right before /preview.
+        client = imp.upload.Client(self.library.config)
+        orig_post = client.post
+        orig_call = client.call
+
+        def flaky_post(path, *args, **kwargs):
+            if path.endswith("/file-items"):
+                extra = args[3] if len(args) > 3 else kwargs.get("extra")
+                rel = urllib.parse.unquote((extra or {}).get("X-Sciretriever-Relative-Path", ""))
+                if rel.endswith("a/paper.pdf"):
+                    raise imp.upload.RequestFailure(400, "intake-pdf-invalid")
+            return orig_post(path, *args, **kwargs)
+
+        def interrupt_preview(path, payload, **kwargs):
+            if path.endswith("/preview"):
+                raise KeyboardInterrupt()
+            return orig_call(path, payload, **kwargs)
+
+        client.post = flaky_post
+        client.call = interrupt_preview
+        with self.assertRaises(KeyboardInterrupt):
+            imp.run(client, self.library.config, [str(folder)], output=io.StringIO())
+
+        batch = self.library.batches[self.library.batch_order[0]]
+        self.assertEqual(len(batch.file_items), 1)
+        self.assertEqual(batch.file_items[0]["relative"], "same_name_dir/b/paper.pdf")
+
+        # Run 2: re-run cleanly; a/paper.pdf MUST be uploaded and b/paper.pdf MUST NOT be resent.
+        code, text = self.run_cli(str(folder))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertEqual(
+            sorted(i["relative"] for i in batch.file_items),
+            ["same_name_dir/a/paper.pdf", "same_name_dir/b/paper.pdf"],
+        )
+
+        # Also verify server-provided sha256 on /items skips ONLY matching content when no local list exists.
+        self.library.created.clear()
+        self.library.batches.clear()
+        self.library.batch_order.clear()
+        self.library._next_seq = 1
+        existing = self.library.register_existing_batch(
+            BATCH, {"format": "file", "file_name": None, "path_folders": True}
+        )
+        existing.file_items.append(
+            {
+                "item_id": "00000000-0000-4000-8000-000000000001",
+                "origin": "file",
+                "external_id": "file:1",
+                "title": None,
+                "file_name": "paper.pdf",
+                "sha256": imp.upload.sha256(folder / "b" / "paper.pdf"),
+                "possible_duplicates": [],
+                "unpaired": False,
+                "disposition": None,
+                "recognition": None,
+                "relative": "same_name_dir/b/paper.pdf",
+            }
+        )
+        state_path = self.library.config / imp.STATE_FILE
+        state_path.write_text(
+            json.dumps({"batch_id": BATCH, "paths": [str(folder.resolve())]}),
+            encoding="utf-8",
+        )
+        code2, text2 = self.run_cli(str(folder))
+        self.assertEqual(code2, 0, text2)
+        self.assertEqual(len(self.library.created), 0)
+        self.assertEqual(
+            sorted(i["relative"] for i in existing.file_items),
+            ["same_name_dir/a/paper.pdf", "same_name_dir/b/paper.pdf"],
+        )
+
+    def test_s02_changing_folder_refuses_active_old_batch_and_restarts_after_finished(self):
+        fid_a = "11111111-1111-4111-8111-111111111111"
+        fid_b = "22222222-2222-4222-8222-222222222222"
+        self.library.folders = [
+            {"folder_id": fid_a, "name": "FolderA", "parent_id": None},
+            {"folder_id": fid_b, "name": "FolderB", "parent_id": None},
+        ]
+        folder = self.root / "folder_switch"
+        folder.mkdir()
+        (folder / "one.pdf").write_bytes(PDF)
+
+        # Interrupt Run 1 targeting FolderA before preview.
+        client = imp.upload.Client(self.library.config)
+        orig_call = client.call
+
+        def interrupt_preview(path, payload, **kwargs):
+            if path.endswith("/preview"):
+                raise KeyboardInterrupt()
+            return orig_call(path, payload, **kwargs)
+
+        client.call = interrupt_preview
+        with self.assertRaises(KeyboardInterrupt):
+            imp.run(
+                client,
+                self.library.config,
+                [str(folder)],
+                folders=["FolderA"],
+                output=io.StringIO(),
+            )
+
+        self.assertEqual(len(self.library.created), 1)
+        batch_a = self.library.batches[self.library.batch_order[0]]
+        self.assertFalse(batch_a.previewed)
+
+        # Run 2 with FolderB MUST refuse to resume FolderA's active batch.
+        code_mismatch, text_mismatch = self.run_cli(str(folder), "--folder", "FolderB")
+        self.assertEqual(code_mismatch, 1, text_mismatch)
+        self.assertIn("目标文件夹与本次 --folder 不同", text_mismatch)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertFalse(batch_a.previewed)
+
+        # Run 3 with original FolderA resumes cleanly and finishes.
+        code_ok, text_ok = self.run_cli(str(folder), "--folder", "FolderA")
+        self.assertEqual(code_ok, 0, text_ok)
+        self.assertEqual(len(self.library.created), 1)
+        self.assertTrue(batch_a.previewed)
+
+        # If state still points to a finished FolderA batch, changing to FolderB creates a new batch.
+        state_path = self.library.config / imp.STATE_FILE
+        state_path.write_text(
+            json.dumps(
+                {
+                    "batches": [{"key": "file", "batch_id": batch_a.batch_id}],
+                    "paths": [str(folder.resolve())],
+                    "folder_ids": [fid_a],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code_new, text_new = self.run_cli(str(folder), "--folder", "FolderB")
+        self.assertEqual(code_new, 0, text_new)
+        self.assertEqual(len(self.library.created), 2)
+        self.assertEqual(self.library.created[1]["folder_ids"], [fid_b])
 
 
 if __name__ == "__main__":

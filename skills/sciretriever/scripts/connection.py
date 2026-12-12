@@ -55,6 +55,11 @@ DEFAULT_REMOTE_KEY_FILE = "~/.sciretriever/web-key"
 CONNECTION_FILE = "connection.json"
 MAX_KEY_FILE_BYTES = 2048
 MAX_RESPONSE = 8 * 1024 * 1024
+# Matches server MCP structuredContent JSON UTF-8 budget (4 MiB) plus worst-case
+# JSON string escaping in content[0].text (<= 2x) and JSON-RPC / SSE framing overhead.
+MAX_SERVER_MCP_PAYLOAD = 4 * 1024 * 1024
+MAX_MCP_ENVELOPE_OVERHEAD = 64 * 1024
+MAX_MCP_RESPONSE = MAX_SERVER_MCP_PAYLOAD * 3 + MAX_MCP_ENVELOPE_OVERHEAD
 MAX_SKILL_ZIP_BYTES = 8 * 1024 * 1024
 _CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 _WHITESPACE_OR_CONTROL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -1105,6 +1110,103 @@ def _load_mcp_tool_args(args) -> object:
     return json.loads(raw_args)
 
 
+def _parse_mcp_jsonrpc_message(
+    reply: bytes, resp_headers: dict[str, str], expected_id: int
+) -> tuple[dict | None, str | None]:
+    """Parse an MCP HTTP 200 body (JSON or SSE) into a single JSON-RPC dict."""
+    try:
+        text = reply.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "MCP 响应不是有效的 UTF-8 文本。"
+    content_type = (resp_headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type == "text/event-stream":
+        messages: list[dict] = []
+        data_lines: list[str] = []
+
+        def flush_event() -> str | None:
+            if not data_lines:
+                return None
+            raw_event = "\n".join(data_lines).strip()
+            data_lines.clear()
+            if not raw_event:
+                return None
+            try:
+                parsed = json.loads(raw_event)
+            except ValueError:
+                return "MCP SSE 响应包含无效 JSON。"
+            if isinstance(parsed, dict):
+                messages.append(parsed)
+            return None
+
+        for line in text.splitlines():
+            if not line.strip():
+                err = flush_event()
+                if err:
+                    return None, err
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+        err = flush_event()
+        if err:
+            return None, err
+        if not messages:
+            return None, "MCP SSE 响应未包含 JSON-RPC 消息。"
+        for msg in messages:
+            if msg.get("id") == expected_id:
+                return msg, None
+        return messages[-1], None
+
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None, "MCP 响应不是有效的 JSON。"
+    if not isinstance(parsed, dict):
+        return None, "MCP 响应不是有效的 JSON-RPC 对象。"
+    return parsed, None
+
+
+def _inspect_mcp_reply(
+    reply: bytes, resp_headers: dict[str, str], expected_id: int
+) -> str | None:
+    """Return an error summary for stderr when an MCP reply signals failure, or None on success."""
+    msg, parse_error = _parse_mcp_jsonrpc_message(reply, resp_headers, expected_id)
+    if parse_error is not None or msg is None:
+        return parse_error or "MCP 响应无效。"
+    if "error" in msg and msg["error"] is not None:
+        err = msg["error"]
+        if isinstance(err, dict):
+            code = err.get("code")
+            message = err.get("message")
+            if message:
+                return f"MCP JSON-RPC 错误（{code}）：{message}"
+            return f"MCP JSON-RPC 错误（{code}）。"
+        return f"MCP JSON-RPC 错误：{err}"
+    if msg.get("id") != expected_id:
+        return f"MCP 响应编号不匹配（期望 {expected_id}，实际 {msg.get('id')!r}）。"
+    result = msg.get("result")
+    if not isinstance(result, dict):
+        return "MCP 响应缺少有效的 result 字段。"
+    if result.get("isError") is True:
+        structured = result.get("structuredContent")
+        inner = structured.get("result") if isinstance(structured, dict) else None
+        failure = inner.get("failure") if isinstance(inner, dict) else None
+        if isinstance(failure, dict) and isinstance(failure.get("code"), str):
+            detail_parts = [failure["code"]]
+            for field_name in ("reason", "message"):
+                val = failure.get(field_name)
+                if isinstance(val, str) and val.strip():
+                    detail_parts.append(val.strip()[:200])
+            return "MCP 工具调用失败：" + " — ".join(detail_parts)
+        content = result.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    snippet = block["text"].strip()
+                    if snippet:
+                        return "MCP 工具调用失败：" + snippet[:200]
+        return "MCP 工具调用失败（isError: true）。"
+    return None
+
+
 def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
     try:
         config, key = load_connection(config_dir)
@@ -1176,17 +1278,26 @@ def _cmd_mcp(args, config_dir: Path, output, err_output) -> int:
             ).encode("utf-8"),
             extra_headers=session_headers,
         )
-        status, _, reply, key = authenticated_request(
+        status, reply_headers, reply, key = authenticated_request(
             config,
             key,
             "POST",
             "/mcp",
             body=json.dumps(payload).encode("utf-8"),
             extra_headers=session_headers,
+            max_bytes=MAX_MCP_RESPONSE,
         )
         text = reply.decode("utf-8", errors="replace")
         print(text, file=output)
-        return 0 if status == 200 else 1
+        if status != 200:
+            code = _extract_error_code(reply, status)
+            print(f"MCP 请求失败（HTTP {status}，{code}）。", file=err_output)
+            return 1
+        failure_msg = _inspect_mcp_reply(reply, reply_headers, payload["id"])
+        if failure_msg is not None:
+            print(failure_msg, file=err_output)
+            return 1
+        return 0
     except (ConnectionConfigError, OSError, ValueError) as err:
         print(str(err), file=err_output)
         return 2

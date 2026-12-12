@@ -292,13 +292,48 @@ def load_state(directory):
         return None
 
 
-def save_state(directory, batch_id, library, data_dir, linked_base=None):
+def _normalize_uploaded_files(value):
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("key"), str)
+            and isinstance(item.get("name"), str)
+            and isinstance(item.get("sha256"), str)
+            and item["sha256"]
+        ):
+            out.append(
+                {
+                    "key": item["key"],
+                    "name": item["name"],
+                    "sha256": item["sha256"].lower(),
+                }
+            )
+    return out
+
+
+def save_state(
+    directory,
+    batch_id,
+    library,
+    data_dir,
+    linked_base=None,
+    *,
+    collections=None,
+    uploaded_files=None,
+):
     path = Path(directory) / STATE_FILE
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     state = {"batch_id": batch_id, "library": library, "data_dir": str(data_dir)}
     if linked_base is not None:
         state["linked_base"] = str(linked_base)
+    if collections is not None:
+        state["collections"] = sorted(set(collections))
+    if uploaded_files is not None:
+        state["uploaded_files"] = list(uploaded_files)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)
@@ -821,20 +856,60 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
         return 2
     items, _ = mark_trashed_children(zotero, library, items)
     parts, skipped = segments(items, collections)
+    chosen_keys = sorted(set(chosen or []))
     state = load_state(config_dir)
     batch, already_previewed = None, False
+    uploaded_files = []
+    has_local_tracking = True
     if state and state.get("library") == library and isinstance(state.get("batch_id"), str):
-        current = client.call(
-            "/api/v1/intake/batches/" + state["batch_id"] + "/status",
-            {},
-            retry_disconnect=True,
-        )["batch"]
-        if current["state"] in ("collecting", "awaiting-confirmation"):
+        try:
+            current = client.call(
+                "/api/v1/intake/batches/" + state["batch_id"] + "/status",
+                {},
+                retry_disconnect=True,
+            )["batch"]
+        except upload.RequestFailure as error:
+            if error.code != "intake-batch-missing":
+                raise
+            current = None
+        if current and current["state"] in ("collecting", "awaiting-confirmation", "running"):
+            saved_collections = state.get("collections")
+            if isinstance(saved_collections, list):
+                saved_keys = sorted(
+                    {c for c in saved_collections if isinstance(c, str)}
+                )
+                if saved_keys != chosen_keys:
+                    print(
+                        f"上次未结束的批次（{state['batch_id']}）所选分类与本次不同，不会续用旧批次；"
+                        "请用原分类继续，或在网页上取消旧批次后再导入新分类。",
+                        file=output,
+                    )
+                    return 1
+            elif chosen_keys and (
+                current["state"] == "running"
+                or (current.get("recognition") or {}).get("state") in ("running", "done")
+            ):
+                print(
+                    f"上次未结束的批次（{state['batch_id']}）未记录所选分类且已开始认篇或入库，不会续用旧批次；"
+                    "请先完成旧批次或在网页上取消后再导入新分类。",
+                    file=output,
+                )
+                return 1
+            if current["state"] == "running":
+                print("上次的批次正在入库，还有文件待交；请运行 files。", file=output)
+                return 1
             batch = state["batch_id"]
-            already_previewed = ((current.get("recognition") or {}).get("state") in ("running", "done"))
-        elif current["state"] == "running":
-            print("上次的批次正在入库，还有文件待交；请运行 files。", file=output)
-            return 1
+            already_previewed = (current.get("recognition") or {}).get("state") in (
+                "running",
+                "done",
+            )
+            restored_uploads = _normalize_uploaded_files(state.get("uploaded_files"))
+            if restored_uploads is None:
+                has_local_tracking = False
+                uploaded_files = []
+            else:
+                has_local_tracking = True
+                uploaded_files = restored_uploads
     if batch is None:
         source = ({"system": "zotero", "library_id": "users/local", "identity": "local", "name": name}
                   if library == "user" else
@@ -852,7 +927,15 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
     saved_linked_base = linked_base
     if saved_linked_base is None and state and state.get("batch_id") == batch and state.get("linked_base"):
         saved_linked_base = Path(state["linked_base"])
-    save_state(config_dir, batch, library, data_dir, saved_linked_base)
+    save_state(
+        config_dir,
+        batch,
+        library,
+        data_dir,
+        saved_linked_base,
+        collections=chosen_keys,
+        uploaded_files=uploaded_files if has_local_tracking else None,
+    )
     base = "/api/v1/intake/batches/" + batch
     delivered, missing = 0, counters.Counter()
     if not already_previewed:
@@ -864,8 +947,9 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                     print("Zotero 里的数据与上次交的不同；请在网页上取消这个批次后重新运行。", file=output)
                     return 1
                 raise
-        # Standalone PDFs go in before the preview; one already sent is not resent.
-        sent = counters.Counter()
+        # Standalone PDFs go in before the preview; match by content sha256 + item key so
+        # same-name files with different content are never skipped.
+        server_file_items = []
         cursor = None
         while True:
             page = client.call(
@@ -873,21 +957,83 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                 {"cursor": cursor, "limit": 200},
                 retry_disconnect=True,
             )
-            sent.update(i.get("file_name") for i in page["items"] if i.get("origin") == "file")
+            server_file_items.extend(
+                i for i in page["items"] if i.get("origin") == "file"
+            )
             cursor = page.get("next_cursor")
             if not cursor:
                 break
+        server_names = counters.Counter(i.get("file_name") for i in server_file_items)
+        server_sha256s = counters.Counter(
+            i["sha256"].lower()
+            for i in server_file_items
+            if isinstance(i.get("sha256"), str) and i["sha256"]
+        )
+        server_rel_sha256s = counters.Counter(
+            (i["relative_path"], i["sha256"].lower())
+            for i in server_file_items
+            if isinstance(i.get("relative_path"), str)
+            and i["relative_path"]
+            and isinstance(i.get("sha256"), str)
+            and i["sha256"]
+        )
+        has_server_digests = bool(server_sha256s)
+        local_uploaded = (
+            {(r["key"], r["sha256"]) for r in uploaded_files}
+            if has_local_tracking
+            else set()
+        )
+        standalone = standalone_pdfs(items)
+        planned_name_counts = counters.Counter(
+            _attachment_filename(_data(item)) for item in standalone
+        )
         attachments = {_key(i): _data(i) for i in items if _data(i).get("itemType") == "attachment"}
         finder = Finder(zotero, library, data_dir, linked_base=saved_linked_base, attachments=attachments)
         try:
-            for item in standalone_pdfs(items):
-                name = _attachment_filename(_data(item))
-                if sent[name]:
-                    sent[name] -= 1
-                    continue
-                path, reason = finder.find(_key(item), name)
+            for item in standalone:
+                item_key = _key(item)
+                data = _data(item)
+                name = _attachment_filename(data)
+                prefix = "linked/" if data.get("linkMode") == "linked_file" else "storage/"
+                rel_path = prefix + item_key + "/" + name
+                path, reason = finder.find(item_key, name)
                 if reason:
                     missing[reason] += 1
+                    continue
+                try:
+                    digest = upload.sha256(path)
+                except OSError:
+                    missing["local-file-unreadable"] += 1
+                    continue
+                if server_rel_sha256s[(rel_path, digest)]:
+                    server_rel_sha256s[(rel_path, digest)] -= 1
+                    if server_sha256s[digest]:
+                        server_sha256s[digest] -= 1
+                    if server_names[name]:
+                        server_names[name] -= 1
+                    continue
+                if has_local_tracking and (item_key, digest) in local_uploaded:
+                    if has_server_digests:
+                        if server_sha256s[digest]:
+                            server_sha256s[digest] -= 1
+                            if server_names[name]:
+                                server_names[name] -= 1
+                            continue
+                    elif server_names[name]:
+                        server_names[name] -= 1
+                        continue
+                elif has_server_digests and server_sha256s[digest]:
+                    server_sha256s[digest] -= 1
+                    if server_names[name]:
+                        server_names[name] -= 1
+                    continue
+                elif (
+                    not has_local_tracking
+                    and not has_server_digests
+                    and planned_name_counts[name] == 1
+                    and server_names[name]
+                ):
+                    server_names[name] -= 1
                     continue
                 try:
                     _post_file(client, batch, item, path)
@@ -896,12 +1042,35 @@ def import_library(client, zotero, config_dir, library, chosen, data_dir, output
                     raise
                 except upload.RequestFailure as error:
                     missing[error.code] += 1
+                else:
+                    uploaded_files.append(
+                        {"key": item_key, "name": name, "sha256": digest}
+                    )
+                    local_uploaded.add((item_key, digest))
+                    save_state(
+                        config_dir,
+                        batch,
+                        library,
+                        data_dir,
+                        saved_linked_base,
+                        collections=chosen_keys,
+                        uploaded_files=uploaded_files,
+                    )
         finally:
             finder.close()
     preview = client.call(base + "/preview", {})
     records = preview.get("summary", {}).get("records", {})
-    print(f"已交给文献库：{len(items)} 个 Zotero 对象，{len(collections)} 个分类，{len(parts)} 段；"
-          f"独立 PDF 交了 {delivered} 个。", file=output)
+    if already_previewed:
+        print(
+            f"续用上次已开始认篇的批次（{batch}）；本次未重新提交数据与独立 PDF。",
+            file=output,
+        )
+    else:
+        print(
+            f"已交给文献库：{len(items)} 个 Zotero 对象，{len(collections)} 个分类，{len(parts)} 段；"
+            f"独立 PDF 交了 {delivered} 个。",
+            file=output,
+        )
     if skipped:
         print(f"有 {skipped} 个条目连同子条目超过一段的上限，没有交。", file=output)
     if missing:
@@ -948,7 +1117,15 @@ def files(
     saved_linked_base = linked_base
     if saved_linked_base is None and state.get("linked_base"):
         saved_linked_base = Path(state["linked_base"])
-    save_state(config_dir, state["batch_id"], state["library"], data_dir, saved_linked_base)
+    save_state(
+        config_dir,
+        state["batch_id"],
+        state["library"],
+        data_dir,
+        saved_linked_base,
+        collections=state.get("collections") if isinstance(state.get("collections"), list) else None,
+        uploaded_files=_normalize_uploaded_files(state.get("uploaded_files")),
+    )
     finder = Finder(zotero, state["library"], data_dir, linked_base=saved_linked_base)
     failures = {}
     try:

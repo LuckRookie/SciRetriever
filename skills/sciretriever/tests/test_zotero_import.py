@@ -245,8 +245,11 @@ class Library:
                     library.created, library.state = request, "collecting"
                     return self.ok({"batch": {"batch_id": BATCH, "state": "collecting"}})
                 if self.path == base + "/status":
-                    return self.ok({"batch": {"batch_id": BATCH, "state": library.state,
-                                              "progress": {"phase": "files"}}})
+                    payload = {"batch_id": BATCH, "state": library.state,
+                               "progress": {"phase": "files"}}
+                    if getattr(library, "recognition", None) is not None:
+                        payload["recognition"] = library.recognition
+                    return self.ok({"batch": payload})
                 if self.path == base + "/data":
                     library.parts[request["sequence"]] = request["data"]
                     return self.ok({"batch": {"batch_id": BATCH}})
@@ -387,7 +390,10 @@ class ZoteroImportTests(unittest.TestCase):
     def state(self):
         text = (self.library.config / zi.STATE_FILE).read_text()
         self.assertNotIn(self.library.secret, text)
-        self.assertEqual(sorted(json.loads(text)), ["batch_id", "data_dir", "library"])
+        self.assertEqual(
+            sorted(json.loads(text)),
+            ["batch_id", "collections", "data_dir", "library", "uploaded_files"],
+        )
         return json.loads(text)
 
     def test_libraries_and_collections_are_listed_read_only(self):
@@ -1010,6 +1016,99 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(self.library.uploads["00000003-0000-4000-8000-000000000000"], [b"not a pdf"])
         # LINKDOC1 read linked non-PDF .docx from linked_base.
         self.assertEqual(self.library.uploads["00000004-0000-4000-8000-000000000000"], [b"PK\x03\x04synthetic-docx"])
+
+    def test_s01_resume_same_name_standalone_pdfs_checks_content_sha256(self):
+        # Only SOLO0002 is present on disk during Run 1 (SOLO0001 is missing), both named "untitled scan.pdf".
+        (self.data / "storage" / "SOLO0002").mkdir(parents=True, exist_ok=True)
+        (self.data / "storage" / "SOLO0002" / "untitled scan.pdf").write_bytes(PDF + b"second-content")
+
+        client = zi.upload.Client(self.library.config)
+        zotero = zi.ZoteroLocal(self.zotero.address)
+        orig_call = client.call
+
+        def interrupt_preview(path, payload, **kwargs):
+            if path.endswith("/preview"):
+                raise KeyboardInterrupt()
+            return orig_call(path, payload, **kwargs)
+
+        client.call = interrupt_preview
+        with self.assertRaises(KeyboardInterrupt):
+            zi.import_library(
+                client,
+                zotero,
+                self.library.config,
+                "user",
+                [],
+                self.data,
+                io.StringIO(),
+            )
+
+        self.assertEqual(
+            [f["path"] for f in self.library.file_items],
+            ["storage/SOLO0002/untitled scan.pdf"],
+        )
+
+        # Fix SOLO0001 with different content and resume: SOLO0001 MUST be uploaded, SOLO0002 MUST NOT repeat.
+        (self.data / "storage" / "SOLO0001").mkdir(parents=True, exist_ok=True)
+        (self.data / "storage" / "SOLO0001" / "untitled scan.pdf").write_bytes(PDF + b"first-content")
+        code, text = self.main("import", "--library", "user", "--data-dir", str(self.data))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(
+            sorted(f["path"] for f in self.library.file_items),
+            ["storage/SOLO0001/untitled scan.pdf", "storage/SOLO0002/untitled scan.pdf"],
+        )
+        by_path = {f["path"]: f["bytes"] for f in self.library.file_items}
+        self.assertEqual(by_path["storage/SOLO0001/untitled scan.pdf"], PDF + b"first-content")
+        self.assertEqual(by_path["storage/SOLO0002/untitled scan.pdf"], PDF + b"second-content")
+
+    def test_s02_changing_collection_refuses_active_batch_and_resumed_preview_reports_accurately(self):
+        # Run 1 selects COLL0002.
+        code1, text1 = self.main(
+            "import",
+            "--library",
+            "user",
+            "--collection",
+            "COLL0002",
+            "--data-dir",
+            str(self.data),
+        )
+        self.assertEqual(code1, 0, text1)
+        self.assertEqual(self.state()["collections"], ["COLL0002"])
+
+        # Simulate server recognition already running on that collecting batch.
+        self.library.recognition = {"state": "running"}
+        calls_before = len(self.library.calls)
+
+        # Run 2 switches to COLL0003 -> must refuse instead of silently reusing COLL0002's batch.
+        code_mismatch, text_mismatch = self.main(
+            "import",
+            "--library",
+            "user",
+            "--collection",
+            "COLL0003",
+            "--data-dir",
+            str(self.data),
+        )
+        self.assertEqual(code_mismatch, 1, text_mismatch)
+        self.assertIn("所选分类与本次不同", text_mismatch)
+        self.assertNotIn("已交给文献库", text_mismatch)
+        self.assertFalse(
+            any(c.endswith("/preview") for c in self.library.calls[calls_before:])
+        )
+
+        # Run 3 re-runs with original COLL0002 -> resumes cleanly and does not falsely claim new delivery.
+        code_resume, text_resume = self.main(
+            "import",
+            "--library",
+            "user",
+            "--collection",
+            "COLL0002",
+            "--data-dir",
+            str(self.data),
+        )
+        self.assertEqual(code_resume, 0, text_resume)
+        self.assertIn("续用上次已开始认篇的批次", text_resume)
+        self.assertNotIn("已交给文献库", text_resume)
 
 
 if __name__ == "__main__":
