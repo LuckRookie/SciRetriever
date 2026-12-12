@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseLiteratureId,
@@ -59,7 +59,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const object = (value: unknown, keys: readonly string[]) =>
-  exactRecordCommaJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function text(value: unknown, max = 4096): string {
   if (
     typeof value !== "string" ||

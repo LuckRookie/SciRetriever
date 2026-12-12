@@ -1,4 +1,4 @@
-import { exactRecordNullJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseEvidenceRef,
@@ -57,7 +57,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordNullJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function token(value: unknown, max = 128): string {
   if (
     typeof value !== "string" ||

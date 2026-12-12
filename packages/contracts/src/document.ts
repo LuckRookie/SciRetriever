@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   parsePageRegion,
   parseRawParseProfile,
@@ -159,7 +159,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 function exact(value: unknown, keys: readonly string[]) {
-  return exactRecordCommaJoined(value, keys, fail);
+  return exactRecord(value, keys, fail);
 }
 function digest(value: unknown): Sha256 {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) fail();

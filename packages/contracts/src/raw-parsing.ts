@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   canonicalJsonBytes,
@@ -75,7 +75,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordCommaJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function text(value: unknown, max = 4 * 1024 * 1024): string {
   if (typeof value !== "string" || value.length > max) fail();
   return value;

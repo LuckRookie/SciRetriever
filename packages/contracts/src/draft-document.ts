@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   canonicalJsonBytes,
@@ -138,7 +138,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordCommaJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function hash(value: unknown): Sha256 {
   if (typeof value !== "string" || !/^[a-f0-9]{64}$/u.test(value)) fail();
   return value as Sha256;

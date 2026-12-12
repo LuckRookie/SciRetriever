@@ -30,10 +30,7 @@ import {
   parseRetrievalGenerationReceipt,
   validateAttachmentUrl,
 } from "../src/index.js";
-import {
-  exactRecordCommaJoined,
-  exactRecordNullJoined,
-} from "../src/exact-keys.js";
+import { exactRecord } from "../src/exact-keys.js";
 
 const fixture = JSON.parse(
   readFileSync(
@@ -957,33 +954,32 @@ describe("exact-key object checks across contract modules (comma-joined group)",
     const customError = () => {
       throw new Error("custom-exact-key-failure");
     };
-    expect(
-      exactRecordCommaJoined({ a: 1, b: 2 }, ["b", "a"], customError),
-    ).toEqual({
+    expect(exactRecord({ a: 1, b: 2 }, ["b", "a"], customError)).toEqual({
       a: 1,
       b: 2,
     });
-    expect(
-      exactRecordNullJoined({ a: 1, b: 2 }, ["b", "a"], customError),
-    ).toEqual({
+    expect(exactRecord({ a: 1, b: 2 }, ["b", "a"], customError)).toEqual({
       a: 1,
       b: 2,
     });
-    expect(exactRecordCommaJoined({}, [], customError)).toEqual({});
-    expect(exactRecordNullJoined({}, [], customError)).toEqual({});
-    expect(() => exactRecordCommaJoined([], [], customError)).toThrow(
+    expect(exactRecord({}, [], customError)).toEqual({});
+    expect(exactRecord({}, [], customError)).toEqual({});
+    expect(() => exactRecord([], [], customError)).toThrow(
       "custom-exact-key-failure",
     );
-    expect(() => exactRecordNullJoined([], [], customError)).toThrow(
+    expect(() => exactRecord([], [], customError)).toThrow(
       "custom-exact-key-failure",
     );
-    // Preserve legacy separator distinction without silently changing behavior:
-    // comma-joined matches `{ "a,b": 1 }` against `["a", "b"]`, while null-joined rejects it.
-    expect(
-      exactRecordCommaJoined({ "a,b": 1 }, ["a", "b"], customError),
-    ).toEqual({ "a,b": 1 });
-    expect(() =>
-      exactRecordNullJoined({ "a,b": 1 }, ["a", "b"], customError),
-    ).toThrow("custom-exact-key-failure");
+    // Keys are compared as sets, so a key holding a separator or an empty
+    // key never passes for other keys.
+    for (const [bad, keys] of [
+      [{ "a,b": 1 }, ["a", "b"]],
+      [{ "a\u0000b": 1 }, ["a", "b"]],
+      [{ "": 1 }, []],
+      [{ a: 1, "": 2 }, ["a"]],
+    ] as const)
+      expect(() => exactRecord(bad, keys, customError)).toThrow(
+        "custom-exact-key-failure",
+      );
   });
 });

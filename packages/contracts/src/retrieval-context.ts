@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   isTranslationLanguage,
   type TranslationLanguage,
@@ -18,7 +18,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordCommaJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function integer(value: unknown, min: number, max: number): number {
   if (
     !Number.isSafeInteger(value) ||

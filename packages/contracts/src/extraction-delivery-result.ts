@@ -1,4 +1,4 @@
-import { exactRecordNullJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import { ContractValidationError, sha256 } from "./index.js";
 import {
   extractionCanonicalJsonBytes,
@@ -123,7 +123,7 @@ function fail(): never {
   throw new ContractValidationError();
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordNullJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function snapshot(
   value: unknown,
   limit: number,

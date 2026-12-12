@@ -1,4 +1,4 @@
-import { exactRecordCommaJoined } from "./exact-keys.js";
+import { exactRecord } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseAssetId,
@@ -45,7 +45,7 @@ function compareUnicode(a: string, b: string): number {
   return left.length - right.length;
 }
 const exact = (value: unknown, keys: readonly string[]) =>
-  exactRecordCommaJoined(value, keys, fail);
+  exactRecord(value, keys, fail);
 function number(value: unknown, minimum: number): number {
   if (
     typeof value !== "number" ||
