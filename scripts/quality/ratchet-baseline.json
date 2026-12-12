@@ -1,0 +1,1601 @@
+{
+  "algorithm": 2,
+  "limits": {
+    "file": 600,
+    "function": 150,
+    "window": 12
+  },
+  "fileLines": {
+    "apps/browser-extension/src/popup.ts": 672,
+    "apps/server/src/acquisition/assembly.ts": 833,
+    "apps/server/src/acquisition/sources/public.ts": 678,
+    "apps/server/src/acquisition/tiered.ts": 858,
+    "apps/server/src/agents/common.ts": 957,
+    "apps/server/src/agents/openai.ts": 618,
+    "apps/server/src/analysis/processor.ts": 847,
+    "apps/server/src/analysis/usage-estimate.ts": 782,
+    "apps/server/src/application/jobs/processing.ts": 1533,
+    "apps/server/src/application/jobs/service.ts": 1837,
+    "apps/server/src/archive/arrangement-access.ts": 863,
+    "apps/server/src/archive/arrangement-service.ts": 1250,
+    "apps/server/src/archive/orchestrator.ts": 1370,
+    "apps/server/src/archive/text-pipeline.ts": 891,
+    "apps/server/src/archive/text-session.ts": 742,
+    "apps/server/src/bootstrap/application.ts": 3659,
+    "apps/server/src/bootstrap/workbench.ts": 1061,
+    "apps/server/src/browser/article-flow.ts": 2681,
+    "apps/server/src/browser/cdp-owner.ts": 1932,
+    "apps/server/src/browser/host.ts": 1632,
+    "apps/server/src/browser/page-runtime.ts": 777,
+    "apps/server/src/cli/config-ui.ts": 1454,
+    "apps/server/src/cli/main.ts": 2823,
+    "apps/server/src/cli/web-supervisor.ts": 2732,
+    "apps/server/src/configuration/account-layer.ts": 2666,
+    "apps/server/src/configuration/credentials.ts": 1286,
+    "apps/server/src/configuration/index.ts": 1514,
+    "apps/server/src/configuration/owner.ts": 3001,
+    "apps/server/src/configuration/source-probes.ts": 749,
+    "apps/server/src/configuration/sources.ts": 879,
+    "apps/server/src/document/draft-builder.ts": 789,
+    "apps/server/src/document/read.ts": 2193,
+    "apps/server/src/document/storage.ts": 739,
+    "apps/server/src/entry/browser-scheduler.ts": 1159,
+    "apps/server/src/entry/capture.ts": 956,
+    "apps/server/src/entry/database-completion.ts": 1392,
+    "apps/server/src/entry/discovery.ts": 1755,
+    "apps/server/src/entry/import-sessions.ts": 5630,
+    "apps/server/src/entry/intake-file-items.ts": 836,
+    "apps/server/src/entry/pdf-acquisition.ts": 1379,
+    "apps/server/src/entry/query-operations.ts": 811,
+    "apps/server/src/entry/suzuki-citation-recovery.ts": 1038,
+    "apps/server/src/extraction/delivery.ts": 769,
+    "apps/server/src/layers/check.ts": 1478,
+    "apps/server/src/layers/document.ts": 1912,
+    "apps/server/src/layers/read.ts": 653,
+    "apps/server/src/literature/attachments.ts": 863,
+    "apps/server/src/literature/bibliography-import.ts": 1085,
+    "apps/server/src/literature/duplicates.ts": 866,
+    "apps/server/src/literature/file-clues.ts": 916,
+    "apps/server/src/literature/identity.ts": 931,
+    "apps/server/src/literature/intake-recognition.ts": 805,
+    "apps/server/src/literature/metadata-proposals.ts": 627,
+    "apps/server/src/literature/metadata-rules.ts": 691,
+    "apps/server/src/literature/original-text-bibliography.ts": 667,
+    "apps/server/src/literature/query.ts": 1946,
+    "apps/server/src/literature/unicode-casefold.ts": 1690,
+    "apps/server/src/literature/zotero-adapter.ts": 716,
+    "apps/server/src/literature/zotero-html-markdown.ts": 679,
+    "apps/server/src/mcp/server.ts": 1361,
+    "apps/server/src/mcp/tools.ts": 1961,
+    "apps/server/src/network/budget.ts": 607,
+    "apps/server/src/network/http.ts": 867,
+    "apps/server/src/network/policy.ts": 704,
+    "apps/server/src/proofread/page-service.ts": 884,
+    "apps/server/src/proofread/service.ts": 865,
+    "apps/server/src/providers/europe-pmc/metadata.ts": 688,
+    "apps/server/src/providers/openalex/metadata.ts": 682,
+    "apps/server/src/providers/web-of-science/metadata.ts": 854,
+    "apps/server/src/retrieval/index.ts": 1077,
+    "apps/server/src/retrieval/query.ts": 942,
+    "apps/server/src/storage/execution/job-source-statistics.ts": 602,
+    "apps/server/src/storage/files/publication.ts": 721,
+    "apps/server/src/storage/processor-results.ts": 1230,
+    "apps/server/src/storage/sqlite/archive-engine.ts": 1210,
+    "apps/server/src/storage/sqlite/attachments-engine.ts": 1642,
+    "apps/server/src/storage/sqlite/duplicates-engine.ts": 1000,
+    "apps/server/src/storage/sqlite/import-engine.ts": 1565,
+    "apps/server/src/storage/sqlite/intake-engine.ts": 798,
+    "apps/server/src/storage/sqlite/intake-items.ts": 873,
+    "apps/server/src/storage/sqlite/library-page.ts": 2501,
+    "apps/server/src/storage/sqlite/processor-engine.ts": 606,
+    "apps/server/src/storage/sqlite/retrieval-engine.ts": 2057,
+    "apps/server/src/storage/sqlite/review-engine.ts": 1313,
+    "apps/server/src/storage/sqlite/schema.ts": 1561,
+    "apps/server/src/storage/sqlite/tag-engine.ts": 693,
+    "apps/server/src/storage/sqlite/task-detail-engine.ts": 1106,
+    "apps/server/src/storage/sqlite/worker-runtime.ts": 7836,
+    "apps/server/src/storage/sqlite/worker.ts": 5056,
+    "apps/server/src/storage/write-admission.ts": 815,
+    "apps/server/src/tags/service.ts": 1016,
+    "apps/server/src/translation/alignment.ts": 1098,
+    "apps/server/src/translation/document.ts": 1442,
+    "apps/server/src/translation/service.ts": 1086,
+    "apps/server/src/translation/translated-page-layout.ts": 3356,
+    "apps/server/src/translation/translated-page-mupdf.ts": 1240,
+    "apps/server/src/translation/translated-page.ts": 1278,
+    "apps/server/src/workbench/access.ts": 1209,
+    "apps/server/src/workbench/account-store.ts": 2115,
+    "apps/server/src/workbench/http.ts": 4691,
+    "apps/server/src/workbench/portal-http.ts": 2174,
+    "apps/server/src/workbench/production-session.ts": 876,
+    "apps/server/src/workbench/session.ts": 1799,
+    "apps/server/src/workbench/shared-view.ts": 644,
+    "apps/web/src/app/components/content.tsx": 635,
+    "apps/web/src/app/components/fields.tsx": 637,
+    "apps/web/src/app/data/imports.ts": 615,
+    "apps/web/src/app/data/intake-progress.ts": 700,
+    "apps/web/src/app/features/archive/Snapshots.tsx": 729,
+    "apps/web/src/app/features/browser/Browser.tsx": 1129,
+    "apps/web/src/app/features/insights/Insights.tsx": 656,
+    "apps/web/src/app/features/intake/Batch.tsx": 1348,
+    "apps/web/src/app/features/lab/Gallery.tsx": 694,
+    "apps/web/src/app/features/library/Folders.tsx": 893,
+    "apps/web/src/app/features/library/Library.tsx": 4969,
+    "apps/web/src/app/features/maintenance/Maintenance.tsx": 998,
+    "apps/web/src/app/features/processing/Results.tsx": 1240,
+    "apps/web/src/app/features/processing/RunOperator.tsx": 1009,
+    "apps/web/src/app/features/reader/Reader.tsx": 4644,
+    "apps/web/src/app/features/reader/ReaderInformation.tsx": 890,
+    "apps/web/src/app/features/reader/attachments/Leaf.tsx": 602,
+    "apps/web/src/app/features/reader/engines.ts": 1227,
+    "apps/web/src/app/features/reader/input/use-reader-input.tsx": 817,
+    "apps/web/src/app/features/reader/marks/ReaderMarks.tsx": 1161,
+    "apps/web/src/app/features/reader/translation/fulltext-layer.ts": 1572,
+    "apps/web/src/app/features/reader/translation/typeset.ts": 1571,
+    "apps/web/src/app/features/retrieval/Retrieval.tsx": 907,
+    "apps/web/src/app/features/settings/Members.tsx": 924,
+    "apps/web/src/app/features/settings/Models.tsx": 866,
+    "apps/web/src/app/features/sources/SourceDirectory.tsx": 746,
+    "apps/web/src/app/features/tags/Tags.tsx": 625,
+    "apps/web/src/app/features/tasks/Tasks.tsx": 964,
+    "apps/web/src/app/shell/Application.tsx": 1329,
+    "apps/web/src/app/strings.ts": 859,
+    "apps/web/src/reading/document.ts": 2011,
+    "apps/web/src/reading/layers/leaf.ts": 1014,
+    "apps/web/src/reading/layers/map.ts": 715,
+    "apps/web/src/reading/layers/view.ts": 1935,
+    "apps/web/src/reading/marks.ts": 1694,
+    "apps/web/src/reading/pdf-links.ts": 1073,
+    "apps/web/src/reading/pdf.ts": 1188,
+    "packages/contracts/src/archive-publication.ts": 678,
+    "packages/contracts/src/archive-text.ts": 1323,
+    "packages/contracts/src/document-read.ts": 1724,
+    "packages/contracts/src/index.ts": 4263,
+    "packages/contracts/src/intake.ts": 1953,
+    "packages/contracts/src/notes.ts": 605,
+    "packages/contracts/src/processors.ts": 808,
+    "packages/contracts/src/proofread.ts": 619,
+    "packages/contracts/src/reading-layers-read.ts": 959,
+    "packages/contracts/src/reading-layers.ts": 969,
+    "packages/contracts/src/shared-view.ts": 939,
+    "packages/contracts/src/source-configuration.ts": 987,
+    "packages/contracts/src/source-results.ts": 934,
+    "packages/contracts/src/translation.ts": 753
+  },
+  "functions": {
+    "apps/server/src/acquisition/tiered.ts#TieredAcquisitionService.runItem": 329,
+    "apps/server/src/agents/anthropic.ts#AnthropicMessagesAdapter.runModel": 281,
+    "apps/server/src/agents/common.ts#modelRequestBody": 248,
+    "apps/server/src/agents/dsh/model.ts#ControlledModelAdapter.stream": 198,
+    "apps/server/src/agents/openai.ts#OpenAIResponsesAdapter.runModel": 154,
+    "apps/server/src/agents/openai.ts#OpenAIChatAdapter.runModel": 247,
+    "apps/server/src/analysis/knowledge-session.ts#analyzeDocumentSession": 452,
+    "apps/server/src/analysis/knowledge-session.ts#analyzeDocumentSession.executeTool": 182,
+    "apps/server/src/analysis/processor.ts#ProcessorService.execute": 543,
+    "apps/server/src/analysis/processor.ts#ProcessorService.execute.work()": 532,
+    "apps/server/src/analysis/usage-estimate.ts#UsageEstimator.estimate": 454,
+    "apps/server/src/application/jobs/drafts.ts#DraftBackfillService.run": 169,
+    "apps/server/src/application/jobs/processing.ts#ProcessingTaskService.executeOwned": 316,
+    "apps/server/src/application/jobs/service.ts#ExecutionQueue.runNextOwned": 245,
+    "apps/server/src/application/jobs/service.ts#ExecutionQueue.runTwoLaneOwned": 258,
+    "apps/server/src/application/jobs/service.ts#ExecutionJobService.createOwned": 153,
+    "apps/server/src/application/jobs/service.ts#ExecutionTaskService.runJobOwned": 251,
+    "apps/server/src/archive/arrangement-access.ts#ArchiveArrangementAccess.save": 206,
+    "apps/server/src/archive/arrangement-access.ts#ArchiveArrangementAccess.read": 291,
+    "apps/server/src/archive/arrangement-access.ts#ArchiveArrangementAccess.edit": 192,
+    "apps/server/src/archive/arrangement-service.ts#ArchiveArrangementService.build": 951,
+    "apps/server/src/archive/arrangement-service.ts#ArchiveArrangementService.build.expand": 367,
+    "apps/server/src/archive/arrangement.ts#reviewArrangement": 264,
+    "apps/server/src/archive/orchestrator.ts#ArchiveOrchestrator.buildLane1": 241,
+    "apps/server/src/archive/orchestrator.ts#ArchiveOrchestrator.step": 326,
+    "apps/server/src/archive/render-legacy.ts#renderLegacyArrangement": 197,
+    "apps/server/src/archive/render.ts#renderArrangement": 238,
+    "apps/server/src/archive/source-layout.ts#arrangeSourceLayout": 296,
+    "apps/server/src/archive/text-pipeline.ts#ArchiveTextPipeline.proofread": 182,
+    "apps/server/src/archive/text-pipeline.ts#ArchiveTextPipeline.render": 194,
+    "apps/server/src/archive/text-session.ts#runArchiveTextSession": 326,
+    "apps/server/src/archive/text-source.ts#prepareArrangementSource": 185,
+    "apps/server/src/bootstrap/application.ts#createApplicationOwned": 2135,
+    "apps/server/src/bootstrap/application.ts#createQueryApplication": 445,
+    "apps/server/src/bootstrap/application.ts#buildAgentBindings": 184,
+    "apps/server/src/bootstrap/workbench.ts#configurationHttpAdapter": 163,
+    "apps/server/src/bootstrap/workbench.ts#startProductionWorkbenchOwned": 213,
+    "apps/server/src/bootstrap/workbench.ts#startSyntheticWorkbench": 309,
+    "apps/server/src/browser/article-flow.ts#BrowserArticleFlowDriver.oneStep": 375,
+    "apps/server/src/browser/article-flow.ts#BrowserArticleFlowDriver.applyDecision": 226,
+    "apps/server/src/browser/article-flow.ts#createBrowserArticleFlow": 552,
+    "apps/server/src/browser/article-flow.ts#createBrowserArticleFlow.createSession": 449,
+    "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.start": 246,
+    "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.paused": 266,
+    "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.response": 169,
+    "apps/server/src/browser/host.ts#BrowserHost.startInternal": 283,
+    "apps/server/src/browser/host.ts#BrowserHost.handle": 213,
+    "apps/server/src/browser/page-runtime.ts#BrowserPageRuntime.snapshotDocument": 173,
+    "apps/server/src/browser/page-runtime.ts#BrowserPageRuntime.apply": 249,
+    "apps/server/src/browser/pdf-region.ts#PdfRegionRenderer.perform": 185,
+    "apps/server/src/browser/production-host.ts#createProductionBrowserHostFactory": 225,
+    "apps/server/src/browser/production-host.ts#createProductionBrowserHostFactory.anonymous": 183,
+    "apps/server/src/cli/config-ui.ts#modelsPage": 250,
+    "apps/server/src/cli/config-ui.ts#networkPage": 156,
+    "apps/server/src/cli/main.ts#execute": 1857,
+    "apps/server/src/cli/main.ts#runCli": 206,
+    "apps/server/src/cli/web-supervisor.ts#ManagedLibraryProcess.launch": 836,
+    "apps/server/src/cli/web-supervisor.ts#ManagedLibraryProcess.launch.on()": 598,
+    "apps/server/src/cli/web-supervisor.ts#startWebSupervisor": 991,
+    "apps/server/src/cli/web-worker-runtime.ts#runWebWorker": 450,
+    "apps/server/src/cli/web-worker-runtime.ts#runWebWorker.on()": 154,
+    "apps/server/src/configuration/account-layer.ts#resolveAccountServiceAssignments": 346,
+    "apps/server/src/configuration/account-layer.ts#validateAccountLayerObject": 250,
+    "apps/server/src/configuration/account-layer.ts#buildSynthesizedPlainObject": 162,
+    "apps/server/src/configuration/account-layer.ts#LayeredConfigurationOwner.buildNextAccountLayerFromRaw": 220,
+    "apps/server/src/configuration/index.ts#parseConfigurationObject": 359,
+    "apps/server/src/configuration/owner.ts#readiness": 158,
+    "apps/server/src/configuration/owner.ts#ConfigurationProbeSession.probeProvider": 224,
+    "apps/server/src/configuration/source-probes.ts#SourceProbeService.executeMeasured": 326,
+    "apps/server/src/configuration/sources.ts#SourceConfigurationOwner.directory": 308,
+    "apps/server/src/configuration/sources.ts#SourceConfigurationOwner.directory.row": 219,
+    "apps/server/src/configuration/sources.ts#SourceConfigurationOwner.save": 158,
+    "apps/server/src/document/draft-builder.ts#renderDraftContent": 224,
+    "apps/server/src/document/draft-builder.ts#buildDraftDocument": 247,
+    "apps/server/src/document/proofread-publication.ts#ProofreadDocumentService.perform": 166,
+    "apps/server/src/document/read.ts#DocumentReadService.layers": 256,
+    "apps/server/src/document/read.ts#DocumentReadService.layers.run()": 254,
+    "apps/server/src/document/read.ts#DocumentReadService.layers.run().version()": 246,
+    "apps/server/src/document/read.ts#DocumentReadService.slice": 193,
+    "apps/server/src/document/read.ts#DocumentReadService.slice.run()": 191,
+    "apps/server/src/document/read.ts#DocumentReadService.slice.run().version()": 175,
+    "apps/server/src/document/storage.ts#SqliteDocumentStorage.verifiedDocument": 181,
+    "apps/server/src/entry/browser-scheduler.ts#BrowserArticleScheduler.beforeRequest": 226,
+    "apps/server/src/entry/capture.ts#CaptureService.save": 350,
+    "apps/server/src/entry/capture.ts#CaptureService.save.tracked()": 319,
+    "apps/server/src/entry/capture.ts#CaptureService.save.tracked().run()": 245,
+    "apps/server/src/entry/capture.ts#CaptureService.receivePdf": 268,
+    "apps/server/src/entry/database-completion.ts#DatabaseCompletionTargetRunner.completeParsing": 184,
+    "apps/server/src/entry/discovery.ts#TopicDiscoveryService.run": 207,
+    "apps/server/src/entry/discovery.ts#CitationDiscoveryService.expand": 1218,
+    "apps/server/src/entry/discovery.ts#CitationDiscoveryService.expand.runReference": 546,
+    "apps/server/src/entry/discovery.ts#CitationDiscoveryService.expand.runReference.applyItem": 219,
+    "apps/server/src/entry/import-files.ts#ImportFileChannel.upload": 307,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.prepare": 343,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.importAnnotationsOwned": 164,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.preview": 368,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.preview.tracked()": 365,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.confirmOwnedBody": 196,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.admitChunk": 463,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.admitChunk.run()": 353,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.admitRecord": 662,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.admitRecord.run()": 638,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.addFromReference": 166,
+    "apps/server/src/entry/import-sessions.ts#ImportSessionService.addFromReference.tracked()": 158,
+    "apps/server/src/entry/maintenance-operations.ts#performMaintenance": 293,
+    "apps/server/src/entry/metadata-operations.ts#createMetadataOperations": 180,
+    "apps/server/src/entry/metadata-task-runtime.ts#executeMetadataTask": 164,
+    "apps/server/src/entry/pdf-acquisition.ts#EntryPdfAcquisitionService.acquireCohortInternal": 191,
+    "apps/server/src/entry/pdf-acquisition.ts#EntryPdfAcquisitionService.runLocator": 261,
+    "apps/server/src/entry/pdf-acquisition.ts#EntryPdfAcquisitionService.runLocator.run()": 157,
+    "apps/server/src/entry/pdf-acquisition.ts#EntryPdfAcquisitionService.runBrowserEscalation": 213,
+    "apps/server/src/entry/query-operations.ts#readQuery": 601,
+    "apps/server/src/entry/suzuki-citation-recovery.ts#readSuzukiRecoveryPlan": 201,
+    "apps/server/src/entry/task-read.ts#createTaskReader": 174,
+    "apps/server/src/extraction/prepare.ts#ExtractionPreparationService.prepareInner": 170,
+    "apps/server/src/layers/check.ts#layersPlan": 159,
+    "apps/server/src/layers/check.ts#checkDocumentAnswer": 156,
+    "apps/server/src/layers/document.ts#DocumentLayersService.translationPart": 652,
+    "apps/server/src/literature/archive-metadata.ts#ArchiveMetadataService.build": 239,
+    "apps/server/src/literature/attachments.ts#AttachmentService.manage": 224,
+    "apps/server/src/literature/attachments.ts#AttachmentService.addFileStreamDetailed": 166,
+    "apps/server/src/literature/duplicates.ts#createDuplicatePairsScanner": 340,
+    "apps/server/src/literature/file-clues.ts#FileClueReader.read": 161,
+    "apps/server/src/literature/file-recognition.ts#LiteratureFileRecognitionService.recognize": 162,
+    "apps/server/src/literature/metadata-agent.ts#dshMetadataProposer": 219,
+    "apps/server/src/literature/metadata-agent.ts#dshMetadataProposer.propose": 213,
+    "apps/server/src/literature/metadata-proposals.ts#diagnoseMetadataProposalErrors": 183,
+    "apps/server/src/literature/original-text-bibliography.ts#verifyOriginalTextBibliography": 246,
+    "apps/server/src/literature/original-text-bibliography.ts#OriginalTextBibliographyService.readOne": 201,
+    "apps/server/src/literature/query.ts#decodePosition": 227,
+    "apps/server/src/literature/web-page-adapter.ts#decodeWebPage": 193,
+    "apps/server/src/literature/zotero-adapter.ts#decode": 353,
+    "apps/server/src/literature/zotero-adapter.ts#decode.forEach()~3": 196,
+    "apps/server/src/mcp/server.ts#createMcpServer": 974,
+    "apps/server/src/mcp/server.ts#createMcpServer.call": 421,
+    "apps/server/src/mcp/server.ts#createMcpServer.invokeTool": 190,
+    "apps/server/src/metadata/assembly.ts#assembleMetadataRegistry": 203,
+    "apps/server/src/metadata/service.ts#scanItems": 165,
+    "apps/server/src/network/http.ts#requestOnce": 347,
+    "apps/server/src/network/http.ts#requestOnce.anonymous~2": 267,
+    "apps/server/src/network/http.ts#requestOnce.anonymous~2.on()~3": 161,
+    "apps/server/src/network/http.ts#requestFollowingRedirects": 207,
+    "apps/server/src/parsing/article-identity.ts#ArticleIdentityService.run": 185,
+    "apps/server/src/parsing/raw-service.ts#RawParsingService.perform": 217,
+    "apps/server/src/parsing/raw-service.ts#RawParsingService.perform.map()": 154,
+    "apps/server/src/proofread/apply.ts#applyEdits": 160,
+    "apps/server/src/proofread/correction.ts#dshCorrector": 250,
+    "apps/server/src/proofread/correction.ts#dshCorrector.correct": 233,
+    "apps/server/src/proofread/engine.ts#buildProofreadVersion": 549,
+    "apps/server/src/proofread/manual-document.ts#editDocument": 168,
+    "apps/server/src/proofread/markdown-draft.ts#markdownDraft": 167,
+    "apps/server/src/proofread/page-service.ts#ArchivePageProofreadService.build": 695,
+    "apps/server/src/proofread/page-service.ts#ArchivePageProofreadService.build.runPage": 591,
+    "apps/server/src/proofread/service.ts#ProofreadService.editor": 155,
+    "apps/server/src/proofread/service.ts#ProofreadService.save": 167,
+    "apps/server/src/providers/crossref/record.ts#parseCrossrefRecord": 192,
+    "apps/server/src/providers/europe-pmc/metadata.ts#EuropePmcRestAdapter.open_reference_query": 168,
+    "apps/server/src/providers/openalex/metadata.ts#observation": 152,
+    "apps/server/src/providers/openalex/metadata.ts#OpenAlexRestAdapter.open_reference_query": 166,
+    "apps/server/src/providers/web-of-science/metadata.ts#WebOfScienceRestAdapter.session": 222,
+    "apps/server/src/retrieval/index.ts#RetrievalIndexService.refresh": 160,
+    "apps/server/src/retrieval/index.ts#RetrievalIndexService.refresh.track()": 154,
+    "apps/server/src/retrieval/index.ts#RetrievalIndexService.run": 254,
+    "apps/server/src/retrieval/index.ts#RetrievalIndexService.run.run()": 238,
+    "apps/server/src/retrieval/knowledge-query.ts#KnowledgeContextService.run": 173,
+    "apps/server/src/retrieval/query.ts#MaterialContextService.withCandidates": 406,
+    "apps/server/src/retrieval/query.ts#MaterialContextService.withCandidates.anonymous": 372,
+    "apps/server/src/retrieval/query.ts#MaterialContextService.withCandidates.anonymous.expandVerified": 189,
+    "apps/server/src/retrieval/query.ts#MaterialContextService.execute": 229,
+    "apps/server/src/retrieval/refresh.ts#IndexRefreshService.run": 156,
+    "apps/server/src/storage/execution/job-source-statistics.ts#summarizeJobSourceEvents": 235,
+    "apps/server/src/storage/execution/job-source-statistics.ts#combineJobSourceStatistics": 199,
+    "apps/server/src/storage/files/reader.ts#openArtifactScope": 169,
+    "apps/server/src/storage/files/reclamation.ts#ArtifactReclaimer.remove": 185,
+    "apps/server/src/storage/processor-results.ts#SqliteProcessorStorage.read": 175,
+    "apps/server/src/storage/processor-results.ts#SqliteProcessorStorage.query": 175,
+    "apps/server/src/storage/processor-results.ts#SqliteProcessorStorage.query.readWork()": 173,
+    "apps/server/src/storage/proofread.ts#SqliteProofreadStorage.publish": 157,
+    "apps/server/src/storage/sqlite/archive-engine.ts#archiveStates": 216,
+    "apps/server/src/storage/sqlite/archive-engine.ts#runArchiveStorage": 544,
+    "apps/server/src/storage/sqlite/archive-engine.ts#runArchiveStorage.transaction()": 534,
+    "apps/server/src/storage/sqlite/attachments-engine.ts#runAttachmentStorage": 459,
+    "apps/server/src/storage/sqlite/attachments-engine.ts#exportAllNotesPage": 256,
+    "apps/server/src/storage/sqlite/attachments-engine.ts#runNoteStorage": 193,
+    "apps/server/src/storage/sqlite/capture-engine.ts#writeCapture": 198,
+    "apps/server/src/storage/sqlite/draft-text-engine.ts#commit": 212,
+    "apps/server/src/storage/sqlite/draft-text-schema-migration.ts#migrateDraftTextSchema": 212,
+    "apps/server/src/storage/sqlite/duplicates-engine.ts#mergeCommit": 373,
+    "apps/server/src/storage/sqlite/extraction-engine.ts#runExtractionStorage": 242,
+    "apps/server/src/storage/sqlite/folder-engine.ts#runFolderStorage": 179,
+    "apps/server/src/storage/sqlite/import-engine.ts#readImportStorage": 317,
+    "apps/server/src/storage/sqlite/import-engine.ts#writeImportStorage": 490,
+    "apps/server/src/storage/sqlite/intake-engine.ts#readIntakeBatchFields": 222,
+    "apps/server/src/storage/sqlite/intake-items.ts#writeIntakeItem": 318,
+    "apps/server/src/storage/sqlite/intake-withdrawal-engine.ts#plan": 209,
+    "apps/server/src/storage/sqlite/library-page.ts#libraryFilter": 278,
+    "apps/server/src/storage/sqlite/library-page.ts#textLibraryPage": 191,
+    "apps/server/src/storage/sqlite/marks-engine.ts#runMarkStorage": 191,
+    "apps/server/src/storage/sqlite/openalex-top-concepts-cleanup.ts#cleanupOpenAlexTopConcepts": 166,
+    "apps/server/src/storage/sqlite/processor-engine.ts#runProcessorStorage": 250,
+    "apps/server/src/storage/sqlite/proofread-engine.ts#runProofreadStorage": 408,
+    "apps/server/src/storage/sqlite/proofread-engine.ts#runProofreadStorage.transaction()~4": 302,
+    "apps/server/src/storage/sqlite/raw-parsing-engine.ts#runRawParseStorage": 175,
+    "apps/server/src/storage/sqlite/retrieval-engine.ts#inspectCatalogSnapshot": 238,
+    "apps/server/src/storage/sqlite/review-engine.ts#runReviewStorage": 672,
+    "apps/server/src/storage/sqlite/review-engine.ts#taskRun": 295,
+    "apps/server/src/storage/sqlite/review-engine.ts#taskRun.map()": 236,
+    "apps/server/src/storage/sqlite/snapshot-engine.ts#runSnapshotStorage": 196,
+    "apps/server/src/storage/sqlite/structure-annotation-engine.ts#runAnnotationStorage": 173,
+    "apps/server/src/storage/sqlite/tag-engine.ts#vocabularyStore": 235,
+    "apps/server/src/storage/sqlite/tag-engine.ts#runTagStorage": 311,
+    "apps/server/src/storage/sqlite/tag-engine.ts#runTagStorage.tx()": 305,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#librarySnapshot": 219,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#librarySnapshot.readTransaction()": 209,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#storeObservation": 179,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#identityReadBody": 257,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#publishIdentityObservationBody": 214,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#commitDocumentVersion": 222,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#commitDocumentVersion.transaction()": 219,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#literatureDetailSnapshot": 165,
+    "apps/server/src/storage/sqlite/worker-runtime.ts#on()": 1485,
+    "apps/server/src/tags/service.ts#TagService.build": 298,
+    "apps/server/src/tags/service.ts#TagService.consolidatePage": 153,
+    "apps/server/src/tags/service.ts#TagService.backfill": 166,
+    "apps/server/src/tags/vocabulary.ts#changeVocabulary": 158,
+    "apps/server/src/translation/alignment.ts#DocumentAlignmentService.buildTracked": 601,
+    "apps/server/src/translation/document.ts#DocumentTranslationService.text": 692,
+    "apps/server/src/translation/service.ts#TranslationService.translateUnits": 257,
+    "apps/server/src/translation/service.ts#TranslationService.translateUnits.ask": 171,
+    "apps/server/src/translation/source.ts#fullTextSource": 172,
+    "apps/server/src/translation/source.ts#fullTextSource.anonymous": 160,
+    "apps/server/src/translation/translated-page-layout.ts#detectGuttersInLines": 162,
+    "apps/server/src/translation/translated-page-layout.ts#detectColumnBands": 218,
+    "apps/server/src/translation/translated-page-layout.ts#buildVisualLines": 375,
+    "apps/server/src/translation/translated-page-layout.ts#redactionBoxBelongsToLeaf": 156,
+    "apps/server/src/translation/translated-page-layout.ts#planPageLayout": 997,
+    "apps/server/src/translation/translated-page-layout.ts#planPageLayout.tryMatchLeaf": 337,
+    "apps/server/src/translation/translated-page-layout.ts#planPageLayout.map()~7": 198,
+    "apps/server/src/translation/translated-page.ts#createTranslatedPageResolver": 162,
+    "apps/server/src/translation/translated-page.ts#createTranslatedPageResolver.anonymous": 151,
+    "apps/server/src/workbench/access.ts#WorkbenchAccess.authorize": 177,
+    "apps/server/src/workbench/account-store.ts#AccountStore.constructor": 194,
+    "apps/server/src/workbench/account-store.ts#AccountStore.open": 195,
+    "apps/server/src/workbench/data-root-fs.ts#validateAndPrepareDataRoot": 167,
+    "apps/server/src/workbench/http.ts#validUiLocation": 175,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp": 2166,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp.createServer()": 169,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle": 1734,
+    "apps/server/src/workbench/http.ts#startWorkbenchHttp.handle.withActivity()": 1579,
+    "apps/server/src/workbench/http.ts#createQueryHttpHandler": 1224,
+    "apps/server/src/workbench/http.ts#createQueryHttpHandler.handle": 1014,
+    "apps/server/src/workbench/http.ts#createQueryHttpHandler.handle~2": 184,
+    "apps/server/src/workbench/http.ts#createQueryHttpHandler.handle~2.catch()": 176,
+    "apps/server/src/workbench/import-http.ts#importHttpRoutes": 225,
+    "apps/server/src/workbench/import-http.ts#importHttpRoutes.map()": 221,
+    "apps/server/src/workbench/import-http.ts#importHttpRoutes.map().execute": 194,
+    "apps/server/src/workbench/machine-client.ts#MachineWorkbenchClient.execute": 179,
+    "apps/server/src/workbench/machine-client.ts#MachineWorkbenchClient.execute.then()": 167,
+    "apps/server/src/workbench/portal-http.ts#startPortalHttp": 1734,
+    "apps/server/src/workbench/portal-http.ts#startPortalHttp.handle": 1422,
+    "apps/server/src/workbench/screencast-relay.ts#ScreencastRelay.connected": 270,
+    "apps/server/src/workbench/screencast-relay.ts#ScreencastRelay.connected.on()~2": 163,
+    "apps/server/src/workbench/session.ts#WorkbenchSession.runAutomaticStep": 186,
+    "apps/web/src/app/data/progress.ts#createProgressStore": 162,
+    "apps/web/src/app/features/archive/Archive.tsx#Archive": 306,
+    "apps/web/src/app/features/archive/MetadataFields.tsx#MetadataFields": 181,
+    "apps/web/src/app/features/archive/Snapshots.tsx#Snapshots": 678,
+    "apps/web/src/app/features/archive/StepActions.tsx#StepActions": 187,
+    "apps/web/src/app/features/auth/main.tsx#Login": 210,
+    "apps/web/src/app/features/browser/Browser.tsx#Browser": 169,
+    "apps/web/src/app/features/browser/Browser.tsx#Viewer": 620,
+    "apps/web/src/app/features/browser/ScreencastStage.tsx#ScreencastStage": 278,
+    "apps/web/src/app/features/insights/Insights.tsx#Insights": 346,
+    "apps/web/src/app/features/intake/Batch.tsx#BatchPage": 782,
+    "apps/web/src/app/features/intake/Discovery.tsx#Discovery": 295,
+    "apps/web/src/app/features/intake/Dropzone.tsx#Dropzone": 245,
+    "apps/web/src/app/features/lab/Gallery.tsx#Gallery": 408,
+    "apps/web/src/app/features/lab/Lab.tsx#Sample": 232,
+    "apps/web/src/app/features/library/AcquireDialog.tsx#AcquireDialog": 246,
+    "apps/web/src/app/features/library/Folders.tsx#LibraryFolders": 551,
+    "apps/web/src/app/features/library/Library.tsx#Library": 2675,
+    "apps/web/src/app/features/library/Library.tsx#LibraryList": 357,
+    "apps/web/src/app/features/library/Library.tsx#LibraryRow": 417,
+    "apps/web/src/app/features/library/Library.tsx#Filters": 330,
+    "apps/web/src/app/features/library/OperationDialog.tsx#MaterialDialog": 326,
+    "apps/web/src/app/features/library/ScopeTerms.tsx#ScopeTerms": 178,
+    "apps/web/src/app/features/library/selection.ts#useRangeSelection": 250,
+    "apps/web/src/app/features/maintenance/Maintenance.tsx#Delivery": 299,
+    "apps/web/src/app/features/maintenance/Maintenance.tsx#Materials": 340,
+    "apps/web/src/app/features/processing/Results.tsx#ResultList": 199,
+    "apps/web/src/app/features/processing/Results.tsx#Detail": 880,
+    "apps/web/src/app/features/processing/RunOperator.tsx#RunOperatorDialog": 659,
+    "apps/web/src/app/features/processing/RunOperator.tsx#SpecFields": 196,
+    "apps/web/src/app/features/reader/ProofreadEditor.tsx#ProofreadEditor": 420,
+    "apps/web/src/app/features/reader/Reader.tsx#Reader": 4395,
+    "apps/web/src/app/features/reader/ReaderInformation.tsx#ReaderInformation": 519,
+    "apps/web/src/app/features/reader/ReaderOutline.tsx#ReaderOutline": 185,
+    "apps/web/src/app/features/reader/ReaderSpine.tsx#ReaderSpine": 407,
+    "apps/web/src/app/features/reader/ReaderTypePanel.tsx#ReaderTypePanel": 210,
+    "apps/web/src/app/features/reader/SummaryView.tsx#SummaryView": 292,
+    "apps/web/src/app/features/reader/attachments/AttachmentsTab.tsx#AttachmentsTab": 226,
+    "apps/web/src/app/features/reader/attachments/NoteEditor.tsx#NoteEditor": 320,
+    "apps/web/src/app/features/reader/attachments/NoteSheet.tsx#NoteSheet": 430,
+    "apps/web/src/app/features/reader/attachments/actions.tsx#useAttachmentActions": 384,
+    "apps/web/src/app/features/reader/attachments/leaf-pdf.ts#useLeafPdf": 155,
+    "apps/web/src/app/features/reader/engines.ts#build": 713,
+    "apps/web/src/app/features/reader/engines.ts#build.buildView": 383,
+    "apps/web/src/app/features/reader/input/use-reader-input.tsx#useReaderInput": 652,
+    "apps/web/src/app/features/reader/input/use-reader-input.tsx#useReaderInput.objectItem": 175,
+    "apps/web/src/app/features/reader/input/use-reading-scale.ts#useReadingScale": 238,
+    "apps/web/src/app/features/reader/marks/MarginNotes.tsx#MarginNotes": 210,
+    "apps/web/src/app/features/reader/marks/MarksPanel.tsx#MarksPanel": 249,
+    "apps/web/src/app/features/reader/marks/ReaderMarks.tsx#useReaderMarks": 1070,
+    "apps/web/src/app/features/reader/marks/use-marks.ts#useMarks": 165,
+    "apps/web/src/app/features/reader/pdf-link-services.ts#pdfLinkServices": 273,
+    "apps/web/src/app/features/reader/translation/fulltext-layer.ts#createFullTextLayer": 1168,
+    "apps/web/src/app/features/reader/translation/fulltext-layer.ts#createFullTextLayer.draw": 228,
+    "apps/web/src/app/features/reader/translation/translated-pages.ts#createTranslatedPages": 184,
+    "apps/web/src/app/features/reader/translation/use-fulltext.ts#useFullTextTranslation": 203,
+    "apps/web/src/app/features/reader/translation/use-translation.ts#useReaderTranslation": 203,
+    "apps/web/src/app/features/retrieval/IndexLine.tsx#IndexLine": 204,
+    "apps/web/src/app/features/retrieval/Retrieval.tsx#TextRetrieval": 373,
+    "apps/web/src/app/features/sample/main.tsx#Sample": 280,
+    "apps/web/src/app/features/settings/Members.tsx#MemberEditor": 310,
+    "apps/web/src/app/features/settings/Models.tsx#ModelForm": 157,
+    "apps/web/src/app/features/settings/Network.tsx#NetworkSettings": 173,
+    "apps/web/src/app/features/settings/Settings.tsx#Settings": 259,
+    "apps/web/src/app/features/sources/SourceDirectory.tsx#SourceDirectoryPanel": 332,
+    "apps/web/src/app/features/sources/SourceDirectory.tsx#SourceEditor": 214,
+    "apps/web/src/app/features/tags/Assignment.tsx#Assignment": 307,
+    "apps/web/src/app/features/tags/Tags.tsx#Tags": 576,
+    "apps/web/src/app/features/tasks/Duplicates.tsx#Duplicates": 165,
+    "apps/web/src/app/features/tasks/TaskRun.tsx#RunRow": 179,
+    "apps/web/src/app/features/tasks/Tasks.tsx#Tasks": 234,
+    "apps/web/src/app/features/tasks/Tasks.tsx#TaskDetails": 258,
+    "apps/web/src/app/shell/Application.tsx#Workspace": 1001,
+    "apps/web/src/app/shell/CommandPalette.tsx#Palette": 160,
+    "apps/web/src/app/shell/FileDrop.tsx#FileDrop": 205,
+    "apps/web/src/app/shell/FileDrop.tsx#FileDrop.useEffect()": 160,
+    "apps/web/src/app/shell/ProgressArea.tsx#ProgressArea": 177,
+    "apps/web/src/reading/document.ts#renderDocument": 1880,
+    "apps/web/src/reading/document.ts#renderDocument.paint": 176,
+    "apps/web/src/reading/layers/change.ts#changeLayer": 283,
+    "apps/web/src/reading/layers/leaf.ts#overviewLeaf": 160,
+    "apps/web/src/reading/layers/map.ts#createMap": 649,
+    "apps/web/src/reading/layers/view.ts#attachLayers": 1813,
+    "apps/web/src/reading/marks.ts#createPdfMarkSurface": 711,
+    "apps/web/src/reading/marks.ts#createDocumentMarkSurface": 513,
+    "apps/web/src/reading/marks.ts#createDocumentMarkSurface.place": 153,
+    "apps/web/src/reading/pdf-links.ts#createPdfLinks": 833,
+    "apps/web/src/reading/pdf.ts#renderPdf": 1111,
+    "packages/contracts/src/archive-text.ts#parsePageProofreadRecord": 210,
+    "packages/contracts/src/attachments.ts#parseAttachmentOperation": 174,
+    "packages/contracts/src/document-read.ts#parseDocumentReadRequest": 157,
+    "packages/contracts/src/document-read.ts#parseResult": 481,
+    "packages/contracts/src/document-structure-v2.ts#parseStructure": 194,
+    "packages/contracts/src/index.ts#parseLiteratureSearchItem": 174,
+    "packages/contracts/src/index.ts#parseLibraryQuery": 220,
+    "packages/contracts/src/index.ts#parseWorkbenchView": 224,
+    "packages/contracts/src/intake.ts#parseIntakeBatchFields": 265,
+    "packages/contracts/src/intake.ts#parseIntakeData": 171,
+    "packages/contracts/src/knowledge-context.ts#parseKnowledgeContextBundle": 188,
+    "packages/contracts/src/proofread.ts#parseProofreadVersionInput": 197,
+    "packages/contracts/src/reading-layers.ts#parseDocumentLayersFile": 356,
+    "packages/contracts/src/retrieval-context.ts#parseMaterialContextBundle": 289,
+    "packages/contracts/src/retrieval-context.ts#parseMaterialContextBundle.map()": 157,
+    "packages/contracts/src/structure-annotation.ts#parseStructureAnnotationV1": 183,
+    "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
+    "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
+  },
+  "repeatedLines": 3269,
+  "unusedExports": {
+    "apps/browser-extension/src/capture.ts": [
+      "FileStatus",
+      "Identifier",
+      "MatchedBy",
+      "PAGE_BYTES",
+      "PageFile",
+      "pageBytes"
+    ],
+    "apps/server/src/acquisition/browser-intake.ts": [
+      "IntakeTarget"
+    ],
+    "apps/server/src/acquisition/candidate-abandonment.ts": [
+      "AbandonCandidateCommand",
+      "CandidateAbandonmentResult"
+    ],
+    "apps/server/src/acquisition/candidate-acceptance.ts": [
+      "CandidateAcceptanceRepository"
+    ],
+    "apps/server/src/acquisition/candidate-publication.ts": [
+      "CandidatePublicationRepository"
+    ],
+    "apps/server/src/agents/common.ts": [
+      "matchesSchema",
+      "resultText",
+      "toolResult"
+    ],
+    "apps/server/src/agents/dsh/task.ts": [
+      "DshTask",
+      "DshTaskAccounting"
+    ],
+    "apps/server/src/agents/probe.ts": [
+      "PROBE_IMAGE_JPEG_BASE64",
+      "PROBE_MAX_OUTPUT_TOKENS",
+      "PROBE_RESULT_SCHEMA",
+      "PROBE_STOP_TOOL",
+      "PROBE_TEXT_PAYLOAD",
+      "ProbeAgentRuntimeOptions",
+      "probeImage"
+    ],
+    "apps/server/src/analysis/knowledge-session.ts": [
+      "AnalysisAccounting",
+      "DOCUMENT_ANALYSIS_METHOD",
+      "DOCUMENT_ANALYSIS_VERSION"
+    ],
+    "apps/server/src/analysis/processor-text.ts": [
+      "exactFields"
+    ],
+    "apps/server/src/analysis/processor.ts": [
+      "ProcessorOutput"
+    ],
+    "apps/server/src/analysis/summary-response.ts": [
+      "KnowledgeCallAccounting"
+    ],
+    "apps/server/src/application/agent-traces.ts": [
+      "AgentTraceFinishedUsage"
+    ],
+    "apps/server/src/application/jobs/processing.ts": [
+      "JobPauseInfo",
+      "ProcessingRuntime"
+    ],
+    "apps/server/src/application/jobs/service.ts": [
+      "ExecutionRunOptions",
+      "ExecutionTwoLaneRunOptions",
+      "TwoLaneTargetHandler"
+    ],
+    "apps/server/src/application/operations.ts": [
+      "operationScope"
+    ],
+    "apps/server/src/application/portal-gate.ts": [
+      "QUOTA_CATEGORIES"
+    ],
+    "apps/server/src/archive/arrangement-service.ts": [
+      "ARRANGEMENT_TOOLS",
+      "BREAK_SYSTEM",
+      "copyrightCut"
+    ],
+    "apps/server/src/archive/format-normalize.ts": [
+      "FormatEdit",
+      "TABLE_NOTE_RULE"
+    ],
+    "apps/server/src/archive/preprocess.ts": [
+      "chromeTextKey"
+    ],
+    "apps/server/src/archive/render-legacy.ts": [
+      "LeafSourceMap"
+    ],
+    "apps/server/src/archive/text-session.ts": [
+      "ArchiveTextRetryHint",
+      "TEXT_TOOL_MAX_BYTES"
+    ],
+    "apps/server/src/bootstrap/workbench.ts": [
+      "ProductionWorkbenchOptions"
+    ],
+    "apps/server/src/browser/article-session.ts": [
+      "BrowserArticleBudget",
+      "BrowserArticleBudgetRemaining",
+      "BrowserArticleClockSnapshot"
+    ],
+    "apps/server/src/browser/boundary.ts": [
+      "BrowserArticleGoal",
+      "BrowserHostAvailability"
+    ],
+    "apps/server/src/browser/decision.ts": [
+      "BrowserAgentTurn"
+    ],
+    "apps/server/src/browser/resources.ts": [
+      "BrowserDownloadResourceCode"
+    ],
+    "apps/server/src/browser/screencast.ts": [
+      "jpegDimensions"
+    ],
+    "apps/server/src/browser/transfer.ts": [
+      "CandidateRepository"
+    ],
+    "apps/server/src/cli/config-ui.ts": [
+      "ConfigUiOptions"
+    ],
+    "apps/server/src/cli/portal-resource-ipc.ts": [
+      "PortalResourceServerCommand"
+    ],
+    "apps/server/src/configuration/account-layer.ts": [
+      "AccountLayerToml",
+      "AccountParsingSource",
+      "ResolvedAccountServicePlan",
+      "SynthesizedConfigurationResult",
+      "buildAvailableModelsForMember",
+      "deriveLegacyServices",
+      "effectiveLayeredRevision",
+      "parseAccountModelSelection",
+      "renderAccountLayerToml",
+      "sanitizeReadinessForMember"
+    ],
+    "apps/server/src/configuration/credentials.ts": [
+      "CredentialFieldPreview",
+      "CredentialGrant",
+      "CredentialOperation",
+      "CredentialPreview",
+      "parseAccountCredentialText"
+    ],
+    "apps/server/src/configuration/egress.ts": [
+      "NetworkRequester"
+    ],
+    "apps/server/src/configuration/index.ts": [
+      "AnalyzeConfig",
+      "BrowserPolicyOverride",
+      "ConfigurationReadHooks",
+      "ParsingConfig",
+      "PathsConfig",
+      "ProviderConfig",
+      "SourceSelection",
+      "SourcesConfig",
+      "TagsConfig"
+    ],
+    "apps/server/src/configuration/source-state.ts": [
+      "SourceFileIdentity",
+      "SourceStateCache"
+    ],
+    "apps/server/src/configuration/sources.ts": [
+      "SourceTestDispatcher",
+      "sourceCapabilities"
+    ],
+    "apps/server/src/configuration/startup-preflight.ts": [
+      "ConfigurationStartupPreflightCode"
+    ],
+    "apps/server/src/document/annotations.ts": [
+      "structureMethod"
+    ],
+    "apps/server/src/document/draft-builder.ts": [
+      "DRAFT_COMPARISON",
+      "DraftBuildOptions",
+      "currentDraftMethod",
+      "draftDocumentId"
+    ],
+    "apps/server/src/document/draft-publication.ts": [
+      "DraftPublicationRequest"
+    ],
+    "apps/server/src/entry/bibliography-export.ts": [
+      "BibliographyExportLibrary"
+    ],
+    "apps/server/src/entry/citation-checkpoint.ts": [
+      "CitationPendingItem"
+    ],
+    "apps/server/src/entry/database-completion.ts": [
+      "DatabaseCompletionOptions",
+      "DatabaseCompletionPorts",
+      "DatabaseCompletionRequest",
+      "DatabaseCompletionTargetPorts"
+    ],
+    "apps/server/src/entry/doctor.ts": [
+      "StartupPart"
+    ],
+    "apps/server/src/entry/import-files.ts": [
+      "FileSettlement",
+      "UploadAttachmentHooks"
+    ],
+    "apps/server/src/entry/intake-file-items.ts": [
+      "pairIntakeFile"
+    ],
+    "apps/server/src/entry/library-transfer.ts": [
+      "ARTIFACT_CHUNK_BYTES"
+    ],
+    "apps/server/src/entry/literature-completion.ts": [
+      "CompletionAttempt",
+      "CompletionCommand",
+      "CompletionResult"
+    ],
+    "apps/server/src/entry/manual-pdf.ts": [
+      "IngestPdfStreamRequest"
+    ],
+    "apps/server/src/entry/processor-operations.ts": [
+      "ProcessorQuery"
+    ],
+    "apps/server/src/entry/proofread-save.ts": [
+      "saveProofread"
+    ],
+    "apps/server/src/layers/check.ts": [
+      "CheckedSection",
+      "LAYERS_SKIPPED_ROLES",
+      "LayersHeading",
+      "LayersSectionLine",
+      "MissingAnnotatableReason",
+      "keepTerms"
+    ],
+    "apps/server/src/layers/locate.ts": [
+      "QUOTE_FUZZY_EDITS",
+      "QUOTE_FUZZY_MIN",
+      "QuoteMiss",
+      "QuoteRange",
+      "normalizeQuote"
+    ],
+    "apps/server/src/layers/read.ts": [
+      "LAYERS_KIND_LABELS",
+      "LAYERS_RELATION_LABELS",
+      "LayersReadContext"
+    ],
+    "apps/server/src/literature/article-identity.ts": [
+      "ArticleIdentityAcceptanceError"
+    ],
+    "apps/server/src/literature/artifacts.ts": [
+      "ArtifactRepository",
+      "VerifiedArtifactStore"
+    ],
+    "apps/server/src/literature/attachments.ts": [
+      "AddAttachmentFileForIntakeResult",
+      "AddAttachmentFileResult",
+      "AddAttachmentStreamInput",
+      "resolveAttachmentMediaType"
+    ],
+    "apps/server/src/literature/bibliography-import.ts": [
+      "bibliographyText"
+    ],
+    "apps/server/src/literature/bibliography.ts": [
+      "BibliographyStreamEncoder"
+    ],
+    "apps/server/src/literature/endnote-import.ts": [
+      "EndnoteRecord"
+    ],
+    "apps/server/src/literature/file-clues.ts": [
+      "FirstPageLine",
+      "ORIGINAL_TEXT_MAX_PAGES",
+      "OriginalTextPages",
+      "stripRelatedArticlesLines"
+    ],
+    "apps/server/src/literature/import-adapters.ts": [
+      "nativeImportAdapter"
+    ],
+    "apps/server/src/literature/intake-recognition.ts": [
+      "PLACEHOLDER_TITLES",
+      "PLACEHOLDER_TITLE_PREFIXES",
+      "RecognitionClues",
+      "RecognitionSources",
+      "RecognizedCandidate"
+    ],
+    "apps/server/src/literature/lookup-adapter.ts": [
+      "LookupLine",
+      "LookupLinesError"
+    ],
+    "apps/server/src/literature/metadata-agent.ts": [
+      "MetadataProposalCheckResult",
+      "MetadataProposeScope"
+    ],
+    "apps/server/src/literature/metadata-fields.ts": [
+      "isOriginalTextEvidence",
+      "metadataValuesEqual"
+    ],
+    "apps/server/src/literature/metadata-rules.ts": [
+      "isOriginalTextObservation"
+    ],
+    "apps/server/src/literature/metadata-service.ts": [
+      "MetadataFieldSnapshot"
+    ],
+    "apps/server/src/literature/metadata-types.ts": [
+      "SourceTypeMapping"
+    ],
+    "apps/server/src/literature/pdf-page-frames.ts": [
+      "PdfPageFrameError"
+    ],
+    "apps/server/src/literature/possible-duplicates.ts": [
+      "PossibleDuplicate",
+      "PrefetchedDuplicateCandidates"
+    ],
+    "apps/server/src/literature/recognition-adoption.ts": [
+      "RecognitionAdoption",
+      "RecognitionRecord"
+    ],
+    "apps/server/src/literature/small-xml.ts": [
+      "XmlReadError"
+    ],
+    "apps/server/src/literature/zotero-adapter.ts": [
+      "zoteroExtraIdentifiers"
+    ],
+    "apps/server/src/literature/zotero-annotations.ts": [
+      "markText"
+    ],
+    "apps/server/src/mcp/http.ts": [
+      "MCP_HTTP_LIMITS"
+    ],
+    "apps/server/src/mcp/image-content.ts": [
+      "FormatMcpImageInput",
+      "MCP_IMAGE_JPEG_QUALITY",
+      "MCP_IMAGE_MAX_EDGE",
+      "MCP_IMAGE_SUPPORTED_MIME_TYPES",
+      "McpImageMimeType",
+      "McpImageSource"
+    ],
+    "apps/server/src/mcp/pdf-upload.ts": [
+      "PdfUploadError"
+    ],
+    "apps/server/src/mcp/tools.ts": [
+      "HttpOnDemandTopic"
+    ],
+    "apps/server/src/network/browser-proxy.ts": [
+      "BrowserProxyError",
+      "BrowserProxyOptions"
+    ],
+    "apps/server/src/network/connection.ts": [
+      "VerifiedConnection"
+    ],
+    "apps/server/src/network/probe.ts": [
+      "PROBE_LIMITS",
+      "PROBE_SCOPE",
+      "PROBE_TIMEOUT_MS",
+      "ReadOnlyProbeRequest"
+    ],
+    "apps/server/src/parsing/article-identity.ts": [
+      "ArticleIdentityRepository"
+    ],
+    "apps/server/src/parsing/backends/mineru/health.ts": [
+      "MinerUHealthReport"
+    ],
+    "apps/server/src/proofread/clean.ts": [
+      "SENTENCE_ENDINGS"
+    ],
+    "apps/server/src/proofread/correction.ts": [
+      "CORRECTION_METHOD"
+    ],
+    "apps/server/src/proofread/leaf-corrections.ts": [
+      "retainedPageSuspects"
+    ],
+    "apps/server/src/proofread/normalize.ts": [
+      "SemanticTokens",
+      "UNIT_EQUIVALENTS"
+    ],
+    "apps/server/src/proofread/page-service.ts": [
+      "PageProofreadResult",
+      "PageProofreadRetryTiming"
+    ],
+    "apps/server/src/proofread/sequence.ts": [
+      "MatchingBlock",
+      "Opcode"
+    ],
+    "apps/server/src/providers/contracts.ts": [
+      "DEFAULT_POLICY",
+      "ProviderSourceField",
+      "ProviderSourceFixture"
+    ],
+    "apps/server/src/providers/crossref/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/datacite/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/openalex/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/openalex/metadata.ts": [
+      "sanitizeOpenAlexSearchQuery"
+    ],
+    "apps/server/src/providers/opencitations/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/plos/definition.ts": [
+      "definition",
+      "services"
+    ],
+    "apps/server/src/providers/sci-hub/definition.ts": [
+      "services"
+    ],
+    "apps/server/src/providers/semantic-scholar/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/shared/acquisition-locators.ts": [
+      "requestHints"
+    ],
+    "apps/server/src/providers/shared/metadata-record.ts": [
+      "authors"
+    ],
+    "apps/server/src/providers/springer/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/providers/web-of-science/definition.ts": [
+      "definition"
+    ],
+    "apps/server/src/retrieval/index.ts": [
+      "RETRIEVAL_UNIT_RULE",
+      "contextUnits",
+      "metadataIndexBody"
+    ],
+    "apps/server/src/retrieval/query.ts": [
+      "MaterialCandidateSession",
+      "MaterialIndexSnapshot"
+    ],
+    "apps/server/src/retrieval/refresh.ts": [
+      "IndexRuleProbe"
+    ],
+    "apps/server/src/storage/files/publication.ts": [
+      "FilePublicationRetryError"
+    ],
+    "apps/server/src/storage/files/reader.ts": [
+      "FileRangeScope"
+    ],
+    "apps/server/src/storage/files/reclamation.ts": [
+      "ArtifactReclamationError",
+      "ReclamationOptions",
+      "ReclamationRepository"
+    ],
+    "apps/server/src/storage/files/recovery.ts": [
+      "ArtifactRecoveryError",
+      "ReclamationTicket"
+    ],
+    "apps/server/src/storage/files/staging.ts": [
+      "StagingIdentity"
+    ],
+    "apps/server/src/storage/processor-results.ts": [
+      "ResolvedProcessorEvidence"
+    ],
+    "apps/server/src/storage/raw-parsing.ts": [
+      "StoredRawParseStatus"
+    ],
+    "apps/server/src/storage/retrieval-refresh.ts": [
+      "IndexRefreshState"
+    ],
+    "apps/server/src/storage/sqlite/archive-reference-engine.ts": [
+      "ACTIVE_ARCHIVE_REFERENCE_SUPPORT",
+      "archiveReferenceSupports",
+      "publishArchiveReferences"
+    ],
+    "apps/server/src/storage/sqlite/errors.ts": [
+      "DocumentCommitError",
+      "sqliteStorageFull"
+    ],
+    "apps/server/src/storage/sqlite/extraction-engine.ts": [
+      "ExtractionStorageFailure"
+    ],
+    "apps/server/src/storage/sqlite/filter-engine.ts": [
+      "runFilterStorage"
+    ],
+    "apps/server/src/storage/sqlite/folder-engine.ts": [
+      "FOLDER_DESCENDANTS_SQL",
+      "addFolderMemberInTransaction",
+      "folderPathsForLiterature",
+      "isFolderVisible",
+      "libraryMembership"
+    ],
+    "apps/server/src/storage/sqlite/literature-bibliographies.ts": [
+      "readLiteratureBibliographies"
+    ],
+    "apps/server/src/storage/sqlite/read-lanes.ts": [
+      "SHORT_READ_LIMIT_MS"
+    ],
+    "apps/server/src/storage/sqlite/repositories.ts": [
+      "ObservationIdentifier",
+      "ProviderRelationEndpoint",
+      "ReferenceSupport",
+      "RepositoryError"
+    ],
+    "apps/server/src/storage/synthetic-scope.ts": [
+      "SYNTHETIC_CATALOG_MARKER_FILE",
+      "SyntheticCatalogBasis",
+      "SyntheticCatalogScope",
+      "SyntheticScopeCode",
+      "SyntheticScopeError"
+    ],
+    "apps/server/src/translation/cache.ts": [
+      "CachedTranslation"
+    ],
+    "apps/server/src/translation/translated-page-layout.ts": [
+      "ColumnBand",
+      "VisualLine",
+      "buildVisualLines",
+      "compactNormalizedText",
+      "detectColumnBands",
+      "orderedMatchCount"
+    ],
+    "apps/server/src/translation/translated-page.ts": [
+      "ArrangementContinuationInput",
+      "BuildTranslatedPageResult",
+      "BuildTranslatedPageWindowResult",
+      "TRANSLATED_PAGE_WINDOW_SIZE",
+      "TranslatedPageCacheMeta",
+      "TranslatedPageMaterialResolution",
+      "TranslatedPageMaterialResolver",
+      "buildTranslatedPageWindow",
+      "parseTranslatedPagesParam",
+      "parseTranslatedSinglePageParam"
+    ],
+    "apps/server/src/workbench/account-store.ts": [
+      "ACCOUNTS_DB_FILE",
+      "ACCOUNT_PASSWORD_MAX_BYTES",
+      "ACCOUNT_PASSWORD_MIN_BYTES",
+      "ACCOUNT_SESSION_LIMIT",
+      "ACCOUNT_USERNAME_MAX_BYTES",
+      "ADMIN_DEFAULT_DISPLAY_NAME",
+      "ADMIN_DEFAULT_USERNAME",
+      "AGENT_KEY_LIMIT",
+      "AGENT_KEY_NAME_MAX_BYTES",
+      "AGENT_KEY_RE",
+      "AccountAuditItem",
+      "AccountAuditPage",
+      "AccountDefaultQuotas",
+      "AccountQuotaLimitSource",
+      "AccountSessionRecord",
+      "AccountStatus",
+      "AccountUsageCategorySummary",
+      "AgentKeyRecord",
+      "AuthenticatedAccountSession",
+      "AuthenticatedAgentKey",
+      "OpenAccountStoreOptions",
+      "RecordUsageInput",
+      "recentYearMonths"
+    ],
+    "apps/server/src/workbench/attachment-bytes.ts": [
+      "AttachmentBytesRequest",
+      "attachmentResponseHeaders",
+      "sanitizeDownloadFilename"
+    ],
+    "apps/server/src/workbench/data-root-fs.ts": [
+      "DataRootDiskSpace",
+      "DataRootFsCheckResult",
+      "DataRootValidationResult",
+      "LOCAL_FILESYSTEM_TYPES",
+      "MountInfoEntry"
+    ],
+    "apps/server/src/workbench/http.ts": [
+      "WorkbenchWorkspace"
+    ],
+    "apps/server/src/workbench/library-stats.ts": [
+      "ACCOUNTS_LIBRARY_STATS_FILE",
+      "LIBRARY_DISK_MEASURE_BATCH_SIZE",
+      "LibraryStatsServiceOptions",
+      "MeasureDiskUsageOptions",
+      "PersistedAccountLibraryStats"
+    ],
+    "apps/server/src/workbench/machine-client.ts": [
+      "WORKBENCH_READ_OPERATIONS",
+      "WORKBENCH_WRITE_OPERATIONS"
+    ],
+    "apps/server/src/workbench/machine-http.ts": [
+      "MachineHttpError",
+      "MachineHttpErrorCode",
+      "WebKeyVerifier"
+    ],
+    "apps/server/src/workbench/portal-http.ts": [
+      "PortalAccountManager",
+      "PortalAccountUsagePayload",
+      "PortalDataRootUpdateResult",
+      "PortalHttpOptions"
+    ],
+    "apps/server/src/workbench/portal-proxy.ts": [
+      "buildUpstreamHeaders"
+    ],
+    "apps/server/src/workbench/portal-resources.ts": [
+      "PortalPoolSnapshot",
+      "PortalResourceLimits",
+      "PortalResourcesSnapshot"
+    ],
+    "apps/server/src/workbench/screencast-relay.ts": [
+      "ScreencastRelayOptions"
+    ],
+    "apps/server/src/workbench/shared-view.ts": [
+      "SharedShowValidator",
+      "SharedViewError",
+      "SharedViewServiceOptions"
+    ],
+    "apps/server/src/workbench/socket-path.ts": [
+      "ResolvedAccountSocketPath"
+    ],
+    "apps/server/src/workbench/synthetic-screencast.ts": [
+      "SyntheticScreencastScenario"
+    ],
+    "apps/server/src/workbench/web-key.ts": [
+      "ResolvedWebKey",
+      "WEB_KEY_FILE"
+    ],
+    "apps/web/src/app/components/actions.tsx": [
+      "ButtonProps",
+      "ConfirmOptions",
+      "DialogProps"
+    ],
+    "apps/web/src/app/components/content.tsx": [
+      "MasterGroup",
+      "Toast",
+      "ToastMessage"
+    ],
+    "apps/web/src/app/components/fields.tsx": [
+      "Field",
+      "FieldProps",
+      "FieldWidth",
+      "SelectOption",
+      "TextFieldProps"
+    ],
+    "apps/web/src/app/components/navigation.tsx": [
+      "MenuTrigger",
+      "TabItem",
+      "TabsProps"
+    ],
+    "apps/web/src/app/components/rows.tsx": [
+      "SaveState"
+    ],
+    "apps/web/src/app/components/status.ts": [
+      "taskTone"
+    ],
+    "apps/web/src/app/components/table.tsx": [
+      "DataTableProps"
+    ],
+    "apps/web/src/app/data/accounts.ts": [
+      "AuditItem",
+      "DataRoot",
+      "UsageHistory",
+      "UsageMonth",
+      "account"
+    ],
+    "apps/web/src/app/data/acquisition-wording.ts": [
+      "AcquisitionRouteState",
+      "routeStatus"
+    ],
+    "apps/web/src/app/data/api.ts": [
+      "Workspace"
+    ],
+    "apps/web/src/app/data/attachments.ts": [
+      "AttachmentCounts",
+      "TextKind",
+      "attachmentBytesPath",
+      "listAttachments"
+    ],
+    "apps/web/src/app/data/auth.ts": [
+      "Credentials",
+      "LibraryProblem",
+      "LoginStatus"
+    ],
+    "apps/web/src/app/data/browser-sessions.ts": [
+      "BrowserSession",
+      "signOutEveryBrowser"
+    ],
+    "apps/web/src/app/data/citations.ts": [
+      "CitationEdge",
+      "CitationNetworkOptions",
+      "CitationNode",
+      "CitationQueryCoverage",
+      "CitationTruncation"
+    ],
+    "apps/web/src/app/data/drop-target.ts": [
+      "LAYOUT_WORDS"
+    ],
+    "apps/web/src/app/data/imports.ts": [
+      "IntakeDisposition",
+      "IntakeFileState",
+      "Recognition",
+      "RuledKind"
+    ],
+    "apps/web/src/app/data/intake-batches.ts": [
+      "COLLECTING_STATES",
+      "listIntakeBatches",
+      "readBatchesByState"
+    ],
+    "apps/web/src/app/data/intake-drop.ts": [
+      "DropOptions",
+      "SkippedListing",
+      "SortedDrop",
+      "unreadable"
+    ],
+    "apps/web/src/app/data/intake-progress.ts": [
+      "PlanOptions",
+      "followIntake",
+      "importedText",
+      "plannedTitle",
+      "readRecognition",
+      "startIntake"
+    ],
+    "apps/web/src/app/data/intake-upload.ts": [
+      "FileRoutes",
+      "SendEvents",
+      "transient"
+    ],
+    "apps/web/src/app/data/intake-words.ts": [
+      "PhaseOf"
+    ],
+    "apps/web/src/app/data/library.ts": [
+      "LibraryView",
+      "SCAN_INCOMPLETE_MEMBERS_REASON",
+      "SCAN_INCOMPLETE_REASON"
+    ],
+    "apps/web/src/app/data/material-states.ts": [
+      "MaterialCategory"
+    ],
+    "apps/web/src/app/data/preferences.ts": [
+      "resolveTheme"
+    ],
+    "apps/web/src/app/data/processor-results.ts": [
+      "transferProcessor"
+    ],
+    "apps/web/src/app/data/progress-tasks.ts": [
+      "TaskEnding",
+      "stopAction"
+    ],
+    "apps/web/src/app/data/progress.ts": [
+      "ProgressListing",
+      "ProgressPatch",
+      "ProgressSnapshot",
+      "ProgressState"
+    ],
+    "apps/web/src/app/data/query.tsx": [
+      "queryKeys"
+    ],
+    "apps/web/src/app/data/reading-status.ts": [
+      "parseReadingStatus"
+    ],
+    "apps/web/src/app/data/saved-filters.ts": [
+      "BrowserFilter",
+      "browserFiltersKey"
+    ],
+    "apps/web/src/app/data/shared-show-progress.ts": [
+      "ShowContext"
+    ],
+    "apps/web/src/app/data/shared-view.ts": [
+      "SharedPartName",
+      "resumeSharedView"
+    ],
+    "apps/web/src/app/data/supplement.ts": [
+      "SupplementOutcome"
+    ],
+    "apps/web/src/app/data/url.ts": [
+      "ReaderLayer",
+      "UrlState"
+    ],
+    "apps/web/src/app/data/wire.ts": [
+      "ReferencePageWire",
+      "envelopeList",
+      "optionalString",
+      "referencePage"
+    ],
+    "apps/web/src/app/features/archive/RegionPreview.tsx": [
+      "RegionToggle"
+    ],
+    "apps/web/src/app/features/bibliography/Bibliography.tsx": [
+      "materialState"
+    ],
+    "apps/web/src/app/features/intake/Discovery.tsx": [
+      "citationScope",
+      "discoverySources"
+    ],
+    "apps/web/src/app/features/intake/IntakeRecords.tsx": [
+      "pdfSentence",
+      "recordCounts",
+      "requestText",
+      "startedBy",
+      "timeText"
+    ],
+    "apps/web/src/app/features/intake/Withdrawal.tsx": [
+      "KEEP_REASONS"
+    ],
+    "apps/web/src/app/features/library/Folders.tsx": [
+      "LibraryRoot",
+      "openRecent",
+      "openTrash"
+    ],
+    "apps/web/src/app/features/library/Trash.tsx": [
+      "DeletionRequest",
+      "deletedPlace"
+    ],
+    "apps/web/src/app/features/library/Uncollect.tsx": [
+      "LibraryRemovalRequest"
+    ],
+    "apps/web/src/app/features/library/conditions.ts": [
+      "QueryCondition"
+    ],
+    "apps/web/src/app/features/processing/ProcessingPage.tsx": [
+      "PROCESSING_TABS",
+      "ProcessingTab",
+      "processingTabs"
+    ],
+    "apps/web/src/app/features/processing/form.ts": [
+      "FieldDraft",
+      "Submission"
+    ],
+    "apps/web/src/app/features/reader/ReaderBibliography.tsx": [
+      "publisherPage"
+    ],
+    "apps/web/src/app/features/reader/ReaderOutline.tsx": [
+      "ReaderOutlineFigure"
+    ],
+    "apps/web/src/app/features/reader/ReaderPageHeader.tsx": [
+      "HeaderLayer",
+      "runningJournal"
+    ],
+    "apps/web/src/app/features/reader/ReaderPreparing.tsx": [
+      "PreparingProgress",
+      "PreparingStore"
+    ],
+    "apps/web/src/app/features/reader/attachments/AttachmentsTab.tsx": [
+      "rowDetail",
+      "rowName"
+    ],
+    "apps/web/src/app/features/reader/attachments/Leaf.tsx": [
+      "TABLE_ROWS",
+      "parseTable",
+      "snapshotDocument"
+    ],
+    "apps/web/src/app/features/reader/attachments/actions.tsx": [
+      "childName"
+    ],
+    "apps/web/src/app/features/reader/attachments/leaf-pdf.ts": [
+      "LeafPdfBindings"
+    ],
+    "apps/web/src/app/features/reader/attachments/note-blocks.ts": [
+      "NoteBlockKind"
+    ],
+    "apps/web/src/app/features/reader/attachments/note-draft.ts": [
+      "NoteConflict",
+      "NoteDraftClock",
+      "NoteDraftLeave",
+      "NoteDraftOwner",
+      "NotePhase",
+      "cleanBody",
+      "cleanTitle",
+      "keptBody",
+      "keptTitle"
+    ],
+    "apps/web/src/app/features/reader/engines.ts": [
+      "EngineRequest",
+      "ReaderBindings",
+      "ReaderEngines",
+      "UiSetters",
+      "ViewKind",
+      "emptyUi"
+    ],
+    "apps/web/src/app/features/reader/input/balls.ts": [
+      "BallSide"
+    ],
+    "apps/web/src/app/features/reader/input/commands.ts": [
+      "CommandDefinition",
+      "KeyScope",
+      "chordAllowed",
+      "chordMatches"
+    ],
+    "apps/web/src/app/features/reader/input/context-menu.ts": [
+      "DESK",
+      "MenuEntry",
+      "TargetProbe",
+      "formulaSource"
+    ],
+    "apps/web/src/app/features/reader/input/reading-layout.ts": [
+      "ReadingLayout"
+    ],
+    "apps/web/src/app/features/reader/input/scale.ts": [
+      "PDF_SCALE",
+      "PdfZoom",
+      "WheelCount",
+      "WheelInput"
+    ],
+    "apps/web/src/app/features/reader/input/use-reader-input.tsx": [
+      "MarksMenu",
+      "ReaderInputBindings",
+      "tableText"
+    ],
+    "apps/web/src/app/features/reader/input/use-reading-scale.ts": [
+      "ScaleTarget"
+    ],
+    "apps/web/src/app/features/reader/marks/margin.ts": [
+      "MarginItem"
+    ],
+    "apps/web/src/app/features/reader/marks/use-marks.ts": [
+      "MarkDraft",
+      "MarkPatch"
+    ],
+    "apps/web/src/app/features/reader/proofread-text.ts": [
+      "EditorSegment"
+    ],
+    "apps/web/src/app/features/reader/spine.ts": [
+      "SpineSegment",
+      "SpineTick",
+      "TickKind"
+    ],
+    "apps/web/src/app/features/reader/translation/fulltext-layer.ts": [
+      "KEPT_NOTE",
+      "OVERFLOW_NOTE",
+      "PrintedText",
+      "TranslatedBlock",
+      "words"
+    ],
+    "apps/web/src/app/features/reader/translation/twin-links.ts": [
+      "LinkItem",
+      "joinLines",
+      "layAnchor",
+      "wordsUnder"
+    ],
+    "apps/web/src/app/features/reader/translation/typeset.ts": [
+      "CEILING",
+      "LAST_LEADING",
+      "applyFit",
+      "fitPage",
+      "paintRuns"
+    ],
+    "apps/web/src/app/features/reader/translation/use-fulltext.ts": [
+      "FullTextProgress",
+      "ReaderFullText"
+    ],
+    "apps/web/src/app/features/reader/translation/use-translation.ts": [
+      "TranslationSettings",
+      "translationFailure"
+    ],
+    "apps/web/src/app/features/retrieval/IndexLine.tsx": [
+      "useRewriteLibrarySearch"
+    ],
+    "apps/web/src/app/features/sample/state.ts": [
+      "DemoEvent"
+    ],
+    "apps/web/src/app/features/settings/Network.tsx": [
+      "NetworkRoutes",
+      "isLocalService",
+      "noRoutes"
+    ],
+    "apps/web/src/app/features/settings/ThemePicker.tsx": [
+      "ThemeTimeSelect"
+    ],
+    "apps/web/src/app/features/settings/configuration-data.ts": [
+      "MODEL_REASONING"
+    ],
+    "apps/web/src/app/features/settings/configuration.tsx": [
+      "FieldKey"
+    ],
+    "apps/web/src/app/features/settings/locked.ts": [
+      "SettingsLocked"
+    ],
+    "apps/web/src/app/features/settings/models.ts": [
+      "Assignment",
+      "AssignmentValue",
+      "ProbeRecord",
+      "REMOTE_ONLY",
+      "Via",
+      "Work",
+      "originOf"
+    ],
+    "apps/web/src/app/features/tasks/SourceResults.tsx": [
+      "BarList"
+    ],
+    "apps/web/src/app/features/tasks/TaskPage.tsx": [
+      "TASK_TABS",
+      "TaskTab",
+      "useActiveTaskCount"
+    ],
+    "apps/web/src/app/features/tasks/TaskRun.tsx": [
+      "useTaskRun"
+    ],
+    "apps/web/src/app/motion/index.tsx": [
+      "MotionPreference",
+      "MotionPreset",
+      "motionParameters",
+      "presets"
+    ],
+    "apps/web/src/app/motion/templates.tsx": [
+      "PresenceEntry"
+    ],
+    "apps/web/src/app/shell/ProgressArea.tsx": [
+      "FOLD_AFTER_MS"
+    ],
+    "apps/web/src/reading/aligned.ts": [
+      "connected",
+      "pairAt",
+      "showPair"
+    ],
+    "apps/web/src/reading/anchor.ts": [
+      "Area",
+      "Box",
+      "PdfPlace",
+      "READING_LINE",
+      "TextPlace"
+    ],
+    "apps/web/src/reading/contract.ts": [
+      "PdfPageLinks",
+      "ReaderResourceEntry"
+    ],
+    "apps/web/src/reading/layers/change.ts": [
+      "LayerChangeRequest"
+    ],
+    "apps/web/src/reading/layers/contract.ts": [
+      "LayersUnavailable",
+      "layersRefusal"
+    ],
+    "apps/web/src/reading/layers/leaf.ts": [
+      "Leaf",
+      "OutlineItem",
+      "copyOf",
+      "endHTML",
+      "keywordsHTML",
+      "titleHTML"
+    ],
+    "apps/web/src/reading/layers/view.ts": [
+      "LayerFind",
+      "LayersViewOptions"
+    ],
+    "apps/web/src/reading/mark-locate.ts": [
+      "Located"
+    ],
+    "apps/web/src/reading/mark-relocate.ts": [
+      "Grade",
+      "Material",
+      "PartMap",
+      "Relocated",
+      "ownAnchor"
+    ],
+    "apps/web/src/reading/pdf-links.ts": [
+      "LinkTarget",
+      "PdfLink",
+      "PdfLinkOptions",
+      "doiOf",
+      "pageLinks",
+      "resolveDest",
+      "webLink"
+    ],
+    "apps/web/src/reading/pdf-targets.ts": [
+      "EntryRule",
+      "Named",
+      "captionRun",
+      "referenceBox"
+    ],
+    "apps/web/src/reading/probe.ts": [
+      "ReaderProbeCounts"
+    ],
+    "apps/web/src/reading/reference-targets.ts": [
+      "ReferenceTarget"
+    ],
+    "apps/web/src/reading/source.ts": [
+      "FixedDocumentSource",
+      "sourceParameterKeys"
+    ],
+    "apps/web/src/reading/state.ts": [
+      "ReadingMemory"
+    ],
+    "apps/web/src/reading/transport.ts": [
+      "AnnotationText"
+    ]
+  }
+}
