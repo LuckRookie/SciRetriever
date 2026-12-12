@@ -390,7 +390,14 @@ async function createTwoLaneEnv(
       },
       metadata: {
         build: async (input, signal) => {
-          await hooks.onStep?.("metadata", input.literature_id, signal);
+          const litId =
+            typeof input === "object" &&
+            input !== null &&
+            "literature_id" in input &&
+            typeof input.literature_id === "string"
+              ? input.literature_id
+              : "";
+          await hooks.onStep?.("metadata", litId, signal);
           return {
             status: "done",
             missing: [],
@@ -402,7 +409,14 @@ async function createTwoLaneEnv(
       },
       references: {
         build: async (input, signal) => {
-          await hooks.onStep?.("references", input.literature_id, signal);
+          const litId =
+            typeof input === "object" &&
+            input !== null &&
+            "literature_id" in input &&
+            typeof input.literature_id === "string"
+              ? input.literature_id
+              : "";
+          await hooks.onStep?.("references", litId, signal);
           return {
             total: 1,
             usage: { calls: 0, input_tokens: 0, output_tokens: 0 },
@@ -413,7 +427,14 @@ async function createTwoLaneEnv(
       },
       tags: {
         build: async (input, signal) => {
-          await hooks.onStep?.("tags", input.literature_id, signal);
+          const litId =
+            typeof input === "object" &&
+            input !== null &&
+            "literature_id" in input &&
+            typeof input.literature_id === "string"
+              ? input.literature_id
+              : "";
+          await hooks.onStep?.("tags", litId, signal);
           return {
             usage: { calls: 1, input_tokens: 10, output_tokens: 10 },
           } as unknown as Awaited<ReturnType<ArchiveRuntime["tags"]["build"]>>;

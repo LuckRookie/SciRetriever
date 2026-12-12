@@ -51,7 +51,18 @@ describe.each(FILES)("CNKI %s", (file, format) => {
     ]);
     // Online-first records carry no year; a newspaper only a date.
     expect(m.map((r) => r.publication_year)).toEqual([
-      null, 2026, 2026, 2026, 2026, null, 2026, 2026, 2026, 2025, 2022, 2019,
+      null,
+      2026,
+      2026,
+      2026,
+      2026,
+      null,
+      2026,
+      2026,
+      2026,
+      2025,
+      2022,
+      2019,
     ]);
     expect(m[3]!.publication_date).toBe("2026-11-04");
     expect(m[0]!.authors.map((a) => a.display_name)).toEqual([
@@ -98,7 +109,17 @@ describe.each(FILES)("CNKI %s", (file, format) => {
     expect(m[9]!.venue).toBe("2025年中国家用电器技术大会");
     // `<正>` marks the opening of the body, not an abstract: none is kept.
     expect(m.map((r) => r.abstract === null)).toEqual([
-      false, false, true, true, true, true, false, false, false, false, false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
       false,
     ]);
   });
@@ -137,9 +158,7 @@ it("imports both files into one library without duplicates", async () => {
       "cli",
     );
     expect(second.format).toBe("noteexpress");
-    expect(second.items.filter((i) => i.disposition === "created")).toEqual(
-      [],
-    );
+    expect(second.items.filter((i) => i.disposition === "created")).toEqual([]);
     const found = (await app.library.search({ query: {} })).items;
     expect(found).toHaveLength(12);
   } finally {

@@ -325,7 +325,7 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await expect
       .poll(async () => (await taskState(first)).job.status, {
         timeout: 60_000,
-        intervals: [500],
+        interval: 500,
       })
       .toBe("completed");
     const page = alice.page;
@@ -362,7 +362,7 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await expect
       .poll(async () => (await taskState(second)).pause_reason, {
         timeout: 60_000,
-        intervals: [500],
+        interval: 500,
       })
       .toBe("quota-exhausted");
     // Another browser of Alice's has not closed the line: it says 已用完.
@@ -425,13 +425,13 @@ it("shows a member's 本月用量, the 80% line on the task page, a task paused 
     await expect
       .poll(
         () => detail.locator(".task-detail-header .ui-badge").textContent(),
-        { timeout: 30_000, intervals: [250] },
+        { timeout: 30_000, interval: 250 },
       )
       .toBe("进行中");
     await expect
       .poll(async () => (await taskState(second)).job.status, {
         timeout: 60_000,
-        intervals: [500],
+        interval: 500,
       })
       .toBe("completed");
 

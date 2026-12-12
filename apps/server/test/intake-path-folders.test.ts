@@ -488,6 +488,8 @@ it("falls back to top-level when parent folder is deleted before admission, with
       placed: 1,
     });
     const w2 = await f.app.importSessions.withdraw(b2);
+    expect("remove" in w2.withdrawal).toBe(true);
+    if (!("remove" in w2.withdrawal)) throw new Error("expected remove report");
     expect(w2.withdrawal.remove.folders).toBe(1); // Only Branch2, NOT reused FallbackRoot!
     expect(w2.withdrawal.remove.literatures).toBe(1);
     const afterW2 = (await f.listFolders()).map((n) => n.name).sort();
@@ -510,6 +512,9 @@ it("falls back to top-level when parent folder is deleted before admission, with
     );
     await f.finishBatch(bStandalone);
     const wSolo = await f.app.importSessions.withdraw(bStandalone);
+    expect("remove" in wSolo.withdrawal).toBe(true);
+    if (!("remove" in wSolo.withdrawal))
+      throw new Error("expected remove report");
     expect(wSolo.withdrawal.remove.folders).toBe(2);
     expect(wSolo.withdrawal.remove.literatures).toBe(1);
     expect((await f.listFolders()).map((n) => n.name).sort()).toEqual([

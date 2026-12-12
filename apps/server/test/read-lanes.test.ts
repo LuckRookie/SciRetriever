@@ -510,7 +510,8 @@ it("wires a default read lane to createApplication and keeps indexRefresh short 
     expect(seen.get("retrieval.active")).toBe(databaseWorker);
     expect(seen.get("retrieval.ruleStatus")).toBe(databaseWorker);
     // Schedule an explicit refresh so IndexRefreshService reads revision() via database.
-    await app.maintenance!.scheduleIndexRefresh();
+    expect(app.maintenance!.scheduleIndexRefresh).toBeDefined();
+    await app.maintenance!.scheduleIndexRefresh!();
     expect(seen.get("retrieval.revision")).toBe(databaseWorker);
     await app.maintenance!.rebuildIndex();
     const beginWorker = seen.get("retrieval.beginGeneration");

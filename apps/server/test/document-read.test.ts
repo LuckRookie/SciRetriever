@@ -12,6 +12,7 @@ import { reactWorkbenchAssets } from "./react-workbench-fixture.js";
 import { chromium } from "playwright";
 import {
   parseAsset,
+  parseAssetId,
   parseProvenance,
   sha256,
   DOCUMENT_READ_MAX_EVIDENCE,
@@ -1227,11 +1228,9 @@ describe("bounded document and material reading", () => {
         .poll(async () => (await article.textContent())?.length ?? 0)
         .toBeGreaterThan(8192);
       await readerPanel(page);
-      await page
-        .locator(".reader-information")
-        .getByRole("button", { name: "技术详情", exact: true })
-        .click();
-      expect(await page.locator(".reader-information").innerText()).toContain(
+      // The version read is in “更多 → 复制诊断信息”, not on the panel
+      // (design core rule 8).
+      expect(await copiedDiagnostics(page)).toContain(
         receipt.document.document_version_id,
       );
       expect(failures).toEqual([]);
@@ -1326,11 +1325,9 @@ describe("bounded document and material reading", () => {
       await readerTool(page, "显示目录");
       expect(await page.locator(".reader-outline button").count()).toBe(0);
       await readerPanel(page);
-      await page
-        .locator(".reader-information")
-        .getByRole("button", { name: "技术详情", exact: true })
-        .click();
-      expect(await page.locator(".reader-information").innerText()).toContain(
+      // The version read is in “更多 → 复制诊断信息”, not on the panel
+      // (design core rule 8).
+      expect(await copiedDiagnostics(page)).toContain(
         receipt.document.document_version_id,
       );
       // Below 1440 px the panel floats over the desk (reading-experience
@@ -1477,17 +1474,14 @@ describe("bounded document and material reading", () => {
       });
       // The second synthetic cursor is not a real server cursor. Reuse the first
       // validated page as the resource descriptor source for this pagination probe.
+      // The text reads every page of the figure list before it lays out
+      // (the list itself is no longer a panel: its figures are in the
+      // outline, Owner 2026-12-12).
       await page.reload();
-      await readerPanel(page);
-      await page
-        // The material row names its label and count without a space between.
-        .getByRole("button", { name: /^图表资源\s*51 项$/ })
-        .click();
-      expect(await page.locator(".reader-resources button").count()).toBe(51);
-      expect(
-        await page.locator(".reader-resources button").last().innerText(),
-      ).toBe("fig-51.png");
-      expect(resourcePages).toBe(2);
+      await expect.poll(() => resourcePages, { timeout: 20_000 }).toBe(2);
+      await expect
+        .poll(() => page.locator(".reading-article").textContent())
+        .toContain("introduction without heading");
       await page.unroute("**/document-resources");
       expect(failures).toEqual([]);
     } finally {
@@ -1762,7 +1756,7 @@ describe("bounded document and material reading", () => {
       // Reading the replacement primary PDF populates the cache and reuses it across Range reads.
       const newSelector = {
         literature_id: lit,
-        asset_id: swapped.new_primary_asset_id,
+        asset_id: parseAssetId(swapped.new_primary_asset_id),
         asset_sha256: nextSha,
       };
       const nextFirst = await readHead(newSelector);
@@ -1776,3 +1770,20 @@ describe("bounded document and material reading", () => {
     }
   });
 });
+
+/** “更多 → 复制诊断信息”, and what it put on the clipboard. */
+async function copiedDiagnostics(
+  page: Awaited<
+    ReturnType<Awaited<ReturnType<typeof chromium.launch>>["newPage"]>
+  >,
+): Promise<string> {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(page.url()).origin,
+  });
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "复制诊断信息", exact: true })
+    .click();
+  await page.getByText("已复制诊断信息", { exact: true }).waitFor();
+  return page.evaluate(() => navigator.clipboard.readText());
+}

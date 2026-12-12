@@ -1,3 +1,4 @@
+import { sha256 } from "@sciretriever/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -715,17 +716,15 @@ describe("Worker acquire points for lane1, lane2, and browser pools", () => {
     const app = await createApplication(dir, {
       portalGate: gate,
       browserRuntimeAvailable: true,
-      browserAdmitNavigation: async () => ({
-        allowed: true,
-        normalizedUrl: "https://example.org/paper",
-      }),
+      browserAdmitNavigation: async () => "https://example.org/paper",
       browserHost: () => ({
         deliverCandidate: async () => {
           events.push("deliver");
           return {
             kind: "refused",
             code: "browser-no-pdf",
-            message: "synthetic",
+            reason: "synthetic",
+            retryable: false,
           };
         },
         close: async () => {
@@ -745,8 +744,13 @@ describe("Worker acquire points for lane1, lane2, and browser pools", () => {
       expect(host).not.toBeNull();
       const req: BrowserDeliveryRequest = {
         literature_id: "00000000-0000-0000-0000-000000000001",
+        identifier: "doi:10.5555/synthetic",
+        version: "published",
         start_url: "https://example.org/paper",
-        metadata_snapshot: { revision: 1, sha256: "a".repeat(64) },
+        metadata_snapshot: {
+          revision: 1,
+          sha256: await sha256(new TextEncoder().encode("synthetic-metadata")),
+        },
         signal: new AbortController().signal,
       };
       await host!.deliverCandidate(req);

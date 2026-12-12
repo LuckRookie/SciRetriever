@@ -330,13 +330,15 @@ describe("ADR 0079: archive failure skipping, skipped_steps, and resolve redo/ac
       // Retired CLI `jobs resolve` command is rejected.
       const cli = await runCli(["jobs", "resolve", "--request", "-"], {
         home: e.home,
-        stdin: Buffer.from(
-          JSON.stringify({
-            job_id: "job-1",
-            intervention_id: "int-1",
-            resolution: "continue",
-          }),
-        ),
+        stdin: (async function* () {
+          yield Buffer.from(
+            JSON.stringify({
+              job_id: "job-1",
+              intervention_id: "int-1",
+              resolution: "continue",
+            }),
+          );
+        })(),
       });
       expect(cli.code).not.toBe(0);
     } finally {

@@ -224,10 +224,7 @@ describe("ADR 0078: HTTP MCP core tools, on-demand discovery, and document_read/
     const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-ondemand-"));
     const app = await createApplication(home, { indexRefreshIntervalMs: null });
     const query = await createQueryApplication(home);
-    const sharedView = new SharedViewService({
-      enabled: true,
-      hasSession: () => true,
-    });
+    const sharedView = await SharedViewService.create();
     const httpHost = createMcpServer({
       home,
       maintenance: true,

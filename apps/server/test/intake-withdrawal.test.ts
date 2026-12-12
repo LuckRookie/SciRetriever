@@ -1527,6 +1527,8 @@ it("protects literatures with post-import or edited notes as annotated while wit
     );
 
     const report = await service.withdraw(batch.id);
+    expect("remove" in report).toBe(true);
+    if (!("remove" in report)) throw new Error("expected remove report");
     expect(report.remove.literatures).toBe(1);
     expect(report.keep.literatures).toBe(2);
     // The untouched literature is withdrawn; both annotated ones remain readable with their notes.
@@ -1698,6 +1700,9 @@ it("protects literatures with post-import attachments or links as annotated whil
     );
 
     const namedWithdrawal = await service.withdraw(namedSession.batch_id);
+    expect("remove" in namedWithdrawal).toBe(true);
+    if (!("remove" in namedWithdrawal))
+      throw new Error("expected remove report");
     expect(namedWithdrawal.remove.literatures).toBe(2);
     expect(namedWithdrawal.keep.literatures).toBe(2);
     expect(await app.database.getLiterature(namedImportedId!)).toBeNull();
@@ -1812,6 +1817,9 @@ it("protects literatures with post-import attachments or links as annotated whil
     ]);
 
     const adhocWithdrawal = await service.withdraw(adhocSession.batch_id);
+    expect("remove" in adhocWithdrawal).toBe(true);
+    if (!("remove" in adhocWithdrawal))
+      throw new Error("expected remove report");
     expect(adhocWithdrawal.remove.literatures).toBe(1);
     expect(adhocWithdrawal.keep.literatures).toBe(1);
     expect(await app.database.getLiterature(adhocImportedId!)).toBeNull();

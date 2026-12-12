@@ -146,12 +146,25 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     }
 
     // C-3: configuration_publish sections enum matches CONFIGURATION_SECTIONS.
-    const publishSchema = byName.get("configuration_publish")!.inputSchema as {
-      properties: { sections: { items: { enum: string[] } } };
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      typeof value === "object" && value !== null;
+    const readPath = (value: unknown, ...keys: string[]): unknown => {
+      let current: unknown = value;
+      for (const key of keys) {
+        if (!isRecord(current)) return undefined;
+        current = current[key];
+      }
+      return current;
     };
-    expect(publishSchema.properties.sections.items.enum).toEqual([
-      ...CONFIGURATION_SECTIONS,
-    ]);
+    expect(
+      readPath(
+        byName.get("configuration_publish")!.inputSchema,
+        "properties",
+        "sections",
+        "items",
+        "enum",
+      ),
+    ).toEqual([...CONFIGURATION_SECTIONS]);
 
     // C-4: retired v1 tools are removed.
     for (const retired of [
@@ -166,18 +179,9 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     const readRefs = byName.get("read_references")!;
     expect(readRefs.description).not.toContain("LibraryReferenceRequest");
     expect(readRefs.description).toContain("reference-texts");
-    const readRefsSchema = readRefs.inputSchema as {
-      properties: {
-        request: {
-          required: string[];
-          properties: Record<string, unknown>;
-        };
-      };
-    };
-    expect(readRefsSchema.properties.request.required).toEqual([
-      "literature_id",
-      "direction",
-    ]);
+    expect(
+      readPath(readRefs.inputSchema, "properties", "request", "required"),
+    ).toEqual(["literature_id", "direction"]);
 
     expect(byName.get("shared_view_query")!.description).toContain(
       "{enabled, views, shows}",
@@ -193,10 +197,9 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     );
     const addLit = byName.get("add_literatures")!;
     expect(addLit.description).toContain("from_reference");
-    const addLitSchema = addLit.inputSchema as {
-      properties: { lines: { maxItems: number } };
-    };
-    expect(addLitSchema.properties.lines.maxItems).toBe(200);
+    expect(
+      readPath(addLit.inputSchema, "properties", "lines", "maxItems"),
+    ).toBe(200);
   });
 
   it("returns actionable field errors without echoing secrets, separates document_read input errors from document-invalid, rejects retired tools, and defaults search_library query.text sort to relevance", async () => {
@@ -430,9 +433,19 @@ describe("MCP and task review bug regressions (Task 25)", () => {
           await app.processingTasks!.run(created.job_id);
           const detail = await app.processingTasks!.read(created.job_id);
           expect(detail.failures).toHaveLength(1);
-          expect(detail.failures[0]!.failure.code).toBe("archive-failed");
-          expect(detail.failures[0]!.failure.retryable).toBe(retryable);
-          expect(detail.failures[0]!.failure.reason).toContain(
+          const firstFailure = detail.failures[0];
+          const failureObj =
+            typeof firstFailure === "object" &&
+            firstFailure !== null &&
+            "failure" in firstFailure &&
+            typeof firstFailure.failure === "object" &&
+            firstFailure.failure !== null
+              ? (firstFailure.failure as Record<string, unknown>)
+              : null;
+          expect(failureObj).not.toBeNull();
+          expect(failureObj?.code).toBe("archive-failed");
+          expect(failureObj?.retryable).toBe(retryable);
+          expect(failureObj?.reason).toContain(
             retryable ? "page-tools-unavailable" : "archive-invalid-input",
           );
         } finally {
@@ -452,8 +465,9 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     const mcp = createMcpServer({
       home,
       maintenance: true,
-      application: app,
-      query: queryApp,
+      sharedApplications: true,
+      applicationFactory: async () => app,
+      queryFactory: async () => queryApp,
     });
     const client = new Client({ name: "b04-test", version: "1.0.0" });
     const [clientTransport, serverTransport] =
@@ -566,7 +580,8 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     )!;
     expect(tool.description).toContain("786,432 bytes");
     expect(tool.description).not.toContain("786,432 chars");
-    expect(tool.description.length).toBeLessThanOrEqual(400);
+    expect(tool.description).toBeDefined();
+    expect(tool.description!.length).toBeLessThanOrEqual(400);
 
     const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-b11-"));
     const app = await createApplication(home);
@@ -574,8 +589,9 @@ describe("MCP and task review bug regressions (Task 25)", () => {
     const mcp = createMcpServer({
       home,
       maintenance: true,
-      application: app,
-      query: queryApp,
+      sharedApplications: true,
+      applicationFactory: async () => app,
+      queryFactory: async () => queryApp,
     });
     const client = new Client({ name: "b11-test", version: "1.0.0" });
     const [clientTransport, serverTransport] =

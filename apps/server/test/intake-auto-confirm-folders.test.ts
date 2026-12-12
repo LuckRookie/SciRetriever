@@ -734,6 +734,8 @@ it("validates folder_ids on create, skips deleted target folders on admission, a
 
     const withdrawal = new IntakeWithdrawalService(f.app.database);
     const withdrawn = await withdrawal.withdraw(id3);
+    expect("remove" in withdrawn).toBe(true);
+    if (!("remove" in withdrawn)) throw new Error("expected remove report");
     expect(withdrawn.remove.literatures).toBe(1);
     expect(withdrawn.remove.folder_members).toBe(1);
     expect(withdrawn.remove.folders).toBe(0);

@@ -49,10 +49,9 @@ it("says what scope is, with complete create requests and no confirm or decide r
     );
     expect(() => parseIntakeCreate(example)).not.toThrow();
   }
+  const operations: readonly string[] = docs.endpoints.map((e) => e.operation);
   expect(
-    docs.endpoints.some(
-      (e) => e.operation === "confirm" || e.operation === "item-decide",
-    ),
+    operations.some((op) => op === "confirm" || op === "item-decide"),
   ).toBe(false);
   expect(docs.errors).not.toHaveProperty("intake-decision-invalid");
   expect(docs.errors).not.toHaveProperty("intake-recognition-pending");

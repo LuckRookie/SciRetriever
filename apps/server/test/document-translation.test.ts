@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import type { ArchiveStepReceipt } from "@sciretriever/contracts";
+import {
+  parseArtifactRef,
+  type ArchiveStepReceipt,
+} from "@sciretriever/contracts";
 import { AgentFailure } from "../src/agents/protocol.js";
 import { withActivity } from "../src/logging/activity.js";
 import { createQueryApplication } from "../src/bootstrap/application.js";
@@ -1039,11 +1042,11 @@ it("extracts one per-document glossary using reading layers, injects only batch-
     expect(stored).not.toBeNull();
     const bytes = await e.app.files.withVerified(
       stored!.artifact_reference,
-      {
+      parseArtifactRef({
         sha256: stored!.sha256,
         byte_size: stored!.byte_size,
         media_type: stored!.media_type,
-      },
+      }),
       async (chunks) => {
         const all: Uint8Array[] = [];
         for await (const c of chunks) all.push(c);
@@ -1396,6 +1399,9 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
       >;
       building = null;
       expect(targetRepairCalls).toBe(2);
+      expect("translation" in out).toBe(true);
+      if (!("translation" in out))
+        throw new Error("expected translation result");
       expect(out.translation).toMatchObject({
         status: "complete",
         repair_rounds: 2,
@@ -1413,6 +1419,9 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
       });
       const out2 = await e.app.archiveTranslation.build(baseInput);
       expect(waitDelays.length).toBe(delaysBefore);
+      expect("translation" in out2).toBe(true);
+      if (!("translation" in out2))
+        throw new Error("expected translation result");
       expect(out2.translation).toMatchObject({
         status: "complete",
         repair_rounds: 1,

@@ -355,8 +355,8 @@ it("forgets the key on “断开连接” and keeps the address", async () => {
 }, 60000);
 
 it("names the account it collects into on a service with accounts; a single library, or one that cannot say, shows the address only (Owner 2026-12-12)", async () => {
-  const withAccount = (account: unknown) => (path: string, body: unknown) =>
-    path === "/api/v1/intake/account" ? account : library(lookup())(path, body);
+  const withAccount = (account: unknown) => (path: string) =>
+    path === "/api/v1/intake/account" ? account : library(lookup())(path);
   const footerOf = async (answer: (path: string, body: unknown) => unknown) => {
     const { tab, seen } = await popup({ library: answer });
     try {

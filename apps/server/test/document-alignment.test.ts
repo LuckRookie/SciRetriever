@@ -236,6 +236,7 @@ it("drops malformed, out-of-range, and chunk-reusing pairs while keeping the fir
       (u) => u.alignment && u.alignment.pairs.length >= 2,
     );
     expect(multi).toBeDefined();
+    if (!multi) throw new Error("expected multi-pair unit");
     // Only "1|1" and "2|2" survived from the 7 returned strings.
     expect(multi.alignment.pairs).toHaveLength(2);
   } finally {
@@ -460,6 +461,7 @@ it("forces full re-alignment on from_step=align without re-translating, and rema
       String(u.translation).includes("The method p"),
     );
     expect(conclusionUnit?.alignment?.pairs.length).toBeGreaterThan(0);
+    if (!conclusionUnit) throw new Error("expected conclusion unit");
     // Every remapped source range points to the shifted text inside the new Markdown.
     const reconstructed = (
       conclusionUnit.alignment.pairs as DocumentAlignmentPair[]

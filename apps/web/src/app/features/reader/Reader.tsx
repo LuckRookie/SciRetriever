@@ -539,6 +539,8 @@ export default function Reader() {
   // unless its layers could not be read.
   const [layersFailed, setLayersFailed] = useState<string | null>(null);
   const [layersToken, setLayersToken] = useState(0);
+  // Stable across renders (TanStack Query), so a memo can depend on it.
+  const refetchTranslation = translationQuery.refetch;
   const layersSummary = translationQuery.data?.layers ?? null;
   const annotated =
     layersSummary?.state === "complete" &&
@@ -1478,7 +1480,7 @@ export default function Reader() {
                     text: "无法读取本文献的译文与阅读层状态。",
                     action: {
                       label: "重试",
-                      run: () => void translationQuery.refetch(),
+                      run: () => void refetchTranslation(),
                     },
                   }
                 : missingLanguage
@@ -1525,7 +1527,7 @@ export default function Reader() {
       translating,
       translateRunning,
       translationUnread,
-      translationQuery.refetch,
+      refetchTranslation,
     ],
   );
   useLayoutEffect(() => {

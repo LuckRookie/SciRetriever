@@ -235,7 +235,10 @@ describe("attachment HTTP byte serving, upload route, has_children, MCP and CLI"
         operation: "list",
         request: { limit: 10, cursor: null },
       });
-      expect(batches.items).toHaveLength(0);
+      expect("items" in batches).toBe(true);
+      if ("items" in batches) {
+        expect(batches.items).toHaveLength(0);
+      }
 
       // Verify /attachment-bytes headers for PDF (inline + Range), PNG (nosniff + CSP), HTML (sandbox CSP), SVG (attachment octet-stream).
       const getBytes = (

@@ -375,7 +375,11 @@ it("recognizes 6 file items with bounded concurrency (max 4), isolates single-it
   let maxConcurrent = 0;
   const delays = [120, 40, 60, 80, 30, 20];
 
-  const recognition = new IntakeRecognitionService({});
+  const emptySources = {
+    lookup: async () => [],
+    search: async () => [],
+  };
+  const recognition = new IntakeRecognitionService(emptySources);
   recognition.recognize = async (input, signal) => {
     const idx = Number(input.fallback.replace(/\D+/gu, "")) - 1;
     activeCount++;
@@ -387,6 +391,7 @@ it("recognizes 6 file items with bounded concurrency (max 4), isolates single-it
       return {
         metadata: { ...EMPTY_METADATA, title: `Recognized ${idx + 1}` },
         observation: null,
+        candidates: [],
         recognition: {
           state: "recognized",
           step: 2,
@@ -451,7 +456,7 @@ it("recognizes 6 file items with bounded concurrency (max 4), isolates single-it
   let writesAfterStop = 0;
   let stopped = false;
   let cancelDoneCalled = false;
-  const slowRecognition = new IntakeRecognitionService({});
+  const slowRecognition = new IntakeRecognitionService(emptySources);
   slowRecognition.recognize = async (_input, signal) => {
     startedCount++;
     if (startedCount === 4) fourEntered();
@@ -459,6 +464,7 @@ it("recognizes 6 file items with bounded concurrency (max 4), isolates single-it
     return {
       metadata: { ...EMPTY_METADATA, title: "Should Not Write" },
       observation: null,
+      candidates: [],
       recognition: {
         state: "recognized",
         step: 2,
@@ -497,7 +503,11 @@ it("recognizes 6 lookup items with bounded concurrency (max 4), isolates failure
   const stored = new Map(lookupList.map((i) => [i.item_id, i]));
   let activeCount = 0;
   let maxConcurrent = 0;
-  const recognition = new IntakeRecognitionService({});
+  const emptySources = {
+    lookup: async () => [],
+    search: async () => [],
+  };
+  const recognition = new IntakeRecognitionService(emptySources);
   recognition.recognizeNamed = async (target, _fallback, signal) => {
     const label = "title" in target ? target.title : target.identifier.value;
     const idx = Number(label.replace(/\D+/gu, "")) - 1;
@@ -509,6 +519,7 @@ it("recognizes 6 lookup items with bounded concurrency (max 4), isolates failure
       return {
         metadata: { ...EMPTY_METADATA, title: `Found ${idx + 1}` },
         observation: null,
+        candidates: [],
         recognition: {
           state: "recognized",
           step: 3,
@@ -549,12 +560,12 @@ it("recognizes 6 lookup items with bounded concurrency (max 4), isolates failure
   });
   let writesAfterStop = 0;
   let stopped = false;
-  const slowRec = new IntakeRecognitionService({});
+  const slowRec = new IntakeRecognitionService(emptySources);
   slowRec.recognizeNamed = async (_target, _fallback, signal) => {
     started++;
     if (started === 4) fourReady();
     await delayAbortable(5_000, signal);
-    return slowRec.unrecognized("x");
+    return slowRec.unrecognized({ ...EMPTY_METADATA, title: "x" });
   };
   const { items: cancelItems, writes: cancelWrites } = makeIntakeFileItems(
     slowRec,

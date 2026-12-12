@@ -1229,7 +1229,7 @@ async function acsListAt(
           );
         return now;
       },
-      { intervals: [150] },
+      { interval: 150 },
     )
     .toBe(percent);
   await page
@@ -1393,7 +1393,7 @@ it("reads the structure again after a failed read, after a pause and one request
   const { w, page, menu, items } = await acsListAt(160, async (page) => {
     await page.addInitScript(() => {
       const fetch = window.fetch;
-      window.fetch = function (input, init) {
+      window.fetch = function (this: Window, input, init) {
         const url = String(input);
         return fetch.call(
           this,
@@ -1440,7 +1440,7 @@ it("reads the structure again after a failed read, after a pause and one request
           await menu.waitFor();
           return (await items()).includes("复制参考文献");
         },
-        { timeout: 20_000, intervals: [400] },
+        { timeout: 20_000, interval: 400 },
       )
       .toBe(true);
     await expect

@@ -739,10 +739,9 @@ it("parses folder_ids and batch list states filters while rejecting removed conf
   ).toThrow();
 
   // Removed routes and error codes are absent from the contract tables
+  const operations: readonly string[] = INTAKE_HTTP_ENDPOINTS.map((r) => r[2]);
   expect(
-    INTAKE_HTTP_ENDPOINTS.some(
-      (r) => r[2] === "confirm" || r[2] === "item-decide",
-    ),
+    operations.some((op) => op === "confirm" || op === "item-decide"),
   ).toBe(false);
   expect(INTAKE_ERROR_STATUSES).not.toHaveProperty("intake-decision-invalid");
   expect(INTAKE_ERROR_STATUSES).not.toHaveProperty(

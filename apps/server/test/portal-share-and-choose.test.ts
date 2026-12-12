@@ -883,7 +883,11 @@ origin = "https://sys-llm.example"
     const portalGate: PortalResourceGate = {
       acquire: async (pool) => {
         acquiredPools.push(pool);
-        return { leaseId: `lease-${acquiredPools.length}`, release: () => {} };
+        return {
+          pool,
+          lease_id: `lease-${acquiredPools.length}`,
+          release: () => {},
+        };
       },
     };
     const usageReports: PortalUsageReport[] = [];
@@ -896,10 +900,9 @@ origin = "https://sys-llm.example"
     };
 
     const transportCalls: { provider: string; origin: string }[] = [];
-    const agentTransportFactory: ApplicationOptions["agentTransportFactory"] = (
-      providerName,
-      originUrl,
-    ) => {
+    const agentTransportFactory: NonNullable<
+      ApplicationOptions["agentTransportFactory"]
+    > = (providerName, originUrl) => {
       return async (request) => {
         transportCalls.push({ provider: providerName, origin: originUrl });
         const reqJson = JSON.parse(new TextDecoder().decode(request.body)) as {
@@ -907,7 +910,7 @@ origin = "https://sys-llm.example"
         };
         return {
           status: 200,
-          headers: { "content-type": "application/json" },
+          headers: [["content-type", "application/json"]],
           body: new TextEncoder().encode(
             JSON.stringify({
               id: "chatcmpl-test",

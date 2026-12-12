@@ -1968,7 +1968,7 @@ doc.save(scriptArgs[0], "compress");
       literature_id: "lit-1",
       asset_id: "asset-1",
       document_version_id: "doc-1",
-      annotation_id: null,
+      annotation_id: "ann-1",
       content_version: shaHex("cv"),
       target_language: "zh-Hans",
       status: "complete",

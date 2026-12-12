@@ -6,6 +6,7 @@ import {
   MARK_LOCATE_METHOD,
   canonicalJsonBytes,
   parseAsset,
+  parseLiteratureId,
   parseTagAssignment,
   sha256,
   type DuplicatesMergeResult,
@@ -20,8 +21,8 @@ import {
   DuplicateError,
   findDuplicatePairs,
   findDuplicatePairsAsync,
-  type DuplicateScanPaperRow,
 } from "../src/literature/duplicates.js";
+import type { DuplicateScanPaperRow } from "../src/storage/sqlite/duplicates-engine.js";
 import { normalizeRecognitionTitle } from "../src/literature/import-clues.js";
 import { recognitionSimilarity } from "../src/literature/intake-recognition.js";
 import { IntakeWithdrawalService } from "../src/literature/intake-withdrawal.js";
@@ -162,7 +163,7 @@ function scanRow(row: {
   has_stable_id: boolean;
 }): DuplicateScanPaperRow {
   return {
-    literature_id: row.literature_id,
+    literature_id: parseLiteratureId(row.literature_id),
     title: row.title,
     author_display_name: row.first_author,
     author_family_name: null,
@@ -1322,10 +1323,7 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
 
     const f = await withdrawalFixture();
     const q = await createQueryApplication(f.home);
-    const sharedView = new SharedViewService({
-      enabled: true,
-      hasSession: () => true,
-    });
+    const sharedView = await SharedViewService.create();
     const mcpHost = createMcpServer({
       home: f.home,
       maintenance: true,

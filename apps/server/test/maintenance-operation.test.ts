@@ -737,6 +737,7 @@ describe("explicit maintenance operation across Application, CLI and durable Job
                 kind: "assistance-required",
                 failure: {
                   code: "assistance-required",
+                  source: null,
                   reason: "Login or MFA required on publisher site.",
                   action: "Upload PDF manually or retry after signing in.",
                   retryable: true,

@@ -3,12 +3,12 @@ import { DshAgentRuntime } from "../src/agents/dsh/runtime.js";
 import { dshTagModel, TAG_MODEL_METHODS } from "../src/tags/model.js";
 import type {
   AgentAdapter,
+  AgentCall,
   AgentRole,
-  AgentSessionRequest,
 } from "../src/agents/protocol.js";
 it("routes tagging, consolidation and backfill through the shared DSH foundation, records real adapter tokens, and includes 2-level hierarchy constraints in consolidate prompt", async () => {
   const calls: AgentRole[] = [];
-  const requests = new Map<string, AgentSessionRequest>();
+  const requests = new Map<string, AgentCall>();
   const adapter: AgentAdapter = {
     provider: "fixture",
     model: "offline",

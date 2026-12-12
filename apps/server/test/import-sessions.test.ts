@@ -1405,7 +1405,7 @@ it("commits multi-record chunks atomically and resumes identically to single-ite
       ],
       publication_year: year,
       publication_date: String(year),
-      publication_form: "journal-article",
+      publication_form: "journal-article" as const,
     });
     const seedRecords: ImportRecord[] = [
       {

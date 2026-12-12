@@ -18,6 +18,7 @@ import {
   type QuotaCategory,
 } from "../src/application/portal-gate.js";
 import { ArchiveOrchestrator } from "../src/archive/orchestrator.js";
+import { emptyArchiveUsage } from "../src/archive/text-session.js";
 import { createApplication } from "../src/bootstrap/application.js";
 import {
   startWebSupervisor,
@@ -799,7 +800,7 @@ describe("Worker-side self-configured Agents bypass & Archive step quota boundar
       },
       agentTransportFactory: () => async () => ({
         status: 200,
-        headers: { "content-type": "application/json" },
+        headers: [["content-type", "application/json"]],
         body: Buffer.from(
           JSON.stringify({
             id: "chatcmpl-own-1",
@@ -942,9 +943,38 @@ describe("Worker-side self-configured Agents bypass & Archive step quota boundar
         }
       },
       text: {
-        arrange: async () => ({ ok: true }),
-        proofread: async () => ({ ok: true }),
-        render: async () => ({ structure_satisfied: true }),
+        arrange: async () => ({
+          proofread_id: "pr-1",
+          arrangement_id: null,
+          usage: emptyArchiveUsage(),
+          reused: true,
+          long_document: null,
+          classification: null,
+        }),
+        proofread: async () => ({
+          proofread_id: "pr-1",
+          arrangement_id: null,
+          usage: emptyArchiveUsage(),
+          long_document: null,
+          pages: [],
+          issues: [],
+          stop: null,
+          stats: { executed_pages: 0, correction_count: 0, required_pages: 0 },
+        }),
+        render: async () => ({
+          published: false,
+          default_updated: true,
+          default_revision: 1,
+          document_version_id: "doc-1",
+          annotation_id: "ann-1",
+          proofread_id: "pr-1",
+          arrangement_id: null,
+          structure_satisfied: true,
+          long_document: null,
+          source_map: 0,
+          usage: emptyArchiveUsage(),
+          index_status: "unchanged",
+        }),
       },
       proofread: { build: async () => ({}) as never },
       documents: { publish: async () => ({}) as never },
@@ -1486,7 +1516,7 @@ process.on("message", (msg) => {
         };
         return {
           status: 200,
-          headers: { "content-type": "application/json" },
+          headers: [["content-type", "application/json"]],
           body: Buffer.from(
             JSON.stringify({
               id: `chatcmpl-b08-${transportCalls}`,

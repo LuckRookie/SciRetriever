@@ -265,7 +265,7 @@ it("lets the administrator provide models and parsing, and a member choose them 
             (await applying.count()) === 0
           );
         },
-        { timeout: 90_000, intervals: [1000] },
+        { timeout: 90_000, interval: 1000 },
       )
       .toBe(true);
 
@@ -289,7 +289,7 @@ it("lets the administrator provide models and parsing, and a member choose them 
           await work(member, "文献标注").waitFor();
           return work(member, "文献标注").textContent();
         },
-        { timeout: 30_000, intervals: [1000] },
+        { timeout: 30_000, interval: 1000 },
       )
       .toContain("管理员已停止提供，已改用默认（m1）");
 
@@ -381,7 +381,7 @@ it("lets the administrator provide models and parsing, and a member choose them 
           await source.waitFor();
           return source.textContent();
         },
-        { timeout: 30_000, intervals: [1000] },
+        { timeout: 30_000, interval: 1000 },
       )
       .toContain("管理员已停止提供");
     await member

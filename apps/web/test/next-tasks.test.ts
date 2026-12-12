@@ -397,7 +397,6 @@ const openBatch = (
     batch_id: `00000000-0000-4000-8000-0000000000b${n}`,
     kind: "import",
     label: `批次 ${n}`,
-    default_label: `批次 ${n}`,
     renamed: false,
     origin: "web",
     created_at: `2026-12-07T0${n}:00:00.000Z`,

@@ -536,5 +536,4 @@ describe("paper tabs (spec 1.8.3)", () => {
       { id: "x", title: "X", mode: undefined, source: {} },
     ]);
   });
-
 });

@@ -142,10 +142,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       home,
       maintenance: true,
       httpAccess: { actor: "mcp:web-key" },
-      sharedView: new SharedViewService({
-        enabled: true,
-        hasSession: () => true,
-      }),
+      sharedView: await SharedViewService.create(),
       sharedApplications: true,
       applicationFactory: async () => app,
       queryFactory: async () => query,
@@ -560,10 +557,7 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       home,
       maintenance: true,
       httpAccess: { actor: "mcp:web-key" },
-      sharedView: new SharedViewService({
-        enabled: true,
-        hasSession: () => true,
-      }),
+      sharedView: await SharedViewService.create(),
       sharedApplications: true,
       applicationFactory: async () => app,
       queryFactory: async () => queryWithStub,
@@ -615,8 +609,9 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
       });
       for (const reply of [httpRes, stdioRes]) {
         expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
-        expect(reply.content).toHaveLength(2);
-        expect(reply.content[1]).toEqual({
+        const content = Array.isArray(reply.content) ? reply.content : [];
+        expect(content).toHaveLength(2);
+        expect(content[1]).toEqual({
           type: "image",
           mimeType: "image/png",
           data: smallFigure.toString("base64"),
@@ -681,8 +676,11 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         },
       });
       expect(bigPageReply.isError, JSON.stringify(bigPageReply)).not.toBe(true);
-      expect(bigPageReply.content).toHaveLength(2);
-      expect(bigPageReply.content[1]).toMatchObject({
+      const bigPageContent = Array.isArray(bigPageReply.content)
+        ? bigPageReply.content
+        : [];
+      expect(bigPageContent).toHaveLength(2);
+      expect(bigPageContent[1]).toMatchObject({
         type: "image",
         mimeType: "image/jpeg",
       });
@@ -719,7 +717,10 @@ describe("Task 30: async discovery {job_id} & MCP image content", () => {
         },
       });
       expect(regionReply.isError, JSON.stringify(regionReply)).not.toBe(true);
-      expect(regionReply.content[1]).toEqual({
+      const regionContent = Array.isArray(regionReply.content)
+        ? regionReply.content
+        : [];
+      expect(regionContent[1]).toEqual({
         type: "image",
         mimeType: "image/png",
         data: smallFigure.toString("base64"),

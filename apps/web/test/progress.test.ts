@@ -55,7 +55,12 @@ it("adds an item at once, moves it on, ends it with a result and a destination, 
   time.add(65_000);
   let opened = false;
   store.finish(id, "已翻译为中文", [
-    { label: "打开", run: () => (opened = true) },
+    {
+      label: "打开",
+      run: () => {
+        opened = true;
+      },
+    },
   ]);
   const ended = store.get().items[0]!;
   expect(ended).toMatchObject({ state: "done", stage: "已翻译为中文" });

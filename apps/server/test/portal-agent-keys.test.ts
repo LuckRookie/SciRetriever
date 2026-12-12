@@ -339,6 +339,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
 
     const store = await AccountStore.open(home, {
       initialKey: "unused-existing-db",
+      keySource: "configured-password",
     });
     try {
       expect(store.schemaVersion).toBe(ACCOUNTS_SCHEMA_VERSION);
@@ -982,6 +983,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
 
     const store = await AccountStore.open(systemHome, {
       initialKey: WORKBENCH_TEST_PASSWORD,
+      keySource: "configured-password",
     });
     const admin = store.findAdminAccount()!;
     const aliceCreated = await store.createAccount({
@@ -1113,6 +1115,7 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     // Verify maintenance-enter audit rows in accounts.sqlite.
     const auditStore = await AccountStore.open(systemHome, {
       initialKey: WORKBENCH_TEST_PASSWORD,
+      keySource: "configured-password",
     });
     try {
       const page = auditStore.listAuditForAccount(aliceId, { limit: 20 });

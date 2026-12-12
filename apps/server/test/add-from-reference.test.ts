@@ -556,7 +556,9 @@ describe("add-from-reference (spec 6.4.15)", () => {
       const withdrawn = await f.e.app.importSessions.withdraw(
         resAdded.batch_id!,
       );
-      expect(withdrawn.batch.state).toBe("withdrawn");
+      expect("state" in withdrawn.batch && withdrawn.batch.state).toBe(
+        "withdrawn",
+      );
       await expect(
         f.e.app.library.detail(resAdded.literature_id),
       ).rejects.toThrow();
@@ -565,7 +567,9 @@ describe("add-from-reference (spec 6.4.15)", () => {
       const withdrawnFallback = await f.e.app.importSessions.withdraw(
         resFallback.batch_id!,
       );
-      expect(withdrawnFallback.batch.state).toBe("withdrawn");
+      expect(
+        "state" in withdrawnFallback.batch && withdrawnFallback.batch.state,
+      ).toBe("withdrawn");
       await expect(
         f.e.app.library.detail(resFallback.literature_id),
       ).rejects.toThrow();

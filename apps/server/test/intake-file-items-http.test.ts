@@ -93,7 +93,7 @@ async function fixture(
           : { "X-Sciretriever-Relative-Path": encodeURIComponent(relative) }),
       },
       body: Buffer.from(data),
-      signal,
+      ...(signal ? { signal } : {}),
     });
     return { status: response.status, ...(await response.json()) };
   }

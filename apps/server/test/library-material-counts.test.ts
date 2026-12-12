@@ -185,8 +185,8 @@ it("computes all 7 material categories in one pass over the bounded text window 
     try {
       refDb.function("sr_query_continue", () => 1);
       new StoredLibraryState(refDb, {
-        maxTags: 6,
-        archiveProfile: "vlm-engine",
+        max_tags: 6,
+        archive_profile: "vlm-engine",
       });
       const countCat = (cond: string) => {
         const n = Number(
@@ -329,9 +329,9 @@ it("joins collected workset hits directly in SQL with identical ordering, scores
       cursor: page1.next_cursor,
     });
     expect([
-      ...page1.items.map((r) => r.literature_id),
-      ...page2.items.map((r) => r.literature_id),
-    ]).toEqual(fullRel.items.map((r) => r.literature_id));
+      ...page1.items.map((r) => r.literature.literature_id),
+      ...page2.items.map((r) => r.literature.literature_id),
+    ]).toEqual(fullRel.items.map((r) => r.literature.literature_id));
 
     // Verify hits-side SQL join matches member-side ranking on identical records
     // (compare via direct libraryPageIds with a tight window cap forcing scan_incomplete).
@@ -339,8 +339,8 @@ it("joins collected workset hits directly in SQL with identical ordering, scores
     try {
       refDb.function("sr_query_continue", () => 1);
       new StoredLibraryState(refDb, {
-        maxTags: 6,
-        archiveProfile: "vlm-engine",
+        max_tags: 6,
+        archive_profile: "vlm-engine",
       });
       const capped = libraryPageIds(
         refDb,
@@ -370,6 +370,9 @@ it("joins collected workset hits directly in SQL with identical ordering, scores
       expect(capped.rows).toHaveLength(11);
       // Top 12 newest rowids (ids 14..25) are the exact subset scored.
       for (const row of capped.rows) {
+        expect(typeof row.literature_id).toBe("string");
+        if (typeof row.literature_id !== "string")
+          throw new Error("expected string literature_id");
         const num = Number(row.literature_id.slice(-12));
         expect(num).toBeGreaterThanOrEqual(14);
         expect(num).toBeLessThanOrEqual(25);
@@ -385,7 +388,9 @@ it("joins collected workset hits directly in SQL with identical ordering, scores
       limit: 25,
     });
     expect(byYear.total_count).toBe(25);
-    const years = byYear.items.map((it) => it.publication_year ?? 0);
+    const years = byYear.items.map(
+      (it) => it.literature.metadata.publication_year ?? 0,
+    );
     expect(years).toEqual([...years].sort((a, b) => b - a));
 
     const recent = await service.search({
