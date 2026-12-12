@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -30,7 +31,10 @@ import {
 } from "../src/translation/translated-page-layout.js";
 import {
   extractPdfGeometry,
+  redactAndVerifyPages,
+  redactAndVerifyPdf,
   type ExtractedPdfPage,
+  type MarkerInkProbe,
 } from "../src/translation/translated-page-mupdf.js";
 import {
   TranslatedPageCache,
@@ -194,6 +198,58 @@ async function createSinglePagePdf(
   return { dir, pdfPath, cleanPdfPath };
 }
 
+function block(
+  leaf_id: string,
+  region: readonly [number, number, number, number],
+  source: string,
+  opts: Partial<TranslatedPageSourceBlock> = {},
+): TranslatedPageSourceBlock {
+  return {
+    leaf_id,
+    type: "text",
+    role: "body",
+    region,
+    source,
+    translated: true,
+    ...opts,
+  };
+}
+
+function makeMinimalLayout(key: string): TranslatedPageLayout {
+  return {
+    key,
+    rule_version: TRANSLATED_PAGE_RULE_VERSION,
+    pages: [
+      {
+        page: 1,
+        status: "ok",
+        reason: null,
+        size: [612, 792],
+        body_font_size: 10,
+        groups: [],
+        unplaced: [],
+      },
+    ],
+  };
+}
+
+function expectCleanPageOk(
+  result: Awaited<ReturnType<typeof buildTranslatedPageArtifacts>>,
+) {
+  const p1 = result.layout.pages[0]!;
+  expect(p1.status).toBe("ok");
+  expect(p1.unplaced).toEqual([]);
+  expect(result.reports[0]!.residue).toBe(0);
+  expect(result.reports[0]!.lost).toBe(0);
+  return p1;
+}
+
+function itemsByLeafId(page: TranslatedPageLayout["pages"][number]) {
+  return new Map(
+    page.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
+  );
+}
+
 /** Build translated-page artifacts for a single-page PDF fixture. */
 function buildSinglePageArtifacts(options: {
   readonly runtime: MupdfRuntime;
@@ -294,8 +350,7 @@ async function openTranslatedPageClient(
 
 describe("translated-page (ADR 0083, spec 9.10)", () => {
   it("matches paragraph + 3-item shared-region list, preserves equation, marks scanned page no-text-layer, and narrows tight redaction rect", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+    const runtime = await requireMupdfRuntime();
 
     const dir = await makeTempDir("sciretriever-tpage-e2e-");
     const pdfPath = join(dir, "synthetic.pdf");
@@ -306,74 +361,56 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       [
         0,
         [
-          {
-            leaf_id: "leaf-para-1",
-            type: "text",
-            role: "body",
-            region: [100, 100, 900, 160],
-            source:
-              "The quick brown fox jumps over the lazy dog in a laboratory test. Adaptive transport improves free energy estimation across states.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-eq-1",
-            type: "interline_equation",
-            role: "body",
-            region: [300, 155, 700, 180],
-            source: "$$E = mc^2 + \\alpha \\cdot \\beta$$",
-            translated: false,
-          },
+          block(
+            "leaf-para-1",
+            [100, 100, 900, 160],
+            "The quick brown fox jumps over the lazy dog in a laboratory test. Adaptive transport improves free energy estimation across states.",
+          ),
+          block(
+            "leaf-eq-1",
+            [300, 155, 700, 180],
+            "$$E = mc^2 + \\alpha \\cdot \\beta$$",
+            { type: "interline_equation", translated: false },
+          ),
           // Three list items sharing the exact same MinerU region box
-          {
-            leaf_id: "leaf-list-1",
-            type: "list",
-            role: "body",
-            region: [100, 190, 900, 270],
-            source: "- First item explains the convergence bound clearly.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-list-2",
-            type: "list",
-            role: "body",
-            region: [100, 190, 900, 270],
-            source: "- Second item describes the adaptive schedule in detail.",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-list-3",
-            type: "list",
-            role: "body",
-            region: [100, 190, 900, 270],
-            source: "- Third item summarizes the final variance reduction.",
-            translated: true,
-          },
+          block(
+            "leaf-list-1",
+            [100, 190, 900, 270],
+            "- First item explains the convergence bound clearly.",
+            { type: "list" },
+          ),
+          block(
+            "leaf-list-2",
+            [100, 190, 900, 270],
+            "- Second item describes the adaptive schedule in detail.",
+            { type: "list" },
+          ),
+          block(
+            "leaf-list-3",
+            [100, 190, 900, 270],
+            "- Third item summarizes the final variance reduction.",
+            { type: "list" },
+          ),
         ],
       ],
       [
         1,
         [
-          {
-            leaf_id: "leaf-scan-1",
-            type: "text",
-            role: "body",
-            region: [100, 100, 900, 300],
-            source: "Scanned page text from OCR.",
-            translated: true,
-          },
+          block(
+            "leaf-scan-1",
+            [100, 100, 900, 300],
+            "Scanned page text from OCR.",
+          ),
         ],
       ],
       [
         2,
         [
-          {
-            leaf_id: "leaf-tight-1",
-            type: "text",
-            role: "body",
-            region: [100, 100, 900, 130],
-            source: "Consider the following closely spaced identity:",
-            translated: true,
-          },
+          block(
+            "leaf-tight-1",
+            [100, 100, 900, 130],
+            "Consider the following closely spaced identity:",
+          ),
         ],
       ],
     ]);
@@ -557,21 +594,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       generate: async ({ key, cache }) => {
         generateCalls++;
         await new Promise((r) => setTimeout(r, 60));
-        const layout: TranslatedPageLayout = {
-          key,
-          rule_version: TRANSLATED_PAGE_RULE_VERSION,
-          pages: [
-            {
-              page: 1,
-              status: "ok",
-              reason: null,
-              size: [612, 792],
-              body_font_size: 10,
-              groups: [],
-              unplaced: [],
-            },
-          ],
-        };
+        const layout = makeMinimalLayout(key);
         const dummyPdf = join(cacheDir, "dummy.pdf");
         await writeFile(dummyPdf, "%PDF-1.4\n%%EOF\n");
         await cache.write(key, layout, dummyPdf);
@@ -606,27 +629,11 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       { length: TRANSLATED_PAGE_CACHE_LIMIT + 1 },
       (_, i) => shaHex(`doc-${i}`),
     );
-    const makeLayout = (key: string): TranslatedPageLayout => ({
-      key,
-      rule_version: TRANSLATED_PAGE_RULE_VERSION,
-      pages: [
-        {
-          page: 1,
-          status: "ok",
-          reason: null,
-          size: [612, 792],
-          body_font_size: 10,
-          groups: [],
-          unplaced: [],
-        },
-      ],
-    });
-
     // Populate 50 entries with distinct ascending timestamps.
     const baseSec = Math.floor(Date.now() / 1000) - 500;
     for (let i = 0; i < TRANSLATED_PAGE_CACHE_LIMIT; i++) {
       const k = keys[i]!;
-      await cache.write(k, makeLayout(k), dummyPdf);
+      await cache.write(k, makeMinimalLayout(k), dummyPdf);
       const t = new Date((baseSec + i) * 1000);
       await utimes(join(cacheDir, k), t, t);
     }
@@ -637,7 +644,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
 
     // Write the 51st entry -> should evict keys[1] and retain keys[0] and keys[50].
     const lastKey = keys[TRANSLATED_PAGE_CACHE_LIMIT]!;
-    await cache.write(lastKey, makeLayout(lastKey), dummyPdf);
+    await cache.write(lastKey, makeMinimalLayout(lastKey), dummyPdf);
 
     const remaining = (await readdir(cacheDir)).filter((n) =>
       /^[0-9a-f]{64}$/u.test(n),
@@ -649,8 +656,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
   });
 
   it("serves layout and clean-pdf HTTP routes with ETag, 304, auth and error codes", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+    const runtime = await requireMupdfRuntime();
 
     const home = await makeTempDir("sciretriever-tpage-http-");
     const pdfPath = join(home, "synthetic.pdf");
@@ -866,56 +872,37 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       cleanPdfPath,
       keyTag: "col",
       blocks: [
-        {
-          leaf_id: "leaf-title",
-          type: "title",
-          role: "title",
-          region: [70, 70, 920, 115],
-          source:
-            "Photophysical Design Principles of Transition Metal Complexes",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-abstract",
-          type: "text",
-          role: "abstract",
-          region: [70, 115, 920, 165],
-          source:
-            "This spanning abstract crosses the page center to verify that per-band column detection keeps the two-column body section below cleanly split into columns.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-left-col",
-          type: "text",
-          role: "body",
-          region: [70, 195, 480, 260],
-          source:
-            "Left column first line introduces the model. Left column second line extends the study. Left column third line reports key yields.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-right-col",
-          type: "text",
-          role: "body",
-          region: [505, 195, 920, 260],
-          source:
-            "Right column first line examines dynamics. Right column second line discusses spectra. Right column third line concludes results.",
-          translated: true,
-        },
+        block(
+          "leaf-title",
+          [70, 70, 920, 115],
+          "Photophysical Design Principles of Transition Metal Complexes",
+          { type: "title", role: "title" },
+        ),
+        block(
+          "leaf-abstract",
+          [70, 115, 920, 165],
+          "This spanning abstract crosses the page center to verify that per-band column detection keeps the two-column body section below cleanly split into columns.",
+          { role: "abstract" },
+        ),
+        block(
+          "leaf-left-col",
+          [70, 195, 480, 260],
+          "Left column first line introduces the model. Left column second line extends the study. Left column third line reports key yields.",
+        ),
+        block(
+          "leaf-right-col",
+          [505, 195, 920, 260],
+          "Right column first line examines dynamics. Right column second line discusses spectra. Right column third line concludes results.",
+        ),
       ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    expect(p1.status).toBe("ok");
-    expect(p1.unplaced).toEqual([]);
-    expect(result.reports[0]!.residue).toBe(0);
-    expect(result.reports[0]!.lost).toBe(0);
-
-    const items = p1.groups.flatMap((g) => g.items);
-    const titleItem = items.find((i) => i.leaf_id === "leaf-title")!;
-    const absItem = items.find((i) => i.leaf_id === "leaf-abstract")!;
-    const leftItem = items.find((i) => i.leaf_id === "leaf-left-col")!;
-    const rightItem = items.find((i) => i.leaf_id === "leaf-right-col")!;
+    const p1 = expectCleanPageOk(result);
+    const byId = itemsByLeafId(p1);
+    const titleItem = byId.get("leaf-title")!;
+    const absItem = byId.get("leaf-abstract")!;
+    const leftItem = byId.get("leaf-left-col")!;
+    const rightItem = byId.get("leaf-right-col")!;
 
     expect(titleItem.bold).toBe(true);
     expect(titleItem.serif).toBe(false);
@@ -1085,50 +1072,31 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
       cleanPdfPath,
       keyTag: "wrap",
       blocks: [
-        {
-          leaf_id: "leaf-lead",
-          type: "text",
-          role: "body",
-          region: [110, 105, 880, 130],
-          source:
-            "We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-wrapped",
-          type: "text",
-          role: "body",
-          region: [110, 130, 580, 195],
-          source:
-            "Comparison with Neural TI. We report the results on standard benchmarks. For accuracy it is crucial that the learned energy matches the sample distribution along the entire interpolant path with preconditioning.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-table",
-          type: "table",
-          role: "body",
-          region: [596, 130, 825, 195],
-          source: "Table 1: Benchmark GMM-40 0.1 +/- 0.2 LJ-79 356.9 +/- 1.8",
-          translated: false,
-        },
-        {
-          leaf_id: "leaf-after",
-          type: "text",
-          role: "body",
-          region: [110, 195, 880, 225],
-          source:
-            "Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.",
-          translated: true,
-        },
+        block(
+          "leaf-lead",
+          [110, 105, 880, 130],
+          "We evaluate the proposed method across diverse synthetic benchmarks and complex molecular systems in this section.",
+        ),
+        block(
+          "leaf-wrapped",
+          [110, 130, 580, 195],
+          "Comparison with Neural TI. We report the results on standard benchmarks. For accuracy it is crucial that the learned energy matches the sample distribution along the entire interpolant path with preconditioning.",
+        ),
+        block(
+          "leaf-table",
+          [596, 130, 825, 195],
+          "Table 1: Benchmark GMM-40 0.1 +/- 0.2 LJ-79 356.9 +/- 1.8",
+          { type: "table", translated: false },
+        ),
+        block(
+          "leaf-after",
+          [110, 195, 880, 225],
+          "Details of the preconditioning design, hyperparameters, and further ablations are provided in Appendix F of the paper.",
+        ),
       ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    const report1 = result.reports[0]!;
-    expect(p1.status).toBe("ok");
-    expect(report1.residue).toBe(0);
-    expect(report1.lost).toBe(0);
-    expect(p1.unplaced).toEqual([]);
+    const p1 = expectCleanPageOk(result);
 
     // The wrapped body group must report the kept side table in `obstacles`.
     const wrapGroup = p1.groups.find((g) =>
@@ -1259,8 +1227,7 @@ describe("translated-page (ADR 0083, spec 9.10)", () => {
   });
 
   it("generates only the requested 4-page window, deduplicates concurrent page requests, and serves single-page clean-pdf", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+    const runtime = await requireMupdfRuntime();
 
     const dir = await makeTempDir("sciretriever-tpage-win-");
     const pdfPath = join(dir, "eight-pages.pdf");
@@ -1449,68 +1416,44 @@ doc.save(scriptArgs[0], "compress");
       cleanPdfPath,
       keyTag: "sidecaps",
       blocks: [
-        {
-          leaf_id: "leaf-fig2-cap",
-          type: "caption",
-          role: "methods",
-          region: [176, 225, 825, 252],
-          source:
-            "Figure 2: Overview of training dynamics and estimator comparison across the full page width.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-fig3-img",
+        block(
+          "leaf-fig2-cap",
+          [176, 225, 825, 252],
+          "Figure 2: Overview of training dynamics and estimator comparison across the full page width.",
+          { type: "caption", role: "methods" },
+        ),
+        block("leaf-fig3-img", [179, 260, 560, 393], "", {
           type: "image",
           role: "methods",
-          region: [179, 260, 560, 393],
-          source: "",
           translated: false,
-        },
-        {
-          leaf_id: "leaf-fig3-cap",
-          type: "caption",
-          role: "methods",
-          // Image bbox above the caption text
-          region: [179, 260, 560, 393],
-          source:
-            "Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-fig4-img",
+        }),
+        block(
+          "leaf-fig3-cap",
+          [179, 260, 560, 393],
+          "Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+          { type: "caption", role: "methods" },
+        ),
+        block("leaf-fig4-img", [588, 260, 810, 393], "", {
           type: "image",
           role: "methods",
-          region: [588, 260, 810, 393],
-          source: "",
           translated: false,
-        },
-        {
-          leaf_id: "leaf-fig4-cap",
-          type: "caption",
-          role: "methods",
-          // Image bbox above the caption text
-          region: [588, 260, 810, 393],
-          source:
-            "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrellas as ua and ub.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-body-below",
-          type: "text",
-          role: "results-discussion",
-          region: [176, 480, 825, 515],
-          source:
-            "We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.",
-          translated: true,
-        },
+        }),
+        block(
+          "leaf-fig4-cap",
+          [588, 260, 810, 393],
+          "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrellas as ua and ub.",
+          { type: "caption", role: "methods" },
+        ),
+        block(
+          "leaf-body-below",
+          [176, 480, 825, 515],
+          "We evaluate the method on a wide range of systems from toy mixtures to molecular simulations.",
+          { role: "results-discussion" },
+        ),
       ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    expect(p1.status).toBe("ok");
-    expect(p1.unplaced).toEqual([]);
-    expect(result.reports[0]!.residue).toBe(0);
-    expect(result.reports[0]!.lost).toBe(0);
+    const p1 = expectCleanPageOk(result);
 
     const fig3Group = p1.groups.find((g) =>
       g.items.some((i) => i.leaf_id === "leaf-fig3-cap"),
@@ -1628,50 +1571,36 @@ doc.save(scriptArgs[0], "compress");
       cleanPdfPath,
       keyTag: "splitcluster",
       blocks: [
-        {
-          leaf_id: "leaf-fig3-img",
+        block("leaf-fig3-img", [179, 261, 560, 393], "", {
           type: "image",
           role: "methods",
-          region: [179, 261, 560, 393],
-          source: "",
           translated: false,
-        },
-        {
-          leaf_id: mergedId,
-          type: "caption",
-          role: "methods",
-          region: [179, 261, 560, 393],
-          source:
-            "Figure 2: Two states of the reference molecule and their estimator dynamics along training in both benchmark systems under standard equilibrium sampling conditions and comparisons. Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
-          translated: true,
-          translation: fullMergedTrans,
-        },
-        {
-          leaf_id: "leaf-fig4-img",
+        }),
+        block(
+          mergedId,
+          [179, 261, 560, 393],
+          "Figure 2: Two states of the reference molecule and their estimator dynamics along training in both benchmark systems under standard equilibrium sampling conditions and comparisons. Figure 3: Eight example lattice configurations. We can see that the lattices are either mostly positive or negative.",
+          { type: "caption", role: "methods", translation: fullMergedTrans },
+        ),
+        block("leaf-fig4-img", [588, 261, 810, 393], "", {
           type: "image",
           role: "methods",
-          region: [588, 261, 810, 393],
-          source: "",
           translated: false,
-        },
-        {
-          leaf_id: fig4Id,
-          type: "caption",
-          role: "methods",
-          region: [588, 261, 810, 393],
-          source:
-            "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrella windows in equilibrium.",
-          translated: true,
-          translation: "图 4: 平衡态下两个伞形窗口的样本与重加权直方图。",
-        },
+        }),
+        block(
+          fig4Id,
+          [588, 261, 810, 393],
+          "Figure 4: Umbrella samples and reweighted histogram. We denote the two umbrella windows in equilibrium.",
+          {
+            type: "caption",
+            role: "methods",
+            translation: "图 4: 平衡态下两个伞形窗口的样本与重加权直方图。",
+          },
+        ),
       ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    expect(p1.status).toBe("ok");
-    expect(p1.unplaced).toEqual([]);
-    expect(result.reports[0]!.residue).toBe(0);
-    expect(result.reports[0]!.lost).toBe(0);
+    const p1 = expectCleanPageOk(result);
 
     const mergedParts = p1.groups
       .flatMap((g) => g.items.map((item) => ({ group: g, item })))
@@ -1965,54 +1894,37 @@ doc.save(scriptArgs[0], "compress");
       cleanPdfPath,
       keyTag: "marker",
       blocks: [
-        {
-          leaf_id: "leaf-bullet-missing",
-          type: "list",
-          role: "body",
-          region: [80, 100, 620, 135],
-          // Parsed text omitted the leading bullet!
-          source: "Streamlined synthesis of anabasine under mild visible light",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-num-hang",
-          type: "list",
-          role: "body",
-          region: [80, 138, 620, 175],
-          source:
-            "1. First enumerated requirement describing the catalytic cycle in detail across multiple solvent systems.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-bracket-hang",
-          type: "footnote",
-          role: "body",
-          region: [80, 178, 620, 205],
-          source: "[3] Reference-style bracketed note with hanging indent.",
-          translated: true,
-        },
-        {
-          leaf_id: "leaf-body-indent",
-          type: "text",
-          role: "body",
-          region: [80, 215, 620, 260],
-          source:
-            "This ordinary body paragraph starts with a first-line indent so continuation lines sit further left than the opening line.",
-          translated: true,
-        },
+        // Parsed text omitted the leading bullet!
+        block(
+          "leaf-bullet-missing",
+          [80, 100, 620, 135],
+          "Streamlined synthesis of anabasine under mild visible light",
+          { type: "list" },
+        ),
+        block(
+          "leaf-num-hang",
+          [80, 138, 620, 175],
+          "1. First enumerated requirement describing the catalytic cycle in detail across multiple solvent systems.",
+          { type: "list" },
+        ),
+        block(
+          "leaf-bracket-hang",
+          [80, 178, 620, 205],
+          "[3] Reference-style bracketed note with hanging indent.",
+          { type: "footnote" },
+        ),
+        block(
+          "leaf-body-indent",
+          [80, 215, 620, 260],
+          "This ordinary body paragraph starts with a first-line indent so continuation lines sit further left than the opening line.",
+        ),
       ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    expect(p1.status).toBe("ok");
-    expect(p1.unplaced).toEqual([]);
-    expect(result.reports[0]!.residue).toBe(0);
-    expect(result.reports[0]!.lost).toBe(0);
+    const p1 = expectCleanPageOk(result);
     expect(result.layout.rule_version).toBe("translated-page-v6");
 
-    const byId = new Map(
-      p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
-    );
+    const byId = itemsByLeafId(p1);
     const bulletItem = byId.get("leaf-bullet-missing")!;
     expect(bulletItem.first_x).toBeLessThan(bulletItem.hang_x);
     expect(bulletItem.marker).toBe("•");
@@ -2043,8 +1955,7 @@ doc.save(scriptArgs[0], "compress");
   });
 
   it("measures marker_ink for single-symbol bullets within 0.3pt of known glyph ink size, keeps marker_color only when differing, and leaves enumerators and invisible glyphs null", async () => {
-    const runtime = await resolveMupdfRuntime();
-    if (!runtime) throw new Error("bundled MuPDF runtime not found");
+    const runtime = await requireMupdfRuntime();
 
     const dir = await makeTempDir("sciretriever-tpage-marker-ink-");
     const pdfPath = join(dir, "marker-ink.pdf");
@@ -2106,70 +2017,43 @@ doc.save(scriptArgs[0], "compress");
     await writeFile(scriptPath, script, "utf8");
     await runMutool(runtime, ["run", scriptPath, pdfPath]);
 
-    const blocksByPage = new Map<number, readonly TranslatedPageSourceBlock[]>([
-      [
-        0,
-        [
-          {
-            leaf_id: "leaf-blue-square",
-            type: "list",
-            role: "body",
-            region: [80, 100, 620, 130],
-            source: "Blue square bullet with exact six point ink dimensions",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-black-bullet",
-            type: "list",
-            role: "body",
-            region: [80, 132, 620, 160],
-            source: "Same color bullet whose marker_color must remain null",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-enum-same",
-            type: "list",
-            role: "body",
-            region: [80, 162, 620, 195],
-            source:
-              "(A) Enumerated item spanning multiple characters in the hanging column",
-            translated: true,
-          },
-          {
-            leaf_id: "leaf-invisible-bullet",
-            type: "list",
-            role: "body",
-            region: [80, 196, 620, 225],
-            source:
-              "Invisible white bullet produces no ink pixels against white background",
-            translated: true,
-          },
-        ],
-      ],
-    ]);
-
-    const key = computeTranslatedPageKey(
-      shaHex("marker-ink-pdf"),
-      shaHex("marker-ink-tr"),
-    );
-    const result = await buildTranslatedPageArtifacts({
-      key,
-      pdfPath,
-      outPdfPath: cleanPdfPath,
-      blocksByPage,
+    const result = await buildSinglePageArtifacts({
       runtime,
+      pdfPath,
+      cleanPdfPath,
+      keyTag: "marker-ink",
+      blocks: [
+        block(
+          "leaf-blue-square",
+          [80, 100, 620, 130],
+          "Blue square bullet with exact six point ink dimensions",
+          { type: "list" },
+        ),
+        block(
+          "leaf-black-bullet",
+          [80, 132, 620, 160],
+          "Same color bullet whose marker_color must remain null",
+          { type: "list" },
+        ),
+        block(
+          "leaf-enum-same",
+          [80, 162, 620, 195],
+          "(A) Enumerated item spanning multiple characters in the hanging column",
+          { type: "list" },
+        ),
+        block(
+          "leaf-invisible-bullet",
+          [80, 196, 620, 225],
+          "Invisible white bullet produces no ink pixels against white background",
+          { type: "list" },
+        ),
+      ],
     });
 
-    const p1 = result.layout.pages[0]!;
-    expect(p1.status).toBe("ok");
-    expect(p1.unplaced).toEqual([]);
-    expect(result.reports[0]!.residue).toBe(0);
-    expect(result.reports[0]!.lost).toBe(0);
+    const p1 = expectCleanPageOk(result);
     expect(result.layout.rule_version).toBe("translated-page-v6");
 
-    const byId = new Map(
-      p1.groups.flatMap((g) => g.items).map((it) => [it.leaf_id, it]),
-    );
+    const byId = itemsByLeafId(p1);
 
     const blueSquare = byId.get("leaf-blue-square")!;
     expect(blueSquare.color).toBe("#000000");
@@ -2220,5 +2104,80 @@ doc.save(scriptArgs[0], "compress");
     expect(parsedById.get("leaf-enum-same")!.marker_color).toBeNull();
     expect(parsedById.get("leaf-enum-same")!.marker_ink).toBeNull();
     expect(parsedById.get("leaf-invisible-bullet")!.marker_ink).toBeNull();
+  });
+
+  it("matches whole-book and per-page redaction reports, marker inks, images, rotation, fallbacks, and rendered pages", async () => {
+    const rt = await requireMupdfRuntime();
+    const d = await makeTempDir("sciretriever-tpage-parity-");
+    const f = (n: string) => join(d, n);
+    const [pdf, clean, out] = [f("s.pdf"), f("c.pdf"), f("p")];
+    await mkdir(out, { recursive: true });
+    await writeFile(
+      f("mk.js"),
+      `var d=new PDFDocument(),f=d.addSimpleFont(new Font("Helvetica")),px=new Pixmap(ColorSpace.DeviceRGB,[0,0,16,16],false);px.clear(120);
+var im=d.addImage(new Image(px)),pat=d.addStream("BT /F1 12 Tf 1 0 0 1 10 10 Tm (PatTxt) Tj ET",{Type:"Pattern",PatternType:1,PaintType:1,TilingType:1,BBox:[0,0,200,100],XStep:200,YStep:100,Resources:{Font:{F1:f}}});
+var res=d.addObject({Font:{F1:f},XObject:{Im1:im},Pattern:{P1:pat}});
+[[0,"q 40 0 0 40 300 600 cm /Im1 Do Q\\nBT /F1 10 Tf 1 0 0 1 54 700 Tm <95> Tj 1 0 0 1 72 700 Tm (Remove bullet item) Tj 1 0 0 1 72 670 Tm (Keep p1) Tj ET"],
+ [90,"BT /F1 12 Tf 1 0 0 1 72 700 Tm (RotRemove) Tj 1 0 0 1 72 650 Tm (RotKeep) Tj ET"],
+ [0,"BT /F1 12 Tf 1 0 0 1 72 700 Tm (EmptyRectKeep) Tj ET"],[0,"q 0.8 0.8 0.8 rg 72 500 200 100 re f Q"],
+ [0,"/Pattern cs /P1 scn 50 650 180 80 re f"],[0,"BT /F1 12 Tf 1 0 0 1 72 700 Tm (LostTarget) Tj ET"]
+].forEach(function(p){d.insertPage(-1,d.addPage([0,0,612,792],p[0],res,p[1]));});d.save(scriptArgs[0],"compress");`,
+    );
+    await runMutool(rt, ["run", f("mk.js"), pdf]);
+    const g0 = (await extractPdfGeometry(pdf, rt)).pages;
+    const [b0, l0] = [g0[0]!.lines[0]!.tight, g0[0]!.lines[1]!.tight];
+    const [l1, l4] = [g0[1]!.lines[0]!.tight, g0[4]!.lines[0]!.tight];
+    const c5 = g0[5]!.lines[0]!.chars[0]!.box;
+    const e5 = [c5[0] - 2, c5[1], c5[0] + 1, c5[3]] as const;
+    const rows = [
+      [0, [b0, l0], "ok", 0, 0, "Keep p1", "Remove", 1, false],
+      [1, [l1], "ok", 0, 0, "RotKeep", "RotRemove", 0, true],
+      [2, [], "ok", 0, 0, "EmptyRectKeep", "", 0, false],
+      [3, [], "no-text-layer", 0, 0, "", "", 0, false],
+      [4, [l4], "verify-failed", 4, 0, "Pat", "", 0, false],
+      [5, [e5], "verify-failed", 0, 1, "LostTarget", "", 0, false],
+    ] as const;
+    const rects = new Map(rows.map((r) => [r[0], r[1]]));
+    const probe: MarkerInkProbe = {
+      group_index: 0,
+      item_index: 0,
+      box: b0,
+      body_y: [l0[1], l0[3]],
+      max_x: l0[0] - 1,
+    };
+    const probes = new Map<number, readonly MarkerInkProbe[]>([[0, [probe]]]);
+    const idxs = [0, 1, 2, 3, 4, 5, 99];
+    const u = undefined;
+    const w = await redactAndVerifyPdf(pdf, clean, rects, rt, u, probes);
+    const p = await redactAndVerifyPages(pdf, out, rects, idxs, rt, u, probes);
+    expect(p).toEqual(w);
+    expect(w.marker_inks["0"]?.[0]?.ink?.width).toBeGreaterThan(1);
+    await writeFile(
+      f("cmp.js"),
+      `var w=Document.openDocument(scriptArgs[0]);for(var i=0;i<w.countPages();i++){w.loadPage(i).toPixmap(Matrix.identity,ColorSpace.DeviceRGB,false).saveAsPNG(scriptArgs[2]+"/w-"+i+".png");Document.openDocument(scriptArgs[1]+"/page-"+(i+1)+".pdf").loadPage(0).toPixmap(Matrix.identity,ColorSpace.DeviceRGB,false).saveAsPNG(scriptArgs[2]+"/s-"+i+".png");}`,
+    );
+    await runMutool(rt, ["run", f("cmp.js"), clean, out, d]);
+    const wg = (await extractPdfGeometry(clean, rt)).pages;
+    for (const [i, , st, res, lost, keep, drop, imgs, rot] of rows) {
+      const r = w.reports[i]!;
+      expect([r.page_index, r.status, r.residue, r.lost]).toEqual([
+        i,
+        st,
+        res,
+        lost,
+      ]);
+      const sg = (await extractPdfGeometry(join(out, `page-${i + 1}.pdf`), rt))
+        .pages[0]!;
+      const box = rot ? [0, 0, 792, 612] : [0, 0, 612, 792];
+      expect([sg.bounds, wg[i]!.bounds]).toEqual([box, box]);
+      expect([sg.images.length, wg[i]!.images]).toEqual([imgs, sg.images]);
+      const txt = sg.lines.map((l) => l.text).join("\n");
+      expect(wg[i]!.lines.map((l) => l.text).join("\n")).toBe(txt);
+      if (keep) expect(txt).toContain(keep);
+      if (drop) expect(txt).not.toContain(drop);
+      expect(await readFile(f(`s-${i}.png`))).toEqual(
+        await readFile(f(`w-${i}.png`)),
+      );
+    }
   });
 });

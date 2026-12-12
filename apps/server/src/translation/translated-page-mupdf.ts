@@ -664,17 +664,22 @@ function measurePageMarkerInks(page, probes) {
 }
 `;
 
-// MuPDF JavaScript executed by `mutool run` to verify every page's text-only
-// redactions and then emit a clean PDF where only verified pages are redacted.
-const REDACT_SCRIPT = `
-var pdfPath = scriptArgs[0];
-var planPath = scriptArgs[1];
-var outPdfPath = scriptArgs[2];
-var reportPath = scriptArgs[3];
-
-var plan = JSON.parse(read(planPath));
-var rectsByPage = plan.pages || {};
-var markerProbesByPage = plan.marker_probes || {};
+// Shared ES5 helpers and per-page verification/reporting protocol executed by
+// `mutool run` for both whole-book and single-page clean PDF generation.
+const REDACT_COMMON_SCRIPT = `
+function initRedactContext() {
+  var plan = JSON.parse(read(scriptArgs[1]));
+  return {
+    pdfPath: scriptArgs[0],
+    outTarget: scriptArgs[2],
+    reportPath: scriptArgs[3],
+    plan: plan,
+    rectsByPage: plan.pages || {},
+    markerProbesByPage: plan.marker_probes || {},
+    reports: [],
+    markerInksByPage: {}
+  };
+}
 ${MEASURE_MARKER_INK_HELPER}
 
 function countChars(page, rects) {
@@ -710,22 +715,16 @@ function applyPageRedactions(page, rects) {
   page.applyRedactions(false, 0, 0, 0);
 }
 
-var verifyDoc = Document.openDocument(pdfPath);
-var totalPages = verifyDoc.countPages();
-var reports = [];
-var verifiedPages = {};
-var markerInksByPage = {};
-
-for (var p = 0; p < totalPages; p++) {
-  var page = verifyDoc.loadPage(p);
-  var rects = rectsByPage[String(p)] || [];
-  var pageProbes = markerProbesByPage[String(p)] || [];
+function verifyRedactedPage(page, p, ctx) {
+  var key = String(p);
+  var rects = ctx.rectsByPage[key] || [];
+  var pageProbes = ctx.markerProbesByPage[key] || [];
   if (pageProbes.length) {
-    markerInksByPage[String(p)] = measurePageMarkerInks(page, pageProbes);
+    ctx.markerInksByPage[key] = measurePageMarkerInks(page, pageProbes);
   }
   var before = countChars(page, rects);
   if (before.total === 0) {
-    reports.push({
+    ctx.reports.push({
       page_index: p,
       status: "no-text-layer",
       reason: "no-text-layer",
@@ -735,10 +734,10 @@ for (var p = 0; p < totalPages; p++) {
       residue: 0,
       lost: 0
     });
-    continue;
+    return "no-text-layer";
   }
   if (!rects.length) {
-    reports.push({
+    ctx.reports.push({
       page_index: p,
       status: "ok",
       reason: null,
@@ -748,7 +747,7 @@ for (var p = 0; p < totalPages; p++) {
       residue: 0,
       lost: 0
     });
-    continue;
+    return "noop";
   }
 
   applyPageRedactions(page, rects);
@@ -760,8 +759,7 @@ for (var p = 0; p < totalPages; p++) {
   var extra = Math.max(0, postOutside - preOutside);
 
   if (residue === 0 && postOutside === preOutside) {
-    verifiedPages[String(p)] = true;
-    reports.push({
+    ctx.reports.push({
       page_index: p,
       status: "ok",
       reason: null,
@@ -771,176 +769,88 @@ for (var p = 0; p < totalPages; p++) {
       residue: 0,
       lost: 0
     });
-  } else {
-    var reason = "residue=" + residue + ", lost=" + lost + (extra > 0 ? ", extra=" + extra : "");
-    reports.push({
-      page_index: p,
-      status: "verify-failed",
-      reason: reason,
-      pre_total: before.total,
-      pre_outside: preOutside,
-      post_outside: postOutside,
-      residue: residue,
-      lost: lost
-    });
+    return "redacted";
   }
+
+  var reason = "residue=" + residue + ", lost=" + lost + (extra > 0 ? ", extra=" + extra : "");
+  ctx.reports.push({
+    page_index: p,
+    status: "verify-failed",
+    reason: reason,
+    pre_total: before.total,
+    pre_outside: preOutside,
+    post_outside: postOutside,
+    residue: residue,
+    lost: lost
+  });
+  return "failed";
 }
 
-// Re-open original PDF so any verify-failed or no-text-layer page stays untouched.
-var outDoc = Document.openDocument(pdfPath);
-for (var p2 = 0; p2 < totalPages; p2++) {
-  if (!verifiedPages[String(p2)]) continue;
-  var outRects = rectsByPage[String(p2)] || [];
-  if (!outRects.length) continue;
-  applyPageRedactions(outDoc.loadPage(p2), outRects);
+function saveRedactReport(ctx, totalPages) {
+  var buf = new Buffer();
+  buf.write(JSON.stringify({
+    page_count: totalPages,
+    reports: ctx.reports,
+    marker_inks: ctx.markerInksByPage
+  }));
+  buf.save(ctx.reportPath);
 }
-outDoc.save(outPdfPath, "compress,garbage");
-
-var buf = new Buffer();
-buf.write(JSON.stringify({ page_count: totalPages, reports: reports, marker_inks: markerInksByPage }));
-buf.save(reportPath);
 `;
 
-// MuPDF JavaScript executed by `mutool run` to verify redactions for a window
-// of pages and emit one standalone single-page clean PDF per page (`page-<n>.pdf`).
-const REDACT_PAGES_SCRIPT = `
-var pdfPath = scriptArgs[0];
-var planPath = scriptArgs[1];
-var outDir = scriptArgs[2];
-var reportPath = scriptArgs[3];
-
-var plan = JSON.parse(read(planPath));
-var rectsByPage = plan.pages || {};
-var markerProbesByPage = plan.marker_probes || {};
-var pageIndices = plan.page_indices || [];
-${MEASURE_MARKER_INK_HELPER}
-
-function countChars(page, rects) {
-  var st = page.toStructuredText("preserve-whitespace");
-  var total = 0;
-  var inside = 0;
-  st.walk({
-    onChar: function (c, _origin, _font, _size, quad) {
-      if (!c.trim()) return;
-      total++;
-      if (!rects || !rects.length) return;
-      var cx = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
-      var cy = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
-      for (var i = 0; i < rects.length; i++) {
-        var r = rects[i];
-        if (cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]) {
-          inside++;
-          break;
-        }
-      }
-    }
-  });
-  return { total: total, inside: inside };
+function buildRedactScript(body: string): string {
+  return `${REDACT_COMMON_SCRIPT}\n${body}`;
 }
 
-function applyPageRedactions(page, rects) {
-  for (var i = 0; i < rects.length; i++) {
-    var annot = page.createAnnotation("Redact");
-    annot.setRect(rects[i]);
-    annot.update();
+// Whole-book lifecycle: verify every page on a scratch open, then re-open the
+// original PDF so verify-failed and no-text-layer pages remain untouched.
+const REDACT_SCRIPT = buildRedactScript(`
+var ctx = initRedactContext();
+var verifyDoc = Document.openDocument(ctx.pdfPath);
+var totalPages = verifyDoc.countPages();
+var verifiedPages = {};
+
+for (var p = 0; p < totalPages; p++) {
+  if (verifyRedactedPage(verifyDoc.loadPage(p), p, ctx) === "redacted") {
+    verifiedPages[String(p)] = true;
   }
-  // black_boxes=false, image_method=0 (NONE), line_art=0 (NONE), text=0 (REMOVE)
-  page.applyRedactions(false, 0, 0, 0);
 }
 
-var srcDoc = Document.openDocument(pdfPath);
+var outDoc = Document.openDocument(ctx.pdfPath);
+for (var p2 = 0; p2 < totalPages; p2++) {
+  if (!verifiedPages[String(p2)]) continue;
+  applyPageRedactions(outDoc.loadPage(p2), ctx.rectsByPage[String(p2)]);
+}
+outDoc.save(ctx.outTarget, "compress,garbage");
+saveRedactReport(ctx, totalPages);
+`);
+
+// Single-page window lifecycle: graft each requested page into its own PDF,
+// save verified/no-op/no-text pages directly, and re-graft on verify-failed.
+const REDACT_PAGES_SCRIPT = buildRedactScript(`
+var ctx = initRedactContext();
+var pageIndices = ctx.plan.page_indices || [];
+var srcDoc = Document.openDocument(ctx.pdfPath);
 var srcPdf = srcDoc.asPDF();
 var totalPages = srcDoc.countPages();
-var reports = [];
-var markerInksByPage = {};
 
 for (var idx = 0; idx < pageIndices.length; idx++) {
   var p = pageIndices[idx];
   if (p < 0 || p >= totalPages) continue;
-  var rects = rectsByPage[String(p)] || [];
-  var outPath = outDir + "/page-" + (p + 1) + ".pdf";
-
+  var outPath = ctx.outTarget + "/page-" + (p + 1) + ".pdf";
   var dst = new PDFDocument();
   dst.graftPage(-1, srcPdf, p);
-  var page = dst.loadPage(0);
-  var pageProbes = markerProbesByPage[String(p)] || [];
-  if (pageProbes.length) {
-    markerInksByPage[String(p)] = measurePageMarkerInks(page, pageProbes);
-  }
-  var before = countChars(page, rects);
-
-  if (before.total === 0) {
-    dst.save(outPath, "compress");
-    reports.push({
-      page_index: p,
-      status: "no-text-layer",
-      reason: "no-text-layer",
-      pre_total: 0,
-      pre_outside: 0,
-      post_outside: 0,
-      residue: 0,
-      lost: 0
-    });
-    continue;
-  }
-
-  if (!rects.length) {
-    dst.save(outPath, "compress");
-    reports.push({
-      page_index: p,
-      status: "ok",
-      reason: null,
-      pre_total: before.total,
-      pre_outside: before.total,
-      post_outside: before.total,
-      residue: 0,
-      lost: 0
-    });
-    continue;
-  }
-
-  applyPageRedactions(page, rects);
-  var after = countChars(page, rects);
-  var preOutside = before.total - before.inside;
-  var postOutside = after.total - after.inside;
-  var residue = after.inside;
-  var lost = Math.max(0, preOutside - postOutside);
-  var extra = Math.max(0, postOutside - preOutside);
-
-  if (residue === 0 && postOutside === preOutside) {
-    dst.save(outPath, "compress");
-    reports.push({
-      page_index: p,
-      status: "ok",
-      reason: null,
-      pre_total: before.total,
-      pre_outside: preOutside,
-      post_outside: postOutside,
-      residue: 0,
-      lost: 0
-    });
-  } else {
+  var outcome = verifyRedactedPage(dst.loadPage(0), p, ctx);
+  if (outcome === "failed") {
     var fallback = new PDFDocument();
     fallback.graftPage(-1, srcPdf, p);
     fallback.save(outPath, "compress");
-    var reason = "residue=" + residue + ", lost=" + lost + (extra > 0 ? ", extra=" + extra : "");
-    reports.push({
-      page_index: p,
-      status: "verify-failed",
-      reason: reason,
-      pre_total: before.total,
-      pre_outside: preOutside,
-      post_outside: postOutside,
-      residue: residue,
-      lost: lost
-    });
+  } else {
+    dst.save(outPath, "compress");
   }
 }
 
-var buf = new Buffer();
-buf.write(JSON.stringify({ page_count: totalPages, reports: reports, marker_inks: markerInksByPage }));
-buf.save(reportPath);
-`;
+saveRedactReport(ctx, totalPages);
+`);
 
 function runMutool(
   runtime: MupdfRuntime,
@@ -1115,55 +1025,59 @@ export async function extractPdfGeometry(
   }
 }
 
-/**
- * Verify per-page text-only redactions for a window of 0-based `pageIndices`
- * and emit one standalone single-page clean PDF (`page-<n>.pdf`) per page in
- * one `mutool run` invocation.
- */
-export async function redactAndVerifyPages(
-  pdfPath: string,
-  outDir: string,
-  rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>,
-  pageIndices: readonly number[],
-  runtime: MupdfRuntime,
-  signal?: AbortSignal,
-  markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>,
-): Promise<{
+interface RedactionVerificationResult {
   readonly page_count: number;
   readonly reports: readonly RedactionPageReport[];
   readonly marker_inks: Readonly<Record<string, readonly MeasuredMarkerInk[]>>;
-}> {
-  const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-redp-"));
+}
+
+async function runRedactVerification(options: {
+  readonly tempPrefix: string;
+  readonly scriptName: string;
+  readonly script: string;
+  readonly pdfPath: string;
+  readonly outTarget: string;
+  readonly rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>;
+  readonly pageIndices?: readonly number[];
+  readonly runtime: MupdfRuntime;
+  readonly signal?: AbortSignal;
+  readonly markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>;
+}): Promise<RedactionVerificationResult> {
+  const dir = await mkdtemp(join(tmpdir(), options.tempPrefix));
   try {
-    const scriptPath = join(dir, "redact-pages.js");
+    const scriptPath = join(dir, options.scriptName);
     const planPath = join(dir, "plan.json");
     const reportPath = join(dir, "report.json");
     const pagesObj: Record<string, readonly TranslatedPageBox[]> = {};
-    for (const [pageIndex, rects] of rectsByPage) {
+    for (const [pageIndex, rects] of options.rectsByPage) {
       pagesObj[String(pageIndex)] = rects;
     }
     const probesObj: Record<string, readonly MarkerInkProbe[]> = {};
-    if (markerProbesByPage) {
-      for (const [pageIndex, probes] of markerProbesByPage) {
+    if (options.markerProbesByPage) {
+      for (const [pageIndex, probes] of options.markerProbesByPage) {
         if (probes.length) probesObj[String(pageIndex)] = probes;
       }
     }
+    const plan = {
+      ...(options.pageIndices ? { page_indices: options.pageIndices } : {}),
+      pages: pagesObj,
+      marker_probes: probesObj,
+    };
     await Promise.all([
-      writeFile(scriptPath, REDACT_PAGES_SCRIPT, "utf8"),
-      writeFile(
-        planPath,
-        JSON.stringify({
-          page_indices: pageIndices,
-          pages: pagesObj,
-          marker_probes: probesObj,
-        }),
-        "utf8",
-      ),
+      writeFile(scriptPath, options.script, "utf8"),
+      writeFile(planPath, JSON.stringify(plan), "utf8"),
     ]);
     await runMutool(
-      runtime,
-      ["run", scriptPath, pdfPath, planPath, outDir, reportPath],
-      signal,
+      options.runtime,
+      [
+        "run",
+        scriptPath,
+        options.pdfPath,
+        planPath,
+        options.outTarget,
+        reportPath,
+      ],
+      options.signal,
     );
     const report = JSON.parse(await readFile(reportPath, "utf8")) as {
       page_count: number;
@@ -1181,60 +1095,54 @@ export async function redactAndVerifyPages(
 }
 
 /**
+ * Verify per-page text-only redactions for a window of 0-based `pageIndices`
+ * and emit one standalone single-page clean PDF (`page-<n>.pdf`) per page in
+ * one `mutool run` invocation.
+ */
+export function redactAndVerifyPages(
+  pdfPath: string,
+  outDir: string,
+  rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>,
+  pageIndices: readonly number[],
+  runtime: MupdfRuntime,
+  signal?: AbortSignal,
+  markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>,
+): Promise<RedactionVerificationResult> {
+  return runRedactVerification({
+    tempPrefix: "sciretriever-tpage-redp-",
+    scriptName: "redact-pages.js",
+    script: REDACT_PAGES_SCRIPT,
+    pdfPath,
+    outTarget: outDir,
+    rectsByPage,
+    pageIndices,
+    runtime,
+    ...(signal ? { signal } : {}),
+    ...(markerProbesByPage ? { markerProbesByPage } : {}),
+  });
+}
+
+/**
  * Verify per-page text-only redactions and emit a clean PDF in one `mutool run`
  * invocation. Pages failing verification remain unmodified in `outPdfPath`.
  */
-export async function redactAndVerifyPdf(
+export function redactAndVerifyPdf(
   pdfPath: string,
   outPdfPath: string,
   rectsByPage: ReadonlyMap<number, readonly TranslatedPageBox[]>,
   runtime: MupdfRuntime,
   signal?: AbortSignal,
   markerProbesByPage?: ReadonlyMap<number, readonly MarkerInkProbe[]>,
-): Promise<{
-  readonly page_count: number;
-  readonly reports: readonly RedactionPageReport[];
-  readonly marker_inks: Readonly<Record<string, readonly MeasuredMarkerInk[]>>;
-}> {
-  const dir = await mkdtemp(join(tmpdir(), "sciretriever-tpage-red-"));
-  try {
-    const scriptPath = join(dir, "redact.js");
-    const planPath = join(dir, "plan.json");
-    const reportPath = join(dir, "report.json");
-    const pagesObj: Record<string, readonly TranslatedPageBox[]> = {};
-    for (const [pageIndex, rects] of rectsByPage) {
-      pagesObj[String(pageIndex)] = rects;
-    }
-    const probesObj: Record<string, readonly MarkerInkProbe[]> = {};
-    if (markerProbesByPage) {
-      for (const [pageIndex, probes] of markerProbesByPage) {
-        if (probes.length) probesObj[String(pageIndex)] = probes;
-      }
-    }
-    await Promise.all([
-      writeFile(scriptPath, REDACT_SCRIPT, "utf8"),
-      writeFile(
-        planPath,
-        JSON.stringify({ pages: pagesObj, marker_probes: probesObj }),
-        "utf8",
-      ),
-    ]);
-    await runMutool(
-      runtime,
-      ["run", scriptPath, pdfPath, planPath, outPdfPath, reportPath],
-      signal,
-    );
-    const report = JSON.parse(await readFile(reportPath, "utf8")) as {
-      page_count: number;
-      reports: RedactionPageReport[];
-      marker_inks?: Record<string, MeasuredMarkerInk[]>;
-    };
-    return {
-      page_count: report.page_count,
-      reports: report.reports,
-      marker_inks: report.marker_inks ?? {},
-    };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+): Promise<RedactionVerificationResult> {
+  return runRedactVerification({
+    tempPrefix: "sciretriever-tpage-red-",
+    scriptName: "redact.js",
+    script: REDACT_SCRIPT,
+    pdfPath,
+    outTarget: outPdfPath,
+    rectsByPage,
+    runtime,
+    ...(signal ? { signal } : {}),
+    ...(markerProbesByPage ? { markerProbesByPage } : {}),
+  });
 }

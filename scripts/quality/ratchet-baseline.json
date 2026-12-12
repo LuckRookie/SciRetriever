@@ -102,7 +102,7 @@
     "apps/server/src/translation/document.ts": 1442,
     "apps/server/src/translation/service.ts": 1086,
     "apps/server/src/translation/translated-page-layout.ts": 3356,
-    "apps/server/src/translation/translated-page-mupdf.ts": 1240,
+    "apps/server/src/translation/translated-page-mupdf.ts": 1148,
     "apps/server/src/translation/translated-page.ts": 1278,
     "apps/server/src/workbench/access.ts": 1209,
     "apps/server/src/workbench/account-store.ts": 2115,
@@ -529,7 +529,7 @@
     "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
     "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
   },
-  "repeatedLines": 2873,
+  "repeatedLines": 2767,
   "testFileLines": {
     "apps/server/test/application-assembly.test.ts": 2306,
     "apps/server/test/browser-article-flow.test.ts": 3890,
@@ -549,11 +549,11 @@
     "apps/server/test/portal-share-and-choose.test.ts": 1548,
     "apps/server/test/retrieval-context.test.ts": 1720,
     "apps/server/test/scale-acceptance.mjs": 2875,
-    "apps/server/test/translated-page.test.ts": 2224,
+    "apps/server/test/translated-page.test.ts": 2183,
     "apps/web/test/next-reader-translation-cover.test.ts": 1629,
     "apps/web/test/reader-smoothness.test.ts": 1768
   },
-  "testRepeatedLines": 4152,
+  "testRepeatedLines": 4114,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",
