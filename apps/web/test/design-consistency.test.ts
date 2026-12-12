@@ -18,7 +18,7 @@ it("uses bounded control metrics and seven themes without inline style sheets or
   try {
     const page = env.page;
     await page
-      .getByRole("heading", { name: "组件画廊", exact: true })
+      .getByRole("heading", { name: "共享组件", exact: true })
       .waitFor();
     await page.emulateMedia({ reducedMotion: "reduce" });
     for (const theme of themes) {
@@ -72,7 +72,7 @@ it("draws the primary button in ink (paper on ink at night), a disabled one grey
   try {
     const page = env.page;
     await page
-      .getByRole("heading", { name: "组件画廊", exact: true })
+      .getByRole("heading", { name: "共享组件", exact: true })
       .waitFor();
     await page.emulateMedia({ reducedMotion: "reduce" });
     const primary = page.getByRole("button", { name: "主要操作", exact: true });

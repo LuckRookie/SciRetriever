@@ -62,7 +62,7 @@
 | React Router / TanStack Router | 现有 URL 参数格式保持不变，由自写的小 hook 管理（ADR 0036 第七条）               |
 | Tailwind、shadcn/ui、CSS-in-JS | 使用自有 CSS 与设计变量；运行时注入样式会违反 CSP                                |
 | GSAP、Anime.js、AutoAnimate    | Motion 是唯一的动画引擎，不再引入其他动画库                                      |
-| Testing Library 加 jsdom       | 组件测试在真实 Chromium 中运行组件画廊，复用现有 Playwright，不新增模拟 DOM 环境 |
+| Testing Library 加 jsdom       | 组件测试在真实 Chromium 中运行测试专用的组件宿主，复用现有 Playwright，不新增模拟 DOM 环境 |
 
 ## 兼容性注意
 

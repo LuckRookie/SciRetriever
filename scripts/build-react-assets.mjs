@@ -60,27 +60,6 @@ export async function buildAuthAssets(outdir) {
   await writeFile(resolve(outdir, "auth-fonts.json"), JSON.stringify(fonts));
 }
 
-/** The synthetic preview has no API transport and keeps the production CSP. */
-export async function buildSampleAssets(outdir) {
-  await mkdir(outdir, { recursive: true });
-  await bundle({
-    entryPoints: [
-      resolve(repository, "apps/web/src/app/features/sample/main.tsx"),
-    ],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    target: "chrome140",
-    minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
-    outfile: resolve(outdir, "sample.js"),
-  });
-  await copyFile(
-    resolve(repository, "apps/web/entry/sample.html"),
-    resolve(outdir, "sample.html"),
-  );
-}
-
 async function packageFile(name, require) {
   try {
     return require.resolve(`${name}/package.json`);

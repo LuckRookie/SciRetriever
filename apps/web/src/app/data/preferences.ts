@@ -60,7 +60,7 @@ const RETIRED: Readonly<Record<string, ThemeId>> = {
   green: "bean",
 };
 const themeIds: ReadonlySet<string> = new Set(THEMES.map((t) => t.id));
-export function isThemeId(value: unknown): value is ThemeId {
+function isThemeId(value: unknown): value is ThemeId {
   return typeof value === "string" && themeIds.has(value);
 }
 /** Reads a stored theme; a retired name is rewritten once as its successor. */
@@ -105,8 +105,3 @@ export function bindTheme(choice: ThemeChoice | Theme): () => void {
   media.addEventListener("change", apply);
   return () => media.removeEventListener("change", apply);
 }
-/** “跟随系统” first, then the seven themes (design core “主题”). */
-export const themeOptions: readonly { value: Theme; label: string }[] = [
-  { value: "system", label: "跟随系统" },
-  ...THEMES.map((t) => ({ value: t.id, label: t.name })),
-];

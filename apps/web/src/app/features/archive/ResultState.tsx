@@ -1,30 +1,6 @@
-import type {
-  ProcessorOutcomeCounts,
-  ProofreadSource,
-} from "@sciretriever/contracts";
+import type { ProcessorOutcomeCounts } from "@sciretriever/contracts";
 import { Badge, Disclosure } from "../../components/index.js";
 import { archiveStrings } from "../../strings.js";
-export function SourceBadge({
-  source,
-  pageOnly = false,
-}: {
-  source: ProofreadSource;
-  pageOnly?: boolean;
-}) {
-  return (
-    <Badge status="completed">
-      {
-        {
-          parser: "解析结果",
-          rule: "规则清理",
-          agent: "Agent 矫正",
-          manual: "人工修订",
-        }[source]
-      }
-      {pageOnly ? " · 仅页级定位" : ""}
-    </Badge>
-  );
-}
 export function ResultState({
   outcomes,
   freshness,

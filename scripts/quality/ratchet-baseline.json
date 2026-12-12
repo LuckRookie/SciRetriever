@@ -110,7 +110,6 @@
     "apps/server/src/workbench/production-session.ts": 876,
     "apps/server/src/workbench/session.ts": 1799,
     "apps/server/src/workbench/shared-view.ts": 644,
-    "apps/web/src/app/components/content.tsx": 615,
     "apps/web/src/app/components/fields.tsx": 637,
     "apps/web/src/app/data/imports.ts": 615,
     "apps/web/src/app/data/intake-progress.ts": 700,
@@ -118,7 +117,6 @@
     "apps/web/src/app/features/browser/Browser.tsx": 1129,
     "apps/web/src/app/features/insights/Insights.tsx": 656,
     "apps/web/src/app/features/intake/Batch.tsx": 1348,
-    "apps/web/src/app/features/lab/Gallery.tsx": 694,
     "apps/web/src/app/features/library/Folders.tsx": 893,
     "apps/web/src/app/features/library/Library.tsx": 4969,
     "apps/web/src/app/features/maintenance/Maintenance.tsx": 998,
@@ -138,7 +136,7 @@
     "apps/web/src/app/features/sources/SourceDirectory.tsx": 746,
     "apps/web/src/app/features/tags/Tags.tsx": 625,
     "apps/web/src/app/features/tasks/Tasks.tsx": 964,
-    "apps/web/src/app/shell/Application.tsx": 1329,
+    "apps/web/src/app/shell/Application.tsx": 1328,
     "apps/web/src/app/strings.ts": 859,
     "apps/web/src/reading/document.ts": 2011,
     "apps/web/src/reading/layers/leaf.ts": 1014,
@@ -439,8 +437,6 @@
     "apps/web/src/app/features/intake/Batch.tsx#BatchPage": 782,
     "apps/web/src/app/features/intake/Discovery.tsx#Discovery": 295,
     "apps/web/src/app/features/intake/Dropzone.tsx#Dropzone": 245,
-    "apps/web/src/app/features/lab/Gallery.tsx#Gallery": 408,
-    "apps/web/src/app/features/lab/Lab.tsx#Sample": 232,
     "apps/web/src/app/features/library/AcquireDialog.tsx#AcquireDialog": 246,
     "apps/web/src/app/features/library/Folders.tsx#LibraryFolders": 551,
     "apps/web/src/app/features/library/Library.tsx#Library": 2675,
@@ -485,7 +481,6 @@
     "apps/web/src/app/features/reader/translation/use-translation.ts#useReaderTranslation": 203,
     "apps/web/src/app/features/retrieval/IndexLine.tsx#IndexLine": 204,
     "apps/web/src/app/features/retrieval/Retrieval.tsx#TextRetrieval": 373,
-    "apps/web/src/app/features/sample/main.tsx#Sample": 280,
     "apps/web/src/app/features/settings/Members.tsx#MemberEditor": 310,
     "apps/web/src/app/features/settings/Models.tsx#ModelForm": 157,
     "apps/web/src/app/features/settings/Network.tsx#NetworkSettings": 173,
@@ -498,7 +493,7 @@
     "apps/web/src/app/features/tasks/TaskRun.tsx#RunRow": 179,
     "apps/web/src/app/features/tasks/Tasks.tsx#Tasks": 234,
     "apps/web/src/app/features/tasks/Tasks.tsx#TaskDetails": 258,
-    "apps/web/src/app/shell/Application.tsx#Workspace": 1001,
+    "apps/web/src/app/shell/Application.tsx#Workspace": 991,
     "apps/web/src/app/shell/CommandPalette.tsx#Palette": 160,
     "apps/web/src/app/shell/FileDrop.tsx#FileDrop": 205,
     "apps/web/src/app/shell/FileDrop.tsx#FileDrop.useEffect()": 160,
@@ -1451,9 +1446,6 @@
     ],
     "apps/web/src/app/features/retrieval/IndexLine.tsx": [
       "useRewriteLibrarySearch"
-    ],
-    "apps/web/src/app/features/sample/state.ts": [
-      "DemoEvent"
     ],
     "apps/web/src/app/features/settings/Network.tsx": [
       "NetworkRoutes",

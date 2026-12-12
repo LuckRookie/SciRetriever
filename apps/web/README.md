@@ -20,24 +20,14 @@
 | ----------------------------------------- | ----------------------------------------------------------------------------------- |
 | [src/app/](src/app/README.md)             | React 数据层、应用壳、共享组件、动效和功能页面；只持有展示/草稿，不产生第二套库事实 |
 | [src/reading/](src/reading/README.md)     | PDF.js、Markdown/KaTeX、固定来源/字节验证、有界续读与会话位置；通过 ref 接入 React  |
-| [entry/](entry/README.md)                 | React 主入口、登录、样本 HTML 和受控静态样式                                        |
+| [entry/](entry/README.md)                 | React 主入口、登录 HTML 和受控静态样式                                        |
 | [public/](public/README.md)               | 阅读器兼容构建所需的第三方许可源文件                                                |
 | `src/browser-platform.ts`                 | 普通 HTTP 下的明确复制和安全随机 ID 适配                                            |
-| `src/preview-server.ts`、`src/preview.ts` | 只读合成样本服务器及启动/停止                                                       |
 | [test/](test/README.md)                   | 临时合成库、生产静态资源与实际浏览器的离线回归                                      |
 
 页面复用同一读取、任务、维护、配置与 Browser owner。读文献、检索和证据展开不隐式调用获取、解析或模型；加工从确认后的固定范围生成任务。独立 query/maintenance 入口保留其既有 HTTP 能力，不因共享 React 页面而获得混合工作台权限；例如独立读取支持 PDF/Markdown 下载，书目导出仍使用主工作台、CLI 或 MCP。
 
-## 开发和预览
-
-仓库根目录执行：
-
-```bash
-pnpm install --frozen-lockfile
-pnpm preview:browser
-```
-
-4173 的 [合成样本](http://127.0.0.1:4173) 只绑定 loopback。React 页面提供接管、暂停/取消、模拟候选及显式确认的交互；所有文章、画面、状态和时间线都是样本，刷新即重置，没有 Application、Provider、模型、用户 home 或 catalog。静态服务器拒绝未知路径、写请求与外部连接。修改样本后重新执行预览命令构建资源；按 `Ctrl+C` 停止，不结束其它占用端口的进程。
+## 开发
 
 主界面开发先运行正常工作台，再启动 Vite：
 
@@ -55,13 +45,12 @@ SCIRETRIEVER_CLOAK_BUNDLE=/absolute/path/to/verified/cloak/bundle pnpm preview:w
 
 4174 预览组装真实 Browser Host、JPEG、有界 SSE 和多观看者控制，但页面与 PDF 仍来自本机合成材料。入口创建自己的临时 home/Profile/catalog/资产目录，正常退出后清理；不要把真实文献放进此一次性目录。目标 Linux 运行依赖与 bundle 验证见[开发入口](../../docs/development/typescript-foundation.md)。
 
-跨重启恢复、Candidate 持久化、不可变发布、并行文章和控制权失效由保留同一合成 home 的回归验证；静态 4173 样本不能证明这些能力。生产获取自动验收，人工确认样本不成为生产必经步骤。
+跨重启恢复、Candidate 持久化、不可变发布、并行文章和控制权失效由保留同一合成 home 的回归验证。生产获取自动验收，人工确认样本不成为生产必经步骤。
 
 ## 验证
 
 ```bash
 pnpm exec vitest run apps/web/test/next-reader.test.ts
-pnpm exec vitest run apps/web/test/browser-workbench.test.ts
 pnpm quick
 pnpm full
 ```

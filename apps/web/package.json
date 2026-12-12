@@ -6,7 +6,6 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b",
-    "preview": "pnpm build && node ../../scripts/build-sample-assets.mjs && node dist/preview.js",
     "dev": "vite --config vite.config.mjs"
   },
   "dependencies": {

@@ -1,9 +1,5 @@
 import { buildReaderAssets } from "./build-reader-assets.mjs";
-import {
-  buildAuthAssets,
-  buildReactAssets,
-  buildSampleAssets,
-} from "./build-react-assets.mjs";
+import { buildAuthAssets, buildReactAssets } from "./build-react-assets.mjs";
 import { lstat, mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -23,7 +19,6 @@ await Promise.all([
   mkdir(webDist, { recursive: true }),
 ]);
 await buildAuthAssets(serverAssets);
-await buildSampleAssets(webDist);
 await buildReaderAssets(serverAssets);
 await buildReactAssets(resolve(serverAssets, "react"), {
   readerNotices: resolve(serverAssets, "reader/third-party-notices.txt"),

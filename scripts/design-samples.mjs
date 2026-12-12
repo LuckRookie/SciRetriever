@@ -147,9 +147,6 @@ async function serve() {
       port,
       homeParent: directory,
     });
-    const gallery = (
-      await readFile(join(repository, "apps/web/src/app/data/url.ts"), "utf8")
-    ).includes('"gallery"');
     const assetsManifest = await readFile(
       join(repository, "apps/server/dist/web/react/assets.json"),
     );
@@ -161,7 +158,6 @@ async function serve() {
       pid: process.pid,
       commit: commit.trim(),
       source_dirty: status.trim().length > 0,
-      gallery,
       assets_manifest_sha256: digest(assetsManifest),
       ids: server.ids,
       inventory: server.inventory,
@@ -271,7 +267,6 @@ async function capture() {
     created_at: new Date().toISOString(),
     label,
     synthetic: true,
-    gallery_route: state.gallery ? "gallery" : "lab",
     inventory: state.inventory,
     screenshots: [],
     failures: [],
@@ -330,13 +325,7 @@ async function capture() {
                 throw new Error(`Synthetic login failed: ${response.status()}`);
               loggedIn.add(context);
             }
-            await reachDesignSample(
-              page,
-              state.origin,
-              state.ids,
-              entry,
-              state.gallery,
-            );
+            await reachDesignSample(page, state.origin, state.ids, entry);
             await page.evaluate((value) => {
               globalThis.document.documentElement.dataset.theme = value;
             }, theme);
@@ -381,7 +370,7 @@ async function capture() {
             manifest.screenshots.push({
               page: entry.id,
               name: entry.name,
-              route: entry.route(state.ids, state.gallery),
+              route: entry.route(state.ids),
               interaction: entry.interaction ?? null,
               ready: entry.ready,
               width,

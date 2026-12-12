@@ -1493,14 +1493,6 @@
     border-radius: var(--radius-md);
     z-index: 100;
   }
-  .review-theme {
-    position: fixed;
-    bottom: var(--space-3);
-    right: var(--space-3);
-    z-index: 20;
-    background: var(--bg);
-    padding: var(--space-2);
-  }
   @media (max-width: 1100px) {
     .library-page {
       padding-inline: var(--space-5);

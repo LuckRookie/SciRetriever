@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {
   Component,
   Fragment,
@@ -22,7 +23,6 @@ import {
   IconButton,
   Menu,
   PageHeader,
-  Select,
   SplitPane,
   ToastProvider,
   useToast,
@@ -47,7 +47,6 @@ import {
   preferences,
   readThemeChoice,
   bindTheme,
-  themeOptions,
   THEME_KEY,
   THEME_TIME_KEYS,
   type Theme,
@@ -209,8 +208,18 @@ const Archive = page(() => import("../features/archive/Archive.js"));
 const Duplicates = page(() => import("../features/tasks/Duplicates.js"));
 const Library = page(() => import("../features/library/Library.js"));
 const Reader = page(() => import("../features/reader/Reader.js"));
-const Lab = lazy(() => import("../features/lab/Lab.js"));
-const Gallery = lazy(() => import("../features/lab/Gallery.js"));
+// Lab and Gallery are developer-only demo pages kept out of the repository in
+// the git-ignored ../dev/ directory; on a clean checkout the glob is empty and
+// these two views render nothing.
+const devPages = import.meta.glob<{ default: ComponentType }>(
+  "../dev/{Lab,Gallery}.tsx",
+);
+const devPage = (name: string) => {
+  const load = devPages[`../dev/${name}.tsx`];
+  return load ? lazy(load) : () => null;
+};
+const Lab = devPage("Lab"),
+  Gallery = devPage("Gallery");
 const Tasks = page(() => import("../features/tasks/Tasks.js"));
 const Agents = page(() => import("../features/agents/Agents.js"));
 const SourceStatistics = page(
@@ -1314,16 +1323,6 @@ function Workspace({ api }: { api: ApiClient }) {
       <CommandPalette isOpen={search} onOpenChange={setSearch} />
       <FileDrop />
       <ProgressArea reader={!!route.literature && route.section !== "web"} />
-      {(route.section === "lab" || route.section === "gallery") && (
-        <div className="review-theme">
-          <Select
-            label="主题"
-            value={themes.theme}
-            onChange={(value) => setTheme(value as Theme)}
-            options={themeOptions}
-          />
-        </div>
-      )}
     </ShellContext.Provider>
   );
 }

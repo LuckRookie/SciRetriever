@@ -6,7 +6,7 @@ import { doubtfulDraft, doubtfulFacts } from "./draft-doubts.js";
 export interface DesignSamplePage {
   id: string;
   name: string;
-  route: (ids: DesignSampleIds, gallery: boolean) => string;
+  route: (ids: DesignSampleIds) => string;
   interaction?: string;
   prepare?: (page: Page, ids: DesignSampleIds) => Promise<void>;
   ready: string;
@@ -1405,12 +1405,6 @@ export const designSamplePages: readonly DesignSamplePage[] = [
     },
     ready: '[role="dialog"]',
   },
-  {
-    id: "components",
-    name: "组件画廊",
-    route: (_ids, gallery) => `/?view=${gallery ? "gallery" : "lab"}`,
-    ready: ".gallery-page, .lab-page",
-  },
 ];
 
 export async function reachDesignSample(
@@ -1418,16 +1412,13 @@ export async function reachDesignSample(
   origin: string,
   ids: DesignSampleIds,
   entry: DesignSamplePage,
-  gallery = true,
 ) {
-  await page.goto(origin + entry.route(ids, gallery), {
+  await page.goto(origin + entry.route(ids), {
     waitUntil: "domcontentloaded",
   });
   await entry.prepare?.(page, ids);
   await page.locator(entry.ready).first().waitFor({ state: "visible" });
-  // The component gallery deliberately exhibits skeletons as a finished example.
-  if (entry.id !== "components")
-    await page.waitForFunction(() => !document.querySelector(".ui-skeleton"));
+  await page.waitForFunction(() => !document.querySelector(".ui-skeleton"));
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(
     () =>

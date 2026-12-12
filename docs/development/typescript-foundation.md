@@ -41,10 +41,8 @@ CI 与测试纪律统一遵循 [HARNESS](../../HARNESS.md)，不在开发入口�
 
 ## 当前边界
 
-Browser 静态样本运行 `pnpm preview:browser`，在 `http://127.0.0.1:4173` 查看。web project 已进入根
-TypeScript project references 和现有 TS 检查范围；当前使用上述React组件依赖。样本服务器仅提供白名单静态资产，
-不启动生产 Application 或 Browser Host；所有获取和发布都是内存演示。功能、直接测试和构建说明见
-[`apps/web/README.md`](../../apps/web/README.md)。实时入口使用
+web project 已进入根 TypeScript project references 和现有 TS 检查范围；当前使用上述React组件依赖。
+功能、直接测试和构建说明见[`apps/web/README.md`](../../apps/web/README.md)。实时入口使用
 `SCIRETRIEVER_CLOAK_BUNDLE=/absolute/path/to/verified/cloak/bundle pnpm preview:workbench`，目标是启动
 `http://127.0.0.1:4174` 的 Browser Host、SSE/JPEG、Candidate 和临时文献库；当前修复快照没有运行真实
 Cloak 正路径，离线测试的 fake/stock loopback 与 host seam 只证明 wiring/边界，两者职责不同。

@@ -94,13 +94,7 @@ it.each(designSamplePages)(
           await loginWorkbenchPage(page, samples.origin, password);
           loggedIn.add(context);
         }
-        await reachDesignSample(
-          page,
-          samples.origin,
-          samples.ids,
-          entry,
-          process.env.SCIRETRIEVER_DESIGN_GALLERY !== "lab",
-        );
+        await reachDesignSample(page, samples.origin, samples.ids, entry);
         expect(errors, `${entry.id}/${width}`).toEqual([]);
         expect(blocked, `${entry.id}/${width}`).toEqual([]);
       } finally {

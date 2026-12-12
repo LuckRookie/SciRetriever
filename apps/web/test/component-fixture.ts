@@ -4,11 +4,15 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-/** Isolated component gallery: real libraries and CSP, no application/database/network services. */
-export async function componentFixture(kind: "gallery" | "lab" = "gallery") {
+/**
+ * Isolated shared components: real libraries and CSP, no application/database/
+ * network services. `entry` is a module path relative to apps/web whose default
+ * export is rendered; the default is the test-only component harness.
+ */
+export async function componentFixture(entry = "./test/component-harness.tsx") {
   const result = await build({
     stdin: {
-      contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Gallery from './src/app/features/lab/${kind === "lab" ? "Lab" : "Gallery"}.tsx'; import {MotionProvider} from './src/app/motion/index.tsx'; import {ToastProvider} from './src/app/components/index.tsx'; import './src/app/styles/tokens.css'; import './src/app/styles/font-faces.css'; import './src/app/styles/font-faces-cjk.css'; import './src/app/styles/base.css'; import './src/app/styles/components.css'; import './src/app/styles/pages.css'; createRoot(document.getElementById('root')).render(<MotionProvider><ToastProvider><Gallery/></ToastProvider></MotionProvider>);`,
+      contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Component from '${entry}'; import {MotionProvider} from './src/app/motion/index.tsx'; import {ToastProvider} from './src/app/components/index.tsx'; import './src/app/styles/tokens.css'; import './src/app/styles/font-faces.css'; import './src/app/styles/font-faces-cjk.css'; import './src/app/styles/base.css'; import './src/app/styles/components.css'; import './src/app/styles/pages.css'; createRoot(document.getElementById('root')).render(<MotionProvider><ToastProvider><Component/></ToastProvider></MotionProvider>);`,
       resolveDir: new URL("..", import.meta.url).pathname,
       loader: "tsx",
     },
@@ -19,7 +23,7 @@ export async function componentFixture(kind: "gallery" | "lab" = "gallery") {
     minify: true,
     write: false,
     outdir: "/tmp/sciretriever-components-build",
-    entryNames: "gallery",
+    entryNames: "components",
     assetNames: "[name]-[hash]",
     loader: { ".woff2": "file" },
   });
@@ -34,7 +38,7 @@ export async function componentFixture(kind: "gallery" | "lab" = "gallery") {
     await readFile(new URL("../entry/public/react-aria.css", import.meta.url)),
   );
   const html =
-    '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link id="react-aria-pressable-style" rel="stylesheet" href="/react-aria.css"><link rel="stylesheet" href="/gallery.css"><script type="module" src="/gallery.js"></script></head><body><div id="root"></div></body></html>';
+    '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link id="react-aria-pressable-style" rel="stylesheet" href="/react-aria.css"><link rel="stylesheet" href="/components.css"><script type="module" src="/components.js"></script></head><body><div id="root"></div></body></html>';
   assets.set("/", new TextEncoder().encode(html));
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;

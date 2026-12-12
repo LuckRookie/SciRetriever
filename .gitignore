@@ -18,7 +18,6 @@ logs
 !/apps/browser-extension/src/popup.html
 !/apps/web/entry/index.html
 !/apps/web/entry/auth.html
-!/apps/web/entry/sample.html
 page_1.json
 *.ipynb
 *.txt
@@ -29,6 +28,10 @@ page_1.json
 !/apps/web/src/app/styles/fonts/noto-serif-sc-OFL.txt
 
 work/*
+
+# Developer-only Web demo pages (Lab, Gallery, sample page), kept locally;
+# the app opens ?view=lab and ?view=gallery only when this directory exists.
+/apps/web/src/app/dev/
 
 # Local agent state and personal runtime configuration
 /.agent-teams/

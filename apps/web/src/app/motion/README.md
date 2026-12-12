@@ -4,7 +4,7 @@
 
 `MotionProvider` 接受外部偏好；`Presence` 只使用 sync 模式，`AnimatedPanel` 的 layout 只使用 position FLIP。禁止 popLayout、AnimateView 和动态插入 style 标签。控件色彩和按下态由静态 CSS 处理。
 
-[应用源码](../README.md) · [交互实验台](../features/lab/README.md)
+[应用源码](../README.md)
 
 `AnimatedPanel`的可选active保持折叠内容挂载，maxAnimatedHeight用于短内容动画的上限；ResizeObserver仅测量已连接内容，超过上限即停止当前动画并立即就位。没有对height或width做动画，也不等待动画决定业务状态。
 

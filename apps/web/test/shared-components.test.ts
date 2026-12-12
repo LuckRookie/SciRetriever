@@ -5,7 +5,7 @@ it("keeps processing explicit, restores dialog focus, and supports keyboard fiel
     page = env.page;
   try {
     await page
-      .getByRole("heading", { name: "组件画廊", exact: true })
+      .getByRole("heading", { name: "共享组件", exact: true })
       .waitFor();
     for (const reduced of [false, true]) {
       await page.emulateMedia({
@@ -81,50 +81,14 @@ it("keeps processing explicit, restores dialog focus, and supports keyboard fiel
     await env.close();
   }
 }, 30000);
-it("keeps all twelve three-way motion comparisons operable and exports selected parameters", async () => {
-  const env = await componentFixture("lab"),
+it("lets an explicit motion choice override either system preference", async () => {
+  const env = await componentFixture(),
     page = env.page;
   try {
-    await page
-      .getByRole("heading", { name: "交互手感实验台", exact: true })
-      .waitFor();
-    expect(await page.locator(".lab-comparisons").count()).toBe(12);
-    expect(await page.locator(".lab-variant").count()).toBe(36);
-    for (const variant of ["A", "B", "C"]) {
-      const dialog = page.getByRole("button", {
-        name: `打开 ${variant} 对话框`,
-        exact: true,
-      });
-      await dialog.click();
-      await page
-        .getByRole("dialog", { name: `${variant} 对话框示例` })
-        .waitFor();
-      await page.keyboard.press("Escape");
-    }
-    for (const name of ["筛选面板展开", "信息栏收起"]) {
-      const section = page.getByRole("region", { name, exact: true });
-      const buttons = section.getByRole("button", {
-        name: name === "筛选面板展开" ? "筛选条件" : "收起信息栏",
-        exact: true,
-      });
-      for (let i = 0; i < 3; i++) await buttons.nth(0).click();
-    }
-    const locator = page.getByRole("region", {
-      name: "列表项增删",
-      exact: true,
-    });
-    await locator
-      .getByRole("button", { name: "增加", exact: true })
-      .nth(2)
-      .click();
-    expect(await locator.locator(".lab-variant-c .lab-demo-item").count()).toBe(
-      2,
-    );
     const reducedSwitch = page.getByRole("switch", { name: "减少动效" });
     expect(await reducedSwitch.isChecked()).toBe(
       process.env.SCIRETRIEVER_REDUCED_MOTION === "reduce",
     );
-    // Both initial OS preferences must permit an explicit full/reduced override.
     // A toggle from an already reduced context deliberately turns reduction off.
     for (const desired of [false, true]) {
       if ((await reducedSwitch.isChecked()) !== desired) {
@@ -136,12 +100,6 @@ it("keeps all twelve three-way motion comparisons operable and exports selected 
         .poll(() => page.locator("html").getAttribute("data-reduced-motion"))
         .toBe(String(desired));
     }
-    const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "导出参数 JSON" }).click();
-    expect((await download).suggestedFilename()).toBe(
-      "sciretriever-motion-parameters.json",
-    );
-    expect(await page.locator("style").count()).toBe(0);
     expect(env.errors).toEqual([]);
   } finally {
     await env.close();
@@ -153,7 +111,7 @@ it("keeps pending actions named, focused and fixed-width, and preserves disclosu
     page = env.page;
   try {
     await page
-      .getByRole("heading", { name: "组件画廊", exact: true })
+      .getByRole("heading", { name: "共享组件", exact: true })
       .waitFor();
     await page.evaluate(() => document.fonts.ready);
     const textAction = page.getByRole("button", {

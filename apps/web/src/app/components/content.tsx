@@ -322,41 +322,6 @@ export function MasterItem({
     </div>
   );
 }
-export function ListRow({
-  title,
-  bibliography,
-  badge,
-  leading,
-  action,
-  onPress,
-}: {
-  title: ReactNode;
-  bibliography?: ReactNode;
-  badge?: ReactNode;
-  leading?: ReactNode;
-  action?: ReactNode;
-  onPress?: () => void;
-}) {
-  return (
-    <div className="ui-list-row">
-      {leading}
-      <div className="ui-list-row-content">
-        {onPress ? (
-          <Button variant="text" onPress={onPress}>
-            {title}
-          </Button>
-        ) : (
-          <div className="ui-list-row-title">{title}</div>
-        )}
-        {bibliography ? (
-          <div className="ui-list-row-bibliography">{bibliography}</div>
-        ) : null}
-      </div>
-      {badge}
-      {action}
-    </div>
-  );
-}
 /** A copy the person pressed for; plain HTTP falls back to a selection copy. */
 export async function copyToClipboard(value: string) {
   if (navigator.clipboard?.writeText) {
