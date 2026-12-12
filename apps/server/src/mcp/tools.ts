@@ -714,7 +714,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_library",
-    "Search or list existing literature using LibraryQuery filters, sort, and pagination; never triggers external discovery or downloads. Pass {query, limit?, cursor?, window_cursor?, sort?} (or legacy {text, limit?, cursor?}). Pass query.deleted: true to list or search recently deleted papers (defaults sort to deleted-desc, includes deleted_at). Non-empty query.text defaults sort to relevance. Returns items, total/window cursors, and scan_incomplete.",
+    "Search or list existing literature with LibraryQuery filters, sort, and pagination (or legacy text); never triggers discovery or downloads. Set query.deleted: true for recently deleted papers (default sort deleted-desc, includes deleted_at). Non-empty query.text defaults sort to relevance. Returns items, total, cursors, and scan_incomplete.",
     {
       type: "object",
       oneOf: [
@@ -759,7 +759,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read existing metadata, assets, parse information and current article identity assessment (including recently deleted papers, which return deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF asset's default_text includes its fixed document_version_id, text_level and nullable draft_facts. These catalog facts do not start proofreading. IDs and hashes are stable references.",
+    "Read metadata, assets, parse info, and identity assessment (also works for recently deleted papers, adding deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF's default_text carries document_version_id, text_level, and nullable draft_facts. Never starts proofreading; IDs and hashes are stable.",
     object({ literature_id: id }),
   ),
   tool(
