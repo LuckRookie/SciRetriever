@@ -14,14 +14,10 @@ const formatted = (range: unknown) =>
           .filter((n, i, all) => i === 0 || n !== all[0])
           .join("–")
       : null;
-const unknownReasons: Readonly<Record<string, string>> = {
-  "no-matching-history": "无同方法、同模型的历史用量",
-  "pages-unknown": "页数未知",
-  "source-missing": "缺少原始解析",
-  "model-unavailable": "模型未配置",
-  "partial-reuse-unknown": "部分复用无法核算",
-};
-/** Archive V2: per-step calls and tokens, with no hard limit on calls. */
+/**
+ * Archive V2: one line for the whole task, as the translation dialog writes
+ * it (design core rule 8: no line per step).
+ */
 function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
   const total = record(value.total, "estimate total"),
     pages =
@@ -41,45 +37,8 @@ function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
           ? "合计暂时无法预估"
           : `合计约 ${formatted(total.calls)} 次模型调用 · 输入 ${formatted(total.input_tokens) ?? "未知"} / 输出 ${formatted(total.output_tokens) ?? "未知"} token`}
       </p>
-      <table className="usage-estimate-table">
-        <thead>
-          <tr>
-            <th scope="col">步骤</th>
-            <th scope="col">模型调用</th>
-            <th scope="col">输入 / 输出 token</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows(value, "components").map((c) => {
-            const calls = formatted(c.calls);
-            return (
-              <tr key={String(c.step)}>
-                <th scope="row">{estimateStageName(String(c.step))}</th>
-                {c.basis === "deterministic" ? (
-                  <td colSpan={2}>不调用模型</td>
-                ) : calls === null ? (
-                  <td colSpan={2} className="ui-description">
-                    无法预估：
-                    {unknownReasons[String(c.unknown_code)] ?? "缺少历史样本"}
-                  </td>
-                ) : (
-                  <>
-                    <td>{calls}</td>
-                    <td>
-                      {formatted(c.input_tokens) ?? "未知"} /{" "}
-                      {formatted(c.output_tokens) ?? "未知"}
-                    </td>
-                  </>
-                )}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
       <p className="ui-description">
-        范围取同方法、同模型成功历史的中位数至第 90
-        百分位。不设调用上限：整理与校订在同一校验错误连续出现 3 次，或连续 8
-        次调用无进展时停止。
+        范围取同方法、同模型成功历史的中位数至第 90 百分位。
       </p>
     </section>
   );

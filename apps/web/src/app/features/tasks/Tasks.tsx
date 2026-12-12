@@ -23,7 +23,6 @@ import {
   progressTone,
 } from "../../components/index.js";
 import { copyText } from "../../../browser-platform.js";
-import { archiveQuery, rows } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
 import { publishedCount } from "../../data/progress-tasks.js";
 import { pacedInterval } from "../../data/polling.js";
@@ -858,19 +857,11 @@ export function TaskDetails({ id }: { id: string }) {
                 ].some((code) =>
                   JSON.stringify(value).includes(`"${code}"`),
                 ) ? (
-                  <>
-                    <p>
-                      分析模型尚未配置或配置不可用。请在设置中配置模型与角色，保存并重启
-                      Web 后，回到此任务重试；未修复配置时重试仍会失败。
-                    </p>
-                    <Button
-                      onPress={() =>
-                        navigate({ view: "set", setting: "models" })
-                      }
-                    >
-                      前往模型设置
-                    </Button>
-                  </>
+                  // The summary carries “前往模型设置”: one action per failure.
+                  <p>
+                    分析模型尚未配置或配置不可用。请在设置中配置模型与角色，保存并重启
+                    Web 后，回到此任务重试；未修复配置时重试仍会失败。
+                  </p>
                 ) : null}
               </div>
             ))}

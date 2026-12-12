@@ -24,7 +24,6 @@ import {
   ErrorNotice,
   Icon,
   IconButton,
-  TechDetails,
   Popover,
   RichTitle,
 } from "../../components/index.js";
@@ -40,6 +39,7 @@ import { useShell } from "../../shell/context.js";
 import { record } from "../../data/wire.js";
 import {
   errorMessage,
+  languageName,
   layerStrings,
   statusLabels,
   textAccount,
@@ -158,11 +158,6 @@ function Relations({
               </li>
             ))}
           </ul>
-          <TechDetails
-            copyText={JSON.stringify(evidence.data.supports, null, 2)}
-          >
-            <pre>{JSON.stringify(evidence.data.supports, null, 2)}</pre>
-          </TechDetails>
         </Disclosure>
       )}
     </div>
@@ -503,7 +498,9 @@ export function ReaderInformation({
     ...(m.pages ? [["页码", m.pages] as [string, ReactNode]] : []),
     ...(m.publisher ? [["出版方", m.publisher] as [string, ReactNode]] : []),
     ...(kind.length ? [["类型", kind.join("，")] as [string, ReactNode]] : []),
-    ...(m.language ? [["语言", m.language] as [string, ReactNode]] : []),
+    ...(m.language
+      ? [["语言", languageName(m.language)] as [string, ReactNode]]
+      : []),
     ...(doi
       ? [
           [

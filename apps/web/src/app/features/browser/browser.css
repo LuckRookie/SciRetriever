@@ -316,6 +316,17 @@
     max-height: 280px;
     overflow: auto;
   }
+  /* What was already asked of the Agent: the words, then whether it read them. */
+  .browser-guidance {
+    margin: 0;
+    padding-left: var(--space-4);
+  }
+  .browser-guidance > li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 1024px) {
     .browser-watch-layout {
       grid-template-columns: 1fr;

@@ -30,6 +30,16 @@ it("edits the proxy in its row, saves each requester as its switch flips, tests 
       probe: async (request) => {
         probes += 1;
         expect(request).toEqual({ owner: "proxy", target: null, image: false });
+        // The second test fails: the page says “错误”, the cause on hover.
+        if (probes === 2)
+          return {
+            owner: "proxy",
+            target: null,
+            egress: "proxy",
+            outcome: "failed",
+            reason: "proxy-connect-refused",
+            execution: { elapsed_ms: 7 },
+          } as unknown as ConfigurationProbeResult;
         return {
           owner: "proxy",
           target: null,
@@ -129,6 +139,18 @@ it("edits the proxy in its row, saves each requester as its switch flips, tests 
       .poll(() => page.getByRole("status").allTextContents())
       .toContainEqual("已连通 · 42 ms");
     expect(probes).toBe(1);
+    // A failed test reads “错误”; hovering it gives the raw cause, and there
+    // are no technical details (page specs “网络”, design core rule 8).
+    await page.getByRole("button", { name: "测试代理", exact: true }).click();
+    const failed = page.locator(".settings-test-result", { hasText: "错误" });
+    await failed.waitFor();
+    expect(await failed.getAttribute("title")).toContain(
+      "proxy-connect-refused",
+    );
+    expect(await page.getByRole("button", { name: "技术详情" }).count()).toBe(
+      0,
+    );
+    expect(probes).toBe(2);
 
     // Authentication is sent once and never shown again.
     const password = "synthetic-proxy-password-never-returned";

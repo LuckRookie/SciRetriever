@@ -291,7 +291,7 @@ it("sets a draft's doubt word in the left margin below the paragraph number, not
     await close();
   }
 });
-it("keeps an operator result's values flush with their column headers and 字段详情 on one line", async () => {
+it("keeps an operator result's values flush with their column headers, and its coverage cell holds the badge alone", async () => {
   const { page, close } = await onSample("result-detail", 1440);
   try {
     const table = page.locator('[aria-label="提取结果"]');
@@ -304,16 +304,6 @@ it("keeps an operator result's values flush with their column headers and 字段
       const headers = [...table.querySelectorAll("thead th")].map(textLeft);
       const cells = [...table.querySelectorAll("tbody tr:first-child > td")];
       const coverage = cells.at(-1)!;
-      const left = (selector: string) =>
-        coverage.querySelector(selector)!.getBoundingClientRect().left;
-      // One rect per line of the trigger's words, its chevron left out.
-      const words = document.createRange();
-      const trigger = coverage.querySelector(".ui-disclosure-trigger")!;
-      const text = [...trigger.querySelectorAll("*")]
-        .concat(trigger)
-        .flatMap((el) => [...el.childNodes])
-        .find((node) => node.nodeType === 3 && node.textContent?.trim())!;
-      words.selectNodeContents(text);
       return {
         values: cells.flatMap((td, i) =>
           [...td.querySelectorAll(".result-value .ui-button-label")].map(
@@ -322,13 +312,11 @@ it("keeps an operator result's values flush with their column headers and 字段
         ),
         coverage: {
           header: headers[cells.length - 1]!,
-          badge: left(".ui-badge"),
-          trigger: left(".ui-disclosure-trigger"),
+          badge: coverage.querySelector(".ui-badge")!.getBoundingClientRect()
+            .left,
+          // No 字段详情 drawer of JSON under it (design core rule 8).
+          drawers: coverage.querySelectorAll(".ui-disclosure, pre").length,
         },
-        word: text.textContent,
-        lines: new Set(
-          [...words.getClientRects()].map((r) => Math.round(r.top)),
-        ).size,
       };
     });
     expect(geometry.values.length).toBeGreaterThan(0);
@@ -337,11 +325,7 @@ it("keeps an operator result's values flush with their column headers and 字段
     expect(
       Math.abs(geometry.coverage.badge - geometry.coverage.header),
     ).toBeLessThan(1);
-    expect(
-      Math.abs(geometry.coverage.trigger - geometry.coverage.header),
-    ).toBeLessThan(1);
-    expect(geometry.word).toBe("字段详情");
-    expect(geometry.lines).toBe(1);
+    expect(geometry.coverage.drawers).toBe(0);
   } finally {
     await close();
   }

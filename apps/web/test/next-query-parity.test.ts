@@ -190,9 +190,7 @@ it("reads, searches, follows references and downloads through the query-only pag
     await expect
       .poll(() => page.getByTestId("delivery-feedback").textContent())
       .toContain("请求已完成");
-    await page
-      .getByRole("button", { name: "回执与固定输入", exact: true })
-      .click();
+    // The receipt is the tool's answer, shown as it came (not folded).
     await expect
       .poll(() => page.getByTestId("delivery-result").textContent())
       .toContain('"input_id": "source-1"');

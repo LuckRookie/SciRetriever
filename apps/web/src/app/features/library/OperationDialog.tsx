@@ -8,7 +8,6 @@ import {
   Dialog,
   FilePicker,
   Select,
-  TechDetails,
   TextArea,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
@@ -281,40 +280,39 @@ function MaterialDialog({ ids, kind, file, label, onClose }: OperationProps) {
     >
       <p>范围已固定：{ids.length} 篇文献。</p>
       {(kind === "archive" || kind === "analyze") && !done ? (
-        // Model calls and tokens are internal numbers (rule 8): technical details.
-        <TechDetails title="技术详情：预计用量">
-          <UsageEstimate
-            request={
-              kind === "archive"
-                ? {
-                    kind: "archive",
-                    request: {
-                      selector: {
-                        kind: "literatures",
-                        literature_ids: [...new Set(ids)],
-                      },
+        // The estimate for the whole task, said before it starts, as the
+        // translation dialog does (ADR 0072).
+        <UsageEstimate
+          request={
+            kind === "archive"
+              ? {
+                  kind: "archive",
+                  request: {
+                    selector: {
+                      kind: "literatures",
+                      literature_ids: [...new Set(ids)],
                     },
-                  }
-                : {
-                    kind: "processor",
-                    request: {
-                      schema_version: 1,
-                      idempotency_key: "estimate",
-                      name: "文献总结",
-                      processor: { id: "summary", version: "2" },
-                      spec: {
-                        purpose,
-                        question: purpose === "question" ? question : null,
-                      },
-                      inputs: [...new Set(ids)].map((literature_id) => ({
-                        kind: "literature",
-                        literature_id,
-                      })),
+                  },
+                }
+              : {
+                  kind: "processor",
+                  request: {
+                    schema_version: 1,
+                    idempotency_key: "estimate",
+                    name: "文献总结",
+                    processor: { id: "summary", version: "2" },
+                    spec: {
+                      purpose,
+                      question: purpose === "question" ? question : null,
                     },
-                  }
-            }
-          />
-        </TechDetails>
+                    inputs: [...new Set(ids)].map((literature_id) => ({
+                      kind: "literature",
+                      literature_id,
+                    })),
+                  },
+                }
+          }
+        />
       ) : null}
       <p className="muted">
         {kind === "export"

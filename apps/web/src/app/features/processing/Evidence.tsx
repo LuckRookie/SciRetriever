@@ -10,7 +10,6 @@ import {
   Button,
   ErrorNotice,
   Skeleton,
-  TechDetails,
   Tooltip,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
@@ -161,9 +160,6 @@ export function ResultEvidence({
       ) : (
         <p>该字段无可定位的原文依据，不能从缺少证据推断否定结论。</p>
       )}
-      <TechDetails copyText={JSON.stringify(citation, null, 2)}>
-        <pre>{JSON.stringify(citation, null, 2)}</pre>
-      </TechDetails>
     </>
   );
 }

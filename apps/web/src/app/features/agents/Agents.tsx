@@ -16,7 +16,6 @@ import {
   Select,
   Skeleton,
   Switch,
-  TechDetails,
   LocalTime,
 } from "../../components/index.js";
 import { archiveQuery, rows } from "../../data/archive.js";
@@ -534,11 +533,9 @@ function HookEvent({ kind, value }: { kind: string; value: unknown }) {
         {typeof v.name === "string" ? ` · ${v.name}` : ""}
         {typeof v.elapsed_ms === "number" ? ` · ${v.elapsed_ms} ms` : ""}
       </span>
-      <Disclosure title="参数与返回摘要">
-        <TechDetails copyText={JSON.stringify(v, null, 2)}>
-          <pre>{JSON.stringify(v, null, 2)}</pre>
-        </TechDetails>
-      </Disclosure>
+      {/* The session record is shown verbatim (page specs “Agent 会话”):
+          the hook's own record, folded like a tool's call and return. */}
+      <Raw title="参数与返回摘要" text={JSON.stringify(v, null, 2)} />
     </li>
   );
 }

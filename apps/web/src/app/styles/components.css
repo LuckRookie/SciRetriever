@@ -1290,16 +1290,6 @@
     color: var(--fg2);
     margin-top: var(--space-1);
   }
-  .ui-tech-details {
-    font-family: var(--mono);
-    font-size: var(--text-caption);
-    color: var(--fg2);
-    overflow-wrap: anywhere;
-  }
-  .ui-tech-details > .ui-button {
-    margin-top: var(--space-3);
-    font-family: var(--sans);
-  }
   .ui-clipboard {
     position: fixed;
     left: -10000px;

@@ -1,6 +1,12 @@
 import type { JsonRecord } from "../../data/wire.js";
+/**
+ * The running service against the saved configuration. `notes` are the
+ * sentences a person acts on (a part not started, what to do), shown under
+ * 运行状态; `message` is every sentence, for “复制诊断信息”.
+ */
 export function runtimeStatus(value: JsonRecord) {
-  const messages: string[] = [];
+  const messages: string[] = [],
+    notes: string[] = [];
   const runtimeCapabilities =
     value.runtime_capabilities &&
     typeof value.runtime_capabilities === "object" &&
@@ -54,11 +60,11 @@ export function runtimeStatus(value: JsonRecord) {
       "当前配置与服务启动时的配置一致。每次连接测试均读取最新配置和凭据。",
     );
   if (parserNeedsRestart)
-    messages.push(
+    notes.push(
       "服务启动时缺少 MinerU 凭据，解析服务未启用。保存凭据后，连接测试可验证当前服务；实际解析须重启服务后生效。",
     );
   else if (parserRuntime?.assembled === false)
-    messages.push(
+    notes.push(
       parserRuntime.unavailable_reason === "catalog-upgrade-required"
         ? "当前文献库尚不支持双模式解析。请备份后使用 CLI 的 storage schema-upgrade 升级文献库，并重启服务。"
         : parserRuntime.unavailable_reason === "configuration-incomplete"
@@ -66,7 +72,7 @@ export function runtimeStatus(value: JsonRecord) {
           : "当前解析服务未启用；请检查解析配置与服务状态。",
     );
   if (sourceNeedsRestart)
-    messages.push(
+    notes.push(
       `服务启动时未能启用所选来源（${unavailableSources.join("、")}）。保存凭据后，连接测试读取当前凭据；来源功能须重启服务后生效。`,
     );
   else if (runtimeCapabilities === null)
@@ -75,6 +81,7 @@ export function runtimeStatus(value: JsonRecord) {
     messages.push(
       "凭据已保存；已启用功能的下一次外部请求将按当前文件重新核验，已在传输中的请求不受影响。",
     );
+  messages.push(...notes);
   if (!messages.length)
     messages.push(
       "连接测试每次重新读取配置和凭据；当前服务的运行状态无法确认。",
@@ -85,7 +92,7 @@ export function runtimeStatus(value: JsonRecord) {
       : value.application_restart_required === false
         ? "current"
         : "unknown";
-  return { message: messages.join(" "), state };
+  return { message: messages.join(" "), notes, state };
 }
 export const MODEL_APIS = [
   { value: "openai-responses", label: "OpenAI Responses" },

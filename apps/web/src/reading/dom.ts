@@ -1,7 +1,14 @@
 import type { ReaderFrame } from "./contract.js";
 /** Preserve reader-owned Chinese diagnostics; never display raw transport errors. */
+/**
+ * A reader error in words: a message written for people (Chinese) is shown,
+ * an internal one (marked `internal`) or an English one gives way to the
+ * fallback; the original stays for “复制诊断信息” (design core rule 8).
+ */
 export function readerErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && /[\u3400-\u9fff]/u.test(error.message)
+  return error instanceof Error &&
+    !(error as { internal?: unknown }).internal &&
+    /[\u3400-\u9fff]/u.test(error.message)
     ? error.message
     : fallback;
 }

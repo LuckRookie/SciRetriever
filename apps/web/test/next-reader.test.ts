@@ -284,10 +284,11 @@ it("groups existing statements, hides technical IDs, verifies nearby evidence an
       .poll(() => w.page.locator(".reader-summary").textContent())
       .toContain("4.2 eV");
     await captureReader(w.page, "react-summary");
-    await summary
-      .getByRole("button", { name: "技术详情", exact: true })
-      .click();
-    expect(await summary.innerText()).toContain(result.ref.result_id);
+    // No technical details: the result's id stays off the page (rule 8).
+    expect(
+      await summary.getByRole("button", { name: "技术详情" }).count(),
+    ).toBe(0);
+    expect(await summary.innerText()).not.toContain(result.ref.result_id);
     expect(env.parseCalls).toBe(counts.parser);
     expect(env.modelCalls).toBe(counts.model);
     expect(w.errors).toEqual([]);
@@ -862,7 +863,7 @@ it("reads a draft as the default text: its level, its note, no editing, its doub
     ).toBe("全文 · 未校对：文字可能含解析错误；以 PDF 为准");
     // The information panel: each part's level, and why there is no editing.
     const information = w.page.locator(".reader-information");
-    await expect.poll(() => information.innerText()).toContain("全文：未校对");
+    await expect.poll(() => information.innerText()).toContain("全文未校对");
     expect(await information.innerText()).toContain(
       "未校对的全文不接受改字，解析全文并校对后再修改",
     );

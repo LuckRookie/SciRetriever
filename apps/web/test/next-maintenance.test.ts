@@ -217,11 +217,14 @@ it("selects the current Library PDF and validates the raw parsing receipt in Chr
           .textContent(),
       )
       .toContain("已选择当前 PDF");
-    await page.getByRole("button", { name: "技术详情", exact: true }).click();
-    expect(await page.locator(".maintenance-grid").innerText()).toContain(
+    // The chosen PDF's id and hash stay off the page (design core rule 8).
+    expect(await page.getByRole("button", { name: "技术详情" }).count()).toBe(
+      0,
+    );
+    expect(await page.locator(".maintenance-grid").innerText()).not.toContain(
       asset.asset_id,
     );
-    expect(await page.locator(".maintenance-grid").innerText()).toContain(
+    expect(await page.locator(".maintenance-grid").innerText()).not.toContain(
       asset.sha256,
     );
     expect(await page.locator(".maintenance-grid").innerText()).not.toContain(
@@ -266,15 +269,10 @@ it("selects the current Library PDF and validates the raw parsing receipt in Chr
     await expect
       .poll(() => page.getByRole("status").allTextContents())
       .toContainEqual(expect.stringContaining("vlm-engine"));
-    await page
-      .locator(".maintenance-output")
-      .getByRole("button", { name: "技术详情", exact: true })
-      .click();
-    expect(await page.locator(".maintenance-output").innerText()).toContain(
+    // The status line says each mode's outcome; the receipt's ids are not
+    // shown (design core rule 8).
+    expect(await page.locator(".maintenance-output").innerText()).not.toContain(
       "raw_parse_id",
-    );
-    expect(await page.locator(".maintenance-output").innerText()).toContain(
-      '"status": "published"',
     );
     await page.route("**/api/v1/maintenance/parse-document", async (route) => {
       await route.fulfill({

@@ -11,7 +11,6 @@ import {
   RowSection,
   Rows,
   Switch,
-  TechDetails,
   TextField,
   useRowSave,
 } from "../../components/index.js";
@@ -195,18 +194,20 @@ function ProxyTest({ configured }: { configured: boolean }) {
           role="status"
           className="settings-test-result"
           data-outcome={String(result.outcome)}
+          // Page specs “网络”: hovering “错误” gives the raw cause; whoever
+          // sets the proxy changes it by that.
+          {...(result.outcome !== "passed" && reason
+            ? {
+                title: probeReason(reason).includes(reason)
+                  ? probeReason(reason)
+                  : `${probeReason(reason)}（${reason}）`,
+              }
+            : {})}
         >
           {result.outcome === "passed"
             ? `已连通 · ${Number(execution?.elapsed_ms ?? 0)} ms`
             : "错误"}
         </span>
-      ) : null}
-      {result && result.outcome !== "passed" && reason ? (
-        <TechDetails>
-          <p>
-            {probeReason(reason)}（<code>{reason}</code>）
-          </p>
-        </TechDetails>
       ) : null}
       <Button
         variant="text"

@@ -101,12 +101,20 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
       await page.getByRole("textbox", { name: "每篇矫正调用上限" }).count(),
     ).toBe(0);
     await tab("系统");
-    // The line says the conclusion; which source waits is in 技术详情.
+    // The line says the conclusion; the source not started, and what to
+    // do, is the next line, in words (design core rule 8).
     const runtime = page.locator(".settings-runtime[data-state]");
-    const details = page
+    const note = page
       .getByRole("region", { name: "运行状态" })
-      .locator(".ui-tech-details");
-    await expect.poll(() => details.textContent()).toContain("core");
+      .locator(".settings-runtime-note");
+    await expect.poll(() => note.textContent()).toContain("core");
+    expect(await note.textContent()).toContain("重启服务后生效");
+    expect(
+      await page
+        .getByRole("region", { name: "运行状态" })
+        .getByRole("button", { name: "技术详情" })
+        .count(),
+    ).toBe(0);
     expect(await runtime.textContent()).toContain("重启服务后生效");
     expect(await runtime.textContent()).not.toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
@@ -216,7 +224,7 @@ it("saves rows as they change, refuses a save over a newer configuration, explai
     ).not.toContain(syntheticSecret);
     await tab("系统");
     expect(await runtime.textContent()).toContain("重启服务后生效");
-    expect(await details.textContent()).toContain("core");
+    expect(await note.textContent()).toContain("core");
     expect(await runtime.getAttribute("data-state")).toBe("restart-required");
     expect(w.errors).toEqual([]);
   } finally {

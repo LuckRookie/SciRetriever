@@ -25,7 +25,6 @@ import {
   Select,
   Skeleton,
   Tabs,
-  TechDetails,
   TextField,
   RichTitle,
 } from "../../components/index.js";
@@ -78,7 +77,6 @@ interface State {
   /** Index state the last answer was read against. */
   indexMark: string | null;
   generation: number;
-  technical: unknown;
 }
 const sessions = new WeakMap<ApiClient, State>();
 const initial = (): State => ({
@@ -98,7 +96,6 @@ const initial = (): State => ({
   answerIndex: null,
   indexMark: null,
   generation: 0,
-  technical: null,
 });
 const key = (item: KnowledgeContextItem) => JSON.stringify(item.reference);
 /** The translation language of a hit on the library's translation; null for any other. */
@@ -241,11 +238,6 @@ function TextRetrieval({ header }: { header: ReactNode }) {
             : indexed
               ? ""
               : "0 条结果",
-          technical: {
-            coverage: bundle.coverage,
-            gaps: bundle.gaps,
-            usage: bundle.usage,
-          },
         };
       });
     } catch (error) {
@@ -447,15 +439,6 @@ function TextRetrieval({ header }: { header: ReactNode }) {
             条；添加条件或更换检索词可查看其余结果
           </p>
         ) : null}
-        <TechDetails>
-          <pre>
-            {JSON.stringify(
-              { results: state.technical, index: index.data ?? null },
-              null,
-              2,
-            )}
-          </pre>
-        </TechDetails>
       </section>
       {/* The context column appears with the first chosen hit. */}
       {state.basket.size ? (
@@ -919,9 +902,6 @@ function FixedSource({
       <Button variant="text" onPress={onOpen}>
         在原文核对
       </Button>
-      <TechDetails>
-        <pre>{JSON.stringify(item.reference, null, 2)}</pre>
-      </TechDetails>
     </div>
   );
 }

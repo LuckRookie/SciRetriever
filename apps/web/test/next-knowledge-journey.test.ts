@@ -424,14 +424,26 @@ it.each([true, false])(
               .textContent(),
           )
           .toContain("保存并重启");
+        // The raw code only through “⋯ → 复制诊断信息” (design core rule 8).
+        const detail = w.page.getByRole("region", {
+          name: "任务详情",
+          exact: true,
+        });
+        expect(await detail.textContent()).not.toContain("agent-configuration");
         await w.page
-          .getByRole("button", { name: "技术详情", exact: true })
-          .first()
+          .context()
+          .grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: new URL(w.page.url()).origin,
+          });
+        await detail.getByRole("button", { name: "更多", exact: true }).click();
+        await w.page
+          .getByRole("menuitem", { name: "复制诊断信息", exact: true })
           .click();
+        await w.page
+          .locator(".ui-toast", { hasText: "已复制诊断信息" })
+          .waitFor();
         expect(
-          await w.page
-            .getByRole("region", { name: "任务详情", exact: true })
-            .textContent(),
+          await w.page.evaluate(() => navigator.clipboard.readText()),
         ).toContain("agent-configuration");
         await w.page
           .getByRole("button", { name: "前往模型设置", exact: true })

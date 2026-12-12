@@ -12,6 +12,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyDiagnostics,
   Dialog,
   Disclosure,
   EmptyState,
@@ -19,7 +20,6 @@ import {
   Icon,
   PageNote,
   Skeleton,
-  TechDetails,
   TextArea,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
@@ -33,7 +33,11 @@ import {
   shortTime,
   statusLabels,
 } from "../../strings.js";
-import { ProblemDetails, problemText } from "../sources/problem.js";
+import {
+  ProblemDiagnostics,
+  problemCodes,
+  problemText,
+} from "../sources/problem.js";
 import { randomId } from "../../../browser-platform.js";
 import { candidateStatus } from "../../data/candidate-status.js";
 import {
@@ -118,6 +122,57 @@ function actionText(action: WorkbenchActionRecord) {
 const ended = (view: WorkbenchView) =>
   ["finished", "failed", "cancelled"].includes(view.state);
 type Session = WorkbenchArticleSession;
+/** A guidance's state, as the person who wrote it asks “did it read it?”. */
+const GUIDANCE_STATES: Readonly<
+  Record<NonNullable<WorkbenchView["guidance"]>[number]["state"], string>
+> = {
+  accepted: "已提交，等待 Agent 读取",
+  consumed: "Agent 已读取",
+  rejected: "未被采用",
+  expired: "已过期",
+  cancelled: "已取消",
+};
+/** “复制诊断信息” of the viewer: `key: value` lines, the codes last. */
+function viewerDiagnostics(
+  sessionId: string,
+  articleId: string | null,
+  view: WorkbenchView,
+  current: Session | undefined,
+  cast: ScreencastState | null,
+): string {
+  return [
+    `session_id: ${sessionId}`,
+    `article_id: ${articleId ?? "—"}`,
+    ...(current
+      ? [
+          `phase: ${current.phase}`,
+          ...(current.stop?.reason ? [`stop: ${current.stop.reason}`] : []),
+          ...(current.outcome?.code
+            ? [`outcome: ${current.outcome.code}`]
+            : []),
+          problemCodes(stopProblem(current)),
+        ]
+      : []),
+    ...(view.session_cleanup_failure
+      ? [
+          `cleanup: ${view.session_cleanup_failure}`,
+          problemCodes(view.problem ?? null),
+        ]
+      : []),
+    ...(cast?.problem
+      ? [`screencast: ${cast.status}`, problemCodes(cast.problem)]
+      : []),
+    ...(view.guidance ?? []).map(
+      (item) => `guidance: ${item.guidance_id} · ${item.state}`,
+    ),
+    ...view.candidates.map(
+      (candidate) =>
+        `candidate: ${candidate.transfer_id} · ${candidate.disposition} · sha256 ${candidate.sha256}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 /**
  * Phase badge (rule 5): work in progress is grey with a ring, waiting is grey,
  * a paper taken in is green, a failed fetch is red.
@@ -142,7 +197,7 @@ function PhaseBadge({ session }: { session: Session }) {
 }
 /**
  * Platform failures read “错误”; only the three problems a person can act on get a
- * name, and the code itself stays in the technical details. Non-failure reasons
+ * name, and the code itself is only copied by “复制诊断信息”. Non-failure reasons
  * (a person stopped the session, say) keep their own words.
  */
 function reasonText(code: string, problem?: SourceProblem) {
@@ -390,10 +445,6 @@ function SessionCard({
         <Button onPress={onOpen}>观看 Agent</Button>
       </div>
       <PriorAttempts session={session} />
-      <TechDetails copyText={session.session_id}>
-        <p>会话编号：{session.session_id}</p>
-        <p>文献编号：{session.article_id}</p>
-      </TechDetails>
     </Card>
   );
 }
@@ -418,7 +469,13 @@ function FinishedRow({
       <PriorAttempts session={session} />
       {reason ? <p className="browser-finished-reason">{reason}</p> : null}
       {reason && !session.stop?.explanation ? (
-        <ProblemDetails problem={stopProblem(session)} />
+        <ProblemDiagnostics
+          problem={stopProblem(session)}
+          context={{
+            session_id: session.session_id,
+            article_id: session.article_id,
+          }}
+        />
       ) : null}
     </li>
   );
@@ -870,9 +927,6 @@ function Viewer({
               <p className="browser-stop">
                 流程停止：{stopText(current) || "未获取 PDF"}
               </p>
-              {current.stop?.explanation ? null : (
-                <ProblemDetails problem={stopProblem(current)} />
-              )}
             </>
           ) : null}
           {view.session_outcome?.kind === "published" ? (
@@ -881,7 +935,6 @@ function Viewer({
           {view.session_cleanup_failure ? (
             <>
               <ErrorNotice message="浏览器资源清理未完成" />
-              <ProblemDetails problem={view.problem ?? null} />
             </>
           ) : null}
           <Disclosure title="更多操作">
@@ -973,9 +1026,19 @@ function Viewer({
                 提交指导
               </Button>
             </form>
-            <TechDetails>
-              <pre>{JSON.stringify(view.guidance ?? [], null, 2)}</pre>
-            </TechDetails>
+            {view.guidance?.length ? (
+              // What was already asked of the Agent, and whether it read it.
+              <ol className="browser-guidance" aria-label="已提交的指导">
+                {view.guidance.map((item) => (
+                  <li key={item.guidance_id}>
+                    <span>{item.text}</span>
+                    <span className="ui-description">
+                      {GUIDANCE_STATES[item.state]}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
             <Button
               variant="danger"
               isDisabled={busy || ended(view)}
@@ -993,6 +1056,14 @@ function Viewer({
             >
               取消会话
             </Button>
+            {/* For a problem report (design core rule 8): the session, the
+                paper, the stop and cleanup causes, the guidance and the
+                files offered, none of which the page shows. */}
+            <CopyDiagnostics
+              text={() =>
+                viewerDiagnostics(sessionId, articleId, view, current, cast)
+              }
+            />
           </Disclosure>
           <Disclosure title={`下载与采用 · ${view.candidates.length}`}>
             {view.candidates.length ? (
@@ -1045,9 +1116,6 @@ function Viewer({
                       ))}
                     </div>
                   ) : null}
-                  <TechDetails copyText={candidate.sha256}>
-                    <p>SHA-256 {candidate.sha256}</p>
-                  </TechDetails>
                 </Card>
               ))
             ) : (

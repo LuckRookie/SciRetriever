@@ -10,7 +10,6 @@ import {
 } from "react";
 import { Button, IconButton } from "./actions.js";
 import { Icon } from "./icons.js";
-import { Disclosure } from "./navigation.js";
 import { AnimatedPanel, Presence } from "../motion/index.js";
 /**
  * Page title, an optional context figure ("35,177 篇") and at most one primary
@@ -401,30 +400,26 @@ export async function copyToClipboard(value: string) {
     if (prior instanceof HTMLElement) prior.focus();
   }
 }
-export function TechDetails({
-  children,
-  copyText,
-  title = "技术详情",
-}: {
-  children: ReactNode;
-  copyText?: string;
-  title?: string;
-}) {
+/**
+ * “复制诊断信息” (design core rule 8): ids, hashes, revisions and raw causes
+ * never show on the page; this copies them in one go for a problem report.
+ * `text` is read at the press, so it holds what the page has then.
+ */
+export function useCopyDiagnostics() {
+  const notify = useToast();
+  return (text: string) =>
+    copyToClipboard(text).then(
+      () => notify("已复制诊断信息"),
+      (error: unknown) => notify(errorMessage(error)),
+    );
+}
+/** The same copy as a text button, where the object has no menu to hold it. */
+export function CopyDiagnostics({ text }: { text: () => string }) {
+  const copy = useCopyDiagnostics();
   return (
-    <Disclosure title={title}>
-      <div className="ui-tech-details">
-        {children}
-        {copyText ? (
-          <Button
-            size="compact"
-            icon={<Icon name="copy" />}
-            onPress={() => copyToClipboard(copyText)}
-          >
-            复制技术信息
-          </Button>
-        ) : null}
-      </div>
-    </Disclosure>
+    <Button variant="text" size="compact" onPress={() => copy(text())}>
+      复制诊断信息
+    </Button>
   );
 }
 export interface ToastMessage {

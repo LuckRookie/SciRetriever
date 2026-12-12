@@ -4,13 +4,13 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Checkbox,
+  CopyDiagnostics,
   Disclosure,
   ErrorNotice,
   Menu,
   Select,
   Skeleton,
   RichTitle,
-  TechDetails,
 } from "../../components/index.js";
 import { archiveQuery, rows, useArchiveAction } from "../../data/archive.js";
 import { useApi } from "../../data/query.js";
@@ -257,14 +257,19 @@ export default function Archive() {
                   );
                 })}
                 <div className="archive-group-details">
-                  <TechDetails>
-                    <p>
-                      原因代码：
-                      {[...new Set(items.map((i) => String(i.reason)))].join(
-                        "、",
-                      )}
-                    </p>
-                  </TechDetails>
+                  {/* Design core rule 8: the raw reason codes and the
+                      issues' ids only through this copy. */}
+                  <CopyDiagnostics
+                    text={() =>
+                      [
+                        `reason: ${[...new Set(items.map((i) => String(i.reason)))].join(", ")}`,
+                        ...items.map(
+                          (i) =>
+                            `issue: ${String(i.issue_id)} · literature_id ${String(i.literature_id)} · step ${String(i.step)}`,
+                        ),
+                      ].join("\n")
+                    }
+                  />
                 </div>
               </section>
             ))}

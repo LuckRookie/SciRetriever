@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import type { ConfigurationReadinessItem } from "@sciretriever/contracts";
 import {
   Button,
+  CopyDiagnostics,
   ErrorNotice,
   ExpandRow,
   FormLine,
@@ -13,7 +14,6 @@ import {
   RowForm,
   RowSection,
   Rows,
-  TechDetails,
   TextField,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
@@ -28,7 +28,7 @@ const Maintenance = lazy(() => import("../maintenance/Maintenance.js"));
 
 /**
  * A status line's name for people (page specs “设置 → 系统”): what it is,
- * never its internal identifier; those go to 技术详情.
+ * never its internal identifier; that is only copied by “复制诊断信息”.
  */
 const PROFILES: Readonly<Record<string, string>> = {
   pipeline: "流水线",
@@ -203,8 +203,9 @@ export function SystemSettings({
     configuration = useSettingsConfiguration();
   const runtime = runtimeStatus(configuration.runtime);
   const items = configuration.readiness?.items ?? [];
-  // The line above the rows says only the conclusion; the reasons are in
-  // 技术详情 (page specs “设置 → 系统”).
+  // The line above the rows says only the conclusion, then what a person
+  // must do about a part not started; the internal names, codes and the
+  // configuration's revision only go out by “复制诊断信息” (rule 8).
   const open = items.filter((item) => item.state !== "ready").length;
   const summary =
     [
@@ -239,13 +240,28 @@ export function SystemSettings({
       <RowSection
         title="运行状态"
         aside={
-          <Button
-            variant="text"
-            size="compact"
-            onPress={configuration.refetchReadiness}
-          >
-            刷新
-          </Button>
+          <>
+            <CopyDiagnostics
+              text={() =>
+                [
+                  `runtime: ${runtime.state}`,
+                  `configuration_revision: ${configuration.revision ?? "—"}`,
+                  ...items.map(
+                    (item) =>
+                      `status: ${item.owner}/${item.target} · ${item.state} · ${item.code}`,
+                  ),
+                  `message: ${runtime.message}`,
+                ].join("\n")
+              }
+            />
+            <Button
+              variant="text"
+              size="compact"
+              onPress={configuration.refetchReadiness}
+            >
+              刷新
+            </Button>
+          </>
         }
       >
         {configuration.readinessFailed ? (
@@ -265,6 +281,14 @@ export function SystemSettings({
                   </span>
                 }
               />
+              {runtime.notes.map((note) => (
+                <Row
+                  key={note}
+                  plain
+                  item={`runtime-note:${note}`}
+                  name={<span className="settings-runtime-note">{note}</span>}
+                />
+              ))}
               {items.map((item) => (
                 <Row
                   key={`${item.owner}/${item.target}`}
@@ -277,21 +301,6 @@ export function SystemSettings({
                 </Row>
               ))}
             </Rows>
-            <TechDetails>
-              <p>{runtime.message}</p>
-              {items.length ? (
-                <ul className="settings-status-codes">
-                  {items.map((item) => (
-                    <li key={`${item.owner}/${item.target}`}>
-                      {itemName(item)}：
-                      <code>
-                        {item.owner}/{item.target} · {item.state} · {item.code}
-                      </code>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </TechDetails>
           </>
         )}
       </RowSection>
@@ -311,11 +320,6 @@ export function SystemSettings({
             </Row>
           ) : null}
         </Rows>
-        <TechDetails>
-          <p>
-            配置版本：<code>{configuration.revision}</code>
-          </p>
-        </TechDetails>
       </RowSection>
       <Suspense fallback={<p role="status">正在打开维护工具…</p>}>
         <Maintenance embedded />

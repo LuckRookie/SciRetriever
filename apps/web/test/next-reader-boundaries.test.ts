@@ -197,17 +197,34 @@ it("continues fixed Unicode Markdown without rebuilding stable blocks and recove
     expect(reads).toBe(2);
     await w.page.getByRole("button", { name: "重试", exact: true }).click();
     await expect.poll(() => reads).toBe(3);
-    // The notice gives the reason in words; the internal cause is in its technical details.
+    // The notice gives the reason in words; the internal cause is not on
+    // the page but in “更多 → 复制诊断信息” (design core rule 8).
     await expect
       .poll(() =>
         w.page.locator(".reader-surface .ui-error-notice").innerText(),
       )
       .toContain("正文续读位置失效，请重新打开。");
+    expect(await w.page.locator(".reader-surface").innerText()).not.toContain(
+      "缺少续读位置",
+    );
+    await w.page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: w.origin,
+      });
+    await w.page.getByRole("button", { name: "更多", exact: true }).click();
+    await w.page
+      .getByRole("menuitem", { name: "复制诊断信息", exact: true })
+      .click();
+    await w.page.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
     expect(
-      await w.page.locator(".reader-surface .ui-tech-details").textContent(),
+      await w.page.evaluate(() => navigator.clipboard.readText()),
     ).toContain("缺少续读位置");
     expect(await article.locator("[data-preserved=yes]").count()).toBe(1);
-    await w.page.getByRole("button", { name: "重试", exact: true }).click();
+    // Closing the menu may already resume reading (the notice then clears);
+    // otherwise the notice's retry resumes it.
+    const retry = w.page.getByRole("button", { name: "重试", exact: true });
+    if (await retry.count()) await retry.click();
     await expect.poll(() => reads).toBeGreaterThan(3);
     for (let i = 0; i < 20 && !(await readerTextComplete(w.page)); i++) {
       await bottom();

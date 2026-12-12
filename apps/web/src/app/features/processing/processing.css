@@ -257,10 +257,6 @@
     white-space: normal;
     overflow-wrap: break-word;
   }
-  /* 覆盖: the badge and “字段详情” each stay on one line. */
-  .result-coverage .ui-disclosure-trigger {
-    white-space: nowrap;
-  }
   .evidence-peek blockquote {
     margin: 0 0 var(--space-2);
     padding-left: var(--space-3);

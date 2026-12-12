@@ -9,7 +9,7 @@ import {
 import type { DirectBrowserInput } from "@sciretriever/contracts";
 import { useApi } from "../../data/query.js";
 import { errorMessage } from "../../strings.js";
-import { ProblemDetails, problemText } from "../sources/problem.js";
+import { problemText } from "../sources/problem.js";
 import {
   ScreencastClient,
   ScreencastInputError,
@@ -328,7 +328,7 @@ export const ScreencastStage = forwardRef<
               {state.problem.display === "error" ? null : (
                 <p>{problemText(state.problem.display)}</p>
               )}
-              <ProblemDetails problem={state.problem} />
+              {/* Its codes are in the viewer's “更多操作 → 复制诊断信息”. */}
             </>
           ) : null}
         </div>

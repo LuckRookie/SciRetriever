@@ -223,13 +223,32 @@ it("selects the correct live article, explicitly returns control on close, while
     await expect
       .poll(() => page.locator(".browser-log .ui-card").count())
       .toBe(1);
-    // A platform failure reads “错误”; its code stays in the technical details.
+    // A platform failure reads “错误”; its code is not on the page but in
+    // “更多操作 → 复制诊断信息” (design core rule 8).
     await expect
       .poll(() => page.locator(".browser-log").textContent())
       .toContain("流程停止：错误");
-    expect(await page.locator(".browser-log").textContent()).toContain(
+    expect(await page.locator(".browser-log").textContent()).not.toContain(
       "publication-disk-full",
     );
+    expect(await page.locator(".browser-log").textContent()).not.toContain(
+      candidate.sha256,
+    );
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(page.url()).origin,
+      });
+    await page.getByText("更多操作", { exact: true }).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "复制诊断信息", exact: true })
+      .click();
+    await page.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain("publication-disk-full");
+    expect(copied).toMatch(/^session_id: \S+$/mu);
+    expect(copied).toContain(`sha256 ${candidate.sha256}`);
     await page
       .getByRole("button", { name: "返回会话列表", exact: true })
       .click();
@@ -288,10 +307,17 @@ it("selects the correct live article, explicitly returns control on close, while
     await expect
       .poll(() => page.locator(".browser-log").textContent())
       .toContain("浏览器资源清理未完成");
-    // The cause stays in the technical details, not the notice.
-    expect(await page.locator(".browser-log").textContent()).toContain(
+    // The cause is not on the page; the viewer's “复制诊断信息” has it.
+    expect(await page.locator(".browser-log").textContent()).not.toContain(
       "browser-network-drain-timeout",
     );
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "复制诊断信息", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toContain("browser-network-drain-timeout");
     expect(workbench.view().session_outcome).toEqual({
       kind: "published",
       receipt_id: "publication-web-a",

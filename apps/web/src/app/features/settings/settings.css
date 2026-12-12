@@ -161,6 +161,10 @@
   .settings-test-result:not([data-outcome="passed"]) {
     color: var(--t-red);
   }
+  /* “错误” keeps its raw cause for hovering (page specs “网络”). */
+  .settings-test-result[title] {
+    cursor: help;
+  }
   .settings-status[data-state="ready"] {
     color: var(--status-done);
   }
@@ -173,6 +177,10 @@
   }
   .settings-runtime[data-state="restart-required"] {
     color: var(--fg);
+  }
+  /* A part not started, and what to do: said, not hidden (rule 8). */
+  .settings-runtime-note {
+    line-height: 1.55;
   }
 
   /* 本月用量: a thin bar, then the figures; red once used up. */
@@ -444,16 +452,6 @@
   }
   .ui-row-value .ui-switch {
     min-height: 0;
-  }
-  /* 技术详情 of 运行状态: each line's internal name and code. */
-  .settings-status-codes {
-    margin: var(--space-2) 0 0;
-    padding-left: var(--space-4);
-    color: var(--fg2);
-  }
-  .settings-status-codes code {
-    font-family: var(--mono);
-    font-size: var(--text-caption);
   }
   /* “设置 → 外观” (design core “主题”): one card per theme. Each preview
      wears its theme through `data-theme-preview`, so it may use only the

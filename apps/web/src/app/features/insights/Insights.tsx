@@ -12,7 +12,6 @@ import {
   Figure,
   PageNote,
   SegmentedControl,
-  TechDetails,
   RichTitle,
   literatureTone,
 } from "../../components/index.js";
@@ -652,9 +651,6 @@ function CitationMap({
           </li>
         ))}
       </ol>
-      <TechDetails>
-        <pre>{JSON.stringify(network.coverage, null, 2)}</pre>
-      </TechDetails>
     </div>
   );
 }

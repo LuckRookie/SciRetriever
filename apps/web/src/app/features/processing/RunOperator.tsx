@@ -14,7 +14,6 @@ import {
   Button,
   Dialog,
   Disclosure,
-  TechDetails,
   ErrorNotice,
   Radio,
   RadioGroup,
@@ -711,10 +710,9 @@ export function RunOperatorDialog({
           </dl>
           <ScopeStatus resolved={resolved} listOnly />
           {!outcome ? (
-            // Model calls and tokens are internal numbers (rule 8).
-            <TechDetails title="技术详情：预计用量">
-              <UsageEstimate request={confirmRequest(request)} />
-            </TechDetails>
+            // The estimate for the whole task, said before it starts, as the
+            // translation and full-text dialogs do (ADR 0072).
+            <UsageEstimate request={confirmRequest(request)} />
           ) : null}
           <p className="ui-description">
             开始后会调用已配置的模型；完整匹配的已有结果会复用，缺少材料的文献保留为缺口。

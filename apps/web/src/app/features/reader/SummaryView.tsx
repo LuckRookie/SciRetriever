@@ -8,7 +8,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { randomId } from "../../../browser-platform.js";
 import { markdown } from "../../../reading/markdown.js";
-import { sourceParameters, type FixedSource } from "../../../reading/source.js";
+import { sourceParameters } from "../../../reading/source.js";
 import type { ReadingPosition } from "../../../reading/state.js";
 import {
   nextEvidencePage,
@@ -21,7 +21,6 @@ import {
   ErrorNotice,
   Popover,
   Skeleton,
-  TechDetails,
 } from "../../components/index.js";
 import {
   readProcessorResult,
@@ -200,7 +199,6 @@ export function EvidencePreview({
 }
 export function SummaryView({
   id,
-  source,
   search,
   position,
   readOnly = false,
@@ -208,7 +206,6 @@ export function SummaryView({
   id: string;
   /** The paper is in 最近删除 (page specs “删除的文献”): no generating. */
   readOnly?: boolean;
-  source: FixedSource | null;
   search: string;
   position: ReadingPosition;
 }) {
@@ -487,21 +484,6 @@ export function SummaryView({
               dangerouslySetInnerHTML={{ __html: markdown.parse(content.text) }}
             />
           )}
-          <TechDetails>
-            <pre>
-              {JSON.stringify(
-                {
-                  result_id: saved.ref.result_id,
-                  coverage: saved.result.coverage,
-                  freshness: saved.freshness,
-                  source,
-                  search,
-                },
-                null,
-                2,
-              )}
-            </pre>
-          </TechDetails>
         </>
       ) : null}
     </section>

@@ -267,7 +267,8 @@ function RunRow({
             打开结果
           </Button>
         ) : null}
-        {failed ? (
+        {/* A one-paper task's action is already in the summary: one action per failure. */}
+        {failed && !opened ? (
           <Button
             variant="text"
             size="compact"

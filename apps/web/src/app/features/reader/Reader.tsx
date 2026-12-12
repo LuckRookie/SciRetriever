@@ -285,6 +285,14 @@ export default function Reader() {
   const [documentLink, setDocumentLink] = useState<DocumentLinkPreview | null>(
     null,
   );
+  /**
+   * The last issue of this paper, kept after its notice clears (a retry
+   * starts over), for “复制诊断信息”: a report needs the cause that was seen.
+   */
+  const latestIssue = useRef<{ paper: string; issue: ReaderIssue } | null>(
+    null,
+  );
+  if (issue) latestIssue.current = { paper: id, issue };
   const linkAnchor = useRef<Element | null>(null);
   // Reading-experience 2.5: the draft segment whose differences show.
   const [doubt, setDoubt] = useState<{
@@ -2546,10 +2554,18 @@ export default function Reader() {
   // fingerprints, and the raw causes of what failed, for a problem report.
   const copyDiagnostics = () => {
     const document = sources.data?.document ?? null;
+    // The raw causes, not their wording for people (errorMessage hides an
+    // internal fault's own words); the latest issue, read when copying.
+    const raw = (error: unknown) =>
+      error instanceof Error ? error.message : String(error);
+    const current =
+      latestIssue.current?.paper === id ? latestIssue.current.issue : null;
     const errors = [
-      detail.error ? errorMessage(detail.error) : null,
-      sources.error ? errorMessage(sources.error) : null,
-      issue ? [issue.message, issue.detail].filter(Boolean).join("\n") : null,
+      detail.error ? raw(detail.error) : null,
+      sources.error ? raw(sources.error) : null,
+      current
+        ? [current.message, current.detail].filter(Boolean).join("\n")
+        : null,
     ].filter((value): value is string => !!value);
     const text = JSON.stringify(
       {
@@ -4475,7 +4491,6 @@ export default function Reader() {
                   <SummaryView
                     id={id}
                     readOnly={readOnly}
-                    source={source.value}
                     search={search}
                     position={position}
                   />

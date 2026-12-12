@@ -11,7 +11,6 @@ import {
   SegmentedControl,
   Select,
   Tabs,
-  TechDetails,
   useToast,
 } from "../../components/index.js";
 import {
@@ -366,12 +365,6 @@ export default function Lab() {
             </div>
           </section>
         ))}
-        <TechDetails
-          title="当前实验参数"
-          copyText={JSON.stringify(tuning, null, 2)}
-        >
-          <pre>{JSON.stringify(tuning, null, 2)}</pre>
-        </TechDetails>
         <Disclosure title="动效边界">
           <p>
             栏目切换、PDF页和拖动宽度不加布局动画。减少动效时立即完成；业务状态不等待动画结束。

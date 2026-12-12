@@ -5,7 +5,7 @@ import {
 } from "@sciretriever/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Button } from "../../components/index.js";
+import { Button, CopyDiagnostics } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import { record } from "../../data/wire.js";
@@ -316,6 +316,24 @@ export function IndexLine({
           重试更新
         </Button>
       );
+    // Page specs “全文检索”: the reason code only through this copy.
+    const failed = status;
+    action = (
+      <>
+        {action}
+        <CopyDiagnostics
+          text={() =>
+            [
+              `index_status: ${failed.status}`,
+              `reason: ${failed.technical_details.code ?? "—"}`,
+              `requested_revision: ${failed.requested_revision ?? "—"}`,
+              `indexed_revision: ${failed.indexed_revision ?? "—"}`,
+              `finished_at: ${failed.finished_at ?? "—"}`,
+            ].join("\n")
+          }
+        />
+      </>
+    );
   } else if (answer === "stale" && !caughtUp) {
     // The server schedules the catch-up when it sees the gap; the next poll
     // shows it running.

@@ -530,9 +530,18 @@ it("recovers archive issues and parses a new supplement in the same run, readabl
       });
       await issue.getByRole("checkbox").uncheck({ force: true });
     }
-    // The raw code is still there, in the technical details.
-    await group.getByRole("button", { name: "技术详情", exact: true }).click();
-    expect(await group.innerText()).toContain("tags-failed");
+    // The raw code is not on the page; “复制诊断信息” copies it (rule 8).
+    expect(await group.innerText()).not.toContain("tags-failed");
+    await p.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: new URL(p.url()).origin,
+    });
+    await group
+      .getByRole("button", { name: "复制诊断信息", exact: true })
+      .click();
+    await p.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
+    const copied = await p.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toMatch(/^reason: tags-failed$/mu);
+    expect(copied).toContain(`literature_id ${id}`);
     await p.getByRole("button", { name: "编辑文献标签", exact: true }).click();
     await p
       .getByRole("region", { name: "文献标签编辑", exact: true })

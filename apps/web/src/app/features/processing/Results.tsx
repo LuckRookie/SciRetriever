@@ -22,6 +22,7 @@ import {
 import {
   Badge,
   Button,
+  CopyDiagnostics,
   DataTable,
   Dialog,
   Disclosure,
@@ -32,7 +33,6 @@ import {
   SearchField,
   Select,
   Skeleton,
-  TechDetails,
   TextArea,
   TextField,
   type DataColumn,
@@ -739,15 +739,6 @@ function Detail({
                   : "completed"
               }
             />
-            <TechDetails title="字段详情">
-              <pre>
-                {JSON.stringify(
-                  { payload: row.payload, missing: row.missing },
-                  null,
-                  2,
-                )}
-              </pre>
-            </TechDetails>
           </div>
         ),
       },
@@ -904,47 +895,23 @@ function Detail({
           ) : null}
         </>
       ) : null}
-      <TechDetails
-        title="本次规范与缺口"
-        copyText={JSON.stringify(
-          collection ?? {
-            ref: standalone?.ref,
-            invocation: standalone?.result.invocation,
-            coverage: standalone?.result.coverage,
-            provenance: standalone?.result.provenance,
-          },
-          null,
-          2,
-        )}
-      >
-        <pre>
-          {JSON.stringify(
-            collection?.spec ?? standalone?.result.invocation.spec,
+      {/* Design core rule 8: the spec, refs, coverage and provenance only
+          through this copy, for a problem report; the members that formed
+          no result are counted in the line above. */}
+      <CopyDiagnostics
+        text={() =>
+          JSON.stringify(
+            collection ?? {
+              ref: standalone?.ref,
+              invocation: standalone?.result.invocation,
+              coverage: standalone?.result.coverage,
+              provenance: standalone?.result.provenance,
+            },
             null,
             2,
-          )}
-        </pre>
-        {collection?.members.map((member, index) => (
-          <p key={index}>
-            {member.result ? (
-              <Button
-                onPress={() =>
-                  navigate({
-                    view: "ext",
-                    result: member.result!.result_id,
-                    resultHash: member.result!.content_sha256,
-                    collection: null,
-                  })
-                }
-              >
-                打开结果摘要
-              </Button>
-            ) : (
-              `未形成结果：${member.gap ?? "尚未处理"}`
-            )}
-          </p>
-        ))}
-      </TechDetails>
+          )
+        }
+      />
       {standalone?.result.content.kind === "report" ? (
         <section>
           <h3>已保存的结果正文</h3>

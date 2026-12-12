@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyDiagnostics,
   Checkbox,
   ChipGroup,
   DataTable,
@@ -29,7 +30,6 @@ import {
   SplitPane,
   Switch,
   Tabs,
-  TechDetails,
   TextArea,
   TextField,
   Tooltip,
@@ -653,10 +653,7 @@ export default function Gallery() {
             </IconButton>
           }
         />
-        <TechDetails copyText="fixture: components-only">
-          <p>来源：合成组件示例</p>
-          <p>固定引用：fixture-components-only</p>
-        </TechDetails>
+        <CopyDiagnostics text={() => "fixture: components-only"} />
         <Skeleton label="合成加载状态" rows={2} />
         <EmptyState
           title="无符合条件的文献"

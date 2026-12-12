@@ -13,6 +13,7 @@ import {
   type SourceDirectoryRow,
   type SourcePdfCell,
   type SourceProblem,
+  type SourceTestResult,
   type SourceTestSlot,
   type SourceUseCell,
 } from "@sciretriever/contracts";
@@ -21,6 +22,7 @@ import {
   Checkbox,
   ErrorNotice,
   Icon,
+  Menu,
   Row,
   Rows,
   SegmentedControl,
@@ -28,13 +30,14 @@ import {
   Skeleton,
   TextArea,
   TextField,
+  useCopyDiagnostics,
 } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { pacedInterval } from "../../data/polling.js";
 import type { ApiClient } from "../../data/api.js";
 import { errorMessage } from "../../strings.js";
 import { STAGES, sourceName } from "../../data/acquisition-wording.js";
-import { ProblemDetails, ProblemLabel } from "./problem.js";
+import { ProblemDiagnostics, ProblemLabel, problemCodes } from "./problem.js";
 import "./sources.css";
 
 export const sourceDirectoryKey = ["configuration", "sources"] as const;
@@ -307,7 +310,7 @@ export function SourceDirectoryPanel() {
       {failure ? (
         <>
           <ErrorNotice message={failure.message} />
-          <ProblemDetails problem={failure.problem} />
+          <ProblemDiagnostics problem={failure.problem} />
         </>
       ) : null}
       <h3 className="source-heading">PDF 获取顺序</h3>
@@ -470,6 +473,7 @@ function TestCell({
   disabled: boolean;
   onTest: () => void;
 }) {
+  const copy = useCopyDiagnostics();
   if (slot.availability !== "ready") return null;
   const testing = slot.state === "queued" || slot.state === "running";
   return (
@@ -485,11 +489,44 @@ function TestCell({
             {slot.latest.egress === "proxy" ? "可用 · 经代理" : "可用"}
           </span>
         ) : (
-          <ProblemLabel display={slot.latest.status} />
+          <>
+            <ProblemLabel display={slot.latest.status} />
+            {/* Page specs “错误的呈现”: the reason codes only through this
+                row's “⋯ → 复制诊断信息”. */}
+            <Menu
+              label="更多"
+              iconOnly
+              items={[
+                {
+                  id: "diagnostics",
+                  label: "复制诊断信息",
+                  onAction: () => void copy(testDiagnostics(slot.latest!)),
+                },
+              ]}
+            />
+          </>
         )
       ) : null}
     </span>
   );
+}
+/** A failed test for a problem report: which test, and every reason code. */
+function testDiagnostics(test: SourceTestResult): string {
+  return [
+    `source: ${test.source}`,
+    `test_id: ${test.test_id}`,
+    `source_revision: ${test.source_revision}`,
+    `method_version: ${test.method_version}`,
+    `finished_at: ${test.finished_at}`,
+    `status: ${test.status}`,
+    problemCodes(test),
+    ...test.checks.flatMap((check) => {
+      const codes = problemCodes(check);
+      return codes ? [`check: ${check.purpose} · ${check.result}`, codes] : [];
+    }),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** One source's configuration: secrets are only replaced or cleared, never shown. */
@@ -698,7 +735,10 @@ function SourceEditor({
       {problem ? (
         <>
           <ProblemLabel display={problem.display} />
-          <ProblemDetails problem={problem} />
+          <ProblemDiagnostics
+            problem={problem}
+            context={{ source: row.source }}
+          />
         </>
       ) : null}
     </div>

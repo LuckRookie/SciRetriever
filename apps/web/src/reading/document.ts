@@ -67,7 +67,10 @@ import { readLayers } from "./layers/read.js";
 import { attachLayers, type LayersView } from "./layers/view.js";
 
 /** A continuation that no longer fits the fixed range; the reader says so by its kind, not its words. */
-class ContinuationError extends Error {}
+/** An internal reading fault: its message is for diagnostics, never shown (design core rule 8). */
+class ContinuationError extends Error {
+  readonly internal = true;
+}
 
 export async function renderDocument(
   ctx: ReadingContext,
@@ -1347,7 +1350,7 @@ export async function renderDocument(
         autoFailed = true;
         more.hidden = !!frame.onIssue;
         // The notice gives the reason in words; the internal cause goes to
-        // its technical details.
+        // “复制诊断信息”.
         const detail = error instanceof Error ? error.message : String(error);
         frame.onIssue?.(
           error instanceof ContinuationError

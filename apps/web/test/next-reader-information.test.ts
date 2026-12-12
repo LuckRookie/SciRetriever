@@ -223,6 +223,11 @@ it("answers what a reader asks in 信息, lists figures in the outline and the o
     expect(text).not.toContain("解析");
     for (const gone of ["技术详情", "章节角色", "文字来源", "图表资源"])
       expect(await info.innerText()).not.toContain(gone);
+    // 语言 is the language's name, not its code (“en”).
+    const language = info
+      .locator(".reader-fields > div")
+      .filter({ has: w.page.locator("dt", { hasText: /^语言$/u }) });
+    expect(await language.locator("dd").innerText()).toBe("英语");
     expect(await info.getByRole("button", { name: "技术详情" }).count()).toBe(
       0,
     );

@@ -276,12 +276,8 @@ describe("live workbench on the installed Cloak runtime", () => {
           ),
         ).toBeNull();
         expect(await mobile.getByRole("dialog").isVisible()).toBe(true);
-        await mobile
-          .locator(".browser-log .ui-card")
-          .first()
-          .getByRole("button", { name: "技术详情", exact: true })
-          .click();
-        expect(await mobile.locator(".browser-log").innerText()).toContain(
+        // A candidate's hash is not on the page (design core rule 8).
+        expect(await mobile.locator(".browser-log").innerText()).not.toContain(
           candidate.sha256,
         );
 

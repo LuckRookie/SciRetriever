@@ -18,7 +18,7 @@ Browser 的轮询读取不会覆盖请求期间已经接纳的推送或操作回
 
 `wire.ts` 保存通用 JSON 读取边界，`tasks.ts` 保存任务详情投影与状态/范围标签，`candidate-status.ts` 依据真实 publication/operation terminal 形成候选状态文字；这些都不创建 DOM 或改变业务事实。
 
-`intake.ts` 读取发现与书目导入的实际回执，将接纳/匹配/逐项处置计数和完成/部分/失败状态投影给界面；HTTP 成功不等同于业务成功，原回执保留供技术详情查看。
+`intake.ts` 读取发现与书目导入的实际回执，将接纳/匹配/逐项处置计数和完成/部分/失败状态投影给界面；HTTP 成功不等同于业务成功。
 
 `imports.ts` 读取入库批次的版本化接口结果，给出批次状态、来源与发起者的界面名称；`api.call` / `api.send` 是这类 `{protocol_version, request}` 接口的 JSON 与原始字节调用。
 

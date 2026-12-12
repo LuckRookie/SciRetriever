@@ -25,15 +25,16 @@ import {
   ErrorNotice,
   ExpandRow,
   FilePicker,
+  Icon,
   PageHeader,
   RowSection,
   Rows,
   Section,
   SegmentedControl,
   Select,
-  TechDetails,
   TextArea,
   TextField,
+  copyToClipboard,
 } from "../../components/index.js";
 import type { ReactNode } from "react";
 import { LiteraturePicker } from "./LiteraturePicker.js";
@@ -201,6 +202,7 @@ function Tools({ children }: { children: ReactNode }) {
 }
 function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
   const api = useApi(),
+    shell = useShell(),
     transport = useMemo(() => extractionTransport(api), [api]);
   const [spec, setSpec] = useState(""),
     [inputs, setInputs] = useState(""),
@@ -474,18 +476,41 @@ function Delivery({ onUseSelected }: { onUseSelected: () => Promise<string> }) {
         <p role="status">{status}</p>
         {error ? <ErrorNotice message={error} /> : null}
         {output !== null ? (
-          <TechDetails
-            title="回执与固定输入"
-            copyText={JSON.stringify(output, null, 2)}
-          >
+          // The receipt is this tool's answer, kept by the caller (“请保存
+          // 当前回执”): shown as it came, not folded away.
+          <>
             <pre data-testid="delivery-result">
               {JSON.stringify(output, null, 2)}
             </pre>
-          </TechDetails>
+            <Button
+              variant="text"
+              size="compact"
+              icon={<Icon name="copy" />}
+              onPress={async () => {
+                await copyToClipboard(JSON.stringify(output, null, 2));
+                shell.notify("已复制回执");
+              }}
+            >
+              复制回执
+            </Button>
+          </>
         ) : null}
       </div>
     </div>
   );
+}
+/** The task a processor submission started, from its receipt; null if none. */
+function submittedTask(receipt: unknown): string | null {
+  const task =
+    receipt && typeof receipt === "object" && "task" in receipt
+      ? receipt.task
+      : null;
+  return task &&
+    typeof task === "object" &&
+    "job_id" in task &&
+    typeof task.job_id === "string"
+    ? task.job_id
+    : null;
 }
 function useOperationContext(): OperationContext {
   const api = useApi(),
@@ -674,12 +699,6 @@ function Materials() {
         >
           从文献库读取当前 PDF
         </Button>
-        {material ? (
-          <TechDetails>
-            <p>PDF：{material.asset_id}</p>
-            <p>SHA-256：{material.asset_sha256}</p>
-          </TechDetails>
-        ) : null}
         <Select
           label="解析方式"
           value={mode}
@@ -840,10 +859,16 @@ function Materials() {
             取消当前请求
           </Button>
         ) : null}
-        {result ? (
-          <TechDetails copyText={JSON.stringify(result, null, 2)}>
-            <pre>{JSON.stringify(result, null, 2)}</pre>
-          </TechDetails>
+        {submittedTask(result) ? (
+          // The receipt's ids are not for reading (rule 8): its task is.
+          <Button
+            variant="text"
+            onPress={() =>
+              navigate({ view: "task", task: submittedTask(result) })
+            }
+          >
+            查看任务
+          </Button>
         ) : null}
       </ToolOutput>
     </Tools>
@@ -964,9 +989,6 @@ function Indexes() {
               <Button onPress={() => navigate({ view: "task", task })}>
                 查看任务
               </Button>
-              <TechDetails copyText={task}>
-                <p>{task}</p>
-              </TechDetails>
             </>
           ) : null}
         </Tool>

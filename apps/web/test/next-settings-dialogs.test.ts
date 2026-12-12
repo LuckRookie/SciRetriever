@@ -261,7 +261,7 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
       await refresh.evaluate((button) => getComputedStyle(button).color),
     ).not.toBe(await penColour(page));
     // 运行状态: the line above says only the conclusion; each line is named
-    // for people, the internal names are in 技术详情.
+    // for people, the internal names only go out by “复制诊断信息”.
     const state = page.getByRole("region", { name: "运行状态" });
     const names = await state
       .getByRole("group", { name: "运行状态" })
@@ -271,9 +271,19 @@ it("groups the settings, lands old addresses, keeps keys beside their services, 
     expect(names).toContain("解析服务（流水线）");
     expect(names).toContain("摘要与分析（正文）");
     expect(names.join("\n")).not.toMatch(/mineru|content|reference|catalog/u);
-    expect(await state.locator(".ui-tech-details").textContent()).toContain(
-      "parsing/mineru:pipeline",
-    );
+    expect(await state.innerText()).not.toMatch(/mineru|技术详情/u);
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(page.url()).origin,
+      });
+    await state
+      .getByRole("button", { name: "复制诊断信息", exact: true })
+      .click();
+    await page.locator(".ui-toast", { hasText: "已复制诊断信息" }).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toMatch(/^status: parsing\/mineru:pipeline · /mu);
+    expect(copied).toMatch(/^configuration_revision: \S+$/mu);
     // 维护工具: one row a tool, the tool itself opening under it; no
     // snapshot page inside, our own file button.
     const tools = page.getByRole("group", { name: "维护工具" });

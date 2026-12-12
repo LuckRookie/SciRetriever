@@ -55,6 +55,10 @@ export const statusLabels: Readonly<Record<string, string>> = {
 };
 export function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
+  // An internal fault (marked `internal`) is never shown in its own words;
+  // its message goes to “复制诊断信息” (design core rule 8).
+  if ((error as { internal?: unknown } | null)?.internal)
+    return serviceMessage("");
   return /[\u3400-\u9fff]/u.test(message) ? message : serviceMessage(message);
 }
 
@@ -294,6 +298,23 @@ export const intakeStrings = {
     "already-imported": "已经导入过",
   },
 } as const;
+/**
+ * A paper's language as a Chinese reader names it (“英语”“简体中文”), from
+ * its BCP 47 code; text that is not a code, or a code the browser does not
+ * know, stays as it was written.
+ */
+export function languageName(code: string): string {
+  const value = code.trim();
+  try {
+    const name = new Intl.DisplayNames(["zh-CN"], {
+      type: "language",
+      fallback: "none",
+    }).of(value);
+    return name ?? value;
+  } catch {
+    return value;
+  }
+}
 /** A translation language by the name it has for its readers (“简体中文”). */
 export function translationLanguageName(code: string): string {
   return TRANSLATION_LANGUAGES.find((l) => l.code === code)?.label ?? code;

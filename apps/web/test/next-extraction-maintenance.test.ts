@@ -119,15 +119,11 @@ it("delivers a v5 extraction batch through the real Chromium maintenance form an
     const page = await browser.newPage(motionOptions());
     await page.goto(`${workbench.origin}/?view=set`);
     await page.getByRole("tab", { name: "规范与交付", exact: true }).click();
+    // The receipt is the tool's answer, shown as it came (not folded).
     const output = async () => {
-      const disclosure = page.getByRole("button", {
-        name: "回执与固定输入",
-        exact: true,
-      });
-      if ((await disclosure.count()) === 0) return "";
-      if ((await disclosure.getAttribute("aria-expanded")) !== "true")
-        await disclosure.click();
-      return page.getByTestId("delivery-result").textContent();
+      const result = page.getByTestId("delivery-result");
+      if ((await result.count()) === 0) return "";
+      return result.textContent();
     };
     const confirm = async (label: string, twice = false) => {
       await page.getByRole("button", { name: label, exact: true }).click();

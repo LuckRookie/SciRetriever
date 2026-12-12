@@ -344,7 +344,7 @@ export const designSamplePages: readonly DesignSamplePage[] = [
       "lib",
       `&sort=title-asc&query=${query({ statuses: ["ARCHIVE_FAILED"] })}`,
     ),
-    interaction: "在全文解析失败的文献里勾选两篇，点“解析全文”，展开技术详情",
+    interaction: "在全文解析失败的文献里勾选两篇，点“解析全文”",
     prepare: async (p) => {
       const rows = p.locator(".paper-row");
       await rows.nth(1).waitFor();
@@ -358,13 +358,9 @@ export const designSamplePages: readonly DesignSamplePage[] = [
         .getByRole("region", { name: "文献选择" })
         .getByRole("button", { name: "解析全文 2", exact: true })
         .click();
-      // Calls and tokens sit in the dialog's technical details (rule 8).
-      await p
-        .getByRole("dialog")
-        .getByRole("button", { name: "技术详情：预计用量", exact: true })
-        .click();
     },
-    ready: '[aria-label="启动前用量预估"] table',
+    // The estimate is written out, one line for the whole task (rule 8).
+    ready: '[aria-label="启动前用量预估"] .usage-estimate-total',
   },
   {
     id: "library-folder",

@@ -10,6 +10,6 @@
 - `ApplyConfiguration.tsx`：页头的“应用配置”。有任务在跑时等任务结束，等待期间可以取消；重启后需要重新登录。
 - `problem.tsx`：错误的共用呈现，供任务详情、来源统计与浏览器页复用。
   - 一律显示“错误”，只单独写出未配置、凭据无效、无全文权限三种可处理的情况；
-  - 原因码只放进技术详情。
+  - 原因码不显示：来源测试失败时在这一行“⋯ → 复制诊断信息”里取，其余错误旁是同名文字按钮（`ProblemDiagnostics`）。
 
 接口见 `packages/contracts/src/source-configuration.ts`。
