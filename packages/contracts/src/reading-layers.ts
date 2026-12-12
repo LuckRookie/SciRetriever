@@ -1,3 +1,4 @@
+import { exactRecordCommaJoined } from "./exact-keys.js";
 import { ContractValidationError } from "./index.js";
 import {
   isTranslationLanguage,
@@ -340,16 +341,8 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(value: unknown, keys: readonly string[]) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordCommaJoined(value, keys, fail);
 const id = (v: unknown) => {
   if (typeof v !== "string" || !ID.test(v)) fail();
   return v;

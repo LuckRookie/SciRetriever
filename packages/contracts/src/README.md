@@ -5,6 +5,7 @@
 ## 内容入口
 
 - [index.ts](index.ts)：包公开导出与基础合同。
+- [exact-keys.ts](exact-keys.ts)：内部精确键校验模块，提供逗号连接与空字符连接两种显式策略供各合同模块复用并保留各自错误构造。
 - 页面、保存筛选与有序范围共用 `LibrarySort`。`parseLibrarySearchRequest(value)` 接受 `collected-desc`，页面返回的可空 `collected_at` 表示首次选用时间。`intake_at` 表示最早书目观测。`library-sort-scope-limit` 表示当前命中范围需要缩小或使用支持的排序。
 - [folders.ts](folders.ts) / [filters.ts](filters.ts)：分组与保存筛选的操作、版本 1 导出格式和精确键解析；分组的机器结果按成员分页，下载文件按文件夹嵌套成员。
 - [shared-view.ts](shared-view.ts)：共同视野合同（`SharedView`、`SharedShow`、开关设置与 HTTP MCP 工具请求/返回解析）；限定单页选中/划线/摘录/前后文/附注/地址上限，净化或拒绝 `session` 参数、凭据与外部主机，阅读锚点与批注同形校验。

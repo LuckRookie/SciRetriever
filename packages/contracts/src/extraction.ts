@@ -1,4 +1,5 @@
 import { boundedCanonicalJsonBytes } from "./canonical-bounded.js";
+import { exactRecordNullJoined } from "./exact-keys.js";
 import { ContractValidationError, sha256 } from "./index.js";
 
 export const EXTRACTION_SCHEMA_URI =
@@ -36,19 +37,8 @@ export interface ExtractionSpec {
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join("\u0000") !== [...keys].sort().join("\u0000")
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordNullJoined(value, keys, fail);
 function text(value: unknown, max: number): string {
   if (
     typeof value !== "string" ||

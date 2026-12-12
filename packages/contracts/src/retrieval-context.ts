@@ -1,3 +1,4 @@
+import { exactRecordCommaJoined } from "./exact-keys.js";
 import {
   isTranslationLanguage,
   type TranslationLanguage,
@@ -16,19 +17,8 @@ export const RELEVANCE_RESULT_LIMIT = 1000;
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordCommaJoined(value, keys, fail);
 function integer(value: unknown, min: number, max: number): number {
   if (
     !Number.isSafeInteger(value) ||

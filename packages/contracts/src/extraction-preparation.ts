@@ -1,3 +1,4 @@
+import { exactRecordNullJoined } from "./exact-keys.js";
 import { ContractValidationError } from "./index.js";
 import {
   extractionCanonicalJsonBytes,
@@ -32,19 +33,8 @@ export interface ExtractionPreparationResult {
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join("\u0000") !== [...keys].sort().join("\u0000")
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordNullJoined(value, keys, fail);
 function snapshot(value: unknown, maxBytes = 256 * 1024): unknown {
   return JSON.parse(
     new TextDecoder().decode(

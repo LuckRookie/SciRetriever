@@ -1,3 +1,4 @@
+import { exactRecordNullJoined } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseAssetId,
@@ -49,19 +50,8 @@ const MANIFEST_HASH_FIELD_MAX_BYTES = 90;
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join("\u0000") !== [...keys].sort().join("\u0000")
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordNullJoined(value, keys, fail);
 function inputId(value: unknown): string {
   if (
     typeof value !== "string" ||

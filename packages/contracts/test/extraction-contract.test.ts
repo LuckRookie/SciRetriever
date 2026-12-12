@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  ContractValidationError,
   createInputManifest,
   extractionCanonicalJsonBytes,
   extractionSpecHash,
+  parseExtractionCandidateIssue,
   parseExtractionPreparationRequest,
   parseExtractionPreparationResult,
+  parseExtractionSpec,
   parseDocumentMaterialRef,
   parseDocumentReadingRef,
   parseInputManifest,
+  parseInputSelections,
   parseStrictJsonValue,
   parseExtractionSubmission,
   parseExtractionAcceptedResult,
@@ -413,5 +417,120 @@ describe("Extraction delivery wrapper budgets", () => {
         protected_materials: [...pins, pins[0]],
       }),
     ).toThrow();
+  });
+
+  it("enforces exact-key equivalence across all null-joined extraction and manifest modules", async () => {
+    const assertInvalidSync = (run: () => unknown): void => {
+      try {
+        run();
+        expect.unreachable("expected ContractValidationError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractValidationError);
+        expect(error).toMatchObject({
+          code: "invalid-contract",
+          message: "contract validation failed",
+          path: [],
+          fields: [],
+        });
+      }
+    };
+    const assertInvalidAsync = async (
+      run: () => Promise<unknown>,
+    ): Promise<void> => {
+      try {
+        await run();
+        expect.unreachable("expected ContractValidationError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractValidationError);
+        expect(error).toMatchObject({
+          code: "invalid-contract",
+          message: "contract validation failed",
+          path: [],
+          fields: [],
+        });
+      }
+    };
+
+    // 1. extraction.ts
+    const validSpec = await spec();
+    const parsedSpec = await parseExtractionSpec(validSpec);
+    expect(Object.isFrozen(parsedSpec)).toBe(true);
+    const { spec_id: _missingSpecId, ...missingSpec } = validSpec;
+    void _missingSpecId;
+    for (const bad of [
+      [],
+      missingSpec,
+      { ...validSpec, extra: 1 },
+      { ...validSpec, "a,b": 1 },
+      { ...validSpec, "a\u0000b": 1 },
+    ])
+      await assertInvalidAsync(() => parseExtractionSpec(bad));
+
+    // 2. input-manifest.ts
+    const parsedSelections = parseInputSelections([selection]);
+    expect(Object.isFrozen(parsedSelections)).toBe(true);
+    expect(Object.isFrozen(parsedSelections[0])).toBe(true);
+    for (const bad of [
+      [],
+      { input_id: selection.input_id },
+      { ...selection, extra: 1 },
+      { ...selection, "input_id,literature_id": selection.input_id },
+      { ...selection, "input_id\u0000literature_id": selection.input_id },
+    ])
+      assertInvalidSync(() => parseInputSelections([bad]));
+
+    // 3. extraction-preparation.ts
+    const prepReq = { spec: validSpec, inputs: [selection] };
+    const parsedPrep = await parseExtractionPreparationRequest(prepReq);
+    expect(Object.isFrozen(parsedPrep)).toBe(true);
+    for (const bad of [
+      [],
+      { spec: validSpec },
+      { ...prepReq, extra: 1 },
+      { ...prepReq, "inputs,spec": 1 },
+      { ...prepReq, "inputs\u0000spec": 1 },
+    ])
+      await assertInvalidAsync(() => parseExtractionPreparationRequest(bad));
+
+    // 4. extraction-delivery.ts
+    const validSub = submission(1);
+    const parsedSub = parseExtractionSubmission(validSub);
+    expect(Object.isFrozen(parsedSub)).toBe(true);
+    for (const bad of [
+      [],
+      { schema_version: 1, records: validSub.records },
+      { ...validSub, extra: 1 },
+      { ...validSub, "records,relations": [] },
+      { ...validSub, "records\u0000relations": [] },
+    ])
+      assertInvalidSync(() => parseExtractionSubmission(bad));
+
+    // 5. extraction-delivery-result.ts
+    const issue = {
+      code: "invalid-record",
+      record_id: "rec-1",
+      pointer: "/0",
+      input_id: "i1",
+      relation_index: null,
+      keyword: null,
+      truncated: false,
+    };
+    const parsedIssue = parseExtractionCandidateIssue(issue);
+    expect(Object.isFrozen(parsedIssue)).toBe(true);
+    for (const bad of [
+      [],
+      {
+        code: "invalid-record",
+        record_id: "rec-1",
+        pointer: "/0",
+        input_id: "i1",
+        relation_index: null,
+        keyword: null,
+      },
+      { ...issue, extra: 1 },
+      { ...issue, "code,input_id": "invalid-record" },
+      { ...issue, "code\u0000input_id": "invalid-record" },
+    ])
+      assertInvalidSync(() => parseExtractionCandidateIssue(bad));
   });
 });

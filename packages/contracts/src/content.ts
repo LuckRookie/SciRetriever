@@ -1,3 +1,4 @@
+import { exactRecordCommaJoined } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseAssetId,
@@ -43,19 +44,8 @@ function compareUnicode(a: string, b: string): number {
     if (left[i] !== right[i]) return left[i]! - right[i]!;
   return left.length - right.length;
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordCommaJoined(value, keys, fail);
 function number(value: unknown, minimum: number): number {
   if (
     typeof value !== "number" ||

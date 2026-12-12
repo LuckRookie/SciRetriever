@@ -24,8 +24,16 @@ import {
   encodeCursor,
   decodeCursor,
   notesMarkdown,
+  parseArtifactRef,
+  parseArticleIdentityRequest,
+  parseRawBlocksV1,
+  parseRetrievalGenerationReceipt,
   validateAttachmentUrl,
 } from "../src/index.js";
+import {
+  exactRecordCommaJoined,
+  exactRecordNullJoined,
+} from "../src/exact-keys.js";
 
 const fixture = JSON.parse(
   readFileSync(
@@ -846,5 +854,136 @@ describe("notesMarkdown attachment link escaping", () => {
       const encoded = await encodeCursor("notes-export", { after: s });
       expect(await decodeCursor(encoded, "notes-export")).toEqual({ after: s });
     }
+  });
+});
+
+describe("exact-key object checks across contract modules (comma-joined group)", () => {
+  const assertInvalidContract = (run: () => unknown): void => {
+    try {
+      run();
+      expect.unreachable("expected ContractValidationError");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ContractValidationError);
+      expect(error).toMatchObject({
+        name: "ContractValidationError",
+        code: "invalid-contract",
+        message: "contract validation failed",
+        path: [],
+        fields: [],
+      });
+    }
+  };
+
+  it("enforces exact keys, rejects empty arrays and separator keys, preserves error shape, and freezes results", () => {
+    const digest = "a".repeat(64);
+    const id = "00000000-0000-0000-0000-000000000901";
+
+    const artifact = {
+      sha256: digest,
+      media_type: "application/pdf",
+      byte_size: 42,
+    };
+    const parsedArtifact = parseArtifactRef(artifact);
+    expect(Object.isFrozen(parsedArtifact)).toBe(true);
+    for (const bad of [
+      [],
+      { sha256: digest, media_type: "application/pdf" },
+      { ...artifact, extra: 1 },
+      { ...artifact, "a,b": 1 },
+      { ...artifact, "a\u0000b": 1 },
+      { sha256: digest, "byte_size,media_type": 42 },
+    ])
+      assertInvalidContract(() => parseArtifactRef(bad));
+
+    const identityReq = {
+      schema_version: 1,
+      literature_id: id,
+      document_version_id: id,
+      representation_sha256: digest,
+      metadata_revision: 1,
+      metadata_sha256: digest,
+      budget: { max_input_bytes: 1024, max_output_tokens: 256 },
+    };
+    const parsedIdentity = parseArticleIdentityRequest(identityReq);
+    expect(Object.isFrozen(parsedIdentity)).toBe(true);
+    for (const bad of [
+      [],
+      { ...identityReq, budget: undefined },
+      { ...identityReq, extra: true },
+      { ...identityReq, budget: [] },
+      {
+        ...identityReq,
+        budget: { max_input_bytes: 1024, "max_output_tokens,x": 256 },
+      },
+      {
+        ...identityReq,
+        budget: { max_input_bytes: 1024, "max_output_tokens\u0000": 256 },
+      },
+    ])
+      assertInvalidContract(() => parseArticleIdentityRequest(bad));
+
+    const rawBlocks = { schema_version: 1, page_count: 1, blocks: [] };
+    const parsedRaw = parseRawBlocksV1(rawBlocks, []);
+    expect(Object.isFrozen(parsedRaw)).toBe(true);
+    expect(Object.isFrozen(parsedRaw.blocks)).toBe(true);
+    for (const bad of [
+      [],
+      { schema_version: 1, page_count: 1 },
+      { ...rawBlocks, extra: 1 },
+      { ...rawBlocks, "blocks,extra": [] },
+      { ...rawBlocks, "blocks\u0000": [] },
+    ])
+      assertInvalidContract(() => parseRawBlocksV1(bad, []));
+
+    const receipt = {
+      generation_id: id,
+      source_revision: 1,
+      entry_count: 2,
+      source_count: 1,
+    };
+    const parsedReceipt = parseRetrievalGenerationReceipt(receipt);
+    expect(Object.isFrozen(parsedReceipt)).toBe(true);
+    for (const bad of [
+      [],
+      { generation_id: id, source_revision: 1, entry_count: 2 },
+      { ...receipt, extra: 1 },
+      { ...receipt, "entry_count,source_count": 2 },
+      { ...receipt, "entry_count\u0000": 2 },
+    ])
+      assertInvalidContract(() => parseRetrievalGenerationReceipt(bad));
+  });
+
+  it("preserves both exact-key separator strategies and caller-supplied error constructors directly", () => {
+    const customError = () => {
+      throw new Error("custom-exact-key-failure");
+    };
+    expect(
+      exactRecordCommaJoined({ a: 1, b: 2 }, ["b", "a"], customError),
+    ).toEqual({
+      a: 1,
+      b: 2,
+    });
+    expect(
+      exactRecordNullJoined({ a: 1, b: 2 }, ["b", "a"], customError),
+    ).toEqual({
+      a: 1,
+      b: 2,
+    });
+    expect(exactRecordCommaJoined({}, [], customError)).toEqual({});
+    expect(exactRecordNullJoined({}, [], customError)).toEqual({});
+    expect(() => exactRecordCommaJoined([], [], customError)).toThrow(
+      "custom-exact-key-failure",
+    );
+    expect(() => exactRecordNullJoined([], [], customError)).toThrow(
+      "custom-exact-key-failure",
+    );
+    // Preserve legacy separator distinction without silently changing behavior:
+    // comma-joined matches `{ "a,b": 1 }` against `["a", "b"]`, while null-joined rejects it.
+    expect(
+      exactRecordCommaJoined({ "a,b": 1 }, ["a", "b"], customError),
+    ).toEqual({ "a,b": 1 });
+    expect(() =>
+      exactRecordNullJoined({ "a,b": 1 }, ["a", "b"], customError),
+    ).toThrow("custom-exact-key-failure");
   });
 });

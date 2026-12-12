@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  ContractValidationError,
   documentLayersFileVersion,
   layersLabelFits,
   layersLabelInStatement,
@@ -8,6 +9,7 @@ import {
   markKeyTerms,
   matchKeyTerm,
   parseDocumentLayersFile,
+  parseDocumentLayersSummary,
   sentenceNumbers,
   splitSentences,
   splitSentencesUtf8,
@@ -490,4 +492,49 @@ it("measures notes, reasons and labels by CJK characters or words, and finds a l
   expect(
     layersLabelInStatement("Thermal stability rises.", "stability falls"),
   ).toBe(false);
+});
+
+it("enforces exact-key equivalence on reading-layers summaries and files", () => {
+  const assertInvalid = (run: () => unknown): void => {
+    try {
+      run();
+      expect.unreachable("expected ContractValidationError");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ContractValidationError);
+      expect(error).toMatchObject({
+        code: "invalid-contract",
+        message: "contract validation failed",
+        path: [],
+        fields: [],
+      });
+    }
+  };
+  const summary = {
+    state: "complete",
+    points: 3,
+    target_language: "zh-Hans",
+    reason: null,
+  };
+  const parsedSummary = parseDocumentLayersSummary(summary, false);
+  expect(Object.isFrozen(parsedSummary)).toBe(true);
+  for (const bad of [
+    [],
+    { state: "complete", points: 3, target_language: "zh-Hans" },
+    { ...summary, extra: 1 },
+    { ...summary, "points,reason": 3 },
+    { ...summary, "points\u0000": 3 },
+  ])
+    assertInvalid(() => parseDocumentLayersSummary(bad, false));
+
+  const validFile = file();
+  const parsedFile = parseDocumentLayersFile(validFile);
+  expect(Object.isFrozen(parsedFile)).toBe(true);
+  expect(Object.isFrozen(parsedFile.digest)).toBe(true);
+  for (const bad of [
+    [],
+    { ...validFile, extra: 1 },
+    { ...validFile, "points,sections": [] },
+    { ...validFile, "points\u0000": [] },
+  ])
+    assertInvalid(() => parseDocumentLayersFile(bad));
 });

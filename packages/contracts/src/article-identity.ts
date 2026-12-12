@@ -1,3 +1,4 @@
+import { exactRecordCommaJoined } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseLiteratureId,
@@ -57,19 +58,8 @@ export interface ArticleIdentityAssessment {
 function fail(): never {
   throw new ContractValidationError();
 }
-function object(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const object = (value: unknown, keys: readonly string[]) =>
+  exactRecordCommaJoined(value, keys, fail);
 function text(value: unknown, max = 4096): string {
   if (
     typeof value !== "string" ||

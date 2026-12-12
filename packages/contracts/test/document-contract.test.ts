@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canonicalJsonBytes,
+  ContractValidationError,
   parseDocumentRef,
   parseDocumentRequest,
   parseDocumentReceipt,
@@ -983,5 +984,64 @@ describe("Document and Evidence boundary parsers", () => {
     expect(() =>
       parseEvidenceRef({ ...documentEvidence, unknown: true }),
     ).toThrow();
+  });
+
+  it("enforces exact-key equivalence on document and draft records (missing, extra, separator keys, empty array, error shape, frozen result)", () => {
+    const assertInvalid = (run: () => unknown): void => {
+      try {
+        run();
+        expect.unreachable("expected ContractValidationError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ContractValidationError);
+        expect(error).toMatchObject({
+          code: "invalid-contract",
+          message: "contract validation failed",
+          path: [],
+          fields: [],
+        });
+      }
+    };
+    const validEvidence = {
+      schema_version: 1,
+      target_kind: "material",
+      locator_scheme: "material-file-v1",
+      material,
+      locator: { kind: "file" },
+      content_sha256: hash("a"),
+    };
+    const parsedEvidence = parseEvidenceRef(validEvidence);
+    expect(Object.isFrozen(parsedEvidence)).toBe(true);
+    expect(Object.isFrozen(parsedEvidence.locator)).toBe(true);
+    for (const bad of [
+      [],
+      {
+        schema_version: 1,
+        target_kind: "material",
+        locator_scheme: "material-file-v1",
+        material,
+        locator: { kind: "file" },
+      },
+      { ...validEvidence, extra: 1 },
+      { ...validEvidence, "a,b": 1 },
+      { ...validEvidence, "a\u0000b": 1 },
+      { ...validEvidence, locator: [] },
+      { ...validEvidence, locator: { "kind,extra": "file" } },
+    ])
+      assertInvalid(() => parseEvidenceRef(bad));
+
+    const validOutcome = {
+      status: "not-formed",
+      reason: "profile-not-requested",
+    };
+    const parsedOutcome = parseDraftOutcome(validOutcome);
+    expect(parsedOutcome).toEqual(validOutcome);
+    for (const bad of [
+      [],
+      { status: "not-formed" },
+      { ...validOutcome, extra: 1 },
+      { ...validOutcome, "reason,status": "not-formed" },
+      { ...validOutcome, "reason\u0000": "not-formed" },
+    ])
+      assertInvalid(() => parseDraftOutcome(bad));
   });
 });

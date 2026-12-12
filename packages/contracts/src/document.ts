@@ -1,3 +1,4 @@
+import { exactRecordCommaJoined } from "./exact-keys.js";
 import {
   parsePageRegion,
   parseRawParseProfile,
@@ -157,18 +158,8 @@ export interface ParseDocumentReceipt {
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== [...keys].sort().join()
-  )
-    fail();
-  return value as Record<string, unknown>;
+function exact(value: unknown, keys: readonly string[]) {
+  return exactRecordCommaJoined(value, keys, fail);
 }
 function digest(value: unknown): Sha256 {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) fail();

@@ -1,3 +1,4 @@
+import { exactRecordNullJoined } from "./exact-keys.js";
 import {
   ContractValidationError,
   parseEvidenceRef,
@@ -55,19 +56,8 @@ export interface ExtractionSubmission {
 function fail(): never {
   throw new ContractValidationError();
 }
-function exact(
-  value: unknown,
-  keys: readonly string[],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join("\u0000") !== [...keys].sort().join("\u0000")
-  )
-    fail();
-  return value as Record<string, unknown>;
-}
+const exact = (value: unknown, keys: readonly string[]) =>
+  exactRecordNullJoined(value, keys, fail);
 function token(value: unknown, max = 128): string {
   if (
     typeof value !== "string" ||
