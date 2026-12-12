@@ -894,6 +894,77 @@ describe("Accounts Phase 2: Agent keys & maintenance audit", () => {
     expect(key1StillDead.status).toBe(401);
   }, 60_000);
 
+  it("tells a key whose account it belongs to, and nothing else, for the browser extension (technical 10 §9.4)", async () => {
+    const { origin } = await startPortalWithDataRoot();
+    const adminCookie = await portalLogin(
+      origin,
+      "admin",
+      WORKBENCH_TEST_PASSWORD,
+    );
+    const admin = await attachClient(origin, adminCookie);
+    const adminSelf = (await (await admin.call("/api/account")).json()) as {
+      username: string;
+      display_name: string;
+    };
+    await createMember(admin.call, "alice", "爱丽丝", "alice-init-pass-1");
+    const aliceCookie = await loginAndChangeInitialPassword(
+      origin,
+      "alice",
+      "alice-init-pass-1",
+      "alice-real-pass-1",
+    );
+    const alice = await attachClient(origin, aliceCookie);
+    const key = (await (
+      await alice.call("/api/account/keys", { name: "浏览器扩展" })
+    ).json()) as { key_id: string; key: string };
+    const whose = (bearer: string, request: unknown = {}) =>
+      fetch(`${origin}/api/v1/intake/account`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+          "X-Sciretriever-Protocol-Version": "1",
+        },
+        body: JSON.stringify({ protocol_version: 1, request }),
+      });
+
+    // A member's own key: that member, display name and username only.
+    const member = await whose(key.key);
+    expect(member.status).toBe(200);
+    expect(await member.json()).toEqual({
+      protocol_version: 1,
+      result: { account: { display_name: "爱丽丝", username: "alice" } },
+    });
+    // The operator's Web key belongs to the administrator.
+    const operator = await whose(WORKBENCH_TEST_PASSWORD);
+    expect(operator.status).toBe(200);
+    expect(await operator.json()).toEqual({
+      protocol_version: 1,
+      result: {
+        account: {
+          display_name: adminSelf.display_name,
+          username: "admin",
+        },
+      },
+    });
+    expect((await whose(key.key, { username: "admin" })).status).toBe(400);
+    // A wrong or revoked key is refused like any intake request.
+    for (const bearer of ["sra_not-a-real-key", "wrong-web-key"]) {
+      const refused = await whose(bearer);
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({
+        protocol_version: 1,
+        code: "login-failed",
+      });
+    }
+    expect(
+      (await alice.call(`/api/account/keys/${key.key_id}/revoke`, {})).status,
+    ).toBe(200);
+    expect((await whose(key.key)).status).toBe(401);
+    // A Web session does not use it: the Web asks /api/account.
+    expect((await alice.call("/api/v1/intake/account", {})).status).toBe(403);
+  }, 60_000);
+
   it("runs CLI and stdio MCP with --account, records maintenance-enter audit without argument values, and refuses on audit failure", async () => {
     const systemHome = await makeTempDir("sciretriever-cli-sys-");
     const aliceLibrary = await makeTempDir("sciretriever-cli-alice-");

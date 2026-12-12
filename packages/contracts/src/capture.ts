@@ -17,6 +17,34 @@ import {
 } from "./intake.js";
 
 export const INTAKE_PAGE_MAX_REQUEST_BYTES = 640 * 1024;
+
+/**
+ * The account a key belongs to (`/api/v1/intake/account`, technical 10
+ * §9.4): its display name and username, nothing else. A single library has
+ * no accounts and answers null.
+ */
+export interface IntakeAccount {
+  readonly display_name: string;
+  readonly username: string;
+}
+export interface IntakeAccountResult {
+  readonly account: IntakeAccount | null;
+}
+/** The answer for one account, or none; no other field of the account goes out. */
+export function intakeAccountResult(
+  account: IntakeAccount | null,
+): IntakeAccountResult {
+  return {
+    account: account && {
+      display_name: account.display_name,
+      username: account.username,
+    },
+  };
+}
+/** The request is `{}`. */
+export function parseIntakeAccountRequest(request: unknown): void {
+  importObject(request, []);
+}
 export type IntakePageMatchedBy = "identity" | "similarity";
 export class IntakeItemEmptyError extends Error {
   readonly code = "intake-item-empty" as const;

@@ -914,7 +914,7 @@ Agent 与扩展
 
 **用户来做什么**：在出版社或预印本页面上点扩展按钮，看这篇在不在库，不在就连同 PDF 收进来。扩展只收藏网页，不从 Zotero 导入。决定见 [ADR 0057](../decisions/0057-zotero-import-and-browser-capture.md) 第 5 节、[ADR 0058](../decisions/0058-import-system-and-agent-access.md) 第 1、2 节与 [ADR 0063](../decisions/0063-unified-intake.md) 第 6、10 节；像库里已有的就当作那一篇，见 [ADR 0079](../decisions/0079-runs-do-not-stop-for-people.md) 第 3 节。
 
-弹窗宽 360，与工作台同一套颜色与字体。从上到下是状态区、正文、底部一行“已连接 http://localhost:4174 · 设置”。
+弹窗宽 360，与工作台同一套颜色与字体。从上到下是状态区、正文、底部一行“已连接 http://localhost:4174 · 设置”；多账号服务里这一行先写所连的账号，“已连接 显示名（用户名） · http://localhost:4174 · 设置”，显示名与用户名相同时只写一次，好让成员确认收藏进的是本人的库。
 
 ```
 未连接                         已在库                          不在库

@@ -12,6 +12,9 @@ import {
 } from "node:http";
 import type { Duplex } from "node:stream";
 import {
+  importObject,
+  intakeAccountResult,
+  parseIntakeAccountRequest,
   parseStrictJsonObject,
   type AccountLibraryStats,
   type AccountsDataRoot,
@@ -57,7 +60,11 @@ import {
 } from "./account-store.js";
 import { isAuthFontPath, staticAssetCacheControl } from "./assets.js";
 import type { WorkbenchStaticAsset } from "./http.js";
-import { credentialInUrl } from "./machine-http.js";
+import {
+  assertRequestContentType,
+  credentialInUrl,
+  RequestContentTypeError,
+} from "./machine-http.js";
 import { PortalProxy } from "./portal-proxy.js";
 import { webKeyPath } from "./web-key.js";
 
@@ -358,6 +365,55 @@ function accountPayload(account: AccountRecord) {
   };
 }
 
+const INTAKE_ACCOUNT_PATH = "/api/v1/intake/account";
+
+/**
+ * `POST /api/v1/intake/account` with a key: the display name and username
+ * of the account the key belongs to, so the browser extension can show
+ * whose library it collects into (technical 10 §9.4). Read-only; no other
+ * account and nothing of the key goes out. The envelope is checked as the
+ * library checks its intake requests.
+ */
+async function answerIntakeAccount(
+  request: IncomingMessage,
+  response: ServerResponse,
+  account: AccountRecord,
+): Promise<void> {
+  const refuse = (status: number, code: string) =>
+    json(response, status, { protocol_version: 1, code });
+  try {
+    assertRequestContentType(request);
+  } catch (error) {
+    request.resume();
+    if (error instanceof RequestContentTypeError)
+      return refuse(415, error.code);
+    throw error;
+  }
+  if (
+    request.headers["x-sciretriever-protocol-version"] !== "1" ||
+    request.headers["content-encoding"] !== undefined
+  ) {
+    request.resume();
+    return refuse(400, "intake-input-invalid");
+  }
+  const body = await readBoundedJsonBody(request, 4096);
+  if (!body.ok)
+    return body.status === 413
+      ? refuse(413, "intake-request-too-large")
+      : refuse(400, "intake-input-invalid");
+  try {
+    const envelope = importObject(body.value, ["protocol_version", "request"]);
+    if (envelope.protocol_version !== 1) throw new Error("protocol_version");
+    parseIntakeAccountRequest(envelope.request);
+  } catch {
+    return refuse(400, "intake-input-invalid");
+  }
+  json(response, 200, {
+    protocol_version: 1,
+    result: intakeAccountResult(account),
+  });
+}
+
 function sessionActor(accountId: string, sessionId: string): string {
   return `account:${accountId}/web-session:${sessionId}`;
 }
@@ -589,6 +645,9 @@ export async function startPortalHttp(
         return;
       }
       const peer = request.socket.remoteAddress ?? "unknown";
+      // The portal itself answers whose key this is (technical 10 §9.4).
+      const accountRequest =
+        url.pathname === INTAKE_ACCOUNT_PATH && request.method === "POST";
       // Spec §9.2: verify legacy web key first, then sra_ agent keys by SHA-256.
       const legacyCheck = await keyVerifier.verify(bearer, peer, {
         recordFailure: false,
@@ -608,6 +667,10 @@ export async function startPortalHttp(
           json(response, 401, { protocol_version: 1, code: "login-failed" });
           return;
         }
+        if (accountRequest) {
+          await answerIntakeAccount(request, response, admin);
+          return;
+        }
         await forwardToLibrary(request, response, admin.account_id, {
           accountId: admin.account_id,
           role: admin.role,
@@ -621,6 +684,10 @@ export async function startPortalHttp(
         if (keyLookup.state === "ok") {
           const { key, account } = keyLookup.authenticated;
           options.store.touchAgentKeyIfDue(key.key_id);
+          if (accountRequest) {
+            await answerIntakeAccount(request, response, account);
+            return;
+          }
           await forwardToLibrary(request, response, account.account_id, {
             accountId: account.account_id,
             role: account.role,

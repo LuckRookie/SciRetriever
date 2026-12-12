@@ -329,6 +329,7 @@ CREATE UNIQUE INDEX agent_keys_active_name
   - 钥匙不经命令行参数或环境变量传递；
   - 收到 401 时请使用者在网页上新建一把，不能自行重试别的路径。
 - 原来的两种情况（同机引用服务的密钥文件；经 SSH 拷贝）只适用于管理员的原 web 钥匙，保持不变。
+- 钥匙所属的账号：`POST /api/v1/intake/account` 只接受钥匙，由门户回答这把钥匙所属账号的 `display_name` 与 `username`，不返回钥匙，也不含其他账号；单库服务答 `account: null`。浏览器扩展连接后据此写出所连账号（Owner 2026-12-12 决定）。
 
 ### 9.5 维护命令与维护记录
 

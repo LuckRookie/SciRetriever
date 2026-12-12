@@ -153,6 +153,12 @@ export interface CaptureResult {
   file: FileStatus | null;
 }
 
+/** The account a key belongs to, on a service with accounts (technical 10 §9.4). */
+export interface Account {
+  display_name: string;
+  username: string;
+}
+
 /** The library's answer when the Web key is wrong (product interface 2.4.1). */
 export const KEY_REFUSED = "login-failed";
 const MESSAGES: Record<string, string> = {
@@ -229,6 +235,19 @@ export class LibraryClient {
     return (await this.call("/api/v1/intake/pages/preview", {
       page,
     })) as unknown as Lookup;
+  }
+  /**
+   * Whose key this is (`/api/v1/intake/account`): the account on a service
+   * with accounts, null on a single library.
+   */
+  async account(): Promise<Account | null> {
+    const { account } = (await this.call("/api/v1/intake/account", {})) as {
+      account?: Partial<Account> | null;
+    };
+    return typeof account?.display_name === "string" &&
+      typeof account.username === "string"
+      ? { display_name: account.display_name, username: account.username }
+      : null;
   }
   /** The folder tree to file the page into (`/api/v1/intake/folders`). */
   async folders(): Promise<Folder[]> {

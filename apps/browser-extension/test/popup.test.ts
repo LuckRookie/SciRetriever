@@ -354,6 +354,60 @@ it("forgets the key on “断开连接” and keeps the address", async () => {
   }
 }, 60000);
 
+it("names the account it collects into on a service with accounts; a single library, or one that cannot say, shows the address only (Owner 2026-12-12)", async () => {
+  const withAccount = (account: unknown) => (path: string, body: unknown) =>
+    path === "/api/v1/intake/account" ? account : library(lookup())(path, body);
+  const footerOf = async (answer: (path: string, body: unknown) => unknown) => {
+    const { tab, seen } = await popup({ library: answer });
+    try {
+      await tab
+        .getByRole("heading", { name: "Argyrodite electrolyte one" })
+        .waitFor();
+      const footer = tab.locator("footer span");
+      // The account comes after the page; give it the time it needs.
+      await tab.waitForTimeout(200);
+      const asked = seen.find((r) => r.path === "/api/v1/intake/account");
+      return {
+        text: await footer.textContent(),
+        asked: asked && [asked.body, asked.authorization],
+      };
+    } finally {
+      await tab.context().close();
+    }
+  };
+  const member = await footerOf(
+    withAccount({ account: { display_name: "张三", username: "zhangsan" } }),
+  );
+  expect(member.text).toBe(`已连接 张三（zhangsan） · ${ORIGIN}`);
+  expect(member.asked).toEqual([
+    { protocol_version: 1, request: {} },
+    "Bearer web-key-1",
+  ]);
+  // The same name twice is said once.
+  expect(
+    (
+      await footerOf(
+        withAccount({ account: { display_name: "admin", username: "admin" } }),
+      )
+    ).text,
+  ).toBe(`已连接 admin · ${ORIGIN}`);
+  expect((await footerOf(withAccount({ account: null }))).text).toBe(
+    `已连接 ${ORIGIN}`,
+  );
+  // A library without the route: the page still works, the address alone.
+  expect(
+    (
+      await footerOf(
+        withAccount({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ protocol_version: 1, code: "not-found" }),
+        }),
+      )
+    ).text,
+  ).toBe(`已连接 ${ORIGIN}`);
+}, 60000);
+
 it("takes a paper already in the library, or one similar to it, for that paper: no choice to make, its folder and PDF on “收藏” (ADR 0079 §3)", async () => {
   const held = await popup({
     library: library(

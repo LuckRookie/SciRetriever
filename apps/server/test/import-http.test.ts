@@ -164,6 +164,27 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
       ).status,
     ).toBe(401);
     expect((await send("/api/v1/intake/folders", {}, {})).status).toBe(401);
+    // A single library has no accounts: the key's account is null; the
+    // route answers keys only, and a wrong key is refused (technical 10 §9.4).
+    const account = await send("/api/v1/intake/account", {}, keyHeaders);
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({
+      protocol_version: 1,
+      result: { account: null },
+    });
+    expect(
+      (await send("/api/v1/intake/account", { who: "x" }, keyHeaders)).status,
+    ).toBe(400);
+    expect((await web("/api/v1/intake/account", {})).status).toBe(403);
+    expect(
+      (
+        await send(
+          "/api/v1/intake/account",
+          {},
+          { Authorization: "Bearer wrong-key" },
+        )
+      ).status,
+    ).toBe(401);
     for (const contentType of [
       "application/json; charset=utf-8",
       "Application/JSON; CHARSET=UTF-8",
@@ -428,7 +449,7 @@ it("shares the exact import handlers between authenticated Web and Web-key Beare
     });
     expect(docs.status).toBe(200);
     const reference = (await docs.json()).result;
-    expect(reference.endpoints).toHaveLength(28);
+    expect(reference.endpoints).toHaveLength(29);
     const webOnly = [
       ["withdrawal-read", "withdrawal", "finished"],
       ["withdrawal-preview", "withdrawal/preview", "finished"],

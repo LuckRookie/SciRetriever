@@ -1730,6 +1730,7 @@ export const INTAKE_HTTP_ENDPOINTS = [
     "{}",
     "{item:IntakeBatchItem}",
   ],
+  ["POST", "/api/v1/intake/account", "account", "{}", "IntakeAccountResult"],
   [
     "POST",
     "/api/v1/intake/folders",

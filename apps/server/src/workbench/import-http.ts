@@ -38,6 +38,7 @@ const endpoints = INTAKE_HTTP_ENDPOINTS.filter(
       "extension",
       "page-preview",
       "page-save",
+      "account",
     ].includes(e[2]),
 );
 const model = `WebPageData = {url:string,title:string|null,meta:{attribute:name|property,key:string,content:string}[],json_ld:string[],is_pdf:boolean}

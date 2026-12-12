@@ -4,6 +4,8 @@ import {
   INTAKE_PAGE_MAX_REQUEST_BYTES,
   INTAKE_ERROR_STATUSES,
   IntakeItemEmptyError,
+  intakeAccountResult,
+  parseIntakeAccountRequest,
 } from "@sciretriever/contracts";
 import { CaptureError, type CaptureService } from "../entry/capture.js";
 import { importHttpBody, importHttpFailure } from "./import-http.js";
@@ -11,7 +13,8 @@ import { type MachineRoute } from "./machine-http.js";
 import { withActivity } from "../logging/activity.js";
 export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
   return INTAKE_HTTP_ENDPOINTS.filter(
-    (e) => e[2] === "page-preview" || e[2] === "page-save",
+    (e) =>
+      e[2] === "page-preview" || e[2] === "page-save" || e[2] === "account",
   ).map(([method, path, operation]) => {
     const execute = async (
       req: IncomingMessage,
@@ -28,6 +31,23 @@ export function captureHttpRoutes(service: CaptureService): MachineRoute[] {
             JSON.stringify({
               protocol_version: 1,
               code: "intake-key-required",
+            }),
+          );
+          return;
+        }
+        if (operation === "account") {
+          // A single library has no accounts; on a service with accounts
+          // the portal answers before the library (technical 10 §9.4).
+          parseIntakeAccountRequest(await importHttpBody(req, 4096));
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(
+            JSON.stringify({
+              protocol_version: 1,
+              result: intakeAccountResult(null),
             }),
           );
           return;

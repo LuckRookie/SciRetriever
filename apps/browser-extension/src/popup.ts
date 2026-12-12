@@ -10,6 +10,7 @@ import {
   pdfName,
   sha256,
   withIdentifier,
+  type Account,
   type CaptureResult,
   type FileOutcome,
   type Folder,
@@ -72,15 +73,46 @@ function show(...children: (Node | string | null | undefined)[]) {
 const message = (text: string) => (error: unknown) =>
   error instanceof CaptureError ? error.message : text;
 
-function setFooter(connection: Connection | null) {
+/** The connection the footer shows, so a late answer does not outlive it. */
+let footerFor: Connection | null = null;
+/**
+ * “已连接”: the address, and on a service with accounts whose library it
+ * is (technical 10 §9.4), the account first so a narrow footer keeps it.
+ */
+function setFooter(
+  connection: Connection | null,
+  account: Account | null = null,
+) {
+  footerFor = connection;
+  const who = account
+    ? account.display_name === account.username
+      ? account.username
+      : `${account.display_name}（${account.username}）`
+    : null;
+  const text = connection
+    ? `已连接 ${who ? `${who} · ` : ""}${connection.address}`
+    : "";
   footer.replaceChildren(
     ...(connection
       ? [
-          h("span", {}, `已连接 ${connection.address}`),
+          h("span", { title: text }, text),
           button("设置", () => settings(connection), "text"),
         ]
       : []),
   );
+}
+/**
+ * Asks whose key it is and adds the account to the footer. A library that
+ * cannot say, or refuses, leaves the footer as it is: the page's own
+ * requests report the error.
+ */
+function showAccount(connection: Connection) {
+  new LibraryClient(connection.address, connection.key)
+    .account()
+    .then((account) => {
+      if (account && footerFor === connection) setFooter(connection, account);
+    })
+    .catch(() => undefined);
 }
 function button(
   label: string,
@@ -267,6 +299,7 @@ async function start() {
   const connection = await stored();
   if (!connection) return connect();
   setFooter(connection);
+  showAccount(connection);
   show(h("p", { class: "note", role: "status" }, "正在读取页面…"));
   // The page is read once, as it is; the library reads its bibliography.
   const page = await readCurrentPage();
