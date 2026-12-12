@@ -1,3 +1,4 @@
+import type { MetadataField } from "@sciretriever/contracts";
 import {
   TRANSLATION_LANGUAGES,
   type DocumentLayersSummary,
@@ -122,12 +123,36 @@ export const skipReasons: Readonly<Record<string, string>> = {
   blocked: "前置步骤尚未完成，暂不能处理。",
   excluded: "文章性质为观点、评论、勘误或社论，不解析全文。",
 };
+/** Bibliography field names, as the edit view and the problems say them. */
+export const metadataFieldNames: Record<MetadataField, string> = {
+  title: "标题",
+  authors: "作者",
+  abstract: "摘要",
+  publication_date: "发表日期",
+  publication_year: "发表年份",
+  publication_form: "出版形式",
+  article_kind: "文章性质",
+  language: "语言",
+  venue: "期刊／会议",
+  publisher: "出版方",
+  volume: "卷",
+  issue: "期",
+  pages: "页码",
+  identifiers: "标识符",
+  keywords: "关键词",
+};
 /**
  * A problem as a short phrase (“解析服务连不上”), for group titles and the
  * one line that says where a paper stopped; never the raw code. Null for a
  * code without a phrase of its own.
  */
 export function problemPhrase(code: string): string | null {
+  // “metadata-missing:publication_form”: the field that is missing, named.
+  const missing = /^metadata-missing:(.+)$/u.exec(code)?.[1];
+  if (missing) {
+    const names: Record<string, string> = metadataFieldNames;
+    return `书目缺少${names[missing] ?? "必填项"}`;
+  }
   return (
     (
       {

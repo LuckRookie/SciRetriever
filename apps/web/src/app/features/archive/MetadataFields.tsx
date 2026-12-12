@@ -21,24 +21,12 @@ import {
 import { useApi } from "../../data/query.js";
 import { archiveQuery, useArchiveAction } from "../../data/archive.js";
 import { record } from "../../data/wire.js";
-import { archiveStrings, errorMessage } from "../../strings.js";
-const names: Record<MetadataField, string> = {
-  title: "标题",
-  authors: "作者",
-  abstract: "摘要",
-  publication_date: "发表日期",
-  publication_year: "发表年份",
-  publication_form: "出版形式",
-  article_kind: "文章性质",
-  language: "语言",
-  venue: "期刊／会议",
-  publisher: "出版方",
-  volume: "卷",
-  issue: "期",
-  pages: "页码",
-  identifiers: "标识符",
-  keywords: "关键词",
-};
+import {
+  archiveStrings,
+  errorMessage,
+  metadataFieldNames,
+} from "../../strings.js";
+const names = metadataFieldNames;
 function text(
   field: MetadataField,
   value: LiteratureMetadata[MetadataField],

@@ -159,6 +159,12 @@ it("gives one meaning one word on screen (page specs “界面用词”)", async
 it("names each 需处理 group by the problem, as a short phrase, never the code (plan 25 block 31.5)", () => {
   expect(archiveReason("parser-unavailable")).toBe("无法连接解析服务");
   expect(archiveReason("metadata-incomplete")).toBe("书目缺少必填项");
+  expect(archiveReason("metadata-missing:publication_form")).toBe(
+    "书目缺少出版形式",
+  );
+  expect(archiveReason("metadata-missing:unknown_field")).toBe(
+    "书目缺少必填项",
+  );
   expect(archiveReason("tags-failed")).toBe("标签生成失败");
   expect(issueTitle("metadata-missing", "元数据")).toBe("书目缺少必填项");
   // A code without a phrase is named by the step that did not finish.
