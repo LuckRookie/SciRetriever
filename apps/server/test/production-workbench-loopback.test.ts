@@ -151,7 +151,7 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       await ui.goto(`${origin}/?view=web`);
       await expect
         .poll(() => ui.locator("main").textContent())
-        .toContain("没有正在使用的会话");
+        .toContain("尚无使用中的会话");
       expect(
         (
           await workbench.application.library.detail(
@@ -392,6 +392,8 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
       await readerPanel(ui);
       await ui.locator(".reader-information .reader-fields").first().waitFor();
       await readerToLibrary(ui);
+      // The second paper, never given a PDF, is a candidate (ADR 0067 §3, §4).
+      await ui.getByRole("button", { name: "候选 1 篇", exact: true }).click();
       await ui
         .locator(
           `[data-literature-id="${SECOND_LITERATURE.literature_id}"] .paper-open`,
@@ -399,8 +401,13 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         .dblclick();
       await readerPanel(ui);
       await ui.locator(".reader-information .reader-fields").first().waitFor();
+      // 浏览器 is a tab of the task page (page specs “整体信息架构”).
       await (await readerNavigation(ui))
-        .getByRole("button", { name: "浏览器", exact: true })
+        .getByRole("button", { name: /^任务/u })
+        .click();
+      await ui
+        .getByRole("tablist", { name: "任务视图" })
+        .getByRole("tab", { name: "浏览器", exact: true })
         .click();
       expect(completionRun).not.toHaveBeenCalled();
       completionRun.mockRestore();
@@ -479,31 +486,33 @@ it.runIf(!!process.env.SCIRETRIEVER_CLOAK_BUNDLE)(
         ).primary_pdf?.asset.sha256,
       ).toBe(finished.operation_feedback?.primary_pdf?.sha256);
       await ui.getByRole("button", { name: "设置", exact: true }).click();
-      await ui.getByRole("tab", { name: "运行状态", exact: true }).click();
+      // 运行状态 is in 系统, the browser switch in 获取 PDF, and a switch
+      // saves as it flips (page specs “设置”).
+      const section = (name: string) =>
+        ui
+          .getByRole("navigation", { name: "设置分区" })
+          .getByRole("link", { name, exact: true })
+          .click();
+      const runtimeState = ui.locator(
+        '[data-item="runtime"] .settings-runtime',
+      );
+      await section("系统");
       await expect
-        .poll(() => ui.locator(".settings-content").innerText())
-        .toContain("当前普通配置");
-      await ui
-        .getByRole("tab", { name: "解析与 Browser", exact: true })
-        .click();
+        .poll(() => runtimeState.getAttribute("data-state"))
+        .toBe("current");
+      await section("获取 PDF");
       const browserEnabled = ui.getByRole("switch", {
-        name: "启用 Browser",
+        name: "启用浏览器",
         exact: true,
       });
       expect(await browserEnabled.isChecked()).toBe(true);
       await browserEnabled.focus();
       await browserEnabled.press("Space");
-      expect(await browserEnabled.isChecked()).toBe(false);
-      await ui
-        .getByRole("button", { name: "保存运行配置", exact: true })
-        .click();
+      await expect.poll(() => browserEnabled.isChecked()).toBe(false);
+      await section("系统");
       await expect
-        .poll(() => ui.getByRole("status").allTextContents())
-        .toContainEqual(expect.stringContaining("当前服务需重启"));
-      await ui.getByRole("tab", { name: "运行状态", exact: true }).click();
-      expect(await ui.locator(".settings-content").innerText()).toContain(
-        "需重启服务后生效",
-      );
+        .poll(() => runtimeState.textContent())
+        .toContain("已保存的配置需重启服务后生效");
       expect(pageErrors).toEqual([]);
       const closingWorkbench = workbench;
       const closeApplication = closingWorkbench.application.close.bind(

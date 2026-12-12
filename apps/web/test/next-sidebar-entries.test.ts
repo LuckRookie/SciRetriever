@@ -378,13 +378,15 @@ it("makes the first usable of 获取 PDF and 解析全文 the selection bar's pr
       "生成快照",
     ]);
     await closeMenu(page);
-    // The reader's “⋯”: “加工” is the last group, before the shortcuts.
+    // The reader's “⋯”: “加工” is the last group, before diagnostics and
+    // the shortcuts.
     await page.goto(`${w.origin}/?literature=${missingId}&reader=pdf`);
     await page.getByRole("button", { name: "更多", exact: true }).click();
-    expect((await menuContent(page)).slice(-4)).toEqual([
+    expect((await menuContent(page)).slice(-5)).toEqual([
       "[加工]",
       "运行算子…",
       "加工结果",
+      "复制诊断信息",
       "键盘快捷键",
     ]);
     await closeMenu(page);

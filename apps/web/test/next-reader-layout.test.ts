@@ -689,8 +689,8 @@ it("puts the reader under one top bar: navigation in a drawer, the views, find, 
     }
     // “高亮”: the pen, the colour; the region only in the PDF.
     expect(await menuItems("高亮")).toEqual(["高亮笔", "笔颜色"]);
-    // “更多”: this paper, export, processing, then the keys; a paper with a
-    // PDF has no “获取 PDF”.
+    // “更多”: this paper, export, processing, then diagnostics and the keys;
+    // a paper with a PDF has no “获取 PDF”.
     const headings = async () => {
       await w.page.getByRole("button", { name: "更多", exact: true }).click();
       const names = await w.page
@@ -715,6 +715,7 @@ it("puts the reader under one top bar: navigation in a drawer, the views, find, 
       "下载全文",
       "运行算子…",
       "加工结果",
+      "复制诊断信息",
       "键盘快捷键",
     ]);
     expect(more).not.toContain("获取 PDF");

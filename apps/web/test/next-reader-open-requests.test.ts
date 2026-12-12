@@ -133,9 +133,7 @@ async function open(options: { hold?: readonly string[]; delay?: number }) {
     );
   const closed = (await asked()).length;
   await page.locator('button[aria-label="显示信息"]').first().click();
-  await page
-    .locator('.reader-information [aria-label="章节、图表与参考文献"]')
-    .waitFor();
+  await page.locator(".reader-information .reader-fields").first().waitFor();
   await page.waitForTimeout(1500);
   const painted = await page.evaluate(
     () => (window as unknown as { painted?: number }).painted ?? 0,

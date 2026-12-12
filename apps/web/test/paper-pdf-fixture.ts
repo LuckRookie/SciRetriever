@@ -1,8 +1,12 @@
-/** A one-page PDF of its own title and DOI. */
+/**
+ * A one-page PDF of its own title and DOI. The DOI line is smaller than the
+ * title, as on a real first page: same-size adjacent lines are one title
+ * (technical 03 6.4.4, “最醒目的行”).
+ */
 export function paperPdf(title: string, doi: string): number[] {
   const esc = (v: string) =>
     v.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
-  const content = `BT /F1 14 Tf 40 740 Td (${esc(title)}) Tj 0 -24 Td (DOI: ${esc(doi)}) Tj ET`;
+  const content = `BT /F1 14 Tf 40 740 Td (${esc(title)}) Tj 0 -24 Td /F1 9 Tf (DOI: ${esc(doi)}) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
