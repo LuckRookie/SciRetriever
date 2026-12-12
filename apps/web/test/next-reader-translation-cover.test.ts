@@ -227,7 +227,7 @@ it("draws the translated page on the clean PDF with no ground, each item set whe
       block(
         "note",
         "Note: the jagged glyph edges typify the gap.",
-        "注：参差的字形边缘正说明了这道缝。",
+        "注：参差的字形边缘说明了缝隙。", // fits whole-pixel or fractional advances
       ),
     ]);
     const asked = await translatedLayout(page, {
@@ -733,8 +733,8 @@ it("starts each item at its original's first line, pushes the next one down only
       block(
         "one",
         "Short line one.",
-        // Far longer than its one line: it reaches past the next item's start.
-        "第一句短句的译文比原文长得多，".repeat(5),
+        // Past the next item: 4 lines at 0.94, 5 at the next step, any advances.
+        "第一句短句的译文比原文长得多，".repeat(6) + "还要更长",
       ),
       block("two", "Short line two.", "第二句短句。"),
       // Words inside a figure (none on the text layer), and a paragraph

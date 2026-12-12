@@ -3109,14 +3109,14 @@ export async function createQueryApplication(
     closing ??= Promise.resolve().then(async () => {
       const failures: unknown[] = [];
       for (const release of [
+        // Cancel in-flight preparation before awaiting slower releases.
+        async () => extractionPreparation?.close(),
         () => importSessions.close(),
         () => queryAttachments?.close(),
         async () => processorRead?.close(),
         async () => knowledgeContext?.close(),
         async () => context?.close(),
         async () => retrievalDatabase?.close(),
-        async () => extractionPreparation?.close(),
-
         async () => documentRead?.close(),
         async () => proofreadRead?.close(),
         () => proofreadRenderer?.close(),

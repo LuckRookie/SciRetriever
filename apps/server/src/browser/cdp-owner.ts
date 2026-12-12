@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../logging/index.js";
+import { reported } from "./network-evidence.js";
 import {
   BrowserProtocolError,
   type BrowserProtocol,
@@ -173,6 +174,11 @@ const DOCUMENT_RESOURCE_TYPES = new Set([
   "Font",
 ]);
 
+interface FrameOwner {
+  targetId: string;
+  pageTargetId: string;
+  page: BrowserPageOwnership;
+}
 /** One browser-root Fetch owner gates all targets before their first request. */
 export class BrowserCdpOwner {
   private closed = false;
@@ -848,11 +854,7 @@ export class BrowserCdpOwner {
   async ready(targetId: string): Promise<void> {
     await this.setups.get(targetId);
   }
-  private async frameOwner(frameId: string): Promise<{
-    targetId: string;
-    pageTargetId: string;
-    page: BrowserPageOwnership;
-  } | null> {
+  private async frameOwner(frameId: string): Promise<FrameOwner | null> {
     let targetId = this.frames.get(frameId);
     if (!targetId) {
       // A frame-tree query is stable identity evidence; URL/time correlation is not.
@@ -893,11 +895,7 @@ export class BrowserCdpOwner {
     let frameId =
       typeof params.frameId === "string" ? text(params.frameId) : "";
     const resourceType = text(params.resourceType);
-    let owner: {
-      targetId: string;
-      pageTargetId: string;
-      page: BrowserPageOwnership;
-    } | null = null;
+    let owner: FrameOwner | null = null;
     let identity: BrowserOwnedRequest | undefined;
     let record: RequestRecord | undefined;
     let recovery: NavigationRecovery | undefined;
@@ -906,6 +904,8 @@ export class BrowserCdpOwner {
     try {
       const networkId =
         params.networkId === undefined ? undefined : text(params.networkId);
+      if (networkId && resourceType !== "Document" && resourceType !== "Other")
+        await reported(this.options.protocol, this.networkDocuments, networkId);
       const workerEvidence = networkId
         ? [...this.networkDocuments].filter(
             ([key, value]) =>

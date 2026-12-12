@@ -14,6 +14,7 @@
 - [observation-image.ts](observation-image.ts)：Agent 观察图的像素遮挡；不修改 DOM，检测失败返回无图。
 - [host.ts](host.ts)：浏览器宿主边界。
 - [cdp-owner.ts](cdp-owner.ts)：原始 target/request/文档与传输归属；新窗口导航恢复使用绑定的 CDP session，仍经网络准入，不依赖 Playwright Page 已登记。
+- [network-evidence.ts](network-evidence.ts)：被根 Fetch 暂停的子资源请求，有界等待所属 target 的 Network 事件后再判定归属；CDP 不保证两者先后，繁忙主机上事件晚到时不再误拦截。
 - [cdp.ts](cdp.ts)：所属浏览器的协议连接；普通命令保留 RPC 超时，带文章取消信号的导航等待由文章生命周期约束，避免将准入排队误判为导航失败。
 - [page-runtime.ts](page-runtime.ts)：当前页面观察与输入；失效控件以可恢复错误拒绝，由文章流程重新观察，失败输入不记作已执行动作。
 

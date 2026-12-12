@@ -205,7 +205,7 @@
     "apps/server/src/browser/article-flow.ts#createBrowserArticleFlow": 552,
     "apps/server/src/browser/article-flow.ts#createBrowserArticleFlow.createSession": 449,
     "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.start": 246,
-    "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.paused": 266,
+    "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.paused": 264,
     "apps/server/src/browser/cdp-owner.ts#BrowserCdpOwner.response": 169,
     "apps/server/src/browser/host.ts#BrowserHost.startInternal": 283,
     "apps/server/src/browser/host.ts#BrowserHost.handle": 213,
