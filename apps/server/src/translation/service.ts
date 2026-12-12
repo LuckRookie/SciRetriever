@@ -230,32 +230,33 @@ export function formulaMismatchDiagnostic(
   };
 }
 /**
- * Compare source and translated math multisets under `canonicalMathSpan`.
- * Returns null when every formula matches, or the original missing/unexpected
- * spans to feed back on a retry or repair round.
+ * Compare source and translated math sets under `canonicalMathSpan` (spec 9.3).
+ * Occurrence-count differences of the same canonical formula are accepted;
+ * returns null when both sides have the same canonical formula set, or one
+ * original span per missing/unexpected canonical formula for repair feedback.
  */
 export function formulaMismatch(
   source: string,
   translation: string,
 ): FormulaMismatch | null {
-  const srcSpans = mathSpans(source);
-  const trSpans = mathSpans(translation);
-  const buckets = new Map<string, string[]>();
-  for (const s of srcSpans) {
+  const srcByKey = new Map<string, string>();
+  for (const s of mathSpans(source)) {
     const key = canonicalMathSpan(s);
-    const list = buckets.get(key) ?? [];
-    list.push(s);
-    buckets.set(key, list);
+    if (!srcByKey.has(key)) srcByKey.set(key, s);
   }
-  const unexpected: string[] = [];
-  for (const t of trSpans) {
+  const trByKey = new Map<string, string>();
+  for (const t of mathSpans(translation)) {
     const key = canonicalMathSpan(t);
-    const list = buckets.get(key);
-    if (list?.length) list.pop();
-    else unexpected.push(t);
+    if (!trByKey.has(key)) trByKey.set(key, t);
   }
   const missing: string[] = [];
-  for (const list of buckets.values()) missing.push(...list);
+  for (const [key, span] of srcByKey) {
+    if (!trByKey.has(key)) missing.push(span);
+  }
+  const unexpected: string[] = [];
+  for (const [key, span] of trByKey) {
+    if (!srcByKey.has(key)) unexpected.push(span);
+  }
   return missing.length || unexpected.length ? { missing, unexpected } : null;
 }
 /** Whether `translation` preserves all formulas in `source` (spec 9.3). */

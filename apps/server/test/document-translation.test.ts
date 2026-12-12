@@ -1429,15 +1429,19 @@ it("waits jittered backoff or Retry-After before translation repair rounds on re
   }
 }, 30_000);
 
-it("records per-reason rejection counts and bounded formula mismatch diagnostics (count_only vs dropped) in step stats and archive_issues.detail_json", async () => {
+it("accepts count-only formula differences while recording distinct missing/unexpected formula rejections and other reasons in step stats and archive_issues.detail_json", async () => {
   const e = await fixture();
   try {
     e.setText(
       [
         "# Abstract",
         "Reaction pathway involves $E_{1}=h\\nu$ and $k_{B}T$ under vacuum.",
+        "# Background",
+        "Oxide shell $\\mathrm{MgO}$ grows over $\\mathrm{MgO}$ grains with $\\mathrm{H}_{2}$.",
         "# Introduction",
         "Critical temperature reaches $T_{c}=300\\,\\mathrm{K}$ at $P=1\\,\\mathrm{atm}$.",
+        "# Discussion",
+        "Pressure stays near $P_{0}$ throughout.",
         "# Methods",
         "Sample preparation takes two hours.",
         "# Results",
@@ -1450,7 +1454,7 @@ it("records per-reason rejection counts and bounded formula mismatch diagnostics
     );
     e.setTranslation((input) => ({
       translations: input.units.flatMap((u) => {
-        // Repeats an existing source formula an extra time -> count_only: true.
+        // Repeats an existing source formula an extra time -> accepted under set comparison.
         if (u.text.includes("$E_{1}=h\\nu$")) {
           return [
             {
@@ -1460,12 +1464,31 @@ it("records per-reason rejection counts and bounded formula mismatch diagnostics
             },
           ];
         }
-        // Drops one source formula -> count_only: false with missing TeX.
+        // Uses an existing repeated formula fewer times (2 -> 1) -> accepted under set comparison.
+        if (u.text.includes("$\\mathrm{MgO}$")) {
+          return [
+            {
+              id: u.id,
+              translation:
+                "译文：$\\mathrm{MgO}$ 壳层与 $\\mathrm{H}_{2}$ 共存。",
+            },
+          ];
+        }
+        // Drops a formula unique to source -> rejected with missing TeX.
         if (u.text.includes("$T_{c}=300\\,\\mathrm{K}$")) {
           return [
             {
               id: u.id,
               translation: "译文：在 $P=1\\,\\mathrm{atm}$ 下测得临界温度。",
+            },
+          ];
+        }
+        // Introduces a formula absent from source -> rejected with unexpected TeX.
+        if (u.text.includes("$P_{0}$")) {
+          return [
+            {
+              id: u.id,
+              translation: "译文：压力接近 $P_{0}$ 且满足 $Q_{1}$。",
             },
           ];
         }
@@ -1503,6 +1526,20 @@ it("records per-reason rejection counts and bounded formula mismatch diagnostics
       rejections: expectedRejections,
     });
 
+    // Both count-only units were accepted and stored in the published translation file.
+    const part = await main(e);
+    const read = await whole(e, part.document_version_id!);
+    expect(
+      read.units.units.some((u) =>
+        u.translation?.includes("以及重复的 $E_{1}=h\\nu$"),
+      ),
+    ).toBe(true);
+    expect(
+      read.units.units.some((u) =>
+        u.translation?.includes("$\\mathrm{MgO}$ 壳层"),
+      ),
+    ).toBe(true);
+
     const mismatches = (
       receipt.output.stats as {
         formula_mismatches: {
@@ -1517,14 +1554,14 @@ it("records per-reason rejection counts and bounded formula mismatch diagnostics
     expect(mismatches).toEqual([
       {
         unit_id: expect.any(String),
-        missing: [],
-        unexpected: ["$E_{1}=h\\nu$"],
-        count_only: true,
+        missing: ["$T_{c}=300\\,\\mathrm{K}$"],
+        unexpected: [],
+        count_only: false,
       },
       {
         unit_id: expect.any(String),
-        missing: ["$T_{c}=300\\,\\mathrm{K}$"],
-        unexpected: [],
+        missing: [],
+        unexpected: ["$Q_{1}$"],
         count_only: false,
       },
     ]);
