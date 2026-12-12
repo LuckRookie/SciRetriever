@@ -21,6 +21,12 @@ import {
   JsonMetadataAdapter,
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
+import {
+  object,
+  records,
+  safeUrl as publicUrl,
+  text as stringValue,
+} from "../shared/metadata-record.js";
 import { services } from "./definition.js";
 export interface EuropePmcAdapterOptions {
   readonly transport: MetadataTransport;
@@ -59,41 +65,9 @@ function keysOverlap(
   );
 }
 
-function object(value: unknown, message: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(message);
-  return value as Record<string, unknown>;
-}
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-function publicUrl(value: unknown): string | null {
-  const candidate = stringValue(value);
-  if (!candidate) return null;
-  try {
-    const url = new URL(candidate);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.hash ||
-      [...url.searchParams.keys()].some((key) =>
-        /(?:token|key|secret|sig|auth|password|cookie)/iu.test(key),
-      )
-    )
-      return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
-}
 function list(value: unknown): readonly Record<string, unknown>[] {
-  if (Array.isArray(value))
-    return value.filter(
-      (item): item is Record<string, unknown> =>
-        !!item && typeof item === "object" && !Array.isArray(item),
-    );
-  return value && typeof value === "object" && !Array.isArray(value)
+  if (Array.isArray(value)) return records(value);
+  return value && typeof value === "object"
     ? [value as Record<string, unknown>]
     : [];
 }

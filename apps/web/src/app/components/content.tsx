@@ -288,25 +288,6 @@ export function MasterDetail({
     </div>
   );
 }
-export function MasterGroup({
-  title,
-  count,
-  children,
-}: {
-  title: string;
-  count?: number;
-  children: ReactNode;
-}) {
-  return (
-    <section className="ui-master-group">
-      <h3>
-        {title}
-        {count !== undefined ? <span>{count.toLocaleString()}</span> : null}
-      </h3>
-      {children}
-    </section>
-  );
-}
 /** The whole item is clickable, but only the title names the button. */
 export function MasterItem({
   title,
@@ -422,7 +403,7 @@ export function CopyDiagnostics({ text }: { text: () => string }) {
     </Button>
   );
 }
-export interface ToastMessage {
+interface ToastMessage {
   message: string;
   action?: { label: string; onPress: () => void };
   /** Further actions after `action`, for a prompt that offers more than one. */
@@ -513,7 +494,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     </ToastContext.Provider>
   );
 }
-export const Toast = ToastProvider;
 export function SplitPane({
   label,
   children,

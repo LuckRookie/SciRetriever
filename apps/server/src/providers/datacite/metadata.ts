@@ -20,6 +20,11 @@ import {
   JsonMetadataAdapter,
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
+import {
+  object,
+  safeUrl as publicUrl,
+  text as stringValue,
+} from "../shared/metadata-record.js";
 import { services } from "./definition.js";
 export interface DataCiteAdapterOptions {
   readonly transport: MetadataTransport;
@@ -30,36 +35,8 @@ export interface DataCiteAdapterOptions {
   readonly clock?: () => string;
 }
 
-function object(value: unknown, message: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(message);
-  return value as Record<string, unknown>;
-}
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
 function array(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
-}
-function publicUrl(value: unknown): string | null {
-  const candidate = stringValue(value);
-  if (!candidate) return null;
-  try {
-    const url = new URL(candidate);
-    if (
-      ["http:", "https:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      !url.hash &&
-      ![...url.searchParams.keys()].some((key) =>
-        /(?:token|key|secret|sig|auth|password|cookie)/iu.test(key),
-      )
-    )
-      return url.toString();
-  } catch {
-    /* malformed provider links are ignored */
-  }
-  return null;
 }
 function doi(value: unknown): string | null {
   const normalized = stringValue(value);

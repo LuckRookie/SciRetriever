@@ -1557,25 +1557,6 @@
     padding: var(--space-2);
     border-top: 1px solid var(--line);
   }
-  .ui-master-group {
-    display: grid;
-    gap: 2px;
-  }
-  .ui-master-group + .ui-master-group {
-    margin-top: var(--space-3);
-  }
-  .ui-master-group > h3 {
-    display: flex;
-    justify-content: space-between;
-    margin: 0;
-    padding: var(--space-2) var(--space-3) var(--space-1);
-    font-size: var(--text-caption);
-    font-weight: 500;
-    color: var(--fg2);
-  }
-  .ui-master-group > h3 > span {
-    font-variant-numeric: tabular-nums;
-  }
   .ui-master-item {
     position: relative;
     display: flex;

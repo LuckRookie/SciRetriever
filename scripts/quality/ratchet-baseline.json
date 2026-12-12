@@ -23,7 +23,7 @@
     "apps/server/src/archive/text-session.ts": 742,
     "apps/server/src/bootstrap/application.ts": 3659,
     "apps/server/src/bootstrap/workbench.ts": 1061,
-    "apps/server/src/browser/article-flow.ts": 2681,
+    "apps/server/src/browser/article-flow.ts": 2679,
     "apps/server/src/browser/cdp-owner.ts": 1932,
     "apps/server/src/browser/host.ts": 1632,
     "apps/server/src/browser/page-runtime.ts": 777,
@@ -72,8 +72,8 @@
     "apps/server/src/network/policy.ts": 704,
     "apps/server/src/proofread/page-service.ts": 884,
     "apps/server/src/proofread/service.ts": 865,
-    "apps/server/src/providers/europe-pmc/metadata.ts": 688,
-    "apps/server/src/providers/openalex/metadata.ts": 682,
+    "apps/server/src/providers/europe-pmc/metadata.ts": 662,
+    "apps/server/src/providers/openalex/metadata.ts": 649,
     "apps/server/src/providers/web-of-science/metadata.ts": 854,
     "apps/server/src/retrieval/index.ts": 1077,
     "apps/server/src/retrieval/query.ts": 942,
@@ -110,7 +110,7 @@
     "apps/server/src/workbench/production-session.ts": 876,
     "apps/server/src/workbench/session.ts": 1799,
     "apps/server/src/workbench/shared-view.ts": 644,
-    "apps/web/src/app/components/content.tsx": 635,
+    "apps/web/src/app/components/content.tsx": 615,
     "apps/web/src/app/components/fields.tsx": 637,
     "apps/web/src/app/data/imports.ts": 615,
     "apps/web/src/app/data/intake-progress.ts": 700,
@@ -533,7 +533,7 @@
     "packages/contracts/src/structure-annotation.ts#parseStructureAnnotation": 159,
     "packages/contracts/src/translation.ts#parseTranslatedPageLayoutPage": 191
   },
-  "repeatedLines": 3269,
+  "repeatedLines": 3195,
   "unusedExports": {
     "apps/browser-extension/src/capture.ts": [
       "FileStatus",
@@ -746,9 +746,6 @@
     ],
     "apps/server/src/entry/processor-operations.ts": [
       "ProcessorQuery"
-    ],
-    "apps/server/src/entry/proofread-save.ts": [
-      "saveProofread"
     ],
     "apps/server/src/layers/check.ts": [
       "CheckedSection",
@@ -1144,11 +1141,6 @@
       "ConfirmOptions",
       "DialogProps"
     ],
-    "apps/web/src/app/components/content.tsx": [
-      "MasterGroup",
-      "Toast",
-      "ToastMessage"
-    ],
     "apps/web/src/app/components/fields.tsx": [
       "Field",
       "FieldProps",
@@ -1289,15 +1281,6 @@
     "apps/web/src/app/data/url.ts": [
       "ReaderLayer",
       "UrlState"
-    ],
-    "apps/web/src/app/data/wire.ts": [
-      "ReferencePageWire",
-      "envelopeList",
-      "optionalString",
-      "referencePage"
-    ],
-    "apps/web/src/app/features/archive/RegionPreview.tsx": [
-      "RegionToggle"
     ],
     "apps/web/src/app/features/bibliography/Bibliography.tsx": [
       "materialState"
@@ -1477,9 +1460,6 @@
       "isLocalService",
       "noRoutes"
     ],
-    "apps/web/src/app/features/settings/ThemePicker.tsx": [
-      "ThemeTimeSelect"
-    ],
     "apps/web/src/app/features/settings/configuration-data.ts": [
       "MODEL_REASONING"
     ],
@@ -1539,10 +1519,6 @@
     ],
     "apps/web/src/reading/layers/change.ts": [
       "LayerChangeRequest"
-    ],
-    "apps/web/src/reading/layers/contract.ts": [
-      "LayersUnavailable",
-      "layersRefusal"
     ],
     "apps/web/src/reading/layers/leaf.ts": [
       "Leaf",

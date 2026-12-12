@@ -1800,8 +1800,6 @@ async function interruptible<T>(
   }
 }
 
-/** @deprecated Automatic articles do not have a separate action ceiling. */
-export const DEFAULT_FLOW_MAX_ACTIONS = 200;
 /** One source for the accepted article call/active-time ceilings. */
 export const DEFAULT_FLOW_MAX_MODEL_CALLS =
   DEFAULT_BROWSER_ARTICLE_BUDGET.max_model_calls;

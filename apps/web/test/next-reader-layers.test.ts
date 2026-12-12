@@ -1026,3 +1026,51 @@ it("reads layers published after the paper was first opened in the session (read
     await w.close();
   }
 }, 180_000);
+
+it("reads the full text when the layers' read is refused (reading-experience 3.9)", async () => {
+  const w = await nextWorkspace({
+    ready: "body",
+    setup: async (env) => env.setText(LAYERS_TEXT),
+  });
+  try {
+    const page = w.page,
+      id = w.env.parseRequest.literature_id;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // `describe` says the layers are complete, but their read answers 409.
+    await storedLayers(page, { translated: false });
+    let refused = 0;
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/document-layers",
+      async (route) => {
+        refused += 1;
+        await route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "layers-unavailable",
+              details: { state: "none", reason: null },
+            },
+          },
+        });
+      },
+    );
+    await page.goto(`${w.origin}/?literature=${id}&reader=doc`);
+    await page.locator('.react-reader[data-reading-ready="true"]').waitFor();
+    await page
+      .getByText("未读取到概览与脉络，已按全文显示。", { exact: true })
+      .waitFor();
+    expect(refused).toBeGreaterThan(0);
+    // The original text is all there, with no notes and no depth bar.
+    const article = page.locator(`${sheet} article`);
+    for (const paragraph of LAYERS_PARAGRAPHS)
+      await expect
+        .poll(() => article.textContent())
+        .toContain(paragraph.slice(0, 60));
+    expect(await page.locator(`${sheet} .rl-pi`).count()).toBe(0);
+    expect(await page.getByRole("tablist", { name: "阅读详略" }).count()).toBe(
+      0,
+    );
+  } finally {
+    await w.close();
+  }
+}, 180_000);

@@ -16,6 +16,11 @@ import {
   type WebSupervisor,
 } from "../src/cli/web-supervisor.js";
 import {
+  attachPortalClient as attachClient,
+  loginAndChangeInitialPassword,
+  type PortalClient,
+} from "./portal-client-fixture.js";
+import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
   workbenchTestAccess,
@@ -67,73 +72,6 @@ async function startPortalWithDataRoot(
   return { home, dataRoot, configPath, server, origin };
 }
 
-async function attachClient(origin: string, authCookie: string) {
-  const root = await fetch(origin, { headers: { Cookie: authCookie } });
-  expect(root.status).toBe(200);
-  const wbCookie = root.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0]!)
-    .join("; ");
-  const cookie = `${authCookie}; ${wbCookie}`;
-  const init = await fetch(`${origin}/api/clients`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: "{}",
-  });
-  expect(init.status).toBe(201);
-  const grant = (await init.json()) as { client_id: string; csrf: string };
-  const call = (
-    path: string,
-    body?: unknown,
-    extraHeaders: Record<string, string> = {},
-  ) =>
-    fetch(`${origin}${path}?client_id=${grant.client_id}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        Origin: origin,
-        Cookie: cookie,
-        ...(body === undefined
-          ? {}
-          : {
-              "Content-Type": "application/json",
-              "X-Workbench-Csrf": grant.csrf,
-            }),
-        ...extraHeaders,
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  return { authCookie, cookie, grant, call };
-}
-
-async function loginAndChangeInitialPassword(
-  origin: string,
-  username: string,
-  initialPassword: string,
-  nextPassword: string,
-): Promise<string> {
-  const authCookie = await portalLogin(origin, username, initialPassword);
-  const res = await fetch(`${origin}/api/account/password`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: authCookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      current_password: initialPassword,
-      new_password: nextPassword,
-    }),
-  });
-  expect(res.status).toBe(200);
-  return authCookie;
-}
-
 function openSse(
   origin: string,
   cookie: string,
@@ -176,7 +114,7 @@ function openSse(
 }
 
 async function createMember(
-  admin: Awaited<ReturnType<typeof attachClient>>,
+  admin: PortalClient,
   username: string,
   initialPassword: string,
   role: "member" | "admin" = "member",
@@ -201,7 +139,7 @@ async function createMember(
   return body.account;
 }
 
-async function listAccounts(admin: Awaited<ReturnType<typeof attachClient>>) {
+async function listAccounts(admin: PortalClient) {
   const res = await admin.call("/api/accounts");
   expect(res.status).toBe(200);
   return (
@@ -298,7 +236,7 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
     });
     expect(imported.status).toBe(200);
 
-    const search = async (c: Awaited<ReturnType<typeof attachClient>>) => {
+    const search = async (c: PortalClient) => {
       const res = await c.call(
         "/api/v1/query/search",
         {
@@ -548,5 +486,30 @@ describe("Portal 01b: member libraries, isolation, on-demand start, idle close, 
         { timeout: 10_000 },
       )
       .toEqual({ adminOpen: true, u2Open: false, u3Open: false });
+  }, 60_000);
+
+  it("keeps two attached portal clients independent when one disconnects", async () => {
+    const { origin } = await startPortalWithDataRoot();
+    const adminAuth = await portalLogin(
+      origin,
+      "admin",
+      WORKBENCH_TEST_PASSWORD,
+    );
+    const first = await attachClient(origin, adminAuth);
+    const second = await attachClient(origin, adminAuth);
+
+    expect(first.grant.client_id).not.toBe(second.grant.client_id);
+    expect(first.grant.csrf).not.toBe(second.grant.csrf);
+    expect((await first.call("/api/view")).status).toBe(200);
+    expect((await second.call("/api/view")).status).toBe(200);
+
+    const disconnected = await first.call("/api/clients/disconnect", {});
+    expect(disconnected.status).toBe(200);
+    expect(await disconnected.json()).toEqual({ disconnected: true });
+
+    expect((await first.call("/api/view")).status).toBe(401);
+    expect((await second.call("/api/view")).status).toBe(200);
+    const created = await createMember(second, "still-ok", "still-ok-pass-1");
+    expect(created.username).toBe("still-ok");
   }, 60_000);
 });

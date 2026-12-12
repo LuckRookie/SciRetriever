@@ -5,7 +5,6 @@ import {
   type RenderTask,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { parsePageRegion, type PageRegion } from "@sciretriever/contracts";
-import { Button } from "../../components/index.js";
 import { useApi } from "../../data/query.js";
 import { readPdfBytes } from "../../../reading/pdf-bytes.js";
 import { readDocument } from "../../../reading/transport.js";
@@ -119,17 +118,5 @@ export function RegionPreview({
         style={{ maxWidth: "100%", height: "auto" }}
       />
     </figure>
-  );
-}
-
-export function RegionToggle(props: Parameters<typeof RegionPreview>[0]) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div>
-      <Button aria-expanded={open} onPress={() => setOpen((v) => !v)}>
-        {open ? "收起 PDF 区域" : "查看原始 PDF 区域"}
-      </Button>
-      {open ? <RegionPreview {...props} /> : null}
-    </div>
   );
 }

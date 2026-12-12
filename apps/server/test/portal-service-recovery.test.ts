@@ -8,6 +8,10 @@ import {
   type WebSupervisor,
 } from "../src/cli/web-supervisor.js";
 import {
+  attachPortalClient as attachClient,
+  loginAndChangeInitialPassword as loginMember,
+} from "./portal-client-fixture.js";
+import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
   workbenchTestAccess,
@@ -23,75 +27,6 @@ afterEach(async () => {
     }
   }
 });
-
-async function attachClient(origin: string, authCookie: string) {
-  const root = await fetch(origin, { headers: { Cookie: authCookie } });
-  expect(root.status).toBe(200);
-  const wbCookie = root.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0]!)
-    .join("; ");
-  const cookie = `${authCookie}; ${wbCookie}`;
-  const init = await fetch(`${origin}/api/clients`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: "{}",
-  });
-  expect(init.status).toBe(201);
-  const grant = (await init.json()) as { client_id: string; csrf: string };
-  const call = (
-    path: string,
-    body?: unknown,
-    extraHeaders: Record<string, string> = {},
-  ) => {
-    const sep = path.includes("?") ? "&" : "?";
-    return fetch(`${origin}${path}${sep}client_id=${grant.client_id}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        Origin: origin,
-        Cookie: cookie,
-        ...(body === undefined
-          ? {}
-          : {
-              "Content-Type": "application/json",
-              "X-Workbench-Csrf": grant.csrf,
-            }),
-        ...extraHeaders,
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  };
-  return { authCookie, cookie, grant, call };
-}
-
-async function loginMember(
-  origin: string,
-  username: string,
-  initialPassword: string,
-  nextPassword: string,
-): Promise<string> {
-  const authCookie = await portalLogin(origin, username, initialPassword);
-  const res = await fetch(`${origin}/api/account/password`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: authCookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      current_password: initialPassword,
-      new_password: nextPassword,
-    }),
-  });
-  expect(res.status).toBe(200);
-  return authCookie;
-}
 
 describe("Task 53: pre-apply validation, startup failure reasons, and portal service reset", () => {
   it("blocks apply before restart when credentials are missing, exposes failure reasons, and allows member & admin recovery", async () => {

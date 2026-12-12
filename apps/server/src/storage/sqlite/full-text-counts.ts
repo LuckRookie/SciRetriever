@@ -18,7 +18,7 @@ const {
     import.meta.url,
   ).href
 );
-import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { parseFullTextCounts } from "@sciretriever/contracts";
 
 const paperHasPrimaryPdf = `EXISTS(SELECT 1 FROM literatures l JOIN literature_assets a USING(literature_id)
@@ -78,19 +78,6 @@ export function fullTextCountsFromRow(
     exhausted: counts.exhausted,
     missing: Number(counts.total) - Number(counts.obtained),
   });
-}
-
-/** The scope names matching Literature IDs. All current sibling versions decide each paper's outcome. */
-export function fullTextCounts(
-  db: DatabaseSync,
-  matching: { sql: string; parameters: readonly SQLInputValue[] },
-) {
-  const projection = fullTextCountsProjection(matching.sql);
-  return fullTextCountsFromRow(
-    db
-      .prepare(`WITH ${projection.cte} SELECT ${projection.columns}`)
-      .get(...matching.parameters)!,
-  );
 }
 
 export interface IntakeFullTextProbeFacts {

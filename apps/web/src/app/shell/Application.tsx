@@ -221,7 +221,7 @@ const Retrieval = page(() => import("../features/retrieval/Retrieval.js"));
 const Insights = page(() => import("../features/insights/Insights.js"));
 const Settings = page(() => import("../features/settings/Settings.js"));
 const Processing = page(() => import("../features/processing/Processing.js"));
-const Synthesis = page(() => import("../features/synthesis/Synthesis.js"));
+const Synthesis = page(() => import("../features/archive/Snapshots.js"));
 const Intake = page(() => import("../features/intake/Intake.js"));
 const Maintenance = page(
   () => import("../features/maintenance/Maintenance.js"),

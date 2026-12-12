@@ -229,6 +229,12 @@ it("creates a snapshot and runs mapped DSH summaries and synthesis with clickabl
     await p.getByLabel("证据对应区域", { exact: true }).waitFor();
     await p.reload();
     await p.getByLabel("证据对应区域", { exact: true }).waitFor();
+    // 综合 (`syn`) opens the same snapshot on its own route.
+    const snapshot = (
+      await w.env.app.snapshots.list({ after: null, limit: 10 })
+    ).items[0]!;
+    await p.goto(`${w.origin}/?view=syn&snapshot=${snapshot.snapshot_id}`);
+    await p.getByRole("heading", { name: /1 篇/ }).waitFor();
     expect(w.errors).toEqual([]);
   } finally {
     await w.close();

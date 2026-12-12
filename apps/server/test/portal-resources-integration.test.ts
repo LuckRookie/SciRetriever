@@ -14,6 +14,11 @@ import {
 import { workbenchPdf } from "../src/workbench/synthetic-fixture.js";
 import { rawParseArchive } from "./raw-parse-fixture.js";
 import {
+  attachPortalClient as attachClient,
+  loginAndChangeInitialPassword as loginMember,
+  type PortalClient,
+} from "./portal-client-fixture.js";
+import {
   WORKBENCH_TEST_PASSWORD,
   portalLogin,
   workbenchTestAccess,
@@ -269,75 +274,6 @@ async function startFakeDelayedMinerU(
   };
 }
 
-async function attachClient(origin: string, authCookie: string) {
-  const root = await fetch(origin, { headers: { Cookie: authCookie } });
-  expect(root.status).toBe(200);
-  const wbCookie = root.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0]!)
-    .join("; ");
-  const cookie = `${authCookie}; ${wbCookie}`;
-  const init = await fetch(`${origin}/api/clients`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: cookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: "{}",
-  });
-  expect(init.status).toBe(201);
-  const grant = (await init.json()) as { client_id: string; csrf: string };
-  const call = (
-    path: string,
-    body?: unknown,
-    extraHeaders: Record<string, string> = {},
-  ) => {
-    const sep = path.includes("?") ? "&" : "?";
-    return fetch(`${origin}${path}${sep}client_id=${grant.client_id}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        Origin: origin,
-        Cookie: cookie,
-        ...(body === undefined
-          ? {}
-          : {
-              "Content-Type": "application/json",
-              "X-Workbench-Csrf": grant.csrf,
-            }),
-        ...extraHeaders,
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  };
-  return { authCookie, cookie, grant, call };
-}
-
-async function loginMember(
-  origin: string,
-  username: string,
-  initialPassword: string,
-  nextPassword: string,
-): Promise<string> {
-  const authCookie = await portalLogin(origin, username, initialPassword);
-  const res = await fetch(`${origin}/api/account/password`, {
-    method: "POST",
-    headers: {
-      Origin: origin,
-      Cookie: authCookie,
-      "X-Workbench-Init": "1",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      current_password: initialPassword,
-      new_password: nextPassword,
-    }),
-  });
-  expect(res.status).toBe(200);
-  return authCookie;
-}
-
 describe("Portal resource gate end-to-end integration (spec §11.2)", () => {
   it("caps unified model_concurrency and parsing_concurrency across real forked member workers", async () => {
     const systemLlm = await startFakeModelServer({
@@ -530,7 +466,7 @@ describe("Portal resource gate end-to-end integration (spec §11.2)", () => {
 
     // 2. Unified `parsing` pool cap (parsing_concurrency = 1) across Alice & Bob.
     const ingestPaperAndPdf = async (
-      client: Awaited<ReturnType<typeof attachClient>>,
+      client: PortalClient,
       doi: string,
       title: string,
     ): Promise<{
@@ -605,7 +541,7 @@ describe("Portal resource gate end-to-end integration (spec §11.2)", () => {
     ]);
 
     const parsePaper = (
-      client: Awaited<ReturnType<typeof attachClient>>,
+      client: PortalClient,
       paper: {
         readonly litId: string;
         readonly assetId: string;

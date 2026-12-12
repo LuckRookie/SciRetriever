@@ -1,24 +1,22 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { runCli } from "../src/cli/main.js";
 import { readCatalogLayout } from "../src/storage/sqlite/catalog-identity.js";
 import { catalogConfigFor } from "../src/storage/sqlite/catalog-layout.js";
 import { inspectCatalogSchema } from "../src/storage/sqlite/catalog-schema.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
-  DOCUMENT_ALIGNMENTS_ADDITION,
   DOCUMENT_LAYERS_ADDITION,
   DOCUMENT_TRANSLATIONS_ADDITION,
-  INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION,
-  JOB_SOURCE_STATISTICS_ADDITION,
   LIBRARY_SCALE_ADDITION,
   LIBRARY_TRASH_ADDITION,
-  LITERATURE_ATTACHMENTS_ADDITION,
-  READING_MARKS_CONTINUED_ADDITION,
-  WEB_KEY_INTAKE_ADDITION,
 } from "../src/storage/sqlite/schema.js";
 import { archiveFixture } from "./archive-fixture.js";
+import {
+  applyExpectedAdditionsInOrder,
+  expectedAdditionsFrom,
+  runSchemaApplyCli,
+} from "./catalog-schema-apply-fixture.js";
 import { withoutDocumentLayers } from "./document-layers-fixture.js";
 
 it("upgrades an archived catalog without the layers table by the plain document-layers addition", async () => {
@@ -60,16 +58,10 @@ it("upgrades an archived catalog without the layers table by the plain document-
       code: "catalog-addition-required",
       addition: DOCUMENT_LAYERS_ADDITION.name,
     });
-    const applied = await runCli(
-      [
-        "storage",
-        "schema-apply",
-        "--catalog",
-        path,
-        "--addition",
-        DOCUMENT_LAYERS_ADDITION.name,
-      ],
-      { home: e.home, stdout: () => {}, stderr: () => {} },
+    const applied = await runSchemaApplyCli(
+      e.home,
+      path,
+      DOCUMENT_LAYERS_ADDITION.name,
     );
     expect(applied).toMatchObject({
       code: 0,
@@ -103,127 +95,19 @@ it("upgrades an archived catalog without the layers table by the plain document-
     } finally {
       check.close();
     }
-    // The reading-marks-continued addition that follows is applied next.
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: READING_MARKS_CONTINUED_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          READING_MARKS_CONTINUED_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: DOCUMENT_ALIGNMENTS_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          DOCUMENT_ALIGNMENTS_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: WEB_KEY_INTAKE_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          WEB_KEY_INTAKE_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: LITERATURE_ATTACHMENTS_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          LITERATURE_ATTACHMENTS_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
-    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-      reason: "catalog-addition-required",
-      addition: JOB_SOURCE_STATISTICS_ADDITION.name,
-    });
-    expect(
-      await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          JOB_SOURCE_STATISTICS_ADDITION.name,
-        ],
-        { home: e.home, stdout: () => {}, stderr: () => {} },
-      ),
-    ).toMatchObject({ code: 0 });
+    // The additions that follow are applied in the test-owned expected order.
+    await applyExpectedAdditionsInOrder(
+      e.home,
+      path,
+      expectedAdditionsFrom("reading-marks-continued"),
+    );
     await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
       status: "ready",
     });
     // Applying it twice is refused.
     expect(
-      (
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            DOCUMENT_LAYERS_ADDITION.name,
-          ],
-          { home: e.home, stdout: () => {}, stderr: () => {} },
-        )
-      ).code,
+      (await runSchemaApplyCli(e.home, path, DOCUMENT_LAYERS_ADDITION.name))
+        .code,
     ).not.toBe(0);
     await e.reopen();
     expect((await e.app.archive.status(e.id)).status).toBe("READY");

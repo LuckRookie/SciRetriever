@@ -23,6 +23,7 @@ import {
   JsonMetadataAdapter,
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
+import { object, records, safeUrl, text } from "../shared/metadata-record.js";
 import { services } from "./definition.js";
 export interface OpenAlexAdapterOptions {
   readonly transport: MetadataTransport;
@@ -32,40 +33,6 @@ export interface OpenAlexAdapterOptions {
   readonly provenanceId?: () => string | Promise<string>;
   readonly clock?: () => string;
 }
-const object = (value: unknown, message: string): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(message);
-  return value as Record<string, unknown>;
-};
-const text = (value: unknown): string | null =>
-  typeof value === "string" && value.trim() ? value.trim() : null;
-const list = (value: unknown): readonly Record<string, unknown>[] =>
-  Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          !!item && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-const safeUrl = (value: unknown): string | null => {
-  const candidate = text(value);
-  if (!candidate) return null;
-  try {
-    const url = new URL(candidate);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.hash ||
-      [...url.searchParams.keys()].some((key) =>
-        /(?:token|key|secret|sig|auth|password|cookie)/iu.test(key),
-      )
-    )
-      return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
-};
 function page(
   value: unknown,
   lookup: boolean,
@@ -123,7 +90,7 @@ function observation(
     !Array.isArray(record.biblio)
       ? (record.biblio as Record<string, unknown>)
       : {};
-  const authors = list(record.authorships).flatMap((item) => {
+  const authors = records(record.authorships).flatMap((item) => {
     const person =
       item.author &&
       typeof item.author === "object" &&
@@ -146,7 +113,7 @@ function observation(
         ]
       : [];
   });
-  const subject_terms = list(record.concepts)
+  const subject_terms = records(record.concepts)
     .filter(
       (item) =>
         typeof item.score === "number" &&

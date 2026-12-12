@@ -28,6 +28,11 @@ import {
   commitCatalogWrite,
 } from "../src/storage/sqlite/catalog-write.js";
 import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
+import {
+  applyExpectedAdditionsInOrder,
+  expectedAdditionsFrom,
+  runSchemaApplyCli,
+} from "./catalog-schema-apply-fixture.js";
 import { withoutDocumentTranslations } from "./document-translations-fixture.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
@@ -314,16 +319,10 @@ it("installs the unresolved-issue index on the existing layout while old readers
         addition: ARCHIVE_ISSUES_ADDITION.name,
       });
 
-      const applied = await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          ARCHIVE_ISSUES_ADDITION.name,
-        ],
-        { home, stdout: () => {}, stderr: () => {} },
+      const applied = await runSchemaApplyCli(
+        home,
+        path,
+        ARCHIVE_ISSUES_ADDITION.name,
       );
       expect(applied).toMatchObject({
         code: 0,
@@ -335,187 +334,11 @@ it("installs the unresolved-issue index on the existing layout while old readers
       expect(readCatalogLayout(db, previous)?.extra_objects).toEqual([
         { type: "index", name: "archive_issues_unresolved" },
       ]);
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: LIBRARY_TRASH_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            LIBRARY_TRASH_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: LIBRARY_TRASH_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: DOCUMENT_TRANSLATIONS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            DOCUMENT_TRANSLATIONS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: DOCUMENT_TRANSLATIONS_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: DOCUMENT_LAYERS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            DOCUMENT_LAYERS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: DOCUMENT_LAYERS_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: READING_MARKS_CONTINUED_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            READING_MARKS_CONTINUED_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: READING_MARKS_CONTINUED_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: DOCUMENT_ALIGNMENTS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            DOCUMENT_ALIGNMENTS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: DOCUMENT_ALIGNMENTS_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: WEB_KEY_INTAKE_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            WEB_KEY_INTAKE_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: WEB_KEY_INTAKE_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: INTAKE_AUTO_CONFIRM_FOLDERS_ADDITION.name },
-      });
-      // ADR 0080 / commit 758c4254: literature-attachments catalog addition.
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: LITERATURE_ATTACHMENTS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            LITERATURE_ATTACHMENTS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: LITERATURE_ATTACHMENTS_ADDITION.name },
-      });
-      await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
-        reason: "catalog-addition-required",
-        addition: JOB_SOURCE_STATISTICS_ADDITION.name,
-      });
-      expect(
-        await runCli(
-          [
-            "storage",
-            "schema-apply",
-            "--catalog",
-            path,
-            "--addition",
-            JOB_SOURCE_STATISTICS_ADDITION.name,
-          ],
-          { home, stdout: () => {}, stderr: () => {} },
-        ),
-      ).toMatchObject({
-        code: 0,
-        value: { name: JOB_SOURCE_STATISTICS_ADDITION.name },
-      });
+      await applyExpectedAdditionsInOrder(
+        home,
+        path,
+        expectedAdditionsFrom("library-trash"),
+      );
       await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
         status: "ready",
         schema_fingerprint: SCHEMA_FINGERPRINT,
@@ -619,29 +442,94 @@ it("keeps known DDL exact and refuses an incompatible or non-additive applicatio
         reason: "catalog-integrity-refused",
       });
 
-      const errors: string[] = [];
-      const cli = await runCli(
-        [
-          "storage",
-          "schema-apply",
-          "--catalog",
-          path,
-          "--addition",
-          "undeclared",
-        ],
-        {
-          home,
-          stdout: () => {},
-          stderr: (message) => errors.push(message),
-        },
-      );
+      const cli = await runSchemaApplyCli(home, path, "undeclared");
       expect(cli.code).not.toBe(0);
-      expect(JSON.parse(errors.join(""))).toMatchObject({
+      expect(JSON.parse(cli.stderr)).toMatchObject({
         reason: "catalog-addition-unknown",
       });
     } finally {
       db.close();
     }
+  });
+});
+
+it("refuses out-of-order, unknown, and duplicate schema-apply CLI calls without advancing the next required addition", async () => {
+  await catalogFixture(async (home, path) => {
+    const db = new DatabaseSync(path);
+    try {
+      initializeCurrentCatalog(db, at);
+      withoutDocumentTranslations(db);
+      for (const sql of [...LIBRARY_TRASH_ADDITION.statements].reverse()) {
+        const object = manifestObject(sql);
+        db.exec(`DROP ${object.type.toUpperCase()} ${object.name}`);
+      }
+      db.exec("DROP INDEX archive_issues_unresolved");
+      db.prepare(
+        "DELETE FROM catalog_schema_additions WHERE name IN (?,?)",
+      ).run(ARCHIVE_ISSUES_ADDITION.name, LIBRARY_TRASH_ADDITION.name);
+    } finally {
+      db.close();
+    }
+
+    // First missing addition is locked before any CLI apply.
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: "archive-unresolved-issues",
+    });
+
+    // Out-of-order apply is refused and does not advance the next required addition.
+    const outOfOrder = await runSchemaApplyCli(home, path, "library-trash");
+    expect(outOfOrder.code).not.toBe(0);
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: "archive-unresolved-issues",
+    });
+
+    // Unknown addition is refused and does not advance the next required addition.
+    const unknown = await runSchemaApplyCli(home, path, "undeclared");
+    expect(unknown.code).not.toBe(0);
+    expect(JSON.parse(unknown.stderr)).toMatchObject({
+      reason: "catalog-addition-unknown",
+    });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: "archive-unresolved-issues",
+    });
+
+    // Applying the first missing addition succeeds and advances to the next expected item.
+    const firstApplied = await runSchemaApplyCli(
+      home,
+      path,
+      "archive-unresolved-issues",
+    );
+    expect(firstApplied).toMatchObject({
+      code: 0,
+      value: { name: "archive-unresolved-issues" },
+    });
+
+    // Re-applying an already applied addition is refused without advancing past library-trash.
+    const duplicate = await runSchemaApplyCli(
+      home,
+      path,
+      "archive-unresolved-issues",
+    );
+    expect(duplicate.code).not.toBe(0);
+    expect(JSON.parse(duplicate.stderr)).toMatchObject({
+      reason: "catalog-addition-already-applied",
+    });
+    await expect(inspectCatalogSchema(path)).rejects.toMatchObject({
+      reason: "catalog-addition-required",
+      addition: "library-trash",
+    });
+
+    await applyExpectedAdditionsInOrder(
+      home,
+      path,
+      expectedAdditionsFrom("library-trash"),
+    );
+    await expect(inspectCatalogSchema(path)).resolves.toMatchObject({
+      status: "ready",
+    });
   });
 });
 

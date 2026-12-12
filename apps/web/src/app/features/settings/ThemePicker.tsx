@@ -1,5 +1,4 @@
 import { Radio, RadioGroup } from "react-aria-components";
-import { Select } from "../../components/index.js";
 import {
   THEMES,
   type Theme,
@@ -83,21 +82,5 @@ export function ThemePicker() {
         </Radio>
       ))}
     </RadioGroup>
-  );
-}
-
-/**
- * Following the system uses the day theme in light mode and the night theme
- * in dark mode; each is chosen separately, from all seven.
- */
-export function ThemeTimeSelect({ time }: { time: ThemeTime }) {
-  const shell = useShell();
-  return (
-    <Select
-      label={`${timeName[time]}主题`}
-      value={shell.themes[time]}
-      onChange={(value) => shell.setThemeTime(time, value as ThemeId)}
-      options={THEMES.map((t) => ({ value: t.id, label: t.name }))}
-    />
   );
 }

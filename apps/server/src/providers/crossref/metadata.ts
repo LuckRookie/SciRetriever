@@ -15,6 +15,7 @@ import {
   JsonMetadataAdapter,
   type MetadataRecordDecoder,
 } from "../shared/metadata-transport.js";
+import { object } from "../shared/metadata-record.js";
 import { services, validCrossrefMailto } from "./definition.js";
 import { parseCrossrefRecord } from "./record.js";
 interface CrossrefPage {
@@ -32,19 +33,10 @@ export interface CrossrefAdapterOptions {
   readonly clock?: () => string;
 }
 
-function requireObject(
-  value: unknown,
-  message: string,
-): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(message);
-  return value as Record<string, unknown>;
-}
-
 function readPage(value: unknown, lookup: boolean): CrossrefPage {
-  const root = requireObject(value, "Crossref response is invalid");
+  const root = object(value, "Crossref response is invalid");
   if (root.status !== "ok") throw new Error("Crossref response failed");
-  const message = requireObject(root.message, "Crossref message is invalid");
+  const message = object(root.message, "Crossref message is invalid");
   if (lookup) {
     if (root["message-type"] !== "work")
       throw new Error("Crossref lookup response is invalid");

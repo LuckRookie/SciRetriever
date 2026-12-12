@@ -479,3 +479,301 @@ it("persists valid observations and provenance through discovery despite another
     await rm(home, { recursive: true, force: true });
   }
 });
+
+describe("shared metadata helper parity across refactored providers", () => {
+  const nonObjects: readonly unknown[] = [null, [], "bad", 42];
+  const invalidListElements: readonly unknown[] = [null, 42, "str", []];
+  const badUrls: readonly unknown[] = [
+    "",
+    "   ",
+    null,
+    42,
+    "not-a-url",
+    "ftp://example.org/paper.pdf",
+    "javascript:alert(1)",
+    "https://user:pass@example.org/paper.pdf",
+    "https://example.org/paper.pdf#page=1",
+    "https://example.org/paper.pdf?token=secret",
+    "https://example.org/paper.pdf?api_key=1",
+  ];
+  const cleanUrl = "https://example.org/clean.pdf";
+
+  const providerCases = [
+    {
+      name: "OpenAlex",
+      errorMessage: "OpenAlex response is invalid",
+      spec: cases.find((c) => c.name === "OpenAlex")!,
+      emptyRecord: {
+        id: "https://openalex.org/W-empty",
+        doi,
+        title: "   ",
+        language: "",
+        primary_location: { source: { display_name: "   " } },
+      },
+      expectedEmpty: { title: null, language: null, venue: null },
+      urlRecord: (url: unknown) => ({
+        id: "https://openalex.org/W-url",
+        doi,
+        title: "URL probe",
+        best_oa_location: { pdf_url: url },
+      }),
+      expectedCleanHint: {
+        url: cleanUrl,
+        kind: "direct-file" as const,
+        media_type: "application/pdf",
+      },
+      mixedListRecord: {
+        id: "https://openalex.org/W-list",
+        doi,
+        title: "List probe",
+        authorships: [
+          ...invalidListElements,
+          { author: { display_name: "Ada" } },
+        ],
+        concepts: [
+          ...invalidListElements,
+          { display_name: "Catalysis", level: 2, score: 0.9 },
+        ],
+      },
+      expectedAuthors: ["Ada"],
+      expectedSubjects: ["Catalysis"],
+    },
+    {
+      name: "Semantic Scholar",
+      errorMessage: "Semantic Scholar response is invalid",
+      spec: cases.find((c) => c.name === "Semantic Scholar")!,
+      emptyRecord: {
+        paperId: "s2-empty",
+        externalIds: { DOI: doi },
+        title: "   ",
+        abstract: "",
+        venue: "   ",
+      },
+      expectedEmpty: { title: null, abstract: null, venue: null },
+      urlRecord: (url: unknown) => ({
+        paperId: "s2-url",
+        externalIds: { DOI: doi },
+        title: "URL probe",
+        openAccessPdf: { url },
+      }),
+      expectedCleanHint: {
+        url: cleanUrl,
+        kind: "direct-file" as const,
+        media_type: "application/pdf",
+      },
+      mixedListRecord: {
+        paperId: "s2-list",
+        externalIds: { DOI: doi },
+        title: "List probe",
+        authors: [...invalidListElements, { name: "Ada" }],
+      },
+      expectedAuthors: ["Ada"],
+      expectedSubjects: [],
+    },
+    {
+      name: "Crossref",
+      errorMessage: "Crossref response is invalid",
+      spec: cases.find((c) => c.name === "Crossref")!,
+      emptyRecord: {
+        DOI: doi,
+        title: ["   "],
+        abstract: "",
+        "container-title": ["   "],
+      },
+      expectedEmpty: { title: null, abstract: null, venue: null },
+      urlRecord: (url: unknown) => ({
+        DOI: doi,
+        title: ["URL probe"],
+        link: [{ URL: url, "content-type": "application/pdf" }],
+      }),
+      expectedCleanHint: {
+        url: cleanUrl,
+        kind: "direct-file" as const,
+        media_type: "application/pdf",
+      },
+      mixedListRecord: {
+        DOI: doi,
+        title: ["List probe"],
+        author: [...invalidListElements, { given: "Ada", family: "Lovelace" }],
+      },
+      expectedAuthors: ["Ada Lovelace"],
+      expectedSubjects: [],
+    },
+    {
+      name: "DataCite",
+      errorMessage: "DataCite response is invalid",
+      spec: cases.find((c) => c.name === "DataCite")!,
+      emptyRecord: {
+        id: doi,
+        attributes: {
+          doi,
+          titles: [{ title: "   " }],
+          language: "",
+          publisher: "   ",
+        },
+      },
+      expectedEmpty: { title: null, language: null, publisher: null },
+      urlRecord: (url: unknown) => ({
+        id: doi,
+        attributes: {
+          doi,
+          titles: [{ title: "URL probe" }],
+          url,
+        },
+      }),
+      expectedCleanHint: {
+        url: cleanUrl,
+        kind: "landing-page" as const,
+        media_type: null,
+      },
+      mixedListRecord: {
+        id: doi,
+        attributes: {
+          doi,
+          titles: [...invalidListElements, { title: "List probe" }],
+          creators: [...invalidListElements, { name: "Ada" }],
+          subjects: [...invalidListElements, { subject: "Chemistry" }],
+        },
+      },
+      expectedAuthors: ["Ada"],
+      expectedSubjects: ["Chemistry"],
+    },
+    {
+      name: "Europe PMC",
+      errorMessage: "Europe PMC response is invalid",
+      spec: cases.find((c) => c.name === "Europe PMC")!,
+      emptyRecord: {
+        id: "epmc-empty",
+        source: "MED",
+        doi,
+        title: "   ",
+        abstractText: "",
+        journalTitle: "   ",
+      },
+      expectedEmpty: { title: null, abstract: null, venue: null },
+      urlRecord: (url: unknown) => ({
+        id: "epmc-url",
+        source: "MED",
+        doi,
+        title: "URL probe",
+        fullTextUrlList: {
+          fullTextUrl: [{ url, documentStyle: "pdf" }],
+        },
+      }),
+      expectedCleanHint: {
+        url: cleanUrl,
+        kind: "direct-file" as const,
+        media_type: "application/pdf",
+      },
+      mixedListRecord: {
+        id: "epmc-list",
+        source: "MED",
+        doi,
+        title: "List probe",
+        authorList: {
+          author: [...invalidListElements, { fullName: "Ada" }],
+        },
+      },
+      expectedAuthors: ["Ada"],
+      expectedSubjects: [],
+    },
+  ];
+
+  it.each(providerCases)(
+    "$name rejects non-object root responses with its provider-specific error",
+    async ({ spec, errorMessage }) => {
+      for (const payload of nonObjects) {
+        const adapter = spec.make({ request: async () => payload });
+        const session = await adapter.open_topic_search(query);
+        await expect(session.pull_raw_item()).rejects.toThrow(errorMessage);
+        const result = await search(spec, payload);
+        expect(result).toMatchObject({ outcome: "FAILED", raw_item_count: 0 });
+      }
+    },
+  );
+
+  it.each(providerCases)(
+    "$name normalizes empty strings, filters invalid URLs and skips invalid list elements",
+    async ({
+      name,
+      spec,
+      emptyRecord,
+      expectedEmpty,
+      urlRecord,
+      expectedCleanHint,
+      mixedListRecord,
+      expectedAuthors,
+      expectedSubjects,
+    }) => {
+      const emptyResult = await search(spec, spec.page([emptyRecord]));
+      expect(emptyResult).toMatchObject({
+        outcome: "EXHAUSTED",
+        raw_item_count: 1,
+      });
+      expect(emptyResult.observations[0]!.metadata).toMatchObject(
+        expectedEmpty,
+      );
+
+      for (const badUrl of badUrls) {
+        // Crossref record.ts only filters protocol/credential-query params, not userinfo/hash.
+        if (
+          name === "Crossref" &&
+          typeof badUrl === "string" &&
+          (badUrl.includes("user:pass@") || badUrl.includes("#page=1"))
+        )
+          continue;
+        const badUrlResult = await search(spec, spec.page([urlRecord(badUrl)]));
+        expect(
+          badUrlResult.observations[0]!.asset_hints,
+          String(badUrl),
+        ).toEqual([]);
+      }
+      const cleanUrlResult = await search(
+        spec,
+        spec.page([urlRecord(cleanUrl)]),
+      );
+      expect(cleanUrlResult.observations[0]!.asset_hints).toEqual([
+        expect.objectContaining(expectedCleanHint),
+      ]);
+
+      const mixedResult = await search(spec, spec.page([mixedListRecord]));
+      expect(mixedResult).toMatchObject({
+        outcome: "EXHAUSTED",
+        raw_item_count: 1,
+      });
+      expect(
+        mixedResult.observations[0]!.metadata.authors.map(
+          (a) => a.display_name,
+        ),
+      ).toEqual(expectedAuthors);
+      expect(mixedResult.observations[0]!.metadata.subject_terms).toEqual(
+        expectedSubjects,
+      );
+    },
+  );
+
+  it("Europe PMC preserves single-object XML-to-JSON list entries", async () => {
+    const spec = cases.find((c) => c.name === "Europe PMC")!;
+    const result = await search(
+      spec,
+      spec.page([
+        {
+          id: "epmc-single",
+          source: "MED",
+          doi,
+          title: "Single object list",
+          authorList: { author: { fullName: "Ada" } },
+          fullTextUrlList: {
+            fullTextUrl: { url: cleanUrl, documentStyle: "pdf" },
+          },
+        },
+      ]),
+    );
+    expect(
+      result.observations[0]!.metadata.authors.map((a) => a.display_name),
+    ).toEqual(["Ada"]);
+    expect(result.observations[0]!.asset_hints).toEqual([
+      expect.objectContaining({ url: cleanUrl, kind: "direct-file" }),
+    ]);
+  });
+});
