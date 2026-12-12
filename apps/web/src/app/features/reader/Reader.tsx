@@ -555,17 +555,22 @@ export default function Reader() {
     !documentRef || translationQuery.isSuccess || translationQuery.isError;
   // Why there is nothing to read in translation: by the state, and for none
   // by the text — a proofread text was parsed before translating was a step.
+  // The state could not be read (the read is not retried by itself): said
+  // so, with “重试” below the header, never taken for “no translation”.
+  const translationUnread = translationQuery.isError && !translationQuery.data;
   const translationReason = !translationKnown
     ? null
-    : chosenLanguage &&
-        translationSummary?.state === "none" &&
-        translationQuery.data?.level === "proofread"
-      ? `本文献尚无${languageName(chosenLanguage)}译文，可在“更多 → 译文语言”中翻译。`
-      : translationUnavailable(
-          translationSummary?.state ?? null,
-          translationSummary?.target_language ?? "zh-Hans",
-          translationQuery.data?.level ?? null,
-        );
+    : translationUnread
+      ? "无法读取译文状态"
+      : chosenLanguage &&
+          translationSummary?.state === "none" &&
+          translationQuery.data?.level === "proofread"
+        ? `本文献尚无${languageName(chosenLanguage)}译文，可在“更多 → 译文语言”中翻译。`
+        : translationUnavailable(
+            translationSummary?.state ?? null,
+            translationSummary?.target_language ?? "zh-Hans",
+            translationQuery.data?.level ?? null,
+          );
   const [translateTo, setTranslateTo] = useState<TranslationLanguage | null>(
     null,
   );
@@ -629,6 +634,25 @@ export default function Reader() {
     )
       setTranslating(null);
   }, [translating, translationQuery.data]);
+  // What was asked on one paper is not another's: a new paper starts with
+  // nothing being translated.
+  useEffect(() => setTranslating(null), [id]);
+  // The asked translation ends with its item in “进行中” (done, failed or
+  // cancelled): the state is read once more, and the header and menu then
+  // say what it is — the translation, or none with “翻译本文献” again.
+  const translateRunning = !!translatingItem;
+  useEffect(() => {
+    if (!translating || translateRunning) return;
+    let live = true;
+    void translationQuery.refetch().finally(() => {
+      if (live) setTranslating(null);
+    });
+    return () => {
+      live = false;
+    };
+    // `translationQuery` is a new object each render; its refetch is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [translating, translateRunning]);
   // The 翻译 tab and “翻译本段”: a translation service, or the library's translation.
   const storedTranslation = hasTranslation(translationSummary);
   // One choice in this browser; a paper without a translation reads its original.
@@ -1445,36 +1469,47 @@ export default function Reader() {
                   text: `正在查看固定来源，阅读不会修改材料。${evidenceNote ? `${evidenceNote}。` : ""}`,
                   action: { label: fromWhere, run: () => backRef.current() },
                 }
-              : missingLanguage
+              : translationUnread
                 ? {
                     transient: false,
-                    text:
-                      translating === missingLanguage
-                        ? `正在翻译为${languageName(missingLanguage)}`
-                        : `本文献尚无${languageName(missingLanguage)}译文。`,
-                    ...(canArchive && translating !== missingLanguage
-                      ? {
-                          action: {
-                            label: "翻译本文献",
-                            run: () => setTranslateTo(missingLanguage),
-                          },
-                        }
-                      : {}),
+                    text: "无法读取本文献的译文与阅读层状态。",
+                    action: {
+                      label: "重试",
+                      run: () => void translationQuery.refetch(),
+                    },
                   }
-                : withoutText
+                : missingLanguage
                   ? {
                       transient: false,
-                      text: "尚无全文",
-                      ...(canArchive
+                      text:
+                        translating === missingLanguage
+                          ? `正在翻译为${languageName(missingLanguage)}`
+                          : `本文献尚无${languageName(missingLanguage)}译文。`,
+                      ...(canArchive &&
+                      translating !== missingLanguage &&
+                      !translateRunning
                         ? {
                             action: {
-                              label: "解析全文",
-                              run: () => setOperation("archive"),
+                              label: "翻译本文献",
+                              run: () => setTranslateTo(missingLanguage),
                             },
                           }
                         : {}),
                     }
-                  : null,
+                  : withoutText
+                    ? {
+                        transient: false,
+                        text: "尚无全文",
+                        ...(canArchive
+                          ? {
+                              action: {
+                                label: "解析全文",
+                                run: () => setOperation("archive"),
+                              },
+                            }
+                          : {}),
+                      }
+                    : null,
     [
       deletedAt,
       note,
@@ -1485,6 +1520,9 @@ export default function Reader() {
       canArchive,
       missingLanguage,
       translating,
+      translateRunning,
+      translationUnread,
+      translationQuery.refetch,
     ],
   );
   useLayoutEffect(() => {
@@ -3287,11 +3325,13 @@ export default function Reader() {
                   checked: current,
                   description: has
                     ? "已有译文"
-                    : translating === l.code
-                      ? "正在翻译"
-                      : canArchive
-                        ? "尚无译文，可翻译"
-                        : "尚无译文",
+                    : translationUnread
+                      ? "无法读取"
+                      : translating === l.code
+                        ? "正在翻译"
+                        : canArchive
+                          ? "尚无译文，可翻译"
+                          : "尚无译文",
                   onAction: () => translationLanguage.set(l.code),
                 };
               }),

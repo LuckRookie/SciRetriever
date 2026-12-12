@@ -707,7 +707,7 @@
   }
   .mark-card-time {
     margin: 0;
-    color: var(--fg-quiet);
+    color: var(--fg3);
     font-size: var(--text-caption);
   }
   .marks-footer {

@@ -1,5 +1,6 @@
 import {
   IMPORT_LIMITS,
+  type IntakeBatch,
   type IntakeBatchItem,
   type IntakeLookupItem,
 } from "@sciretriever/contracts";
@@ -14,9 +15,31 @@ export const lookupLineCount = (text: string) =>
   text.split(/\r\n|\r|\n/u).filter((line) => line.trim()).length;
 
 /**
+ * A lookup whose data or preview step failed, and what that left in the
+ * library: `unchanged` only when the batch is read back cancelled with
+ * nothing taken in; `unconfirmed` when it could not be read back.
+ */
+export class LookupFailure extends Error {
+  constructor(
+    readonly error: unknown,
+    readonly batchId: string,
+    readonly library: "unchanged" | "unconfirmed",
+  ) {
+    super(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
  * “指定文献” (page specs “找文献”): the pasted text becomes one batch, sent
  * whole as its one data part; the one preview then starts recognition, and
  * the service takes the batch in by itself once it is done (ADR 0079).
+ *
+ * The batch's id is what opens its page. When the data or preview step
+ * fails, the batch is cancelled and read back: still going, or ended having
+ * taken papers in (recognition can finish within the preview, a cancel can
+ * fail with the network), its page is opened as on success, since it says
+ * what happened; cancelled with nothing taken in, or unreadable, the step's
+ * error is thrown as a `LookupFailure` saying which.
  */
 export async function submitLookup(
   api: ApiClient,
@@ -32,9 +55,17 @@ export async function submitLookup(
     await api.call(intakeRoute(id, "data"), { sequence: 0, data: text });
     await api.call(intakeRoute(id, "preview"), {});
   } catch (error) {
-    // The batch holds nothing; it is cancelled rather than left collecting.
     await api.call(intakeRoute(id, "cancel"), {}).catch(() => undefined);
-    throw error;
+    let after: IntakeBatch;
+    try {
+      after = readBatch((await api.call(intakeRoute(id, "status"), {})).batch);
+    } catch {
+      throw new LookupFailure(error, id, "unconfirmed");
+    }
+    const { created, enriched, restored } = after.counts;
+    if (after.state === "cancelled" && created + enriched + restored === 0)
+      throw new LookupFailure(error, id, "unchanged");
+    return id;
   }
   return id;
 }

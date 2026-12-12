@@ -6,6 +6,7 @@ import { navigate } from "../../data/url.js";
 import { useShell } from "../../shell/context.js";
 import {
   LOOKUP_LINE_LIMIT,
+  LookupFailure,
   lookupLineCount,
   submitLookup,
 } from "../../data/intake-lookup.js";
@@ -82,8 +83,17 @@ export function Lookup() {
       </div>
       {submit.isError ? (
         <ErrorNotice
-          message={errorMessage(submit.error)}
-          retained="输入内容已保留，修改后可重新查找；文献库未变化。"
+          message={errorMessage(
+            submit.error instanceof LookupFailure
+              ? submit.error.error
+              : submit.error,
+          )}
+          retained={
+            submit.error instanceof LookupFailure &&
+            submit.error.library === "unconfirmed"
+              ? "输入内容已保留；本次查找的结果未能确认，请在批次记录中查看后再重新查找。"
+              : "输入内容已保留，修改后可重新查找；文献库未变化。"
+          }
         />
       ) : null}
     </div>

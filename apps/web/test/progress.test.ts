@@ -8,6 +8,7 @@ import {
 import {
   detailProgress,
   endTask,
+  unfinishedTargets,
   followTask,
   paperSubject,
   progressSubject,
@@ -203,6 +204,7 @@ it("tracks a promise and a server task: added before the answer, following the t
       job: { job_id: "job-1", status },
       failures: Array.from({ length: failures }, () => ({})),
       targets: [],
+      skipped: [],
       runtime_failure: null,
     }) as unknown as TaskDetail;
   endTask(detail("running"), store);
@@ -396,4 +398,72 @@ it("names a task by its kind and object, and a single-paper task by its stage", 
   expect(
     detailProgress(detail([{ status: "queued", stage: "queued" }])).stage,
   ).toBe("排队中");
+});
+
+it("counts a finished task's undone papers by each target's final state: an interrupted attempt retried to completion is not one (F18)", () => {
+  const store = createProgressStore(clock().now);
+  const retried = (attempt: number) => ({
+    target_id: "t1",
+    attempt_id: `try-${attempt}`,
+    failure: { code: "execution-interrupted", retryable: true },
+  });
+  const detail = (
+    targets: unknown[],
+    failures: unknown[],
+    skipped: unknown[] = [],
+  ) =>
+    ({
+      job: { job_id: "job-r", status: "completed" },
+      targets,
+      failures,
+      skipped,
+      runtime_failure: null,
+    }) as unknown as TaskDetail;
+  // Interrupted twice (a restart, a pause), then got its PDF: done, not red.
+  const done = detail(
+    [{ target_id: "t1", disposition: "completed" }],
+    [retried(1), retried(2)],
+  );
+  expect(unfinishedTargets(done)).toBe(0);
+  const item = store.start({
+    title: "获取 PDF",
+    stage: "排队中",
+    kind: "acquire",
+  });
+  followTask(item, "job-r", undefined, store);
+  endTask(done, store);
+  expect(store.byTask("job-r")).toMatchObject({
+    state: "done",
+    stage: "已完成",
+  });
+  // One target failed after a retry, another completed after one: one undone.
+  expect(
+    unfinishedTargets(
+      detail(
+        [
+          { target_id: "t1", disposition: "completed" },
+          { target_id: "t2", disposition: "failed" },
+        ],
+        [retried(1), { ...retried(2), target_id: "t2" }, { target_id: "t2" }],
+      ),
+    ),
+  ).toBe(1);
+  // Skipped with a reason is undone; skipped at last without one is not.
+  expect(
+    unfinishedTargets(
+      detail(
+        [
+          { target_id: "t1", disposition: "skipped" },
+          { target_id: "t2", disposition: "skipped" },
+        ],
+        [retried(1), { target_id: "t2", failure: { code: "x" } }],
+        [
+          { target_id: "t1", failure: null },
+          { target_id: "t2", failure: { code: "x" } },
+        ],
+      ),
+    ),
+  ).toBe(1);
+  // A failure naming no listed target counts as it stands.
+  expect(unfinishedTargets(detail([], [{}, { target_id: "gone" }]))).toBe(2);
 });

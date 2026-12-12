@@ -85,6 +85,12 @@ function ArchiveEstimate({ value }: { value: Record<string, unknown> }) {
   );
 }
 
+/** What every confirmation says when the estimate cannot be read. */
+export const ESTIMATE_UNAVAILABLE =
+  "当前无法预估 token。仍可确认启动，实际用量记录在任务中。";
+/** While the estimate is read. */
+export const ESTIMATE_PENDING = "正在核对历史用量与复用情况…";
+
 /** Informational estimate only; execution still needs the enclosing explicit confirmation. */
 export function UsageEstimate({ request }: { request: unknown }) {
   const api = useApi();
@@ -102,13 +108,9 @@ export function UsageEstimate({ request }: { request: unknown }) {
       ),
   });
   if (!request) return null;
-  if (query.isPending) return <p role="status">正在核对历史用量与复用情况…</p>;
+  if (query.isPending) return <p role="status">{ESTIMATE_PENDING}</p>;
   if (query.error || !query.data)
-    return (
-      <p className="ui-description">
-        当前无法预估 token。仍可确认启动，实际用量记录在任务中。
-      </p>
-    );
+    return <p className="ui-description">{ESTIMATE_UNAVAILABLE}</p>;
   const value = query.data;
   if (value.schema_version === 2 && value.kind === "archive")
     return <ArchiveEstimate value={value} />;

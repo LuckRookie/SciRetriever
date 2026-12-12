@@ -478,11 +478,40 @@ it("reads translations in the language chosen in 更多 → 译文语言, and of
         .innerText(),
     ).toContain("简体中文");
     await shot(page, "language-menu");
+    // The Japanese state cannot be read at first: said so, with 重试, never
+    // taken for “no translation” (F17).
+    let describeFails = true;
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/document-describe",
+      (route) =>
+        describeFails
+          ? route.fulfill({ status: 503, json: { error: "unavailable" } })
+          : route.fallback(),
+    );
     await page
       .locator(".ui-menu")
       .last()
       .getByRole("menuitem", { name: /日本語/u })
       .click();
+    await page
+      .getByText("无法读取本文献的译文与阅读层状态。", { exact: true })
+      .waitFor();
+    expect(await ball(page).getAttribute("title")).toContain(
+      "无法读取译文状态",
+    );
+    describeFails = false;
+    // The text's own reading in the new language failed with it and says
+    // so on the page; each is read again by its own 重试.
+    await page
+      .locator(".reader-page-header-action", { hasText: "重试" })
+      .click();
+    await page
+      .locator(".reader-surface .ui-error-notice")
+      .getByRole("button", { name: "重试", exact: true })
+      .click();
+    await page
+      .getByText("无法读取本文献的译文与阅读层状态。", { exact: true })
+      .waitFor({ state: "detached" });
     // This paper has no Japanese: the ball says why, the line under the header offers it.
     await expect
       .poll(() => ball(page).getAttribute("title"))
@@ -490,15 +519,58 @@ it("reads translations in the language chosen in 更多 → 译文语言, and of
     const offer = page.getByRole("button", { name: "翻译本文献", exact: true });
     await offer.waitFor();
     await shot(page, "language-missing");
+    // The estimate cannot be read: the dialog says so, as the others do,
+    // and the translation can still start (F10).
+    await page.route(
+      (url) => url.pathname === "/api/v1/query/usage-estimate",
+      (route) => route.fulfill({ status: 503, json: { error: "unavailable" } }),
+    );
+    // The task fails once the test lets it (F09).
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === "/api/tasks/fixture-job",
+      async (route) => {
+        await released;
+        await route
+          .fulfill({
+            json: {
+              task: {
+                job: { job_id: "fixture-job", status: "failed" },
+                start_requested: true,
+                targets: [],
+                results: [],
+                skipped: [],
+                failures: [],
+                events: [],
+                runtime_failure: null,
+              },
+            },
+          })
+          .catch(() => undefined);
+      },
+    );
     await offer.click();
     const dialog = page.getByRole("dialog", { name: "翻译为日本語" });
     await dialog.waitFor();
+    await dialog
+      .getByText("当前无法预估 token。仍可确认启动，实际用量记录在任务中。", {
+        exact: true,
+      })
+      .waitFor();
     await dialog
       .getByRole("button", { name: "翻译为日本語", exact: true })
       .click();
     await expect.poll(() => asked.length).toBe(1);
     expect(asked[0]).toEqual({ literature_id: id, target_language: "ja" });
     await page.getByText("正在翻译为日本語", { exact: true }).waitFor();
+    expect(await offer.count()).toBe(0);
+    // It failed: the page no longer says it is translating, and offers it again.
+    release();
+    await offer.waitFor({ timeout: 30_000 });
+    expect(
+      await page.getByText("正在翻译为日本語", { exact: true }).count(),
+    ).toBe(0);
     // Back to the library's language: its translation reads again.
     await page.getByRole("button", { name: "更多", exact: true }).click();
     await page.getByRole("menuitem", { name: /^译文语言/u }).click();

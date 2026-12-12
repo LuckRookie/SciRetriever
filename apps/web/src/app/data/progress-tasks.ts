@@ -376,6 +376,39 @@ export function detailProgress(detail: TaskDetail): {
   return { stage, count };
 }
 
+/**
+ * The papers a finished task left undone, read by each target's final state:
+ * an attempt that was interrupted or failed and then retried to completion
+ * is not counted, and a target with several failures counts once. A failure
+ * that names no target (the run itself), or one whose target the detail does
+ * not list, is counted as it stands.
+ */
+export function unfinishedTargets(detail: TaskDetail): number {
+  const disposition = new Map<string, string>();
+  for (const target of detail.targets)
+    if (typeof target.target_id === "string")
+      disposition.set(target.target_id, String(target.disposition));
+  // A target that settled as skipped is undone only if its last skip says why.
+  const lastSkip = new Map<string, Json>();
+  for (const skip of detail.skipped)
+    if (typeof skip.target_id === "string") lastSkip.set(skip.target_id, skip);
+  const targets = new Set<string>();
+  let loose = 0;
+  for (const failure of detail.failures) {
+    const id = failure.target_id;
+    if (typeof id !== "string" || !disposition.has(id)) {
+      loose += 1;
+      continue;
+    }
+    const settled = disposition.get(id);
+    if (settled === "completed") continue;
+    const skip = lastSkip.get(id);
+    if (settled === "skipped" && skip && skip.failure == null) continue;
+    targets.add(id);
+  }
+  return targets.size + loose;
+}
+
 const ACTIVE = new Set(["queued", "running", "paused", "interrupted"]);
 /** A followed task left the active list: end its item by what the task says. */
 export function endTask(
@@ -390,7 +423,7 @@ export function endTask(
   const ending = endings.get(taskId);
   endings.delete(taskId);
   if (status === "completed") {
-    const failed = detail.failures.length;
+    const failed = unfinishedTargets(detail);
     if (failed)
       return store.fail(
         item.id,

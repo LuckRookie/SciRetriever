@@ -1,11 +1,16 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { TranslationLanguage } from "@sciretriever/contracts";
-import { Button, Dialog, TechDetails } from "../../../components/index.js";
+import { Button, Dialog } from "../../../components/index.js";
 import { archiveQuery, archiveWrite } from "../../../data/archive.js";
 import { useApi } from "../../../data/query.js";
 import { record } from "../../../data/wire.js";
 import { errorMessage } from "../../../strings.js";
 import { languageName } from "../input/translation-language.js";
+import {
+  ESTIMATE_PENDING,
+  ESTIMATE_UNAVAILABLE,
+} from "../../processing/UsageEstimate.js";
+import "../../processing/usage-estimate.css";
 import {
   answeredTask,
   openPaperAction,
@@ -136,20 +141,27 @@ export function TranslateDialog({
           {errorMessage(start.error)}
         </p>
       ) : null}
-      {estimate.data && !refusal && !skipped ? (
-        <TechDetails title="技术详情：预计用量">
+      {estimate.isPending ? (
+        <p role="status">{ESTIMATE_PENDING}</p>
+      ) : estimate.isError ? (
+        <p className="ui-description">{ESTIMATE_UNAVAILABLE}</p>
+      ) : estimate.data && !refusal && !skipped ? (
+        // ADR 0072: the expected use is written out, as for 解析全文.
+        <section className="usage-estimate" aria-label="启动前用量预估">
           <p>
-            {[
-              numbers(total?.calls) && `模型调用 ${numbers(total?.calls)} 次`,
-              numbers(total?.input_tokens) &&
-                `输入约 ${numbers(total?.input_tokens)} token`,
-              numbers(total?.output_tokens) &&
-                `输出约 ${numbers(total?.output_tokens)} token`,
-            ]
-              .filter(Boolean)
-              .join(" · ") || "尚无同类历史记录，将在执行时核算。"}
+            {typeof estimate.data.total_pdf_pages === "number"
+              ? `按全部 ${estimate.data.total_pdf_pages.toLocaleString()} 页估计`
+              : "页数将在执行时核对"}
           </p>
-        </TechDetails>
+          <p className="usage-estimate-total">
+            {numbers(total?.calls) === null
+              ? "合计暂时无法预估"
+              : `合计约 ${numbers(total?.calls)} 次模型调用 · 输入 ${numbers(total?.input_tokens) ?? "未知"} / 输出 ${numbers(total?.output_tokens) ?? "未知"} token`}
+          </p>
+          <p className="ui-description">
+            范围取同方法、同模型成功历史的中位数至第 90 百分位。
+          </p>
+        </section>
       ) : null}
     </Dialog>
   );
