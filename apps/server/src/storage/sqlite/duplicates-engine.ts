@@ -869,42 +869,80 @@ function mergeCommit(
     }
 
     // 6. Reading marks: re-home only when both primary PDFs are byte-identical (same sha256).
+    //    Document-only highlights require a matching document version (same source_sha256
+    //    and representation_sha256) on kept; otherwise they stay on removed and are reported.
     let movedMarks = 0;
+    const unmovedMarks: string[] = [];
+    const markRows = db
+      .prepare(
+        `SELECT mark_id,pdf_page,document_version_id
+         FROM reading_marks
+         WHERE literature_id=?
+           AND deleted_at IS NULL
+           AND ${visibleObjectSql("mark", "mark_id")}
+         ORDER BY mark_id`,
+      )
+      .all(removed) as {
+      mark_id: string;
+      pdf_page: number | null;
+      document_version_id: string | null;
+    }[];
     if (
       keptPrimary &&
       removedPrimary &&
       keptPrimary.sha256 === removedPrimary.sha256
     ) {
-      const markRows = db
-        .prepare(
-          `SELECT mark_id,pdf_page
-           FROM reading_marks
-           WHERE literature_id=?
-             AND deleted_at IS NULL
-             AND ${visibleObjectSql("mark", "mark_id")}`,
-        )
-        .all(removed) as { mark_id: string; pdf_page: number | null }[];
       const movePdfMark = db.prepare(
         "UPDATE reading_marks SET literature_id=?,document_version_id=NULL,document_start_utf8=NULL,document_end_utf8=NULL,updated_at=? WHERE mark_id=?",
       );
       const deleteDocPlaces = db.prepare(
         "DELETE FROM reading_mark_places WHERE mark_id=? AND target_kind='document'",
       );
+      const findMatchingKeptVersion = db.prepare(
+        `SELECT kv.document_version_id
+         FROM document_versions rv
+         JOIN document_versions kv
+           ON kv.literature_id=?
+          AND kv.source_sha256=rv.source_sha256
+          AND kv.representation_sha256=rv.representation_sha256
+         LEFT JOIN document_defaults dd
+           ON dd.document_version_id=kv.document_version_id
+         WHERE rv.document_version_id=?
+         ORDER BY (dd.document_version_id IS NOT NULL) DESC, kv.created_at DESC, kv.document_version_id DESC
+         LIMIT 1`,
+      );
       const moveDocOnlyMark = db.prepare(
-        "UPDATE reading_marks SET literature_id=?,updated_at=? WHERE mark_id=?",
+        "UPDATE reading_marks SET literature_id=?,document_version_id=?,updated_at=? WHERE mark_id=?",
       );
       for (const row of markRows) {
+        const markId = String(row.mark_id);
         if (row.pdf_page !== null) {
           movedMarks += Number(
-            movePdfMark.run(kept, command.at, String(row.mark_id)).changes,
+            movePdfMark.run(kept, command.at, markId).changes,
           );
-          deleteDocPlaces.run(String(row.mark_id));
-        } else {
-          movedMarks += Number(
-            moveDocOnlyMark.run(kept, command.at, String(row.mark_id)).changes,
-          );
+          deleteDocPlaces.run(markId);
+        } else if (row.document_version_id !== null) {
+          const matched = findMatchingKeptVersion.get(
+            kept,
+            String(row.document_version_id),
+          ) as { document_version_id: string } | undefined;
+          if (matched) {
+            movedMarks += Number(
+              moveDocOnlyMark.run(
+                kept,
+                String(matched.document_version_id),
+                command.at,
+                markId,
+              ).changes,
+            );
+            deleteDocPlaces.run(markId);
+          } else {
+            unmovedMarks.push(markId);
+          }
         }
       }
+    } else {
+      for (const row of markRows) unmovedMarks.push(String(row.mark_id));
     }
 
     // 7. Library collection: if either is in the library, kept must be in the library.
@@ -935,6 +973,7 @@ function mergeCommit(
         marks: movedMarks,
         collected: movedCollected,
       } satisfies DuplicateMergeMoved,
+      unmoved_marks: unmovedMarks,
     };
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");

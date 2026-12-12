@@ -1428,3 +1428,115 @@ it("restores an identifier match from a different source library even when its s
     await f.close();
   }
 });
+
+it("protects literatures with post-import or edited notes as annotated while withdrawing untouched batch-imported notes", async () => {
+  const f = await withdrawalFixture();
+  try {
+    const batch = await f.batch([
+      record("note-written-after"),
+      record("note-imported-untouched"),
+      record("note-imported-edited"),
+    ]);
+    const [writtenId, untouchedId, editedId] = batch.report.items.map(
+      (item) => item.literature_id!,
+    );
+    // 1. Agent writes a note after import without opening the paper in the reader.
+    const writtenNote = await f.app.notes.manage({
+      operation: "create",
+      request: {
+        literature_id: writtenId!,
+        title: "Agent findings",
+        body: "Synthesized after import.",
+      },
+    });
+    // 2. Simulate two notes imported during the batch (source_ref set, created before finished_at).
+    const finishedAt = String(
+      f.rows(
+        "SELECT finished_at FROM intake_batches WHERE batch_id=?",
+        batch.id,
+      )[0]!.finished_at,
+    );
+    const duringBatchAt = new Date(
+      Date.parse(finishedAt) - 1_000,
+    ).toISOString();
+    const untouchedNoteId = randomUUID();
+    const editedNoteId = randomUUID();
+    await f.transaction(() => {
+      const insertNote = f.db.prepare(
+        `INSERT INTO literature_notes(note_id,literature_id,title,body,revision,created_at,updated_at,created_by,updated_by,source_ref,source_sha256,removed_at)
+         VALUES(?,?,?,?,1,?,?,?,?,?,?,NULL)`,
+      );
+      insertNote.run(
+        untouchedNoteId,
+        untouchedId!,
+        "Imported untouched",
+        "From bibliography batch.",
+        duringBatchAt,
+        duringBatchAt,
+        "import",
+        "import",
+        "zotero:item-1",
+        "a".repeat(64),
+      );
+      insertNote.run(
+        editedNoteId,
+        editedId!,
+        "Imported then edited",
+        "Original imported body.",
+        duringBatchAt,
+        duringBatchAt,
+        "import",
+        "import",
+        "zotero:item-2",
+        "b".repeat(64),
+      );
+    });
+    // Edit the second imported note after the batch finished -> revision becomes 2.
+    await f.app.notes.manage({
+      operation: "update",
+      request: {
+        note_id: editedNoteId,
+        expected_revision: 1,
+        body: "Edited after import.",
+      },
+    });
+
+    const service = new IntakeWithdrawalService(f.app.database);
+    const preview = await service.preview(batch.id);
+    expect(preview.remove.literatures).toBe(1);
+    expect(preview.keep).toEqual({
+      literatures: 2,
+      by_reason: { annotated: 2 },
+    });
+    expect(preview.kept_items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          literature_id: writtenId,
+          reasons: ["annotated"],
+        }),
+        expect.objectContaining({
+          literature_id: editedId,
+          reasons: ["annotated"],
+        }),
+      ]),
+    );
+
+    const report = await service.withdraw(batch.id);
+    expect(report.remove.literatures).toBe(1);
+    expect(report.keep.literatures).toBe(2);
+    // The untouched literature is withdrawn; both annotated ones remain readable with their notes.
+    expect(await f.app.database.getLiterature(untouchedId!)).toBeNull();
+    expect(await f.app.database.getLiterature(writtenId!)).not.toBeNull();
+    expect(await f.app.database.getLiterature(editedId!)).not.toBeNull();
+    const readBack = await f.app.notes.query({
+      operation: "read",
+      request: { note_id: writtenNote.note_id },
+    });
+    expect(readBack).toMatchObject({
+      note_id: writtenNote.note_id,
+      body: "Synthesized after import.",
+    });
+  } finally {
+    await f.close();
+  }
+});

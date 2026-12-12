@@ -3,10 +3,12 @@ import { performance } from "node:perf_hooks";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  MARK_LOCATE_METHOD,
   canonicalJsonBytes,
   parseAsset,
   parseTagAssignment,
   sha256,
+  type DuplicatesMergeResult,
   type DuplicatesQueryResult,
   type ImportRecord,
 } from "@sciretriever/contracts";
@@ -1522,6 +1524,284 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
       await mcpClient.close();
       await mcpHost.close();
       await q.close();
+      await f.close();
+    }
+  });
+
+  it("rebinds document-only highlights to a matching document version on kept, and leaves them unmoved (reported in unmoved_marks) when none matches", async () => {
+    const f = await withdrawalFixture();
+    try {
+      const imported = await f.batch([
+        paperRecord("doc-match-kept", {
+          title: "Document Anchor Matching Version Merge Paper",
+          authors: [{ name: "Niels Bohr" }],
+          publication_year: 2024,
+          doi: "10.5555/doc-match",
+        }),
+        paperRecord("doc-match-removed", {
+          title: "Document Anchor Matching Version Merge Paper",
+          authors: [{ name: "N. Bohr" }],
+          publication_year: 2024,
+          doi: null,
+        }),
+        paperRecord("doc-nomatch-kept", {
+          title: "Document Anchor Unmatched Version Merge Paper",
+          authors: [{ name: "Paul Dirac" }],
+          publication_year: 2024,
+          doi: "10.5555/doc-nomatch",
+        }),
+        paperRecord("doc-nomatch-removed", {
+          title: "Document Anchor Unmatched Version Merge Paper",
+          authors: [{ name: "P. Dirac" }],
+          publication_year: 2024,
+          doi: null,
+        }),
+      ]);
+      const id = (k: string) =>
+        imported.report.items.find((i) => i.external_id === k)!.literature_id!;
+
+      const pdfBytes = workbenchPdf("10.5555/doc-anchor-merge");
+      const pdfSha = await sha256(pdfBytes);
+      // Pair 1: both have the same primary PDF and a document_version with identical representation_sha256.
+      await f.app.maintenance!.ingestPdf({
+        literature_id: id("doc-match-kept"),
+        bytes: pdfBytes,
+      });
+      await f.app.maintenance!.ingestPdf({
+        literature_id: id("doc-match-removed"),
+        bytes: pdfBytes,
+      });
+      // Pair 2: only removed has the PDF and document_version; kept adopts the PDF during merge but has NO document_version.
+      await f.app.maintenance!.ingestPdf({
+        literature_id: id("doc-nomatch-removed"),
+        bytes: pdfBytes,
+      });
+
+      const insertDocVersion = async (
+        litId: string,
+        reprSha: string,
+        tag: string,
+      ) => {
+        const asset = f.rows(
+          `SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path
+           FROM literature_assets la
+           JOIN assets a ON a.asset_id=la.asset_id
+           WHERE la.literature_id=? AND la.role='primary-pdf'`,
+          litId,
+        )[0] as {
+          asset_id: string;
+          sha256: string;
+          size_bytes: number;
+          media_type: string;
+          relative_path: string;
+        };
+        const now = "2026-12-12T00:00:00.000Z";
+        const proofreadId = randomUUID();
+        const docVersionId = randomUUID();
+        const docId = `doc:${litId}:${tag}`;
+        const proofSha = await sha256(Buffer.from(`proof-${tag}`));
+        const mdSha = await sha256(Buffer.from(`md-${tag}`));
+        const structSha = await sha256(Buffer.from(`struct-${tag}`));
+        await f.transaction(() => {
+          const putArtifact = f.db.prepare(
+            "INSERT OR IGNORE INTO artifact_objects(artifact_id,relative_path,sha256,byte_size,media_type) VALUES(?,?,?,?,?)",
+          );
+          putArtifact.run(
+            randomUUID(),
+            `objects/proof-${tag}.json`,
+            proofSha,
+            100,
+            "application/json",
+          );
+          putArtifact.run(
+            randomUUID(),
+            `objects/doc-${tag}.md`,
+            mdSha,
+            100,
+            "text/markdown",
+          );
+          putArtifact.run(
+            randomUUID(),
+            `objects/struct-${tag}.json`,
+            structSha,
+            100,
+            "application/json",
+          );
+          f.db
+            .prepare(
+              "INSERT INTO proofread_versions(proofread_id,part_asset_id,part_sha256,content_sha256,status,manifest_reference,manifest_sha256,manifest_size,manifest_media_type,created_at) VALUES(?,?,?,?,'complete',?,?,100,'application/json',?)",
+            )
+            .run(
+              proofreadId,
+              asset.asset_id,
+              asset.sha256,
+              proofSha,
+              `objects/proof-${tag}.json`,
+              proofSha,
+              now,
+            );
+          f.db
+            .prepare(
+              "INSERT INTO document_versions(document_version_id,document_id,schema_version,literature_id,source_asset_id,source_sha256,source_byte_size,source_media_type,source_artifact_path,builder_version,locator_scheme,representation_sha256,markdown_artifact_path,markdown_sha256,markdown_byte_size,markdown_media_type,structure_artifact_path,structure_sha256,structure_byte_size,structure_media_type,proofread_id,proofread_content_sha256,created_at) VALUES(?,?,2,?,?,?,?,?,?,'source-order-leaves-v4','utf8-byte-range',?,?,?,100,'text/markdown',?,?,100,'application/json',?,?,?)",
+            )
+            .run(
+              docVersionId,
+              docId,
+              litId,
+              asset.asset_id,
+              asset.sha256,
+              asset.size_bytes,
+              asset.media_type,
+              asset.relative_path,
+              reprSha,
+              `objects/doc-${tag}.md`,
+              mdSha,
+              `objects/struct-${tag}.json`,
+              structSha,
+              proofreadId,
+              proofSha,
+              now,
+            );
+        });
+        return docVersionId;
+      };
+
+      const sharedRepr = "c".repeat(64);
+      const keptMatchedVersion = await insertDocVersion(
+        id("doc-match-kept"),
+        sharedRepr,
+        "match-kept",
+      );
+      const removedMatchedVersion = await insertDocVersion(
+        id("doc-match-removed"),
+        sharedRepr,
+        "match-removed",
+      );
+      const removedUnmatchedVersion = await insertDocVersion(
+        id("doc-nomatch-removed"),
+        "d".repeat(64),
+        "nomatch-removed",
+      );
+
+      // Create document-only highlights on both removed papers.
+      const markMatched = await f.app.marks.manage({
+        operation: "create",
+        request: {
+          literature_id: id("doc-match-removed"),
+          kind: "highlight",
+          color: "yellow",
+          quote: "Rebound highlight text",
+          document: {
+            document_version_id: removedMatchedVersion,
+            start_utf8: 0,
+            end_utf8: 22,
+          },
+        },
+      });
+      const markUnmatched = await f.app.marks.manage({
+        operation: "create",
+        request: {
+          literature_id: id("doc-nomatch-removed"),
+          kind: "highlight",
+          color: "blue",
+          quote: "Unmatched highlight text",
+          document: {
+            document_version_id: removedUnmatchedVersion,
+            start_utf8: 0,
+            end_utf8: 24,
+          },
+        },
+      });
+
+      const scan = (await executeMaintenance(f.app, "duplicates-scan", {})) as {
+        job_id: string;
+      };
+      await waitForJobCompleted(f, scan.job_id);
+      const queried = await f.app.duplicates.query({});
+      const matchPair = queried.items.find((p) =>
+        p.literatures.some((s) => s.literature_id === id("doc-match-kept")),
+      )!;
+      const nomatchPair = queried.items.find((p) =>
+        p.literatures.some((s) => s.literature_id === id("doc-nomatch-kept")),
+      )!;
+
+      // Merge pair 1: document-only highlight rebinds cleanly to keptMatchedVersion.
+      const resMatched = (await executeMaintenance(f.app, "duplicates-merge", {
+        pair_id: matchPair.pair_id,
+        keep: id("doc-match-kept"),
+      })) as DuplicatesMergeResult;
+      expect(resMatched).toEqual({
+        pair_id: matchPair.pair_id,
+        kept: id("doc-match-kept"),
+        removed: id("doc-match-removed"),
+      });
+      const keptMarks1 = (await f.app.marks.query({
+        operation: "list",
+        request: { literature_id: id("doc-match-kept") },
+      })) as {
+        items: {
+          mark_id: string;
+          document: { document_version_id: string } | null;
+        }[];
+      };
+      expect(keptMarks1.items).toHaveLength(1);
+      expect(keptMarks1.items[0]!.mark_id).toBe(markMatched.mark_id);
+      expect(keptMarks1.items[0]!.document?.document_version_id).toBe(
+        keptMatchedVersion,
+      );
+      // Placing the rebound highlight onto kept's PDF succeeds (no mark-anchor-invalid).
+      const placed = await f.app.marks.manage({
+        operation: "place",
+        request: {
+          mark_id: markMatched.mark_id,
+          target: {
+            pdf: { sha256: pdfSha, page: 1, rects: [[10, 10, 40, 6]] },
+          },
+          similarity: 0.95,
+          method: MARK_LOCATE_METHOD,
+        },
+      });
+      expect(placed.places).toHaveLength(1);
+
+      // Merge pair 2: kept has no matching document version -> highlight stays on removed and is reported.
+      const resUnmatched = (await executeMaintenance(
+        f.app,
+        "duplicates-merge",
+        {
+          pair_id: nomatchPair.pair_id,
+          keep: id("doc-nomatch-kept"),
+        },
+      )) as DuplicatesMergeResult;
+      expect(resUnmatched).toEqual({
+        pair_id: nomatchPair.pair_id,
+        kept: id("doc-nomatch-kept"),
+        removed: id("doc-nomatch-removed"),
+        unmoved_marks: [markUnmatched.mark_id],
+      });
+      const keptMarks2 = (await f.app.marks.query({
+        operation: "list",
+        request: { literature_id: id("doc-nomatch-kept") },
+      })) as { items: unknown[] };
+      expect(keptMarks2.items).toEqual([]);
+      expect(
+        f.rows(
+          "SELECT literature_id,document_version_id FROM reading_marks WHERE mark_id=?",
+          markUnmatched.mark_id,
+        ),
+      ).toEqual([
+        {
+          literature_id: id("doc-nomatch-removed"),
+          document_version_id: removedUnmatchedVersion,
+        },
+      ]);
+
+      // Invariant: zero cross-literature document anchors across the whole catalog.
+      expect(
+        f.rows(
+          "SELECT r.mark_id FROM reading_marks r JOIN document_versions v USING(document_version_id) WHERE v.literature_id<>r.literature_id",
+        ),
+      ).toEqual([]);
+    } finally {
       await f.close();
     }
   });

@@ -346,6 +346,10 @@ function formatFailureMessage(
   }
 }
 
+export const MCP_TOOL_PAYLOAD_MAX_BYTES = 1024 * 1024 + 4096;
+export const MCP_PROOFREAD_SAVE_MAX_BYTES = 9 * 1024 * 1024;
+export const MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES = 768 * 1024;
+
 function result(value: unknown): CallToolResult {
   const structuredContent = { protocol_version: 1, result: value };
   const text = JSON.stringify(structuredContent);
@@ -1004,12 +1008,37 @@ export function createMcpServer(options: McpOptions = {}) {
         throw new ProductOperationError("archive-contract-obsolete");
       const validator = validators.get(name);
       if (!validator) throw new McpValidationError("unknown-tool");
-      if (
-        Buffer.byteLength(JSON.stringify(args)) >
-        (name === "proofread_save" ? 9 * 1024 * 1024 : 1024 * 1024 + 4096)
-      )
+      if (name === "import_bibliography" && typeof args.content === "string") {
+        const contentBytes = Buffer.byteLength(args.content, "utf8");
+        if (contentBytes > MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES)
+          throw new McpValidationError("invalid-request", [
+            {
+              path: "$.content",
+              reason: `exceeds UTF-8 byte limit (${contentBytes} bytes > ${MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES} bytes); split by complete records across calls`,
+            },
+          ]);
+      }
+      if (name === "add_literatures" && typeof args.text === "string") {
+        const textBytes = Buffer.byteLength(args.text, "utf8");
+        if (textBytes > MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES)
+          throw new McpValidationError("invalid-request", [
+            {
+              path: "$.text",
+              reason: `exceeds UTF-8 byte limit (${textBytes} bytes > ${MCP_BIBLIOGRAPHY_CONTENT_MAX_BYTES} bytes); split into smaller batches`,
+            },
+          ]);
+      }
+      const payloadBytes = Buffer.byteLength(JSON.stringify(args));
+      const payloadLimit =
+        name === "proofread_save"
+          ? MCP_PROOFREAD_SAVE_MAX_BYTES
+          : MCP_TOOL_PAYLOAD_MAX_BYTES;
+      if (payloadBytes > payloadLimit)
         throw new McpValidationError("invalid-request", [
-          { path: "$", reason: "payload exceeds size limit" },
+          {
+            path: "$",
+            reason: `payload exceeds size limit (${payloadBytes} bytes > ${payloadLimit} bytes); split large inputs across calls`,
+          },
         ]);
       if (!validator(args))
         throw new McpValidationError(
@@ -1135,9 +1164,14 @@ export function createMcpServer(options: McpOptions = {}) {
       if (stop.signal.aborted) unavailable();
       const validator = discoveryValidators?.get(name);
       if (!validator) throw new McpValidationError("unknown-tool");
-      if (Buffer.byteLength(JSON.stringify(args)) > 10 * 1024 * 1024)
+      const discoveryBytes = Buffer.byteLength(JSON.stringify(args));
+      const discoveryLimit = 10 * 1024 * 1024;
+      if (discoveryBytes > discoveryLimit)
         throw new McpValidationError("invalid-request", [
-          { path: "$", reason: "payload exceeds size limit" },
+          {
+            path: "$",
+            reason: `payload exceeds size limit (${discoveryBytes} bytes > ${discoveryLimit} bytes)`,
+          },
         ]);
       if (!validator(args))
         throw new McpValidationError(

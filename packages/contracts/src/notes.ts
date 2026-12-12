@@ -555,6 +555,14 @@ export function parseNoteExportAllPage(value: unknown): NoteExportAllPage {
   });
 }
 
+function escapeMarkdownLinkLabel(label: string): string {
+  return label.replace(/[\\[\]]/gu, "\\$&");
+}
+
+function escapeMarkdownLinkDestination(url: string): string {
+  return url.replace(/[\\()]/gu, "\\$&");
+}
+
 export function notesMarkdown(
   header: { readonly title: string; readonly byline: string },
   notes: readonly LiteratureNote[],
@@ -587,7 +595,9 @@ export function notesMarkdown(
     for (const file of attachments.files)
       lines.push(`- ${file.label} (${file.media_type}, sha256:${file.sha256})`);
     for (const link of attachments.links)
-      lines.push(`- [${link.label}](${link.url})`);
+      lines.push(
+        `- [${escapeMarkdownLinkLabel(link.label)}](${escapeMarkdownLinkDestination(link.url)})`,
+      );
   }
   return lines.join("\n") + "\n";
 }

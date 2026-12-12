@@ -189,7 +189,9 @@ export type NoteStorageCommand =
   | {
       readonly kind: "export-all";
       readonly after_literature_id: string | null;
+      readonly resume?: NoteExportAllResume | null;
       readonly limit: number;
+      readonly max_bytes?: number;
     }
   | {
       readonly kind: "create";
@@ -233,10 +235,25 @@ export interface NoteExportAllStorageEntry {
   readonly attachments: readonly NoteExportAllAttachment[];
 }
 
+export interface NoteExportAllResume {
+  readonly literature_id: LiteratureId;
+  readonly after_note_created_at: string;
+  readonly after_note_id: string;
+}
+
 export interface NoteExportAllStoragePage {
   readonly items: readonly NoteExportAllStorageEntry[];
   readonly more: boolean;
+  readonly next_resume?: NoteExportAllResume | null;
 }
+
+/**
+ * Per-page serialized byte budget for `export-all` so one page stays safely
+ * under the 4 MiB MCP response envelope even when a single paper holds many
+ * maximum-length notes.
+ */
+export const NOTES_EXPORT_ALL_MAX_BYTES = 3 * 1024 * 1024;
+const EXPORT_ALL_NOTE_CHUNK = 16;
 
 function fail(code: string, details?: Record<string, unknown>): never {
   throw Object.assign(new Error(code), {
@@ -1177,7 +1194,218 @@ function exportAllNotesPage(
   db: DatabaseSync,
   afterLiteratureId: string | null,
   limit: number,
+  resume: NoteExportAllResume | null = null,
+  maxBytes: number = NOTES_EXPORT_ALL_MAX_BYTES,
 ): NoteExportAllStoragePage {
+  const fetchMeta = db.prepare(
+    `SELECT title,publication_year
+     FROM literature_metadata
+     WHERE literature_id=?`,
+  );
+  const fetchIdentifiers = db.prepare(
+    `SELECT namespace,value
+     FROM literature_metadata_identifiers
+     WHERE literature_id=?
+       AND namespace IN ('doi','arxiv','pmid','pmcid')
+     ORDER BY ordinal`,
+  );
+  const fetchFileAttachments = db.prepare(
+    `SELECT att.label,att.media_type,a.size_bytes,a.sha256
+     FROM literature_attachments att
+     JOIN assets a ON a.asset_id=att.asset_id
+     WHERE att.literature_id=?
+       AND att.removed_at IS NULL
+     ORDER BY att.added_at DESC,att.attachment_id ASC`,
+  );
+  const fetchLinkAttachments = db.prepare(
+    `SELECT label,url
+     FROM literature_links
+     WHERE literature_id=?
+       AND removed_at IS NULL
+     ORDER BY added_at DESC,link_id ASC`,
+  );
+  const fetchNotesChunk = db.prepare(
+    `SELECT note_id,title,body,created_at,updated_at,created_by,updated_by,source_ref
+     FROM literature_notes
+     WHERE literature_id=?
+       AND removed_at IS NULL
+       AND (? IS NULL OR created_at > ? OR (created_at = ? AND note_id > ?))
+     ORDER BY created_at ASC,note_id ASC
+     LIMIT ?`,
+  );
+  const isVisibleLiterature = db.prepare(
+    `SELECT 1 FROM literatures l
+     WHERE l.literature_id=?
+       AND ${visibleLiteratureSql("l.literature_id")}
+     LIMIT 1`,
+  );
+
+  const loadHeader = (
+    id: LiteratureId,
+    includeAttachments: boolean,
+  ): {
+    identifiers: readonly { namespace: unknown; value: unknown }[];
+    title: string | null;
+    year: number | null;
+    attachments: readonly NoteExportAllAttachment[];
+    shellBytes: number;
+  } => {
+    const metaRow = fetchMeta.get(id) as
+      | { title: string | null; publication_year: number | null }
+      | undefined;
+    const title =
+      metaRow && metaRow.title !== null ? String(metaRow.title) : null;
+    const year =
+      metaRow && metaRow.publication_year !== null
+        ? Number(metaRow.publication_year)
+        : null;
+    const identifiers = (
+      fetchIdentifiers.all(id) as { namespace: unknown; value: unknown }[]
+    ).map((r) => ({ namespace: r.namespace, value: r.value }));
+    const attachments: NoteExportAllAttachment[] = [];
+    if (includeAttachments) {
+      for (const row of fetchFileAttachments.all(id) as Record<
+        string,
+        unknown
+      >[]) {
+        attachments.push({
+          kind: "file",
+          label: String(row.label),
+          media_type: String(row.media_type),
+          byte_size: Number(row.size_bytes),
+          sha256: String(row.sha256),
+        });
+      }
+      for (const row of fetchLinkAttachments.all(id) as Record<
+        string,
+        unknown
+      >[]) {
+        attachments.push({
+          kind: "link",
+          label: String(row.label),
+          url: String(row.url),
+        });
+      }
+    }
+    const shellBytes =
+      Buffer.byteLength(
+        JSON.stringify({
+          literature_id: id,
+          identifiers,
+          title,
+          year,
+          notes: [],
+          attachments,
+        }),
+      ) + 1;
+    return { identifiers, title, year, attachments, shellBytes };
+  };
+
+  const items: NoteExportAllStorageEntry[] = [];
+  let usedBytes = 0;
+
+  const packLiterature = (
+    id: LiteratureId,
+    startAfterNote: { created_at: string; note_id: string } | null,
+  ):
+    | { readonly kind: "done"; readonly added: boolean }
+    | { readonly kind: "split"; readonly next_resume: NoteExportAllResume }
+    | { readonly kind: "defer" } => {
+    const includeAttachments = startAfterNote === null;
+    const header = loadHeader(id, includeAttachments);
+    if (items.length > 0 && usedBytes + header.shellBytes > maxBytes) {
+      return { kind: "defer" };
+    }
+    const entryNotes: NoteExportAllNote[] = [];
+    let entryBytes = header.shellBytes;
+    let cursorCreatedAt: string | null = startAfterNote?.created_at ?? null;
+    let cursorNoteId: string | null = startAfterNote?.note_id ?? null;
+
+    while (true) {
+      const chunk = fetchNotesChunk.all(
+        id,
+        cursorCreatedAt,
+        cursorCreatedAt,
+        cursorCreatedAt,
+        cursorNoteId,
+        EXPORT_ALL_NOTE_CHUNK,
+      ) as Record<string, unknown>[];
+      if (!chunk.length) break;
+      for (const row of chunk) {
+        const note: NoteExportAllNote = {
+          note_id: String(row.note_id),
+          title: row.title === null ? null : String(row.title),
+          created_at: String(row.created_at),
+          updated_at: String(row.updated_at),
+          created_by_kind: noteAuthorKind(String(row.created_by)),
+          updated_by_kind: noteAuthorKind(String(row.updated_by)),
+          source_ref: row.source_ref === null ? null : String(row.source_ref),
+          body: String(row.body),
+        };
+        const noteBytes = Buffer.byteLength(JSON.stringify(note)) + 1;
+        if (
+          (items.length > 0 || entryNotes.length > 0) &&
+          usedBytes + entryBytes + noteBytes > maxBytes
+        ) {
+          if (entryNotes.length > 0) {
+            const lastNote = entryNotes.at(-1)!;
+            items.push({
+              literature_id: id,
+              identifiers: header.identifiers,
+              title: header.title,
+              year: header.year,
+              notes: entryNotes,
+              attachments: header.attachments,
+            });
+            return {
+              kind: "split",
+              next_resume: {
+                literature_id: id,
+                after_note_created_at: lastNote.created_at,
+                after_note_id: lastNote.note_id,
+              },
+            };
+          }
+          return { kind: "defer" };
+        }
+        entryNotes.push(note);
+        entryBytes += noteBytes;
+        cursorCreatedAt = note.created_at;
+        cursorNoteId = note.note_id;
+      }
+      if (chunk.length < EXPORT_ALL_NOTE_CHUNK) break;
+    }
+
+    if (startAfterNote !== null && entryNotes.length === 0) {
+      return { kind: "done", added: false };
+    }
+    items.push({
+      literature_id: id,
+      identifiers: header.identifiers,
+      title: header.title,
+      year: header.year,
+      notes: entryNotes,
+      attachments: header.attachments,
+    });
+    usedBytes += entryBytes;
+    return { kind: "done", added: true };
+  };
+
+  let effectiveAfter = afterLiteratureId;
+  if (resume) {
+    if (isVisibleLiterature.get(resume.literature_id)) {
+      const outcome = packLiterature(resume.literature_id, {
+        created_at: resume.after_note_created_at,
+        note_id: resume.after_note_id,
+      });
+      if (outcome.kind === "split") {
+        return { items, more: true, next_resume: outcome.next_resume };
+      }
+    }
+    effectiveAfter = resume.literature_id;
+  }
+
+  const remainingLimit = limit - items.length;
   const rows = db
     .prepare(
       `SELECT u.literature_id
@@ -1193,138 +1421,30 @@ function exportAllNotesPage(
        ORDER BY u.literature_id ASC
        LIMIT ?`,
     )
-    .all(afterLiteratureId, afterLiteratureId, limit + 1) as {
+    .all(effectiveAfter, effectiveAfter, remainingLimit + 1) as {
     literature_id: string;
   }[];
-  const more = rows.length > limit;
-  const ids = rows.slice(0, limit).map((r) => String(r.literature_id));
-  if (!ids.length) return { items: [], more: false };
-  const idsJson = JSON.stringify(ids);
 
-  const metaById = new Map<
-    string,
-    { title: string | null; year: number | null }
-  >();
-  for (const row of db
-    .prepare(
-      `SELECT literature_id,title,publication_year
-       FROM literature_metadata
-       WHERE literature_id IN (SELECT value FROM json_each(?))`,
-    )
-    .all(idsJson) as {
-    literature_id: string;
-    title: string | null;
-    publication_year: number | null;
-  }[]) {
-    metaById.set(String(row.literature_id), {
-      title: row.title === null ? null : String(row.title),
-      year: row.publication_year === null ? null : Number(row.publication_year),
-    });
+  if (remainingLimit === 0) {
+    return { items, more: rows.length > 0, next_resume: null };
   }
 
-  const identifiersById = new Map<
-    string,
-    { namespace: unknown; value: unknown }[]
-  >();
-  for (const row of db
-    .prepare(
-      `SELECT literature_id,namespace,value
-       FROM literature_metadata_identifiers
-       WHERE literature_id IN (SELECT value FROM json_each(?))
-         AND namespace IN ('doi','arxiv','pmid','pmcid')
-       ORDER BY literature_id,ordinal`,
-    )
-    .all(idsJson) as {
-    literature_id: string;
-    namespace: unknown;
-    value: unknown;
-  }[]) {
-    const id = String(row.literature_id);
-    const list = identifiersById.get(id) ?? [];
-    list.push({ namespace: row.namespace, value: row.value });
-    identifiersById.set(id, list);
+  const candidateIds = rows
+    .slice(0, remainingLimit)
+    .map((r) => String(r.literature_id) as LiteratureId);
+  const hasMoreAfterCandidates = rows.length > remainingLimit;
+
+  for (const id of candidateIds) {
+    const outcome = packLiterature(id, null);
+    if (outcome.kind === "split") {
+      return { items, more: true, next_resume: outcome.next_resume };
+    }
+    if (outcome.kind === "defer") {
+      return { items, more: true, next_resume: null };
+    }
   }
 
-  const notesById = new Map<string, NoteExportAllNote[]>();
-  for (const row of db
-    .prepare(
-      `SELECT note_id,literature_id,title,body,created_at,updated_at,created_by,updated_by,source_ref
-       FROM literature_notes
-       WHERE literature_id IN (SELECT value FROM json_each(?))
-         AND removed_at IS NULL
-       ORDER BY literature_id,created_at ASC,note_id ASC`,
-    )
-    .all(idsJson) as Record<string, unknown>[]) {
-    const id = String(row.literature_id);
-    const list = notesById.get(id) ?? [];
-    list.push({
-      note_id: String(row.note_id),
-      title: row.title === null ? null : String(row.title),
-      created_at: String(row.created_at),
-      updated_at: String(row.updated_at),
-      created_by_kind: noteAuthorKind(String(row.created_by)),
-      updated_by_kind: noteAuthorKind(String(row.updated_by)),
-      source_ref: row.source_ref === null ? null : String(row.source_ref),
-      body: String(row.body),
-    });
-    notesById.set(id, list);
-  }
-
-  const attachmentsById = new Map<string, NoteExportAllAttachment[]>();
-  for (const row of db
-    .prepare(
-      `SELECT att.literature_id,att.label,att.media_type,a.size_bytes,a.sha256
-       FROM literature_attachments att
-       JOIN assets a ON a.asset_id=att.asset_id
-       WHERE att.literature_id IN (SELECT value FROM json_each(?))
-         AND att.removed_at IS NULL
-       ORDER BY att.literature_id,att.added_at DESC,att.attachment_id ASC`,
-    )
-    .all(idsJson) as Record<string, unknown>[]) {
-    const id = String(row.literature_id);
-    const list = attachmentsById.get(id) ?? [];
-    list.push({
-      kind: "file",
-      label: String(row.label),
-      media_type: String(row.media_type),
-      byte_size: Number(row.size_bytes),
-      sha256: String(row.sha256),
-    });
-    attachmentsById.set(id, list);
-  }
-  for (const row of db
-    .prepare(
-      `SELECT literature_id,label,url
-       FROM literature_links
-       WHERE literature_id IN (SELECT value FROM json_each(?))
-         AND removed_at IS NULL
-       ORDER BY literature_id,added_at DESC,link_id ASC`,
-    )
-    .all(idsJson) as Record<string, unknown>[]) {
-    const id = String(row.literature_id);
-    const list = attachmentsById.get(id) ?? [];
-    list.push({
-      kind: "link",
-      label: String(row.label),
-      url: String(row.url),
-    });
-    attachmentsById.set(id, list);
-  }
-
-  return {
-    items: ids.map((id) => {
-      const meta = metaById.get(id);
-      return {
-        literature_id: id as LiteratureId,
-        identifiers: identifiersById.get(id) ?? [],
-        title: meta?.title ?? null,
-        year: meta?.year ?? null,
-        notes: notesById.get(id) ?? [],
-        attachments: attachmentsById.get(id) ?? [],
-      };
-    }),
-    more,
-  };
+  return { items, more: hasMoreAfterCandidates, next_resume: null };
 }
 
 export function runNoteStorage(
@@ -1409,7 +1529,13 @@ export function runNoteStorage(
     });
   if (command.kind === "export-all")
     return read(db, () =>
-      exportAllNotesPage(db, command.after_literature_id, command.limit),
+      exportAllNotesPage(
+        db,
+        command.after_literature_id,
+        command.limit,
+        command.resume ?? null,
+        command.max_bytes ?? NOTES_EXPORT_ALL_MAX_BYTES,
+      ),
     );
 
   beginCatalogWrite(db);

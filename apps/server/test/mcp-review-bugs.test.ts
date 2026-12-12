@@ -444,4 +444,188 @@ describe("MCP and task review bug regressions (Task 25)", () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  it("B04: paginates MCP notes_query export-all within byte budget even when one paper holds >4 MiB of legal notes", async () => {
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-b04-"));
+    const app = await createApplication(home);
+    const queryApp = await createQueryApplication(home);
+    const mcp = createMcpServer({
+      home,
+      maintenance: true,
+      application: app,
+      query: queryApp,
+    });
+    const client = new Client({ name: "b04-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.server.connect(serverTransport);
+      await client.connect(clientTransport);
+
+      const imported = await app.importSessions.importBibliography(
+        Buffer.from(
+          [
+            "@article{big,title={Large Note Paper},doi={10.5555/b04-big}}",
+            "@article{small,title={Following Paper},doi={10.5555/b04-small}}",
+          ].join("\n"),
+        ),
+        "bibtex",
+        "b04.bib",
+        "web",
+      );
+      const [litA, litB] = imported.items.map((i) => i.literature_id!);
+      await executeMaintenance(app, "attachments", {
+        operation: "add-link",
+        request: {
+          literature_id: litA!,
+          url: "https://example.invalid/supp",
+          label: "Supplement",
+        },
+      });
+      // 7 legal notes of 200,000 CJK chars each (~4.2 MiB total UTF-8, above MCP 4 MiB cap).
+      const bigBody = "测".repeat(200_000);
+      const expectedNoteIdsA: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const created = (await executeMaintenance(app, "notes", {
+          operation: "create",
+          request: {
+            literature_id: litA!,
+            title: `Big note ${i + 1}`,
+            body: bigBody,
+          },
+        })) as { note_id: string };
+        expectedNoteIdsA.push(created.note_id);
+      }
+      const noteB = (await executeMaintenance(app, "notes", {
+        operation: "create",
+        request: {
+          literature_id: litB!,
+          title: "Small note",
+          body: "Short note body.",
+        },
+      })) as { note_id: string };
+
+      const exportedNotesByLit = new Map<string, string[]>();
+      const exportedLinksByLit = new Map<string, number>();
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const res = await client.callTool({
+          name: "notes_query",
+          arguments: {
+            operation: "export-all",
+            request: { cursor, limit: 1 },
+          },
+        });
+        expect(res.isError, JSON.stringify(res.structuredContent)).not.toBe(
+          true,
+        );
+        pages++;
+        const payload = (
+          res.structuredContent as {
+            result: {
+              literatures: {
+                literature_id: string;
+                notes: { note_id: string; body: string }[];
+                attachments: unknown[];
+              }[];
+              next_cursor: string | null;
+            };
+          }
+        ).result;
+        for (const entry of payload.literatures) {
+          const list = exportedNotesByLit.get(entry.literature_id) ?? [];
+          for (const n of entry.notes) list.push(n.note_id);
+          exportedNotesByLit.set(entry.literature_id, list);
+          exportedLinksByLit.set(
+            entry.literature_id,
+            (exportedLinksByLit.get(entry.literature_id) ?? 0) +
+              entry.attachments.length,
+          );
+        }
+        cursor = payload.next_cursor;
+        expect(pages).toBeLessThan(15);
+      } while (cursor !== null);
+
+      expect(pages).toBeGreaterThanOrEqual(3);
+      expect(exportedNotesByLit.get(litA!)).toEqual(expectedNoteIdsA);
+      expect(exportedLinksByLit.get(litA!)).toBe(1);
+      expect(exportedNotesByLit.get(litB!)).toEqual([noteB.note_id]);
+    } finally {
+      await client.close();
+      await mcp.close();
+      await queryApp.close();
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("B11: enforces and documents UTF-8 byte limits on MCP import_bibliography with explicit byte counts", async () => {
+    const tool = MAINTENANCE_TOOLS.find(
+      (item) => item.name === "import_bibliography",
+    )!;
+    expect(tool.description).toContain("786,432 bytes");
+    expect(tool.description).not.toContain("786,432 chars");
+    expect(tool.description.length).toBeLessThanOrEqual(400);
+
+    const home = await mkdtemp(join(tmpdir(), "sciretriever-mcp-b11-"));
+    const app = await createApplication(home);
+    const queryApp = await createQueryApplication(home);
+    const mcp = createMcpServer({
+      home,
+      maintenance: true,
+      application: app,
+      query: queryApp,
+    });
+    const client = new Client({ name: "b11-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.server.connect(serverTransport);
+      await client.connect(clientTransport);
+
+      // 300,000 CJK chars (< 786,432 chars, but 900,000 UTF-8 bytes > 786,432 bytes).
+      const oversizedCjk = `@article{cn,title={${"文".repeat(300_000)}}}`;
+      expect(oversizedCjk.length).toBeLessThan(786_432);
+      expect(Buffer.byteLength(oversizedCjk, "utf8")).toBeGreaterThan(786_432);
+
+      const rejected = await client.callTool({
+        name: "import_bibliography",
+        arguments: { format: "bibtex", content: oversizedCjk },
+      });
+      expect(rejected.isError).toBe(true);
+      const failure = (
+        rejected.structuredContent as {
+          result: {
+            failure: {
+              code: string;
+              fields?: { path: string; reason: string }[];
+            };
+          };
+        }
+      ).result.failure;
+      expect(failure.code).toBe("invalid-request");
+      expect(failure.fields).toEqual([
+        expect.objectContaining({
+          path: "$.content",
+          reason: expect.stringContaining("786432 bytes"),
+        }),
+      ]);
+
+      // Valid Chinese bibliography within 786,432 UTF-8 bytes succeeds.
+      const validCjk =
+        "@article{ok,title={中文书目容量测试},doi={10.5555/b11-cjk}}";
+      const accepted = await client.callTool({
+        name: "import_bibliography",
+        arguments: { format: "bibtex", content: validCjk },
+      });
+      expect(accepted.isError).not.toBe(true);
+    } finally {
+      await client.close();
+      await mcp.close();
+      await queryApp.close();
+      await app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });

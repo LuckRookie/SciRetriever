@@ -210,4 +210,67 @@ describe("reading marks PDF continuation contract", () => {
     );
     expect(md).toContain("  跨页结论 #关键");
   });
+
+  it("rejects highlights without anchors or quote and regions without a PDF anchor in parseReadingMark", () => {
+    const base = {
+      mark_id: MARK_ID,
+      literature_id: LIT_ID,
+      color: "yellow",
+      note: "",
+      tags: [],
+      quote: "A quoted sentence.",
+      quote_prefix: "",
+      quote_suffix: "",
+      pdf: null,
+      document: null,
+      created_at: AT,
+      updated_at: AT,
+      deleted_at: null,
+      places: [],
+    };
+    // Highlight missing both anchors is rejected.
+    expect(() => parseReadingMark({ ...base, kind: "highlight" })).toThrow(
+      ContractValidationError,
+    );
+    // Highlight with blank quote is rejected even when anchored.
+    expect(() =>
+      parseReadingMark({
+        ...base,
+        kind: "highlight",
+        quote: "   ",
+        document: {
+          document_version_id: "00000000-0000-0000-0000-000000000004",
+          start_utf8: 0,
+          end_utf8: 10,
+        },
+      }),
+    ).toThrow(ContractValidationError);
+    // Region without PDF anchor is rejected (both null, or only document anchor).
+    expect(() =>
+      parseReadingMark({ ...base, kind: "region", quote: "" }),
+    ).toThrow(ContractValidationError);
+    expect(() =>
+      parseReadingMark({
+        ...base,
+        kind: "region",
+        quote: "",
+        document: {
+          document_version_id: "00000000-0000-0000-0000-000000000004",
+          start_utf8: 0,
+          end_utf8: 10,
+        },
+      }),
+    ).toThrow(ContractValidationError);
+    // Valid document-only highlight with non-empty quote still parses (even with empty places).
+    const docHighlight = parseReadingMark({
+      ...base,
+      kind: "highlight",
+      document: {
+        document_version_id: "00000000-0000-0000-0000-000000000004",
+        start_utf8: 0,
+        end_utf8: 18,
+      },
+    });
+    expect(docHighlight.document?.end_utf8).toBe(18);
+  });
 });

@@ -20,6 +20,10 @@ import {
   parseLibraryQuery,
   parseLiteratureSearchItem,
   parseLiteratureDetail,
+  encodeCursor,
+  decodeCursor,
+  notesMarkdown,
+  validateAttachmentUrl,
 } from "../src/index.js";
 
 const fixture = JSON.parse(
@@ -717,5 +721,127 @@ describe("database completion report contract", () => {
       ),
       parseDatabaseCompletionReport,
     );
+  });
+});
+
+/** Minimal CommonMark §6.3 inline link parser for `- [label](dest)` lines. */
+function parseCommonMarkBulletLink(line: string): {
+  label: string;
+  url: string;
+} {
+  expect(line.startsWith("- [")).toBe(true);
+  let i = 3;
+  let label = "";
+  let brackets = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (
+      ch === "\\" &&
+      i + 1 < line.length &&
+      /[\\[\]()`*_~!]/.test(line[i + 1]!)
+    ) {
+      label += line[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (ch === "[") {
+      brackets++;
+      label += ch;
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      if (brackets === 0) break;
+      brackets--;
+      label += ch;
+      i++;
+      continue;
+    }
+    label += ch;
+    i++;
+  }
+  expect(line.slice(i, i + 2)).toBe("](");
+  i += 2;
+  let url = "";
+  let parens = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "\\" && i + 1 < line.length && /[\\()]/.test(line[i + 1]!)) {
+      url += line[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (ch === "(") {
+      parens++;
+      url += ch;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parens === 0) break;
+      parens--;
+      url += ch;
+      i++;
+      continue;
+    }
+    url += ch;
+    i++;
+  }
+  expect(i).toBe(line.length - 1);
+  expect(line[i]).toBe(")");
+  return { label, url };
+}
+
+describe("notesMarkdown attachment link escaping", () => {
+  it("escapes link destinations and labels so CommonMark re-parsing recovers exact values while leaving note bodies verbatim", () => {
+    const links = [
+      { label: "Unmatched paren", url: "https://example.invalid/a)b" },
+      { label: "Balanced (parens)", url: "https://example.invalid/x(1)y" },
+      { label: "[PDF] 补充材料", url: "https://example.invalid/补充(1)" },
+      {
+        label: "Backslash \\ and [unclosed",
+        url: "https://example.invalid/p\\q)r(s",
+      },
+    ];
+    for (const link of links) {
+      expect(validateAttachmentUrl(link.url)).toBe(link.url);
+    }
+    const rawBody =
+      "Note body keeps [raw](https://example.invalid/a)b) intact.";
+    const md = notesMarkdown(
+      { title: "Test Paper", byline: "Author · 2026" },
+      [
+        {
+          note_id: "00000000-0000-4000-8000-000000000010",
+          literature_id: "00000000-0000-4000-8000-000000000011",
+          title: "Note 1",
+          display_title: "Note 1",
+          body: rawBody,
+          body_preview: rawBody,
+          body_bytes: Buffer.byteLength(rawBody),
+          created_at: "2026-12-12T00:00:00.000Z",
+          updated_at: "2026-12-12T00:00:00.000Z",
+          created_by_kind: "human",
+          updated_by_kind: "human",
+          revision: 1,
+          source_ref: null,
+        },
+      ],
+      { files: [], links },
+    );
+    expect(md).toContain(rawBody);
+    const attachmentLines = md
+      .split("\n")
+      .slice(md.split("\n").indexOf("## 附件") + 2)
+      .filter((line) => line.startsWith("- "));
+    expect(attachmentLines).toHaveLength(links.length);
+    expect(attachmentLines.map(parseCommonMarkBulletLink)).toEqual(links);
+  });
+
+  it("round-trips encodeCursor and decodeCursor across all base64url padding remainders", async () => {
+    for (const s of ["a", "ab", "abc", "abcd"]) {
+      const encoded = await encodeCursor("notes-export", { after: s });
+      expect(await decodeCursor(encoded, "notes-export")).toEqual({ after: s });
+    }
   });
 });

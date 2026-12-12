@@ -12,6 +12,7 @@ import {
   parseLiteratureNote,
   parseLiteratureNoteSummary,
   parseNoteExportAllPage,
+  parseNoteId,
   parseNoteOperation,
   parseUtcTimestamp,
   tagRecord,
@@ -25,7 +26,10 @@ import {
   type NoteRevisionConflictDetails,
 } from "@sciretriever/contracts";
 import { activityContext } from "../logging/activity.js";
-import type { NoteExportAllStoragePage } from "../storage/sqlite/attachments-engine.js";
+import type {
+  NoteExportAllResume,
+  NoteExportAllStoragePage,
+} from "../storage/sqlite/attachments-engine.js";
 import type { SqliteWorker } from "../storage/sqlite/worker.js";
 
 export class NoteError extends Error {
@@ -157,36 +161,65 @@ export class NoteService {
     signal?: AbortSignal,
   ): Promise<NoteExportAllPage> {
     let after: string | null = null;
+    let resume: NoteExportAllResume | null = null;
     let exported_at = new Date().toISOString();
     if (request.cursor !== null) {
-      const r = tagRecord(await decodeCursor(request.cursor, "notes-export"), [
-        "after",
-        "exported_at",
-      ]);
-      after = parseLiteratureId(r.after);
-      exported_at = parseUtcTimestamp(r.exported_at);
+      const decoded = await decodeCursor(request.cursor, "notes-export");
+      if (
+        decoded &&
+        typeof decoded === "object" &&
+        !Array.isArray(decoded) &&
+        Object.hasOwn(decoded, "note_id")
+      ) {
+        const r = tagRecord(decoded, [
+          "after",
+          "note_at",
+          "note_id",
+          "exported_at",
+        ]);
+        const literature_id = parseLiteratureId(r.after);
+        resume = {
+          literature_id,
+          after_note_created_at: parseUtcTimestamp(r.note_at),
+          after_note_id: parseNoteId(r.note_id),
+        };
+        after = literature_id;
+        exported_at = parseUtcTimestamp(r.exported_at);
+      } else {
+        const r = tagRecord(decoded, ["after", "exported_at"]);
+        after = parseLiteratureId(r.after);
+        exported_at = parseUtcTimestamp(r.exported_at);
+      }
     }
     const raw = (await this.database.notes(
       {
         kind: "export-all",
         after_literature_id: after,
+        resume,
         limit: request.limit,
       },
       signal,
     )) as NoteExportAllStoragePage;
     const last = raw.items.at(-1);
+    const next_cursor = raw.next_resume
+      ? await encodeCursor("notes-export", {
+          after: raw.next_resume.literature_id,
+          note_at: raw.next_resume.after_note_created_at,
+          note_id: raw.next_resume.after_note_id,
+          exported_at,
+        })
+      : raw.more && last
+        ? await encodeCursor("notes-export", {
+            after: last.literature_id,
+            exported_at,
+          })
+        : null;
     return parseNoteExportAllPage({
       format: NOTES_EXPORT_FORMAT,
       version: 1,
       exported_at,
       literatures: raw.items,
-      next_cursor:
-        raw.more && last
-          ? await encodeCursor("notes-export", {
-              after: last.literature_id,
-              exported_at,
-            })
-          : null,
+      next_cursor,
     });
   }
 

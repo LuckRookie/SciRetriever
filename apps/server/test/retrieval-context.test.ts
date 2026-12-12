@@ -1661,4 +1661,60 @@ describe("explicit retrieval projection and bounded Context", () => {
       await env.close();
     }
   }, 30_000);
+
+  it("computes documentCoverage only once per searchSession including multi-item mixed-context retrieval", async () => {
+    const env = await fixture(true);
+    let query: Awaited<ReturnType<typeof createQueryApplication>> | undefined;
+    const spy = vi.spyOn(RetrievalStorageClient.prototype, "documentCoverage");
+    try {
+      env.setText(
+        `# Results\n${Array.from({ length: 6 }, (_, i) => `Dose measurement paragraph ${i + 1}.\n\n`).join("")}`,
+      );
+      await correctedDocumentFixture(env.app).parseDocuments({
+        literature_id: FIXTURE_LITERATURE.literature_id,
+        asset_id: env.asset!.asset_id,
+        asset_sha256: env.asset!.sha256,
+        mode: "reparse",
+        expected_default_revision: null,
+      });
+      await env.app.maintenance!.rebuildIndex();
+      query = await createQueryApplication(env.home);
+
+      // 1. Mixed-context search pulls 4 items via 1-item searchMaterial calls,
+      //    yet invokes documentCoverage only once.
+      spy.mockClear();
+      const mixed = await query.knowledgeContext!.search({
+        schema_version: 3,
+        query: "dose",
+        scope: { kind: "library" },
+        kinds: ["document", "metadata", "knowledge"],
+        versions: { kind: "default" },
+        budget: { max_items: 4, max_bytes: 262_144, token_limit: null },
+        continuation: null,
+      });
+      expect(mixed.items).toHaveLength(4);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // 2. Direct searchSession paging across 3 pages also reuses documentCoverage.
+      spy.mockClear();
+      const sessionSearch = query.context!.searchSession();
+      let continuation: string | null = null;
+      for (let page = 0; page < 3; page++) {
+        const res = await sessionSearch({
+          ...request(["document"]),
+          query: "dose",
+          budget: { max_items: 1, max_bytes: 262_144, token_limit: null },
+          continuation,
+        });
+        expect(res.items).toHaveLength(1);
+        continuation = res.continuation;
+        expect(continuation).not.toBeNull();
+      }
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+      await query?.close();
+      await env.close();
+    }
+  }, 30_000);
 });

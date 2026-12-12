@@ -58,6 +58,7 @@ export interface DuplicatesMergeResult {
   readonly pair_id: string;
   readonly kept: LiteratureId;
   readonly removed: LiteratureId;
+  readonly unmoved_marks?: readonly string[];
 }
 
 export type DuplicateScanOperationRequest = Readonly<Record<string, never>>;

@@ -265,6 +265,21 @@ export function markTags(note: string): string[] {
 const optional = (r: Record<string, unknown>, keys: readonly string[]) => {
   for (const key of Object.keys(r)) if (!keys.includes(key)) fail();
 };
+function assertValidMarkAnchors(
+  markKind: MarkKind,
+  quote: string,
+  pdf: MarkPdfAnchor | null,
+  document: MarkDocumentAnchor | null,
+): void {
+  // A region lives on a single PDF page; a highlight needs its words and a place.
+  if (
+    markKind === "region"
+      ? !pdf || pdf.continued !== undefined
+      : !quote.trim() || (!pdf && !document)
+  )
+    fail();
+}
+
 export function parseMarkOperation(value: unknown): MarkOperation {
   const e = tagRecord(value, ["operation", "request"]),
     op = e.operation;
@@ -323,13 +338,7 @@ export function parseMarkOperation(value: unknown): MarkOperation {
       document =
         r.document == null ? null : parseMarkDocumentAnchor(r.document),
       quote = text(r.quote ?? "", MARK_LIMITS.quote);
-    // A region lives on a single PDF page; a highlight needs its words and a place.
-    if (
-      markKind === "region"
-        ? !pdf || pdf.continued !== undefined
-        : !quote.trim() || (!pdf && !document)
-    )
-      fail();
+    assertValidMarkAnchors(markKind, quote, pdf, document);
     return {
       operation: op,
       request: {
@@ -392,8 +401,11 @@ export function parseReadingMark(value: unknown): ReadingMark {
   )
     fail();
   const markKind = kind(r.kind);
+  const quote = text(r.quote, MARK_LIMITS.quote);
   const pdf = r.pdf === null ? null : parseMarkPdfAnchor(r.pdf);
-  if (markKind === "region" && pdf?.continued !== undefined) fail();
+  const document =
+    r.document === null ? null : parseMarkDocumentAnchor(r.document);
+  assertValidMarkAnchors(markKind, quote, pdf, document);
   return Object.freeze({
     mark_id: parseMarkId(r.mark_id),
     literature_id: parseLiteratureId(r.literature_id),
@@ -401,11 +413,11 @@ export function parseReadingMark(value: unknown): ReadingMark {
     color: color(r.color),
     note,
     tags: Object.freeze(markTags(note)),
-    quote: text(r.quote, MARK_LIMITS.quote),
+    quote,
     quote_prefix: text(r.quote_prefix, MARK_LIMITS.context),
     quote_suffix: text(r.quote_suffix, MARK_LIMITS.context),
     pdf,
-    document: r.document === null ? null : parseMarkDocumentAnchor(r.document),
+    document,
     created_at: parseUtcTimestamp(r.created_at),
     updated_at: parseUtcTimestamp(r.updated_at),
     deleted_at: r.deleted_at === null ? null : parseUtcTimestamp(r.deleted_at),

@@ -683,7 +683,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "notes_query",
-    "List, read, or export Markdown notes attached to papers. list: {literature_id, include_removed?}; read: {note_id}; export: {literature_id, format: markdown|json}; export-all: {cursor, limit}. Does not write.",
+    "List, read, or export Markdown notes attached to papers. list: {literature_id, include_removed?}; read: {note_id}; export: {literature_id, format: markdown|json}; export-all: {cursor, limit} (byte-budgeted; follow next_cursor to continue large papers). Does not write.",
     object({
       operation: { enum: ["list", "read", "export", "export-all"] },
       request: { type: "object" },
@@ -1410,7 +1410,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "import_bibliography",
-    "Synchronously import bibliography text into the library without PDF acquisition. Pass content (<=786,432 chars) and optional format (bibtex, biblatex, ris, csl-json, endnote-tagged, endnote-xml, noteexpress) or file_name for auto-detection. Returns intake_batch_id and created/matched/rejected counts.",
+    "Synchronously import bibliography text without PDF acquisition. Pass UTF-8 content (<=786,432 bytes; serialized arguments <=1,052,672 bytes; split larger files by complete records) and optional format (bibtex, biblatex, ris, csl-json, endnote-tagged, endnote-xml, noteexpress) or file_name. Returns intake_batch_id and created/matched/rejected counts.",
     object(
       {
         format: {
@@ -1433,7 +1433,7 @@ export const MAINTENANCE_TOOLS: readonly Tool[] = [
   ),
   tool(
     "add_literatures",
-    "Add papers synchronously by DOI/URL/arXiv/PMID/title (text or lines, <=200 lines) or from one parsed reference (from_reference: {literature_id, reference_id, doi?}); pass exactly one. Queries configured metadata sources only (no model/PDF download). Returns added papers and not_added items with reasons/candidates, or {outcome, literature_id, batch_id, title}.",
+    "Add papers synchronously by DOI/URL/arXiv/PMID/title (text <=786,432 UTF-8 bytes or lines <=200 lines) or from one parsed reference (from_reference: {literature_id, reference_id, doi?}); pass exactly one. Queries configured metadata sources only (no model/PDF download). Returns added papers and not_added items, or {outcome, literature_id, batch_id, title}.",
     object(
       {
         text: { type: "string", minLength: 1, maxLength: 786432 },

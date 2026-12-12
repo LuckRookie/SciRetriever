@@ -2155,7 +2155,8 @@ function base64Url(value: Uint8Array): string {
 }
 function fromBase64Url(value: string): Uint8Array {
   const binary = atob(
-    value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(-value.length % 4),
+    value.replace(/-/g, "+").replace(/_/g, "/") +
+      "=".repeat((4 - (value.length % 4)) % 4),
   );
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }

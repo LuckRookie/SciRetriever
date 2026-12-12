@@ -180,6 +180,8 @@ export interface MaterialIndexSnapshot {
 interface MaterialSearchWindow {
   key: string;
   result?: Awaited<ReturnType<RetrievalStorageClient["search"]>>;
+  coverageKey: string;
+  coverage?: MaterialContextBundle["gaps"];
 }
 function check(signal?: AbortSignal): void {
   if (signal?.aborted) throw new MaterialContextError("context-cancelled");
@@ -253,9 +255,9 @@ export class MaterialContextService {
   search(value: unknown, signal?: AbortSignal): Promise<MaterialContextBundle> {
     return this.startSearch(value, signal);
   }
-  /** Reuse rankings while assembling one mixed-context response. */
+  /** Reuse rankings and coverage while assembling one mixed-context response or session. */
   searchSession() {
-    const window: MaterialSearchWindow = { key: "" };
+    const window: MaterialSearchWindow = { key: "", coverageKey: "" };
     return (value: unknown, signal?: AbortSignal) =>
       this.startSearch(value, signal, window);
   }
@@ -336,25 +338,44 @@ export class MaterialContextService {
         throw new MaterialContextError("context-cursor-invalid");
       const scope =
         request.scope.kind === "library" ? [] : request.scope.literature_ids;
-      let coverage: MaterialContextBundle["gaps"];
-      try {
-        coverage = await this.storage!.documentCoverage(
+      const explicitDocuments =
+        request.versions.kind === "default" ? null : request.versions.documents;
+      const includeDocumentGaps = request.kinds.includes("document");
+      const loadCoverage = async (): Promise<MaterialContextBundle["gaps"]> => {
+        const compute = async (): Promise<MaterialContextBundle["gaps"]> => {
+          try {
+            return await this.storage!.documentCoverage(
+              scope,
+              explicitDocuments,
+              includeDocumentGaps,
+            );
+          } catch (error) {
+            if (
+              !(error instanceof RetrievalStorageError) ||
+              error.code !== "index-stale"
+            )
+              throw error;
+            if (initial.source_revision === generation.source_revision)
+              throw new MaterialContextError("context-source-integrity");
+            return [{ code: "index-stale", literature_id: null }];
+          }
+        };
+        if (!window) return compute();
+        const key = JSON.stringify([
+          initial.state_token,
+          initial.source_revision,
+          generation.generation_id,
           scope,
-          request.versions.kind === "default"
-            ? null
-            : request.versions.documents,
-          request.kinds.includes("document"),
-        );
-      } catch (error) {
-        if (
-          !(error instanceof RetrievalStorageError) ||
-          error.code !== "index-stale"
-        )
-          throw error;
-        if (initial.source_revision === generation.source_revision)
-          throw new MaterialContextError("context-source-integrity");
-        coverage = [{ code: "index-stale", literature_id: null }];
-      }
+          explicitDocuments,
+          includeDocumentGaps,
+        ]);
+        if (window.coverageKey !== key || window.coverage === undefined) {
+          window.coverage = await compute();
+          window.coverageKey = key;
+        }
+        return window.coverage;
+      };
+      const coverage = await loadCoverage();
       const terms = queryTerms(request.query);
       const versions =
         request.versions.kind === "default"

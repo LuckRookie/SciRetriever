@@ -184,6 +184,9 @@ export function executeMaintenance(
               pair_id: merged.pair_id,
               kept: merged.kept,
               removed: merged.removed,
+              ...(merged.unmoved_marks?.length
+                ? { unmoved_marks: merged.unmoved_marks }
+                : {}),
             };
           } catch (cause) {
             if (
