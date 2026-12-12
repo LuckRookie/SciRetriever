@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
 import {
@@ -12,7 +14,10 @@ import {
   parseReference,
   type ImportRecord,
 } from "@sciretriever/contracts";
-import { createQueryApplication } from "../src/bootstrap/application.js";
+import {
+  createApplication,
+  createQueryApplication,
+} from "../src/bootstrap/application.js";
 import { startIntake, finishIntake } from "../src/literature/intake.js";
 import { runFolderStorage } from "../src/storage/sqlite/folder-engine.js";
 import { runIntakeWithdrawal } from "../src/storage/sqlite/intake-withdrawal-engine.js";
@@ -1538,5 +1543,282 @@ it("protects literatures with post-import or edited notes as annotated while wit
     });
   } finally {
     await f.close();
+  }
+});
+
+it("protects literatures with post-import attachments or links as annotated while withdrawing batch-imported and removed ones", async () => {
+  const home = await mkdtemp(
+    join(tmpdir(), "sciretriever-intake-withdrawal-att-"),
+  );
+  const app = await createApplication(home, {
+    indexRefreshIntervalMs: null,
+    metadata: { lookup_ports: [] },
+    importSessions: { maintain: false },
+  });
+  const db = new DatabaseSync(join(home, "catalog.sqlite"));
+  db.exec("PRAGMA foreign_keys=ON");
+  try {
+    // 1. Named batch: post-import attachment, post-import link, batch-imported attachment+link, and removed attachment+link.
+    const namedSession = await app.importSessions.create(
+      {
+        format: "records",
+        source: {
+          system: "zotero",
+          library_id: "user:1",
+          identity: "global",
+          name: "Named library",
+        },
+        scope: "attachment withdrawal test",
+      },
+      { kind: "local", origin: "web" },
+    );
+    const importedWithAttAndLink: ImportRecord = {
+      ...record("att-imported-named"),
+      files: [
+        {
+          external_id: "named-att-file",
+          file_name: "supplement.txt",
+          media_type: "text/plain",
+          preferred: false,
+          size_bytes: null,
+          sha256: null,
+        },
+      ],
+      links: [
+        {
+          external_id: "named-att-link",
+          url: "https://example.org/dataset-named",
+          label: "Dataset",
+        },
+      ],
+    };
+    await app.importSessions.putData(namedSession.batch_id, 0, {
+      records: [
+        record("att-added-after"),
+        record("link-added-after"),
+        importedWithAttAndLink,
+        record("att-removed-after"),
+      ],
+    });
+    await app.importSessions.confirm(namedSession.batch_id);
+    const pendingNamed = await app.importSessions.missingFiles(
+      namedSession.batch_id,
+      null,
+      10,
+    );
+    expect(pendingNamed.items).toHaveLength(1);
+    await app.importSessions.upload(
+      namedSession.batch_id,
+      pendingNamed.items[0]!.file_id,
+      (async function* () {
+        yield Buffer.from("supplemental data from named batch\n", "utf8");
+      })(),
+    );
+    await app.importSessions.finish(namedSession.batch_id);
+    const namedReport = await app.importSessions.report(namedSession.batch_id);
+    const [attAfterId, linkAfterId, namedImportedId, removedAfterId] =
+      namedReport.items.map((item) => item.literature_id!);
+
+    // Add a file attachment after import.
+    const addedFile = await app.attachments.addFileStream({
+      literature_id: attAfterId!,
+      file_name: "notes.txt",
+      media_type: "text/plain",
+      chunks: (async function* () {
+        yield Buffer.from("added by user after import\n", "utf8");
+      })(),
+    });
+    expect(addedFile.attachment).not.toBeNull();
+
+    // Add a link after import.
+    const addedLink = await app.attachments.manage({
+      operation: "add-link",
+      request: {
+        literature_id: linkAfterId!,
+        url: "https://example.org/post-import-code",
+        label: "Code repo",
+      },
+    });
+    expect("link_id" in addedLink && addedLink.link_id).toBeTruthy();
+
+    // Add then remove an attachment and a link after import -> should NOT block withdrawal.
+    const removedFile = await app.attachments.addFileStream({
+      literature_id: removedAfterId!,
+      file_name: "temp.txt",
+      media_type: "text/plain",
+      chunks: (async function* () {
+        yield Buffer.from("temporary attachment\n", "utf8");
+      })(),
+    });
+    await app.attachments.manage({
+      operation: "remove",
+      request: {
+        attachment: {
+          kind: "file",
+          attachment_id: removedFile.attachment!.attachment_id,
+        },
+      },
+    });
+    const removedLink = await app.attachments.manage({
+      operation: "add-link",
+      request: {
+        literature_id: removedAfterId!,
+        url: "https://example.org/temp-link",
+        label: "Temp",
+      },
+    });
+    await app.attachments.manage({
+      operation: "remove",
+      request: {
+        attachment: {
+          kind: "link",
+          link_id: (removedLink as { link_id: string }).link_id,
+        },
+      },
+    });
+
+    const service = new IntakeWithdrawalService(app.database);
+    const namedPreview = await service.preview(namedSession.batch_id);
+    expect(namedPreview.remove.literatures).toBe(2);
+    expect(namedPreview.keep).toEqual({
+      literatures: 2,
+      by_reason: { annotated: 2 },
+    });
+    expect(namedPreview.kept_items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          literature_id: attAfterId,
+          reasons: ["annotated"],
+        }),
+        expect.objectContaining({
+          literature_id: linkAfterId,
+          reasons: ["annotated"],
+        }),
+      ]),
+    );
+
+    const namedWithdrawal = await service.withdraw(namedSession.batch_id);
+    expect(namedWithdrawal.remove.literatures).toBe(2);
+    expect(namedWithdrawal.keep.literatures).toBe(2);
+    expect(await app.database.getLiterature(namedImportedId!)).toBeNull();
+    expect(await app.database.getLiterature(removedAfterId!)).toBeNull();
+    expect(await app.database.getLiterature(attAfterId!)).not.toBeNull();
+    expect(await app.database.getLiterature(linkAfterId!)).not.toBeNull();
+    expect(
+      await app.attachments.query({
+        operation: "list",
+        request: { literature_id: attAfterId! },
+      }),
+    ).toMatchObject({
+      files: [{ attachment_id: addedFile.attachment!.attachment_id }],
+    });
+    expect(
+      await app.attachments.query({
+        operation: "list",
+        request: { literature_id: linkAfterId! },
+      }),
+    ).toMatchObject({
+      links: [{ url: "https://example.org/post-import-code" }],
+    });
+
+    // 2. Adhoc batch (source_ref IS NULL): batch-imported attachment via import_files is withdrawn,
+    // while a manual attachment added after import (even with added_at == finished_at) is protected.
+    const adhocSession = await app.importSessions.create(
+      {
+        format: "records",
+        source: null,
+        file_name: "adhoc-attachments.json",
+        scope: "adhoc attachment withdrawal test",
+      },
+      { kind: "local", origin: "web" },
+    );
+    const adhocImported: ImportRecord = {
+      ...record("att-imported-adhoc"),
+      files: [
+        {
+          external_id: "adhoc-att-file",
+          file_name: "si.csv",
+          media_type: "text/csv",
+          preferred: false,
+          size_bytes: null,
+          sha256: null,
+        },
+      ],
+    };
+    await app.importSessions.putData(adhocSession.batch_id, 0, {
+      records: [adhocImported, record("att-adhoc-added-after")],
+    });
+    await app.importSessions.confirm(adhocSession.batch_id);
+    const pendingAdhoc = await app.importSessions.missingFiles(
+      adhocSession.batch_id,
+      null,
+      10,
+    );
+    expect(pendingAdhoc.items).toHaveLength(1);
+    await app.importSessions.upload(
+      adhocSession.batch_id,
+      pendingAdhoc.items[0]!.file_id,
+      (async function* () {
+        yield Buffer.from("col1,col2\n1,2\n", "utf8");
+      })(),
+    );
+    await app.importSessions.finish(adhocSession.batch_id);
+    const adhocReport = await app.importSessions.report(adhocSession.batch_id);
+    const [adhocImportedId, adhocAfterId] = adhocReport.items.map(
+      (item) => item.literature_id!,
+    );
+    // Confirm the adhoc batch attachment has source_ref IS NULL in storage.
+    expect(
+      db
+        .prepare(
+          "SELECT source_ref FROM literature_attachments WHERE literature_id=?",
+        )
+        .get(adhocImportedId!),
+    ).toEqual({ source_ref: null });
+
+    const manualAdhocFile = await app.attachments.addFileStream({
+      literature_id: adhocAfterId!,
+      file_name: "manual.txt",
+      media_type: "text/plain",
+      chunks: (async function* () {
+        yield Buffer.from("manual attachment after adhoc import\n", "utf8");
+      })(),
+    });
+    // Force added_at equal to finished_at to verify same-millisecond post-import protection.
+    const adhocFinishedAt = String(
+      (
+        db
+          .prepare("SELECT finished_at FROM intake_batches WHERE batch_id=?")
+          .get(adhocSession.batch_id) as { finished_at: string }
+      ).finished_at,
+    );
+    await app.writes.run(async () => {
+      db.prepare(
+        "UPDATE literature_attachments SET added_at=? WHERE attachment_id=?",
+      ).run(adhocFinishedAt, manualAdhocFile.attachment!.attachment_id);
+    });
+
+    const adhocPreview = await service.preview(adhocSession.batch_id);
+    expect(adhocPreview.remove.literatures).toBe(1);
+    expect(adhocPreview.keep).toEqual({
+      literatures: 1,
+      by_reason: { annotated: 1 },
+    });
+    expect(adhocPreview.kept_items).toEqual([
+      expect.objectContaining({
+        literature_id: adhocAfterId,
+        reasons: ["annotated"],
+      }),
+    ]);
+
+    const adhocWithdrawal = await service.withdraw(adhocSession.batch_id);
+    expect(adhocWithdrawal.remove.literatures).toBe(1);
+    expect(adhocWithdrawal.keep.literatures).toBe(1);
+    expect(await app.database.getLiterature(adhocImportedId!)).toBeNull();
+    expect(await app.database.getLiterature(adhocAfterId!)).not.toBeNull();
+  } finally {
+    db.close();
+    await app.close();
+    await rm(home, { recursive: true, force: true });
   }
 });

@@ -137,6 +137,28 @@ function plan(
         OR n.updated_at<>n.created_at
         OR julianday(n.created_at)>(SELECT julianday(finished_at) FROM batch)
       )
+    UNION SELECT m.literature_id,'annotated' FROM members m
+      JOIN literature_attachments a USING(literature_id)
+      JOIN assets ast USING(asset_id)
+      WHERE a.removed_at IS NULL AND (
+        julianday(a.added_at)>(SELECT julianday(finished_at) FROM batch)
+        OR (
+          a.source_ref IS NULL
+          AND NOT EXISTS(
+            SELECT 1 FROM import_files f
+            WHERE f.batch_id=(SELECT batch_id FROM batch)
+              AND f.literature_id=a.literature_id
+              AND f.sha256=ast.sha256
+              AND f.file_use='attachment'
+              AND f.status IN ('uploaded','existing')
+          )
+        )
+      )
+    UNION SELECT m.literature_id,'annotated' FROM members m JOIN literature_links l USING(literature_id)
+      WHERE l.removed_at IS NULL AND (
+        l.source_ref IS NULL
+        OR julianday(l.added_at)>(SELECT julianday(finished_at) FROM batch)
+      )
     UNION SELECT m.literature_id,'opened' FROM members m JOIN reading_history h USING(literature_id)
     UNION SELECT m.literature_id,'processed' FROM members m WHERE
       EXISTS(SELECT 1 FROM literature_assets a JOIN raw_parses p ON p.source_asset_id=a.asset_id WHERE a.literature_id=m.literature_id)
