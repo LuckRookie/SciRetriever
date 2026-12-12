@@ -6,6 +6,7 @@ export interface LibraryMemberPosition {
 }
 
 export function libraryWorksetTimeSort(query: LibraryQuery) {
+  if (query.deleted) return "deleted-desc";
   if (query.recently_opened) return "opened-desc";
   if (
     query.folder ||

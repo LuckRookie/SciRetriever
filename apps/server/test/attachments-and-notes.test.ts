@@ -607,10 +607,21 @@ describe("attachments, links, notes, trash, set-primary, marks and merge", () =>
           })) as LibraryTrashAttachmentPage
         ).items,
       ).toHaveLength(0);
+      // Direct by-ID read still shows active attachments for the deleted paper's reader page,
+      // while mutating attachments on a deleted paper stays refused.
+      const whileDeleted = (await executeQuery(q, "attachments", {
+        operation: "list",
+        request: { literature_id: paper.literature_id },
+      })) as AttachmentListResult;
+      expect(whileDeleted.links.map((l) => l.link_id)).toEqual([link.link_id]);
       await expect(
-        executeQuery(q, "attachments", {
-          operation: "list",
-          request: { literature_id: paper.literature_id },
+        executeMaintenance(app, "attachments", {
+          operation: "add-link",
+          request: {
+            literature_id: paper.literature_id,
+            url: "https://example.org/refused",
+            label: "Refused",
+          },
         }),
       ).rejects.toMatchObject({ code: "literature-not-found" });
 

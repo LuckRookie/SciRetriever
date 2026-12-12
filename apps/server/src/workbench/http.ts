@@ -385,6 +385,7 @@ interface ClientGrant {
 const CLIENT_TTL = 180000;
 const UI_SORTS = new Set([
   "opened-desc",
+  "deleted-desc",
   "intake-desc",
   "collected-desc",
   "publication-year-desc",

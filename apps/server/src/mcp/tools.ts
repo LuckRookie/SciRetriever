@@ -714,7 +714,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "search_library",
-    "Search or list existing literature using LibraryQuery filters, sort, and pagination; never triggers external discovery or downloads. Pass {query, limit?, cursor?, window_cursor?, sort?} (or legacy {text, limit?, cursor?}). Non-empty query.text defaults sort to relevance. Returns items, total/window cursors, and scan_incomplete.",
+    "Search or list existing literature using LibraryQuery filters, sort, and pagination; never triggers external discovery or downloads. Pass {query, limit?, cursor?, window_cursor?, sort?} (or legacy {text, limit?, cursor?}). Pass query.deleted: true to list or search recently deleted papers (defaults sort to deleted-desc, includes deleted_at). Non-empty query.text defaults sort to relevance. Returns items, total/window cursors, and scan_incomplete.",
     {
       type: "object",
       oneOf: [
@@ -732,7 +732,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
             query: {
               type: "object",
               description:
-                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope.",
+                "LibraryQuery filters: text, title, author, author_orcids, identifiers, publication_year_from/to, venue, publisher, publication_forms, article_kinds, languages, keywords, version_roles, statuses, missing_steps, needs_manual_pdf, has_primary_pdf, needs_metadata, discovery_run_ids, text_levels, has_draft_differences, has_image_only_pages, cited_by_results, has_unfound_citations, collection_scope, folder, recently_opened, deleted.",
             },
             limit: { type: "integer", minimum: 1, maximum: 100 },
             cursor: nullable(text),
@@ -743,6 +743,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
                 "intake-desc",
                 "collected-desc",
                 "opened-desc",
+                "deleted-desc",
                 "publication-year-desc",
                 "publication-year-asc",
                 "title-asc",
@@ -758,7 +759,7 @@ export const QUERY_TOOLS: readonly Tool[] = [
   ),
   tool(
     "read_literature",
-    "Read existing metadata, assets, parse information and current article identity assessment. draft_facts describes the primary PDF default; each PDF asset's default_text includes its fixed document_version_id, text_level and nullable draft_facts. These catalog facts do not start proofreading. IDs and hashes are stable references.",
+    "Read existing metadata, assets, parse information and current article identity assessment (including recently deleted papers, which return deleted_at and deleted_folder_paths). draft_facts describes the primary PDF default; each PDF asset's default_text includes its fixed document_version_id, text_level and nullable draft_facts. These catalog facts do not start proofreading. IDs and hashes are stable references.",
     object({ literature_id: id }),
   ),
   tool(

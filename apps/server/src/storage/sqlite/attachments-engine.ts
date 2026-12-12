@@ -26,6 +26,7 @@ const {
   new URL("./catalog-write" + suffix, import.meta.url).href
 );
 const {
+  readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
 }: typeof import("./intake-visibility.js") = await import(
@@ -265,11 +266,26 @@ function isLiteratureVisible(db: DatabaseSync, literatureId: string): boolean {
     .get(literatureId);
 }
 
+function isLiteratureReadable(db: DatabaseSync, literatureId: string): boolean {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM literatures WHERE literature_id=? AND ${readableLiteratureSql("literature_id")}`,
+    )
+    .get(literatureId);
+}
+
 function requireVisibleLiterature(
   db: DatabaseSync,
   literatureId: string,
 ): void {
   if (!isLiteratureVisible(db, literatureId)) fail("literature-not-found");
+}
+
+function requireReadableLiterature(
+  db: DatabaseSync,
+  literatureId: string,
+): void {
+  if (!isLiteratureReadable(db, literatureId)) fail("literature-not-found");
 }
 
 function isCollected(db: DatabaseSync, literatureId: string): boolean {
@@ -465,7 +481,7 @@ function listAttachments(
   literatureId: LiteratureId,
   includeRemoved: boolean,
 ): AttachmentListResult {
-  requireVisibleLiterature(db, literatureId);
+  requireReadableLiterature(db, literatureId);
   const primary = visiblePrimaryPdf(db, literatureId);
   const primary_pdf: AttachmentPrimaryPdf | null = primary
     ? {
@@ -528,7 +544,7 @@ function getFileForBytes(
     )
     .get(attachmentId, expectedSha256) as Record<string, unknown> | undefined;
   if (!row || row.removed_at !== null) fail("attachment-not-found");
-  if (!isLiteratureVisible(db, String(row.literature_id)))
+  if (!isLiteratureReadable(db, String(row.literature_id)))
     fail("attachment-not-found");
   return {
     attachment_id: String(row.attachment_id),
@@ -711,7 +727,7 @@ export function runAttachmentStorage(
     );
   if (command.kind === "find-pdf-by-sha256")
     return read(db, () => {
-      if (!isLiteratureVisible(db, command.literature_id)) return null;
+      if (!isLiteratureReadable(db, command.literature_id)) return null;
       const row = db
         .prepare(
           `SELECT a.asset_id,a.sha256,a.size_bytes,a.media_type,a.relative_path
@@ -1317,7 +1333,7 @@ export function runNoteStorage(
 ): unknown {
   if (command.kind === "list")
     return read(db, () => {
-      requireVisibleLiterature(db, command.literature_id);
+      requireReadableLiterature(db, command.literature_id);
       if (!isCollected(db, command.literature_id)) return { items: [] };
       const removedFilter = command.include_removed
         ? ""
@@ -1336,7 +1352,7 @@ export function runNoteStorage(
     return read(db, () => {
       const row = loadNoteById(db, command.note_id);
       if (!row) fail("note-not-found");
-      requireVisibleLiterature(db, String(row.literature_id));
+      requireReadableLiterature(db, String(row.literature_id));
       return mapNoteFull(row);
     });
   if (command.kind === "find-by-source-ref")
@@ -1355,7 +1371,7 @@ export function runNoteStorage(
     });
   if (command.kind === "export")
     return read(db, () => {
-      requireVisibleLiterature(db, command.literature_id);
+      requireReadableLiterature(db, command.literature_id);
       if (!isCollected(db, command.literature_id))
         return { notes: [], files: [], links: [] };
       const notes = (

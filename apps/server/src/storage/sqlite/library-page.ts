@@ -1,4 +1,5 @@
 const {
+  readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
   visibleCitationSql,
@@ -42,13 +43,13 @@ import type {
   LibraryFacets,
   LibraryQuery,
   LibrarySearchTotal,
-  LibrarySort,
 } from "@sciretriever/contracts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { LibraryMemberPosition } from "../../literature/library-workset-order.js";
 import type {
   LibraryCollectRequest,
+  LibraryEffectiveSort,
   LibraryHitWindow,
   LibraryMemberWindow,
   LibraryPageQuery,
@@ -116,6 +117,8 @@ const {
 );
 export const OPENED_SQL =
   "(SELECT last_opened_at FROM reading_history h WHERE h.literature_id=l.literature_id)";
+export const DELETED_SQL =
+  "(SELECT deleted_at FROM library_trash t WHERE t.literature_id=l.literature_id)";
 /** Membership of one material category, over a hit row aliased `l`. */
 const MATERIAL_SQL: Record<(typeof LIBRARY_MATERIAL_STATES)[number], string> = {
   READY: "l.status='READY'",
@@ -254,11 +257,14 @@ function libraryFilter(
     countStatuses = false,
     recentCutoff = recentCutoffAt(Date.now()),
     textScope = false,
+    allowDeleted = false,
   } = {},
 ) {
   const state = storedLibraryState(db).readPlan();
   const pagingReady = libraryPagingReady(db);
-  const workset = pagingReady ? orderedWorkset(q) : undefined;
+  const deletedMode = q.deleted === true && allowDeleted;
+  const useOrderedMembers = pagingReady && !deletedMode;
+  const workset = useOrderedMembers ? orderedWorkset(q) : undefined;
   const singleScope =
     workset &&
     !textScope &&
@@ -283,13 +289,16 @@ function libraryFilter(
   const collectedJoin = collecting && state.collectionReady;
   const terms: string[] = [
       "sr_query_continue()",
-      visibleLiteratureSql("l.literature_id"),
+      deletedMode
+        ? readableLiteratureSql("l.literature_id")
+        : visibleLiteratureSql("l.literature_id"),
     ],
     args: SQLInputValue[] = [];
   const add = (sql: string, ...values: SQLInputValue[]) => {
     terms.push(sql);
     args.push(...values);
   };
+  if (q.deleted === true && !allowDeleted) add("0");
   const any = (field: string, values: readonly string[]) => {
     if (values.length === 1) add(`${field} = ?`, values[0]!);
     else if (values.length)
@@ -344,7 +353,7 @@ function libraryFilter(
       "EXISTS(SELECT 1 FROM literature_metadata_subject_terms s WHERE s.literature_id=l.literature_id AND s.normalized_term=sr_normalize(?))",
       term,
     );
-  if (q.intake_batch_ids.length && pagingReady)
+  if (q.intake_batch_ids.length && useOrderedMembers)
     membership("intake", q.intake_batch_ids);
   else if (q.intake_batch_ids.length)
     add(
@@ -366,7 +375,7 @@ function libraryFilter(
   if (q.needs_manual_pdf === false) add(`NOT ${HAS_EXHAUSTION_SQL}`);
   if (typeof q.has_primary_pdf === "boolean")
     add(`${HAS_PRIMARY_PDF_SQL} = ?`, Number(q.has_primary_pdf));
-  if (q.discovery_run_ids.length && pagingReady)
+  if (q.discovery_run_ids.length && useOrderedMembers)
     membership("discovery", q.discovery_run_ids);
   else if (q.discovery_run_ids.length) {
     const ids = JSON.stringify(q.discovery_run_ids);
@@ -382,7 +391,7 @@ function libraryFilter(
       `EXISTS(SELECT 1 FROM literature_tag_items i WHERE i.literature_id=l.literature_id AND i.tag_id IN (SELECT value FROM json_each(?)) ${q.tags?.mode === "primary" ? "AND i.rank=1" : ""})`,
       JSON.stringify(tagIds),
     );
-  if (q.folder && pagingReady)
+  if (q.folder && useOrderedMembers)
     membership(q.folder.include_descendants ? "folder-tree" : "folder", [
       q.folder.id,
     ]);
@@ -438,13 +447,21 @@ function libraryFilter(
   // covering ID indexes instead of forcing a lookup per row in intake order.
   const intakeJoin =
     "JOIN literature_intake li ON l.literature_id=li.literature_id";
-  const from = `FROM literatures l ${metadata} ${stateJoins} ${collectionJoin} ${
-    intakeOrder
-      ? intakeJoin
-      : ftsQuery === null
+  const from = deletedMode
+    ? `FROM library_trash lt INDEXED BY library_trash_order
+    CROSS JOIN literatures l ON l.literature_id=lt.literature_id
+    CROSS ${metadata} ${orderedState} ${orderedCollection} ${
+      ftsQuery === null
         ? ""
         : " JOIN literature_search_fts ON literature_search_fts.literature_id=l.literature_id"
-  }`;
+    }`
+    : `FROM literatures l ${metadata} ${stateJoins} ${collectionJoin} ${
+        intakeOrder
+          ? intakeJoin
+          : ftsQuery === null
+            ? ""
+            : " JOIN literature_search_fts ON literature_search_fts.literature_id=l.literature_id"
+      }`;
   const memberFrom = `FROM library_ordered_members om INDEXED BY library_ordered_members_order
     CROSS JOIN literatures l ON l.literature_id=om.literature_id
     CROSS ${metadata} ${intakeOrder ? "CROSS " + intakeJoin : ""} ${orderedState} ${orderedCollection}`;
@@ -464,7 +481,7 @@ function libraryFilter(
         : `FROM literature_intake li INDEXED BY literature_intake_order CROSS JOIN literatures l ON l.literature_id=li.literature_id CROSS ${metadata} ${orderedState}`
     : from;
   let where = terms.length ? `WHERE ${terms.join(" AND ")}` : "";
-  if (q.recently_opened) {
+  if (q.recently_opened && !deletedMode) {
     const recentFrom = from.replace(
       "FROM literatures l",
       "FROM reading_history h INDEXED BY reading_history_opened CROSS JOIN literatures l ON l.literature_id=h.literature_id",
@@ -474,7 +491,7 @@ function libraryFilter(
       ORDER BY h.last_opened_at DESC,h.literature_id LIMIT 100)`;
   }
   // An outer FTS join still needs a MATCH term for bm25 and must use the same query.
-  if (q.recently_opened && ftsQuery !== null) {
+  if (q.recently_opened && !deletedMode && ftsQuery !== null) {
     where += " AND literature_search_fts MATCH ?";
     args.push(ftsQuery);
   }
@@ -596,6 +613,11 @@ function memberTextSource(
   filter: Filter,
   cutoff: string,
 ): Sql | undefined {
+  if (q.deleted)
+    return {
+      sql: "SELECT literature_id,deleted_at FROM library_trash INDEXED BY library_trash_order",
+      args: [],
+    };
   if (q.recently_opened)
     return {
       sql: `SELECT literature_id,last_opened_at FROM reading_history INDEXED BY reading_history_opened WHERE last_opened_at>=?`,
@@ -672,21 +694,31 @@ function textScope(
   cutoff: string,
   countStatuses = false,
 ) {
-  const filter = libraryFilter(db, { ...query, recently_opened: false }, null, {
-    countStatuses,
-    recentCutoff: cutoff,
-    textScope: true,
-  });
+  const deleted = query.deleted === true;
+  const recentOnly = !deleted && query.recently_opened === true;
+  const filter = libraryFilter(
+    db,
+    deleted ? query : { ...query, recently_opened: false },
+    null,
+    {
+      countStatuses,
+      recentCutoff: cutoff,
+      textScope: true,
+      allowDeleted: true,
+    },
+  );
   const source = memberTextSource(query, filter, cutoff);
   const columns = `l.literature_id${countStatuses ? `,${filter.status} AS status` : ""}`;
   const timeSort = libraryWorksetTimeSort(query);
   const titleMatch = indexedTitleMatch(ftsQuery);
   const worksetAt =
-    timeSort === "opened-desc"
-      ? "member.last_opened_at"
-      : timeSort === "intake-desc"
-        ? INTAKE_SQL
-        : collectionTimeSql("l.literature_id", filter.pagingReady);
+    timeSort === "deleted-desc"
+      ? "member.deleted_at"
+      : timeSort === "opened-desc"
+        ? "member.last_opened_at"
+        : timeSort === "intake-desc"
+          ? INTAKE_SQL
+          : collectionTimeSql("l.literature_id", filter.pagingReady);
   const memberProjection =
     source &&
     (({
@@ -702,8 +734,8 @@ function textScope(
         CROSS JOIN ${FTS_OWNER} document ON document.c0=l.literature_id
         ${titleMatch ? "" : `CROSS JOIN ${FTS} ON ${FTS_ROWID}=document.id`}
         ${filter.where} AND ${titleMatch?.sql ?? `${FTS} MATCH ?`}
-        ${ordered || query.recently_opened ? `ORDER BY ${ordered ? "workset_at" : "member.last_opened_at"} DESC,member.literature_id` : ""}
-        ${query.recently_opened ? "LIMIT 100" : ""}`,
+        ${ordered || recentOnly ? `ORDER BY ${ordered ? "workset_at" : "member.last_opened_at"} DESC,member.literature_id` : ""}
+        ${recentOnly ? "LIMIT 100" : ""}`,
         args: [
           ...members.args,
           ...filter.args,
@@ -712,6 +744,7 @@ function textScope(
       };
     });
   return {
+    deleted,
     filter,
     source,
     timeSort,
@@ -748,6 +781,7 @@ type TextScope = ReturnType<typeof textScope>;
 
 function hasMemberOrder(scope: TextScope) {
   return (
+    scope.timeSort === "deleted-desc" ||
     scope.timeSort === "opened-desc" ||
     (scope.filter.pagingReady &&
       (scope.timeSort !== "collected-desc" || scope.filter.collectionReady))
@@ -756,12 +790,15 @@ function hasMemberOrder(scope: TextScope) {
 
 function worksetSize(db: DatabaseSync, scope: TextScope, limit: number) {
   const source = scope.source!;
+  const visibility = scope.deleted
+    ? readableLiteratureSql("workset.literature_id")
+    : visibleLiteratureSql("workset.literature_id");
   return Number(
     db
       .prepare(
         `SELECT count(*) AS n FROM (
         SELECT 1 FROM (${source.sql}) workset
-        WHERE sr_query_continue() AND ${visibleLiteratureSql("workset.literature_id")} LIMIT ?
+        WHERE sr_query_continue() AND ${visibility} LIMIT ?
       )`,
       )
       .get(...source.args, limit)!.n,
@@ -775,6 +812,14 @@ function chooseWorksetSide(
   limits: WindowLimits,
 ) {
   const { exactMembersLimit, memberWindowLimit, windowLimit } = limits;
+  // Recently deleted searches only ever walk library_trash, never probing full-catalog FTS.
+  if (scope.timeSort === "deleted-desc") {
+    const members = worksetSize(db, scope, exactMembersLimit + 1);
+    return {
+      side: "members" as const,
+      limit: members <= exactMembersLimit ? undefined : memberWindowLimit,
+    };
+  }
   const state = storedLibraryState(db);
   const knownMembers =
     scope.timeSort === "collected-desc" && state.countsReady()
@@ -926,6 +971,15 @@ function orderedMemberScans(
   query: LibraryQuery,
   cutoff: string,
 ) {
+  if (scope.timeSort === "deleted-desc")
+    return [
+      {
+        from: "FROM library_trash l INDEXED BY library_trash_order",
+        at: "l.deleted_at",
+        where: `WHERE sr_query_continue() AND ${readableLiteratureSql("l.literature_id")}`,
+        args: [],
+      },
+    ];
   const visible = `WHERE sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`;
   if (scope.timeSort === "opened-desc")
     return [
@@ -1021,7 +1075,8 @@ function memberWindowSource(
   return {
     source: {
       sql: `SELECT json_extract(value,'$.literature_id') AS literature_id,
-                  json_extract(value,'$.workset_at') AS last_opened_at
+                  json_extract(value,'$.workset_at') AS last_opened_at,
+                  json_extract(value,'$.workset_at') AS deleted_at
              FROM json_each(?)`,
       args: [JSON.stringify(members)],
     },
@@ -1041,6 +1096,11 @@ function readWorksetText(
   options: { readonly deferHitWindow?: boolean } = {},
 ) {
   const previous = after?.search_window;
+  if (
+    query.deleted &&
+    (typeof before === "string" || (previous && !("side" in previous)))
+  )
+    invalidWindow();
   const plan =
     (previous && "side" in previous) ||
     (before !== undefined && typeof before !== "string")
@@ -1298,7 +1358,11 @@ export function libraryCounts(
       : undefined;
   const { from, where, status, updating, collectionReady, args } =
     text?.filter ??
-    libraryFilter(db, q, ftsQuery, { countStatuses: true, recentCutoff });
+    libraryFilter(db, q, ftsQuery, {
+      countStatuses: true,
+      recentCutoff,
+      allowDeleted: true,
+    });
   const matching =
     text?.matching ??
     `SELECT l.literature_id,${status} AS status ${from} ${where}`;
@@ -1342,6 +1406,7 @@ export function libraryCounts(
     "SELECT literature_id FROM matches",
     undefined,
     true,
+    q.deleted === true,
   );
   const collectedSql = `EXISTS(SELECT 1 FROM library_collected c WHERE c.literature_id=l.literature_id)
     ${collectionReady ? "" : `OR ${historicalCollectionSql("l.literature_id")}`}`;
@@ -1427,12 +1492,16 @@ export function librarySearchTotal(
   exact: boolean,
   filter?: ReturnType<typeof libraryFilter>,
   at = Date.now(),
+  allowDeleted = true,
 ): LibrarySearchTotal {
   const state = storedLibraryState(db);
   const scope = ftsQuery === null ? globalLibraryCountScope(query) : null;
   const matches =
     filter ??
-    libraryFilter(db, query, ftsQuery, { recentCutoff: recentCutoffAt(at) });
+    libraryFilter(db, query, ftsQuery, {
+      recentCutoff: recentCutoffAt(at),
+      allowDeleted,
+    });
   const flags = countReadFlags(state, matches.updating);
   if (scope && state.countsReady())
     return { total_count: scopeTotals(db, scope).versions, ...flags };
@@ -1509,6 +1578,7 @@ function relevancePage(
   after: Position | null,
   limit: number,
   cached: boolean,
+  deleted = false,
 ) {
   if (
     !cached &&
@@ -1546,8 +1616,11 @@ function relevancePage(
   }
   const visible = cached
     ? db.prepare(
-        `SELECT 1 FROM literatures l JOIN literature_metadata m USING(literature_id)
-      WHERE l.literature_id=? AND sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`,
+        deleted
+          ? `SELECT 1 FROM library_trash t JOIN literatures l USING(literature_id) JOIN literature_metadata m USING(literature_id)
+        WHERE l.literature_id=? AND sr_query_continue() AND ${readableLiteratureSql("l.literature_id")}`
+          : `SELECT 1 FROM literatures l JOIN literature_metadata m USING(literature_id)
+        WHERE l.literature_id=? AND sr_query_continue() AND ${visibleLiteratureSql("l.literature_id")}`,
       )
     : undefined;
   const rows: LibraryRelevanceRow[] = [];
@@ -1710,7 +1783,14 @@ function textLibraryPage(
       ...(after.search_window?.scan_incomplete
         ? { scan_incomplete: true as const }
         : {}),
-      rows: relevancePage(db, cached.rows, after, limit, true),
+      rows: relevancePage(
+        db,
+        cached.rows,
+        after,
+        limit,
+        true,
+        query.deleted === true,
+      ),
     };
 
   let total: LibrarySearchTotal;
@@ -1828,7 +1908,14 @@ function textLibraryPage(
       ...(ranking.relevance_scored_count === undefined
         ? {}
         : { relevance_scored_count: ranking.relevance_scored_count }),
-      rows: relevancePage(db, ranking.rows, after, limit, false),
+      rows: relevancePage(
+        db,
+        ranking.rows,
+        after,
+        limit,
+        false,
+        query.deleted === true,
+      ),
     };
   }
   return {
@@ -1976,8 +2063,10 @@ export function libraryPageIds(
   if (ftsQuery && !request.fullRelevance)
     return textLibraryPage(db, request, cache);
   let { sort } = request;
+  const allowDeleted = !request.fullRelevance;
   const filter = libraryFilter(db, q, ftsQuery, {
-    intakeOrder: sort === "intake-desc" && ftsQuery === null,
+    intakeOrder: sort === "intake-desc" && ftsQuery === null && !q.deleted,
+    allowDeleted,
   });
   const { orderedFrom, where, args, tagIds, intakeSource, updating } = filter;
   const flags = countReadFlags(storedLibraryState(db), updating);
@@ -2001,6 +2090,8 @@ export function libraryPageIds(
           ftsQuery,
           request.fullRelevance === true,
           filter,
+          undefined,
+          allowDeleted,
         )),
     ...tags,
   };
@@ -2011,24 +2102,46 @@ export function libraryPageIds(
     const allowed =
       q.text !== null
         ? "relevance"
-        : q.recently_opened
-          ? "opened-desc"
-          : q.collection_scope === "collected" && !orderedWorkset(q)
-            ? "collected-desc"
-            : "intake-desc";
+        : q.deleted
+          ? "deleted-desc"
+          : q.recently_opened
+            ? "opened-desc"
+            : q.collection_scope === "collected" && !orderedWorkset(q)
+              ? "collected-desc"
+              : "intake-desc";
     if (allowed === "relevance" && request.relevanceForLargeScope && !after)
       sort = allowed;
     if (sort !== allowed) sortScopeLimit();
   }
   const relevance = ftsQuery === null ? "NULL" : "bm25(literature_search_fts)";
+  if (q.deleted && allowDeleted && sort === "deleted-desc" && ftsQuery === null)
+    return {
+      rows: indexPage(
+        db,
+        filter.from,
+        where,
+        args,
+        "lt.deleted_at",
+        "lt.literature_id",
+        after,
+        limit,
+      ),
+      ...summary,
+    };
   if (
     sort === "intake-desc" &&
     ftsQuery === null &&
     filter.workset &&
-    !q.recently_opened
+    !q.recently_opened &&
+    !q.deleted
   )
     return { rows: worksetPage(db, filter, after, limit), ...summary };
-  if (sort === "intake-desc" && ftsQuery === null && !q.recently_opened)
+  if (
+    sort === "intake-desc" &&
+    ftsQuery === null &&
+    !q.recently_opened &&
+    !q.deleted
+  )
     return {
       rows: indexPage(
         db,
@@ -2049,7 +2162,8 @@ export function libraryPageIds(
     filter.pagingReady &&
     !filter.workset &&
     ftsQuery === null &&
-    !q.recently_opened
+    !q.recently_opened &&
+    !q.deleted
   )
     return {
       rows: indexPage(
@@ -2075,7 +2189,7 @@ export function libraryPageIds(
 
 function materializedPage(
   db: DatabaseSync,
-  sort: LibrarySort,
+  sort: LibraryEffectiveSort,
   after: Position | null,
   limit: number,
   {
@@ -2086,7 +2200,7 @@ function materializedPage(
   }: Pick<Filter, "from" | "where" | "args" | "pagingReady">,
   relevance: string,
 ): PageRow[] {
-  const metrics = draftSortFields(sort);
+  const metrics = sort === "deleted-desc" ? undefined : draftSortFields(sort);
   if (metrics) {
     const pageArgs = [...args],
       second = metrics.length === 2;
@@ -2119,17 +2233,19 @@ function materializedPage(
     return rows;
   }
   const value =
-    sort === "opened-desc"
-      ? OPENED_SQL
-      : sort === "intake-desc"
-        ? INTAKE_SQL
-        : sort === "collected-desc"
-          ? collectionTimeSql("l.literature_id", pagingReady)
-          : sort.startsWith("title")
-            ? "sr_normalize(m.title)"
-            : sort.startsWith("publication-year")
-              ? "m.publication_year"
-              : relevance;
+    sort === "deleted-desc"
+      ? DELETED_SQL
+      : sort === "opened-desc"
+        ? OPENED_SQL
+        : sort === "intake-desc"
+          ? INTAKE_SQL
+          : sort === "collected-desc"
+            ? collectionTimeSql("l.literature_id", pagingReady)
+            : sort.startsWith("title")
+              ? "sr_normalize(m.title)"
+              : sort.startsWith("publication-year")
+                ? "m.publication_year"
+                : relevance;
   const pageArgs = [...args];
   let cursor = "";
   if (after) {
@@ -2207,7 +2323,8 @@ export function libraryFacets(
         )
       : undefined;
   const filter =
-    text?.filter ?? libraryFilter(db, query, ftsQuery, { recentCutoff });
+    text?.filter ??
+    libraryFilter(db, query, ftsQuery, { recentCutoff, allowDeleted: true });
   const { from, where, args, updating } = filter;
   const matching = text?.matching ?? `SELECT l.literature_id ${from} ${where}`;
   const sample = exact

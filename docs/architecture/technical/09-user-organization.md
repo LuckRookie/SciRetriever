@@ -399,13 +399,15 @@ Agent 与人使用同一套合同和同一份数据，没有专供 Agent 的副�
 - `restore`：只恢复在最近删除里的文献，其余不算改变。恢复不检查任务。
 - 操作记录照 [6.4](#64-操作人与操作记录)：操作名 `library-trash` 与 `operation`，不记 ID 列表。
 
-**读。** 查询 `library-trash`：
+**读。** 两种读法：
 
-- `{operation: "list", request: {limit: 1..100, cursor}}` 返回 `{items, next_cursor}`，每项为 `{literature, deleted_at, deleted_by}`，`literature` 是 `LiteratureBibliographySummary`（ID、已有标识、题名与年份）。按 `deleted_at` 从新到旧，同一时间按 `literature_id`；跟随 `next_cursor` 直到 null。
-- `{operation: "count", request: {}}` 返回 `{total_count}`。
-- 两个读只看 `library_trash`（列表另读本页文献的书目），耗时不随全库篇数增长，都走短读道。
+- **文献库视图**（[检索与上下文 2.1.1](06-retrieval-context.md#211-libraryquery)）：在 `LibraryQuery` 里给 `deleted: true` 即只看 `library_trash` 里的文献（文献库与候选都包含，按删除前归属标出 `collected`），行的投影与文献库列表相同并带 `deleted_at`；省略排序时按 `deleted-desc`（`deleted_at` 从新到旧，同时间按 `literature_id`）。分页、计数与文本搜索都只走 `library_trash` 及其 `library_trash_order` 索引，耗时随删除篇数增长，不随全库增长。
+- **专用查询 `library-trash`**：
+  - `{operation: "list", request: {limit: 1..100, cursor}}` 返回 `{items, next_cursor}`，每项为 `{literature, deleted_at, deleted_by}`，`literature` 是 `LiteratureBibliographySummary`（ID、已有标识、题名与年份）。按 `deleted_at` 从新到旧，同一时间按 `literature_id`；跟随 `next_cursor` 直到 null。
+  - `{operation: "count", request: {}}` 返回 `{total_count, attachments_total}`。
+  - 两个读只看 `library_trash`（列表另读本页文献的书目），耗时不随全库篇数增长，都走短读道。
 
-**删除之后。** 读取上与被撤回的文献相同：文献库列表、计数（含材料状态与文件夹计数）、搜索与候选、全文检索、阅读页与详情、批注、任务范围与新任务目标、CLI 与 MCP 的读取都不再出现它，详情按不存在处理，不另设错误码。排除的范围见 6.4.11 的“撤回之后”。删除的文献仍参与身份匹配、sha256 对应与外部编号对应，不进入可能重复的比较范围。与撤回不同，它的文献库检索行保留，由读取排除，所以恢复时不需重建。
+**删除之后。** 列表、计数（含材料状态与文件夹计数）、搜索与候选、全文检索、批注与附件的写入及全库导出、任务范围（含 `QuerySelector`，即使显式给 `deleted: true` 也不展开）与新任务目标都排除它，不能对它新建任务；排除的范围见 6.4.11 的“撤回之后”。按 ID 的单篇只读访问（详情、阅读页所需的文档/PDF/批注/附件与笔记/分层/译文/归档状态读取）对删除的文献照常返回，供用户在恢复前打开阅读与核对；详情另带 `deleted_at` 与 `deleted_folder_paths`（删除前所在文件夹的根到叶名称路径数组，不在文件夹里时为空数组）。删除的文献仍参与身份匹配、sha256 对应与外部编号对应，不进入可能重复的比较范围。与撤回不同，它的文献库检索行保留，由读取排除，所以恢复时不需重建。
 
 **再次入库。** 在最近删除里的文献又被导入或收藏（按标识、严格后备键、sha256 或外部编号命中）时，移出最近删除，成为新批次的成员，分类为 `restored`，不新建文献，并按导入的规则在文献库里。主题搜索与引用扩展再次找到它时不恢复：它留在最近删除里，来源记录与这一批的成员关系照常写下，恢复之后能在这一批里看到它；既被撤回又被删除的同样不恢复。这与撤回的再次入库走同一处（`restoreWithdrawnLiterature`）。
 

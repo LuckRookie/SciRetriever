@@ -31,6 +31,7 @@ export function globalLibraryCountScope(
       value === undefined ||
       (Array.isArray(value) && !value.length) ||
       (key === "recently_opened" && value === false) ||
+      (key === "deleted" && value === false) ||
       (key === "tags" && !query.tags?.ids.length) ||
       (ignoreQuickFilters &&
         (key === "statuses" || key === "needs_manual_pdf")),

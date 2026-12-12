@@ -820,8 +820,15 @@ function indexMetadata(
     contentBody,
   );
 }
-function getLiterature(id: Dynamic, includeWithdrawn = false): Dynamic {
-  if (!includeWithdrawn && visibilityModule.literatureWithdrawn(db, id))
+function getLiterature(
+  id: Dynamic,
+  includeWithdrawn: boolean | "readable" = false,
+): Dynamic {
+  if (
+    includeWithdrawn === "readable"
+      ? visibilityModule.literatureAbsentById(db, id)
+      : !includeWithdrawn && visibilityModule.literatureWithdrawn(db, id)
+  )
     return null;
   const l = db
     .prepare(
@@ -1059,9 +1066,12 @@ function libraryTagBadges(ids: readonly string[]): Map<string, Dynamic[]> {
   }
   return result;
 }
-function primaryDocumentTexts(ids: readonly string[]): Map<string, Dynamic> {
+function primaryDocumentTexts(
+  ids: readonly string[],
+  includeDeleted = false,
+): Map<string, Dynamic> {
   return draftFactsModule.primaryDefaultTexts(
-    draftFactsModule.readDefaultTextFacts(db, ids),
+    draftFactsModule.readDefaultTextFacts(db, ids, includeDeleted),
   );
 }
 function bibliographyFromOriginalText(id: Dynamic): boolean {
@@ -1100,9 +1110,11 @@ function searchItem(
   id: Dynamic,
   literature: Dynamic = undefined,
   levels?: ReadonlyMap<string, Dynamic>,
+  allowDeleted = false,
 ): Dynamic {
   queryCheckpoint();
-  literature = literature ?? getLiterature(id);
+  literature =
+    literature ?? getLiterature(id, allowDeleted ? "readable" : false);
   const metadata = db
     .prepare(
       "SELECT metadata_revision,metadata_sha256 FROM literature_metadata WHERE literature_id=?",
@@ -1110,18 +1122,23 @@ function searchItem(
     .get(id);
   const state = libraryState.get(id);
   if (!state) fail();
-  const defaultTexts = levels ?? primaryDocumentTexts([String(id)]);
+  const defaultTexts =
+    levels ?? primaryDocumentTexts([String(id)], allowDeleted);
   const exhausted = !!db
     .prepare(
       "SELECT 1 FROM automatic_pdf_acquisition_exhaustions WHERE literature_id=?",
     )
     .get(id);
+  const deletedAt = allowDeleted
+    ? visibilityModule.literatureDeletedAt(db, String(id))
+    : null;
   return {
     literature,
     ...metadata,
     tags: libraryTagBadges([id]).get(id) ?? [],
     intake_at: libraryPageModule.intakeAt(db, id),
     ...folderModule.libraryMembership(db, id),
+    ...(deletedAt === null ? {} : { deleted_at: deletedAt }),
     text_level: defaultTexts.get(String(id))?.text_level ?? null,
     draft_facts: defaultTexts.get(String(id))?.draft_facts ?? null,
     collected: libraryState.collected(id),
@@ -1530,6 +1547,7 @@ function librarySearchPage(
           (request.query.collection_scope === "collected" ||
             request.query.collection_scope === "candidates")) ||
         (!pagingReady &&
+          !request.query.deleted &&
           (request.sort === "collected-desc" ||
             request.query.folder ||
             request.query.intake_batch_ids.length ||
@@ -1542,13 +1560,16 @@ function librarySearchPage(
     }
     validateDiscoveryCauses(request.query.discovery_run_ids);
     const page = libraryPageModule.libraryPageIds(db, request, libraryRankings);
+    const includeDeleted =
+      request.query.deleted === true && !request.fullRelevance;
     const textLevels = primaryDocumentTexts(
       page.rows.map((row: Dynamic) => String(row.literature_id)),
+      includeDeleted,
     );
     const { rows: pageRows, ...summary } = page;
     const rows = pageRows.map((row: Dynamic) => ({
       item: {
-        ...searchItem(row.literature_id, undefined, textLevels),
+        ...searchItem(row.literature_id, undefined, textLevels, includeDeleted),
         ...(request.sort === "collected-desc"
           ? {
               collected_at: libraryPageModule.collectedAt(
@@ -4985,7 +5006,7 @@ function articleIdentityPut(a: Dynamic): Dynamic {
 }
 function documentMaterial(literatureId: Dynamic, assetId: Dynamic): Dynamic {
   return readTransaction(() => {
-    if (visibilityModule.literatureWithdrawn(db, literatureId)) return null;
+    if (visibilityModule.literatureAbsentById(db, literatureId)) return null;
     const source = db
       .prepare(
         "SELECT a.sha256,a.size_bytes,a.media_type,a.relative_path FROM literature_assets l JOIN assets a ON a.asset_id=l.asset_id WHERE l.literature_id=? AND l.asset_id=? AND l.role IN ('primary-pdf','supplementary-pdf')",
@@ -5027,7 +5048,7 @@ function documentVersion(versionId: Dynamic): Dynamic {
       "SELECT document_version_id,document_id,schema_version,literature_id,source_asset_id,source_sha256,source_byte_size,source_media_type,source_artifact_path,builder_version,locator_scheme,representation_sha256,markdown_artifact_path,markdown_sha256,markdown_byte_size,markdown_media_type,structure_artifact_path,structure_sha256,structure_byte_size,structure_media_type,proofread_id,proofread_content_sha256,created_at,raw_parse_id,raw_parse_result_sha256,page_layer_sha256,draft_method_sha256,draft_content_artifact_path,draft_content_sha256,draft_content_byte_size,draft_content_media_type FROM document_versions WHERE document_version_id=?",
     )
     .get(versionId);
-  if (!v || visibilityModule.literatureWithdrawn(db, v.literature_id))
+  if (!v || visibilityModule.literatureAbsentById(db, v.literature_id))
     return null;
   const resources = db
     .prepare(
@@ -5123,7 +5144,7 @@ function documentDefault(
   assetSha256: Dynamic,
 ): Dynamic {
   requireDocumentV3();
-  if (visibilityModule.literatureWithdrawn(db, literatureId)) return null;
+  if (visibilityModule.literatureAbsentById(db, literatureId)) return null;
   return (
     db
       .prepare(
@@ -5712,12 +5733,13 @@ function literatureDetailSnapshot(
 ): Dynamic {
   if (!nested) db.exec("BEGIN");
   try {
-    const literature = getLiterature(id);
+    const literature = getLiterature(id, "readable");
     if (!literature) {
       if (!nested) db.exec("COMMIT");
       return null;
     }
-    const meta_literature = visibilityModule.visibleMetaLiterature(
+    const deletedAt = visibilityModule.literatureDeletedAt(db, String(id));
+    const meta_literature = visibilityModule.readableMetaLiterature(
       db,
       literature.meta_literature_id,
     );
@@ -5772,7 +5794,11 @@ function literatureDetailSnapshot(
           "SELECT provenance_id,source_kind,source_name,source_record_id,observed_at,input_sha256,parameters_sha256 FROM provenances WHERE provenance_id=?",
         )
         .get(id);
-    const defaultRows = draftFactsModule.readDefaultTextFacts(db, [String(id)]),
+    const defaultRows = draftFactsModule.readDefaultTextFacts(
+        db,
+        [String(id)],
+        true,
+      ),
       assetDefaults = new Map(
         defaultRows.map((row: Dynamic) => [row.asset_id, row.default_text]),
       ),
@@ -5823,7 +5849,15 @@ function literatureDetailSnapshot(
       searchItem(row.literature_id, undefined, versionTexts),
     );
     const detail = {
-      ...searchItem(id, undefined, primaryTexts),
+      ...searchItem(id, literature, primaryTexts, true),
+      ...(deletedAt === null
+        ? {}
+        : {
+            deleted_folder_paths: folderModule.folderPathsForLiterature(
+              db,
+              String(id),
+            ),
+          }),
       intake_batches: intakeModule.intakeMemberships(db, id),
       meta_literature,
       metadata_observations,
@@ -5832,14 +5866,24 @@ function literatureDetailSnapshot(
         (a: Dynamic) => a.literature_asset.role !== "primary-pdf",
       ),
       other_versions,
-      reference_count: referenceQueryRows({
-        literature_id: id,
-        direction: "references",
-      }).length,
-      cited_by_count: referenceQueryRows({
-        literature_id: id,
-        direction: "cited-by",
-      }).length,
+      reference_count:
+        deletedAt === null
+          ? (
+              referenceQueryRows({
+                literature_id: id,
+                direction: "references",
+              }) ?? []
+            ).length
+          : 0,
+      cited_by_count:
+        deletedAt === null
+          ? (
+              referenceQueryRows({
+                literature_id: id,
+                direction: "cited-by",
+              }) ?? []
+            ).length
+          : 0,
     };
     if (!nested) db.exec("COMMIT");
     return { detail };
@@ -7068,7 +7112,7 @@ port.on("message", (message: WorkerMessage) => {
         requireDocumentV3();
         const { literatureId, offset, limit } = message.command;
         value = readTransaction(() =>
-          visibilityModule.literatureWithdrawn(db, literatureId)
+          visibilityModule.literatureAbsentById(db, literatureId)
             ? { total: 0, items: [] }
             : {
                 total: Number(
@@ -7685,7 +7729,7 @@ port.on("message", (message: WorkerMessage) => {
             message.command.kind === "metadata_fields_read"
               ? message.command.literatureId
               : fail();
-          const literature = getLiterature(id);
+          const literature = getLiterature(id, "readable");
           if (!literature) return null;
           const metadata = db
             .prepare(

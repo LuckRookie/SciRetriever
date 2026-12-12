@@ -7,6 +7,7 @@ const { prepared }: typeof import("./catalog-write.js") = await import(
   ).href
 );
 const {
+  readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
 }: typeof import("./intake-visibility.js") = await import(
@@ -32,24 +33,38 @@ export function fullTextCountsProjection(
   matchingSql: string,
   totalSql = "(SELECT count(*) FROM selected)",
   cancellable = false,
+  includeDeleted = false,
 ) {
   // Empty fact sets prove zero immediately; otherwise check all sibling versions.
   // The proof and the counts belong to this read snapshot, never to a cache.
   const checkpoint = cancellable ? "sr_query_continue() AND " : "";
+  const visibility = includeDeleted
+    ? readableLiteratureSql
+    : visibleLiteratureSql;
+  const hasPdf = includeDeleted
+    ? `EXISTS(SELECT 1 FROM literatures l JOIN literature_assets a USING(literature_id)
+  WHERE ${readableLiteratureSql("l.literature_id")} AND ${visibleObjectSql("literature-asset", "a.literature_asset_id")}
+    AND l.meta_literature_id=s.meta_literature_id AND a.role='primary-pdf')`
+    : paperHasPrimaryPdf;
+  const allExhausted = includeDeleted
+    ? `NOT EXISTS(SELECT 1 FROM literatures l
+  WHERE ${readableLiteratureSql("l.literature_id")} AND l.meta_literature_id=s.meta_literature_id
+    AND NOT EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions e WHERE e.literature_id=l.literature_id))`
+    : allVisibleVersionsExhausted;
   return {
     // Keep the selected IDs on the outer loop so a bounded workset does not
     // become a scan of the catalog's covering index for this DISTINCT.
     cte: `selected AS MATERIALIZED (
       SELECT DISTINCT l.meta_literature_id FROM (${matchingSql}) matching
-      CROSS JOIN literatures l USING(literature_id) WHERE ${checkpoint}${visibleLiteratureSql("l.literature_id")}
+      CROSS JOIN literatures l USING(literature_id) WHERE ${checkpoint}${visibility("l.literature_id")}
     )`,
     columns: `${totalSql} AS total,
       CASE WHEN EXISTS(SELECT 1 FROM literature_assets WHERE role='primary-pdf') THEN
-        (SELECT count(*) FROM selected s WHERE ${checkpoint}${paperHasPrimaryPdf})
+        (SELECT count(*) FROM selected s WHERE ${checkpoint}${hasPdf})
         ELSE 0 END AS obtained,
       CASE WHEN EXISTS(SELECT 1 FROM automatic_pdf_acquisition_exhaustions) THEN
         (SELECT count(*) FROM selected s WHERE ${checkpoint}
-          NOT ${paperHasPrimaryPdf} AND ${allVisibleVersionsExhausted})
+          NOT ${hasPdf} AND ${allExhausted})
         ELSE 0 END AS exhausted`,
   };
 }

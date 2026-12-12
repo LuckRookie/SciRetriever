@@ -122,6 +122,47 @@ export function libraryMembership(db: DatabaseSync, id: string) {
         .get(id)?.last_opened_at ?? null,
   };
 }
+/** Root-to-leaf folder name paths preserved for a paper (for deleted-paper detail). */
+export function folderPathsForLiterature(
+  db: DatabaseSync,
+  id: string,
+): string[][] {
+  const folderIds = db
+    .prepare(
+      `SELECT folder_id FROM folder_members WHERE literature_id=? AND ${visibleObjectSql("folder", "folder_id")} AND ${visibleObjectSql("folder-member", "json_array(folder_id,literature_id)")} ORDER BY folder_id`,
+    )
+    .all(id)
+    .map((r) => String(r.folder_id));
+  if (!folderIds.length) return [];
+  const load = db.prepare(
+    `SELECT folder_id,parent_id,name FROM folders WHERE folder_id=? AND ${visibleObjectSql("folder", "folder_id")}`,
+  );
+  const paths: string[][] = [];
+  for (const leafId of folderIds) {
+    const segments: string[] = [];
+    const seen = new Set<string>();
+    let current: string | null = leafId;
+    while (current !== null && !seen.has(current)) {
+      seen.add(current);
+      const row = load.get(current) as
+        | { parent_id: string | null; name: string }
+        | undefined;
+      if (!row) break;
+      segments.push(String(row.name));
+      current = row.parent_id === null ? null : String(row.parent_id);
+    }
+    if (segments.length) paths.push(segments.reverse());
+  }
+  paths.sort((a, b) => {
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i++) {
+      if (a[i]! < b[i]!) return -1;
+      if (a[i]! > b[i]!) return 1;
+    }
+    return a.length - b.length;
+  });
+  return paths;
+}
 export interface FolderExportStoragePage {
   readonly folders: readonly FolderExportNode[] | null;
   readonly members: readonly { folder_id: string; literature_id: string }[];

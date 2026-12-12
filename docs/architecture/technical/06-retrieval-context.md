@@ -61,6 +61,7 @@ LibraryQuery
 
   folder: {id: FolderId, include_descendants: bool} | None
   recently_opened: bool | None
+  deleted: bool | None
 
   # 见 2.1.8
   has_primary_pdf: bool | None
@@ -74,7 +75,7 @@ LiteratureMissingStep =
   | "literature-content"
 ```
 
-`folder` 按使用者的文件夹筛选，`recently_opened` 只取最近阅读过的文献；两者的含义和数据归[用户整理](09-user-organization.md#24-作为筛选条件)。
+`folder` 按使用者的文件夹筛选，`recently_opened` 只取最近阅读过的文献，`deleted` 为 true 时只取“最近删除”（`library_trash`）里的文献；三者的含义和数据归[用户整理](09-user-organization.md#24-作为筛选条件)与[6.5](09-user-organization.md#65-文献的删除与恢复)。`deleted` 缺省或为 false 时排除 `library_trash`；为 true 时不默认收窄 `collection_scope`（文献库与候选都包含，每行按删除前状态标出 `collected` 与候选的 `discovery_origin`），行投影另带 `deleted_at`，且 `QuerySelector`（任务、批量加入/移出文献库、导出与快照）永远不展开删除的文献。
 
 全部可选单值默认为 `None`，全部多值字段默认为空 tuple；完全空的 `LibraryQuery` 表示查询全部具体 `Literature`。字符串去除边界空白后必须非空，多值字段去重并保持调用方顺序。不同字段之间使用 AND；一般多值字段内部使用 OR；`keywords` 与 `subject_terms` 内部使用 AND，即当前 metadata 必须同时具有全部给定的完整词。
 
@@ -129,7 +130,7 @@ CONTENT_READY
 
 **被撤回的文献**：任何 `LibraryQuery` 的结果、`total_count`、计数（2.1.8）、词频、引用关系的两端、发现原因与 `QuerySelector` 的展开都排除被撤回的文献，详情按不存在处理；字段不变，调用方不能选择包含它们。撤回的规则见[文献与材料 6.4.11](03-literature-materials.md#6411-撤回)。
 
-`collection_scope` 只接受 `collected | all | candidates`，区分文献库里的文献与候选（[ADR 0067](../decisions/0067-library-and-candidates.md)）；`candidates` 只匹配未撤回、不在最近删除里、也不在文献库里的文献，只在显式给出时生效。省略时：浏览列表（查询里没有 text、title、author、venue、publisher、identifiers、author_orcids、discovery_run_ids、intake_batch_ids，也不是 `recently_opened`）按 `collected` 处理；最近读过（`recently_opened: true`）与其余查询（搜索、按发现或入库批次查看）覆盖全部，最近读过因此包含打开过的候选；`QuerySelector` 只按显式给出的值展开。每个 `LiteratureSearchItem` 带 `collected`。一篇被导入（`kind='import'` 的批次）、浏览时收藏、手动加标签、放进文件夹或快照、提供或要求 PDF、要求解析全文或发起加工时，在同一事务里加入文献库；登记打开阅读（`reading-open`）只写阅读记录，不加入。移出文献库删去这个标记，之后再有上述任一种使用或“加入文献库”时重新加入。“加入文献库”与“移出文献库”操作见[用户组织 7](09-user-organization.md#7-三个入口)。
+`collection_scope` 只接受 `collected | all | candidates`，区分文献库里的文献与候选（[ADR 0067](../decisions/0067-library-and-candidates.md)）；`candidates` 只匹配未撤回、不在最近删除里（除非查询同时给了 `deleted: true`）、也不在文献库里的文献，只在显式给出时生效。省略时：浏览列表（查询里没有 text、title、author、venue、publisher、identifiers、author_orcids、discovery_run_ids、intake_batch_ids，也不是 `recently_opened` 或 `deleted`）按 `collected` 处理；最近读过（`recently_opened: true`）、最近删除（`deleted: true`）与其余查询（搜索、按发现或入库批次查看）覆盖全部，最近读过因此包含打开过的候选，最近删除包含删除前的文献库与候选；`QuerySelector` 只按显式给出的值展开，且始终排除已删除文献。每个 `LiteratureSearchItem` 带 `collected`。一篇被导入（`kind='import'` 的批次）、浏览时收藏、手动加标签、放进文件夹或快照、提供或要求 PDF、要求解析全文或发起加工时，在同一事务里加入文献库；登记打开阅读（`reading-open`）只写阅读记录，不加入。移出文献库删去这个标记，之后再有上述任一种使用或“加入文献库”时重新加入。“加入文献库”与“移出文献库”操作见[用户组织 7](09-user-organization.md#7-三个入口)。
 
 `candidates` 可以与其他任何条件组合，每项带 `collected: false` 与 `discovery_origin`。不带文本、批次、文件夹条件时默认 `intake-desc`，按 `literature_intake_order` 倒序扫描，用 `library_collected` 的主键跳过文献库里的行，游标翻页；这也是超过 10,000 篇时唯一的浏览排序。`collected-desc` 对它没有意义，按 `invalid-request` 拒绝。一页多出的代价是跳过的文献库行，上限为文献库的篇数，与全部文献的篇数无关；实测每跳过一行约 0.47 µs（[ADR 0065](../decisions/0065-scale-rules.md) 第 3 节第 1 条按工作集大小）。带文本搜索时在原始命中窗口里筛，带批次或文件夹条件时走那个工作集的成员投影，与其他范围相同。没有其他条件时，总数与各状态计数是计数器里全部文献减文献库的差，常数级；全文篇数按同样的差，即没有任何版本在文献库里的论文。有条件或搜索时照下面的截断规则。不另建投影。
 
@@ -144,6 +145,7 @@ LibrarySort =
     "intake-desc"
   | "collected-desc"
   | "opened-desc"
+  | "deleted-desc"
   | "publication-year-desc"
   | "publication-year-asc"
   | "title-asc"
@@ -152,7 +154,7 @@ LibrarySort =
 
 LibrarySearchRequest
   query: LibraryQuery
-  sort?: LibrarySort        # 省略时为 intake-desc；query.recently_opened 时为 opened-desc；经 MCP 且有 query.text 时为 relevance
+  sort?: LibrarySort        # 省略时为 intake-desc；query.deleted 时为 deleted-desc；query.recently_opened 时为 opened-desc；经 MCP 且有 query.text 时为 relevance
   limit: int = 50
   cursor: str | None = None
   window_cursor?: str        # 上一页的 next_window_cursor，查更早的一窗；与 cursor 互斥
@@ -167,6 +169,7 @@ LiteratureSearchItem
   bibliography_from_original_text?: bool      # 书目只来自原文（有 analysis/original-text 且无 metadata-provider 来源记录）
   collected: bool
   discovery_origin?: DiscoveryOrigin | None   # 只在 collected=false 时出现
+  deleted_at?: UtcTimestamp | None            # 只在文献处于最近删除时出现
   has_children?: bool                         # 有没有子项（主 PDF 或任何未移除的附件），见下文“一篇文献是一个容器”
 
 DiscoveryOrigin
@@ -192,12 +195,12 @@ LibrarySearchPage
 
 `intake-desc` 按最早书目观察的时间（`intake_at`，“最近入库”）；`collected-desc` 按加入文献库的时间（`collected_at`，“最近加入”），在加入的同一事务里写入；已在文献库里的再次加入不改时间，移出文献库时删去，之后再加入时取那一次的时间；历史文献按选用证据自带的最早时间回填，没有时间的排在最后。
 
-**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：文献库里的文献 `collected-desc`，全库、候选、文件夹、入库批次与发现批次 `intake-desc`，最近读过 `opened-desc`，文本搜索 `relevance`；未指定时用这些默认值。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
+**受限排序。** 范围超过 10,000 篇（`count_truncated`，或未截断而 `total_count > 10000`）时只接受有索引支撑、按游标翻页的排序：文献库里的文献 `collected-desc`，全库、候选、文件夹、入库批次与发现批次 `intake-desc`，最近读过 `opened-desc`，最近删除 `deleted-desc`，文本搜索 `relevance`；未指定时用这些默认值。`deleted-desc` 仅在 `query.deleted` 为 true 时有效，否则按 `invalid-request` 拒绝。其他排序返回 `library-sort-scope-limit`（HTTP 400，CLI 与 MCP 同码），提示先缩小范围，不静默改用别的排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 3 条）。不超过 10,000 篇时所有排序照常。文件夹（含下级）、入库批次与发现批次的可见成员由触发器维护成带排序键的投影，翻任意一页只与页大小有关。`relevance` 的第一页在下面的搜索窗口里、或在成员一侧的打分预算之内打分，取前 1,000 条，排名在每个 SQLite worker 内按最近使用缓存（最多 16 份）；续页沿用第一页的排名与总数，只读取仍可见条目的当前事实；缓存不在时重新打分，从游标锚点接续。
 
 **搜索窗口与成员窗口。** 带 `text` 的搜索、计数（[2.1.8](#218-文献库计数与全文取得情况)）与分面（[2.1.6](#216-入库批次范围词频与-pdf-获取范围)）不扫完全部命中，而是在一个窗口里筛选、计数与排序（[ADR 0065](../decisions/0065-scale-rules.md) 第 6 节第 4 条）：
 
 - **原始命中窗口**：按 FTS5 rowid 倒序（最近写入索引的在前）取至多 C = 75,000 条原始命中，再在其中应用其他条件、计数、分面、打分与排序；另做一次 rowid 查找，看窗口之外是否还有更早的原始命中，有就带 `scan_incomplete`。在全部文献或候选里搜索总是走这一侧。
-- **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按入库时间，文献库按加入时间，最近读过按打开时间，都是倒序。
+- **成员窗口**：文件夹（含下级）、入库批次、发现批次（任务的产出）、最近读过、最近删除与文献库里的文献这些工作集，也可以从成员一侧查：按工作集自身的顺序逐篇查 FTS。文件夹、批次与任务的产出按入库时间，文献库按加入时间，最近读过按打开时间，最近删除按删除时间（`library_trash_order`），都是倒序。其中最近删除（`deleted: true`）的计数、分页与文本搜索始终从 `library_trash` 一侧走，不探查全库 FTS 命中，耗时只随删除篇数增长。
 - **选边**：工作集按估算的工作量选较便宜的一侧，每条原始命中约 10 µs，每篇成员约 77 µs。不超过 10,000 篇的工作集在较便宜的一侧扫完，结果、计数与分面都精确，不带 `scan_incomplete`。超过 10,000 篇的在较便宜的一侧开窗：原始命中取 C 条，或按工作集顺序取最近的 C_m = 8,000 篇成员。
 - **续查**：扫描未完时页面带 `scan_incomplete`、`scan_side`、`scan_limit` 与 `next_window_cursor`，扫描完成时这四项都不出现。把 `next_window_cursor` 作为 `window_cursor` 传给搜索、计数或分面，就在同一侧查更早的一窗。窗口游标只绑定 FTS 查询的指纹与窗口边界（工作集另绑定范围与所走的一侧），所以同一检索词下不同筛选的搜索、计数与分面读的是同一窗；`window_cursor` 与翻页的 `cursor` 不能同时给出。
 - **排序**：扫描未完时只接受 `relevance`，成员窗口另接受该工作集自身的时间排序；其他排序返回 `library-sort-scope-limit`。
@@ -237,6 +240,8 @@ LiteratureDetail
   needs_manual_pdf: bool
   needs_metadata?: bool
   bibliography_from_original_text?: bool
+  deleted_at?: UtcTimestamp | None            # 只在文献处于最近删除时出现
+  deleted_folder_paths?: tuple[tuple[str, ...], ...]  # 只在文献处于最近删除时出现；删除前所在文件夹的根到叶名称路径，不在文件夹里时为空 tuple
 
   metadata_observations: tuple[MetadataObservation, ...]
 

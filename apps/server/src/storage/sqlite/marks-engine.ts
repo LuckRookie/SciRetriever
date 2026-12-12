@@ -1,4 +1,5 @@
 const {
+  readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
   literatureWithdrawn,
@@ -315,7 +316,7 @@ export function runMarkStorage(db: DatabaseSync, value: unknown): unknown {
       if (
         !db
           .prepare(
-            `SELECT 1 FROM literatures WHERE literature_id=? AND ${visibleLiteratureSql("literature_id")}`,
+            `SELECT 1 FROM literatures WHERE literature_id=? AND ${readableLiteratureSql("literature_id")}`,
           )
           .get(op.request.literature_id)
       )

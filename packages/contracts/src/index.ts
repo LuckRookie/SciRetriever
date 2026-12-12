@@ -290,6 +290,7 @@ export interface LibraryQuery {
     readonly include_descendants: boolean;
   } | null;
   readonly recently_opened?: boolean;
+  readonly deleted?: boolean;
   readonly text: string | null;
   readonly title: string | null;
   readonly author: string | null;
@@ -377,6 +378,8 @@ export interface LiteratureSearchItem {
   readonly long_document?: LongDocumentInfo | null;
   readonly folder_ids?: readonly string[];
   readonly last_opened_at?: string | null;
+  /** Deletion timestamp (UTC) when the paper is in recently deleted. */
+  readonly deleted_at?: string | null;
   /** Earliest attached metadata observation, UTC; null when unavailable. */
   readonly intake_at?: string | null;
   /** First selection time, UTC; null when historical evidence has no date. */
@@ -737,6 +740,7 @@ export function parseLiteratureSearchItem(
       ...(Object.hasOwn(object(value, []), "collected_at")
         ? ["collected_at"]
         : []),
+      ...(Object.hasOwn(object(value, []), "deleted_at") ? ["deleted_at"] : []),
       ...(value &&
       typeof value === "object" &&
       Object.hasOwn(value, "draft_facts")
@@ -822,6 +826,12 @@ export function parseLiteratureSearchItem(
       : {}),
     last_opened_at:
       r.last_opened_at === null ? null : parseUtcTimestamp(r.last_opened_at),
+    ...(Object.hasOwn(r, "deleted_at")
+      ? {
+          deleted_at:
+            r.deleted_at === null ? null : parseUtcTimestamp(r.deleted_at),
+        }
+      : {}),
     folder_ids: list(r.folder_ids, [], (v) => parseAssetId(v)),
     ...(r.tags === undefined
       ? {}
@@ -1462,6 +1472,7 @@ export function parseLibraryQuery(value: unknown): LibraryQuery {
       tags: undefined,
       folder: undefined,
       recently_opened: undefined,
+      deleted: undefined,
       ...object(value, []),
     },
     [
@@ -1488,6 +1499,7 @@ export function parseLibraryQuery(value: unknown): LibraryQuery {
       "tags",
       "folder",
       "recently_opened",
+      "deleted",
       ...[
         "collection_scope",
         "has_primary_pdf",
@@ -1631,6 +1643,9 @@ export function parseLibraryQuery(value: unknown): LibraryQuery {
     ...(record.recently_opened === undefined
       ? {}
       : { recently_opened: wireBoolean(record.recently_opened) }),
+    ...(record.deleted === undefined
+      ? {}
+      : { deleted: wireBoolean(record.deleted) }),
     discovery_run_ids: list(
       record.discovery_run_ids,
       ["discovery_run_ids"],
@@ -3758,6 +3773,8 @@ export interface LiteratureAssetView {
   readonly literature_asset: LiteratureAsset;
 }
 export interface LiteratureDetail extends LiteratureSearchItem {
+  /** Root-to-leaf folder name paths preserved while in recently deleted; omitted for active papers. */
+  readonly deleted_folder_paths?: readonly (readonly string[])[];
   readonly intake_batches: readonly {
     readonly batch_id: import("./intake.js").IntakeBatchId;
     readonly label: string;
@@ -4063,6 +4080,10 @@ export async function parseLiteratureDetail(
         : []),
       "intake_batches",
       ...(Object.hasOwn(object(value, []), "collected") ? ["collected"] : []),
+      ...(Object.hasOwn(object(value, []), "deleted_at") ? ["deleted_at"] : []),
+      ...(Object.hasOwn(object(value, []), "deleted_folder_paths")
+        ? ["deleted_folder_paths"]
+        : []),
       ...(value &&
       typeof value === "object" &&
       Object.hasOwn(value, "draft_facts")
@@ -4108,6 +4129,7 @@ export async function parseLiteratureDetail(
     ...(Object.hasOwn(r, "text_level") ? { text_level: r.text_level } : {}),
     intake_at: r.intake_at,
     last_opened_at: r.last_opened_at,
+    ...(Object.hasOwn(r, "deleted_at") ? { deleted_at: r.deleted_at } : {}),
     folder_ids: r.folder_ids,
     ...(r.tags === undefined ? {} : { tags: r.tags }),
     literature: r.literature,
@@ -4117,8 +4139,30 @@ export async function parseLiteratureDetail(
     missing_step: r.missing_step,
     needs_manual_pdf: r.needs_manual_pdf,
   });
+  if (
+    Object.hasOwn(r, "deleted_folder_paths") &&
+    (!Object.hasOwn(r, "deleted_at") || r.deleted_at === null)
+  )
+    fail(["deleted_folder_paths"]);
   return Object.freeze({
     ...item,
+    ...(Object.hasOwn(r, "deleted_folder_paths")
+      ? {
+          deleted_folder_paths: Object.freeze(
+            list(
+              r.deleted_folder_paths,
+              ["deleted_folder_paths"],
+              (entry, path) => {
+                const segments = list(entry, path, (seg, segPath) =>
+                  text(seg, segPath, true),
+                );
+                if (!segments.length) fail(path);
+                return Object.freeze(segments);
+              },
+            ),
+          ),
+        }
+      : {}),
     intake_batches: list(r.intake_batches, ["intake_batches"], (v, p) => {
       const row = exact(v, ["batch_id", "label"], p);
       return Object.freeze({

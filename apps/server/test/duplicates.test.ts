@@ -1024,10 +1024,18 @@ describe("Duplicate scan and merge (03 6.4.17 & 01)", () => {
         ),
       ).toHaveLength(1);
 
-      // Verify removed is in library_trash and hidden from normal detail.
-      await expect(f.app.library.detail(removedId)).rejects.toMatchObject({
-        code: "literature-not-found",
-      });
+      // Verify removed is in library_trash: hidden from list/search, readable by ID with deleted_at.
+      const removedDetail = await f.app.library.detail(removedId);
+      expect(removedDetail.deleted_at).toEqual(expect.any(String));
+      expect(removedDetail.deleted_folder_paths).toEqual([
+        ["Folder A"],
+        ["Folder B"],
+      ]);
+      expect(
+        (await f.app.library.search({ query: {} })).items.map(
+          (i) => i.literature.literature_id,
+        ),
+      ).not.toContain(removedId);
       expect(
         f.rows(
           "SELECT literature_id FROM library_trash WHERE literature_id=?",

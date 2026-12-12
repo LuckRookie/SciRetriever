@@ -1,4 +1,5 @@
 const {
+  readableLiteratureSql,
   visibleLiteratureSql,
   visibleObjectSql,
 }: typeof import("./intake-visibility.js") = await import(
@@ -51,9 +52,12 @@ export interface DefaultTextFactsRow {
 export function readDefaultTextFacts(
   db: DatabaseSync,
   ids?: readonly string[],
+  includeDeleted = false,
 ): readonly DefaultTextFactsRow[] {
   const where = [
-    visibleLiteratureSql("la.literature_id"),
+    (includeDeleted ? readableLiteratureSql : visibleLiteratureSql)(
+      "la.literature_id",
+    ),
     visibleObjectSql("literature-asset", "la.literature_asset_id"),
     "a.media_type='application/pdf'",
     "la.role IN ('primary-pdf','supplementary-pdf')",

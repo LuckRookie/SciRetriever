@@ -9,15 +9,17 @@ const {
     import.meta.url,
   ).href
 );
-const { literatureWithdrawn }: typeof import("./intake-visibility.js") =
-  await import(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./intake-visibility.ts"
-        : "./intake-visibility.js",
-      import.meta.url,
-    ).href
-  );
+const {
+  literatureAbsentById,
+  literatureWithdrawn,
+}: typeof import("./intake-visibility.js") = await import(
+  new URL(
+    import.meta.url.endsWith(".ts")
+      ? "./intake-visibility.ts"
+      : "./intake-visibility.js",
+    import.meta.url,
+  ).href
+);
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
@@ -384,6 +386,7 @@ export function archiveStates(
         readDefaultTextFacts(
           db,
           all.map((row) => String(row.literature_id)),
+          id !== undefined,
         ).map((row) => [
           `${row.literature_id}:${row.asset_id}`,
           row.default_text,
@@ -625,10 +628,13 @@ export function runArchiveStorage(
   archiveProfile: "pipeline" | "vlm-engine" = "vlm-engine",
 ): unknown {
   const r = args as Record<string, unknown>;
-  return transaction(db, !ARCHIVE_READ_ACTIONS.includes(action), () => {
+  const isRead = ARCHIVE_READ_ACTIONS.includes(action);
+  return transaction(db, !isRead, () => {
     if (
       typeof r.literature_id === "string" &&
-      literatureWithdrawn(db, r.literature_id)
+      (isRead
+        ? literatureAbsentById(db, r.literature_id)
+        : literatureWithdrawn(db, r.literature_id))
     )
       fail("archive-literature-missing");
     if (action === "state")

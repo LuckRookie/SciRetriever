@@ -493,6 +493,7 @@ function query(
       : args.includes("--no-needs-metadata")
         ? { needs_metadata: false }
         : {}),
+    ...(args.includes("--deleted") ? { deleted: true } : {}),
     title: argument(args, "--title"),
     author: argument(args, "--author"),
     author_orcids: argumentsOf(args, "--author-orcid"),

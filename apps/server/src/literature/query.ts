@@ -9,6 +9,7 @@ import {
 } from "@sciretriever/contracts";
 import {
   canonicalJsonBytes,
+  ContractValidationError,
   parseLiteratureBibliographySummary,
   type LiteratureBibliographySummary,
   LITERATURE_STATUSES,
@@ -266,8 +267,11 @@ function browseQuery(q: LibraryQuery): LibraryQuery {
     !q.author_orcids.length &&
     !q.discovery_run_ids.length &&
     !q.intake_batch_ids.length;
-  // Recent reading includes candidates that were opened.
-  return listing && !q.recently_opened && q.collection_scope === undefined
+  // Recent reading and recently deleted include candidates as well as library items.
+  return listing &&
+    !q.recently_opened &&
+    !q.deleted &&
+    q.collection_scope === undefined
     ? { ...q, collection_scope: "collected" }
     : q;
 }
@@ -347,6 +351,7 @@ export function queryFingerprint(query: LibraryQuery): string {
     schema: "sciretriever-library-query-v1",
     ...(query.folder ? { folder: query.folder } : {}),
     ...(query.recently_opened ? { recently_opened: true } : {}),
+    ...(query.deleted ? { deleted: true } : {}),
     statuses: unique(query.statuses),
     text_terms: query.text === null ? null : unique(queryTerms(query.text)),
     title: contains(query.title),
@@ -397,10 +402,11 @@ export interface LibraryMemberWindow {
 export type LibrarySearchWindow = LibraryHitWindow | LibraryMemberWindow;
 /** A hit continuation is its exclusive rowid. Member continuations carry a workset key. */
 export type LibraryWindowStart = string | LibraryMemberPosition;
+export type LibraryEffectiveSort = LibrarySort | "deleted-desc";
 export interface LibraryPageQuery {
   readonly query: LibraryQuery;
   readonly ftsQuery: string | null;
-  readonly sort: LibrarySort;
+  readonly sort: LibraryEffectiveSort;
   readonly after: Position | null;
   readonly limit: number;
   readonly windowStart?: LibraryWindowStart;
@@ -412,9 +418,12 @@ export interface LibraryCollectRequest {
   readonly selector: import("@sciretriever/contracts").CollectLiteraturesRequest["selector"];
   readonly ftsQuery: string | null;
 }
-function position(row: SearchSnapshotRow, sort: LibrarySort): Position {
+function position(
+  row: SearchSnapshotRow,
+  sort: LibraryEffectiveSort,
+): Position {
   const l = row.item.literature;
-  const fields = draftSortFields(sort),
+  const fields = sort === "deleted-desc" ? undefined : draftSortFields(sort),
     facts = row.item.draft_facts;
   if (fields)
     return {
@@ -433,22 +442,24 @@ function position(row: SearchSnapshotRow, sort: LibrarySort): Position {
   return {
     literature_id: l.literature_id,
     value:
-      sort === "opened-desc"
-        ? (row.item.last_opened_at ?? null)
-        : sort === "intake-desc"
-          ? (row.item.intake_at ?? null)
-          : sort === "collected-desc"
-            ? (row.item.collected_at ?? null)
-            : sort.startsWith("publication-year")
-              ? l.metadata.publication_year
-              : sort.startsWith("title")
-                ? l.metadata.title === null
-                  ? null
-                  : normalizeQueryText(l.metadata.title)
-                : row.relevance,
+      sort === "deleted-desc"
+        ? (row.item.deleted_at ?? null)
+        : sort === "opened-desc"
+          ? (row.item.last_opened_at ?? null)
+          : sort === "intake-desc"
+            ? (row.item.intake_at ?? null)
+            : sort === "collected-desc"
+              ? (row.item.collected_at ?? null)
+              : sort.startsWith("publication-year")
+                ? l.metadata.publication_year
+                : sort.startsWith("title")
+                  ? l.metadata.title === null
+                    ? null
+                    : normalizeQueryText(l.metadata.title)
+                  : row.relevance,
   };
 }
-function compare(a: Position, b: Position, sort: LibrarySort): number {
+function compare(a: Position, b: Position, sort: LibraryEffectiveSort): number {
   if (a.value === null && b.value !== null) return 1;
   if (b.value === null && a.value !== null) return -1;
   let result = 0;
@@ -464,21 +475,28 @@ function compare(a: Position, b: Position, sort: LibrarySort): number {
   if (sort.endsWith("desc")) result = -result;
   if (
     !result &&
-    draftSortFields(sort)?.length === 2 &&
+    (sort === "deleted-desc" ? undefined : draftSortFields(sort))?.length ===
+      2 &&
     a.value !== null &&
     b.value !== null
   )
     result = b.secondary! - a.secondary!;
   return result || compareText(a.literature_id, b.literature_id);
 }
-function positionPayload(p: Position, sort: LibrarySort): object {
-  const fields = draftSortFields(sort);
+function positionPayload(p: Position, sort: LibraryEffectiveSort): object {
+  const fields = sort === "deleted-desc" ? undefined : draftSortFields(sort);
   if (fields)
     return {
       literature_id: p.literature_id,
       value: p.value,
       ...(fields.length === 2 ? { secondary: p.secondary } : {}),
       facts_is_null: p.value === null,
+    };
+  if (sort === "deleted-desc")
+    return {
+      literature_id: p.literature_id,
+      deleted_at: p.value,
+      deleted_is_null: p.value === null,
     };
   if (sort === "opened-desc")
     return {
@@ -517,7 +535,7 @@ function positionPayload(p: Position, sort: LibrarySort): object {
 function encodePosition(
   p: Position,
   query: LibraryQuery,
-  sort: LibrarySort,
+  sort: LibraryEffectiveSort,
   total: NonNullable<Position["total"]>,
   rankingId?: string,
   window?: LibrarySearchWindow,
@@ -638,6 +656,7 @@ export function parseLibrarySearchWindow(value: unknown): LibrarySearchWindow {
 }
 
 function memberScopeFingerprint(query: LibraryQuery) {
+  if (query.deleted) return digest({ deleted: true });
   if (query.recently_opened) return digest({ recently_opened: true });
   if (query.folder) return digest(query.folder);
   if (query.intake_batch_ids.length)
@@ -735,7 +754,7 @@ function decodeWindowCursor(
 function decodePosition(
   cursor: string,
   query: LibraryQuery,
-  sort: LibrarySort,
+  sort: LibraryEffectiveSort,
 ): Position {
   try {
     if (cursor.length > 65536 || !/^[A-Za-z0-9_-]+$/u.test(cursor)) fail();
@@ -830,7 +849,7 @@ function decodePosition(
           total.scan_incomplete))
     )
       fail();
-    const metrics = draftSortFields(sort);
+    const metrics = sort === "deleted-desc" ? undefined : draftSortFields(sort);
     if (metrics) {
       const p = object(payload.position, [
         "literature_id",
@@ -866,29 +885,33 @@ function decodePosition(
       };
     }
     const field =
-      sort === "opened-desc"
-        ? "last_opened_at"
-        : sort === "intake-desc"
-          ? "intake_at"
-          : sort === "collected-desc"
-            ? "collected_at"
-            : sort.startsWith("publication-year")
-              ? "publication_year"
-              : sort.startsWith("title")
-                ? "normalized_title"
-                : unscored
-                  ? "workset_at"
-                  : "bm25";
+      sort === "deleted-desc"
+        ? "deleted_at"
+        : sort === "opened-desc"
+          ? "last_opened_at"
+          : sort === "intake-desc"
+            ? "intake_at"
+            : sort === "collected-desc"
+              ? "collected_at"
+              : sort.startsWith("publication-year")
+                ? "publication_year"
+                : sort.startsWith("title")
+                  ? "normalized_title"
+                  : unscored
+                    ? "workset_at"
+                    : "bm25";
     const flag =
-      field === "last_opened_at"
-        ? "opened_is_null"
-        : field === "intake_at"
-          ? "intake_is_null"
-          : field === "collected_at"
-            ? "collected_is_null"
-            : field === "publication_year"
-              ? "year_is_null"
-              : "title_is_null";
+      field === "deleted_at"
+        ? "deleted_is_null"
+        : field === "last_opened_at"
+          ? "opened_is_null"
+          : field === "intake_at"
+            ? "intake_is_null"
+            : field === "collected_at"
+              ? "collected_is_null"
+              : field === "publication_year"
+                ? "year_is_null"
+                : "title_is_null";
     const p = object(
       payload.position,
       field === "bm25" || field === "workset_at"
@@ -902,7 +925,9 @@ function decodePosition(
       fail();
     const value = p[field];
     if (
-      ["intake_at", "collected_at", "last_opened_at"].includes(field) &&
+      ["intake_at", "collected_at", "last_opened_at", "deleted_at"].includes(
+        field,
+      ) &&
       value !== null &&
       (typeof value !== "string" ||
         !Number.isFinite(Date.parse(value)) ||
@@ -1373,23 +1398,43 @@ export class LiteratureQueryService {
     mode: "page" | "browse" | "selection" = "page",
   ): Promise<LibrarySearchPage> {
     signal?.throwIfAborted();
-    const request = parseLibrarySearchRequest(value);
+    const rawInput =
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+    const explicitDeletedSort =
+      rawInput !== null && rawInput.sort === "deleted-desc";
+    const parseInput = explicitDeletedSort
+      ? Object.fromEntries(
+          Object.entries(rawInput).filter(([k]) => k !== "sort"),
+        )
+      : value;
+    const request = parseLibrarySearchRequest(parseInput);
+    if (explicitDeletedSort && !request.query.deleted)
+      throw new ContractValidationError();
     const query =
       mode === "browse" ? browseQuery(request.query) : request.query;
+    // Task/batch/export selection never includes recently deleted papers.
+    if (mode === "selection" && query.deleted)
+      return Object.freeze({ items: [], total_count: 0, next_cursor: null });
     const ftsQuery = libraryFtsMatch(query.text);
     if (request.window_cursor && mode === "selection") fail();
     const windowStart = request.window_cursor
       ? decodeWindowCursor(request.window_cursor, query, ftsQuery)
       : undefined;
     const defaultSort =
-      !Object.hasOwn(value as object, "sort") && mode !== "selection";
+      !explicitDeletedSort &&
+      !Object.hasOwn(value as object, "sort") &&
+      mode !== "selection";
     const relevanceForLargeScope = defaultSort && query.text !== null;
-    let sort =
-      defaultSort &&
-      query.text === null &&
-      libraryWorksetTimeSort(query) === "collected-desc"
-        ? "collected-desc"
-        : request.sort;
+    let sort: LibraryEffectiveSort =
+      explicitDeletedSort || (defaultSort && query.deleted)
+        ? "deleted-desc"
+        : defaultSort &&
+            query.text === null &&
+            libraryWorksetTimeSort(query) === "collected-desc"
+          ? "collected-desc"
+          : request.sort;
     let after: Position | null = null;
     if (request.cursor !== null) {
       try {
@@ -1492,6 +1537,11 @@ export class LiteratureQueryService {
     signal?: AbortSignal,
   ): Promise<LiteratureSelectionSnapshot> {
     const query = parseLibraryQuery(value);
+    if (query.deleted)
+      return Object.freeze({
+        matches: Object.freeze([]),
+        members: Object.freeze([]),
+      });
     const terms = query.text === null ? null : queryTerms(query.text);
     if (terms?.length === 0)
       return Object.freeze({
@@ -1579,6 +1629,7 @@ export class LiteratureQueryService {
     options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
   ): Promise<void> {
     const query = parseLibraryQuery(value);
+    if (query.deleted) return;
     const terms = query.text === null ? null : queryTerms(query.text);
     if (terms?.length === 0) return;
     const ftsQuery = query.text === null ? null : ftsMatchQuery(query.text);

@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { parseFolderNode } from "@sciretriever/contracts";
+import {
+  parseFolderNode,
+  parseLibrarySearchRequest,
+} from "@sciretriever/contracts";
 import { expect, it, vi } from "vitest";
 import {
   createApplication,
@@ -29,7 +32,18 @@ import {
   applyDeclaredCatalogAddition,
   inspectCatalogSchema,
 } from "../src/storage/sqlite/catalog-schema.js";
+import {
+  libraryCounts,
+  libraryPageIds,
+} from "../src/storage/sqlite/library-page.js";
+import { StoredLibraryState } from "../src/storage/sqlite/library-state.js";
 import { runLibraryTrashStorage } from "../src/storage/sqlite/library-trash-engine.js";
+import { ftsMatchQuery } from "../src/literature/query.js";
+import { archiveFixture } from "./archive-fixture.js";
+import {
+  defaultLayersReply,
+  defaultLayersTranslationReply,
+} from "./core-processing-fixture.js";
 import {
   ARCHIVE_ISSUES_ADDITION,
   CATALOG_ADDITIONS,
@@ -133,9 +147,11 @@ it("hides deleted papers from every read and restores them with their folders an
     expect(
       Object.values(hidden.counts.statuses).reduce((n, v) => n + v, 0),
     ).toBe(2);
-    await expect(f.app.library.detail(a)).rejects.toMatchObject({
-      code: "literature-not-found",
-    });
+    // Deleted papers remain readable by ID with deleted_at and preserved folder paths.
+    const deletedDetailA = await f.app.library.detail(a);
+    expect(deletedDetailA.literature.literature_id).toBe(a);
+    expect(deletedDetailA.deleted_at).toEqual(expect.any(String));
+    expect(deletedDetailA.deleted_folder_paths).toEqual([["Kept"]]);
     expect(await f.app.database.getLiterature(c)).toBeNull();
     // Nothing about the paper itself is removed.
     expect(
@@ -160,7 +176,10 @@ it("hides deleted papers from every read and restores them with their folders an
     expect(await f.trash("restore", [c])).toMatchObject({ changed: 1 });
     expect(await f.trash("restore", [c])).toMatchObject({ changed: 0 });
     expect(await reads(f, folder)).toEqual(before);
-    expect((await f.app.library.detail(a)).literature.literature_id).toBe(a);
+    const restoredDetailA = await f.app.library.detail(a);
+    expect(restoredDetailA.literature.literature_id).toBe(a);
+    expect(restoredDetailA.deleted_at).toBeUndefined();
+    expect(restoredDetailA.deleted_folder_paths).toBeUndefined();
     expect(await f.query({ operation: "count", request: {} })).toEqual({
       total_count: 0,
       attachments_total: 0,
@@ -523,3 +542,580 @@ it("requires the library-trash addition, applies it explicitly and leaves older 
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("serves deleted: true as a library view with full projection, deleted_at ordering, text search, counts, MCP parity, task exclusion and trash-only plans", async () => {
+  const f = await trashFixture(["alpha", "beta", "gamma", "delta", "active"]);
+  const server = createMcpServer({ home: f.home, maintenance: false }),
+    client = new Client({ name: "trash-view-tests", version: "1" });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const [alpha, beta, gamma, delta, active] = f.ids as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    // Build a nested folder tree ("Energetic" -> "Tetrazole") and a sibling folder ("Review").
+    const parentFolder = (
+      (await f.app.folders.manage({
+        operation: "create",
+        request: { name: "Energetic", parent_id: null },
+      })) as { folder_id: string }
+    ).folder_id;
+    const childFolder = (
+      (await f.app.folders.manage({
+        operation: "create",
+        request: { name: "Tetrazole", parent_id: parentFolder },
+      })) as { folder_id: string }
+    ).folder_id;
+    const reviewFolder = (
+      (await f.app.folders.manage({
+        operation: "create",
+        request: { name: "Review", parent_id: null },
+      })) as { folder_id: string }
+    ).folder_id;
+    await f.app.folders.manage({
+      operation: "add",
+      request: { folder_id: childFolder, literature_ids: [alpha] },
+    });
+    await f.app.folders.manage({
+      operation: "add",
+      request: { folder_id: reviewFolder, literature_ids: [alpha] },
+    });
+    // Turn delta into a candidate before deletion so the deleted view covers both library and candidates.
+    await executeMaintenance(f.app, "library-uncollect", {
+      selector: selector([delta]),
+    });
+
+    // Delete in known order; tie beta and gamma at the exact same timestamp.
+    const tied = [beta, gamma].sort();
+    vi.setSystemTime(new Date("2026-12-10T01:00:00.000Z"));
+    await f.trash("delete", [delta]);
+    vi.setSystemTime(new Date("2026-12-10T02:00:00.000Z"));
+    await f.trash("delete", [tied[1]!, tied[0]!]);
+    vi.setSystemTime(new Date("2026-12-10T03:00:00.000Z"));
+    await f.trash("delete", [alpha]);
+
+    const expectedOrder = [alpha, tied[0]!, tied[1]!, delta];
+    // 1. Paginated browse with query: { deleted: true } (no sort passed) -> deleted_at DESC, literature_id ASC.
+    const seen: {
+      literature: { literature_id: string; metadata: { title: string | null } };
+      deleted_at?: string | null;
+      collected?: boolean;
+      folder_ids?: readonly string[];
+      discovery_origin?: unknown;
+    }[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page = await f.app.library.search(
+        { query: { deleted: true }, limit: 2, cursor },
+        undefined,
+        "browse",
+      );
+      expect(page.total_count).toBe(4);
+      seen.push(...page.items);
+      cursor = page.next_cursor;
+      pages++;
+    } while (cursor);
+    expect(pages).toBe(2);
+    expect(seen.map((item) => item.literature.literature_id)).toEqual(
+      expectedOrder,
+    );
+    expect(seen[0]).toMatchObject({
+      literature: { literature_id: alpha },
+      collected: true,
+      deleted_at: "2026-12-10T03:00:00.000Z",
+    });
+    expect(seen[0]!.folder_ids).toEqual([childFolder, reviewFolder].sort());
+    expect(seen[3]).toMatchObject({
+      literature: { literature_id: delta },
+      collected: false,
+      deleted_at: "2026-12-10T01:00:00.000Z",
+    });
+    expect(Object.hasOwn(seen[3]!, "discovery_origin")).toBe(true);
+
+    // Explicit deleted-desc works on deleted: true and is rejected when deleted is absent/false.
+    const explicit = await f.app.library.search({
+      query: { deleted: true },
+      sort: "deleted-desc",
+      limit: 10,
+      cursor: null,
+    });
+    expect(explicit.items.map((i) => i.literature.literature_id)).toEqual(
+      expectedOrder,
+    );
+    await expect(
+      f.app.library.search({ query: {}, sort: "deleted-desc" }),
+    ).rejects.toThrow();
+    await expect(
+      f.app.library.search({ query: { deleted: false }, sort: "deleted-desc" }),
+    ).rejects.toThrow();
+
+    // 2. Default queries & counts remain untouched and never include deleted papers or deleted_at.
+    const activePage = await f.app.library.search(
+      { query: {} },
+      undefined,
+      "browse",
+    );
+    expect(activePage.items.map((i) => i.literature.literature_id)).toEqual([
+      active,
+    ]);
+    expect(activePage.items[0]!.deleted_at).toBeUndefined();
+    expect((await f.app.library.counts({})).total).toBe(1);
+
+    // 3. Text search, counts and combined filters inside deleted: true.
+    const textHit = await f.app.library.search(
+      { query: { deleted: true, text: "alpha" } },
+      undefined,
+      "browse",
+    );
+    expect(textHit.items.map((i) => i.literature.literature_id)).toEqual([
+      alpha,
+    ]);
+    expect(textHit.items[0]!.deleted_at).toBe("2026-12-10T03:00:00.000Z");
+    const activeTermInDeleted = await f.app.library.search(
+      { query: { deleted: true, text: "active" } },
+      undefined,
+      "browse",
+    );
+    expect(activeTermInDeleted.items).toEqual([]);
+    expect((await f.app.library.counts({ deleted: true })).total).toBe(4);
+    expect(
+      (await f.app.library.counts({ deleted: true, text: "alpha" })).total,
+    ).toBe(1);
+    const inParentFolder = await f.app.library.search(
+      {
+        query: {
+          deleted: true,
+          folder: { id: parentFolder, include_descendants: true },
+        },
+      },
+      undefined,
+      "browse",
+    );
+    expect(inParentFolder.items.map((i) => i.literature.literature_id)).toEqual(
+      [alpha],
+    );
+    const deletedCandidates = await f.app.library.search(
+      { query: { deleted: true, collection_scope: "candidates" } },
+      undefined,
+      "browse",
+    );
+    expect(
+      deletedCandidates.items.map((i) => i.literature.literature_id),
+    ).toEqual([delta]);
+
+    // 4. Detail for deleted papers includes deleted_at and sorted root-to-leaf deleted_folder_paths.
+    const detailAlpha = await f.app.library.detail(alpha);
+    expect(detailAlpha.deleted_at).toBe("2026-12-10T03:00:00.000Z");
+    expect(detailAlpha.deleted_folder_paths).toEqual([
+      ["Energetic", "Tetrazole"],
+      ["Review"],
+    ]);
+    const detailDelta = await f.app.library.detail(delta);
+    expect(detailDelta.deleted_at).toBe("2026-12-10T01:00:00.000Z");
+    expect(detailDelta.deleted_folder_paths).toEqual([]);
+    expect(detailDelta.collected).toBe(false);
+
+    // 5. Task / selection / collect / uncollect scopes still exclude deleted papers and reject deleted targets.
+    expect(
+      (
+        await f.app.library.search(
+          { query: { deleted: true } },
+          undefined,
+          "selection",
+        )
+      ).items,
+    ).toEqual([]);
+    expect(
+      await f.app.library.selectionSnapshot(
+        parseLibrarySearchRequest({ query: { deleted: true } }).query,
+      ),
+    ).toEqual({ matches: [], members: [] });
+    expect(
+      await executeMaintenance(f.app, "library-collect", {
+        selector: { kind: "query", query: { deleted: true } },
+      }),
+    ).toEqual({ target_count: 0, newly_collected: 0 });
+    await expect(
+      executeMaintenance(f.app, "library-collect", {
+        selector: selector([delta]),
+      }),
+    ).rejects.toMatchObject({ code: "literature-not-found" });
+    const { ExecutionRepository, normalizeExecutionPolicy } = await import(
+      "../src/storage/execution/repository.js"
+    );
+    const repo = new ExecutionRepository(f.app.database);
+    const jobId = `job-${randomUUID()}`;
+    await expect(
+      repo.createJob({
+        job_id: jobId,
+        target_kind: "literature",
+        selector: { literature_ids: [alpha] },
+        policy_version: randomUUID(),
+        idempotency_key: randomUUID(),
+        policy: normalizeExecutionPolicy({}),
+        targets: [
+          {
+            target_id: randomUUID(),
+            job_id: jobId,
+            ordinal: 0,
+            literature_id: alpha,
+            version_role: "published",
+            stage: "acquisition",
+            disposition: "pending",
+            next_eligible_at: null,
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    // 6. MCP search_library and read_literature expose the deleted view and detail.
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    const mcpSearch = await client.callTool({
+      name: "search_library",
+      arguments: { query: { deleted: true }, limit: 10 },
+    });
+    expect(mcpSearch.isError, JSON.stringify(mcpSearch)).not.toBe(true);
+    expect(
+      (
+        mcpSearch.structuredContent as {
+          result: {
+            items: {
+              literature: { literature_id: string };
+              deleted_at: string;
+            }[];
+          };
+        }
+      ).result.items.map((i) => i.literature.literature_id),
+    ).toEqual(expectedOrder);
+    const mcpRead = await client.callTool({
+      name: "read_literature",
+      arguments: { literature_id: alpha },
+    });
+    expect(mcpRead.isError, JSON.stringify(mcpRead)).not.toBe(true);
+    expect(mcpRead.structuredContent).toMatchObject({
+      result: {
+        literature: { literature_id: alpha },
+        deleted_at: "2026-12-10T03:00:00.000Z",
+        deleted_folder_paths: [["Energetic", "Tetrazole"], ["Review"]],
+      },
+    });
+
+    // 7. Restore removes the paper from deleted: true and drops deleted_at/deleted_folder_paths from detail.
+    await f.trash("restore", [alpha]);
+    const afterRestore = await f.app.library.search(
+      { query: { deleted: true } },
+      undefined,
+      "browse",
+    );
+    expect(afterRestore.items.map((i) => i.literature.literature_id)).toEqual([
+      tied[0]!,
+      tied[1]!,
+      delta,
+    ]);
+    const restoredAlpha = await f.app.library.detail(alpha);
+    expect(restoredAlpha.deleted_at).toBeUndefined();
+    expect(restoredAlpha.deleted_folder_paths).toBeUndefined();
+    expect(restoredAlpha.folder_ids).toEqual(
+      [childFolder, reviewFolder].sort(),
+    );
+  } finally {
+    vi.useRealTimers();
+    await client.close();
+    await server.close();
+    await f.close();
+  }
+
+  // 8. Scale guard: list, cursor seek, counts and text search for deleted: true scan only library_trash.
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeCurrentCatalog(db);
+    new StoredLibraryState(db, { max_tags: 6, archive_profile: "vlm-engine" });
+    db.function("sr_query_continue", () => 1);
+    db.function("sr_normalize", (v: unknown) =>
+      typeof v === "string" ? v.toLowerCase() : "",
+    );
+    const deletedQuery = parseLibrarySearchRequest({
+      query: { deleted: true },
+    }).query;
+    const textQuery = parseLibrarySearchRequest({
+      query: { deleted: true, text: "withdrawal" },
+    }).query;
+    const prepare = vi.spyOn(db, "prepare");
+    libraryPageIds(db, {
+      query: deletedQuery,
+      ftsQuery: null,
+      sort: "deleted-desc",
+      after: null,
+      limit: 20,
+    });
+    libraryPageIds(db, {
+      query: deletedQuery,
+      ftsQuery: null,
+      sort: "deleted-desc",
+      after: {
+        literature_id: randomUUID(),
+        value: "2026-12-10T02:00:00.000Z",
+      },
+      limit: 20,
+    });
+    libraryCounts(db, deletedQuery, null);
+    libraryPageIds(db, {
+      query: textQuery,
+      ftsQuery: ftsMatchQuery("withdrawal"),
+      sort: "deleted-desc",
+      after: null,
+      limit: 20,
+    });
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    prepare.mockRestore();
+    const plans = statements
+      .filter((sql) => /\bFROM\b/iu.test(sql) && !sql.includes("PRAGMA"))
+      .map((sql) =>
+        db
+          .prepare("EXPLAIN QUERY PLAN " + sql)
+          .all(...Array(sql.split("?").length - 1).fill(null))
+          .map(({ detail }) => String(detail)),
+      );
+    const tableScans = plans
+      .flat()
+      .filter(
+        (detail) =>
+          detail.startsWith("SCAN ") &&
+          !/CONSTANT ROW|SUBQUERY|\(subquery-\d+\)|MATERIALIZED|json_each|library_state_progress|library_counters|library_collection_progress|library_paging_progress|VIRTUAL TABLE INDEX 0:=|SCAN (?:window|matches|selected|[svpe])\b|one_primary_pdf_per_literature|automatic_pdf_acquisition_exhaustions/u.test(
+            detail,
+          ),
+      );
+    expect(tableScans.length).toBeGreaterThan(0);
+    expect(
+      tableScans.every((detail) => /library_trash/u.test(detail)),
+      JSON.stringify(tableScans),
+    ).toBe(true);
+    // Explicitly assert no full-catalog table or global FTS scan occurred.
+    expect(
+      plans
+        .flat()
+        .filter((detail) =>
+          /SCAN (?:literatures|literature_metadata|literature_intake|library_collected|library_ordered_members)\b|SCAN literature_search_fts VIRTUAL TABLE INDEX 0:M/u.test(
+            detail,
+          ),
+        ),
+    ).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+it("keeps reader-page single-paper reads (detail, document, PDF, marks, layers, translation) working for a deleted paper while blocking writes, retrieval and jobs", async () => {
+  const e = await archiveFixture({ offline: true });
+  try {
+    const sentences = (topic: string, from: number) =>
+      Array.from(
+        { length: 5 },
+        (_, i) =>
+          `The ${topic} sample ${from + i} showed a stable synthetic spectrum near ${400 + from + i} nm in water.`,
+      ).join(" ");
+    const longText =
+      "# Abstract\n\n" +
+      sentences("abstract", 1) +
+      "\n\n" +
+      ["Introduction", "Methods", "Results", "Conclusion"]
+        .map(
+          (title, s) =>
+            `# ${title}\n\n${sentences(title.toLowerCase(), 10 * s + 10)}\n\n${sentences(`${title.toLowerCase()} second`, 10 * s + 15)}`,
+        )
+        .join("\n\n") +
+      "\n\n# References\n\n[1] Example synthetic reference.\n";
+    e.setText(longText);
+    e.setLayers(defaultLayersReply);
+    e.setLayersTranslation(defaultLayersTranslationReply);
+    await e.submit("trash-reader-setup");
+    const folderId = (
+      (await e.app.folders.manage({
+        operation: "create",
+        request: { name: "ArchivedPapers", parent_id: null },
+      })) as { folder_id: string }
+    ).folder_id;
+    await e.app.folders.manage({
+      operation: "add",
+      request: { folder_id: folderId, literature_ids: [e.id] },
+    });
+    const beforeDetail = await e.app.library.detail(e.id);
+    const versionId =
+      beforeDetail.primary_pdf!.default_text!.document_version_id;
+    const assetId = beforeDetail.primary_pdf!.asset.asset_id;
+    const assetSha = beforeDetail.primary_pdf!.asset.sha256;
+    const createdMark = (await executeMaintenance(e.app, "marks", {
+      operation: "create",
+      request: {
+        literature_id: e.id,
+        kind: "highlight",
+        color: "yellow",
+        note: "Kept across delete",
+        quote: "synthetic",
+        document: {
+          document_version_id: versionId,
+          start_utf8: 0,
+          end_utf8: 9,
+        },
+      },
+    })) as { mark_id: string };
+
+    // Delete the paper.
+    await executeMaintenance(e.app, "library-trash", {
+      operation: "delete",
+      selector: selector([e.id]),
+    });
+
+    const q = await createQueryApplication(e.home);
+    try {
+      // 1. Detail + reader-page reads all work by ID.
+      const detail = (await executeQuery(q, "literature-read", {
+        literature_id: e.id,
+      })) as Awaited<ReturnType<typeof e.app.library.detail>>;
+      expect(detail.literature.literature_id).toBe(e.id);
+      expect(detail.deleted_at).toEqual(expect.any(String));
+      expect(detail.deleted_folder_paths).toEqual([["ArchivedPapers"]]);
+      expect(detail.primary_pdf?.default_text?.document_version_id).toBe(
+        versionId,
+      );
+
+      const parts = (await executeQuery(q, "document-parts", {
+        literature_id: e.id,
+        offset: 0,
+        limit: 10,
+      })) as { parts: { asset_id: string }[] };
+      expect(parts.parts.map((p) => p.asset_id)).toContain(assetId);
+      expect(
+        await executeQuery(q, "document-material", {
+          literature_id: e.id,
+          asset_id: assetId,
+        }),
+      ).toMatchObject({
+        evidence: { material: { literature_id: e.id, asset_id: assetId } },
+      });
+      expect(
+        await executeQuery(q, "document-default", {
+          literature_id: e.id,
+          asset_id: assetId,
+          asset_sha256: assetSha,
+        }),
+      ).toMatchObject({ default: { document_version_id: versionId } });
+      expect(
+        await executeQuery(q, "document-describe", {
+          document_version_id: versionId,
+        }),
+      ).toMatchObject({
+        document: { document_version_id: versionId },
+      });
+      expect(
+        await executeQuery(q, "document-slice", {
+          document_version_id: versionId,
+          selector: { kind: "range", start_utf8: 0, end_utf8: 64 },
+          max_bytes: 1024,
+          continuation: null,
+        }),
+      ).toMatchObject({ text: expect.any(String) });
+      expect(
+        await executeQuery(q, "document-layers", {
+          document_version_id: versionId,
+          part: "overview",
+        }),
+      ).toBeTruthy();
+      expect(
+        await executeQuery(q, "document-translation", {
+          document_version_id: versionId,
+          section_id: null,
+          limit: 50,
+          cursor: null,
+        }),
+      ).toMatchObject({ state: expect.any(String) });
+      expect(
+        await executeQuery(q, "archive", {
+          operation: "status",
+          request: { literature_id: e.id },
+        }),
+      ).toMatchObject({ literature_id: e.id });
+      expect(
+        await executeQuery(q, "marks", {
+          operation: "list",
+          request: { literature_id: e.id },
+        }),
+      ).toMatchObject({
+        items: [expect.objectContaining({ mark_id: createdMark.mark_id })],
+      });
+
+      // 2. Deleted paper is still excluded from library list, search and full-text context retrieval.
+      expect(
+        (
+          (await executeQuery(q, "library-search", { query: {} })) as {
+            items: unknown[];
+          }
+        ).items,
+      ).toEqual([]);
+      expect(
+        (
+          (await executeQuery(q, "library-search", {
+            query: { deleted: true },
+          })) as {
+            items: {
+              literature: { literature_id: string };
+              deleted_at: string;
+            }[];
+          }
+        ).items,
+      ).toMatchObject([
+        {
+          literature: { literature_id: e.id },
+          deleted_at: detail.deleted_at,
+        },
+      ]);
+      const retrieval = (await executeQuery(q, "context", {
+        query: "synthetic",
+        scope: { kind: "library" },
+        kinds: ["metadata", "document"],
+        versions: { kind: "default" },
+        budget: { max_items: 10, max_bytes: 16384, token_limit: null },
+        continuation: null,
+      })) as { items: unknown[] };
+      expect(retrieval.items).toEqual([]);
+
+      // 3. Writes and new jobs targeting the deleted paper remain rejected.
+      await expect(
+        executeMaintenance(e.app, "marks", {
+          operation: "create",
+          request: {
+            literature_id: e.id,
+            kind: "highlight",
+            color: "yellow",
+            note: "Refused while deleted",
+            quote: "synthetic",
+            document: {
+              document_version_id: versionId,
+              start_utf8: 0,
+              end_utf8: 9,
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ code: "literature-not-found" });
+      await expect(
+        e.app.archive.build({
+          schema_version: 2,
+          idempotency_key: `archive-deleted-${randomUUID()}`,
+          selector: selector([e.id]),
+          mode: "resume",
+          from_step: null,
+        }),
+      ).rejects.toMatchObject({ code: "archive-literature-missing" });
+    } finally {
+      await q.close();
+    }
+  } finally {
+    await e.close();
+  }
+}, 60_000);
