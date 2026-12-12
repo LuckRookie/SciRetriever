@@ -42,7 +42,7 @@ import {
 import { download } from "../../data/download.js";
 import { useShell } from "../../shell/context.js";
 import { errorMessage } from "../../strings.js";
-import { TrashEntry } from "./Trash.js";
+import { useTrashCount } from "../../data/library-trash.js";
 
 /** Drag payloads between library rows and the folder tree. */
 export const LITERATURE_DRAG = "application/x-sciretriever-literature";
@@ -91,25 +91,29 @@ export function folderPaths(items: readonly FolderNode[]) {
 }
 /** Folder scope replaces the filters: a folder shows its own papers. */
 export function scopeQuery(
-  scope: Pick<LibraryQuery, "folder" | "recently_opened">,
+  scope: Pick<LibraryQuery, "folder" | "recently_opened" | "deleted">,
 ): LibraryQuery {
   // Absent keys keep plain library URLs and snapshot definitions unchanged.
   return {
     ...emptyQuery(),
     ...(scope.folder ? { folder: scope.folder } : {}),
     ...(scope.recently_opened ? { recently_opened: true } : {}),
+    ...(scope.deleted ? { deleted: true } : {}),
   };
 }
-/** The same filters without a folder or "recently read" scope. */
+/** The same filters without a folder, "recently read" or 最近删除 scope. */
 export function withoutScope(query: LibraryQuery): LibraryQuery {
   const rest: { -readonly [K in keyof LibraryQuery]: LibraryQuery[K] } = {
     ...query,
   };
   delete rest.folder;
   delete rest.recently_opened;
+  delete rest.deleted;
   return rest;
 }
-function openScope(scope: Pick<LibraryQuery, "folder" | "recently_opened">) {
+function openScope(
+  scope: Pick<LibraryQuery, "folder" | "recently_opened" | "deleted">,
+) {
   // Each working set opens in its own default order (page specs “文献库”).
   navigate(
     {
@@ -125,6 +129,10 @@ function openScope(scope: Pick<LibraryQuery, "folder" | "recently_opened">) {
 export function openRecent() {
   openScope({ recently_opened: true });
 }
+/** 最近删除, opened as a folder is (page specs “最近删除”). */
+export function openTrash() {
+  openScope({ deleted: true });
+}
 /** The library limited to one intake batch, newest intake first. */
 export function openBatch(id: string) {
   navigate(
@@ -135,6 +143,37 @@ export function openBatch(id: string) {
       sort: null,
     },
     { clearSource: true },
+  );
+}
+/**
+ * The sidebar's way into 最近删除, after the folders; shown only while it
+ * holds something, or while it is open, so an untouched library carries no
+ * empty bin. Opened like a folder (page specs “最近删除”).
+ */
+function TrashEntry({ onNavigate }: { onNavigate: () => void }) {
+  const route = useUrlState();
+  const count = useTrashCount();
+  const current = route.section === "lib" && !!route.query.deleted;
+  const papers = count.data?.papers ?? 0,
+    removed = count.data?.attachments ?? 0;
+  if (!papers && !removed && !current) return null;
+  return (
+    <Button
+      variant="text"
+      className="folder-open folder-trash"
+      aria-current={current ? "page" : false}
+      icon={<Icon name="trash" />}
+      onPress={() => {
+        openTrash();
+        onNavigate();
+      }}
+    >
+      <span className="folder-name">最近删除</span>
+      {/* The deleted papers; removed attachments alone carry no number. */}
+      <span className="navigation-count">
+        {papers ? papers.toLocaleString() : ""}
+      </span>
+    </Button>
   );
 }
 /** The library scoped to one folder, as clicking it in the tree does. */
@@ -606,7 +645,7 @@ export function LibraryFolders({
       ) : (
         level(null, 1)
       )}
-      <TrashEntry />
+      <TrashEntry onNavigate={onNavigate} />
       <Dialog
         title={editing?.folder ? "重命名文件夹" : "新建文件夹"}
         isOpen={editing !== null}

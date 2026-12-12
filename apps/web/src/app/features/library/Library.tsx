@@ -117,7 +117,12 @@ import {
   rows,
 } from "../../data/archive.js";
 import { record } from "../../data/wire.js";
-import { archiveReason, errorMessage } from "../../strings.js";
+import {
+  archiveReason,
+  errorMessage,
+  localTime,
+  shortTime,
+} from "../../strings.js";
 import { OperationDialog, download } from "./OperationDialog.js";
 import {
   BibliographyContent,
@@ -129,7 +134,13 @@ import {
   ContextMenu,
   type ContextMenuRequest,
 } from "../reader/input/ContextMenu.js";
-import { useDeletion } from "./Trash.js";
+import {
+  DeletedLine,
+  RemovedAttachments,
+  useDeletion,
+  useRestore,
+} from "./Trash.js";
+import { useTrashCount } from "../../data/library-trash.js";
 import {
   attachmentCountText,
   attachmentCounts,
@@ -211,6 +222,8 @@ const PREVIEW_KEY = "sciretriever:library:preview:v1";
 const CONTROLS_PINNED_KEY = "sciretriever:library:controls-pinned:v1";
 /** Past this much scrolling, “回到顶部” is offered. */
 const BACK_TO_TOP_AFTER = 600;
+/** Whether the selection was made in 最近删除; it does not leave it. */
+let selectionInTrash = false;
 /** Wider than this the right column stands beside the list; narrower, the preview is a layer. */
 const WIDE = "(min-width: 1101px)";
 const PREVIEW_WIDTH_KEY = "sciretriever:library:preview-width:v1";
@@ -355,6 +368,9 @@ export default function Library() {
   const queries = useQueryClient();
   const queryString = JSON.stringify(route.query);
   const view = libraryView(route.query);
+  // 最近删除 (page specs “最近删除”): the deleted papers, opened as a folder
+  // is, where the only things to do are to read them and to restore them.
+  const trash = view === "deleted";
   // What the page reads: the collected papers unless a search or a working
   // set says otherwise (page specs “文献库”).
   const effective = useMemo(
@@ -363,7 +379,9 @@ export default function Library() {
     [queryString],
   );
   // The list and the table keep their own scroll and row measurements.
-  const [display, setDisplay] = useState<LibraryDisplay>(readDisplay);
+  const [chosenDisplay, setDisplay] = useState<LibraryDisplay>(readDisplay);
+  // 最近删除 is a list: its rows end with the time each was deleted.
+  const display: LibraryDisplay = trash ? "list" : chosenDisplay;
   const chooseDisplay = (value: LibraryDisplay) => {
     setDisplay(value);
     preferences.write(DISPLAY_KEY, value);
@@ -430,12 +448,15 @@ export default function Library() {
    */
   const narrowed =
     chips.some((chip) => chip.key !== "intake_batch_ids") ||
-    quickFields.size > 0;
+    quickFields.size > 0 ||
+    // In 最近删除 the search words narrow the view itself.
+    (trash && !!route.query.text);
   /** The current filter in words, for dialogs that act on all of it. */
   const scopeLabel = () =>
     [
       folderLabel ? `文件夹：${folderLabel}` : "",
       route.query.recently_opened ? "最近读过" : "",
+      route.query.deleted ? "最近删除" : "",
       route.query.text ? `搜索：${route.query.text}` : "",
       route.query.text && route.query.collection_scope === "collected"
         ? "仅限文献库"
@@ -812,7 +833,8 @@ export default function Library() {
     queryFn: ({ signal }) =>
       readLibraryCounts(api, countScope, signal, windowCursor),
     placeholderData: keepPreviousData,
-    enabled: api.workspace.readiness === "ready",
+    // 最近删除 has no material classes to choose from.
+    enabled: api.workspace.readiness === "ready" && !trash,
   });
   // A cursor the service no longer knows (other words, an old cursor):
   // back to the newest hits, not an error page.
@@ -1140,6 +1162,31 @@ export default function Library() {
   /** The selection's own menu, rebuilt each render and read when it opens. */
   const selectionItemsRef = useRef<(on: string) => MenuOption[]>(() => []);
   const deletion = useDeletion();
+  const restoration = useRestore();
+  const restoreRef = useRef(restoration.request);
+  restoreRef.current = restoration.request;
+  // A selection does not cross into or out of 最近删除: what is chosen there
+  // can only be restored, what is chosen elsewhere never can.
+  useEffect(() => {
+    if (selectionInTrash === trash) return;
+    selectionInTrash = trash;
+    if (shell.selected.size) shell.setSelected(new Set());
+  }, [trash, shell]);
+  // Its two kinds (page specs “最近删除”): the deleted papers, and the files,
+  // links and notes removed from papers; a kind with nothing has no chip.
+  const trashCount = useTrashCount();
+  const deletedPapers = trashCount.data?.papers ?? 0,
+    removedItems = trashCount.data?.attachments ?? 0;
+  const [trashKind, setTrashKind] = useState<"papers" | "attachments">(
+    "papers",
+  );
+  // The search words look among the papers only.
+  const shownKind =
+    !route.query.text &&
+    removedItems > 0 &&
+    (trashKind === "attachments" || (trashCount.data && !deletedPapers))
+      ? "attachments"
+      : "papers";
   // “识别书目”: papers marked 书目不全 that have a PDF are read again and
   // looked up in the metadata sources, as a task (technical 03 8.4).
   const [recognizing, setRecognizing] = useState<readonly string[] | null>(
@@ -1200,6 +1247,7 @@ export default function Library() {
   const onRowAction = useCallback(
     (id: string, title: string, kind: RowAction) => {
       if (kind === "open") shell.openPaper(id, undefined, undefined, title);
+      else if (kind === "restore") restoreRef.current([id]);
       else if (kind === "remove-folder") removeFromFolderRef.current([id]);
       else if (kind === "recognize") setRecognizing([id]);
       else if (kind === "collect")
@@ -1248,14 +1296,16 @@ export default function Library() {
         label: several ? "已选文献操作" : "文献操作",
         items: several
           ? selectionItemsRef.current(id)
-          : rowMenuItems(
-              item,
-              (kind) => onRowAction(id, title, kind),
-              folder ? (folderLabel ?? "文件夹") : null,
-            ),
+          : trash
+            ? trashMenuItems((kind) => onRowAction(id, title, kind))
+            : rowMenuItems(
+                item,
+                (kind) => onRowAction(id, title, kind),
+                folder ? (folderLabel ?? "文件夹") : null,
+              ),
       });
     },
-    [known, onRowAction, folder, folderLabel],
+    [known, onRowAction, folder, folderLabel, trash],
   );
   const removeFromFolder = async (
     ids: readonly string[] = [...shell.selected],
@@ -1409,6 +1459,8 @@ export default function Library() {
                 : `已选的 ${shell.selected.size.toLocaleString()} 篇中尚无 PDF 的 ${groups["no-pdf"].length.toLocaleString()} 篇`,
           },
     );
+  /** Restores the chosen papers, 1,000 a request (page specs “最近删除”). */
+  const restoreSelected = () => restoration.request([...shell.selected]);
   selectionItemsRef.current = (on) => {
     const size = shell.selected.size,
       count = size.toLocaleString();
@@ -1419,23 +1471,35 @@ export default function Library() {
       ...[...known.keys()].filter((id) => shell.selected.has(id)),
       ...[...shell.selected].filter((id) => !known.has(id)),
     ];
-    return [
-      {
-        id: "open",
-        label: `打开阅读 ${count} 篇`,
-        ...unless(
-          size > OPEN_TOGETHER_LIMIT &&
-            `一次最多打开 ${OPEN_TOGETHER_LIMIT} 篇，请减少选择。`,
+    const open: MenuOption = {
+      id: "open",
+      label: `打开阅读 ${count} 篇`,
+      ...unless(
+        size > OPEN_TOGETHER_LIMIT &&
+          `一次最多打开 ${OPEN_TOGETHER_LIMIT} 篇，请减少选择。`,
+      ),
+      onAction: () =>
+        shell.openPapers(
+          ordered.map((id) => {
+            const item = known.get(id);
+            return { id, title: item ? paperTitle(item) : "文献" };
+          }),
+          on,
         ),
-        onAction: () =>
-          shell.openPapers(
-            ordered.map((id) => {
-              const item = known.get(id);
-              return { id, title: item ? paperTitle(item) : "文献" };
-            }),
-            on,
-          ),
-      },
+    };
+    // In 最近删除 a paper is read or restored; nothing else (page specs “最近删除”).
+    if (trash)
+      return [
+        open,
+        {
+          id: "restore",
+          label: `恢复 ${count} 篇`,
+          ...unless(restoration.isPending && "正在恢复"),
+          onAction: restoreSelected,
+        },
+      ];
+    return [
+      open,
       ...collectItem,
       {
         id: "folder",
@@ -1704,7 +1768,23 @@ export default function Library() {
       ]}
     />
   );
-  const toolbarActions = (
+  // 最近删除 has one order and one display, and nothing to do in bulk; the
+  // top can still be pinned (page specs “最近删除”).
+  const pinButton = (
+    <IconButton
+      className="library-pin"
+      variant="text"
+      aria-label={
+        controlsPinned ? "取消固定搜索与筛选" : "滚动时固定搜索与筛选"
+      }
+      aria-pressed={controlsPinned}
+      icon={<Icon name="pin" />}
+      onPress={() => setControlsPinned(!controlsPinned)}
+    />
+  );
+  const toolbarActions = trash ? (
+    pinButton
+  ) : (
     <>
       {/* One press opens or closes the conditions (page specs “文献库”). */}
       <Button
@@ -1775,16 +1855,7 @@ export default function Library() {
       {mutable && total > 0 ? (
         <Menu label="批量操作" indicator variant="text" items={batchItems} />
       ) : null}
-      <IconButton
-        className="library-pin"
-        variant="text"
-        aria-label={
-          controlsPinned ? "取消固定搜索与筛选" : "滚动时固定搜索与筛选"
-        }
-        aria-pressed={controlsPinned}
-        icon={<Icon name="pin" />}
-        onPress={() => setControlsPinned(!controlsPinned)}
-      />
+      {pinButton}
     </>
   );
   // The table's column heads stick under what stays of the top. Unpinned,
@@ -1868,16 +1939,19 @@ export default function Library() {
   const scopeTotal = scopeCounts.data?.total;
   const pageName =
     folderLabel ??
-    (view === "recent"
-      ? "最近读过"
-      : view === "batch"
-        ? (batch.data?.label ?? "批次")
-        : route.query.collection_scope === "candidates"
-          ? "候选"
-          : "文献库");
+    (trash
+      ? "最近删除"
+      : view === "recent"
+        ? "最近读过"
+        : view === "batch"
+          ? (batch.data?.label ?? "批次")
+          : route.query.collection_scope === "candidates"
+            ? "候选"
+            : "文献库");
   const inView =
     !!route.query.folder ||
     !!route.query.recently_opened ||
+    trash ||
     route.query.intake_batch_ids.length > 0 ||
     route.query.collection_scope === "candidates";
   const searchLabel =
@@ -2034,7 +2108,61 @@ export default function Library() {
   // Under the title row and its tools: the notices, the material classes,
   // the conditions with the words of the results, and the filter panel.
   // They stay with the title only when the reader pins the top.
-  const controlsRest = (
+  // In 最近删除, under the title: its two kinds, each with its number, in
+  // place of the material classes (page specs “最近删除”).
+  const trashControls = (
+    <>
+      <div className="library-quick">
+        <div className="library-status-filters" aria-label="按种类筛选">
+          {[
+            { id: "papers" as const, label: "文献", count: deletedPapers },
+            {
+              id: "attachments" as const,
+              label: "附件与笔记",
+              count: removedItems,
+            },
+          ]
+            .filter((kind) => kind.count > 0)
+            .map((kind) => (
+              <FilterChip
+                key={kind.id}
+                isSelected={shownKind === kind.id}
+                onChange={() => {
+                  setTrashKind(kind.id);
+                  // Removed attachments are not searched: the words go.
+                  if (kind.id === "attachments" && route.query.text) {
+                    setText("");
+                    updateQuery({ ...route.query, text: null });
+                  }
+                }}
+              >
+                {kind.label}{" "}
+                <span className="filter-count">
+                  {kind.count.toLocaleString()}
+                </span>
+              </FilterChip>
+            ))}
+        </div>
+        {shownKind === "papers" &&
+        ((items.length > 0 && shell.selected.size > 0) || selectWhole) ? (
+          <div className="library-select-all">
+            {items.length > 0 && shell.selected.size > 0
+              ? selectAll(true)
+              : null}
+            {selectWhole}
+          </div>
+        ) : null}
+      </div>
+      {shownKind === "papers" && next.isPending ? (
+        <p role="status" className="library-loading">
+          正在读取文献…
+        </p>
+      ) : null}
+    </>
+  );
+  const controlsRest = trash ? (
+    trashControls
+  ) : (
     <>
       {(next.data?.pages[0]?.backfillPending ?? 0) > 0 ? (
         <p role="status" className="library-notice">
@@ -2196,13 +2324,17 @@ export default function Library() {
       ) : null}
     </>
   );
+  // The removed attachments are not papers: no right column beside them.
+  const attachmentsShown = trash && shownKind === "attachments";
+  const previewShown = shownPeek !== null && !attachmentsShown,
+    columnShown = docked && !attachmentsShown;
   return (
     <section
       ref={page}
       className="library-page"
       data-wide={wide || undefined}
-      data-preview={shownPeek !== null || undefined}
-      data-preview-docked={docked || undefined}
+      data-preview={previewShown || undefined}
+      data-preview-docked={columnShown || undefined}
       data-display={display}
       data-controls={controlsPinned ? "pinned" : "free"}
       {...(previewWidth === null
@@ -2279,12 +2411,14 @@ export default function Library() {
           action={
             <>
               <div className="library-toolbar-actions">{toolbarActions}</div>
-              <Button
-                className="library-more"
-                onPress={() => setMobileTools(true)}
-              >
-                更多操作
-              </Button>
+              {trash ? null : (
+                <Button
+                  className="library-more"
+                  onPress={() => setMobileTools(true)}
+                >
+                  更多操作
+                </Button>
+              )}
             </>
           }
         />
@@ -2294,206 +2428,217 @@ export default function Library() {
         <div className="library-controls-rest">{controlsRest}</div>
       )}
       <LayoutGroup className="library-results-region">
-        {next.isError && !sortRefused && !isWindowInvalid(next.error) && (
-          <ErrorNotice
-            message={errorMessage(next.error)}
-            onRetry={() => void next.refetch()}
-          />
-        )}
-        <LibraryList
-          key={display}
-          display={display}
-          items={items}
-          total={total}
-          sort={route.sort}
-          onSort={(sort) => updateQuery(route.query, sort)}
-          sortDisabled={sortLimited ? SORT_LIMIT_REASON : undefined}
-          unrankedFrom={sectioned ? null : relevanceScored}
-          candidatesFrom={candidatesFrom}
-          candidatesOnly={route.query.collection_scope === "candidates"}
-          libraryHead={
-            sectioned && libraryHits.data && libraryHits.data.items.length ? (
-              <>
-                <b>文献库里</b>
-                <span className="paper-section-count">
-                  {libraryCount(
-                    libraryHits.data.total,
-                    libraryHits.data.truncated,
-                    "篇",
-                  )}
-                </span>
-                {libraryHits.data.total > libraryHits.data.items.length ? (
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={() =>
-                      updateQuery(inScope(route.query, "collected"))
-                    }
-                  >
-                    仅限文献库
-                  </Button>
-                ) : null}
-              </>
-            ) : null
-          }
-          candidatesHead={
-            sectioned ? (
-              <>
-                <b>候选</b>
-                <span className="paper-section-count">
-                  {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
-                  {libraryCount(
-                    Math.max(0, total - (libraryHits.data?.total ?? 0)),
-                    { truncated, incomplete: lowerBound },
-                    "篇",
-                  )}
-                </span>
-                <span className="paper-section-note">
-                  发现任务找到、尚未加入文献库的文献
-                </span>
-              </>
-            ) : null
-          }
-          selectAll={selectAll(false)}
-          empty={
-            sortRefused ? (
-              // The same words as the menu, and the one sort that works.
-              <div className="library-sort-limit" role="status">
-                <p>{SORT_LIMIT_REASON}</p>
-                <Button onPress={() => updateQuery(route.query, allowedSort)}>
-                  改按{SORT_LABELS[allowedSort]}
-                </Button>
-              </div>
-            ) : scanIncomplete && continueWindow && windowPhrase ? (
-              // Nothing in this window is not nothing in the library.
-              <EmptyState
-                title={`${windowPhrase}里没有符合的，更早的尚未查询`}
-                action={
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={continueWindow}
-                  >
-                    {continueLabel}
-                  </Button>
-                }
-              />
-            ) : view === "collected" && !narrowed ? (
-              <EmptyState
-                title="文献库中尚无文献"
-                {...((libraryTotals.data?.collection_counts?.discovered_only ??
-                  0) > 0
-                  ? { description: "在上方搜索时，结果同时列出候选" }
-                  : {})}
-                action={
-                  mutable ? (
+        {next.isError &&
+          !attachmentsShown &&
+          !sortRefused &&
+          !isWindowInvalid(next.error) && (
+            <ErrorNotice
+              message={errorMessage(next.error)}
+              onRetry={() => void next.refetch()}
+            />
+          )}
+        {trash && shownKind === "attachments" ? (
+          <RemovedAttachments />
+        ) : (
+          <LibraryList
+            key={display}
+            display={display}
+            deleted={trash}
+            items={items}
+            total={total}
+            sort={route.sort}
+            onSort={(sort) => updateQuery(route.query, sort)}
+            sortDisabled={sortLimited ? SORT_LIMIT_REASON : undefined}
+            unrankedFrom={sectioned ? null : relevanceScored}
+            candidatesFrom={candidatesFrom}
+            candidatesOnly={route.query.collection_scope === "candidates"}
+            libraryHead={
+              sectioned && libraryHits.data && libraryHits.data.items.length ? (
+                <>
+                  <b>文献库里</b>
+                  <span className="paper-section-count">
+                    {libraryCount(
+                      libraryHits.data.total,
+                      libraryHits.data.truncated,
+                      "篇",
+                    )}
+                  </span>
+                  {libraryHits.data.total > libraryHits.data.items.length ? (
                     <Button
                       variant="text"
                       size="compact"
                       onPress={() =>
-                        navigate(
-                          { view: "disc", literature: null },
-                          { clearSource: true },
-                        )
+                        updateQuery(inScope(route.query, "collected"))
                       }
                     >
-                      前往找文献
+                      仅限文献库
                     </Button>
-                  ) : undefined
-                }
-              />
-            ) : (
-              <EmptyState
-                title="无符合条件的文献"
-                action={
-                  narrowed || view === "search" ? (
+                  ) : null}
+                </>
+              ) : null
+            }
+            candidatesHead={
+              sectioned ? (
+                <>
+                  <b>候选</b>
+                  <span className="paper-section-count">
+                    {/* Both limits in one phrase, “至少 1 万篇”, never with “以上”. */}
+                    {libraryCount(
+                      Math.max(0, total - (libraryHits.data?.total ?? 0)),
+                      { truncated, incomplete: lowerBound },
+                      "篇",
+                    )}
+                  </span>
+                  <span className="paper-section-note">
+                    发现任务找到、尚未加入文献库的文献
+                  </span>
+                </>
+              ) : null
+            }
+            selectAll={selectAll(false)}
+            empty={
+              sortRefused ? (
+                // The same words as the menu, and the one sort that works.
+                <div className="library-sort-limit" role="status">
+                  <p>{SORT_LIMIT_REASON}</p>
+                  <Button onPress={() => updateQuery(route.query, allowedSort)}>
+                    改按{SORT_LABELS[allowedSort]}
+                  </Button>
+                </div>
+              ) : scanIncomplete && continueWindow && windowPhrase ? (
+                // Nothing in this window is not nothing in the library.
+                <EmptyState
+                  title={`${windowPhrase}里没有符合的，更早的尚未查询`}
+                  action={
                     <Button
                       variant="text"
                       size="compact"
-                      onPress={() => clearConditions(true)}
+                      onPress={continueWindow}
                     >
-                      清除条件
+                      {continueLabel}
                     </Button>
-                  ) : undefined
-                }
-              />
-            )
-          }
-          footer={
-            <>
-              {firstPage?.relevanceLimit &&
-              route.sort === "relevance" &&
-              !next.hasNextPage &&
-              items.length >= firstPage.relevanceLimit ? (
-                <p className="library-relevance-end" role="status">
-                  相关度排序只显示前 {firstPage.relevanceLimit.toLocaleString()}{" "}
-                  条；添加条件或更换检索词可查看其余结果
-                </p>
-              ) : null}
-              {/* The library has hits and this window of the index has no
+                  }
+                />
+              ) : trash && !narrowed ? (
+                <EmptyState title="最近删除中没有文献" />
+              ) : view === "collected" && !narrowed ? (
+                <EmptyState
+                  title="文献库中尚无文献"
+                  {...((libraryTotals.data?.collection_counts
+                    ?.discovered_only ?? 0) > 0
+                    ? { description: "在上方搜索时，结果同时列出候选" }
+                    : {})}
+                  action={
+                    mutable ? (
+                      <Button
+                        variant="text"
+                        size="compact"
+                        onPress={() =>
+                          navigate(
+                            { view: "disc", literature: null },
+                            { clearSource: true },
+                          )
+                        }
+                      >
+                        前往找文献
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="无符合条件的文献"
+                  action={
+                    narrowed || view === "search" ? (
+                      <Button
+                        variant="text"
+                        size="compact"
+                        onPress={() => clearConditions(true)}
+                      >
+                        清除条件
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )
+            }
+            footer={
+              <>
+                {firstPage?.relevanceLimit &&
+                route.sort === "relevance" &&
+                !next.hasNextPage &&
+                items.length >= firstPage.relevanceLimit ? (
+                  <p className="library-relevance-end" role="status">
+                    相关度排序只显示前{" "}
+                    {firstPage.relevanceLimit.toLocaleString()}{" "}
+                    条；添加条件或更换检索词可查看其余结果
+                  </p>
+                ) : null}
+                {/* The library has hits and this window of the index has no
                   candidate: said where the candidates would begin, above the
                   way on to the earlier hits. */}
-              {candidatesFrom !== null &&
-              items.length === candidatesFrom &&
-              scanIncomplete &&
-              windowPhrase ? (
-                <p className="library-candidates-none" role="status">
-                  <b>候选</b>
-                  {windowPhrase}里没有，更早的尚未查询
-                </p>
-              ) : null}
-              {/* At the end of a window, the way on to the earlier hits. */}
-              {continueWindow ? (
-                <p className="library-window-end">
-                  <Button
-                    variant="text"
-                    size="compact"
-                    onPress={continueWindow}
-                  >
-                    {continueLabel}
-                  </Button>
-                </p>
-              ) : null}
-            </>
-          }
-          collectedNow={collectedNow}
-          onCollect={mutable ? collect : undefined}
-          selected={shell.selected}
-          mutable={mutable}
-          scrollKey={scrollKey}
-          positions={positions}
-          measurements={measurements}
-          pending={next.isPending}
-          fetching={next.isFetching}
-          failed={next.isError}
-          placeholder={next.isPlaceholderData}
-          hasNextPage={next.hasNextPage}
-          fetchingNextPage={next.isFetchingNextPage}
-          nextPageFailed={next.isFetchNextPageError}
-          loadNextPage={next.fetchNextPage}
-          onToggle={toggle}
-          onCheckPointerDown={range.onPointerDown}
-          onRowPointerDown={range.onRowPointerDown}
-          onCheckClickCapture={range.onClickCapture}
-          selectingRange={range.dragging}
-          onOpen={(...args) => {
-            if (text.trim() !== (route.query.text ?? ""))
-              updateQuery({ ...route.query, text: text.trim() || null });
-            // Coming back, the right column shows the paper that was read.
-            currents.set(scopeKey, args[0]);
-            shell.openPaper(...args);
-          }}
-          peek={current}
-          onPreview={setPeek}
-          onPeek={(id) => {
-            setPeek(id);
-            setOverlay(true);
-          }}
-          onRowAction={onRowAction}
-          rowFolder={folder ? (folderLabel ?? "文件夹") : null}
-          onRowMenu={mutable ? onRowMenu : undefined}
-          onDragRow={onDragRow}
-        />
+                {candidatesFrom !== null &&
+                items.length === candidatesFrom &&
+                scanIncomplete &&
+                windowPhrase ? (
+                  <p className="library-candidates-none" role="status">
+                    <b>候选</b>
+                    {windowPhrase}里没有，更早的尚未查询
+                  </p>
+                ) : null}
+                {/* At the end of a window, the way on to the earlier hits. */}
+                {continueWindow ? (
+                  <p className="library-window-end">
+                    <Button
+                      variant="text"
+                      size="compact"
+                      onPress={continueWindow}
+                    >
+                      {continueLabel}
+                    </Button>
+                  </p>
+                ) : null}
+              </>
+            }
+            collectedNow={collectedNow}
+            onCollect={mutable && !trash ? collect : undefined}
+            selected={shell.selected}
+            mutable={mutable}
+            scrollKey={scrollKey}
+            positions={positions}
+            measurements={measurements}
+            pending={next.isPending}
+            fetching={next.isFetching}
+            failed={next.isError}
+            placeholder={next.isPlaceholderData}
+            hasNextPage={next.hasNextPage}
+            fetchingNextPage={next.isFetchingNextPage}
+            nextPageFailed={next.isFetchNextPageError}
+            loadNextPage={next.fetchNextPage}
+            onToggle={toggle}
+            onCheckPointerDown={range.onPointerDown}
+            onRowPointerDown={range.onRowPointerDown}
+            onCheckClickCapture={range.onClickCapture}
+            selectingRange={range.dragging}
+            onOpen={(...args) => {
+              if (text.trim() !== (route.query.text ?? ""))
+                updateQuery({ ...route.query, text: text.trim() || null });
+              // Coming back, the right column shows the paper that was read.
+              currents.set(scopeKey, args[0]);
+              shell.openPaper(...args);
+            }}
+            peek={current}
+            onPreview={setPeek}
+            onPeek={(id) => {
+              setPeek(id);
+              setOverlay(true);
+            }}
+            onRowAction={onRowAction}
+            rowFolder={folder ? (folderLabel ?? "文件夹") : null}
+            onRowMenu={mutable ? onRowMenu : undefined}
+            onDragRow={onDragRow}
+          />
+        )}
       </LayoutGroup>
       <Presence>
         {shell.selected.size > 0 && (
@@ -2509,140 +2654,167 @@ export default function Library() {
               aria-label="文献选择"
             >
               <b>已选 {shell.selected.size} 篇</b>
-              <span className="selection-groups">
-                {SELECTION_GROUPS.filter(
-                  ({ group }) => groups[group].length > 0,
-                ).map(({ group, label }) => (
+              {trash ? (
+                // Restoring is all a deleted paper takes (page specs “最近删除”).
+                mutable ? (
                   <Button
-                    key={group}
-                    variant="text"
-                    size="compact"
-                    className="selection-group"
-                    aria-label={`只保留${label}的 ${groups[group].length} 篇`}
-                    onPress={() => shell.setSelected(new Set(groups[group]))}
+                    variant="primary"
+                    isPending={restoration.isPending}
+                    onPress={restoreSelected}
                   >
-                    {label} <span>{groups[group].length}</span>
+                    恢复 <span>{shell.selected.size}</span>
                   </Button>
-                ))}
-              </span>
-              {mutable ? (
-                <>
-                  {discovered.length ? (
-                    <Button
-                      variant="primary"
-                      icon={<Icon name="plus" />}
-                      onPress={() =>
-                        void collect(discovered).catch((error: unknown) =>
-                          shell.notify(errorMessage(error)),
-                        )
-                      }
-                    >
-                      加入文献库 <span>{discovered.length}</span>
-                    </Button>
-                  ) : null}
-                  <Button
-                    variant={primary === "acquire" ? "primary" : "secondary"}
-                    disabledReason={acquireReason}
-                    onPress={acquireSelected}
-                  >
-                    获取 PDF <span>{groups["no-pdf"].length}</span>
-                  </Button>
-                  <Button
-                    variant={primary === "archive" ? "primary" : "secondary"}
-                    disabledReason={archivingReason}
-                    onPress={() =>
-                      setOperation({ ids: groups.unarchived, kind: "archive" })
-                    }
-                  >
-                    解析全文 <span>{groups.unarchived.length}</span>
-                  </Button>
-                  <Button
-                    icon={<Icon name="folder" />}
-                    disabledReason={moveReason}
-                    onPress={() => setAdding([...shell.selected])}
-                  >
-                    移动…
-                  </Button>
-                  <Menu
-                    label="更多"
-                    indicator
-                    items={[
-                      ...(folder
-                        ? [
-                            {
-                              id: "remove-folder",
-                              label: `移出「${folderLabel}」`,
-                              disabled: shell.selected.size > 1000,
-                              onAction: () => void removeFromFolder(),
-                            },
-                          ]
-                        : []),
-                      {
-                        id: "export",
-                        label: "导出…",
-                        onAction: () => void operate("export", true),
-                      },
-                      ...uncollectItem,
-                      {
-                        id: "delete",
-                        label: `删除 ${shell.selected.size.toLocaleString()} 篇…`,
-                        onAction: () =>
-                          deletion.request({
-                            ids: [...shell.selected],
-                            label: `已选的 ${shell.selected.size.toLocaleString()} 篇文献`,
-                          }),
-                      },
-                      ...recognizeItem.map((item) => ({
-                        ...item,
-                        divider: true,
-                      })),
-                      {
-                        id: "cite",
-                        label: "扩展引用…",
-                        ...(recognizeItem.length ? {} : { divider: true }),
-                        ...(shell.selected.size > CITATION_SEED_LIMIT
-                          ? {
-                              disabled: true,
-                              description: `最多以 ${CITATION_SEED_LIMIT.toLocaleString()} 篇为种子，请减少选择。`,
-                            }
-                          : {}),
-                        onAction: () =>
-                          expandCitations(seedsOf(shell.selected)),
-                      },
-                      {
-                        id: "identity",
-                        label: "核验文章身份",
-                        onAction: () => void operate("identity", true),
-                      },
-                      processingHeading,
-                      {
-                        id: "run",
-                        label: `运行算子 ${groups.ready.length}`,
-                        ...(runReason
-                          ? { disabled: true, description: runReason }
-                          : {}),
-                        onAction: () =>
-                          setRunner({
-                            scope: { kind: "literatures", ids: groups.ready },
-                            label: `已选中有全文的 ${groups.ready.length} 篇`,
-                          }),
-                      },
-                      {
-                        id: "snapshot",
-                        label: "生成快照",
-                        onAction: () =>
-                          snapshot({
-                            kind: "literatures",
-                            literature_ids: [...shell.selected],
-                          }),
-                      },
-                    ]}
-                  />
-                </>
+                ) : null
               ) : (
-                <Button onPress={() => void operate("export", true)}>
-                  导出…
-                </Button>
+                <>
+                  <span className="selection-groups">
+                    {SELECTION_GROUPS.filter(
+                      ({ group }) => groups[group].length > 0,
+                    ).map(({ group, label }) => (
+                      <Button
+                        key={group}
+                        variant="text"
+                        size="compact"
+                        className="selection-group"
+                        aria-label={`只保留${label}的 ${groups[group].length} 篇`}
+                        onPress={() =>
+                          shell.setSelected(new Set(groups[group]))
+                        }
+                      >
+                        {label} <span>{groups[group].length}</span>
+                      </Button>
+                    ))}
+                  </span>
+                  {mutable ? (
+                    <>
+                      {discovered.length ? (
+                        <Button
+                          variant="primary"
+                          icon={<Icon name="plus" />}
+                          onPress={() =>
+                            void collect(discovered).catch((error: unknown) =>
+                              shell.notify(errorMessage(error)),
+                            )
+                          }
+                        >
+                          加入文献库 <span>{discovered.length}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant={
+                          primary === "acquire" ? "primary" : "secondary"
+                        }
+                        disabledReason={acquireReason}
+                        onPress={acquireSelected}
+                      >
+                        获取 PDF <span>{groups["no-pdf"].length}</span>
+                      </Button>
+                      <Button
+                        variant={
+                          primary === "archive" ? "primary" : "secondary"
+                        }
+                        disabledReason={archivingReason}
+                        onPress={() =>
+                          setOperation({
+                            ids: groups.unarchived,
+                            kind: "archive",
+                          })
+                        }
+                      >
+                        解析全文 <span>{groups.unarchived.length}</span>
+                      </Button>
+                      <Button
+                        icon={<Icon name="folder" />}
+                        disabledReason={moveReason}
+                        onPress={() => setAdding([...shell.selected])}
+                      >
+                        移动…
+                      </Button>
+                      <Menu
+                        label="更多"
+                        indicator
+                        items={[
+                          ...(folder
+                            ? [
+                                {
+                                  id: "remove-folder",
+                                  label: `移出「${folderLabel}」`,
+                                  disabled: shell.selected.size > 1000,
+                                  onAction: () => void removeFromFolder(),
+                                },
+                              ]
+                            : []),
+                          {
+                            id: "export",
+                            label: "导出…",
+                            onAction: () => void operate("export", true),
+                          },
+                          ...uncollectItem,
+                          {
+                            id: "delete",
+                            label: `删除 ${shell.selected.size.toLocaleString()} 篇…`,
+                            onAction: () =>
+                              deletion.request({
+                                ids: [...shell.selected],
+                                label: `已选的 ${shell.selected.size.toLocaleString()} 篇文献`,
+                              }),
+                          },
+                          ...recognizeItem.map((item) => ({
+                            ...item,
+                            divider: true,
+                          })),
+                          {
+                            id: "cite",
+                            label: "扩展引用…",
+                            ...(recognizeItem.length ? {} : { divider: true }),
+                            ...(shell.selected.size > CITATION_SEED_LIMIT
+                              ? {
+                                  disabled: true,
+                                  description: `最多以 ${CITATION_SEED_LIMIT.toLocaleString()} 篇为种子，请减少选择。`,
+                                }
+                              : {}),
+                            onAction: () =>
+                              expandCitations(seedsOf(shell.selected)),
+                          },
+                          {
+                            id: "identity",
+                            label: "核验文章身份",
+                            onAction: () => void operate("identity", true),
+                          },
+                          processingHeading,
+                          {
+                            id: "run",
+                            label: `运行算子 ${groups.ready.length}`,
+                            ...(runReason
+                              ? { disabled: true, description: runReason }
+                              : {}),
+                            onAction: () =>
+                              setRunner({
+                                scope: {
+                                  kind: "literatures",
+                                  ids: groups.ready,
+                                },
+                                label: `已选中有全文的 ${groups.ready.length} 篇`,
+                              }),
+                          },
+                          {
+                            id: "snapshot",
+                            label: "生成快照",
+                            onAction: () =>
+                              snapshot({
+                                kind: "literatures",
+                                literature_ids: [...shell.selected],
+                              }),
+                          },
+                        ]}
+                      />
+                    </>
+                  ) : (
+                    <Button onPress={() => void operate("export", true)}>
+                      导出…
+                    </Button>
+                  )}
+                </>
               )}
               <Button
                 variant="text"
@@ -2713,7 +2885,7 @@ export default function Library() {
       </Drawer>
       {/* One button in one place, the page's top right corner, whether the
           right column is open or not (page specs “文献库”). */}
-      {wide ? (
+      {wide && !attachmentsShown ? (
         <IconButton
           className="library-preview-toggle"
           variant="text"
@@ -2723,18 +2895,21 @@ export default function Library() {
           onPress={() => togglePreview(!previewOpen)}
         />
       ) : null}
-      {docked ? (
+      {columnShown ? (
         <PreviewResizer
           page={page}
           width={previewWidth}
           onCommit={setPreviewWidth}
         />
       ) : null}
-      {shownPeek !== null ? (
+      {previewShown && shownPeek !== null ? (
         <LibraryPreview
           id={shownPeek}
           docked={docked}
           mutable={mutable}
+          deleted={trash}
+          onRestore={(id) => restoration.request([id])}
+          restoring={restoration.isPending}
           onClose={() => {
             // Either way the current row stays the current row.
             if (docked) return togglePreview(false);
@@ -2958,6 +3133,13 @@ function rowMenuItems(
     ),
   ];
 }
+/** A deleted paper's menu: it is read or restored, nothing else (page specs “最近删除”). */
+function trashMenuItems(act: (kind: RowAction) => void): MenuOption[] {
+  return [
+    { id: "open", label: "打开阅读", onAction: () => act("open") },
+    { id: "restore", label: "恢复", onAction: () => act("restore") },
+  ];
+}
 /**
  * The preview beside the list (page specs “文献库”): no veil over the page, so
  * another row's preview is one press away; ↑ and ↓ move to the paper before
@@ -2967,6 +3149,9 @@ function LibraryPreview({
   id,
   docked,
   mutable,
+  deleted,
+  onRestore,
+  restoring,
   onClose,
   onOpen,
   onAcquire,
@@ -2975,6 +3160,10 @@ function LibraryPreview({
   /** Standing beside the list (wide) rather than opened over it. */
   docked: boolean;
   mutable: boolean;
+  /** In 最近删除: when and from where, and “恢复” in place of “获取 PDF”. */
+  deleted: boolean;
+  onRestore: (id: string) => void;
+  restoring: boolean;
   onClose: () => void;
   onOpen: (id: string, title: string) => void;
   onAcquire: (id: string, title: string) => void;
@@ -3046,12 +3235,19 @@ function LibraryPreview({
           <BibliographyContent
             item={item}
             attachments={<AttachmentsLine item={item} title={title} />}
+            {...(deleted ? { place: <DeletedLine detail={item} /> } : {})}
             actions={
               <>
                 {/* Not the page's primary: the selection bar and the
                     dialogs have theirs (design core, one primary a page). */}
                 <Button onPress={() => onOpen(id, title)}>打开阅读</Button>
-                {mutable && item.literature.status === "UNREVIEWED" ? (
+                {deleted ? (
+                  mutable ? (
+                    <Button isPending={restoring} onPress={() => onRestore(id)}>
+                      恢复
+                    </Button>
+                  ) : null
+                ) : mutable && item.literature.status === "UNREVIEWED" ? (
                   <Button
                     disabledReason={
                       item.needs_manual_pdf
@@ -3181,6 +3377,7 @@ function TableHead({
 /** Scroll-range updates belong to the list, not the page's forms and motion layout. */
 const LibraryList = memo(function LibraryList({
   display,
+  deleted,
   items,
   total,
   sort,
@@ -3224,6 +3421,8 @@ const LibraryList = memo(function LibraryList({
   onDragRow,
 }: {
   display: LibraryDisplay;
+  /** The rows of 最近删除: read or restored only, each with its time. */
+  deleted: boolean;
   items: readonly LiteratureSearchItem[];
   total: number;
   sort: LibrarySort;
@@ -3474,6 +3673,7 @@ const LibraryList = memo(function LibraryList({
           <LibraryRow
             key={row.key}
             display={display}
+            deleted={deleted}
             row={row}
             offset={scrollMargin}
             item={items[row.index]!}
@@ -3541,6 +3741,7 @@ type CheckPointerDown = (
 ) => void;
 type RowAction =
   | "open"
+  | "restore"
   | "collect"
   | "uncollect"
   | "folder"
@@ -3572,6 +3773,7 @@ const quietState = (item: LiteratureSearchItem) =>
 
 const LibraryRow = memo(function LibraryRow({
   display,
+  deleted,
   row,
   offset,
   item,
@@ -3600,6 +3802,7 @@ const LibraryRow = memo(function LibraryRow({
   onDragRow,
 }: {
   display: LibraryDisplay;
+  deleted: boolean;
   row: VirtualItem;
   offset: number;
   item: LiteratureSearchItem;
@@ -3716,11 +3919,15 @@ const LibraryRow = memo(function LibraryRow({
           label="文献操作"
           iconOnly
           onOpenChange={setMenuOpen}
-          items={rowMenuItems(
-            item,
-            (kind) => onRowAction(id, title, kind),
-            rowFolder,
-          )}
+          items={
+            deleted
+              ? trashMenuItems((kind) => onRowAction(id, title, kind))
+              : rowMenuItems(
+                  item,
+                  (kind) => onRowAction(id, title, kind),
+                  rowFolder,
+                )
+          }
         />
       ) : null}
     </span>
@@ -3738,7 +3945,9 @@ const LibraryRow = memo(function LibraryRow({
     ref: measure,
     "data-literature-id": id,
     // Only a paper without a PDF can take a dropped one (page specs “把文件拖进网页”).
-    "data-no-pdf": item.literature.status === "UNREVIEWED" || undefined,
+    // A deleted paper takes none: it is restored first.
+    "data-no-pdf":
+      (!deleted && item.literature.status === "UNREVIEWED") || undefined,
     "data-index": row.index,
     "data-selected": selected || undefined,
     "data-previewed": previewed || undefined,
@@ -3764,7 +3973,7 @@ const LibraryRow = memo(function LibraryRow({
       } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
         event.preventDefault();
         onMove(row.index + (event.key === "ArrowDown" ? 1 : -1));
-      } else if (event.key === "Delete" && onRowMenu) {
+      } else if (event.key === "Delete" && onRowMenu && !deleted) {
         event.preventDefault();
         onRowAction(id, title, "delete-key");
       } else if (
@@ -3784,7 +3993,7 @@ const LibraryRow = memo(function LibraryRow({
     },
     // Selected rows are picked up and dragged to a folder; a press on any
     // other row that moves draws a marquee instead.
-    draggable: mutable && selected,
+    draggable: mutable && selected && !deleted,
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) =>
       onRowPointerDown(row.index, event),
     onClickCapture: onCheckClickCapture,
@@ -3963,6 +4172,16 @@ const LibraryRow = memo(function LibraryRow({
             ) : null}
           </span>
         )}
+        {/* In 最近删除, when it was deleted, at the row's end. */}
+        {deleted && item.deleted_at ? (
+          <time
+            className="paper-deleted-at"
+            dateTime={item.deleted_at}
+            title={localTime(item.deleted_at)}
+          >
+            {shortTime(item.deleted_at)} 删除
+          </time>
+        ) : null}
         {tools}
       </span>
       {contents}

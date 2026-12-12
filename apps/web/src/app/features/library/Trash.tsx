@@ -7,18 +7,17 @@ import {
 import {
   Button,
   ConfirmDialog,
-  Dialog,
-  Icon,
+  EmptyState,
+  ErrorNotice,
   useToast,
 } from "../../components/index.js";
 import { useApi, invalidateMaterials } from "../../data/query.js";
-import {
-  listTrash,
-  trashLiteratures,
-  useTrashCount,
-} from "../../data/library-trash.js";
+import { trashLiteratures } from "../../data/library-trash.js";
 import { useShell } from "../../shell/context.js";
-import type { LibraryTrashAttachmentItem } from "@sciretriever/contracts";
+import type {
+  LibraryTrashAttachmentItem,
+  LiteratureDetail,
+} from "@sciretriever/contracts";
 import {
   listRemovedAttachments,
   restoreAttachment as bringBack,
@@ -126,34 +125,66 @@ export function useDeletion() {
   return { request, dialog, isPending: remove.isPending };
 }
 /**
- * The sidebar's way into 最近删除, under the folders; shown only while it
- * holds something, so an untouched library carries no empty bin.
+ * Restoring papers from 最近删除 (page specs “最近删除”): they go back to
+ * their folders, leave the view, and every count is read again, the
+ * sidebar's included.
  */
-export function TrashEntry() {
-  const count = useTrashCount();
-  const [open, setOpen] = useState(false);
-  const papers = count.data?.papers ?? 0,
-    removed = count.data?.attachments ?? 0;
-  if (!papers && !removed && !open) return null;
+export function useRestore() {
+  const api = useApi(),
+    shell = useShell(),
+    toast = useToast(),
+    queries = useQueryClient();
+  const restore = useMutation({
+    mutationFn: (ids: readonly string[]) =>
+      trashLiteratures(api, "restore", ids),
+    onSuccess: (restored, ids) => {
+      const left = new Set(shell.selected);
+      for (const id of ids) left.delete(id);
+      if (left.size !== shell.selected.size) shell.setSelected(left);
+      invalidateMaterials(queries);
+      toast(`已恢复 ${restored.toLocaleString()} 篇`);
+    },
+    onError: (error) => toast(`恢复失败：${errorMessage(error)}`),
+  });
+  const request = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length) restore.mutate(ids);
+    },
+    [restore],
+  );
+  return { request, isPending: restore.isPending };
+}
+/**
+ * Where a deleted paper was (page specs “最近删除”): its folders, each as
+ * its path; none, the library, or the candidates for one never collected.
+ */
+export function deletedPlace(detail: LiteratureDetail): string {
+  const paths = (detail.deleted_folder_paths ?? []).filter(
+    (path) => path.length,
+  );
+  if (paths.length)
+    return paths.map((path) => `「${path.join(" / ")}」`).join("、");
+  return detail.collected === false ? "候选" : "文献库";
+}
+/** “删除于 11月19日 14:28，原在「综述 / 四唑」” for the right column. */
+export function DeletedLine({ detail }: { detail: LiteratureDetail }) {
+  if (!detail.deleted_at) return null;
   return (
-    <>
-      <Button
-        variant="text"
-        className="folder-open folder-trash"
-        icon={<Icon name="trash" />}
-        onPress={() => setOpen(true)}
-      >
-        <span className="folder-name">最近删除</span>
-        {/* The deleted papers; removed attachments alone carry no number. */}
-        <span className="navigation-count">
-          {papers ? papers.toLocaleString() : ""}
-        </span>
-      </Button>
-      {open ? <TrashDialog onClose={() => setOpen(false)} /> : null}
-    </>
+    <p className="trash-place">
+      删除于{" "}
+      <time dateTime={detail.deleted_at} title={localTime(detail.deleted_at)}>
+        {shortTime(detail.deleted_at)}
+      </time>
+      ，原在{deletedPlace(detail)}
+    </p>
   );
 }
-function TrashDialog({ onClose }: { onClose: () => void }) {
+/**
+ * The files, links and notes removed from papers (ADR 0080 section 1), the
+ * other kind 最近删除 holds: each with its paper and “恢复”, which puts it
+ * back among its paper's attachments.
+ */
+export function RemovedAttachments() {
   const api = useApi(),
     toast = useToast(),
     queries = useQueryClient();
@@ -164,7 +195,7 @@ function TrashDialog({ onClose }: { onClose: () => void }) {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor,
   });
-  const restoreAttachment = useMutation({
+  const restore = useMutation({
     mutationFn: (item: LibraryTrashAttachmentItem) =>
       bringBack(api, item).then(() => item),
     onSuccess: (item) => {
@@ -173,133 +204,64 @@ function TrashDialog({ onClose }: { onClose: () => void }) {
     },
     onError: (error) => toast(`恢复失败：${errorMessage(error)}`),
   });
-  const attachments = removed.data?.pages.flatMap((page) => page.items) ?? [];
-  const pages = useInfiniteQuery({
-    queryKey: ["library", "trash", "list"],
-    queryFn: ({ pageParam, signal }) => listTrash(api, pageParam, signal),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.next_cursor,
-  });
-  const restore = useMutation({
-    mutationFn: (ids: readonly string[]) =>
-      trashLiteratures(api, "restore", ids),
-    onSuccess: (restored) => {
-      invalidateMaterials(queries);
-      toast(`已恢复 ${restored.toLocaleString()} 篇`);
-    },
-    onError: (error) => toast(`恢复失败：${errorMessage(error)}`),
-  });
-  const items = pages.data?.pages.flatMap((page) => page.items) ?? [];
-  return (
-    <Dialog
-      title="最近删除"
-      isOpen
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <p>
-        已删除的文献保存在此处，书目、PDF、全文和批注均予保留。恢复后回到原文件夹。
+  const items = removed.data?.pages.flatMap((page) => page.items) ?? [];
+  if (removed.isError)
+    return (
+      <ErrorNotice
+        message={errorMessage(removed.error)}
+        onRetry={() => void removed.refetch()}
+      />
+    );
+  if (removed.isPending)
+    return (
+      <p role="status" className="library-loading">
+        正在读取…
       </p>
-      {/* Two groups, an empty one not shown (page specs “最近删除”). */}
-      {items.length || pages.isPending || pages.isError ? (
-        <h3 className="trash-group">文献</h3>
-      ) : null}
-      {pages.isError ? (
-        <p className="ui-error-text" role="alert">
-          {errorMessage(pages.error)}
-        </p>
-      ) : pages.isPending ? (
-        <p>正在读取…</p>
-      ) : !items.length ? (
-        attachments.length || removed.isPending ? null : (
-          <p>尚无已删除的内容。</p>
-        )
-      ) : (
-        <ul className="trash-list">
-          {items.map((item) => (
-            <li key={item.literature_id}>
-              <span className="trash-title">
-                {item.title ?? "（无题名）"}
-                {item.year ? `（${item.year}）` : ""}
-              </span>
-              <time
-                dateTime={item.deleted_at}
-                title={localTime(item.deleted_at)}
-              >
-                {shortTime(item.deleted_at)} 删除
-              </time>
-              <Button
-                isDisabled={restore.isPending}
-                aria-label={`恢复：${item.title ?? item.literature_id}`}
-                onPress={() => restore.mutate([item.literature_id])}
-              >
-                恢复
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {pages.hasNextPage ? (
+    );
+  if (!items.length)
+    return (
+      <div className="library-empty">
+        <EmptyState title="没有移除的附件与笔记" />
+      </div>
+    );
+  return (
+    <>
+      <ul className="trash-list" aria-label="附件与笔记">
+        {items.map((item) => (
+          <li key={`${item.kind}:${item.id}`}>
+            <span className="trash-title">
+              {removedName(item)}
+              <small className="trash-detail">
+                {REMOVED_KINDS[item.kind]} ·{" "}
+                {item.literature.title
+                  ? `《${item.literature.title}》`
+                  : "（无题名）"}
+              </small>
+            </span>
+            <time dateTime={item.removed_at} title={localTime(item.removed_at)}>
+              {shortTime(item.removed_at)} 移除
+            </time>
+            <Button
+              size="compact"
+              isDisabled={restore.isPending}
+              aria-label={`恢复：${removedName(item)}`}
+              onPress={() => restore.mutate(item)}
+            >
+              恢复
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {removed.hasNextPage ? (
         <Button
           variant="text"
-          isPending={pages.isFetchingNextPage}
-          onPress={() => void pages.fetchNextPage()}
+          size="compact"
+          isPending={removed.isFetchingNextPage}
+          onPress={() => void removed.fetchNextPage()}
         >
           显示更多
         </Button>
       ) : null}
-      {attachments.length || removed.isError ? (
-        <>
-          <h3 className="trash-group">附件与笔记</h3>
-          <p className="ui-description">
-            从文献上移除的文件、链接与笔记，恢复后回到所属文献。
-          </p>
-        </>
-      ) : null}
-      {removed.isError ? (
-        <p className="ui-error-text" role="alert">
-          {errorMessage(removed.error)}
-        </p>
-      ) : attachments.length ? (
-        <ul className="trash-list" aria-label="附件与笔记">
-          {attachments.map((item) => (
-            <li key={`${item.kind}:${item.id}`}>
-              <span className="trash-title">
-                {removedName(item)}
-                <small className="trash-detail">
-                  {REMOVED_KINDS[item.kind]} ·{" "}
-                  {item.literature.title
-                    ? `《${item.literature.title}》`
-                    : "（无题名）"}
-                </small>
-              </span>
-              <time
-                dateTime={item.removed_at}
-                title={localTime(item.removed_at)}
-              >
-                {shortTime(item.removed_at)} 移除
-              </time>
-              <Button
-                isDisabled={restoreAttachment.isPending}
-                aria-label={`恢复：${removedName(item)}`}
-                onPress={() => restoreAttachment.mutate(item)}
-              >
-                恢复
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {removed.hasNextPage ? (
-        <Button
-          variant="text"
-          isPending={removed.isFetchingNextPage}
-          onPress={() => void removed.fetchNextPage()}
-        >
-          显示更多附件与笔记
-        </Button>
-      ) : null}
-    </Dialog>
+    </>
   );
 }

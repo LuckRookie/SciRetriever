@@ -40,51 +40,6 @@ export async function trashLiteratures(
   }
   return changed;
 }
-export interface TrashedLiterature {
-  literature_id: string;
-  title: string | null;
-  year: number | null;
-  deleted_at: string;
-}
-/** One page of 最近删除, the last deleted first. */
-export async function listTrash(
-  api: ApiClient,
-  cursor: string | null,
-  signal?: AbortSignal,
-): Promise<{ items: TrashedLiterature[]; next_cursor: string | null }> {
-  const page = record(
-    await archiveQuery(
-      api,
-      "library-trash",
-      { operation: "list", request: { limit: 50, cursor } },
-      signal,
-    ),
-    "library trash page",
-  );
-  if (
-    !Array.isArray(page.items) ||
-    (page.next_cursor !== null && typeof page.next_cursor !== "string")
-  )
-    throw new Error("最近删除返回的数据无效，请刷新后重试");
-  return {
-    items: page.items.map((value) => {
-      const item = record(value, "library trash item"),
-        literature = record(item.literature, "library trash literature");
-      if (
-        typeof literature.literature_id !== "string" ||
-        typeof item.deleted_at !== "string"
-      )
-        throw new Error("最近删除返回的数据无效，请刷新后重试");
-      return {
-        literature_id: literature.literature_id,
-        title: typeof literature.title === "string" ? literature.title : null,
-        year: typeof literature.year === "number" ? literature.year : null,
-        deleted_at: item.deleted_at,
-      };
-    }),
-    next_cursor: page.next_cursor,
-  };
-}
 /**
  * What waits in 最近删除: the deleted papers, and the files, links and
  * notes removed from papers (ADR 0080). The sidebar shows its entry only

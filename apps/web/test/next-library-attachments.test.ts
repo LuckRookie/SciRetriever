@@ -213,12 +213,17 @@ it("lists a removed note in 最近删除 under “附件与笔记”, with no nu
     // Only attachments removed: no number.
     expect((await entry.textContent())?.trim()).toBe("最近删除");
     await entry.click();
-    const dialog = page.getByRole("dialog", { name: "最近删除" });
-    await dialog.getByRole("heading", { name: "附件与笔记" }).waitFor();
-    expect(
-      await dialog.getByRole("heading", { name: "文献", exact: true }).count(),
-    ).toBe(0);
-    const list = dialog.getByRole("list", { name: "附件与笔记" });
+    await page
+      .getByRole("heading", { name: "最近删除", exact: true })
+      .waitFor();
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    // No deleted paper: only the other kind has a chip, and it is shown.
+    const kinds = page.getByLabel("按种类筛选");
+    const chip = kinds.getByRole("button", { name: "附件与笔记 1" });
+    await chip.waitFor();
+    expect(await chip.getAttribute("aria-pressed")).toBe("true");
+    expect(await kinds.getByRole("button").count()).toBe(1);
+    const list = page.getByRole("list", { name: "附件与笔记" });
     await list.getByText("已移除的笔记").waitFor();
     expect(await list.locator(".trash-detail").textContent()).toMatch(
       /^笔记 · 《.+》$/u,

@@ -63,7 +63,9 @@ function scopeWords(
     ? (ctx.folderName(query.folder.id) ?? "文件夹")
     : query.recently_opened
       ? "最近读过"
-      : "文献库";
+      : query.deleted
+        ? "最近删除"
+        : "文献库";
   return [where, ...conditionWords(query, batch)].join(" · ");
 }
 /** The page an address opens, by the workbench's own names. */

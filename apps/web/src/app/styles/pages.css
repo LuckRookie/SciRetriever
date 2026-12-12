@@ -306,7 +306,8 @@
     margin-top: var(--space-2);
     color: var(--fg2);
   }
-  /* Its list: the title takes the room, the time and “恢复” keep theirs. */
+  /* Its removed attachments and notes: the name takes the room, the time
+     and “恢复” keep theirs. */
   .trash-list {
     display: flex;
     flex-direction: column;
@@ -330,11 +331,13 @@
     font-size: var(--text-caption);
     white-space: nowrap;
   }
-  /* The two groups (page specs “最近删除”): 文献, 附件与笔记. */
-  .trash-group {
-    margin: var(--space-4) 0 var(--space-1);
+  /* In the right column, when a deleted paper was deleted and where it was:
+     the material line's words, as one sentence. */
+  .trash-place {
+    margin: 0;
+    color: var(--fg2);
     font-size: var(--text-secondary);
-    font-weight: 600;
+    line-height: var(--lh-caption);
   }
   .trash-title {
     display: flex;
@@ -1595,7 +1598,12 @@
       width: auto;
     }
     .paper-side:not(
-      :has(.paper-status-cell, .paper-collect, .paper-collected)
+      :has(
+        .paper-status-cell,
+        .paper-collect,
+        .paper-collected,
+        .paper-deleted-at
+      )
     ) {
       display: none;
     }
@@ -1677,6 +1685,15 @@
   .paper-status-note {
     color: var(--fg3);
     font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+  /* In 最近删除, the time of deletion: one width down the list, so the
+     material marks before it line up. */
+  .paper-deleted-at {
+    min-width: 8.5em;
+    color: var(--fg3);
+    font-size: var(--text-caption);
+    text-align: end;
     white-space: nowrap;
   }
   /* A search's scope, and the relevance cap at the far end. */

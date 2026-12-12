@@ -54,6 +54,7 @@ export function queryConditions(
       key === "text" ||
       key === "folder" ||
       key === "recently_opened" ||
+      key === "deleted" ||
       key === "collection_scope" ||
       value === null ||
       (value === false &&

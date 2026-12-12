@@ -56,13 +56,18 @@ export async function searchLibrary(
   /** An earlier window of raw text hits (technical 06 2.4); first page only. */
   windowCursor: string | null = null,
 ) {
-  const request = parseLibrarySearchRequest({
+  const parsed = parseLibrarySearchRequest({
     query,
     sort,
     cursor,
     limit,
     ...(windowCursor && cursor === null ? { window_cursor: windowCursor } : {}),
   });
+  // 最近删除 has one order, the last deleted first: the service takes it
+  // when no sort is sent (technical 06).
+  const { sort: _sort, ...unsorted } = parsed;
+  void _sort;
+  const request = query.deleted ? unsorted : parsed;
   const value = api.workspace.capabilities.query
     ? await api.query("search", request, signal)
     : await api.request("/api/library/search", request, signal);
@@ -317,8 +322,12 @@ export type LibraryView =
   | "recent"
   | "batch"
   | "candidates"
+  | "deleted"
   | "search";
 export function libraryView(query: LibraryQuery): LibraryView {
+  // 最近删除 stays itself while searched: its words look only among the
+  // deleted papers (page specs “最近删除”).
+  if (query.deleted) return "deleted";
   if (query.text) return "search";
   if (query.folder) return "folder";
   if (query.recently_opened) return "recent";

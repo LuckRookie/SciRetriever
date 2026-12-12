@@ -703,6 +703,7 @@ function Workspace({ api }: { api: ApiClient }) {
           section === "lib" &&
           (route.query.folder ||
             route.query.recently_opened ||
+            route.query.deleted ||
             route.query.intake_batch_ids.length ||
             route.query.collection_scope === "candidates")
         );

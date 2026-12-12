@@ -81,8 +81,11 @@ export function BibliographyContent({
   kind: showKind = true,
   holdings = true,
   attachments,
+  place,
 }: {
   item: LiteratureSearchItem;
+  /** Where the paper stands, before the actions: in 最近删除, when and from where. */
+  place?: ReactNode;
   /** “打开阅读”, “获取 PDF”: what the place showing it lets one do. */
   actions?: ReactNode;
   /** “附件 n（…）” under the actions (page specs “右栏”); the library's. */
@@ -143,6 +146,7 @@ export function BibliographyContent({
           {note ? <span className="bibliography-note">{note}</span> : null}
         </p>
       ) : null}
+      {place}
       {actions ? <div className="bibliography-actions">{actions}</div> : null}
       {attachments}
       <section className="bibliography-part" aria-label="摘要">
